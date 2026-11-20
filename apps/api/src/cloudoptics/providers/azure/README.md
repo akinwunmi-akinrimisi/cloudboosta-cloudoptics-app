@@ -13,6 +13,11 @@ Design and owner steps: [ADR-020](../../../../../../docs/adr/020-azure-provider-
 | `inventory.py` | Resource Graph scan, Advisor, Azure Monitor CPU |
 | `rules.py` | AZ1-AZ5 |
 | `routes.py` | `/v1/tenants/{t}/providers/azure/connections`, `/v1/azure/consent` |
+| `signin.py` | "Connect Azure": the Microsoft sign-in (state, PKCE, code redemption), the 15-minute encrypted session, the plan and the idempotent apply |
+| `signin_routes.py` | `/v1/tenants/{t}/providers/azure/signin` (`start`, `callback`, `plan`, `apply`, `progress`) |
+
+The Deploy to Azure template is `infra/azure/cloudoptics-access.json`. Sign-in symptoms and fixes:
+RB-23 (docs/11g).
 
 ## A check fails
 

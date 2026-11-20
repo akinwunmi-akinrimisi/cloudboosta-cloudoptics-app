@@ -86,6 +86,21 @@ class Settings(BaseSettings):
     # Blob endpoints are https://<account>.<suffix>; tests point this at the fake.
     azure_blob_suffix: str = "blob.core.windows.net"
     azure_blob_scheme: Literal["https", "http"] = "https"
+    # "Connect Azure" (sign in with Microsoft, ADR-020): reuses the client ID and certificate
+    # above. Where Microsoft sends the browser back; empty: ``app_url`` + the callback page.
+    # It must be a Web redirect URI on the app registration, exactly.
+    azure_signin_redirect_url: str = ""
+    # Microsoft's sign-in page; empty: ``azure_authority_url`` + /organizations/... (the E2E
+    # stack points it at its stand-in page).
+    azure_signin_authorize_url: str = ""
+    # The Azure region for the storage account the sign-in creates.
+    azure_signin_location: str = "westeurope"
+    # The "Deploy to Azure" template (infra/azure/cloudoptics-access.json), served raw from
+    # the public repository, which Microsoft documents for the button.
+    azure_template_url: str = (
+        "https://raw.githubusercontent.com/akinwunmi-akinrimisi/cloudboosta-cloudoptics-app/"
+        "main/infra/azure/cloudoptics-access.json"
+    )
 
     # DigitalOcean sign-in (ADR-021, "Connect DigitalOcean"): the OAuth application registered
     # in DigitalOcean's control panel (API -> OAuth Applications). Without both, onboarding
@@ -214,6 +229,12 @@ class Settings(BaseSettings):
         return (
             self.do_oauth_redirect_url
             or f"{self.app_url.rstrip('/')}/connect/digitalocean/callback"
+        )
+
+    @property
+    def azure_signin_callback_url(self) -> str:
+        return (
+            self.azure_signin_redirect_url or f"{self.app_url.rstrip('/')}/connect/azure/callback"
         )
 
     @property

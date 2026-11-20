@@ -293,3 +293,14 @@ async def sweep_connect_invites(timestamp: int) -> int:
     from cloudoptics.connectors.handoff import sweep
 
     return await sweep()
+
+
+@blueprint.periodic(cron="*/5 * * * *")
+@blueprint.task(name="signin.purge", queue="connections", queueing_lock="signin.purge")
+async def purge_signins(timestamp: int) -> int:
+    """Every 5 minutes: an Azure sign-in session past its 15 minutes loses its encrypted
+    token in every workspace, and day-old sign-in rows go (ADR-020). Requests purge their own
+    workspace too; this catches the ones nobody came back to."""
+    from cloudoptics.providers.azure.signin import purge_all
+
+    return await purge_all()

@@ -163,6 +163,37 @@ const connectInvite = createRoute({
   },
 })
 
+// Where Microsoft sends the browser back after "Connect Azure" (ADR-020). Must be a Web
+// redirect URI on the Entra app registration: <app URL>/connect/azure/callback.
+const azureCallback = createRoute({
+  getParentRoute: () => root,
+  path: '/connect/azure/callback',
+  validateSearch: (search: Record<string, unknown>): { code?: string; state?: string; error?: string } => {
+    const raw = new URLSearchParams(window.location.search)
+    const pick = (name: string) => {
+      const v = raw.get(name) ?? search[name]
+      return typeof v === 'string' && v ? v : undefined
+    }
+    const out: { code?: string; state?: string; error?: string } = {}
+    const code = pick('code')
+    const state = pick('state')
+    const error = pick('error')
+    if (code) out.code = code
+    if (state) out.state = state
+    if (error) out.error = error
+    return out
+  },
+  beforeLoad: async ({ context }) => {
+    const me = await loadMe(context)
+    if (!me.memberships.length) throw redirect({ to: '/onboarding' })
+  },
+  loader: preload(Onboarding),
+  component: function AzureCallbackRoute() {
+    const search = azureCallback.useSearch()
+    return <Onboarding azureSignIn={search} />
+  },
+})
+
 const app = createRoute({
   getParentRoute: () => root,
   id: 'app',
@@ -239,6 +270,7 @@ const routeTree = root.addChildren([
   onboarding,
   doCallback,
   connectInvite,
+  azureCallback,
   app.addChildren([
     overview,
     connections,

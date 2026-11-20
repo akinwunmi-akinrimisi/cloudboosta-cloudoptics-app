@@ -198,7 +198,7 @@ test('axe on the Google Cloud, Azure and DigitalOcean connect steps', async ({ p
   // The other clouds' connect steps, from the same picker.
   for (const [cloud, heading] of [
     ['Google Cloud', 'Connect Google Cloud'],
-    ['Azure', 'Connect your Azure subscription'],
+    ['Azure', 'Connect Azure'],
     ['DigitalOcean', 'Connect DigitalOcean'],
   ]) {
     await page.getByRole('radio', { name: new RegExp(`^${cloud}`) }).check()

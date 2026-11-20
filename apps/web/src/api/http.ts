@@ -26,6 +26,12 @@ import type {
   AzureConnection,
   AzureConnectionCreate,
   AzureConnectionSetup,
+  AzureSignInApplied,
+  AzureSignInConfig,
+  AzureSignInPick,
+  AzureSignInPlan,
+  AzureSignInScopes,
+  AzureStepResult,
   SignInOptions,
   Connection,
   ConnectionCreate,
@@ -351,6 +357,30 @@ export class HttpApi implements Api {
   validateAzureConnection(tenantId: string, connectionId: string): Promise<AzureConnection> {
     return this.request('POST', `/v1/tenants/${tenantId}/providers/azure/connections/${connectionId}/validate`)
   }
+  azureSignIn(tenantId: string): Promise<AzureSignInConfig> {
+    return this.request('GET', `/v1/tenants/${tenantId}/providers/azure/signin`)
+  }
+
+  startAzureSignIn(tenantId: string): Promise<{ authorizeUrl: string }> {
+    return this.request('POST', `/v1/tenants/${tenantId}/providers/azure/signin/start`)
+  }
+
+  finishAzureSignIn(tenantId: string, code: string, state: string): Promise<AzureSignInScopes> {
+    return this.request('POST', `/v1/tenants/${tenantId}/providers/azure/signin/callback`, { code, state })
+  }
+
+  planAzureSignIn(tenantId: string, session: string, pick: AzureSignInPick): Promise<AzureSignInPlan> {
+    return this.request('POST', `/v1/tenants/${tenantId}/providers/azure/signin/plan`, { session, ...pick })
+  }
+
+  applyAzureSignIn(tenantId: string, session: string): Promise<AzureSignInApplied> {
+    return this.request('POST', `/v1/tenants/${tenantId}/providers/azure/signin/apply`, { session })
+  }
+
+  azureSignInProgress(tenantId: string, session: string): Promise<{ steps: AzureStepResult[] }> {
+    return this.request('POST', `/v1/tenants/${tenantId}/providers/azure/signin/progress`, { session })
+  }
+
 
   getSetup(tenantId: string, connectionId: string): Promise<ConnectionSetup> {
     return this.request('GET', `/v1/tenants/${tenantId}/connections/${connectionId}/setup`)

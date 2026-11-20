@@ -144,7 +144,7 @@ test('onboarding fits a phone: create the workspace, then connect AWS', async ({
   // The other clouds' connect steps fit too.
   for (const [cloud, heading] of [
     ['Google Cloud', 'Connect Google Cloud'],
-    ['Azure', 'Connect your Azure subscription'],
+    ['Azure', 'Connect Azure'],
     ['DigitalOcean', 'Connect DigitalOcean'],
   ]) {
     await page.getByRole('radio', { name: new RegExp(`^${cloud}`) }).check()

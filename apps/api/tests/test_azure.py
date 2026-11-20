@@ -31,7 +31,7 @@ from test_data_deletion import workspace
 
 from cloudoptics import providers
 from cloudoptics.analysis.settings import RULE_IDS
-from cloudoptics.providers.azure import billing, inventory
+from cloudoptics.providers.azure import billing, inventory, signin
 from cloudoptics.providers.azure import connection as azconn
 from cloudoptics.providers.azure.credentials import (
     AzureAuthError,
@@ -127,7 +127,7 @@ async def test_assertion_is_accepted_and_tokens_are_cached() -> None:
         httpx.AsyncClient(transport=fake.transport()),
     )  # fmt: skip
     first = await tokens.token(DIRECTORY, "https://management.azure.com")
-    assert first == f"tok|{DIRECTORY}|https://management.azure.com"
+    assert signin.claims(first)["tid"] == DIRECTORY
     assert await tokens.token(DIRECTORY, "https://management.azure.com") == first
     assert fake.tokens_issued == 1
     await tokens.token(DIRECTORY, "https://storage.azure.com")

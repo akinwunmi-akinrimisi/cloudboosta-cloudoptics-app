@@ -224,6 +224,68 @@ export interface AzureConnectionSetup {
   exportSteps: string[]
 }
 
+/** "Connect Azure" (sign in with Microsoft): shown when the API has the app configured. */
+export interface AzureSignInConfig {
+  enabled: boolean
+  /** The portal's "Deploy to Azure" link for the template (the other way, for admins). */
+  deployUrl: string
+  templateUrl: string
+}
+
+/** Back from Microsoft: what the signed-in user can pick. `session` is a random handle, never the token. */
+export interface AzureSignInScopes {
+  session: string
+  directoryId: string
+  subscriptions: { id: string; name: string; state: string }[]
+  billingAccounts: { id: string; name: string; agreement: string; supported: boolean }[]
+}
+
+export interface AzureSignInPick {
+  scopeType: AzureScopeType
+  /** The subscription to connect, or (for a billing account) where the storage account goes. */
+  subscriptionId: string
+  billingAccountId?: string | null
+}
+
+export interface AzurePlanStep {
+  id: string
+  label: string
+  /** The Azure resource ID it creates or changes. */
+  target: string
+}
+
+/** Exactly what Create will make, shown before anything changes. */
+export interface AzureSignInPlan {
+  scope: string
+  scopeType: AzureScopeType
+  subscriptionId: string
+  billingAccountId: string | null
+  location: string
+  principalId: string
+  resourceGroup: string
+  storageAccount: string
+  container: string
+  exportName: string
+  steps: AzurePlanStep[]
+  needs: string
+  deployUrl: string
+}
+
+export interface AzureStepResult extends AzurePlanStep {
+  status: 'pending' | 'running' | 'done' | 'failed'
+  result: string | null
+  at: string | null
+}
+
+export interface AzureSignInApplied {
+  status: 'done' | 'failed'
+  code: string | null
+  message: string | null
+  /** Every call made, in order: the log shown to the customer. */
+  steps: AzureStepResult[]
+  connection: AzureConnection | null
+}
+
 export interface ConnectionCreate {
   awsAccountId: string
   accountType: 'management' | 'standalone'
@@ -1374,6 +1436,18 @@ export interface Api {
   getAzureConnection(tenantId: string, connectionId: string): Promise<AzureConnectionSetup>
   /** Azure, admins only, once disconnected: the same settings with a new ownership code (the steps in Azure again). */
   reconnectAzureConnection(tenantId: string, connectionId: string): Promise<AzureConnectionSetup>
+  /** Azure, admins only: whether "Connect Azure" (sign in with Microsoft) is set up, and the Deploy to Azure link. */
+  azureSignIn(tenantId: string): Promise<AzureSignInConfig>
+  /** Azure, admins only: a one-time Microsoft sign-in link for this admin and workspace (10 minutes). */
+  startAzureSignIn(tenantId: string): Promise<{ authorizeUrl: string }>
+  /** Azure, admins only: Microsoft sent the browser back; lists what the user can pick. */
+  finishAzureSignIn(tenantId: string, code: string, state: string): Promise<AzureSignInScopes>
+  /** Azure, admins only: what Create will make. Changes nothing. */
+  planAzureSignIn(tenantId: string, session: string, pick: AzureSignInPick): Promise<AzureSignInPlan>
+  /** Azure, admins only: makes the plan with the user's sign-in (once), then the connection exists. */
+  applyAzureSignIn(tenantId: string, session: string): Promise<AzureSignInApplied>
+  /** Azure, admins only: the steps so far, while Create runs. */
+  azureSignInProgress(tenantId: string, session: string): Promise<{ steps: AzureStepResult[] }>
   /** Azure: checks access now (a few seconds); 409 if disconnected. */
   validateAzureConnection(tenantId: string, connectionId: string): Promise<AzureConnection>
   /** Admins only, once disconnected: `confirm` is the connection's AWS account ID. */
