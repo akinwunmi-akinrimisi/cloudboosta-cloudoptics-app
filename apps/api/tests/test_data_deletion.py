@@ -73,6 +73,7 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
     """One row in every table that belongs to a connection."""
     tag = hashlib.sha256(conn.encode()).digest()
     batch, resource, rec = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    snapshot = uuid.uuid4()
     rows = [
         (
             "INSERT INTO cloud_account (id, tenant_id, connection_id, provider_account_id, "
@@ -204,6 +205,21 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
             f"cloud-admin-{secrets.token_hex(3)}@example.com",
             secrets.token_bytes(32),
             conn,
+        ),
+        (
+            # ADR-023: a snapshot of the application map and one of its nodes.
+            "INSERT INTO map_snapshot (id, tenant_id, connection_id, status, collector_version) "
+            "VALUES (%s, %s, %s, 'succeeded', 'test')",
+            snapshot,
+            tenant,
+            conn,
+        ),
+        (
+            "INSERT INTO map_node (tenant_id, snapshot_id, node_id, kind, native_id, account_id) "
+            "VALUES (%s, %s, 'ec2:i-1', 'ec2_instance', 'i-1', %s)",
+            tenant,
+            snapshot,
+            account,
         ),
         (
             "INSERT INTO connection_intent (id, tenant_id, external_id_enc, connection_id) "

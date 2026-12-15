@@ -1,0 +1,312 @@
+"""The application map's access flag: the stack's callback, the role check, the quick-create link.
+
+``cloud_connection.map_access`` is off, requested, on or lost (ADR-023 section 8). The map role
+is optional, so its check never changes a connection's status or health (S4).
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+import pytest
+from botocore.exceptions import ConnectTimeoutError
+from fake_aws import FakeClient, FakeSession, FakeSessionFactory, client_error, healthy_clients
+from httpx import AsyncClient
+from test_access_connect import account, callback_body, link_params, new_link
+from test_connections import workspace
+
+from cloudoptics.connectors import aws
+from cloudoptics.costmap.access import check_map_access
+
+DENIED = client_error("AccessDenied", "AssumeRole")
+FIX = "Update the Cloudoptics stack and set EnableApplicationMap to true."
+
+
+class MapFactory(FakeSessionFactory):
+    """Assumes the billing role as usual and the map role as ``map_error`` allows."""
+
+    def __init__(self, acct: str, map_error: Exception | None = None, billing_error=None) -> None:
+        clients = healthy_clients(acct) | {"ec2": FakeClient(describe_vpcs={"Vpcs": []})}
+        super().__init__(clients)
+        self.map_error = map_error
+        self.billing_error = billing_error
+
+    def assume(self, role_arn: str, external_id: str, name: str) -> FakeSession:
+        self.calls.append((role_arn, external_id, name))
+        is_map = role_arn.endswith(f"/{aws.MAP_ROLE_NAME}")
+        error = self.map_error if is_map else self.billing_error
+        if error is not None:
+            raise error
+        return FakeSession(self.clients)
+
+    def map_calls(self) -> list[tuple[str, str, str]]:
+        return [c for c in self.calls if c[0].endswith(f"/{aws.MAP_ROLE_NAME}")]
+
+
+@pytest.fixture
+def factory():  # type: ignore[no-untyped-def]
+    from cloudoptics.connectors import service
+
+    def make(acct: str, **kw: Any) -> MapFactory:
+        made = MapFactory(acct, **kw)
+        service.set_session_factory(made)
+        return made
+
+    yield make
+    service.set_session_factory(None)
+
+
+async def connect(
+    client: AsyncClient, login, acct: str, **extra: Any
+) -> tuple[str, dict[str, str], dict[str, str], str]:
+    tenant, headers = await workspace(client, login)
+    params = link_params((await new_link(client, tenant, headers))["quickCreateUrl"])
+    r = await client.post("/v1/cfn/callback", json=callback_body(params, acct, **extra))
+    assert r.status_code == 200, r.text
+    return tenant, headers, params, r.json()["connectionId"]
+
+
+def stored(owner_sql, connection_id: str) -> tuple[str, Any, str]:  # type: ignore[no-untyped-def]
+    [row] = owner_sql(
+        "SELECT map_access, map_checked_at, status FROM cloud_connection WHERE id = %s",
+        connection_id,
+    )
+    return row
+
+
+async def actions(client: AsyncClient, tenant: str, headers: dict[str, str]) -> list[str]:
+    log = await client.get(f"/v1/tenants/{tenant}/audit-log", headers=headers)
+    return [e["action"] for e in log.json()["entries"]]
+
+
+async def checks(
+    client: AsyncClient, tenant: str, headers: dict[str, str], connection_id: str
+) -> dict[str, Any]:
+    r = await client.get(f"/v1/tenants/{tenant}/connections/{connection_id}", headers=headers)
+    return {c["id"]: c for c in r.json()["permissionChecks"]}
+
+
+# The callback --------------------------------------------------------------------------
+
+
+async def test_callback_with_map_flag_requests_map(
+    client: AsyncClient, login, quick_create, factory, owner_sql
+) -> None:
+    acct = account()
+    factory(acct, map_error=DENIED)  # the role is not reachable yet, so it stays requested
+    tenant, headers, _, conn = await connect(client, login, acct, mapEnabled=True)
+    access, checked_at, _ = stored(owner_sql, conn)
+    assert access == "requested"
+    assert checked_at is not None
+    assert "connection.map_requested" in await actions(client, tenant, headers)
+    shown = (await client.get(f"/v1/tenants/{tenant}/connections", headers=headers)).json()
+    assert shown[0]["mapAccess"] == "requested"
+
+
+async def test_callback_false_turns_map_off_and_audits(
+    client: AsyncClient, login, quick_create, factory, owner_sql
+) -> None:
+    acct = account()
+    factory(acct)
+    tenant, headers, params, conn = await connect(client, login, acct, mapEnabled=True)
+    assert stored(owner_sql, conn)[0] == "on"
+    r = await client.post(
+        "/v1/cfn/callback",
+        json=callback_body(params, acct, requestType="Update", mapEnabled=False),
+    )
+    assert r.status_code == 200, r.text
+    assert stored(owner_sql, conn)[0] == "off"
+    assert "connection.map_turned_off" in await actions(client, tenant, headers)
+
+
+async def test_callback_without_map_flag_leaves_map_access(
+    client: AsyncClient, login, quick_create, factory, owner_sql
+) -> None:
+    acct = account()
+    factory(acct)
+    tenant, headers, params, conn = await connect(client, login, acct, mapEnabled=True)
+    for state in ("on", "lost", "requested", "off"):
+        owner_sql("UPDATE cloud_connection SET map_access = %s WHERE id = %s", state, conn)
+        r = await client.post(
+            "/v1/cfn/callback", json=callback_body(params, acct, requestType="Update")
+        )
+        assert r.status_code == 200, r.text
+        # Validation after the callback may move requested to on; it never turns the others.
+        assert stored(owner_sql, conn)[0] == ("on" if state == "requested" else state)
+    assert "connection.map_turned_off" not in await actions(client, tenant, headers)
+
+
+async def test_callback_map_role_arn_is_not_trusted(
+    client: AsyncClient, login, quick_create, factory, owner_sql
+) -> None:
+    acct = account()
+    made = factory(acct)
+    evil = "arn:aws:iam::999999999999:role/SomethingElse"
+    _, _, _, conn = await connect(client, login, acct, mapEnabled=True, mapRoleArn=evil)
+    assert stored(owner_sql, conn)[0] == "on"
+    assert {c[0] for c in made.map_calls()} == {aws.map_role_arn(acct)}
+    assert all(c[0] != evil for c in made.calls)
+
+
+# Validation ----------------------------------------------------------------------------
+
+
+async def test_validation_turns_map_on_when_describe_vpcs_works(
+    client: AsyncClient, login, quick_create, factory, owner_sql
+) -> None:
+    acct = account()
+    made = factory(acct)
+    tenant, headers, params, conn = await connect(client, login, acct, mapEnabled=True)
+    access, checked_at, status = stored(owner_sql, conn)
+    assert (access, status) == ("on", "healthy")
+    assert checked_at is not None
+    assert (await checks(client, tenant, headers, conn))["map_role"]["status"] == "ok"
+    assert "connection.map_turned_on" in await actions(client, tenant, headers)
+    [(_, external_id, name)] = made.map_calls()
+    assert name == aws.session_name(uuid.UUID(tenant), "map")
+    assert external_id == params["param_ExternalId"]
+    jobs = owner_sql(
+        "SELECT task_name FROM procrastinate_jobs WHERE args->>'connection_id' = %s", conn
+    )
+    assert ("costmap:costmap.discover",) in jobs
+
+
+async def test_validation_keeps_requested_when_role_missing(
+    client: AsyncClient, login, quick_create, factory, owner_sql
+) -> None:
+    acct = account()
+    factory(acct, map_error=DENIED)
+    tenant, headers, _, conn = await connect(client, login, acct, mapEnabled=True)
+    access, _, status = stored(owner_sql, conn)
+    assert (access, status) == ("requested", "healthy")
+    check = (await checks(client, tenant, headers, conn))["map_role"]
+    assert check["status"] == "error"
+    assert check["label"] == "Read your architecture"
+    assert check["hint"] == FIX
+    assert "connection.map_turned_on" not in await actions(client, tenant, headers)
+
+
+async def test_validation_marks_lost_and_keeps_billing_health(
+    client: AsyncClient, login, quick_create, factory, owner_sql
+) -> None:
+    acct = account()
+    made = factory(acct)
+    tenant, headers, _, conn = await connect(client, login, acct, mapEnabled=True)
+    assert stored(owner_sql, conn)[0] == "on"
+    made.map_error = DENIED
+    r = await client.post(f"/v1/tenants/{tenant}/connections/{conn}/validate", headers=headers)
+    assert r.status_code in (200, 202), r.text
+    access, _, status = stored(owner_sql, conn)
+    assert (access, status) == ("lost", "healthy")
+    shown = (await client.get(f"/v1/tenants/{tenant}/connections/{conn}", headers=headers)).json()
+    assert shown["status"] == "healthy" and shown["mapAccess"] == "lost"
+    assert "connection.map_lost" in await actions(client, tenant, headers)
+
+
+async def test_validation_transient_error_leaves_map_access(
+    client: AsyncClient, login, quick_create, factory, owner_sql
+) -> None:
+    acct = account()
+    made = factory(acct)
+    tenant, headers, _, conn = await connect(client, login, acct, mapEnabled=True)
+    owner_sql("UPDATE cloud_connection SET map_checked_at = NULL WHERE id = %s", conn)
+    made.map_error = client_error("Throttling", "AssumeRole")
+    r = await client.post(f"/v1/tenants/{tenant}/connections/{conn}/validate", headers=headers)
+    assert r.status_code in (200, 202), r.text
+    access, checked_at, status = stored(owner_sql, conn)
+    assert (access, status) == ("on", "healthy")
+    assert checked_at is not None
+    check = (await checks(client, tenant, headers, conn))["map_role"]
+    assert check["status"] == "warning"  # "couldn't check", never "missing"
+    assert "connection.map_lost" not in await actions(client, tenant, headers)
+
+
+async def test_map_role_is_not_assumed_when_billing_failed_or_map_is_off(
+    client: AsyncClient, login, quick_create, factory, owner_sql
+) -> None:
+    acct = account()
+    made = factory(acct)
+    tenant, headers, _, conn = await connect(client, login, acct)  # no map flag: off
+    assert made.map_calls() == []
+    owner_sql("UPDATE cloud_connection SET map_access = 'requested' WHERE id = %s", conn)
+    made.billing_error = DENIED
+    await client.post(f"/v1/tenants/{tenant}/connections/{conn}/validate", headers=headers)
+    assert made.map_calls() == []
+    assert stored(owner_sql, conn)[0] == "requested"
+
+
+# The check itself ----------------------------------------------------------------------
+
+
+def _open(error: Exception | None = None, vpcs: Any = None):  # type: ignore[no-untyped-def]
+    def open_session() -> FakeSession:
+        if error is not None:
+            raise error
+        return FakeSession({"ec2": FakeClient(describe_vpcs=vpcs or {"Vpcs": []})})
+
+    return open_session
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "AccessDenied",
+        "AccessDeniedException",
+        "UnauthorizedOperation",
+        "NoSuchEntity",
+        "InvalidClientTokenId",
+    ],
+)
+def test_definite_denials_are_errors(code: str) -> None:
+    check = check_map_access(_open(client_error(code, "AssumeRole")))
+    assert (check.id, check.label, check.status) == ("map_role", "Read your architecture", "error")
+    assert check.hint == FIX
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        client_error("Throttling"),
+        client_error("InternalError"),
+        client_error("ServiceUnavailable"),
+        ConnectTimeoutError(endpoint_url="https://sts.amazonaws.com"),
+    ],
+)
+def test_transient_failures_are_warnings(error: Exception) -> None:
+    assert check_map_access(_open(error)).status == "warning"
+
+
+def test_describe_vpcs_denial_after_assume_is_an_error() -> None:
+    def open_session() -> FakeSession:
+        return FakeSession({"ec2": FakeClient(describe_vpcs=client_error("UnauthorizedOperation"))})
+
+    assert check_map_access(open_session).status == "error"
+
+
+def test_working_role_is_ok() -> None:
+    assert check_map_access(_open()).status == "ok"
+
+
+# Names and links -----------------------------------------------------------------------
+
+
+def test_map_role_arn() -> None:
+    assert aws.map_role_arn("123456789012") == (
+        "arn:aws:iam::123456789012:role/CloudopticsMapReader"
+    )
+
+
+def test_quick_create_url_carries_map_param() -> None:
+    args: dict[str, Any] = {
+        "external_id": "x" * 32,
+        "principal_arn": "arn:aws:iam::111111111111:role/broker",
+        "resource_template_url": "https://example.test/r.yaml",
+        "callback_url": "https://example.test/cb",
+        "connection_ref": f"i:{uuid.uuid4()}",
+        "tenant_id": uuid.uuid4(),
+    }
+    off = aws.access_quick_create_url("https://example.test/a.yaml", **args)
+    on = aws.access_quick_create_url("https://example.test/a.yaml", enable_map=True, **args)
+    assert "param_EnableApplicationMap" not in off
+    assert "param_EnableApplicationMap=true" in on

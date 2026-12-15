@@ -83,6 +83,9 @@ class Connection(ApiModel):
     # How the secret was obtained: ``oauth`` for a DigitalOcean sign-in (ADR-021), which the
     # Connections page offers to reconnect instead of replacing a token.
     credential_type: Literal["static", "oauth"] = "static"
+    # The application map (ADR-023): read-only here; the stack's callback and the role check
+    # set it, no request body does.
+    map_access: Literal["off", "requested", "on", "lost"] = "off"
 
 
 class ConnectionSetup(ApiModel):
