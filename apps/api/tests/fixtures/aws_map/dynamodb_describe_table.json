@@ -1,0 +1,92 @@
+{
+  "Table": {
+    "AttributeDefinitions": [
+      {
+        "AttributeName": "Artist",
+        "AttributeType": "S"
+      },
+      {
+        "AttributeName": "SongTitle",
+        "AttributeType": "S"
+      },
+      {
+        "AttributeName": "Genre",
+        "AttributeType": "S"
+      }
+    ],
+    "TableName": "Music",
+    "KeySchema": [
+      {
+        "AttributeName": "Artist",
+        "KeyType": "HASH"
+      },
+      {
+        "AttributeName": "SongTitle",
+        "KeyType": "RANGE"
+      }
+    ],
+    "TableStatus": "ACTIVE",
+    "ProvisionedThroughput": {
+      "NumberOfDecreasesToday": 0,
+      "ReadCapacityUnits": 5,
+      "WriteCapacityUnits": 5
+    },
+    "TableSizeBytes": 2048,
+    "ItemCount": 4,
+    "TableArn": "arn:aws:dynamodb:us-east-1:111122223333:table/Music",
+    "TableId": "a1b2c3d4-5678-90ab-cdef-EXAMPLE11111",
+    "BillingModeSummary": {
+      "BillingMode": "PROVISIONED"
+    },
+    "GlobalSecondaryIndexes": [
+      {
+        "IndexName": "GenreIndex",
+        "KeySchema": [
+          {
+            "AttributeName": "Genre",
+            "KeyType": "HASH"
+          }
+        ],
+        "Projection": {
+          "ProjectionType": "ALL"
+        },
+        "IndexStatus": "ACTIVE",
+        "ProvisionedThroughput": {
+          "ReadCapacityUnits": 5,
+          "WriteCapacityUnits": 5
+        },
+        "IndexSizeBytes": 512,
+        "ItemCount": 4,
+        "IndexArn": "arn:aws:dynamodb:us-east-1:111122223333:table/Music/index/GenreIndex"
+      }
+    ],
+    "LocalSecondaryIndexes": [
+      {
+        "IndexName": "TitleIndex",
+        "KeySchema": [
+          {
+            "AttributeName": "Artist",
+            "KeyType": "HASH"
+          },
+          {
+            "AttributeName": "Genre",
+            "KeyType": "RANGE"
+          }
+        ],
+        "Projection": {
+          "ProjectionType": "KEYS_ONLY"
+        },
+        "IndexSizeBytes": 256,
+        "ItemCount": 4,
+        "IndexArn": "arn:aws:dynamodb:us-east-1:111122223333:table/Music/index/TitleIndex"
+      }
+    ],
+    "StreamSpecification": {
+      "StreamEnabled": true,
+      "StreamViewType": "NEW_AND_OLD_IMAGES"
+    },
+    "LatestStreamLabel": "2026-12-15T10:00:00.000",
+    "LatestStreamArn": "arn:aws:dynamodb:us-east-1:111122223333:table/Music/stream/2026-12-15T10:00:00.000",
+    "DeletionProtectionEnabled": false
+  }
+}

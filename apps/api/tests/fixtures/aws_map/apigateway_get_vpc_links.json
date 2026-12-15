@@ -1,0 +1,16 @@
+{
+  "items": [
+    {
+      "id": "vl1234",
+      "name": "to-nlb",
+      "description": "private link",
+      "targetArns": [
+        "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/net/orders-nlb/0123456789abcdef"
+      ],
+      "status": "AVAILABLE",
+      "tags": {
+        "env": "prod"
+      }
+    }
+  ]
+}

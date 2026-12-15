@@ -1,0 +1,27 @@
+{
+  "DBSubnetGroups": [
+    {
+      "DBSubnetGroupName": "my-subnet-group",
+      "DBSubnetGroupDescription": "private subnets",
+      "VpcId": "vpc-0ee975135dEXAMPLE",
+      "SubnetGroupStatus": "Complete",
+      "Subnets": [
+        {
+          "SubnetIdentifier": "subnet-0aaa1111EXAMPLE",
+          "SubnetAvailabilityZone": {
+            "Name": "us-east-1a"
+          },
+          "SubnetStatus": "Active"
+        },
+        {
+          "SubnetIdentifier": "subnet-0bbb2222EXAMPLE",
+          "SubnetAvailabilityZone": {
+            "Name": "us-east-1b"
+          },
+          "SubnetStatus": "Active"
+        }
+      ],
+      "DBSubnetGroupArn": "arn:aws:rds:us-east-1:111122223333:subgrp:my-subnet-group"
+    }
+  ]
+}

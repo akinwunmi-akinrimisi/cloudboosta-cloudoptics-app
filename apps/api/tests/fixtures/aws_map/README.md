@@ -18,8 +18,17 @@ other service references named below; all read 15 Dec 2026.
 | `ecs_*` | ecs 2014-11-13 | Amazon ECS API Reference: `ListClusters`, `DescribeClusters`, `ListServices`, `DescribeServices` |
 | `eks_*` | eks 2017-11-01 | Amazon EKS API Reference: `ListClusters`, `DescribeCluster`, `ListNodegroups`, `DescribeNodegroup` |
 | `lambda_list_event_source_mappings.json` | lambda 2015-03-31 | AWS Lambda API Reference: `ListEventSourceMappings` |
+| `rds_describe_db_instances.json`, `rds_describe_db_clusters.json`, `rds_describe_db_subnet_groups.json` | rds 2014-10-31 | Amazon RDS API Reference: `DescribeDBInstances`, `DescribeDBClusters`, `DescribeDBSubnetGroups` (tags come in each item's `TagList`) |
+| `elasticache_describe_cache_clusters.json`, `elasticache_describe_replication_groups.json`, `elasticache_describe_serverless_caches.json`, `elasticache_describe_cache_subnet_groups.json` | elasticache 2015-02-02 | Amazon ElastiCache API Reference: `DescribeCacheClusters`, `DescribeReplicationGroups`, `DescribeServerlessCaches`, `DescribeCacheSubnetGroups` |
+| `dynamodb_list_tables.json`, `dynamodb_describe_table.json`, `dynamodb_describe_table_on_demand.json` | dynamodb 2012-08-10 | Amazon DynamoDB API Reference: `ListTables`, `DescribeTable` (the `Music` table follows the API Reference sample) |
+| `sqs_list_queues.json`, `sqs_get_queue_attributes.json`, `sqs_get_queue_attributes_plain.json` | sqs 2012-11-05 | Amazon SQS API Reference: `ListQueues`, `GetQueueAttributes` (`RedrivePolicy` is the documented JSON string with `deadLetterTargetArn` and `maxReceiveCount`) |
+| `sns_list_topics.json` | sns 2010-03-31 | Amazon SNS API Reference: `ListTopics` |
+| `apigateway_get_rest_apis.json`, `apigateway_get_vpc_links.json` | apigateway 2015-07-09 | Amazon API Gateway REST API Reference: `GET /restapis`, `GET /vpclinks` |
+| `apigatewayv2_get_apis.json` | apigatewayv2 2018-11-29 | Amazon API Gateway Version 2 API Reference: `GET /v2/apis` |
 
 Fields the collectors must drop (key pair name, instance profile, IP addresses, listener
-certificates, an HTTP header condition value, task definition, SSH key, node role, descriptions)
+certificates, an HTTP header condition value, task definition, SSH key, node role, descriptions,
+RDS master user name, database name, endpoint and secret ARN, cache endpoints, an API policy and
+CORS settings, extra queue attributes)
 are present on purpose, so the tests prove they do not reach `attrs`. Timestamp fields are left
 out; they are optional in every model and the collectors never read them.

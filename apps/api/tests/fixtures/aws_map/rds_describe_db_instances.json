@@ -1,0 +1,97 @@
+{
+  "DBInstances": [
+    {
+      "DBInstanceIdentifier": "mydbinstance",
+      "DBInstanceClass": "db.m6g.large",
+      "Engine": "mysql",
+      "DBInstanceStatus": "available",
+      "MasterUsername": "admin",
+      "DBName": "mydb",
+      "Endpoint": {
+        "Address": "mydbinstance.abcdefghijkl.us-east-1.rds.amazonaws.com",
+        "Port": 3306,
+        "HostedZoneId": "Z2R2ITUGPM61AM"
+      },
+      "AllocatedStorage": 100,
+      "BackupRetentionPeriod": 7,
+      "VpcSecurityGroups": [
+        {
+          "VpcSecurityGroupId": "sg-0123456789abcdef0",
+          "Status": "active"
+        },
+        {
+          "VpcSecurityGroupId": "sg-0fedcba9876543210",
+          "Status": "active"
+        }
+      ],
+      "DBParameterGroups": [
+        {
+          "DBParameterGroupName": "default.mysql8.0",
+          "ParameterApplyStatus": "in-sync"
+        }
+      ],
+      "AvailabilityZone": "us-east-1a",
+      "DBSubnetGroup": {
+        "DBSubnetGroupName": "my-subnet-group",
+        "DBSubnetGroupDescription": "private subnets",
+        "VpcId": "vpc-0ee975135dEXAMPLE",
+        "SubnetGroupStatus": "Complete",
+        "Subnets": [
+          {
+            "SubnetIdentifier": "subnet-0aaa1111EXAMPLE",
+            "SubnetAvailabilityZone": {
+              "Name": "us-east-1a"
+            },
+            "SubnetStatus": "Active"
+          }
+        ]
+      },
+      "MultiAZ": true,
+      "EngineVersion": "8.0.35",
+      "SecondaryAvailabilityZone": "us-east-1b",
+      "PubliclyAccessible": false,
+      "StorageType": "gp3",
+      "StorageEncrypted": true,
+      "KmsKeyId": "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+      "DBInstanceArn": "arn:aws:rds:us-east-1:111122223333:db:mydbinstance",
+      "MasterUserSecret": {
+        "SecretArn": "arn:aws:secretsmanager:us-east-1:111122223333:secret:rds!db-EXAMPLE",
+        "SecretStatus": "active"
+      },
+      "TagList": [
+        {
+          "Key": "Name",
+          "Value": "orders-db"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        }
+      ]
+    },
+    {
+      "DBInstanceIdentifier": "aurora-writer",
+      "DBInstanceClass": "db.r6g.large",
+      "Engine": "aurora-postgresql",
+      "DBInstanceStatus": "available",
+      "MasterUsername": "postgres",
+      "DBName": "appdb",
+      "Endpoint": {
+        "Address": "aurora-writer.abcdefghijkl.us-east-1.rds.amazonaws.com",
+        "Port": 5432
+      },
+      "VpcSecurityGroups": [
+        {
+          "VpcSecurityGroupId": "sg-0123456789abcdef0",
+          "Status": "active"
+        }
+      ],
+      "AvailabilityZone": "us-east-1b",
+      "MultiAZ": false,
+      "DBClusterIdentifier": "aurora-cluster",
+      "StorageType": "aurora",
+      "DBInstanceArn": "arn:aws:rds:us-east-1:111122223333:db:aurora-writer",
+      "TagList": []
+    }
+  ]
+}

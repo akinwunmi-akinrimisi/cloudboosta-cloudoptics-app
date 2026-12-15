@@ -1,0 +1,26 @@
+{
+  "Items": [
+    {
+      "ApiId": "h1t2t3p4ex",
+      "Name": "orders-http",
+      "ProtocolType": "HTTP",
+      "ApiEndpoint": "https://h1t2t3p4ex.execute-api.us-east-1.amazonaws.com",
+      "ApiKeySelectionExpression": "$request.header.x-api-key",
+      "RouteSelectionExpression": "$request.method $request.path",
+      "Tags": {
+        "Name": "orders-http"
+      },
+      "CorsConfiguration": {
+        "AllowOrigins": [
+          "https://example.com"
+        ]
+      }
+    },
+    {
+      "ApiId": "w5s6o7c8ke",
+      "Name": "chat-ws",
+      "ProtocolType": "WEBSOCKET",
+      "RouteSelectionExpression": "$request.body.action"
+    }
+  ]
+}
