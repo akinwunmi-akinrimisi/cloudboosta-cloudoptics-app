@@ -365,7 +365,7 @@ function GrantAccess({
             icon={Receipt}
             title="Turn on the billing export"
             hint={
-              <NewTab href={setup.links.billingExport} className="text-accent underline">
+              <NewTab href={setup.links.billingExport} className="text-link underline">
                 Billing export
               </NewTab>
             }

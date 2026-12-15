@@ -60,7 +60,7 @@ function RoleSection({ role, note }: { role: Role; note: string }) {
 
 /** Links to the public pages, opened in a new tab so the wizard stays put (docs/14 §6.3). */
 export function SiteLinks() {
-  const link = 'text-accent underline'
+  const link = 'text-link underline'
   return (
     <p className="foot">
       <a className={link} href={siteUrl(HOW_IT_WORKS_STACK)} target="_blank" rel="noreferrer">

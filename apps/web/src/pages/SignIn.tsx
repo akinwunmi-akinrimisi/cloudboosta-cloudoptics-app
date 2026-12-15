@@ -55,7 +55,7 @@ export function SignIn() {
             <div className="mt-6">
               <Alert tone="info">
                 Sign-in is being set up for this environment. Try the{' '}
-                <a className="font-medium text-accent underline" href={DEMO_URL}>
+                <a className="font-medium text-link underline" href={DEMO_URL}>
                   public demo
                 </a>{' '}
                 in the meantime.
@@ -116,14 +116,14 @@ export function SignIn() {
               {signUp ? (
                 <>
                   Have an account?{' '}
-                  <Link to="/sign-in" className="text-accent underline">
+                  <Link to="/sign-in" className="text-link underline">
                     Sign in
                   </Link>
                 </>
               ) : (
                 <>
                   New here?{' '}
-                  <Link to="/sign-in" search={{ intent: 'signup' }} className="text-accent underline">
+                  <Link to="/sign-in" search={{ intent: 'signup' }} className="text-link underline">
                     Create your account
                   </Link>
                 </>
@@ -132,7 +132,7 @@ export function SignIn() {
           )}
           {!pending && api.mode !== 'demo' && (
             <p className="mt-2 text-sm">
-              <a className="text-accent underline" href={DEMO_URL}>
+              <a className="text-link underline" href={DEMO_URL}>
                 Explore the sample workspace
               </a>
             </p>

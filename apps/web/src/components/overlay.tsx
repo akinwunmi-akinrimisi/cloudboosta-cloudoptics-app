@@ -108,7 +108,7 @@ export function Drawer({
   }
   return (
     <div className="fixed inset-0 z-40 md:hidden print:hidden">
-      <div className="absolute inset-0 bg-black/50" aria-hidden="true" onClick={onClose} />
+      <div className="absolute inset-0 bg-[var(--scrim)]" aria-hidden="true" onClick={onClose} />
       <div
         ref={panel}
         role="dialog"
@@ -116,7 +116,7 @@ export function Drawer({
         aria-labelledby={titleId}
         tabIndex={-1}
         onKeyDown={trap}
-        className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col overflow-y-auto bg-brand-navy text-white shadow-xl"
+        className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col overflow-y-auto bg-sidebar text-sidebar-strong shadow-xl"
       >
         <div className="flex h-14 items-center justify-between px-4">
           <span id={titleId} className="font-semibold">

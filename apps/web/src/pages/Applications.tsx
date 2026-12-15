@@ -265,7 +265,7 @@ function UpdateSteps({ url }: { url: string }) {
     <div className="mt-4 text-sm">
       <p>
         AWS opened in a new tab. If it did not,{' '}
-        <a className="text-accent underline" href={url} target="_blank" rel="noopener noreferrer">
+        <a className="text-link underline" href={url} target="_blank" rel="noopener noreferrer">
           open the stack in AWS
         </a>
         .

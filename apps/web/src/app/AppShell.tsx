@@ -10,10 +10,12 @@ import {
   Lightbulb,
   LogOut,
   Menu,
+  Moon,
   PiggyBank,
   Plug,
   Plus,
   Settings,
+  Sun,
 } from 'lucide-react'
 
 import { useEffect, useRef, useState } from 'react'
@@ -24,6 +26,7 @@ import { Drawer } from '../components/overlay'
 import { Alert, Button, Logo, cx } from '../components/ui'
 import { DeletionBanner } from '../pages/DataDeletion'
 import { SupportBanner } from '../pages/Staff'
+import { currentTheme, saveTheme, type ThemeChoice } from '../lib/theme'
 import { useApi, useCurrentTenantId, useMe } from './context'
 import { SIGNUP_URL } from './paths'
 import { useRouteFocus } from './routeFocus'
@@ -55,8 +58,8 @@ function MainNav({ onNavigate }: { onNavigate?: () => void }) {
           key={to}
           to={to}
           activeOptions={{ exact: to === '/settings' }}
-          className="flex min-h-10 items-center gap-3 rounded-sm px-3 py-2 text-sm text-sidebar-muted hover:text-white"
-          activeProps={{ className: 'bg-sidebar-active !text-white' }}
+          className="flex min-h-10 items-center gap-3 rounded-sm px-3 py-2 text-sm text-sidebar-muted hover:text-sidebar-strong"
+          activeProps={{ className: 'bg-sidebar-active !text-sidebar-strong' }}
           onClick={onNavigate}
         >
           <Icon size={18} aria-hidden="true" />
@@ -66,7 +69,7 @@ function MainNav({ onNavigate }: { onNavigate?: () => void }) {
       <Link
         to="/onboarding"
         search={{ new: true }}
-        className="mt-2 flex min-h-10 items-center gap-3 rounded-sm border-t border-white/15 px-3 py-2 text-sm text-sidebar-muted hover:text-white"
+        className="mt-2 flex min-h-10 items-center gap-3 rounded-sm border-t border-sidebar-line px-3 py-2 text-sm text-sidebar-muted hover:text-sidebar-strong"
         onClick={onNavigate}
       >
         <Plus size={18} aria-hidden="true" />
@@ -126,7 +129,7 @@ export function AppShell() {
       >
         Skip to main content
       </a>
-      <aside className="hidden bg-brand-navy text-white md:block md:min-h-screen print:hidden" inert={menuOpen}>
+      <aside className="hidden bg-sidebar text-sidebar-strong md:block md:min-h-screen print:hidden" inert={menuOpen}>
         <div className="flex h-14 items-center gap-2 px-4 font-semibold">
           <Logo size={26} /> Cloudoptics
         </div>
@@ -172,7 +175,7 @@ export function AppShell() {
               </Link>
             )}
             {api.mode === 'demo' && (
-              <span className="rounded-full bg-brand-yellow px-2 py-0.5 text-xs font-semibold text-brand-navy">
+              <span className="hidden shrink-0 rounded-full bg-brand-yellow sm:inline px-2 py-0.5 text-xs font-semibold text-brand-navy">
                 Demo
               </span>
             )}
@@ -186,7 +189,7 @@ export function AppShell() {
                   aria-pressed={me?.preferredCurrencyView === mode}
                   className={cx(
                     'min-h-7 px-2 text-xs font-medium sm:px-2.5',
-                    me?.preferredCurrencyView === mode ? 'bg-accent text-on-accent' : 'bg-surface-1 text-primary',
+                    me?.preferredCurrencyView === mode ? 'bg-btn text-on-btn' : 'bg-surface-1 text-primary',
                   )}
                   onClick={() => setView.mutate(mode)}
                 >
@@ -194,10 +197,11 @@ export function AppShell() {
                 </button>
               ))}
             </div>
+            <ThemeToggle />
             <button
               type="button"
               aria-label="Sign out"
-              className="inline-flex size-10 items-center justify-center rounded-sm text-secondary hover:bg-surface-2"
+              className="inline-flex size-9 items-center justify-center rounded-sm text-secondary hover:bg-surface-2 sm:size-10"
               onClick={signOut}
             >
               <LogOut size={18} aria-hidden="true" />
@@ -234,6 +238,35 @@ export function AppShell() {
         </main>
       </div>
     </div>
+  )
+}
+
+/** Light or dark: starts with the system setting, then remembers the choice. */
+function ThemeToggle() {
+  const [theme, setTheme] = useState<ThemeChoice>(currentTheme)
+  useEffect(() => {
+    // Until a choice is saved the page follows the system, so the button follows it too.
+    const query = window.matchMedia?.('(prefers-color-scheme: dark)')
+    const onChange = () => setTheme(currentTheme())
+    query?.addEventListener('change', onChange)
+    return () => query?.removeEventListener('change', onChange)
+  }, [])
+  const dark = theme === 'dark'
+  return (
+    <button
+      type="button"
+      aria-pressed={dark}
+      aria-label="Dark mode"
+      title={dark ? 'Switch to light' : 'Switch to dark'}
+      className="inline-flex size-9 items-center justify-center rounded-sm text-secondary hover:bg-surface-2 sm:size-10"
+      onClick={() => {
+        const next = dark ? 'light' : 'dark'
+        saveTheme(next)
+        setTheme(next)
+      }}
+    >
+      {dark ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
+    </button>
   )
 }
 

@@ -144,7 +144,7 @@ export function RoleCheck({
       {!guest && sent && !open && !sent.emailSent && sent.demoLink && (
         <p className="pl-7 text-secondary">
           Demo: nothing is emailed.{' '}
-          <a className="text-accent underline" href={sent.demoLink}>
+          <a className="text-link underline" href={sent.demoLink}>
             Open the link your admin gets
           </a>
         </p>
