@@ -81,8 +81,6 @@ ALTER TABLE map_snapshot FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON map_snapshot
   USING (tenant_id = app_current_tenant())
   WITH CHECK (tenant_id = app_current_tenant());
--- The scheduled poll lists snapshots across workspaces, then works in each tenant's scope.
-CREATE POLICY scheduler_read ON map_snapshot FOR SELECT USING (app_scheduler());
 GRANT SELECT, INSERT, UPDATE, DELETE ON map_snapshot TO {APP_ROLE};
 
 ALTER TABLE map_node ENABLE ROW LEVEL SECURITY;
