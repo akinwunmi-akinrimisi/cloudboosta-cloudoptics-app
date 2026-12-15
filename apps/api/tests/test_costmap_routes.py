@@ -101,6 +101,35 @@ async def test_enable_returns_update_url_for_admin(client: AsyncClient, login, o
     assert "connection.map_requested" in [e["action"] for e in log.json()["entries"]]
 
 
+async def test_enable_for_an_older_stack_opens_the_move_link(
+    client: AsyncClient, login, quick_create, owner_sql
+) -> None:
+    from test_access_connect import link_params
+
+    tenant, connection, headers = await connected(client, login, owner_sql)
+    # The access stack: its own update page. An older billing-only stack cannot take the map
+    # parameter, so it gets the move link: the access stack, created with the map on, for
+    # this same connection.
+    owner_sql(
+        "UPDATE cloud_connection SET stack_name = %s WHERE id = %s",
+        aws.ACCESS_STACK_NAME,
+        connection,
+    )
+    same = (await client.post(enable_path(tenant, connection), headers=headers)).json()
+    assert "stacks/update" in same["updateUrl"]
+    owner_sql(
+        "UPDATE cloud_connection SET stack_name = 'cloudoptics-billing' WHERE id = %s", connection
+    )
+    r = await client.post(enable_path(tenant, connection), headers=headers)
+    assert r.status_code == 200, r.text
+    url = r.json()["updateUrl"]
+    assert "stacks/create/review" in url and "stacks/update" not in url
+    params = link_params(url)
+    assert params["param_EnableApplicationMap"] == "true"
+    assert params["param_ConnectionRef"] == f"c:{connection}"
+    assert params["param_TenantId"] == tenant
+
+
 async def test_enable_forbidden_for_member(client: AsyncClient, login, owner_sql) -> None:
     tenant, connection, _ = await connected(client, login, owner_sql)
     for role in ("member", "viewer"):
@@ -268,7 +297,9 @@ async def test_coverage_lists_couldnt_see_lines(client: AsyncClient, login, owne
     lines = {line["item"]: line["detail"] for line in latest["couldntSee"]}
     assert set(latest["couldntSee"][0]) == {"item", "detail"}
     # Denied calls grouped by service; throttled and not-called ones are "couldn't check".
-    assert "EC2 (denied)" in lines and "Turn on the map role" in lines["EC2 (denied)"]
+    assert "EC2 (denied)" in lines and "Turn on" not in lines["EC2 (denied)"]
+    assert "denied them" in lines["EC2 (denied)"] and "organisation policy" in lines["EC2 (denied)"]
+    assert "StackSet" in lines["Accounts without the map role"]
     assert "rds" in " ".join(lines).lower() and "dynamodb" in " ".join(lines).lower()
     assert len([i for i in lines if i.startswith("EC2")]) == 1  # two denied actions, one line
     assert "S3" not in " ".join(i for i in lines if "denied" in i)  # ok calls say nothing
@@ -344,6 +375,14 @@ async def test_coverage_without_a_snapshot_and_for_other_connections(
         "lastRun": None,
     }
     owner_sql("UPDATE cloud_connection SET provider = 'gcp' WHERE id = %s", connection)
+    assert (await client.get(coverage_path(tenant), headers=headers)).json() == []
+
+
+async def test_coverage_leaves_out_disconnected_connections(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    tenant, connection, headers = await connected(client, login, owner_sql)
+    owner_sql("UPDATE cloud_connection SET status = 'disconnected' WHERE id = %s", connection)
     assert (await client.get(coverage_path(tenant), headers=headers)).json() == []
 
 

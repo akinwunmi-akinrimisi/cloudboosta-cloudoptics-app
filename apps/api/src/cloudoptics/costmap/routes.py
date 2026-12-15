@@ -22,7 +22,8 @@ from sqlalchemy import text
 
 from cloudoptics.audit import log as audit
 from cloudoptics.connectors import aws
-from cloudoptics.connectors.service import ConnectionNotFoundError, get_connection
+from cloudoptics.connectors.routes import access_link
+from cloudoptics.connectors.service import ConnectionNotFoundError, get_connection, read_external_id
 from cloudoptics.costmap.collectors.account import EXPLORER, OTHER_REGION_BUCKETS
 from cloudoptics.costmap.jobs import discover_after_commit
 from cloudoptics.identity.deps import AdminAccess, MemberAccess, Session, ViewerAccess
@@ -38,7 +39,8 @@ MAPPED = text(
 )
 AWS_CONNECTIONS = text(
     "SELECT id, map_access, map_checked_at FROM cloud_connection "
-    "WHERE tenant_id = :t AND provider = 'aws' ORDER BY created_at, id"
+    "WHERE tenant_id = :t AND provider = 'aws' AND status <> 'disconnected' "
+    "ORDER BY created_at, id"
 )
 # The newest good snapshot of each connection, else its newest finished one (a failed run
 # leaves the earlier map readable, S16). Running snapshots are not shown.
@@ -195,7 +197,10 @@ def _call_lines(calls: dict[str, Any]) -> list[CouldntSee]:
     lines = [
         CouldntSee(
             item=f"{_label(s)} (denied)",
-            detail="AWS refused these reads. Turn on the map role, then refresh.",
+            detail=(
+                "The map role allows these reads, but your account denied them (for example "
+                "an organisation policy). Allow them for the map role, then refresh."
+            ),
         )
         for s in sorted(denied)
     ]
@@ -227,7 +232,8 @@ def _account_lines(accounts: dict[str, Any]) -> list[CouldntSee]:
             CouldntSee(
                 item="Accounts without the map role",
                 detail=f"{_plural(n, 'account has', 'accounts have')} no map role yet. "
-                "Update the Cloudoptics stack in each one.",
+                "Add the map role there: update the Cloudoptics stack in that account, or for "
+                "an AWS Organization, update the StackSet from the management account.",
             )
         )
     if verdicts["error"]:
@@ -300,7 +306,20 @@ async def enable_map(
         target_id=str(connection_id),
         after={"parameter": "EnableApplicationMap", "value": "true"},
     )
-    url = aws.stack_update_url(get_settings().cfn_access_template_url, row.stack_name)
+    settings = get_settings()
+    url = None
+    if row.stack_name != aws.ACCESS_STACK_NAME:
+        # An older stack (the billing-only template) cannot take the map parameter: the move
+        # link creates the combined access stack, with the map on, for this same connection.
+        url = access_link(
+            settings,
+            external_id=await read_external_id(session, row, access.tenant_id),
+            connection_ref=f"c:{row.id}",
+            tenant_id=row.tenant_id,
+            enable_map=True,
+        )
+    if url is None:
+        url = aws.stack_update_url(settings.cfn_access_template_url, row.stack_name)
     return MapUpdate(update_url=url)
 
 
