@@ -5,8 +5,8 @@
       "Size": 80,
       "AvailabilityZone": "us-east-1a",
       "State": "in-use",
-      "VolumeType": "gp2",
-      "Iops": 240,
+      "VolumeType": "gp3",
+      "Iops": 3000,
       "Encrypted": true,
       "MultiAttachEnabled": false,
       "Attachments": [
@@ -18,7 +18,8 @@
           "DeleteOnTermination": false
         }
       ],
-      "Tags": []
+      "Tags": [],
+      "Throughput": 125
     }
   ]
 }

@@ -2,7 +2,7 @@
   "TargetHealthDescriptions": [
     {
       "Target": {
-        "Id": "i-1234567890abcdef0",
+        "Id": "10.0.1.146",
         "Port": 80
       },
       "HealthCheckPort": "80",

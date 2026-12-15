@@ -96,18 +96,36 @@ def _conditions(conditions: Sequence[dict[str, Any]] | None) -> list[dict[str, A
     return out
 
 
+def _skipped(out: Collected, parents: Sequence[str], children: Sequence[str]) -> None:
+    """Mark child calls that never ran because a parent call failed.
+
+    A parent that succeeded with nothing to follow up on is a real "none" and adds nothing.
+    """
+    if any(out.calls.get(p, "ok") != "ok" for p in parents):
+        for child in children:
+            if child not in out.calls:
+                out.record(child, "not_called")
+
+
 def _elb(elb: Any, out: Collected, account_id: str, region: str) -> None:
+    lb_call = "elasticloadbalancing:DescribeLoadBalancers"
+    listener_call = "elasticloadbalancing:DescribeListeners"
+    rule_call = "elasticloadbalancing:DescribeRules"
+    tg_call = "elasticloadbalancing:DescribeTargetGroups"
+    health_call = "elasticloadbalancing:DescribeTargetHealth"
+    tags_call = "elasticloadbalancing:DescribeTags"
+    # Load balancers and target groups wait for their tags, so each record is built once with
+    # them (a record is frozen).
+    pending: list[tuple[str, str, dict[str, Any], dict[str, Any]]] = []
     lbs = paged(
         out,
-        "elasticloadbalancing:DescribeLoadBalancers",
+        lb_call,
         elb.describe_load_balancers,
         "LoadBalancers",
         "Marker",
         "NextMarker",
         PageSize=ELB_PAGE_SIZE,
     )
-    tag_arns: list[str] = []
-    by_arn: dict[str, MapNodeRecord] = {}
     for lb in lbs:
         arn = lb["LoadBalancerArn"]
         kind = {"application": "alb", "network": "nlb"}.get(lb.get("Type", ""), "other")
@@ -117,22 +135,12 @@ def _elb(elb: Any, out: Collected, account_id: str, region: str) -> None:
         attrs["AvailabilityZones"] = [
             keep(z, ("ZoneName", "SubnetId")) for z in lb.get("AvailabilityZones", [])
         ]
-        rec = _record(
-            account_id,
-            region,
-            kind,
-            arn,
-            attrs,
-            arn=arn,
-            name=lb.get("LoadBalancerName"),
-            vpc_id=lb.get("VpcId"),
+        pending.append(
+            (kind, arn, attrs, {"name": lb.get("LoadBalancerName"), "vpc_id": lb.get("VpcId")})
         )
-        out.nodes.append(rec)
-        by_arn[arn] = rec
-        tag_arns.append(arn)
         for lis in paged(
             out,
-            "elasticloadbalancing:DescribeListeners",
+            listener_call,
             elb.describe_listeners,
             "Listeners",
             "Marker",
@@ -155,7 +163,7 @@ def _elb(elb: Any, out: Collected, account_id: str, region: str) -> None:
             )
             for rule in paged(
                 out,
-                "elasticloadbalancing:DescribeRules",
+                rule_call,
                 elb.describe_rules,
                 "Rules",
                 "Marker",
@@ -178,10 +186,12 @@ def _elb(elb: Any, out: Collected, account_id: str, region: str) -> None:
                         vpc_id=lb.get("VpcId"),
                     )
                 )
+    _skipped(out, [lb_call], [listener_call, rule_call])
+    _skipped(out, [listener_call], [rule_call])
 
     for tg in paged(
         out,
-        "elasticloadbalancing:DescribeTargetGroups",
+        tg_call,
         elb.describe_target_groups,
         "TargetGroups",
         "Marker",
@@ -190,12 +200,7 @@ def _elb(elb: Any, out: Collected, account_id: str, region: str) -> None:
     ):
         arn = tg["TargetGroupArn"]
         attrs = keep(tg, ("TargetType", "Protocol", "Port", "LoadBalancerArns"))
-        health = single(
-            out,
-            "elasticloadbalancing:DescribeTargetHealth",
-            elb.describe_target_health,
-            TargetGroupArn=arn,
-        )
+        health = single(out, health_call, elb.describe_target_health, TargetGroupArn=arn)
         if health is not None:
             attrs["Targets"] = [
                 {
@@ -208,29 +213,28 @@ def _elb(elb: Any, out: Collected, account_id: str, region: str) -> None:
                 }
                 for d in health.get("TargetHealthDescriptions", [])
             ]
-        rec = _record(
-            account_id,
-            region,
-            "target_group",
-            arn,
-            attrs,
-            arn=arn,
-            name=tg.get("TargetGroupName"),
-            vpc_id=tg.get("VpcId"),
+        pending.append(
+            (
+                "target_group",
+                arn,
+                attrs,
+                {"name": tg.get("TargetGroupName"), "vpc_id": tg.get("VpcId")},
+            )
         )
-        out.nodes.append(rec)
-        by_arn[arn] = rec
-        tag_arns.append(arn)
+    _skipped(out, [tg_call], [health_call])
 
     # Tags last, so a denied DescribeTags leaves every node in place without tags.
-    for batch in _chunks(tag_arns, ELB_TAG_BATCH):
-        resp = single(
-            out, "elasticloadbalancing:DescribeTags", elb.describe_tags, ResourceArns=list(batch)
-        )
+    tags: dict[str, dict[str, str]] = {}
+    arns = [arn for _, arn, _, _ in pending]
+    for batch in _chunks(arns, ELB_TAG_BATCH):
+        resp = single(out, tags_call, elb.describe_tags, ResourceArns=list(batch))
         for desc in (resp or {}).get("TagDescriptions", []):
-            node = by_arn.get(desc.get("ResourceArn", ""))
-            if node is not None:
-                node.tags.update(tags_of(desc.get("Tags")))
+            tags[desc.get("ResourceArn", "")] = tags_of(desc.get("Tags"))
+    _skipped(out, [lb_call, tg_call], [tags_call])
+    for kind, arn, attrs, extra in pending:
+        out.nodes.append(
+            _record(account_id, region, kind, arn, attrs, arn=arn, tags=tags.get(arn, {}), **extra)
+        )
 
 
 def _ecs(ecs: Any, out: Collected, account_id: str, region: str) -> None:
@@ -249,6 +253,12 @@ def _ecs(ecs: Any, out: Collected, account_id: str, region: str) -> None:
         active += [
             c["clusterArn"] for c in (resp or {}).get("clusters", []) if c.get("status") == "ACTIVE"
         ]
+    _skipped(out, ["ecs:ListClusters"], ["ecs:DescribeClusters"])
+    _skipped(
+        out,
+        ["ecs:ListClusters", "ecs:DescribeClusters"],
+        ["ecs:ListServices", "ecs:DescribeServices"],
+    )
     for cluster in active:
         service_arns = paged(
             out,
@@ -296,6 +306,7 @@ def _ecs(ecs: Any, out: Collected, account_id: str, region: str) -> None:
                         tags=tags_of(s.get("tags"), "key", "value"),
                     )
                 )
+    _skipped(out, ["ecs:ListServices"], ["ecs:DescribeServices"])
 
 
 def _eks(eks: Any, out: Collected, account_id: str, region: str) -> None:
@@ -365,6 +376,12 @@ def _eks(eks: Any, out: Collected, account_id: str, region: str) -> None:
                     tags=dict(ng.get("tags") or {}),
                 )
             )
+    _skipped(
+        out,
+        ["eks:ListClusters"],
+        ["eks:DescribeCluster", "eks:ListNodegroups", "eks:DescribeNodegroup"],
+    )
+    _skipped(out, ["eks:ListNodegroups"], ["eks:DescribeNodegroup"])
 
 
 def _lambda(client: Any, out: Collected, account_id: str, region: str) -> None:

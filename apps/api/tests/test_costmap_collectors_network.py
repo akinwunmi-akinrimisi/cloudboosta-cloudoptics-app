@@ -94,14 +94,52 @@ def test_subnets_vpcs_and_route_tables_become_nodes() -> None:
     assert subnet.attrs["MapPublicIpOnLaunch"] is True
     private = one(out, "rtb-0private00000001")
     assert private.vpc_id == vpc.native_id
-    assert private.attrs["routes"][1] == {
+    assert private.attrs["Routes"][1] == {
         "DestinationCidrBlock": "0.0.0.0/0",
         "NatGatewayId": "nat-05a4fd8a2a3e2574d",
+        "State": "active",
     }
-    assert private.attrs["associations"] == [{"SubnetId": "subnet-0bbb2222EXAMPLE", "Main": False}]
+    assert private.attrs["Associations"] == [
+        {
+            "SubnetId": "subnet-0bbb2222EXAMPLE",
+            "Main": False,
+            "AssociationState": {"State": "associated"},
+        }
+    ]
     main = one(out, "rtb-1122334455667788a")
-    assert main.attrs["routes"][1]["GatewayId"] == "igw-012345678901abcdef"
-    assert main.attrs["associations"] == [{"Main": True}]
+    assert main.attrs["Routes"][1]["GatewayId"] == "igw-012345678901abcdef"
+    assert main.attrs["Associations"] == [
+        {"Main": True, "AssociationState": {"State": "associated"}},
+        {
+            "GatewayId": "igw-012345678901abcdef",
+            "Main": False,
+            "AssociationState": {"State": "associated"},
+        },
+    ]
+    assert main.attrs["Routes"][2:] == [
+        {
+            "DestinationCidrBlock": "192.168.0.0/16",
+            "VpcPeeringConnectionId": "pcx-111aaa22",
+            "State": "blackhole",
+        },
+        {
+            "DestinationCidrBlock": "172.16.0.0/16",
+            "LocalGatewayId": "lgw-0123456789abcdef0",
+            "State": "active",
+        },
+        {
+            "DestinationCidrBlock": "172.17.0.0/16",
+            "CarrierGatewayId": "cagw-0123456789abcdef0",
+            "State": "active",
+        },
+        {
+            "DestinationCidrBlock": "172.18.0.0/16",
+            "CoreNetworkArn": (
+                "arn:aws:networkmanager::111122223333:core-network/core-network-0123456789abcdef0"
+            ),
+            "State": "active",
+        },
+    ]
     nat = one(out, "nat-05a4fd8a2a3e2574d")
     assert nat.subnet_id == "subnet-0aaa1111EXAMPLE" and nat.attrs["AllocationIds"] == [
         "eipalloc-8f409cb1"
@@ -115,7 +153,7 @@ def test_subnets_vpcs_and_route_tables_become_nodes() -> None:
 
 def test_security_group_keeps_rules_without_descriptions() -> None:
     sg = one(run_network(), "sg-e4076980")
-    assert sg.attrs["rules"] == [
+    assert sg.attrs["Rules"] == [
         {
             "IsEgress": False,
             "IpProtocol": "tcp",
@@ -245,6 +283,7 @@ def test_paged_records_botocore_errors_and_keeps_partial_results() -> None:
         ("UnrecognizedClientException", "not_available"),
         ("AuthFailure", "not_available"),
         ("InvalidAction", "not_available"),
+        ("UnsupportedOperation", "not_available"),
         ("InternalError", "error"),
         ("ValidationError", "error"),
     ],
@@ -406,10 +445,10 @@ def test_target_health_targets_kept() -> None:
     tg = one(run_compute(), TG)
     assert tg.kind == "target_group" and tg.tags == {"project": "shop"}
     assert tg.attrs["Targets"] == [
-        {"Id": "i-1234567890abcdef0", "Port": 80, "State": "healthy"},
+        {"Id": "10.0.1.146", "Port": 80, "State": "healthy"},
         {"Id": "10.0.2.77", "Port": 80, "AvailabilityZone": "all", "State": "unhealthy"},
     ]
-    assert tg.attrs["TargetType"] == "instance" and tg.attrs["LoadBalancerArns"] == [LB]
+    assert tg.attrs["TargetType"] == "ip" and tg.attrs["LoadBalancerArns"] == [LB]
     assert "Description" not in str(tg.attrs)
 
 
@@ -515,3 +554,270 @@ def test_failures_log_only_action_and_code(caplog: pytest.LogCaptureFixture) -> 
         )
     assert "ec2:DescribeVpcs: denied (AccessDenied)" in caplog.text
     assert "111122223333" not in caplog.text and "not authorized" not in caplog.text
+
+
+# ---- exact attrs per kind ---------------------------------------------------------------------
+
+EXPECTED_ATTRS: dict[str, set[str]] = {
+    "az": {"ZoneId", "State", "ZoneType"},
+    "vpc": {"CidrBlock", "IsDefault", "State"},
+    "subnet": {"CidrBlock", "MapPublicIpOnLaunch", "State", "AvailabilityZoneId"},
+    "route_table": {"Routes", "Associations"},
+    "igw": {"VpcIds"},
+    "eigw": {"VpcIds"},
+    "nat_gateway": {"State", "ConnectivityType", "AllocationIds"},
+    "vpce_gateway": {
+        "ServiceName",
+        "VpcEndpointType",
+        "State",
+        "SubnetIds",
+        "RouteTableIds",
+        "SecurityGroupIds",
+    },
+    "vpce_interface": {
+        "ServiceName",
+        "VpcEndpointType",
+        "State",
+        "SubnetIds",
+        "RouteTableIds",
+        "SecurityGroupIds",
+    },
+    "vpc_peering": {"Status", "RequesterVpc", "AccepterVpc"},
+    "tgw_attachment": {"TransitGatewayId", "ResourceType", "ResourceId", "State"},
+    "security_group": {"GroupName", "Rules"},
+    "eni": {
+        "InterfaceType",
+        "RequesterManaged",
+        "Attachment",
+        "SubnetId",
+        "VpcId",
+        "PrivateIpAddress",
+        "Groups",
+    },
+    "ec2_instance": {
+        "InstanceType",
+        "Architecture",
+        "State",
+        "SubnetId",
+        "VpcId",
+        "SecurityGroupIds",
+    },
+    "ebs_volume": {"VolumeType", "Size", "Iops", "Throughput", "State", "InstanceIds"},
+    "elastic_ip": {"Domain", "InstanceId", "NetworkInterfaceId"},
+    "alb": {"Scheme", "Type", "SecurityGroups", "State", "AvailabilityZones"},
+    "listener": {"LoadBalancerArn", "Port", "Protocol", "Actions"},
+    "listener_rule": {"Priority", "IsDefault", "ListenerArn", "Conditions", "Actions"},
+    "target_group": {"TargetType", "Protocol", "Port", "LoadBalancerArns", "Targets"},
+    "ecs_service": {
+        "launchType",
+        "desiredCount",
+        "status",
+        "schedulingStrategy",
+        "clusterArn",
+        "loadBalancers",
+        "networkConfiguration",
+    },
+    "eks_cluster": {"version", "status", "resourcesVpcConfig"},
+    "eks_nodegroup": {
+        "instanceTypes",
+        "subnets",
+        "amiType",
+        "capacityType",
+        "status",
+        "clusterName",
+        "scalingConfig",
+    },
+    "event_source_mapping": {"EventSourceArn", "FunctionArn", "State"},
+}
+
+
+def test_every_emitted_kind_keeps_exactly_its_allow_listed_attrs() -> None:
+    nodes = run_network().nodes + run_compute().nodes
+    seen: dict[str, set[str]] = {}
+    for n in nodes:
+        seen.setdefault(n.kind, set()).update(n.attrs)
+        # a record never carries a key outside its allow-list...
+        assert set(n.attrs) <= EXPECTED_ATTRS[n.kind], (n.kind, n.native_id)
+    # ...and across the fixtures every allowed key is seen (an ENI without an owner has no
+    # Attachment, so the check is on the union per kind).
+    assert seen == EXPECTED_ATTRS
+
+
+def test_route_keys_are_destination_target_and_state_only() -> None:
+    out = run_network()
+    keys = {k for rt in by_kind(out, "route_table") for r in rt.attrs["Routes"] for k in r}
+    assert keys == {
+        "DestinationCidrBlock",
+        "GatewayId",
+        "NatGatewayId",
+        "VpcPeeringConnectionId",
+        "LocalGatewayId",
+        "CarrierGatewayId",
+        "CoreNetworkArn",
+        "State",
+    }
+    assert "Origin" not in keys
+
+
+# ---- coverage of calls skipped because their parent failed ------------------------------------
+
+
+def _coverage(out: Collected, prefix: str) -> dict[str, str]:
+    return {k: v for k, v in out.calls.items() if k.startswith(prefix)}
+
+
+def _run_ecs(setup: Any) -> Collected:
+    ecs, stubber = stubbed("ecs")
+    setup(stubber)
+    with stubber:
+        return compute.collect({"ecs": ecs}, account_id=ACCOUNT, region=REGION)
+
+
+def _denied(stubber: Stubber, method: str, params: dict[str, Any]) -> None:
+    stubber.add_client_error(
+        method, "AccessDeniedException", http_status_code=403, expected_params=params
+    )
+
+
+def test_ecs_children_not_called_when_list_clusters_fails() -> None:
+    out = _run_ecs(lambda s: _denied(s, "list_clusters", {"maxResults": 100}))
+    assert _coverage(out, "ecs:") == {
+        "ecs:ListClusters": "denied",
+        "ecs:DescribeClusters": "not_called",
+        "ecs:ListServices": "not_called",
+        "ecs:DescribeServices": "not_called",
+    }
+
+
+def test_ecs_children_not_called_when_describe_clusters_fails() -> None:
+    def setup(s: Stubber) -> None:
+        s.add_response("list_clusters", load("ecs_list_clusters"), {"maxResults": 100})
+        _denied(s, "describe_clusters", {"clusters": [CLUSTER]})
+
+    assert _coverage(_run_ecs(setup), "ecs:") == {
+        "ecs:ListClusters": "ok",
+        "ecs:DescribeClusters": "denied",
+        "ecs:ListServices": "not_called",
+        "ecs:DescribeServices": "not_called",
+    }
+
+
+def test_ecs_describe_services_not_called_when_list_services_fails() -> None:
+    def setup(s: Stubber) -> None:
+        s.add_response("list_clusters", load("ecs_list_clusters"), {"maxResults": 100})
+        s.add_response("describe_clusters", load("ecs_describe_clusters"), {"clusters": [CLUSTER]})
+        _denied(s, "list_services", {"cluster": CLUSTER, "maxResults": 100})
+
+    cov = _coverage(_run_ecs(setup), "ecs:")
+    assert cov["ecs:ListServices"] == "denied" and cov["ecs:DescribeServices"] == "not_called"
+
+
+def test_ecs_with_no_clusters_records_nothing_extra() -> None:
+    def setup(s: Stubber) -> None:
+        s.add_response("list_clusters", {"clusterArns": []}, {"maxResults": 100})
+
+    assert _coverage(_run_ecs(setup), "ecs:") == {"ecs:ListClusters": "ok"}
+
+
+def _run_eks(setup: Any) -> Collected:
+    eks, stubber = stubbed("eks")
+    setup(stubber)
+    with stubber:
+        return compute.collect({"eks": eks}, account_id=ACCOUNT, region=REGION)
+
+
+def test_eks_children_not_called_when_list_clusters_fails() -> None:
+    out = _run_eks(lambda s: _denied(s, "list_clusters", {"maxResults": 100}))
+    assert _coverage(out, "eks:") == {
+        "eks:ListClusters": "denied",
+        "eks:DescribeCluster": "not_called",
+        "eks:ListNodegroups": "not_called",
+        "eks:DescribeNodegroup": "not_called",
+    }
+
+
+def test_eks_describe_nodegroup_not_called_when_list_nodegroups_fails() -> None:
+    def setup(s: Stubber) -> None:
+        s.add_response("list_clusters", load("eks_list_clusters"), {"maxResults": 100})
+        s.add_response("describe_cluster", load("eks_describe_cluster"), {"name": "prod"})
+        _denied(s, "list_nodegroups", {"clusterName": "prod", "maxResults": 100})
+
+    cov = _coverage(_run_eks(setup), "eks:")
+    assert cov["eks:ListNodegroups"] == "denied" and cov["eks:DescribeNodegroup"] == "not_called"
+    assert cov["eks:DescribeCluster"] == "ok"
+
+
+def test_eks_with_no_clusters_records_nothing_extra() -> None:
+    def setup(s: Stubber) -> None:
+        s.add_response("list_clusters", {"clusters": []}, {"maxResults": 100})
+
+    assert _coverage(_run_eks(setup), "eks:") == {"eks:ListClusters": "ok"}
+
+
+def _run_elb(setup: Any) -> Collected:
+    elb, stubber = stubbed("elbv2")
+    setup(stubber)
+    with stubber:
+        return compute.collect({"elbv2": elb}, account_id=ACCOUNT, region=REGION)
+
+
+ELB = "elasticloadbalancing:"
+PAGE = {"PageSize": 400}
+
+
+def test_elb_children_not_called_when_describe_load_balancers_fails() -> None:
+    def setup(s: Stubber) -> None:
+        _denied(s, "describe_load_balancers", PAGE)
+        s.add_response("describe_target_groups", {"TargetGroups": []}, PAGE)
+
+    cov = _coverage(_run_elb(setup), ELB)
+    assert cov == {
+        ELB + "DescribeLoadBalancers": "denied",
+        ELB + "DescribeListeners": "not_called",
+        ELB + "DescribeRules": "not_called",
+        ELB + "DescribeTargetGroups": "ok",
+        ELB + "DescribeTags": "not_called",
+    }
+
+
+def test_elb_target_health_not_called_when_describe_target_groups_fails() -> None:
+    def setup(s: Stubber) -> None:
+        s.add_response("describe_load_balancers", {"LoadBalancers": []}, PAGE)
+        _denied(s, "describe_target_groups", PAGE)
+
+    cov = _coverage(_run_elb(setup), ELB)
+    assert cov[ELB + "DescribeTargetGroups"] == "denied"
+    assert cov[ELB + "DescribeTargetHealth"] == "not_called"
+    assert cov[ELB + "DescribeTags"] == "not_called"
+
+
+def test_elb_rules_not_called_when_describe_listeners_fails() -> None:
+    def setup(s: Stubber) -> None:
+        s.add_response("describe_load_balancers", load("elbv2_describe_load_balancers"), PAGE)
+        _denied(s, "describe_listeners", {"LoadBalancerArn": LB, **PAGE})
+        s.add_response("describe_target_groups", {"TargetGroups": []}, PAGE)
+        s.add_response("describe_tags", {"TagDescriptions": []}, {"ResourceArns": [LB]})
+
+    cov = _coverage(_run_elb(setup), ELB)
+    assert cov[ELB + "DescribeListeners"] == "denied" and cov[ELB + "DescribeRules"] == "not_called"
+
+
+def test_elb_with_nothing_to_describe_records_nothing_extra() -> None:
+    def setup(s: Stubber) -> None:
+        s.add_response("describe_load_balancers", {"LoadBalancers": []}, PAGE)
+        s.add_response("describe_target_groups", {"TargetGroups": []}, PAGE)
+
+    assert _coverage(_run_elb(setup), ELB) == {
+        ELB + "DescribeLoadBalancers": "ok",
+        ELB + "DescribeTargetGroups": "ok",
+    }
+
+
+def test_allow_list_hook_does_not_rely_on_assert_statements() -> None:
+    import ast
+    import inspect
+
+    import costmap_stub
+
+    tree = ast.parse(inspect.getsource(costmap_stub))
+    assert [n for n in ast.walk(tree) if isinstance(n, ast.Assert)] == []

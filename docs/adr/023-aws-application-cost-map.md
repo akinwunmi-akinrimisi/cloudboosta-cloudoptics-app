@@ -52,13 +52,13 @@ Every EC2 call passes `MaxResults` so it uses the larger token bucket. Throttlin
 
 | Service | Calls | What we keep |
 |---|---|---|
-| EC2 / VPC | `DescribeVpcs`, `DescribeSubnets`, `DescribeRouteTables`, `DescribeInternetGateways`, `DescribeEgressOnlyInternetGateways`, `DescribeNatGateways`, `DescribeVpcEndpoints`, `DescribeVpcPeeringConnections`, `DescribeTransitGatewayAttachments`, `DescribeSecurityGroups`, `DescribeSecurityGroupRules`, `DescribeNetworkInterfaces`, `DescribeInstances`, `DescribeVolumes`, `DescribeAddresses`, `DescribeAvailabilityZones`, `DescribeRegions` | Ids, CIDRs, AZ, state, type, architecture, tags, SG ids, ENI `interfaceType`, `requesterManaged`, `attachment`, `subnetId` |
+| EC2 / VPC | `DescribeVpcs`, `DescribeSubnets`, `DescribeRouteTables`, `DescribeInternetGateways`, `DescribeEgressOnlyInternetGateways`, `DescribeNatGateways`, `DescribeVpcEndpoints`, `DescribeVpcPeeringConnections`, `DescribeTransitGatewayAttachments`, `DescribeSecurityGroups`, `DescribeSecurityGroupRules`, `DescribeNetworkInterfaces`, `DescribeInstances`, `DescribeVolumes`, `DescribeAddresses`, `DescribeAvailabilityZones`, `DescribeRegions` | Ids, CIDRs, AZ, state, type, architecture, tags, SG ids, ENI `interfaceType`, `requesterManaged`, `attachment`, `subnetId`, ENI `privateIpAddress`; VPC `isDefault`; subnet `mapPublicIpOnLaunch`; security group name; EBS size, IOPS and throughput; VPC endpoint service name; route state (active or blackhole) and gateway associations |
 | ELBv2 | `DescribeLoadBalancers`, `DescribeListeners`, `DescribeRules`, `DescribeTargetGroups`, `DescribeTargetHealth`, `DescribeTags` | Scheme, type, AZs and subnets, SGs, listener ports, rule conditions (host and path) and actions, targets |
 | RDS | `DescribeDBInstances`, `DescribeDBClusters`, `DescribeDBSubnetGroups`, `ListTagsForResource` | Class, engine, `MultiAZ`, AZ, subnet group, SGs, storage type (master user name is dropped) |
 | ElastiCache | `DescribeCacheClusters`, `DescribeReplicationGroups`, `DescribeCacheSubnetGroups`, `DescribeServerlessCaches`, `ListTagsForResource` | Node type, engine, AZs, subnet group, SGs |
-| ECS | `ListClusters`, `DescribeClusters`, `ListServices`, `DescribeServices` | Launch type, desired count, `loadBalancers`, `networkConfiguration` (subnets, SGs) |
-| EKS | `ListClusters`, `DescribeCluster`, `ListNodegroups`, `DescribeNodegroup` | VPC config, node group instance types and subnets |
-| Lambda | `ListEventSourceMappings` only (event source ARN to function ARN). Functions themselves come from the bill, tags and Resource Explorer; see §2.3. | Function ARN, event source ARN |
+| ECS | `ListClusters`, `DescribeClusters`, `ListServices`, `DescribeServices` | Launch type, desired count, status, scheduling strategy, `loadBalancers`, `networkConfiguration` (subnets, SGs) |
+| EKS | `ListClusters`, `DescribeCluster`, `ListNodegroups`, `DescribeNodegroup` | VPC config, cluster version, node group instance types, subnets, AMI type, capacity type and scaling configuration |
+| Lambda | `ListEventSourceMappings` only (event source ARN to function ARN). Functions themselves come from the bill, tags and Resource Explorer; see §2.3. | Function ARN, event source ARN, mapping state |
 | API Gateway | `apigateway:GET` limited to the list paths for REST APIs, HTTP APIs and VPC links (§2) | Ids, names, endpoint type |
 | S3 | `ListBuckets` (`s3:ListAllMyBuckets`), which returns `BucketRegion`, plus `GetBucketTagging` | Name, Region, tags |
 | DynamoDB | `ListTables`, `DescribeTable` | Billing mode, size, indexes, stream ARN |
@@ -819,6 +819,7 @@ Built from `map_snapshot.coverage` and the cost join, on every map and report:
   - the connection carries `map_access` (`off`, `requested`, `on`, `lost`) and `map_checked_at`, instead of a `capabilities.map` flag;
   - `map_snapshot` gains `node_count`;
   - S1 stores raw configuration nodes (`route_table`, `security_group`, `eni`, `listener`, `listener_rule`, `event_source_mapping`, subnet groups, `cfn_stack`, `aws_application`, `elastic_ip`, `eigw`, `vpc_peering`, `tgw_attachment`, plus `vpc`, `az`, `subnet`) that S2 turns into edges and groups.
+  - S1 Task 4: attrs extended with non-sensitive configuration fields needed by S5b (listed in §1), 15 Dec 2026.
 - Implementation plan for S1: `docs/superpowers/plans/2026-12-15-costmap-s1-aws.md`.
 
 ## Open questions for the founder (as raised)

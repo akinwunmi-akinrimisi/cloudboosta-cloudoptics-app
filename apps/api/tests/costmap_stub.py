@@ -37,9 +37,12 @@ def stubbed(service: str, region: str = "us-east-1") -> tuple[Any, Stubber]:
     )
 
     def guard(model: Any, **_: Any) -> None:
+        # Explicit raises, not assert statements: python -O must not switch the guard off.
         action = OPERATION_ACTION.get((service, model.name))
-        assert action is not None, f"{service}:{model.name} is not a map operation"
-        assert action in MAP_ACTIONS, f"{action} is not in MAP_ACTIONS"
+        if action is None:
+            raise AssertionError(f"{service}:{model.name} is not a map operation")
+        if action not in MAP_ACTIONS:
+            raise AssertionError(f"{action} is not in MAP_ACTIONS ({service}:{model.name})")
 
     # register_first: runs before Stubber's own handlers, so a forbidden call fails with this
     # message even when the Stubber has nothing queued.

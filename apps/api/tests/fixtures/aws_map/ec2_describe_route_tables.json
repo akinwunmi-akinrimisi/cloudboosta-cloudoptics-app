@@ -16,6 +16,30 @@
           "GatewayId": "igw-012345678901abcdef",
           "State": "active",
           "Origin": "CreateRoute"
+        },
+        {
+          "DestinationCidrBlock": "192.168.0.0/16",
+          "VpcPeeringConnectionId": "pcx-111aaa22",
+          "State": "blackhole",
+          "Origin": "CreateRoute"
+        },
+        {
+          "DestinationCidrBlock": "172.16.0.0/16",
+          "LocalGatewayId": "lgw-0123456789abcdef0",
+          "State": "active",
+          "Origin": "CreateRoute"
+        },
+        {
+          "DestinationCidrBlock": "172.17.0.0/16",
+          "CarrierGatewayId": "cagw-0123456789abcdef0",
+          "State": "active",
+          "Origin": "CreateRoute"
+        },
+        {
+          "DestinationCidrBlock": "172.18.0.0/16",
+          "CoreNetworkArn": "arn:aws:networkmanager::111122223333:core-network/core-network-0123456789abcdef0",
+          "State": "active",
+          "Origin": "CreateRoute"
         }
       ],
       "Associations": [
@@ -23,6 +47,15 @@
           "RouteTableAssociationId": "rtbassoc-04ca27a6914a0b4fc",
           "RouteTableId": "rtb-1122334455667788a",
           "Main": true,
+          "AssociationState": {
+            "State": "associated"
+          }
+        },
+        {
+          "RouteTableAssociationId": "rtbassoc-0gateway00001",
+          "RouteTableId": "rtb-1122334455667788a",
+          "GatewayId": "igw-012345678901abcdef",
+          "Main": false,
           "AssociationState": {
             "State": "associated"
           }

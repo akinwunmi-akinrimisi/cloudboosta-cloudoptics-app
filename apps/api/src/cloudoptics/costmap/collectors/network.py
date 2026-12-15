@@ -19,10 +19,10 @@ from cloudoptics.costmap.model import (
     tags_of,
 )
 
-# Largest documented MaxResults per call (EC2 API Reference, read 15 Dec 2026). Using it keeps
-# EC2 on the larger token bucket. DescribeVolumes and DescribeSubnets/InternetGateways document
-# no range; 500 and 1000 are inside every range the sibling calls document. Never combined with
-# explicit ids (EC2 rejects that), and we pass no ids.
+# Largest documented MaxResults per call (EC2 API Reference and botocore models, read 15 Dec 2026).
+# Using it keeps EC2 on the larger token bucket. DescribeInstances and DescribeVolumes document no
+# range; 1000 and 500 are inside the range their sibling calls document, and are confirmed in
+# real-account test T2. Never combined with explicit ids (EC2 rejects that); we pass no ids.
 MAX_RESULTS: dict[str, int] = {
     "DescribeVpcs": 1000,
     "DescribeSubnets": 1000,
@@ -51,6 +51,10 @@ ROUTE_FIELDS = (
     "EgressOnlyInternetGatewayId",
     "InstanceId",
     "NetworkInterfaceId",
+    "LocalGatewayId",
+    "CarrierGatewayId",
+    "CoreNetworkArn",
+    "State",
 )
 RULE_FIELDS = (
     "IsEgress",
@@ -91,6 +95,14 @@ def _node(
         attrs=attrs,
         **where,
     )
+
+
+def _association(item: dict[str, Any]) -> dict[str, Any]:
+    kept = keep(item, ("SubnetId", "GatewayId", "Main"))
+    state = (item.get("AssociationState") or {}).get("State")
+    if state:
+        kept["AssociationState"] = {"State": state}
+    return kept
 
 
 def _call(
@@ -155,8 +167,8 @@ def collect(ec2: Any, *, account_id: str, region: str) -> Collected:
 
     for rt in _call(ec2, out, "DescribeRouteTables", "describe_route_tables", "RouteTables"):
         attrs = {
-            "routes": [keep(x, ROUTE_FIELDS) for x in rt.get("Routes", [])],
-            "associations": [keep(x, ("SubnetId", "Main")) for x in rt.get("Associations", [])],
+            "Routes": [keep(x, ROUTE_FIELDS) for x in rt.get("Routes", [])],
+            "Associations": [_association(x) for x in rt.get("Associations", [])],
         }
         nodes.append(
             _node(
@@ -309,7 +321,7 @@ def collect(ec2: Any, *, account_id: str, region: str) -> Collected:
         ec2, out, "DescribeSecurityGroups", "describe_security_groups", "SecurityGroups"
     ):
         attrs = keep(g, ("GroupName",))
-        attrs["rules"] = rules_by_group.get(g["GroupId"], [])
+        attrs["Rules"] = rules_by_group.get(g["GroupId"], [])
         nodes.append(
             _node(
                 a,
