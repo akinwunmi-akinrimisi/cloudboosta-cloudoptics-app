@@ -9,7 +9,7 @@ A failed call is recorded, never raised, so one denied permission cannot sink a 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -141,6 +141,15 @@ def node_id(account_id: str, region: str | None, native_id: str) -> str:
     return f"{account_id}:{region or 'global'}:{native_id}"
 
 
+def partition_for(region: str) -> str:
+    """The ARN partition a Region belongs to (``arn:<partition>:...``)."""
+    if region.startswith("cn-"):
+        return "aws-cn"
+    if region.startswith("us-gov-"):
+        return "aws-us-gov"
+    return "aws"
+
+
 def keep(item: dict[str, Any], fields: Iterable[str]) -> dict[str, Any]:
     """Copy only the named fields, leaving out any that are absent or None."""
     return {f: item[f] for f in fields if item.get(f) is not None}
@@ -225,6 +234,17 @@ def single(
         return None
     collected.record(action, "ok")
     return response
+
+
+def skip_children(out: Collected, parents: Sequence[str], children: Sequence[str]) -> None:
+    """Mark child calls that never ran because a parent call failed.
+
+    A parent that succeeded with nothing to follow up on is a real "none" and adds nothing.
+    """
+    if any(out.calls.get(p, "ok") != "ok" for p in parents):
+        for child in children:
+            if child not in out.calls:
+                out.record(child, "not_called")
 
 
 def tags_of(

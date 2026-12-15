@@ -18,6 +18,7 @@ from cloudoptics.costmap.model import (
     node_id,
     paged,
     single,
+    skip_children,
     tags_of,
 )
 
@@ -94,17 +95,6 @@ def _conditions(conditions: Sequence[dict[str, Any]] | None) -> list[dict[str, A
             entry["Values"] = list(values)
         out.append(entry)
     return out
-
-
-def _skipped(out: Collected, parents: Sequence[str], children: Sequence[str]) -> None:
-    """Mark child calls that never ran because a parent call failed.
-
-    A parent that succeeded with nothing to follow up on is a real "none" and adds nothing.
-    """
-    if any(out.calls.get(p, "ok") != "ok" for p in parents):
-        for child in children:
-            if child not in out.calls:
-                out.record(child, "not_called")
 
 
 def _elb(elb: Any, out: Collected, account_id: str, region: str) -> None:
@@ -186,8 +176,8 @@ def _elb(elb: Any, out: Collected, account_id: str, region: str) -> None:
                         vpc_id=lb.get("VpcId"),
                     )
                 )
-    _skipped(out, [lb_call], [listener_call, rule_call])
-    _skipped(out, [listener_call], [rule_call])
+    skip_children(out, [lb_call], [listener_call, rule_call])
+    skip_children(out, [listener_call], [rule_call])
 
     for tg in paged(
         out,
@@ -221,7 +211,7 @@ def _elb(elb: Any, out: Collected, account_id: str, region: str) -> None:
                 {"name": tg.get("TargetGroupName"), "vpc_id": tg.get("VpcId")},
             )
         )
-    _skipped(out, [tg_call], [health_call])
+    skip_children(out, [tg_call], [health_call])
 
     # Tags last, so a denied DescribeTags leaves every node in place without tags.
     tags: dict[str, dict[str, str]] = {}
@@ -230,7 +220,7 @@ def _elb(elb: Any, out: Collected, account_id: str, region: str) -> None:
         resp = single(out, tags_call, elb.describe_tags, ResourceArns=list(batch))
         for desc in (resp or {}).get("TagDescriptions", []):
             tags[desc.get("ResourceArn", "")] = tags_of(desc.get("Tags"))
-    _skipped(out, [lb_call, tg_call], [tags_call])
+    skip_children(out, [lb_call, tg_call], [tags_call])
     for kind, arn, attrs, extra in pending:
         out.nodes.append(
             _record(account_id, region, kind, arn, attrs, arn=arn, tags=tags.get(arn, {}), **extra)
@@ -253,8 +243,8 @@ def _ecs(ecs: Any, out: Collected, account_id: str, region: str) -> None:
         active += [
             c["clusterArn"] for c in (resp or {}).get("clusters", []) if c.get("status") == "ACTIVE"
         ]
-    _skipped(out, ["ecs:ListClusters"], ["ecs:DescribeClusters"])
-    _skipped(
+    skip_children(out, ["ecs:ListClusters"], ["ecs:DescribeClusters"])
+    skip_children(
         out,
         ["ecs:ListClusters", "ecs:DescribeClusters"],
         ["ecs:ListServices", "ecs:DescribeServices"],
@@ -306,7 +296,7 @@ def _ecs(ecs: Any, out: Collected, account_id: str, region: str) -> None:
                         tags=tags_of(s.get("tags"), "key", "value"),
                     )
                 )
-    _skipped(out, ["ecs:ListServices"], ["ecs:DescribeServices"])
+    skip_children(out, ["ecs:ListServices"], ["ecs:DescribeServices"])
 
 
 def _eks(eks: Any, out: Collected, account_id: str, region: str) -> None:
@@ -376,12 +366,12 @@ def _eks(eks: Any, out: Collected, account_id: str, region: str) -> None:
                     tags=dict(ng.get("tags") or {}),
                 )
             )
-    _skipped(
+    skip_children(
         out,
         ["eks:ListClusters"],
         ["eks:DescribeCluster", "eks:ListNodegroups", "eks:DescribeNodegroup"],
     )
-    _skipped(out, ["eks:ListNodegroups"], ["eks:DescribeNodegroup"])
+    skip_children(out, ["eks:ListNodegroups"], ["eks:DescribeNodegroup"])
 
 
 def _lambda(client: Any, out: Collected, account_id: str, region: str) -> None:

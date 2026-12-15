@@ -16,14 +16,15 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from cloudoptics.costmap.collectors.compute import _skipped
 from cloudoptics.costmap.model import (
     Collected,
     MapNodeRecord,
     keep,
     node_id,
     paged,
+    partition_for,
     single,
+    skip_children,
     tags_of,
 )
 
@@ -39,6 +40,8 @@ APIGATEWAY_LIMIT = 500
 # S7: one GetQueueAttributes per queue, no more than this many per Region. Past it the verdict for
 # sqs:GetQueueAttributes is "error" and the queues already read are kept.
 MAX_QUEUES_PER_REGION = 1000
+# S7: one DescribeTable per table, no more than this many per Region (same rule as queues).
+MAX_TABLES_PER_REGION = 1000
 
 CALLS = {
     "rds": ("DescribeDBInstances", "DescribeDBClusters", "DescribeDBSubnetGroups"),
@@ -310,10 +313,16 @@ def _dynamodb(ddb: Any, out: Collected, account_id: str, region: str) -> None:
         "LastEvaluatedTableName",
         Limit=DYNAMODB_LIST_LIMIT,
     )
+    if len(names) > MAX_TABLES_PER_REGION:
+        out.record("dynamodb:DescribeTable", "error")
+        names = names[:MAX_TABLES_PER_REGION]
     for name in names:
-        arn = f"arn:aws:dynamodb:{region}:{account_id}:table/{name}"
         resp = single(out, "dynamodb:DescribeTable", ddb.describe_table, TableName=name)
         table = (resp or {}).get("Table") or {}
+        # The ARN the API returns; built only when the call failed.
+        arn = table.get("TableArn") or (
+            f"arn:{partition_for(region)}:dynamodb:{region}:{account_id}:table/{name}"
+        )
         attrs = keep(table, ("TableSizeBytes", "LatestStreamArn"))
         mode = (table.get("BillingModeSummary") or {}).get("BillingMode")
         if mode:
@@ -324,7 +333,7 @@ def _dynamodb(ddb: Any, out: Collected, account_id: str, region: str) -> None:
         out.nodes.append(
             _record(account_id, region, "dynamodb_table", arn, attrs, arn=arn, name=name)
         )
-    _skipped(out, ["dynamodb:ListTables"], ["dynamodb:DescribeTable"])
+    skip_children(out, ["dynamodb:ListTables"], ["dynamodb:DescribeTable"])
 
 
 def _redrive(raw: Any) -> dict[str, Any] | None:
@@ -353,7 +362,6 @@ def _sqs(sqs: Any, out: Collected, account_id: str, region: str) -> None:
         urls = urls[:MAX_QUEUES_PER_REGION]
     for url in urls:
         name = str(url).rstrip("/").rsplit("/", 1)[-1]
-        arn = f"arn:aws:sqs:{region}:{account_id}:{name}"
         resp = single(
             out,
             "sqs:GetQueueAttributes",
@@ -362,12 +370,13 @@ def _sqs(sqs: Any, out: Collected, account_id: str, region: str) -> None:
             AttributeNames=["QueueArn", "RedrivePolicy"],
         )
         got = (resp or {}).get("Attributes") or {}
+        arn = got.get("QueueArn") or f"arn:{partition_for(region)}:sqs:{region}:{account_id}:{name}"
         attrs = keep(got, ("QueueArn",))
         redrive = _redrive(got.get("RedrivePolicy"))
         if redrive:
             attrs["RedrivePolicy"] = redrive
         out.nodes.append(_record(account_id, region, "sqs_queue", arn, attrs, arn=arn, name=name))
-    _skipped(out, ["sqs:ListQueues"], ["sqs:GetQueueAttributes"])
+    skip_children(out, ["sqs:ListQueues"], ["sqs:GetQueueAttributes"])
 
 
 def _sns(sns: Any, out: Collected, account_id: str, region: str) -> None:
@@ -396,7 +405,7 @@ def _apigateway(client: Any, out: Collected, account_id: str, region: str) -> No
                 "apigw_rest",
                 api["id"],
                 attrs,
-                arn=f"arn:aws:apigateway:{region}::/restapis/{api['id']}",
+                arn=f"arn:{partition_for(region)}:apigateway:{region}::/restapis/{api['id']}",
                 name=api.get("name"),
                 tags=dict(api.get("tags") or {}),
             )
@@ -419,7 +428,7 @@ def _apigateway(client: Any, out: Collected, account_id: str, region: str) -> No
                 "other",
                 link["id"],
                 link_attrs,
-                arn=f"arn:aws:apigateway:{region}::/vpclinks/{link['id']}",
+                arn=f"arn:{partition_for(region)}:apigateway:{region}::/vpclinks/{link['id']}",
                 name=link.get("name"),
                 tags=dict(link.get("tags") or {}),
             )
@@ -436,7 +445,7 @@ def _apigatewayv2(client: Any, out: Collected, account_id: str, region: str) -> 
                 kind,
                 api["ApiId"],
                 keep(api, ("ProtocolType",)),
-                arn=f"arn:aws:apigateway:{region}::/apis/{api['ApiId']}",
+                arn=f"arn:{partition_for(region)}:apigateway:{region}::/apis/{api['ApiId']}",
                 name=api.get("Name"),
                 tags=dict(api.get("Tags") or {}),
             )

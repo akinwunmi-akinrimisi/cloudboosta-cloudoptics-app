@@ -16,6 +16,7 @@ from cloudoptics.costmap.model import (
     keep,
     node_id,
     paged,
+    partition_for,
     tags_of,
 )
 
@@ -68,7 +69,7 @@ RULE_FIELDS = (
 
 
 def _arn(account_id: str, region: str, kind: str, native_id: str) -> str:
-    return f"arn:aws:ec2:{region}:{account_id}:{kind}/{native_id}"
+    return f"arn:{partition_for(region)}:ec2:{region}:{account_id}:{kind}/{native_id}"
 
 
 def _node(

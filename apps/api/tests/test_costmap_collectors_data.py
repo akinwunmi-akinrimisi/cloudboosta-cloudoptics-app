@@ -25,11 +25,12 @@ QUEUE_ATTRS = ["QueueArn", "RedrivePolicy"]
 class Rig:
     """Stubbed clients for some services; the ``with`` block activates and then checks them all."""
 
-    def __init__(self, *services: str) -> None:
+    def __init__(self, *services: str, region: str = REGION) -> None:
+        self.region = region
         self.clients: dict[str, Any] = {}
         self.stubbers: dict[str, Stubber] = {}
         for service in services:
-            self.clients[service], self.stubbers[service] = stubbed(service)
+            self.clients[service], self.stubbers[service] = stubbed(service, region)
 
     def __enter__(self) -> Rig:
         for stubber in self.stubbers.values():
@@ -47,7 +48,7 @@ class Rig:
         self.stubbers[service].add_response(method, response, params)
 
     def collect(self) -> Collected:
-        return data.collect(self.clients, account_id=ACCOUNT, region=REGION)
+        return data.collect(self.clients, account_id=ACCOUNT, region=self.region)
 
 
 def rds_rig(
@@ -583,3 +584,106 @@ def test_a_denied_service_does_not_stop_the_others() -> None:
     assert out.calls["rds:DescribeDBInstances"] == "denied"
     assert by_kind(out, "rds_cluster") and by_kind(out, "sns_topic")
     assert not by_kind(out, "rds_instance")
+
+
+def test_dynamodb_describe_table_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert data.MAX_TABLES_PER_REGION == 1000
+    monkeypatch.setattr(data, "MAX_TABLES_PER_REGION", 1)
+    rig = Rig("dynamodb")
+    rig.add("dynamodb", "list_tables", load("dynamodb_list_tables"), Limit=100)
+    # One DescribeTable only: a second call would fail the Stubber.
+    rig.add("dynamodb", "describe_table", load("dynamodb_describe_table"), TableName="Music")
+    with rig:
+        out = rig.collect()
+    assert out.calls["dynamodb:ListTables"] == "ok"
+    assert out.calls["dynamodb:DescribeTable"] == "error"
+    assert [n.name for n in out.nodes] == ["Music"]
+
+
+@pytest.mark.parametrize(
+    ("region", "partition"),
+    [
+        ("us-east-1", "aws"),
+        ("eu-west-2", "aws"),
+        ("cn-north-1", "aws-cn"),
+        ("cn-northwest-1", "aws-cn"),
+        ("us-gov-west-1", "aws-us-gov"),
+    ],
+)
+def test_partition_for_region(region: str, partition: str) -> None:
+    assert model.partition_for(region) == partition
+
+
+@pytest.mark.parametrize(
+    ("region", "partition"), [("cn-north-1", "aws-cn"), ("us-gov-west-1", "aws-us-gov")]
+)
+def test_built_arns_use_the_regions_partition(region: str, partition: str) -> None:
+    rig = Rig("apigateway", "apigatewayv2", "dynamodb", "sqs", region=region)
+    rig.add("apigateway", "get_rest_apis", {"items": [{"id": "a1", "name": "r"}]}, limit=500)
+    rig.add("apigateway", "get_vpc_links", {"items": [{"id": "v1", "name": "l"}]}, limit=500)
+    rig.add(
+        "apigatewayv2",
+        "get_apis",
+        {
+            "Items": [
+                {
+                    "ApiId": "h1",
+                    "Name": "h",
+                    "ProtocolType": "HTTP",
+                    "RouteSelectionExpression": "$request.method $request.path",
+                }
+            ]
+        },
+    )
+    rig.add("dynamodb", "list_tables", {"TableNames": ["Tbl"]}, Limit=100)
+    rig.stubbers["dynamodb"].add_client_error(
+        "describe_table", "AccessDeniedException", expected_params={"TableName": "Tbl"}
+    )
+    url = f"https://sqs.{region}.amazonaws.com.cn/{ACCOUNT}/q"
+    rig.add("sqs", "list_queues", {"QueueUrls": [url]}, MaxResults=1000)
+    rig.stubbers["sqs"].add_client_error(
+        "get_queue_attributes",
+        "AccessDenied",
+        expected_params={"QueueUrl": url, "AttributeNames": QUEUE_ATTRS},
+    )
+    with rig:
+        out = rig.collect()
+    arns = {n.name: n.arn for n in out.nodes}
+    assert arns["r"] == f"arn:{partition}:apigateway:{region}::/restapis/a1"
+    assert arns["l"] == f"arn:{partition}:apigateway:{region}::/vpclinks/v1"
+    assert arns["h"] == f"arn:{partition}:apigateway:{region}::/apis/h1"
+    # No ARN came back (calls were denied), so the fallback is built with the right partition.
+    assert arns["Tbl"] == f"arn:{partition}:dynamodb:{region}:{ACCOUNT}:table/Tbl"
+    assert arns["q"] == f"arn:{partition}:sqs:{region}:{ACCOUNT}:q"
+
+
+def test_arns_returned_by_the_api_are_used_as_they_are() -> None:
+    reply = load("dynamodb_describe_table")
+    reply["Table"]["TableArn"] = "arn:aws-cn:dynamodb:cn-north-1:111122223333:table/Music"
+    rig = Rig("dynamodb", "sqs")
+    rig.add("dynamodb", "list_tables", {"TableNames": ["Music"]}, Limit=100)
+    rig.add("dynamodb", "describe_table", reply, TableName="Music")
+    rig.add("sqs", "list_queues", {"QueueUrls": [ORDERS_URL]}, MaxResults=1000)
+    cn = "arn:aws-cn:sqs:cn-north-1:111122223333:orders"
+    rig.add(
+        "sqs", "get_queue_attributes", {"Attributes": {"QueueArn": cn}},
+        QueueUrl=ORDERS_URL, AttributeNames=QUEUE_ATTRS,
+    )  # fmt: skip
+    with rig:
+        out = rig.collect()
+    assert {n.arn for n in out.nodes} == {
+        "arn:aws-cn:dynamodb:cn-north-1:111122223333:table/Music",
+        cn,
+    }
+    assert {n.native_id for n in out.nodes} == {n.arn for n in out.nodes}
+
+
+def test_skip_children_lives_in_model() -> None:
+    out = Collected()
+    out.record("a:Parent", "denied")
+    model.skip_children(out, ["a:Parent"], ["a:Child"])
+    assert out.calls["a:Child"] == "not_called"
+    ok = Collected()
+    ok.record("a:Parent", "ok")
+    model.skip_children(ok, ["a:Parent"], ["a:Child"])
+    assert "a:Child" not in ok.calls
