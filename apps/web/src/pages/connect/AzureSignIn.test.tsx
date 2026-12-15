@@ -21,7 +21,6 @@ vi.mock('../../lib/providers', async (importOriginal) => ({
   isIncoming: () => false,
 }))
 
-
 const SUB = '3f1c2d3e-4b5a-4c6d-8e7f-901a2b3c4d5e'
 const DEPLOY = 'https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fexample'
 

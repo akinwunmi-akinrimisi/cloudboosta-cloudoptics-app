@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { DemoApi } from '../../api/demo'
 import { ApiProvider } from '../../app/context'
 import { createAppRouter } from '../../app/router'
+import { isIncoming } from '../../lib/providers'
 import { CONNECT_PROVIDERS } from './providers'
 
 async function reachConnectStep() {
@@ -36,7 +37,7 @@ describe('Which cloud?: incoming clouds', () => {
   })
 
   it('marks only Google Cloud, Azure and DigitalOcean as incoming', () => {
-    expect(CONNECT_PROVIDERS.filter((p) => p.incoming).map((p) => p.id)).toEqual(['gcp', 'digitalocean', 'azure'])
+    expect(CONNECT_PROVIDERS.filter((p) => isIncoming(p.id)).map((p) => p.id)).toEqual(['gcp', 'digitalocean', 'azure'])
   })
 
   it('shows three "Incoming feature" cards with disabled radios, and AWS stays selected', async () => {

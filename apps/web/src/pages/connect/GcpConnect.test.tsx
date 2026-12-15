@@ -17,7 +17,6 @@ vi.mock('../../lib/providers', async (importOriginal) => ({
   isIncoming: () => false,
 }))
 
-
 const BILLING = '0A1B2C-3D4E5F-6A7B8C'
 
 async function onboarding() {
