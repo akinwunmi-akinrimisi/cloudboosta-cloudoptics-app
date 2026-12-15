@@ -9,6 +9,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+import psycopg
 import pytest
 from botocore.exceptions import ConnectTimeoutError
 from fake_aws import FakeClient, FakeSession, FakeSessionFactory, client_error, healthy_clients
@@ -234,6 +235,75 @@ async def test_map_role_is_not_assumed_when_billing_failed_or_map_is_off(
     await client.post(f"/v1/tenants/{tenant}/connections/{conn}/validate", headers=headers)
     assert made.map_calls() == []
     assert stored(owner_sql, conn)[0] == "requested"
+
+
+async def test_map_state_is_untouched_when_billing_turned_failed(
+    client: AsyncClient, login, quick_create, factory, owner_sql
+) -> None:
+    """An account reserved by another workspace (0017) fails validation as AccountInUse."""
+    acct = account()
+    factory(acct)
+    await connect(client, login, acct)  # the first workspace verifies and reserves it
+    tenant, _, _, conn = await connect(client, login, acct, mapEnabled=True)
+    access, checked_at, status = stored(owner_sql, conn)
+    assert (access, status) == ("requested", "failed")
+    assert checked_at is None
+    assert owner_sql(
+        "SELECT count(*) FROM procrastinate_jobs WHERE args->>'connection_id' = %s", conn
+    ) == [(0,)]
+    assert owner_sql(
+        "SELECT count(*) FROM audit_log WHERE tenant_id = %s "
+        "AND action = 'connection.map_turned_on'",
+        tenant,
+    ) == [(0,)]
+
+
+async def test_a_stale_map_write_is_dropped(
+    client: AsyncClient, login, quick_create, factory, owner_sql
+) -> None:
+    from cloudoptics.connectors.validation import Check
+    from cloudoptics.costmap.access import apply_map_check
+    from cloudoptics.platform.db import get_sessionmaker, scope
+
+    acct = account()
+    factory(acct, map_error=DENIED)
+    tenant, _, _, conn = await connect(client, login, acct, mapEnabled=True)
+    assert stored(owner_sql, conn)[0] == "requested"
+    # The validation read "requested"; meanwhile a callback turned the map off.
+    owner_sql("UPDATE cloud_connection SET map_access = 'off' WHERE id = %s", conn)
+    ok = Check("map_role", "Read your architecture", "ok", "Architecture readable.")
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=uuid.UUID(tenant))
+        assert await apply_map_check(session, uuid.UUID(conn), ok, "requested") == "off"
+    assert stored(owner_sql, conn)[0] == "off"
+    jobs = "SELECT count(*) FROM procrastinate_jobs WHERE args->>'connection_id' = %s"
+    assert owner_sql(jobs, conn) == [(0,)]
+    audit = "SELECT count(*) FROM audit_log WHERE tenant_id = %s AND action = %s"
+    assert owner_sql(audit, tenant, "connection.map_turned_on") == [(0,)]
+
+    # Same for a lost verdict computed from an "on" that has since been turned off and on.
+    owner_sql("UPDATE cloud_connection SET map_access = 'requested' WHERE id = %s", conn)
+    bad = Check("map_role", "Read your architecture", "error", "No.", "Fix.")
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=uuid.UUID(tenant))
+        assert await apply_map_check(session, uuid.UUID(conn), bad, "on") == "requested"
+    assert stored(owner_sql, conn)[0] == "requested"
+    assert owner_sql(audit, tenant, "connection.map_lost") == [(0,)]
+
+
+async def test_a_snapshot_cannot_point_at_another_workspaces_connection(
+    client: AsyncClient, login, quick_create, factory, owner_sql
+) -> None:
+    factory(account())
+    a, _, _, conn_a = await connect(client, login, account())
+    _, _, _, conn_b = await connect(client, login, account())
+    insert = (
+        "INSERT INTO map_snapshot (id, tenant_id, connection_id, status, collector_version) "
+        "VALUES (%s, %s, %s, 'running', 'test')"
+    )
+    owner_sql(insert, uuid.uuid4(), a, conn_a)  # its own connection is fine
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        owner_sql(insert, uuid.uuid4(), a, conn_b)
 
 
 # The check itself ----------------------------------------------------------------------

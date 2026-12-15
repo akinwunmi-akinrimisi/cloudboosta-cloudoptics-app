@@ -260,7 +260,7 @@ async def run_validation(
         stored = await _store_result(session, connection_id, result, verified=False)
     if not stored:
         return None
-    if map_check is not None:
+    if map_check is not None and result.status != "failed":
         await apply_map_check(session, connection_id, map_check, conn.map_access)
     if result.status != "failed":
         await funnel.emit(session, "connected", tenant_id=tenant_id)

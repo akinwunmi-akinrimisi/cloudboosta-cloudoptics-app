@@ -35,11 +35,14 @@ DENIED_CODES = {
 }
 CHECK_REGION = "us-east-1"
 
+# A compare-and-set on the value the check started from: if a callback or another validation
+# changed it meanwhile, nothing is written (0 rows) and the newer value stands.
 SET_MAP_ACCESS = text(
     "UPDATE cloud_connection SET map_access = :new, map_checked_at = now() "
-    "WHERE id = :c AND status <> 'disconnected' AND map_access IN ('requested', 'on') "
+    "WHERE id = :c AND status <> 'disconnected' AND map_access = :previous "
     "RETURNING tenant_id"
 )
+CURRENT_MAP_ACCESS = text("SELECT map_access FROM cloud_connection WHERE id = :c")
 
 
 def check_map_access(open_session: Callable[[], Any]) -> Check:
@@ -84,10 +87,13 @@ async def apply_map_check(
     elif check.status == "error" and previous == "on":
         new = "lost"
     tenant_id = (
-        await session.execute(SET_MAP_ACCESS, {"new": new, "c": connection_id})
+        await session.execute(
+            SET_MAP_ACCESS, {"new": new, "previous": previous, "c": connection_id}
+        )
     ).scalar_one_or_none()
-    if tenant_id is None:  # turned off or disconnected while the check ran
-        return previous
+    if tenant_id is None:  # changed or disconnected while the check ran: the stale write drops
+        current = (await session.execute(CURRENT_MAP_ACCESS, {"c": connection_id})).scalar()
+        return str(current or previous)
     if new != previous:
         await audit.record(
             session,
