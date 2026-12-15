@@ -51,7 +51,7 @@ const sections = [
         <h2 id="how-access-works-title">How access works</h2>
         <ol
           class="flow"
-          aria-label={`Cloudoptics asks AWS STS with your workspace's ExternalId and gets a session of at most ${hours} in one of two read-only roles in your account, and reads.`}
+          aria-label={`Cloudoptics asks AWS STS with your workspace's ExternalId and gets a session of at most ${hours} in one of two read-only roles in your account (or an optional third, read-only, for the application map), and reads.`}
         >
           <li class="node dark"><Icon name="eye" /><b>Cloudoptics</b><span class="mono">no access keys held</span></li>
           <li class="arrow" aria-hidden="true">
@@ -63,7 +63,7 @@ const sections = [
             <svg viewBox="0 0 64 24"><path d="M2 12h56M50 5l8 7-8 7" fill="none" stroke="currentColor" stroke-width="1.5"></path></svg>
             <span>max {sessionHours} h</span>
           </li>
-          <li class="node"><Icon name="lock" /><b>Two read-only roles</b><span class="mono">billing · resources</span></li>
+          <li class="node"><Icon name="lock" /><b>Two read-only roles</b><span class="mono">billing · resources (+ optional map)</span></li>
           <li class="arrow" aria-hidden="true">
             <svg viewBox="0 0 64 24"><path d="M2 12h56M50 5l8 7-8 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 4"></path></svg>
             <span>reads only</span>
@@ -74,7 +74,7 @@ const sections = [
           <li>
             <Icon name="check" /><span
               >One CloudFormation stack, <code>{claims.stackName}</code>, in {facts.region}, creates two IAM roles in your account:
-              <code>{billingRole.roleName}</code> and <code>{resourceRole.roleName}</code>.</span
+              <code>{billingRole.roleName}</code> and <code>{resourceRole.roleName}</code>. If you turn on the application map, it adds a third read-only role, <code>{mapRole.roleName}</code>.</span
             >
           </li>
           <li>

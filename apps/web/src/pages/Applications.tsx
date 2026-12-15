@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { CircleCheck, Hourglass, RefreshCw, TriangleAlert } from 'lucide-react'
+import { Circle, CircleCheck, Hourglass, RefreshCw, TriangleAlert } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
 import { LAST_CHECK_ITEM, isAwsConsoleUrl, type MapAccess, type MapCoverage } from '../api/costmap'
@@ -27,7 +27,7 @@ const NEVER_READS = [
 const NOTHING_CHANGES = 'The role can only look. It never changes anything in your account.'
 
 const PILL: Record<MapAccess, { label: string; style: string; Icon: typeof CircleCheck }> = {
-  off: { label: 'Off', style: 'bg-surface-2 text-secondary', Icon: CircleCheck },
+  off: { label: 'Off', style: 'bg-surface-2 text-secondary', Icon: Circle },
   requested: { label: 'Waiting for AWS', style: 'bg-accent-soft text-primary', Icon: Hourglass },
   on: { label: 'On', style: 'bg-good-soft text-good-ink', Icon: CircleCheck },
   lost: { label: 'Access lost', style: 'bg-warning-soft text-warning-ink', Icon: TriangleAlert },
@@ -35,6 +35,9 @@ const PILL: Record<MapAccess, { label: string; style: string; Icon: typeof Circl
 
 const when = (iso: string) =>
   new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+
+/** How long a status message stays in the live region before it is cleared. */
+export const MESSAGE_MS = 8_000
 
 const kindName = (kind: string) => kind.replaceAll('_', ' ')
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`
@@ -78,6 +81,13 @@ export function Applications() {
     },
     onError: (e) => setError(problem(e)),
   })
+
+  // A status line is for the moment it is said; clear it after a while.
+  useEffect(() => {
+    if (!message) return
+    const timer = setTimeout(() => setMessage(''), MESSAGE_MS)
+    return () => clearTimeout(timer)
+  }, [message])
 
   // Say it when a role check finishes while the page is open.
   const seen = useRef(new Map<string, MapAccess>())
@@ -181,6 +191,13 @@ function MapCard({
         <div className="mt-4 flex flex-col gap-1 text-sm">
           <p>Waiting for AWS: update the stack, then we check the role.</p>
           <p className="text-secondary">{c.mapCheckedAt ? `Last checked ${when(c.mapCheckedAt)}.` : 'Not checked yet.'}</p>
+          {canAdmin && (
+            <div className="mt-2">
+              <Button variant="secondary" onClick={() => enable.mutate()} disabled={enable.isPending}>
+                Show the steps again
+              </Button>
+            </div>
+          )}
         </div>
       )}
       {c.mapAccess === 'lost' && (
@@ -283,7 +300,7 @@ function FailedLast({ lastRun, line }: { lastRun: MapCoverage['lastRun']; line: 
 
 function Discovery({ latest, lastRun }: { latest: NonNullable<MapCoverage['latest']>; lastRun: MapCoverage['lastRun'] }) {
   const warning = latest.couldntSee.find((l) => l.item === LAST_CHECK_ITEM)?.detail ?? null
-  const failedNewer = lastRun?.status === 'failed' && lastRun.startedAt > latest.startedAt
+  const failedNewer = lastRun?.status === 'failed' && Date.parse(lastRun.startedAt) > Date.parse(latest.startedAt)
   const list = latest.couldntSee.filter((l) => l.item !== LAST_CHECK_ITEM)
   const kinds = Object.entries(latest.countsByKind).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
   return (

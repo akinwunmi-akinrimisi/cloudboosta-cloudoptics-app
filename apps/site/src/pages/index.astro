@@ -69,14 +69,14 @@ const included = [
         <h2 id="how-h">One stack in AWS. <em class="nowrap">Read-only</em> from the first minute.</h2>
         <ol
           class="flow"
-          aria-label="Your AWS account gets one stack with two read-only roles. Cloudoptics reads through them every day and shows savings in dollars and your currency."
+          aria-label="Your AWS account gets one stack with two read-only roles (plus an optional third, read-only, for the application map). Cloudoptics reads through them every day and shows savings in dollars and your currency."
         >
           <li class="node"><Icon name="cloud" /><b>Your AWS account</b><span class="mono">the one that gets the bill</span></li>
           <li class="arrow" aria-hidden="true">
             <svg viewBox="0 0 64 24"><path d="M2 12h56M50 5l8 7-8 7" fill="none" stroke="currentColor" stroke-width="1.5"></path></svg>
             <span>1 click</span>
           </li>
-          <li class="node"><Icon name="lock" /><b>Two read-only roles</b><span class="mono">{claims.stackName}</span></li>
+          <li class="node"><Icon name="lock" /><b>Two read-only roles</b><span class="mono">{claims.stackName} (+ optional map)</span></li>
           <li class="arrow" aria-hidden="true">
             <svg viewBox="0 0 64 24"><path d="M2 12h56M50 5l8 7-8 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 4"></path></svg>
             <span>reads only</span>

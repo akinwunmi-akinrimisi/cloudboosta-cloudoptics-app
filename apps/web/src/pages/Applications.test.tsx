@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -9,6 +9,7 @@ import { isAwsConsoleUrl, type MapCoverage } from '../api/costmap'
 import { ApiError, type Role } from '../api/types'
 import { ApiProvider } from '../app/context'
 import { createAppRouter } from '../app/router'
+import { MESSAGE_MS } from './Applications'
 import { ConnectNew } from './Onboarding'
 
 // The Applications screen: opt-in to the application map, what discovery found and what it
@@ -158,6 +159,27 @@ describe('Applications: opt-in', () => {
     expect(screen.getByText(/Last checked/)).toBeTruthy()
   })
 
+  it('lets an admin show the steps again while waiting, and hides that from members', async () => {
+    const { api, tenantId, connectionId } = await workspace('admin', (id) => [entry(id, { mapAccess: 'requested' })])
+    const enable = vi.spyOn(api, 'enableMap').mockResolvedValue({
+      updateUrl: UPDATE_URL,
+      parameter: 'EnableApplicationMap',
+      value: 'true',
+    })
+    const win = vi.spyOn(window, 'open').mockReturnValue(null)
+    const { user } = open(api)
+    await user.click(await screen.findByRole('button', { name: 'Show the steps again' }))
+    await waitFor(() => expect(win).toHaveBeenCalledWith(UPDATE_URL, '_blank', 'noopener,noreferrer'))
+    expect(enable).toHaveBeenCalledWith(tenantId, connectionId)
+    expect(within(await screen.findByRole('list', { name: 'Steps in AWS' })).getAllByRole('listitem')).toHaveLength(3)
+    expect(screen.getByRole('link', { name: 'open the stack in AWS' }).getAttribute('href')).toBe(UPDATE_URL)
+    cleanup()
+    const member = await workspace('member', (id) => [entry(id, { mapAccess: 'requested' })], '123123123123')
+    open(member.api)
+    await screen.findByText(/Waiting for AWS: update the stack/)
+    expect(screen.queryByRole('button', { name: 'Show the steps again' })).toBeNull()
+  })
+
   it('warns in words when access was lost, and offers the same button to admins', async () => {
     const { api } = await workspace('admin', (id) => [entry(id, { mapAccess: 'lost', mapCheckedAt: ISO })])
     open(api)
@@ -226,6 +248,24 @@ describe('Applications: discovery status', () => {
     expect(screen.queryByText(/started/i)).toBeNull()
   })
 
+  it('clears the status line after a while', async () => {
+    const { api } = await workspace('member', (id) => [entry(id, { mapAccess: 'on', latest: LATEST })])
+    vi.spyOn(api, 'refreshMap').mockResolvedValue({ queued: 1 })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      open(api)
+      await user.click(await screen.findByRole('button', { name: 'Refresh' }))
+      expect(await screen.findByText('Queued for discovery')).toBeTruthy()
+      await act(async () => {
+        vi.advanceTimersByTime(MESSAGE_MS + 100)
+      })
+      expect(screen.queryByText('Queued for discovery')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('says a refused refresh plainly (404)', async () => {
     const { api } = await workspace('member', (id) => [entry(id, { mapAccess: 'on', latest: LATEST })])
     vi.spyOn(api, 'refreshMap').mockRejectedValue(new ApiError(404, 'Not found'))
@@ -271,6 +311,9 @@ describe('Connect AWS: Application map (optional)', () => {
     // Unticked again: the first link (no map) is reused, and nothing asks for the map.
     await user.click(box)
     await waitFor(() => expect((box as HTMLInputElement).checked).toBe(false))
-    expect(create).toHaveBeenCalledTimes(2)
+    expect(create.mock.calls).toHaveLength(2)
+    // The link in use is the first one: it has no map parameter, and none shown carries one.
+    expect((await create.mock.results[0]!.value).quickCreateUrl).not.toContain('EnableApplicationMap')
+    expect(document.querySelector('a[href*="EnableApplicationMap"]')).toBeNull()
   })
 })
