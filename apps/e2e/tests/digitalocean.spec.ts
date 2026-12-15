@@ -1,3 +1,4 @@
+// Runs with VITE_OPEN_PROVIDERS=gcp,azure,digitalocean (E2E build only; deployed builds label these clouds Incoming).
 import { randomBytes } from 'node:crypto'
 
 import { expect, test } from '@playwright/test'

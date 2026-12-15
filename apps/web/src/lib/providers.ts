@@ -7,6 +7,25 @@ export type { Provider }
 
 export const PROVIDERS: readonly Provider[] = ['aws', 'gcp', 'azure', 'digitalocean']
 
+/** Clouds whose connectors exist but are not offered for new connections yet (AWS first). Existing
+ * connections to them keep working and show as before. */
+const ALL_INCOMING: readonly Provider[] = ['gcp', 'azure', 'digitalocean']
+
+/** The incoming clouds minus those a build opens with VITE_OPEN_PROVIDERS (comma-separated ids;
+ * unknown ids are ignored). Unset or empty: all three stay incoming. Only the E2E build sets it. */
+export function incomingFrom(open: string | undefined): readonly Provider[] {
+  const opened = new Set((open ?? '').split(',').map((id) => id.trim()))
+  return ALL_INCOMING.filter((p) => !opened.has(p))
+}
+
+export const INCOMING_PROVIDERS: readonly Provider[] = incomingFrom(import.meta.env.VITE_OPEN_PROVIDERS)
+
+export const INCOMING_LABEL = 'Incoming feature'
+
+export function isIncoming(p: Provider): boolean {
+  return INCOMING_PROVIDERS.includes(p)
+}
+
 export const PROVIDER_LABEL: Record<Provider, string> = {
   aws: 'AWS',
   gcp: 'Google Cloud',

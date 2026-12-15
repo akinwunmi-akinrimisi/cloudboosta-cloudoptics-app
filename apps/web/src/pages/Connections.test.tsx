@@ -2,12 +2,20 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DemoApi } from '../api/demo'
 import { ApiProvider } from '../app/context'
 import { createAppRouter } from '../app/router'
 import { browser } from './connect/DigitalOceanConnect'
+
+// Real gating by default, so "existing connections are never labelled incoming" is a real check.
+// The DigitalOcean sign-in test opens the picker as it will be once that cloud goes live.
+const gate = vi.hoisted(() => ({ open: false }))
+vi.mock('../lib/providers', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../lib/providers')>()
+  return { ...real, isIncoming: (p: Parameters<typeof real.isIncoming>[0]) => !gate.open && real.isIncoming(p) }
+})
 
 // The Connections page, Overview and Commitments for workspaces with other clouds than AWS:
 // each provider's own name and account, its badge when there are several, Scan now and
@@ -98,6 +106,8 @@ describe('Connections for every provider', () => {
     expect(await screen.findByText(/^AWS account 210987654321/)).toBeTruthy()
     expect(screen.getByText(new RegExp(`^Google Cloud billing account ${BILLING}`))).toBeTruthy()
     expect(screen.getByText(new RegExp(`^Azure subscription ${SUBSCRIPTION}`))).toBeTruthy()
+    // Existing connections are never hidden or labelled incoming.
+    expect(screen.queryByText(/Incoming/)).toBeNull()
     expect(screen.getByText(/^DigitalOcean team /)).toBeTruthy()
     expect(screen.getByText(/^Subscription, with its FOCUS cost export/)).toBeTruthy()
 
@@ -281,6 +291,10 @@ describe('Connect DigitalOcean by signing in (demo)', () => {
   beforeEach(() => {
     localStorage.clear()
     sessionStorage.clear()
+    gate.open = true
+  })
+  afterEach(() => {
+    gate.open = false
   })
 
   it('signs in, comes back, checks access and offers Reconnect', async () => {

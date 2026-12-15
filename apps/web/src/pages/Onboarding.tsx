@@ -34,7 +34,7 @@ import { AccessPanel, Checks, CopyRow, Disclosure, Flow, Kicker, Lede, Next, Tod
 import { RoleCheck, useInviteGuest } from '../components/handoff'
 import { PermissionPanel, SiteLinks } from '../components/permissions'
 import { Alert, Button, Field, Logo, StatusPill, cx } from '../components/ui'
-import { PROVIDER_LABEL, connectionLabel, providerOf } from '../lib/providers'
+import { INCOMING_LABEL, PROVIDER_LABEL, connectionLabel, isIncoming, providerOf } from '../lib/providers'
 import { DEMO_URL, HOW_IT_WORKS_STACK, absoluteSiteUrl } from '../lib/site'
 import type { AzureSignInReturn } from './connect/AzureSignIn'
 import { AZURE_SIGN_IN_KEY, AzureSignInFlow } from './connect/AzureSignIn'
@@ -683,18 +683,24 @@ function ConnectStep({
       <fieldset className="ed-picker">
         <legend className="ed-kicker">Which cloud?</legend>
         <div className="tiles">
-          {CONNECT_PROVIDERS.map((p) => (
-            <label key={p.id} className="ed-tile">
-              <input
-                type="radio"
-                name="connect-provider"
-                value={p.id}
-                checked={p.id === providerId}
-                onChange={() => onProvider(p.id)}
-              />
-              <b className="min-w-0">{p.label}</b>
-            </label>
-          ))}
+          {CONNECT_PROVIDERS.map((p) => {
+            const incoming = isIncoming(p.id)
+            return (
+              <label key={p.id} className="ed-tile" aria-disabled={incoming ? 'true' : undefined}>
+                <input
+                  type="radio"
+                  name="connect-provider"
+                  value={p.id}
+                  checked={p.id === providerId}
+                  disabled={incoming}
+                  onChange={() => onProvider(p.id)}
+                />
+                <b className="min-w-0">{p.label}</b>
+                <small>{p.description}</small>
+                {incoming && <small className="ed-badge">{INCOMING_LABEL}</small>}
+              </label>
+            )
+          })}
         </div>
       </fieldset>
       {/* Who can do this step, and "Not you? Send this to your admin" (ADR-022). */}

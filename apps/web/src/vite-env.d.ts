@@ -11,4 +11,6 @@ interface ImportMetaEnv {
   readonly VITE_SITE_URL?: string
   /** The public demo, linked from sign-in and onboarding (default /demo/). */
   readonly VITE_DEMO_URL?: string
+  /** Comma-separated cloud ids opened for new connections (gcp, azure, digitalocean). E2E build only; unset keeps them "Incoming feature". */
+  readonly VITE_OPEN_PROVIDERS?: string
 }

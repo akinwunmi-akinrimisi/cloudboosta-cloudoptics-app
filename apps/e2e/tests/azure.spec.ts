@@ -1,3 +1,4 @@
+// Runs with VITE_OPEN_PROVIDERS=gcp,azure,digitalocean (E2E build only; deployed builds label these clouds Incoming).
 import { expect, test } from '@playwright/test'
 
 import { API_URL, appPath, uniqueEmail } from './support'

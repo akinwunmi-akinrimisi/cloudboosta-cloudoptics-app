@@ -2,13 +2,20 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DemoApi } from '../../api/demo'
 import { ApiProvider } from '../../app/context'
 import { createAppRouter } from '../../app/router'
 import { focusTableName, validateGcp } from './GcpConnect'
 import { CONNECT_PROVIDERS } from './providers'
+
+// These tests drive the other clouds' wizards through the picker, so they open it up as it will be
+// once those clouds go live. providers.incoming.test.tsx covers the "Incoming feature" state.
+vi.mock('../../lib/providers', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/providers')>()),
+  isIncoming: () => false,
+}))
 
 const BILLING = '0A1B2C-3D4E5F-6A7B8C'
 

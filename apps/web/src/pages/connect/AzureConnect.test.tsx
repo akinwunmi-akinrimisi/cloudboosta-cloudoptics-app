@@ -12,6 +12,13 @@ import { accountLabel } from '../../lib/providers'
 import { validateAzureForm } from './AzureConnect'
 import { CONNECT_PROVIDERS } from './providers'
 
+// These tests drive the other clouds' wizards through the picker, so they open it up as it will be
+// once those clouds go live. providers.incoming.test.tsx covers the "Incoming feature" state.
+vi.mock('../../lib/providers', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/providers')>()),
+  isIncoming: () => false,
+}))
+
 const DIRECTORY = '11111111-2222-4333-8444-555555555555'
 const SUB = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
 
