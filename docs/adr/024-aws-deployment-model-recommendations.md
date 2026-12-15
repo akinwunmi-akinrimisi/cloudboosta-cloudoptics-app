@@ -1,79 +1,99 @@
 # ADR-024: Deployment-model recommendations on AWS: workload profile, deployment-option catalogue, cost models and break-even
 
-**Status:** Proposed 15 Dec 2026. Parent: ADR-023 (application cost map on AWS, accepted 15 Dec 2026). This ADR specifies a new cost-map stage **S5b**, which runs after ADR-023's S5 (moves) and before S6 (architecture report) consumes its output. It does not change S1 to S5. Implements the "Proven moves" half of PRD v2 stage 5b (docs/15_prd_v2.md §5) for the question ADR-023 leaves open: *is this the right way to run this application, and what would it cost to run it another way?* The founder decisions already taken are under "Founder decisions recorded (15 Dec 2026)". Questions still open are in one place at the end ("Open questions for the founder").
+**Status:** Proposed 15 Dec 2026, revised after independent review the same day. Parent: ADR-023 (application cost map on AWS, accepted 15 Dec 2026).
+
+This ADR specifies a new cost-map stage **S5b**. It runs after ADR-023's S5 (moves); its output is consumed by S6 (architecture report). ADR-023's stages S1 to S5 keep their scope. The ADR-023 data, permissions and report pieces that S5b changes are listed in one place, "Amendments to ADR-023", with the reason for each.
+
+It implements the "Proven moves" half of PRD v2 stage 5b (docs/15_prd_v2.md §5) for the question ADR-023 leaves open: *is this the right way to run this application, and what would it cost to run it another way?*
+
+The founder decisions already taken are under "Founder decisions recorded (15 Dec 2026)". Questions still open are in one place at the end ("Open questions for the founder").
 
 ## Context
 
 ADR-023 gives every confirmed application:
 
-- a provenance graph of its resources (`map_node`, `map_edge`);
+- a provenance graph of its resources;
 - its cost per resource for the last 30 days (`map_cost`, from CUR 2.0 `EffectiveCost`);
 - four answers (live, down-time, data sensitivity, busiest time);
-- a fixed catalogue of twelve moves (M1–M12) that change a resource **inside** its current deployment model (gp2 to gp3, Graviton, NAT layout, Multi-AZ and so on);
-- a deterministic planner, an evidence pack, and a narrative that the model may only write from that pack (ADR-023 §10).
+- a fixed catalogue of twelve moves (M1–M12) that change a resource **inside** its current deployment model;
+- a deterministic planner, and a narrative the model writes only from an evidence pack (ADR-023 §10).
 
-What it does not answer is whether the deployment model itself fits the workload. A customer running a web API on an always-on Auto Scaling group that is idle 70% of the hours, a set of Lambda functions busy every second of the day, a three-node EKS cluster paying the extended-support fee for two services, or an App Runner service on a product AWS has closed to new customers, gets no advice today.
+It does not say whether the deployment model fits the workload. Today a customer gets no advice on:
 
-AWS has also changed the options under our feet in 2026. All of these are dated in the research files and confirmed by the judge unless noted:
+- an always-on Auto Scaling group that is idle 70% of the hours;
+- Lambda functions that are busy every second of the day;
+- an EKS cluster paying the extended-support fee;
+- an App Runner service on a product AWS has closed to new customers.
 
-- **Lambda now has several forms.** Event Functions (the classic function, renamed), Web Functions (Oct 2026, Node.js only, five Regions), MicroVMs (Jun 2026) and Lambda Managed Instances (EC2-backed, 15% management fee on CPU instance types).
-- **The Lambda timeout is 30 minutes**, and 90 minutes for Lambda Managed Instances async and event-source-mapping invocations (quotas page). AWS's own "Fargate or Lambda?" decision guide, last updated 21 Aug 2026, still says 15 minutes; the quotas page wins.
+AWS changed the options in 2026 (research files, judge-confirmed unless noted):
+
+- **Lambda has several forms.** Event Functions (the classic function, renamed), Web Functions (Node.js only, five Regions), MicroVMs, and Lambda Managed Instances (EC2-backed, 15% management fee on CPU instance types).
+- **The Lambda timeout is 30 minutes**, and 90 minutes for Managed Instances async and event-source-mapping invocations (quotas page). AWS's own "Fargate or Lambda?" guide (updated 21 Aug 2026) still says 15 minutes; the quotas page wins.
 - **App Runner is closed to new customers.** AWS recommends ECS Express Mode, which has no charge of its own.
-- **New managed-capacity options.** ECS Managed Instances (14-day instance lifetime) and EKS Auto Mode (21-day node lifetime) each add a per-instance management fee that EC2 discounts do not reduce.
-- **EKS fees.** Extended support costs $0.60 per cluster-hour against $0.10 for standard support, and it is on by default.
-- **Aurora serverless scales to zero.** Minimum 0 ACU means auto-pause, with documented blockers such as RDS Proxy.
-- **CloudFront flat-rate plans exist.** Only the Premium prices could be confirmed.
+- **Managed capacity with fees.** ECS Managed Instances (14-day instance lifetime) and EKS Auto Mode (21-day node lifetime) add per-instance fees that EC2 discounts do not reduce.
+- **EKS extended support** costs $0.60 per cluster-hour against $0.10 for standard, and is on by default.
+- **Aurora serverless** can auto-pause at 0 ACU, with documented blockers.
 
-**Evidence base.** Three research files (compute options; scaling and traffic; data, front doors and static hosting) were compiled from official AWS pages on 15 Dec 2026. An independent judge then re-fetched 36 pages and checked 47 facts:
+**Evidence base.** Three research files and an independent judge, who checked 47 facts on 36 live pages: 43 confirmed, 0 wrong, 4 unsupported (rows 15, 24, 37, 41). The judge's corrections are binding:
 
-- 43 were confirmed, 0 were wrong and 4 were unsupported (rows 15, 24, 37 and 41: the App Runner closure date, the GetMetricData price on the pricing page, the CloudFront flat-rate Pro and Business prices, and Aurora DSQL prices and idle behaviour).
-- **The judge's corrections are binding here.** Lambda timeouts follow the quotas page. "Up to X%" discount figures are never point estimates. The GetMetricData plan fits 100,800 datapoints per call and the 396,000 datapoints-per-second quota. Unsupported prices are never hard-coded. Every item on the judge's "dangerous to rely on" list becomes an explicit veto or confidence rule (§6.3).
+- Lambda timeouts follow the quotas page.
+- "Up to X%" figures are never point estimates.
+- The GetMetricData plan fits 100,800 datapoints per call and the 396,000 datapoints-per-second quota.
+- Unsupported prices are never hard-coded.
+- Every "dangerous to rely on" item becomes a veto or confidence rule (§6.3).
 
-Every number or limit below either traces to those files (source in the Sources section) or is marked **to verify** with a real-account test (T11 and up, continuing after ADR-023's T10) or a documentation check (DC1 and up). Numbers we chose ourselves, such as thresholds, sample counts and effort ranges, are labelled **design parameter** or **Cloudoptics estimate**, never presented as AWS facts.
+Every number or limit below traces to those files, or is marked **to verify** with a real-account test (T11 and up, after ADR-023's T10) or a documentation check (DC1 and up). Numbers we chose are labelled **design parameter** or **our estimate**.
 
 **Constraints.**
 
-- PRD v2 §9 rules out AI-written whole architectures, carrying out migrations, requiring traffic logs or tracing, and Kubernetes cost allocation beyond basic EKS visibility.
-- ADR-023 Q2 (decided "no") forbids `lambda:ListFunctions`, `GetFunction` and `GetFunctionConfiguration`.
-- EKS in-cluster scaling (HPA, Karpenter, Cluster Autoscaler) cannot be read through IAM: `eks:AccessKubernetesApi` is documented only as a console permission. EKS advice is therefore metrics-only.
+- PRD §9 rules out AI-written whole architectures, carrying out migrations, requiring traffic logs or tracing, and Kubernetes cost allocation beyond basic EKS visibility.
+- ADR-023 Q2 ("no") forbids Lambda function configuration reads.
+- EKS in-cluster scaling (HPA, Karpenter, Cluster Autoscaler) cannot be read through IAM.
+
+**What the review changed.** It applied a "better, not bigger" ruling. Options and moves that S5b can never recommend were moved to a short "Known, not assessed in S5b" table, so they carry no freshness burden. The EKS-to-ECS re-platform move was cut as beyond "basic EKS visibility"; EKS extended-support detection stays.
 
 ---
 
 ## Decision summary
 
-1. **New stage S5b: deployment-model recommendations**, advisory only (MAP AC8). It is fully deterministic. The model writes prose from the evidence pack under ADR-023 §10.4 and never chooses, ranks or prices anything.
-2. **Template 2.2.0** adds six scaling-configuration read actions to the **resource** role. The founder approved them on 15 Dec 2026; `autoscaling:DescribeLaunchConfigurations` stays out because it returns user data. The resource role also gets its first explicit **Deny** statement, which lists exact action names only (§1).
-3. **Workload profile.** Each compute workload of a confirmed application gets a profile read from CloudWatch `GetMetricData` in two tiers:
-   - **H:** 1-hour periods for up to 365 days;
-   - **F:** 1-minute periods for the last 14 days, demand series only.
+1. **Stage S5b: deployment-model recommendations.** Advisory only (MAP AC8). Fully deterministic. The model writes prose from the evidence pack (ADR-023 §10.4) and never chooses, ranks or prices.
+2. **Template 2.2.0** adds the six founder-approved scaling-setting reads to the **resource** role (D2) and gives that role its first Deny list (§1).
+   - The resource role exists for every connection, including billing-only ones, so these reads reach billing-only customers too.
+   - Q15 asks the founder to confirm that, or to move them to the opt-in map role.
+3. **Workload profile** from CloudWatch `GetMetricData`:
+   - tier H: 1-hour periods for up to 365 days;
+   - tier F: 1-minute periods for 14 days, demand series only;
+   - tier D: a daily 48-hour top-up of every tier-H query.
 
-   The query plan is packed so that no call exceeds 100,800 datapoints and none paginates. The customer's CloudWatch charge is computed from the Price List at run time and shown before the first run (§2).
-4. **Deployment-option catalogue.** A versioned YAML file validated by Pydantic. Each entry declares its status, cost function over named usage drivers, idle cost, veto predicates, fit, operational burden, migration effort, sources and `verified_at`.
-   - Rates are always resolved from the AWS Price List at run time. An option whose rates the Price List cannot supply is **"couldn't price"**: it is shown, but never recommended with a saving.
-   - App Runner is catalogued as **closed to new customers**, with ECS Express Mode as the target (§3).
-5. **Cost method** (§4):
-   - Price the present deployment from the profile and check it against the bill (the gate).
-   - Price alternatives over the same profile.
-   - Draw break-even curves against a traffic multiplier, with the customer's actual traffic marked.
-   - Express uncertainty as a seeded Monte Carlo (P10/P50/P90; same `facts_hash` gives the same plan).
-   - Compute payback including migration effort.
-   - Apply held commitments only where they carry over to the target.
-6. **"Stay and tune" before re-platform.** Moves M13–M23 change scaling settings, capacity floors, purchase options, architecture or support tier inside the current model. Re-platform moves M24–M36 are judged against the tuned present, never the untuned one, so a saving is never counted twice (§5, §6).
-7. **Hard-constraint vetoes.** Moves are vetoed by machine-checkable predicates with three-valued logic. A fact we couldn't check either blocks the move or caps its confidence, as each veto declares. Two new optional answers are added (Q-A5 "can any copy be replaced at any moment", Q-A6 "can users wait about a second after a quiet spell"); each is justified in §6.4.
-8. **Daily drift check** with hysteresis. It tells the customer when an application has crossed a break-even line (§7).
-9. **Outside judges** (§8):
-   - (a) price-the-present within ±5% for at least 90% of judged applications;
-   - (b) back-test, fitting on months 1–9 and pricing on months 10–12;
-   - (c) Compute Optimizer cross-check with every disagreement explained;
-   - (d) a property test proving that no recommendation violates a veto.
+   The plan is packed so no call exceeds 100,800 datapoints or paginates. The customer's CloudWatch charge is priced from the Price List at run time and shown before the first run (§2).
+4. **Deployment-option catalogue.** Versioned YAML validated by Pydantic. It holds only the options S5b can price or recommend. Rates always come from the Price List at run time. Options S5b cannot assess are listed in a short "Known, not assessed in S5b" table (§3).
+5. **One capacity simulator prices everything** (§4):
+   - the present deployment, the tuned present and every alternative;
+   - break-even curves.
 
-   Pass means (a) and (d) hold; (b) and (c) are reported as they come out.
-10. **Ten PR-sized stages, S5b.1 to S5b.10** (§12).
+   The ±5% gate measures that simulator's error against the bill, so a re-platform comparison is only made when the simulator reproduces today's bill.
+6. **Uncertainty and money in, money out** (§4):
+   - Seeded Monte Carlo with common random numbers (P10/P50/P90; same facts give the same plan).
+   - Break-even found by scanning a grid for sign changes and bisecting each one.
+   - Payback including migration effort ("never" when the saving is not positive).
+   - Held commitments applied with an hour-by-hour utilisation check, so a Savings Plan left partly unused counts as lost money.
+7. **Stay and tune before re-platform.** M13–M23 change settings inside the current model. Re-platform moves (M24–M29, M31, M32, M35, M36) are measured against the tuned present (§5, §6).
+8. **Hard-constraint vetoes** with three-valued logic, re-evaluated at every traffic level on the break-even grid. Two new optional answers: Q-A5 (replaceable) and Q-A6 (first-request delay) (§6).
+9. **Daily drift check** on hourly data, with stable seeds and hysteresis (§7).
+10. **Outside judges** (§8):
+    - (a) price-the-present: ±5% for ≥ 90% of judged applications, with a minimum judged share and count so it cannot pass with too few;
+    - (a2) a staging round trip that runs the same synthetic load on two deployment models;
+    - (b) back-test, reported, not gating;
+    - (c) Compute Optimizer cross-check, reported;
+    - (d) a property test proving no recommendation violates a veto.
+
+    Pass is (a), (a2) and (d).
+11. **Ten PR-sized stages**, S5b.1 to S5b.10 (§12).
 
 ## Founder decisions recorded (15 Dec 2026)
 
-- **D1. New stage S5b** after S5 (moves): deployment-model recommendations. ADR-023 S1 continues unchanged.
-- **D2. Template 2.2.0** adds to the **resource** role (`CloudopticsResourceReader`), not the map role:
+- **D1. New stage S5b** after S5. ADR-023 S1 continues unchanged.
+- **D2. Template 2.2.0** adds to the **resource** role, not the map role:
   - `autoscaling:DescribeAutoScalingGroups`
   - `autoscaling:DescribePolicies`
   - `autoscaling:DescribeScheduledActions`
@@ -81,69 +101,96 @@ Every number or limit below either traces to those files (source in the Sources 
   - `application-autoscaling:DescribeScalableTargets`
   - `application-autoscaling:DescribeScalingPolicies`
 
-  `autoscaling:DescribeLaunchConfigurations` stays excluded (user data).
-- **D3. EKS in-cluster scaling** (HPA, Karpenter, Cluster Autoscaler) is not readable through IAM. EKS recommendations are metrics-only with lower confidence. "Kubernetes API read access" is raised as a future founder question (Q12) and is not designed in.
+  `autoscaling:DescribeLaunchConfigurations` stays excluded (user data). Q15 asks the founder to confirm this placement now that its reach to billing-only customers is stated.
+- **D3. EKS in-cluster scaling** is not readable through IAM. EKS advice is metrics-only with lower confidence. "Kubernetes API read access" is a future question (Q12), not designed in.
 
 ---
 
 ## 1. Permissions: template 2.2.0
 
-### 1.1 Additions to the resource role
+### 1.1 Who receives these permissions
 
-All of these have access level Read or List in the Service Authorization Reference. The "Returns" and "Secrets?" columns come from the research IAM table (scaling-and-traffic §A5), which the judge confirmed for the data-bearing rows.
+The resource role (`CloudopticsResourceReader`) is created for **every** connection by the single `cloudoptics-access` stack. That includes billing-only customers; ADR-023 Q1 left it in place "for now". So the six D2 actions, and any Q8, Q9 or Q16 actions, reach customers who never turn on the application map, even though S5b runs only for connections with the map on.
+
+PRD AC1 says "billing-only stays the default", and ADR-023 Q1 is still unresolved. Q15 asks the founder to either:
+
+- confirm this, or
+- move the S5b reads into the opt-in map role (`CloudopticsMapReader`).
+
+The design below works either way. If they move:
+
+- the reads go into a new statement of the map role;
+- the map role's Deny entry `lambda:GetFunction*` must be replaced by the exact names `lambda:GetFunction` and `lambda:GetFunctionConfiguration`, otherwise it would also deny `lambda:GetFunctionScalingConfig` (Q9).
+
+### 1.2 Additions
+
+Access levels and "returns" come from the research IAM table (scaling-and-traffic §A5, from the Service Authorization Reference JSON). The judge confirmed the data-bearing rows.
 
 | Action | Returns (what we keep) | Secrets or user data? | Status |
 |---|---|---|---|
-| `autoscaling:DescribeAutoScalingGroups` | Min, max and desired capacity, default cooldown, default instance warmup, health check, subnets, instances, launch template *reference*, mixed-instances policy (overrides, On-Demand base and percentage, Spot allocation strategy), capacity rebalance, warm pool configuration, traffic sources, tags. 100 per page. | No UserData field (API page and sample checked). Tags are free text and are kept under the ADR-023 tag rules. | Approved (D2) |
-| `autoscaling:DescribePolicies` | Target tracking, step, simple and predictive policies: metric, target value, warmup, scale-in disabled, predictive mode and buffer | No | Approved (D2) |
-| `autoscaling:DescribeScheduledActions` | Recurrence, time zone, min, max and desired per action | No | Approved (D2) |
-| `autoscaling:DescribeWarmPool` | Pool state (Stopped, Running or Hibernated), min size, max prepared capacity, instances | No | Approved (D2) |
-| `application-autoscaling:DescribeScalableTargets` | Min and max capacity for ECS services, DynamoDB tables and GSIs, Aurora replicas, Lambda provisioned concurrency | No | Approved (D2) |
-| `application-autoscaling:DescribeScalingPolicies` | Target tracking (including ECS 20-second high-resolution metric types), step and predictive policies | No | Approved (D2) |
-| `application-autoscaling:DescribeScheduledActions` | Scheduled scaling for ECS, DynamoDB, Aurora replicas and Lambda provisioned concurrency | No | **Q8, pending** |
-| `application-autoscaling:GetPredictiveScalingForecast` | Hourly load and capacity forecast for ECS predictive scaling | No | **Q8, pending** |
-| `lambda:GetFunctionScalingConfig` | `MinExecutionEnvironments` and `MaxExecutionEnvironments` for Lambda Managed Instances functions | No | **Q9, pending** |
+| `autoscaling:DescribeAutoScalingGroups` | Min, max and desired capacity, cooldown, default instance warmup, subnets, instances, launch template *reference*, mixed-instances policy, capacity rebalance, warm pool configuration, tags; 100 per page | No UserData field (API page and sample checked); tags kept under ADR-023 rules | Approved (D2) |
+| `autoscaling:DescribePolicies` | Target tracking, step, simple and predictive policies | No | Approved (D2) |
+| `autoscaling:DescribeScheduledActions` | Recurrence, time zone, min, max, desired | No | Approved (D2) |
+| `autoscaling:DescribeWarmPool` | Pool state, min size, max prepared capacity | No | Approved (D2) |
+| `application-autoscaling:DescribeScalableTargets` | Min and max for ECS services, DynamoDB, Aurora replicas, Lambda provisioned concurrency | No | Approved (D2) |
+| `application-autoscaling:DescribeScalingPolicies` | Target tracking, step and predictive policies | No | Approved (D2) |
+| `application-autoscaling:DescribeScheduledActions` | Scheduled scaling for those targets | No | **Q8**; existence and access level DC26 |
+| `application-autoscaling:GetPredictiveScalingForecast` | Hourly forecast for ECS predictive scaling | No | **Q8**; DC26 |
+| `lambda:GetFunctionScalingConfig` | `MinExecutionEnvironments`, `MaxExecutionEnvironments` for Lambda Managed Instances | No | **Q9**; DC27 |
+| `autoscaling:DescribeScalingActivities` | Scaling history (launch and in-service times, cause text; free text with instance ids, no secrets per the research table) | No | **Q16**; DC28 |
 
-**EC2 predictive forecasts need no new action.** They are read as CloudWatch metrics (`AWS/AutoScaling` `PredictiveScalingLoadForecast` and `PredictiveScalingCapacityForecast`, 1-hour resolution) through the existing `cloudwatch:GetMetricData`. That is why `autoscaling:GetPredictiveScalingForecast` is not requested.
+**Already granted, reused by S5b.**
 
-**Already granted.** These are in the 2.0.4 resource role or the 2.1.0 map role, and S5b reuses them:
+- **2.0.4 resource role** (checked in `infra/cloudformation/cloudoptics-access.yaml` on this branch):
+  - `ec2:DescribeInstances`, `ec2:DescribeInstanceTypes`, **`ec2:DescribeImages`** (AMI owner, used by V-CUSTOM-AMI, so that veto needs no new permission);
+  - `rds:Describe*`, `elasticloadbalancing:Describe*`, `eks:DescribeCluster`, `eks:ListClusters`;
+  - `cloudwatch:GetMetricData`, `cloudwatch:ListMetrics`, `compute-optimizer:Get*`.
+- **2.1.0 map role** (ADR-023 §2): `ecs:DescribeServices`, `eks:DescribeNodegroup`, `dynamodb:DescribeTable`.
 
-- `ec2:DescribeInstances` and `ec2:DescribeInstanceTypes` (instance type, platform, architecture, block devices);
-- `rds:Describe*` (Aurora serverless capacity range, `DescribeDBProxies` and `DescribeDBProxyTargets` for the RDS Proxy veto, `DescribeGlobalClusters`);
-- `elasticloadbalancing:Describe*` (load balancer attributes such as idle timeout);
-- `eks:DescribeCluster` (Kubernetes version, for the extended-support move);
-- `compute-optimizer:Get*` (judge (c));
-- map role: `ecs:DescribeServices` (launch type, capacity provider strategy, desired count), `eks:DescribeNodegroup` (scaling config), `dynamodb:DescribeTable` (billing mode, provisioned throughput).
+**EC2 predictive forecasts** are read as CloudWatch metrics (`AWS/AutoScaling` `PredictiveScalingLoadForecast` / `CapacityForecast`), so `autoscaling:GetPredictiveScalingForecast` is not requested.
 
-### 1.2 Never called: explicit Deny on the resource role
+### 1.3 Never called: Deny on the resource role
 
-The resource role has had no Deny statement until now. 2.2.0 adds one. It lists **exact action names**, with no wildcards: `lambda:GetFunction*` would also deny `lambda:GetFunctionScalingConfig` if Q9 is approved, and the ADR-023 CI guard "no allowed action is matched by a deny pattern" would then fail.
+2.2.0 adds the resource role's first Deny statement.
+
+- **Wildcard rule.** A wildcard is allowed only where CI proves it matches no action the same role allows. That is why `lambda:GetFunction*` is **not** used.
+- **Wildcard check of today's Allows.** The 2.0.4 resource role allows `rds:Describe*`, `elasticloadbalancing:Describe*`, `compute-optimizer:Get*`, `compute-optimizer:Describe*`, `cost-optimization-hub:Get*` and `cost-optimization-hub:List*`. The billing role allows `ce:Get*`, `ce:Describe*`, `ce:List*` and `savingsplans:Describe*`. **None of these matches any action below.**
+- **The map role.** The 2.1.0 map role has no wildcard Allows (ADR-023 CI guard). It is defined on the S1 branch and is not in this branch's template.
 
 | Action | Why it is never called | Source |
 |---|---|---|
-| `autoscaling:DescribeLaunchConfigurations` | `UserData`: "The user data to make available to the launched EC2 instances." Up to 16 KB, base64 | API_LaunchConfiguration.html (judge row 27) |
-| `ec2:DescribeLaunchTemplateVersions` | `userData`: "The user data for the instance." | API_ResponseLaunchTemplateData.html (judge row 26) |
-| `ec2:DescribeInstanceAttribute` | `Attribute=userData` is a valid value | API_DescribeInstanceAttribute.html |
-| `ec2:GetLaunchTemplateData` | Launch-template-shaped data of an instance. User data is likely; the judge said to treat it as user-data-bearing | Judge §4 |
-| `ecs:DescribeTaskDefinition` | Plaintext container `environment`. AWS: "We don't recommend that you use plaintext environment variables for sensitive information" | API_ContainerDefinition.html (judge row 28) |
-| `lambda:GetFunction` | `Environment.Variables`, plus a code download link "valid for 10 minutes" | API_GetFunction.html (judge row 29) |
-| `lambda:GetFunctionConfiguration`, `lambda:ListFunctions` | `Environment` variables. Forbidden by ADR-023 Q2 (decided "no"); used only if the founder ever reverses Q2 | API_FunctionConfiguration.html |
-| `logs:GetLogEvents`, `logs:FilterLogEvents`, `logs:StartQuery`, `logs:GetQueryResults` | Any log content | SAR (research §A5) |
-| `eks:AccessKubernetesApi` | Would expose Kubernetes objects. Not designed in (D3, Q12) | list_amazonelastickubernetesservice.html |
+| `autoscaling:DescribeLaunchConfigurations` | `UserData` (16 KB, base64) | API_LaunchConfiguration.html (judge row 27) |
+| `ec2:DescribeLaunchTemplateVersions` | `userData` | API_ResponseLaunchTemplateData.html (row 26) |
+| `ec2:DescribeInstanceAttribute` | `Attribute=userData` | API_DescribeInstanceAttribute.html |
+| `ec2:GetLaunchTemplateData` | Likely user data; the judge said treat it as such | Judge §4 |
+| `ecs:DescribeTaskDefinition` | Plaintext container `environment` | API_ContainerDefinition.html (row 28) |
+| `ecs:DescribeTasks` | Task overrides can carry container `environment` values (DC25) | ECS API reference |
+| `lambda:GetFunction` | `Environment.Variables` plus a 10-minute code download link | API_GetFunction.html (row 29) |
+| `lambda:GetFunctionConfiguration`, `lambda:ListFunctions` | `Environment` variables; ADR-023 Q2 | API_FunctionConfiguration.html |
+| `lambda:GetLayerVersion` | `Content.Location`, a code download link (DC25) | Lambda API reference |
+| `apprunner:DescribeService` | Runtime environment variables in the source configuration (DC25) | App Runner API reference |
+| `amplify:GetApp` | App environment variables and basic-auth credentials (DC25) | Amplify API reference |
+| `batch:DescribeJobDefinitions` | Container `environment` (DC25) | Batch API reference |
+| `elasticbeanstalk:DescribeConfigurationSettings` | Option settings, including environment properties (DC25) | Beanstalk API reference |
+| `lightsail:GetContainerServiceDeployments` | Container `environment` (DC25) | Lightsail API reference |
+| `ssm:GetParameter*` | Parameter values, including SecureString | SSM API reference |
+| `secretsmanager:GetSecretValue` | Secret values | Secrets Manager API reference |
+| `logs:GetLogEvents`, `logs:FilterLogEvents`, `logs:StartQuery`, `logs:GetQueryResults` | Log content | SAR (research §A5) |
+| `eks:AccessKubernetesApi` | Kubernetes objects; not designed in (D3, Q12) | list_amazonelastickubernetesservice.html |
 
-`apigateway` GET on stages (stage variables) and `cloudfront:GetDistribution` (origin custom headers) stay excluded under ADR-023 §1 and its map-role Deny.
+The DC25 rows came from the review, not from the research files. **DC25** confirms each response field against its API reference before S5b.1 merges. A Deny on a field-free action is harmless, so the statements ship either way. `apigateway` stage GETs and `cloudfront:GetDistribution` stay excluded under ADR-023's map-role Deny.
 
-### 1.3 Template, StackSet and CI
+### 1.4 Template, StackSet and CI
 
-- **Versions.** `cloudoptics-access.yaml` moves to `templateVersion: "2.2.0"`. It includes 2.1.0 (map role), so a customer on 2.0.x who updates gets both. `resource-role.yaml` (StackSet member accounts) gets the same statements, so member accounts follow.
-- **Statement layout.** The six approved actions go in a new statement `Sid: ScalingConfiguration`. The Q8 and Q9 actions are added only after approval, in the same statement.
-- **CI guards.** `tests/test_cfn_map_role.py` is extended to the resource role and a new `tests/test_cfn_resource_role.py` is added. They check that:
-  - the three template copies match;
+- **Versions.** `templateVersion: "2.2.0"` (includes 2.1.0). `resource-role.yaml` gets the same statements, so StackSet member accounts follow.
+- **Statement layout.** The D2 actions go in `Sid: ScalingConfiguration`; the Q8, Q9 and Q16 actions are added only after approval.
+- **CI** (`tests/test_cfn_resource_role.py`, plus the ADR-023 map-role test extended) checks:
+  - the template copies match;
   - no Allow is matched by any Deny;
   - every allowed action is in `docs/aws-map-permissions.md` with its Service Authorization Reference link;
-  - the Deny contains every action in §1.2 and no wildcard.
-- **Collector allow-list.** The botocore event-hook test from ADR-023 §12 covers the new collectors, so the code can only call operations in `docs/aws-map-permissions.md`.
-- **Customer step.** Moving to 2.2.0 is one stack update, the same flow as 2.1.0 (ADR-023 §2, T1). Without it, scaling configuration is "couldn't check" and only the moves that need no scaling configuration run.
+  - every §1.3 action is denied.
+- **Collector allow-list.** The ADR-023 botocore allow-list hook covers the new collectors.
+- **Older templates.** Without 2.2.0, scaling settings are "couldn't check" and only moves that need none run.
 
 ---
 
@@ -151,168 +198,163 @@ The resource role has had no Deny statement until now. 2.2.0 adds one. It lists 
 
 ### 2.1 Unit of analysis
 
-A **workload** is one compute component of a confirmed application, together with its front door and the data stores it uses. `costmap.build` derives workloads from the ADR-023 graph:
+A **workload** is one compute component of a confirmed application, together with its front door and its data stores. Workloads are derived from the ADR-023 graph by `costmap.build`.
 
-| Workload kind | Graph source | Front door (edge) | Notes |
+| Kind | Graph source | Front door | Notes |
 |---|---|---|---|
-| `asg` | `asg` group node and its instances | ALB/NLB target groups (`targets`) | Scaling configuration from §1.1 |
-| `ec2_set` | Instances in the application that are not in an ASG | Target groups, or none | Single-instance sets are flagged |
-| `ecs_service` | `ecs_service` | `loadBalancers` | Launch type or capacity provider: Fargate, Fargate Spot, EC2 or Managed Instances |
-| `eks_cluster` | `eks_cluster` plus `eks_nodegroup` | Target groups pointing at node or pod IPs | Metrics-only (D3) |
-| `lambda_fn` | Function ARN from the bill, tags, event source mappings and Resource Explorer (ADR-023 §2.3) | ALB Lambda target, API Gateway (bill), function URL (bill usage type, T17) | Memory size is derived from the bill (§2.6) |
-| `apprunner_svc` | Bill only (`bill` provenance) | Built in | Status-driven move M31 |
+| `asg` | `asg` group and its instances | ALB/NLB target groups | Scaling settings from §1.2 |
+| `ec2_set` | Instances not in an ASG | Target groups or none | Single instances flagged |
+| `ecs_service` | `ecs_service` | `loadBalancers` | Fargate, EC2 or Managed Instances |
+| `eks_cluster` | `eks_cluster`, `eks_nodegroup` | Target groups | Metrics-only (D3); only M22 applies |
+| `lambda_fn` | Function ARN from the bill, tags, event source mappings, Resource Explorer | ALB Lambda target, API Gateway, function URL (bill) | Memory derived from the bill (§2.6) |
+| `apprunner_svc` | Bill only | Built in | M31 |
 | `static_site` | S3 bucket with internet egress on the bill, or an Amplify app on the bill | CloudFront (bill) | M32 |
-| `db` | `rds_instance`, `rds_cluster`, `dynamodb_table`, `elasticache` | | Data-store options (§3.4) |
+| `db` | RDS, Aurora, DynamoDB | | M23, M35, M36 |
 
-Shared resources (NAT, shared ALB, shared VPC endpoints) keep their ADR-023 allocated share. An alternative changes only the workload's own nodes; shared nodes are held at their current allocated cost unless a move removes the workload's use of them. That is stated in every comparison.
+**Shared resources** keep their ADR-023 allocated share. An alternative changes only the workload's own nodes; that is stated in every comparison.
 
 ### 2.2 Metrics read
 
-The metrics are read through the existing `cloudwatch:GetMetricData` on the resource role. Tier H is a 3,600-second period over up to 365 days (inside the 455-day 1-hour retention). Tier F is a 60-second period over the last 14 days (inside the 15-day 1-minute retention). Tier D is the daily drift top-up (§7). Each statistic is a separate `MetricDataQuery`.
+The tiers:
 
-| Component | Namespace | Metric | Dimensions | Statistics | Tiers | Feature |
-|---|---|---|---|---|---|---|
-| ALB | `AWS/ApplicationELB` | `RequestCount` | `LoadBalancer` | Sum | H, F, D | Demand series |
-| ALB | `AWS/ApplicationELB` | `RequestCount` | `LoadBalancer`, `TargetGroup` | Sum | H, D | Split per workload (ADR-023 allocation) |
-| ALB | `AWS/ApplicationELB` | `TargetResponseTime` | `LoadBalancer` (+`TargetGroup`) | Average, p95, p99, Maximum | H | Latency; Little's law |
-| ALB | `AWS/ApplicationELB` | `ActiveConnectionCount` | `LoadBalancer` | Sum | H | Connection-lifetime estimate |
-| ALB | `AWS/ApplicationELB` | `NewConnectionCount` (**to verify DC14**: not in the research metric list) | `LoadBalancer` | Sum | H | Connection-lifetime estimate |
-| ALB | `AWS/ApplicationELB` | `ProcessedBytes` | `LoadBalancer` | Sum | H | Bytes per request (payload veto) |
-| ALB | `AWS/ApplicationELB` | `ConsumedLCUs` | `LoadBalancer` | Sum | H | Present front-door cost |
-| ALB | `AWS/ApplicationELB` | `HealthyHostCount` | `LoadBalancer`, `TargetGroup` | Average, Minimum | H | Capacity series fallback |
-| NLB | `AWS/NetworkELB` | `ActiveFlowCount` / `NewFlowCount` / `ProcessedBytes` | `LoadBalancer` | Average and Max / Sum / Sum | H | Long-lived connection signal |
-| API GW REST | `AWS/ApiGateway` | `Count`; `Latency`; `IntegrationLatency` | `ApiName`, `Stage` | Sum; Average, p99; p99, Maximum | H (`Count` also F, D) | Demand; timeout veto |
-| API GW HTTP | **to verify DC14** (namespace not restated on the page) | `Count`, `IntegrationLatency` | `ApiId`, `Stage` | Sum; p99, Maximum | H (`Count` also F, D) | Demand; timeout veto |
-| CloudFront | `AWS/CloudFront` (us-east-1, `Region=Global`) | `Requests`, `BytesDownloaded` | `DistributionId` (id from the bill or Resource Explorer; `ListDistributions` is forbidden) | Sum | H | Static-site and flat-rate allowance checks |
-| EC2 (ASG) | `AWS/EC2` | `CPUUtilization` | `AutoScalingGroupName` | Average, Maximum | H; Average also F | Utilisation; burst |
-| EC2 (standalone) | `AWS/EC2` | `CPUUtilization` | `InstanceId` | Average, Maximum | H | Utilisation |
-| EC2 | `AWS/EC2` | `NetworkOut` | as above | Sum | H | Egress cross-check |
-| EC2 T family | `AWS/EC2` | `CPUCreditBalance` (5-minute only) | as above | Minimum | H | Burstable fit |
-| EC2 memory | `CWAgent` (only if `ListMetrics` finds it) | `mem_used_percent` | `InstanceId` or the ASG dimension the customer appended | Average, Maximum | H | Memory sizing; "couldn't check" when absent |
-| ASG | `AWS/AutoScaling` | `GroupInServiceInstances`, `GroupDesiredCapacity` (group metrics must be enabled; free) | `AutoScalingGroupName` | Average, Maximum | H, D | Capacity series |
-| ASG | `AWS/AutoScaling` | `PredictiveScalingLoadForecast`, `PredictiveScalingCapacityForecast` | `AutoScalingGroupName`, `PolicyName`, `PairIndex` | Average | H (only if a predictive policy exists) | Forecast versus actual |
-| ECS | `AWS/ECS` | `CPUUtilization`, `MemoryUtilization` | `ClusterName`, `ServiceName` | Average, Maximum | H, D | Utilisation |
-| ECS (if enabled) | `ECS/ContainerInsights` | `RunningTaskCount`, `CpuReserved`, `MemoryReserved` | `ClusterName`, `ServiceName` | Average, Maximum | H | Task count and size |
-| Lambda | `AWS/Lambda` | `Invocations` | `FunctionName` (**to verify DC14**: dimension not stated on the pages fetched) | Sum | H, F, D | Demand series |
-| Lambda | `AWS/Lambda` | `Duration` | `FunctionName` | Average, p99, Maximum, Sum | H | Duration; memory derivation |
-| Lambda | `AWS/Lambda` | `ConcurrentExecutions` | `FunctionName` | Maximum | H, F | Concurrency |
-| Lambda | `AWS/Lambda` | `Throttles`; `ProvisionedConcurrencyUtilization` (if provisioned concurrency is used) | `FunctionName` | Sum; Maximum | H | Quota pressure; M21 |
-| SQS | `AWS/SQS` | `NumberOfMessagesSent` | `QueueName` | Sum | H, F, D | Async demand |
-| SQS | `AWS/SQS` | `ApproximateNumberOfMessagesVisible`, `ApproximateAgeOfOldestMessage` | `QueueName` | Maximum | H | Backlog |
-| RDS | `AWS/RDS` | `CPUUtilization`; `DatabaseConnections`; `FreeableMemory`; `ReadIOPS`, `WriteIOPS` | `DBInstanceIdentifier` | Average, Maximum; Minimum, Maximum; Minimum; Average | H | Sizing; auto-pause veto |
-| Aurora | `AWS/RDS` | `ServerlessDatabaseCapacity`, `ACUUtilization` | `DBClusterIdentifier` (or `DBInstanceIdentifier`) | Average, Maximum | H | ACU series |
-| DynamoDB | `AWS/DynamoDB` (as in ADR-023 §10.1; **DC14** because the page does not restate it) | `ConsumedReadCapacityUnits`, `ConsumedWriteCapacityUnits` | `TableName` | Sum | H, F | Capacity-mode moves |
-| DynamoDB | as above | `ProvisionedReadCapacityUnits`, `ProvisionedWriteCapacityUnits`; `ThrottledRequests` | `TableName` | Average; Sum | H | Provisioned utilisation; throttling |
+- **H:** 3,600-second period, up to 365 days (inside the 455-day 1-hour retention).
+- **F:** 60-second period, 14 days (inside the 15-day 1-minute retention).
+- **D:** every tier-H query again for the last 48 hours, daily (§7).
 
-**Absent data is interpreted per metric.** An ALB with no requests does not report `RequestCount`, an inactive SQS queue does not report, and ECS reports only for running tasks: for these, absence means **zero**. For utilisation metrics, absence means **couldn't check** unless the resource was stopped (from the snapshot). Memory, per-task and per-pod metrics exist only if the customer installed the CloudWatch agent or enabled Container Insights. We never ask them to, because either would cost them money.
+Each statistic is one `MetricDataQuery`.
 
-### 2.3 Query plan (fits the GetMetricData limits)
+| Component | Namespace | Metric | Dimensions | Statistics | Tiers |
+|---|---|---|---|---|---|
+| ALB | `AWS/ApplicationELB` | `RequestCount` | `LoadBalancer` | Sum | H, F |
+| ALB | `AWS/ApplicationELB` | `RequestCount` | `LoadBalancer`, `TargetGroup` | Sum | H |
+| ALB | `AWS/ApplicationELB` | `TargetResponseTime` | `LoadBalancer` (+`TargetGroup`) | Average, p95, p99, Maximum | H |
+| ALB | `AWS/ApplicationELB` | `ActiveConnectionCount`; `NewConnectionCount` (DC14) | `LoadBalancer` | Sum | H |
+| ALB | `AWS/ApplicationELB` | `ProcessedBytes`; `ConsumedLCUs` | `LoadBalancer` | Sum | H |
+| ALB | `AWS/ApplicationELB` | `HealthyHostCount` | `LoadBalancer`, `TargetGroup` | Average, Minimum | H |
+| NLB | `AWS/NetworkELB` | `ActiveFlowCount`, `NewFlowCount`, `ProcessedBytes` | `LoadBalancer` | Average and Max; Sum; Sum | H |
+| API GW REST | `AWS/ApiGateway` | `Count`; `IntegrationLatency` | `ApiName`, `Stage` | Sum; p99, Maximum | H (`Count` also F) |
+| API GW HTTP | namespace DC14 | `Count`, `IntegrationLatency` | `ApiId`, `Stage` | Sum; p99, Maximum | H (`Count` also F) |
+| CloudFront | `AWS/CloudFront` (us-east-1, `Region=Global`) | `Requests`, `BytesDownloaded` | `DistributionId` (from the bill) | Sum | H |
+| EC2 | `AWS/EC2` | `CPUUtilization` | `AutoScalingGroupName` or `InstanceId` | Average, Maximum | H (Average also F for ASGs) |
+| EC2 | `AWS/EC2` | `NetworkOut` | as above | Sum | H |
+| EC2 memory | `CWAgent` (only if `ListMetrics` finds it) | `mem_used_percent` | `InstanceId` or appended ASG dimension | Average, Maximum | H |
+| ASG | `AWS/AutoScaling` | `GroupInServiceInstances` (group metrics must be enabled; free) | `AutoScalingGroupName` | Average, Maximum | H |
+| ASG | `AWS/AutoScaling` | `PredictiveScalingLoadForecast` | `AutoScalingGroupName`, `PolicyName`, `PairIndex` | Average | H (if a predictive policy exists) |
+| ECS | `AWS/ECS` | `CPUUtilization`, `MemoryUtilization` | `ClusterName`, `ServiceName` | Average, Maximum | H |
+| ECS (if enabled) | `ECS/ContainerInsights` | `RunningTaskCount`, `CpuReserved`, `MemoryReserved` | `ClusterName`, `ServiceName` | Average, Maximum | H |
+| Lambda | `AWS/Lambda` | `Invocations`; `Duration`; `ConcurrentExecutions`; `Throttles`; `ProvisionedConcurrencyUtilization` | `FunctionName` (DC14) | Sum; Average, p99, Maximum, Sum; Maximum; Sum; Maximum | H (`Invocations` and `ConcurrentExecutions` also F) |
+| SQS | `AWS/SQS` | `NumberOfMessagesSent`; `ApproximateNumberOfMessagesVisible`, `ApproximateAgeOfOldestMessage` | `QueueName` | Sum; Maximum | H (`Sent` also F) |
+| RDS | `AWS/RDS` | `CPUUtilization`; `DatabaseConnections`; `FreeableMemory`; `ReadIOPS`, `WriteIOPS` | `DBInstanceIdentifier` | Average, Maximum; Minimum, Maximum; Minimum; Average | H |
+| Aurora | `AWS/RDS` | `ServerlessDatabaseCapacity` | `DBClusterIdentifier` | Average, Maximum | H |
+| DynamoDB | `AWS/DynamoDB` (as ADR-023 §10.1; DC14) | `ConsumedReadCapacityUnits`, `ConsumedWriteCapacityUnits`; `Provisioned…CapacityUnits`; `ThrottledRequests` | `TableName` | Sum; Average; Sum | H (consumed also F) |
+
+**What a missing data point means.**
+
+- **Zero traffic:** ALB without requests, inactive SQS queues and ECS with no running tasks do not report.
+- **Couldn't check:** for utilisation metrics, a missing point means couldn't check, unless the snapshot shows the resource stopped.
+- **Never requested from the customer:** memory, per-task and per-pod metrics exist only if the customer installed the agent or enabled Container Insights. We never ask them to (it costs them money).
+
+### 2.3 Query plan
 
 Limits, judge-confirmed:
 
-- up to 500 metrics per call;
-- `MaxDatapoints` default 100,800 per call;
+- 500 metrics per call;
+- `MaxDatapoints` default 100,800;
 - 500 requests per second per Region;
 - **396,000 datapoints per second** for data older than 3 hours;
-- 1-minute data kept 15 days, 5-minute 63 days, 1-hour 455 days.
+- retention: 1-minute data 15 days, 5-minute 63 days, 1-hour 455 days.
 
-| Tier | Period | Window | Datapoints per query | Queries per call (⌊100,800 / dp⌋, at most 500) |
+| Tier | Period | Window | Datapoints per query | Queries per call |
 |---|---|---|---|---|
 | H | 3,600 s | min(365 d, resource age) | ≤ 8,760 | 11 |
 | F | 60 s | 14 d | 20,160 | 5 |
 | D | 3,600 s | last 48 h | 48 | 500 |
 
-The 5-minute retention tier is not used. H covers the long view and F covers short bursts.
+**How calls are built.**
 
-**Packing.**
+- Queries are grouped by tier and packed first-fit with Σ datapoints ≤ 100,800 and ≤ 500 queries per call.
+- No call relies on `NextToken`. A property test asserts it for any generated plan; T12 confirms it on a real account.
+- **Rate.** ≤ 3 calls per second per account and Region (302,400 datapoints per second, under the quota), via a token bucket per `AssumedSession` and Region (standards S5–S7). Whether the datapoint quota is per account or per account and Region is DC12; 3 calls per second is safe either way.
 
-- **Unit.** `costmap.profile` builds the full query list for one connection, account and Region.
-- **Grouping.** Queries are grouped by tier, because one call has one `StartTime`, `EndTime` and period for all its queries (period can differ per query; we keep calls uniform for simplicity).
-- **Packing rule.** Queries are packed first-fit so that Σ datapoints ≤ 100,800 and the count ≤ 500.
-- **Invariant.** No call relies on `NextToken` pagination. A unit test asserts that `MaxDatapoints` is never exceeded for any generated plan. A real-account check, T12, confirms that a full call returns no `NextToken`.
-- **Rate.** At most 3 calls per second per account and Region (3 × 100,800 = 302,400 datapoints per second, under the 396,000 quota). Whether that quota is per account or per account and Region is to verify (DC12); 3 calls per second is safe either way for one connection at a time. A token bucket per `AssumedSession` and Region enforces it (standards S6, S7), and SDK retries handle throttling (S5).
+**Customer cost.** GetMetricData is never free (judge row 24).
 
-**Customer cost.** GetMetricData is charged per metric requested and is never free (the free-tier line excludes it; judge row 24).
+- The rate per metric requested is read at run time from the CloudWatch Price List offer (usage type pinned by T17; not hard-coded, DC2).
+- The cost per profile is stored with the profile.
+- **Worked example (one typical application).** One ALB with two target groups, one ASG, one RDS instance, one SQS queue and one Lambda function:
 
-- **The rate is read at run time** from the CloudWatch Price List offer (usage type pinned by T17). It is not hard-coded; the judge could not confirm it on the pricing page (row 24, DC2).
-- **Per profile**, the cost is `metrics_requested × rate`, and it is stored on the profile row.
-- **Example: a typical application.** One ALB with two target groups, one ASG, one RDS instance, one SQS queue and one Lambda function issue 39 queries on the first build:
-  - ALB 14, ASG 5, RDS 7, SQS 4, Lambda 9;
-  - 34 of them in H, which is 4 calls, and 5 in F, which is 1 call.
-- **Example: a month.** After the first build, daily tier D re-reads 34 metrics and tier F is refreshed weekly. A month is about 1,100 metrics requested.
-- **Order of magnitude.** At the rate the research read from the 11 Dec 2026 Price List file ($0.01 per 1,000 metrics, unconfirmed by the judge), that is about $0.011 per application per month. The product shows the run-time figure, not this one.
-- **Where the customer sees it.** The opt-in dialog and the profile panel show the estimated monthly figure from the actual query plan.
-- **ListMetrics.** It is used only to discover `CWAgent` and Container Insights metrics, once per weekly refresh, and is priced the same way.
+  | | Queries | Calls |
+  |---|---|---|
+  | First build | 39 (34 in tier H, 5 in tier F) | 5 |
+  | Each day (tier D re-reads all 34 tier-H queries) | 34 | 1 |
+  | Each week (tier F refreshed) | 5 | 1 |
+  | A month | about 34 × 30 + 5 × 4.3 + 39 ≈ 1,080 | |
+
+- At the rate the research read from the 11 Dec 2026 Price List ($0.01 per 1,000 metrics, unconfirmed by the judge), a month is about $0.011 per application. The product shows the run-time figure.
+- Q14 asks whether showing this charge in the opt-in dialog before the first run is acceptable.
 
 ### 2.4 Derived features
 
-All features are computed in pure Python from the stored series (§9) and frozen into the evidence pack as facts `F-profile-<workload>-<feature>`. The demand series `r(t)` is the workload's front-door count; for a queue consumer it is SQS messages sent; for a Lambda function it is invocations. Time zone: the busiest-time answer's zone if given, else UTC.
+These are computed in pure Python from stored series and frozen into the evidence pack as `F-profile-<workload>-<feature>`.
+
+- **Demand `r(t)`:** the front-door count; SQS messages sent for queue consumers; invocations for Lambda.
+- **Time zone:** the busiest-time answer's zone, else UTC.
+- **Tier-F features** are refreshed weekly. Drift (§7) holds them at their last value.
 
 | Feature | Definition | Window |
 |---|---|---|
 | `req_month` | Σ r over the last 30 complete days | H |
-| `rate_p50_m`, `rate_p95_m`, `rate_p99_m`, `rate_max_m` | Percentiles of the per-minute rate | F |
-| `rate_mean_h`, `rate_p99_h` | Mean and 99th percentile of the hourly rate | H, last 28 d |
-| `peak_to_mean_h` | `rate_p99_h / rate_mean_h` | H, 28 d |
-| `peak_to_mean_m` | `rate_max_m / mean(minute rate)` | F |
-| `latency_avg_s`, `latency_p95_s`, `latency_p99_s`, `latency_max_s` | From `TargetResponseTime`, API Gateway `IntegrationLatency` or Lambda `Duration`. Hourly p95/p99 are combined across hours by taking the maximum (conservative) | H, 28 d |
-| `latency_tail_ratio` | `latency_p99_s / latency_avg_s` | H, 28 d |
-| `diurnal[24]` | Mean r by hour of day ÷ overall mean | H, 28 d |
-| `weekly[168]` | Mean r by hour of week ÷ overall mean | H, 8 weeks (or what exists) |
-| `diurnal_amplitude` | `(max diurnal − min diurnal)` | H |
-| `weekend_ratio` | Mean weekend rate ÷ mean weekday rate | H |
-| `zero_hour_share` | Share of hours with r = 0 | H, 28 d |
-| `quiet_hour_share` | Share of hours with r < 5% of `rate_mean_h` (5% is a **design parameter**) | H, 28 d |
-| `burst_cv_m` | Standard deviation ÷ mean of the per-minute rate | F |
-| `ramp_5m_p99` | 99th percentile of `r(t+5 min) / r(t)` over minutes with r(t) ≥ the median | F |
-| `concurrency_mean`, `concurrency_p99` | Little's law: concurrency ≈ arrival rate × duration (AWS Lambda docs: "Concurrency = (average requests per second) * (average request duration in seconds)"). Per hour: `(r_h / 3600) × latency_avg_s`. For Lambda, `ConcurrentExecutions` Maximum is read directly | H |
-| `busy_share` | `concurrency_mean / concurrency_p99` (duty cycle against peak) | H, 28 d |
-| `cpu_avg`, `cpu_p95`, `cpu_max` | Fleet CPU (ASG dimension or mean over instances) | H, 28 d |
-| `headroom_p95` | `1 − cpu_p95 / 100` | H |
-| `units_h` | Capacity in service per hour: `GroupInServiceInstances`, else `HealthyHostCount` average, else ECS `RunningTaskCount`, else snapshot desired count (confidence lowered) | H |
-| `floor_util` | Demand-implied units at the 5th-percentile hour ÷ configured minimum capacity | H |
-| `queue_age_max_s`, `queue_depth_p95` | From SQS | H |
+| `rate_p50_m`, `rate_p95_m`, `rate_p99_m`, `rate_max_m` | Per-minute rate percentiles | F |
+| `rate_mean_h`, `rate_p99_h`, `peak_to_mean_h` | Hourly mean, 99th percentile, their ratio | H, 28 d |
+| `peak_to_mean_m` | Max minute rate ÷ mean minute rate | F |
+| `latency_avg_s`, `latency_p95_s`, `latency_p99_s`, `latency_max_s` | From `TargetResponseTime`, `IntegrationLatency` or Lambda `Duration`; hourly percentiles combined by maximum (conservative) | H, 28 d |
+| `diurnal[24]`, `weekly[168]`, `diurnal_amplitude`, `weekend_ratio` | Shape vectors normalised by the mean | H |
+| `zero_hour_share`, `quiet_hour_share` | Share of hours with r = 0; with r < 5% of mean (5% is a design parameter) | H, 28 d |
+| `burst_cv_m`, `ramp_5m_p99` | Coefficient of variation of the minute rate; 99th percentile of 5-minute relative increase above the median | F |
+| `concurrency_mean`, `concurrency_p99` | Little's law per hour, `(r_h / 3600) × latency_avg_s` (AWS: "Concurrency = (average requests per second) * (average request duration in seconds)"). For Lambda, `ConcurrentExecutions` Maximum | H |
+| `busy_share` | `concurrency_mean / concurrency_p99` | H, 28 d |
+| `cpu_avg`, `cpu_p95`, `headroom_p95` | Fleet CPU | H, 28 d |
+| `units_h` | Observed capacity in service per hour (used **only** to fit the calibration, §2.5) | H |
+| `floor_util` | Simulated units needed at the 5th-percentile hour ÷ configured minimum | H |
+| `queue_age_max_s`, `queue_depth_p95` | SQS | H |
 | `bytes_per_req_avg` | `ProcessedBytes / RequestCount` | H |
-| `conn_lifetime_est_s` | Little's law on connections: mean concurrent connections ÷ new connections per second. **To verify T16** (needs `NewConnectionCount`, DC14) | H |
-| `trend_month_pct` | Least-squares slope of weekly totals over the last 12 weeks, as % per month | H |
-| `history_days`, `coverage_share` | Days of data; share of expected datapoints present for metrics where absence is not zero | all |
+| `conn_lifetime_est_s` | Mean concurrent connections ÷ new connections per second (T16, DC14) | H |
+| `trend_month_pct` | Slope of weekly totals over 12 weeks | H |
+| `history_days`, `coverage_share` | Data present | all |
 
-**Static facts joined from the snapshot and Price List:**
+**Static facts** joined from the snapshot and the Price List:
 
-- instance `vcpu` and `memory_gib` (Price List product attributes, T17);
-- `platform` (Linux or Windows), `arch` (x86_64 or arm64) and `gpu_family` (instance family in the GPU or accelerator families);
-- `nonroot_volumes` (EBS volumes attached beyond the root device), `single_instance`;
-- ALB `idle_timeout_s` (load balancer attribute, default 60 s, range 1–4,000 s);
-- `lb_scheme` (internet-facing or internal), `nlb_present`, `apigw_websocket_on_bill`;
-- `region`, `eks_version`, `aurora_engine_version`, `rds_proxy_attached`, `global_cluster_member`.
+- `vcpu`, `memory_gib`;
+- `platform`, `arch`, `gpu_family`;
+- `nonroot_volumes`, `single_instance`;
+- `ami_owner` (`ec2:DescribeImages`);
+- ALB `idle_timeout_s`, `lb_scheme`, `nlb_present`, `apigw_websocket_on_bill`;
+- `region`, `eks_version`, `rds_proxy_attached`.
 
-### 2.5 Capacity calibration (instance- and task-based workloads)
+### 2.5 Calibration
 
-Alternatives are sized from a per-workload calibration fitted on the last 28 days of tier H:
+Fitted on the last 28 days of tier H:
 
 ```
 vcpu_seconds_used_h = cpu_avg_h/100 × units_h × vcpu_per_unit × 3600
-vcpu_seconds_used_h ≈ a + b × r_h          (ordinary least squares)
+vcpu_seconds_used_h ≈ a + b × r_h        (ordinary least squares; R², se(b) stored)
 ```
 
-- `b` is vCPU-seconds per request and `a` is the idle floor.
-- R² and the standard error of `b` are stored. R² < 0.5 (**design parameter**) caps every re-platform move for that workload at confidence **low**.
-- Memory sizing uses `mem_used_percent` when present; otherwise it is couldn't check, and memory-bound targets keep the present memory per unit.
+- `b` is the vCPU-seconds per request. It describes the **work**, independent of how capacity was provisioned.
+- Observed `units_h` enters only here, as the amount of capacity the CPU percentage refers to.
+- R² < 0.5 (design parameter) caps re-platform moves at confidence low.
 
-### 2.6 Lambda functions without reading their configuration
+### 2.6 Lambda without reading configuration
 
-ADR-023 Q2 forbids reading function configuration. So:
-
-- **Memory size** is derived as `memory_gb ≈ billed Lambda GB-seconds (bill usage quantity) ÷ (Σ Duration Sum ÷ 1000)` over the same 30 days. **To verify T14** against the console on staging; until T14 passes, every Lambda-derived saving is capped at confidence **medium**.
-- **Architecture** comes from the bill usage type (ADR-023 T5).
-- **Provisioned concurrency** comes from the bill (usage type, T17), `ProvisionedConcurrencyUtilization`, and `DescribeScalableTargets` where it is autoscaled.
-- **Runtime** is couldn't check. That matters for Web Functions (Node.js only) and SnapStart (Java 11+, Python 3.12+, .NET 8+).
+- **Memory:** billed GB-seconds ÷ (Σ `Duration` Sum ÷ 1000) over the same 30 days. **T14** checks it against the console. Until T14 passes, Lambda-derived savings are capped at confidence medium.
+- **Architecture:** from the bill usage type (ADR-023 T5).
+- **Provisioned concurrency:** from the bill and `ProvisionedConcurrencyUtilization`.
+- **Runtime:** couldn't check.
 
 ### 2.7 EKS (metrics-only, D3)
 
-- **What we read:** node-group EC2 CPU (by instance, or by the node group's ASG dimension), node counts from `eks:DescribeNodegroup` scaling config, the cluster fee and extended-support usage on the bill (T19), and `ContainerInsights` pod metrics only if already enabled.
-- **What we can't read:** HPA targets, Karpenter NodePools and Cluster Autoscaler settings are couldn't check.
-- **Consequences:** EKS moves are capped at confidence **medium**. Moves that would need pod-level facts (EKS on Fargate, Auto Mode fit) are listed but not recommended in v1.
+- **Read:** node CPU, node-group scaling settings, and the cluster fee and extended-support usage on the bill (T19).
+- **Couldn't check:** HPA, Karpenter and Cluster Autoscaler.
+- **Only move:** M22 (leave extended support), which is bill-based. Every other EKS change is outside S5b ("basic EKS visibility", PRD §9).
 
 ---
 
@@ -320,19 +362,19 @@ ADR-023 Q2 forbids reading function configuration. So:
 
 ### 3.1 Files and schema
 
-- **Location:** `apps/api/src/cloudoptics/costmap/options/*.yaml`, one file per option, loaded by `costmap/options/schema.py` (Pydantic v2, `extra="forbid"`).
-- **Versioning:** the catalogue has a version string, `options_version`, bumped on any change and stored on every report next to ADR-023's `catalogue_version`.
-- **Interpreter:** predicates and cost terms use one small expression language, parsed by a whitelisted AST evaluator. It allows comparisons, `and`/`or`/`not`, `in`, `min`/`max`/`ceil`, arithmetic, numeric literals, and fact references such as `profile.latency_max_s` or `node.platform`. It has no calls, no attribute access beyond declared facts, and no I/O.
-- **Unknowns:** evaluation is three-valued (Kleene). A fact that is "couldn't check" yields `unknown`.
+- **Files.** `apps/api/src/cloudoptics/costmap/options/*.yaml`, loaded by `costmap/options/schema.py` (Pydantic v2, `extra="forbid"`).
+- **Version.** `options_version` is stored on every report.
+- **Expressions.** Predicates and cost terms use one small expression language, run by a whitelisted AST evaluator. It allows comparisons, `and`/`or`/`not`, `in`, `min`/`max`/`ceil`, arithmetic, literals and declared fact names. It has no calls and no I/O.
+- **Unknowns.** Evaluation is three-valued (Kleene): a fact we couldn't check is `unknown`.
 
 ```yaml
 id: ecs_fargate
 title: Amazon ECS on AWS Fargate
-family: compute            # compute | front_door | static | data | async | component
+family: compute            # compute | front_door | static | data | component
 status: open               # open | no_new_features | closed_to_new_customers
-existing_customers: null   # for closed options: what existing users may still do
-variants: [x86_64, arm64]  # priced separately
-drivers:                   # named usage drivers; quantities come from driver mappers (§4.2)
+role: [present, target]    # present: can price today's deployment; target: can be recommended
+variants: [x86_64, arm64]
+drivers:
   - {name: vcpu_seconds, unit: vCPU-s}
   - {name: mem_gb_seconds, unit: GB-s}
   - {name: eph_storage_gb_seconds_over_20, unit: GB-s}
@@ -341,27 +383,23 @@ cost:                      # Σ quantity × price(price_ref) × factor
   - {driver: mem_gb_seconds, price_ref: {service: AmazonECS, filters: {usagetype_suffix: Fargate-GB-Hours, arch: $variant}, unit_convert: per_hour_to_per_second}, factor: 1}
   - {driver: eph_storage_gb_seconds_over_20, price_ref: {service: AmazonECS, filters: {usagetype_suffix: Fargate-EphemeralStorage-GB-Hours}, unit_convert: per_hour_to_per_second}, factor: 1}
 billing_rules:
-  - {rule: per_second_min_60s, source: fargate_pricing}       # "per second with a 1-minute minimum"
-idle_cost: {kind: computed, note: "min tasks × task size × hours; zero only when the service scales to 0 tasks"}
-discounts: {commitment_portability: [compute_savings_plan], fees_discountable: null}
-limits:                    # veto predicates (§6.3); ids are global
+  - {rule: per_second_min_60s, source: fargate_pricing}
+idle_cost: {kind: computed, note: "min tasks × task size × hours"}
+discounts: {commitment_portability: [compute_savings_plan]}
+limits:
   - {veto: V-GPU, when: "node.gpu_family", on_unknown: block}
   - {veto: V-FARGATE-SIZE, when: "workload.unit_vcpu > 32 or workload.unit_memory_gib > 244", on_unknown: caveat}
   - {veto: V-WINDOWS-ARM, when: "node.platform == 'windows' and variant == 'arm64'", on_unknown: block}
-  - {veto: V-LOCAL-STATE, when: "node.nonroot_volumes > 0 or answers.replaceable == 'no'", on_unknown: caveat}
 fits:
   - {text: "Fargate is ideal for long-running applications, microservices, or batch processing.", source: fargate_or_lambda}
 not_fits:
   - {text: "GPU workloads (gpu is not valid in Fargate tasks)", source: fargate_task_defs}
-ops_burden: {level: low, reason: "No instances to patch or scale; task sizes fixed per task definition"}
-migration:                 # Cloudoptics estimates, engineer-days [min, mode, max]; §3.5
+ops_burden: {level: low, reason: "No instances to patch or scale"}   # display only (§3.3)
+migration:                 # our estimates, engineer-days [min, mode, max]; §3.5
   - {from: asg, effort_days: [5, 10, 20], dual_run_days: [2, 7], basis: estimate}
-  - {from: ecs_ec2, effort_days: [1, 2, 5], dual_run_days: [1, 3], basis: estimate}
-  - {from: lambda_event, effort_days: [3, 5, 10], dual_run_days: [2, 7], basis: estimate}
-required_facts: [profile.rate_mean_h, profile.busy_share, calib.b, node.platform, node.gpu_family]
+required_facts: [profile.rate_mean_h, calib.b, node.platform, node.gpu_family]
 confidence_rules:
   - {cap: low, when: "calib.r2 < 0.5"}
-  - {cap: medium, when: "workload.task_size_source == 'derived'"}
 regions: {rule: price_list_presence}
 sources:
   - {key: fargate_pricing, url: "https://aws.amazon.com/fargate/pricing/", retrieved: 2026-12-15, quote: "Pricing is calculated per second with a 1-minute minimum."}
@@ -370,148 +408,118 @@ sources:
 verified_at: 2026-12-15
 ```
 
-`usagetype_suffix` values and filter keys above are illustrative. The exact Price List service codes, attribute names and values are pinned by T17 through `GetAttributeValues` (as ADR-023 T7 did for NAT and gp2/gp3).
+Usage-type suffixes and filter keys are illustrative. T17 pins them through `GetAttributeValues`.
 
-**Pydantic rules (validated at load and in CI):**
+**Pydantic rules (load and CI).**
 
-- `status` is in the enum, and a `closed_to_new_customers` option must name `existing_customers` and `successor`.
-- **Every `cost` term has a `price_ref` or is explicitly `unpriced: <reason>`.**
-  - There is **no numeric price field anywhere in the schema**.
-  - A `factor` other than 1 is allowed only if the same number appears, as a percentage or ratio, in the quote of one of the entry's sources. Lambda Managed Instances' 0.15 is checked against "15% for CPU instance types".
-  - Discount percentages ("up to 66%", "up to 70%", "up to 90%") may appear only in `claims` (free text shown as AWS's own words). The formula grammar cannot reference `claims`.
-- Every `limits[].veto` exists in the global veto table (`vetoes.yaml`, §6.3) and declares `on_unknown`.
-- Every fact referenced by a predicate or driver mapper is declared in `facts.yaml` (the ADR-023 §10.2 check, extended).
-- `sources` is non-empty; each has a URL, a retrieval date and a quote of at most 25 words; each URL is in the Sources section of this ADR or a successor.
-- `verified_at` is no more than 120 days before the CI run date (§3.6).
+- **Status.** `status` is in the enum. A closed option names `existing_customers` and `successor`.
+- **Prices.** Every cost term has a `price_ref` or is `unpriced: <reason>`. An `unpriced` option may have `role: [present]` (priced from the bill only) but never `target`. **There is no numeric price field anywhere in the schema.**
+- **Factors.** A `factor` ≠ 1 must appear as a percentage or ratio in one of the entry's source quotes (LMI 0.15 against "15% for CPU instance types").
+- **Claims.** "Up to X%" text may appear only in `claims`, which the formula grammar cannot reference.
+- **Vetoes.** Every `limits[].veto` exists in `vetoes.yaml` and declares `on_unknown`.
+- **Facts.** Every referenced fact is in `facts.yaml`.
+- **Sources.** Non-empty, with URL, date and a quote of ≤ 25 words; each URL is in this ADR's Sources section. `verified_at` is ≤ 120 days old (§3.6).
 
 ### 3.2 Pricing at run time
 
-- **Resolver.** `costmap/options/prices.py` resolves each `price_ref` for the workload's Region through the Price List Query API from **our** account (`pricing:GetProducts`, filters confirmed with `GetAttributeValues`; ADR-023 §10.1).
-- **Caching.** Results are cached in `price_catalog` by `(service, region, sku, version)`, with `publicationDate` and `effectiveDate` stored as the report's price date.
-- **Tiers.** Tiered prices (Lambda duration, API Gateway requests) are applied at the **account's** position in the tier for the current month, from the bill's usage. AWS tiers Lambda "per architecture, region, and account".
-- **Unresolved references.** A `price_ref` that resolves to zero or several SKUs makes the option **couldn't price** for that Region. It is shown in the comparison with the reason and is never given a saving.
-- **Free tiers** are excluded on both sides of every comparison. How free-tier usage shows in FOCUS `ListCost` is to verify (T13).
-- **Region availability.** An option is available in a Region if every `price_ref` resolves there, combined with the entry's explicit Region list where AWS publishes one (Web Functions, MicroVMs, SnapStart exclusions).
-- **Spot prices** are not in the Price List. EC2 Spot prices are read from **our** account with `ec2:DescribeSpotPriceHistory`, mapped by Availability Zone **ID** rather than name (to verify T24), so the customer role needs no new permission. A Fargate Spot price source is to verify (DC15). Until it is confirmed, Fargate Spot is couldn't price.
+- **Resolver.** `price_ref`s are resolved per Region through the Price List Query API from **our** account (ADR-023 §10.1). They are cached in `price_catalog` with `version`, `publicationDate` and `effectiveDate`.
+- **Tiers.** Tiered prices are applied at the account's current monthly position from the bill (AWS tiers Lambda "per architecture, region, and account").
+- **Couldn't price.** A reference that resolves to zero or several SKUs makes the option couldn't price for that Region.
+- **Free tiers** are excluded on both sides of every comparison (how they show in FOCUS `ListCost` is T13).
+- **Availability.** An option is available in a Region if all its references resolve there.
+- **EC2 Spot prices** are not in the Price List. They are read from our account with `ec2:DescribeSpotPriceHistory`, mapped by Availability Zone ID (T24).
 
-### 3.3 v1 entries
+### 3.3 v1 entries (assessed in S5b)
 
-"Idle" means the monthly cost at zero traffic. "Drivers" are the usage drivers the cost function is written over; every rate comes from the Price List. Sources are listed per entry in the YAML; the key ones are cited here.
+`role` says whether an entry can price the present (`P`), be a target (`T`), or both. Every entry carries the YAML fields of §3.1. Idle means the monthly cost at zero traffic.
 
-**Compute**
+| id | Status | Role | Drivers | Idle cost | Key vetoes | Key source |
+|---|---|---|---|---|---|---|
+| `ec2_on_demand` (+ `spot` purchase variant) | open | P, T | instance-hours by type and OS; Spot hours from our-account history; EBS; IPv4 | Floor × hours | V-SPOT, V-LOCAL-STATE (Spot) | "minimum of 60 seconds"; Spot two-minute notice |
+| `ecs_ec2` | open | P, T | EC2 drivers | EC2 floor | as EC2 | "There is no additional charge for Amazon ECS orchestration." |
+| `ecs_fargate` | open | P, T | vCPU-s, GB-s, ephemeral GB-s over 20 GB | Min tasks × size | V-GPU, V-FARGATE-SIZE, V-WINDOWS-ARM | Fargate pricing; task sizes to 32 vCPU / 244 GB |
+| `ecs_express_mode` | open | T | Fargate drivers + ALB share | Fargate floor + ALB share | as Fargate, V-NON-HTTP | "There is no additional charge for using an Amazon ECS Express Mode service." |
+| `ecs_managed_instances` | open | P, T | EC2 instance-hours + per-instance fee by type | Floor + fee | V-WINDOWS, V-MI-14D, V-CUSTOM-AMI | Fee "applies regardless of your EC2 purchase option"; 14-day drain |
+| `eks_control_plane` (component) | open | P | cluster-hours at standard or extended rate | Cluster-hours | n/a | $0.10 / $0.60 per cluster-hour |
+| `eks_ec2_nodes` | open | P | EC2 drivers | Node floor | n/a | Managed node groups "no additional costs" |
+| `lambda_event` (+ provisioned concurrency, streaming variants) | open | P, T | requests; GB-s by architecture; provisioned GB-s | $0 without provisioned concurrency | V-LAMBDA-TIMEOUT, V-LAMBDA-CONCURRENCY, V-PAYLOAD, V-LONG-CONN, V-GPU, V-WINDOWS, V-LAMBDA-MEM, V-COLD-START, V-LOCAL-STATE | Quotas page; Lambda pricing |
+| `lambda_managed_instances` | open | P, T | EC2 instance-hours + factor 0.15 (CPU) / 0.0975 (GPU G) × on-demand price + requests | ≥ 3 instances by default; scale-to-zero billing unknown (DC7) | V-LAMBDA-TIMEOUT-LMI, V-THREAD-SAFETY | "EC2 pricing discounts only apply to the underlying EC2 compute, not to the management fee." |
+| `app_runner` | **closed_to_new_customers**; existing customers can keep running and create services; no new features | P (bill only) | unpriced | n/a | n/a | "we do not plan to introduce new features"; successor `ecs_express_mode` |
+| `alb` | open | P, T | ALB-hours, LCU-hours, IPv4 per AZ | Hourly + IPv4 (never zero) | Lambda target: 1 MB, no WebSockets (row 31) | ELB pricing (row 30); LCU thresholds for a **new** ALB: DC17 |
+| `nlb` | open | P | NLB-hours, NLCU-hours, IPv4 | Hourly + IPv4 | n/a | ELB pricing |
+| `apigw_rest` | open | P | tiered requests, cache-hours | $0 (cache if on) | V-APIGW-TIMEOUT | REST quotas (row 33) |
+| `apigw_http` | open | P, T | tiered requests (512 KB metering, DC18) | $0 | V-APIGW-TIMEOUT | HTTP API quotas (row 32) |
+| `lambda_function_url` | open | P, T | none | $0 | V-PRIVATE | "There are no additional charges for the URL endpoint itself." (row 43) |
+| `cloudfront_payg` | open | P, T | GB out, requests | $0 | n/a | Always free 1 TB / 10M requests (row 38) |
+| `s3_cloudfront` | open | T | S3 GB-month and requests + CloudFront | Storage | n/a | Origin fetch from AWS origins free |
+| `rds_instance` | open | P | instance-hours by class and deployment, storage, IOPS | 24×7 | n/a | Price List `deploymentOption` |
+| `aurora_provisioned` (Standard, I/O-Optimized) | open | P, T (M23 only) | instance-hours, storage, I/Os | 24×7 | n/a | Aurora pricing (25% rule, DC30) |
+| `aurora_serverless` | open | P, T (M23 only) | ACU-hours, storage, I/Os | min 0 paused: storage; min 0.5: 0.5 ACU × hours | V-AURORA-PAUSE (only if a min-0 change is ever proposed) | Auto-pause doc (row 34) |
+| `rds_proxy` (component) | open | P | target vCPU or ACU-hours | per target | blocks auto-pause | RDS Proxy pricing |
+| `dynamodb_on_demand` | open | P, T | read and write request units, storage | Storage | n/a | Row 39 |
+| `dynamodb_provisioned` | open | P, T | RCU-hours, WCU-hours, storage | Provisioned floor | V-DDB-SWITCH | DynamoDB provisioned pricing |
 
-| id | Status | Drivers | Idle cost | Key limits (veto ids) | Notes and sources |
-|---|---|---|---|---|---|
-| `ec2_on_demand` | open | instance-hours by type and OS, EBS GB-month, public IPv4 hours | Instance-hours × floor capacity | V-WINDOWS (for targets), V-REGION | Per second with a 60 s minimum; SLES hourly (EC2 on-demand page) |
-| `ec2_spot` (purchase variant) | open | Spot instance-hours by type and AZ (our-account price history) | As on-demand floor | V-SPOT | Two-minute interruption notice. "Save up-to 90%" is a claim, never a rate |
-| `ec2_burstable_t` | open | instance-hours + surplus credits (vCPU-hours) | Instance-hours | V-T-SUSTAINED (cpu_p95 above baseline) | Unlimited-mode surplus credits; credit rate from the Price List (the research's $0.05/vCPU-h is [ext], to verify DC16) |
-| `ecs_ec2` | open | EC2 drivers (no ECS charge) | EC2 floor | as EC2 | "There is no additional charge for Amazon ECS orchestration." |
-| `ecs_fargate` | open | vCPU-s, GB-s, ephemeral GB-s over 20 GB (x86 or Arm) | Min tasks × size × hours | V-GPU, V-FARGATE-SIZE, V-WINDOWS-ARM | Per second, 1-minute minimum (Windows 5-minute); up to 32 vCPU / 244 GB; no GPU, no privileged mode, awsvpc only |
-| `ecs_fargate_spot` | open | as Fargate at the Spot rate | as Fargate | V-SPOT, V-WINDOWS | Linux only; two-minute warning; not on EKS. Couldn't price until DC15 |
-| `ecs_managed_instances` | open | EC2 instance-hours + per-instance management fee by type | Instance floor + fee | V-WINDOWS, V-MI-14D, V-CUSTOM-AMI | Fee "applies regardless of your EC2 purchase option"; 14-day drain; Bottlerocket only, no SSH; Compute and Instance Savings Plans apply to the EC2 part |
-| `ecs_express_mode` | open | Fargate drivers + share of ALB (ALB shared across Express services with the same networking) | Fargate floor + ALB share | as Fargate + V-NON-HTTP | "There is no additional charge for using an Amazon ECS Express Mode service." AWS-recommended App Runner successor |
-| `eks_control_plane` (component) | open | cluster-hours at the standard or extended rate | Cluster-hours (about $73/month at the standard rate; arithmetic from $0.10/h) | n/a | Standard $0.10 and extended $0.60 per cluster-hour; extended support on by default |
-| `eks_ec2_nodes` (managed node groups and Karpenter) | open | EC2 drivers + control plane | Control plane + node floor | as EC2 | "no additional costs to use Amazon EKS managed node groups" |
-| `eks_fargate` | open | Fargate drivers + control plane | Control plane | V-GPU, V-DAEMONSET, V-WINDOWS, V-ARM-EKS-FARGATE | No EBS, private subnets only, no Fargate Spot. Listed, not a v1 target (pod facts couldn't be checked, §2.7) |
-| `eks_auto_mode` | open | EC2 + per-instance Auto Mode fee + control plane | Control plane + node floor + fee | V-AUTO-21D, V-CUSTOM-AMI | Fee "independent of the EC2 instance purchase option"; 21-day node lifetime. Listed, not a v1 target |
-| `lambda_event` | open | requests, GB-s by architecture, ephemeral GB-s over 512 MB, provisioned-concurrency GB-s (variant), streamed GB (variant) | **$0** (no provisioned concurrency) | V-LAMBDA-TIMEOUT (1,800 s), V-PAYLOAD, V-LONG-CONN, V-GPU, V-WINDOWS, V-LAMBDA-MEM (10,240 MB), V-COLD-START | Billed per 1 ms, including init. "Concurrency = (average requests per second) * (average request duration in seconds)" |
-| `lambda_managed_instances` | open | EC2 instance-hours + fee factor 0.15 (CPU) or 0.0975 (GPU G-series) × EC2 on-demand price + requests | **≥ 3 instances by default**; scale-to-zero billing **unknown** (DC7) | V-LAMBDA-TIMEOUT (sync 1,800 s; async/ESM 5,400 s), V-THREAD-SAFETY (caveat) | "EC2 pricing discounts only apply to the underlying EC2 compute, not to the management fee." The $160.36 worked example is not used (no instance type or Region) |
-| `lambda_web_functions` | open | requests ($0.30/M on the pricing page), active vCPU-s, memory GB-s for environment lifetime | **unknown** (memory billed while environments live; no minimum stated) | V-RUNTIME-NODE (runtime couldn't check → block), V-REGION (5 Regions), V-WEBFN-LIMITS (2 vCPU, 2 GB, timeout ≤ 900 s, init 10 s), V-PRIVATE (no PrivateLink) | **Couldn't price** in v1: idle term unknown, Price List presence to verify (T17). Listed with reasons |
-| `lambda_microvms` | open | baseline compute while running, snapshot and image storage | Baseline while running | 8-hour maximum | Purpose-built for isolated sandboxes; **never a target** for ordinary workloads |
-| `lightsail` (instances, containers) | open | flat bundles (Price List presence to verify, T17) | Bundle price | n/a | Listed; no v1 move |
-| `batch`, `beanstalk` | open | underlying compute (no charge of their own) | Underlying | as underlying | "There is no additional charge for AWS Batch." / "… for AWS Elastic Beanstalk." Wrappers, not targets |
-| `app_runner` | **closed_to_new_customers**; existing customers: can keep running and create new services, **no new features** | not catalogued (closed) | n/a | n/a | "we do not plan to introduce new features." Successor `ecs_express_mode`. Closure date on the product page (30 Apr 2026) is unconfirmed (judge row 15, DC1) |
-| `step_functions` (component) | open | not a host | n/a | n/a | Orchestration glue only; never a target |
+**Components priced inside alternatives:** NAT (hourly + GB), interface and gateway endpoints, public IPv4 ($0.005 per hour, confirmed, still read from the Price List), and cross-AZ transfer (DC21).
 
-**Operational burden** (`ops_burden.level`, a Cloudoptics assessment from what each option leaves the customer to run, not an AWS rating):
+**Operational burden** (`ops_burden.level`) is our own assessment, not an AWS rating:
 
-- **Low:** Fargate, Express Mode, Lambda Event Functions, Web Functions.
-- **Medium:** ECS Managed Instances, EKS Auto Mode, Lambda Managed Instances (capacity providers, thread safety), EC2 in an ASG, Lightsail, Beanstalk.
-- **High:** ECS on self-managed EC2, EKS with managed node groups or Karpenter, EKS on Fargate. Each of these needs cluster or AMI upkeep, and Kubernetes version upgrades for EKS.
+- Low: Fargate, Express Mode, Lambda.
+- Medium: ECS Managed Instances, Lambda Managed Instances, EC2 in an ASG.
+- High: ECS on self-managed EC2, EKS nodes.
 
-**Front doors**
+It is **display only**. It does not enter ranking, which uses money, effort and confidence (§4.9), so it cannot tilt a recommendation without evidence.
 
-| id | Status | Drivers | Idle cost | Key limits | Notes |
-|---|---|---|---|---|---|
-| `alb` | open | ALB-hours, LCU-hours (max of four dimensions per hour), public IPv4 per AZ | Hourly fee + IPv4 addresses (never zero) | 100 rules, 100 target groups, 1,000 targets; Lambda target 1 MB request/response and no WebSockets (judge row 31); idle timeout default 60 s (1–4,000 s) | Present cost from `ConsumedLCUs` and the bill. LCU dimension thresholds for a **new** ALB are to verify (DC17, judge row 30) |
-| `nlb` | open | NLB-hours, NLCU-hours, IPv4 | Hourly + IPv4 | TCP idle 350 s default | L4; long-lived connections |
-| `apigw_rest` | open | requests (tiered), cache-hours (optional) | $0 (cache-hours if enabled) | Integration timeout 50 ms–29 s; payload 10 MB; idle 310 s | |
-| `apigw_http` | open | requests (tiered, 512 KB metering increments: digest, DC18) | $0 | "Maximum integration timeout 30 seconds", not raisable; payload 10 MB | No caching, usage plans or API keys |
-| `apigw_websocket` | open | messages (32 KB increments), connection-minutes | $0 | Idle and maximum duration to verify (DC18) | Listed |
-| `lambda_function_url` | open | none of its own | $0 | AWS_IAM or NONE only; public only (no PrivateLink); max RPS = 10 × reserved concurrency | "There are no additional charges for the URL endpoint itself." |
-| `cloudfront_payg` | open | GB out by region class, requests per 10,000 | $0 | n/a | Always free: 1 TB out and 10,000,000 requests per month; origin fetch from AWS origins free |
-| `cloudfront_flat_rate` | open | plan fee | Plan fee | V-FLATRATE-FEATURES (couldn't check: config not read → block), allowance check (Requests and BytesDownloaded per month ≤ plan allowance) | Allowances and Premium ladder confirmed (row 36). **Pro and Business prices unconfirmed (row 37, DC3)** → couldn't price except Premium. "Traffic delivery might be adjusted" under sustained overuse. Listed, never recommended in v1 |
+### 3.4 Known, not assessed in S5b
 
-**Static hosting**
+These exist and are open (unless stated), but S5b can never recommend them: their price is unconfirmed, a blocking fact can't be read, or no move needs them. They are listed so the report can answer "what about X?", and they carry **no** freshness CI or quarterly check. Moving one into §3.3 needs a catalogue PR with full fields.
 
-| id | Status | Drivers | Idle cost | Notes |
-|---|---|---|---|---|
-| `s3_cloudfront` | open | S3 GB-month, GET/PUT requests, CloudFront drivers | Storage only | Data from S3 to CloudFront is not charged |
-| `amplify_hosting` | open | **unpriced** (judge contradiction 8: pay-as-you-go page and plan-tier page disagree) | unknown | Present cost from the bill only; never a target |
-| `lightsail_object_cdn` | open | bundles (T17) | Bundle | Listed |
+| Option | Status | One source | Why not assessed in S5b |
+|---|---|---|---|
+| Lambda Web Functions | open | whats-new/2026/10/aws-lambda-web-functions/ | Node.js only and runtime couldn't be checked; idle billing unknown (DC6) |
+| Lambda MicroVMs | open | whats-new/2026/06/aws-lambda-microvms/ | Built for isolated sandboxes, not ordinary workloads |
+| CloudFront flat-rate plans | open | AmazonCloudFront/…/flat-rate-pricing-plan.html | Pro and Business prices unconfirmed (row 37, DC3); unsupported features couldn't be checked (config not read) |
+| Fargate Spot | open | AmazonECS/…/AWS_Fargate.html | No confirmed price source (DC15) |
+| EC2 burstable T family | open | AWSEC2/…/burstable-performance-instances.html | No move targets it; credit rate unconfirmed (DC16) |
+| EKS on Fargate | open | eks/latest/userguide/fargate.html | Needs pod facts (DaemonSets) we can't read |
+| EKS Auto Mode | open | eks/latest/userguide/automode.html | Needs in-cluster facts; beyond basic EKS visibility |
+| Aurora DSQL | open | aurora-dsql/…/billing-metering.html | Prices and idle cost unconfirmed (row 41, DC4) |
+| Aurora provisioned → serverless (move M33) | n/a | AuroraUserGuide/aurora-serverless-v2-auto-pause.html | Sizing ACUs from an instance needs DC8 |
+| Aurora serverless → provisioned (move M34) | n/a | rds/aurora/pricing | Sizing an instance from ACUs needs DC8 |
+| ElastiCache serverless and nodes; MemoryDB | open | elasticache/pricing; memorydb/pricing | No metric source for serverless ECPU demand (DC20) |
+| API Gateway WebSocket | open | api-gateway/pricing | Idle and maximum duration unconfirmed (DC11) |
+| Amplify Hosting | open | amplify/pricing | Two AWS pricing pages disagree (judge contradiction 8); present cost comes from the bill for M32 |
+| Lightsail instances, containers, object storage and CDN | open | lightsail/pricing | Bundles; no move; Price List presence unconfirmed |
+| AWS Batch, Elastic Beanstalk | open | batch/pricing; elasticbeanstalk/pricing | No charge of their own; priced as the compute underneath |
+| AWS Step Functions | open | step-functions/pricing | Orchestration, not a host |
+| SQS, SNS, EventBridge | open | sqs/pricing | Used as demand signals, not as targets |
 
-**Data and async**
+### 3.5 Migration effort (our estimates)
 
-| id | Status | Drivers | Idle cost | Key limits | Notes |
-|---|---|---|---|---|---|
-| `rds_instance` (Single-AZ, Multi-AZ) | open | instance-hours by class and deployment option, storage GB-month, provisioned IOPS | Instance-hours 24×7 + storage | n/a | Multi-AZ priced from the Price List `deploymentOption` (ADR-023 M12) |
-| `aurora_provisioned` (Standard, I/O-Optimized) | open | instance-hours, storage GB-month, I/Os (Standard only) | Instance-hours + storage | n/a | AWS: I/O-Optimized pays off when I/O is above 25% of Aurora spend |
-| `aurora_serverless` (min 0 or min ≥ 0.5) | open | ACU-hours (Standard or I/O-Optimized), storage, I/Os | min 0 with no connections: storage only; min 0.5: 0.5 ACU × hours + storage | V-AURORA-PAUSE (min 0 only), V-AURORA-ENGINE | Resume about 15 s, 30 s+ after 24 h paused. AWS positions auto-pause for dev/test or systems without a stringent SLO (judge §4). Min 0.5 is **not** scale to zero |
-| `aurora_dsql` | open | **unpriced** (row 41, DC4) | unknown (idle claim unconfirmed) | 5-minute transaction timeout; ≤ 10 MB modified per transaction | Listed; never a target in v1 |
-| `rds_proxy` (component) | open | vCPU-hours or ACU-hours of targets | per target | Blocks Aurora auto-pause | Detected, never proposed |
-| `dynamodb_on_demand` | open | read request units, write request units, storage | Storage only | n/a | |
-| `dynamodb_provisioned` | open | RCU-hours, WCU-hours (with autoscaling simulation), storage | Provisioned floor + storage | V-DDB-SWITCH (switch frequency limit to verify, DC19) | AWS default autoscaling target 70% (digest, DC19). Reserved capacity: "up to" figures are claims only |
-| `elasticache_serverless` / `elasticache_nodes` / `memorydb` | open | GB-hours + ECPU / node-hours | Valkey minimum 100 MB stored; others 1 GB / nodes 24×7 | n/a | Listed; no v1 move (no metric source for ECPU demand, DC20) |
-| `sqs`, `sns`, `eventbridge` | open | requests (64 KB chunks) / events | $0 | n/a | Listed as async patterns. Used in vetoes (queue-driven) and fits, not as moves in v1 |
+AWS publishes no effort figures. Ranges are **our estimates** in engineer-days (min, mode, max), used as a triangular distribution, shown as "our estimate", and recalibrated quarterly from design-partner reports (**C1**). `dual_run_days` is the overlap during which both deployments run. App Runner uses AWS's guide ("24-48 h for rollback").
 
-**Components priced inside alternatives (ADR-023 §5 shares):**
-
-- NAT gateway (hourly + GB processed);
-- interface and gateway endpoints;
-- public IPv4 ($0.005 per hour, in use or idle, confirmed; still read from the Price List);
-- cross-AZ transfer (Price List, DC21).
-
-### 3.4 Status rules
-
-- The planner never proposes a move **to** an option whose status is not `open`.
-- An application already on a `closed_to_new_customers` or `no_new_features` option gets the status-driven move to its `successor` (M31). The move is shown even if it costs more, with the cost difference stated. It is never `safe_without_answers`.
-- A status change is a catalogue PR. The quarterly re-verification (§3.6) re-reads each status page.
-
-### 3.5 Migration effort (Cloudoptics estimates)
-
-AWS publishes no effort figures. `migration[].effort_days` are **Cloudoptics v1 estimates** in engineer-days (min, mode, max), used as a triangular distribution in the Monte Carlo (§4.7). They are shown to the customer as "our estimate" and calibrated by **C1**: design partners report actual days for any move they carry out, and the ranges are revised each quarter. `dual_run_days` is the overlap during which both deployments are paid for. App Runner to Express Mode uses AWS's guide (keep App Runner "24-48 h for rollback").
-
-| From → to | Effort (min, mode, max) | Dual run (days) |
+| From → to | Effort | Dual run (days) |
 |---|---|---|
 | Scaling-setting moves (M13–M18, M20, M21) | 0.25, 0.5, 2 | 0 |
 | Graviton (M19) | 1, 3, 10 | 1, 3 |
 | EKS standard-support upgrade (M22) | 1, 3, 10 | 0 |
 | Aurora Standard ↔ I/O-Optimized (M23) | 0.25, 0.5, 1 | 0 |
-| ASG or EC2 → ECS on Fargate / Express Mode (M24) | 5, 10, 20 | 2, 7 |
+| ASG or EC2 → ECS Fargate / Express Mode (M24) | 5, 10, 20 | 2, 7 |
 | ASG, EC2 or ECS → Lambda (M25) | 10, 15, 30 | 3, 14 |
-| Lambda → ECS on Fargate / Express Mode (M26) | 3, 5, 10 | 2, 7 |
+| Lambda → ECS Fargate / Express Mode (M26) | 3, 5, 10 | 2, 7 |
 | Lambda → Lambda Managed Instances (M27) | 1, 2, 4 | 1, 3 |
 | ECS Fargate → ECS Managed Instances (M28) | 1, 2, 3 | 1, 2 |
 | ECS on EC2 or MI → Fargate (M29) | 1, 2, 5 | 1, 3 |
-| EKS → ECS (M30) | 10, 20, 40 | 7, 14 |
-| App Runner → Express Mode (M31) | 2, 3, 5 | 1, 2 (AWS guide) |
-| S3 or Amplify static → S3 + CloudFront (M32) | 0.5, 1, 3 | 1, 3 |
-| Aurora provisioned ↔ serverless (M33, M34) | 0.5, 1, 3 | 0, 1 |
+| App Runner → Express Mode (M31) | 2, 3, 5 | 1, 2 |
+| Static → S3 + CloudFront (M32) | 0.5, 1, 3 | 1, 3 |
 | DynamoDB capacity mode (M35, M36) | 0.25, 0.5, 1 | 0 |
 
-### 3.6 Freshness: CI check and quarterly re-verification
+### 3.6 Freshness
 
-- **CI** (`tests/test_options_catalogue.py`, every PR). Every entry has at least one source with URL, retrieval date and quote, and `verified_at ≥ today − 120 days`. A stale entry fails the build with the entry id and the oldest source. The same check runs on a schedule (`catalogue.freshness`, daily), so the build cannot go stale unnoticed between PRs.
-- **Weekly price check** (`catalogue.verify_prices`, our account). Every `price_ref` in every open option is resolved for us-east-1 and the customer Regions in use. A reference that stops resolving opens a GitHub issue labelled `catalogue`, and the option turns **couldn't price** until it is fixed.
-- **Quarterly re-verification** (first week of January, April, July and October; tracked as a recurring task in the release checklist). For every entry the owner:
-  - re-reads each source page;
-  - re-checks status (open, no new features, closed);
-  - re-checks hard limits against the quotas pages;
-  - re-checks Region lists;
-  - re-runs the DC checks still open;
-  - bumps `verified_at` and `options_version`.
+These checks apply to the §3.3 entries only.
 
-  The PR body lists what changed. A limit change updates `vetoes.yaml` in the same PR.
+- **CI** (`tests/test_options_catalogue.py`, every PR, plus a daily scheduled run `catalogue.freshness`): every entry has sources and `verified_at ≥ today − 120 days`. A stale entry fails with its id.
+- **Weekly** (`catalogue.verify_prices`, our account): every `price_ref` is resolved for us-east-1 and the Regions in use. A failure opens an issue labelled `catalogue` and marks the option couldn't price until fixed.
+- **Quarterly** (first week of January, April, July and October; release-checklist task): re-read sources, statuses, hard limits, Region lists and open DCs; bump `verified_at` and `options_version`. Limit changes update `vetoes.yaml` in the same PR. The §3.4 table is skimmed for options that could move in.
 
 ---
 
@@ -520,845 +528,873 @@ AWS publishes no effort figures. `migration[].effort_days` are **Cloudoptics v1 
 ### 4.1 Pipeline
 
 ```
-profile (F-profile-…) + snapshot + bill + answers
-   → driver mappers (per option family)            § 4.2
-   → Price List prices (F-price-…)                 § 3.2
-   → modeled monthly cost, list basis              § 4.2
-   → discounts that carry over (effective basis)   § 4.6
-   → Monte Carlo over the profile (P10/P50/P90)    § 4.7
-   → break-even, payback, vetoes, ranking          § 4.5, 4.8, 6.3, 4.9
+profile + snapshot + bill + answers
+   → capacity simulator, per option (one simulator for present and alternatives)   § 4.2
+   → Price List prices                                                            § 3.2
+   → list cost; gate on the present against the bill                              § 4.3
+   → held commitments with utilisation check (effective cost)                     § 4.6
+   → Monte Carlo with common random numbers (P10/P50/P90)                         § 4.7
+   → break-even, payback, vetoes at every k, ranking                              § 4.5, 4.8, 6.3, 4.9
 ```
 
-All of it lives in `costmap/deploy/` as pure Python with no I/O, called from the ADR-023 planner as `plan(facts, catalogue, options) -> Plan`. Same inputs give the same plan byte for byte. `facts_hash` now covers the profile, the options version, the Price List versions and the answers.
+All of this is pure Python with no I/O (`costmap/deploy/`), called from the ADR-023 planner. Same inputs give the same plan bytes. `facts_hash` covers the profile, the options and vetoes versions, the Price List versions and the answers.
 
-### 4.2 Driver mappers
+### 4.2 The capacity simulator
 
-Each mapper turns the hourly profile into driver quantities for one month (the last 30 complete days, so the comparison matches the bill window).
+One function, `simulate(option_config, demand_series, calibration, sample) -> driver quantities`, prices **every** configuration: the present, the tuned present and every alternative. An option config holds the unit size, floor, ceiling, scaling rule, schedules and option minimums.
 
-- **Instance- and task-based options** (EC2, ECS on EC2, ECS Managed Instances, Fargate, Express Mode, LMI, EKS nodes). A capacity simulator, run hourly:
+- **The present** is simulated from its **configured** settings (from §1.2 and the snapshot), not from observed capacity.
+  - A target-tracking policy uses its target value.
+  - Step and simple policies, and groups with no policy, are emulated: fixed desired capacity as fixed; step policies as target tracking at the time-weighted mean CPU observed while capacity was changing (design choice). The gate (§4.3) measures how good that emulation is.
+- **Instance- and task-based options** (EC2, ECS on EC2, ECS Managed Instances, Fargate, Express Mode, Lambda Managed Instances, EKS nodes), hourly:
 
   ```
-  need_vcpu_h  = a + b × r_h                                 (§2.5)
-  units_h      = max(floor_units, ceil(need_vcpu_h / (vcpu_per_unit × target_util × 3600)))
-  floor_units  = max(option minimum, 2 if live and downtime ∈ {minutes, hours} else 1)
+  need_vcpu_h = a + b × r_h                                                (§2.5)
+  units_h     = clamp(floor_h, ceiling, ceil(need_vcpu_h / (vcpu_per_unit × target_util × 3600)))
+  floor_h     = max(configured or option minimum for hour h (schedules applied),
+                    2 if live and downtime ∈ {minutes, hours} else 1)
   ```
 
-  - **Two-AZ floor.** The rule of two units for live, low-tolerance applications follows REL10-BP01 ("Deploy and operate all production workloads in at least two Availability Zones").
-  - **Target utilisation.** `target_util` is the present target-tracking target if one exists, otherwise 0.5 (**design parameter**).
-  - **Unit size.** The smallest catalogue size with `memory_gib ≥ present memory per unit × mem_used_p95 / 100` (present memory if couldn't check) and `vcpu ≥ 0.25`.
-  - **Option minimums.** LMI uses 3 instances (AWS default for AZ resilience). Fargate tasks are billed per second, with a 1-minute minimum per task start.
-  - **Bin-packing.** For MI and ECS on EC2, tasks are packed first-fit-decreasing on (vCPU, memory) over the candidate families priced in the Region.
-- **Lambda (Event Functions)**, per hour:
+  - **Two-AZ floor.** The two-unit floor for live, low-tolerance applications follows REL10-BP01 ("Deploy and operate all production workloads in at least two Availability Zones").
+  - **Target utilisation.** `target_util` is the configured target, else 0.5 (design parameter) for alternatives.
+  - **Unit size.** The present uses its own unit size. Alternatives take the smallest size with `memory_gib ≥` present memory per unit × `mem_used_p95` (present memory if couldn't check).
+  - **Option minimums.** Lambda Managed Instances' floor is 3 (AWS default). Fargate bills a 1-minute minimum per task start.
+  - **Packing.** MI and ECS on EC2 pack tasks first-fit-decreasing.
+- **Lambda (Event Functions), present:** requests from `Invocations`, GB-s from `Duration` Sum × derived memory.
+  - This is circular by construction: memory is derived from the billed GB-s. So the gate checks only requests, provisioned concurrency and front door for Lambda present models. The memory derivation is validated by T14 instead.
+- **Lambda as a target**, per hour:
   - `requests_h = r_h`;
   - `gb_seconds_h = r_h × max(b × 1.769, latency_avg_s × mem_gb)`.
 
-  `1.769` GB-s per vCPU-s comes from "1,769 MB = 1 vCPU" (quotas page). The first term covers CPU-bound work; the second covers I/O-bound work at the chosen memory. `mem_gb` is sampled from {0.5, 1, 2} GB in the Monte Carlo (**design parameter**). For an existing function, `mem_gb` is the derived memory (§2.6).
-  - **Provisioned concurrency** is added when Q-A6 = "no" or unanswered for a live application: `pc_gb_seconds = ceil(concurrency_p50 in busiest hours) × mem_gb × seconds in busiest hours`.
-- **Lambda Managed Instances.** EC2 instances from the capacity simulator with floor 3. The fee is `0.15 × on-demand price × instance-hours`. Requests are added at the request price. The per-request duration charge does not apply. Concurrency per instance needs thread safety: a V-THREAD-SAFETY caveat.
+  `1.769` GB-s per vCPU-s restates "1,769 MB = 1 vCPU" (quotas page per the research, not in the judge's sample, DC32). The translation is **our model**, validated by the round trip (a2) in §8. `mem_gb` is sampled from {0.5, 1, 2} (design parameter). Provisioned concurrency is added when Q-A6 is "no" or unanswered for a live application.
 - **Front doors:**
-  - **ALB:** hours × hourly price + LCU-hours. For an existing ALB, LCU-hours come from `ConsumedLCUs`. For a new ALB they come from the four dimensions (DC17).
-  - **API Gateway:** requests × tiered price.
-  - **Function URL:** $0.
-  - **CloudFront PAYG:** bytes and requests above the always-free allowance, at the account level.
-- **Aurora serverless:**
-  - **From provisioned:** `ACU_h = max(min_acu, instance_acu_equiv × cpu_avg_h / 100)` with `instance_acu_equiv = memory_gib / 2`. The 2 GiB-per-ACU equivalence is **to verify (DC8)**; until then, confidence is capped at low.
-  - **From serverless:** `ServerlessDatabaseCapacity` hourly is used directly.
-  - **Min 0:** hours with `DatabaseConnections` Maximum = 0 for longer than the idle timeout count as paused (compute 0).
+  - present ALB from `ConsumedLCUs`; a new ALB from the four LCU dimensions (DC17);
+  - API Gateway: tiered requests;
+  - function URL: $0;
+  - CloudFront: above the always-free allowance at account level.
 - **DynamoDB:**
-  - **On-demand:** consumed RCU and WCU × request-unit price. Whether 1 consumed unit equals 1 request unit for every item size is to verify (DC9).
-  - **Provisioned:** the hourly provisioned level is simulated as `ceil(max over the hour of per-second consumed (from tier F) / 0.7)`, held for the hour, and priced per RCU-hour and WCU-hour. Outside tier F's 14 days, the hourly Maximum is used (whether Maximum at 1 h is the largest 1-minute value is DC9).
-- **Static (S3 + CloudFront):** present S3 data-transfer-out (bill, bucket resource id) and request lines become CloudFront GB out and requests above the free allowance, plus S3 GET requests for cache misses. The cache-hit share is unknown and sampled in [0.5, 0.95] (**design parameter**); `CacheHitRate` exists only as a paid additional metric.
+  - **on-demand:** consumed units × request-unit price (1:1 is DC9; confidence capped at medium until then);
+  - **provisioned:** the hourly level is `ceil(max per-second consumed in the hour ÷ 0.7)`, from tier F, else the hourly Maximum (DC9). 0.7 is AWS's default autoscaling target per the research digest (DC19).
+- **Static:** S3 data-transfer-out and requests from the bill become CloudFront GB and requests. The cache-hit share is sampled in [0.5, 0.95] (design parameter).
 
 ### 4.3 Price the present (the gate)
 
-For each workload, the present deployment is modeled with its own mapper over the same 30 days, at list prices. Two numbers are compared:
+1. **Price check** (tests the Price List mapping): Σ bill `usage_quantity` × Price List rate against the bill's list cost for the same lines, within 1%. This needs `list_cost_usd` (Amendments A1). A failure is a mapping bug and stops the workload.
+2. **Simulator check** (judge (a)): the simulator's present list cost over the last 30 days against billed `list_cost_usd` for the same nodes. **ε** = (simulated − billed) ÷ billed per application. The gate is |ε| ≤ 5%. Because the present is simulated from its settings rather than its observed capacity, ε measures the simulator's error on a known answer: the error that then applies to every alternative it prices.
 
-1. **The price check (unit test of the price mapping).** Σ (bill `usage_quantity` per usage type × Price List rate) against the bill's list cost for the same lines. This needs FOCUS `ListCost` on `cost_resource_daily`: S5b.1 adds `list_cost_usd`, which ingestion already computes (`aggregate.py`). A mismatch above 1% means a Price List mapping bug and fails the run for that workload.
-2. **The model check (judge (a)).** The profile-driven modeled list cost of the application's modeled workloads against the billed `list_cost_usd` of the same nodes in `map_cost`. It must be within ±5%.
+**Coverage.** An application is judged if modeled workloads cover ≥ 80% of its billed cost (design parameter); otherwise it is "not judged".
 
-**Coverage rule.** An application is judged only if workloads with a mapper cover at least 80% of its billed cost (**design parameter**). Otherwise it is "not judged" and the share is reported.
+**Gate outcomes.**
 
-**Gate.**
-
-- **Fail.** If the model check fails, re-platform moves are suppressed for that application, and the report says in plain words: "Our model of how this app runs today is X% off its bill, so we don't compare other ways to run it yet." Stay-and-tune moves whose saving is computed from the bill (M19, M21, M22, M23) still appear.
-- **Pass.** The model's error ε is carried into the Monte Carlo as a multiplicative noise term on every modeled cost, uniform in [−|ε|, +|ε|].
+- **Fail:** re-platform moves are suppressed for that application, with the message "Our model of how this app runs today is X% off its bill, so we don't compare other ways to run it yet." Bill-based tune moves (M19, M21, M22, M23) still show.
+- **Pass:** ε enters the Monte Carlo as U[−|ε|, +|ε|] on every simulated cost.
 
 ### 4.4 Price alternatives
 
-Each candidate option that the move detectors (§5, §6) surface is priced with its mapper over the **same** 30-day profile and Region, list basis first.
+- **Tuned present.** Kept tune moves are applied to the present config and re-simulated, giving the **tuned present** (T-present). Re-platform savings are measured against it, so a saving is never counted twice.
+- **Alternatives.** Each surfaced alternative is simulated over the same 30-day demand in the same Region.
+- **Couldn't price.** A couldn't-price alternative is shown without a number.
 
-- **Against the tuned present.** If stay-and-tune moves are kept for the workload, the profile is re-simulated with them applied (for example the new floor and schedule), giving the **tuned present**. Re-platform savings are measured against the tuned present.
-- **Couldn't price.** An option that is couldn't price for the Region appears in the comparison with that label and no number.
+### 4.5 Break-even
 
-### 4.5 Break-even curves
+**Curves.**
 
-For a pair (present or tuned present P, alternative A), define `C_X(k)` as the modeled monthly cost of X when the demand series is scaled by a traffic multiplier k. Every `r_h`, and every demand-driven driver, is multiplied by k; floors and fixed fees are not.
+- `C_P(k)` is the simulator's cost of the T-present config with demand scaled by a traffic multiplier k. Every `r_h` and demand-driven driver is multiplied by k; floors and fees are not. The cost is on the effective basis (§4.6), with the ε noise term.
+- `C_A(k)` is the same for alternative A.
+- Both are evaluated at 41 log-spaced points from 0.05 to 20 (design parameter), using **common random numbers**: the same Monte Carlo draws (traffic months, parameters, ε) at every k and for every option. The curves are smooth in k, and their difference is not noise.
 
-- **Grid.** `k` takes 41 log-spaced points from 0.05 to 20 (**design parameter**). The chart's x-axis is labelled in the workload's own unit ("requests per month", "messages per month").
-- **Break-even.** `k*` solves `C_P(k) = C_A(k)` by bisection on the P50 curves (§4.7), tolerance 0.1%. There can be zero, one or two crossings (an option with a floor and a lower slope crosses once; tiered prices can create a second). All are reported. "No crossing in range" is shown as "A is cheaper at every traffic level from 5% to 20× today's" (or the reverse).
-- **What the chart shows.** The P50 curves with their P10–P90 band, a vertical line at **k = 1** (the customer's actual traffic), a shaded band for the workload's 12-week traffic range (`min..max` monthly totals of tier H, rescaled), and the trend line from `trend_month_pct` extended six months.
-- **Stored facts.** `k*` and the margin `C_P(1) − C_A(1)` are stored as `F-breakeven-<workload>-<option>`. They drive the drift check (§7).
+**Finding break-even.**
 
-### 4.6 Discounts held: never discounted present against list-price alternative
+- Scan the grid for every sign change of `C_P − C_A` on the P50 curves.
+- Bisect each bracketing interval to 0.1% (zero, one or more crossings; all are reported).
+- No sign change gives "A is cheaper at every traffic level from 5% to 20× today's" (or the reverse).
 
-Commitments come from the existing `commitment` table (Savings Plans and EC2/RDS RIs with `ends_at`) and from the bill's amortised `EffectiveCost`.
+**Vetoes along the curve.** Vetoes are re-evaluated at every k, because concurrency and request rate scale with k. A vetoed stretch of a curve is drawn hatched, labelled "not possible at this traffic" and with the veto named. A crossing inside a vetoed stretch is not reported as break-even.
 
-1. **List comparison first.** `present_list` and `alt_list` are always both shown.
-2. **Effective comparison.**
-   - `present_effective` is the billed `EffectiveCost`.
-   - `alt_effective = alt_list × (1 − d_portable)`. `d_portable` is the discount the customer's held commitments deliver today on the usage being moved (`1 − EffectiveCost / ListCost` on those lines). It counts only where **every** commitment providing it carries over to the target under the catalogue's `commitment_portability` table:
+**What the chart shows.**
 
-     | Held | Carries over to |
-     |---|---|
-     | Compute Savings Plan | EC2 (any family, size, AZ, Region, OS, tenancy), Fargate, Lambda; the EC2 part of ECS Managed Instances and of Lambda Managed Instances (not their fees) |
-     | EC2 Instance Savings Plan | EC2 in the same family and Region only |
-     | EC2 Reserved Instance | EC2 matching the reservation (size flexibility to verify, DC22) |
-     | RDS Reserved Instance | RDS instances of the reserved class (Aurora serverless ACUs: not covered, to verify DC22) |
-     | Savings Plans and Lambda Web Functions or MicroVMs | Not stated (judge gap 6): treated as **not** carrying over |
+- the P10–P90 band;
+- k = 1 marked as "your traffic today";
+- the 12-week traffic range;
+- the trend extended six months.
 
-   - Otherwise `d_portable = 0`, and the commitment's remaining cost on the moved usage, from the move date to `ends_at`, is added to the one-off cost as **stranded commitment**. Worst case: we assume nothing else in the account absorbs it, and the report says so.
-3. **Fees are never discounted.** The ECS Managed Instances fee, the EKS Auto Mode fee and the LMI fee carry no discount (sourced statements in §3.3).
-4. **No "up to" figures in any formula.** A move never assumes a future commitment. Where the alternative would be eligible for commitments the customer doesn't hold, the report adds one line linking to the commitments advisor (R8) and puts no number in the saving.
-5. **Stay-and-tune moves** on committed usage use the same rule. A Graviton move away from an EC2 Instance Savings Plan family carries the stranded share.
+`k*` and the margin at k = 1 are stored as `F-breakeven-…`.
 
-### 4.7 Uncertainty: seeded Monte Carlo
+### 4.6 Held commitments: utilisation check, never blind discounts
 
-**Draws.** N = 2,000 per (workload, option) (**design parameter**; drift uses N = 500). Each draw samples:
+Inputs: the `commitment` table (Savings Plans, EC2 and RDS RIs with `ends_at` and utilisation) and the bill.
+
+1. **List basis first.** `present_list` and `alt_list` are always both shown.
+2. **Portability.** Each commitment either carries over to the target or does not:
+
+   | Held | Carries over to |
+   |---|---|
+   | Compute Savings Plan | EC2, Fargate, Lambda; the EC2 part of ECS MI and LMI (not their fees) |
+   | EC2 Instance Savings Plan | EC2, same family and Region |
+   | EC2 RI | EC2 matching the reservation (size flexibility DC22) |
+   | RDS RI | RDS of the reserved class (Aurora serverless not covered, DC22) |
+
+3. **Utilisation check.** A Savings Plan is a fixed $/hour. Moving to a cheaper option can leave part of it unused. Day by day (daily because `cost_resource_daily` is daily; hourly needs the hourly CUR, a later refinement), using the bill's Savings Plan effective cost on each line:
+
+   ```
+   freed_d      = commitment spend applied today to the usage being moved
+   absorb_d     = alt eligible usage at the plan's rate for that service
+                  (rate per service: DC24; until then the moved usage's observed
+                   discount is used and confidence is capped at medium)
+   elsewhere_d  = on-demand eligible usage elsewhere in the account that the freed
+                  commitment would float to (from the bill)
+   lost_d       = max(0, freed_d − absorb_d − elsewhere_d)
+   ```
+
+   - The alternative's effective cost = its eligible usage covered up to `freed_d` at the plan's rate, plus the rest at list, plus `lost_d`.
+   - `lost_d` is counted each day until `ends_at`, monthly in the comparison and in total as **stranded commitment** in the one-off cost.
+   - The discount is **never** applied to all alternative usage.
+4. **Commitments that do not carry over** count their whole remaining cost on the moved usage as stranded (worst case: no other usage absorbs it; the report says so).
+5. **Fees are never discounted:** the ECS MI, EKS Auto Mode and LMI fees.
+6. **No "up to" figures anywhere.** Future commitments get one line pointing to the commitments advisor (R8) and no number.
+
+### 4.7 Monte Carlo
+
+**Draws.** N = 2,000 per (workload, option) (design parameter), in reports **and** drift. The same draws (common random numbers) are used across all k and all options of a workload. Each draw samples:
 
 | Input | Distribution |
 |---|---|
-| Month of traffic | Block bootstrap of 30 days from the last 56 days of tier H, sampling weekdays from weekdays and weekend days from weekend days, so diurnal and weekly shape are kept |
-| Calibration slope `b` | Normal(b̂, se(b̂)), truncated at 0 |
-| Option sizing unknowns | Lambda `mem_gb` ∈ {0.5, 1, 2}; cache-hit share U[0.5, 0.95]; per-instance concurrency for LMI U[1, 4] × vCPU (**design parameters**) |
-| Model error | U[−\|ε\|, +\|ε\|] from §4.3 |
-| Migration effort, dual-run days | Triangular(min, mode, max) from the catalogue |
+| Traffic month | Block bootstrap of 30 days from the last 56 days of tier H, weekdays from weekdays and weekend days from weekend days |
+| `b` | Normal(b̂, se), truncated at 0 |
+| Sizing unknowns | Lambda `mem_gb` ∈ {0.5, 1, 2}; cache-hit share U[0.5, 0.95]; LMI concurrency per instance U[1, 4] × vCPU (design parameters) |
+| ε | U[−\|ε\|, +\|ε\|] |
+| Effort, dual run | Triangular from the catalogue |
 
-Prices and held discounts are fixed, from the Price List and the bill.
+**Seed.** `SeedSequence(entropy=stable_u128(workload_id), spawn_key=(stable_u32(option_id),))`, where `stable_*` is SHA-256 of the id. The seed **does not** depend on the day's data, so drift changes only when data changes. The plan is reproducible (same facts, same plan).
 
-**Outputs.** P10, P50 and P90 of the monthly saving (effective basis), of one-off cost and of payback months.
-
-**Reproducibility.** `numpy.random.Generator(PCG64(SeedSequence(entropy=int.from_bytes(facts_hash[:16], "big"), spawn_key=(stable_u32(workload_id), stable_u32(option_id)))))`. `stable_u32` is the first 4 bytes of SHA-256 of the id. The numpy version is pinned and recorded in `map_report.plan.method`. A golden test fixes the P10/P50/P90 of a fixture profile to the cent, so an RNG or library change that alters results fails CI and needs a deliberate bump.
+**Pinning.** The numpy version is pinned and recorded in `map_report.plan.method`. A golden test pins P10/P50/P90 of a fixture to the cent.
 
 ### 4.8 Payback
 
 ```
-one_off   = effort_days × engineer_day_cost
-          + dual_run_days × (present_daily + alt_daily)
-          + stranded_commitment
-payback   = one_off / monthly_saving        (per draw; P10/P50/P90 reported)
+one_off = effort_days × engineer_day_cost
+        + dual_run_days × alt_daily          (the present is paid anyway; only the alternative is extra)
+        + stranded_commitment
+payback = one_off / monthly_saving   if monthly_saving > 0, else "never" (+∞)
 ```
 
-`engineer_day_cost` is a new workspace setting (admins; the viewer's currency through the existing FX path). There is **no default**. If it is unset:
-
-- the report shows effort in engineer-days and the cash parts of the one-off cost;
-- it says "Set your team's day rate to see payback";
-- the recommendation gate (§4.9) uses only the cash part.
+- **Percentiles.** Computed per draw. "Never" sorts above every finite value. P50 is "never" if at least half the draws save nothing; P90 is "never" if at least 10% do.
+- **Day rate.** `engineer_day_cost` is a workspace setting with no default (Q11). Unset, the report shows effort in days and the cash part of the one-off cost.
 
 ### 4.9 Ranking and gates
 
-1. **ADR-023 resilience moves first.** M11 and M12 keep their position (AC6).
-2. **Stay-and-tune moves (§5)** are next, ordered by P50 saving per engineer-day of effort.
-3. **Re-platform moves (§6)** are shown as **recommendations** only if all of these hold:
-   - the application passed the price-the-present gate (§4.3);
-   - no veto evaluates to `true`, and no `on_unknown: block` veto evaluates to `unknown`;
-   - P10 of monthly saving against the tuned present is > 0;
-   - P50 payback ≤ 12 months (**design parameter**), when a day rate is set;
+1. **ADR-023 resilience moves first** (M11, M12).
+2. **Stay-and-tune moves (§5)**, ordered by P50 saving per engineer-day.
+3. **Re-platform moves (§6)** are **recommendations** only if all of these hold:
+   - the application passed the gate (§4.3);
+   - no veto is true and no `block` veto is unknown;
+   - P10 monthly saving against the T-present > 0;
+   - P50 payback ≤ 12 months (design parameter), when a day rate is set;
    - confidence ≥ medium.
-4. **Everything else** goes in the **"Other ways to run it"** table with a plain reason: "costs more", "couldn't price", "blocked: needs more than 30 minutes per request", "couldn't check: we can't see your runtime", "not enough history".
-5. **At most one re-platform recommendation per workload:** the highest P50 saving among those passing the gate. The others stay in the table.
 
-Detect thresholds in §5 and §6 are **screening only**. They decide which options are evaluated. They can never create a recommendation; only the cost model and the gates above can.
+   **Exception: M31** (App Runner → Express Mode) is status-driven. It is exempt from the P10 and payback conditions and is shown even if it costs more, with the difference stated. The gate, veto and confidence conditions still apply.
+4. **Everything else** goes into "Other ways to run it" with a plain reason ("costs more", "couldn't price", "blocked: …", "couldn't check: …", "not enough history").
+5. **At most one re-platform recommendation per workload.**
+
+Detect thresholds in §5 and §6 are **screening only**. They choose what to evaluate; only the cost model and these gates create a recommendation.
 
 ---
 
-## 5. Stay and tune (moves M13–M23)
-
-These change settings inside the current deployment model. They come first because they are cheaper to do, easy to undo and keep the architecture the customer already runs.
+## 5. Stay and tune (M13–M23)
 
 **Common fields.**
 
-- Pillar order: Operational excellence, Security, Reliability, Performance efficiency, Cost optimisation, Sustainability (ADR-023 §6).
-- Well-Architected ids are the consolidated ids in use since 16 Nov 2026. `COST05`, `COST04` and `REL07` are cited at question level until their best-practice ids are pinned (DC13).
-- Every saving below is computed by §4 on the effective basis with P10/P50/P90. The formula given is the P50 core.
-- IaC templates are CloudFormation and Terraform snippets rendered from facts, as in ADR-023.
-- None of these moves is applied by Cloudoptics (AC8).
+- Pillars are in ADR-023 order: Operational excellence, Security, Reliability, Performance efficiency, Cost optimisation, Sustainability.
+- Well-Architected ids are the consolidated ids since 16 Nov 2026. COST05, COST04 and REL07 are cited at question level until DC13.
+- Savings come from §4 (effective basis, P10/P50/P90); the formula given is the P50 core.
+- IaC snippets are rendered from facts. Nothing is applied (AC8).
 
 ### M13 Scale on target tracking, with warmup
-
-- **Detect.** ASG or ECS service with only step or simple policies, or no policy, and `peak_to_mean_h ≥ 1.5`. Or an ASG with target tracking but default instance warmup not set.
-- **Requires.** Scaling configuration readable (2.2.0). Answers: none.
-- **Saving.** Present units minus simulated units under target tracking at the present (or 50%) target, over the 30-day profile, × unit price.
+- **Detect.** ASG or ECS service with only step or simple policies, or none, and `peak_to_mean_h ≥ 1.5`. Or target tracking without default instance warmup.
+- **Requires.** 2.2.0 scaling settings.
+- **Saving.** Simulated present − simulated with target tracking (same simulator), × unit price.
 - **Pillars.** +1, 0, +1, +1, +1, +1.
 - **WA ids.** COST06-BP03, PERF02-BP04, REL07.
-- **Sources.**
-  - "We strongly recommend that you use target tracking scaling policies to scale on metrics like average CPU utilization or average request count per target."
-  - "we strongly recommend that you enable and configure the default instance warmup. It is not enabled or configured by default."
-  - ECS: "Target tracking is the easiest mode to use."
-- **Confidence.** High if R² ≥ 0.7 and history ≥ 28 days; medium otherwise.
-- **Steps and IaC.** `AWS::AutoScaling::ScalingPolicy` with `TargetTrackingConfiguration` (predefined `ASGAverageCPUUtilization` or `ALBRequestCountPerTarget`); `DefaultInstanceWarmup` on the group. For ECS: `AWS::ApplicationAutoScaling::ScalingPolicy` with `ECSServiceAverageCPUUtilization`.
-- **Rollback.** Delete the policy and restore the previous policies (their configuration is quoted in the move card).
+- **Sources.** "We strongly recommend that you use target tracking scaling policies …"; "we strongly recommend that you enable and configure the default instance warmup. It is not enabled or configured by default."; ECS: "Target tracking is the easiest mode to use."
+- **Confidence.** High if R² ≥ 0.7 and ≥ 28 days of history; else medium.
+- **Steps and IaC.** `TargetTrackingConfiguration`; `DefaultInstanceWarmup`; ECS `ECSServiceAverageCPUUtilization`.
+- **Rollback.** Restore the quoted previous policies.
 - **safe_without_answers.** Yes.
 
 ### M14 Scheduled scaling for the daily and weekly shape
-
-- **Detect.** `diurnal_amplitude ≥ 1.0` or `weekend_ratio ≤ 0.5`, with the shape stable: the correlation of each of the last 4 weeks' `weekly[168]` with their mean is ≥ 0.8. The present minimum capacity is held all hours.
-- **Requires.** Scaling configuration. Answers: busiest time (used for the time zone and to check the schedule against the customer's view); live and down-time (for the floor).
-- **Saving.** Σ over hours of (present floor − scheduled floor) × unit price, where the scheduled floor is the 95th-percentile need for that hour-of-week across the last 8 weeks, never below the two-AZ floor (§4.2). Target tracking stays on top.
+- **Detect.** `diurnal_amplitude ≥ 1.0` or `weekend_ratio ≤ 0.5`, with a stable shape (each of the last 4 weeks' `weekly[168]` correlates ≥ 0.8 with their mean).
+- **Requires.** Busiest-time, live and down-time answers. ECS existing schedules need Q8; without it, the card warns "you may already have a schedule we can't see".
+- **Saving.** Simulated with an hour-of-week floor (95th-percentile need over 8 weeks, never below the two-AZ floor) against the present.
 - **Pillars.** 0, 0, 0, 0, +2, +1.
 - **WA ids.** COST08-BP01, COST08-BP03, SUS02-BP01.
-- **Sources.** Scheduled actions "set desired (optionally min/max) at a time, one-time or recurring"; "You can create a maximum of 125 scheduled actions per Auto Scaling group."
-- **Confidence.** High if 8 weeks of history and the shape is stable; otherwise medium.
-- **Steps and IaC.** `AWS::AutoScaling::ScheduledAction` pairs (scale-down, scale-up) per weekday class. For ECS: Application Auto Scaling scheduled actions (reading existing ones needs Q8).
-- **Rollback.** Delete the scheduled actions; restore the previous min.
-- **safe_without_answers.** No. A wrong schedule under-provisions the busiest hour.
+- **Sources.** Scheduled actions; "You can create a maximum of 125 scheduled actions per Auto Scaling group."
+- **Confidence.** High with 8 weeks of history; else medium.
+- **Steps and IaC.** `AWS::AutoScaling::ScheduledAction` pairs.
+- **Rollback.** Delete the actions.
+- **safe_without_answers.** No.
 
 ### M15 Predictive scaling, forecast-only first
-
-- **Detect.** ASG (or ECS service) whose demand repeats daily (the M14 stability test), `ramp_5m_p99 ≥ 1.5` (scale-out lags), and a minimum capacity held high to cover morning ramps (`floor_util ≤ 0.5`). No predictive policy exists.
-- **Requires.** At least 24 hours of data (AWS minimum); 14 days recommended ("two weeks being ideal" on ECS). Answers: live and down-time.
-- **Saving.** Lower the floor to the M18 level, with predictive scale-out covering the ramps: (present floor − new floor) × hours × unit price. Shown only after the customer has run forecast-only for at least 7 days and the forecast metric tracks actual load (mean absolute percentage error ≤ 20%, a **design parameter**, read from `PredictiveScalingLoadForecast`). Before that, the card is "turn on forecast-only to check" with no saving.
+- **Detect.** Stable daily shape, `ramp_5m_p99 ≥ 1.5`, `floor_util ≤ 0.5`, no predictive policy.
+- **Requires.** ≥ 24 hours of data (AWS minimum; "two weeks being ideal"); live and down-time answers; ECS forecasts need Q8.
+- **Saving.** None shown until the customer has run forecast-only for 7 days and `PredictiveScalingLoadForecast` tracks load within 20% mean absolute percentage error (design parameter). Then the floor is lowered to the M18 level.
 - **Pillars.** +1, 0, +1, +1, +1, 0.
 - **WA ids.** COST08-BP01, PERF02-BP04.
-- **Sources.** Uses "up to the past 14 days" and gives an hourly forecast "for the next 48 hours"; "it will not scale in to remove capacity"; "this metric must have at least 24 hours of data."
-- **Confidence.** Medium; high once forecast accuracy is measured.
-- **Steps and IaC.** `PredictiveScalingConfiguration` with `Mode: ForecastOnly`, later `ForecastAndScale`; `SchedulingBufferTime` from the boot time. AWS: "Use caution when allowing the maximum capacity to be automatically increased"; we never set `MaxCapacityBreachBehavior` to increase.
-- **Rollback.** Switch back to forecast-only, or delete the policy.
-- **safe_without_answers.** Yes for the forecast-only step; no for lowering the floor.
+- **Sources.** "up to the past 14 days"; "it will not scale in to remove capacity"; "at least 24 hours of data"; "Use caution when allowing the maximum capacity to be automatically increased."
+- **Confidence.** Medium; high once accuracy is measured.
+- **Steps and IaC.** `Mode: ForecastOnly`, later `ForecastAndScale`. `MaxCapacityBreachBehavior` is never increased.
+- **Rollback.** Back to forecast-only, or delete the policy.
+- **safe_without_answers.** Yes for forecast-only; no for the floor change.
 
 ### M16 Warm pool instead of a high floor for slow boots
-
-- **Detect.** ASG whose minimum is above the M18 floor, with a long boot time (scaling-activity gap between launch and InService from `DescribeAutoScalingGroups` instances, or default warmup ≥ 300 s), and no warm pool.
-- **Requires.** Scaling configuration. Answers: live and down-time.
-- **Saving.** (Present floor − M18 floor) × hours × instance price, minus the warm pool's stopped-instance cost (EBS GB-month and attached Elastic IPs only).
+- **Detect.** Minimum above the M18 floor, no warm pool, and boot time ≥ 300 s (design parameter).
+- **Boot time comes from**, in order:
+  1. launch-to-InService times from `autoscaling:DescribeScalingActivities` (**Q16**);
+  2. else the group's configured `DefaultInstanceWarmup`;
+  3. else **unknown**. M16 is then listed as "couldn't check how long your servers take to start" and never recommended.
+- **Requires.** Live and down-time answers.
+- **Saving.** (Present floor − M18 floor) × hours × price − stopped-pool cost (EBS and attached Elastic IPs only).
 - **Pillars.** 0, 0, +1, +1, +1, +1.
 - **WA ids.** COST08-BP03, PERF02-BP04.
 - **Sources.** "With stopped instances, you pay only for the volumes that you use and the Elastic IP addresses attached to the instances."
-- **Confidence.** Medium (boot time is estimated).
+- **Confidence.** Medium; low with the warmup fallback.
 - **Steps and IaC.** `AWS::AutoScaling::WarmPool` with `PoolState: Stopped`.
-- **Rollback.** Delete the warm pool; restore min.
+- **Rollback.** Delete the pool; restore min.
 - **safe_without_answers.** No.
 
 ### M17 Mixed instances with Spot above an On-Demand base
-
-- **Detect.** ASG with ≥ 2 instances, no mixed-instances policy, Linux, `nonroot_volumes = 0`, and a stateless signal (target group health checks, no instance-store data).
-- **Requires.** Q-A5 ("any copy can be replaced at any moment") = yes. Not for applications with live = live and down-time = minutes unless the On-Demand base covers the two-AZ floor. Spot price history (our account, T24).
-- **Saving.** (Units above the On-Demand base) × hours × (on-demand price − Spot price P50 over the last 30 days for the diversified instance set). The Spot price is drawn per Monte Carlo sample from the 30-day history. "Up to 90%" is never used.
+- **Detect.** ASG with ≥ 2 instances, no mixed-instances policy, Linux, `nonroot_volumes = 0`.
+- **Requires.** **Q-A5 = yes.** V-LOCAL-STATE blocks on `unknown`, so with Q-A5 unanswered M17 is hidden from recommendations and listed as "couldn't check: answer question 5". Also V-SPOT and Spot price history (T24).
+- **Saving.** Units above the base × hours × (on-demand − Spot P50 of 30-day history, sampled per draw). "Up to 90%" is never used.
 - **Pillars.** −1, 0, −1, 0, +2, +1.
 - **WA ids.** COST07-BP01.
-- **Sources.**
-  - Spot fits "stateless, fault-tolerant, or flexible applications".
-  - Two-minute interruption warning.
-  - "We don't recommend the lowest-price strategy because it has the highest risk of interruption"; price-capacity-optimized is recommended.
-  - Capacity Rebalancing "attempts to proactively replace the Spot Instances … that have received an EC2 instance rebalance recommendation."
+- **Sources.** Spot fits "stateless, fault-tolerant, or flexible applications"; two-minute warning; "We don't recommend the lowest-price strategy …"; Capacity Rebalancing.
 - **Confidence.** Medium.
-- **Steps and IaC.** `MixedInstancesPolicy` with `OnDemandBaseCapacity` = two-AZ floor, `SpotAllocationStrategy: price-capacity-optimized`, ≥ 3 instance types in the same size class, `CapacityRebalance: true`, and no maximum price set ("if you specify a maximum price, your instances will be interrupted more frequently").
-- **Rollback.** Set `OnDemandPercentageAboveBaseCapacity: 100`.
+- **Steps and IaC.** `OnDemandBaseCapacity` = two-AZ floor, `price-capacity-optimized`, ≥ 3 types, `CapacityRebalance: true`, no maximum price.
+- **Rollback.** `OnDemandPercentageAboveBaseCapacity: 100`.
 - **safe_without_answers.** No.
 
 ### M18 Right-size the minimum capacity
-
-- **Detect.** `floor_util ≤ 0.5`: the configured minimum is more than twice what the 5th-percentile hour needs at the present target.
-- **Requires.** Answers: live and down-time (the floor never goes below two units for live, low-tolerance applications).
-- **Saving.** (Present min − new min) × hours where the floor binds × unit price.
+- **Detect.** `floor_util ≤ 0.5`.
+- **Requires.** Live and down-time answers.
+- **Saving.** Simulated with the lower min against the present.
 - **Pillars.** 0, 0, −1, 0, +2, +1.
 - **WA ids.** COST06-BP02, PERF02-BP03, SUS02-BP01.
-- **Sources.** "When scaling policies are set, they cannot decrease the group's desired capacity lower than the minimum capacity." PERF02-BP03: "A recommendation drawn from a quiet week under-sizes a workload that spikes monthly." For that reason the floor uses the full tier-H history (up to 365 days), not 14 days.
-- **Confidence.** High with ≥ 90 days of history; medium with 28–89; not shown with fewer.
-- **Steps and IaC.** Set `MinSize`.
+- **Sources.** "they cannot decrease the group's desired capacity lower than the minimum capacity"; PERF02-BP03: "A recommendation drawn from a quiet week under-sizes a workload that spikes monthly". For that reason the full tier-H history is used.
+- **Confidence.** High with ≥ 90 days; medium with 28–89; not shown with fewer.
+- **Steps and IaC.** `MinSize`.
 - **Rollback.** Restore `MinSize`.
 - **safe_without_answers.** No.
 
-### M19 Graviton for Auto Scaling groups and Fargate (extends ADR-023 M3)
-
-- **Detect.** An x86 ASG with an Arm family priced in the Region (Price List); or an x86 Fargate service (bill usage type).
-- **Requires.** Answers given (rebuild needed); `platform = linux`. Fargate Arm is not available on EKS Fargate.
-- **Saving.** Units × hours × (x86 price − Arm price) from the Price List, same size. Held-commitment carry-over per §4.6.
+### M19 Graviton for ASGs and Fargate (extends ADR-023 M3)
+- **Detect.** x86 ASG with an Arm family priced in the Region; x86 Fargate service (bill usage type).
+- **Requires.** Answers given; Linux.
+- **Saving.** Units × hours × (x86 − Arm price), with the §4.6 commitment check.
 - **Pillars.** −1, 0, 0, 0/+1, +2, +2.
 - **WA ids.** COST06-BP02, SUS03-BP04.
-- **Sources.** Graviton "up to 20% less than comparable x86-based Amazon EC2 instances" (claim only); Fargate Linux/Arm rates on the Fargate pricing page.
-- **Confidence.** Medium (application compatibility couldn't be checked).
-- **Steps and IaC.** Launch template override with the `…g` type, or task definition `runtimePlatform.cpuArchitecture: ARM64`.
-- **Rollback.** Revert the override.
-- **safe_without_answers.** No. Conflicts with M17 on the same instance set: M19 first, then M17 re-evaluated.
+- **Sources.** Graviton "up to 20% less" (claim only); Fargate Arm rates.
+- **Confidence.** Medium.
+- **Steps and IaC.** Launch template override; `runtimePlatform.cpuArchitecture: ARM64`.
+- **Rollback.** Revert.
+- **safe_without_answers.** No. M19 is evaluated before M17 on the same instances.
 
-### M20 ECS service: right floor and schedule
-
-- **Detect.** ECS service with fixed `desiredCount` and no scalable target, or a minimum above the M18 floor, with `peak_to_mean_h ≥ 1.5`.
-- **Requires.** Scaling configuration. Answers: live and down-time.
-- **Saving.** As M13 and M18, with Fargate task pricing (or the EC2 cluster with bin-packing).
+### M20 ECS service: right floor and target tracking
+- **Detect.** Fixed `desiredCount` and no scalable target, or a minimum above the M18 floor, with `peak_to_mean_h ≥ 1.5`.
+- **Requires.** 2.2.0; live and down-time answers.
+- **Saving.** Simulated as M13 and M18.
 - **Pillars.** +1, 0, +1, +1, +1, +1.
 - **WA ids.** COST06-BP03, PERF02-BP04.
-- **Sources.** ECS service auto scaling: "Minimum capacity 0 allowed"; "Application Auto Scaling turns off scale-in processes while Amazon ECS deployments are in progress."
-- **Confidence.** High with Container Insights task counts; medium otherwise.
-- **Steps and IaC.** `AWS::ApplicationAutoScaling::ScalableTarget` + target tracking policy.
-- **Rollback.** Deregister the scalable target; restore `desiredCount`.
-- **safe_without_answers.** Only the target-tracking part; the floor change needs answers.
+- **Sources.** ECS service auto scaling ("Minimum capacity 0 allowed"; scale-in off during deployments).
+- **Confidence.** High with Container Insights; else medium.
+- **Steps and IaC.** `ScalableTarget` + target tracking.
+- **Rollback.** Deregister; restore `desiredCount`.
+- **safe_without_answers.** The target-tracking part only.
 
 ### M21 Lambda provisioned concurrency: right-size or schedule
-
-- **Detect.** Provisioned-concurrency GB-s on the bill with `ProvisionedConcurrencyUtilization` Maximum ≤ 0.5 in ≥ 50% of hours, or provisioned concurrency held through `quiet_hour_share ≥ 0.3`.
-- **Requires.** Answers: Q-A6 (first-request delay). If Q-A6 = "no", only scheduling (keep provisioned concurrency in busy hours), never removal.
-- **Saving.** Provisioned GB-s removed × provisioned-concurrency price, minus the added on-demand GB-s at the standard rate.
+- **Detect.** Provisioned GB-s on the bill with `ProvisionedConcurrencyUtilization` Maximum ≤ 0.5 in ≥ 50% of hours, or provisioned concurrency held through `quiet_hour_share ≥ 0.3`.
+- **Requires.** Q-A6. "No" allows scheduling only.
+- **Saving.** Provisioned GB-s removed × provisioned price − added on-demand GB-s.
 - **Pillars.** 0, 0, 0, −1, +2, +1.
 - **WA ids.** COST08-BP03, COST06-BP02.
-- **Sources.**
-  - "You pay for the amount of concurrency you configure, and for the period of time you configure it."
-  - Target tracking on `LambdaProvisionedConcurrencyUtilization`; scheduled scaling "for predictable traffic".
-  - Provisioned concurrency is "rounded up to the nearest five minutes".
+- **Sources.** "You pay for the amount of concurrency you configure …"; "rounded up to the nearest five minutes".
 - **Confidence.** Medium until T14.
-- **Steps and IaC.** Application Auto Scaling scalable target on `lambda:function:ProvisionedConcurrency` with scheduled actions and target tracking.
-- **Rollback.** Restore the fixed configuration.
+- **Steps and IaC.** Application Auto Scaling scheduled and target-tracking actions.
+- **Rollback.** Restore.
 - **safe_without_answers.** No.
 
 ### M22 Leave EKS extended support
-
-- **Detect.** `eks_cluster.version` is in the extended-support range on the EKS versions page (1.32–1.34 on 15 Dec 2026, refreshed quarterly), or extended-support cluster-hours appear on the bill (usage type, T19).
+- **Detect.** Extended-support cluster-hours on the bill (usage type, T19). A secondary check uses `eks_version` against the extended-support version range, which the research read as 1.32–1.34 on 15 Dec 2026 (DC29; refreshed quarterly).
 - **Requires.** Nothing.
-- **Saving.** Cluster-hours × (extended − standard rate) from the Price List: $0.50 per cluster-hour on 15 Dec 2026, read at run time.
+- **Saving.** Cluster-hours × (extended − standard) from the Price List.
 - **Pillars.** −1, +1, 0, 0, +2, 0.
 - **WA ids.** COST09-BP01.
-- **Sources.**
-  - Standard $0.10 and extended $0.60 per cluster-hour.
-  - "A minor version is under standard support in Amazon EKS for the first 14 months after it's released."
-  - Extended support is on by default and billing starts when standard support ends; upgrade rollback within 7 days.
+- **Sources.** $0.10 / $0.60 per cluster-hour (judge row 17); "A minor version is under standard support in Amazon EKS for the first 14 months after it's released." (research [raw], DC29); upgrade rollback within 7 days (research, DC29).
 - **Confidence.** High (bill-based).
-- **Steps.** Upgrade the control plane one minor version at a time to a standard-support version, then node groups. Link to the EKS upgrade guide.
-- **Rollback.** Within 7 days, per the EKS docs.
-- **safe_without_answers.** No (version upgrades can break workloads).
+- **Steps.** Upgrade one minor version at a time, then node groups.
+- **Rollback.** Per the EKS docs (DC29).
+- **safe_without_answers.** No.
 
 ### M23 Aurora: Standard ↔ I/O-Optimized
-
-- **Detect.** Aurora cluster whose I/O charges (bill usage type) exceed 25% of its Aurora spend over 30 days (switch to I/O-Optimized). Or an I/O-Optimized cluster where the modeled Standard cost is lower (switch back).
-- **Requires.** Nothing beyond the bill.
-- **Saving.** Present Aurora cost − the other configuration priced from the Price List on the same instance-hours or ACU-hours, storage and I/O quantities.
+- **Detect.** I/O charges > 25% of the cluster's Aurora spend over 30 days (the 25% statement is from the Aurora pricing page digest, DC30), or the reverse when Standard models cheaper.
+- **Requires.** Nothing.
+- **Saving.** Present Aurora cost − the other configuration on the same quantities.
 - **Pillars.** 0, 0, 0, 0, +1, 0.
 - **WA ids.** COST07-BP01, COST06-BP02.
-- **Sources.** Aurora pricing page: I/O-Optimized pays off "if I/O spend exceeds 25% of total". "Up to 40%" is a claim only.
+- **Sources.** Aurora pricing. "Up to 40%" (DC30) is a claim only.
 - **Confidence.** High (bill-based).
-- **Steps and IaC.** Cluster `StorageType: aurora-iopt1` / `aurora`. How often the configuration can be switched is to verify (DC23); the card shows it once verified.
-- **Rollback.** Switch back, subject to DC23.
+- **Steps and IaC.** `StorageType: aurora-iopt1` / `aurora`. Switch frequency DC23.
+- **Rollback.** Switch back (DC23).
 - **safe_without_answers.** Yes.
 
 ---
 
-## 6. Re-platform moves (M24–M36), vetoes and answers
+## 6. Re-platform moves, vetoes and answers
 
 ### 6.1 Moves
 
+M30 (EKS → ECS) was cut: it is beyond PRD "basic EKS visibility" on metrics-only data. M33 and M34 moved to §3.4.
+
 Each re-platform move:
 
-- evaluates its target option(s) through §4;
-- is gated by §4.9;
+- is priced through §4 and gated by §4.9;
 - is never `safe_without_answers`;
-- has a **"before you move" checklist** in its steps (the caveats from `on_unknown: caveat` vetoes, in plain words);
-- has a rollback that is always "keep the old deployment running for the dual-run period and switch traffic back". Route 53 weighted routing is used where the front door changes, as AWS's App Runner migration guide does.
+- carries a "before you move" checklist built from its caveat vetoes;
+- rolls back by keeping the old deployment for the dual-run period and switching traffic back (Route 53 weighted routing where the front door changes, as AWS's App Runner guide does).
 
-| # | Move | Detect (screening) | Target option(s) | Requires (answers and facts) | Pillars (OE, Sec, Rel, Perf, Cost, Sus) | WA ids | Key sources |
+| # | Move | Detect (screening; each is a unit-testable predicate) | Target | Requires | Pillars | WA ids | Key sources |
 |---|---|---|---|---|---|---|---|
-| M24 | ASG or EC2 → ECS on Fargate (Express Mode for HTTP services) | Linux, no GPU; `cpu_p95 ≤ 40%` or `floor_util ≤ 0.5`; instance count ≤ 20 (**design parameter**) | `ecs_fargate`, `ecs_express_mode` | Four answers; Q-A5 = yes (tasks are replaceable); R² ≥ 0.5 | +1, +1, 0, 0, +1, 0 | PERF02-BP01, COST05, COST06-BP01 | Decision guide: containers for "HTTP services in other languages, long-running processes, or workloads that need more runtime control"; Express Mode "no additional charge" |
-| M25 | ASG, EC2 or ECS → Lambda (spiky, low duty) | `zero_hour_share ≥ 0.3` or `busy_share ≤ 0.1`; `latency_max_s ≤ 1,800`; Linux; no GPU | `lambda_event` + front-door assembly (keep ALB with Lambda target / API Gateway HTTP API / function URL; cheapest non-vetoed) | Four answers; Q-A5 = yes; Q-A6 (prices provisioned concurrency if no or unanswered) | +1, +1, 0, −1, +2, +2 | PERF02-BP01, COST05, SUS02-BP01 | "you typically pay less with Lambda at lower traffic volumes"; cold start "from under 100 milliseconds to over 1 second" |
-| M26 | Lambda → ECS on Fargate or Express Mode (steady, high duty) | `busy_share ≥ 0.5` and `zero_hour_share ≤ 0.05` and `quiet_hour_share ≤ 0.1` | `ecs_fargate`, `ecs_express_mode` | Four answers | −1, 0, 0, +1, +2, +1 | PERF02-BP01, COST05, SUS02-BP04 | "the per-second resource billing of Fargate tends to be more economical for sustained, high-throughput workloads" |
-| M27 | Lambda → Lambda Managed Instances (steady, keep the function model) | As M26, and Lambda compute cost is the larger part of the function's cost | `lambda_managed_instances` | Four answers; thread-safety caveat | −1, 0, 0, +1, +1, +1 | PERF02-BP01, SUS02-BP04, COST07-BP01 | "Ideal for steady-state workloads without unexpected traffic spikes"; 15% fee not discounted |
-| M28 | ECS on Fargate → ECS Managed Instances (large, steady) | `busy_share ≥ 0.6`, mean service vCPU ≥ 16 (**design parameter**), Linux | `ecs_managed_instances` | Four answers; no singleton task that must run > 14 days | −1, 0, 0, 0, +1, +1 | COST06-BP01, SUS02-BP04 | "Similar to migrating to Fargate, but you retain access to Amazon EC2 capabilities"; 14-day drain; fee per instance |
-| M29 | ECS on EC2 or MI → Fargate (low cluster utilisation) | Cluster instance `cpu_p95 ≤ 30%`; task sizes known (Container Insights `CpuReserved`/`MemoryReserved`, or Compute Optimizer current config, T21) | `ecs_fargate` | Four answers; task sizes known, else couldn't price | +1, +1, 0, 0, +1, +1 | COST06-BP01, PERF02-BP01 | Fargate task sizes; per-second billing |
-| M30 | Small EKS cluster → ECS | Control-plane fee ≥ 25% of the cluster's compute + fee cost; ≤ 3 nodes on average; no Fargate profile | `ecs_fargate` or `ecs_ec2` (cheapest) | Four answers; confidence ≤ medium (metrics-only, §2.7); M22 evaluated first | +1, 0, 0, 0, +2, +1 | PERF02-BP01, COST05 | Control plane $0.10 / $0.60 per cluster-hour; ECS orchestration "no additional charge" |
-| M31 | App Runner → ECS Express Mode (status-driven) | `apprunner_svc` with cost on the bill | `ecs_express_mode` | Four answers; shown even if it costs more | 0, 0, +1, 0, ±, 0 | COST09-BP01, PERF02-BP01 | "we decided to close AWS App Runner to new customers … we do not plan to introduce new features"; Express Mode "preserves App Runner's operating simplicity"; blue/green with Route 53 weights; keep App Runner 24–48 h |
-| M32 | Static content: S3 serving the internet → S3 + CloudFront; Amplify static (no SSR usage on the bill) → S3 + CloudFront | S3 bucket with data-transfer-out on the bill and no CloudFront in the application; or Amplify data-served cost with zero SSR usage types | `s3_cloudfront` (`cloudfront_payg`) | None beyond the bill | 0, +1, 0, +1, +1, +1 | COST04, PERF02-BP01 | "Free for origin fetches from any AWS origin such as Amazon Simple Storage Service (S3)"; always-free 1 TB / 10M requests |
-| M33 | Aurora provisioned → Aurora serverless | `cpu_p95 / cpu_avg ≥ 3` or `quiet_hour_share ≥ 0.3`. Min 0 only if live ≠ live or down-time ∈ {a day, longer}; otherwise min 0.5 | `aurora_serverless` | Four answers; V-AURORA-PAUSE for min 0; confidence low until DC8 | +1, 0, 0 (−1 with min 0), 0, +2, +2 | COST06-BP01, SUS02-BP01 | "You aren't charged for instance capacity while an instance is in the paused state."; resume ≈ 15 s (30 s+ after 24 h); blockers |
-| M34 | Aurora serverless → provisioned (steady) | `ServerlessDatabaseCapacity` p05 ≥ 0.6 × p95 over 28 days | `aurora_provisioned` | Four answers | 0, 0, 0, +1, +1, 0 | COST07-BP01, SUS02-BP04 | Aurora pricing (ACU-hour vs instance-hour) |
-| M35 | DynamoDB on-demand → provisioned with autoscaling | Consumed units smooth: per-minute p99 ≤ 2 × hourly mean in ≥ 90% of hours | `dynamodb_provisioned` | live/down-time (throttling risk) | −1, 0, −1, 0, +2, 0 | COST07-BP01, COST08-BP02 | Provisioned "billed hourly for provisioned not consumed"; autoscaling target 70% (DC19) |
-| M36 | DynamoDB provisioned → on-demand | Provisioned utilisation ≤ 30% on average, or `ThrottledRequests` > 0 in ≥ 5% of hours | `dynamodb_on_demand` | None (safe direction for reliability), but the switch-frequency limit applies (DC19) | +1, 0, +1, 0, +1, +1 | COST08-BP02, SUS02-BP01 | On-demand request-unit pricing |
+| M24 | ASG or EC2 → ECS on Fargate (Express Mode for HTTP) | `platform == 'linux' and not gpu_family and (cpu_p95 <= 40 or floor_util <= 0.5) and units_mean <= 20` | `ecs_fargate`, `ecs_express_mode` | Four answers; **Q-A5 = yes**; R² ≥ 0.5 | +1, +1, 0, 0, +1, 0 | PERF02-BP01, COST05, COST06-BP01 | Decision guide (containers for HTTP services and long-running processes); Express Mode "no additional charge" |
+| M25 | ASG, EC2 or ECS → Lambda (spiky, low duty) | `(zero_hour_share >= 0.3 or busy_share <= 0.1) and latency_max_s <= 1800 and platform == 'linux' and not gpu_family` | `lambda_event` + front-door assembly (§6.2) | Four answers; **Q-A5 = yes**; Q-A6 (provisioned concurrency priced if no or unanswered) | +1, +1, 0, −1, +2, +2 | PERF02-BP01, COST05, SUS02-BP01 | "you typically pay less with Lambda at lower traffic volumes"; cold start "from under 100 milliseconds to over 1 second" |
+| M26 | Lambda → ECS Fargate / Express Mode (steady) | `busy_share >= 0.5 and zero_hour_share <= 0.05 and quiet_hour_share <= 0.1` | `ecs_fargate`, `ecs_express_mode` | Four answers | −1, 0, 0, +1, +2, +1 | PERF02-BP01, COST05, SUS02-BP04 | "the per-second resource billing of Fargate tends to be more economical for sustained, high-throughput workloads" |
+| M27 | Lambda → Lambda Managed Instances (steady, keep functions) | M26 predicate and `lambda_compute_cost_share >= 0.5` (GB-s cost ÷ function cost, from the bill) | `lambda_managed_instances` | Four answers; thread-safety caveat | −1, 0, 0, +1, +1, +1 | PERF02-BP01, SUS02-BP04, COST07-BP01 | "Ideal for steady-state workloads without unexpected traffic spikes"; fee not discounted |
+| M28 | ECS Fargate → ECS Managed Instances (large, steady) | `busy_share >= 0.6 and service_vcpu_mean >= 16 and platform == 'linux'` (16 is a design parameter) | `ecs_managed_instances` | Four answers; V-MI-14D | −1, 0, 0, 0, +1, +1 | COST06-BP01, SUS02-BP04 | "Similar to migrating to Fargate, but you retain access to Amazon EC2 capabilities"; 14-day drain |
+| M29 | ECS on EC2 or MI → Fargate (low utilisation) | `cluster_cpu_p95 <= 30 and task_size_known` | `ecs_fargate` | Four answers; task sizes from Container Insights `CpuReserved`/`MemoryReserved`, or Compute Optimizer current config (T21, only for opted-in accounts); else couldn't price | +1, +1, 0, 0, +1, +1 | COST06-BP01, PERF02-BP01 | Fargate task sizes, per-second billing |
+| M31 | App Runner → ECS Express Mode (status-driven) | `kind == 'apprunner_svc' and bill_cost > 0` | `ecs_express_mode` | Four answers; **exempt from the P10 and payback conditions (§4.9)** | 0, 0, +1, 0, ±, 0 | COST09-BP01, PERF02-BP01 | "we decided to close AWS App Runner to new customers … we do not plan to introduce new features"; Express Mode "preserves App Runner's operating simplicity"; blue/green with Route 53 weights; keep App Runner 24–48 h |
+| M32 | Static content → S3 + CloudFront | `(s3_internet_egress_cost > 0 and not cloudfront_in_app) or (amplify_data_served_cost > 0 and amplify_ssr_usage == 0)` (bill usage types) | `s3_cloudfront` | None beyond the bill | 0, +1, 0, +1, +1, +1 | COST04, PERF02-BP01 | "Free for origin fetches from any AWS origin such as Amazon Simple Storage Service (S3)" |
+| M35 | DynamoDB on-demand → provisioned with autoscaling | `share_of_hours(rate_p99_minute <= 2 × hourly_mean) >= 0.9` on consumed units | `dynamodb_provisioned` | Live and down-time (throttling risk); confidence ≤ medium until DC9 | −1, 0, −1, 0, +2, 0 | COST07-BP01, COST08-BP02 | Provisioned "billed hourly for provisioned not consumed" |
+| M36 | DynamoDB provisioned → on-demand | `provisioned_util_mean <= 0.3 or share_of_hours(throttled > 0) >= 0.05` | `dynamodb_on_demand` | None; V-DDB-SWITCH; confidence ≤ medium until DC9 | +1, 0, +1, 0, +1, +1 | COST08-BP02, SUS02-BP01 | On-demand request-unit pricing (row 39) |
 
-**Confidence rules common to M24–M36.**
+**Confidence** for these moves:
 
-- **High:** the price-the-present check is within ±5%; ≥ 56 days of tier H; tier F complete; R² ≥ 0.7; no caveat vetoes; all prices resolved; all required answers given.
-- **Medium:** any one of the high conditions is weaker (28–55 days of tier H, R² from 0.5 to 0.7, one caveat veto), or the workload is metrics-only EKS, or Lambda memory is derived before T14 passes. The ±5% present check is a gate, not a confidence level: below it there is no re-platform advice at all.
+- **High:** the gate passed; ≥ 56 days of tier H; tier F complete; R² ≥ 0.7; no caveat vetoes; all prices resolved; all required answers given.
+- **Medium:** any one of those is weaker (28–55 days, R² 0.5–0.7, one caveat), or Lambda memory is derived before T14, or commitment rates are estimated (DC24).
 - **Low:** otherwise. Low is never a recommendation.
 
-### 6.2 Front-door assemblies for Lambda targets (M25)
+### 6.2 Front-door assemblies for M25
 
-The move evaluates up to three assemblies and keeps the cheapest that no veto blocks:
+M25 evaluates three assemblies and keeps the cheapest that no veto blocks:
 
-1. existing ALB with a Lambda target group;
+1. the existing ALB with a Lambda target;
 2. API Gateway HTTP API;
-3. Lambda function URL.
+3. a function URL.
 
-The ALB is removed from the workload's cost only in assemblies 2 and 3, and only if the workload is its sole user; otherwise its allocated share stays.
+The ALB leaves the workload's cost only in assemblies 2 and 3, and only if the workload is its sole user.
 
-### 6.3 Veto table (hard constraints)
+### 6.3 Vetoes
 
 **Semantics.**
 
-- `when` is evaluated with three-valued logic over the facts.
-- `true` blocks the option for that workload.
-- `unknown` follows `on_unknown`: `block` (shown as "couldn't check: …") or `caveat` (allowed, confidence capped at medium, and the check goes into "before you move").
+- `when` is evaluated with three-valued logic; vetoes are re-evaluated at every break-even k (§4.5).
+- `true` blocks the option.
+- `unknown` follows `on_unknown`: `block` ("couldn't check: …") or `caveat` (allowed, confidence capped at medium, listed in "before you move").
 
-`vetoes.yaml` is versioned with the options catalogue. Each veto carries its source and the judge row where one applies.
-
-| Veto | Applies to | `when` (blocks) | on_unknown | Source / judge row |
+| Veto | Applies to | `when` (blocks) | on_unknown | Source |
 |---|---|---|---|---|
-| V-LAMBDA-TIMEOUT | `lambda_event` | `profile.latency_max_s > 1800` (per request, or per job for queue consumers) | **block** (a queue consumer with no duration metric cannot be checked) | Quotas page, 1,800 s (row 1). **Never 900 s**: a unit test asserts the value is 1800, against the stale decision guide (row 47) |
-| V-LAMBDA-TIMEOUT-LMI | `lambda_managed_instances` | sync: `latency_max_s > 1800`; async/ESM: `> 5400` | block | Quotas page (row 1) |
-| V-WEBFN-LIMITS | `lambda_web_functions` | `latency_max_s > 900` or memory per environment > 2 GB or vCPU > 2 | block | Quotas page (row 8) |
-| V-APIGW-TIMEOUT | Assemblies with API Gateway | HTTP API: `latency_max_s > 30`; REST: `> 29` (raisable for Regional/private by quota request, never for edge-optimized) | block | Rows 32, 33 |
-| V-PAYLOAD | Lambda sync (6 MB), ALB → Lambda (1 MB request and response), API Gateway (10 MB) | `profile.bytes_per_req_avg > limit` | **caveat** (the maximum request size couldn't be checked; average only) | Rows 2, 31, 32, 33 |
-| V-LONG-CONN | `lambda_event`, `lambda_web_functions`, API Gateway assemblies | `nlb_present` or `apigw_websocket_on_bill` or `conn_lifetime_est_s > 60` (**design parameter**) or ALB `idle_timeout_s > 60` | caveat | ALB Lambda target: no WebSockets (row 31); Lambda does not fit "persistent network connections" |
-| V-GPU | Fargate, EKS Fargate, Lambda (except LMI GPU types) | `node.gpu_family` | block | Rows 12, 20 |
-| V-WINDOWS | Lambda, ECS MI, Fargate Spot, EKS Fargate, Web Functions | `node.platform == 'windows'` | block | Rows 16, 20; Fargate Spot Linux only |
-| V-WINDOWS-ARM | Arm variants | Windows on Arm | block | Fargate: Windows x86_64 only |
-| V-ARM-EKS-FARGATE | `eks_fargate` arm64 | variant arm64 | block | Row 20 |
-| V-DAEMONSET | `eks_fargate` | the cluster runs DaemonSets (pod objects are not readable, so always unknown in v1) | caveat | "Daemonsets aren't supported on Fargate." (row 20) |
-| V-FARGATE-SIZE | Fargate | unit vCPU > 32 or memory > 244 GB | caveat | Row 12 |
-| V-LAMBDA-MEM | `lambda_event` | required memory per request > 10,240 MB | caveat | Row 3 |
-| V-RUNTIME-NODE | `lambda_web_functions` | runtime ≠ Node.js | **block** (runtime couldn't be checked, so always blocked in v1) | Row 10 |
-| V-REGION | Any | option not available in the workload's Region (Price List presence or the explicit list) | block | Rows 10, 11, 44 |
-| V-PRIVATE | Function URL, Web Functions | `lb_scheme == 'internal'` (the present front door is private) | block | Function URLs public only (row 43); Web Functions no PrivateLink (row 8) |
-| V-LOCAL-STATE | Fargate, Lambda, Spot, MI, Auto Mode | `nonroot_volumes > 0` or `single_instance and not in ASG` or Q-A5 = no | caveat if Q-A5 unanswered; **block** if Q-A5 = no | Spot fits "stateless, fault-tolerant, or flexible applications"; managed node lifetimes |
-| V-COLD-START | `lambda_event` without provisioned concurrency | live and Q-A6 = no | caveat if unanswered (provisioned concurrency is priced in); no veto once provisioned concurrency is priced | "Cold start duration varies from under 100 milliseconds to over 1 second" |
-| V-SPOT | Spot variants | live and down-time ∈ {minutes} and On-Demand base < two-AZ floor | block | Two-minute notice; EKS: use On-Demand for "applications that are fault intolerant" |
-| V-MI-14D | `ecs_managed_instances` | a singleton task (desired 1, no load balancer) on a live application with down-time = minutes | block | "Long-running tasks (exceeding 14 days) are not suitable" (row 16) |
-| V-AUTO-21D | `eks_auto_mode` | as V-MI-14D with 21 days | block | Row 19 |
-| V-CUSTOM-AMI | MI, Auto Mode | instances run a non-Amazon AMI (`DescribeImages` owner ≠ amazon) | caveat | Bottlerocket only, no custom AMIs (rows 16, 19) |
-| V-NON-HTTP | `ecs_express_mode` | the workload has no HTTP(S) front door | block | Express Mode is for "Web applications and APIs" |
+| V-LAMBDA-TIMEOUT | `lambda_event` | `latency_max_s > 1800` | block | Quotas page 1,800 s (row 1); a test pins 1800, never 900 (row 47 stale guide) |
+| V-LAMBDA-TIMEOUT-LMI | `lambda_managed_instances` | sync `> 1800`; async/ESM `> 5400` | block | Row 1 |
+| V-LAMBDA-CONCURRENCY | `lambda_event` | `k × concurrency_p99 > 1000` or `k × rate_max_m / 60 > 10 × 1000` (the default 1,000 per account and Region, soft; synchronous RPS = 10 × concurrency) | block | Row 3. The account's actual quota couldn't be checked (no `lambda:GetAccountSettings`), so the default is used; the reason says "needs a Lambda quota increase first" |
+| V-APIGW-TIMEOUT | API Gateway | HTTP `latency_max_s > 30`; REST `> 29` | block | Rows 32, 33 |
+| V-PAYLOAD | Lambda sync (6 MB), ALB → Lambda (1 MB), API Gateway (10 MB) | `bytes_per_req_avg > limit` | caveat (only the average is visible) | Rows 2, 31, 32, 33 |
+| V-LONG-CONN | Lambda, API Gateway assemblies | `nlb_present or apigw_websocket_on_bill or conn_lifetime_est_s > 60 or idle_timeout_s > 60` | caveat | Row 31; Lambda does not fit "persistent network connections" |
+| V-GPU | Fargate, Lambda | `gpu_family` | block | Row 12 |
+| V-WINDOWS | Lambda, ECS MI | `platform == 'windows'` | block | Row 16 |
+| V-WINDOWS-ARM | Arm variants | Windows on Arm | block | Fargate Windows x86_64 only |
+| V-FARGATE-SIZE | Fargate | unit > 32 vCPU or > 244 GB | caveat | Row 12 |
+| V-LAMBDA-MEM | `lambda_event` | memory per request > 10,240 MB | caveat | Row 3 |
+| V-REGION | Any | not available in the Region | block | §3.2 |
+| V-PRIVATE | Function URL | `lb_scheme == 'internal'` | block | Row 43 |
+| V-LOCAL-STATE | M17 Spot, M24, M25 | `answers.replaceable == 'no' or nonroot_volumes > 0 or (single_instance and not in_asg)` | **block** | Spot fits "stateless, fault-tolerant, or flexible applications". With Q-A5 unanswered the predicate is unknown, so these moves are hidden and listed "answer question 5" |
+| V-COLD-START | `lambda_event` without provisioned concurrency | live and `first_request_delay == 'no'` | caveat (provisioned concurrency is priced in, which clears it) | "from under 100 milliseconds to over 1 second" |
+| V-SPOT | Spot | live, down-time = minutes, base < two-AZ floor | block | Two-minute notice; On-Demand for "applications that are fault intolerant" |
+| V-MI-14D | `ecs_managed_instances` | singleton task, no load balancer, live, down-time = minutes | block | Row 16 |
+| V-CUSTOM-AMI | ECS MI | `ami_owner != 'amazon'` (`ec2:DescribeImages`, already granted) | caveat | Bottlerocket only (row 16) |
+| V-NON-HTTP | `ecs_express_mode` | no HTTP(S) front door | block | Express Mode is for "Web applications and APIs" |
 | V-THREAD-SAFETY | `lambda_managed_instances` | always unknown | caveat | "thread safety is your responsibility" |
-| V-AURORA-PAUSE | `aurora_serverless` min 0 | `rds_proxy_attached` or `global_cluster_member` or logical/binlog replication or any provisioned instance in the cluster or `DatabaseConnections` Minimum > 0 in every hour, or (live and down-time ∈ {minutes, hours}) | block | Row 34; judge §4 (dev/test or no stringent SLO) |
-| V-AURORA-ENGINE | `aurora_serverless` min 0 | Aurora PostgreSQL < 16.3/15.7/14.12/13.15 or MySQL < 3.08.0 | block | Row 34 |
-| V-FLATRATE-FEATURES | `cloudfront_flat_rate` | distribution uses multi-tenant, continuous deployment or real-time logs; or monthly usage > allowance | **block** (configuration not read: always unknown in v1) | Row 36; judge §4 |
-| V-DDB-SWITCH | DynamoDB moves | switched capacity mode within the AWS limit (DC19) | caveat | DC19 |
-| V-T-SUSTAINED | `ec2_burstable_t` | `cpu_p95` above the type's baseline (Price List or docs attribute, DC16) | block | Burstable docs |
+| V-AURORA-PAUSE | any min-0 change (none proposed in S5b; kept for §3.4 re-entry) | Proxy attached, global cluster, logical replication, provisioned instance, `DatabaseConnections` Minimum > 0 every hour, or live with down-time minutes/hours | block | Row 34; judge §4 |
+| V-DDB-SWITCH | M35, M36 | switched mode within the AWS limit (DC19) | caveat | DC19 |
 
-**The judge's "dangerous to rely on" list, as rules:**
+**The judge's "dangerous to rely on" list, as rules.**
 
-| Judge item | Rule in this ADR |
+| Judge item | Rule |
 |---|---|
-| Lambda "15 minutes" | V-LAMBDA-TIMEOUT uses 1,800 s, and LMI async/ESM uses 5,400 s. A test pins both values to the quotas page |
-| Savings Plan / RI "up to" percentages; the ECS "17–26% / 52%" | Schema forbids numeric discounts; only held discounts from the bill count (§4.6); the ECS figures are discarded |
-| CloudFront flat-rate (prices, features, delivery adjustment) | Pro and Business couldn't price (DC3); V-FLATRATE-FEATURES blocks; never recommended in v1 |
-| GetMetricData $0.01 per 1,000 and the datapoint cap | Rate from the Price List at run time (DC2); plan fits 100,800 per call and the 396,000/s quota (§2.3) |
-| Aurora min 0 ACU | V-AURORA-PAUSE and V-AURORA-ENGINE; min 0 only for non-live or down-time ≥ a day; min 0.5 is not scale-to-zero |
-| LMI scale-to-zero and the $160.36 example | LMI priced with its 3-instance default floor; idle "unknown"; example unused (DC7) |
-| Web Functions as a "cheaper Lambda" | Couldn't price; V-RUNTIME-NODE, V-REGION, V-WEBFN-LIMITS |
-| ECS MI 14-day and Auto Mode 21-day lifetimes | V-MI-14D, V-AUTO-21D |
-| Aurora DSQL prices and idle | Unpriced; never a target (DC4) |
-| Fargate Windows rate card; LMI and Auto Mode Oregon fees | Never used; Price List per Region only |
-| IAM data-bearing actions | §1.2 Deny list (including `ec2:GetLaunchTemplateData`); API Gateway stage GETs and CloudFront `GetDistribution` stay excluded |
+| Lambda "15 minutes" | V-LAMBDA-TIMEOUT at 1,800 s and 5,400 s; test-pinned |
+| "Up to" Savings Plan / RI percentages; the ECS 17–26% / 52% | No numeric discounts in the schema; held discounts only, with the utilisation check (§4.6) |
+| CloudFront flat-rate | In §3.4; never recommended |
+| GetMetricData price and datapoint cap | Price List at run time (DC2); plan fits 100,800 per call and 396,000/s (§2.3) |
+| Aurora min 0 ACU | No min-0 move in S5b; V-AURORA-PAUSE kept; min 0.5 is not scale-to-zero |
+| LMI scale-to-zero and the $160.36 example | 3-instance floor; idle unknown (DC7); example unused |
+| Web Functions | In §3.4 |
+| ECS MI 14-day / Auto Mode 21-day | V-MI-14D; Auto Mode in §3.4 |
+| DSQL | In §3.4 |
+| Fargate Windows rate card; Oregon fees | Never used |
+| IAM data-bearing actions | §1.3 Deny |
 
 ### 6.4 Answers
 
-The four ADR-023 questions (live, down-time, data sensitivity, busiest time) gate these moves as in ADR-023 §6. S5b adds **two optional questions** to the same screen. Without them, the moves that need them are listed but not recommended; every other move still runs.
+The four ADR-023 questions gate moves as in ADR-023 §6. S5b adds **two optional questions**, with one rule each.
 
-| Id | Question (as shown) | Answers | Why it is needed | Moves it gates |
+| Id | Question (as shown) | Answers | Why | Rule |
 |---|---|---|---|---|
-| Q-A5 | "Can any running copy of this app be replaced at any moment without losing data?" | yes / no / don't know | Whether a server keeps data on its own disk or memory is invisible to settings and metrics (non-root volumes are only a partial signal). AWS ties Spot and managed-lifetime capacity to stateless workloads. A wrong guess loses data | M17, M24, M25, M28, M29 (V-LOCAL-STATE) |
-| Q-A6 | "Can users wait about a second on the first request after a quiet spell?" | yes / no / don't know | AWS states cold starts range "from under 100 milliseconds to over 1 second". No metric tells us whether the customer's users tolerate that. "No" or no answer prices in provisioned concurrency, which is conservative | M21, M25 (V-COLD-START) |
+| Q-A5 | "Can any running copy of this app be replaced at any moment without losing data?" | yes / no / don't know | Whether a server keeps data on its own disk or memory is invisible to settings and metrics. A wrong guess loses data | **M17, M24 and M25 require yes.** "No", "don't know" or unanswered blocks them (V-LOCAL-STATE) |
+| Q-A6 | "Can users wait about a second on the first request after a quiet spell?" | yes / no / don't know | AWS: cold starts "from under 100 milliseconds to over 1 second"; no metric shows user tolerance | "No" or unanswered prices in provisioned concurrency (M25), and M21 only schedules |
 
-A third candidate, "What language is the app written in?", would unlock Lambda Web Functions (Node.js only). It is **not** added in v1. Web Functions are also couldn't price, so the answer would change nothing yet (Q10).
-
-`map_group_answer` gains `replaceable` and `first_request_delay` (§9). Data sensitivity "personal" or "payment or health" adds the ADR-023 Security note to any move that changes network paths (M24, M25, M30, M32).
+No language question in v1; Web Functions are in §3.4. `map_group_answer` gains `replaceable` and `first_request_delay` (Amendment A3).
 
 ---
 
 ## 7. Drift check
 
-**Job.** `costmap.drift(connection)` runs daily at `53 4 * * *`, after `costmap.poll` (03:23) and the profile top-up. It runs for connections with `map_access = on` and template ≥ 2.2.0. For each confirmed application with a stored report:
+**Choice.** Drift recomputes **only what the hourly series supports**. Tier D tops up the hourly series daily. Tier-F features (minute-level bursts, DynamoDB per-second peaks) keep their last weekly value. This is cheaper than widening tier D to 1-minute data (which would multiply datapoints by 60). It is honest because those features move slowly and are refreshed weekly. The report states the date of each tier.
 
-1. Append tier D (last 48 h, hourly; overlapping hours overwritten) to the stored series.
-2. Recompute the profile features on the rolling last 28 days.
-3. For the present (tuned, if tune moves were accepted by the customer marking them "done") and the top three alternatives by last P50 saving, recompute monthly cost at P50 (Monte Carlo N = 500, same seeding rule with the day's `facts_hash`).
-4. Compute the margin `m = (C_present − C_alt) / C_present`.
+**Job.** `costmap.drift(connection)` runs daily at `53 4 * * *` for connections with the map on and template ≥ 2.2.0. For each confirmed application with a report:
 
-**State machine** per (workload, option), stored in `map_drift_state`. All thresholds are **design parameters**, tuned by the back-test (§8b):
+1. Append tier D (every tier-H query for the last 48 hours: 34 queries for the §2.3 example).
+2. Recompute the hourly features on the rolling 28 days.
+3. Re-run the simulator, with N = 2,000 and the stable seeds (§4.7), for the present (or the T-present once the customer marks tune moves done) and the top three alternatives. The numbers are the same as a report would produce on the same data, so no tolerance is needed.
+4. Compute the margin m = (C_present − C_alt) ÷ C_present.
+
+**State machine** per (workload, option), in `map_drift_state`. Thresholds are design parameters, revisited after the back-test.
 
 ```
-clear    → watching  when m ≥ +0.10 and P10 saving > 0           (first day)
-watching → crossed   when that holds 7 consecutive days
-watching → clear     when it fails on any day
-crossed  → clear     when m ≤ +0.03 for 14 consecutive days
+clear    → watching  when m ≥ +0.10 and P10 saving > 0
+watching → crossed   after 7 consecutive days
+watching → clear     on any day that fails
+crossed  → clear     after 14 consecutive days with m ≤ +0.03
 ```
 
-The gap between entering at +10% for 7 days and leaving at +3% for 14 days is the hysteresis band. A workload hovering near break-even does not flap.
+The band between entering (+10%) and leaving (+3%) is the hysteresis. A shown recommendation is withdrawn only after 14 consecutive days with m ≤ 0.
 
-**Reverse direction.** A recommendation already shown is withdrawn ("this no longer saves money") only when its own `m` stays ≤ 0 for 14 consecutive days.
+**Telling the customer.** One line in the weekly email digest (ADR-014: email only), for example: "Your *shop* app's traffic has changed: running it another way would now cost about $X less a month." There is also an in-app badge. There is never an email per event.
 
-**Telling the customer.** A move to `crossed` creates a line in the weekly email digest (email is the only channel, ADR-014), for example: "Your *shop* app's traffic has changed: running it on Lambda would now cost about $X less a month. Open the report to see why." It also creates an in-app badge on the application. It never sends one email per event.
-
-**Cost.** Tier D only: about 34 metrics per typical application per day (§2.3). The drift job never calls the Price List per run; it uses the cached `price_catalog` rows, refreshed weekly.
+**Cost.** Tier D only, plus cached prices (refreshed weekly).
 
 ---
 
 ## 8. Outside judges and acceptance criteria
 
-These judges are independent of the model's own reasoning and run on the staging account and the design-partner accounts (the same set as ADR-023 §12). Results are stored in `map_judge_run` and summarised on an internal page.
+These run on staging and the design-partner accounts. Results go to `map_judge_run` and an internal page.
 
-**(a) Price the present.**
+**(a) Price the present.** Simulator ε against billed list cost (§4.3), last 30 complete days. Pass requires **all** of:
 
-- **Test:** modeled list cost against billed `list_cost_usd` per judged application (§4.3), last 30 complete days.
-- **Pass:** within ±5% for ≥ 90% of judged applications.
-- **Also reported:** the share of applications "not judged" (coverage below 80%), the error distribution, and the effective-basis error.
+- |ε| ≤ 5% for ≥ 90% of judged applications;
+- **≥ 70% of confirmed applications judged** (coverage ≥ 80% of their cost);
+- **≥ 20 judged applications in total.**
 
-**(b) Back-test.** For applications with ≥ 12 months of tier H:
+The 70% stops a pass that excludes the hard cases. 20 applications means 90% tolerates at most two misses; with fewer, one application is worth 5 points or more and the 90% bar means little. Until 20 exist, (a) is "not yet passed", never "passed".
 
-- fit the profile, calibration and option choice on months 1–9 only;
-- then price the chosen option **and** the present on months 10–12 actual traffic;
-- report:
-  - the present-model error against the actual bill for months 10–12 (a true out-of-sample check);
-  - the alternative's predicted cost (from months 1–9) against its cost recomputed on months 10–12 traffic (model-on-model: the alternative was never billed, so this measures traffic drift, not price truth);
-  - whether the month 1–9 recommendation still holds on months 10–12;
-  - the share of applications where the P10–P90 band contained the realised figure.
+**(a2) Staging round trip** (validates alternative pricing, including the `b × 1.769` translation). T25:
 
-Reported honestly, with no pass threshold. Applications with less history are listed as "not enough history".
+1. In the staging account, run the same synthetic load (a load generator with a fixed daily shape and spikes) for 7 days on each of two deployments of one test service: an ASG behind an ALB, and the same code as Lambda behind the same ALB. Add Fargate as a third deployment if the budget allows.
+2. Profile deployment A and predict B's cost with the simulator.
+3. Compare with B's billed list cost for the same 7 days.
 
-**(c) Compute Optimizer cross-check.** This uses `compute-optimizer:Get*` on the resource role. Where both judge the same resource:
+**Pass:** the prediction is within ±15% (design parameter: looser than (a) because it tests a translation between models, tighter than the typical saving we would recommend on), and B's billed figure lies inside the P10–P90 band. A failing pair caps that translation's moves at confidence low (never recommended) until fixed.
 
-- EC2 instances and ASGs (CO needs ≥ 30 hours of data in 14 days);
-- ECS services on Fargate (CO needs 24 hours, and no step or target-tracking policy on both CPU and memory, per judge gap 7);
-- Lambda functions (≤ 1,792 MB, ≥ 50 invocations in 14 days).
+**(b) Back-test** (reported, **does not gate**). For applications with ≥ 12 months of tier H:
 
-The two are compared on direction (up, down, same) and size. Every disagreement gets a reason code:
+- fit on months 1–9;
+- price the present and the chosen option on months 10–12 traffic;
+- report the present-model error against the actual bill (out-of-sample), the alternative's model-on-model drift (it was never billed, so this measures traffic change, not price truth), whether the recommendation still holds, and P10–P90 coverage.
 
-| Code | Meaning |
-|---|---|
-| `lookback` | CO uses 14 days by default (93 with paid enhanced metrics); we use up to 365 days in tier H |
-| `sampling` | CO uses "the maximum utilization point within each five-minute time interval"; we use hourly averages and maxima |
-| `objective` | CO sizes the instance; we price a scaling or model change |
-| `memory_blind` | No memory metric on either side |
-| `co_excluded` | Outside CO's coverage rules above |
-| `scaling_policy` | Our move changes the scaling policy, which CO does not model |
-| `unexplained` | None of the above |
+**(c) Compute Optimizer cross-check** (reported).
 
-**Target:** 0 `unexplained` on design partners. Reported honestly; it does not block a release.
+- **Opt-in.** Compute Optimizer returns recommendations only for accounts that have opted in (DC33; checked with `GetEnrollmentStatus`). Accounts not opted in are skipped and counted.
+- **Actions used** (already allowed by `compute-optimizer:Get*` in 2.0.4): `compute-optimizer:GetEnrollmentStatus`, `GetEC2InstanceRecommendations`, `GetAutoScalingGroupRecommendations`, `GetECSServiceRecommendations`, `GetLambdaFunctionRecommendations`.
+- **Resources compared:** EC2 and ASGs (≥ 30 hours of data in 14 days), ECS on Fargate (24 hours; no step or target-tracking policy on both CPU and memory), Lambda (≤ 1,792 MB, ≥ 50 invocations).
+- **Reason codes** for every disagreement:
 
-**(d) No veto violations.** A Hypothesis property test generates workloads (profiles, graph attributes, answers including unknowns, Regions, prices). It asserts that:
+  | Code | Meaning |
+  |---|---|
+  | `lookback` | Compute Optimizer uses 14 days by default, 93 with paid enhanced metrics |
+  | `sampling` | It uses the maximum in each 5-minute interval |
+  | `objective` | It sizes; we price |
+  | `memory_blind` | No memory metric |
+  | `co_excluded` | Outside its coverage rules |
+  | `scaling_policy` | Our move changes the policy |
+  | `unexplained` | None of the above |
 
-- no recommended option has a `true` veto or an `unknown` `block` veto;
-- no `closed_to_new_customers` option is ever a target;
-- no Lambda target is recommended with `latency_max_s > 1800`;
-- the plan is deterministic: the same `facts_hash` gives the same plan bytes.
+  **Target:** 0 `unexplained`.
+- **Without opt-in:** T21 has no Compute Optimizer task-size source, so M29 relies on Container Insights or is couldn't price.
 
-At least 10,000 examples run per CI build; a fixed seed corpus is kept.
+**(d) No veto violations.** A Hypothesis property test generates profiles, graph attributes, answers (including unknown), Regions, prices and every k on the grid. It asserts:
 
-**Pass for S5b** = (a) and (d) hold. (b) and (c) are reported in the acceptance summary as they come out, including any failure. PRD 5b exit gate (no move marked safe causes an outage in the beta) continues to apply. No re-platform move is ever marked safe.
+- no recommended option has a true veto or an unknown `block` veto, at k = 1 or at a reported break-even;
+- no closed option is a target;
+- no Lambda target has `latency_max_s > 1800`;
+- the plan is deterministic.
+
+≥ 10,000 examples per build.
+
+**Pass for S5b = (a), (a2) and (d).** (b) and (c) are reported as they come out, including failures. The PRD 5b exit gate (no move marked safe causes an outage) still applies, and no re-platform move is marked safe.
 
 ---
 
 ## 9. Data model and migrations
 
-Migrations follow ADR-023's (numbers taken at merge). Every new table has:
+**Rules for every new table** (as ADR-023 §8 and migration 0053 on the S1 branch):
 
-- `tenant_id`;
-- `ENABLE` + `FORCE ROW LEVEL SECURITY` and the `tenant_isolation` policy on `app_current_tenant()`;
-- the app role as non-owner;
-- an entry in `privacy/deletion.py` `TABLES` and in the cross-tenant and data-version guard lists;
-- indexes leading with `(tenant_id, connection_id …)` (standards S9, S14).
+- `tenant_id`; primary keys and indexes **lead with `tenant_id`**;
+- composite foreign keys `FOREIGN KEY (tenant_id, connection_id) REFERENCES cloud_connection (tenant_id, id)` (0053 added `UNIQUE (tenant_id, id)` to `cloud_connection`) and, where a snapshot is referenced, `FOREIGN KEY (tenant_id, snapshot_id) REFERENCES map_snapshot (tenant_id, id) ON DELETE CASCADE`;
+- `ENABLE` + `FORCE ROW LEVEL SECURITY`, `tenant_isolation` policy;
+- app role not the owner;
+- listed in `privacy/deletion.py` `TABLES` and the cross-tenant guards (standards S9, S14).
 
 ```sql
 map_workload (tenant_id, snapshot_id, workload_id text, group_id uuid, kind text
   check (kind in ('asg','ec2_set','ecs_service','eks_cluster','lambda_fn','apprunner_svc','static_site','db')),
   node_ids text[], front_door_ids text[], data_store_ids text[],
-  primary key (snapshot_id, workload_id))
+  primary key (tenant_id, snapshot_id, workload_id),
+  foreign key (tenant_id, snapshot_id) references map_snapshot (tenant_id, id) on delete cascade)
 
-map_scaling_config (tenant_id, snapshot_id, node_id text, source text   -- autoscaling | application-autoscaling | eks_nodegroup
-  , config jsonb,                -- allow-listed fields only (§1.1); never user data
+map_scaling_config (tenant_id, snapshot_id, node_id text, source text, config jsonb,  -- allow-listed fields only
   coverage text check (coverage in ('ok','denied','not_called','template_too_old')),
-  primary key (snapshot_id, node_id, source))
+  primary key (tenant_id, snapshot_id, node_id, source),
+  foreign key (tenant_id, snapshot_id) references map_snapshot (tenant_id, id) on delete cascade)
 
-map_metric_series (tenant_id, connection_id, metric_key text,  -- namespace|metric|dims|stat
-  period_s int check (period_s in (60, 3600)), start_at timestamptz, values real[],
-  fetched_at timestamptz, primary key (connection_id, metric_key, period_s))
-  -- tier H kept for 400 days, tier F for 15 days; trimmed in the writing transaction
+map_metric_series (tenant_id, connection_id, metric_key text, period_s int check (period_s in (60, 3600)),
+  start_at timestamptz, values real[], fetched_at timestamptz,
+  primary key (tenant_id, connection_id, metric_key, period_s),
+  foreign key (tenant_id, connection_id) references cloud_connection (tenant_id, id) on delete cascade)
+  -- tier H kept 400 days, tier F 15 days; trimmed in the writing transaction
 
-map_profile (id uuid pk, tenant_id, connection_id, workload_id text, snapshot_id uuid,
-  computed_at timestamptz, window_h tstzrange, window_f tstzrange,
-  features jsonb, calibration jsonb,      -- a, b, se_b, r2
-  coverage jsonb,                         -- per metric: ok | absent_zero | couldnt_check
-  metrics_requested int, cw_cost_usd numeric(12,6), cw_price_version text,
-  facts_hash bytea)
+map_profile (id uuid, tenant_id, connection_id, workload_id text, snapshot_id uuid, computed_at timestamptz,
+  window_h tstzrange, window_f tstzrange, features jsonb, calibration jsonb, coverage jsonb,
+  metrics_requested int, cw_cost_usd numeric(12,6), cw_price_version text, facts_hash bytea,
+  primary key (tenant_id, id), index (tenant_id, connection_id, workload_id, computed_at desc),
+  foreign key (tenant_id, connection_id) references cloud_connection (tenant_id, id) on delete cascade)
 
 map_option_eval (tenant_id, report_id uuid, workload_id text, option_id text, variant text,
   status text check (status in ('recommended','listed','blocked','couldnt_price','couldnt_check')),
   list_month_usd numeric(18,6), effective_month_usd numeric(18,6),
   saving_p10 numeric(18,6), saving_p50 numeric(18,6), saving_p90 numeric(18,6),
   one_off jsonb, payback jsonb, break_even jsonb, vetoes jsonb, confidence text,
-  primary key (report_id, workload_id, option_id, variant))
+  primary key (tenant_id, report_id, workload_id, option_id, variant),
+  foreign key (tenant_id, report_id) references map_report (tenant_id, id) on delete cascade)
 
 map_drift_state (tenant_id, connection_id, workload_id text, option_id text,
   state text check (state in ('clear','watching','crossed')), days_in_state int,
   last_margin numeric(8,5), since date, updated_at timestamptz,
-  primary key (connection_id, workload_id, option_id))
+  primary key (tenant_id, connection_id, workload_id, option_id),
+  foreign key (tenant_id, connection_id) references cloud_connection (tenant_id, id) on delete cascade)
 
-map_judge_run (id uuid pk, tenant_id, connection_id, kind text
-  check (kind in ('present','backtest','compute_optimizer')), run_at timestamptz,
-  options_version text, results jsonb)
+map_judge_run (id uuid, tenant_id, connection_id, kind text
+  check (kind in ('present','roundtrip','backtest','compute_optimizer')), run_at timestamptz,
+  options_version text, results jsonb, primary key (tenant_id, id),
+  foreign key (tenant_id, connection_id) references cloud_connection (tenant_id, id) on delete cascade)
 ```
-
-**Changes to existing tables:**
-
-- `map_group_answer`: adds `replaceable text check (replaceable in ('yes','no','unknown'))` and `first_request_delay text check (first_request_delay in ('yes','no','unknown'))`.
-- `cost_resource_daily`: adds `list_cost_usd numeric(18,6) null` (FOCUS `ListCost`, already aggregated in `ingestion/aggregate.py`), backfilled from stored Parquet by re-aggregation for the retained months. This amends ADR-023's "`cost_resource_daily` … unchanged".
-- `map_cost`: adds `list_cost_usd`.
-- `map_report`: adds `options_version text`, `vetoes_version text`, `profile_ids uuid[]`. `plan` gains the deployment section; `method` records the numpy version and Monte Carlo N.
-- Workspace settings: `engineer_day_cost numeric(12,2) null`, `engineer_day_currency text`.
 
 **Retention.**
 
-- Profiles: the last 3 per workload, plus any a report points to.
-- `map_metric_series` as above.
-- `map_option_eval` lives with its report.
+- Profiles: the last 3 per workload, plus any a report uses.
+- `map_metric_series`: as noted in the schema.
 - `map_judge_run`: 400 days.
 
-`price_catalog` is unchanged and gains rows for the new services (it is not tenant data).
+The changes to existing tables are listed under "Amendments to ADR-023".
 
 ## 10. Jobs, API and screens
 
 ### Jobs (Procrastinate, queue `costmap`)
 
-- **`costmap.scaling(snapshot)`.** Runs after `costmap.discover`. Assumes the **resource** role; reads §1.1 per Region (four Regions at a time; paginated to the end; adaptive retry with a per-tenant client, standards S5–S7); writes `map_scaling_config`. AccessDenied on any new action is recorded as coverage `template_too_old`, and the UI offers the 2.2.0 update.
-- **`costmap.profile(connection)`.** Daily at `33 4 * * *`. Builds the query plan (§2.3) and fetches only missing ranges: tier H in full on the first build, tier D daily, tier F weekly. Writes series and profiles. `defer_once` key `costmap-profile:{connection_id}`. Time-bounded; on failure it records coverage and keeps the previous profile readable (S16).
-- **`costmap.drift(connection)`.** Daily at `53 4 * * *` (§7).
-- **`costmap.report(group)`.** ADR-023 job; now also runs §4 and writes `map_option_eval`.
-- **`costmap.judge(connection)`.** Monthly after the bill closes, staging and design partners only (feature flag). Runs (a), (b) and (c).
-- **Our-account jobs:**
-  - `catalogue.verify_prices` (weekly);
-  - `catalogue.freshness` (daily);
-  - `pricing.spot_history` (daily; EC2 Spot prices by AZ id for Regions in use).
+Every job sets the tenant context per connection inside its transaction (standards S10) and builds AWS clients from that tenant's `AssumedSession` per Region, never shared (S6).
+
+- **`costmap.scaling(snapshot)`.** Runs after `costmap.discover`. Reads §1.2 with the S5b reader role. AccessDenied is recorded as coverage `template_too_old`.
+- **`costmap.profile(connection)`.** Daily at `33 4 * * *`. Tier H full on the first build, tier D daily, tier F weekly. `defer_once` key `costmap-profile:{connection_id}`. Time-bounded; on failure the previous profile stays readable (S16).
+- **`costmap.drift(connection)`.** Daily at `53 4 * * *`.
+- **`costmap.report(group)`.** ADR-023 job; now also writes `map_option_eval`.
+- **`costmap.judge(connection)`.** Monthly. Staging and design partners only (feature flag).
+- **Our-account jobs:** `catalogue.verify_prices` (weekly), `catalogue.freshness` (daily), `pricing.spot_history` (daily).
 
 ### API
 
 | Route | Access |
 |---|---|
-| `GET /v1/tenants/{t}/map/applications/{g}/profile` | Viewers and up: features, series (downsampled), coverage, CloudWatch cost |
-| `GET …/map/applications/{g}/options` | Viewers and up: comparison table (`map_option_eval`) for the latest report |
-| `GET …/map/applications/{g}/options/{workload}/{option}/break-even` | Viewers and up: curve points, band, k*, marker |
+| `GET /v1/tenants/{t}/map/applications/{g}/profile` | Viewers and up |
+| `GET …/map/applications/{g}/options` | Viewers and up |
+| `GET …/map/applications/{g}/options/{workload}/{option}/break-even` | Viewers and up |
 | `GET …/map/applications/{g}/drift` | Viewers and up |
-| `PUT …/map/applications/{g}/answers` | Members and admins (ADR-023 route; accepts the two new fields) |
-| `POST …/map/applications/{g}/moves/{move}/done` | Members and admins: marks a tune move as done, so drift uses the tuned present |
+| `PUT …/map/applications/{g}/answers` | Members and admins (accepts the two new fields) |
+| `POST …/map/applications/{g}/moves/{move}/done` | Members and admins (records only; changes nothing in AWS) |
 | `PATCH /v1/tenants/{t}/settings` (`engineer_day_cost`) | Admins |
 
-All routes:
+**Route rules** (standards S11–S13):
 
-- go through `require_role` and route membership (standards S11, S12);
-- appear in the route-table tests;
-- return only allow-listed fields (S13);
-- are unreachable with a connect-invite session.
+- Every route checks `{g}` belongs to the caller's tenant, that `{workload}` belongs to `{g}`'s latest snapshot, and that `{option}` and `{move}` exist in the report.
+- RLS is the second layer.
+- There is a cross-tenant test per route.
+- Responses carry allow-listed fields only.
+- Connect-invite sessions are refused.
 
 ### Screens
 
-All screens use plain words, WCAG 2.2 AA, a text alternative for every chart, and "couldn't check", never "missing".
+Plain words, WCAG 2.2 AA, text alternatives for charts, "couldn't check" never "missing".
 
-1. **How it runs** (application page tab):
-   - a 24 × 7 heat grid of the weekly shape;
-   - the request-rate distribution;
-   - busy share and quiet hours in words ("Quiet 9 hours a day; busiest weekdays 10:00–12:00 Lagos time");
-   - the scaling settings we read;
-   - what we couldn't check;
-   - "Reading these numbers costs you about $X a month in CloudWatch charges."
-2. **Tune what you have.** Move cards M13–M23 in the ADR-023 card format, with a "mark as done" button. Marking a move done changes nothing in AWS.
-3. **Other ways to run it.**
-   - **Table:** option, monthly cost (today's traffic) with P10–P90, saving, effort, payback, confidence, and status ("recommended", "costs more", "blocked: …", "couldn't check: …", "couldn't price: …").
-   - **Row detail:** the break-even chart with "your traffic today" marked, and the "before you move" checklist.
-4. **Answers.** The ADR-023 four questions plus Q-A5 and Q-A6, each with a "why we ask" line.
-5. **Settings.** Team day rate (admins).
+1. **How it runs.** Weekly-shape heat grid, rate distribution, busy share in words, scaling settings read, what we couldn't check, and the CloudWatch charge.
+2. **Tune what you have.** M13–M23 cards; "mark as done".
+3. **Other ways to run it.** Comparison table (cost at today's traffic with P10–P90, saving, effort, payback, confidence, status). The row detail has the break-even chart with "your traffic today" and hatched "not possible here" stretches, plus "before you move". A short "Other AWS options we know about" list from §3.4, if Q13 says so.
+4. **Answers.** Four plus Q-A5 and Q-A6, each with a "why we ask" line.
+5. **Settings.** Team day rate.
 
 ### Report sections added to ADR-023 §10.6
 
-New sections 4a–4c go between ADR-023 sections 3 (optimised diagram) and 4 (per-recommendation blocks). The appendix gains one item.
+These go between sections 3 and 4.
 
-- **4a. How it runs.** Profile summary with fact ids, the weekly shape chart, and the scaling settings read.
-- **4b. Tune what you have.** Stay-and-tune recommendations as ADR-023 recommendation blocks, plus P10/P50/P90.
-- **4c. Other ways to run it.** The comparison table, one break-even chart per recommended or close option, payback, discounts applied (list and effective), stranded commitments, and the "why not" reason for every option not recommended.
-- **Appendix (added).** **Model checks:** price-the-present result for this application, Price List versions, options and vetoes versions, Monte Carlo N and seed rule, and the latest Compute Optimizer agreement for its resources.
-- **Optimised diagram.** It includes a recommended re-platform move as a graph transform, as ADR-023 §10.3 step 4 does. Removed nodes are ghosted and the target option's nodes are added.
+- **4a. How it runs.** Profile with fact ids and tier dates.
+- **4b. Tune what you have.**
+- **4c. Other ways to run it.** Comparison, break-even, payback, list and effective bases, stranded and unused commitments, the "why not" for every option.
+- **Appendix (added).** Model checks: this application's ε, Price List, options and vetoes versions, Monte Carlo N and seed rule, Compute Optimizer agreement.
 
-**Narrative.**
+A recommended re-platform move is drawn in the optimised diagram as a graph transform.
 
-- The ADR-023 §10.4 validator is extended: P10, P50 and P90 figures, k*, effort days and payback months must appear in the pack exactly as formatted.
-- Option ids and veto ids must exist.
-- The model may not name an option that is not in `map_option_eval` for that report.
-- Prices, savings, percentiles, break-even and payback are always rendered from the plan, never written by the model.
+**Validator** (ADR-023 §10.4, extended): P10/P50/P90, k*, effort and payback must match the pack exactly, and option and veto ids must exist. Money, percentiles, break-even and payback are always rendered from the plan.
 
-## 11. "What we couldn't see" additions (ADR-023 §11)
+## 11. "What we couldn't see" additions
 
 | Item | How to let us see more |
 |---|---|
-| Scaling settings (template below 2.2.0) | Update the stack to 2.2.0 |
-| ECS scheduled scaling and predictive forecasts | Q8 |
-| Lambda Managed Instances scaling limits | Q9 |
-| Lambda memory, runtime and timeout settings | Not offered (ADR-023 Q2); memory is derived from the bill |
-| Kubernetes autoscalers (HPA, Karpenter, Cluster Autoscaler) | Q12 (future) |
-| Server memory use | CloudWatch agent (the customer's choice; it costs them custom-metric charges) |
-| ECS task sizes on EC2 | Container Insights (customer's choice, extra cost) |
-| Largest request size, connection lifetimes | Not available from metrics; shown as "before you move" checks |
-| CloudFront distribution features | Not offered (ADR-023 Q2) |
-| Options we couldn't price | Listed with reasons; re-checked weekly |
+| Scaling settings (template below 2.2.0) | Update to 2.2.0 |
+| ECS schedules and forecasts | Q8 |
+| Lambda Managed Instances limits | Q9 |
+| Server start-up time | Q16 |
+| Lambda memory, runtime, timeout | Not offered (ADR-023 Q2); memory derived from the bill |
+| Kubernetes autoscalers | Q12 (future) |
+| Server memory use; ECS task sizes on EC2 | CloudWatch agent / Container Insights (customer's choice, extra cost) |
+| Largest request size, connection lifetimes | Not available from metrics; "before you move" checks |
+| Compute Optimizer comparison | Customer opts in to Compute Optimizer |
 
 ## 12. Stages (PR-sized)
 
-| Stage | Scope | Acceptance criteria | Real-account and doc checks |
+| Stage | Scope | Acceptance criteria | Checks |
 |---|---|---|---|
-| **S5b.1 Permissions and scaling settings** | Template 2.2.0 (`ScalingConfiguration` Sid, resource-role Deny, StackSet), CI guards, `costmap.scaling` collector, `map_scaling_config`, coverage `template_too_old`, `cost_resource_daily.list_cost_usd` + backfill | Policy matches §1; Deny has exact names and no wildcard; no Allow matched by a Deny; allow-list hook passes; billing-only and map-off connections unaffected; no user-data field stored (fixture test with a launch-template response containing `userData` proves the collector never calls it) | T11, T13 |
-| **S5b.2 Profile** | Query planner and packer, token bucket, series storage and trimming, features §2.4, calibration §2.5, Lambda memory derivation, CloudWatch cost from the Price List, "How it runs" tab | Property test: no planned call exceeds 100,800 datapoints or 500 queries; tiers within retention; features match hand-computed fixtures; absent-means-zero rules per metric; CloudWatch cost shown | T12, T14, T16, T22, T23; DC2, DC12, DC14 |
-| **S5b.3 Options catalogue** | Schema, `vetoes.yaml`, `facts.yaml`, v1 entries §3.3, Price List resolver, Spot history job, freshness CI, weekly price check, quarterly task in the release checklist | Every entry has sources and `verified_at` ≤ 120 days; no numeric price in YAML; factor-in-quote check; App Runner closed with successor; unresolved price → couldn't price | T17, T24; DC1, DC3, DC4, DC5, DC6, DC7, DC10, DC15, DC16, DC17, DC18 |
-| **S5b.4 Price the present** | Driver mappers for present models, price check, model check, coverage rule, gate, judge (a) harness | Price check within 1% on fixtures; judge (a) runs on staging; gate suppresses re-platform for failing apps | T13, T15, T18, T19, T21 |
-| **S5b.5 Stay and tune** | M13–M23 with detect, saving, cards, IaC, rollback, "mark done" | Each move's detect and saving match hand-computed fixtures; answer gates hold; Graviton/Spot conflict order | DC13, DC19, DC23 |
-| **S5b.6 Uncertainty, break-even, discounts, payback** | Monte Carlo with seeding, break-even solver and chart data, discount portability, stranded commitments, day-rate setting | Golden test (P10/P50/P90 to the cent); same `facts_hash` gives identical plan bytes; no "up to" figure reachable in formulas; fees never discounted | DC22 |
-| **S5b.7 Re-platform and vetoes** | M24–M36, assemblies, veto engine (three-valued), Q-A5/Q-A6, "before you move" lists | **Judge (d)**: property test ≥ 10,000 examples, zero violations; V-LAMBDA-TIMEOUT pinned to 1,800 s and 5,400 s | DC8, DC9, DC11 |
-| **S5b.8 Report and screens** | Report sections 4a–4c and appendix, "Other ways to run it", break-even chart, validator extension, accessibility | Every number in the new sections traces to the pack; validator fallback tested; axe clean; text alternatives for charts | |
-| **S5b.9 Drift** | `costmap.drift`, `map_drift_state`, hysteresis, digest line, badge | State machine unit tests (enter, flap suppression, exit, reverse withdrawal); one digest line per crossing | |
-| **S5b.10 Judges and acceptance** | Back-test (b), Compute Optimizer cross-check (c), internal acceptance page, C1 effort calibration form | **(a)** ≥ 90% of judged apps within ±5% on staging and design partners; **(d)** holds; (b) and (c) reported in full | |
+| **S5b.1 Permissions, settings, list cost** | 2.2.0 (`ScalingConfiguration`, resource-role Deny, StackSet), CI guards, `costmap.scaling`, `map_scaling_config`, `list_cost_usd` (A1) | Policy matches §1; no Allow matched by a Deny; allow-list hook passes; billing-only and map-off connections unaffected; a fixture with `userData` proves it is never fetched | T11, T13; DC25–DC28 (DC26–DC28 only after Q8, Q9, Q16) |
+| **S5b.2 Profile** | Planner and packer, token bucket, series, features, calibration, Lambda memory, CloudWatch cost | Property test: ≤ 100,800 datapoints and ≤ 500 queries per call; tiers within retention; features match fixtures; absent-data rules | T12, T14, T16, T22, T23; DC2, DC12, DC14 |
+| **S5b.3 Catalogue** | Schema, `vetoes.yaml`, `facts.yaml`, §3.3 entries, §3.4 table, resolver, Spot history, freshness CI, weekly and quarterly checks | Every §3.3 entry sourced and ≤ 120 days; no numeric price; factor-in-quote check; App Runner closed with successor; unresolved price → couldn't price | T17, T24; DC1, DC7, DC17, DC18, DC21, DC32 |
+| **S5b.4 Simulator and gate** | `simulate()`, present configs and emulation, price check, ε gate, coverage, judge (a) harness | Price check ≤ 1% on fixtures; ε computed from configured settings (a test proves observed `units_h` is not used outside calibration); gate suppresses re-platform for failing apps | T13, T15, T18, T19, T21; DC33 |
+| **S5b.5 Stay and tune** | M13–M23, "mark done" | Detect and saving match fixtures; answer gates; M16 degrades without Q16; M19 before M17 | DC13, DC19, DC23, DC29, DC30 |
+| **S5b.6 Money** | Monte Carlo with common random numbers and stable seeds, grid scan + bisection, commitment utilisation check, payback with "never", day rate | Golden test to the cent; identical plan bytes for identical facts; no "up to" reachable; fees never discounted; unused Savings Plan share counted; dual run = alt only | DC22, DC24 |
+| **S5b.7 Re-platform and vetoes** | M24–M29, M31, M32, M35, M36, assemblies, veto engine at every k, Q-A5 and Q-A6 | **Judge (d)** ≥ 10,000 examples, zero violations; V-LAMBDA-TIMEOUT pinned at 1,800 and 5,400 | DC9, DC11 |
+| **S5b.8 Report and screens** | 4a–4c, appendix, charts, validator | Numbers trace to the pack; fallback tested; axe clean | |
+| **S5b.9 Drift** | Job, state machine, digest line, badge | Enter, flap suppression, exit, withdrawal tests; stable seeds give identical results on unchanged data | |
+| **S5b.10 Judges** | (a) with minimums, (a2) round trip, (b), (c), acceptance page, C1 form | **(a)** and **(a2)** and **(d)** pass; (b) and (c) reported in full | T25 |
 
-### Real-account tests (staging account and two design partners)
+### Real-account tests (staging and two design partners)
 
 | Test | What it checks |
 |---|---|
-| T11 | 2.2.0 update on staging: the six actions succeed; `DescribeAutoScalingGroups` and `DescribePolicies` responses contain no user data; StackSet members follow |
-| T12 | A `GetMetricData` call of 5 × 20,160 datapoints (and one of 11 × 8,760) returns with no `NextToken`; how the CloudWatch line on the bill counts metrics (usage type and quantity per call) |
-| T13 | How free-tier usage and its list cost appear in FOCUS `ListCost` / CUR for Lambda, CloudFront and CloudWatch |
-| T14 | Lambda: `FunctionName` dimension; memory derived from billed GB-s ÷ `Duration` Sum against the console value on 3 staging functions (within 5%) |
-| T15 | Fargate `line_item_resource_id` form (task or service) and the vCPU/GB usage types per task |
-| T16 | ALB connection-lifetime estimate against a known WebSocket service and a known short-request service on staging |
-| T17 | Price List service codes, usage types and filters for: Lambda (x86, arm64, provisioned concurrency, function URL, streaming), Fargate (x86, Arm, storage), ECS MI fee, EKS standard and extended, Auto Mode fee, Web Functions, API Gateway tiers, CloudFront PAYG and flat-rate presence, Aurora ACU and I/O-Optimized, DynamoDB request units and RCU/WCU-hours, ElastiCache serverless, Lightsail, CloudWatch `GetMetricData`; plus instance vCPU and memory attributes |
-| T18 | `DescribeDBClusters` serverless capacity fields (min, max, auto-pause); `DescribeDBProxyTargets` identifies a proxied cluster; `DescribeGlobalClusters` membership |
-| T19 | EKS extended-support usage type on the bill against `DescribeCluster.version` |
-| T20 | `application-autoscaling:DescribeScalableTargets` and `DescribeScalingPolicies` for ECS, DynamoDB, Lambda provisioned concurrency and Aurora replicas |
-| T21 | Compute Optimizer `GetECSServiceRecommendations` returns the current task CPU and memory (a task-size source that avoids `DescribeTaskDefinition`) |
-| T22 | ASG group metrics off: fallback order for `units_h` (`HealthyHostCount`, snapshot desired) gives the expected series |
-| T23 | App Runner CloudWatch namespace and dimensions, if any |
-| T24 | `DescribeSpotPriceHistory` from our account returns Availability Zone **IDs** usable against the customer's AZ ids |
+| T11 | 2.2.0 on staging: the six actions work; no user data in responses; StackSet members follow |
+| T12 | `GetMetricData` with 5 × 20,160 and 11 × 8,760 datapoints returns no `NextToken`; how the bill counts metrics |
+| T13 | Free-tier usage in FOCUS `ListCost` (Lambda, CloudFront, CloudWatch) |
+| T14 | Lambda `FunctionName` dimension; derived memory within 5% of the console on 3 functions |
+| T15 | Fargate `line_item_resource_id` form; vCPU and GB usage types |
+| T16 | Connection-lifetime estimate against a known WebSocket and a short-request service |
+| T17 | Price List service codes, usage types and filters for every §3.3 driver, CloudWatch `GetMetricData`, and instance vCPU and memory attributes |
+| T18 | Aurora serverless capacity fields; RDS Proxy targets; global cluster membership |
+| T19 | EKS extended-support usage type against `DescribeCluster.version` |
+| T20 | `DescribeScalableTargets` and `DescribeScalingPolicies` for ECS, DynamoDB, Lambda provisioned concurrency, Aurora replicas |
+| T21 | Compute Optimizer `GetECSServiceRecommendations` returns current task CPU and memory (opted-in account) |
+| T22 | `units_h` fallback order with ASG group metrics off |
+| T23 | App Runner CloudWatch namespace and dimensions |
+| T24 | `DescribeSpotPriceHistory` from our account gives AZ IDs usable against the customer's |
+| T25 | Round trip (a2): same synthetic load on ASG + ALB and Lambda + ALB (and Fargate if budget allows) for 7 days each; predicted against billed list cost |
 
-### Documentation checks (before the stage that needs them)
+### Documentation checks
 
 | Check | What it settles |
 |---|---|
-| DC1 | App Runner closure date on the product page (judge row 15) |
-| DC2 | GetMetricData rate in the CloudWatch Price List against the pricing page (row 24) |
-| DC3 | CloudFront flat-rate Pro and Business prices; whether flat-rate plans are in the Price List (row 37) |
-| DC4 | Aurora DSQL prices and idle behaviour (row 41) |
-| DC5 | Lambda Arm rate and the full duration tier table (Price List) |
+| DC1 | App Runner closure date (row 15) |
+| DC2 | GetMetricData rate, Price List against pricing page (row 24) |
+| DC3 | CloudFront flat-rate Pro and Business prices (row 37) |
+| DC4 | Aurora DSQL prices and idle (row 41) |
+| DC5 | Lambda Arm rate and duration tiers |
 | DC6 | Web Functions idle billing; Savings Plans coverage of Web Functions and MicroVMs |
 | DC7 | Lambda Managed Instances scale-to-zero billing |
-| DC8 | ACU-to-memory equivalence for sizing Aurora serverless from a provisioned instance |
-| DC9 | DynamoDB consumed capacity units against request units; meaning of hourly Maximum on 1-minute aggregated metrics |
-| DC10 | ECS Express Mode quotas (services, tasks, shared-ALB limits): not found by the research |
-| DC11 | API Gateway WebSocket idle and maximum duration; function URL payload limit |
-| DC12 | Scope of the 396,000 datapoints/s quota (account or account and Region); whether paginated calls re-bill metrics; how percentile statistics count |
-| DC13 | Best-practice ids and titles under COST05, COST04 and REL07 |
-| DC14 | `NewConnectionCount` on ALB; Lambda dimension names; HTTP API and DynamoDB namespace strings |
+| DC8 | ACU-to-memory equivalence (re-entry of M33/M34) |
+| DC9 | DynamoDB consumed units against request units; hourly Maximum of 1-minute metrics |
+| DC10 | ECS Express Mode quotas |
+| DC11 | API Gateway WebSocket durations; function URL payload limit |
+| DC12 | 396,000 datapoints/s quota scope; paginated-call billing; how percentile statistics count |
+| DC13 | Best-practice ids under COST05, COST04, REL07 |
+| DC14 | ALB `NewConnectionCount`; Lambda dimensions; HTTP API and DynamoDB namespaces |
 | DC15 | Fargate Spot price source |
-| DC16 | T-family surplus credit rate and baseline per type |
-| DC17 | ALB LCU dimension thresholds (judge row 30) |
-| DC18 | HTTP API 512 KB metering increment |
-| DC19 | DynamoDB capacity-mode switch limits; autoscaling default target |
-| DC20 | ElastiCache serverless ECPU demand metric |
-| DC21 | Cross-AZ data transfer rate (Price List) |
-| DC22 | RI size flexibility; RDS RI coverage of Aurora serverless |
-| DC23 | How often Aurora storage configuration can be switched |
+| DC16 | T-family credit rate and baselines |
+| DC17 | ALB LCU thresholds (row 30) |
+| DC18 | HTTP API 512 KB metering |
+| DC19 | DynamoDB mode-switch limits; autoscaling default target (0.7) |
+| DC20 | ElastiCache serverless ECPU metric |
+| DC21 | Cross-AZ transfer rate |
+| DC22 | RI size flexibility; RDS RI and Aurora serverless |
+| DC23 | Aurora storage-configuration switch frequency |
+| DC24 | Savings Plans rates per service (Savings Plans price list) for the utilisation check |
+| DC25 | Response fields of the review-added Deny actions (`ecs:DescribeTasks`, `lambda:GetLayerVersion`, `apprunner:DescribeService`, `amplify:GetApp`, `batch:DescribeJobDefinitions`, `elasticbeanstalk:DescribeConfigurationSettings`, `lightsail:GetContainerServiceDeployments`) |
+| DC26 | `application-autoscaling:DescribeScheduledActions` and `GetPredictiveScalingForecast`: existence, access level, response fields (Q8) |
+| DC27 | `lambda:GetFunctionScalingConfig`: existence, access level, fields (Q9) |
+| DC28 | `autoscaling:DescribeScalingActivities`: access level, fields (Q16) |
+| DC29 | EKS extended-support version range; 14-month standard support; 7-day upgrade rollback |
+| DC30 | Aurora I/O-Optimized "25%" rule and "up to 40%" wording |
+| DC31 | ALB quotas (100 rules, 100 target groups, 1,000 targets) and NLB 350 s idle timeout, if they enter a veto |
+| DC32 | "1,769 MB = 1 vCPU" on the Lambda quotas page |
+| DC33 | Compute Optimizer opt-in requirement wording |
 
-**C1 effort calibration.** Design partners report actual engineer-days for every move they carry out. The ranges in §3.5 are revised quarterly.
+**C1 effort calibration.** Design partners report actual days; ranges revised quarterly.
+
+## Amendments to ADR-023
+
+| # | ADR-023 section | Change | Reason |
+|---|---|---|---|
+| A1 | §5, §8 (`cost_resource_daily` "unchanged"; `map_cost`) | Add `list_cost_usd numeric(18,6) null` (FOCUS `ListCost`, already computed in `ingestion/aggregate.py`) to `cost_resource_daily` and `map_cost` | The gate compares list with list; `EffectiveCost` alone would mix in the customer's discounts |
+| A1b | Backfill of A1 | **Forward-only by default.** For earlier months, a one-off re-ingest through the existing reload path (`ingestion/reload.py`), only where the export files are still in the customer's bucket | We keep no copy of our own unless the optional `normalised_dir` is set, and the export bucket our setup creates expires files after 400 days (reused buckets may differ) |
+| A2 | §2 and the resource role | Template 2.2.0; `ScalingConfiguration` statement; the resource role's first Deny statement (§1.3) | D2; and a role that gains reads should also state what it never reads |
+| A3 | §4, §8 (`map_group_answer`) | Add `replaceable` and `first_request_delay` | Q-A5, Q-A6 |
+| A4 | §8 (`map_report`) | Add `options_version`, `vetoes_version`, `profile_ids`; `plan.method` records numpy version and Monte Carlo N | Reproducibility |
+| A5 | §10.1 (GetMetricData cost) | Remove the hard-coded "$0.01 per 1,000 metrics" and the "$0.0024 per report" figure; price from the Price List at run time; add the datapoint cap and 396,000/s quota | Judge row 24 and §3 |
+| A6 | §10.1 (metrics window 14 days at 1 hour) | S5b workloads use tiers H, F and D (§2); M1–M12 keep their window | Shape and back-test need more history |
+| A7 | §10.3 (planner conflict order) | After ADR-023's order: S5b tune moves, then re-platform moves against the tuned present | No double counting |
+| A8 | §10.3 (`facts_hash`) | Also covers profile, options and vetoes versions, Price List versions | Reproducibility |
+| A9 | §10.4 (validator) | Adds P10/P50/P90, k*, effort, payback, option and veto ids | New numbers in the report |
+| A10 | §10.6 (report sections) | Adds 4a–4c and the model-checks appendix | §10 |
+| A11 | §11 (couldn't see) | Adds the §11 rows | §11 |
+| A12 | §12 (tests) | T11–T25, DC1–DC33 | §12 |
 
 ## Consequences
 
-- **Cost model, not rules of thumb.** Customers get an answer to "is this the right way to run it?" that is priced against their own bill and traffic, with the uncertainty shown. A wrong model of the present suppresses re-platform advice instead of producing confident nonsense.
-- **Cheap, reversible moves come first,** and re-platform savings are never counted on top of savings that tuning alone would get.
-- **One more template bump (2.2.0)** that each customer must apply. Without it, scaling-setting moves can't run.
-- **CloudWatch reads cost the customer a little money** (about a cent per application per month at the rate the research read). We show it from the Price List at run time.
-- **Several 2026 options are listed but not recommended in v1.** Web Functions, CloudFront flat-rate, DSQL, EKS Fargate and Auto Mode are couldn't price or couldn't check. That is honest, but less exciting.
-- **EKS advice is weaker than ECS advice** until the Kubernetes question (Q12) is answered.
-- **Upkeep.** The catalogue needs a quarterly re-verification and a weekly price check. A stale entry fails CI by design.
-- **Design parameters are explicit** (thresholds, N, hysteresis, effort ranges) and are tuned from the back-test and C1. Their values will change, and each change bumps `options_version`.
-- **`cost_resource_daily` gains `list_cost_usd`.** This is a change to an ADR-023 "unchanged" table.
+- **Priced against the customer's own bill.** Customers learn whether the way they run an application fits it, priced against their own bill and traffic with the uncertainty shown. When the simulator cannot reproduce today's bill, re-platform advice is withheld rather than guessed.
+- **Tune moves come first**, and re-platform savings are measured against the tuned present.
+- **Savings Plans are handled realistically.** Moving to a cheaper option can waste part of a Savings Plan, and that is counted.
+- **One more template update (2.2.0).** If Q15 keeps the reads in the resource role, billing-only customers receive six more read actions too.
+- **CloudWatch charges** of about a cent per application per month (Q14).
+- **A narrower option list.** Many 2026 options are listed but not assessed (§3.4). That is less exciting, but every number shown is priced.
+- **EKS advice is limited** to extended support.
+- **Upkeep:** a weekly price check, a quarterly re-verification and C1 calibration. Stale §3.3 entries fail CI.
+- **Design parameters are explicit** and will move with the back-test, (a2) and C1. Each change bumps `options_version`.
+- **The judges need enough applications.** (a) cannot pass until 20 applications are judged, and (a2) needs staging spend for a week of synthetic load on two or three deployments.
 
 ## Alternatives rejected
 
-- **Compute Optimizer alone.** It sizes instances, functions and Fargate tasks, but has no scaling-policy recommendations ("not stated"). It does not compare deployment models, has a 14-day default lookback, and excludes ECS services with target tracking on CPU and memory. It is used as a judge (§8c), not as the engine.
-- **An LLM choosing or ranking architectures.** PRD §9 rules out AI-written whole architectures, and it would not be reproducible or auditable. The model only writes prose from the pack.
-- **VPC Flow Logs, tracing or log reads for traffic shape.** PRD §9 ("requiring traffic logs or tracing"), customer cost, and `logs:*` reads return data. Front-door metrics give the request series we need.
-- **Hard-coded rate cards.** The judge found price tables that did not render, Region-specific examples, and unverified plan prices. The Price List at run time is the only rate source.
-- **Using AWS "up to X%" figures as savings.** They are maxima, not rates (judge).
-- **A fixed break-even utilisation (for example "Lambda below 30% duty").** AWS states no numeric break-even. Ours is computed per workload from its own profile and prices.
-- **Reading Kubernetes objects through an EKS access entry now.** It would need a new trust relationship inside the customer's cluster. Not designed in (D3); raised as Q12.
-- **Asking the customer for runtime, payload sizes and connection patterns up front.** That is too many questions. Two optional answers cover the risks metrics can't; the rest become "before you move" checks.
-- **Pricing at the 5-minute tier for 63 days.** It adds a third fetch for little gain over the 1-hour (shape) and 1-minute (bursts) tiers.
+- **Compute Optimizer alone.** No scaling-policy or deployment-model comparison, 14-day default lookback, coverage exclusions, and customer opt-in required. Used as judge (c).
+- **An LLM choosing architectures.** PRD §9; not reproducible.
+- **Flow logs, tracing or log reads.** PRD §9; customer cost; `logs:*` returns data.
+- **Hard-coded rate cards; "up to X%" as savings.** Judge.
+- **A fixed break-even utilisation.** AWS states none; ours is computed per workload.
+- **Pricing the present from observed capacity.** It would match the bill by construction and say nothing about the simulator that prices alternatives (review C1).
+- **Applying a held discount to all alternative usage.** It ignores that a Savings Plan is a fixed hourly amount (review C2).
+- **EKS → ECS re-platform.** Beyond basic EKS visibility on metrics-only data (review I12).
+- **1-minute drift data.** 60× the datapoints for features that move slowly; weekly tier F suffices.
+- **Kubernetes API access now.** D3; Q12.
 
 ## Open questions for the founder
 
-These are the only decisions this ADR needs. Each has a recommended default.
+Plain words, a recommendation, and what each answer means.
 
-- **Q8.** Add `application-autoscaling:DescribeScheduledActions` (returns ECS, DynamoDB, Aurora-replica and Lambda provisioned-concurrency scheduled scaling: recurrence, min, max; no secrets) and `application-autoscaling:GetPredictiveScalingForecast` (returns the hourly load and capacity forecast for ECS predictive scaling; no secrets) to the resource role in 2.2.0? Without them, M14 and M15 for ECS can't see existing schedules or forecasts and say so. **Recommended: yes**, in 2.2.0, so customers update once.
-- **Q9.** Add `lambda:GetFunctionScalingConfig` (returns `MinExecutionEnvironments` and `MaxExecutionEnvironments` for Lambda Managed Instances functions; no environment variables or code; access level Read)? It is the only way to see an LMI function's floor. It must sit in the resource role, because the map role denies `lambda:GetFunction*`. **Recommended: yes**, with the exact-name Deny in §1.2.
-- **Q10.** Approve the two new optional answers Q-A5 ("can any copy be replaced at any moment") and Q-A6 ("can users wait about a second after a quiet spell"), and **not** add a language question in v1? **Recommended: yes and not now.**
-- **Q11.** Team day rate for payback: a workspace setting with no default (payback hidden until set), or a default we choose? **Recommended: no default**, because any number we pick would be invented.
-- **Q12.** (Future, not designed in.) Should Cloudoptics ever ask for **Kubernetes API read access** (an EKS access entry with a read-only view of HPA, Karpenter NodePools and Cluster Autoscaler settings)? It would lift EKS advice from metrics-only, but it adds a trust path inside the customer's cluster and reads objects that may hold configuration values. **Recommended: revisit after design partners say how many run EKS.**
-- **Q13.** Show options we couldn't price (Web Functions, CloudFront flat-rate, DSQL) in the "Other ways to run it" table with the reason, or hide them? **Recommended: show**, labelled "couldn't price yet", because customers will ask about new AWS launches.
-- **Q14.** Which plan includes S5b? The PRD puts the map in Growth; S5b adds CloudWatch read costs to the customer's AWS bill. **Recommended: Growth, with the cost line shown before the first profile.**
+- **Q8. Can we read ECS scaling schedules and forecasts?** (`application-autoscaling:DescribeScheduledActions`, `application-autoscaling:GetPredictiveScalingForecast`; no secrets.)
+  - **Yes:** we see schedules and forecasts already set on ECS services.
+  - **No:** we can't see ECS schedules, so we may suggest a schedule the customer already has, and we can't check an ECS forecast before suggesting a lower floor.
+  - **Recommended: yes**, in 2.2.0, so customers update the stack once.
+- **Q9. Can we read the scaling limits of Lambda Managed Instances functions?** (`lambda:GetFunctionScalingConfig`; returns only minimum and maximum environment counts, no code or environment variables.)
+  - **Yes:** we price those functions from their real floor.
+  - **No:** we assume AWS's default of three instances, so a function scaled to zero looks more expensive than it is, and we may understate savings.
+  - **Recommended: yes.** If Q15 moves reads to the map role, the map role's deny entry must change to exact names first.
+- **Q10. Add two optional questions per application:** "Can any running copy be replaced at any moment without losing data?" and "Can users wait about a second after a quiet spell?"
+  - **Yes:** Spot, containers and Lambda suggestions can appear once answered.
+  - **No:** those suggestions never appear, because guessing could lose data or slow users down.
+  - A third question about the programming language is not proposed now; it would only matter for Lambda Web Functions, which we can't price yet.
+  - **Recommended: yes to the two, no to the third.**
+- **Q11. Should payback use a team day rate the customer sets, with no default?**
+  - **No default:** payback appears only after the customer enters it; until then we show effort in days.
+  - **A default:** payback shows at once, but the rate is one we made up.
+  - **Recommended: no default.**
+- **Q12. (Future) Should we ever ask for read access inside a customer's Kubernetes cluster?**
+  - **Yes:** EKS advice could go beyond extended support, but customers must trust us inside their cluster, and some objects hold settings values.
+  - **No:** EKS stays at extended-support detection.
+  - **Recommended: decide after design partners tell us how many run EKS.**
+- **Q13. Show customers the AWS options we know about but don't assess** (for example Lambda Web Functions, CloudFront flat-rate plans), with the reason?
+  - **Yes:** customers see we know about new launches and why we don't price them.
+  - **No:** a shorter page, but more "what about X?" questions.
+  - **Recommended: yes**, as a short list under the comparison.
+- **Q14. Is it acceptable that profiling adds a small CloudWatch charge to the customer's own AWS bill** (about a cent per application per month at the rate the research read), shown in the opt-in dialog before the first run?
+  - **Yes:** S5b runs once the customer turns it on.
+  - **No:** S5b cannot run, because AWS charges for every metric read.
+  - **Recommended: yes**, with the figure computed from their actual plan.
+- **Q15. Where should the six approved scaling-setting reads live?** The resource role is created for every connection, including billing-only ones, so today they would reach customers who never turn on the map. PRD AC1 says billing-only is the default, and ADR-023 Q1 is still open.
+  - **Keep in the resource role (D2):** simplest; billing-only customers grant six more read-only actions they don't use.
+  - **Move to the opt-in map role:** only map customers grant them, but the map role's deny entry `lambda:GetFunction*` must become exact names before Q9's action can be added there.
+  - **Recommended: move to the map role**, because S5b only runs with the map on, and it keeps PRD AC1 intact.
+- **Q16. Can we read Auto Scaling activity history?** (`autoscaling:DescribeScalingActivities`; launch times and cause text, no secrets.)
+  - **Yes:** we can measure how long servers take to start, which the warm-pool suggestion (M16) needs.
+  - **No:** M16 uses the warmup setting if the customer set one, otherwise shows "couldn't check how long your servers take to start" and makes no suggestion.
+  - The custom-AMI check needs nothing new: `ec2:DescribeImages` is already granted.
+  - **Recommended: yes.**
+- **Q17. Which plan includes deployment-model recommendations?**
+  - **Growth:** matches where the PRD puts the map.
+  - **Starter:** it reaches more customers, but carries the CloudWatch cost and support load.
+  - **Recommended: Growth.**
 
 ## Sources
 
-All accessed 15 Dec 2026 unless stated. Research files: `cloudoptics-reports/costmap-s5b-research/compute-options.md`, `scaling-and-traffic.md`, `data-edge-static.md`; judge: `judge-verdict.md` (36 live fetches, 47 facts). "Unconfirmed" marks the judge's UNSUPPORTED rows.
+All accessed 15 Dec 2026 unless stated. Research files: `cloudoptics-reports/costmap-s5b-research/compute-options.md`, `scaling-and-traffic.md`, `data-edge-static.md`; judge: `judge-verdict.md` (36 live fetches, 47 facts). "Unconfirmed" marks the judge's UNSUPPORTED rows. The URLs for §3.4 entries are kept for reference only.
 
 **Compute options**
 - EC2 On-Demand pricing: https://aws.amazon.com/ec2/pricing/on-demand/
-- Choosing an AWS compute service (decision guide, updated 13 Nov 2026): https://docs.aws.amazon.com/decision-guides/latest/decision-guides/choosing-aws-compute-service.html
-- Fargate or Lambda? (decision guide, updated 21 Aug 2026; stale on the Lambda timeout): https://docs.aws.amazon.com/decision-guides/latest/decision-guides/fargate-or-lambda.html
-- EC2 Spot: https://aws.amazon.com/ec2/spot/ ; termination notices https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-instance-termination-notices.html ; interruptions https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-interruptions.html
-- Savings Plans (compute pricing): https://aws.amazon.com/savingsplans/compute-pricing/ ; Reserved Instances: https://aws.amazon.com/ec2/pricing/reserved-instances/
-- AWS Graviton: https://aws.amazon.com/ec2/graviton/ ; burstable instances: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances.html
-- ECS pricing: https://aws.amazon.com/ecs/pricing/ ; Fargate pricing: https://aws.amazon.com/fargate/pricing/
-- Fargate task definitions and sizes: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html ; Fargate (Spot warning): https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html
-- ECS Managed Instances: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ManagedInstances.html
-- ECS Express Mode: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/express-service-overview.html
-- App Runner availability change: https://docs.aws.amazon.com/apprunner/latest/dg/apprunner-availability-change.html ; product page (closure date unconfirmed): https://aws.amazon.com/apprunner/
-- EKS pricing: https://aws.amazon.com/eks/pricing/ ; Kubernetes versions: https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html ; managed node groups: https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html ; Karpenter best practices: https://docs.aws.amazon.com/eks/latest/best-practices/karpenter.html ; EKS on Fargate: https://docs.aws.amazon.com/eks/latest/userguide/fargate.html ; Auto Mode: https://docs.aws.amazon.com/eks/latest/userguide/automode.html
-- Lambda pricing: https://aws.amazon.com/lambda/pricing/ ; quotas: https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html ; concurrency: https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html ; SnapStart: https://docs.aws.amazon.com/lambda/latest/dg/snapstart.html ; Managed Instances: https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances.html
-- What's New: LMI scale to zero (17 Nov 2026) https://aws.amazon.com/about-aws/whats-new/2026/11/aws-lambda-managed-instances-scale-to-zero/ ; Web Functions https://aws.amazon.com/about-aws/whats-new/2026/10/aws-lambda-web-functions/ ; MicroVMs https://aws.amazon.com/about-aws/whats-new/2026/06/aws-lambda-microvms/
-- Lightsail pricing: https://aws.amazon.com/lightsail/pricing/ ; Batch pricing: https://aws.amazon.com/batch/pricing/ ; Elastic Beanstalk pricing: https://aws.amazon.com/elasticbeanstalk/pricing/ ; Step Functions pricing: https://aws.amazon.com/step-functions/pricing/
+- Choosing an AWS compute service (updated 13 Nov 2026): https://docs.aws.amazon.com/decision-guides/latest/decision-guides/choosing-aws-compute-service.html
+- Fargate or Lambda? (updated 21 Aug 2026; stale on timeout): https://docs.aws.amazon.com/decision-guides/latest/decision-guides/fargate-or-lambda.html
+- EC2 Spot: https://aws.amazon.com/ec2/spot/ ; https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-instance-termination-notices.html ; https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-interruptions.html
+- Savings Plans: https://aws.amazon.com/savingsplans/compute-pricing/ ; Reserved Instances: https://aws.amazon.com/ec2/pricing/reserved-instances/
+- Graviton: https://aws.amazon.com/ec2/graviton/ ; burstable: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances.html
+- ECS pricing: https://aws.amazon.com/ecs/pricing/ ; Fargate pricing: https://aws.amazon.com/fargate/pricing/ ; task sizes: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html ; Fargate: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html
+- ECS Managed Instances: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ManagedInstances.html ; Express Mode: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/express-service-overview.html
+- App Runner: https://docs.aws.amazon.com/apprunner/latest/dg/apprunner-availability-change.html ; https://aws.amazon.com/apprunner/ (date unconfirmed)
+- EKS: https://aws.amazon.com/eks/pricing/ ; https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html ; https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html ; https://docs.aws.amazon.com/eks/latest/best-practices/karpenter.html ; https://docs.aws.amazon.com/eks/latest/userguide/fargate.html ; https://docs.aws.amazon.com/eks/latest/userguide/automode.html
+- Lambda: https://aws.amazon.com/lambda/pricing/ ; https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html ; https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html ; https://docs.aws.amazon.com/lambda/latest/dg/snapstart.html ; https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances.html
+- What's New: https://aws.amazon.com/about-aws/whats-new/2026/11/aws-lambda-managed-instances-scale-to-zero/ ; https://aws.amazon.com/about-aws/whats-new/2026/10/aws-lambda-web-functions/ ; https://aws.amazon.com/about-aws/whats-new/2026/06/aws-lambda-microvms/
+- Lightsail, Batch, Beanstalk, Step Functions pricing: https://aws.amazon.com/lightsail/pricing/ ; https://aws.amazon.com/batch/pricing/ ; https://aws.amazon.com/elasticbeanstalk/pricing/ ; https://aws.amazon.com/step-functions/pricing/
 
 **Scaling configuration** (base https://docs.aws.amazon.com/autoscaling/ec2/userguide/)
 - asg-capacity-limits.html, as-scaling-target-tracking.html, as-scaling-simple-step.html, ec2-auto-scaling-scaling-cooldowns.html, ec2-auto-scaling-default-instance-warmup.html, ec2-auto-scaling-scheduled-scaling.html, predictive-scaling-policy-overview.html, predictive-scaling-create-policy.html, predictive-scaling-customized-metric-specification.html, ec2-auto-scaling-predictive-scaling.html, ec2-auto-scaling-metrics.html, ec2-auto-scaling-warm-pools.html, instance-refresh-overview.html, allocation-strategies.html, mixed-instances-groups-set-up-overview.html, ec2-auto-scaling-mixed-instances-groups-instance-weighting.html, ec2-auto-scaling-capacity-rebalancing.html
-- EC2 Auto Scaling pricing: https://aws.amazon.com/ec2/autoscaling/pricing/
-- Application Auto Scaling: https://docs.aws.amazon.com/autoscaling/application/userguide/what-is-application-auto-scaling.html , …/aas-predictive-scaling-how-it-works.html , …/aas-create-predictive-scaling-policy.html ; PredefinedMetricSpecification: https://docs.aws.amazon.com/autoscaling/application/APIReference/API_PredefinedMetricSpecification.html
-- ECS service auto scaling and predictive scaling: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html , https://docs.aws.amazon.com/AmazonECS/latest/developerguide/predictive-auto-scaling.html , https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-autoscaling-stepscaling.html
+- https://aws.amazon.com/ec2/autoscaling/pricing/
+- Application Auto Scaling: https://docs.aws.amazon.com/autoscaling/application/userguide/what-is-application-auto-scaling.html , …/aas-predictive-scaling-how-it-works.html , …/aas-create-predictive-scaling-policy.html ; https://docs.aws.amazon.com/autoscaling/application/APIReference/API_PredefinedMetricSpecification.html
+- ECS: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html , …/predictive-auto-scaling.html , …/service-autoscaling-stepscaling.html
 - EKS scaling: https://docs.aws.amazon.com/eks/latest/userguide/horizontal-pod-autoscaler.html , https://docs.aws.amazon.com/eks/latest/best-practices/cas.html , https://docs.aws.amazon.com/eks/latest/userguide/autoscaling.html , https://docs.aws.amazon.com/eks/latest/best-practices/cost-opt-compute.html
-- Lambda concurrency controls: https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html , https://docs.aws.amazon.com/lambda/latest/dg/provisioned-concurrency.html , https://docs.aws.amazon.com/lambda/latest/dg/monitoring-concurrency.html
+- Lambda concurrency: https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html , …/provisioned-concurrency.html , …/monitoring-concurrency.html
 
-**Permissions (data-bearing responses and access levels)**
-- Service Authorization Reference: https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2autoscaling.html , https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html ; machine-readable form https://servicereference.us-east-1.amazonaws.com/v1/<service>/<service>.json
-- DescribeAutoScalingGroups: https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_DescribeAutoScalingGroups.html ; LaunchConfiguration: https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_LaunchConfiguration.html
-- ResponseLaunchTemplateData: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ResponseLaunchTemplateData.html ; DescribeInstanceAttribute: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeInstanceAttribute.html
-- ECS ContainerDefinition / DescribeTaskDefinition: https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_ContainerDefinition.html , https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_DescribeTaskDefinition.html
-- Lambda GetFunction, FunctionConfiguration: https://docs.aws.amazon.com/lambda/latest/api/API_GetFunction.html , https://docs.aws.amazon.com/lambda/latest/api/API_FunctionConfiguration.html
+**Permissions**
+- Service Authorization Reference: https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2autoscaling.html , https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html ; JSON form https://servicereference.us-east-1.amazonaws.com/v1/<service>/<service>.json
+- https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_DescribeAutoScalingGroups.html ; https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_LaunchConfiguration.html
+- https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ResponseLaunchTemplateData.html ; https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeInstanceAttribute.html
+- https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_ContainerDefinition.html ; https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_DescribeTaskDefinition.html
+- https://docs.aws.amazon.com/lambda/latest/api/API_GetFunction.html ; https://docs.aws.amazon.com/lambda/latest/api/API_FunctionConfiguration.html
+- Repo: `infra/cloudformation/cloudoptics-access.yaml` (template 2.0.4, resource and billing role policies, export bucket 400-day expiration); `apps/api/src/cloudoptics/ingestion/source.py`, `reload.py`; migration `0053_costmap_snapshots.py` (S1 branch)
 
 **CloudWatch and metrics**
-- Concepts (retention): https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html
-- GetMetricData: https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_GetMetricData.html ; quotas: https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_limits.html
-- CloudWatch pricing: https://aws.amazon.com/cloudwatch/pricing/ ; Price List bulk file (CloudWatch publicationDate 2026-12-11, Lambda 2026-12-10): https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonCloudWatch/current/us-east-1/index.json
-- Metric pages: ALB https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html ; NLB https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-cloudwatch-metrics.html ; API Gateway REST https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-metrics-and-dimensions.html ; HTTP API https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-metrics.html ; CloudFront https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/programming-cloudwatch-metrics.html , https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/viewing-cloudfront-metrics.html ; Lambda https://docs.aws.amazon.com/lambda/latest/dg/monitoring-metrics-types.html ; ECS https://docs.aws.amazon.com/AmazonECS/latest/developerguide/available-metrics.html , https://docs.aws.amazon.com/AmazonECS/latest/developerguide/cloudwatch-metrics.html ; Container Insights ECS https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Container-Insights-metrics-ECS.html ; EKS https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Container-Insights-metrics-EKS.html , https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/ContainerInsights.html ; EC2 https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/viewing_metrics_with_cloudwatch.html ; CloudWatch agent https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/metrics-collected-by-CloudWatch-agent.html , https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-Agent-Configuration-File-Details.html ; RDS https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-metrics.html , https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/monitoring-cloudwatch.html , https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/dimensions.html ; Aurora https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.AuroraMonitoring.Metrics.html ; DynamoDB https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/metrics-dimensions.html ; SQS https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-available-cloudwatch-metrics.html , https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/monitoring-using-cloudwatch.html
+- https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_concepts.html ; https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_GetMetricData.html ; https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_limits.html ; https://aws.amazon.com/cloudwatch/pricing/ ; Price List file (publicationDate 2026-12-11): https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonCloudWatch/current/us-east-1/index.json
+- Metric pages: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html ; https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-cloudwatch-metrics.html ; https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-metrics-and-dimensions.html ; https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-metrics.html ; https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/programming-cloudwatch-metrics.html ; https://docs.aws.amazon.com/lambda/latest/dg/monitoring-metrics-types.html ; https://docs.aws.amazon.com/AmazonECS/latest/developerguide/available-metrics.html ; https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Container-Insights-metrics-ECS.html ; https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/viewing_metrics_with_cloudwatch.html ; https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/metrics-collected-by-CloudWatch-agent.html ; https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-metrics.html ; https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.AuroraMonitoring.Metrics.html ; https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/metrics-dimensions.html ; https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-available-cloudwatch-metrics.html
 
 **Methods, Well-Architected and Compute Optimizer**
-- Well-Architected release notes (consolidation, 16 Nov 2026): https://docs.aws.amazon.com/wellarchitected/latest/framework/release-notes.html
-- Best practices used (base https://docs.aws.amazon.com/wellarchitected/latest/framework/): perf02.html, perf02-bp01.html, perf02-bp02.html, perf02-bp03.html, perf02-bp04.html, perf02-bp05.html, cost04.html, cost05.html, cost06.html, cost07.html, cost08.html, cost09.html, rel07.html, rel10-bp01.html, sus02.html, sus03-bp04.html
-- Compute Optimizer: https://docs.aws.amazon.com/compute-optimizer/latest/ug/what-is-compute-optimizer.html , https://docs.aws.amazon.com/compute-optimizer/latest/ug/requirements.html , https://docs.aws.amazon.com/compute-optimizer/latest/ug/view-ecs-recommendations.html , https://docs.aws.amazon.com/compute-optimizer/latest/ug/view-idle-recommendations.html , https://docs.aws.amazon.com/compute-optimizer/latest/ug/metrics.html
+- https://docs.aws.amazon.com/wellarchitected/latest/framework/release-notes.html ; best practices (base https://docs.aws.amazon.com/wellarchitected/latest/framework/): perf02-bp01, perf02-bp03, perf02-bp04, cost04, cost05, cost06, cost07, cost08, cost09, rel07, rel10-bp01, sus02, sus03-bp04
+- https://docs.aws.amazon.com/compute-optimizer/latest/ug/what-is-compute-optimizer.html ; …/requirements.html ; …/view-ecs-recommendations.html ; …/view-idle-recommendations.html ; …/metrics.html
 
-**Front doors, static hosting, data and network**
-- Elastic Load Balancing pricing: https://aws.amazon.com/elasticloadbalancing/pricing/ ; ALB quotas: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html ; ALB attributes: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/edit-load-balancer-attributes.html ; Lambda targets: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/lambda-functions.html ; how ELB works: https://docs.aws.amazon.com/elasticloadbalancing/latest/userguide/how-elastic-load-balancing-works.html ; NLB listeners: https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-listeners.html
-- API Gateway pricing: https://aws.amazon.com/api-gateway/pricing/ ; REST quotas: https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html ; account limits: https://docs.aws.amazon.com/apigateway/latest/developerguide/limits.html ; HTTP API quotas: https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-quotas.html
-- Lambda function URLs: https://docs.aws.amazon.com/lambda/latest/dg/urls-configuration.html , https://docs.aws.amazon.com/lambda/latest/dg/furls-http-invoke-decision.html
-- CloudFront: pay-as-you-go https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/ ; pricing https://aws.amazon.com/cloudfront/pricing/ ; flat-rate plans https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/flat-rate-pricing-plan.html ; What's New https://aws.amazon.com/about-aws/whats-new/2025/11/aws-flat-rate-pricing-plans/ , https://aws.amazon.com/about-aws/whats-new/2026/05/cloudfront-configurable-premium-flat-rate-plans/ , https://aws.amazon.com/about-aws/whats-new/2026/09/cloudfront-flat-rate-pricing-plans-api/
-- S3 pricing: https://aws.amazon.com/s3/pricing/ ; Amplify Hosting: https://aws.amazon.com/amplify/amplifyhosting/ , https://aws.amazon.com/amplify/pricing/
-- RDS pricing: https://aws.amazon.com/rds/pricing/ ; Multi-AZ: https://aws.amazon.com/rds/features/multi-az/ ; on-demand DB instances: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_OnDemandDBInstances.html
-- Aurora pricing: https://aws.amazon.com/rds/aurora/pricing/ ; auto-pause: https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2-auto-pause.html ; What's New https://aws.amazon.com/about-aws/whats-new/2024/11/amazon-aurora-serverless-v2-scaling-zero-capacity/ , https://aws.amazon.com/about-aws/whats-new/2026/04/aurora-serverless-smarter-scaling/ , https://aws.amazon.com/about-aws/whats-new/2026/08/aurora-serverless-instant-12-acu-scaling/ ; blog https://aws.amazon.com/blogs/database/aurora-serverless-faster-performance-enhanced-scaling-and-still-scales-down-to-zero/
-- Aurora DSQL (prices unconfirmed): https://docs.aws.amazon.com/aurora-dsql/latest/userguide/billing-metering.html , https://aws.amazon.com/rds/aurora/dsql/pricing/ , https://aws.amazon.com/rds/aurora/dsql/faqs/ , https://aws.amazon.com/about-aws/whats-new/2025/05/amazon-aurora-dsql-generally-available/
-- RDS Proxy pricing: https://aws.amazon.com/rds/proxy/pricing/
-- DynamoDB pricing: https://aws.amazon.com/dynamodb/pricing/on-demand/ , https://aws.amazon.com/dynamodb/pricing/provisioned/
-- ElastiCache pricing: https://aws.amazon.com/elasticache/pricing/ ; MemoryDB pricing: https://aws.amazon.com/memorydb/pricing/
-- SQS, SNS, EventBridge pricing: https://aws.amazon.com/sqs/pricing/ , https://aws.amazon.com/sns/pricing/ , https://aws.amazon.com/eventbridge/pricing/
-- VPC pricing (public IPv4, NAT, gateway endpoints): https://aws.amazon.com/vpc/pricing/ ; regional NAT gateway: https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateways-regional.html , https://aws.amazon.com/about-aws/whats-new/2025/11/aws-nat-gateway-regional-availability/ ; PrivateLink pricing: https://aws.amazon.com/privatelink/pricing/
+**Front doors, static, data and network**
+- https://aws.amazon.com/elasticloadbalancing/pricing/ ; https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html ; https://docs.aws.amazon.com/elasticloadbalancing/latest/application/edit-load-balancer-attributes.html ; https://docs.aws.amazon.com/elasticloadbalancing/latest/application/lambda-functions.html ; https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-listeners.html
+- https://aws.amazon.com/api-gateway/pricing/ ; https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html ; https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-quotas.html
+- https://docs.aws.amazon.com/lambda/latest/dg/urls-configuration.html ; https://docs.aws.amazon.com/lambda/latest/dg/furls-http-invoke-decision.html
+- https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/ ; https://aws.amazon.com/cloudfront/pricing/ ; https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/flat-rate-pricing-plan.html
+- https://aws.amazon.com/s3/pricing/ ; https://aws.amazon.com/amplify/pricing/ ; https://aws.amazon.com/amplify/amplifyhosting/
+- https://aws.amazon.com/rds/pricing/ ; https://aws.amazon.com/rds/aurora/pricing/ ; https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2-auto-pause.html ; https://aws.amazon.com/rds/proxy/pricing/ ; https://docs.aws.amazon.com/aurora-dsql/latest/userguide/billing-metering.html
+- https://aws.amazon.com/dynamodb/pricing/on-demand/ ; https://aws.amazon.com/dynamodb/pricing/provisioned/ ; https://aws.amazon.com/elasticache/pricing/ ; https://aws.amazon.com/memorydb/pricing/ ; https://aws.amazon.com/sqs/pricing/
+- https://aws.amazon.com/vpc/pricing/ ; https://aws.amazon.com/privatelink/pricing/
 
 **Standards followed by the build**
-- Cost map standards checklist (S1–S17): `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` and its sources (IAM confused deputy and third-party access, SDK retry behaviour, REL05-BP03, Builders' Library timeouts and retries, PostgreSQL RLS prescriptive guidance, SaaS Lens SEC 2, OWASP API Security Top 10 2023).
+- `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.
 
-**Where the sources contradicted each other, and what we follow**
-- **Lambda timeout:** the quotas page (30 min; 90 min for LMI async/ESM) wins over the Fargate-or-Lambda guide (15 min, updated 21 Aug 2026).
-- **EKS Auto Mode US East fee:** the scaling research's c6a.2xlarge row ($0.03672/h on $0.306/h) was confirmed. The compute research's Oregon examples are not used as US East rates; the Price List is used either way.
-- **Savings Plans figures:** "up to 66%/72%" are maxima; the ECS "17–26% / 52%" extractor figures are discarded.
-- **Amplify:** the pay-as-you-go page and the plan-tier page disagree, so Amplify is not priced.
-- **NAT:** prices on the VPC page are Ohio examples; N. Virginia comes from the Price List.
+**Where sources disagreed, and what we follow**
+- **Lambda timeout:** the quotas page wins over the stale decision guide.
+- **EKS Auto Mode US East fee:** the confirmed row is used for reference; the Price List decides.
+- **Savings Plans:** "up to" figures are maxima; the ECS 17–26% / 52% figures are discarded.
+- **Amplify:** the two pricing pages disagree, so Amplify is not priced.
+- **NAT:** VPC-page prices are Ohio examples; the Price List decides.
