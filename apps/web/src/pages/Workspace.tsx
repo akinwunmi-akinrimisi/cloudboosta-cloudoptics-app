@@ -103,7 +103,7 @@ export function Kpi({ label, value, note }: { label: string; value: string; note
   return (
     <Card className="p-5">
       <p className="text-sm text-secondary">{label}</p>
-      <p className="mt-2 text-2xl font-semibold tabular-nums">{value}</p>
+      <p className="mt-2 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere] lg:text-xl 2xl:text-2xl">{value}</p>
       <p className="mt-1 text-xs text-muted">{note}</p>
     </Card>
   )
