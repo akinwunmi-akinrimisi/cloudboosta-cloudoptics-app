@@ -36,3 +36,6 @@ apps/site/.demo-build/
 apps/e2e/reports/
 apps/e2e/.bills/
 apps/e2e/blob-report/
+
+# Local subagent-driven-development scratch
+.superpowers/
