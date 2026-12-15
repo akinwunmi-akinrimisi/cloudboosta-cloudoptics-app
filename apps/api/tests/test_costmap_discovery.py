@@ -373,7 +373,9 @@ async def test_discovery_marks_map_lost_when_role_disappears(
     assert audit == [({"mapAccess": "on"}, {"mapAccess": "lost"})]
 
 
-@pytest.mark.parametrize("error", ["Throttling", "InternalFailure", "timeout"])
+@pytest.mark.parametrize(
+    "error", ["Throttling", "InternalFailure", "timeout", "InvalidClientTokenId"]
+)
 async def test_transient_assume_error_keeps_map_on(
     client: AsyncClient, login, owner_sql, world, error: str
 ) -> None:

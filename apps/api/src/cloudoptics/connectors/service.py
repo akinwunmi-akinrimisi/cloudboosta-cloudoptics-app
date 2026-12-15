@@ -228,7 +228,7 @@ async def run_validation(
     # The optional map role is checked only once the billing role works. Its check is listed
     # with the others but the status above was already decided without it (S4).
     map_check: Check | None = None
-    if conn.map_access in ("requested", "on") and result.status != "failed":
+    if conn.map_access in ("requested", "on", "lost") and result.status != "failed":
 
         def _open_map() -> Any:
             return factory.assume(

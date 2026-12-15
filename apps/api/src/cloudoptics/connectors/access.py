@@ -436,12 +436,16 @@ async def _intent_refusal(
     return None
 
 
-async def _apply_map_flag(session: Session, body: StackCallback, conn: Any) -> None:
+async def _apply_map_flag(session: Session, body: StackCallback, conn: Any) -> bool:
     """The stack says whether it has the application map role (ADR-023 section 8).
 
     True asks for the map (requested; the next validation proves the role). False turns it
     off. Nothing (an older stack) changes nothing. The role to assume is always computed from
     the verified account, so a ``mapRoleArn`` that differs is ignored.
+
+    Turning the map off on the callback's word alone is safe: it can only reduce access, never
+    widen it (turning it on is only ever "requested" until the role is proved). Returns True
+    when the map was just requested, so the caller can wait for the new role to reach IAM.
     """
     if body.map_role_arn and body.map_role_arn != aws.map_role_arn(conn.aws_account_id.strip()):
         log.warning("Callback for connection %s carried an unexpected map role", conn.id)
@@ -450,7 +454,7 @@ async def _apply_map_flag(session: Session, body: StackCallback, conn: Any) -> N
     elif body.map_enabled is False and conn.map_access != "off":
         new, action = "off", "connection.map_turned_off"
     else:
-        return
+        return False
     await session.execute(
         text("UPDATE cloud_connection SET map_access = :m WHERE id = :c"),
         {"m": new, "c": conn.id},
@@ -465,6 +469,7 @@ async def _apply_map_flag(session: Session, body: StackCallback, conn: Any) -> N
         before={"mapAccess": conn.map_access},
         after={"mapAccess": new},
     )
+    return new == "requested"
 
 
 @callback_router.post("/callback", response_model=CallbackResult)
@@ -612,7 +617,8 @@ async def stack_callback(body: StackCallback, session: Session) -> CallbackResul
             {"p": json.dumps(reported), "c": conn.id},
         )
         delay = NEW_ROLE_DELAY_SECONDS
-    await _apply_map_flag(session, body, conn)
+    if await _apply_map_flag(session, body, conn):
+        delay = NEW_ROLE_DELAY_SECONDS  # IAM is eventually consistent: give the role time
     if body.member_rollout and body.member_rollout.startswith(("failed", "skipped")):
         # Shown in the audit log, so the reason is visible without the customer's AWS logs.
         await audit.record(

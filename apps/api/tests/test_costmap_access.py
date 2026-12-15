@@ -135,8 +135,9 @@ async def test_callback_without_map_flag_leaves_map_access(
             "/v1/cfn/callback", json=callback_body(params, acct, requestType="Update")
         )
         assert r.status_code == 200, r.text
-        # Validation after the callback may move requested to on; it never turns the others.
-        assert stored(owner_sql, conn)[0] == ("on" if state == "requested" else state)
+        # Validation after the callback re-checks requested and lost (a working role moves them
+        # to on); it never turns the map off or on by itself.
+        assert stored(owner_sql, conn)[0] == ("on" if state in ("requested", "lost") else state)
     assert "connection.map_turned_off" not in await actions(client, tenant, headers)
 
 
@@ -238,6 +239,47 @@ async def test_validation_marks_lost_and_keeps_billing_health(
     shown = (await client.get(f"/v1/tenants/{tenant}/connections/{conn}", headers=headers)).json()
     assert shown["status"] == "healthy" and shown["mapAccess"] == "lost"
     assert "connection.map_lost" in await actions(client, tenant, headers)
+
+
+async def test_a_lost_map_is_rechecked_and_comes_back_on(
+    client: AsyncClient, login, quick_create, factory, owner_sql
+) -> None:
+    acct = account()
+    made = factory(acct)
+    tenant, headers, _, conn = await connect(client, login, acct, mapEnabled=True)
+    made.map_error = DENIED
+    path = f"/v1/tenants/{tenant}/connections/{conn}/validate"
+    await client.post(path, headers=headers)
+    assert stored(owner_sql, conn)[0] == "lost"
+    await client.post(path, headers=headers)  # still denied: stays lost
+    assert stored(owner_sql, conn)[0] == "lost"
+    made.map_error = None  # the customer put the role back
+    await client.post(path, headers=headers)
+    assert stored(owner_sql, conn)[0] == "on"
+    log = await actions(client, tenant, headers)
+    assert log.count("connection.map_turned_on") == 2
+
+
+async def test_a_new_map_request_delays_the_validation(
+    client: AsyncClient, login, quick_create, factory, monkeypatch
+) -> None:
+    from cloudoptics.connectors import access
+
+    seen: list[int] = []
+    real = access.start_validation
+
+    async def spy(*args: Any, **kwargs: Any) -> bool:
+        seen.append(kwargs.get("delay_seconds", 0))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(access, "start_validation", spy)
+    acct = account()
+    factory(acct)
+    tenant, headers, params, _ = await connect(client, login, acct, mapEnabled=True)
+    assert seen == [access.NEW_ROLE_DELAY_SECONDS]
+    # No new map request and nothing else changed: validate at once.
+    await client.post("/v1/cfn/callback", json=callback_body(params, acct, requestType="Update"))
+    assert seen[-1] == 0
 
 
 async def test_validation_transient_error_leaves_map_access(
@@ -360,7 +402,7 @@ def _open(error: Exception | None = None, vpcs: Any = None):  # type: ignore[no-
         "AccessDeniedException",
         "UnauthorizedOperation",
         "NoSuchEntity",
-        "InvalidClientTokenId",
+        "NoSuchEntityException",
     ],
 )
 def test_definite_denials_are_errors(code: str) -> None:
@@ -372,6 +414,7 @@ def test_definite_denials_are_errors(code: str) -> None:
 @pytest.mark.parametrize(
     "error",
     [
+        client_error("InvalidClientTokenId"),  # our own credentials, not the customer's role
         client_error("Throttling"),
         client_error("InternalError"),
         client_error("ServiceUnavailable"),

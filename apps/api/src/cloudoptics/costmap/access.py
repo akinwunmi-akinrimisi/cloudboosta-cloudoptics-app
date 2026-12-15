@@ -25,13 +25,16 @@ CHECK_ID = "map_role"
 CHECK_LABEL = "Read your architecture"
 FIX = "Update the Cloudoptics stack and set EnableApplicationMap to true."
 
-# A definite answer that the role (or its permission) is not there.
+# A definite answer that the role (or its permission) is not there. Same meaning as billing's
+# ``service.ROLE_GONE`` and ``validation._denied``. InvalidClientTokenId is left out on
+# purpose: it says our own broker credentials are bad, not that the customer's role is gone,
+# so one fault on our side must never mark every map lost.
 DENIED_CODES = {
     "AccessDenied",
     "AccessDeniedException",
     "UnauthorizedOperation",
     "NoSuchEntity",
-    "InvalidClientTokenId",
+    "NoSuchEntityException",
 }
 CHECK_REGION = "us-east-1"
 
