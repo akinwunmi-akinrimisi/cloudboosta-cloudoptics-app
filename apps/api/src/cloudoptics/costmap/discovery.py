@@ -311,7 +311,11 @@ async def discover_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) ->
     deadline = time.monotonic() + DISCOVERY_DEADLINE_S
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=tenant_id)
-        # A run that is still "running" past the deadline died with its worker (S8, S16).
+        # A run that is still "running" past the deadline died with its worker (S8, S16). The
+        # job may run up to 1800 s (TASK_TIMEOUTS), past this 900 s, but a live run is never
+        # caught here: every queued run holds the Procrastinate lock costmap:<connection>, so
+        # two discoveries of one connection never run at once. Inline mode has no lock; there
+        # a still-running run marked failed keeps "failed" (FINISH_SNAPSHOT needs "running").
         await snapshots.mark_interrupted(session, connection_id, DISCOVERY_DEADLINE_S)
         conn = await get_connection(session, connection_id)
         if conn.provider != "aws" or conn.status not in USABLE or conn.map_access != "on":

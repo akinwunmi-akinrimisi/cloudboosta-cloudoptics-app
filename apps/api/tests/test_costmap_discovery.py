@@ -639,3 +639,39 @@ async def test_queue_mode_defers_discovery(  # type: ignore[no-untyped-def]
     jobs = "SELECT queue_name FROM procrastinate_jobs WHERE args->>'connection_id' = %s"
     assert owner_sql(jobs, str(connection)) == [("costmap",)]
     owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'connection_id' = %s", str(connection))
+
+
+async def test_turning_the_map_on_inline_creates_a_snapshot(
+    client: AsyncClient, login, quick_create, owner_sql
+) -> None:
+    """The real path: the stack's callback validates inline, the map role works, and once
+    that transaction commits the first discovery runs."""
+    from fake_aws import FakeSession, healthy_clients
+    from test_access_connect import account
+    from test_costmap_access import connect
+
+    from cloudoptics.costmap.jobs import settle
+
+    acct = account()
+    world = World(enabled=(US,))
+
+    class Factory(MapFactory):
+        def assume(self, role_arn: str, external_id: str, name: str) -> Any:
+            if role_arn.endswith(f"/{aws.MAP_ROLE_NAME}"):
+                return super().assume(role_arn, external_id, name)
+            return FakeSession(healthy_clients(acct))
+
+    connectors.set_session_factory(Factory(world))
+    try:
+        tenant, _, _, conn = await connect(client, login, acct, mapEnabled=True)
+        await settle()
+    finally:
+        connectors.set_session_factory(None)
+    [(access,)] = owner_sql("SELECT map_access FROM cloud_connection WHERE id = %s", conn)
+    assert access == "on"
+    [(_, status, _, version, regions, coverage, _)] = snapshots(owner_sql, uuid.UUID(conn))
+    assert (status, version, regions) == ("succeeded", "s1.0", [US])
+    assert coverage["accounts"] == {acct: "ok"}
+    # The check's assume, then the discovery's.
+    assert [a for a, _ in world.assumed] == [acct, acct]
+    assert str(tenant)

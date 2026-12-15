@@ -79,7 +79,8 @@ async def apply_map_check(
     """Store the check's outcome; returns the new ``map_access``.
 
     ok: on. error: lost if it was on, else it stays requested. warning (couldn't check): no
-    change. ``map_checked_at`` is always set. Becoming on queues the first discovery.
+    change. ``map_checked_at`` is always set. Becoming on starts the first discovery once the
+    caller's transaction commits (``costmap.jobs.discover_after_commit``), for every caller.
     """
     new = previous
     if check.status == "ok":
@@ -106,9 +107,10 @@ async def apply_map_check(
             after={"mapAccess": new},
         )
     if new == "on" and previous != "on":
-        # Imported here, as inventory/jobs.py does with metrics: the jobs module needs the app.
-        from cloudoptics.costmap.jobs import defer_discover
-        from cloudoptics.platform.jobs import get_job_app
+        # Only once this transaction commits: before that, a discovery (inline, or a worker
+        # that picks the job up at once) would still read the old value and skip. Queue mode
+        # defers the job then; inline mode runs the discovery then (costmap.jobs).
+        from cloudoptics.costmap.jobs import discover_after_commit
 
-        await defer_discover(get_job_app(), str(tenant_id), str(connection_id))
+        discover_after_commit(session, tenant_id, connection_id)
     return new

@@ -46,8 +46,9 @@ class MapFactory(FakeSessionFactory):
 
 
 @pytest.fixture
-def factory():  # type: ignore[no-untyped-def]
+async def factory():  # type: ignore[no-untyped-def]
     from cloudoptics.connectors import service
+    from cloudoptics.costmap.jobs import settle
 
     def make(acct: str, **kw: Any) -> MapFactory:
         made = MapFactory(acct, **kw)
@@ -55,6 +56,7 @@ def factory():  # type: ignore[no-untyped-def]
         return made
 
     yield make
+    await settle()  # inline discoveries the map turning on started, while the fakes are set
     service.set_session_factory(None)
 
 
@@ -156,6 +158,8 @@ async def test_callback_map_role_arn_is_not_trusted(
 async def test_validation_turns_map_on_when_describe_vpcs_works(
     client: AsyncClient, login, quick_create, factory, owner_sql
 ) -> None:
+    from cloudoptics.costmap.jobs import settle
+
     acct = account()
     made = factory(acct)
     tenant, headers, params, conn = await connect(client, login, acct, mapEnabled=True)
@@ -164,13 +168,44 @@ async def test_validation_turns_map_on_when_describe_vpcs_works(
     assert checked_at is not None
     assert (await checks(client, tenant, headers, conn))["map_role"]["status"] == "ok"
     assert "connection.map_turned_on" in await actions(client, tenant, headers)
-    [(_, external_id, name)] = made.map_calls()
+    [(_, external_id, name), *_] = made.map_calls()  # then the discovery's own assume
     assert name == aws.session_name(uuid.UUID(tenant), "map")
     assert external_id == params["param_ExternalId"]
-    jobs = owner_sql(
-        "SELECT task_name FROM procrastinate_jobs WHERE args->>'connection_id' = %s", conn
+    await settle()
+    # Inline jobs: the discovery ran after the commit; nothing waits in a queue.
+    jobs = "SELECT count(*) FROM procrastinate_jobs WHERE args->>'connection_id' = %s"
+    assert owner_sql(jobs, conn) == [(0,)]
+
+
+async def test_queue_mode_validation_queues_discovery_after_commit(
+    client: AsyncClient, login, quick_create, factory, owner_sql, monkeypatch
+) -> None:
+    from cloudoptics.connectors import jobs as connector_jobs
+    from cloudoptics.costmap import jobs as costmap_jobs
+    from cloudoptics.platform.jobs import get_job_app
+    from cloudoptics.platform.settings import get_settings
+
+    acct = account()
+    made = factory(acct, map_error=DENIED)
+    tenant, _, _, conn = await connect(client, login, acct, mapEnabled=True)
+    assert stored(owner_sql, conn)[0] == "requested"
+    # The worker's validation (queue mode) now finds the role.
+    made.map_error = None
+    monkeypatch.setattr(get_settings(), "jobs_mode", "queue")
+    # The name the cached job app registered (a rebuilt app namespaces tasks again).
+    [name] = [n for n in get_job_app().tasks if n.endswith(costmap_jobs.DISCOVER_TASK)]
+    monkeypatch.setattr(costmap_jobs, "DISCOVER_TASK", name)
+    await connector_jobs._validate(tenant, conn)
+    await costmap_jobs.settle()
+    assert stored(owner_sql, conn)[0] == "on"
+    rows = owner_sql(
+        "SELECT queue_name FROM procrastinate_jobs WHERE task_name = %s "
+        "AND args->>'connection_id' = %s",
+        name,
+        conn,
     )
-    assert ("costmap:costmap.discover",) in jobs
+    assert rows == [("costmap",)]
+    owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'connection_id' = %s", conn)
 
 
 async def test_validation_keeps_requested_when_role_missing(

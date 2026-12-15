@@ -47,6 +47,8 @@ TASK_TIMEOUTS: dict[str, int] = {
     # Discovery stops starting Regions at 15 minutes (costmap.discovery); this leaves room
     # for the Regions still running and the snapshot write.
     "costmap:costmap.discover": 30 * 60,
+    # Reads the map-on connections and queues one job each: no AWS calls.
+    "costmap:costmap.poll": 5 * 60,
 }
 #: A worker with no heartbeat for this long is gone (it beats every 10 s).
 STALLED_AFTER_SECONDS = 120

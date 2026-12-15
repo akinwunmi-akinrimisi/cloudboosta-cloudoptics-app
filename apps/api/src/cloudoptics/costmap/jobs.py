@@ -7,10 +7,14 @@ lock, and every later request for the same connection would be dropped as a dupl
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import uuid
+from typing import Any
 
 import procrastinate
-from sqlalchemy import text
+from sqlalchemy import event, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.costmap.discovery import discover_connection
 from cloudoptics.inventory.scanner import USABLE
@@ -18,6 +22,7 @@ from cloudoptics.platform.db import get_sessionmaker, scheduler_scope
 from cloudoptics.platform.jobs import defer_once
 from cloudoptics.platform.settings import get_settings
 
+log = logging.getLogger(__name__)
 blueprint = procrastinate.Blueprint()
 
 DISCOVER_TASK = "costmap:costmap.discover"
@@ -41,8 +46,10 @@ async def defer_discover(app: procrastinate.App, tenant_id: str, connection_id: 
 async def start_discover(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
     """Discover now (inline jobs: the discovery's status) or queue it (``queued``).
 
-    Call it outside any open transaction that changed the connection: an inline discovery
-    reads the connection in its own transaction.
+    The one entry point for "discover this connection": the map turning on (through
+    ``discover_after_commit``) and Task 8's refresh route use it. Call it only once the
+    transaction that changed the connection has committed: a discovery reads the connection in
+    its own transaction, and a queued job can start at once.
     """
     if get_settings().jobs_mode == "inline":
         return await discover_connection(tenant_id, connection_id)
@@ -50,6 +57,50 @@ async def start_discover(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
 
     await defer_discover(get_job_app(), str(tenant_id), str(connection_id))
     return "queued"
+
+
+# Inline discoveries started after a commit, kept so they are not garbage-collected mid-run
+# and so tests can wait for them (``settle``).
+_after_commit: set[asyncio.Task[Any]] = set()
+
+
+async def _start_logged(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> None:
+    try:
+        await start_discover(tenant_id, connection_id)
+    except Exception as exc:  # nobody awaits this task: say what failed, ids only (S13)
+        log.warning("costmap discovery of %s not started (%s)", connection_id, type(exc).__name__)
+
+
+def discover_after_commit(
+    session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID
+) -> None:
+    """``start_discover`` once ``session``'s transaction commits; nothing if it rolls back.
+
+    Request transactions commit after the route returns (and after FastAPI's background
+    tasks), so the run is an asyncio task started by SQLAlchemy's ``after_commit`` event.
+    """
+
+    root = session.sync_session.get_transaction()  # the outermost transaction
+    started = False
+
+    def committed(_: Any) -> None:
+        nonlocal started
+        # after_commit also fires when a savepoint (begin_nested) is released: wait for the
+        # outermost transaction, which is no longer active once it has committed.
+        if started or (root is not None and root.is_active):
+            return
+        started = True
+        task = asyncio.get_running_loop().create_task(_start_logged(tenant_id, connection_id))
+        _after_commit.add(task)
+        task.add_done_callback(_after_commit.discard)
+
+    event.listen(session.sync_session, "after_commit", committed)
+
+
+async def settle() -> None:
+    """Wait for the discoveries ``discover_after_commit`` started (tests and shutdown)."""
+    while _after_commit:
+        await asyncio.gather(*list(_after_commit), return_exceptions=True)
 
 
 @blueprint.task(name="costmap.discover", queue=QUEUE, retry=1)
