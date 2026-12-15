@@ -7,6 +7,8 @@
 **Inputs:** `05_mvp_and_full_product_vision.md` (MVP scope, features F1–F10, success criteria), Phases 1–4
 **Status:** Draft v0.1 for engineering review
 
+> **Superseded in part (15 Dec 2026):** scope, phases, currency display and pricing are now set by [15_prd_v2.md](15_prd_v2.md). Stories and requirements here stay in force unless v2 changes them.
+
 **Requirement IDs:** `FR-xxx` = functional, `NFR-xxx` = non-functional, `INT-xxx` = integration. Priority: **M** = Must (MVP blocker), **S** = Should (MVP, can slip to a fast-follow), **C** = Could.
 
 ---
