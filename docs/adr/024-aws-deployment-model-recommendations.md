@@ -1,12 +1,12 @@
 # ADR-024: Deployment-model recommendations on AWS: workload profile, deployment-option catalogue, cost models and break-even
 
-**Status:** Proposed 15 Dec 2026, revised after independent review the same day. Parent: ADR-023 (application cost map on AWS, accepted 15 Dec 2026).
+**Status:** Accepted 15 Dec 2026 (proposed and revised after independent review the same day; founder answers under "Decisions (15 Dec 2026)"). Parent: ADR-023 (application cost map on AWS, accepted 15 Dec 2026).
 
 This ADR specifies a new cost-map stage **S5b**. It runs after ADR-023's S5 (moves); its output is consumed by S6 (architecture report). ADR-023's stages S1 to S5 keep their scope. The ADR-023 data, permissions and report pieces that S5b changes are listed in one place, "Amendments to ADR-023", with the reason for each.
 
 It implements the "Proven moves" half of PRD v2 stage 5b (docs/15_prd_v2.md §5) for the question ADR-023 leaves open: *is this the right way to run this application, and what would it cost to run it another way?*
 
-The founder decisions already taken are under "Founder decisions recorded (15 Dec 2026)". Questions still open are in one place at the end ("Open questions for the founder").
+The founder decisions taken before review are under "Founder decisions recorded (15 Dec 2026)". The answers to Q8–Q17 are at the end, under "Decisions (15 Dec 2026)". Q15 moved the D2 reads from the resource role to the opt-in map role, and Q17 puts S5b in the Starter plan, against the recommendation (§10, "Starter volume").
 
 ## Context
 
@@ -57,9 +57,9 @@ Every number or limit below traces to those files, or is marked **to verify** wi
 ## Decision summary
 
 1. **Stage S5b: deployment-model recommendations.** Advisory only (MAP AC8). Fully deterministic. The model writes prose from the evidence pack (ADR-023 §10.4) and never chooses, ranks or prices.
-2. **Template 2.2.0** adds the six founder-approved scaling-setting reads to the **resource** role (D2) and gives that role its first Deny list (§1).
-   - The resource role exists for every connection, including billing-only ones, so these reads reach billing-only customers too.
-   - Q15 asks the founder to confirm that, or to move them to the opt-in map role.
+2. **Template 2.2.0** adds the six founder-approved scaling-setting reads (D2) and the Q8, Q9 and Q16 reads to the opt-in **map** role (`CloudopticsMapReader`), not the resource role (Q15) (§1).
+   - The map role's Deny entry `lambda:GetFunction*` becomes exact action names, so `lambda:GetFunctionScalingConfig` can be allowed, and the Deny gains the §1.3 entries.
+   - The resource role, which billing-only connections also have, gets nothing new.
 3. **Workload profile** from CloudWatch `GetMetricData`:
    - tier H: 1-hour periods for up to 365 days;
    - tier F: 1-minute periods for 14 days, demand series only;
@@ -93,7 +93,7 @@ Every number or limit below traces to those files, or is marked **to verify** wi
 ## Founder decisions recorded (15 Dec 2026)
 
 - **D1. New stage S5b** after S5. ADR-023 S1 continues unchanged.
-- **D2. Template 2.2.0** adds to the **resource** role, not the map role:
+- **D2. Template 2.2.0** adds these reads. D2 first placed them on the resource role; **Q15 moved them to the opt-in map role**, together with the Q8, Q9 and Q16 actions (§1.1):
   - `autoscaling:DescribeAutoScalingGroups`
   - `autoscaling:DescribePolicies`
   - `autoscaling:DescribeScheduledActions`
@@ -101,30 +101,24 @@ Every number or limit below traces to those files, or is marked **to verify** wi
   - `application-autoscaling:DescribeScalableTargets`
   - `application-autoscaling:DescribeScalingPolicies`
 
-  `autoscaling:DescribeLaunchConfigurations` stays excluded (user data). Q15 asks the founder to confirm this placement now that its reach to billing-only customers is stated.
+  `autoscaling:DescribeLaunchConfigurations` stays excluded (user data).
 - **D3. EKS in-cluster scaling** is not readable through IAM. EKS advice is metrics-only with lower confidence. "Kubernetes API read access" is a future question (Q12), not designed in.
 
 ---
 
 ## 1. Permissions: template 2.2.0
 
-### 1.1 Who receives these permissions
+### 1.1 Who receives these permissions: the map role (Q15)
 
-The resource role (`CloudopticsResourceReader`) is created for **every** connection by the single `cloudoptics-access` stack. That includes billing-only customers; ADR-023 Q1 left it in place "for now". So the six D2 actions, and any Q8, Q9 or Q16 actions, reach customers who never turn on the application map, even though S5b runs only for connections with the map on.
+All §1.2 additions go on the opt-in map role (`CloudopticsMapReader`, ADR-023 §2), in one new statement `Sid: ScalingConfiguration`. Only connections with the application map turned on grant them, and S5b runs only for those connections.
 
-PRD AC1 says "billing-only stays the default", and ADR-023 Q1 is still unresolved. Q15 asks the founder to either:
+The resource role (`CloudopticsResourceReader`) is created for every connection, billing-only ones included (ADR-023 Q1). **It gets nothing new in 2.2.0**: no Allow and no Deny. A billing-only stack updated to 2.2.0 sees no permission change, so PRD AC1 ("billing-only stays the default") holds.
 
-- confirm this, or
-- move the S5b reads into the opt-in map role (`CloudopticsMapReader`).
-
-The design below works either way. If they move:
-
-- the reads go into a new statement of the map role;
-- the map role's Deny entry `lambda:GetFunction*` must be replaced by the exact names `lambda:GetFunction` and `lambda:GetFunctionConfiguration`, otherwise it would also deny `lambda:GetFunctionScalingConfig` (Q9).
+To allow `lambda:GetFunctionScalingConfig` (Q9), the map role's Deny entry `lambda:GetFunction*` is replaced by exact names (§1.3). The wildcard would otherwise also match that action, and an explicit Deny beats any Allow.
 
 ### 1.2 Additions
 
-Access levels and "returns" come from the research IAM table (scaling-and-traffic §A5, from the Service Authorization Reference JSON). The judge confirmed the data-bearing rows.
+Access levels and "returns" come from the research IAM table (scaling-and-traffic §A5, from the Service Authorization Reference JSON). The judge confirmed the data-bearing rows. On 15 Dec 2026 every action below was checked again in the Service Authorization Reference JSON (`servicereference.us-east-1.amazonaws.com/v1/{lambda,autoscaling,application-autoscaling}/…json`): all exist, none is Write or Permissions management. All go on the map role (Q15).
 
 | Action | Returns (what we keep) | Secrets or user data? | Status |
 |---|---|---|---|
@@ -134,10 +128,10 @@ Access levels and "returns" come from the research IAM table (scaling-and-traffi
 | `autoscaling:DescribeWarmPool` | Pool state, min size, max prepared capacity | No | Approved (D2) |
 | `application-autoscaling:DescribeScalableTargets` | Min and max for ECS services, DynamoDB, Aurora replicas, Lambda provisioned concurrency | No | Approved (D2) |
 | `application-autoscaling:DescribeScalingPolicies` | Target tracking, step and predictive policies | No | Approved (D2) |
-| `application-autoscaling:DescribeScheduledActions` | Scheduled scaling for those targets | No | **Q8**; existence and access level DC26 |
-| `application-autoscaling:GetPredictiveScalingForecast` | Hourly forecast for ECS predictive scaling | No | **Q8**; DC26 |
-| `lambda:GetFunctionScalingConfig` | `MinExecutionEnvironments`, `MaxExecutionEnvironments` for Lambda Managed Instances | No | **Q9**; DC27 |
-| `autoscaling:DescribeScalingActivities` | Scaling history (launch and in-service times, cause text; free text with instance ids, no secrets per the research table) | No | **Q16**; DC28 |
+| `application-autoscaling:DescribeScheduledActions` | Scheduled scaling for those targets | No | Approved (Q8); response fields DC26 |
+| `application-autoscaling:GetPredictiveScalingForecast` | Hourly forecast for ECS predictive scaling | No | Approved (Q8); response fields DC26 |
+| `lambda:GetFunctionScalingConfig` | `MinExecutionEnvironments`, `MaxExecutionEnvironments` for Lambda Managed Instances | No | Approved (Q9); response fields DC27 |
+| `autoscaling:DescribeScalingActivities` | Scaling history (launch and in-service times, cause text; free text with instance ids, no secrets per the research table) | No | Approved (Q16); response fields DC28 |
 
 **Already granted, reused by S5b.**
 
@@ -149,13 +143,23 @@ Access levels and "returns" come from the research IAM table (scaling-and-traffi
 
 **EC2 predictive forecasts** are read as CloudWatch metrics (`AWS/AutoScaling` `PredictiveScalingLoadForecast` / `CapacityForecast`), so `autoscaling:GetPredictiveScalingForecast` is not requested.
 
-### 1.3 Never called: Deny on the resource role
+### 1.3 Never called: the map role's Deny
 
-2.2.0 adds the resource role's first Deny statement.
+2.2.0 extends the map role's Deny statement (ADR-023 §2). The resource role gets no Deny (§1.1).
 
-- **Wildcard rule.** A wildcard is allowed only where CI proves it matches no action the same role allows. That is why `lambda:GetFunction*` is **not** used.
-- **Wildcard check of today's Allows.** The 2.0.4 resource role allows `rds:Describe*`, `elasticloadbalancing:Describe*`, `compute-optimizer:Get*`, `compute-optimizer:Describe*`, `cost-optimization-hub:Get*` and `cost-optimization-hub:List*`. The billing role allows `ce:Get*`, `ce:Describe*`, `ce:List*` and `savingsplans:Describe*`. **None of these matches any action below.**
-- **The map role.** The 2.1.0 map role has no wildcard Allows (ADR-023 CI guard). It is defined on the S1 branch and is not in this branch's template.
+- **Wildcard rule.** A wildcard Deny is allowed only where CI proves it matches no action the same role allows. That is why the map role's `lambda:GetFunction*` is **replaced** by exact names.
+- **Exact Lambda names.** The Lambda Service Authorization Reference JSON (checked 15 Dec 2026, 160 actions) has exactly eight actions matching `GetFunction*`. The Deny lists seven of them by name, all except the allowed `GetFunctionScalingConfig`:
+  - `lambda:GetFunction`
+  - `lambda:GetFunctionCodeSigningConfig`
+  - `lambda:GetFunctionConcurrency`
+  - `lambda:GetFunctionConfiguration`
+  - `lambda:GetFunctionEventInvokeConfig`
+  - `lambda:GetFunctionRecursionConfig`
+  - `lambda:GetFunctionUrlConfig`
+
+  plus `lambda:ListFunctions` and `lambda:GetLayerVersion` (table below). A CI test reads a pinned copy of the Lambda reference JSON and fails if any `GetFunction*` action other than `GetFunctionScalingConfig` is not denied, so a new AWS action shows up as a failing test rather than a silent gap; the pinned copy is refreshed with the catalogue's quarterly check.
+- **Wildcard check of the map role's Allows.** The map role has no wildcard Allows (ADR-023 CI guard), and the §1.2 additions are exact names. The only wildcard Deny left below is `ssm:GetParameter*`, which matches no map-role Allow. The map role is defined on the S1 branch and is not in this branch's template.
+- **New entries.** Every row below that ADR-023's map-role Deny does not already list is added to it.
 
 | Action | Why it is never called | Source |
 |---|---|---|
@@ -167,6 +171,7 @@ Access levels and "returns" come from the research IAM table (scaling-and-traffi
 | `ecs:DescribeTasks` | Task overrides can carry container `environment` values (DC25) | ECS API reference |
 | `lambda:GetFunction` | `Environment.Variables` plus a 10-minute code download link | API_GetFunction.html (row 29) |
 | `lambda:GetFunctionConfiguration`, `lambda:ListFunctions` | `Environment` variables; ADR-023 Q2 | API_FunctionConfiguration.html |
+| `lambda:GetFunctionCodeSigningConfig`, `GetFunctionConcurrency`, `GetFunctionEventInvokeConfig`, `GetFunctionRecursionConfig`, `GetFunctionUrlConfig` | Function configuration S5b does not use; denied to keep ADR-023 Q2 ("no Lambda configuration reads") whole | Lambda Service Authorization Reference JSON (15 Dec 2026) |
 | `lambda:GetLayerVersion` | `Content.Location`, a code download link (DC25) | Lambda API reference |
 | `apprunner:DescribeService` | Runtime environment variables in the source configuration (DC25) | App Runner API reference |
 | `amplify:GetApp` | App environment variables and basic-auth credentials (DC25) | Amplify API reference |
@@ -182,15 +187,17 @@ The DC25 rows came from the review, not from the research files. **DC25** confir
 
 ### 1.4 Template, StackSet and CI
 
-- **Versions.** `templateVersion: "2.2.0"` (includes 2.1.0). `resource-role.yaml` gets the same statements, so StackSet member accounts follow.
-- **Statement layout.** The D2 actions go in `Sid: ScalingConfiguration`; the Q8, Q9 and Q16 actions are added only after approval.
-- **CI** (`tests/test_cfn_resource_role.py`, plus the ADR-023 map-role test extended) checks:
+- **Versions.** `templateVersion: "2.2.0"` (includes 2.1.0). The change is to `MapRole` in `cloudoptics-access.yaml` and to the conditional map role in `resource-role.yaml`, so StackSet member accounts with the map on follow.
+- **Statement layout.** All ten §1.2 actions (D2, Q8, Q9, Q16) go in one map-role statement, `Sid: ScalingConfiguration`. The map role's Deny changes as in §1.3.
+- **CI** (the ADR-023 map-role test, `tests/test_cfn_map_role.py`, extended) checks:
   - the template copies match;
   - no Allow is matched by any Deny;
+  - the Lambda exact-name test of §1.3 against the pinned Service Authorization Reference JSON;
   - every allowed action is in `docs/aws-map-permissions.md` with its Service Authorization Reference link;
-  - every §1.3 action is denied.
+  - every §1.3 action is denied;
+  - the resource role and billing role are byte-for-byte the 2.0.4 policies (nothing new for billing-only connections).
 - **Collector allow-list.** The ADR-023 botocore allow-list hook covers the new collectors.
-- **Older templates.** Without 2.2.0, scaling settings are "couldn't check" and only moves that need none run.
+- **Older templates.** Without 2.2.0 on the map role, scaling settings are "couldn't check" and only moves that need none run.
 
 ---
 
@@ -290,7 +297,9 @@ Limits, judge-confirmed:
   | A month | about 34 × 30 + 5 × 4.3 + 39 ≈ 1,080 | |
 
 - At the rate the research read from the 11 Dec 2026 Price List ($0.01 per 1,000 metrics, unconfirmed by the judge), a month is about $0.011 per application. The product shows the run-time figure.
-- Q14 asks whether showing this charge in the opt-in dialog before the first run is acceptable.
+- **Shown before the first run (Q14).** The opt-in dialog shows the exact figure computed from the customer's actual query plan and the run-time Price List rate, together with the monthly read limit below. S5b does not run until the customer accepts it. The "How it runs" screen shows the month's actual figure.
+- **Monthly read limit (Q17, design parameter).** S5b is in the Starter plan, so many more connections run it. Each connection has a monthly cap on metrics requested, stored in `map_cw_budget` (§9). It is set at opt-in to the planned monthly count plus a margin, and admins can raise it. The planner checks the remaining budget before each call; when a call would exceed it, tier D and tier F reads pause for the rest of the month, the last profile stays readable, and the screen says "Paused: this month's CloudWatch read limit is reached". First builds count against the same cap.
+- **Workloads per connection (design parameter).** A ceiling on workloads profiled per connection keeps one large account from filling the queue. Workloads beyond it, ranked by monthly cost, are listed as "couldn't check: over the profiling limit".
 
 ### 2.4 Derived features
 
@@ -723,7 +732,7 @@ Detect thresholds in §5 and §6 are **screening only**. They choose what to eva
 
 ### M14 Scheduled scaling for the daily and weekly shape
 - **Detect.** `diurnal_amplitude ≥ 1.0` or `weekend_ratio ≤ 0.5`, with a stable shape (each of the last 4 weeks' `weekly[168]` correlates ≥ 0.8 with their mean).
-- **Requires.** Busiest-time, live and down-time answers. ECS existing schedules need Q8; without it, the card warns "you may already have a schedule we can't see".
+- **Requires.** Busiest-time, live and down-time answers. ECS existing schedules are read with the Q8 actions (approved, 2.2.0 map role); on an older template the card warns "you may already have a schedule we can't see".
 - **Saving.** Simulated with an hour-of-week floor (95th-percentile need over 8 weeks, never below the two-AZ floor) against the present.
 - **Pillars.** 0, 0, 0, 0, +2, +1.
 - **WA ids.** COST08-BP01, COST08-BP03, SUS02-BP01.
@@ -735,7 +744,7 @@ Detect thresholds in §5 and §6 are **screening only**. They choose what to eva
 
 ### M15 Predictive scaling, forecast-only first
 - **Detect.** Stable daily shape, `ramp_5m_p99 ≥ 1.5`, `floor_util ≤ 0.5`, no predictive policy.
-- **Requires.** ≥ 24 hours of data (AWS minimum; "two weeks being ideal"); live and down-time answers; ECS forecasts need Q8.
+- **Requires.** ≥ 24 hours of data (AWS minimum; "two weeks being ideal"); live and down-time answers; ECS forecasts are read with the Q8 actions (2.2.0 map role).
 - **Saving.** None shown until the customer has run forecast-only for 7 days and `PredictiveScalingLoadForecast` tracks load within 20% mean absolute percentage error (design parameter). Then the floor is lowered to the M18 level.
 - **Pillars.** +1, 0, +1, +1, +1, 0.
 - **WA ids.** COST08-BP01, PERF02-BP04.
@@ -748,7 +757,7 @@ Detect thresholds in §5 and §6 are **screening only**. They choose what to eva
 ### M16 Warm pool instead of a high floor for slow boots
 - **Detect.** Minimum above the M18 floor, no warm pool, and boot time ≥ 300 s (design parameter).
 - **Boot time comes from**, in order:
-  1. launch-to-InService times from `autoscaling:DescribeScalingActivities` (**Q16**);
+  1. launch-to-InService times from `autoscaling:DescribeScalingActivities` (Q16, approved; 2.2.0 map role);
   2. else the group's configured `DefaultInstanceWarmup`;
   3. else **unknown**. M16 is then listed as "couldn't check how long your servers take to start" and never recommended.
 - **Requires.** Live and down-time answers.
@@ -1072,6 +1081,11 @@ map_profile (id uuid, tenant_id, connection_id, workload_id text, snapshot_id uu
   primary key (tenant_id, id), index (tenant_id, connection_id, workload_id, computed_at desc),
   foreign key (tenant_id, connection_id) references cloud_connection (tenant_id, id) on delete cascade)
 
+map_cw_budget (tenant_id, connection_id, month date, cap_metrics int, used_metrics int, paused_at timestamptz null,
+  primary key (tenant_id, connection_id, month),
+  foreign key (tenant_id, connection_id) references cloud_connection (tenant_id, id) on delete cascade)
+  -- Q17: per-connection monthly CloudWatch read limit (§2.3); used_metrics updated in the same transaction as map_profile
+
 map_option_eval (tenant_id, report_id uuid, workload_id text, option_id text, variant text,
   status text check (status in ('recommended','listed','blocked','couldnt_price','couldnt_check')),
   list_month_usd numeric(18,6), effective_month_usd numeric(18,6),
@@ -1106,9 +1120,10 @@ The changes to existing tables are listed under "Amendments to ADR-023".
 
 Every job sets the tenant context per connection inside its transaction (standards S10) and builds AWS clients from that tenant's `AssumedSession` per Region, never shared (S6).
 
-- **`costmap.scaling(snapshot)`.** Runs after `costmap.discover`. Reads §1.2 with the S5b reader role. AccessDenied is recorded as coverage `template_too_old`.
-- **`costmap.profile(connection)`.** Daily at `33 4 * * *`. Tier H full on the first build, tier D daily, tier F weekly. `defer_once` key `costmap-profile:{connection_id}`. Time-bounded; on failure the previous profile stays readable (S16).
-- **`costmap.drift(connection)`.** Daily at `53 4 * * *`.
+- **`costmap.scaling(snapshot)`.** Runs after `costmap.discover`. Reads §1.2 with the map role (`CloudopticsMapReader`, Q15). AccessDenied is recorded as coverage `template_too_old`.
+- **`costmap.profile(connection)`.** Daily. Tier H full on the first build, tier D daily, tier F weekly. `defer_once` key `costmap-profile:{connection_id}`. Time-bounded; on failure the previous profile stays readable (S16).
+- **`costmap.drift(connection)`.** Daily, 20 minutes after that connection's profile slot.
+- **Starter volume (Q17).** One scheduler tick defers each connection's profile at a slot spread across a 04:00–08:00 UTC window by a stable hash of `connection_id` (design parameter), not all at 04:33. The worker runs at most N `costmap` jobs at once (design parameter, set from staging load tests), and `defer_once` keeps one queued profile per connection. Reads also stay within the per-connection monthly limit and workload ceiling (§2.3).
 - **`costmap.report(group)`.** ADR-023 job; now also writes `map_option_eval`.
 - **`costmap.judge(connection)`.** Monthly. Staging and design partners only (feature flag).
 - **Our-account jobs:** `catalogue.verify_prices` (weekly), `catalogue.freshness` (daily), `pricing.spot_history` (daily).
@@ -1124,6 +1139,7 @@ Every job sets the tenant context per connection inside its transaction (standar
 | `PUT …/map/applications/{g}/answers` | Members and admins (accepts the two new fields) |
 | `POST …/map/applications/{g}/moves/{move}/done` | Members and admins (records only; changes nothing in AWS) |
 | `PATCH /v1/tenants/{t}/settings` (`engineer_day_cost`) | Admins |
+| `PUT /v1/tenants/{t}/connections/{c}/map/cloudwatch-limit` (raise this month's read limit, Q17) | Admins |
 
 **Route rules** (standards S11–S13):
 
@@ -1139,7 +1155,7 @@ Plain words, WCAG 2.2 AA, text alternatives for charts, "couldn't check" never "
 
 1. **How it runs.** Weekly-shape heat grid, rate distribution, busy share in words, scaling settings read, what we couldn't check, and the CloudWatch charge.
 2. **Tune what you have.** M13–M23 cards; "mark as done".
-3. **Other ways to run it.** Comparison table (cost at today's traffic with P10–P90, saving, effort, payback, confidence, status). The row detail has the break-even chart with "your traffic today" and hatched "not possible here" stretches, plus "before you move". A short "Other AWS options we know about" list from §3.4, if Q13 says so.
+3. **Other ways to run it.** Comparison table (cost at today's traffic with P10–P90, saving, effort, payback, confidence, status). The row detail has the break-even chart with "your traffic today" and hatched "not possible here" stretches, plus "before you move". A short "Other AWS options we know about" list from §3.4, each with its reason (Q13).
 4. **Answers.** Four plus Q-A5 and Q-A6, each with a "why we ask" line.
 5. **Settings.** Team day rate.
 
@@ -1160,10 +1176,12 @@ A recommended re-platform move is drawn in the optimised diagram as a graph tran
 
 | Item | How to let us see more |
 |---|---|
-| Scaling settings (template below 2.2.0) | Update to 2.2.0 |
-| ECS schedules and forecasts | Q8 |
-| Lambda Managed Instances limits | Q9 |
-| Server start-up time | Q16 |
+| Scaling settings (template below 2.2.0) | Update to 2.2.0 with the map on |
+| Profiles paused this month | An admin raises the monthly CloudWatch read limit |
+| Workloads over the profiling limit | Not offered; the most costly workloads are profiled first |
+| ECS schedules and forecasts | Update to 2.2.0 with the map on (Q8) |
+| Lambda Managed Instances limits | Update to 2.2.0 with the map on (Q9) |
+| Server start-up time | Update to 2.2.0 with the map on (Q16) |
 | Lambda memory, runtime, timeout | Not offered (ADR-023 Q2); memory derived from the bill |
 | Kubernetes autoscalers | Q12 (future) |
 | Server memory use; ECS task sizes on EC2 | CloudWatch agent / Container Insights (customer's choice, extra cost) |
@@ -1174,11 +1192,11 @@ A recommended re-platform move is drawn in the optimised diagram as a graph tran
 
 | Stage | Scope | Acceptance criteria | Checks |
 |---|---|---|---|
-| **S5b.1 Permissions, settings, list cost** | 2.2.0 (`ScalingConfiguration`, resource-role Deny, StackSet), CI guards, `costmap.scaling`, `map_scaling_config`, `list_cost_usd` (A1) | Policy matches §1; no Allow matched by a Deny; allow-list hook passes; billing-only and map-off connections unaffected; a fixture with `userData` proves it is never fetched | T11, T13; DC25–DC28 (DC26–DC28 only after Q8, Q9, Q16) |
-| **S5b.2 Profile** | Planner and packer, token bucket, series, features, calibration, Lambda memory, CloudWatch cost | Property test: ≤ 100,800 datapoints and ≤ 500 queries per call; tiers within retention; features match fixtures; absent-data rules | T12, T14, T16, T22, T23; DC2, DC12, DC14 |
+| **S5b.1 Permissions, settings, list cost** | 2.2.0 map role (`ScalingConfiguration`, Deny with exact Lambda names, StackSet), CI guards, `costmap.scaling`, `map_scaling_config`, `list_cost_usd` (A1) | Policy matches §1; no Allow matched by a Deny; allow-list hook passes; resource and billing roles unchanged from 2.0.4; Lambda exact-name test passes against the pinned reference JSON; billing-only and map-off connections unaffected; a fixture with `userData` proves it is never fetched | T11, T13; DC25–DC28 |
+| **S5b.2 Profile** | Planner and packer, token bucket, series, features, calibration, Lambda memory, CloudWatch cost, monthly read limit, workload ceiling | Property test: ≤ 100,800 datapoints and ≤ 500 queries per call; tiers within retention; features match fixtures; absent-data rules; no plan exceeds the remaining monthly budget, and reaching it pauses tiers D and F and keeps the last profile; job start times spread across the window | T12, T14, T16, T22, T23; DC2, DC12, DC14 |
 | **S5b.3 Catalogue** | Schema, `vetoes.yaml`, `facts.yaml`, §3.3 entries, §3.4 table, resolver, Spot history, freshness CI, weekly and quarterly checks | Every §3.3 entry sourced and ≤ 120 days; no numeric price; factor-in-quote check; App Runner closed with successor; unresolved price → couldn't price | T17, T24; DC1, DC7, DC17, DC18, DC21, DC32 |
 | **S5b.4 Simulator and gate** | `simulate()`, present configs and emulation, price check, ε gate, coverage, judge (a) harness | Price check ≤ 1% on fixtures; ε computed from configured settings (a test proves observed `units_h` is not used outside calibration); gate suppresses re-platform for failing apps | T13, T15, T18, T19, T21; DC33 |
-| **S5b.5 Stay and tune** | M13–M23, "mark done" | Detect and saving match fixtures; answer gates; M16 degrades without Q16; M19 before M17 | DC13, DC19, DC23, DC29, DC30 |
+| **S5b.5 Stay and tune** | M13–M23, "mark done" | Detect and saving match fixtures; answer gates; M16 degrades on templates below 2.2.0; M19 before M17 | DC13, DC19, DC23, DC29, DC30 |
 | **S5b.6 Money** | Monte Carlo with common random numbers and stable seeds, grid scan + bisection, commitment utilisation check, payback with "never", day rate | Golden test to the cent; identical plan bytes for identical facts; no "up to" reachable; fees never discounted; unused Savings Plan share counted; dual run = alt only | DC22, DC24 |
 | **S5b.7 Re-platform and vetoes** | M24–M29, M31, M32, M35, M36, assemblies, veto engine at every k, Q-A5 and Q-A6 | **Judge (d)** ≥ 10,000 examples, zero violations; V-LAMBDA-TIMEOUT pinned at 1,800 and 5,400 | DC9, DC11 |
 | **S5b.8 Report and screens** | 4a–4c, appendix, charts, validator | Numbers trace to the pack; fallback tested; axe clean | |
@@ -1189,7 +1207,7 @@ A recommended re-platform move is drawn in the optimised diagram as a graph tran
 
 | Test | What it checks |
 |---|---|
-| T11 | 2.2.0 on staging: the six actions work; no user data in responses; StackSet members follow |
+| T11 | 2.2.0 on staging: the ten map-role actions work, and the seven denied `GetFunction*` actions are refused; no user data in responses; a billing-only stack sees no change; StackSet members follow |
 | T12 | `GetMetricData` with 5 × 20,160 and 11 × 8,760 datapoints returns no `NextToken`; how the bill counts metrics |
 | T13 | Free-tier usage in FOCUS `ListCost` (Lambda, CloudFront, CloudWatch) |
 | T14 | Lambda `FunctionName` dimension; derived memory within 5% of the console on 3 functions |
@@ -1234,9 +1252,9 @@ A recommended re-platform move is drawn in the optimised diagram as a graph tran
 | DC23 | Aurora storage-configuration switch frequency |
 | DC24 | Savings Plans rates per service (Savings Plans price list) for the utilisation check |
 | DC25 | Response fields of the review-added Deny actions (`ecs:DescribeTasks`, `lambda:GetLayerVersion`, `apprunner:DescribeService`, `amplify:GetApp`, `batch:DescribeJobDefinitions`, `elasticbeanstalk:DescribeConfigurationSettings`, `lightsail:GetContainerServiceDeployments`) |
-| DC26 | `application-autoscaling:DescribeScheduledActions` and `GetPredictiveScalingForecast`: existence, access level, response fields (Q8) |
-| DC27 | `lambda:GetFunctionScalingConfig`: existence, access level, fields (Q9) |
-| DC28 | `autoscaling:DescribeScalingActivities`: access level, fields (Q16) |
+| DC26 | `application-autoscaling:DescribeScheduledActions` and `GetPredictiveScalingForecast`: response fields (Q8; existence and access level checked 15 Dec 2026) |
+| DC27 | `lambda:GetFunctionScalingConfig`: response fields (Q9; existence and access level checked 15 Dec 2026) |
+| DC28 | `autoscaling:DescribeScalingActivities`: response fields (Q16; existence and access level checked 15 Dec 2026) |
 | DC29 | EKS extended-support version range; 14-month standard support; 7-day upgrade rollback |
 | DC30 | Aurora I/O-Optimized "25%" rule and "up to 40%" wording |
 | DC31 | ALB quotas (100 rules, 100 target groups, 1,000 targets) and NLB 350 s idle timeout, if they enter a veto |
@@ -1251,7 +1269,8 @@ A recommended re-platform move is drawn in the optimised diagram as a graph tran
 |---|---|---|---|
 | A1 | §5, §8 (`cost_resource_daily` "unchanged"; `map_cost`) | Add `list_cost_usd numeric(18,6) null` (FOCUS `ListCost`, already computed in `ingestion/aggregate.py`) to `cost_resource_daily` and `map_cost` | The gate compares list with list; `EffectiveCost` alone would mix in the customer's discounts |
 | A1b | Backfill of A1 | **Forward-only by default.** For earlier months, a one-off re-ingest through the existing reload path (`ingestion/reload.py`), only where the export files are still in the customer's bucket | We keep no copy of our own unless the optional `normalised_dir` is set, and the export bucket our setup creates expires files after 400 days (reused buckets may differ) |
-| A2 | §2 and the resource role | Template 2.2.0; `ScalingConfiguration` statement; the resource role's first Deny statement (§1.3) | D2; and a role that gains reads should also state what it never reads |
+| A2 | §2 (map role) | Template 2.2.0: the map role gains `Sid: ScalingConfiguration` (§1.2); its Deny entry `lambda:GetFunction*` becomes the exact names of §1.3, and the other §1.3 entries are added. The resource role is unchanged | D2 as placed by Q15; Q9 needs `lambda:GetFunctionScalingConfig` allowed; a role that gains reads should also state what it never reads |
+| A2b | Q4 (plan) | The map, and S5b with it, is included from the Starter plan (Q17). ADR-023 Q4 notes the PRD puts the map in Growth; PRD v2 §7 (Plans table, Growth row: "application cost map") needs a separate amendment | Q17 |
 | A3 | §4, §8 (`map_group_answer`) | Add `replaceable` and `first_request_delay` | Q-A5, Q-A6 |
 | A4 | §8 (`map_report`) | Add `options_version`, `vetoes_version`, `profile_ids`; `plan.method` records numpy version and Monte Carlo N | Reproducibility |
 | A5 | §10.1 (GetMetricData cost) | Remove the hard-coded "$0.01 per 1,000 metrics" and the "$0.0024 per report" figure; price from the Price List at run time; add the datapoint cap and 396,000/s quota | Judge row 24 and §3 |
@@ -1268,8 +1287,9 @@ A recommended re-platform move is drawn in the optimised diagram as a graph tran
 - **Priced against the customer's own bill.** Customers learn whether the way they run an application fits it, priced against their own bill and traffic with the uncertainty shown. When the simulator cannot reproduce today's bill, re-platform advice is withheld rather than guessed.
 - **Tune moves come first**, and re-platform savings are measured against the tuned present.
 - **Savings Plans are handled realistically.** Moving to a cheaper option can waste part of a Savings Plan, and that is counted.
-- **One more template update (2.2.0).** If Q15 keeps the reads in the resource role, billing-only customers receive six more read actions too.
-- **CloudWatch charges** of about a cent per application per month (Q14).
+- **One more template update (2.2.0)**, for map customers only. Billing-only customers see no permission change (Q15).
+- **CloudWatch charges** of about a cent per application per month, shown as an exact figure before the first run (Q14) and capped per connection each month.
+- **More volume from Starter (Q17).** Per-connection read limits, a workload ceiling, staggered start times and a concurrency cap on the `costmap` queue keep it bounded; the price is that some Starter workloads are profiled later or paused for the month.
 - **A narrower option list.** Many 2026 options are listed but not assessed (§3.4). That is less exciting, but every number shown is priced.
 - **EKS advice is limited** to extended support.
 - **Upkeep:** a weekly price check, a quarterly re-verification and C1 calibration. Stale §3.3 entries fail CI.
@@ -1289,52 +1309,20 @@ A recommended re-platform move is drawn in the optimised diagram as a graph tran
 - **1-minute drift data.** 60× the datapoints for features that move slowly; weekly tier F suffices.
 - **Kubernetes API access now.** D3; Q12.
 
-## Open questions for the founder
+## Decisions (15 Dec 2026)
 
-Plain words, a recommendation, and what each answer means.
+The founder's answers to the questions raised in review. The design above already reflects them.
 
-- **Q8. Can we read ECS scaling schedules and forecasts?** (`application-autoscaling:DescribeScheduledActions`, `application-autoscaling:GetPredictiveScalingForecast`; no secrets.)
-  - **Yes:** we see schedules and forecasts already set on ECS services.
-  - **No:** we can't see ECS schedules, so we may suggest a schedule the customer already has, and we can't check an ECS forecast before suggesting a lower floor.
-  - **Recommended: yes**, in 2.2.0, so customers update the stack once.
-- **Q9. Can we read the scaling limits of Lambda Managed Instances functions?** (`lambda:GetFunctionScalingConfig`; returns only minimum and maximum environment counts, no code or environment variables.)
-  - **Yes:** we price those functions from their real floor.
-  - **No:** we assume AWS's default of three instances, so a function scaled to zero looks more expensive than it is, and we may understate savings.
-  - **Recommended: yes.** If Q15 moves reads to the map role, the map role's deny entry must change to exact names first.
-- **Q10. Add two optional questions per application:** "Can any running copy be replaced at any moment without losing data?" and "Can users wait about a second after a quiet spell?"
-  - **Yes:** Spot, containers and Lambda suggestions can appear once answered.
-  - **No:** those suggestions never appear, because guessing could lose data or slow users down.
-  - A third question about the programming language is not proposed now; it would only matter for Lambda Web Functions, which we can't price yet.
-  - **Recommended: yes to the two, no to the third.**
-- **Q11. Should payback use a team day rate the customer sets, with no default?**
-  - **No default:** payback appears only after the customer enters it; until then we show effort in days.
-  - **A default:** payback shows at once, but the rate is one we made up.
-  - **Recommended: no default.**
-- **Q12. (Future) Should we ever ask for read access inside a customer's Kubernetes cluster?**
-  - **Yes:** EKS advice could go beyond extended support, but customers must trust us inside their cluster, and some objects hold settings values.
-  - **No:** EKS stays at extended-support detection.
-  - **Recommended: decide after design partners tell us how many run EKS.**
-- **Q13. Show customers the AWS options we know about but don't assess** (for example Lambda Web Functions, CloudFront flat-rate plans), with the reason?
-  - **Yes:** customers see we know about new launches and why we don't price them.
-  - **No:** a shorter page, but more "what about X?" questions.
-  - **Recommended: yes**, as a short list under the comparison.
-- **Q14. Is it acceptable that profiling adds a small CloudWatch charge to the customer's own AWS bill** (about a cent per application per month at the rate the research read), shown in the opt-in dialog before the first run?
-  - **Yes:** S5b runs once the customer turns it on.
-  - **No:** S5b cannot run, because AWS charges for every metric read.
-  - **Recommended: yes**, with the figure computed from their actual plan.
-- **Q15. Where should the six approved scaling-setting reads live?** The resource role is created for every connection, including billing-only ones, so today they would reach customers who never turn on the map. PRD AC1 says billing-only is the default, and ADR-023 Q1 is still open.
-  - **Keep in the resource role (D2):** simplest; billing-only customers grant six more read-only actions they don't use.
-  - **Move to the opt-in map role:** only map customers grant them, but the map role's deny entry `lambda:GetFunction*` must become exact names before Q9's action can be added there.
-  - **Recommended: move to the map role**, because S5b only runs with the map on, and it keeps PRD AC1 intact.
-- **Q16. Can we read Auto Scaling activity history?** (`autoscaling:DescribeScalingActivities`; launch times and cause text, no secrets.)
-  - **Yes:** we can measure how long servers take to start, which the warm-pool suggestion (M16) needs.
-  - **No:** M16 uses the warmup setting if the customer set one, otherwise shows "couldn't check how long your servers take to start" and makes no suggestion.
-  - The custom-AMI check needs nothing new: `ec2:DescribeImages` is already granted.
-  - **Recommended: yes.**
-- **Q17. Which plan includes deployment-model recommendations?**
-  - **Growth:** matches where the PRD puts the map.
-  - **Starter:** it reaches more customers, but carries the CloudWatch cost and support load.
-  - **Recommended: Growth.**
+- **Q8. ECS scaling schedules and forecasts:** yes. `application-autoscaling:DescribeScheduledActions` and `GetPredictiveScalingForecast` on the map role in 2.2.0.
+- **Q9. Lambda Managed Instances scaling limits:** yes. `lambda:GetFunctionScalingConfig` on the map role, with the map role's Deny changed to exact names (§1.3).
+- **Q10. Two optional questions per application (Q-A5 replaceable, Q-A6 first-request delay):** yes to both; no to the programming-language question.
+- **Q11. Team day rate:** no default. Payback appears only after the customer enters a rate; until then effort is shown in days.
+- **Q12. (Future) Read access inside a customer's Kubernetes cluster:** decide after design partners report how many run EKS.
+- **Q13. Show the AWS options we know about but don't assess:** yes, as a short list under the comparison, each with its reason.
+- **Q14. CloudWatch charge on the customer's bill:** yes, with the exact figure, computed from their actual plan, shown in the opt-in dialog before the first run.
+- **Q15. Where the scaling-setting reads live:** the opt-in map role. All six D2 reads plus the Q8, Q9 and Q16 actions go on the map role in 2.2.0; the resource role gets nothing new.
+- **Q16. Auto Scaling activity history:** yes. `autoscaling:DescribeScalingActivities` on the map role.
+- **Q17. Plan:** S5b is included from the **Starter** plan. **This differs from the recommendation (Growth).** The design copes with the higher volume through a per-connection monthly read limit and workload ceiling (§2.3), staggered jobs and a concurrency cap on the `costmap` queue (§10), and the exact CloudWatch figure in the opt-in dialog plus the month's actual figure on "How it runs". Because S5b needs the application map, the map itself must be in Starter too; PRD v2 §7 lists "application cost map" under Growth and ADR-023 Q4 notes the same, so the PRD needs a separate amendment (A2b).
 
 ## Sources
 
