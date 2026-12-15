@@ -1,0 +1,163 @@
+/* Clear Ledger theme (founder decision, Dec 2026): a light theme on a cool grey page with white
+   cards, navy ink and Boosta Blue, and Night Ops as its dark mode. Source of the values:
+   cloudoptics-reports/ux-journey (28 screens, light = Clear Ledger, dark = Night Ops).
+   Used by apps/site now; the app and onboarding move to it in the next restyle step. The names do
+   not overlap tokens.css or editorial.css, so importing them together is safe.
+   Appearance: light by default; dark when the OS asks for it (prefers-color-scheme) unless the
+   visitor chose light with data-theme="light"; data-theme="dark" forces dark. Print is always
+   light. The three dark blocks and the print block must stay in step with the values below:
+   apps/site/scripts/check-a11y.mjs fails if they drift.
+   Yellow (--hot) is a fill, never text on light. Boosta Blue (--accent) is a fill; text links use
+   --link. Contrast pairs: clear-ledger-contrast-pairs.json (checked in CI in both themes). */
+:root {
+  color-scheme: light;
+  --bg: #f4f6fb; /* page */
+  --bg-2: #eef1f7; /* sunken areas, table heads, the key-value strips */
+  --card: #ffffff; /* cards, tables, slips */
+  --ink: #0b1f4b; /* text */
+  --ink-2: #4b5876; /* secondary text */
+  --rule: #dfe4ef; /* hairlines, decoration only */
+  --bd: #e3e8f1; /* card borders, decoration only */
+  --bd-2: #c9d2e3; /* stronger decorative borders and dashes */
+  --control-border: #6b7895; /* borders that identify a control (3:1 on bg and card) */
+  --accent: #2c68fc; /* Boosta Blue: button fill and graphic marks, never text */
+  --accent-hover: #1f54d6;
+  --on-accent: #ffffff;
+  --accent-tint: #dce6ff; /* the accent at about 16% on --card: marker under a key word */
+  --row-hl: #eaf0ff; /* highlighted table row */
+  --link: #1f54d6; /* text links */
+  --focus: #1f54d6;
+  --good: #067a52;
+  --good-bg: #e3f6ee;
+  --bad: #c4281c;
+  --bad-bg: #fdecea;
+  --hot: #e0a800; /* yellow: fill only */
+  --on-hot: #1a1400;
+  --band: #0b1f4b; /* the navy final-call band */
+  --on-band: #ffffff;
+  --on-band-2: #b8c6e6;
+  --band-accent: #fac812; /* yellow emphasis and focus ring on the band */
+  --shadow: 0 1px 2px rgba(11, 31, 75, 0.06), 0 4px 14px -6px rgba(11, 31, 75, 0.12);
+
+  --type-display: 'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --type-text: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --type-figures: 'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, sans-serif; /* with tabular figures */
+  --type-code: ui-monospace, 'Cascadia Code', Consolas, 'SF Mono', Menlo, monospace;
+
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #070b16;
+  --bg-2: #0b1222;
+  --card: #0f1628;
+  --ink: #e8edf7;
+  --ink-2: #9fb0d0;
+  --rule: #1e2a45;
+  --bd: #1d2943;
+  --bd-2: #2c3b5e;
+  --control-border: #7d8bab;
+  --accent: #2c68fc;
+  --accent-hover: #1f54d6;
+  --on-accent: #ffffff;
+  --accent-tint: #1a2c5c;
+  --row-hl: #14213f;
+  --link: #8fb0ff;
+  --focus: #8fb0ff;
+  --good: #34d399;
+  --good-bg: #0e2b27;
+  --bad: #fb7185;
+  --bad-bg: #2d1522;
+  --hot: #fac812;
+  --on-hot: #1a1400;
+  --band: #0c1a3d;
+  --on-band: #ffffff;
+  --on-band-2: #b8c6e6;
+  --band-accent: #fac812;
+  --shadow: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --bg: #070b16;
+    --bg-2: #0b1222;
+    --card: #0f1628;
+    --ink: #e8edf7;
+    --ink-2: #9fb0d0;
+    --rule: #1e2a45;
+    --bd: #1d2943;
+    --bd-2: #2c3b5e;
+    --control-border: #7d8bab;
+    --accent: #2c68fc;
+    --accent-hover: #1f54d6;
+    --on-accent: #ffffff;
+    --accent-tint: #1a2c5c;
+    --row-hl: #14213f;
+    --link: #8fb0ff;
+    --focus: #8fb0ff;
+    --good: #34d399;
+    --good-bg: #0e2b27;
+    --bad: #fb7185;
+    --bad-bg: #2d1522;
+    --hot: #fac812;
+    --on-hot: #1a1400;
+    --band: #0c1a3d;
+    --on-band: #ffffff;
+    --on-band-2: #b8c6e6;
+    --band-accent: #fac812;
+    --shadow: none;
+  }
+}
+
+/* Print and exports are always white, whatever the screen theme. */
+@media print {
+  :root,
+  :root[data-theme='dark'] {
+    color-scheme: light;
+    --bg: #f4f6fb;
+    --bg-2: #eef1f7;
+    --card: #ffffff;
+    --ink: #0b1f4b;
+    --ink-2: #4b5876;
+    --rule: #dfe4ef;
+    --bd: #e3e8f1;
+    --bd-2: #c9d2e3;
+    --control-border: #6b7895;
+    --accent: #2c68fc;
+    --accent-hover: #1f54d6;
+    --on-accent: #ffffff;
+    --accent-tint: #dce6ff;
+    --row-hl: #eaf0ff;
+    --link: #1f54d6;
+    --focus: #1f54d6;
+    --good: #067a52;
+    --good-bg: #e3f6ee;
+    --bad: #c4281c;
+    --bad-bg: #fdecea;
+    --hot: #e0a800;
+    --on-hot: #1a1400;
+    --band: #0b1f4b;
+    --on-band: #ffffff;
+    --on-band-2: #b8c6e6;
+    --band-accent: #fac812;
+    --shadow: none;
+  }
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-bg-2: var(--bg-2);
+  --color-card: var(--card);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-rule: var(--rule);
+  --color-accent: var(--accent);
+  --color-link: var(--link);
+  --color-good: var(--good);
+  --color-bad: var(--bad);
+  --font-display: var(--type-display);
+  --font-text: var(--type-text);
+  --font-figures: var(--type-figures);
+}
