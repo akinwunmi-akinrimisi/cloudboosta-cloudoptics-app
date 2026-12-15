@@ -26,6 +26,7 @@ async def main() -> None:
                 "notifications",
                 "privacy",
                 "exports",
+                "costmap",
             ],
         )
 

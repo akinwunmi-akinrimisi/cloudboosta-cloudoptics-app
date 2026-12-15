@@ -263,7 +263,7 @@ async def test_tags_merged_by_arn_and_stack_set(
     assert "team" not in attrs and "Tags" not in attrs
     # A bucket's stack is found by (Region, bucket name), as ListStackResources gives it.
     assert rows["orders-assets"][1] == "orders-api"
-    assert rows["orders-assets"][0] == {"app": "orders"}
+    assert rows["orders-assets"][0] == {"app": "orders", "env": "prod"}
 
 
 async def test_bucket_tags_use_a_client_per_region(
@@ -560,21 +560,43 @@ async def test_poll_defers_only_map_on_connections(
         assert (str(skipped[0]), str(skipped[1])) not in queued
 
 
+def registered(name: str) -> Any:
+    """The task the cached job app registered as ``name``.
+
+    Tests that clear ``get_job_app``'s cache rebuild the app, and every rebuild namespaces the
+    blueprint tasks again (``costmap:costmap:costmap.discover``); production builds it once.
+    """
+    from cloudoptics.platform.jobs import get_job_app
+
+    [task] = [t for n, t in get_job_app().tasks.items() if n.endswith(name)]
+    return task
+
+
 def test_tasks_registered(app) -> None:  # type: ignore[no-untyped-def]
     from cloudoptics.costmap import jobs
     from cloudoptics.platform.jobs import get_job_app
 
-    tasks = get_job_app().tasks
     assert jobs.DISCOVER_TASK == "costmap:costmap.discover"
-    assert tasks["costmap:costmap.discover"].queue == "costmap"
-    assert tasks["costmap:costmap.discover"].retry_strategy is not None
-    assert tasks["costmap:costmap.poll"].queue == "costmap"
-    assert tasks["costmap:costmap.poll"].queueing_lock == "costmap.poll"
+    discover, poll = registered(jobs.DISCOVER_TASK), registered("costmap:costmap.poll")
+    assert discover.queue == "costmap"
+    assert discover.retry_strategy is not None
+    assert poll.queue == "costmap"
+    assert poll.queueing_lock == "costmap.poll"
     crons = {p.task.name: p.cron for p in get_job_app().periodic_registry.periodic_tasks.values()}
-    assert crons["costmap:costmap.poll"] == "23 3 * * *"
+    assert crons[poll.name] == "23 3 * * *"
 
 
-async def test_defer_discover_lands_on_costmap_queue(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+@pytest.fixture
+def discover_name(app, monkeypatch: pytest.MonkeyPatch) -> str:  # type: ignore[no-untyped-def]
+    """Defer under the name the cached app registered (see ``registered``)."""
+    from cloudoptics.costmap import jobs
+
+    name: str = registered(jobs.DISCOVER_TASK).name
+    monkeypatch.setattr(jobs, "DISCOVER_TASK", name)
+    return name
+
+
+async def test_defer_discover_lands_on_costmap_queue(app, owner_sql, discover_name) -> None:  # type: ignore[no-untyped-def]
     from cloudoptics.costmap.jobs import defer_discover
     from cloudoptics.platform.jobs import get_job_app
 
@@ -586,10 +608,7 @@ async def test_defer_discover_lands_on_costmap_queue(app, owner_sql) -> None:  #
         "WHERE args->>'connection_id' = %s",
         connection,
     )
-    assert rows == [
-        ("costmap", "costmap:costmap.discover", f"costmap:{connection}", f"costmap:{connection}")
-    ]
-    assert rows[0][1] in get_job_app().tasks
+    assert rows == [("costmap", discover_name, f"costmap:{connection}", f"costmap:{connection}")]
     owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'connection_id' = %s", connection)
 
 
@@ -607,8 +626,8 @@ async def test_inline_mode_runs_discovery_directly(
     assert owner_sql(jobs, str(connection)) == [(0,)]
 
 
-async def test_queue_mode_defers_discovery(
-    client: AsyncClient, login, owner_sql, world, monkeypatch: pytest.MonkeyPatch
+async def test_queue_mode_defers_discovery(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, world, monkeypatch: pytest.MonkeyPatch, discover_name
 ) -> None:
     from cloudoptics.costmap.jobs import start_discover
     from cloudoptics.platform.settings import get_settings

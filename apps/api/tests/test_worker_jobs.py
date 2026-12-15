@@ -154,6 +154,7 @@ async def test_the_worker_listens_on_every_registered_queue(monkeypatch) -> None
     monkeypatch.setattr(worker, "get_settings", lambda: Settings())
     monkeypatch.setattr(worker, "get_job_app", lambda: FakeApp())
     await worker.main()
-    queues = {task.queue for task in jobs.get_job_app().tasks.values()}
+    # Procrastinate's own maintenance tasks ("builtin") are never deferred by us.
+    queues = {task.queue for task in jobs.get_job_app().tasks.values()} - {"builtin"}
     assert "costmap" in queues
     assert queues <= set(seen["queues"])

@@ -44,6 +44,9 @@ TASK_TIMEOUTS: dict[str, int] = {
     "inventory:inventory.scan": 60 * 60,
     "metrics:metrics.pull": 30 * 60,
     "commitments:commitments.refresh": 30 * 60,
+    # Discovery stops starting Regions at 15 minutes (costmap.discovery); this leaves room
+    # for the Regions still running and the snapshot write.
+    "costmap:costmap.discover": 30 * 60,
 }
 #: A worker with no heartbeat for this long is gone (it beats every 10 s).
 STALLED_AFTER_SECONDS = 120
@@ -113,6 +116,7 @@ def get_job_app() -> procrastinate.App:
     from cloudoptics.budgets.jobs import blueprint as budget_jobs
     from cloudoptics.commitments.jobs import blueprint as commitment_jobs
     from cloudoptics.connectors.jobs import blueprint as connector_jobs
+    from cloudoptics.costmap.jobs import blueprint as costmap_jobs
     from cloudoptics.exports.jobs import blueprint as export_jobs
     from cloudoptics.fx.feed import blueprint as fx_jobs
     from cloudoptics.ingestion.jobs import blueprint as ingestion_jobs
@@ -142,6 +146,7 @@ def get_job_app() -> procrastinate.App:
     app.add_tasks_from(commitment_jobs, namespace="commitments")
     app.add_tasks_from(privacy_jobs, namespace="privacy")
     app.add_tasks_from(export_jobs, namespace="exports")
+    app.add_tasks_from(costmap_jobs, namespace="costmap")
     app.add_tasks_from(blueprint, namespace="platform")
     return app
 
