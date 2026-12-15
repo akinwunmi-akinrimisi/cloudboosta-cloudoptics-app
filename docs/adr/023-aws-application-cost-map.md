@@ -1,6 +1,6 @@
 # ADR-023: Application cost map on AWS: an opt-in map role, a provenance graph, customer-confirmed groups, AWS-icon diagrams, a fixed move catalogue and a reproducible architecture report
 
-**Status:** Proposed 15 Dec 2026, for founder review. Implements PRD v2 spec **MAP** (docs/15_prd_v2.md §6, stages 5a and 5b on AWS). DigitalOcean (5a) and Google Cloud / Azure (5c) get their own ADRs and reuse the graph, grouping, cost join, diagram and report described here.
+**Status:** Accepted 15 Dec 2026 (founder: "start cost map stage 1 on AWS"; other clouds are labelled "Incoming feature" until AWS is complete end to end). Decisions and amendments are under "Decisions at acceptance" below. Implements PRD v2 spec **MAP** (docs/15_prd_v2.md §6, stages 5a and 5b on AWS). DigitalOcean (5a) and Google Cloud / Azure (5c) get their own ADRs and reuse the graph, grouping, cost join, diagram and report described here.
 
 ## Context
 
@@ -810,7 +810,18 @@ Built from `map_snapshot.coverage` and the cost join, on every map and report:
 - **dagre or React Flow:** §7.
 - **An LLM-chosen or RAG-chosen architecture:** PRD §9 rules out AI-written whole architectures; the planner is deterministic.
 
-## Open questions for the founder
+## Decisions at acceptance (15 Dec 2026)
+
+- **Q2: no.** `lambda:ListFunctions`, `cloudfront:ListDistributions` and the other calls in §1 "Not called" stay excluded and are in the deny list.
+- **Q1: keep for now.** The resource role stays in the single stack as in 2.0.x; only the map role is opt-in. Revisit before launch.
+- **Q3–Q7** are decided in the stage that needs them (S3 for Q3 and Q5, S6 for Q4 and Q7, before launch for Q6).
+- **Amendments for S1:**
+  - the connection carries `map_access` (`off`, `requested`, `on`, `lost`) and `map_checked_at`, instead of a `capabilities.map` flag;
+  - `map_snapshot` gains `node_count`;
+  - S1 stores raw configuration nodes (`route_table`, `security_group`, `eni`, `listener`, `listener_rule`, `event_source_mapping`, subnet groups, `cfn_stack`, `aws_application`, `elastic_ip`, `eigw`, `vpc_peering`, `tgw_attachment`, plus `vpc`, `az`, `subnet`) that S2 turns into edges and groups.
+- Implementation plan for S1: `docs/superpowers/plans/2026-12-15-costmap-s1-aws.md`.
+
+## Open questions for the founder (as raised)
 
 - **Q1.** PRD AC1 says billing-only stays the default, but `cloudoptics-access` already creates the resource role for everyone. Make the resource role optional too, or accept it as the default?
 - **Q2.** Allow `lambda:ListFunctions` and `cloudfront:ListDistributions` and drop `Environment` / `CustomHeaders` in memory before anything is stored or logged? This gives better diagrams but goes against the "never call what can return a secret" line. The recommended default is no.
