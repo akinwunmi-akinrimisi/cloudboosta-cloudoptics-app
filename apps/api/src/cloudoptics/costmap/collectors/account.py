@@ -101,7 +101,6 @@ COVERED_RESOURCE_TYPES: frozenset[str] = frozenset(
         "elasticloadbalancing:listener/net",
         "elasticloadbalancing:listener-rule/app",
         "elasticloadbalancing:targetgroup",
-        "ecs:cluster",
         "ecs:service",
         "eks:cluster",
         "lambda:event-source-mapping",
@@ -138,8 +137,10 @@ EXPLORER = "resource-explorer-2:ListResources"
 
 @dataclass
 class AccountCollected(Collected):
-    # Physical resource id (as ListStackResources gives it) to stack name.
-    stack_of: dict[str, str] = field(default_factory=dict)
+    # Stack name by physical resource id as ListStackResources gives it. An ARN is the key as it
+    # is (it names its Region). Any other id (bucket name, instance id, ...) is keyed by the tuple
+    # (region, physical id), so a same-named resource in two Regions does not collide.
+    stack_of: dict[str | tuple[str, str], str] = field(default_factory=dict)
     # Resource Explorer resource type to count, for types no collector covers.
     uncovered: dict[str, int] = field(default_factory=dict)
     # Resource ARN to its tags (tag:GetResources); discovery merges these into nodes.
@@ -201,7 +202,10 @@ def _s3(
     calls = 0
     other = 0
     for bucket in buckets:
-        name = bucket["Name"]
+        name = bucket.get("Name")
+        if not name:
+            out.record(S3_LIST, "error")
+            continue
         region = bucket.get("BucketRegion")
         if not isinstance(region, str) or region not in regions:
             other += 1
@@ -258,6 +262,9 @@ def _route53(
         MaxItems=ROUTE53_MAX_ITEMS,
     )
     for zone in zones:
+        if not zone.get("Id"):
+            out.record(ROUTE53_LIST, "error")
+            continue
         zone_id = zone["Id"].rsplit("/", 1)[-1]
         out.nodes.append(
             _record(
@@ -302,7 +309,10 @@ def _cloudformation(
         )
         skip_children(part, [CFN_STACKS], [CFN_RESOURCES])
         for index, stack in enumerate(stacks):
-            stack_id = stack["StackId"]
+            stack_id = stack.get("StackId")
+            if not stack_id or not stack.get("StackName"):
+                part.record(CFN_STACKS, "error")
+                continue
             resources: list[dict[str, Any]] | None = None
             if index >= MAX_STACKS:
                 part.record(CFN_RESOURCES, "error")
@@ -317,8 +327,10 @@ def _cloudformation(
                     StackName=stack_id,
                 )
                 for r in resources:
-                    if r.get("PhysicalResourceId"):
-                        out.stack_of.setdefault(r["PhysicalResourceId"], stack["StackName"])
+                    physical = r.get("PhysicalResourceId")
+                    if physical:
+                        key = physical if physical.startswith("arn:") else (region, physical)
+                        out.stack_of.setdefault(key, stack["StackName"])
             part.nodes.append(
                 _record(
                     account_id,
@@ -349,6 +361,9 @@ def _tagging(clients: Mapping[str, Any], out: AccountCollected, regions: Sequenc
             "PaginationToken",
             ResourcesPerPage=TAGGING_PER_PAGE,
         ):
+            if not item.get("ResourceARN"):
+                out.record(TAGGING, "error")
+                continue
             out.tags_by_arn[item["ResourceARN"]] = tags_of(item.get("Tags"))
 
 
@@ -373,6 +388,9 @@ def _appregistry(
         )
         skip_children(part, [APP_LIST], [APP_GET])
         for index, listed in enumerate(apps):
+            if not listed.get("id") or not listed.get("arn"):
+                part.record(APP_LIST, "error")
+                continue
             detail: dict[str, Any] | None = None
             if index >= MAX_APPLICATIONS:
                 part.record(APP_GET, "error")

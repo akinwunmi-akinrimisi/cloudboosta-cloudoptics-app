@@ -64,7 +64,7 @@ Every EC2 call passes `MaxResults` so it uses the larger token bucket. Throttlin
 | DynamoDB | `ListTables`, `DescribeTable` | Billing mode, size, indexes, stream ARN |
 | SQS / SNS | `ListQueues`, `GetQueueAttributes` (only `QueueArn` and `RedrivePolicy`), `ListTopics` | Queue to dead-letter-queue edges |
 | Route 53 | `ListHostedZones` | Zone names and counts only |
-| CloudFormation | `ListStacks`, `ListStackResources` | Stack name, status, and logical-to-physical resource ids |
+| CloudFormation | `ListStacks`, `ListStackResources` | Stack name, status, logical-to-physical resource ids, and `ParentId`/`RootId` (the nested-stack roll-up, T3) |
 | Tagging / myApplications | `tag:GetResources` (ARN and tags; untagged resources are not returned), `servicecatalog:ListApplications`, `servicecatalog:GetApplication` | `awsApplication` tag values and application names |
 | Resource Explorer | `ListResources`, `Search` | Completeness counts only |
 

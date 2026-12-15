@@ -260,11 +260,11 @@ def test_route53_record_sets_call_is_rejected_by_the_allow_list_hook() -> None:
 def test_stack_resources_map_physical_ids_and_never_describe_stacks() -> None:
     out = only(cfn_rig())
     assert out.stack_of == {
-        "orders-assets": "orders-api",
+        (US, "orders-assets"): "orders-api",
         f"arn:aws:elasticloadbalancing:{US}:{ACCOUNT}:loadbalancer/app/orders/50dc6c495c0c9188": (
             "orders-api"
         ),
-        "orders-db": "orders-api-DbStack-ABC123",
+        (US, "orders-db"): "orders-api-DbStack-ABC123",
     }
     assert out.calls["cloudformation:ListStacks"] == "ok"
     assert out.calls["cloudformation:ListStackResources"] == "ok"
@@ -359,7 +359,7 @@ def test_stack_resource_reads_are_bounded_per_region(monkeypatch: pytest.MonkeyP
     stacks = [n for n in out.nodes if n.kind == "cfn_stack"]
     assert len(stacks) == 2
     assert out.calls["cloudformation:ListStackResources"] == "error"
-    assert "orders-db" not in out.stack_of
+    assert (US, "orders-db") not in out.stack_of
 
 
 def test_list_stacks_denied_marks_resources_not_called() -> None:
@@ -557,3 +557,59 @@ def test_a_denied_service_does_not_stop_the_others() -> None:
 def test_every_kind_the_collector_makes_is_a_known_kind() -> None:
     out = only(cfn_rig())
     assert {n.kind for n in out.nodes} == {"cfn_stack"}
+
+
+def test_ecs_cluster_is_not_a_covered_type() -> None:
+    # Clusters are read as parents but not drawn, so the cross-check reports them.
+    assert "ecs:cluster" not in account.COVERED_RESOURCE_TYPES
+
+
+def test_same_named_resources_in_two_regions_do_not_collide_in_stack_of() -> None:
+    rig = Rig((US, EU))
+    rig.regional("cloudformation", "cloudformation_by_region")
+    for region in (US, EU):
+        name = f"cloudformation:{region}"
+        stacks = load("cloudformation_list_stacks")["StackSummaries"][:1]
+        rig.add(name, "list_stacks", {"StackSummaries": stacks}, StackStatusFilter=ACTIVE)
+        rig.add(
+            name,
+            "list_stack_resources",
+            load("cloudformation_list_stack_resources"),
+            StackName=STACK_ARN,
+        )
+    out = only(rig)
+    assert (US, "orders-assets") in out.stack_of
+    assert (EU, "orders-assets") in out.stack_of
+
+
+def test_items_missing_their_key_are_skipped_and_counted_as_errors() -> None:
+    buckets = {"Buckets": [{"BucketRegion": US}, load("s3_list_buckets")["Buckets"][0]]}
+    rig = Rig()
+    rig.global_client("s3")
+    rig.add("s3", "list_buckets", buckets, MaxBuckets=10000)
+    rig.add("s3", "get_bucket_tagging", load("s3_get_bucket_tagging"), Bucket="orders-assets")
+    out = only(rig)
+    assert [n.native_id for n in out.nodes] == ["orders-assets"]
+    assert out.calls["s3:ListAllMyBuckets"] == "error"
+
+    rig = Rig()
+    rig.regional("tagging", "tagging_by_region")
+    items = load("tagging_get_resources")["ResourceTagMappingList"]
+    bad = {"Tags": [{"Key": "a", "Value": "b"}]}
+    rig.add(
+        f"tagging:{US}",
+        "get_resources",
+        {"ResourceTagMappingList": [bad, items[0]]},
+        ResourcesPerPage=100,
+    )
+    out = only(rig)
+    assert list(out.tags_by_arn) == ["arn:aws:s3:::orders-assets"]
+    assert out.calls["tag:GetResources"] == "error"
+
+    rig = Rig()
+    rig.regional("appregistry", "appregistry_by_region")
+    listed = {"applications": [{"id": APP_ID, "name": "no-arn"}]}
+    rig.add(f"appregistry:{US}", "list_applications", listed, maxResults=100)
+    out = only(rig)
+    assert out.nodes == []
+    assert out.calls["servicecatalog:ListApplications"] == "error"
