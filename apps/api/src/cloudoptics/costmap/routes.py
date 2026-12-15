@@ -1,0 +1,339 @@
+"""The application map's routes: turn it on, refresh it, and say what we couldn't see.
+
+ADR-023 sections 9 and 11. Every route goes through ``require_role`` (path workspace checked
+against the membership, 404 otherwise; a connect-invite session is not a bearer token, so it is
+refused before this module runs). A connection is read under the workspace's row-level security,
+so another workspace's connection is a 404 here too.
+
+Coverage answers carry counts and fixed wording only: AWS error text, account ids, ARNs and
+node attributes never reach a response (S13).
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from collections import Counter
+from datetime import datetime
+from typing import Any, Literal
+
+from fastapi import APIRouter, HTTPException, Request, status
+from sqlalchemy import text
+
+from cloudoptics.audit import log as audit
+from cloudoptics.connectors import aws
+from cloudoptics.connectors.service import ConnectionNotFoundError, get_connection
+from cloudoptics.costmap.collectors.account import EXPLORER, OTHER_REGION_BUCKETS
+from cloudoptics.costmap.jobs import discover_after_commit
+from cloudoptics.identity.deps import AdminAccess, MemberAccess, Session, ViewerAccess
+from cloudoptics.inventory.scanner import USABLE
+from cloudoptics.platform.api import ApiModel, user_actor
+from cloudoptics.platform.settings import get_settings
+
+router = APIRouter(prefix="/v1/tenants/{tenant_id}", tags=["map"])
+
+MAPPED = text(
+    "SELECT id FROM cloud_connection WHERE tenant_id = :t AND provider = 'aws' "
+    "AND status = ANY(:ok) AND map_access = 'on' ORDER BY created_at, id"
+)
+AWS_CONNECTIONS = text(
+    "SELECT id, map_access, map_checked_at FROM cloud_connection "
+    "WHERE tenant_id = :t AND provider = 'aws' ORDER BY created_at, id"
+)
+# The newest good snapshot of each connection, else its newest finished one (a failed run
+# leaves the earlier map readable, S16). Running snapshots are not shown.
+LATEST = text(
+    "SELECT DISTINCT ON (connection_id) connection_id, id, status, started_at, finished_at, "
+    "regions, node_count, coverage FROM map_snapshot "
+    "WHERE tenant_id = :t AND connection_id = ANY(:c) AND status <> 'running' "
+    "ORDER BY connection_id, (status IN ('succeeded', 'partial')) DESC, started_at DESC, id DESC"
+)
+KIND_COUNTS = text(
+    "SELECT snapshot_id, kind, count(*) AS n FROM map_node "
+    "WHERE tenant_id = :t AND snapshot_id = ANY(:s) GROUP BY snapshot_id, kind"
+)
+
+SERVICE_NAMES = {
+    "ec2": "EC2",
+    "elasticloadbalancing": "Load balancers",
+    "ecs": "ECS",
+    "eks": "EKS",
+    "lambda": "Lambda",
+    "rds": "RDS",
+    "elasticache": "ElastiCache",
+    "dynamodb": "DynamoDB",
+    "sqs": "SQS",
+    "sns": "SNS",
+    "apigateway": "API Gateway",
+    "cloudfront": "CloudFront",
+    "s3": "S3",
+    "route53": "Route 53",
+    "cloudformation": "CloudFormation",
+    "tag": "Tags",
+    "servicecatalog": "AppRegistry",
+}
+TYPE_NAMES = {
+    "states:stateMachine": "Step Functions state machines",
+    "lambda:function": "Lambda functions",
+    "cloudfront:distribution": "CloudFront distributions",
+    "kinesis:stream": "Kinesis streams",
+    "secretsmanager:secret": "Secrets Manager secrets",
+    "kms:key": "KMS keys",
+    "iam:role": "IAM roles",
+    "logs:log-group": "CloudWatch log groups",
+    "events:rule": "EventBridge rules",
+    "ecr:repository": "ECR repositories",
+}
+SAFE_SERVICE = re.compile(r"^[a-z0-9-]{1,40}$")
+# Counts for resource types the map does not draw: only the fixed names above get their own
+# line; any other type is counted under one generic line, whatever AWS called it (S13).
+OTHER_TYPES = "Other resource types"
+
+# What no connection can show, with how to see more (ADR-023 section 11).
+FIXED_LINES: tuple[tuple[str, str], ...] = (
+    ("Lambda VPC placement", "Not read, because these settings can hold secrets."),
+    (
+        "CloudFront origins and API Gateway integrations",
+        "Not read, because these settings can hold secrets.",
+    ),
+    ("SNS subscribers", "Not offered, because subscribers can be personal data."),
+    (
+        "Actual traffic between resources",
+        "Needs VPC Flow Logs, which Cloudoptics does not ask for yet.",
+    ),
+)
+
+
+class MapUpdate(ApiModel):
+    update_url: str
+    parameter: Literal["EnableApplicationMap"] = "EnableApplicationMap"
+    value: Literal["true"] = "true"
+
+
+class MapRefresh(ApiModel):
+    queued: int
+
+
+class CouldntSee(ApiModel):
+    item: str
+    detail: str
+
+
+class LatestSnapshot(ApiModel):
+    snapshot_id: uuid.UUID
+    status: Literal["succeeded", "partial", "failed"]
+    started_at: datetime
+    finished_at: datetime | None
+    regions: list[str]
+    node_count: int
+    counts_by_kind: dict[str, int]
+    couldnt_see: list[CouldntSee]
+
+
+class ConnectionCoverage(ApiModel):
+    connection_id: uuid.UUID
+    map_access: Literal["off", "requested", "on", "lost"]
+    map_checked_at: datetime | None
+    latest: LatestSnapshot | None
+
+
+def _plural(count: int, one: str, many: str) -> str:
+    return f"{count} {one if count == 1 else many}"
+
+
+def _service(action: str) -> str | None:
+    prefix = action.split(":", 1)[0]
+    return prefix if SAFE_SERVICE.match(prefix) else None
+
+
+def _label(service: str) -> str:
+    return SERVICE_NAMES.get(service, service)
+
+
+def _call_lines(calls: dict[str, Any]) -> list[CouldntSee]:
+    """Denied calls by service, then calls that did not finish, then the explorer cross-check.
+
+    Only the service (our own action's prefix) and the verdict are used, never AWS's message.
+    """
+    denied: set[str] = set()
+    unchecked: set[str] = set()
+    explorer_off = False
+    for action, regions in sorted(calls.items()):
+        service = _service(action)
+        verdicts = set(regions.values()) if isinstance(regions, dict) else set()
+        if service is None:
+            continue
+        if action == EXPLORER:
+            explorer_off = "not_available" in verdicts
+        if "denied" in verdicts:
+            denied.add(service)
+        elif verdicts & {"throttled", "error", "not_called"}:
+            unchecked.add(service)
+    lines = [
+        CouldntSee(
+            item=f"{_label(s)} (denied)",
+            detail="AWS refused these reads. Turn on the map role, then refresh.",
+        )
+        for s in sorted(denied)
+    ]
+    lines += [
+        CouldntSee(
+            item=f"{_label(s)} (couldn't check)",
+            detail="We could not finish these reads this time. Refresh to try again.",
+        )
+        for s in sorted(unchecked - denied)
+    ]
+    if explorer_off:
+        lines.append(
+            CouldntSee(
+                item="Resources we don't draw",
+                detail=(
+                    "We could not count them: AWS Resource Explorer is not set up in this account."
+                ),
+            )
+        )
+    return lines
+
+
+def _account_lines(accounts: dict[str, Any]) -> list[CouldntSee]:
+    verdicts = Counter(v for v in accounts.values() if isinstance(v, str))
+    lines = []
+    if verdicts["no_map_role"]:
+        n = verdicts["no_map_role"]
+        lines.append(
+            CouldntSee(
+                item="Accounts without the map role",
+                detail=f"{_plural(n, 'account has', 'accounts have')} no map role yet. "
+                "Update the Cloudoptics stack in each one.",
+            )
+        )
+    if verdicts["error"]:
+        n = verdicts["error"]
+        lines.append(
+            CouldntSee(
+                item="Accounts we couldn't reach",
+                detail=f"{_plural(n, 'account', 'accounts')} did not answer this time. "
+                "Refresh to try again.",
+            )
+        )
+    return lines
+
+
+def _uncovered_lines(uncovered: dict[str, Any]) -> list[CouldntSee]:
+    counts = {k: v for k, v in uncovered.items() if isinstance(v, int) and v > 0}
+    lines: list[CouldntSee] = []
+    other = 0
+    for kind, n in sorted(counts.items()):
+        if kind == OTHER_REGION_BUCKETS:
+            lines.append(
+                CouldntSee(
+                    item="S3 buckets in other Regions",
+                    detail=f"{n} S3 buckets in Regions we did not scan.",
+                )
+            )
+        elif kind in TYPE_NAMES:
+            name = TYPE_NAMES[kind]
+            lines.append(CouldntSee(item=name, detail=f"{n} {name} we don't draw yet"))
+        else:
+            other += n
+    if other:
+        lines.append(
+            CouldntSee(item=OTHER_TYPES, detail=f"{other} other resources we don't draw yet")
+        )
+    return lines
+
+
+def couldnt_see(coverage: dict[str, Any]) -> list[CouldntSee]:
+    """The ADR section 11 lines for one snapshot, from verdict codes and counts only."""
+    calls = coverage.get("calls")
+    accounts = coverage.get("accounts")
+    uncovered = coverage.get("uncovered")
+    return [
+        *_call_lines(calls if isinstance(calls, dict) else {}),
+        *_account_lines(accounts if isinstance(accounts, dict) else {}),
+        *_uncovered_lines(uncovered if isinstance(uncovered, dict) else {}),
+        *(CouldntSee(item=item, detail=detail) for item, detail in FIXED_LINES),
+    ]
+
+
+@router.post("/connections/{connection_id}/map/enable", response_model=MapUpdate)
+async def enable_map(
+    connection_id: uuid.UUID, request: Request, access: AdminAccess, session: Session
+) -> MapUpdate:
+    """Where to set ``EnableApplicationMap`` on the customer's stack. The stack's callback and
+    the role check turn the map on; nothing here changes ``map_access``."""
+    try:
+        row = await get_connection(session, connection_id)
+    except ConnectionNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Connection not found") from exc
+    if row.provider != "aws" or row.tenant_id != access.tenant_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Connection not found")
+    await audit.record(
+        session,
+        tenant_id=access.tenant_id,
+        actor=user_actor(request, access.user.id),
+        action="connection.map_requested",
+        target_type="cloud_connection",
+        target_id=str(connection_id),
+        after={"parameter": "EnableApplicationMap", "value": "true"},
+    )
+    url = aws.stack_update_url(get_settings().cfn_access_template_url, row.stack_name)
+    return MapUpdate(update_url=url)
+
+
+@router.post("/map/refresh", response_model=MapRefresh)
+async def refresh_map(request: Request, access: MemberAccess, session: Session) -> MapRefresh:
+    """Discover every AWS connection with the map on, once this request has committed.
+
+    ``discover_after_commit`` runs the discovery inline or queues it (``start_discover``), and
+    the queue's per-connection lock keeps a second refresh from adding a second job. A
+    connection with the map off is skipped.
+    """
+    rows = (await session.execute(MAPPED, {"t": access.tenant_id, "ok": list(USABLE)})).all()
+    for row in rows:
+        discover_after_commit(session, access.tenant_id, row.id)
+    await audit.record(
+        session,
+        tenant_id=access.tenant_id,
+        actor=user_actor(request, access.user.id),
+        action="map.refresh_requested",
+        target_type="tenant",
+        target_id=str(access.tenant_id),
+        after={"connections": len(rows)},
+    )
+    return MapRefresh(queued=len(rows))
+
+
+@router.get("/map/coverage", response_model=list[ConnectionCoverage])
+async def map_coverage(access: ViewerAccess, session: Session) -> list[ConnectionCoverage]:
+    """Per AWS connection: the map's state and what its newest snapshot could not see."""
+    t = access.tenant_id
+    connections = (await session.execute(AWS_CONNECTIONS, {"t": t})).all()
+    ids = [c.id for c in connections]
+    latest = {r.connection_id: r for r in (await session.execute(LATEST, {"t": t, "c": ids})).all()}
+    counts: dict[uuid.UUID, dict[str, int]] = {}
+    snapshot_ids = [r.id for r in latest.values()]
+    for r in (await session.execute(KIND_COUNTS, {"t": t, "s": snapshot_ids})).all():
+        counts.setdefault(r.snapshot_id, {})[r.kind] = r.n
+    return [
+        ConnectionCoverage(
+            connection_id=c.id,
+            map_access=c.map_access,
+            map_checked_at=c.map_checked_at,
+            latest=_latest(latest[c.id], counts) if c.id in latest else None,
+        )
+        for c in connections
+    ]
+
+
+def _latest(row: Any, counts: dict[uuid.UUID, dict[str, int]]) -> LatestSnapshot:
+    return LatestSnapshot(
+        snapshot_id=row.id,
+        status=row.status,
+        started_at=row.started_at,
+        finished_at=row.finished_at,
+        regions=list(row.regions),
+        node_count=row.node_count,
+        counts_by_kind=dict(sorted(counts.get(row.id, {}).items())),
+        couldnt_see=couldnt_see(row.coverage if isinstance(row.coverage, dict) else {}),
+    )

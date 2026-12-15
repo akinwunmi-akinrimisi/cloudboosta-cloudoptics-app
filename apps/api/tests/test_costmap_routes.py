@@ -156,8 +156,9 @@ async def two_connections(client: AsyncClient, login, owner_sql) -> tuple[Any, .
     return tenant, on, off, headers
 
 
+@pytest.mark.usefixtures("discover_name")
 async def test_refresh_defers_for_map_on_connections(
-    client: AsyncClient, login, owner_sql, discover_name, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient, login, owner_sql, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(get_settings(), "jobs_mode", "queue")
     tenant, on, off, headers = await two_connections(client, login, owner_sql)
@@ -173,8 +174,9 @@ async def test_refresh_defers_for_map_on_connections(
     owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'connection_id' = %s", str(on))
 
 
+@pytest.mark.usefixtures("discover_name")
 async def test_duplicate_refresh_queues_one_job(
-    client: AsyncClient, login, owner_sql, discover_name, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient, login, owner_sql, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(get_settings(), "jobs_mode", "queue")
     tenant, on, _, headers = await two_connections(client, login, owner_sql)
@@ -186,8 +188,9 @@ async def test_duplicate_refresh_queues_one_job(
     owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'connection_id' = %s", str(on))
 
 
+@pytest.mark.usefixtures("world")
 async def test_refresh_discovers_inline_after_the_request_commits(
-    client: AsyncClient, login, owner_sql, world, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient, login, owner_sql, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(get_settings(), "jobs_mode", "inline")
     tenant, on, _, headers = await two_connections(client, login, owner_sql)
@@ -198,11 +201,12 @@ async def test_refresh_discovers_inline_after_the_request_commits(
     assert owner_sql(JOBS, str(on)) == [(0,)]
 
 
+@pytest.mark.usefixtures("discover_name")
 async def test_refresh_roles_and_other_workspaces(
-    client: AsyncClient, login, owner_sql, discover_name, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient, login, owner_sql, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(get_settings(), "jobs_mode", "queue")
-    tenant, on, _, headers = await two_connections(client, login, owner_sql)
+    tenant, on, *_ = await two_connections(client, login, owner_sql)
     viewer = await as_role(client, login, owner_sql, str(tenant), "viewer")
     assert (await client.post(refresh_path(tenant), headers=viewer)).status_code == 403
     member = await as_role(client, login, owner_sql, str(tenant), "member")
@@ -274,7 +278,7 @@ async def test_coverage_lists_couldnt_see_lines(client: AsyncClient, login, owne
     assert "CloudFront origins and API Gateway integrations" in lines
     assert "SNS subscribers" in lines and "Not offered" in lines["SNS subscribers"]
     assert "VPC Flow Logs" in lines["Actual traffic between resources"]
-    assert "Resource Explorer" in " ".join(lines)
+    assert "Resource Explorer" in lines["Resources we don't draw"]
 
 
 async def test_coverage_leaks_nothing_from_aws_or_nodes(
@@ -312,7 +316,7 @@ async def test_coverage_viewer_allowed(client: AsyncClient, login, owner_sql) ->
 
 
 async def test_coverage_is_per_workspace(client: AsyncClient, login, owner_sql) -> None:
-    tenant_a, connection_a, headers_a, _ = await covered(client, login, owner_sql)
+    tenant_a, connection_a, *_ = await covered(client, login, owner_sql)
     tenant_b, connection_b, headers_b = await connected(client, login, owner_sql)
     seen = (await client.get(coverage_path(tenant_b), headers=headers_b)).json()
     assert [e["connectionId"] for e in seen] == [connection_b]
@@ -324,18 +328,16 @@ async def test_coverage_is_per_workspace(client: AsyncClient, login, owner_sql) 
 # --- invite sessions ---------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("gcp")
 async def test_routes_not_reachable_with_invite_session(
-    client: AsyncClient,
-    login,
-    owner_sql,
-    outbox,
-    gcp,  # noqa: F811
+    client: AsyncClient, login, owner_sql, request: pytest.FixtureRequest
 ) -> None:
     tenant, connection, owner = await connected(client, login, owner_sql)
+    box = request.getfixturevalue("outbox")
     to = admin_email()
     assert (await send(client, tenant, owner, to, "gcp")).status_code == 201
-    link = link_token(outbox, to)
-    session, _ = await opened(client, outbox, to)
+    link = link_token(box, to)
+    session, _ = await opened(client, box, to)
     raw = session["Authorization"].split(" ", 1)[1]
     attempts = [session, {"Authorization": f"Bearer {raw}"}, {"Authorization": f"Bearer {link}"}]
     calls = [
