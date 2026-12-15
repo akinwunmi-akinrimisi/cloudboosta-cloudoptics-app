@@ -92,7 +92,7 @@ export default defineConfig({
           : `pnpm --filter @cloudoptics/web build && pnpm --filter @cloudoptics/web preview --host 127.0.0.1 --port ${WEB_PORT} --strictPort`,
       cwd: '../..',
       url: `${WEB_URL}${APP_BASE}`,
-      env: { VITE_API_URL: API_URL, VITE_BASE: APP_BASE },
+      env: { VITE_API_URL: API_URL, VITE_BASE: APP_BASE, VITE_OPEN_PROVIDERS: 'gcp,azure,digitalocean' },
       reuseExistingServer: !CI,
       timeout: 240_000,
     },

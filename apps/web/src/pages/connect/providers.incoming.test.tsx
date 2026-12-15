@@ -8,6 +8,7 @@ import { DemoApi } from '../../api/demo'
 import { ApiProvider } from '../../app/context'
 import { createAppRouter } from '../../app/router'
 import { isIncoming } from '../../lib/providers'
+import { incomingFrom } from '../../lib/providers'
 import { CONNECT_PROVIDERS } from './providers'
 
 async function reachConnectStep() {
@@ -54,5 +55,15 @@ describe('Which cloud?: incoming clouds', () => {
     expect(screen.getByRole('link', { name: /Open AWS and connect/ })).toBeTruthy()
     const aws = within(group).getByRole('radio', { name: /^AWS/ }).closest('label')!
     expect(within(aws as HTMLElement).queryByText('Incoming feature')).toBeNull()
+  })
+})
+
+describe('VITE_OPEN_PROVIDERS', () => {
+  it('opens only the listed clouds and ignores unknown ids', () => {
+    expect(incomingFrom(undefined)).toEqual(['gcp', 'azure', 'digitalocean'])
+    expect(incomingFrom('')).toEqual(['gcp', 'azure', 'digitalocean'])
+    expect(incomingFrom('gcp')).toEqual(['azure', 'digitalocean'])
+    expect(incomingFrom('bogus, azure ')).toEqual(['gcp', 'digitalocean'])
+    expect(incomingFrom('gcp,azure,digitalocean')).toEqual([])
   })
 })

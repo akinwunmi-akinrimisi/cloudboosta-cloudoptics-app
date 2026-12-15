@@ -57,6 +57,8 @@ jobs:
         env:
           VITE_API_URL: http://127.0.0.1:8000
           VITE_BASE: /app/
+          # E2E-only build: opens the clouds that are "Incoming feature" in every deployed build.
+          VITE_OPEN_PROVIDERS: gcp,azure,digitalocean
       - name: Playwright
         # Starts the test-only API (apps/e2e/server/serve.py) and `vite preview` itself.
         # Any axe violation fails (FE-12); the Overview LCP budget (4 s, Fast 3G, CPU 4x) is
