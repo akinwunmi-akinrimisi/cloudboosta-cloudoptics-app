@@ -230,11 +230,30 @@ describe('Applications: discovery status', () => {
     expect(within(unseen).getByText('Lambda VPC placement')).toBeTruthy()
   })
 
-  it('says the last check failed when there is no earlier map', async () => {
-    const failed = { status: 'failed' as const, startedAt: ISO, finishedAt: ISO }
-    const { api } = await workspace('admin', (id) => [entry(id, { mapAccess: 'on', lastRun: failed })])
+  it('says the last check failed, with no counts, when there is no earlier map', async () => {
+    // The server's real shape: `latest` is the failed snapshot itself and `lastRun` the same run.
+    const failed = { ...LATEST, status: 'failed' as const, nodeCount: 0, countsByKind: {}, couldntSee: [] }
+    const run = { status: 'failed' as const, startedAt: failed.startedAt, finishedAt: failed.finishedAt }
+    const { api } = await workspace('admin', (id) => [entry(id, { mapAccess: 'on', latest: failed, lastRun: run })])
     open(api)
     expect(await screen.findByText(/The last check failed/)).toBeTruthy()
+    expect(screen.queryByText('Last discovery')).toBeNull()
+    expect(screen.queryByText('Found')).toBeNull()
+    expect(screen.queryByRole('list', { name: 'Resources found, by kind' })).toBeNull()
+  })
+
+  it('says Lambda functions are only counted, never read', async () => {
+    const { api } = await workspace('admin', (id) => [entry(id)])
+    open(api)
+    expect(await screen.findByText(/Lambda functions are only counted/)).toBeTruthy()
+    expect(screen.queryByText(/queues, functions and buckets/)).toBeNull()
+  })
+
+  it('says no discovery has finished when none ever ran', async () => {
+    const { api } = await workspace('admin', (id) => [entry(id, { mapAccess: 'on' })])
+    open(api)
+    expect(await screen.findByText(/No discovery has finished yet/)).toBeTruthy()
+    expect(screen.queryByText(/The last check failed/)).toBeNull()
   })
 
   it('refresh calls the API and announces it as queued, not started', async () => {

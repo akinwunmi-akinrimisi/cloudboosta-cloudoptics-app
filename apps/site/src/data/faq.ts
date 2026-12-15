@@ -16,7 +16,7 @@ export const FAQ: Record<string, FaqItem> = {
     id: 'can-it-change-anything',
     q: 'Can Cloudoptics change anything in my account?',
     a: [
-      `No. The two roles every connection has, ${billingRole.roleName} and ${resourceRole.roleName}, allow only read actions (Get, Describe, List and View). So does the optional third role, ${mapRole.roleName}, which exists only if you turn on the application map. Our build checks the template for this and fails if a write action appears.`,
+      `No. The two roles every connection has, ${billingRole.roleName} and ${resourceRole.roleName}, allow only read actions (Get, Describe, List and View). So does the optional third role, ${mapRole.roleName}, which exists only if you turn on the application map. That role also makes two read-only calls that are not named that way: a Search in AWS Resource Explorer, and a read (GET) of the lists of your API Gateway APIs. Our build checks the template for this and fails if a write action appears.`,
       'The stack also has a setup step that creates the bill-export bucket and rolls out member-account access. It runs in your account while CloudFormation creates, updates or deletes the stack, and Cloudoptics cannot assume its role.',
     ],
   },

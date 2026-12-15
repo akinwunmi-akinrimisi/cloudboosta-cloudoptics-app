@@ -14,7 +14,7 @@ import { useWorkspace } from './Workspace'
 // hidden by role here; the server decides, and a refusal is shown in plain words.
 
 const READS = [
-  'The names, settings and tags of your servers, databases, load balancers, queues, functions and buckets.',
+  'The names, tags and basic settings of your servers, databases, load balancers, queues and buckets. Lambda functions are only counted.',
   'How they link to each other, such as which load balancer sends traffic to which server.',
   'Which Regions you use.',
 ]
@@ -95,7 +95,6 @@ export function Applications() {
     for (const c of coverage.data ?? []) {
       const before = seen.current.get(c.connectionId)
       if (before === 'requested' && c.mapAccess === 'on') setMessage('We checked the role: the application map is on.')
-      if (before === 'requested' && c.mapAccess === 'lost') setMessage('We checked the role and could not reach it.')
       seen.current.set(c.connectionId, c.mapAccess)
     }
   }, [coverage.data])
@@ -225,7 +224,6 @@ function MapCard({
       )}
       {updateUrl && <UpdateSteps url={updateUrl} />}
       {c.latest && <Discovery latest={c.latest} lastRun={c.lastRun} />}
-      {!c.latest && c.mapAccess === 'on' && <FailedLast lastRun={c.lastRun} line={null} />}
       {!c.latest && c.mapAccess === 'on' && (
         <p className="mt-4 text-sm text-secondary">No discovery has finished yet. Use Refresh to queue one.</p>
       )}
@@ -299,6 +297,15 @@ function FailedLast({ lastRun, line }: { lastRun: MapCoverage['lastRun']; line: 
 }
 
 function Discovery({ latest, lastRun }: { latest: NonNullable<MapCoverage['latest']>; lastRun: MapCoverage['lastRun'] }) {
+  // No earlier good map: the newest run failed, so there is nothing to show as a result.
+  if (latest.status === 'failed') {
+    return (
+      <FailedLast
+        lastRun={null}
+        line="The last check failed, so there is no map to show yet. Use Refresh to try again."
+      />
+    )
+  }
   const warning = latest.couldntSee.find((l) => l.item === LAST_CHECK_ITEM)?.detail ?? null
   const failedNewer = lastRun?.status === 'failed' && Date.parse(lastRun.startedAt) > Date.parse(latest.startedAt)
   const list = latest.couldntSee.filter((l) => l.item !== LAST_CHECK_ITEM)

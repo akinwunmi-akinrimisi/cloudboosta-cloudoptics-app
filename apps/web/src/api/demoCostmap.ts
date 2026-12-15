@@ -30,16 +30,17 @@ export function demoCoverage(c: Connection, now = Date.now()): MapCoverage {
       startedAt: started,
       finishedAt: finished,
       regions: ['us-east-1', 'eu-west-1'],
-      nodeCount: 41,
+      nodeCount: 29,
       countsByKind: {
         ec2_instance: 14,
         rds_instance: 3,
-        lambda_function: 12,
-        load_balancer: 2,
+        alb: 1,
+        nlb: 1,
         s3_bucket: 6,
         sqs_queue: 4,
       },
       couldntSee: [
+        { item: 'Lambda functions', detail: '12 Lambda functions we don\'t draw yet' },
         { item: 'Lambda VPC placement', detail: 'Not read, because these settings can hold secrets.' },
         {
           item: 'CloudFront origins and API Gateway integrations',
