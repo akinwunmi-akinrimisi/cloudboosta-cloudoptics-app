@@ -1,0 +1,29 @@
+{
+  "nodegroup": {
+    "nodegroupName": "workers",
+    "clusterName": "prod",
+    "nodegroupArn": "arn:aws:eks:us-east-1:111122223333:nodegroup/prod/workers/abc12345",
+    "version": "1.31",
+    "status": "ACTIVE",
+    "capacityType": "ON_DEMAND",
+    "amiType": "AL2023_x86_64_STANDARD",
+    "scalingConfig": {
+      "minSize": 1,
+      "maxSize": 4,
+      "desiredSize": 2
+    },
+    "instanceTypes": [
+      "m5.large"
+    ],
+    "subnets": [
+      "subnet-0bbb2222EXAMPLE"
+    ],
+    "remoteAccess": {
+      "ec2SshKey": "my_keypair"
+    },
+    "nodeRole": "arn:aws:iam::111122223333:role/eks-node",
+    "tags": {
+      "env": "prod"
+    }
+  }
+}

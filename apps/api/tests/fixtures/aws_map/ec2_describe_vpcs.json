@@ -1,0 +1,28 @@
+{
+  "Vpcs": [
+    {
+      "VpcId": "vpc-0ee975135dEXAMPLE",
+      "OwnerId": "111122223333",
+      "State": "available",
+      "CidrBlock": "10.0.0.0/16",
+      "CidrBlockAssociationSet": [
+        {
+          "CidrBlock": "10.0.0.0/16",
+          "AssociationId": "vpc-cidr-assoc-067c3a0a1fEXAMPLE",
+          "CidrBlockState": {
+            "State": "associated"
+          }
+        }
+      ],
+      "DhcpOptionsId": "dopt-f30d649a",
+      "InstanceTenancy": "default",
+      "IsDefault": false,
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "MyVPC"
+        }
+      ]
+    }
+  ]
+}

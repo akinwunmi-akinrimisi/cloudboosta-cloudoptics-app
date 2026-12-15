@@ -1,0 +1,49 @@
+{
+  "services": [
+    {
+      "serviceArn": "arn:aws:ecs:us-east-1:111122223333:service/default/sample-webapp",
+      "serviceName": "sample-webapp",
+      "clusterArn": "arn:aws:ecs:us-east-1:111122223333:cluster/default",
+      "loadBalancers": [
+        {
+          "targetGroupArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/my-targets/73e2d6bc24d8a067",
+          "containerName": "web",
+          "containerPort": 80
+        }
+      ],
+      "serviceRegistries": [],
+      "status": "ACTIVE",
+      "desiredCount": 2,
+      "runningCount": 2,
+      "pendingCount": 0,
+      "launchType": "FARGATE",
+      "platformVersion": "LATEST",
+      "taskDefinition": "arn:aws:ecs:us-east-1:111122223333:task-definition/sample-webapp:3",
+      "deploymentConfiguration": {
+        "maximumPercent": 200,
+        "minimumHealthyPercent": 100
+      },
+      "deployments": [],
+      "networkConfiguration": {
+        "awsvpcConfiguration": {
+          "subnets": [
+            "subnet-0bbb2222EXAMPLE"
+          ],
+          "securityGroups": [
+            "sg-e4076980"
+          ],
+          "assignPublicIp": "DISABLED"
+        }
+      },
+      "events": [],
+      "schedulingStrategy": "REPLICA",
+      "tags": [
+        {
+          "key": "project",
+          "value": "shop"
+        }
+      ]
+    }
+  ],
+  "failures": []
+}

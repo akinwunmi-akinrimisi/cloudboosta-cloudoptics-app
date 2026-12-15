@@ -1,0 +1,68 @@
+{
+  "Reservations": [
+    {
+      "ReservationId": "r-1234567890abcdef0",
+      "OwnerId": "111122223333",
+      "Groups": [],
+      "Instances": [
+        {
+          "InstanceId": "i-1234567890abcdef0",
+          "ImageId": "ami-bff32ccc",
+          "InstanceType": "t2.micro",
+          "KeyName": "my_keypair",
+          "State": {
+            "Code": 16,
+            "Name": "running"
+          },
+          "PrivateDnsName": "ip-10-0-1-146.ec2.internal",
+          "PublicDnsName": "ec2-54-194-252-215.compute-1.amazonaws.com",
+          "PrivateIpAddress": "10.0.1.146",
+          "PublicIpAddress": "54.194.252.215",
+          "Placement": {
+            "AvailabilityZone": "us-east-1a",
+            "GroupName": "",
+            "Tenancy": "default"
+          },
+          "SubnetId": "subnet-0aaa1111EXAMPLE",
+          "VpcId": "vpc-0ee975135dEXAMPLE",
+          "Architecture": "x86_64",
+          "RootDeviceType": "ebs",
+          "RootDeviceName": "/dev/xvda",
+          "SecurityGroups": [
+            {
+              "GroupId": "sg-e4076980",
+              "GroupName": "SecurityGroup1"
+            }
+          ],
+          "IamInstanceProfile": {
+            "Arn": "arn:aws:iam::111122223333:instance-profile/AdminRole",
+            "Id": "ABCAJEDNCAA64SSD123AB"
+          },
+          "BlockDeviceMappings": [
+            {
+              "DeviceName": "/dev/xvda",
+              "Ebs": {
+                "VolumeId": "vol-1234567890abcdef0",
+                "Status": "attached",
+                "DeleteOnTermination": true
+              }
+            }
+          ],
+          "Tags": [
+            {
+              "Key": "Name",
+              "Value": "web-1"
+            },
+            {
+              "Key": "aws:autoscaling:groupName",
+              "Value": "web-asg"
+            }
+          ],
+          "Hypervisor": "xen",
+          "VirtualizationType": "hvm",
+          "EbsOptimized": false
+        }
+      ]
+    }
+  ]
+}

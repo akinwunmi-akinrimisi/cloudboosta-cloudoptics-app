@@ -1,0 +1,19 @@
+{
+  "SecurityGroups": [
+    {
+      "GroupId": "sg-e4076980",
+      "GroupName": "SecurityGroup1",
+      "Description": "web tier",
+      "OwnerId": "111122223333",
+      "VpcId": "vpc-0ee975135dEXAMPLE",
+      "IpPermissions": [],
+      "IpPermissionsEgress": [],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "web"
+        }
+      ]
+    }
+  ]
+}

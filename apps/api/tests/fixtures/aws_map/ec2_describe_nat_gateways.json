@@ -1,0 +1,25 @@
+{
+  "NatGateways": [
+    {
+      "NatGatewayId": "nat-05a4fd8a2a3e2574d",
+      "SubnetId": "subnet-0aaa1111EXAMPLE",
+      "VpcId": "vpc-0ee975135dEXAMPLE",
+      "State": "available",
+      "ConnectivityType": "public",
+      "NatGatewayAddresses": [
+        {
+          "AllocationId": "eipalloc-8f409cb1",
+          "NetworkInterfaceId": "eni-1c8fa2fc",
+          "PrivateIp": "10.0.1.174",
+          "PublicIp": "203.0.113.5"
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "MyNatGateway"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,233 @@
+"""What a collector returns, and the one way collectors call AWS (ADR-023 sections 1 and 3).
+
+Collectors take ready boto3 clients (built per Region from the tenant's own assumed session) and
+return ``Collected``: node records plus a coverage verdict for every call they made. Nothing here
+touches a database, creates a client, sleeps or retries: retries are the SDK's (``CLIENT_CONFIG``).
+A failed call is recorded, never raised, so one denied permission cannot sink a whole snapshot.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from botocore.exceptions import BotoCoreError, ClientError
+
+log = logging.getLogger(__name__)
+
+Coverage = Literal["ok", "denied", "throttled", "error", "not_called", "not_available"]
+
+# Stop following tokens after this many pages in one call, so a service that never ends cannot
+# hold a job (S7: bounded work per run).
+MAX_PAGES = 500
+
+# ADR-023 section 3 node kinds, the group kinds, and the raw kinds stage 2 reads.
+KINDS: frozenset[str] = frozenset(
+    {
+        "ec2_instance",
+        "ebs_volume",
+        "alb",
+        "nlb",
+        "target_group",
+        "nat_gateway",
+        "igw",
+        "vpce_gateway",
+        "vpce_interface",
+        "rds_instance",
+        "rds_cluster",
+        "elasticache",
+        "lambda",
+        "ecs_service",
+        "eks_cluster",
+        "eks_nodegroup",
+        "apigw_rest",
+        "apigw_http",
+        "cloudfront",
+        "s3_bucket",
+        "dynamodb_table",
+        "sqs_queue",
+        "sns_topic",
+        "route53_zone",
+        "other",
+        "vpc",
+        "az",
+        "subnet",
+        "route_table",
+        "security_group",
+        "eni",
+        "eigw",
+        "vpc_peering",
+        "tgw_attachment",
+        "listener",
+        "listener_rule",
+        "event_source_mapping",
+        "db_subnet_group",
+        "cache_subnet_group",
+        "cfn_stack",
+        "aws_application",
+        "elastic_ip",
+    }
+)
+
+DENIED_CODES = frozenset(
+    {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation", "UnauthorizedException"}
+)
+THROTTLED_CODES = frozenset(
+    {"Throttling", "ThrottlingException", "RequestLimitExceeded", "TooManyRequestsException"}
+)
+# A Region the account has not enabled, or an API the Region does not offer.
+NOT_AVAILABLE_CODES = frozenset(
+    {
+        "OptInRequired",
+        "UnrecognizedClientException",
+        "AuthFailure",
+        "InvalidAction",
+        "UnsupportedOperation",
+    }
+)
+
+_RANK: dict[str, int] = {
+    "ok": 0,
+    "not_called": 1,
+    "not_available": 2,
+    "throttled": 3,
+    "error": 4,
+    "denied": 5,
+}
+
+
+@dataclass(frozen=True)
+class MapNodeRecord:
+    node_id: str
+    kind: str
+    native_id: str
+    account_id: str
+    region: str | None = None
+    arn: str | None = None
+    az: str | None = None
+    vpc_id: str | None = None
+    subnet_id: str | None = None
+    name: str | None = None
+    tags: dict[str, str] = field(default_factory=dict)
+    cfn_stack: str | None = None
+    attrs: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.kind not in KINDS:
+            raise ValueError(f"unknown node kind: {self.kind}")
+
+
+@dataclass
+class Collected:
+    nodes: list[MapNodeRecord] = field(default_factory=list)
+    # "ec2:DescribeVpcs" -> Coverage, one Region per Collected
+    calls: dict[str, Coverage] = field(default_factory=dict)
+
+    def record(self, action: str, coverage: Coverage) -> None:
+        """Keep the worst verdict seen for an action (a call made once per parent can differ)."""
+        previous = self.calls.get(action)
+        if previous is None or _RANK[coverage] > _RANK[previous]:
+            self.calls[action] = coverage
+
+    def extend(self, other: Collected) -> None:
+        self.nodes.extend(other.nodes)
+        for action, coverage in other.calls.items():
+            self.record(action, coverage)
+
+
+def node_id(account_id: str, region: str | None, native_id: str) -> str:
+    return f"{account_id}:{region or 'global'}:{native_id}"
+
+
+def keep(item: dict[str, Any], fields: Iterable[str]) -> dict[str, Any]:
+    """Copy only the named fields, leaving out any that are absent or None."""
+    return {f: item[f] for f in fields if item.get(f) is not None}
+
+
+def coverage_for(code: str) -> Coverage:
+    if code in DENIED_CODES:
+        return "denied"
+    if code in THROTTLED_CODES:
+        return "throttled"
+    if code in NOT_AVAILABLE_CODES:
+        return "not_available"
+    return "error"
+
+
+def _failure(exc: Exception) -> tuple[Coverage, str]:
+    if isinstance(exc, ClientError):
+        code = str(exc.response.get("Error", {}).get("Code", "ClientError"))
+        return coverage_for(code), code
+    return "error", type(exc).__name__
+
+
+def _log_failure(action: str, coverage: Coverage, code: str) -> None:
+    # Action, verdict and error code only: never a body, tag, ARN or address (S13).
+    log.warning("costmap call %s: %s (%s)", action, coverage, code)
+
+
+def paged(
+    collected: Collected,
+    action: str,
+    fn: Callable[..., dict[str, Any]],
+    key: str,
+    token_in: str,
+    token_out: str,
+    **kw: Any,
+) -> list[dict[str, Any]]:
+    """Call ``fn`` until its ``token_out`` is empty, returning every item under ``key``.
+
+    An empty ``token_in`` means the call is not paginated. Stops with ``error`` when the service
+    repeats a token or after MAX_PAGES pages. Never raises ClientError or BotoCoreError: the
+    verdict goes into ``collected.calls`` and whatever was read is returned.
+    """
+    items: list[dict[str, Any]] = []
+    token: str | None = None
+    seen: str | None = None
+    pages = 0
+    try:
+        while True:
+            args = dict(kw)
+            if token:
+                args[token_in] = token
+            response = fn(**args)
+            items.extend(response.get(key) or [])
+            pages += 1
+            token = response.get(token_out) if token_in else None
+            if not token:
+                break
+            if token == seen or pages >= MAX_PAGES:
+                collected.record(action, "error")
+                _log_failure(action, "error", "PaginationLimit")
+                return items
+            seen = token
+    except (ClientError, BotoCoreError) as exc:
+        coverage, code = _failure(exc)
+        collected.record(action, coverage)
+        _log_failure(action, coverage, code)
+        return items
+    collected.record(action, "ok")
+    return items
+
+
+def single(
+    collected: Collected, action: str, fn: Callable[..., dict[str, Any]], **kw: Any
+) -> dict[str, Any] | None:
+    """One unpaginated call returning a whole response (None when it failed)."""
+    try:
+        response = fn(**kw)
+    except (ClientError, BotoCoreError) as exc:
+        coverage, code = _failure(exc)
+        collected.record(action, coverage)
+        _log_failure(action, coverage, code)
+        return None
+    collected.record(action, "ok")
+    return response
+
+
+def tags_of(
+    pairs: Iterable[dict[str, Any]] | None, key: str = "Key", value: str = "Value"
+) -> dict[str, str]:
+    return {p[key]: p.get(value, "") for p in pairs or [] if key in p}

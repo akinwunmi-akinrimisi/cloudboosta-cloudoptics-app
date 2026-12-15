@@ -1,0 +1,72 @@
+{
+  "RouteTables": [
+    {
+      "RouteTableId": "rtb-1122334455667788a",
+      "VpcId": "vpc-0ee975135dEXAMPLE",
+      "OwnerId": "111122223333",
+      "Routes": [
+        {
+          "DestinationCidrBlock": "10.0.0.0/16",
+          "GatewayId": "local",
+          "State": "active",
+          "Origin": "CreateRouteTable"
+        },
+        {
+          "DestinationCidrBlock": "0.0.0.0/0",
+          "GatewayId": "igw-012345678901abcdef",
+          "State": "active",
+          "Origin": "CreateRoute"
+        }
+      ],
+      "Associations": [
+        {
+          "RouteTableAssociationId": "rtbassoc-04ca27a6914a0b4fc",
+          "RouteTableId": "rtb-1122334455667788a",
+          "Main": true,
+          "AssociationState": {
+            "State": "associated"
+          }
+        }
+      ],
+      "PropagatingVgws": [],
+      "Tags": []
+    },
+    {
+      "RouteTableId": "rtb-0private00000001",
+      "VpcId": "vpc-0ee975135dEXAMPLE",
+      "OwnerId": "111122223333",
+      "Routes": [
+        {
+          "DestinationCidrBlock": "10.0.0.0/16",
+          "GatewayId": "local",
+          "State": "active",
+          "Origin": "CreateRouteTable"
+        },
+        {
+          "DestinationCidrBlock": "0.0.0.0/0",
+          "NatGatewayId": "nat-05a4fd8a2a3e2574d",
+          "State": "active",
+          "Origin": "CreateRoute"
+        }
+      ],
+      "Associations": [
+        {
+          "RouteTableAssociationId": "rtbassoc-0private000001",
+          "RouteTableId": "rtb-0private00000001",
+          "SubnetId": "subnet-0bbb2222EXAMPLE",
+          "Main": false,
+          "AssociationState": {
+            "State": "associated"
+          }
+        }
+      ],
+      "PropagatingVgws": [],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "private-rt"
+        }
+      ]
+    }
+  ]
+}

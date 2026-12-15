@@ -1,0 +1,29 @@
+{
+  "cluster": {
+    "name": "prod",
+    "arn": "arn:aws:eks:us-east-1:111122223333:cluster/prod",
+    "version": "1.31",
+    "endpoint": "https://EXAMPLE0123.gr7.us-east-1.eks.amazonaws.com",
+    "roleArn": "arn:aws:iam::111122223333:role/eks-cluster",
+    "resourcesVpcConfig": {
+      "subnetIds": [
+        "subnet-0aaa1111EXAMPLE",
+        "subnet-0bbb2222EXAMPLE"
+      ],
+      "securityGroupIds": [
+        "sg-e4076980"
+      ],
+      "clusterSecurityGroupId": "sg-0cluster00000001",
+      "vpcId": "vpc-0ee975135dEXAMPLE",
+      "endpointPublicAccess": true,
+      "endpointPrivateAccess": false
+    },
+    "status": "ACTIVE",
+    "certificateAuthority": {
+      "data": "LS0tLS1CRUdJTi1FWEFNUExF"
+    },
+    "tags": {
+      "env": "prod"
+    }
+  }
+}
