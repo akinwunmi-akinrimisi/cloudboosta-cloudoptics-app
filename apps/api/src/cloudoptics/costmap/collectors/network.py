@@ -22,7 +22,7 @@ from cloudoptics.costmap.model import (
 # Largest documented MaxResults per call (EC2 API Reference and botocore models, read 15 Dec 2026).
 # Using it keeps EC2 on the larger token bucket. DescribeInstances and DescribeVolumes document no
 # range; 1000 and 500 are inside the range their sibling calls document, and are confirmed in
-# real-account test T2. Never combined with explicit ids (EC2 rejects that); we pass no ids.
+# real-account test T10. Never combined with explicit ids (EC2 rejects that); we pass no ids.
 MAX_RESULTS: dict[str, int] = {
     "DescribeVpcs": 1000,
     "DescribeSubnets": 1000,

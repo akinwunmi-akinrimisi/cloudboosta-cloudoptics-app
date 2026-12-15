@@ -778,12 +778,13 @@ Built from `map_snapshot.coverage` and the cost join, on every map and report:
   | T7 | Price List filter values for NAT and gp2/gp3 |
   | T8 | Resource Explorer `ListResources` with no customer index or view |
   | T9 | Data transfer resource ids, present or blank |
+  | T10 | EC2 MaxResults 1000 for DescribeInstances and 500 for DescribeVolumes accepted (no InvalidParameterValue) |
 
 ## 13. Stages (PR-sized)
 
 | Stage | Scope | Acceptance criteria |
 |---|---|---|
-| **S1 Role and discovery** | Template 2.1.0 (`EnableApplicationMap`, `MapRole`, StackSet parameter), callback and Check access, opt-in screen, collectors, `map_snapshot`/`map_node` raw storage, coverage, daily job | **AC1:** role off by default; policy matches §2; CI guards pass; deny list in place; billing-only connections unaffected. **AC8:** collector allow-list test; no write calls. T1, T2, T8 done. |
+| **S1 Role and discovery** | Template 2.1.0 (`EnableApplicationMap`, `MapRole`, StackSet parameter), callback and Check access, opt-in screen, collectors, `map_snapshot`/`map_node` raw storage, coverage, daily job | **AC1:** role off by default; policy matches §2; CI guards pass; deny list in place; billing-only connections unaffected. **AC8:** collector allow-list test; no write calls. T1, T2, T8, T10 done. |
 | **S2 Graph and grouping** | Edges with provenance, subnet types, group signals 1–5, shared detection, confirm/edit/reject, four questions, AI naming (optional, validator) | **AC2:** groups from awsApplication, stacks, tags and network; customer confirms every group; `confirmed_without_edit` recorded. **AC3:** four questions stored and editable. T3 done. |
 | **S3 Cost join** | `map_cost`, allocation rules, reconciliation, applications list with cost in the viewer's currency | **AC4** (cost part): cost per application in the viewer's currency; reconciliation within 1%; costed-not-discovered listed. T4, T9 done. |
 | **S4 Diagram** | Icons bundled, ELK worker, SVG renderer, cost overlay, PNG/SVG/draw.io export, "What we couldn't see" panel, accessible table | **AC4** (diagram): AWS group conventions, costs on the diagram, PNG and draw.io export open correctly in diagrams.net. **AC7:** couldn't-see on every map. Exit gate of 5a measured from here. |
