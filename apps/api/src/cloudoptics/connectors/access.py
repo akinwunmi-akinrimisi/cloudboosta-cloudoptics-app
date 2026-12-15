@@ -156,8 +156,18 @@ def _summary(row: Any) -> IntentSummary:
     )
 
 
+class IntentCreate(ApiModel):
+    """The optional body of a new link. No body is the same as ``enableMap: false``."""
+
+    # ADR-023: tick "Application map (optional)" and the link sets EnableApplicationMap.
+    enable_map: bool = False
+
+
 @intents_router.post("", response_model=IntentSetup, status_code=status.HTTP_201_CREATED)
-async def create_intent(access: AdminAccess, session: Session) -> IntentSetup:
+async def create_intent(
+    access: AdminAccess, session: Session, body: IntentCreate | None = None
+) -> IntentSetup:
+    enable_map = body.enable_map if body is not None else False
     settings = get_settings()
     external_id = aws.new_external_id()
     intent_id = uuid7()
@@ -182,7 +192,11 @@ async def create_intent(access: AdminAccess, session: Session) -> IntentSetup:
             id=intent_id, status="waiting", connection_id=None, error=None, expires_at=expires_at
         ),
         quick_create_url=access_link(
-            settings, external_id=external_id, connection_ref=ref, tenant_id=access.tenant_id
+            settings,
+            external_id=external_id,
+            connection_ref=ref,
+            tenant_id=access.tenant_id,
+            enable_map=enable_map,
         ),
         template_url=settings.cfn_access_template_url,
         template_download_url=f"{settings.cfn_template_download_base}/cloudoptics-access.yaml",

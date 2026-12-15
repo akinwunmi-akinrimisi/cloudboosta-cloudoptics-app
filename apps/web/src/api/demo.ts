@@ -1,7 +1,9 @@
 import type { CurrencyMode } from '../lib/currency'
 import { read, write } from '../lib/storage'
+import type { MapCoverage, MapRefresh, MapUpdate } from './costmap'
+import { DEMO_MAP_UPDATE, demoCoverage } from './demoCostmap'
 import type { Provider } from '../lib/providers'
-import { connectionKind, connectionLabel } from '../lib/providers'
+import { connectionKind, connectionLabel, providerOf } from '../lib/providers'
 import type {
   AccountList,
   AzureConnection,
@@ -1043,6 +1045,8 @@ export class DemoApi implements Api {
       createdAt: now,
       stackName: 'cloudoptics-access',
       stackVersion: '2.1.0',
+      // The sample shows the application map switched on, with a finished discovery.
+      mapAccess: 'on',
     }
     this.state = {
       ...empty(),
@@ -1454,6 +1458,33 @@ export class DemoApi implements Api {
     return structuredClone(this.state.connections[tenantId] ?? [])
   }
 
+  async mapCoverage(tenantId: string): Promise<MapCoverage[]> {
+    await this.tick()
+    this.tenant(tenantId)
+    return (this.state.connections[tenantId] ?? [])
+      .filter((c) => providerOf(c.provider) === 'aws' && c.status !== 'disconnected')
+      .map((c) => demoCoverage(c))
+  }
+
+  async enableMap(tenantId: string, connectionId: string): Promise<MapUpdate> {
+    await this.tick()
+    this.tenant(tenantId)
+    const conn = (this.state.connections[tenantId] ?? []).find((c) => c.id === connectionId)
+    if (!conn || providerOf(conn.provider) !== 'aws') throw new ApiError(404, 'Connection not found')
+    // The real map turns on only when the stack and the role check say so; the demo has no AWS.
+    if ((conn.mapAccess ?? 'off') === 'off' || conn.mapAccess === 'lost') {
+      conn.mapAccess = 'requested'
+      this.save()
+    }
+    return { ...DEMO_MAP_UPDATE }
+  }
+
+  async refreshMap(tenantId: string): Promise<MapRefresh> {
+    await this.tick()
+    this.tenant(tenantId)
+    return { queued: (this.state.connections[tenantId] ?? []).filter((c) => c.mapAccess === 'on').length }
+  }
+
   async createConnection(tenantId: string, body: ConnectionCreate): Promise<ConnectionSetup> {
     await this.tick()
     this.tenant(tenantId)
@@ -1517,7 +1548,7 @@ export class DemoApi implements Api {
     return this.setup(conn)
   }
 
-  async createIntent(tenantId: string): Promise<IntentSetup> {
+  async createIntent(tenantId: string, _options?: { enableMap: true }): Promise<IntentSetup> {
     await this.tick()
     this.tenant(tenantId)
     const id = randomId()

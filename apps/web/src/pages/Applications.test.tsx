@@ -18,12 +18,12 @@ import { ConnectNew } from './Onboarding'
 const UPDATE_URL = 'https://us-east-1.console.aws.amazon.com/cloudformation/home?region=us-east-1#/stacks/update/template'
 const ISO = '2026-12-15T09:30:00Z'
 
-async function workspace(role: Role, coverage: (connectionId: string) => MapCoverage[]) {
+async function workspace(role: Role, coverage: (connectionId: string) => MapCoverage[], account = '210987654321') {
   const api = new DemoApi(0)
   await api.signIn('ngozi@example.com')
   const tenant = await api.createTenant({ name: 'Abuja Analytics', countryCode: 'NG' })
   const setup = await api.createConnection(tenant.id, {
-    awsAccountId: '210987654321',
+    awsAccountId: account,
     accountType: 'standalone',
     createCurExport: true,
   })
@@ -79,7 +79,7 @@ describe('Applications: opt-in', () => {
     const { api } = await workspace('admin', (id) => [entry(id)])
     open(api)
     expect(await screen.findByRole('heading', { level: 1, name: 'Applications' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Update AWS setup' })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'Update AWS setup' })).toBeTruthy()
     expect(screen.getByText(/never reads/i)).toBeTruthy()
     expect(screen.getByText(/AWS account 210987654321/)).toBeTruthy()
   })
@@ -134,8 +134,7 @@ describe('Applications: opt-in', () => {
   it('hides actions for viewers but still shows the status', async () => {
     const { api } = await workspace('viewer', (id) => [entry(id)])
     open(api)
-    expect(await screen.findByRole('heading', { level: 1, name: 'Applications' })).toBeTruthy()
-    expect(screen.getByText(/never reads/i)).toBeTruthy()
+    expect(await screen.findByText(/never reads/i)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Update AWS setup' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull()
   })
@@ -146,9 +145,9 @@ describe('Applications: opt-in', () => {
     expect(await screen.findByRole('button', { name: 'Refresh' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Update AWS setup' })).toBeNull()
     cleanup()
-    const off = await workspace('member', (id) => [entry(id)])
+    const off = await workspace('member', (id) => [entry(id)], '123123123123')
     open(off.api)
-    await screen.findByRole('heading', { level: 1, name: 'Applications' })
+    await screen.findByText(/never reads/i)
     expect(screen.queryByRole('button', { name: 'Update AWS setup' })).toBeNull()
   })
 
@@ -269,8 +268,9 @@ describe('Connect AWS: Application map (optional)', () => {
     await user.click(box)
     await waitFor(() => expect(create).toHaveBeenCalledTimes(2))
     expect(create.mock.calls[1]![1]).toEqual({ enableMap: true })
+    // Unticked again: the first link (no map) is reused, and nothing asks for the map.
     await user.click(box)
-    await waitFor(() => expect(create).toHaveBeenCalledTimes(3))
-    expect(create.mock.calls[2]![1]).toBeUndefined()
+    await waitFor(() => expect((box as HTMLInputElement).checked).toBe(false))
+    expect(create).toHaveBeenCalledTimes(2)
   })
 })

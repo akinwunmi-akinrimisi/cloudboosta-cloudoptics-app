@@ -1,6 +1,7 @@
 import { readAttribution } from '../lib/attribution'
 import type { CurrencyMode } from '../lib/currency'
 import { read, write } from '../lib/storage'
+import type { MapCoverage, MapRefresh, MapUpdate } from './costmap'
 import type {
   AccountList,
   AlertSettings,
@@ -334,8 +335,25 @@ export class HttpApi implements Api {
     return this.request('POST', `/v1/tenants/${tenantId}/connections`, body)
   }
 
-  createIntent(tenantId: string): Promise<IntentSetup> {
-    return this.request('POST', `/v1/tenants/${tenantId}/connections/intents`)
+  createIntent(tenantId: string, options?: { enableMap: true }): Promise<IntentSetup> {
+    // No body unless the map is wanted: the default link is the one it always was.
+    return this.request(
+      'POST',
+      `/v1/tenants/${tenantId}/connections/intents`,
+      options?.enableMap ? { enableMap: true } : undefined,
+    )
+  }
+
+  mapCoverage(tenantId: string): Promise<MapCoverage[]> {
+    return this.request('GET', `/v1/tenants/${tenantId}/map/coverage`)
+  }
+
+  enableMap(tenantId: string, connectionId: string): Promise<MapUpdate> {
+    return this.request('POST', `/v1/tenants/${tenantId}/connections/${connectionId}/map/enable`)
+  }
+
+  refreshMap(tenantId: string): Promise<MapRefresh> {
+    return this.request('POST', `/v1/tenants/${tenantId}/map/refresh`)
   }
 
   getIntent(tenantId: string, intentId: string): Promise<ConnectionIntent> {

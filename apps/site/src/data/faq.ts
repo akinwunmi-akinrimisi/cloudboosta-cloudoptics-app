@@ -1,7 +1,7 @@
 // The FAQ shared by the landing page, /how-it-works and /security (docs/14 §5.3). Answers are
 // plain text so the FAQPage JSON-LD says exactly what the page shows. Times, names and limits
 // come from the claims file and the generated permission data, never typed here twice.
-import { billingRole, claims, facts, resourceRole, sessionHours } from '../config'
+import { billingRole, claims, facts, mapRole, resourceRole, sessionHours } from '../config'
 
 export interface FaqItem {
   id: string
@@ -16,7 +16,7 @@ export const FAQ: Record<string, FaqItem> = {
     id: 'can-it-change-anything',
     q: 'Can Cloudoptics change anything in my account?',
     a: [
-      `No. The two roles Cloudoptics uses, ${billingRole.roleName} and ${resourceRole.roleName}, allow only read actions (Get, Describe, List and View). Our build checks the template for this and fails if a write action appears.`,
+      `No. The two roles every connection has, ${billingRole.roleName} and ${resourceRole.roleName}, allow only read actions (Get, Describe, List and View). So does the optional third role, ${mapRole.roleName}, which exists only if you turn on the application map. Our build checks the template for this and fails if a write action appears.`,
       'The stack also has a setup step that creates the bill-export bucket and rolls out member-account access. It runs in your account while CloudFormation creates, updates or deletes the stack, and Cloudoptics cannot assume its role.',
     ],
   },
