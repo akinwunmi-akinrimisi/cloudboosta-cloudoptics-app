@@ -26,3 +26,4 @@ Format: context, decision, consequences, alternatives. Source of truth for the d
 | [ADR-020](020-azure-provider-and-certificate-credential.md) | Azure provider: multi-tenant Entra app with a rotated certificate credential, ownership tag, FOCUS export ingestion | Decided 20 Nov 2026 |
 | [ADR-021](021-digitalocean-provider.md) | DigitalOcean provider: a customer-made read-only token, stored encrypted; invoices and month to date into the shared cost tables | Decided 20 Nov 2026 |
 | [ADR-022](022-connect-invites-for-the-cloud-admin.md) | "Send this to my cloud admin": connect invites with a token-only guest session, role pre-checks | Decided 20 Nov 2026 |
+| [ADR-023](023-aws-application-cost-map.md) | Application cost map on AWS: opt-in map role, provenance graph, confirmed groups, AWS-icon diagrams, move catalogue, reproducible architecture report | Proposed 15 Dec 2026 |
