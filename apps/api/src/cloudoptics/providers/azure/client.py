@@ -40,6 +40,10 @@ API = {
     "resource_graph": "2024-04-01",  # Microsoft.ResourceGraph resources
     "advisor": "2026-10-01",  # Microsoft.Advisor recommendations
     "metrics": "2023-10-01",  # Microsoft.Insights metrics
+    # "Connect Azure" (signin.py): what the customer's own sign-in creates.
+    "authorization": "2022-04-01",  # Microsoft.Authorization roleAssignments
+    "resources": "2021-04-01",  # resource groups, provider registration, tags at scope
+    "billing_roles": "2024-04-01",  # Microsoft.Billing billingRoleAssignments
 }
 BLOB_API_VERSION = "2023-11-03"  # x-ms-version for List Blobs / Get Blob
 #: 429 / 503: wait as Azure says (Retry-After, or Cost Management's QPU header), then retry.
@@ -80,6 +84,11 @@ def set_transport(
     certificate from settings."""
     global _transport, _tokens, _source_override
     _transport, _tokens, _source_override = transport, None, source
+
+
+def assertion_source() -> AssertionSource | None:
+    """The app's credential (the certificate from settings, or the test override)."""
+    return _assertion_source()
 
 
 def _assertion_source() -> AssertionSource | None:
@@ -184,6 +193,27 @@ class AzureApi:
             path
             if path.startswith("https://") or path.startswith("http://")
             else (f"{self._arm}{path}")
+        )
+
+    async def call(
+        self,
+        method: str,
+        path: str,
+        *,
+        api_version: str | None,
+        body: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        """One Resource Manager request; the response as it is (no raise). ``api_version``
+        None: ``path`` is a link Azure gave (``Location``), which carries its own."""
+        extra = {"headers": headers} if headers else {}
+        return await self._send(
+            method,
+            self._url(path),
+            ARM_RESOURCE,
+            params={"api-version": api_version} if api_version else None,
+            json=body,
+            **extra,
         )
 
     async def arm(

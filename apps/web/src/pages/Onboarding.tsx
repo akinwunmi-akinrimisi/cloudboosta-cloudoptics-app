@@ -36,6 +36,8 @@ import { PermissionPanel, SiteLinks } from '../components/permissions'
 import { Alert, Button, Field, Logo, StatusPill, cx } from '../components/ui'
 import { PROVIDER_LABEL, connectionLabel, providerOf } from '../lib/providers'
 import { DEMO_URL, HOW_IT_WORKS_STACK, absoluteSiteUrl } from '../lib/site'
+import type { AzureSignInReturn } from './connect/AzureSignIn'
+import { AZURE_SIGN_IN_KEY, AzureSignInFlow } from './connect/AzureSignIn'
 import { DigitalOceanConnect, SIGN_IN_KEY } from './connect/DigitalOceanConnect'
 import { GcpConnect } from './connect/GcpConnect'
 import { CONNECT_PROVIDERS, DEFAULT_CONNECT } from './connect/providers'
@@ -835,26 +837,35 @@ function FinishSignIn({
 }
 
 /** ``connectionId`` opens the AWS step for an existing connection (move or set up again);
- * ``checkId`` opens Check access for a connection; ``signIn`` finishes "Connect DigitalOcean". */
+ * ``checkId`` opens Check access for a connection; ``signIn`` finishes "Connect DigitalOcean";
+ * ``azureSignIn`` continues "Connect Azure" after Microsoft's sign-in. */
 export function Onboarding({
   startAt = 0,
   connectionId,
   checkId,
   signIn,
+  azureSignIn,
 }: {
   startAt?: number
   connectionId?: string
   checkId?: string
   signIn?: SignInReturn
+  azureSignIn?: AzureSignInReturn
 }) {
   const api = useApi()
   const qc = useQueryClient()
   const { data: me } = useMe()
   const [currentTenant] = useCurrentTenantId(me)
-  const resuming = Boolean(connectionId || checkId || signIn)
-  const [step, setStep] = useState(checkId ? 2 : connectionId || signIn ? 1 : startAt)
+  const resuming = Boolean(connectionId || checkId || signIn || azureSignIn)
+  const [step, setStep] = useState(checkId ? 2 : connectionId || signIn || azureSignIn ? 1 : startAt)
   const [tenantId, setTenantId] = useState<string | null>(() =>
-    signIn ? (sessionStorage.getItem(SIGN_IN_KEY) ?? currentTenant) : startAt > 0 || resuming ? currentTenant : null,
+    signIn
+      ? (sessionStorage.getItem(SIGN_IN_KEY) ?? currentTenant)
+      : azureSignIn
+        ? (sessionStorage.getItem(AZURE_SIGN_IN_KEY) ?? currentTenant)
+        : startAt > 0 || resuming
+          ? currentTenant
+          : null,
   )
   const [checking, setChecking] = useState<string | null>(checkId ?? null)
   const [error, setError] = useState<string | null>(null)
@@ -867,7 +878,7 @@ export function Onboarding({
   // Fixed on arrival, so creating the first workspace does not flip the heading.
   const [another] = useState(() => !!me?.memberships.length)
   // The cloud being connected: picked on the connect step, or the existing connection's.
-  const [picked, setPicked] = useState<Provider>(signIn || checkId ? 'digitalocean' : 'aws')
+  const [picked, setPicked] = useState<Provider>(azureSignIn ? 'azure' : signIn || checkId ? 'digitalocean' : 'aws')
   const existing = useQuery({
     queryKey: ['connections', tid],
     queryFn: () => api.listConnections(tid as string),
@@ -976,7 +987,10 @@ export function Onboarding({
         )}
 
         {step === 1 && tid && signIn && <FinishSignIn tenantId={tid} back={signIn} onConnected={connected} />}
-        {step === 1 && tid && !connectionId && !signIn && (
+        {step === 1 && tid && azureSignIn && (
+          <AzureSignInFlow tenantId={tid} back={azureSignIn} onConnected={connected} />
+        )}
+        {step === 1 && tid && !connectionId && !signIn && !azureSignIn && (
           <ConnectStep tenantId={tid} onConnected={connected} providerId={picked} onProvider={setPicked} />
         )}
         {step === 1 && tid && connectionId && (

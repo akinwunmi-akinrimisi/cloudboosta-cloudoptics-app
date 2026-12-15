@@ -1,6 +1,14 @@
 // Canned Azure setup and access check for the demo (DemoApi). Nothing here talks to Azure.
 
-import type { AzureConnection, AzureConnectionCreate, AzureConnectionSetup, PermissionCheck } from './types'
+import type {
+  AzureConnection,
+  AzureConnectionCreate,
+  AzureConnectionSetup,
+  AzurePlanStep,
+  AzureSignInPick,
+  AzureSignInPlan,
+  PermissionCheck,
+} from './types'
 
 const DEMO_CLIENT_ID = '00000000-0000-4000-8000-00000000c0de'
 
@@ -90,3 +98,65 @@ export const DEMO_AZURE_CHECKS: PermissionCheck[] = [
     hint: 'We will check again automatically.',
   },
 ]
+
+/** The demo's plan for "Connect Azure": the same steps, names and order as the API's. */
+export function demoAzurePlan(
+  pick: AzureSignInPick,
+  deployUrl: string,
+): AzureSignInPlan {
+  const sub = pick.subscriptionId
+  const billing = pick.scopeType === 'billing_account' && pick.billingAccountId ? pick.billingAccountId : null
+  const scope = billing ? `/providers/Microsoft.Billing/billingAccounts/${billing}` : `/subscriptions/${sub}`
+  const storageAccount = `co${sub.replace(/-/g, '').slice(0, 22)}`
+  const rg = `/subscriptions/${sub}/resourceGroups/cloudoptics`
+  const storage = `${rg}/providers/Microsoft.Storage/storageAccounts/${storageAccount}`
+  const container = `${storage}/blobServices/default/containers/cloudoptics`
+  const exportId = `${scope}/providers/Microsoft.CostManagement/exports/cloudoptics-focus`
+  const steps: AzurePlanStep[] = billing
+    ? [{ id: 'role_billing', label: 'Billing account reader role for Cloudoptics', target: scope }]
+    : [
+        { id: 'role_reader', label: 'Reader role for Cloudoptics', target: scope },
+        { id: 'role_cost_reader', label: 'Cost Management Reader role for Cloudoptics', target: scope },
+      ]
+  steps.push(
+    {
+      id: 'provider',
+      label: 'Allow Cost Management exports',
+      target: `/subscriptions/${sub}/providers/Microsoft.CostManagementExports`,
+    },
+    { id: 'resource_group', label: 'Resource group cloudoptics', target: rg },
+    { id: 'storage', label: `Storage account ${storageAccount} (HTTPS only, no public access)`, target: storage },
+    { id: 'container', label: 'Private container cloudoptics', target: container },
+  )
+  if (billing) steps.push({ id: 'role_reader', label: 'Reader role for Cloudoptics', target: storage })
+  steps.push(
+    { id: 'role_blob_reader', label: 'Storage Blob Data Reader role for Cloudoptics', target: container },
+    { id: 'tag', label: 'Tag cloudoptics-verify on the storage account', target: storage },
+    { id: 'export', label: 'Daily FOCUS cost export cloudoptics-focus', target: exportId },
+    { id: 'run', label: 'Run the export once now', target: exportId },
+  )
+  return {
+    scope,
+    scopeType: billing ? 'billing_account' : 'subscription',
+    subscriptionId: sub,
+    billingAccountId: billing,
+    location: 'westeurope',
+    principalId: '00000000-0000-4000-8000-0000000000aa',
+    resourceGroup: 'cloudoptics',
+    storageAccount,
+    container: 'cloudoptics',
+    exportName: 'cloudoptics-focus',
+    steps,
+    needs:
+      'Sign in as an Owner of the subscription, or a Contributor who is also User Access Administrator or Role Based Access Control Administrator.',
+    deployUrl,
+  }
+}
+
+export const DEMO_AZURE_SCOPES = {
+  subscriptions: [
+    { id: '3f1c2d3e-4b5a-4c6d-8e7f-901a2b3c4d5e', name: 'Production', state: 'Enabled' },
+    { id: '6a7b8c9d-0e1f-4a2b-8c3d-4e5f6a7b8c9d', name: 'Staging', state: 'Enabled' },
+  ],
+  billingAccounts: [{ id: '7898901', name: 'Demo Enterprise Agreement', agreement: 'EnterpriseAgreement', supported: true }],
+}

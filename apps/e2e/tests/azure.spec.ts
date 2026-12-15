@@ -26,9 +26,10 @@ test('a new admin connects an Azure subscription and sees its costs', async ({ p
     await expect(page.getByRole('heading', { name: 'Connect your AWS account' })).toBeVisible()
   })
 
-  await test.step('choose Azure and say where the export is', async () => {
+  await test.step('choose Azure, then set it up yourself, and say where the export is', async () => {
     await page.getByRole('radio', { name: 'Azure' }).check()
-    await expect(page.getByRole('heading', { name: 'Connect your Azure subscription' })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'Connect Azure' })).toBeVisible()
+    await page.getByText('Set it up yourself').click()
     await page.getByLabel('Directory (tenant) ID').fill(customer.directoryId)
     await page.getByLabel('Subscription ID').fill(customer.subscriptionId)
     await page.getByLabel('Storage account name').fill(customer.storageAccount)
@@ -76,5 +77,55 @@ test('a new admin connects an Azure subscription and sees its costs', async ({ p
     )
     await expect(steps.getByText(/cloudoptics-verify=co-[0-9a-f]+/).first()).toBeVisible()
     await expect(page).toHaveURL(/\/settings\/connections/)
+  })
+})
+
+// Connect Azure by signing in (ADR-020): Microsoft's sign-in page is the API's test-only
+// /__e2e/azure/authorize (the user is an Owner and approves). Cloudoptics then creates the
+// roles, storage, container, tag and FOCUS export with that sign-in; the fake's export run
+// delivers two months of costs.
+test('a new admin connects Azure by signing in and sees its costs', async ({ page, request }) => {
+  const { subscriptionId } = (await (await request.post(`${API_URL}/__e2e/azure/signin-subscription`)).json()) as {
+    subscriptionId: string
+  }
+
+  await test.step('sign in and create a workspace', async () => {
+    await page.goto(appPath('/sign-in'))
+    await page.getByLabel('Work email').fill(uniqueEmail('azure-signin'))
+    await page.getByRole('button', { name: 'Continue' }).click()
+    await page.getByLabel('Company or team name').fill('Kigali Signed In')
+    await page.getByRole('button', { name: 'Create workspace' }).click()
+    await expect(page.getByRole('heading', { name: 'Connect your AWS account' })).toBeVisible()
+  })
+
+  await test.step('Connect Azure, sign in at Microsoft, pick the subscription', async () => {
+    await page.getByRole('radio', { name: 'Azure' }).check()
+    await expect(page.getByRole('heading', { level: 1, name: 'Connect Azure' })).toBeVisible()
+    await page.getByRole('button', { name: 'Connect Azure' }).click()
+    await expect(page.getByRole('heading', { name: 'What to connect' })).toBeVisible({ timeout: 30_000 })
+    await expect(page).toHaveURL(/\/connect\/azure\/callback\?/)
+    await page.getByLabel('Subscription').selectOption(subscriptionId)
+    await page.getByRole('button', { name: 'Continue' }).click()
+  })
+
+  await test.step('the plan says exactly what will be made; Create makes it', async () => {
+    await expect(page.getByRole('heading', { name: "We'll create" })).toBeVisible()
+    const plan = page.getByRole('list', { name: 'What Create makes' })
+    await expect(plan.getByText('Reader role for Cloudoptics', { exact: true })).toBeVisible()
+    await expect(plan.getByText('Daily FOCUS cost export cloudoptics-focus')).toBeVisible()
+    await page.getByRole('button', { name: 'Create', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'Created' })).toBeVisible({ timeout: 60_000 })
+    await expect(page.getByRole('list', { name: 'What Cloudoptics did' }).getByText('Done')).toHaveCount(10)
+  })
+
+  await test.step('Check access, then the costs are on the Overview', async () => {
+    await page.getByRole('button', { name: 'Check access' }).click()
+    await expect(page.getByRole('heading', { name: 'Connected' })).toBeVisible({ timeout: 60_000 })
+    await page.getByRole('button', { name: 'Go to my workspace' }).click()
+    await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
+    const tile = page.getByText('Month-to-date spend', { exact: true }).locator('xpath=following-sibling::p[1]')
+    await expect(tile).toHaveText(/^\$[\d,]+\.\d{2}/)
+    const amount = Number((await tile.innerText()).split(' · ')[0].replace(/[$,]/g, ''))
+    expect(amount).toBeGreaterThan(0)
   })
 })

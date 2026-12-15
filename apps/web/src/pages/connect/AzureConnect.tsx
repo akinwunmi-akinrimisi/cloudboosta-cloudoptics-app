@@ -9,6 +9,7 @@ import { useApi } from '../../app/context'
 import { Checks, Chips, Disclosure, Flow, NewTab, Next, Todo, TodoItem } from '../../components/onboarding'
 import { Alert, Button, Field, StatusPill, cx } from '../../components/ui'
 import { accountLabel } from '../../lib/providers'
+import { AzureSignInSteps, SIGN_IN_FLOW, useAzureSignIn } from './AzureSignIn'
 
 export interface WizardProps {
   tenantId: string
@@ -151,7 +152,16 @@ const SCOPES: { id: AzureScopeType; label: string; hint: string }[] = [
   { id: 'billing_account', label: 'Billing account', hint: 'All it bills' },
 ]
 
-function AzureForm({ tenantId, onCreated }: { tenantId: string; onCreated: (s: AzureConnectionSetup) => void }) {
+function AzureForm({
+  tenantId,
+  onCreated,
+  embedded = false,
+}: {
+  tenantId: string
+  onCreated: (s: AzureConnectionSetup) => void
+  /** Inside "Set it up yourself": no heading of its own. */
+  embedded?: boolean
+}) {
   const api = useApi()
   const [values, setValues] = useState<AzureFormValues>(EMPTY)
   const [errors, setErrors] = useState<FormErrors>({})
@@ -198,12 +208,8 @@ function AzureForm({ tenantId, onCreated }: { tenantId: string; onCreated: (s: A
   }
 
   const billing = values.scopeType === 'billing_account'
-  return (
-    <div className="max-w-[760px]">
-      <section className="min-w-0">
-        <h1 className="ed-h1">Connect your Azure subscription</h1>
-        <Flow label="How Cloudoptics connects to Azure" {...FLOW} />
-        <form ref={form} className="ed-sheet ed-form mt-7" onSubmit={submit} noValidate>
+  const sheet = (
+        <form ref={form} className={cx('ed-sheet ed-form', embedded ? 'mt-4' : 'mt-7')} onSubmit={submit} noValidate>
           <Field
             label="Directory (tenant) ID"
             hint="Entra ID, Overview, Tenant ID"
@@ -302,6 +308,14 @@ function AzureForm({ tenantId, onCreated }: { tenantId: string; onCreated: (s: A
             {busy ? 'Saving…' : 'Continue'}
           </button>
         </form>
+  )
+  if (embedded) return sheet
+  return (
+    <div className="max-w-[760px]">
+      <section className="min-w-0">
+        <h1 className="ed-h1">Connect your Azure subscription</h1>
+        <Flow label="How Cloudoptics connects to Azure" {...FLOW} />
+        {sheet}
       </section>
     </div>
   )
@@ -564,16 +578,41 @@ function AzureSetupView({ tenantId, setup }: { tenantId: string; setup: AzureCon
 /** The Connect Azure wizard: the form, then the setup in Azure and the access check. */
 export default function AzureConnect({ tenantId, onCreated }: WizardProps) {
   const [setup, setSetup] = useState<AzureConnectionSetup | null>(null)
-  if (!setup) {
+  const signIn = useAzureSignIn(tenantId)
+  if (setup) return <AzureSetupView tenantId={tenantId} setup={setup} />
+  const created = (s: AzureConnectionSetup) => {
+    setSetup(s)
+    onCreated?.()
+  }
+  if (!signIn.ready) {
     return (
-      <AzureForm
-        tenantId={tenantId}
-        onCreated={(s) => {
-          setSetup(s)
-          onCreated?.()
-        }}
-      />
+      <p className="ed-sub" role="status">
+        Loading…
+      </p>
     )
   }
-  return <AzureSetupView tenantId={tenantId} setup={setup} />
+  if (!signIn.enabled) return <AzureForm tenantId={tenantId} onCreated={created} />
+  // Signing in is the main way; the consent link, the script and the template stay below.
+  return (
+    <div className="max-w-[760px]">
+      <section className="min-w-0">
+        <h1 className="ed-h1">Connect Azure</h1>
+        <Flow label="How Cloudoptics connects to Azure" {...SIGN_IN_FLOW} />
+        <AzureSignInSteps tenantId={tenantId} />
+        <Disclosure summary="Set it up yourself" className="mt-7">
+          <p className="text-sm text-secondary">
+            Admin consent, a Cloud Shell script and the cost export, or our template.
+          </p>
+          {signIn.deployUrl && (
+            <div className="mt-3">
+              <NewTab href={signIn.deployUrl} className="ed-btn ghost">
+                Deploy to Azure
+              </NewTab>
+            </div>
+          )}
+          <AzureForm tenantId={tenantId} onCreated={created} embedded />
+        </Disclosure>
+      </section>
+    </div>
+  )
 }

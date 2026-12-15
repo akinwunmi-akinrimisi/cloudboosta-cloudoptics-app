@@ -1,0 +1,208 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "Cloudoptics read-only access (ADR-020, 'Deploy to Azure'). Creates what 'Connect Azure' creates: a resource group, a storage account (HTTPS only, no public blob access) with a private container, a daily FOCUS cost export into it, three read-only role assignments for the Cloudoptics service principal (Reader and Cost Management Reader on this subscription, Storage Blob Data Reader on the container) and the ownership tag. The subscription must have the Microsoft.CostManagementExports resource provider registered (Subscriptions, Resource providers), and the person deploying needs Owner, or Contributor plus User Access Administrator. Run the export once afterwards (Cost Management, Exports, Run now)."
+  },
+  "parameters": {
+    "principalId": {
+      "type": "string",
+      "metadata": {
+        "description": "Object ID of the Cloudoptics service principal in your directory (Entra ID, Enterprise applications, Cloudoptics, Object ID). Cloudoptics shows it on the Connect Azure page."
+      }
+    },
+    "ownershipCode": {
+      "type": "string",
+      "metadata": {
+        "description": "The ownership code Cloudoptics shows for this connection (co-...). It becomes the cloudoptics-verify tag on the storage account."
+      }
+    },
+    "resourceGroupName": {
+      "type": "string",
+      "defaultValue": "cloudoptics"
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "westeurope"
+    },
+    "storageAccountName": {
+      "type": "string",
+      "defaultValue": "[concat('co', take(uniqueString(subscription().id, parameters('resourceGroupName')), 22))]",
+      "maxLength": 24,
+      "minLength": 3
+    },
+    "containerName": {
+      "type": "string",
+      "defaultValue": "cloudoptics"
+    },
+    "exportFolder": {
+      "type": "string",
+      "defaultValue": "focus"
+    },
+    "exportName": {
+      "type": "string",
+      "defaultValue": "cloudoptics-focus"
+    },
+    "exportStart": {
+      "type": "string",
+      "defaultValue": "[dateTimeAdd(utcNow('yyyy-MM-ddT00:00:00Z'), 'P1D')]",
+      "metadata": {
+        "description": "When the daily schedule starts (must be in the future)."
+      }
+    }
+  },
+  "variables": {
+    "reader": "acdd72a7-3385-48ef-bd42-f606fba81ae7",
+    "costManagementReader": "72fafb9e-0641-4937-9268-a91bfd8191a3",
+    "storageBlobDataReader": "2a2b9908-6ea1-4ae2-8e65-a410df84e7d1",
+    "storageId": "[resourceId(subscription().subscriptionId, parameters('resourceGroupName'), 'Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Resources/resourceGroups",
+      "apiVersion": "2021-04-01",
+      "name": "[parameters('resourceGroupName')]",
+      "location": "[parameters('location')]",
+      "tags": { "created-by": "cloudoptics" },
+      "properties": {}
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(subscription().id, variables('reader'), parameters('principalId'))]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('reader'))]",
+        "principalId": "[parameters('principalId')]",
+        "principalType": "ServicePrincipal",
+        "description": "Cloudoptics: read-only access for cost reports"
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(subscription().id, variables('costManagementReader'), parameters('principalId'))]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('costManagementReader'))]",
+        "principalId": "[parameters('principalId')]",
+        "principalType": "ServicePrincipal",
+        "description": "Cloudoptics: read-only access for cost reports"
+      }
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "cloudoptics-storage",
+      "resourceGroup": "[parameters('resourceGroupName')]",
+      "dependsOn": [
+        "[subscriptionResourceId('Microsoft.Resources/resourceGroups', parameters('resourceGroupName'))]"
+      ],
+      "properties": {
+        "mode": "Incremental",
+        "expressionEvaluationOptions": { "scope": "inner" },
+        "parameters": {
+          "location": { "value": "[parameters('location')]" },
+          "storageAccountName": { "value": "[parameters('storageAccountName')]" },
+          "containerName": { "value": "[parameters('containerName')]" },
+          "principalId": { "value": "[parameters('principalId')]" },
+          "ownershipCode": { "value": "[parameters('ownershipCode')]" },
+          "roleId": { "value": "[variables('storageBlobDataReader')]" }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "location": { "type": "string" },
+            "storageAccountName": { "type": "string" },
+            "containerName": { "type": "string" },
+            "principalId": { "type": "string" },
+            "ownershipCode": { "type": "string" },
+            "roleId": { "type": "string" }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Storage/storageAccounts",
+              "apiVersion": "2025-06-01",
+              "name": "[parameters('storageAccountName')]",
+              "location": "[parameters('location')]",
+              "kind": "StorageV2",
+              "sku": { "name": "Standard_LRS" },
+              "tags": { "cloudoptics-verify": "[parameters('ownershipCode')]" },
+              "properties": {
+                "supportsHttpsTrafficOnly": true,
+                "minimumTlsVersion": "TLS1_2",
+                "allowBlobPublicAccess": false
+              }
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+              "apiVersion": "2025-06-01",
+              "name": "[format('{0}/default/{1}', parameters('storageAccountName'), parameters('containerName'))]",
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageAccountName'))]"
+              ],
+              "properties": { "publicAccess": "None" }
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[format('Microsoft.Storage/storageAccounts/{0}/blobServices/default/containers/{1}', parameters('storageAccountName'), parameters('containerName'))]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', parameters('storageAccountName'), 'default', parameters('containerName')), parameters('roleId'), parameters('principalId'))]",
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', parameters('storageAccountName'), 'default', parameters('containerName'))]"
+              ],
+              "properties": {
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', parameters('roleId'))]",
+                "principalId": "[parameters('principalId')]",
+                "principalType": "ServicePrincipal",
+                "description": "Cloudoptics: read the cost export"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.CostManagement/exports",
+      "apiVersion": "2025-03-01",
+      "name": "[parameters('exportName')]",
+      "dependsOn": [
+        "[resourceId(subscription().subscriptionId, parameters('resourceGroupName'), 'Microsoft.Resources/deployments', 'cloudoptics-storage')]"
+      ],
+      "properties": {
+        "schedule": {
+          "status": "Active",
+          "recurrence": "Daily",
+          "recurrencePeriod": {
+            "from": "[parameters('exportStart')]",
+            "to": "[dateTimeAdd(parameters('exportStart'), 'P5Y')]"
+          }
+        },
+        "format": "Parquet",
+        "compressionMode": "snappy",
+        "dataOverwriteBehavior": "OverwritePreviousReport",
+        "partitionData": true,
+        "definition": {
+          "type": "FocusCost",
+          "timeframe": "MonthToDate",
+          "dataSet": {
+            "granularity": "Daily",
+            "configuration": { "dataVersion": "1.0r2" }
+          }
+        },
+        "deliveryInfo": {
+          "destination": {
+            "type": "AzureBlob",
+            "resourceId": "[variables('storageId')]",
+            "container": "[parameters('containerName')]",
+            "rootFolderPath": "[parameters('exportFolder')]"
+          }
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "storageAccountName": { "type": "string", "value": "[parameters('storageAccountName')]" },
+    "containerName": { "type": "string", "value": "[parameters('containerName')]" },
+    "exportFolder": { "type": "string", "value": "[parameters('exportFolder')]" }
+  }
+}

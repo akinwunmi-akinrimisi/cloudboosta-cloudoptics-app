@@ -7,6 +7,12 @@ import type {
   AzureConnection,
   AzureConnectionCreate,
   AzureConnectionSetup,
+  AzureSignInApplied,
+  AzureSignInConfig,
+  AzureSignInPick,
+  AzureSignInPlan,
+  AzureSignInScopes,
+  AzureStepResult,
   AlertSettings,
   AlertSettingsView,
   Anomaly,
@@ -85,7 +91,14 @@ import type {
 import { ApiError } from './types'
 import { demoAdvisory, demoCommitments, demoR8 } from './demoCommitments'
 import { demoCsv } from './demoExports'
-import { DEMO_AZURE_CHECKS, demoAzureConnection, demoAzureSetup, demoOwnershipCode } from './demoAzure'
+import {
+  DEMO_AZURE_CHECKS,
+  DEMO_AZURE_SCOPES,
+  demoAzureConnection,
+  demoAzurePlan,
+  demoAzureSetup,
+  demoOwnershipCode,
+} from './demoAzure'
 import { GRANTS, WHO_CAN } from '../lib/handoff'
 
 // In-browser stand-in for the API, used by the public GitHub Pages build. Nothing leaves
@@ -169,6 +182,9 @@ interface State {
   deletionProviders?: Record<string, Provider>
   /** "Connect DigitalOcean" sign-ins in progress: state -> the workspace that started it. */
   doSignIns?: Record<string, { tenantId: string }>
+  /** "Connect Azure": states waiting for the callback, and sign-in sessions (never a token). */
+  azureSignIns?: Record<string, { tenantId: string }>
+  azureSessions?: Record<string, { tenantId: string; plan?: AzureSignInPlan; steps?: AzureStepResult[]; used?: boolean }>
 }
 
 const DEMO_GRACE_DAYS = 7
@@ -1720,6 +1736,93 @@ export class DemoApi implements Api {
     Object.assign(this.connection(tenantId, connectionId), { ...reset, permissionChecks: [] })
     this.save()
     return demoAzureSetup(found.conn, found.code)
+  }
+
+  /** The demo signs in for you: Microsoft's sign-in page is skipped. */
+  async azureSignIn(tenantId: string): Promise<AzureSignInConfig> {
+    await this.tick()
+    this.tenant(tenantId)
+    const templateUrl =
+      'https://raw.githubusercontent.com/akinwunmi-akinrimisi/cloudboosta-cloudoptics-app/main/infra/azure/cloudoptics-access.json'
+    return {
+      enabled: true,
+      templateUrl,
+      deployUrl: `https://portal.azure.com/#create/Microsoft.Template/uri/${encodeURIComponent(templateUrl)}`,
+    }
+  }
+
+  /** Returns the callback page's address, as Microsoft would redirect to it after approval. */
+  async startAzureSignIn(tenantId: string): Promise<{ authorizeUrl: string }> {
+    await this.tick()
+    this.tenant(tenantId)
+    const state = `demo${randomId().replace(/-/g, '')}`
+    ;(this.state.azureSignIns ??= {})[state] = { tenantId }
+    this.save()
+    return { authorizeUrl: `#/connect/azure/callback?code=demo&state=${state}` }
+  }
+
+  async finishAzureSignIn(tenantId: string, code: string, state: string): Promise<AzureSignInScopes> {
+    await delay(this.latencyMs * 2)
+    const pending = this.state.azureSignIns?.[state]
+    if (!code || pending?.tenantId !== tenantId) {
+      throw new ApiError(400, 'This sign-in has expired or was already used. Click Connect Azure again.')
+    }
+    delete this.state.azureSignIns?.[state]
+    const session = `demo${randomId().replace(/-/g, '')}`
+    ;(this.state.azureSessions ??= {})[session] = { tenantId }
+    this.save()
+    return { session, directoryId: '8f1c2d3e-4b5a-4c6d-8e7f-901a2b3c4d5e', ...structuredClone(DEMO_AZURE_SCOPES) }
+  }
+
+  private azureSession(tenantId: string, session: string) {
+    const found = this.state.azureSessions?.[session]
+    if (!found || found.tenantId !== tenantId || found.used) {
+      throw new ApiError(400, 'This sign-in has ended or was already used. Click Connect Azure and sign in again.')
+    }
+    return found
+  }
+
+  async planAzureSignIn(tenantId: string, session: string, pick: AzureSignInPick): Promise<AzureSignInPlan> {
+    await delay(this.latencyMs * 2)
+    const found = this.azureSession(tenantId, session)
+    found.plan = demoAzurePlan(pick, (await this.azureSignIn(tenantId)).deployUrl)
+    this.save()
+    return structuredClone(found.plan)
+  }
+
+  /** As the API, step by step (the progress endpoint sees each one), then the connection. */
+  async applyAzureSignIn(tenantId: string, session: string): Promise<AzureSignInApplied> {
+    const found = this.azureSession(tenantId, session)
+    const plan = found.plan
+    if (!plan) throw new ApiError(400, 'This sign-in has ended or was already used. Click Connect Azure and sign in again.')
+    found.used = true
+    const steps: AzureStepResult[] = plan.steps.map((s) => ({ ...s, status: 'pending', result: null, at: null }))
+    found.steps = steps
+    for (const step of steps) {
+      step.status = 'running'
+      await delay(this.latencyMs)
+      step.status = 'done'
+      step.result = step.id.startsWith('role') ? 'created' : step.id === 'run' ? 'started' : 'created'
+      step.at = new Date().toISOString()
+    }
+    const setup = await this.createAzureConnection(tenantId, {
+      directoryId: '8f1c2d3e-4b5a-4c6d-8e7f-901a2b3c4d5e',
+      scopeType: plan.scopeType,
+      subscriptionIds: plan.scopeType === 'subscription' ? [plan.subscriptionId] : [],
+      billingAccountId: plan.billingAccountId,
+      storageAccount: plan.storageAccount,
+      container: plan.container,
+      exportPath: 'focus',
+    })
+    this.save()
+    return { status: 'done', code: null, message: null, steps: structuredClone(steps), connection: setup.connection }
+  }
+
+  async azureSignInProgress(tenantId: string, session: string): Promise<{ steps: AzureStepResult[] }> {
+    await this.tick()
+    const found = this.state.azureSessions?.[session]
+    if (!found || found.tenantId !== tenantId) return { steps: [] }
+    return { steps: structuredClone(found.steps ?? []) }
   }
 
   async validateAzureConnection(tenantId: string, connectionId: string): Promise<AzureConnection> {

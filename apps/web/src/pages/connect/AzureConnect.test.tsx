@@ -39,7 +39,9 @@ async function reachConnectStep() {
 async function openAzure() {
   const ctx = await reachConnectStep()
   await ctx.user.click(screen.getByRole('radio', { name: /^Azure/ }))
-  await screen.findByRole('heading', { name: 'Connect your Azure subscription' })
+  // The demo has "Connect Azure" (sign in) on; the manual form is under "Set it up yourself".
+  await screen.findByRole('heading', { name: 'Connect Azure' })
+  await ctx.user.click(screen.getByText('Set it up yourself'))
   return ctx
 }
 
@@ -71,7 +73,7 @@ describe('Connect step: provider picker', () => {
     expect(screen.getByRole('link', { name: /Open AWS and connect/ })).toBeTruthy()
 
     await user.click(within(group).getByRole('radio', { name: /^Azure/ }))
-    expect(await screen.findByRole('heading', { name: 'Connect your Azure subscription' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Connect Azure' })).toBeTruthy()
     expect(screen.queryByRole('heading', { name: 'Connect your AWS account' })).toBeNull()
 
     await user.click(within(group).getByRole('radio', { name: /^AWS/ }))

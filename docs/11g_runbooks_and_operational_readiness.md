@@ -680,6 +680,27 @@ Details per check: `apps/api/src/cloudoptics/providers/azure/README.md`.
 
 Azure does not charge for these calls. Cost Management queries are limited per customer directory (QPU quotas; a 429 is retried after the wait Azure gives).
 
+**"Connect Azure" (sign in with Microsoft, since 20 Nov 2026).** Needs ADR-020 owner steps 7-8
+(the Web redirect URI `<app URL>/connect/azure/callback` and the delegated permission Azure
+Service Management `user_impersonation`); the button hides itself while the client ID or the
+certificate is missing. The customer's token is held only encrypted in `oauth_state.token_enc`
+for at most 15 minutes and is cleared before Create's first call; `signin.purge` (every 5
+minutes) wipes any left by abandoned sign-ins. Never print a token: the audit row
+(`connection.created` with `method: sign_in`, or `connection.signin_failed`) and
+`azure_connection.setup_log` list each call and its result.
+
+| What the customer sees (`code`) | Cause | Fix |
+|---|---|---|
+| "expired or was already used" (`signin_state`, `signin_session`) | States are single use, 10 minutes, per admin and workspace; sessions 15 minutes | Click Connect Azure again |
+| `signin_refused` | Microsoft refused the code: wrong redirect URI on the app, the delegated permission missing, or our certificate (log line "the code was refused (AADSTS…)") | Owner steps 7-8; certificate as above |
+| Consent page says the app is unverified or needs admin approval | Tenant allows consent only to verified publishers (publisher verification pending, owner step 9) | An admin consents, or the customer uses Deploy to Azure under "Set it up yourself" |
+| `missing_role_rights` "can't assign roles on this subscription" | The user is Contributor without User Access Administrator or RBAC Administrator | Sign in as an Owner, or send the Deploy to Azure link to one |
+| `missing_write_rights`, `missing_billing_rights` | No write access to the subscription; no enrollment writer (EA) or billing account owner (MCA) | Same: someone with the role |
+| `account_in_use` | Another workspace has the subscription verified (ADR-017) | Disconnect it there or invite the person |
+| `signin_principal` | Our service principal was not found in the directory yet (just created) | Wait a minute and try again |
+| `azure_error` on a step | Azure refused or failed one call | Sign in again and Create: finished steps are found, not made twice |
+| Check access: `blob_reader` or `cost_reader` errors right after Create | Role assignments can take up to 10 minutes | Check again later |
+
 ### RB-19: Security-audit follow-ups
 
 The Sprint 6 audit (security-audit run 1, report kept outside the repository) had no confirmed findings: every candidate was left as "needs validation" because no target code could be run in a sandbox. Fixes have shipped for the leads in #76 (deploy guards: owned template URLs, push-only staging deploys, secrets-only setup, no public dev-auth port), #77 (MFA policy enforced), #78 (stack callback cannot act on the External ID alone; links expire) and #83 (bounded worker work per tenant, leads 11 to 17).

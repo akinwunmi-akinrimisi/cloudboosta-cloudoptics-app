@@ -24,7 +24,9 @@ What it does, in order:
    Then it serves the app with uvicorn on 127.0.0.1.
    ``bq update --set_label`` command). Every Azure call goes to the fake Azure
    (apps/api/tests/fake_azure.py, ADR-020); ``/e2e/azure`` and ``/e2e/azure/tag`` stand in for
-   the customer there. Then it serves the app with uvicorn on 127.0.0.1.
+   the customer there, and ``/__e2e/azure/authorize`` for Microsoft's sign-in page ("Connect
+   Azure": the user is an Owner and approves at once). Then it serves the app with uvicorn on
+   127.0.0.1.
 
 Every workspace's connection reads the same bills; the stack callback, validation, the
 resource scan, metrics and analysis all run for real against the fakes.
@@ -82,6 +84,11 @@ def configure() -> dict[str, str]:
         os.environ.setdefault(key, value)
     env = os.environ
     # DigitalOcean's consent page is this server's test-only route.
+    # Microsoft's sign-in page for "Connect Azure" (ADR-020): this server's stand-in.
+    env.setdefault(
+        "CLOUDOPTICS_AZURE_SIGNIN_AUTHORIZE_URL",
+        env["CLOUDOPTICS_API_PUBLIC_URL"].rstrip("/") + "/__e2e/azure/authorize",
+    )
     env.setdefault(
         "CLOUDOPTICS_DO_OAUTH_AUTHORIZE_URL",
         env["CLOUDOPTICS_API_PUBLIC_URL"].rstrip("/") + "/__e2e/digitalocean/authorize",
@@ -239,6 +246,9 @@ def install_azure_fake(today: datetime) -> Any:
     import fake_azure
 
     fake, _ = fake_azure.install()
+    from cloudoptics.platform.settings import get_settings
+
+    fake.redirect_uri = get_settings().azure_signin_callback_url
     fake.grant_all()
     fake.add_storage(None)
     fake.add_export()
@@ -264,6 +274,21 @@ def add_azure_routes(app: Any, fake: Any) -> None:
             "container": fake_azure.CONTAINER,
             "exportPath": fake_azure.FOLDER,
         }
+
+    @app.get("/__e2e/azure/authorize", include_in_schema=False)
+    async def azure_authorize(request: Request) -> RedirectResponse:
+        # Microsoft's sign-in and consent page: the user signs in as an Owner and approves.
+        return RedirectResponse(fake.authorize(dict(request.query_params)), status_code=302)
+
+    @app.post("/__e2e/azure/signin-subscription", include_in_schema=False)
+    async def azure_signin_subscription() -> dict[str, str]:
+        # A subscription of its own for each sign-in test (no other workspace reads it).
+        import uuid
+
+        sub = str(uuid.uuid4())
+        fake.user_subscriptions = [sub]
+        fake.user_rights = {"owner"}
+        return {"subscriptionId": sub}
 
     @app.post("/e2e/azure/tag", include_in_schema=False)
     async def azure_tag(code: str = Body(embed=True)) -> dict[str, str]:
