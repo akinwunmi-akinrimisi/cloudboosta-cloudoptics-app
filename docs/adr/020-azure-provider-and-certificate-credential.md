@@ -211,7 +211,7 @@ what will be made, **Create**, watch each call, **Check access**. The manual pat
    (2024-04-01). The callback answers with the list and a random **session handle**.
 5. `/signin/plan` checks the pick against what the sign-in can see, asks
    `connection_account_taken()` whether another workspace has it verified (ADR-017; a
-   SECURITY DEFINER boolean, migration 0050), finds our service principal's object ID and
+   SECURITY DEFINER boolean, migration 0052), finds our service principal's object ID and
    returns the exact steps. Nothing changes in Azure.
 6. `/signin/apply` takes the session (single use), runs each step and records it (`progress`
    while running; then `azure_connection.setup_log`, and the audit row `connection.created` or

@@ -22,8 +22,8 @@ workspace already reads.
 - ``purge_signin_tokens()``: wipes every expired session's token and deletes day-old rows, in
   every workspace (SECURITY DEFINER, no arguments; the 5-minute job calls it).
 
-Revision ID: 0050
-Revises: 0049
+Revision ID: 0052
+Revises: 0051
 """
 
 from cloudoptics.platform.migration_sql import run_sql
