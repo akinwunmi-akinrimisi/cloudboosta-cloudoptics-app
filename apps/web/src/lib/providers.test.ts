@@ -8,6 +8,8 @@ import {
   cloudWords,
   connectionKind,
   connectionLabel,
+  INCOMING_PROVIDERS,
+  isIncoming,
   providerOf,
   supports,
   workspaceProviders,
@@ -137,5 +139,15 @@ describe('cloudWords', () => {
     const w = cloudWords(['aws', 'digitalocean'])
     expect(w).toMatchObject({ awsOnly: false, hasAws: true, single: null, credits: 'Credits' })
     expect(w.provisional).not.toMatch(/AWS/)
+  })
+})
+
+describe('isIncoming', () => {
+  it('is false for AWS and true for Google Cloud, Azure and DigitalOcean', () => {
+    expect(INCOMING_PROVIDERS).toEqual(['gcp', 'azure', 'digitalocean'])
+    expect(isIncoming('aws')).toBe(false)
+    expect(isIncoming('gcp')).toBe(true)
+    expect(isIncoming('azure')).toBe(true)
+    expect(isIncoming('digitalocean')).toBe(true)
   })
 })

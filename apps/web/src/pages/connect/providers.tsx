@@ -2,7 +2,7 @@ import type { ComponentType } from 'react'
 import { Suspense, lazy } from 'react'
 
 import type { Provider } from '../../api/types'
-import { PROVIDER_LABEL } from '../../lib/providers'
+import { PROVIDER_LABEL, isIncoming } from '../../lib/providers'
 // Onboarding imports this list too. The cycle is safe: ConnectNew is a hoisted function
 // declaration and Onboarding reads CONNECT_PROVIDERS only when it renders.
 import { ConnectNew } from '../Onboarding'
@@ -36,6 +36,8 @@ export interface ConnectProvider {
   description: string
   /** The connect step: calls onConnected with the new connection's ID when access is set up. */
   Component: ComponentType<ConnectProps>
+  /** Not offered for new connections yet: the picker shows it disabled with an "Incoming feature" badge. */
+  incoming?: boolean
 }
 
 /** AWS: the default, and what the connect step shows when nothing else is chosen. */
@@ -44,6 +46,7 @@ export const DEFAULT_CONNECT: ConnectProvider = {
   label: PROVIDER_LABEL.aws,
   description: 'One click in AWS gives read-only access.',
   Component: ConnectNew,
+  incoming: isIncoming('aws'),
 }
 
 /**
@@ -57,17 +60,20 @@ export const CONNECT_PROVIDERS: ConnectProvider[] = [
     label: PROVIDER_LABEL.gcp,
     description: 'Your billing export in BigQuery.',
     Component: GcpConnect,
+    incoming: isIncoming('gcp'),
   },
   {
     id: 'digitalocean',
     label: PROVIDER_LABEL.digitalocean,
     description: 'A read-only API token you paste once.',
     Component: DigitalOceanConnect,
+    incoming: isIncoming('digitalocean'),
   },
   {
     id: 'azure',
     label: PROVIDER_LABEL.azure,
     description: 'Your FOCUS cost export in Blob Storage.',
     Component: AzureStep,
+    incoming: isIncoming('azure'),
   },
 ]

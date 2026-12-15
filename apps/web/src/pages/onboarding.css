@@ -764,6 +764,23 @@
   color: var(--ink-2);
   overflow-wrap: anywhere;
 }
+.ed-tile[aria-disabled='true'] {
+  cursor: not-allowed;
+  background: var(--sheet);
+}
+.ed-tile[aria-disabled='true'] b,
+.ed-tile[aria-disabled='true'] small {
+  color: var(--ink-2);
+}
+.ed-tile .ed-badge {
+  grid-column: 2;
+  justify-self: start;
+  margin-top: 4px;
+  padding: 1px 8px;
+  border: 1px solid var(--control-border);
+  font-weight: 600;
+  color: var(--ink);
+}
 .ed-tile:has(:checked) b {
   background: linear-gradient(transparent 60%, var(--highlight) 60%, var(--highlight) 92%, transparent 92%);
   justify-self: start;

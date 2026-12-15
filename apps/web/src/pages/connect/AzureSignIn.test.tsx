@@ -14,6 +14,14 @@ import { createAppRouter } from '../../app/router'
 import AzureConnect from './AzureConnect'
 import { AZURE_SIGN_IN_KEY, AzureSignInFlow, azureBrowser } from './AzureSignIn'
 
+// These tests drive the other clouds' wizards through the picker, so they open it up as it will be
+// once those clouds go live. providers.incoming.test.tsx covers the "Incoming feature" state.
+vi.mock('../../lib/providers', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/providers')>()),
+  isIncoming: () => false,
+}))
+
+
 const SUB = '3f1c2d3e-4b5a-4c6d-8e7f-901a2b3c4d5e'
 const DEPLOY = 'https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fexample'
 

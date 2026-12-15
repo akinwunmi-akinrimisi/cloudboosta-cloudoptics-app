@@ -9,6 +9,14 @@ import { ApiProvider } from '../app/context'
 import { createAppRouter } from '../app/router'
 import { browser } from './connect/DigitalOceanConnect'
 
+// These tests drive the other clouds' wizards through the picker, so they open it up as it will be
+// once those clouds go live. providers.incoming.test.tsx covers the "Incoming feature" state.
+vi.mock('../lib/providers', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/providers')>()),
+  isIncoming: () => false,
+}))
+
+
 // The Connections page, Overview and Commitments for workspaces with other clouds than AWS:
 // each provider's own name and account, its badge when there are several, Scan now and
 // Reload bills for every provider, and Set up again opening that provider's own steps.
@@ -98,6 +106,8 @@ describe('Connections for every provider', () => {
     expect(await screen.findByText(/^AWS account 210987654321/)).toBeTruthy()
     expect(screen.getByText(new RegExp(`^Google Cloud billing account ${BILLING}`))).toBeTruthy()
     expect(screen.getByText(new RegExp(`^Azure subscription ${SUBSCRIPTION}`))).toBeTruthy()
+    // Existing connections are never hidden or labelled incoming.
+    expect(screen.queryByText(/Incoming/)).toBeNull()
     expect(screen.getByText(/^DigitalOcean team /)).toBeTruthy()
     expect(screen.getByText(/^Subscription, with its FOCUS cost export/)).toBeTruthy()
 

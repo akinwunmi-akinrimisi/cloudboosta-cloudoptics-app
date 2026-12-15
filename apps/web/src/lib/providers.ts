@@ -7,6 +7,16 @@ export type { Provider }
 
 export const PROVIDERS: readonly Provider[] = ['aws', 'gcp', 'azure', 'digitalocean']
 
+/** Clouds whose connectors exist but are not offered for new connections yet (AWS first). Existing
+ * connections to them keep working and show as before. */
+export const INCOMING_PROVIDERS: readonly Provider[] = ['gcp', 'azure', 'digitalocean']
+
+export const INCOMING_LABEL = 'Incoming feature'
+
+export function isIncoming(p: Provider): boolean {
+  return INCOMING_PROVIDERS.includes(p)
+}
+
 export const PROVIDER_LABEL: Record<Provider, string> = {
   aws: 'AWS',
   gcp: 'Google Cloud',
