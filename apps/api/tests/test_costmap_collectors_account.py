@@ -14,7 +14,7 @@ from cloudoptics.costmap.collectors import account
 ACCOUNT = "111122223333"
 US = "us-east-1"
 EU = "eu-west-1"
-APP_ID = "0abc1234567890def"
+APP_ID = "0abc1234567890def12345678a"
 APP_ARN = f"arn:aws:servicecatalog:{US}:{ACCOUNT}:/applications/{APP_ID}"
 STACK_ARN = (
     f"arn:aws:cloudformation:{US}:{ACCOUNT}:stack/orders-api/11111111-aaaa-bbbb-cccc-000000000001"
@@ -44,7 +44,7 @@ class Rig:
         self.by_region: dict[str, dict[str, Any]] = {}
 
     def global_client(self, role: str, key: str | None = None) -> None:
-        self._make(key or role, role, US)
+        self.clients[key or role] = self._make(role, role, US)
 
     def _make(self, name: str, role: str, region: str) -> Any:
         client, stubber = stubbed(SERVICE[role], region)
@@ -436,7 +436,7 @@ def test_application_reads_are_bounded_per_region(monkeypatch: pytest.MonkeyPatc
     assert account.MAX_APPLICATIONS == 500
     monkeypatch.setattr(account, "MAX_APPLICATIONS", 1)
     apps = load("appregistry_list_applications")["applications"]
-    second = {**apps[0], "id": "1abc1234567890def", "name": "billing"}
+    second = {**apps[0], "id": "1abc1234567890def12345678a", "name": "billing"}
     rig = Rig()
     rig.regional("appregistry", "appregistry_by_region")
     name = f"appregistry:{US}"
