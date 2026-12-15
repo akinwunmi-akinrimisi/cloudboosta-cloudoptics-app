@@ -15,7 +15,7 @@
     ],
     "TableStatus": "ACTIVE",
     "ProvisionedThroughput": {
-      "NumberOfDecreasesToday": 0,
+      "NumberOfDecreasesToday": 1,
       "ReadCapacityUnits": 0,
       "WriteCapacityUnits": 0
     },

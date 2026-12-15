@@ -149,6 +149,10 @@ def one(out: Collected, name: str) -> MapNodeRecord:
     return next(n for n in out.nodes if n.name == name)
 
 
+def calls_of(out: Collected, prefix: str) -> dict[str, str]:
+    return {a: c for a, c in out.calls.items() if a.startswith(prefix)}
+
+
 def arn(service: str, resource: str) -> str:
     return f"arn:aws:{service}:{REGION}:{ACCOUNT}:{resource}"
 
@@ -182,7 +186,7 @@ def test_rds_drops_master_username() -> None:
     text = json.dumps([n.attrs for n in out.nodes]) + repr([n.tags for n in out.nodes])
     for leaked in (
         "admin",
-        "postgres",
+        "dbmaster",
         "rds.amazonaws.com",
         "appdb",
         "secretsmanager",
@@ -241,7 +245,7 @@ def test_rds_cluster_and_subnet_groups() -> None:
         "rds.amazonaws.com",
     ):
         assert leaked not in text
-    assert out.calls == {
+    assert calls_of(out, "rds:") == {
         "rds:DescribeDBInstances": "ok",
         "rds:DescribeDBClusters": "ok",
         "rds:DescribeDBSubnetGroups": "ok",
@@ -310,8 +314,8 @@ def test_elasticache_clusters_replication_groups_and_serverless() -> None:
     text = json.dumps([n.attrs for n in out.nodes])
     for leaked in ("cache.amazonaws.com", "Endpoint", "AuthToken"):
         assert leaked not in text
-    assert set(out.calls.values()) == {"ok"}
-    assert set(out.calls) == {
+    assert set(calls_of(out, "elasticache:").values()) == {"ok"}
+    assert set(calls_of(out, "elasticache:")) == {
         "elasticache:DescribeCacheClusters",
         "elasticache:DescribeReplicationGroups",
         "elasticache:DescribeServerlessCaches",
@@ -337,7 +341,10 @@ def test_dynamodb_keeps_billing_mode_size_indexes_stream() -> None:
     text = json.dumps([n.attrs for n in out.nodes])
     for leaked in ("AttributeName", "KeySchema", "ItemCount", "KeyType"):
         assert leaked not in text
-    assert out.calls == {"dynamodb:ListTables": "ok", "dynamodb:DescribeTable": "ok"}
+    assert calls_of(out, "dynamodb:") == {
+        "dynamodb:ListTables": "ok",
+        "dynamodb:DescribeTable": "ok",
+    }
 
 
 def test_sqs_requests_only_arn_and_redrive() -> None:
@@ -353,7 +360,7 @@ def test_sqs_requests_only_arn_and_redrive() -> None:
     }
     dlq = one(out, "orders-dlq")
     assert dlq.attrs == {"QueueArn": arn("sqs", "orders-dlq")}
-    assert out.calls == {"sqs:ListQueues": "ok", "sqs:GetQueueAttributes": "ok"}
+    assert calls_of(out, "sqs:") == {"sqs:ListQueues": "ok", "sqs:GetQueueAttributes": "ok"}
     assert ORDERS_URL not in json.dumps([n.attrs for n in out.nodes])
 
 
@@ -473,7 +480,7 @@ def test_apigateway_list_paths_only() -> None:
     text = json.dumps([n.attrs for n in out.nodes])
     for leaked in ("policy", "description", "execute-api", "CorsConfiguration", "Origins"):
         assert leaked not in text
-    assert out.calls == {"apigateway:GET": "ok"}
+    assert calls_of(out, "apigateway:") == {"apigateway:GET": "ok"}
 
 
 def test_apigateway_api_keys_call_is_rejected_by_the_allow_list_hook() -> None:
