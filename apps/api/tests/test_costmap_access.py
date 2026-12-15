@@ -275,7 +275,7 @@ async def test_a_new_map_request_delays_the_validation(
     monkeypatch.setattr(access, "start_validation", spy)
     acct = account()
     factory(acct)
-    tenant, headers, params, _ = await connect(client, login, acct, mapEnabled=True)
+    _, _, params, _ = await connect(client, login, acct, mapEnabled=True)
     assert seen == [access.NEW_ROLE_DELAY_SECONDS]
     # No new map request and nothing else changed: validate at once.
     await client.post("/v1/cfn/callback", json=callback_body(params, acct, requestType="Update"))

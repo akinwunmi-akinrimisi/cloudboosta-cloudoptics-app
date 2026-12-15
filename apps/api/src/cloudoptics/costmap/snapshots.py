@@ -10,9 +10,9 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, cast
 
-from sqlalchemy import text
+from sqlalchemy import CursorResult, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.costmap.model import MapNodeRecord
@@ -130,7 +130,7 @@ async def finish(
                 "coverage": json.dumps(coverage),
             },
         )
-        if done.rowcount == 0:
+        if cast(CursorResult[Any], done).rowcount == 0:
             # The run was already marked failed (stale clean-up): leave its nodes unwritten.
             return
         for start_at in range(0, len(nodes), NODE_BATCH):
