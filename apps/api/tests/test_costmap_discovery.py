@@ -477,6 +477,32 @@ async def test_stale_running_snapshot_is_marked_failed(
     assert rows[str(fresh)][0] == "running"
 
 
+async def test_a_run_already_marked_failed_writes_no_nodes(
+    client: AsyncClient, login, owner_sql, world
+) -> None:
+    from cloudoptics.costmap import snapshots as snapshot_store
+    from cloudoptics.costmap.model import MapNodeRecord
+
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    snap = uuid.uuid4()
+    owner_sql(
+        "INSERT INTO map_snapshot (id, tenant_id, connection_id, status, coverage, "
+        "collector_version) VALUES (%s, %s, %s, 'failed', '{\"note\": \"interrupted\"}', 's1.0')",
+        str(snap),
+        str(tenant),
+        str(connection),
+    )
+    node = MapNodeRecord(node_id="vpc-1", kind="vpc", native_id="vpc-1", account_id="111122223333")
+    await snapshot_store.finish(
+        tenant, connection, snap, nodes=[node], status="succeeded", regions=[], coverage={}
+    )
+    assert owner_sql("SELECT count(*) FROM map_node WHERE snapshot_id = %s", str(snap)) == [(0,)]
+    [(status, coverage)] = owner_sql(
+        "SELECT status, coverage FROM map_snapshot WHERE id = %s", str(snap)
+    )
+    assert (status, coverage) == ("failed", {"note": "interrupted"})
+
+
 # Retention ----------------------------------------------------------------------------------
 
 

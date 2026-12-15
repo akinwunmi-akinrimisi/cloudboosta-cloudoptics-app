@@ -42,7 +42,12 @@ def connection_email(conn: Any, checks: list[dict[str, Any]], app_url: str) -> t
     what = connection_label(provider, account, getattr(conn, "account_type", None))
     worse = "has stopped working" if conn.health == "failed" else "needs attention"
     subject = f"Action needed: your {provider_label(provider)} connection {account} {worse}"
-    problems = [c for c in checks if c.get("status") in ("error", "warning", "failed")]
+    # The map role is optional: its check never counts against the connection (S4).
+    problems = [
+        c
+        for c in checks
+        if c.get("status") in ("error", "warning", "failed") and c.get("id") != "map_role"
+    ]
     link = f"{app_url.rstrip('/')}/settings/connections"
     lines = [
         f"Cloudoptics can no longer fully read {what}.",

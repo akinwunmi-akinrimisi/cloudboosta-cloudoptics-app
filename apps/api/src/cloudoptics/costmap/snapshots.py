@@ -120,10 +120,7 @@ async def finish(
     """Nodes (in batches), the verdict and retention, in one transaction (S15)."""
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=tenant_id)
-        for start_at in range(0, len(nodes), NODE_BATCH):
-            batch = nodes[start_at : start_at + NODE_BATCH]
-            await session.execute(INSERT_NODE, _rows(tenant_id, snapshot_id, batch))
-        await session.execute(
+        done = await session.execute(
             FINISH_SNAPSHOT,
             {
                 "id": snapshot_id,
@@ -133,4 +130,10 @@ async def finish(
                 "coverage": json.dumps(coverage),
             },
         )
+        if done.rowcount == 0:
+            # The run was already marked failed (stale clean-up): leave its nodes unwritten.
+            return
+        for start_at in range(0, len(nodes), NODE_BATCH):
+            batch = nodes[start_at : start_at + NODE_BATCH]
+            await session.execute(INSERT_NODE, _rows(tenant_id, snapshot_id, batch))
         await session.execute(RETENTION, {"c": connection_id, "keep": KEEP_SNAPSHOTS})
