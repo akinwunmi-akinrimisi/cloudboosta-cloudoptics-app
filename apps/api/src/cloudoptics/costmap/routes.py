@@ -48,6 +48,13 @@ LATEST = text(
     "WHERE tenant_id = :t AND connection_id = ANY(:c) AND status <> 'running' "
     "ORDER BY connection_id, (status IN ('succeeded', 'partial')) DESC, started_at DESC, id DESC"
 )
+# The newest finished-or-failed run of each connection, good or not: tells the user when the
+# map they see is not from the last attempt.
+LAST_RUN = text(
+    "SELECT DISTINCT ON (connection_id) connection_id, id, status, started_at, finished_at "
+    "FROM map_snapshot WHERE tenant_id = :t AND connection_id = ANY(:c) AND status <> 'running' "
+    "ORDER BY connection_id, started_at DESC, id DESC"
+)
 KIND_COUNTS = text(
     "SELECT snapshot_id, kind, count(*) AS n FROM map_node "
     "WHERE tenant_id = :t AND snapshot_id = ANY(:s) GROUP BY snapshot_id, kind"
@@ -111,6 +118,8 @@ class MapUpdate(ApiModel):
 
 
 class MapRefresh(ApiModel):
+    """``queued``: connections queued for discovery (one already queued counts)."""
+
     queued: int
 
 
@@ -130,11 +139,22 @@ class LatestSnapshot(ApiModel):
     couldnt_see: list[CouldntSee]
 
 
+class LastRun(ApiModel):
+    status: Literal["succeeded", "partial", "failed"]
+    started_at: datetime
+    finished_at: datetime | None
+
+
+LAST_RUN_FAILED = "The last check failed, so this shows the previous result."
+
+
 class ConnectionCoverage(ApiModel):
     connection_id: uuid.UUID
     map_access: Literal["off", "requested", "on", "lost"]
     map_checked_at: datetime | None
     latest: LatestSnapshot | None
+    # The newest run that is not still running, even when ``latest`` is an older good one.
+    last_run: LastRun | None
 
 
 def _plural(count: int, one: str, many: str) -> str:
@@ -160,6 +180,9 @@ def _call_lines(calls: dict[str, Any]) -> list[CouldntSee]:
     explorer_off = False
     for action, regions in sorted(calls.items()):
         service = _service(action)
+        # The explorer cross-check is judged on its own below, whatever SAFE_SERVICE says of
+        # its prefix: "not_available" there means no Resource Explorer index (a line of its
+        # own), while for every other service it only means a Region that is not enabled.
         verdicts = set(regions.values()) if isinstance(regions, dict) else set()
         if service is None:
             continue
@@ -283,11 +306,12 @@ async def enable_map(
 
 @router.post("/map/refresh", response_model=MapRefresh)
 async def refresh_map(request: Request, access: MemberAccess, session: Session) -> MapRefresh:
-    """Discover every AWS connection with the map on, once this request has committed.
+    """Queue discovery for every AWS connection with the map on, once this request has committed.
 
     ``discover_after_commit`` runs the discovery inline or queues it (``start_discover``), and
     the queue's per-connection lock keeps a second refresh from adding a second job. A
-    connection with the map off is skipped.
+    connection with the map off is skipped. ``queued`` counts connections queued for
+    discovery, including one whose job was already queued.
     """
     rows = (await session.execute(MAPPED, {"t": access.tenant_id, "ok": list(USABLE)})).all()
     for row in rows:
@@ -311,6 +335,7 @@ async def map_coverage(access: ViewerAccess, session: Session) -> list[Connectio
     connections = (await session.execute(AWS_CONNECTIONS, {"t": t})).all()
     ids = [c.id for c in connections]
     latest = {r.connection_id: r for r in (await session.execute(LATEST, {"t": t, "c": ids})).all()}
+    last = {r.connection_id: r for r in (await session.execute(LAST_RUN, {"t": t, "c": ids})).all()}
     counts: dict[uuid.UUID, dict[str, int]] = {}
     snapshot_ids = [r.id for r in latest.values()]
     for r in (await session.execute(KIND_COUNTS, {"t": t, "s": snapshot_ids})).all():
@@ -320,13 +345,17 @@ async def map_coverage(access: ViewerAccess, session: Session) -> list[Connectio
             connection_id=c.id,
             map_access=c.map_access,
             map_checked_at=c.map_checked_at,
-            latest=_latest(latest[c.id], counts) if c.id in latest else None,
+            latest=_latest(latest[c.id], counts, last.get(c.id)) if c.id in latest else None,
+            last_run=LastRun.model_validate(last[c.id]) if c.id in last else None,
         )
         for c in connections
     ]
 
 
-def _latest(row: Any, counts: dict[uuid.UUID, dict[str, int]]) -> LatestSnapshot:
+def _latest(row: Any, counts: dict[uuid.UUID, dict[str, int]], last: Any) -> LatestSnapshot:
+    lines = couldnt_see(row.coverage if isinstance(row.coverage, dict) else {})
+    if last is not None and last.id != row.id and last.status == "failed":
+        lines.insert(0, CouldntSee(item="Last check", detail=LAST_RUN_FAILED))
     return LatestSnapshot(
         snapshot_id=row.id,
         status=row.status,
@@ -335,5 +364,5 @@ def _latest(row: Any, counts: dict[uuid.UUID, dict[str, int]]) -> LatestSnapshot
         regions=list(row.regions),
         node_count=row.node_count,
         counts_by_kind=dict(sorted(counts.get(row.id, {}).items())),
-        couldnt_see=couldnt_see(row.coverage if isinstance(row.coverage, dict) else {}),
+        couldnt_see=lines,
     )

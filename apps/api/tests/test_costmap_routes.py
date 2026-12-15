@@ -18,6 +18,7 @@ from test_costmap_discovery import discover_name, world  # noqa: F401
 from test_ingestion import connected
 from test_mfa_policy import add_member
 
+from cloudoptics.connectors import aws
 from cloudoptics.costmap.jobs import settle
 from cloudoptics.platform.settings import get_settings
 
@@ -87,6 +88,9 @@ async def test_enable_returns_update_url_for_admin(client: AsyncClient, login, o
     body = r.json()
     assert set(body) == {"updateUrl", "parameter", "value"}
     assert (body["parameter"], body["value"]) == ("EnableApplicationMap", "true")
+    assert aws.ACCESS_TEMPLATE_VERSION == "2.1.0"
+    expected = aws.stack_update_url(get_settings().cfn_access_template_url, stack)
+    assert body["updateUrl"] == expected
     assert "cloudoptics-access.yaml" in body["updateUrl"]
     assert f"stackId={stack}" in body["updateUrl"]
     # The callback changes map_access, not this request.
@@ -293,6 +297,40 @@ async def test_coverage_leaks_nothing_from_aws_or_nodes(
         assert leaked not in text, leaked
 
 
+async def test_failed_last_run_is_shown_beside_the_older_good_map(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    tenant, connection, headers, good = await covered(client, login, owner_sql)
+    owner_sql("UPDATE map_snapshot SET started_at = now() - interval '2 days' WHERE id = %s", good)
+    failed = str(uuid.uuid4())
+    owner_sql(
+        "INSERT INTO map_snapshot (id, tenant_id, connection_id, status, coverage, "
+        "collector_version, finished_at) VALUES (%s, %s, %s, 'failed', %s, 's1.0', now())",
+        failed,
+        tenant,
+        connection,
+        json.dumps({"note": "AccessDenied: arn:aws:iam::999999999999:role/Leak"}),
+    )
+    r = await client.get(coverage_path(tenant), headers=headers)
+    [entry] = r.json()
+    assert entry["latest"]["snapshotId"] == good  # the map shown is still the good one
+    assert entry["lastRun"]["status"] == "failed"
+    assert set(entry["lastRun"]) == {"status", "startedAt", "finishedAt"}
+    details = [line["detail"] for line in entry["latest"]["couldntSee"]]
+    assert details.count("The last check failed, so this shows the previous result.") == 1
+    for leaked in ("AccessDenied", "arn:", FOREIGN_ACCOUNT, "Leak"):
+        assert leaked not in r.text
+    # With a newer good run there is no such line.
+    owner_sql(
+        "UPDATE map_snapshot SET started_at = now() - interval '3 days' WHERE id = %s", failed
+    )
+    [entry] = (await client.get(coverage_path(tenant), headers=headers)).json()
+    assert entry["lastRun"]["status"] == "partial"
+    assert "The last check failed" not in " ".join(
+        line["detail"] for line in entry["latest"]["couldntSee"]
+    )
+
+
 async def test_coverage_without_a_snapshot_and_for_other_connections(
     client: AsyncClient, login, owner_sql
 ) -> None:
@@ -303,6 +341,7 @@ async def test_coverage_without_a_snapshot_and_for_other_connections(
         "mapAccess": "off",
         "mapCheckedAt": None,
         "latest": None,
+        "lastRun": None,
     }
     owner_sql("UPDATE cloud_connection SET provider = 'gcp' WHERE id = %s", connection)
     assert (await client.get(coverage_path(tenant), headers=headers)).json() == []
