@@ -1,0 +1,37 @@
+{
+  "VpcEndpoints": [
+    {
+      "VpcEndpointId": "vpce-0gateway0000001",
+      "VpcEndpointType": "Gateway",
+      "VpcId": "vpc-0ee975135dEXAMPLE",
+      "ServiceName": "com.amazonaws.us-east-1.s3",
+      "State": "available",
+      "RouteTableIds": [
+        "rtb-0private00000001"
+      ],
+      "SubnetIds": [],
+      "Groups": [],
+      "PrivateDnsEnabled": false,
+      "Tags": []
+    },
+    {
+      "VpcEndpointId": "vpce-0interface000001",
+      "VpcEndpointType": "Interface",
+      "VpcId": "vpc-0ee975135dEXAMPLE",
+      "ServiceName": "com.amazonaws.us-east-1.sqs",
+      "State": "available",
+      "RouteTableIds": [],
+      "SubnetIds": [
+        "subnet-0bbb2222EXAMPLE"
+      ],
+      "Groups": [
+        {
+          "GroupId": "sg-e4076980",
+          "GroupName": "SecurityGroup1"
+        }
+      ],
+      "PrivateDnsEnabled": true,
+      "Tags": []
+    }
+  ]
+}

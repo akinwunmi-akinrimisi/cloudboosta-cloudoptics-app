@@ -36,6 +36,8 @@ UNVERSIONED = {
     "membership",
     "invite",
     "connection_intent",
+    "map_snapshot",  # the application map (ADR-023) has its own routes, not ETagged reads
+    "map_node",
     "notification",
     "notification_preference",
     "resource_metric",

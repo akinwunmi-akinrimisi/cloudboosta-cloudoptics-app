@@ -1,0 +1,24 @@
+{
+  "ServerlessCaches": [
+    {
+      "ServerlessCacheName": "edge-cache",
+      "Description": "serverless",
+      "Status": "available",
+      "Engine": "valkey",
+      "MajorEngineVersion": "7",
+      "FullEngineVersion": "7.2",
+      "SecurityGroupIds": [
+        "sg-0123456789abcdef0"
+      ],
+      "Endpoint": {
+        "Address": "edge-cache.serverless.use1.cache.amazonaws.com",
+        "Port": 6379
+      },
+      "ARN": "arn:aws:elasticache:us-east-1:111122223333:serverlesscache:edge-cache",
+      "SubnetIds": [
+        "subnet-0aaa1111EXAMPLE",
+        "subnet-0bbb2222EXAMPLE"
+      ]
+    }
+  ]
+}

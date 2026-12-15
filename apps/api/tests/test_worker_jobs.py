@@ -49,7 +49,9 @@ async def test_a_job_past_its_deadline_fails(monkeypatch) -> None:  # type: igno
 def test_every_deadline_names_a_registered_task(app) -> None:  # type: ignore[no-untyped-def]
     # Task names as the blueprints register them (an app built twice in one process
     # namespaces them again, so match on the ending).
-    registered = set(jobs.get_job_app.__wrapped__().tasks)
+    # The cached app: building a second one rebinds the blueprints' tasks to it, and the
+    # cached app (opened by other tests) then raises AppNotOpen on defer.
+    registered = set(jobs.get_job_app().tasks)
     for name in [*jobs.TASK_TIMEOUTS, "platform:jobs.recover_stalled"]:
         assert any(t == name or t.endswith(f":{name}") for t in registered), name
     assert jobs.task_timeout("anything:else") == jobs.DEFAULT_TIMEOUT
@@ -134,3 +136,25 @@ async def test_work_on_the_same_rows_runs_one_job_at_a_time(app, owner_sql) -> N
         ("recommendations:verification.run", f"recommendations:{tenant}", f"verification:{tenant}"),
     ]
     owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'tenant_id' = %s", tenant)
+
+
+async def test_the_worker_listens_on_every_registered_queue(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """A task on a queue the worker does not serve sits in ``todo`` forever, holding its
+    queueing lock, so every later ``defer_once`` of the same work is silently dropped."""
+    seen: dict[str, Any] = {}
+
+    class FakeApp:
+        @contextlib.asynccontextmanager
+        async def open_async(self) -> AsyncIterator[None]:
+            yield
+
+        async def run_worker_async(self, **kwargs: Any) -> None:
+            seen.update(kwargs)
+
+    monkeypatch.setattr(worker, "get_settings", lambda: Settings())
+    monkeypatch.setattr(worker, "get_job_app", lambda: FakeApp())
+    await worker.main()
+    # Procrastinate's own maintenance tasks ("builtin") are never deferred by us.
+    queues = {task.queue for task in jobs.get_job_app().tasks.values()} - {"builtin"}
+    assert "costmap" in queues
+    assert queues <= set(seen["queues"])

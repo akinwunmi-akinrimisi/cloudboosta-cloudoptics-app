@@ -54,6 +54,8 @@ def role_actions(template: dict[str, Any]) -> list[str]:
             for stmt in policy["PolicyDocument"]["Statement"]:
                 if "If" in stmt:  # Fn::If [condition, statement, NoValue]
                     stmt = stmt["If"][1]
+                if stmt["Effect"] == "Deny":  # the map role's explicit Denies only narrow access
+                    continue
                 assert stmt["Effect"] == "Allow"
                 acts = stmt["Action"]
                 actions += [acts] if isinstance(acts, str) else acts
@@ -75,7 +77,12 @@ def test_roles_are_read_only(name: str) -> None:
 @pytest.mark.parametrize("name", ["billing-role.yaml", "resource-role.yaml"])
 def test_trust_requires_external_id_and_short_sessions(name: str) -> None:
     template = load(name)
-    roles = [r for r in template["Resources"].values() if r["Type"] == "AWS::IAM::Role"]
+    # The optional map role (Condition: MapEnabled) is checked in test_cfn_map_role.py.
+    roles = [
+        r
+        for r in template["Resources"].values()
+        if r["Type"] == "AWS::IAM::Role" and "Condition" not in r
+    ]
     assert len(roles) == 1
     props = roles[0]["Properties"]
     assert props["MaxSessionDuration"] == 3600

@@ -1,0 +1,18 @@
+{
+  "TargetGroups": [
+    {
+      "TargetGroupArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/my-targets/73e2d6bc24d8a067",
+      "TargetGroupName": "my-targets",
+      "Protocol": "HTTP",
+      "Port": 80,
+      "VpcId": "vpc-0ee975135dEXAMPLE",
+      "HealthCheckProtocol": "HTTP",
+      "HealthCheckPort": "traffic-port",
+      "HealthCheckPath": "/",
+      "TargetType": "ip",
+      "LoadBalancerArns": [
+        "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/my-load-balancer/50dc6c495c0c9188"
+      ]
+    }
+  ]
+}

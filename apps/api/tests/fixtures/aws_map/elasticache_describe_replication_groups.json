@@ -1,0 +1,44 @@
+{
+  "ReplicationGroups": [
+    {
+      "ReplicationGroupId": "my-redis",
+      "Description": "orders cache",
+      "Status": "available",
+      "MemberClusters": [
+        "my-redis-001",
+        "my-redis-002"
+      ],
+      "NodeGroups": [
+        {
+          "NodeGroupId": "0001",
+          "Status": "available",
+          "PrimaryEndpoint": {
+            "Address": "my-redis.abc123.ng.0001.use1.cache.amazonaws.com",
+            "Port": 6379
+          },
+          "NodeGroupMembers": [
+            {
+              "CacheClusterId": "my-redis-001",
+              "CacheNodeId": "0001",
+              "PreferredAvailabilityZone": "us-east-1a",
+              "CurrentRole": "primary"
+            },
+            {
+              "CacheClusterId": "my-redis-002",
+              "CacheNodeId": "0001",
+              "PreferredAvailabilityZone": "us-east-1b",
+              "CurrentRole": "replica"
+            }
+          ]
+        }
+      ],
+      "AutomaticFailover": "enabled",
+      "MultiAZ": "enabled",
+      "ClusterEnabled": false,
+      "CacheNodeType": "cache.t4g.small",
+      "AuthTokenEnabled": true,
+      "Engine": "redis",
+      "ARN": "arn:aws:elasticache:us-east-1:111122223333:replicationgroup:my-redis"
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "TargetHealthDescriptions": [
+    {
+      "Target": {
+        "Id": "10.0.1.146",
+        "Port": 80
+      },
+      "HealthCheckPort": "80",
+      "TargetHealth": {
+        "State": "healthy"
+      }
+    },
+    {
+      "Target": {
+        "Id": "10.0.2.77",
+        "Port": 80,
+        "AvailabilityZone": "all"
+      },
+      "HealthCheckPort": "80",
+      "TargetHealth": {
+        "State": "unhealthy",
+        "Reason": "Target.Timeout",
+        "Description": "Request timed out"
+      }
+    }
+  ]
+}

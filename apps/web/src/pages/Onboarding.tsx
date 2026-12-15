@@ -497,10 +497,12 @@ export function ConnectNew({ tenantId, onConnected }: { tenantId: string; onConn
   const guest = useInviteGuest()
   const [attempt, setAttempt] = useState(0)
   const [openedAt, setOpenedAt] = useState<number | null>(null)
+  // ADR-023: the optional application map. Off unless ticked; the link is made again when it changes.
+  const [enableMap, setEnableMap] = useState(false)
   // One link per attempt; "Start again" makes a fresh one.
   const link = useQuery({
-    queryKey: ['intent-setup', tenantId, attempt],
-    queryFn: () => api.createIntent(tenantId),
+    queryKey: ['intent-setup', tenantId, attempt, enableMap],
+    queryFn: () => api.createIntent(tenantId, enableMap ? { enableMap: true } : undefined),
     staleTime: Infinity,
     refetchOnWindowFocus: false,
     retry: false,
@@ -532,6 +534,24 @@ export function ConnectNew({ tenantId, onConnected }: { tenantId: string; onConn
       <section className="min-w-0">
         <h1 className="ed-h1">Connect your AWS account</h1>
         <Flow label="How Cloudoptics connects to AWS" {...AWS_FLOW} />
+        {!guest && (
+          <label className="mt-4 flex items-start gap-3 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1 size-4"
+              checked={enableMap}
+              disabled={openedAt !== null}
+              onChange={(e) => setEnableMap(e.target.checked)}
+            />
+            <span>
+              <span className="font-medium">Application map (optional)</span>
+              <span className="block text-secondary">
+                Adds a third read-only role so Cloudoptics can show how your resources fit together. You can turn it on
+                later from Applications.
+              </span>
+            </span>
+          </label>
+        )}
         {error && (
           <div className="mt-4">
             <Alert tone="error">{error}</Alert>

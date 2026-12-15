@@ -2,6 +2,7 @@ import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-route
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Bell,
+  Boxes,
   ChartLine,
   FileText,
   Handshake,
@@ -34,6 +35,7 @@ const NAV = [
   { to: '/anomalies', label: 'Anomalies', icon: Bell },
   { to: '/budgets', label: 'Budgets', icon: PiggyBank },
   { to: '/commitments', label: 'Commitments', icon: Handshake },
+  { to: '/applications', label: 'Applications', icon: Boxes },
   { to: '/reports', label: 'Reports', icon: FileText },
   { to: '/settings/connections', label: 'Connections', icon: Plug },
   { to: '/settings', label: 'Settings', icon: Settings },

@@ -27,7 +27,9 @@ export const claims = Object.fromEntries(
 
 export const permissions = permissionsJson
 export const facts = permissionsJson.facts
-export const readRoles = permissionsJson.roles.filter((r) => r.readOnly)
+// The two roles every connection has; the optional application map role is listed separately.
+export const readRoles = permissionsJson.roles.filter((r) => r.readOnly && !r.optional)
+export const mapRole = permissionsJson.roles.find((r) => r.logicalId === 'MapRole')!
 export const billingRole = readRoles.find((r) => r.logicalId === 'BillingRole')!
 export const resourceRole = readRoles.find((r) => r.logicalId === 'ResourceRole')!
 export const setupRole = permissionsJson.roles.find((r) => r.logicalId === 'SetupRole')!

@@ -23,7 +23,7 @@ const scope = (resources: string[]) =>
     <Heading id={anchor}>
       {role.title}{role.roleName && <>: <code>{role.roleName}</code></>}
     </Heading>
-    <span class="count">{role.readOnly ? 'Read only' : 'Setup only'} · {role.actionCount} actions</span>
+    <span class="count">{role.optional ? 'Optional, read only' : role.readOnly ? 'Read only' : 'Setup only'} · {role.actionCount} actions</span>
   </div>
   <p class="summary">{role.summary} Used by: {role.usedBy.replace(/\.$/, '')}.</p>
   <table class="dtable">

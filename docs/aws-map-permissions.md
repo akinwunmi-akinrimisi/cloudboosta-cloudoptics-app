@@ -1,0 +1,111 @@
+# Application map permissions
+
+What the optional `CloudopticsMapReader` role (CloudFormation template 2.1.0, parameter `EnableApplicationMap`) may call, and what it is explicitly refused. The role is created only when a customer sets `EnableApplicationMap` to `true`; setting it back to `false` deletes it. Source of truth: `infra/cloudformation/cloudoptics-access.yaml` (policy `cloudoptics-map-read`), mirrored in `resource-role.yaml` and in `apps/api/src/cloudoptics/costmap/permissions.py`. Design: ADR-023.
+
+Every action is read-only configuration: no object, table, queue-message, log or secret data. Access levels are as the Service Authorization Reference classifies them, and each service links to its page there.
+
+## Allowed
+
+| Action | Access level | Service Authorization Reference |
+|---|---|---|
+| `apigateway:GET` | Read | [apigateway](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonapigateway.html) |
+| `cloudformation:ListStackResources` | List | [cloudformation](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awscloudformation.html) |
+| `cloudformation:ListStacks` | List | [cloudformation](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awscloudformation.html) |
+| `dynamodb:DescribeTable` | List | [dynamodb](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazondynamodb.html) |
+| `dynamodb:ListTables` | List | [dynamodb](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazondynamodb.html) |
+| `ec2:DescribeAddresses` | List | [ec2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html) |
+| `ec2:DescribeAvailabilityZones` | List | [ec2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html) |
+| `ec2:DescribeEgressOnlyInternetGateways` | List | [ec2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html) |
+| `ec2:DescribeInstances` | List | [ec2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html) |
+| `ec2:DescribeInternetGateways` | List | [ec2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html) |
+| `ec2:DescribeNatGateways` | List | [ec2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html) |
+| `ec2:DescribeNetworkInterfaces` | List | [ec2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html) |
+| `ec2:DescribeRegions` | List | [ec2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html) |
+| `ec2:DescribeRouteTables` | List | [ec2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html) |
+| `ec2:DescribeSecurityGroupRules` | List | [ec2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html) |
+| `ec2:DescribeSecurityGroups` | List | [ec2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html) |
+| `ec2:DescribeSubnets` | List | [ec2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html) |
+| `ec2:DescribeTransitGatewayAttachments` | List | [ec2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html) |
+| `ec2:DescribeVolumes` | List | [ec2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html) |
+| `ec2:DescribeVpcEndpoints` | List | [ec2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html) |
+| `ec2:DescribeVpcPeeringConnections` | List | [ec2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html) |
+| `ec2:DescribeVpcs` | List | [ec2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html) |
+| `ecs:DescribeClusters` | List | [ecs](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelasticcontainerservice.html) |
+| `ecs:DescribeServices` | List | [ecs](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelasticcontainerservice.html) |
+| `ecs:ListClusters` | List | [ecs](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelasticcontainerservice.html) |
+| `ecs:ListServices` | List | [ecs](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelasticcontainerservice.html) |
+| `eks:DescribeCluster` | List | [eks](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html) |
+| `eks:DescribeNodegroup` | List | [eks](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html) |
+| `eks:ListClusters` | List | [eks](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html) |
+| `eks:ListNodegroups` | List | [eks](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html) |
+| `elasticache:DescribeCacheClusters` | List | [elasticache](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelasticache.html) |
+| `elasticache:DescribeCacheSubnetGroups` | List | [elasticache](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelasticache.html) |
+| `elasticache:DescribeReplicationGroups` | List | [elasticache](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelasticache.html) |
+| `elasticache:DescribeServerlessCaches` | List | [elasticache](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelasticache.html) |
+| `elasticache:ListTagsForResource` | Read | [elasticache](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelasticache.html) |
+| `elasticloadbalancing:DescribeListeners` | List | [elasticloadbalancing](https://docs.aws.amazon.com/service-authorization/latest/reference/list_elasticloadbalancingv2.html) |
+| `elasticloadbalancing:DescribeLoadBalancers` | List | [elasticloadbalancing](https://docs.aws.amazon.com/service-authorization/latest/reference/list_elasticloadbalancingv2.html) |
+| `elasticloadbalancing:DescribeRules` | List | [elasticloadbalancing](https://docs.aws.amazon.com/service-authorization/latest/reference/list_elasticloadbalancingv2.html) |
+| `elasticloadbalancing:DescribeTags` | List | [elasticloadbalancing](https://docs.aws.amazon.com/service-authorization/latest/reference/list_elasticloadbalancingv2.html) |
+| `elasticloadbalancing:DescribeTargetGroups` | List | [elasticloadbalancing](https://docs.aws.amazon.com/service-authorization/latest/reference/list_elasticloadbalancingv2.html) |
+| `elasticloadbalancing:DescribeTargetHealth` | List | [elasticloadbalancing](https://docs.aws.amazon.com/service-authorization/latest/reference/list_elasticloadbalancingv2.html) |
+| `lambda:ListEventSourceMappings` | List | [lambda](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html) |
+| `rds:DescribeDBClusters` | List | [rds](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonrds.html) |
+| `rds:DescribeDBInstances` | List | [rds](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonrds.html) |
+| `rds:DescribeDBSubnetGroups` | List | [rds](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonrds.html) |
+| `rds:ListTagsForResource` | Read | [rds](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonrds.html) |
+| `resource-explorer-2:GetView` | Read | [resource-explorer-2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsresourceexplorer.html) |
+| `resource-explorer-2:ListResources` | List | [resource-explorer-2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsresourceexplorer.html) |
+| `resource-explorer-2:ListViews` | List | [resource-explorer-2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsresourceexplorer.html) |
+| `resource-explorer-2:Search` | Read | [resource-explorer-2](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsresourceexplorer.html) |
+| `route53:ListHostedZones` | List | [route53](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonroute53.html) |
+| `s3:GetBucketLocation` | Read | [s3](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3.html) |
+| `s3:GetBucketTagging` | Read | [s3](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3.html) |
+| `s3:ListAllMyBuckets` | List | [s3](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3.html) |
+| `servicecatalog:GetApplication` | Read | [servicecatalog](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsservicecatalog.html) |
+| `servicecatalog:ListApplications` | List | [servicecatalog](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsservicecatalog.html) |
+| `sns:ListTopics` | List | [sns](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonsns.html) |
+| `sqs:GetQueueAttributes` | Read | [sqs](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonsqs.html) |
+| `sqs:ListQueues` | List | [sqs](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonsqs.html) |
+| `tag:GetResources` | Read | [tag](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsresourcegroupstaggingapi.html) |
+
+`apigateway:GET` is limited to the list paths `/restapis`, `/apis` and `/vpclinks`.
+
+## Denied
+
+An explicit Deny wins over any Allow, including a broad policy such as `ViewOnlyAccess` attached later. Each pattern is refused because the documented response can carry secrets or personal data.
+
+| Pattern | Why it is refused |
+|---|---|
+| `cloudformation:DescribeStacks` | Parameter values that are not `NoEcho`, and outputs. |
+| `cloudformation:GetTemplate` | Template bodies. |
+| `cloudfront:GetDistribution*` | Origin `CustomHeaders`, often used as a shared secret. |
+| `cloudfront:ListDistributions` | Origin `CustomHeaders`, often used as a shared secret. |
+| `dynamodb:BatchGetItem` | Table data. |
+| `dynamodb:ExportTableToPointInTime` | Copies table data out. |
+| `dynamodb:GetItem` | Table data. |
+| `dynamodb:GetRecords` | Stream data. |
+| `dynamodb:Query` | Table data. |
+| `dynamodb:Scan` | Table data. |
+| `ec2:DescribeInstanceAttribute` | User data. |
+| `ec2:DescribeLaunchTemplateVersions` | User data. |
+| `ec2:GetConsoleOutput` | Console output can hold secrets. |
+| `ec2:GetConsoleScreenshot` | Screenshots of the instance. |
+| `ec2:GetLaunchTemplateData` | User data. |
+| `ec2:GetPasswordData` | Windows administrator passwords. |
+| `ecs:DescribeTaskDefinition` | Container `environment` values. |
+| `kms:Decrypt` | Decrypts customer data. |
+| `lambda:GetFunction*` | The response includes `Environment.Variables`. |
+| `lambda:ListFunctions` | The response includes `Environment.Variables`. |
+| `logs:FilterLogEvents` | Log contents. |
+| `logs:GetLogEvents` | Log contents. |
+| `route53:ListResourceRecordSets` | Record contents. |
+| `s3:GetObject*` | Object contents. |
+| `s3:ListBucket*` | Object names can carry personal data. |
+| `s3:ListMultipartUploadParts` | Upload contents. |
+| `secretsmanager:GetSecretValue` | Secret values. |
+| `sns:GetSubscriptionAttributes` | Subscription endpoints. |
+| `sns:ListSubscriptions*` | Subscription endpoints: email addresses and phone numbers. |
+| `sqs:ReceiveMessage` | Message bodies. |
+| `ssm:GetParameter*` | Parameter values, often secrets. |
+| `apigateway:GET` on `/apikeys*` | `GetApiKeys` can return key values (`includeValues`). |

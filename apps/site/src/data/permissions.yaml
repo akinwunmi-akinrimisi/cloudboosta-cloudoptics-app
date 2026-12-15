@@ -114,6 +114,123 @@ roles:
         plain: Read AWS's own recommendations from Compute Optimizer and Cost Optimization Hub.
         usedFor: Cross-checking our recommendations against AWS's.
 
+  - logicalId: MapRole
+    title: Application map role
+    readOnly: true
+    # Off unless the customer sets EnableApplicationMap to true (the template creates the role only then).
+    optional: true
+    usedBy: Cloudoptics, only with the ExternalId unique to your workspace, and only if you turn on the application map
+    summary: Optional, and off unless you turn on the application map. Reads the layout of your resources (network, compute, data stores and account structure) so Cloudoptics can draw them and show what each costs. Changes nothing.
+    groups:
+      - actions:
+          - ec2:DescribeAddresses
+          - ec2:DescribeAvailabilityZones
+          - ec2:DescribeEgressOnlyInternetGateways
+          - ec2:DescribeInstances
+          - ec2:DescribeInternetGateways
+          - ec2:DescribeNatGateways
+          - ec2:DescribeNetworkInterfaces
+          - ec2:DescribeRegions
+          - ec2:DescribeRouteTables
+          - ec2:DescribeSecurityGroupRules
+          - ec2:DescribeSecurityGroups
+          - ec2:DescribeSubnets
+          - ec2:DescribeTransitGatewayAttachments
+          - ec2:DescribeVolumes
+          - ec2:DescribeVpcEndpoints
+          - ec2:DescribeVpcPeeringConnections
+          - ec2:DescribeVpcs
+        plain: >-
+          List the network layout (VPCs, subnets, route tables, gateways, endpoints, peering, security groups, network interfaces) and the servers, disks and IP addresses in it. A named list, not ec2:Describe*, so it cannot read instance user data or launch templates, which can hold secrets.
+        usedFor: Drawing how your network and servers connect.
+      - actions:
+          - elasticloadbalancing:DescribeListeners
+          - elasticloadbalancing:DescribeLoadBalancers
+          - elasticloadbalancing:DescribeRules
+          - elasticloadbalancing:DescribeTags
+          - elasticloadbalancing:DescribeTargetGroups
+          - elasticloadbalancing:DescribeTargetHealth
+        plain: >-
+          List load balancers, their listeners, rules, target groups and which targets are healthy.
+        usedFor: Drawing how traffic reaches your servers.
+      - actions:
+          - ecs:DescribeClusters
+          - ecs:DescribeServices
+          - ecs:ListClusters
+          - ecs:ListServices
+          - eks:DescribeCluster
+          - eks:DescribeNodegroup
+          - eks:ListClusters
+          - eks:ListNodegroups
+        plain: >-
+          List container clusters, services and node groups, and their network settings. Not task definitions, which can hold environment values.
+        usedFor: Drawing your container workloads.
+      - actions:
+          - lambda:ListEventSourceMappings
+        plain: >-
+          List which queues and streams trigger which functions. Not the functions themselves, so no code and no settings.
+        usedFor: Drawing what feeds your functions.
+      - actions:
+          - elasticache:DescribeCacheClusters
+          - elasticache:DescribeCacheSubnetGroups
+          - elasticache:DescribeReplicationGroups
+          - elasticache:DescribeServerlessCaches
+          - elasticache:ListTagsForResource
+          - rds:DescribeDBClusters
+          - rds:DescribeDBInstances
+          - rds:DescribeDBSubnetGroups
+          - rds:ListTagsForResource
+        plain: >-
+          List databases and caches, their settings and subnets, and their tags, not the data in them.
+        usedFor: Drawing your data stores.
+      - actions:
+          - dynamodb:DescribeTable
+          - dynamodb:ListTables
+          - sns:ListTopics
+          - sqs:GetQueueAttributes
+          - sqs:ListQueues
+        plain: >-
+          List tables, queues and topics and their settings, such as queue-to-dead-letter links. Not items, messages or subscriptions.
+        usedFor: Drawing your data stores and message flows.
+      - actions:
+          - s3:GetBucketLocation
+          - s3:GetBucketTagging
+          - s3:ListAllMyBuckets
+        plain: >-
+          List bucket names, regions and tags. Never the files in them.
+        usedFor: Drawing your storage.
+      - actions:
+          - route53:ListHostedZones
+        plain: >-
+          List the names of your DNS zones. Not the records in them.
+        usedFor: Drawing your domains.
+      - actions:
+          - apigateway:GET
+        plain: >-
+          List your API Gateway APIs and VPC links. Limited to the list paths, never API keys.
+        usedFor: Drawing your APIs.
+      - actions:
+          - cloudformation:ListStackResources
+          - cloudformation:ListStacks
+        plain: >-
+          List your CloudFormation stacks and which resources belong to each. Not parameters, outputs or template bodies.
+        usedFor: Grouping resources into applications.
+      - actions:
+          - servicecatalog:GetApplication
+          - servicecatalog:ListApplications
+          - tag:GetResources
+        plain: >-
+          Read resource tags and the applications you have registered in AWS myApplications.
+        usedFor: Grouping resources into applications.
+      - actions:
+          - resource-explorer-2:GetView
+          - resource-explorer-2:ListResources
+          - resource-explorer-2:ListViews
+          - resource-explorer-2:Search
+        plain: >-
+          Search an AWS Resource Explorer index you already have. Cloudoptics never creates one.
+        usedFor: Telling you what the map could not see.
+
   - logicalId: SetupRole
     title: Setup step's role
     readOnly: false

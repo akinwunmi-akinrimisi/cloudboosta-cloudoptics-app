@@ -83,6 +83,9 @@ class Connection(ApiModel):
     # How the secret was obtained: ``oauth`` for a DigitalOcean sign-in (ADR-021), which the
     # Connections page offers to reconnect instead of replacing a token.
     credential_type: Literal["static", "oauth"] = "static"
+    # The application map (ADR-023): read-only here; the stack's callback and the role check
+    # set it, no request body does.
+    map_access: Literal["off", "requested", "on", "lost"] = "off"
 
 
 class ConnectionSetup(ApiModel):
@@ -143,7 +146,12 @@ def _to_model(row: Any) -> Connection:
 
 
 def access_link(
-    settings: Any, *, external_id: str, connection_ref: str, tenant_id: uuid.UUID
+    settings: Any,
+    *,
+    external_id: str,
+    connection_ref: str,
+    tenant_id: uuid.UUID,
+    enable_map: bool = False,
 ) -> str | None:
     if not settings.cfn_quick_create_enabled:
         return None
@@ -155,6 +163,7 @@ def access_link(
         callback_url=f"{settings.public_api_url}/v1/cfn/callback",
         connection_ref=connection_ref,
         tenant_id=tenant_id,
+        enable_map=enable_map,
     )
 
 

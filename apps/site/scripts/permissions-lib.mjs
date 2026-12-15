@@ -49,8 +49,14 @@ export function templateRoles(template) {
     if (res.Type !== 'AWS::IAM::Role') continue
     const props = res.Properties ?? {}
     const statements = []
+    const denies = []
     for (const policy of asList(props.Policies)) {
       for (const st of asList(policy.PolicyDocument?.Statement)) {
+        // Explicit Denies only narrow a role (the map role's never-read list); they are not described.
+        if (st.Effect === 'Deny') {
+          denies.push(...asList(st.Action))
+          continue
+        }
         statements.push({
           sid: st.Sid ?? null,
           effect: st.Effect,
@@ -68,13 +74,14 @@ export function templateRoles(template) {
       requiresExternalId: trust.length > 0 && trust.every((t) => t.Condition?.StringEquals?.['sts:ExternalId'] !== undefined),
       trustedService: trust.map((t) => t.Principal?.Service).find(Boolean) ?? null,
       statements,
+      denies,
       managed,
     }
   }
   return roles
 }
 
-const READ_VERB = /^[a-z0-9-]+:(Get|Describe|List|View)[A-Za-z0-9*]*$/
+const READ_VERB = /^[a-z0-9-]+:(Get|GET|Describe|List|View|Search)[A-Za-z0-9*]*$/
 
 /** Compares the template's roles with the plain-language entries. Returns a list of problems. */
 export function compare(roles, data, extraTemplates = {}) {
@@ -160,6 +167,7 @@ export function buildExport(template, data) {
         roleName: role.roleName,
         title: entry.title,
         readOnly: Boolean(entry.readOnly),
+        optional: Boolean(entry.optional),
         usedBy: entry.usedBy,
         summary: entry.summary,
         maxSessionSeconds: role.maxSessionSeconds,
@@ -194,6 +202,7 @@ export function buildAppExport(template, data) {
         logicalId: r.logicalId,
         title: r.title,
         readOnly: r.readOnly,
+        optional: r.optional,
         groups: [...byUse].map(([usedFor, actions]) => ({ usedFor, actions: [...new Set(actions)] })),
         managedPolicies: r.managedPolicies.map((m) => m.policy),
       }

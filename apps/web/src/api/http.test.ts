@@ -109,3 +109,37 @@ describe('HttpApi and the API rate limits and caching headers', () => {
     expect(parseRetryAfter('Thu, 19 Nov 2026 10:00:30 GMT', now)).toBe(30)
   })
 })
+
+describe('HttpApi application map calls', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  function api(fetch: ReturnType<typeof vi.fn>) {
+    vi.stubGlobal('fetch', fetch)
+    const http = new HttpApi('/api')
+    http.attachProvider({ signedIn: true, getToken: async () => 't', signIn: async () => {}, signOut: () => {} })
+    return http
+  }
+
+  it('sends a body on a new link only when the map is wanted', async () => {
+    const fetch = vi.fn(async (..._args: unknown[]) => new Response('{}', { status: 201 }))
+    const http = api(fetch)
+    await http.createIntent('t1')
+    await http.createIntent('t1', { enableMap: true })
+    const [plain, mapped] = fetch.mock.calls.map((c) => c[1] as RequestInit)
+    expect(plain!.body).toBeUndefined()
+    expect(mapped!.body).toBe('{"enableMap":true}')
+  })
+
+  it('uses the map routes', async () => {
+    const fetch = vi.fn(async (..._args: unknown[]) => new Response('[]', { status: 200 }))
+    const http = api(fetch)
+    await http.mapCoverage('t1')
+    await http.enableMap('t1', 'c1')
+    await http.refreshMap('t1')
+    expect(fetch.mock.calls.map((c) => [(c[1] as RequestInit).method, c[0]])).toEqual([
+      ['GET', '/api/v1/tenants/t1/map/coverage'],
+      ['POST', '/api/v1/tenants/t1/connections/c1/map/enable'],
+      ['POST', '/api/v1/tenants/t1/map/refresh'],
+    ])
+  })
+})

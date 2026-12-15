@@ -6,7 +6,7 @@ Description: >-
 
 Metadata:
   cloudoptics:
-    templateVersion: "1.0.3"
+    templateVersion: "1.1.0"
 
 Parameters:
   ExternalId:
@@ -23,6 +23,16 @@ Parameters:
     Default: CloudopticsResourceReadOnly
     AllowedValues: [CloudopticsResourceReadOnly, CloudopticsResourceReader]
     Description: CloudopticsResourceReader when rolled out by the single cloudoptics-access stack.
+  EnableApplicationMap:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Optional. "true" creates the read-only CloudopticsMapReader role that Cloudoptics uses to draw
+      the application map (resource configuration only, no data and no secrets). "false" removes it.
+
+Conditions:
+  MapEnabled: !Equals [!Ref EnableApplicationMap, "true"]
 
 Resources:
   ResourceRole:
@@ -96,6 +106,150 @@ Resources:
                   - ecs:ListClusters
                   - ecs:ListServices
                 Resource: "*"
+
+  MapRole:
+    Type: AWS::IAM::Role
+    Condition: MapEnabled
+    Metadata:
+      # resource-explorer-2:ListResources is a documented action that cfn-lint's list lacks.
+      cfn-lint:
+        config:
+          ignore_checks: [W3037]
+    Properties:
+      RoleName: CloudopticsMapReader
+      Description: Read-only resource configuration for the Cloudoptics application map. No data, no secrets, no writes.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:      # same trust as the other two roles
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !Ref CloudopticsPrincipalArn }
+            Action: sts:AssumeRole
+            Condition: { StringEquals: { sts:ExternalId: !Ref ExternalId } }
+      Policies:
+        - PolicyName: cloudoptics-map-read
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: NetworkAndCompute
+                Effect: Allow
+                Action:
+                  - ec2:DescribeRegions
+                  - ec2:DescribeAvailabilityZones
+                  - ec2:DescribeVpcs
+                  - ec2:DescribeSubnets
+                  - ec2:DescribeRouteTables
+                  - ec2:DescribeInternetGateways
+                  - ec2:DescribeEgressOnlyInternetGateways
+                  - ec2:DescribeNatGateways
+                  - ec2:DescribeVpcEndpoints
+                  - ec2:DescribeVpcPeeringConnections
+                  - ec2:DescribeTransitGatewayAttachments
+                  - ec2:DescribeSecurityGroups
+                  - ec2:DescribeSecurityGroupRules
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeInstances
+                  - ec2:DescribeVolumes
+                  - ec2:DescribeAddresses
+                  - elasticloadbalancing:DescribeLoadBalancers
+                  - elasticloadbalancing:DescribeListeners
+                  - elasticloadbalancing:DescribeRules
+                  - elasticloadbalancing:DescribeTargetGroups
+                  - elasticloadbalancing:DescribeTargetHealth
+                  - elasticloadbalancing:DescribeTags
+                  - ecs:ListClusters
+                  - ecs:DescribeClusters
+                  - ecs:ListServices
+                  - ecs:DescribeServices
+                  - eks:ListClusters
+                  - eks:DescribeCluster
+                  - eks:ListNodegroups
+                  - eks:DescribeNodegroup
+                  - lambda:ListEventSourceMappings
+                Resource: "*"
+              - Sid: DataStoresConfigurationOnly
+                Effect: Allow
+                Action:
+                  - rds:DescribeDBInstances
+                  - rds:DescribeDBClusters
+                  - rds:DescribeDBSubnetGroups
+                  - rds:ListTagsForResource
+                  - elasticache:DescribeCacheClusters
+                  - elasticache:DescribeReplicationGroups
+                  - elasticache:DescribeCacheSubnetGroups
+                  - elasticache:DescribeServerlessCaches
+                  - elasticache:ListTagsForResource
+                  - dynamodb:ListTables
+                  - dynamodb:DescribeTable
+                  - s3:ListAllMyBuckets
+                  - s3:GetBucketLocation
+                  - s3:GetBucketTagging
+                  - sqs:ListQueues
+                  - sqs:GetQueueAttributes
+                  - sns:ListTopics
+                  - route53:ListHostedZones
+                Resource: "*"
+              - Sid: ApiGatewayListsOnly
+                Effect: Allow
+                Action: apigateway:GET
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:apigateway:*::/restapis"
+                  - !Sub "arn:${AWS::Partition}:apigateway:*::/apis"
+                  - !Sub "arn:${AWS::Partition}:apigateway:*::/vpclinks"
+              - Sid: GroupingSignals
+                Effect: Allow
+                Action:
+                  - cloudformation:ListStacks
+                  - cloudformation:ListStackResources
+                  - tag:GetResources
+                  - servicecatalog:ListApplications
+                  - servicecatalog:GetApplication
+                  - resource-explorer-2:ListResources
+                  - resource-explorer-2:Search
+                  - resource-explorer-2:GetView
+                  - resource-explorer-2:ListViews
+                Resource: "*"
+              # Belt and braces: nothing here is allowed above, but an explicit Deny
+              # still wins if someone later attaches a broad policy such as ViewOnlyAccess.
+              - Sid: NeverDataOrSecrets
+                Effect: Deny
+                Action:
+                  - s3:GetObject*
+                  - s3:ListBucket*
+                  - s3:ListMultipartUploadParts
+                  - dynamodb:GetItem
+                  - dynamodb:BatchGetItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                  - dynamodb:GetRecords
+                  - dynamodb:ExportTableToPointInTime
+                  - secretsmanager:GetSecretValue
+                  - ssm:GetParameter*
+                  - kms:Decrypt
+                  - lambda:GetFunction*
+                  - lambda:ListFunctions
+                  - ecs:DescribeTaskDefinition
+                  - ec2:DescribeInstanceAttribute
+                  - ec2:DescribeLaunchTemplateVersions
+                  - ec2:GetLaunchTemplateData
+                  - ec2:GetConsoleOutput
+                  - ec2:GetConsoleScreenshot
+                  - ec2:GetPasswordData
+                  - cloudformation:GetTemplate
+                  - cloudformation:DescribeStacks
+                  - cloudfront:ListDistributions
+                  - cloudfront:GetDistribution*
+                  - route53:ListResourceRecordSets
+                  - sns:ListSubscriptions*
+                  - sns:GetSubscriptionAttributes
+                  - sqs:ReceiveMessage
+                  - logs:GetLogEvents
+                  - logs:FilterLogEvents
+                Resource: "*"
+              - Sid: NeverApiKeys
+                Effect: Deny
+                Action: apigateway:GET
+                Resource: !Sub "arn:${AWS::Partition}:apigateway:*::/apikeys*"
 
 Outputs:
   RoleArn:

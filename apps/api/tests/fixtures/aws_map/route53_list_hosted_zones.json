@@ -1,0 +1,17 @@
+{
+  "HostedZones": [
+    {
+      "Id": "/hostedzone/Z0123456789ABC",
+      "Name": "example.com.",
+      "CallerReference": "ref-1",
+      "Config": {
+        "Comment": "main site",
+        "PrivateZone": false
+      },
+      "ResourceRecordSetCount": 14
+    }
+  ],
+  "Marker": "",
+  "IsTruncated": false,
+  "MaxItems": "100"
+}

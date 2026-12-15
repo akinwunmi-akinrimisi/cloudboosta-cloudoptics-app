@@ -33,6 +33,7 @@ const Staff = lazyRouteComponent(() => import('../pages/Staff'), 'Staff')
 const Anomalies = lazyRouteComponent(() => import('../pages/Anomalies'), 'Anomalies')
 const Budgets = lazyRouteComponent(() => import('../pages/Budgets'), 'Budgets')
 const Commitments = lazyRouteComponent(() => import('../pages/Commitments'), 'Commitments')
+const Applications = lazyRouteComponent(() => import('../pages/Applications'), 'Applications')
 
 /** For routes whose component wraps a lazy page: load the page's chunk with the route. */
 const preload = (page: { preload?: () => Promise<void> | undefined }) => async () => {
@@ -240,6 +241,7 @@ const anomalies = createRoute({
 })
 const budgets = createRoute({ getParentRoute: () => app, path: '/budgets', component: Budgets })
 const commitments = createRoute({ getParentRoute: () => app, path: '/commitments', component: Commitments })
+const applications = createRoute({ getParentRoute: () => app, path: '/applications', component: Applications })
 const reports = createRoute({
   getParentRoute: () => app,
   path: '/reports',
@@ -280,6 +282,7 @@ const routeTree = root.addChildren([
     anomalies,
     budgets,
     commitments,
+    applications,
     reports,
     settings,
   ]),

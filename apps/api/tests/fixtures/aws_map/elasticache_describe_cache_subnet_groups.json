@@ -1,0 +1,24 @@
+{
+  "CacheSubnetGroups": [
+    {
+      "CacheSubnetGroupName": "my-cache-subnets",
+      "CacheSubnetGroupDescription": "cache subnets",
+      "VpcId": "vpc-0ee975135dEXAMPLE",
+      "Subnets": [
+        {
+          "SubnetIdentifier": "subnet-0aaa1111EXAMPLE",
+          "SubnetAvailabilityZone": {
+            "Name": "us-east-1a"
+          }
+        },
+        {
+          "SubnetIdentifier": "subnet-0bbb2222EXAMPLE",
+          "SubnetAvailabilityZone": {
+            "Name": "us-east-1b"
+          }
+        }
+      ],
+      "ARN": "arn:aws:elasticache:us-east-1:111122223333:subnetgroup:my-cache-subnets"
+    }
+  ]
+}

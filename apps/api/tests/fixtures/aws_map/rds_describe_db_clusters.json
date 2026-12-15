@@ -1,0 +1,48 @@
+{
+  "DBClusters": [
+    {
+      "DBClusterIdentifier": "aurora-cluster",
+      "DatabaseName": "appdb",
+      "MasterUsername": "dbmaster",
+      "AvailabilityZones": [
+        "us-east-1a",
+        "us-east-1b",
+        "us-east-1c"
+      ],
+      "DBSubnetGroup": "my-subnet-group",
+      "Status": "available",
+      "Endpoint": "aurora-cluster.cluster-abcdefghijkl.us-east-1.rds.amazonaws.com",
+      "ReaderEndpoint": "aurora-cluster.cluster-ro-abcdefghijkl.us-east-1.rds.amazonaws.com",
+      "MultiAZ": true,
+      "Engine": "aurora-postgresql",
+      "EngineVersion": "15.4",
+      "Port": 5432,
+      "DBClusterMembers": [
+        {
+          "DBInstanceIdentifier": "aurora-writer",
+          "IsClusterWriter": true,
+          "PromotionTier": 1
+        }
+      ],
+      "VpcSecurityGroups": [
+        {
+          "VpcSecurityGroupId": "sg-0123456789abcdef0",
+          "Status": "active"
+        }
+      ],
+      "DBClusterArn": "arn:aws:rds:us-east-1:111122223333:cluster:aurora-cluster",
+      "DBClusterInstanceClass": "db.r6g.large",
+      "StorageType": "aurora",
+      "MasterUserSecret": {
+        "SecretArn": "arn:aws:secretsmanager:us-east-1:111122223333:secret:rds!cluster-EXAMPLE",
+        "SecretStatus": "active"
+      },
+      "TagList": [
+        {
+          "Key": "Name",
+          "Value": "app-cluster"
+        }
+      ]
+    }
+  ]
+}

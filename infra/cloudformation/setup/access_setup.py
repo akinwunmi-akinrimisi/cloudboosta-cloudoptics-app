@@ -287,6 +287,10 @@ def ensure_stackset(props, root):
             "ParameterValue": props["CloudopticsPrincipalArn"],
         },
         {"ParameterKey": "RoleName", "ParameterValue": "CloudopticsResourceReader"},
+        {
+            "ParameterKey": "EnableApplicationMap",
+            "ParameterValue": props.get("MapEnabled", "false"),
+        },
     ]
     try:
         cfn.describe_stack_set(StackSetName=STACKSET)
@@ -371,6 +375,8 @@ def callback(kind, props, management, rollout=None):
             "stackName": props["StackName"],
             "templateVersion": props["TemplateVersion"],
             "memberRollout": rollout,
+            "mapEnabled": props.get("MapEnabled") == "true",
+            "mapRoleArn": props.get("MapRoleArn") or None,
         }
     ).encode()
     error = "no answer"

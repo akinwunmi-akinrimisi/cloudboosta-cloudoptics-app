@@ -22,12 +22,13 @@ RESOURCE_STACK_NAME = "cloudoptics-resource-access"
 STACKSET_STACK_NAME = "cloudoptics-resource-stackset"
 # The single stack (infra/cloudformation/cloudoptics-access.yaml) that replaces the three above.
 ACCESS_STACK_NAME = "cloudoptics-access"
-ACCESS_TEMPLATE_VERSION = "2.0.4"
+ACCESS_TEMPLATE_VERSION = "2.1.0"
 LEGACY_STACK_NAMES = (STACK_NAME, RESOURCE_STACK_NAME, STACKSET_STACK_NAME)
 # The single stack's roles have their own names: CloudFormation refuses to create a stack whose
 # named roles already exist, and the older stacks' roles are only removed once it is running.
 ACCESS_BILLING_ROLE_NAME = "CloudopticsBillingReader"
 ACCESS_RESOURCE_ROLE_NAME = "CloudopticsResourceReader"
+MAP_ROLE_NAME = "CloudopticsMapReader"  # opt-in, template 2.1.0 (ADR-023)
 
 
 def new_external_id() -> str:
@@ -38,6 +39,11 @@ def new_external_id() -> str:
 def billing_role_arn(aws_account_id: str, stack_name: str | None = None) -> str:
     name = ACCESS_BILLING_ROLE_NAME if stack_name == ACCESS_STACK_NAME else BILLING_ROLE_NAME
     return f"arn:aws:iam::{aws_account_id}:role/{name}"
+
+
+def map_role_arn(account_id: str) -> str:
+    """The application map role in a verified account (never a value a callback carried)."""
+    return f"arn:aws:iam::{account_id}:role/{MAP_ROLE_NAME}"
 
 
 # The StackSet the single stack uses to give member accounts their resource role.
@@ -151,6 +157,7 @@ def access_quick_create_url(
     callback_url: str,
     connection_ref: str,
     tenant_id: uuid.UUID,
+    enable_map: bool = False,
 ) -> str:
     """The single stack. ``connection_ref`` is ``i:<intent>`` for a new account (the stack
     reports which account it is in) or ``c:<connection>`` to move or set up one again."""
@@ -164,6 +171,8 @@ def access_quick_create_url(
         "param_ConnectionRef": connection_ref,
         "param_TenantId": str(tenant_id),
     }
+    if enable_map:
+        params["param_EnableApplicationMap"] = "true"
     return (
         f"https://{STACK_REGION}.console.aws.amazon.com/cloudformation/home"
         f"?region={STACK_REGION}#/stacks/create/review?{urlencode(params)}"

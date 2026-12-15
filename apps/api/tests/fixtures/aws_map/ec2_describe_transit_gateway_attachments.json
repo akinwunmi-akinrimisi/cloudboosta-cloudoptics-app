@@ -1,0 +1,14 @@
+{
+  "TransitGatewayAttachments": [
+    {
+      "TransitGatewayAttachmentId": "tgw-attach-0123456789abcdef0",
+      "TransitGatewayId": "tgw-0123456789abcdef0",
+      "TransitGatewayOwnerId": "111122223333",
+      "ResourceOwnerId": "111122223333",
+      "ResourceType": "vpc",
+      "ResourceId": "vpc-0ee975135dEXAMPLE",
+      "State": "available",
+      "Tags": []
+    }
+  ]
+}

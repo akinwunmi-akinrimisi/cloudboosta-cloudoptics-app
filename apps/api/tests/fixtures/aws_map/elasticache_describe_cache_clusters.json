@@ -1,0 +1,44 @@
+{
+  "CacheClusters": [
+    {
+      "CacheClusterId": "my-redis-001",
+      "ConfigurationEndpoint": {
+        "Address": "my-redis.abc123.cfg.use1.cache.amazonaws.com",
+        "Port": 6379
+      },
+      "CacheNodeType": "cache.t4g.small",
+      "Engine": "redis",
+      "EngineVersion": "7.1.0",
+      "CacheClusterStatus": "available",
+      "NumCacheNodes": 1,
+      "PreferredAvailabilityZone": "us-east-1a",
+      "CacheSubnetGroupName": "my-cache-subnets",
+      "SecurityGroups": [
+        {
+          "SecurityGroupId": "sg-0123456789abcdef0",
+          "Status": "active"
+        }
+      ],
+      "ReplicationGroupId": "my-redis",
+      "AuthTokenEnabled": true,
+      "ARN": "arn:aws:elasticache:us-east-1:111122223333:cluster:my-redis-001"
+    },
+    {
+      "CacheClusterId": "sessions-memcached",
+      "CacheNodeType": "cache.m6g.large",
+      "Engine": "memcached",
+      "EngineVersion": "1.6.22",
+      "CacheClusterStatus": "available",
+      "NumCacheNodes": 2,
+      "PreferredAvailabilityZone": "Multiple",
+      "CacheSubnetGroupName": "my-cache-subnets",
+      "SecurityGroups": [
+        {
+          "SecurityGroupId": "sg-0fedcba9876543210",
+          "Status": "active"
+        }
+      ],
+      "ARN": "arn:aws:elasticache:us-east-1:111122223333:cluster:sessions-memcached"
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+{
+  "Resources": [
+    {
+      "Arn": "arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0",
+      "OwningAccountId": "111122223333",
+      "Region": "us-east-1",
+      "ResourceType": "ec2:instance",
+      "Service": "ec2"
+    },
+    {
+      "Arn": "arn:aws:s3:::orders-assets",
+      "OwningAccountId": "111122223333",
+      "Region": "us-east-1",
+      "ResourceType": "s3:bucket",
+      "Service": "s3"
+    },
+    {
+      "Arn": "arn:aws:lambda:us-east-1:111122223333:function:a",
+      "OwningAccountId": "111122223333",
+      "Region": "us-east-1",
+      "ResourceType": "lambda:function",
+      "Service": "lambda"
+    },
+    {
+      "Arn": "arn:aws:lambda:us-east-1:111122223333:function:b",
+      "OwningAccountId": "111122223333",
+      "Region": "us-east-1",
+      "ResourceType": "lambda:function",
+      "Service": "lambda"
+    },
+    {
+      "Arn": "arn:aws:lambda:eu-west-1:111122223333:function:c",
+      "OwningAccountId": "111122223333",
+      "Region": "eu-west-1",
+      "ResourceType": "lambda:function",
+      "Service": "lambda"
+    },
+    {
+      "Arn": "arn:aws:states:us-east-1:111122223333:stateMachine:m",
+      "OwningAccountId": "111122223333",
+      "Region": "us-east-1",
+      "ResourceType": "states:stateMachine",
+      "Service": "states"
+    },
+    {
+      "Arn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/orders/50dc6c495c0c9188",
+      "OwningAccountId": "111122223333",
+      "Region": "us-east-1",
+      "ResourceType": "elasticloadbalancing:loadbalancer/app",
+      "Service": "elasticloadbalancing"
+    }
+  ]
+}

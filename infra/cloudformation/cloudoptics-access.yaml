@@ -8,12 +8,14 @@ Description: >-
 
 Metadata:
   cloudoptics:
-    templateVersion: "2.0.4"
+    templateVersion: "2.1.0"
   AWS::CloudFormation::Interface:
     ParameterGroups:
       - Label: { default: Connection (pre-filled by Cloudoptics) }
         Parameters:
           [ExternalId, CloudopticsPrincipalArn, ResourceTemplateUrl, CallbackUrl, ConnectionRef, TenantId]
+      - Label: { default: Application map (optional) }
+        Parameters: [EnableApplicationMap]
 
 Parameters:
   ExternalId:
@@ -47,6 +49,13 @@ Parameters:
     Type: String
     Default: cloudoptics
     AllowedPattern: "[a-zA-Z0-9!_.*'()/-]+"
+  EnableApplicationMap:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Optional. "true" creates the read-only CloudopticsMapReader role that Cloudoptics uses to draw
+      the application map (resource configuration only, no data and no secrets). "false" removes it.
 
 Rules:
   # Data Exports delivers to us-east-1, and the bucket is made where this stack runs.
@@ -54,6 +63,9 @@ Rules:
     Assertions:
       - Assert: !Equals [!Ref AWS::Region, us-east-1]
         AssertDescription: Create this stack in US East (N. Virginia), us-east-1.
+
+Conditions:
+  MapEnabled: !Equals [!Ref EnableApplicationMap, "true"]
 
 Resources:
   # The setup step's own role. It runs only while this stack is created, updated or deleted;
@@ -495,6 +507,10 @@ Resources:
                       "ParameterValue": props["CloudopticsPrincipalArn"],
                   },
                   {"ParameterKey": "RoleName", "ParameterValue": "CloudopticsResourceReader"},
+                  {
+                      "ParameterKey": "EnableApplicationMap",
+                      "ParameterValue": props.get("MapEnabled", "false"),
+                  },
               ]
               try:
                   cfn.describe_stack_set(StackSetName=STACKSET)
@@ -579,6 +595,8 @@ Resources:
                       "stackName": props["StackName"],
                       "templateVersion": props["TemplateVersion"],
                       "memberRollout": rollout,
+                      "mapEnabled": props.get("MapEnabled") == "true",
+                      "mapRoleArn": props.get("MapRoleArn") or None,
                   }
               ).encode()
               error = "no answer"
@@ -839,6 +857,151 @@ Resources:
           Frequency: SYNCHRONOUS
 
 
+  MapRole:
+    Type: AWS::IAM::Role
+    Condition: MapEnabled
+    DependsOn: CleanUp
+    Metadata:
+      # resource-explorer-2:ListResources is a documented action that cfn-lint's list lacks.
+      cfn-lint:
+        config:
+          ignore_checks: [W3037]
+    Properties:
+      RoleName: CloudopticsMapReader
+      Description: Read-only resource configuration for the Cloudoptics application map. No data, no secrets, no writes.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:      # same trust as the other two roles
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !Ref CloudopticsPrincipalArn }
+            Action: sts:AssumeRole
+            Condition: { StringEquals: { sts:ExternalId: !Ref ExternalId } }
+      Policies:
+        - PolicyName: cloudoptics-map-read
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: NetworkAndCompute
+                Effect: Allow
+                Action:
+                  - ec2:DescribeRegions
+                  - ec2:DescribeAvailabilityZones
+                  - ec2:DescribeVpcs
+                  - ec2:DescribeSubnets
+                  - ec2:DescribeRouteTables
+                  - ec2:DescribeInternetGateways
+                  - ec2:DescribeEgressOnlyInternetGateways
+                  - ec2:DescribeNatGateways
+                  - ec2:DescribeVpcEndpoints
+                  - ec2:DescribeVpcPeeringConnections
+                  - ec2:DescribeTransitGatewayAttachments
+                  - ec2:DescribeSecurityGroups
+                  - ec2:DescribeSecurityGroupRules
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeInstances
+                  - ec2:DescribeVolumes
+                  - ec2:DescribeAddresses
+                  - elasticloadbalancing:DescribeLoadBalancers
+                  - elasticloadbalancing:DescribeListeners
+                  - elasticloadbalancing:DescribeRules
+                  - elasticloadbalancing:DescribeTargetGroups
+                  - elasticloadbalancing:DescribeTargetHealth
+                  - elasticloadbalancing:DescribeTags
+                  - ecs:ListClusters
+                  - ecs:DescribeClusters
+                  - ecs:ListServices
+                  - ecs:DescribeServices
+                  - eks:ListClusters
+                  - eks:DescribeCluster
+                  - eks:ListNodegroups
+                  - eks:DescribeNodegroup
+                  - lambda:ListEventSourceMappings
+                Resource: "*"
+              - Sid: DataStoresConfigurationOnly
+                Effect: Allow
+                Action:
+                  - rds:DescribeDBInstances
+                  - rds:DescribeDBClusters
+                  - rds:DescribeDBSubnetGroups
+                  - rds:ListTagsForResource
+                  - elasticache:DescribeCacheClusters
+                  - elasticache:DescribeReplicationGroups
+                  - elasticache:DescribeCacheSubnetGroups
+                  - elasticache:DescribeServerlessCaches
+                  - elasticache:ListTagsForResource
+                  - dynamodb:ListTables
+                  - dynamodb:DescribeTable
+                  - s3:ListAllMyBuckets
+                  - s3:GetBucketLocation
+                  - s3:GetBucketTagging
+                  - sqs:ListQueues
+                  - sqs:GetQueueAttributes
+                  - sns:ListTopics
+                  - route53:ListHostedZones
+                Resource: "*"
+              - Sid: ApiGatewayListsOnly
+                Effect: Allow
+                Action: apigateway:GET
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:apigateway:*::/restapis"
+                  - !Sub "arn:${AWS::Partition}:apigateway:*::/apis"
+                  - !Sub "arn:${AWS::Partition}:apigateway:*::/vpclinks"
+              - Sid: GroupingSignals
+                Effect: Allow
+                Action:
+                  - cloudformation:ListStacks
+                  - cloudformation:ListStackResources
+                  - tag:GetResources
+                  - servicecatalog:ListApplications
+                  - servicecatalog:GetApplication
+                  - resource-explorer-2:ListResources
+                  - resource-explorer-2:Search
+                  - resource-explorer-2:GetView
+                  - resource-explorer-2:ListViews
+                Resource: "*"
+              # Belt and braces: nothing here is allowed above, but an explicit Deny
+              # still wins if someone later attaches a broad policy such as ViewOnlyAccess.
+              - Sid: NeverDataOrSecrets
+                Effect: Deny
+                Action:
+                  - s3:GetObject*
+                  - s3:ListBucket*
+                  - s3:ListMultipartUploadParts
+                  - dynamodb:GetItem
+                  - dynamodb:BatchGetItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                  - dynamodb:GetRecords
+                  - dynamodb:ExportTableToPointInTime
+                  - secretsmanager:GetSecretValue
+                  - ssm:GetParameter*
+                  - kms:Decrypt
+                  - lambda:GetFunction*
+                  - lambda:ListFunctions
+                  - ecs:DescribeTaskDefinition
+                  - ec2:DescribeInstanceAttribute
+                  - ec2:DescribeLaunchTemplateVersions
+                  - ec2:GetLaunchTemplateData
+                  - ec2:GetConsoleOutput
+                  - ec2:GetConsoleScreenshot
+                  - ec2:GetPasswordData
+                  - cloudformation:GetTemplate
+                  - cloudformation:DescribeStacks
+                  - cloudfront:ListDistributions
+                  - cloudfront:GetDistribution*
+                  - route53:ListResourceRecordSets
+                  - sns:ListSubscriptions*
+                  - sns:GetSubscriptionAttributes
+                  - sqs:ReceiveMessage
+                  - logs:GetLogEvents
+                  - logs:FilterLogEvents
+                Resource: "*"
+              - Sid: NeverApiKeys
+                Effect: Deny
+                Action: apigateway:GET
+                Resource: !Sub "arn:${AWS::Partition}:apigateway:*::/apikeys*"
+
   Setup:
     Type: Custom::CloudopticsSetup
     DependsOn: [BillingRole, ResourceRole, CurExport]
@@ -848,7 +1011,7 @@ Resources:
       ServiceTimeout: "960"
       Action: setup
       # A new version number makes every update run the setup step (and the callback) again.
-      TemplateVersion: "2.0.4"
+      TemplateVersion: "2.1.0"
       StackName: !Ref AWS::StackName
       AccountId: !Ref AWS::AccountId
       ExternalId: !Ref ExternalId
@@ -859,14 +1022,21 @@ Resources:
       TenantId: !Ref TenantId
       BucketName: !GetAtt CurBucket.BucketName
       CurPrefix: !Ref CurPrefix
+      MapEnabled: !Ref EnableApplicationMap
+      # Reading the role's ARN makes Setup wait for MapRole, only when the map is on, so the
+      # callback never announces a role that does not exist yet.
+      MapRoleArn: !If [MapEnabled, !GetAtt MapRole.Arn, ""]
 
 Outputs:
   TemplateVersion:
-    Value: "2.0.4"
+    Value: "2.1.0"
   BillingRoleArn:
     Value: !GetAtt BillingRole.Arn
   ResourceRoleArn:
     Value: !GetAtt ResourceRole.Arn
+  MapRoleArn:
+    Condition: MapEnabled
+    Value: !GetAtt MapRole.Arn
   CurBucketName:
     Value: !GetAtt CurBucket.BucketName
   CurExportArn:

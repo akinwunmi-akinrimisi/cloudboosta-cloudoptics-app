@@ -344,3 +344,18 @@ def test_deletion_email_lists_each_provider_it_had() -> None:
     assert "https://cloud.digitalocean.com/account/api/tokens" in text_
     assert "Azure" not in text_
     assert "<li>bq update --clear_label cloudoptics billing-proj:billing_export</li>" in email.html
+
+
+def test_the_optional_map_role_check_is_not_in_the_alert() -> None:
+    checks = [
+        *CHECKS,
+        {
+            "id": "map_role",
+            "label": "Read your architecture",
+            "status": "error",
+            "hint": "Update the Cloudoptics stack",
+        },
+    ]
+    _, text_, html_ = connection_email(_conn("aws", "123456789012"), checks, APP)
+    assert "Billing export" in text_
+    assert "Read your architecture" not in text_ + html_

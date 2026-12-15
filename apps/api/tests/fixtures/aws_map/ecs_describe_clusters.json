@@ -1,0 +1,16 @@
+{
+  "clusters": [
+    {
+      "clusterArn": "arn:aws:ecs:us-east-1:111122223333:cluster/default",
+      "clusterName": "default",
+      "status": "ACTIVE",
+      "registeredContainerInstancesCount": 0,
+      "runningTasksCount": 2,
+      "pendingTasksCount": 0,
+      "activeServicesCount": 1,
+      "statistics": [],
+      "tags": []
+    }
+  ],
+  "failures": []
+}

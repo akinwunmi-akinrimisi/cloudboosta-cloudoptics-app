@@ -1,0 +1,27 @@
+{
+  "PaginationToken": "",
+  "ResourceTagMappingList": [
+    {
+      "ResourceARN": "arn:aws:s3:::orders-assets",
+      "Tags": [
+        {
+          "Key": "app",
+          "Value": "orders"
+        }
+      ]
+    },
+    {
+      "ResourceARN": "arn:aws:ec2:us-east-1:111122223333:instance/i-0123456789abcdef0",
+      "Tags": [
+        {
+          "Key": "awsApplication",
+          "Value": "arn:aws:resource-groups:us-east-1:111122223333:group/orders/0abc1234567890def"
+        },
+        {
+          "Key": "Name",
+          "Value": "web-1"
+        }
+      ]
+    }
+  ]
+}

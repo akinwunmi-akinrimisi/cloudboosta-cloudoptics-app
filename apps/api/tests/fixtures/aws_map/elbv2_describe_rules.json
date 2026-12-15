@@ -1,0 +1,49 @@
+{
+  "Rules": [
+    {
+      "RuleArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:listener-rule/app/my-load-balancer/50dc6c495c0c9188/f2f7dc8efc522ab2/9683b2d02a6cabee",
+      "Priority": "10",
+      "Conditions": [
+        {
+          "Field": "path-pattern",
+          "Values": [
+            "/img/*"
+          ],
+          "PathPatternConfig": {
+            "Values": [
+              "/img/*"
+            ]
+          }
+        },
+        {
+          "Field": "http-header",
+          "HttpHeaderConfig": {
+            "HttpHeaderName": "X-Secret",
+            "Values": [
+              "s3cret-value"
+            ]
+          }
+        }
+      ],
+      "Actions": [
+        {
+          "Type": "forward",
+          "TargetGroupArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/my-targets/73e2d6bc24d8a067"
+        }
+      ],
+      "IsDefault": false
+    },
+    {
+      "RuleArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:listener-rule/app/my-load-balancer/50dc6c495c0c9188/f2f7dc8efc522ab2/1111111111111111",
+      "Priority": "default",
+      "Conditions": [],
+      "Actions": [
+        {
+          "Type": "forward",
+          "TargetGroupArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/my-targets/73e2d6bc24d8a067"
+        }
+      ],
+      "IsDefault": true
+    }
+  ]
+}

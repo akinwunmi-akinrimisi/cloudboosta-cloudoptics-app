@@ -70,8 +70,12 @@ test('facts quoted on the pages come from the template', () => {
   assert.equal(facts.exportExpiryDays, 400)
   assert.equal(facts.bucketKeptOnDelete, true)
   const out = buildExport(fresh(), data)
-  const read = out.roles.filter((r) => r.readOnly)
+  const read = out.roles.filter((r) => r.readOnly && !r.optional)
   assert.deepEqual(read.map((r) => r.roleName), ['CloudopticsBillingReader', 'CloudopticsResourceReader'])
+  // The application map role is read only too, but optional: off unless the customer turns it on.
+  const optional = out.roles.filter((r) => r.optional)
+  assert.deepEqual(optional.map((r) => [r.logicalId, r.roleName, r.readOnly]), [['MapRole', 'CloudopticsMapReader', true]])
+  read.push(...optional)
   for (const r of read) assert.equal(r.maxSessionSeconds, 3600)
 })
 

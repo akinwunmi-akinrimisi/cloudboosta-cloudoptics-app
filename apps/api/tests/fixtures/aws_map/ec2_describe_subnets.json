@@ -1,0 +1,41 @@
+{
+  "Subnets": [
+    {
+      "SubnetId": "subnet-0aaa1111EXAMPLE",
+      "VpcId": "vpc-0ee975135dEXAMPLE",
+      "OwnerId": "111122223333",
+      "State": "available",
+      "CidrBlock": "10.0.1.0/24",
+      "AvailabilityZone": "us-east-1a",
+      "AvailabilityZoneId": "use1-az1",
+      "AvailableIpAddressCount": 250,
+      "MapPublicIpOnLaunch": true,
+      "DefaultForAz": false,
+      "SubnetArn": "arn:aws:ec2:us-east-1:111122223333:subnet/subnet-0aaa1111EXAMPLE",
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "public-a"
+        }
+      ]
+    },
+    {
+      "SubnetId": "subnet-0bbb2222EXAMPLE",
+      "VpcId": "vpc-0ee975135dEXAMPLE",
+      "OwnerId": "111122223333",
+      "State": "available",
+      "CidrBlock": "10.0.2.0/24",
+      "AvailabilityZone": "us-east-1b",
+      "AvailabilityZoneId": "use1-az2",
+      "AvailableIpAddressCount": 251,
+      "MapPublicIpOnLaunch": false,
+      "DefaultForAz": false,
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "private-b"
+        }
+      ]
+    }
+  ]
+}

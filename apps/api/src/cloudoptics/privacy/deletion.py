@@ -60,6 +60,7 @@ log = logging.getLogger(__name__)
 #   "account": (provider, provider_account_id) is one of the connection's accounts;
 #   "recommendation": the connection's recommendations (by account or resource);
 #   "recommendation_event": history of those recommendations;
+#   "map_snapshot": snapshot_id is one of the connection's map snapshots;
 #   None: workspace-wide, kept when a connection's data is deleted.
 ConnectionScope = Literal[
     "id",
@@ -68,6 +69,7 @@ ConnectionScope = Literal[
     "account",
     "recommendation",
     "recommendation_event",
+    "map_snapshot",
 ]
 
 
@@ -93,6 +95,10 @@ TABLES: dict[str, TenantTable] = {
     # "Send to my cloud admin" requests (ADR-022): go with the connection they set up
     # (ON DELETE CASCADE); unused ones are workspace-wide.
     "connect_invite": TenantTable("connection_id"),
+    # The application map (ADR-023, migration 0053): snapshots go with their connection and
+    # nodes with their snapshot (ON DELETE CASCADE).
+    "map_snapshot": TenantTable("connection_id"),
+    "map_node": TenantTable("map_snapshot"),
     "sync_run": TenantTable("connection_id"),
     "ingest_batch": TenantTable("connection_id"),
     "billing_file": TenantTable("connection_id"),
@@ -147,6 +153,7 @@ CONNECTION_ACCOUNTS = text(
     "AND o.provider_account_id = c.provider_account_id AND o.connection_id <> c.id)"
 )
 CONNECTION_RESOURCES = text("SELECT id FROM resource WHERE connection_id = :c")
+CONNECTION_MAP_SNAPSHOTS = text("SELECT id FROM map_snapshot WHERE connection_id = :c")
 CONNECTION_RECOMMENDATIONS = text(
     "SELECT id FROM recommendation WHERE (provider = :p "
     "AND provider_account_id = ANY(CAST(:a AS text[]))) OR resource_ref = ANY(CAST(:r AS uuid[]))"
@@ -171,6 +178,7 @@ class ConnectionTargets:
     accounts: list[str] = field(default_factory=list)
     resources: list[uuid.UUID] = field(default_factory=list)
     recommendations: list[uuid.UUID] = field(default_factory=list)
+    map_snapshots: list[uuid.UUID] = field(default_factory=list)
 
 
 def _in(name: str, values: list[Any], array: Any) -> ColumnElement[bool]:
@@ -195,6 +203,8 @@ def _connection_filter(spec: TenantTable, t: ConnectionTargets) -> ColumnElement
             return _in("id", t.recommendations, _UUIDS)
         case "recommendation_event":
             return _in("recommendation_id", t.recommendations, _UUIDS)
+        case "map_snapshot":
+            return _in("snapshot_id", t.map_snapshots, _UUIDS)
     raise ValueError(f"{spec} has no connection scope")
 
 
@@ -220,6 +230,9 @@ async def connection_targets(session: AsyncSession, connection_id: uuid.UUID) ->
     )
     targets.resources = list(
         (await session.execute(CONNECTION_RESOURCES, {"c": connection_id})).scalars()
+    )
+    targets.map_snapshots = list(
+        (await session.execute(CONNECTION_MAP_SNAPSHOTS, {"c": connection_id})).scalars()
     )
     targets.recommendations = list(
         (

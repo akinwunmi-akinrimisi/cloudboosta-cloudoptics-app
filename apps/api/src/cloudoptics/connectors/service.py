@@ -18,9 +18,10 @@ from starlette.concurrency import run_in_threadpool
 from cloudoptics.analytics import funnel
 from cloudoptics.audit import log as audit
 from cloudoptics.audit.log import Actor
-from cloudoptics.connectors.aws import SessionFactory, session_name
+from cloudoptics.connectors.aws import SessionFactory, map_role_arn, session_name
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.validation import Check, ValidationResult, validate_billing_access
+from cloudoptics.costmap.access import apply_map_check, check_map_access
 from cloudoptics.notifications.alerts import should_alert
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
@@ -31,7 +32,8 @@ SELECT_CONNECTION = text(
     "role_arn, stack_name, "
     "create_cur_export, cur_bucket, cur_prefix, cur_region, cur_export_arn, status, "
     "permission_checks, last_error, last_validated_at, created_at, external_id_enc, health, "
-    "stack_version, pending_stack, credential_type, token_expires_at FROM cloud_connection "
+    "stack_version, pending_stack, credential_type, token_expires_at, map_access "
+    "FROM cloud_connection "
     "WHERE id = :c"
 )
 LIST_CONNECTIONS = text(
@@ -39,7 +41,7 @@ LIST_CONNECTIONS = text(
     "role_arn, stack_name, "
     "create_cur_export, cur_bucket, cur_prefix, cur_region, cur_export_arn, status, "
     "permission_checks, last_error, last_validated_at, created_at, stack_version, "
-    "credential_type FROM cloud_connection ORDER BY created_at"
+    "credential_type, map_access FROM cloud_connection ORDER BY created_at"
 )
 
 _session_factory: SessionFactory | None = None
@@ -223,6 +225,18 @@ async def run_validation(
             )
         if not await _apply_stack(session, tenant_id, conn, stack):
             return None
+    # The optional map role is checked only once the billing role works. Its check is listed
+    # with the others but the status above was already decided without it (S4).
+    map_check: Check | None = None
+    if conn.map_access in ("requested", "on", "lost") and result.status != "failed":
+
+        def _open_map() -> Any:
+            return factory.assume(
+                map_role_arn(conn.aws_account_id), external_id, session_name(tenant_id, "map")
+            )
+
+        map_check = await run_in_threadpool(check_map_access, _open_map)
+        result.checks.append(map_check)
     # Assuming the role in the account proves control of it: only now is the account reserved
     # for this workspace (migration 0017).
     verified = any(c.id == "assume_role" and c.status == "ok" for c in result.checks)
@@ -246,6 +260,8 @@ async def run_validation(
         stored = await _store_result(session, connection_id, result, verified=False)
     if not stored:
         return None
+    if map_check is not None and result.status != "failed":
+        await apply_map_check(session, connection_id, map_check, conn.map_access)
     if result.status != "failed":
         await funnel.emit(session, "connected", tenant_id=tenant_id)
         await session.execute(

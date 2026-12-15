@@ -1,0 +1,10 @@
+{
+  "Topics": [
+    {
+      "TopicArn": "arn:aws:sns:us-east-1:111122223333:order-events"
+    },
+    {
+      "TopicArn": "arn:aws:sns:us-east-1:111122223333:alerts"
+    }
+  ]
+}

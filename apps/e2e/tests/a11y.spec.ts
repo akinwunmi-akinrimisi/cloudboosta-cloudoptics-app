@@ -76,6 +76,7 @@ function mainPages(recommendationId: string): [string, string, string, RegExp | 
     ['Anomalies', '/anomalies', '/anomalies', 'Anomalies'],
     ['Budgets', '/budgets', '/budgets', 'Budgets'],
     ['Commitments', '/commitments', '/commitments', /Commitments|Savings Plans/],
+    ['Applications', '/applications', '/applications', 'Applications'],
     ['Reports', '/reports', '/reports', /Report/],
     ['Connections', '/settings/connections', '/settings/connections', 'Connections'],
     ['Settings', '/settings', '/settings', 'Settings'],

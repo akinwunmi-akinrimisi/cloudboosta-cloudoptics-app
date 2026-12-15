@@ -1,0 +1,15 @@
+{
+  "Addresses": [
+    {
+      "AllocationId": "eipalloc-8f409cb1",
+      "AssociationId": "eipassoc-0abc0000000001",
+      "Domain": "vpc",
+      "InstanceId": "i-1234567890abcdef0",
+      "NetworkInterfaceId": "eni-0f62d866",
+      "NetworkInterfaceOwnerId": "111122223333",
+      "PrivateIpAddress": "10.0.1.146",
+      "PublicIp": "203.0.113.9",
+      "Tags": []
+    }
+  ]
+}

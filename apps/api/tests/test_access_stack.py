@@ -312,6 +312,7 @@ def test_management_account_rolls_the_role_out_to_members(setup_step: Any) -> No
         "ExternalId": PROPS["ExternalId"],
         "CloudopticsPrincipalArn": PROPS["CloudopticsPrincipalArn"],
         "RoleName": aws.ACCESS_RESOURCE_ROLE_NAME,
+        "EnableApplicationMap": "false",  # off unless the stack's own parameter says "true"
     }
     assert calls["create_stack_instances"]["DeploymentTargets"] == {
         "OrganizationalUnitIds": ["r-ab12"]
@@ -387,8 +388,8 @@ def test_read_roles_can_list_route_tables_with_an_explicit_ec2_list() -> None:
     # The StackSet rolls out resource-role.yaml itself, so members get the same list.
     stackset = load("resource-stackset.yaml")["Resources"]["ResourceStackSet"]["Properties"]
     assert stackset["TemplateURL"] == {"Ref": "ResourceTemplateUrl"}
-    assert load("resource-role.yaml")["Metadata"]["cloudoptics"]["templateVersion"] == "1.0.3"
-    assert aws.ACCESS_TEMPLATE_VERSION == "2.0.4"
+    assert load("resource-role.yaml")["Metadata"]["cloudoptics"]["templateVersion"] == "1.1.0"
+    assert aws.ACCESS_TEMPLATE_VERSION == "2.1.0"
 
 
 def test_a_failed_member_cleanup_on_delete_is_reported(setup_step: Any) -> None:

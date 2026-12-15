@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import logging
 import uuid
 from datetime import datetime
 from typing import Any, Literal
@@ -40,6 +41,8 @@ from cloudoptics.platform.db import scope
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.ratelimit import per_ip
 from cloudoptics.platform.settings import get_settings
+
+log = logging.getLogger(__name__)
 
 intents_router = APIRouter(
     prefix="/v1/tenants/{tenant_id}/connections/intents", tags=["connections"]
@@ -153,8 +156,18 @@ def _summary(row: Any) -> IntentSummary:
     )
 
 
+class IntentCreate(ApiModel):
+    """The optional body of a new link. No body is the same as ``enableMap: false``."""
+
+    # ADR-023: tick "Application map (optional)" and the link sets EnableApplicationMap.
+    enable_map: bool = False
+
+
 @intents_router.post("", response_model=IntentSetup, status_code=status.HTTP_201_CREATED)
-async def create_intent(access: AdminAccess, session: Session) -> IntentSetup:
+async def create_intent(
+    access: AdminAccess, session: Session, body: IntentCreate | None = None
+) -> IntentSetup:
+    enable_map = body.enable_map if body is not None else False
     settings = get_settings()
     external_id = aws.new_external_id()
     intent_id = uuid7()
@@ -179,7 +192,11 @@ async def create_intent(access: AdminAccess, session: Session) -> IntentSetup:
             id=intent_id, status="waiting", connection_id=None, error=None, expires_at=expires_at
         ),
         quick_create_url=access_link(
-            settings, external_id=external_id, connection_ref=ref, tenant_id=access.tenant_id
+            settings,
+            external_id=external_id,
+            connection_ref=ref,
+            tenant_id=access.tenant_id,
+            enable_map=enable_map,
         ),
         template_url=settings.cfn_access_template_url,
         template_download_url=f"{settings.cfn_template_download_base}/cloudoptics-access.yaml",
@@ -261,6 +278,10 @@ class StackCallback(ApiModel):
     template_version: str = Field(pattern=r"^\d+(\.\d+){0,3}$")
     # How rolling the resource role out to member accounts went ("started", "failed: ...").
     member_rollout: str | None = Field(default=None, max_length=1000)
+    # The application map role (template 2.1.0): whether the stack has it (None: an older
+    # stack that does not say), and the ARN it reported, which is never used (see below).
+    map_enabled: bool | None = None
+    map_role_arn: str | None = Field(default=None, max_length=2048)
 
 
 class CallbackResult(ApiModel):
@@ -415,6 +436,42 @@ async def _intent_refusal(
     return None
 
 
+async def _apply_map_flag(session: Session, body: StackCallback, conn: Any) -> bool:
+    """The stack says whether it has the application map role (ADR-023 section 8).
+
+    True asks for the map (requested; the next validation proves the role). False turns it
+    off. Nothing (an older stack) changes nothing. The role to assume is always computed from
+    the verified account, so a ``mapRoleArn`` that differs is ignored.
+
+    Turning the map off on the callback's word alone is safe: it can only reduce access, never
+    widen it (turning it on is only ever "requested" until the role is proved). Returns True
+    when the map was just requested, so the caller can wait for the new role to reach IAM.
+    """
+    if body.map_role_arn and body.map_role_arn != aws.map_role_arn(conn.aws_account_id.strip()):
+        log.warning("Callback for connection %s carried an unexpected map role", conn.id)
+    if body.map_enabled is True and conn.map_access in ("off", "lost"):
+        new, action = "requested", "connection.map_requested"
+    elif body.map_enabled is False and conn.map_access != "off":
+        new, action = "off", "connection.map_turned_off"
+    else:
+        return False
+    await session.execute(
+        text("UPDATE cloud_connection SET map_access = :m WHERE id = :c"),
+        {"m": new, "c": conn.id},
+    )
+    await audit.record(
+        session,
+        tenant_id=body.tenant_id,
+        actor=Actor(type="system"),
+        action=action,
+        target_type="cloud_connection",
+        target_id=str(conn.id),
+        before={"mapAccess": conn.map_access},
+        after={"mapAccess": new},
+    )
+    return new == "requested"
+
+
 @callback_router.post("/callback", response_model=CallbackResult)
 async def stack_callback(body: StackCallback, session: Session) -> CallbackResult | JSONResponse:
     """Called by the stack's setup step on create, update and delete.
@@ -475,7 +532,7 @@ async def stack_callback(body: StackCallback, session: Session) -> CallbackResul
         await session.execute(
             text(
                 "SELECT id, provider_account_id AS aws_account_id, status, stack_name, "
-                "external_id_enc, account_type, "
+                "external_id_enc, account_type, map_access, "
                 "role_arn, stack_version, cur_bucket, cur_prefix "
                 "FROM cloud_connection WHERE id = :c"
             ),
@@ -560,6 +617,8 @@ async def stack_callback(body: StackCallback, session: Session) -> CallbackResul
             {"p": json.dumps(reported), "c": conn.id},
         )
         delay = NEW_ROLE_DELAY_SECONDS
+    if await _apply_map_flag(session, body, conn):
+        delay = NEW_ROLE_DELAY_SECONDS  # IAM is eventually consistent: give the role time
     if body.member_rollout and body.member_rollout.startswith(("failed", "skipped")):
         # Shown in the audit log, so the reason is visible without the customer's AWS logs.
         await audit.record(

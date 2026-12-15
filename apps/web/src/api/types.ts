@@ -1,6 +1,7 @@
 // Mirrors the API's camelCase JSON (docs/09 §3). Generated OpenAPI types replace these
 // once the contract stabilises (ADR-005).
 import type { CurrencyMode } from '../lib/currency'
+import type { MapAccess, MapCoverage, MapRefresh, MapUpdate } from './costmap'
 
 export type Role = 'admin' | 'member' | 'viewer'
 
@@ -106,6 +107,8 @@ export interface Connection {
   stackVersion: string | null
   /** ``oauth``: a DigitalOcean sign-in (Reconnect, not Replace token). Absent from older payloads. */
   credentialType?: 'static' | 'oauth'
+  /** The application map (ADR-023); absent from older payloads, which read as 'off'. */
+  mapAccess?: MapAccess
 }
 
 /** Whether "Connect DigitalOcean" (sign in) is set up; without it only the token paste is offered. */
@@ -1411,8 +1414,15 @@ export interface Api {
   /** The calls a connect-invite session may make. */
   inviteSession(sessionToken: string): InviteSessionApi
   listConnections(tenantId: string): Promise<Connection[]>
+  /** The application map's state and last discovery, one entry per AWS connection (viewer and up). */
+  mapCoverage(tenantId: string): Promise<MapCoverage[]>
+  /** Admin: where to set EnableApplicationMap on the stack. Changes nothing until the stack does. */
+  enableMap(tenantId: string, connectionId: string): Promise<MapUpdate>
+  /** Member and up: queue discovery for every connection with the map on. */
+  refreshMap(tenantId: string): Promise<MapRefresh>
   createConnection(tenantId: string, body: ConnectionCreate): Promise<ConnectionSetup>
-  createIntent(tenantId: string): Promise<IntentSetup>
+  /** `enableMap: true` makes the link also set EnableApplicationMap; leave it out for the default (off). */
+  createIntent(tenantId: string, options?: { enableMap: true }): Promise<IntentSetup>
   getIntent(tenantId: string, intentId: string): Promise<ConnectionIntent>
   getSetup(tenantId: string, connectionId: string): Promise<ConnectionSetup>
   /** A Google Cloud connection: returns the commands that grant read access. */

@@ -1,0 +1,69 @@
+{
+  "NetworkInterfaces": [
+    {
+      "NetworkInterfaceId": "eni-0f62d866",
+      "SubnetId": "subnet-0aaa1111EXAMPLE",
+      "VpcId": "vpc-0ee975135dEXAMPLE",
+      "AvailabilityZone": "us-east-1a",
+      "Description": "Primary network interface",
+      "OwnerId": "111122223333",
+      "RequesterManaged": false,
+      "Status": "in-use",
+      "MacAddress": "02:81:60:cb:27:37",
+      "PrivateIpAddress": "10.0.1.146",
+      "SourceDestCheck": true,
+      "InterfaceType": "interface",
+      "Groups": [
+        {
+          "GroupId": "sg-e4076980",
+          "GroupName": "SecurityGroup1"
+        }
+      ],
+      "Attachment": {
+        "AttachmentId": "eni-attach-6537fc0c",
+        "InstanceId": "i-1234567890abcdef0",
+        "InstanceOwnerId": "111122223333",
+        "DeviceIndex": 0,
+        "Status": "attached",
+        "DeleteOnTermination": true
+      },
+      "TagSet": [],
+      "PrivateIpAddresses": [
+        {
+          "PrivateIpAddress": "10.0.1.146",
+          "Primary": true
+        }
+      ],
+      "Ipv6Addresses": []
+    },
+    {
+      "NetworkInterfaceId": "eni-0lambda00000001",
+      "SubnetId": "subnet-0bbb2222EXAMPLE",
+      "VpcId": "vpc-0ee975135dEXAMPLE",
+      "AvailabilityZone": "us-east-1b",
+      "Description": "AWS Lambda VPC ENI-orders-1f2e",
+      "OwnerId": "111122223333",
+      "RequesterId": "012345678901",
+      "RequesterManaged": true,
+      "Status": "in-use",
+      "MacAddress": "02:78:d7:00:8a:1e",
+      "PrivateIpAddress": "10.0.2.77",
+      "SourceDestCheck": true,
+      "InterfaceType": "lambda",
+      "Groups": [
+        {
+          "GroupId": "sg-e4076980",
+          "GroupName": "SecurityGroup1"
+        }
+      ],
+      "TagSet": [],
+      "PrivateIpAddresses": [
+        {
+          "PrivateIpAddress": "10.0.2.77",
+          "Primary": true
+        }
+      ],
+      "Ipv6Addresses": []
+    }
+  ]
+}
