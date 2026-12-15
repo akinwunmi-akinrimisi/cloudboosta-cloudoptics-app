@@ -1,0 +1,915 @@
+# ADR-023: Application cost map on AWS: an opt-in map role, a provenance graph, customer-confirmed groups, AWS-icon diagrams, a fixed move catalogue and a reproducible architecture report
+
+**Status:** Accepted 15 Dec 2026 (founder: "start cost map stage 1 on AWS"; other clouds are labelled "Incoming feature" until AWS is complete end to end). Decisions and amendments are under "Decisions at acceptance" below. Implements PRD v2 spec **MAP** (docs/15_prd_v2.md §6, stages 5a and 5b on AWS). DigitalOcean (5a) and Google Cloud / Azure (5c) get their own ADRs and reuse the graph, grouping, cost join, diagram and report described here.
+
+## Context
+
+The founder wants to:
+
+- discover a customer's running AWS resources;
+- work out how they connect;
+- group them into applications or deployments;
+- draw each one as a **standard AWS architecture diagram** with the official AWS Architecture Icons and group boxes (AWS Cloud > Region > VPC > Availability Zone > public or private subnet), with the monthly cost of every resource and application on it;
+- suggest proven moves, scored on the six Well-Architected pillars.
+
+Every application also gets an **architecture report**. It compares the current architecture with an optimised one and justifies every change. The whole feature is advisory and never changes anything (MAP AC8).
+
+What exists today:
+
+- **One stack.** `cloudoptics-access` (template 2.0.4, `infra/cloudformation/cloudoptics-access.yaml`, copied to `apps/site/public/cfn/`) creates two roles. `CloudopticsBillingReader` covers CE, Data Exports and the CUR bucket. `CloudopticsResourceReader` holds the inventory, metrics and Compute Optimizer permissions the recommendation rules use. In an Organization's management account, a StackSet (`resource-role.yaml`) gives member accounts the resource role. Both roles trust our broker role with the workspace's External ID. The broker gets its credentials through IAM Roles Anywhere (ADR-007, `connectors/aws.py`).
+- **Quick-create link.** A new connection is made from a CloudFormation quick-create link (`access_quick_create_url`, `param_*` values). A stack that already exists is moved on to a new template with `stack_update_url`.
+- **Inventory.** `inventory/scanner.py` scans each enabled Region, four at a time, every 12 hours (`inventory.poll`). It covers EC2 instances, EBS volumes and snapshots, Elastic IPs, NAT gateways with the route tables that point at them, load balancers with target groups and target health, and RDS instances. Results go to `resource` (RLS forced).
+- **Bills.** CUR 2.0 is ingested hourly with `INCLUDE_RESOURCES=TRUE` and normalised to FOCUS. Usage cost per resource per day goes to `cost_resource_daily` (only rows with `ChargeCategory = Usage` and a non-empty `ResourceId`; `EffectiveCost`, so commitments are amortised).
+
+PRD AC1 asks for an **opt-in second role** that reads settings only. The resource role is already created for every connection by the single stack (since 2.0.x), so billing-only is not strictly the default today; see open question Q1. This ADR leaves the resource role unchanged and adds a separate map role that is off by default.
+
+Every API, permission, price and limit below comes from AWS documentation read on 15 Dec 2026 (Sources). Where the documentation could not settle a point, the point is listed under "Real-account test list" and must not ship as fact until it is checked.
+
+---
+
+## 1. Discovery: which APIs
+
+### Options compared
+
+| | Per-service Describe/List calls | AWS Resource Explorer | AWS Config (advanced query, relationships) |
+|---|---|---|---|
+| Cost to the customer | No charge for the calls themselves. Only the CloudWatch calls the report makes are billed (§10.1). | "offered at no additional charge" | $0.003 per continuous configuration item and $0.012 per periodic item (US East examples), plus rule evaluations. Charged from the moment recording starts. |
+| On by default | Yes | Partly. An AWS-owned index "exists in every AWS Region" and returns "all tagged resources and supported untagged resources created after the immediate resource discovery release". Full results need an index in the customer's account. That index is created on first search once a service-linked role exists, which is a **write** we must not make. Cross-Region search needs an aggregator index and a view. | **No.** It needs a configuration recorder, and advanced query "does not support querying resources which have not been configured to be recorded". |
+| Region coverage | Per Region; we loop over the enabled Regions | Per Region, or one aggregator per account | Per recorder, or an aggregator |
+| What it returns | Full configuration: subnets, security groups, targets, listeners, route tables, VPC config | ARN, Region, type, service, owner and `Properties` (tags in every documented example). **No relationships.** Search "can return only the first 1,000 results". | Configuration plus recorded relationships, e.g. instance to ENI, SG, subnet and VPC; ALB to SG and subnet. NLB relationships are "NA". |
+| Rate limits | EC2: token bucket per account per Region. Non-mutating calls have a bucket of 100 refilling at 20/s. "Unfiltered and unpaginated" calls get 50 refilling at 10/s, which applies to `DescribeInstances`, `DescribeNetworkInterfaces` and `DescribeSecurityGroups`. Lambda control plane: 15 requests/s across all APIs, not adjustable. | Search 5/s and other operations 3/s; neither can be increased | `SelectResourceConfig` returns at most 100 results per page; no `JOIN` |
+
+### Decision
+
+**Per-service Describe/List calls are the source of truth.** They are free, on by default, and the only option that returns the relationships a diagram needs.
+
+- **Resource Explorer** is a completeness cross-check only. We call `ListResources` and `Search` against whatever index already exists and never create one. Resource types it finds that our collectors do not cover go to "What we couldn't see" with a count, e.g. "3 Step Functions state machines we don't draw yet".
+- **AWS Config** is not used in v1. Most of our customers (5 to 100 people) won't record it, and we must not ask them to start paying for it. A later stage can read Config relationships where `SelectResourceConfig` shows a recorder already exists.
+
+### Calls, by service
+
+Every EC2 call passes `MaxResults` so it uses the larger token bucket. Throttling retries use botocore's `adaptive` mode, with the same four-Region concurrency the inventory uses.
+
+| Service | Calls | What we keep |
+|---|---|---|
+| EC2 / VPC | `DescribeVpcs`, `DescribeSubnets`, `DescribeRouteTables`, `DescribeInternetGateways`, `DescribeEgressOnlyInternetGateways`, `DescribeNatGateways`, `DescribeVpcEndpoints`, `DescribeVpcPeeringConnections`, `DescribeTransitGatewayAttachments`, `DescribeSecurityGroups`, `DescribeSecurityGroupRules`, `DescribeNetworkInterfaces`, `DescribeInstances`, `DescribeVolumes`, `DescribeAddresses`, `DescribeAvailabilityZones`, `DescribeRegions` | Ids, CIDRs, AZ, state, type, architecture, tags, SG ids, ENI `interfaceType`, `requesterManaged`, `attachment`, `subnetId` |
+| ELBv2 | `DescribeLoadBalancers`, `DescribeListeners`, `DescribeRules`, `DescribeTargetGroups`, `DescribeTargetHealth`, `DescribeTags` | Scheme, type, AZs and subnets, SGs, listener ports, rule conditions (host and path) and actions, targets |
+| RDS | `DescribeDBInstances`, `DescribeDBClusters`, `DescribeDBSubnetGroups`, `ListTagsForResource` | Class, engine, `MultiAZ`, AZ, subnet group, SGs, storage type (master user name is dropped) |
+| ElastiCache | `DescribeCacheClusters`, `DescribeReplicationGroups`, `DescribeCacheSubnetGroups`, `DescribeServerlessCaches`, `ListTagsForResource` | Node type, engine, AZs, subnet group, SGs |
+| ECS | `ListClusters`, `DescribeClusters`, `ListServices`, `DescribeServices` | Launch type, desired count, `loadBalancers`, `networkConfiguration` (subnets, SGs) |
+| EKS | `ListClusters`, `DescribeCluster`, `ListNodegroups`, `DescribeNodegroup` | VPC config, node group instance types and subnets |
+| Lambda | `ListEventSourceMappings` only (event source ARN to function ARN). Functions themselves come from the bill, tags and Resource Explorer; see §2.3. | Function ARN, event source ARN |
+| API Gateway | `apigateway:GET` limited to the list paths for REST APIs, HTTP APIs and VPC links (§2) | Ids, names, endpoint type |
+| S3 | `ListBuckets` (`s3:ListAllMyBuckets`), which returns `BucketRegion`, plus `GetBucketTagging` | Name, Region, tags |
+| DynamoDB | `ListTables`, `DescribeTable` | Billing mode, size, indexes, stream ARN |
+| SQS / SNS | `ListQueues`, `GetQueueAttributes` (only `QueueArn` and `RedrivePolicy`), `ListTopics` | Queue to dead-letter-queue edges |
+| Route 53 | `ListHostedZones` | Zone names and counts only |
+| CloudFormation | `ListStacks`, `ListStackResources` | Stack name, status, and logical-to-physical resource ids |
+| Tagging / myApplications | `tag:GetResources` (ARN and tags; untagged resources are not returned), `servicecatalog:ListApplications`, `servicecatalog:GetApplication` | `awsApplication` tag values and application names |
+| Resource Explorer | `ListResources`, `Search` | Completeness counts only |
+
+**Not called** because the documented response can carry secrets or personal data. Each one has its "What we couldn't see" line.
+
+| Call | Why we leave it out |
+|---|---|
+| `lambda:ListFunctions`, `GetFunction`, `GetFunctionConfiguration` | The response includes `Environment.Variables`. |
+| `ecs:DescribeTaskDefinition` | Container `environment` values. |
+| `ec2:DescribeInstanceAttribute` and `DescribeLaunchTemplateVersions` | User data. |
+| `cloudfront:ListDistributions` and `GetDistributionConfig` | Origin `CustomHeaders`, "HTTP header names and values that CloudFront adds", which are often used as a shared secret. |
+| `route53:ListResourceRecordSets` | Record contents. |
+| `sns:ListSubscriptions*` | Subscription endpoints, i.e. email addresses and phone numbers. |
+| `cloudformation:DescribeStacks` and `GetTemplate` | Parameter values that are not `NoEcho`, outputs, and template bodies. |
+| `apigateway:GET` on `/apikeys` | `GetApiKeys` has `includeValues`. |
+
+Q2 asks the founder whether to allow Lambda and CloudFront with field stripping.
+
+**Region scope.** We scan the enabled Regions (`DescribeRegions`) that had any cost in the last 35 days in `cost_daily`, plus the stack Region. This cuts about 17 Regions × 40 calls down to the handful a startup actually uses. A Region with resources but no cost (free tier) is caught by the Resource Explorer cross-check and listed.
+
+## 2. The map role and how the customer opts in
+
+### Separate role, or extra statements on the resource role?
+
+| | Separate `CloudopticsMapReader` role (chosen) | Conditional statements on `CloudopticsResourceReader` |
+|---|---|---|
+| Turn off | Update the stack with `EnableApplicationMap=false` and the role is deleted | The policy shrinks, but the role stays |
+| Customer audit | CloudTrail shows the role session name `CloudopticsMapReader`, so map reads are visible on their own | Mixed with inventory reads |
+| Blast radius | The inventory role keeps its narrow policy | One role holds both |
+| Our code | One more `assume()` per account per scan, with the same External ID | None |
+
+**Decision:** a separate role in the same `cloudoptics-access` stack. It is created only when the new parameter `EnableApplicationMap` is `"true"` (default `"false"`, CloudFormation `Conditions` on the role resource). This ships as template **2.1.0**. `resource-role.yaml` gets the same parameter, and the StackSet passes it on so member accounts follow the management account's choice. A new stack, rather than a parameter, was rejected because it adds a third thing for the customer to keep up to date.
+
+### Opt-in flow
+
+1. Application map page (admins only) > **Turn on the application map**. A dialog lists in plain words what the role reads, what it never reads (the deny list below), what we couldn't see without it, and that nothing is ever changed.
+2. **New connection:** the quick-create link carries `param_EnableApplicationMap=true` (documented quick-create format). **Existing connection:** the link opens the stack's update page with the 2.1.0 `templateURL` (`stack_update_url`). The customer sets **EnableApplicationMap** to `true` and ticks the IAM acknowledgement (CAPABILITY_NAMED_IAM). The page explains this because update pages can't be pre-filled the way quick-create links can (real-account test T1).
+3. The `Setup` custom resource reports `MapRoleArn` in its callback. **Check access** then assumes the role and calls `ec2:DescribeVpcs` (MaxResults 5) in the stack Region. On success the connection gets `capabilities.map = true`.
+4. The ADR-022 connect invite can carry the same request ("also turn on the application map"), with the same session rules.
+5. Turning it off is the same update with `false`. We stop the map jobs on the next AccessDenied and keep the existing maps marked "stale since …" until the workspace deletes them.
+
+### Proposed policy (template 2.1.0, `MapRole`)
+
+```yaml
+MapRole:
+  Type: AWS::IAM::Role
+  Condition: MapEnabled            # EnableApplicationMap == "true"
+  Properties:
+    RoleName: CloudopticsMapReader
+    Description: Read-only resource configuration for the Cloudoptics application map. No data, no secrets, no writes.
+    MaxSessionDuration: 3600
+    AssumeRolePolicyDocument:      # same trust as the other two roles
+      Version: "2012-10-17"
+      Statement:
+        - Effect: Allow
+          Principal: { AWS: !Ref CloudopticsPrincipalArn }
+          Action: sts:AssumeRole
+          Condition: { StringEquals: { sts:ExternalId: !Ref ExternalId } }
+    Policies:
+      - PolicyName: cloudoptics-map-read
+        PolicyDocument:
+          Version: "2012-10-17"
+          Statement:
+            - Sid: NetworkAndCompute
+              Effect: Allow
+              Action:
+                - ec2:DescribeRegions
+                - ec2:DescribeAvailabilityZones
+                - ec2:DescribeVpcs
+                - ec2:DescribeSubnets
+                - ec2:DescribeRouteTables
+                - ec2:DescribeInternetGateways
+                - ec2:DescribeEgressOnlyInternetGateways
+                - ec2:DescribeNatGateways
+                - ec2:DescribeVpcEndpoints
+                - ec2:DescribeVpcPeeringConnections
+                - ec2:DescribeTransitGatewayAttachments
+                - ec2:DescribeSecurityGroups
+                - ec2:DescribeSecurityGroupRules
+                - ec2:DescribeNetworkInterfaces
+                - ec2:DescribeInstances
+                - ec2:DescribeVolumes
+                - ec2:DescribeAddresses
+                - elasticloadbalancing:DescribeLoadBalancers
+                - elasticloadbalancing:DescribeListeners
+                - elasticloadbalancing:DescribeRules
+                - elasticloadbalancing:DescribeTargetGroups
+                - elasticloadbalancing:DescribeTargetHealth
+                - elasticloadbalancing:DescribeTags
+                - ecs:ListClusters
+                - ecs:DescribeClusters
+                - ecs:ListServices
+                - ecs:DescribeServices
+                - eks:ListClusters
+                - eks:DescribeCluster
+                - eks:ListNodegroups
+                - eks:DescribeNodegroup
+                - lambda:ListEventSourceMappings
+              Resource: "*"
+            - Sid: DataStoresConfigurationOnly
+              Effect: Allow
+              Action:
+                - rds:DescribeDBInstances
+                - rds:DescribeDBClusters
+                - rds:DescribeDBSubnetGroups
+                - rds:ListTagsForResource
+                - elasticache:DescribeCacheClusters
+                - elasticache:DescribeReplicationGroups
+                - elasticache:DescribeCacheSubnetGroups
+                - elasticache:DescribeServerlessCaches
+                - elasticache:ListTagsForResource
+                - dynamodb:ListTables
+                - dynamodb:DescribeTable
+                - s3:ListAllMyBuckets
+                - s3:GetBucketLocation
+                - s3:GetBucketTagging
+                - sqs:ListQueues
+                - sqs:GetQueueAttributes
+                - sns:ListTopics
+                - route53:ListHostedZones
+              Resource: "*"
+            - Sid: ApiGatewayListsOnly
+              Effect: Allow
+              Action: apigateway:GET
+              Resource:
+                - !Sub "arn:${AWS::Partition}:apigateway:*::/restapis"
+                - !Sub "arn:${AWS::Partition}:apigateway:*::/apis"
+                - !Sub "arn:${AWS::Partition}:apigateway:*::/vpclinks"
+            - Sid: GroupingSignals
+              Effect: Allow
+              Action:
+                - cloudformation:ListStacks
+                - cloudformation:ListStackResources
+                - tag:GetResources
+                - servicecatalog:ListApplications
+                - servicecatalog:GetApplication
+                - resource-explorer-2:ListResources
+                - resource-explorer-2:Search
+                - resource-explorer-2:GetView
+                - resource-explorer-2:ListViews
+              Resource: "*"
+            # Belt and braces: nothing here is allowed above, but an explicit Deny
+            # still wins if someone later attaches a broad policy such as ViewOnlyAccess.
+            - Sid: NeverDataOrSecrets
+              Effect: Deny
+              Action:
+                - s3:GetObject*
+                - s3:ListBucket*
+                - s3:ListMultipartUploadParts
+                - dynamodb:GetItem
+                - dynamodb:BatchGetItem
+                - dynamodb:Query
+                - dynamodb:Scan
+                - dynamodb:GetRecords
+                - dynamodb:ExportTableToPointInTime
+                - secretsmanager:GetSecretValue
+                - ssm:GetParameter*
+                - kms:Decrypt
+                - lambda:GetFunction*
+                - lambda:ListFunctions
+                - ecs:DescribeTaskDefinition
+                - ec2:DescribeInstanceAttribute
+                - ec2:DescribeLaunchTemplateVersions
+                - ec2:GetLaunchTemplateData
+                - ec2:GetConsoleOutput
+                - ec2:GetConsoleScreenshot
+                - ec2:GetPasswordData
+                - cloudformation:GetTemplate
+                - cloudformation:DescribeStacks
+                - cloudfront:ListDistributions
+                - cloudfront:GetDistribution*
+                - route53:ListResourceRecordSets
+                - sns:ListSubscriptions*
+                - sns:GetSubscriptionAttributes
+                - sqs:ReceiveMessage
+                - logs:GetLogEvents
+                - logs:FilterLogEvents
+              Resource: "*"
+            - Sid: NeverApiKeys
+              Effect: Deny
+              Action: apigateway:GET
+              Resource: !Sub "arn:${AWS::Partition}:apigateway:*::/apikeys*"
+```
+
+Metrics for the report (§10.1) are read with the existing `CloudopticsResourceReader` (`cloudwatch:GetMetricData`, `cloudwatch:ListMetrics`, both access level Read/List, `Resource: "*"`). The map role does not duplicate them. Prices come from the Price List API, called from **our own** AWS account, so the customer's role needs no pricing permission.
+
+**CI guards.** `tests/test_cfn_map_role.py`:
+
+- the 2.1.0 template, the `apps/site/public/cfn` copy and `resource-role.yaml` all hold the same `cloudoptics-map-read` statements;
+- no allowed action is matched by a deny pattern;
+- every allowed action is in `docs/aws-map-permissions.md`, where each action carries its Service Authorization Reference link;
+- no wildcard verbs (`Describe*`, `Get*`, `List*`) appear in an Allow.
+
+The `apigateway` list paths must be checked against the API Gateway Service Authorization Reference resource types in stage 1 (T2).
+
+### Comparison with the AWS managed `ViewOnlyAccess`
+
+`ViewOnlyAccess` (job function policy, version 50, edited 9 Dec 2026) grants "permissions to view resources and basic metadata across all AWS services". We don't use it.
+
+- **It reads things we refuse to read:**
+  - `lambda:List*` (environment variables)
+  - `ecs:Describe*` (task-definition environment)
+  - `ec2:DescribeInstance*` (matches `DescribeInstanceAttribute`, i.e. user data)
+  - `ec2:DescribeLaunchTemplateVersions` (user data)
+  - `route53:List*` (record contents)
+  - `cloudfront:List*` (origin custom headers)
+  - `s3:ListBucket` (object key names)
+- **It lacks calls we need:** `elasticloadbalancing:DescribeRules`, `tag:GetResources`, `s3:GetBucketLocation`, `resource-explorer-2:Search`, `servicecatalog:GetApplication`.
+- **It changes under us.** It is versioned by AWS and changes without notice (v50), so the customer could not review a fixed list.
+- **The alternatives are worse.** `SecurityAudit` is broader still: it adds `cloudformation:GetTemplate`, `lambda:GetFunctionConfiguration` and `secretsmanager:ListSecrets`. `ReadOnlyAccess` reads data outright (`s3:Get*`, `dynamodb:Query`/`Scan`, `ssm:Get*`, `sqs:Receive*`).
+
+## 3. Topology inference: the graph
+
+### What configuration tells us, and how reliably
+
+| Relationship | Source field | Reliability |
+|---|---|---|
+| ENI to subnet, VPC, AZ and SGs; ENI to its owner | `NetworkInterface.subnetId`, `vpcId`, `availabilityZone`, `GroupSet`, `attachment`, `interfaceType` (`lambda`, `load_balancer`, `nat_gateway`, `vpc_endpoint`, `api_gateway_managed`, `efs`, `transit_gateway`, …), `requesterManaged` | Exact (config) |
+| Instance to subnet, SGs and volumes | `DescribeInstances` and `DescribeVolumes` attachments | Exact |
+| Subnet public or private | Route table association. A subnet is **public** if its table has a route to an `igw-`. **Private** if not, and it has a route to a NAT. **Isolated** if it has no route outside the VPC. Unassociated subnets use the VPC's main table. These are the definitions in the VPC guide. | Exact (derived) |
+| Route table to NAT, IGW, peering, transit gateway or endpoint | `Routes[].NatGatewayId`, `GatewayId`, `VpcPeeringConnectionId`, `TransitGatewayId`; gateway endpoints show as prefix-list routes | Exact |
+| ALB/NLB to listeners, rules, target groups and targets | `DescribeListeners`, `DescribeRules`, `DescribeTargetHealth` (`Target.Id` is an instance id, IP or Lambda ARN) | Exact. IP targets are matched to ENIs by private IP within the VPC. |
+| ECS service to ALB target group, subnets and SGs | `DescribeServices.loadBalancers`, `networkConfiguration` | Exact |
+| RDS / ElastiCache to subnets and SGs | DB or cache subnet group, `VpcSecurityGroups` | Exact for placement. The AZ is exact for the primary; a Multi-AZ standby AZ comes from `SecondaryAvailabilityZone`. |
+| Lambda to SQS, DynamoDB stream or Kinesis | `ListEventSourceMappings` | Exact |
+| SQS to its dead-letter queue | `RedrivePolicy.deadLetterTargetArn` | Exact |
+| Security group references (SG A allows SG B) | `DescribeSecurityGroupRules.ReferencedGroupInfo` | **Permitted, not observed.** Drawn as a dotted "allowed" edge only between resources in the same group. |
+| App to database or cache (which instances talk to the RDS endpoint) | Inferred from SG references (instance SG allowed into the DB SG on the DB port) | **Inferred.** Confidence "medium". |
+| Lambda VPC placement | Only from `GetFunctionConfiguration.VpcConfig`, which we don't call (§1). Lambda ENIs (`interfaceType = lambda`) prove *a* function uses a subnet but are shared between functions. | **Not visible**; "What we couldn't see" |
+| CloudFront to its origin; API Gateway to its integrations; SNS to its subscribers | Calls not made (§1) | **Not visible** |
+| Actual traffic: who calls whom, how much, the NAT byte split by destination | Needs **VPC Flow Logs**. Reachability Analyzer and all of the above model configuration; AWS states it "does not send packets or analyze the data plane". | **Not visible.** Out of scope (PRD §9: "requiring traffic logs"). |
+
+### Graph model
+
+- **Nodes** `(node_id, kind, arn, native_id, account_id, region, az, vpc_id, subnet_id, name, tags, cfn_stack, attrs)`. `kind` is a closed enum: `ec2_instance`, `ebs_volume`, `alb`, `nlb`, `target_group`, `nat_gateway`, `igw`, `vpce_gateway`, `vpce_interface`, `rds_instance`, `rds_cluster`, `elasticache`, `lambda`, `ecs_service`, `eks_cluster`, `eks_nodegroup`, `apigw_rest`, `apigw_http`, `cloudfront`, `s3_bucket`, `dynamodb_table`, `sqs_queue`, `sns_topic`, `route53_zone`, `other`. `attrs` keeps only allow-listed fields.
+- **Group nodes** `aws_cloud`, `account`, `region`, `vpc`, `az`, `subnet_public`, `subnet_private`, `subnet_isolated`, `asg`. Containment is a tree, so every resource has exactly one parent group.
+- **Edges** `(src, dst, kind, provenance, evidence, confidence)`.
+  - `kind`: `routes_to`, `targets`, `attached`, `member_of`, `invokes` (event source), `dlq`, `allowed` (SG), `uses` (inferred dependency).
+  - `provenance`, which decides styling and whether the planner may rely on the edge:
+
+    | Value | Meaning | Example | Style |
+    |---|---|---|---|
+    | `config` | Read verbatim from a field | `TargetHealth` | Solid |
+    | `derived` | Computed deterministically from config | Subnet public because it routes to an IGW | Solid |
+    | `inferred` | Rule-based guess | SG reference to DB port | Dashed |
+    | `customer` | Added or confirmed by the customer | | Solid, with a person badge |
+    | `bill` | Only seen on the bill | | Dotted, no edges |
+
+  - `evidence` holds the API, response path and snapshot id, e.g. `elbv2:DescribeTargetHealth#TargetHealthDescriptions[3].Target.Id@snap_…`.
+- **Snapshots** are immutable. A discovery run writes a new snapshot, so the report can always point at the exact graph it used.
+
+## 4. Grouping
+
+Signals are applied in priority order. The first signal that claims a resource wins, and later signals can only add resources that are still unclaimed.
+
+1. **myApplications.** The `awsApplication` tag, whose value is the application ARN. AWS applies it automatically to resources added through myApplications. The name comes from `servicecatalog:GetApplication`. AppRegistry "is no longer open to new customers", so this signal mostly helps older accounts.
+2. **CloudFormation stack.** Use the `aws:cloudformation:stack-name` tag, which CloudFormation adds itself ("propagation … varies by resource type"), plus `ListStackResources` for resources the tag misses. Nested stacks roll up to their root stack (T3). Stacks named `cloudoptics-*`, CDK bootstrap and StackSet instances are excluded.
+3. **Tags.** An ordered, per-workspace list of application keys (default `app`, `application`, `service`, `project`, `product`) and environment keys (`env`, `environment`, `stage`). The group key is `(app value, env value)`, so `shop/prod` and `shop/dev` are separate applications that are linked to each other.
+4. **Network components.** Connected components over `config` and `derived` edges of kinds `targets`, `attached`, `invokes` and `dlq`, plus `inferred` `uses` edges. Shared infrastructure nodes (VPC, subnets, IGW, NAT, endpoints, transit gateway) are left out, so a VPC does not become one giant component. Each component gets a suggested name from its most common `Name` tag prefix or its load balancer name.
+5. **Leftovers** go to "Not in an application", per account and Region.
+
+**Shared resources.**
+
+- **Which resources are shared.** A resource used by more than one application is marked `shared`. That includes:
+  - NAT gateways, IGWs and interface endpoints in a VPC that more than one application uses;
+  - an ALB whose target groups belong to different applications;
+  - a database reached through SG rules from two applications.
+- **How they are drawn and grouped.** A shared resource appears in every application's diagram with a dashed outline and "shared: $x of $y". It belongs to a synthetic "Shared – vpc-…" group, which has its own page.
+- **How their cost is split** (`allocation_rule`, versioned and shown on hover):
+
+  | Resource | Split |
+  |---|---|
+  | ALB | By `RequestCount` per target group (the ALB metric has a `TargetGroup` dimension) |
+  | NAT | By the number of running ENIs per application in the subnets routed to it (estimate, marked) |
+  | Everything else | Evenly |
+
+  The customer can override the split per resource. When split cost allocation data for networking is turned on (§5), NAT is split using AWS's own figures instead.
+
+**AI and confirmation (AC2).**
+
+- An optional naming step may suggest group names and merges ("these two components look like one app"). It runs under the same evidence-pack and validator rules as the report narrative (§10.4).
+- Nothing becomes an application until an admin or member **confirms** it.
+- A confirmed group is saved as **membership rules** (tag rule, stack, component seed, explicit includes and excludes), not as a frozen list, so new resources fall into place on the next run. A change still shows as "new since you confirmed".
+- `map_group.confirmed_without_edit` feeds the stage 5a exit gate (80% confirmed without edits).
+
+**Four questions (AC3)**, per confirmed application:
+
+| Question | Answers |
+|---|---|
+| Is it live? | live / pre-launch / internal / not used |
+| How long can it be down? | minutes / hours / a day / longer |
+| How sensitive is its data? | public / internal / personal / payment or health |
+| When is it busiest? | business hours in a chosen time zone / evenings / around the clock / unknown |
+
+The answers gate moves (§6). Until they are given, the report shows only moves marked `safe_without_answers`.
+
+## 5. Per-resource cost join
+
+Input: `cost_resource_daily`, which holds `Usage` rows with a non-empty `ResourceId` and amortised `EffectiveCost`.
+
+**The column.** The CUR 2.0 data dictionary defines `line_item_resource_id`: "this column contains the ID of the resource that you provisioned … This field is blank for usage types that aren't associated with an instantiated host, such as data transfers and API requests, and line item types such as discounts, credits, and taxes." FOCUS `ResourceId` is "Identifier assigned to a resource by the provider."
+
+**Documented forms:**
+
+| Resource | Form in the bill |
+|---|---|
+| EC2 instance | `i-…` |
+| NAT gateway | The full ARN `arn:aws:ec2:region:acct:natgateway/nat-…`, not the bare id |
+| S3 bucket | The bucket name. On `S3Prefix` lines it is a prefix ARN. |
+| ELB, EBS, RDS, Lambda, DynamoDB, CloudFront | No official format reference found. Matching must accept both forms, and real-account test T4 pins them. |
+
+**Algorithm.** For every discovered node, build its join keys: the ARN, the native id (the last segment after `/` or `:`), the bucket name for S3, and the ARN prefix for prefix lines. Then match each `(account_id, resource_id)` from the bill, in this order:
+
+1. exact ARN;
+2. exact native id within the same account and Region;
+3. S3 prefix ARN to its bucket.
+
+The result is `map_cost` rows of `(snapshot, node, period, usage_type_group, cost_usd)`.
+
+- `usage_type_group` is one of `compute`, `storage`, `data_processing`, `data_transfer`, `requests` or `other`, mapped from `usage_type` by a versioned table. NAT `…-Bytes` usage is classed as `data_processing`. NAT hours and NAT bytes both carry the NAT ARN, so both land on the NAT node.
+- An EBS volume's cost rolls up to the instance it is attached to, shown as a child line ("+ $14 storage").
+
+**Period.** Costs are shown as "last 30 days" (complete days, matching the overview) in the viewer's currency through the existing FX path. A note says "billed in USD; converted at …".
+
+**Edge cases.**
+
+- **Data transfer.** The data dictionary says the id is blank for data transfer. The "Understanding data transfer charges" page says you see `DataTransfer-Regional-Bytes` lines "for each resource metered". The docs disagree, so we handle both. With an id, the cost goes on the resource as a `data_transfer` line. Without one, it goes to the Region box as "Data transfer not tied to a resource" and is not shared out to applications in v1.
+- **No id** (API requests, support, tax, credits, fees). These are reported as "Not tied to a resource". The diagram footer always reconciles:
+  - application costs + shared + not in an application + not tied to a resource = account total for the period;
+  - a test enforces the identity to within 1% (the PRD accuracy bar).
+- **Costed but not discovered.** A resource id on the bill with no node (a resource deleted mid-period, a Region not scanned, a service not covered) is listed in "What we couldn't see" with its cost. Large ones are flagged.
+- **Discovered but not costed.** Shown as "$0 in the last 30 days" (free tier, stopped, or new).
+- **Containers.** ECS on EC2 and EKS cost sits on the instances. Our export sets `INCLUDE_SPLIT_COST_ALLOCATION_DATA = FALSE`. Split cost allocation data would add task and pod lines and NAT/EC2/peering networking splits (`split_line_item_parent_resource_id`), but it needs Cost Management preferences and an export change (Q5). Until then, container cost per service is "could not split".
+
+## 6. Move catalogue v1
+
+The catalogue is **versioned code**: `apps/api/src/cloudoptics/costmap/moves/*.yaml`, loaded and validated by Pydantic, with the version recorded on each report. Each move declares:
+
+- `id` and a plain-words title;
+- a `detect` predicate over graph + cost + metrics;
+- `requires` (answers or facts) and `conflicts_with` (other move ids);
+- a `saving` formula over Price List prices and billed usage;
+- `pillars` (six signed effects, −2 to +2, each with a one-line reason);
+- `wa_bp` (Well-Architected best-practice ids);
+- `sources` (AWS URLs);
+- `confidence_rules`;
+- `steps` (console steps), `iac` (CloudFormation/Terraform snippet templates) and `rollback`;
+- `safe_without_answers`.
+
+Pillar order everywhere is **Operational excellence, Security, Reliability, Performance efficiency, Cost optimisation, Sustainability**. Well-Architected ids are the ones the framework uses since its 16 Nov 2026 consolidation ("The six individual pillar whitepapers have been consolidated into a single unified AWS Well-Architected Framework document"). Several cost and sustainability ids changed then, and the old ones must not be used.
+
+| # | Move | Detection (config + cost) | Saving formula | Pillars (OE, Sec, Rel, Perf, Cost, Sus) | WA ids | Key AWS claim |
+|---|---|---|---|---|---|---|
+| M1 | Gateway endpoint for S3/DynamoDB instead of NAT | VPC whose private route tables send `0.0.0.0/0` to a NAT, with no S3 (or DynamoDB) gateway endpoint (no prefix-list route), and S3 buckets or DynamoDB tables in the same Region in the application | Upper bound = NAT `data_processing` cost. The S3/DynamoDB share is unknown without flow logs, so confidence is **low** and a range is shown. Confidence rises to **high** with split cost allocation networking data. | 0, +1, 0, 0, +2, +1 | COST04-BP03, SEC05-BP02 | "There is no additional charge for using gateway endpoints." |
+| M2 | gp2 to gp3 | EBS `VolumeType = gp2` | size × (gp2 − gp3 price per GB-month), minus extra gp3 IOPS/throughput priced when gp2's size-based baseline exceeds gp3's included 3,000 IOPS / 125 MiB/s | 0, 0, 0, +1, +1, 0 | COST06-BP02 | "gp3 volumes offer a 20 percent lower price per GiB than … gp2." Changed with Elastic Volumes "without interrupting your Amazon EC2 instances." |
+| M3 | Graviton for EC2 | Running x86 instance in a family with a Graviton equivalent priced in the Region (Price List). Precondition: answers given. Conflict: M8 (schedule first) | hours × (x86 − Graviton on-demand price), same size | −1 (rebuild and test), 0, 0, 0/+1, +2, +2 | COST06-BP02, SUS03-BP04, PERF02-BP03 | Graviton instances "cost up to 20% less than comparable x86-based Amazon EC2 instances" and use "up to 60% less energy". |
+| M4 | Graviton for RDS / ElastiCache | Instance class has a `…g` equivalent in the Region | Same as M3 with RDS/ElastiCache prices | −1, 0, 0, 0, +1, +2 | COST06-BP02, SUS03-BP04 | Graviton page; ElastiCache features |
+| M5 | Lambda on arm64 | x86 Lambda GB-second usage on the bill (usage-type split T5) | x86 GB-s cost × (1 − arm64 price / x86 price) from Price List | −1, 0, 0, 0/+1, +1, +1 | SUS03-BP04 | "up to 34% better price/performance … 20% lower cost" (2021 announcement) |
+| M6 | Remove an inactive NAT gateway | NAT with `BytesOutToDestination` Sum = 0 for 30 days (Trusted Advisor "Inactive NAT Gateways" definition), or no route table points at it | NAT hourly cost from the bill | 0, +1, 0, 0, +2, +1 | COST03-BP02 | Trusted Advisor: "no data (0 bytes) was processed in the last 30 days" |
+| M7 | One NAT gateway instead of one per AZ (non-live only) | ≥ 2 NATs in a VPC used only by applications answered not live, or down-time "a day" or longer. **Never** for live apps with low tolerance. | (n − 1) × NAT hourly cost, minus the inter-AZ data transfer added (estimate) | 0, 0, −1, 0, +1, +1 | COST08-BP03 | Reliability trade-off from the NAT guide (see M11) |
+| M8 | Dev/test schedule | Application env tag dev/test/staging, or answered pre-launch/internal, with EC2/RDS running all hours (≥ 95% of hours on the bill) | compute cost × (1 − scheduled hours / 730). RDS: storage still billed; a stopped instance restarts after 7 days. | −1, 0, 0, 0, +2, +2 | COST08-BP03, SUS02-BP02 | Instance Scheduler: "up to 70% cost savings … (weekly utilization reduced from 168 hours to 50 hours)" |
+| M9 | Consolidate ALBs | ≥ 2 ALBs in the same VPC and application (or group), each with low `ConsumedLCUs`, and combined rules ≤ 100 and target groups ≤ 100 (ALB quotas) | (n − 1) × ALB hourly price; LCU roughly unchanged | −1, 0, −1 (shared blast radius), 0, +1, +1 | COST06-BP04 (shared resources) | ALB quotas page; ELB pricing |
+| M10 | Remove an idle load balancer | `RequestCount` < 100/day for 7 days and no healthy targets (Trusted Advisor definition, applied to ALB/NLB too) | LB hourly + LCU cost from the bill | 0, +1, 0, 0, +2, +1 | COST03-BP02 | Trusted Advisor "Idle Load Balancers" |
+| M11 | **Costs more:** a NAT gateway per AZ for a live app | Live application, down-time "minutes" or "hours", private subnets in ≥ 2 AZs routed to one NAT | **Added** cost: (AZs − 1) × NAT hourly price. Shown as "+$x/month". | 0, 0, +2, 0, −1, 0 | REL10-BP01 | "If … the NAT gateway's Availability Zone is down, resources in the other Availability Zones lose internet access. To improve resiliency, create a NAT gateway in each Availability Zone" |
+| M12 | **Costs more:** Multi-AZ for a single-AZ live production database | `rds_instance.MultiAZ = false`, application live, down-time "minutes" or "hours" | **Added:** Multi-AZ price − Single-AZ price for the class and storage (Price List `deploymentOption`) | +1, 0, +2, 0, −1, −1 | REL10-BP01, REL09-BP01 | "Deploy and operate all production workloads in at least two Availability Zones" (risk if not done: High) |
+
+**Not repeated here.** Unattached EBS, unassociated EIPs and idle EC2 are already recommendation rules R1–R10 (`analysis/`). The map shows those findings on the resource nodes and links to them rather than duplicating them. Savings Plans and RIs stay with R8.
+
+**Answer gates.**
+
+- No move that lowers Reliability (M7, M9) is proposed for a live application whose down-time answer is "minutes" or "hours".
+- M3/M4/M5 are never `safe_without_answers`, because they need a rebuild.
+- M11/M12 appear only for live applications (AC6).
+- Data sensitivity "personal" or "payment or health" adds a Security note to any move that changes network paths.
+
+## 7. Diagram rendering
+
+### Icons and terms
+
+- **Package.** AWS Architecture Icons, `Icon-package_07312026` (release Q3 2026, file dated 31 Jul 2026; served with `Last-Modified: Thu, 06 Aug 2026`). Download URL: https://d1.awsstatic.com/onedam/marketing-channels/website/public/shared/architecture-icon-release/Icon-package_07312026.5846e92413caa21490223536cc97f1269e44fa92.zip, SHA-256 `d2d166c4…dc6526`. "Architecture icon packages are released on a quarterly basis: Q1 (end of January), Q2 (end of April), and Q3 (end of July). No releases occur in Q4."
+- **Terms, quoted exactly** from https://aws.amazon.com/architecture/icons/: "We allow customers and partners to use these toolkits and assets to create architecture diagrams." … "You can also put icons in materials like whitepapers, presentations, data sheets, and posters."
+  - The page has no other licence. The zip contains no licence file.
+  - The same page lists third-party diagramming tools (draw.io, Cloudcraft, Cloudviz.io, Lucid and others) that ship the icons to their own users.
+- **AWS Trademark Guidelines** (updated 5 Nov 2026):
+  - "You will not alter the logo images in any manner, including but not limited to changing the proportion, color, or font";
+  - "You will not display the AWS Marks in any manner that implies sponsorship or endorsement by AWS";
+  - "In most cases, AWS does not provide licenses or other authorization for use of AWS content in third party publications".
+- **Our reading.** Drawing a customer's architecture diagram in our app, and letting them export it, is "use … to create architecture diagrams", which is the use the grant names. Shipping the icon files as a resale asset (an icon library or a download) is not covered and we don't do it.
+- **Rules we follow:**
+  - icons unmodified, with no recolouring, cropping or stretching;
+  - only the ~40 icons we draw are bundled, under `apps/web/public/aws-icons/2026-07-31/`;
+  - `AWS-Cloud_32.svg` is used for the AWS Cloud group, never `AWS-Cloud-logo_32.svg` (it contains the AWS logo mark);
+  - no AWS logo anywhere else;
+  - every diagram and export carries "AWS Architecture Icons © Amazon Web Services. Cloudoptics is not affiliated with or endorsed by AWS."
+- **Legal check.** Q6 asks the founder to have counsel confirm the reading before launch. It costs nothing to ask AWS through the partner contact.
+- **Updates.** A quarterly update is a deliberate PR that bumps the folder date. The icon map (`kind` to file) is tested against the folder.
+
+### AWS conventions
+
+Colours are read from the official group SVGs in the package, with dashed/filled styles from the diagrams.net AWS 4 library (see below).
+
+| Group | Icon file | Colour | Style |
+|---|---|---|---|
+| AWS Cloud | `AWS-Cloud_32.svg` | `#242F3E` (diagrams.net `#232F3E`) | Solid outline, no fill |
+| Region | `Region_32.svg` | `#00A4A6` | Dashed outline |
+| VPC | `Virtual-private-cloud-VPC_32.svg` | `#8C4FFF` | Solid outline |
+| Availability Zone | *(no icon in the package)* | `#147EBA` | Dashed outline, label only |
+| Public subnet | `Public-subnet_32.svg` | `#7AA116`, fill `#F2F6E8` | Filled |
+| Private subnet | `Private-subnet_32.svg` | `#00A4A6`, fill `#E6F6F7` | Filled |
+| Auto Scaling group | `Auto-Scaling-group_32.svg` | `#ED7100` | Dashed |
+| AWS Account | `AWS-Account_32.svg` | `#E7157B` | Solid |
+
+**Sizes.** Service icons ship at 16/32/48/64 px and resource icons at 48 px. Group icons are 32 px. We draw service and resource nodes at 48 px and group icons at 32 px in the top-left corner of the box. These are the package's own sizes; the icons page links no separate sizing guide. Q7 asks whether to buy into the PowerPoint toolkit's guidance slides.
+
+**Layout.**
+
+```
+AWS Cloud
+  > Region
+      > VPC
+          > AZ
+              > public/private subnet
+                  > resources
+```
+
+Regional services (S3, DynamoDB, SQS, SNS, Lambda without visible VPC placement, API Gateway) sit in a "Region services" band inside the Region, outside the VPC. Global services (CloudFront, Route 53) sit inside AWS Cloud, outside the Regions. "Users / Internet" sits outside AWS Cloud. Shared resources have a dashed outline.
+
+**Cost overlay.**
+
+- Every node shows its cost badge, e.g. "$212/mo".
+- Every group box shows its total.
+- The title bar shows the application total, the shared allocation and "not tied to a resource".
+- Optional heat colouring of badges, colour-blind safe and never recolouring the icons.
+
+### Rendering approach
+
+| Library | Licence (npm, checked 15 Dec 2026) | Use |
+|---|---|---|
+| `elkjs` 0.12.2 | **EPL-2.0 OR GPL-3.0-or-later** | Chosen layout engine. Its layered algorithm with hierarchical handling lays out nested compound nodes and routes edges across group borders. It runs in a Web Worker. Under EPL-2.0 we may bundle it unmodified; any change to ELK's own files would have to be published. We don't change them, and it goes in the third-party notices. |
+| `@dagrejs/dagre` 3.1.5 | MIT | Not chosen. We found no documented option for laying out several levels of nested groups in one run, which ELK documents. It is kept only as a fallback idea. |
+| `@xyflow/react` 13.1.0 | MIT | Not chosen for v1. A plain React SVG renderer is enough, keeps exports pixel-identical to the screen, and avoids a canvas/DOM mix. Pan and zoom come from a small transform wrapper. |
+| `html-to-image` 1.11.13 | MIT | Not needed: we export our own SVG directly. |
+
+- **Pipeline.** The API returns `(snapshot graph, groups, costs)`. The web worker runs ELK (`elk.hierarchyHandling = INCLUDE_CHILDREN`, `elk.algorithm = layered`, orthogonal edge routing, fixed 48 px node size plus label) and returns positions. A React `<svg>` draws groups, icons (`<image href>` to the bundled SVGs), edges by provenance style, and badges.
+- **Layout cache.** The layout is deterministic for a given input and ELK version. It is stored with the snapshot (`map_layout`), so the report and exports reuse it, and customer drag adjustments are kept.
+- **Exports (AC4):**
+
+  | Format | How |
+  |---|---|
+  | SVG | Serialise the rendered `<svg>` with the icon SVGs inlined |
+  | PNG | Draw that SVG onto a canvas at 2× |
+  | draw.io (`.drawio`) | Uncompressed `mxfile` / `mxGraphModel` XML using the **diagrams.net AWS 4 shape library** styles, so it opens editable with native shapes |
+
+- **draw.io styles,** taken from `Sidebar-AWS4.js` in jgraph/drawio (Apache-2.0):
+
+  | Shape | Style |
+  |---|---|
+  | AWS Cloud | `shape=mxgraph.aws4.group;grIcon=mxgraph.aws4.group_aws_cloud_alt;strokeColor=#232F3E;fillColor=none;verticalAlign=top;align=left;spacingLeft=30;fontColor=#232F3E;dashed=0;` |
+  | Region | `…grIcon=mxgraph.aws4.group_region;strokeColor=#00A4A6;…;dashed=1;` |
+  | AZ | `fillColor=none;strokeColor=#147EBA;dashed=1;verticalAlign=top;fontColor=#147EBA;` |
+  | VPC | `…grIcon=mxgraph.aws4.group_vpc2;strokeColor=#8C4FFF;…` |
+  | Private subnet | `…grIcon=mxgraph.aws4.group_security_group;grStroke=0;strokeColor=#00A4A6;fillColor=#E6F6F7;…` |
+  | Public subnet | Same, with `strokeColor=#7AA116;fillColor=#F2F6E8;fontColor=#248814` |
+  | Resources | `shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.<name>` (e.g. `ec2`, `lambda`, `rds`, `elasticache`, `dynamodb`, `cloudfront`, `fargate`); the exact `<name>` for each kind is pinned by a fixture test |
+
+  Cost badges are separate text cells, so the customer can delete them.
+
+## 8. Data model and migrations
+
+Migrations 0053 and up; numbers are taken at merge. Every table has `tenant_id`, `ENABLE` + `FORCE ROW LEVEL SECURITY`, a `tenant_isolation` policy `USING/WITH CHECK (tenant_id = app_current_tenant())`, and `scheduler_read` only where a sweep needs it. Every table is in the deletion code's `TABLES` and in the cross-tenant and data-version guard lists, as in ADR-015/022.
+
+```sql
+map_snapshot (id uuid pk, tenant_id, connection_id, started_at, finished_at,
+  status text check (status in ('running','succeeded','partial','failed')),
+  regions text[], coverage jsonb,          -- per service: ok | denied | throttled | not_called
+  collector_version text, unique (tenant_id, id))
+
+map_node (tenant_id, snapshot_id, node_id text, kind text, arn text, native_id text,
+  account_id char(12), region text, az text, vpc_id text, subnet_id text,
+  parent_group text, name text, tags jsonb, cfn_stack text, attrs jsonb,
+  primary key (snapshot_id, node_id))
+
+map_edge (tenant_id, snapshot_id, src text, dst text, kind text,
+  provenance text check (provenance in ('config','derived','inferred','customer','bill')),
+  evidence text not null, confidence text, primary key (snapshot_id, src, dst, kind))
+
+map_group (id uuid pk, tenant_id, connection_id, name text, signal text  -- awsApplication|stack|tag|component|manual
+  , rules jsonb, status text check (status in ('suggested','confirmed','rejected')),
+  confirmed_by uuid, confirmed_at, confirmed_without_edit bool, shared bool default false)
+
+map_group_answer (group_id pk, tenant_id, live text, downtime text, sensitivity text,
+  busiest text, busiest_tz text, answered_by uuid, answered_at)
+
+map_membership (tenant_id, snapshot_id, group_id, node_id, share numeric(6,5) default 1,
+  allocation_rule text, primary key (snapshot_id, group_id, node_id))
+
+map_cost (tenant_id, snapshot_id, node_id text null, bucket text,  -- node | region_unattributed | no_resource | costed_not_discovered
+  resource_id text, period_start date, period_end date, usage_type_group text, cost_usd numeric(18,6))
+
+map_layout (tenant_id, snapshot_id, group_id, elk_version text, positions jsonb, adjusted jsonb)
+
+map_report (id uuid pk, tenant_id, group_id, snapshot_id, catalogue_version text,
+  price_list jsonb,          -- {service: {version, publicationDate, effectiveDate}}
+  metrics_window tstzrange, answers jsonb, facts_hash bytea,
+  plan jsonb, narrative jsonb, narrative_source text check (narrative_source in ('llm','template')),
+  model_id text, created_at, created_by uuid)
+```
+
+`resource` and `cost_resource_daily` are unchanged. The map reads them and does not write to them.
+
+**Retention.** The last 3 snapshots per connection, plus any snapshot a report points to, are kept.
+
+## 9. Jobs, API and screens
+
+### Jobs (Procrastinate, queue `costmap`)
+
+- `costmap.discover(tenant, connection)`: assumes the map role; runs the collectors per Region (four Regions at a time; EC2 `MaxResults`; adaptive retry); writes the snapshot; then defers the next job.
+- `costmap.build(snapshot)`: graph derivation, grouping suggestions, membership by confirmed rules, cost join, and layout invalidation.
+- **Schedule.** `costmap.poll` runs daily at `23 3 * * *` for connections with `capabilities.map`. It is daily rather than every 12 h because architecture changes slowly and calls are throttled.
+- **On demand.** "Refresh map" uses `defer_once` keyed per connection, like `inventory.scan`.
+- `costmap.report(group)`: on demand, plus monthly after the bill closes.
+
+### API
+
+| Route | Access |
+|---|---|
+| `GET /v1/tenants/{t}/map/applications` | List, with cost and status |
+| `GET …/map/applications/{g}` | Graph, groups, costs, layout, coverage |
+| `POST …/map/applications/{g}/confirm`, `PATCH` (rename, rules, split overrides), `POST …/reject` | Members and admins |
+| `PUT …/map/applications/{g}/answers` | Members and admins |
+| `GET …/map/applications/{g}/moves` | Viewers and up |
+| `POST …/map/applications/{g}/reports`, `GET …/reports/{r}` | Report create (members and admins) and read (viewers and up) |
+| `GET …/map/applications/{g}/export?format=drawio` | draw.io export (server-built XML). SVG and PNG are made client-side. |
+| `POST …/map/refresh`, `GET …/map/coverage` | "What we couldn't see" |
+
+All routes go through `require_role` and are added to the route-table tests. None of them are reachable with a connect-invite session.
+
+### Screens
+
+1. **Map onboarding.** What the role reads and never reads, plus the CloudFormation step.
+2. **Applications list.** Suggested and confirmed groups, cost per application, "Not in an application", shared groups.
+3. **Confirm group.** Members with the reason each was included ("tag app=shop", "stack shop-prod", "connected via ALB"), edit and merge, confirm.
+4. **Four questions.**
+5. **Application diagram.** Cost overlay, provenance legend, shared badges, exports, "What we couldn't see" panel.
+6. **Moves.** Card per move: saving, pillar table, assumptions, confidence, steps/IaC, rollback, sources.
+7. **Architecture report.** In-app page with a print layout; the browser saves it as PDF, as the monthly reports do.
+
+All screens use the design tokens, meet WCAG 2.2 AA, and give every diagram a text alternative (an accessible table of nodes, edges and costs).
+
+## 10. Architecture report: current vs optimised
+
+Every confirmed application gets a report. It analyses the current architecture, proposes an optimised one that costs less (or costs more where AC6 requires resilience), and justifies every change. It is a **deterministic pipeline**:
+
+```
+facts → catalogue → planner → narrative
+```
+
+No retrieval-augmented generation decides anything. Only the last step uses a language model, and it only writes prose.
+
+### 10.1 Facts layer
+
+The facts are frozen into the report's evidence pack, and every fact has an id such as `F-node-…`, `F-cost-…`, `F-metric-…`, `F-price-…` or `F-answer-…`.
+
+- **Graph.** The discovery snapshot (`snapshot_id`).
+- **Cost.** Cost per resource for the last 30 days from `map_cost` (CUR 2.0 / FOCUS).
+- **Utilisation.** CloudWatch `GetMetricData` through `CloudopticsResourceReader`, for the last 14 days at 1-hour periods. Retention: 1-minute data for 15 days, 5-minute for 63 days, 1-hour for 455 days.
+
+  | Namespace | Metrics (statistic) |
+  |---|---|
+  | `AWS/EC2` | `CPUUtilization` (Avg/Max), `NetworkIn`/`NetworkOut` (Sum). Memory needs the CloudWatch agent (`CWAgent`, `mem_used_percent`) and is used only if present. |
+  | `AWS/EBS` | `VolumeReadOps`/`VolumeWriteOps` (Sum), `VolumeIdleTime` (Sum) |
+  | `AWS/ApplicationELB` | `RequestCount` (Sum, by `LoadBalancer` and `TargetGroup`), `ConsumedLCUs`, `ActiveConnectionCount` (Sum), `HealthyHostCount` (Avg/Min) |
+  | NAT gateway (`AWS/NATGateway`, T6) | `BytesOutToDestination`, `BytesInFromSource`, `BytesOutToSource`, `BytesInFromDestination` (Sum), `ActiveConnectionCount` (Max) |
+  | `AWS/RDS` | `CPUUtilization`, `DatabaseConnections`, `FreeableMemory`, `ReadIOPS`, `WriteIOPS` (Avg) |
+  | `AWS/ElastiCache` | `CPUUtilization` (≤ 2 vCPU) or `EngineCPUUtilization` (≥ 4 vCPU), `CurrConnections` |
+  | `AWS/Lambda` | `Invocations` (Sum), `Duration` (Avg/p95), `ConcurrentExecutions` (Max) |
+  | `AWS/ECS` | `CPUUtilization`, `MemoryUtilization` (by `ClusterName` and `ServiceName`) |
+  | `AWS/DynamoDB` | `ConsumedReadCapacityUnits`/`ConsumedWriteCapacityUnits` (Sum) |
+  | `AWS/S3` | `BucketSizeBytes`, `NumberOfObjects` (daily, at no extra cost) |
+  | `AWS/CloudFront` | `Requests`, `BytesDownloaded` (us-east-1 only, `Region=Global`) |
+
+  - **Limits.** Up to 500 queries and 100,800 data points per call. 500 requests/s per Region (adjustable).
+  - **Cost to the customer.** "$0.01 per 1,000 metrics requested". GetMetricData is always charged. A 60-resource application with about 4 metrics each costs about $0.0024 per report. The onboarding dialog says so.
+- **Prices.** The AWS Price List Query API (`pricing:GetProducts`, `DescribeServices`, `GetAttributeValues`), called from **our** account through `api.pricing.us-east-1.amazonaws.com`, with filters on `regionCode` plus `instanceType`/`productFamily`/`volumeApiName`. Filter values are confirmed with `GetAttributeValues` (T7).
+  - Each product carries `version` and `publicationDate`, and each term has an `effectiveDate`. The report stores all three as its **price date**.
+  - Limits: 10-token bucket refilling at 5/s; ≤ 100 results per page. Prices are cached in the existing `price_catalog` by `(service, region, sku, version)`.
+  - AWS notes the Price List is "for informational purposes only. If there's a difference … AWS charges the prices on the service pricing page", so the report says so.
+- **The four answers.**
+
+### 10.2 Catalogue
+
+The move catalogue of §6 is versioned YAML. Its well-formedness is tested in CI:
+
+- every `wa_bp` id is in `wa_ids.yaml`, which was checked against the framework pages;
+- every source URL is in the Sources section of this ADR or its successors;
+- every formula only references declared facts;
+- `conflicts_with` is symmetric.
+
+Sources are retrieved **deterministically by move id**, from the curated `sources` list on the move. Semantic retrieval is deferred to the later AI assistant.
+
+### 10.3 Planner
+
+The planner is pure Python with no I/O: `plan(facts, catalogue) -> Plan`.
+
+1. Evaluate every move's `detect` against the facts and keep the matches with their bound evidence ids.
+2. Drop moves whose `requires` are not met, e.g. any move with Reliability < 0 when `downtime ∈ {minutes, hours}` and `live = live`. Moves that are not `safe_without_answers` are dropped while answers are missing.
+3. Resolve conflicts by a fixed order: resilience moves (M11, M12) first, then removal (M6, M10), then consolidation (M7, M9), then schedule (M8), then type changes (M2–M5), then network (M1). A later move is re-evaluated on the graph the earlier moves produced. For example, M8 changes M3's hours, so M3's saving is computed after M8.
+4. Apply each kept move as a graph transform (add, remove or change nodes and edges) to build the **target graph**.
+5. Recompute cost per node:
+   - **unchanged nodes** keep their billed cost;
+   - **changed nodes** use the move's formula with Price List prices;
+   - **added nodes** use list prices times the assumed hours.
+6. Produce **after-cost**, **before/after totals**, and a **diff** (`added`, `removed`, `changed` with old and new attributes) that drives the second diagram's highlights: green outline for added, red strike-through ghost for removed, amber for changed.
+
+Same facts and same catalogue version give the same plan, byte for byte (`facts_hash`). A property test checks this.
+
+### 10.4 Narrative
+
+- **What the model sees.** Claude (a pinned model id, recorded as `model_id`) writes the summary and the "why" paragraph of each recommendation **only** from a JSON evidence pack: facts plus plan, each item with an id. The instruction requires every claim to cite `[F-…]` or `[P-…]` ids.
+- **Validator.**
+  1. Extract every number (currency, %, counts, sizes), every resource name or id, and every cited id from the text.
+  2. Each one must appear in the pack, with numbers formatted the same way.
+  3. Every cited id must exist.
+  4. No move ids that are not in the plan.
+
+  On any mismatch the section falls back to **template text** filled from the same pack. `narrative_source` records `llm` or `template` per section. Prices, savings and pillar scores are never written by the model; they are rendered from the plan.
+- **Privacy.**
+  - Resource names, tags and ids in the pack go to the LLM provider (Anthropic, US).
+  - Workspace setting "Redact names sent to AI" (**on by default** for workspaces whose answer for any application is "personal" or "payment or health") replaces names and ids with stable aliases (`ec2-1`, `db-1`) before sending and maps them back after validation.
+  - The provider is added to the **sub-processor list** (PRD v2 §5, release-checklist row 5) before the report ships.
+  - A workspace can turn the narrative off entirely and get template text.
+
+### 10.5 Reproducibility
+
+`map_report` stores:
+
+- `snapshot_id`;
+- `catalogue_version`;
+- the Price List `version`/`publicationDate`/`effectiveDate` per service;
+- the metrics window;
+- the answers;
+- `facts_hash`;
+- `model_id`;
+- and the validated narrative.
+
+Re-rendering a report never calls AWS or the model again.
+
+### 10.6 Report sections
+
+1. **Summary.** Current vs optimised monthly cost (viewer's currency), net change, moves that cost more and why, a one-line risk statement, and the confidence mix.
+2. **Current diagram** (§7).
+3. **Optimised diagram** with the diff highlighted.
+4. **One block per recommendation:**
+   - evidence (cited facts);
+   - the change;
+   - the **saving calculation shown** (formula, inputs and prices with their date);
+   - a six-pillar table with reasons;
+   - Well-Architected ids;
+   - assumptions;
+   - confidence;
+   - rollback;
+   - steps and IaC;
+   - sources.
+5. **What we couldn't see** (§11).
+6. **Appendix:** inventory, prices with date and Price List version, method (pipeline, catalogue version, model id, validator result), and the advisory notice.
+
+Outputs are the in-app page and a PDF from the print layout.
+
+## 11. "What we couldn't see" (AC7)
+
+Built from `map_snapshot.coverage` and the cost join, on every map and report:
+
+| Item | How to let us see more |
+|---|---|
+| Services denied or not called (with counts from Resource Explorer) | Turn on the map role |
+| Lambda VPC placement | Q2 |
+| CloudFront origins and API Gateway integrations | Q2 |
+| SNS subscribers | Not offered (personal data) |
+| Actual traffic between resources and the NAT byte split | VPC Flow Logs; not requested in v2 |
+| Costed resources not discovered (with cost) | Usually a Region or service not scanned |
+| Container cost per service | Split cost allocation data, Q5 |
+| Member accounts without the role | Existing rollout messages |
+| Data transfer not tied to a resource | None; shown as a total |
+
+## 12. Test plan
+
+- **Recorded fixtures** under `apps/api/tests/fixtures/aws_map/`. These are JSON responses that copy the **documented response shapes** of each call: `NetworkInterface` with `interfaceType`, `TargetHealthDescriptions`, `Service.loadBalancers`/`networkConfiguration`, `ListBuckets` with `BucketRegion`, CUR rows with the NAT ARN form.
+- **Fixture accounts.** Three synthetic accounts:
+  1. classic 3-tier, 2 AZs, ALB, ASG, RDS Multi-AZ, NAT per AZ;
+  2. serverless: API Gateway, Lambda, DynamoDB, SQS with a DLQ, S3;
+  3. messy startup: untagged, one NAT for 3 AZs, gp2, single-AZ prod RDS, two ALBs, a dev env running 24/7.
+
+  Fakes are generated with botocore's `Stubber`, so request parameters are validated against the botocore service models. Unlike a hand-written fake, they check that we call real operations with real parameter names.
+- **Unit tests.** Collectors, graph derivation (public/private/isolated), grouping order and shared detection, cost join (ARN, native id, S3 prefix, blank id, costed-not-discovered), the reconciliation identity, each move's detect and saving against hand-computed expectations, planner determinism and conflict order, the narrative validator (number mismatch → template; unknown id → template; redaction round-trip), and draw.io XML (schema and style strings).
+- **Security tests.**
+  - The CFN policy guards (§2).
+  - A collector allow-list: the code may only call operations in `docs/aws-map-permissions.md`, enforced by a botocore event hook in tests that fails on any other call.
+  - Cross-tenant RLS tests for every new table.
+  - The route-table test.
+- **Web tests.** Vitest for the renderer (icon map complete, groups nested, badges) and a snapshot of the ELK input. Playwright export smoke tests (SVG, PNG, `.drawio` downloaded).
+- **Real-account test list** (staging account and two design partners), to run before each stage merges:
+
+  | Test | What it checks |
+  |---|---|
+  | T1 | Update page parameter flow |
+  | T2 | API Gateway list resource paths |
+  | T3 | Nested stack roll-up fields |
+  | T4 | `line_item_resource_id` forms for ELB, EBS, RDS, Lambda, DynamoDB, CloudFront |
+  | T5 | Lambda arm64 vs x86 usage types |
+  | T6 | NAT CloudWatch namespace |
+  | T7 | Price List filter values for NAT and gp2/gp3 |
+  | T8 | Resource Explorer `ListResources` with no customer index or view |
+  | T9 | Data transfer resource ids, present or blank |
+
+## 13. Stages (PR-sized)
+
+| Stage | Scope | Acceptance criteria |
+|---|---|---|
+| **S1 Role and discovery** | Template 2.1.0 (`EnableApplicationMap`, `MapRole`, StackSet parameter), callback and Check access, opt-in screen, collectors, `map_snapshot`/`map_node` raw storage, coverage, daily job | **AC1:** role off by default; policy matches §2; CI guards pass; deny list in place; billing-only connections unaffected. **AC8:** collector allow-list test; no write calls. T1, T2, T8 done. |
+| **S2 Graph and grouping** | Edges with provenance, subnet types, group signals 1–5, shared detection, confirm/edit/reject, four questions, AI naming (optional, validator) | **AC2:** groups from awsApplication, stacks, tags and network; customer confirms every group; `confirmed_without_edit` recorded. **AC3:** four questions stored and editable. T3 done. |
+| **S3 Cost join** | `map_cost`, allocation rules, reconciliation, applications list with cost in the viewer's currency | **AC4** (cost part): cost per application in the viewer's currency; reconciliation within 1%; costed-not-discovered listed. T4, T9 done. |
+| **S4 Diagram** | Icons bundled, ELK worker, SVG renderer, cost overlay, PNG/SVG/draw.io export, "What we couldn't see" panel, accessible table | **AC4** (diagram): AWS group conventions, costs on the diagram, PNG and draw.io export open correctly in diagrams.net. **AC7:** couldn't-see on every map. Exit gate of 5a measured from here. |
+| **S5 Moves** | Catalogue v1 (M1–M12), CloudWatch facts, Price List facts, move cards | **AC5:** only catalogue moves; each with saving, six pillars, assumptions, confidence, steps/IaC. **AC6:** M11/M12 shown for live apps lacking resilience. **AC8:** advisory only, no apply button. T5, T6, T7 done. |
+| **S6 Architecture report** | Planner and target graph, before/after diff diagram, evidence pack, Claude narrative with validator and template fallback, redaction setting, sub-processor entry, report storage, print/PDF | Every number in a report traces to the pack; the validator fallback is tested; same inputs give the same plan; the report stores snapshot, catalogue version, price date and model id; the PDF prints with both diagrams. **AC5–AC8** hold in the report. |
+
+## Consequences
+
+- Customers can grant the map without broadening the inventory role, and can see in CloudTrail exactly what it reads. The cost of that is one more role, and a template bump that every customer must apply by updating the stack.
+- Leaving out calls that can return secrets leaves real gaps: Lambda placement, CloudFront origins, API Gateway integrations and SNS subscribers. They are listed rather than guessed.
+- Every edge carries provenance, so the diagram never shows a guess as fact, and the planner relies only on `config`/`derived` edges.
+- The report is reproducible and auditable. The model writes prose only, and the numbers come from code.
+- New sub-processor (the LLM provider) and a redaction setting.
+- We depend on AWS's quarterly icon releases and on the reading of the icon terms (Q6).
+- EPL-2.0 code (elkjs) enters the web bundle unmodified, and goes into the third-party notices.
+
+## Alternatives rejected
+
+- **AWS Config as the source:** customer cost, off by default.
+- **Resource Explorer as the source:** no relationships, 1,000-result cap.
+- **`ViewOnlyAccess`:** reads secrets, and changes under us.
+- **Extra statements on the resource role:** see §2.
+- **Flow-log analysis:** PRD out of scope.
+- **dagre or React Flow:** §7.
+- **An LLM-chosen or RAG-chosen architecture:** PRD §9 rules out AI-written whole architectures; the planner is deterministic.
+
+## Decisions at acceptance (15 Dec 2026)
+
+- **Q2: no.** `lambda:ListFunctions`, `cloudfront:ListDistributions` and the other calls in §1 "Not called" stay excluded and are in the deny list.
+- **Q1: keep for now.** The resource role stays in the single stack as in 2.0.x; only the map role is opt-in. Revisit before launch.
+- **Q3–Q7** are decided in the stage that needs them (S3 for Q3 and Q5, S6 for Q4 and Q7, before launch for Q6).
+- **Amendments for S1:**
+  - the connection carries `map_access` (`off`, `requested`, `on`, `lost`) and `map_checked_at`, instead of a `capabilities.map` flag;
+  - `map_snapshot` gains `node_count`;
+  - S1 stores raw configuration nodes (`route_table`, `security_group`, `eni`, `listener`, `listener_rule`, `event_source_mapping`, subnet groups, `cfn_stack`, `aws_application`, `elastic_ip`, `eigw`, `vpc_peering`, `tgw_attachment`, plus `vpc`, `az`, `subnet`) that S2 turns into edges and groups.
+- Implementation plan for S1: `docs/superpowers/plans/2026-12-15-costmap-s1-aws.md`.
+
+## Open questions for the founder (as raised)
+
+- **Q1.** PRD AC1 says billing-only stays the default, but `cloudoptics-access` already creates the resource role for everyone. Make the resource role optional too, or accept it as the default?
+- **Q2.** Allow `lambda:ListFunctions` and `cloudfront:ListDistributions` and drop `Environment` / `CustomHeaders` in memory before anything is stored or logged? This gives better diagrams but goes against the "never call what can return a secret" line. The recommended default is no.
+- **Q3.** Shared-cost default: the split rules in §4, or show shared costs unallocated?
+- **Q4.** Which plan includes the report narrative? The PRD puts the map in Growth.
+- **Q5.** Turn on split cost allocation data (ECS/EKS, networking) in the export? It changes the customer's Cost Management preferences and the export, so it is a separate opt-in.
+- **Q6.** Counsel to confirm the icon-terms reading (SaaS display and customer exports) before launch.
+- **Q7.** Pinned model and redaction default (on for everyone, or only for sensitive answers)?
+
+## Sources
+
+All accessed 15 Dec 2026.
+
+**Discovery and permissions**
+- AWS Resource Explorer pricing: https://aws.amazon.com/resourceexplorer/pricing/
+- Resource Explorer quotas: https://docs.aws.amazon.com/resource-explorer/latest/userguide/quotas.html
+- Resource Explorer setup, terms and concepts: https://docs.aws.amazon.com/resource-explorer/latest/userguide/getting-started-setting-up.html , https://docs.aws.amazon.com/resource-explorer/latest/userguide/getting-started-terms-and-concepts.html
+- Resource Explorer supported resource types: https://docs.aws.amazon.com/resource-explorer/latest/userguide/supported-resource-types.html
+- Resource Explorer API (ListResources, Search, Resource): https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_ListResources.html , https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_Search.html , https://docs.aws.amazon.com/resource-explorer/latest/apireference/API_Resource.html
+- AWS Config pricing: https://aws.amazon.com/config/pricing/
+- AWS Config recorder, getting started, advanced query, resource relationships: https://docs.aws.amazon.com/config/latest/developerguide/stop-start-recorder.html , https://docs.aws.amazon.com/config/latest/developerguide/getting-started.html , https://docs.aws.amazon.com/config/latest/developerguide/querying-AWS-resources.html , https://docs.aws.amazon.com/config/latest/developerguide/resource-config-reference.html
+- SelectResourceConfig: https://docs.aws.amazon.com/config/latest/APIReference/API_SelectResourceConfig.html
+- EC2 API throttling: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/throttling.html
+- EC2 NetworkInterface: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_NetworkInterface.html
+- EC2 DescribeInstanceAttribute, ResponseLaunchTemplateData: https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeInstanceAttribute.html , https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ResponseLaunchTemplateData.html
+- VPC subnets (subnet types): https://docs.aws.amazon.com/vpc/latest/userguide/configure-subnets.html
+- NAT gateway basics: https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-basics.html
+- VPC Flow Logs: https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs.html
+- How Reachability Analyzer works: https://docs.aws.amazon.com/vpc/latest/reachability/how-reachability-analyzer-works.html
+- Lambda ListFunctions, FunctionConfiguration, quotas: https://docs.aws.amazon.com/lambda/latest/api/API_ListFunctions.html , https://docs.aws.amazon.com/lambda/latest/api/API_FunctionConfiguration.html , https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html
+- ECS Service, ContainerDefinition: https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_Service.html , https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_ContainerDefinition.html
+- CloudFront DistributionSummary, Origin: https://docs.aws.amazon.com/cloudfront/latest/APIReference/API_DistributionSummary.html , https://docs.aws.amazon.com/cloudfront/latest/APIReference/API_Origin.html
+- S3 ListBuckets: https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListBuckets.html
+- API Gateway GetApiKeys; Service Authorization Reference for API Gateway: https://docs.aws.amazon.com/apigateway/latest/api/API_GetApiKeys.html , https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonapigatewaymanagement.html
+- Route 53 ListResourceRecordSets: https://docs.aws.amazon.com/Route53/latest/APIReference/API_ListResourceRecordSets.html
+- Resource Groups Tagging API GetResources: https://docs.aws.amazon.com/resourcegroupstagging/latest/APIReference/API_GetResources.html
+- awsApplication tag; AppRegistry ListAssociatedResources: https://docs.aws.amazon.com/servicecatalog/latest/arguide/ar-user-tags.html , https://docs.aws.amazon.com/servicecatalog/latest/dg/API_app-registry_ListAssociatedResources.html
+- CloudFormation resource tags (automatic `aws:cloudformation:*` tags): https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html
+- CloudFormation quick-create links; condition functions: https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/cfn-console-create-stacks-quick-create-links.html , https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/intrinsic-function-reference-conditions.html
+- AWS managed policies ViewOnlyAccess, SecurityAudit, ReadOnlyAccess: https://docs.aws.amazon.com/aws-managed-policy/latest/reference/ViewOnlyAccess.html , https://docs.aws.amazon.com/aws-managed-policy/latest/reference/SecurityAudit.html , https://docs.aws.amazon.com/aws-managed-policy/latest/reference/ReadOnlyAccess.html
+
+**Cost data**
+- CUR 2.0 line item columns: https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-cur2-line-item.html
+- CUR 2.0 table: https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-cur2.html
+- FOCUS 1.2 with AWS columns: https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-focus-1-2-aws-columns.html
+- Understanding data transfer charges: https://docs.aws.amazon.com/cur/latest/userguide/cur-data-transfers-charges.html
+- Split cost allocation data; networking example: https://docs.aws.amazon.com/cur/latest/userguide/split-cost-allocation-data.html , https://docs.aws.amazon.com/cur/latest/userguide/example-split-cost-allocation-data-networking.html
+- NAT gateway pricing: https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-pricing.html
+- Amazon VPC pricing: https://aws.amazon.com/vpc/pricing/
+- AWS PrivateLink pricing: https://aws.amazon.com/privatelink/pricing/
+- EC2 On-Demand pricing: https://aws.amazon.com/ec2/pricing/on-demand/
+
+**Moves**
+- Gateway endpoints: https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html
+- AWS Graviton: https://aws.amazon.com/ec2/graviton/
+- Lambda on Graviton2 (what's new, 29 Sep 2021): https://aws.amazon.com/about-aws/whats-new/2021/09/better-price-performance-aws-lambda-functions-aws-graviton2-processor/
+- Lambda instruction set architectures: https://docs.aws.amazon.com/lambda/latest/dg/foundation-arch.html
+- ElastiCache features: https://aws.amazon.com/elasticache/features/
+- EBS General Purpose SSD volumes: https://docs.aws.amazon.com/ebs/latest/userguide/general-purpose.html
+- Trusted Advisor cost optimisation checks: https://docs.aws.amazon.com/awssupport/latest/user/cost-optimization-checks.html
+- Instance Scheduler on AWS: https://docs.aws.amazon.com/solutions/latest/instance-scheduler-on-aws/solution-overview.html
+- ALB quotas: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html
+- Elastic Load Balancing pricing: https://aws.amazon.com/elasticloadbalancing/pricing/
+- RDS Multi-AZ; stopping a DB instance: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html , https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_StopInstance.html
+- Well-Architected (six pillars): https://aws.amazon.com/architecture/well-architected/
+- Well-Architected Framework release notes (16 Nov 2026 consolidation): https://docs.aws.amazon.com/wellarchitected/latest/framework/release-notes.html
+- Well-Architected best practices used: https://docs.aws.amazon.com/wellarchitected/latest/framework/rel10-bp01.html , …/rel09.html , …/cost03-bp02.html , …/cost03-bp03.html , …/cost04.html , …/cost06-bp02.html , …/cost08-bp03.html , …/sec05-bp02.html , …/perf02-bp03.html , …/sus02.html , …/sus03-bp04.html (base https://docs.aws.amazon.com/wellarchitected/latest/framework/)
+
+**Report facts**
+- CloudWatch GetMetricData API; retrieving metric data (pricing); quotas: https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_GetMetricData.html , https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/metrics-classic-getdata.html , https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch_limits.html
+- Service Authorization Reference, CloudWatch: https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatch.html
+- Metrics pages: EC2 https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/viewing_metrics_with_cloudwatch.html ; CloudWatch agent https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/metrics-collected-by-CloudWatch-agent.html ; EBS https://docs.aws.amazon.com/ebs/latest/userguide/using_cloudwatch_ebs.html ; ALB https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html ; NAT https://docs.aws.amazon.com/vpc/latest/userguide/metrics-dimensions-nat-gateway.html ; RDS https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-metrics.html ; ElastiCache https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/CacheMetrics.HostLevel.html ; Lambda https://docs.aws.amazon.com/lambda/latest/dg/monitoring-metrics-types.html ; ECS https://docs.aws.amazon.com/AmazonECS/latest/developerguide/available-metrics.html ; DynamoDB https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/metrics-dimensions.html ; S3 https://docs.aws.amazon.com/AmazonS3/latest/userguide/metrics-dimensions.html ; CloudFront https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/programming-cloudwatch-metrics.html
+- AWS Price List: overview, Query API, reading price list files, billing quotas: https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/price-changes.html , https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/using-price-list-query-api.html , https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/reading-service-price-list-file-for-services.html , https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/billing-limits.html
+- GetProducts, ListPriceLists: https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_GetProducts.html , https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_ListPriceLists.html
+- Service Authorization Reference, Price List: https://docs.aws.amazon.com/service-authorization/latest/reference/list_awspricelist.html
+
+**Diagrams**
+- AWS Architecture Icons (package, terms): https://aws.amazon.com/architecture/icons/
+- AWS Trademark Guidelines (updated 5 Nov 2026): https://aws.amazon.com/trademark-guidelines/
+- ELK `hierarchyHandling` option (INCLUDE_CHILDREN "will lay out that node and all of its descendants … in a single layout run"): https://eclipse.dev/elk/reference/options/org-eclipse-elk-hierarchyHandling.html
+- diagrams.net AWS 4 library (shape styles), Apache-2.0: https://github.com/jgraph/drawio/blob/dev/src/main/webapp/js/diagramly/sidebar/Sidebar-AWS4.js
+- npm registry metadata (licences): https://registry.npmjs.org/elkjs , https://registry.npmjs.org/@dagrejs/dagre , https://registry.npmjs.org/@xyflow/react , https://registry.npmjs.org/html-to-image
+
+**Where the docs contradicted our assumptions**
+- Resource Explorer is partly on by default now, through the AWS-owned index.
+- `ListFunctions` returns environment variables.
+- `ViewOnlyAccess` includes reads of secrets-bearing configuration.
+- The Graviton page now says "up to 20% less" cost, not "40% better price performance"; 40% is the M6g-vs-M5 claim.
+- The Well-Architected ids for decommissioning (now COST03), data transfer (now COST04), scheduling (now COST08) and efficient hardware (now SUS03-BP04) changed on 16 Nov 2026.
+- The CUR docs disagree on whether data transfer lines carry a resource id.
+- The AWS icons page has no FAQ or usage terms beyond the one grant sentence.
