@@ -38,8 +38,13 @@ def callback_body(params: dict[str, str], account: str, **extra: Any) -> dict[st
     }
 
 
-async def new_link(client: AsyncClient, tenant: str, headers: dict[str, str]) -> dict[str, Any]:
-    r = await client.post(f"/v1/tenants/{tenant}/connections/intents", headers=headers)
+async def new_link(
+    client: AsyncClient,
+    tenant: str,
+    headers: dict[str, str],
+    body: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    r = await client.post(f"/v1/tenants/{tenant}/connections/intents", headers=headers, json=body)
     assert r.status_code == 201, r.text
     return r.json()
 
@@ -235,6 +240,38 @@ async def test_member_roles_left_behind_by_a_deleted_stack_are_in_the_audit_log(
     log = (await client.get(f"/v1/tenants/{tenant}/audit-log", headers=headers)).json()
     [entry] = [e for e in log["entries"] if e["action"] == "connection.member_roles_left"]
     assert entry["after"]["reason"] == reason
+
+
+async def test_the_link_leaves_the_application_map_off_by_default(
+    client: AsyncClient, login, quick_create, fake_aws
+) -> None:
+    tenant, headers = await workspace(client, login)
+    # No body at all (older clients), an empty body, and an explicit false: all the same.
+    for body in (None, {}, {"enableMap": False}):
+        setup = await new_link(client, tenant, headers, body)
+        assert "param_EnableApplicationMap" not in link_params(setup["quickCreateUrl"])
+
+
+async def test_enable_map_sets_the_stack_parameter_in_the_link(
+    client: AsyncClient, login, quick_create, fake_aws
+) -> None:
+    tenant, headers = await workspace(client, login)
+    setup = await new_link(client, tenant, headers, {"enableMap": True})
+    params = link_params(setup["quickCreateUrl"])
+    assert params["param_EnableApplicationMap"] == "true"
+    # The rest of the link is the same as without the map.
+    assert params["param_ConnectionRef"] == f"i:{setup['intent']['id']}"
+    assert params["param_TenantId"] == tenant
+
+
+async def test_enable_map_must_be_a_boolean(
+    client: AsyncClient, login, quick_create, fake_aws
+) -> None:
+    tenant, headers = await workspace(client, login)
+    r = await client.post(
+        f"/v1/tenants/{tenant}/connections/intents", headers=headers, json={"enableMap": "maybe"}
+    )
+    assert r.status_code == 422
 
 
 def test_stack_update_url_opens_the_update_page_with_the_template_chosen() -> None:
