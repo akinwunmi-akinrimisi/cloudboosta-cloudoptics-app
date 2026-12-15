@@ -1,0 +1,19 @@
+{
+  "id": "0abc1234567890def",
+  "arn": "arn:aws:servicecatalog:us-east-1:111122223333:/applications/0abc1234567890def",
+  "name": "orders",
+  "description": "Orders platform (description is dropped)",
+  "associatedResourceCount": 12,
+  "tags": {
+    "team": "shop"
+  },
+  "integrations": {
+    "resourceGroup": {
+      "state": "CREATE_COMPLETE",
+      "arn": "arn:aws:resource-groups:us-east-1:111122223333:group/AWS_AppRegistry_Application-orders"
+    }
+  },
+  "applicationTag": {
+    "awsApplication": "arn:aws:resource-groups:us-east-1:111122223333:group/orders/0abc1234567890def"
+  }
+}

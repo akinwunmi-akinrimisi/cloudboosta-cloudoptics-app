@@ -1,0 +1,23 @@
+{
+  "StackSummaries": [
+    {
+      "StackId": "arn:aws:cloudformation:us-east-1:111122223333:stack/orders-api/11111111-aaaa-bbbb-cccc-000000000001",
+      "StackName": "orders-api",
+      "TemplateDescription": "Orders API (template text must not be kept)",
+      "CreationTime": "2026-03-01T10:00:00Z",
+      "StackStatus": "CREATE_COMPLETE",
+      "StackStatusReason": "reason text",
+      "DriftInformation": {
+        "StackDriftStatus": "IN_SYNC"
+      }
+    },
+    {
+      "StackId": "arn:aws:cloudformation:us-east-1:111122223333:stack/orders-api-DbStack-ABC123/22222222-aaaa-bbbb-cccc-000000000002",
+      "StackName": "orders-api-DbStack-ABC123",
+      "CreationTime": "2026-03-01T10:05:00Z",
+      "StackStatus": "UPDATE_COMPLETE",
+      "ParentId": "arn:aws:cloudformation:us-east-1:111122223333:stack/orders-api/11111111-aaaa-bbbb-cccc-000000000001",
+      "RootId": "arn:aws:cloudformation:us-east-1:111122223333:stack/orders-api/11111111-aaaa-bbbb-cccc-000000000001"
+    }
+  ]
+}

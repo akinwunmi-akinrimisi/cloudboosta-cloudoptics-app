@@ -32,3 +32,20 @@ RDS master user name, database name, endpoint and secret ARN, cache endpoints, a
 CORS settings, extra queue attributes)
 are present on purpose, so the tests prove they do not reach `attrs`. Timestamp fields are left
 out; they are optional in every model and the collectors never read them.
+
+## Account-wide collectors (Task 6)
+
+Same rules: JSON form of the documented response, values made up (account 111122223333). Service
+models: botocore 1.44.6. Fields the collectors must drop (bucket owner, stack template description
+and status reason, drift information, application description and integrations, record counts of
+other kinds, Resource Explorer properties) are present on purpose. Stack and stack resource
+summaries carry the timestamps their models require, as ISO strings.
+
+| Files | Service model | API Reference |
+|---|---|---|
+| `s3_list_buckets.json`, `s3_get_bucket_tagging.json` | s3 2006-03-01 | Amazon S3 API Reference: `ListBuckets` (`BucketRegion` in each bucket, `MaxBuckets`, `ContinuationToken`), `GetBucketTagging` |
+| `cloudformation_list_stacks.json`, `cloudformation_list_stack_resources*.json` | cloudformation 2010-05-15 | AWS CloudFormation API Reference: `ListStacks` (`ParentId` and `RootId` on a nested stack), `ListStackResources` |
+| `tagging_get_resources.json` | resourcegroupstaggingapi 2017-01-26 | Resource Groups Tagging API Reference: `GetResources` (`ResourceTagMappingList`, `PaginationToken`) |
+| `appregistry_list_applications.json`, `appregistry_get_application.json` | servicecatalog-appregistry 2020-06-24 | AWS Service Catalog AppRegistry API Reference: `ListApplications`, `GetApplication` (`applicationTag` holds the `awsApplication` tag) |
+| `route53_list_hosted_zones.json` | route53 2013-04-01 | Amazon Route 53 API Reference: `ListHostedZones` |
+| `resource_explorer_list_resources.json` | resource-explorer-2 2022-07-28 | AWS Resource Explorer API Reference: `ListResources` (resource type strings follow the "Supported resource types" page, read 15 Dec 2026) |

@@ -1,0 +1,10 @@
+{
+  "applications": [
+    {
+      "id": "0abc1234567890def",
+      "arn": "arn:aws:servicecatalog:us-east-1:111122223333:/applications/0abc1234567890def",
+      "name": "orders",
+      "description": "Orders platform (description is dropped)"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "TagSet": [
+    {
+      "Key": "app",
+      "Value": "orders"
+    },
+    {
+      "Key": "env",
+      "Value": "prod"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "StackResourceSummaries": [
+    {
+      "LogicalResourceId": "Db",
+      "PhysicalResourceId": "orders-db",
+      "ResourceType": "AWS::RDS::DBInstance",
+      "LastUpdatedTimestamp": "2026-03-01T10:06:00Z",
+      "ResourceStatus": "CREATE_COMPLETE"
+    }
+  ]
+}

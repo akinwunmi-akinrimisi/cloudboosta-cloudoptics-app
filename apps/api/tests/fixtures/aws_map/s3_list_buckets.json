@@ -1,0 +1,23 @@
+{
+  "Buckets": [
+    {
+      "Name": "orders-assets",
+      "BucketRegion": "us-east-1",
+      "BucketArn": "arn:aws:s3:::orders-assets"
+    },
+    {
+      "Name": "orders-logs-eu",
+      "BucketRegion": "eu-west-1",
+      "BucketArn": "arn:aws:s3:::orders-logs-eu"
+    },
+    {
+      "Name": "orders-archive-ap",
+      "BucketRegion": "ap-south-1",
+      "BucketArn": "arn:aws:s3:::orders-archive-ap"
+    }
+  ],
+  "Owner": {
+    "DisplayName": "example-owner",
+    "ID": "75aa57f09aa0c8caeab4f8c24e99d10f8e7faeebf76c078efc7c6caea54ba06a"
+  }
+}
