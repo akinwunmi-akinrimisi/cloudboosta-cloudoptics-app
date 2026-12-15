@@ -1,0 +1,185 @@
+{
+  "$comment": "Foreground/background pairs of the Clear Ledger theme (clear-ledger.css). apps/site checks each pair in CI (scripts/check-a11y.mjs) in BOTH appearances: light from the :root block, dark from the :root[data-theme='dark'] block. Names are custom properties. min is the WCAG 2.x ratio: 4.5 for normal text, 3 for large text and UI parts.",
+  "pairs": [
+    {
+      "fg": "--ink",
+      "bg": "--bg",
+      "min": 4.5,
+      "use": "body text on the page"
+    },
+    {
+      "fg": "--ink",
+      "bg": "--bg-2",
+      "min": 4.5,
+      "use": "body text on sunken areas and table heads"
+    },
+    {
+      "fg": "--ink",
+      "bg": "--card",
+      "min": 4.5,
+      "use": "body text on cards, slips and tables"
+    },
+    {
+      "fg": "--ink",
+      "bg": "--row-hl",
+      "min": 4.5,
+      "use": "text in a highlighted ledger row"
+    },
+    {
+      "fg": "--ink",
+      "bg": "--accent-tint",
+      "min": 4.5,
+      "use": "text on the marker under a key word"
+    },
+    {
+      "fg": "--ink-2",
+      "bg": "--bg",
+      "min": 4.5,
+      "use": "secondary text on the page"
+    },
+    {
+      "fg": "--ink-2",
+      "bg": "--bg-2",
+      "min": 4.5,
+      "use": "secondary text on sunken areas"
+    },
+    {
+      "fg": "--ink-2",
+      "bg": "--card",
+      "min": 4.5,
+      "use": "secondary text on cards and tables"
+    },
+    {
+      "fg": "--ink-2",
+      "bg": "--row-hl",
+      "min": 4.5,
+      "use": "secondary text in a highlighted row"
+    },
+    {
+      "fg": "--link",
+      "bg": "--bg",
+      "min": 4.5,
+      "use": "text links on the page"
+    },
+    {
+      "fg": "--link",
+      "bg": "--card",
+      "min": 4.5,
+      "use": "text links on cards and tables"
+    },
+    {
+      "fg": "--link",
+      "bg": "--bg-2",
+      "min": 4.5,
+      "use": "text links on sunken areas"
+    },
+    {
+      "fg": "--on-accent",
+      "bg": "--accent",
+      "min": 4.5,
+      "use": "primary button label"
+    },
+    {
+      "fg": "--on-accent",
+      "bg": "--accent-hover",
+      "min": 4.5,
+      "use": "primary button label, hover"
+    },
+    {
+      "fg": "--accent",
+      "bg": "--bg",
+      "min": 3,
+      "use": "primary button edge on the page"
+    },
+    {
+      "fg": "--accent",
+      "bg": "--card",
+      "min": 3,
+      "use": "primary button edge on cards"
+    },
+    {
+      "fg": "--focus",
+      "bg": "--bg",
+      "min": 3,
+      "use": "focus ring on the page"
+    },
+    {
+      "fg": "--focus",
+      "bg": "--card",
+      "min": 3,
+      "use": "focus ring on cards and tables"
+    },
+    {
+      "fg": "--control-border",
+      "bg": "--card",
+      "min": 3,
+      "use": "currency buttons and other control borders"
+    },
+    {
+      "fg": "--control-border",
+      "bg": "--bg",
+      "min": 3,
+      "use": "control borders on the page"
+    },
+    {
+      "fg": "--good",
+      "bg": "--card",
+      "min": 4.5,
+      "use": "the Verified stamp, ticks and OK labels"
+    },
+    {
+      "fg": "--good",
+      "bg": "--bg",
+      "min": 4.5,
+      "use": "ticks on the page"
+    },
+    {
+      "fg": "--good",
+      "bg": "--good-bg",
+      "min": 4.5,
+      "use": "the Verified stamp on its tint"
+    },
+    {
+      "fg": "--bad",
+      "bg": "--card",
+      "min": 4.5,
+      "use": "the never icons"
+    },
+    {
+      "fg": "--bad",
+      "bg": "--bg",
+      "min": 4.5,
+      "use": "the never icons on the page"
+    },
+    {
+      "fg": "--card",
+      "bg": "--ink",
+      "min": 4.5,
+      "use": "text on inverted blocks (pressed buttons, skip link)"
+    },
+    {
+      "fg": "--on-hot",
+      "bg": "--hot",
+      "min": 4.5,
+      "use": "text on the yellow node"
+    },
+    {
+      "fg": "--on-band",
+      "bg": "--band",
+      "min": 4.5,
+      "use": "text on the final-call band and the dark node"
+    },
+    {
+      "fg": "--on-band-2",
+      "bg": "--band",
+      "min": 4.5,
+      "use": "secondary text on the band"
+    },
+    {
+      "fg": "--band-accent",
+      "bg": "--band",
+      "min": 4.5,
+      "use": "yellow emphasis and focus ring on the band"
+    }
+  ]
+}

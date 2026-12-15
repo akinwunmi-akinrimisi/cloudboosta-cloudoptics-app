@@ -22,6 +22,9 @@ const KB = 1024
 const BUDGET = { critical: 60 * KB, js: 10 * KB, beacon: 1.5 * KB, image: 100 * KB, landing: 500 * KB }
 // The 404 page carries the small redirect for old app paths (public/legacy-redirect.js).
 const JS_ALLOWED = new Set(['/', '/404.html'])
+// The theme script (public/theme.js, about 0.7 KB gzipped) runs on every page so the theme is set
+// before paint; it is counted on its own, not against the analytics-beacon budget.
+const THEME_JS = 'theme.js'
 // Served by other components on the same origin (infra/digitalocean/app.yaml), not this build.
 const OTHER_BUILDS = [APP_PATH, '/demo'].filter(Boolean)
 
@@ -128,7 +131,7 @@ for (const [url, { file, html, doc }] of pages) {
 
   // Budgets
   const css = [...doc.querySelectorAll('link[rel="stylesheet"]')].map((l) => fileFor(l.getAttribute('href'))).filter(Boolean)
-  const js = [...doc.querySelectorAll('script[src]')].map((s) => fileFor(s.getAttribute('src'))).filter(Boolean)
+  const js = [...doc.querySelectorAll('script[src]')].filter((s) => s.getAttribute('src') !== `/${THEME_JS}`).map((s) => fileFor(s.getAttribute('src'))).filter(Boolean)
   const critical = gz(file) + css.reduce((n, f) => n + gz(f), 0)
   const jsBytes = js.reduce((n, f) => n + gz(f), 0)
   const jsBudget = JS_ALLOWED.has(url) ? BUDGET.js : BUDGET.beacon
@@ -152,7 +155,7 @@ const avif = readdirSync(join(dist, '_astro')).filter((f) => f.endsWith('.avif')
 for (const f of avif) if (size(join(dist, '_astro', f)) > BUDGET.image) problems.push(`image ${f} is ${kb(size(join(dist, '_astro', f)))}, budget ${kb(BUDGET.image)}`)
 // /cfn/* for the whole origin comes from this build (scripts/copy-templates.mjs, SITE-13).
 const templates = ['cloudoptics-access.yaml', 'billing-role.yaml', 'resource-role.yaml', 'resource-stackset.yaml', 'scheduler/cloudoptics-scheduler.yaml']
-for (const required of ['404.html', 'robots.txt', 'sitemap.xml', 'permissions.json', 'legacy-redirect.js', 'og/cloudoptics.png', ...templates.map((t) => `cfn/${t}`)]) {
+for (const required of ['404.html', 'robots.txt', 'sitemap.xml', 'permissions.json', 'legacy-redirect.js', 'theme.js', 'og/cloudoptics.png', ...templates.map((t) => `cfn/${t}`)]) {
   if (!existsSync(join(dist, required))) problems.push(`missing ${required}`)
 }
 

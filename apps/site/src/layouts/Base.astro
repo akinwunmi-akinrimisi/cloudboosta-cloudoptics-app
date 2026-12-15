@@ -1,6 +1,6 @@
 ---
 // Every page's document: SEO head (docs/14 §8.5), CSP (§7.3), landmarks and skip link (§8.2),
-// and the first-party beacon (SITE-15).
+// the first-party beacon (SITE-15), and the theme script that sets light or dark before paint.
 import '../styles/global.css'
 import Beacon from '../components/Beacon.astro'
 import Footer from '../components/Footer.astro'
@@ -82,6 +82,7 @@ const csp = [
     {noindex && <meta name="robots" content="noindex" />}
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="color-scheme" content="light dark" />
+    <script is:inline src="/theme.js"></script>
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Cloudoptics by Cloudboosta" />
     <meta property="og:locale" content="en_GB" />
