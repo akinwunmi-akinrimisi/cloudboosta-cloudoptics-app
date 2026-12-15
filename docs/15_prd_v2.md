@@ -337,8 +337,8 @@ Deeper value once customers trust us.
 | Plan | Who | Includes |
 |---|---|---|
 | Free | Cloud spend under about $2,500 a month | One cloud account, cost views, guardrail check, credits countdown, weekly review, email alerts |
-| Starter | Small band (to be set) | All clouds, unlimited accounts, all recommendations, exchange-rate truth, Slack and Teams |
-| Growth | Middle band (to be set) | Everything in Starter plus early spike warning, WhatsApp, Jira, application cost map |
+| Starter | Small band (to be set) | All clouds, unlimited accounts, all recommendations, exchange-rate truth, Slack and Teams, application cost map and deployment-model recommendations (founder decision 15 Dec 2026, ADR-024 Q17) |
+| Growth | Middle band (to be set) | Everything in Starter plus early spike warning, WhatsApp, Jira |
 | Scale | Top band (to be set) | Everything plus single sign-on, priority support, annual naira price lock |
 
 Rules: spend bands use the 3-month average in USD; flat price per band, never a percentage of spend or savings; Paystack (NGN) or Stripe (USD, GBP); naira prices fixed 12 months on annual plans; going over a band never cuts features mid-month; design partners free during beta plus a launch discount. Prices are set in stage 4a.
