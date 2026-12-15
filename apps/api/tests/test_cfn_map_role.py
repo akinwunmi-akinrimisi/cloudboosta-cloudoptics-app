@@ -132,6 +132,13 @@ def test_version_is_2_1_0() -> None:
     assert template["Outputs"]["TemplateVersion"]["Value"] == "2.1.0"
 
 
+def test_setup_waits_for_the_map_role_only_when_the_map_is_on() -> None:
+    setup = load("cloudoptics-access.yaml")["Resources"]["Setup"]["Properties"]
+    assert setup["MapRoleArn"] == {
+        "If": ["MapEnabled", {"GetAtt": "MapRole.Arn"}, ""]
+    }  # an implicit dependency, so the callback comes after the role exists
+
+
 def test_callback_reports_map_flag() -> None:
     template = load("cloudoptics-access.yaml")
     setup = template["Resources"]["Setup"]["Properties"]
@@ -139,4 +146,5 @@ def test_callback_reports_map_flag() -> None:
     source = template["Resources"]["SetupFunction"]["Properties"]["Code"]["ZipFile"]
     assert '"mapEnabled": props.get("MapEnabled") == "true"' in source
     assert '"ParameterKey": "EnableApplicationMap"' in source
+    assert '"mapRoleArn"' in source
     assert template["Outputs"]["MapRoleArn"]["Condition"] == "MapEnabled"

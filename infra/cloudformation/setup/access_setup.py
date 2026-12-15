@@ -376,6 +376,7 @@ def callback(kind, props, management, rollout=None):
             "templateVersion": props["TemplateVersion"],
             "memberRollout": rollout,
         "mapEnabled": props.get("MapEnabled") == "true",
+        "mapRoleArn": props.get("MapRoleArn") or None,
         }
     ).encode()
     error = "no answer"

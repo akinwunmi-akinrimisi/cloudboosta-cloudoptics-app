@@ -70,15 +70,19 @@ test('facts quoted on the pages come from the template', () => {
   assert.equal(facts.exportExpiryDays, 400)
   assert.equal(facts.bucketKeptOnDelete, true)
   const out = buildExport(fresh(), data)
-  const read = out.roles.filter((r) => r.readOnly)
+  const read = out.roles.filter((r) => r.readOnly && !r.optional)
   assert.deepEqual(read.map((r) => r.roleName), ['CloudopticsBillingReader', 'CloudopticsResourceReader'])
+  // The application map role is read only too, but optional: off unless the customer turns it on.
+  const optional = out.roles.filter((r) => r.optional)
+  assert.deepEqual(optional.map((r) => [r.logicalId, r.roleName, r.readOnly]), [['MapRole', 'CloudopticsMapReader', true]])
+  read.push(...optional)
   for (const r of read) assert.equal(r.maxSessionSeconds, 3600)
 })
 
 test("the app's copy (apps/web/src/data/permissions.json) is up to date with the template", () => {
   const committed = JSON.parse(readFileSync(join(REPO_ROOT, 'apps/web/src/data/permissions.json'), 'utf8'))
   assert.deepEqual(committed, buildAppExport(fresh(), data), 'Run: pnpm --filter @cloudoptics/site permissions, and commit apps/web/src/data/permissions.json')
-  const inTemplate = new Set(Object.values(templateRoles(fresh())).filter((r) => !r.optional).flatMap((r) => r.statements.flatMap((s) => s.actions)))
+  const inTemplate = new Set(Object.values(templateRoles(fresh())).flatMap((r) => r.statements.flatMap((s) => s.actions)))
   const inApp = new Set(committed.roles.flatMap((r) => r.groups.flatMap((g) => g.actions)))
   assert.deepEqual([...inApp].sort(), [...inTemplate].sort())
 })

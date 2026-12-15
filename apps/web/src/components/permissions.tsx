@@ -13,7 +13,8 @@ type Role = (typeof permissions.roles)[number]
 const ICONS: Record<string, LucideIcon> = { BillingRole: Receipt, ResourceRole: Server, SetupRole: Wrench }
 const noStop = (s: string) => s.replace(/\.$/, '')
 
-const readRoles = permissions.roles.filter((r) => r.readOnly)
+const readRoles = permissions.roles.filter((r) => r.readOnly && !r.optional)
+const optionalRoles = permissions.roles.filter((r) => r.optional)
 const otherRoles = permissions.roles.filter((r) => !r.readOnly)
 
 /** Every action the template grants, for tests and the summary count. */
@@ -88,6 +89,9 @@ export function PermissionPanel() {
       <div className="inner mt-1 flex flex-col gap-5 pt-4">
         {readRoles.map((r) => (
           <RoleSection key={r.logicalId} role={r} note="read-only" />
+        ))}
+        {optionalRoles.map((r) => (
+          <RoleSection key={r.logicalId} role={r} note="optional, read-only, only if you turn on the application map" />
         ))}
         <section>
           <h3 className="flex items-center gap-2 text-sm font-semibold">

@@ -6,7 +6,7 @@
 import Faq from '../components/Faq.astro'
 import Icon from '../components/Icon.astro'
 import PermissionTable from '../components/PermissionTable.astro'
-import { START_URL, TEMPLATE_URL, billingRole, claims, facts, resourceRole, sessionHours, setupRole } from '../config'
+import { START_URL, TEMPLATE_URL, billingRole, claims, facts, mapRole, resourceRole, sessionHours, setupRole } from '../config'
 import { never, readActionCount, reads } from '../data/access'
 import { SECURITY_FAQ } from '../data/faq'
 import Base from '../layouts/Base.astro'
@@ -124,6 +124,7 @@ const sections = [
         </div>
         <PermissionTable role={billingRole} detail="full" />
         <PermissionTable role={resourceRole} detail="full" />
+        <PermissionTable role={mapRole} detail="full" />
 
         <div class="panel">
           <h3>The setup step's role</h3>

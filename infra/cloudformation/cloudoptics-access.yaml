@@ -596,6 +596,7 @@ Resources:
                       "templateVersion": props["TemplateVersion"],
                       "memberRollout": rollout,
                   "mapEnabled": props.get("MapEnabled") == "true",
+                  "mapRoleArn": props.get("MapRoleArn") or None,
                   }
               ).encode()
               error = "no answer"
@@ -1022,6 +1023,9 @@ Resources:
       BucketName: !GetAtt CurBucket.BucketName
       CurPrefix: !Ref CurPrefix
       MapEnabled: !Ref EnableApplicationMap
+      # Reading the role's ARN makes Setup wait for MapRole, only when the map is on, so the
+      # callback never announces a role that does not exist yet.
+      MapRoleArn: !If [MapEnabled, !GetAtt MapRole.Arn, ""]
 
 Outputs:
   TemplateVersion:
