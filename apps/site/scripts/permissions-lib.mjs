@@ -63,6 +63,8 @@ export function templateRoles(template) {
     const managed = asList(props.ManagedPolicyArns).map((arn) => readableResource(arn).split('/').pop())
     const trust = asList(props.AssumeRolePolicyDocument?.Statement)
     roles[logicalId] = {
+      // A role made only when a parameter asks for it (the application map role, ADR-023).
+      optional: res.Condition !== undefined,
       roleName: props.RoleName ?? null,
       maxSessionSeconds: props.MaxSessionDuration ?? null,
       requiresExternalId: trust.length > 0 && trust.every((t) => t.Condition?.StringEquals?.['sts:ExternalId'] !== undefined),
@@ -119,8 +121,9 @@ export function compare(roles, data, extraTemplates = {}) {
       }
     }
   }
-  for (const id of Object.keys(roles)) {
-    if (!listed.has(id)) problems.push(`The template has role ${id}, which permissions.yaml does not describe.`)
+  for (const [id, role] of Object.entries(roles)) {
+    // Optional roles are checked by apps/api/tests/test_cfn_map_role.py until a page describes them.
+    if (!listed.has(id) && !role.optional) problems.push(`The template has role ${id}, which permissions.yaml does not describe.`)
   }
   return problems
 }

@@ -78,7 +78,7 @@ test('facts quoted on the pages come from the template', () => {
 test("the app's copy (apps/web/src/data/permissions.json) is up to date with the template", () => {
   const committed = JSON.parse(readFileSync(join(REPO_ROOT, 'apps/web/src/data/permissions.json'), 'utf8'))
   assert.deepEqual(committed, buildAppExport(fresh(), data), 'Run: pnpm --filter @cloudoptics/site permissions, and commit apps/web/src/data/permissions.json')
-  const inTemplate = new Set(Object.values(templateRoles(fresh())).flatMap((r) => r.statements.flatMap((s) => s.actions)))
+  const inTemplate = new Set(Object.values(templateRoles(fresh())).filter((r) => !r.optional).flatMap((r) => r.statements.flatMap((s) => s.actions)))
   const inApp = new Set(committed.roles.flatMap((r) => r.groups.flatMap((g) => g.actions)))
   assert.deepEqual([...inApp].sort(), [...inTemplate].sort())
 })
