@@ -1,0 +1,20 @@
+{
+  "InternetGateways": [
+    {
+      "InternetGatewayId": "igw-0a3t000000000001",
+      "OwnerId": "111122223333",
+      "Attachments": [
+        {
+          "State": "available",
+          "VpcId": "vpc-0a3t00000000000001"
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "shop-igw"
+        }
+      ]
+    }
+  ]
+}

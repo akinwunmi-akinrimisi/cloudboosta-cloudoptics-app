@@ -1,0 +1,16 @@
+{
+  "TargetGroups": [
+    {
+      "TargetGroupArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/shop-web-tg/73e2d6bc24d8a067",
+      "TargetGroupName": "shop-web-tg",
+      "TargetType": "instance",
+      "LoadBalancerArns": [
+        "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/shop-alb/50dc6c495c0c9188"
+      ],
+      "HealthCheckEnabled": true,
+      "Protocol": "HTTP",
+      "Port": 80,
+      "VpcId": "vpc-0a3t00000000000001"
+    }
+  ]
+}

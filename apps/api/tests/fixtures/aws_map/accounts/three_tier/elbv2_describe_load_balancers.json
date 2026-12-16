@@ -1,0 +1,29 @@
+{
+  "LoadBalancers": [
+    {
+      "LoadBalancerArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/shop-alb/50dc6c495c0c9188",
+      "DNSName": "shop-alb-123.us-east-1.elb.amazonaws.com",
+      "LoadBalancerName": "shop-alb",
+      "Scheme": "internet-facing",
+      "VpcId": "vpc-0a3t00000000000001",
+      "State": {
+        "Code": "active"
+      },
+      "Type": "application",
+      "SecurityGroups": [
+        "sg-0a3talb000000001"
+      ],
+      "AvailabilityZones": [
+        {
+          "ZoneName": "us-east-1a",
+          "SubnetId": "subnet-0a3tpub000000000a"
+        },
+        {
+          "ZoneName": "us-east-1b",
+          "SubnetId": "subnet-0a3tpub000000000b"
+        }
+      ],
+      "IpAddressType": "ipv4"
+    }
+  ]
+}

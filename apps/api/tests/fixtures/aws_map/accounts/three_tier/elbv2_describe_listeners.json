@@ -1,0 +1,27 @@
+{
+  "byParam": "LoadBalancerArn",
+  "responses": {
+    "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/shop-alb/50dc6c495c0c9188": {
+      "Listeners": [
+        {
+          "ListenerArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:listener/app/shop-alb/50dc6c495c0c9188/f2f7dc8efc522ab2",
+          "LoadBalancerArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/shop-alb/50dc6c495c0c9188",
+          "Port": 443,
+          "Protocol": "HTTPS",
+          "Certificates": [
+            {
+              "CertificateArn": "arn:aws:acm:us-east-1:111122223333:certificate/abc"
+            }
+          ],
+          "DefaultActions": [
+            {
+              "Type": "forward",
+              "TargetGroupArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/shop-web-tg/73e2d6bc24d8a067",
+              "Order": 1
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

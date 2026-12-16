@@ -68,6 +68,69 @@ KINDS: frozenset[str] = frozenset(
         "cfn_stack",
         "aws_application",
         "elastic_ip",
+        # Stage 2: an Auto Scaling group, derived from its instances' aws:autoscaling:groupName
+        # tag (graph.derive); no Auto Scaling call is made.
+        "asg",
+    }
+)
+
+# Stage 2 (ADR-023 section 4): what may belong to an application, ...
+MEMBER_KINDS: frozenset[str] = frozenset(
+    {
+        "ec2_instance",
+        "ebs_volume",
+        "alb",
+        "nlb",
+        "target_group",
+        "rds_instance",
+        "rds_cluster",
+        "elasticache",
+        "lambda",
+        "ecs_service",
+        "eks_cluster",
+        "eks_nodegroup",
+        "apigw_rest",
+        "apigw_http",
+        "cloudfront",
+        "s3_bucket",
+        "dynamodb_table",
+        "sqs_queue",
+        "sns_topic",
+        "elastic_ip",
+        "asg",
+        "other",
+    }
+)
+# ... shared network infrastructure, never claimed by signals 1-4: it is shared, or belongs to
+# the one application that uses it ...
+INFRA_KINDS: frozenset[str] = frozenset(
+    {
+        "nat_gateway",
+        "igw",
+        "eigw",
+        "vpce_gateway",
+        "vpce_interface",
+        "tgw_attachment",
+        "vpc_peering",
+        "route53_zone",
+    }
+)
+# ... and evidence and containers, never members.
+STRUCTURAL_KINDS: frozenset[str] = frozenset(
+    {
+        "vpc",
+        "az",
+        "subnet",
+        "route_table",
+        "security_group",
+        "eni",
+        "listener",
+        "listener_rule",
+        "event_source_mapping",
+        "db_subnet_group",
+        "cache_subnet_group",
+        "cfn_stack",
+        "aws_application",
     }
 )
 
@@ -139,6 +202,18 @@ class Collected:
 
 def node_id(account_id: str, region: str | None, native_id: str) -> str:
     return f"{account_id}:{region or 'global'}:{native_id}"
+
+
+def function_arn(arn: str) -> str:
+    """A Lambda function ARN without its ``:alias`` or ``:version`` qualifier.
+
+    ``arn:<partition>:lambda:<region>:<account>:function:<name>[:<qualifier>]``; any other ARN
+    is returned as it is.
+    """
+    parts = arn.split(":")
+    if len(parts) > 7 and parts[0] == "arn" and parts[2] == "lambda" and parts[5] == "function":
+        return ":".join(parts[:7])
+    return arn
 
 
 def partition_for(region: str) -> str:

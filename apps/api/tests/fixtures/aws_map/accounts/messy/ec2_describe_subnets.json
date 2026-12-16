@@ -1,0 +1,148 @@
+{
+  "Subnets": [
+    {
+      "SubnetId": "subnet-0c0mpub00000000a",
+      "VpcId": "vpc-0c0m000000000001",
+      "AvailabilityZone": "us-east-1a",
+      "AvailabilityZoneId": "use1-az1",
+      "CidrBlock": "10.1.0.0/24",
+      "State": "available",
+      "MapPublicIpOnLaunch": true,
+      "OwnerId": "111122223333",
+      "AvailableIpAddressCount": 250,
+      "DefaultForAz": false,
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "public-a"
+        }
+      ]
+    },
+    {
+      "SubnetId": "subnet-0c0mpub00000000b",
+      "VpcId": "vpc-0c0m000000000001",
+      "AvailabilityZone": "us-east-1b",
+      "AvailabilityZoneId": "use1-az2",
+      "CidrBlock": "10.1.1.0/24",
+      "State": "available",
+      "MapPublicIpOnLaunch": true,
+      "OwnerId": "111122223333",
+      "AvailableIpAddressCount": 250,
+      "DefaultForAz": false,
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "public-b"
+        }
+      ]
+    },
+    {
+      "SubnetId": "subnet-0c0mprv00000000a",
+      "VpcId": "vpc-0c0m000000000001",
+      "AvailabilityZone": "us-east-1a",
+      "AvailabilityZoneId": "use1-az1",
+      "CidrBlock": "10.1.10.0/24",
+      "State": "available",
+      "MapPublicIpOnLaunch": false,
+      "OwnerId": "111122223333",
+      "AvailableIpAddressCount": 250,
+      "DefaultForAz": false,
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "private-a"
+        }
+      ]
+    },
+    {
+      "SubnetId": "subnet-0c0mprv00000000b",
+      "VpcId": "vpc-0c0m000000000001",
+      "AvailabilityZone": "us-east-1b",
+      "AvailabilityZoneId": "use1-az2",
+      "CidrBlock": "10.1.11.0/24",
+      "State": "available",
+      "MapPublicIpOnLaunch": false,
+      "OwnerId": "111122223333",
+      "AvailableIpAddressCount": 250,
+      "DefaultForAz": false,
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "private-b"
+        }
+      ]
+    },
+    {
+      "SubnetId": "subnet-0c0mprv00000000c",
+      "VpcId": "vpc-0c0m000000000001",
+      "AvailabilityZone": "us-east-1c",
+      "AvailabilityZoneId": "use1-az4",
+      "CidrBlock": "10.1.12.0/24",
+      "State": "available",
+      "MapPublicIpOnLaunch": false,
+      "OwnerId": "111122223333",
+      "AvailableIpAddressCount": 250,
+      "DefaultForAz": false,
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "private-c"
+        }
+      ]
+    },
+    {
+      "SubnetId": "subnet-0c0miso00000000c",
+      "VpcId": "vpc-0c0m000000000001",
+      "AvailabilityZone": "us-east-1c",
+      "AvailabilityZoneId": "use1-az4",
+      "CidrBlock": "10.1.20.0/24",
+      "State": "available",
+      "MapPublicIpOnLaunch": false,
+      "OwnerId": "111122223333",
+      "AvailableIpAddressCount": 250,
+      "DefaultForAz": false,
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "isolated-c"
+        }
+      ]
+    },
+    {
+      "SubnetId": "subnet-0c0mbh000000000b",
+      "VpcId": "vpc-0c0m000000000001",
+      "AvailabilityZone": "us-east-1b",
+      "AvailabilityZoneId": "use1-az2",
+      "CidrBlock": "10.1.30.0/24",
+      "State": "available",
+      "MapPublicIpOnLaunch": false,
+      "OwnerId": "111122223333",
+      "AvailableIpAddressCount": 250,
+      "DefaultForAz": false,
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "old-public-b"
+        }
+      ]
+    },
+    {
+      "SubnetId": "subnet-0c0mlegacy0000001",
+      "VpcId": "vpc-0c0m000000000002",
+      "AvailabilityZone": "us-east-1a",
+      "AvailabilityZoneId": "use1-az1",
+      "CidrBlock": "10.1.1.0/24",
+      "State": "available",
+      "MapPublicIpOnLaunch": false,
+      "OwnerId": "111122223333",
+      "AvailableIpAddressCount": 250,
+      "DefaultForAz": false,
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "legacy-a"
+        }
+      ]
+    }
+  ]
+}

@@ -1,4 +1,5 @@
-"""Background jobs for the application map (ADR-023): one discovery per connection, daily.
+"""Background jobs for the application map (ADR-023): one discovery per connection, daily,
+then one build of the snapshot it stored (stage 2), and an hourly re-check of unbuilt snapshots.
 
 Both tasks run on the ``costmap`` queue, which the worker serves (``cloudoptics.worker``). A
 deferred job on a queue nobody serves would wait forever holding its ``costmap:<connection>``
@@ -16,7 +17,9 @@ import procrastinate
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cloudoptics.costmap import build as builds
 from cloudoptics.costmap.discovery import discover_connection
+from cloudoptics.costmap.graph import GRAPH_VERSION
 from cloudoptics.inventory.scanner import USABLE
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope
 from cloudoptics.platform.jobs import defer_once
@@ -30,6 +33,21 @@ QUEUE = "costmap"
 MAPPED_CONNECTIONS = text(
     "SELECT tenant_id, id FROM cloud_connection WHERE provider = 'aws' "
     "AND status = ANY(:ok) AND map_access = 'on'"
+)
+# Each connection's newest good snapshot not built with this GRAPH_VERSION: a build that failed,
+# or one from before a version bump (scheduler_read on map_snapshot, migration 0054). A snapshot
+# that failed MAX_BUILD_ATTEMPTS times for this version is left until the version changes. Only
+# connections the daily poll would discover: AWS, usable, map on (MAPPED_CONNECTIONS).
+UNBUILT = text(
+    "SELECT tenant_id, connection_id, id FROM (SELECT DISTINCT ON (s.connection_id) "
+    "s.tenant_id, s.connection_id, s.id, s.graph_version, s.build_attempts, "
+    "s.build_attempted_version FROM map_snapshot s JOIN cloud_connection c "
+    "ON c.id = s.connection_id AND c.tenant_id = s.tenant_id "
+    "WHERE s.status IN ('succeeded', 'partial') AND c.provider = 'aws' "
+    "AND c.status = ANY(:ok) AND c.map_access = 'on' "
+    "ORDER BY s.connection_id, s.started_at DESC, s.id DESC) newest "
+    "WHERE graph_version IS DISTINCT FROM :v "
+    "AND NOT (build_attempted_version IS NOT DISTINCT FROM :v AND build_attempts >= :max)"
 )
 
 
@@ -120,4 +138,25 @@ async def poll(timestamp: int) -> int:
     app = get_job_app()
     for tenant_id, connection_id in rows:
         await defer_discover(app, str(tenant_id), str(connection_id))
+    return len(rows)
+
+
+@blueprint.task(name="costmap.build", queue=QUEUE, retry=1)
+async def build(tenant_id: str, snapshot_id: str) -> str:
+    return await builds.derive_snapshot(uuid.UUID(tenant_id), uuid.UUID(snapshot_id))
+
+
+@blueprint.periodic(cron="41 * * * *")
+@blueprint.task(name="costmap.build_sweep", queue=QUEUE, queueing_lock="costmap.build_sweep")
+async def build_sweep(timestamp: int) -> int:
+    """Hourly: queue a build of every newest good snapshot not built with this GRAPH_VERSION."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scheduler_scope(session)
+        params = {"v": GRAPH_VERSION, "max": builds.MAX_BUILD_ATTEMPTS, "ok": list(USABLE)}
+        rows = (await session.execute(UNBUILT, params)).all()
+    from cloudoptics.platform.jobs import get_job_app
+
+    app = get_job_app()
+    for tenant_id, connection_id, snapshot_id in rows:
+        await builds.defer_build(app, str(tenant_id), str(connection_id), str(snapshot_id))
     return len(rows)

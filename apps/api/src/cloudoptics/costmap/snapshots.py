@@ -82,7 +82,7 @@ async def fail(tenant_id: uuid.UUID, snapshot_id: uuid.UUID) -> None:
         await session.execute(MARK_FAILED, {"id": snapshot_id, "note": INTERRUPTED})
 
 
-def _rows(
+def node_rows(
     tenant_id: uuid.UUID, snapshot_id: uuid.UUID, nodes: Sequence[MapNodeRecord]
 ) -> list[dict[str, Any]]:
     return [
@@ -135,5 +135,5 @@ async def finish(
             return
         for start_at in range(0, len(nodes), NODE_BATCH):
             batch = nodes[start_at : start_at + NODE_BATCH]
-            await session.execute(INSERT_NODE, _rows(tenant_id, snapshot_id, batch))
+            await session.execute(INSERT_NODE, node_rows(tenant_id, snapshot_id, batch))
         await session.execute(RETENTION, {"c": connection_id, "keep": KEEP_SNAPSHOTS})

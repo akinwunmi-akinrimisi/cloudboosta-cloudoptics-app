@@ -1,0 +1,53 @@
+{
+  "byParam": "TargetGroupArn",
+  "responses": {
+    "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/web-tg/0000aaaa00000001": {
+      "TargetHealthDescriptions": [
+        {
+          "Target": {
+            "Id": "i-0c0mweb0000000001",
+            "Port": 80
+          },
+          "TargetHealth": {
+            "State": "healthy"
+          }
+        },
+        {
+          "Target": {
+            "Id": "i-0c0mweb0000000002",
+            "Port": 80
+          },
+          "TargetHealth": {
+            "State": "healthy"
+          }
+        }
+      ]
+    },
+    "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/admin-tg/0000aaaa00000002": {
+      "TargetHealthDescriptions": [
+        {
+          "Target": {
+            "Id": "10.1.10.50",
+            "Port": 8080,
+            "AvailabilityZone": "us-east-1a"
+          },
+          "TargetHealth": {
+            "State": "healthy"
+          }
+        }
+      ]
+    },
+    "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/hooks-tg/0000aaaa00000003": {
+      "TargetHealthDescriptions": [
+        {
+          "Target": {
+            "Id": "arn:aws:lambda:us-east-1:111122223333:function:admin-hook"
+          },
+          "TargetHealth": {
+            "State": "healthy"
+          }
+        }
+      ]
+    }
+  }
+}

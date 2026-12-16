@@ -1,0 +1,150 @@
+{
+  "ResourceTagMappingList": [
+    {
+      "ResourceARN": "arn:aws:lambda:us-east-1:111122223333:function:orders-create",
+      "Tags": [
+        {
+          "Key": "app",
+          "Value": "orders"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        },
+        {
+          "Key": "awsApplication",
+          "Value": "arn:aws:servicecatalog:us-east-1:111122223333:/applications/0abc1234567890def12345678a"
+        }
+      ]
+    },
+    {
+      "ResourceARN": "arn:aws:lambda:us-east-1:111122223333:function:orders-worker",
+      "Tags": [
+        {
+          "Key": "app",
+          "Value": "orders"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        }
+      ]
+    },
+    {
+      "ResourceARN": "arn:aws:lambda:us-east-1:111122223333:function:orders-indexer",
+      "Tags": [
+        {
+          "Key": "app",
+          "Value": "orders"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        }
+      ]
+    },
+    {
+      "ResourceARN": "arn:aws:sqs:us-east-1:111122223333:orders-jobs",
+      "Tags": [
+        {
+          "Key": "app",
+          "Value": "orders"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        },
+        {
+          "Key": "awsApplication",
+          "Value": "arn:aws:servicecatalog:us-east-1:111122223333:/applications/0abc1234567890def12345678a"
+        }
+      ]
+    },
+    {
+      "ResourceARN": "arn:aws:sqs:us-east-1:111122223333:orders-jobs-dlq",
+      "Tags": [
+        {
+          "Key": "app",
+          "Value": "orders"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        }
+      ]
+    },
+    {
+      "ResourceARN": "arn:aws:dynamodb:us-east-1:111122223333:table/orders",
+      "Tags": [
+        {
+          "Key": "app",
+          "Value": "orders"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        },
+        {
+          "Key": "awsApplication",
+          "Value": "arn:aws:servicecatalog:us-east-1:111122223333:/applications/0abc1234567890def12345678a"
+        }
+      ]
+    },
+    {
+      "ResourceARN": "arn:aws:apigateway:us-east-1::/restapis/a1b2c3d4e5",
+      "Tags": [
+        {
+          "Key": "app",
+          "Value": "orders"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        },
+        {
+          "Key": "awsApplication",
+          "Value": "arn:aws:servicecatalog:us-east-1:111122223333:/applications/0abc1234567890def12345678a"
+        }
+      ]
+    },
+    {
+      "ResourceARN": "arn:aws:cloudfront::111122223333:distribution/E2ORDERS00001",
+      "Tags": [
+        {
+          "Key": "app",
+          "Value": "orders"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        }
+      ]
+    },
+    {
+      "ResourceARN": "arn:aws:logs:us-east-1:111122223333:log-group:/aws/lambda/orders-create",
+      "Tags": [
+        {
+          "Key": "app",
+          "Value": "orders"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        }
+      ]
+    },
+    {
+      "ResourceARN": "arn:aws:events:us-east-1:111122223333:rule/orders-nightly",
+      "Tags": [
+        {
+          "Key": "app",
+          "Value": "orders"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        }
+      ]
+    }
+  ]
+}

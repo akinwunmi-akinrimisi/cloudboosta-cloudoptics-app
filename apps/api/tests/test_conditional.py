@@ -38,6 +38,11 @@ UNVERSIONED = {
     "connection_intent",
     "map_snapshot",  # the application map (ADR-023) has its own routes, not ETagged reads
     "map_node",
+    "map_edge",  # stage 2 of the map (migration 0054): same routes, no ETagged read
+    "map_group",  # the map's application groups; their routes are not ETagged
+    "map_membership",  # which nodes belong to which group, per snapshot
+    "map_group_answer",  # the four questions per application, read with the group
+    "map_setting",  # the workspace's tag keys for grouping, read by the map routes only
     "notification",
     "notification_preference",
     "resource_metric",

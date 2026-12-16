@@ -1,0 +1,37 @@
+{
+  "TargetGroups": [
+    {
+      "TargetGroupArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/web-tg/0000aaaa00000001",
+      "TargetGroupName": "web-tg",
+      "TargetType": "instance",
+      "LoadBalancerArns": [
+        "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/web-alb/1111aaaa2222bbbb"
+      ],
+      "HealthCheckEnabled": true,
+      "Protocol": "HTTP",
+      "Port": 80,
+      "VpcId": "vpc-0c0m000000000001"
+    },
+    {
+      "TargetGroupArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/admin-tg/0000aaaa00000002",
+      "TargetGroupName": "admin-tg",
+      "TargetType": "ip",
+      "LoadBalancerArns": [
+        "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/admin-alb/3333cccc4444dddd"
+      ],
+      "HealthCheckEnabled": true,
+      "Protocol": "HTTP",
+      "Port": 8080,
+      "VpcId": "vpc-0c0m000000000001"
+    },
+    {
+      "TargetGroupArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/hooks-tg/0000aaaa00000003",
+      "TargetGroupName": "hooks-tg",
+      "TargetType": "lambda",
+      "LoadBalancerArns": [
+        "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/admin-alb/3333cccc4444dddd"
+      ],
+      "HealthCheckEnabled": true
+    }
+  ]
+}

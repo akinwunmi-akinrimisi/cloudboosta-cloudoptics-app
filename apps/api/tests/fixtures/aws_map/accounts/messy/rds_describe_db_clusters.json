@@ -1,0 +1,25 @@
+{
+  "DBClusters": [
+    {
+      "DBClusterIdentifier": "reports-cluster",
+      "DBClusterArn": "arn:aws:rds:us-east-1:111122223333:cluster:reports-cluster",
+      "Engine": "aurora-postgresql",
+      "Status": "available",
+      "MultiAZ": false,
+      "AvailabilityZones": [
+        "us-east-1a",
+        "us-east-1b",
+        "us-east-1c"
+      ],
+      "DBSubnetGroup": "default",
+      "StorageType": "aurora",
+      "VpcSecurityGroups": [
+        {
+          "VpcSecurityGroupId": "sg-0c0mrep00000001",
+          "Status": "active"
+        }
+      ],
+      "TagList": []
+    }
+  ]
+}

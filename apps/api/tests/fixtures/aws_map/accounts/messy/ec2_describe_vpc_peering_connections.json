@@ -1,0 +1,23 @@
+{
+  "VpcPeeringConnections": [
+    {
+      "VpcPeeringConnectionId": "pcx-0c0m000000000001",
+      "Status": {
+        "Code": "active",
+        "Message": "Active"
+      },
+      "RequesterVpcInfo": {
+        "VpcId": "vpc-0c0m000000000001",
+        "OwnerId": "111122223333",
+        "Region": "us-east-1",
+        "CidrBlock": "10.1.0.0/16"
+      },
+      "AccepterVpcInfo": {
+        "VpcId": "vpc-0c0mpeer00000001",
+        "OwnerId": "444455556666",
+        "Region": "us-east-1",
+        "CidrBlock": "172.31.0.0/16"
+      }
+    }
+  ]
+}

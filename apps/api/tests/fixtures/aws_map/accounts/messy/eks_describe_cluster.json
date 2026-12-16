@@ -1,0 +1,24 @@
+{
+  "byParam": "name",
+  "responses": {
+    "analytics": {
+      "cluster": {
+        "name": "analytics",
+        "arn": "arn:aws:eks:us-east-1:111122223333:cluster/analytics",
+        "version": "1.31",
+        "status": "ACTIVE",
+        "roleArn": "arn:aws:iam::111122223333:role/eks (dropped)",
+        "resourcesVpcConfig": {
+          "vpcId": "vpc-0c0m000000000001",
+          "subnetIds": [
+            "subnet-0c0mprv00000000a",
+            "subnet-0c0mprv00000000b"
+          ],
+          "securityGroupIds": [
+            "sg-0c0mrep00000001"
+          ]
+        }
+      }
+    }
+  }
+}

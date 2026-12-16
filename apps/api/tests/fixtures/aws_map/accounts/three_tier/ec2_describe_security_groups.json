@@ -1,0 +1,28 @@
+{
+  "SecurityGroups": [
+    {
+      "GroupId": "sg-0a3talb000000001",
+      "GroupName": "shop-alb",
+      "VpcId": "vpc-0a3t00000000000001",
+      "OwnerId": "111122223333",
+      "Description": "shop-alb (description is dropped)",
+      "Tags": []
+    },
+    {
+      "GroupId": "sg-0a3tweb000000001",
+      "GroupName": "shop-web",
+      "VpcId": "vpc-0a3t00000000000001",
+      "OwnerId": "111122223333",
+      "Description": "shop-web (description is dropped)",
+      "Tags": []
+    },
+    {
+      "GroupId": "sg-0a3tdb0000000001",
+      "GroupName": "shop-db",
+      "VpcId": "vpc-0a3t00000000000001",
+      "OwnerId": "111122223333",
+      "Description": "shop-db (description is dropped)",
+      "Tags": []
+    }
+  ]
+}

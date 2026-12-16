@@ -1,0 +1,17 @@
+{
+  "byParam": "QueueUrl",
+  "responses": {
+    "https://sqs.us-east-1.amazonaws.com/111122223333/orders-jobs": {
+      "Attributes": {
+        "QueueArn": "arn:aws:sqs:us-east-1:111122223333:orders-jobs",
+        "VisibilityTimeout": "30",
+        "RedrivePolicy": "{\"deadLetterTargetArn\": \"arn:aws:sqs:us-east-1:111122223333:orders-jobs-dlq\", \"maxReceiveCount\": 5}"
+      }
+    },
+    "https://sqs.us-east-1.amazonaws.com/111122223333/orders-jobs-dlq": {
+      "Attributes": {
+        "QueueArn": "arn:aws:sqs:us-east-1:111122223333:orders-jobs-dlq"
+      }
+    }
+  }
+}

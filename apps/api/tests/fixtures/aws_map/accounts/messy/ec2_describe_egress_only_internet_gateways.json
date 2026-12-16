@@ -1,0 +1,13 @@
+{
+  "EgressOnlyInternetGateways": [
+    {
+      "EgressOnlyInternetGatewayId": "eigw-0c0m000000000001",
+      "Attachments": [
+        {
+          "State": "attached",
+          "VpcId": "vpc-0c0m000000000001"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "byParam": "application",
+  "responses": {
+    "0abc1234567890def12345678a": {
+      "id": "0abc1234567890def12345678a",
+      "arn": "arn:aws:servicecatalog:us-east-1:111122223333:/applications/0abc1234567890def12345678a",
+      "name": "orders",
+      "description": "dropped",
+      "associatedResourceCount": 4,
+      "tags": {
+        "team": "orders"
+      },
+      "applicationTag": {
+        "awsApplication": "arn:aws:resource-groups:us-east-1:111122223333:group/orders/0abc1234567890def12345678a"
+      }
+    }
+  }
+}

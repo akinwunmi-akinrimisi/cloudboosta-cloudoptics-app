@@ -1,0 +1,76 @@
+{
+  "Volumes": [
+    {
+      "VolumeId": "vol-0c0mweb00000001",
+      "AvailabilityZone": "us-east-1a",
+      "Size": 100,
+      "VolumeType": "gp2",
+      "State": "in-use",
+      "Encrypted": true,
+      "Iops": 100,
+      "Attachments": [
+        {
+          "VolumeId": "vol-0c0mweb00000001",
+          "InstanceId": "i-0c0mweb0000000001",
+          "Device": "/dev/xvda",
+          "State": "attached",
+          "DeleteOnTermination": true
+        }
+      ]
+    },
+    {
+      "VolumeId": "vol-0c0mweb00000002",
+      "AvailabilityZone": "us-east-1b",
+      "Size": 100,
+      "VolumeType": "gp2",
+      "State": "in-use",
+      "Encrypted": true,
+      "Iops": 100,
+      "Attachments": [
+        {
+          "VolumeId": "vol-0c0mweb00000002",
+          "InstanceId": "i-0c0mweb0000000002",
+          "Device": "/dev/xvda",
+          "State": "attached",
+          "DeleteOnTermination": true
+        }
+      ]
+    },
+    {
+      "VolumeId": "vol-0c0mdev00000001",
+      "AvailabilityZone": "us-east-1c",
+      "Size": 200,
+      "VolumeType": "gp2",
+      "State": "in-use",
+      "Encrypted": true,
+      "Iops": 100,
+      "Attachments": [
+        {
+          "VolumeId": "vol-0c0mdev00000001",
+          "InstanceId": "i-0c0mdev0000000001",
+          "Device": "/dev/xvda",
+          "State": "attached",
+          "DeleteOnTermination": true
+        }
+      ]
+    },
+    {
+      "VolumeId": "vol-0c0mbatch0000001",
+      "AvailabilityZone": "us-east-1c",
+      "Size": 50,
+      "VolumeType": "gp2",
+      "State": "in-use",
+      "Encrypted": true,
+      "Iops": 100,
+      "Attachments": [
+        {
+          "VolumeId": "vol-0c0mbatch0000001",
+          "InstanceId": "i-0c0mbatch000000001",
+          "Device": "/dev/xvda",
+          "State": "attached",
+          "DeleteOnTermination": true
+        }
+      ]
+    }
+  ]
+}

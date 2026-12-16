@@ -1,0 +1,35 @@
+{
+  "byParam": "TableName",
+  "responses": {
+    "orders": {
+      "Table": {
+        "TableName": "orders",
+        "TableArn": "arn:aws:dynamodb:us-east-1:111122223333:table/orders",
+        "TableStatus": "ACTIVE",
+        "TableSizeBytes": 1048576,
+        "ItemCount": 4200,
+        "KeySchema": [
+          {
+            "AttributeName": "orderId",
+            "KeyType": "HASH"
+          }
+        ],
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "orderId",
+            "AttributeType": "S"
+          }
+        ],
+        "BillingModeSummary": {
+          "BillingMode": "PAY_PER_REQUEST"
+        },
+        "StreamSpecification": {
+          "StreamEnabled": true,
+          "StreamViewType": "NEW_IMAGE"
+        },
+        "LatestStreamArn": "arn:aws:dynamodb:us-east-1:111122223333:table/orders/stream/2026-11-02T09:00:00.000",
+        "LatestStreamLabel": "2026-11-02T09:00:00.000"
+      }
+    }
+  }
+}

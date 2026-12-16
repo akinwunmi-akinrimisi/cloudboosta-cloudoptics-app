@@ -214,7 +214,7 @@ async def test_discovery_writes_snapshot_and_nodes(
     tagged_world(world, acct)
     assert await discovery().discover_connection(tenant, connection) == "succeeded"
     [(snap, status, count, version, regions, coverage, finished)] = snapshots(owner_sql, connection)
-    assert (status, version, regions) == ("succeeded", "s1.0", [US])
+    assert (status, version, regions) == ("succeeded", "s2.0", [US])
     assert finished is not None
     nodes = owner_sql(
         "SELECT tenant_id, kind, native_id, account_id, region FROM map_node "
@@ -698,7 +698,7 @@ async def test_turning_the_map_on_inline_creates_a_snapshot(
     [(access,)] = owner_sql("SELECT map_access FROM cloud_connection WHERE id = %s", conn)
     assert access == "on"
     [(_, status, _, version, regions, coverage, _)] = snapshots(owner_sql, uuid.UUID(conn))
-    assert (status, version, regions) == ("succeeded", "s1.0", [US])
+    assert (status, version, regions) == ("succeeded", "s2.0", [US])
     assert coverage["accounts"] == {acct: "ok"}
     # The check's assume, then the discovery's.
     assert [a for a, _ in world.assumed] == [acct, acct]

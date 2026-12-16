@@ -1,0 +1,47 @@
+{
+  "DBInstances": [
+    {
+      "DBInstanceIdentifier": "shop-db",
+      "DBInstanceClass": "db.t3.large",
+      "Engine": "mysql",
+      "DBInstanceStatus": "available",
+      "AvailabilityZone": "us-east-1a",
+      "MultiAZ": false,
+      "StorageType": "gp2",
+      "DBInstanceArn": "arn:aws:rds:us-east-1:111122223333:db:shop-db",
+      "VpcSecurityGroups": [
+        {
+          "VpcSecurityGroupId": "sg-0c0mdb0000000001",
+          "Status": "active"
+        }
+      ],
+      "DBSubnetGroup": {
+        "DBSubnetGroupName": "default",
+        "VpcId": "vpc-0c0m000000000001"
+      },
+      "TagList": []
+    },
+    {
+      "DBInstanceIdentifier": "reports-1",
+      "DBInstanceClass": "db.r6g.large",
+      "Engine": "aurora-postgresql",
+      "DBInstanceStatus": "available",
+      "AvailabilityZone": "us-east-1b",
+      "MultiAZ": false,
+      "StorageType": "aurora",
+      "DBInstanceArn": "arn:aws:rds:us-east-1:111122223333:db:reports-1",
+      "DBClusterIdentifier": "reports-cluster",
+      "VpcSecurityGroups": [
+        {
+          "VpcSecurityGroupId": "sg-0c0mrep00000001",
+          "Status": "active"
+        }
+      ],
+      "DBSubnetGroup": {
+        "DBSubnetGroupName": "default",
+        "VpcId": "vpc-0c0m000000000001"
+      },
+      "TagList": []
+    }
+  ]
+}

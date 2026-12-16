@@ -1,0 +1,22 @@
+{
+  "StackSummaries": [
+    {
+      "StackId": "arn:aws:cloudformation:us-east-1:111122223333:stack/cloudoptics-access/cccc0000-0000-0000-0000-000000000001",
+      "StackName": "cloudoptics-access",
+      "CreationTime": "2026-11-02T09:00:00Z",
+      "StackStatus": "CREATE_COMPLETE"
+    },
+    {
+      "StackId": "arn:aws:cloudformation:us-east-1:111122223333:stack/CDKToolkit/cccc0000-0000-0000-0000-000000000002",
+      "StackName": "CDKToolkit",
+      "CreationTime": "2026-11-02T09:00:00Z",
+      "StackStatus": "UPDATE_COMPLETE"
+    },
+    {
+      "StackId": "arn:aws:cloudformation:us-east-1:111122223333:stack/StackSet-baseline-0f1e2d3c/cccc0000-0000-0000-0000-000000000003",
+      "StackName": "StackSet-baseline-0f1e2d3c",
+      "CreationTime": "2026-11-02T09:00:00Z",
+      "StackStatus": "CREATE_COMPLETE"
+    }
+  ]
+}

@@ -1,0 +1,151 @@
+{
+  "NetworkInterfaces": [
+    {
+      "NetworkInterfaceId": "eni-0c0mweb00000001",
+      "SubnetId": "subnet-0c0mprv00000000a",
+      "VpcId": "vpc-0c0m000000000001",
+      "AvailabilityZone": "us-east-1a",
+      "PrivateIpAddress": "10.1.10.11",
+      "InterfaceType": "interface",
+      "RequesterManaged": false,
+      "Status": "in-use",
+      "Description": "",
+      "OwnerId": "111122223333",
+      "Groups": [
+        {
+          "GroupId": "sg-0c0mweb000000001",
+          "GroupName": "sg-0c0mweb000000001"
+        }
+      ],
+      "TagSet": [],
+      "Attachment": {
+        "AttachmentId": "eni-attach-0c0mweb00000001",
+        "InstanceId": "i-0c0mweb0000000001",
+        "DeviceIndex": 0,
+        "Status": "attached"
+      }
+    },
+    {
+      "NetworkInterfaceId": "eni-0c0mweb00000002",
+      "SubnetId": "subnet-0c0mprv00000000b",
+      "VpcId": "vpc-0c0m000000000001",
+      "AvailabilityZone": "us-east-1b",
+      "PrivateIpAddress": "10.1.11.12",
+      "InterfaceType": "interface",
+      "RequesterManaged": false,
+      "Status": "in-use",
+      "Description": "",
+      "OwnerId": "111122223333",
+      "Groups": [
+        {
+          "GroupId": "sg-0c0mweb000000001",
+          "GroupName": "sg-0c0mweb000000001"
+        }
+      ],
+      "TagSet": [],
+      "Attachment": {
+        "AttachmentId": "eni-attach-0c0mweb00000002",
+        "InstanceId": "i-0c0mweb0000000002",
+        "DeviceIndex": 0,
+        "Status": "attached"
+      }
+    },
+    {
+      "NetworkInterfaceId": "eni-0c0mdev00000001",
+      "SubnetId": "subnet-0c0mprv00000000c",
+      "VpcId": "vpc-0c0m000000000001",
+      "AvailabilityZone": "us-east-1c",
+      "PrivateIpAddress": "10.1.12.13",
+      "InterfaceType": "interface",
+      "RequesterManaged": false,
+      "Status": "in-use",
+      "Description": "",
+      "OwnerId": "111122223333",
+      "Groups": [
+        {
+          "GroupId": "sg-0c0mdev00000001",
+          "GroupName": "sg-0c0mdev00000001"
+        }
+      ],
+      "TagSet": [],
+      "Attachment": {
+        "AttachmentId": "eni-attach-0c0mdev00000001",
+        "InstanceId": "i-0c0mdev0000000001",
+        "DeviceIndex": 0,
+        "Status": "attached"
+      }
+    },
+    {
+      "NetworkInterfaceId": "eni-0c0mbatch0000001",
+      "SubnetId": "subnet-0c0miso00000000c",
+      "VpcId": "vpc-0c0m000000000001",
+      "AvailabilityZone": "us-east-1c",
+      "PrivateIpAddress": "10.1.20.14",
+      "InterfaceType": "interface",
+      "RequesterManaged": false,
+      "Status": "in-use",
+      "Description": "",
+      "OwnerId": "111122223333",
+      "Groups": [
+        {
+          "GroupId": "sg-0c0mdev00000001",
+          "GroupName": "sg-0c0mdev00000001"
+        }
+      ],
+      "TagSet": [],
+      "Attachment": {
+        "AttachmentId": "eni-attach-0c0mbatch0000001",
+        "InstanceId": "i-0c0mbatch000000001",
+        "DeviceIndex": 0,
+        "Status": "attached"
+      }
+    },
+    {
+      "NetworkInterfaceId": "eni-0c0madmin0000001",
+      "SubnetId": "subnet-0c0mprv00000000a",
+      "VpcId": "vpc-0c0m000000000001",
+      "AvailabilityZone": "us-east-1a",
+      "PrivateIpAddress": "10.1.10.50",
+      "InterfaceType": "interface",
+      "RequesterManaged": false,
+      "Status": "in-use",
+      "Description": "arn:aws:ecs:us-east-1:111122223333:attachment/task (dropped)",
+      "OwnerId": "111122223333",
+      "Groups": [
+        {
+          "GroupId": "sg-0c0madmin0000001",
+          "GroupName": "sg-0c0madmin0000001"
+        }
+      ],
+      "TagSet": []
+    },
+    {
+      "NetworkInterfaceId": "eni-0c0mlegacy000001",
+      "SubnetId": "subnet-0c0mlegacy0000001",
+      "VpcId": "vpc-0c0m000000000002",
+      "AvailabilityZone": "us-east-1a",
+      "PrivateIpAddress": "10.1.10.50",
+      "InterfaceType": "interface",
+      "RequesterManaged": false,
+      "Status": "in-use",
+      "Description": "",
+      "OwnerId": "111122223333",
+      "Groups": [],
+      "TagSet": []
+    },
+    {
+      "NetworkInterfaceId": "eni-0c0mnat000000001",
+      "SubnetId": "subnet-0c0mpub00000000a",
+      "VpcId": "vpc-0c0m000000000001",
+      "AvailabilityZone": "us-east-1a",
+      "PrivateIpAddress": "10.1.0.10",
+      "InterfaceType": "nat_gateway",
+      "RequesterManaged": true,
+      "Status": "in-use",
+      "Description": "",
+      "OwnerId": "111122223333",
+      "Groups": [],
+      "TagSet": []
+    }
+  ]
+}

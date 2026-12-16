@@ -1,0 +1,32 @@
+{
+  "VpcEndpoints": [
+    {
+      "VpcEndpointId": "vpce-0c0ms3000000001",
+      "VpcEndpointType": "Gateway",
+      "VpcId": "vpc-0c0m000000000001",
+      "ServiceName": "com.amazonaws.us-east-1.s3",
+      "State": "available",
+      "RouteTableIds": [
+        "rtb-0c0miso0000000001"
+      ],
+      "PolicyDocument": "{}"
+    },
+    {
+      "VpcEndpointId": "vpce-0c0mssm00000001",
+      "VpcEndpointType": "Interface",
+      "VpcId": "vpc-0c0m000000000001",
+      "ServiceName": "com.amazonaws.us-east-1.ssm",
+      "State": "available",
+      "SubnetIds": [
+        "subnet-0c0mprv00000000a",
+        "subnet-0c0mprv00000000b"
+      ],
+      "Groups": [
+        {
+          "GroupId": "sg-0c0mweb000000001",
+          "GroupName": "web"
+        }
+      ]
+    }
+  ]
+}

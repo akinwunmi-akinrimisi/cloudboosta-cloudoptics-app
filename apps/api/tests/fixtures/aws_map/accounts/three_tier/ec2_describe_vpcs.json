@@ -1,0 +1,17 @@
+{
+  "Vpcs": [
+    {
+      "VpcId": "vpc-0a3t00000000000001",
+      "CidrBlock": "10.0.0.0/16",
+      "State": "available",
+      "IsDefault": false,
+      "OwnerId": "111122223333",
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "shop-prod-vpc"
+        }
+      ]
+    }
+  ]
+}

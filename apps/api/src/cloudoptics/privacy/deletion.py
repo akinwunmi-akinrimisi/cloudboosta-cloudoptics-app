@@ -61,6 +61,7 @@ log = logging.getLogger(__name__)
 #   "recommendation": the connection's recommendations (by account or resource);
 #   "recommendation_event": history of those recommendations;
 #   "map_snapshot": snapshot_id is one of the connection's map snapshots;
+#   "map_group": group_id is one of the connection's application groups;
 #   None: workspace-wide, kept when a connection's data is deleted.
 ConnectionScope = Literal[
     "id",
@@ -70,6 +71,7 @@ ConnectionScope = Literal[
     "recommendation",
     "recommendation_event",
     "map_snapshot",
+    "map_group",
 ]
 
 
@@ -99,6 +101,14 @@ TABLES: dict[str, TenantTable] = {
     # nodes with their snapshot (ON DELETE CASCADE).
     "map_snapshot": TenantTable("connection_id"),
     "map_node": TenantTable("map_snapshot"),
+    # Stage 2 (migration 0054): edges and memberships go with their snapshot, groups with
+    # their connection and answers with their group (ON DELETE CASCADE). The tag keys are
+    # workspace-wide.
+    "map_edge": TenantTable("map_snapshot"),
+    "map_group": TenantTable("connection_id"),
+    "map_membership": TenantTable("map_snapshot"),
+    "map_group_answer": TenantTable("map_group"),
+    "map_setting": TenantTable(None),
     "sync_run": TenantTable("connection_id"),
     "ingest_batch": TenantTable("connection_id"),
     "billing_file": TenantTable("connection_id"),
@@ -154,6 +164,7 @@ CONNECTION_ACCOUNTS = text(
 )
 CONNECTION_RESOURCES = text("SELECT id FROM resource WHERE connection_id = :c")
 CONNECTION_MAP_SNAPSHOTS = text("SELECT id FROM map_snapshot WHERE connection_id = :c")
+CONNECTION_MAP_GROUPS = text("SELECT id FROM map_group WHERE connection_id = :c")
 CONNECTION_RECOMMENDATIONS = text(
     "SELECT id FROM recommendation WHERE (provider = :p "
     "AND provider_account_id = ANY(CAST(:a AS text[]))) OR resource_ref = ANY(CAST(:r AS uuid[]))"
@@ -179,6 +190,7 @@ class ConnectionTargets:
     resources: list[uuid.UUID] = field(default_factory=list)
     recommendations: list[uuid.UUID] = field(default_factory=list)
     map_snapshots: list[uuid.UUID] = field(default_factory=list)
+    map_groups: list[uuid.UUID] = field(default_factory=list)
 
 
 def _in(name: str, values: list[Any], array: Any) -> ColumnElement[bool]:
@@ -205,6 +217,8 @@ def _connection_filter(spec: TenantTable, t: ConnectionTargets) -> ColumnElement
             return _in("recommendation_id", t.recommendations, _UUIDS)
         case "map_snapshot":
             return _in("snapshot_id", t.map_snapshots, _UUIDS)
+        case "map_group":
+            return _in("group_id", t.map_groups, _UUIDS)
     raise ValueError(f"{spec} has no connection scope")
 
 
@@ -233,6 +247,9 @@ async def connection_targets(session: AsyncSession, connection_id: uuid.UUID) ->
     )
     targets.map_snapshots = list(
         (await session.execute(CONNECTION_MAP_SNAPSHOTS, {"c": connection_id})).scalars()
+    )
+    targets.map_groups = list(
+        (await session.execute(CONNECTION_MAP_GROUPS, {"c": connection_id})).scalars()
     )
     targets.recommendations = list(
         (

@@ -1,0 +1,19 @@
+{
+  "CacheClusters": [
+    {
+      "CacheClusterId": "sessions",
+      "ARN": "arn:aws:elasticache:us-east-1:111122223333:cluster:sessions",
+      "CacheNodeType": "cache.t3.small",
+      "Engine": "redis",
+      "CacheClusterStatus": "available",
+      "PreferredAvailabilityZone": "us-east-1a",
+      "CacheSubnetGroupName": "default",
+      "SecurityGroups": [
+        {
+          "SecurityGroupId": "sg-0c0mcache000001",
+          "Status": "active"
+        }
+      ]
+    }
+  ]
+}

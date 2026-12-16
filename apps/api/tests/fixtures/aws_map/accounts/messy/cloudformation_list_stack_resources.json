@@ -1,0 +1,45 @@
+{
+  "byParam": "StackName",
+  "responses": {
+    "arn:aws:cloudformation:us-east-1:111122223333:stack/cloudoptics-access/cccc0000-0000-0000-0000-000000000001": {
+      "StackResourceSummaries": [
+        {
+          "LogicalResourceId": "ResourceRole",
+          "PhysicalResourceId": "CloudopticsResourceRole",
+          "ResourceType": "AWS::IAM::Role",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        },
+        {
+          "LogicalResourceId": "AccessTopic",
+          "PhysicalResourceId": "arn:aws:sns:us-east-1:111122223333:ops-pager",
+          "ResourceType": "AWS::SNS::Topic",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        }
+      ]
+    },
+    "arn:aws:cloudformation:us-east-1:111122223333:stack/CDKToolkit/cccc0000-0000-0000-0000-000000000002": {
+      "StackResourceSummaries": [
+        {
+          "LogicalResourceId": "StagingBucket",
+          "PhysicalResourceId": "cdk-hnb659fds-assets-111122223333-us-east-1",
+          "ResourceType": "AWS::S3::Bucket",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        }
+      ]
+    },
+    "arn:aws:cloudformation:us-east-1:111122223333:stack/StackSet-baseline-0f1e2d3c/cccc0000-0000-0000-0000-000000000003": {
+      "StackResourceSummaries": [
+        {
+          "LogicalResourceId": "Alerts",
+          "PhysicalResourceId": "arn:aws:sns:us-east-1:111122223333:baseline-alerts",
+          "ResourceType": "AWS::SNS::Topic",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "byParam": "clusterName",
+  "responses": {
+    "analytics": {
+      "nodegroups": [
+        "ng-1"
+      ]
+    }
+  }
+}

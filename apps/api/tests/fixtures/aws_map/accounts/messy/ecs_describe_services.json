@@ -1,0 +1,34 @@
+{
+  "services": [
+    {
+      "serviceArn": "arn:aws:ecs:us-east-1:111122223333:service/jobs/admin-api",
+      "serviceName": "admin-api",
+      "clusterArn": "arn:aws:ecs:us-east-1:111122223333:cluster/jobs",
+      "status": "ACTIVE",
+      "desiredCount": 1,
+      "launchType": "FARGATE",
+      "schedulingStrategy": "REPLICA",
+      "taskDefinition": "arn:aws:ecs:us-east-1:111122223333:task-definition/admin-api:7",
+      "loadBalancers": [
+        {
+          "targetGroupArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/admin-tg/0000aaaa00000002",
+          "containerName": "api",
+          "containerPort": 8080
+        }
+      ],
+      "networkConfiguration": {
+        "awsvpcConfiguration": {
+          "subnets": [
+            "subnet-0c0mprv00000000a",
+            "subnet-0c0mprv00000000b"
+          ],
+          "securityGroups": [
+            "sg-0c0madmin0000001"
+          ],
+          "assignPublicIp": "DISABLED"
+        }
+      }
+    }
+  ],
+  "failures": []
+}
