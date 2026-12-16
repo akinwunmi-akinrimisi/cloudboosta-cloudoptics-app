@@ -699,3 +699,51 @@ async def test_sweep_skips_connections_with_the_map_off_or_unusable(
     await jobs.build_sweep(0)
     assert str(on_snap) in queued
     assert not {str(s) for s in skipped} & set(queued)
+
+
+async def test_refresh_never_touches_a_stale_or_edited_suggestion(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Review finding 10: the compare-and-set itself, at the SQL level."""
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    snap = await stored(tenant, connection, "three_tier")
+    assert await build.derive_snapshot(tenant, snap) == "built"
+    shop = "stack:111122223333:us-east-1:shop-prod"
+    read = "SELECT name, rules, version, edited, status FROM map_group WHERE id = %s"
+    [(gid,)] = owner_sql(
+        "SELECT id FROM map_group WHERE seed_key = %s AND connection_id = %s",
+        shop,
+        str(connection),
+    )
+    new_rules = json.dumps({"schema": 1, "match": {"component_seed": "x"}})
+
+    async def refresh(version: int) -> int:
+        async with get_sessionmaker()() as session, session.begin():
+            await scope(session, tenant_id=tenant)
+            done = await session.execute(
+                build.REFRESH_SUGGESTION,
+                {"id": gid, "v": version, "name": "renamed", "rules": new_rules},
+            )
+            return int(done.rowcount)  # type: ignore[attr-defined]
+
+    before = owner_sql(read, str(gid))
+    assert before[0][2:] == (1, False, "suggested")
+    assert await refresh(version=0) == 0  # stale version
+    assert owner_sql(read, str(gid)) == before
+    owner_sql("UPDATE map_group SET edited = true WHERE id = %s", str(gid))
+    edited = owner_sql(read, str(gid))
+    assert await refresh(version=1) == 0  # the customer edited it
+    assert owner_sql(read, str(gid)) == edited
+    owner_sql(
+        "UPDATE map_group SET edited = false, status = 'confirmed', confirmed_at = now() "
+        "WHERE id = %s",
+        str(gid),
+    )
+    confirmed = owner_sql(read, str(gid))
+    assert await refresh(version=1) == 0  # decided
+    assert owner_sql(read, str(gid)) == confirmed
+    owner_sql("UPDATE map_group SET status = 'suggested' WHERE id = %s", str(gid))
+    assert await refresh(version=1) == 1  # the one case it writes
+    name, _, version, _, _ = owner_sql(read, str(gid))[0]
+    assert (name, version) == ("renamed", 2)
+    assert await refresh(version=2) == 0  # nothing changed: no version bump
