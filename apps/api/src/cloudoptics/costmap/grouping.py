@@ -618,6 +618,18 @@ class _Assigner:
         # here never absorbs another, so two load balancers stay two applications.
         self._before_network = dict(self.owner)
         for found in _Components(self.facts, free).all():
+            stored = self._stored_component(found)
+            if stored is not None and (stored.status != "suggested" or stored.edited):
+                # The customer's decision holds, whatever the seed now is (finding 2), even
+                # when the seed node is gone (final review 1): a rejected component stays out;
+                # a confirmed or edited one keeps the rest, its excludes still applied.
+                if stored.status != "rejected":
+                    reason = _component_reason(_component_seed(self.facts, found))
+                    for node_id in sorted(found):
+                        self.claim(stored.id, node_id, reason)
+                # TODO(PR B): a confirmed group's stored component_seed still names the deleted
+                # node; the group routes should move it to the current seed when they write.
+                continue
             linked = self._linked(found)
             lone = len(found) == 1 and self.facts.by_id[next(iter(found))].kind in DEPENDANTS
             # Part of one application found before (finding 3); a lone volume or address is
@@ -633,11 +645,10 @@ class _Assigner:
             seed = _component_seed(self.facts, found)
             match = Match(component_seed=seed.node_id)
             key = seed_key("component", match)
-            stored = self._stored_component(found)
-            if stored is not None:  # finding 2: the customer's decision holds, whatever the seed
-                if stored.status != "suggested" or stored.edited:
-                    continue
-                key, match = stored.seed_key, stored.rules.match
+            if stored is not None:
+                # An unedited suggestion keeps its identity (seed key, id); its rules follow
+                # the current seed, and the build refreshes them (REFRESH_SUGGESTION).
+                key = stored.seed_key
             elif not self._seed_free(key):
                 continue
             group = self.by_seed.get(key)

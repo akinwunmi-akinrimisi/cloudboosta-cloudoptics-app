@@ -829,3 +829,56 @@ async def test_shared_use_confidence_is_stored(client: AsyncClient, login, owner
         nat,
     )
     assert infra == [(None,)]  # configuration, not inference
+
+
+async def test_confirmed_component_keeps_its_resources_when_its_seed_is_deleted(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Final review 1 at the database: confirm, delete the seed node, rebuild."""
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    first = await stored(tenant, connection, "messy")
+    assert await build.derive_snapshot(tenant, first) == "built"
+    nodes = list(account("messy").nodes)
+    web_alb = named(nodes, "web-alb").node_id
+    [(gid,)] = owner_sql(
+        "UPDATE map_group SET status = 'confirmed', confirmed_at = now(), "
+        "confirmed_without_edit = true WHERE connection_id = %s AND seed_key = %s RETURNING id",
+        str(connection),
+        f"component:{web_alb}",
+    )
+    second = await stored(tenant, connection, "messy", [n for n in nodes if n.node_id != web_alb])
+    assert await build.derive_snapshot(tenant, second) == "built"
+    held = owner_sql(
+        "SELECT node_id FROM map_membership WHERE snapshot_id = %s AND group_id = %s "
+        "AND role = 'member'",
+        str(second),
+        str(gid),
+    )
+    assert {named(nodes, "web-1").node_id, named(nodes, "web-tg").node_id} <= {r[0] for r in held}
+    [(seen,)] = owner_sql("SELECT last_seen_snapshot_id FROM map_group WHERE id = %s", str(gid))
+    assert seen == second
+
+
+async def test_unedited_component_suggestion_follows_its_current_seed(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Final review 1: the stored rules of an unedited suggestion name the current seed."""
+    from test_costmap_grouping import with_dev_alb
+
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    first = await stored(tenant, connection, "messy")
+    assert await build.derive_snapshot(tenant, first) == "built"
+    nodes = list(account("messy").nodes)
+    dev = next(n for n in nodes if n.kind == "ec2_instance" and "dev" in n.native_id).node_id
+    key = f"component:{dev}"
+    changed = with_dev_alb(nodes)
+    second = await stored(tenant, connection, "messy", changed)
+    assert await build.derive_snapshot(tenant, second) == "built"
+    dev_alb = named(changed, "dev-alb").node_id
+    [(rules, version)] = owner_sql(
+        "SELECT rules, version FROM map_group WHERE connection_id = %s AND seed_key = %s",
+        str(connection),
+        key,
+    )
+    assert rules["match"]["component_seed"] == dev_alb
+    assert version == 2

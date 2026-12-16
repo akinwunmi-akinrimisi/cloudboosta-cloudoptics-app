@@ -635,7 +635,49 @@ def test_unedited_component_suggestion_keeps_its_id_when_its_seed_changes() -> N
     assert dev_alb in members(a, "g-dev")
     assert f"component:{dev_alb}" not in {s.seed_key for s in a.suggestions}
     [again] = [s for s in a.suggestions if s.seed_key == old.seed_key]
-    assert again.rules.match == old.rules.match
+    # Same identity (seed key, id); its rules now name the current seed (final review 1).
+    assert again.rules.match == Match(component_seed=dev_alb)
+
+
+def confirmed_without_seed(status: str, edited: bool) -> tuple[list[MapNodeRecord], Assignment]:
+    """The web component, decided on, then its load balancer (the seed) deleted."""
+    nodes, first = fixture("messy")
+    web_alb = next(n for n in nodes if n.name == "web-alb").node_id
+    key = f"component:{web_alb}"
+    web_1 = next(n for n in nodes if n.name == "web-1").node_id
+    decided = replace(
+        state(
+            key,
+            "component",
+            Match(component_seed=web_alb),
+            status=status,
+            edited=edited,
+            exclude=[web_1],
+            gid="g-web",
+        ),
+        last_members=frozenset(members(first, key)),
+    )
+    gone = [n for n in nodes if n.node_id != web_alb]
+    return gone, run(gone, [decided], coverage=account("messy").coverage)
+
+
+@pytest.mark.parametrize(("status", "edited"), [("confirmed", False), ("suggested", True)])
+def test_decided_component_keeps_the_rest_when_its_seed_node_is_deleted(
+    status: str, edited: bool
+) -> None:
+    """Final review 1: the confirmed (or edited) web application lost its load balancer; the
+    rest stays in it, its excludes still hold, and nothing is suggested in its place."""
+    nodes, a = confirmed_without_seed(status, edited)
+    got = members(a, "g-web")
+    assert names(nodes, got) >= {"web-tg", "web-2", "vol-0c0mweb00000002"}
+    web_1 = next(n for n in nodes if n.name == "web-1").node_id
+    assert web_1 not in got  # excluded by the customer
+    web_nodes = set(got) | {web_1}
+    assert not [
+        s
+        for s in a.suggestions
+        if s.signal == "component" and (s.rules.match.component_seed or "") in web_nodes
+    ]
 
 
 def test_node_matched_by_two_confirmed_groups_is_deterministic() -> None:
