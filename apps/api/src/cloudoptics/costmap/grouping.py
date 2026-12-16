@@ -18,8 +18,8 @@ take nodes still unclaimed:
    environment key the environment.
 5. Network components (``_Components``) over structural ``config``/``derived`` edges only:
    ``targets``, ``attached``, ``invokes``, ``dlq``, and ``member_of`` to an
-   ``asg``/``rds_cluster``/``eks_cluster`` (A4). Interfaces are crossed but are not members, and
-   two parts that each hold a load balancer are never joined. A data store joins the one
+   ``asg``/``rds_cluster``/``eks_cluster`` (A4). Interfaces are crossed but are not members.
+   A data store joins the one
    component that reaches it by a medium-confidence inferred ``uses`` edge (never a group
    admitting itself); reached from more, it is left to the shared step. A component that a
    structural edge links to exactly one group found before this step joins that group
@@ -341,8 +341,9 @@ class _Components:
 
     Built from structural edges only: ``config``/``derived`` ``targets``, ``attached``,
     ``invokes``, ``dlq``, and ``member_of`` to an ``asg``/``rds_cluster``/``eks_cluster`` (A4).
-    Interfaces are crossed but are not members. Two parts that each hold a load balancer are
-    never joined: a load balancer is an application's front door.
+    Interfaces are crossed but are not members. Load balancers join like anything else: an NLB
+    in front of an ALB, or a public and an internal ALB on the same instances, is one
+    application (security-group links never join, so they cannot merge two applications).
 
     A data store (with its cluster) then joins the one component whose resources reach it by an
     inferred ``uses`` edge, counting only medium-confidence edges from a referenced group (never
@@ -354,12 +355,9 @@ class _Components:
         self.facts = facts
         self.allowed = allowed
         self.parent: dict[str, str] = {}
-        self.lbs: dict[str, int] = {}
         enis = {n.node_id for n in facts.nodes if n.kind == "eni"}
         for i in sorted(allowed | enis):
             self.parent[i] = i
-            node = facts.by_id.get(i)
-            self.lbs[i] = 1 if node is not None and node.kind in LOAD_BALANCERS else 0
         for e in facts.graph.edges:
             if e.src in self.parent and e.dst in self.parent and _structural(facts, e):
                 self._union(e.src, e.dst)
@@ -378,11 +376,10 @@ class _Components:
 
     def _union(self, a: str, b: str) -> None:
         ra, rb = self._find(a), self._find(b)
-        if ra == rb or (self.lbs[ra] and self.lbs[rb]):
+        if ra == rb:
             return
         low, high = sorted((ra, rb))
         self.parent[high] = low
-        self.lbs[low] += self.lbs[high]
 
     def _attach_stores(self) -> None:
         f = self.facts

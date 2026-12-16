@@ -368,23 +368,69 @@ def test_low_confidence_and_self_references_never_join_components() -> None:
     assert all(e.evidence.startswith("inferred:sg-self-reference(") for e in selfref)
 
 
-def test_two_load_balancers_never_merge() -> None:
+def extra_lb(
+    nodes: Sequence[MapNodeRecord], name: str, kind: str, target_type: str, targets: list[str]
+) -> list[MapNodeRecord]:
+    """The messy account plus a load balancer ``name`` (copied from web-alb) with one target
+    group (copied from web-tg) of ``target_type`` sending to ``targets``."""
+    alb = next(n for n in nodes if n.name == "web-alb")
+    tg = next(n for n in nodes if n.name == "web-tg")
+    lb_type = "net" if kind == "nlb" else "app"
+    lb_arn = str(alb.arn).replace("app/web-alb/1111aaaa2222bbbb", f"{lb_type}/{name}/9999aaaa")
+    tg_arn = str(tg.arn).replace("web-tg/", f"{name}-tg/")
+    lb = replace(
+        alb,
+        node_id=nid(lb_arn),
+        native_id=lb_arn,
+        arn=lb_arn,
+        name=name,
+        kind=kind,
+        attrs={**alb.attrs, "Type": "network" if kind == "nlb" else "application"},
+    )
+    group = replace(
+        tg,
+        node_id=nid(tg_arn),
+        native_id=tg_arn,
+        arn=tg_arn,
+        name=f"{name}-tg",
+        attrs={
+            **tg.attrs,
+            "TargetType": target_type,
+            "LoadBalancerArns": [lb_arn],
+            "Targets": [{"Id": t, "Port": 80} for t in targets],
+        },
+    )
+    return [*nodes, lb, group]
+
+
+def test_nlb_in_front_of_an_alb_is_one_application() -> None:
+    """Re-review A: an NLB whose ALB-type target group sends to the web ALB."""
     nodes, _ = fixture("messy")
-    web_1 = next(n for n in nodes if n.name == "web-1")
-    changed = []
-    for n in nodes:
-        if n.name == "admin-tg":  # the admin load balancer now also sends to web-1
-            targets = [*n.attrs["Targets"], {"Id": web_1.native_id, "Port": 80}]
-            n = replace(n, attrs={**n.attrs, "TargetType": "instance", "Targets": targets})
-        changed.append(n)
+    web_alb = next(n for n in nodes if n.name == "web-alb")
+    changed = extra_lb(nodes, "edge-nlb", "nlb", "alb", [str(web_alb.arn)])
     a = run(changed, coverage=account("messy").coverage)
-    lbs = sorted(n.node_id for n in changed if n.kind == "alb")
-    suggested = {s.seed_key for s in a.suggestions if s.signal == "component"}
-    assert {f"component:{lb}" for lb in lbs} <= suggested  # two applications, not one
-    # web-1 sits behind both; it joins one of them, and neither absorbs the other.
+    nlb = next(n for n in changed if n.name == "edge-nlb").node_id
     owners = {m.node_id: m.group_key for m in a.members if m.role == "member"}
-    web_1_owner = owners[web_1.node_id]
-    assert web_1_owner in {f"component:{lb}" for lb in lbs}
+    assert owners[nlb] == owners[web_alb.node_id]
+    assert names(changed, members(a, owners[nlb])) >= {
+        "edge-nlb",
+        "edge-nlb-tg",
+        "web-alb",
+        "web-1",
+    }
+    assert len([s for s in a.suggestions if s.signal == "component"]) == 6  # no extra one
+
+
+def test_public_and_internal_alb_on_the_same_instances_are_one_application() -> None:
+    nodes, _ = fixture("messy")
+    web = [n.native_id for n in nodes if n.name in ("web-1", "web-2")]
+    changed = extra_lb(nodes, "web-internal", "alb", "instance", web)
+    a = run(changed, coverage=account("messy").coverage)
+    lbs = [n.node_id for n in changed if n.name in ("web-alb", "web-internal")]
+    owners = {m.node_id: m.group_key for m in a.members if m.role == "member"}
+    assert owners[lbs[0]] == owners[lbs[1]]
+    assert owners[lbs[0]].startswith("component:")
+    assert len([s for s in a.suggestions if s.signal == "component"]) == 6
 
 
 def test_untagged_asg_behind_tagged_alb_joins_its_group() -> None:
