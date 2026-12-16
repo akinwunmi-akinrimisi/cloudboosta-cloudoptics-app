@@ -83,10 +83,25 @@ def columns(query: str) -> list[str]:
     return [c.strip() for c in selected.split(",")]
 
 
+def resolve(value: Any, split: bool) -> Any:
+    """The value CloudFormation would use, with SplitData true or false (!If and !Join only)."""
+    if isinstance(value, dict) and set(value) == {"If"}:
+        cond, yes, no = value["If"]
+        assert cond == "SplitData"
+        return resolve(yes if split else no, split)
+    if isinstance(value, dict) and set(value) == {"Join"}:
+        sep, parts = value["Join"]
+        return sep.join(resolve(p, split) for p in parts)
+    return value
+
+
 def test_export_query_and_config_follow_parameter() -> None:
     query = export(load("cloudoptics-access.yaml"))["DataQuery"]
-    cond, with_split, without = query["QueryStatement"]["If"]
-    assert cond == "SplitData"
+    statement = query["QueryStatement"]
+    # One SELECT, the split columns added by !If inside a !Join (review of #148: no copy).
+    assert set(statement) == {"Join"}
+    assert sum("SELECT" in str(p) for p in statement["Join"][1]) == 1
+    with_split, without = resolve(statement, True), resolve(statement, False)
     old_query = export(old())["DataQuery"]["QueryStatement"]
     assert without == old_query  # off: exactly the 2.1.0 query
     for column in SPLIT_COLUMNS:
@@ -100,6 +115,13 @@ def test_export_query_and_config_follow_parameter() -> None:
     assert {k: v for k, v in table.items() if k != "INCLUDE_SPLIT_COST_ALLOCATION_DATA"} == {
         k: v for k, v in old_table.items() if k != "INCLUDE_SPLIT_COST_ALLOCATION_DATA"
     }
+
+
+def test_template_fits_the_inline_template_body_limit() -> None:
+    """CloudFormation quotas: a template body passed inline (TemplateBody) is at most
+    51,200 bytes; quick-create links use a URL (1 MB), but the CLI and the console's
+    "upload" path can send it inline."""
+    assert len((TEMPLATES / "cloudoptics-access.yaml").read_bytes()) <= 51_200
 
 
 def test_export_name_and_cadence_unchanged() -> None:
