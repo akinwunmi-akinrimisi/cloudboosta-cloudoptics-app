@@ -26,7 +26,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from cloudoptics.costmap import graph_routes
+from cloudoptics.costmap import graph_routes, security_groups
 from cloudoptics.costmap.model import MapNodeRecord, function_arn, node_id
 
 GRAPH_VERSION = "g1"
@@ -272,6 +272,8 @@ def derive(nodes: Sequence[MapNodeRecord], snapshot_id: str, coverage: Mapping[s
     _attachments(b)
     synthetic = _membership(b)
     _serverless(b)
+    for e in security_groups.edges(b.nodes, snapshot_id):
+        b.emit(e.src, e.dst, e.kind, e.provenance, e.evidence, e.confidence)
     if b.dangling:
         unknown.add("dangling")
     return Graph(

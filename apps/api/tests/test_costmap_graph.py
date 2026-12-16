@@ -326,6 +326,9 @@ def test_evidence_names_api_path_and_snapshot() -> None:
         for e in g.edges:
             assert e.evidence.endswith(f"@{SNAP}"), e
             assert len(e.evidence) <= 512
+            if e.provenance == "inferred":  # names the rule that produced it (S22)
+                assert e.evidence.startswith("inferred:sg-reference("), e
+                continue
             api, _, path = e.evidence.partition("#")
             assert path, e
             assert api.split(":")[0] in {
