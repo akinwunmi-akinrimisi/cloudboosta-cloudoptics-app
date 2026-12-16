@@ -344,6 +344,20 @@ def _largest_remainder(weights: Mapping[str, Decimal]) -> dict[str, Decimal]:
     return floors
 
 
+def users_of(rows: Sequence[MembershipRow]) -> list[str]:
+    """The applications a node's cost is split between: its non-low shared uses, and the group
+    it is a member of unless that is a Shared group. A custom split must name exactly these."""
+    return sorted(
+        {m.group_id for m in rows if m.role == "shared_use" and m.confidence != "low"}
+        | {m.group_id for m in rows if m.role == "member" and not m.shared_group}
+    )
+
+
+def splittable(rows: Sequence[MembershipRow]) -> bool:
+    """Has a non-low shared use, so a rule (or a custom split) applies, not ``own``."""
+    return any(m.role == "shared_use" and m.confidence != "low" for m in rows)
+
+
 def shares(
     nodes: Sequence[MapNodeRecord],
     edges: Sequence[Edge],
@@ -365,10 +379,7 @@ def shares(
         rows = sorted(rows_by_node[node_id], key=lambda m: (m.group_id, m.role))
         members = [m for m in rows if m.role == "member"]
         holder = next((m.group_id for m in members if m.shared_group), None)
-        users = sorted(
-            {m.group_id for m in rows if m.role == "shared_use" and m.confidence != "low"}
-            | {m.group_id for m in members if not m.shared_group}
-        )
+        users = users_of(rows)
         plan = _plan(
             g, node_id, users, rows, node_costs, requests, networking, overrides, period, stale
         )
