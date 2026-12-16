@@ -19,7 +19,7 @@ export function Button({
       type="button"
       className={cx(
         'inline-flex h-9 items-center justify-center gap-2 rounded-sm px-4 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60',
-        variant === 'primary' && 'bg-accent text-on-accent hover:bg-accent-hover',
+        variant === 'primary' && 'bg-btn text-on-btn hover:bg-btn-hover',
         variant === 'secondary' && 'border border-border-strong bg-surface-1 text-primary hover:bg-surface-2',
         variant === 'ghost' && 'text-secondary hover:bg-surface-2',
         className,
@@ -30,7 +30,7 @@ export function Button({
 }
 
 export function Card({ children, className }: { children: ReactNode; className?: string }) {
-  return <section className={cx('rounded-md border border-border bg-surface-1 p-6', className)}>{children}</section>
+  return <section className={cx('rounded-md border border-border bg-surface-1 p-6 shadow-card', className)}>{children}</section>
 }
 
 export function Field({
@@ -107,9 +107,9 @@ export function StatusPill({ status }: { status: ConnectionStatus | CheckStatus 
 export function Logo({ size = 28 }: { size?: number }) {
   return (
     <svg viewBox="0 0 64 64" width={size} height={size} aria-hidden="true">
-      <rect width="64" height="64" rx="14" fill="#0B1F4B" />
+      <rect width="64" height="64" rx="14" fill="#2C68FC" />
       <circle cx="30" cy="34" r="17" fill="none" stroke="#FFFFFF" strokeWidth="5" />
-      <path d="M19 34a11 11 0 0 1 11-11" fill="none" stroke="#5B8CFF" strokeWidth="5" strokeLinecap="round" />
+      <path d="M19 34a11 11 0 0 1 11-11" fill="none" stroke="#0B1F4B" strokeWidth="5" strokeLinecap="round" />
       <circle cx="47" cy="17" r="6" fill="#FAC812" />
     </svg>
   )

@@ -1,62 +1,29 @@
-/* Onboarding in design Direction A, "The Statement" (the public site's look): warm paper, navy
-   ink, ruled lines, Newsreader headlines, IBM Plex text and figures. Colours come from
-   packages/design-tokens/editorial.css (contrast pairs checked by apps/site in CI). Everything
-   here is scoped to .ed, the onboarding page, so the rest of the app is unchanged. */
-
-/* Self-hosted fonts (SIL Open Font License, copies of apps/site/public/fonts with their
-   licences): Latin only, fetched only by the onboarding pages that use them. */
-@font-face {
-  font-family: 'Newsreader';
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url('../assets/fonts/newsreader-500-latin.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'Newsreader';
-  font-style: italic;
-  font-weight: 400;
-  font-display: swap;
-  src: url('../assets/fonts/newsreader-400-italic-latin.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'IBM Plex Sans';
-  font-style: normal;
-  font-weight: 400 600;
-  font-display: swap;
-  src: url('../assets/fonts/ibm-plex-sans-latin.woff2') format('woff2');
-}
-@font-face {
-  font-family: 'IBM Plex Mono';
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url('../assets/fonts/ibm-plex-mono-400-latin.woff2') format('woff2');
-}
+/* Onboarding in Clear Ledger (light) and Night Ops (dark): the same tokens as the rest of the app
+   (packages/design-tokens/tokens.css, contrast pairs checked in CI), so the page follows the
+   theme. Plus Jakarta Sans is loaded in styles.css. Everything here is scoped to .ed (the
+   onboarding and invite pages); the class names keep the earlier "ed" prefix. */
 
 .ed {
-  /* The app's tokens, mapped onto the paper theme, so shared parts (Field, Alert, StatusPill)
-     match. The theme has one, light, appearance. */
-  --bg: var(--paper);
-  --surface-1: var(--sheet);
-  --surface-2: var(--paper-2);
-  --border: var(--rule);
-  --border-strong: var(--control-border);
-  --text-primary: var(--ink);
-  --text-secondary: var(--ink-2);
-  --text-muted: var(--ink-2);
-  --accent: var(--link);
-  --accent-hover: #1a47b8;
-  --on-accent: #ffffff;
-  --accent-soft: #e4ecfd;
-  --brand-yellow-soft: var(--highlight-tint);
-  --good-ink: var(--good);
-  --good-soft: #e3f1ea;
-  --warning-ink: #8a5a00;
-  --warning-soft: #fff4dc;
-  --critical-ink: var(--bad);
-  --critical-soft: #fbe5e5;
-  color-scheme: light;
+  /* Local names used below, mapped onto the app's tokens. */
+  --paper: var(--bg);
+  --paper-2: var(--surface-2);
+  --sheet: var(--surface-1);
+  --ink: var(--text-primary);
+  --ink-2: var(--text-secondary);
+  --rule: var(--border);
+  --control-border: var(--border-strong);
+  --button: var(--btn);
+  --button-hover: var(--btn-hover);
+  --on-button: var(--on-btn);
+  --highlight: var(--accent-soft);
+  --highlight-tint: var(--brand-yellow-soft);
+  --good: var(--good-ink);
+  --bad: var(--critical-ink);
+  --focus: var(--accent);
+  --type-display: var(--font-sans);
+  --type-text: var(--font-sans);
+  --type-figures: var(--font-sans);
+  --ease-paper: cubic-bezier(0.2, 0.7, 0.2, 1);
   min-height: 100vh;
   min-height: 100dvh;
   background: var(--paper);
@@ -71,16 +38,12 @@
 .ed code,
 .ed pre,
 .ed .font-mono {
-  font-family: var(--type-figures);
+  font-family: var(--font-mono);
 }
 /* Shared controls at a touch-friendly size, square-cornered like the site. */
 .ed .h-9 {
   height: auto;
   min-height: 44px;
-}
-.ed .rounded-sm,
-.ed .rounded-md {
-  border-radius: 2px;
 }
 .ed input:not([type='radio']):not([type='checkbox']),
 .ed select,
@@ -89,12 +52,12 @@
   font-size: 16px;
 }
 .ed input[type='radio'] {
-  accent-color: var(--ink);
+  accent-color: var(--accent);
 }
 
 /* Masthead */
 .ed-top {
-  border-bottom: 1.5px solid var(--ink);
+  border-bottom: 1px solid var(--border);
 }
 .ed-top > div {
   max-width: 1120px;
@@ -139,12 +102,14 @@
 
 /* Progress: three ledger cells, the current one highlighted. */
 .ed-progress {
+  border-radius: var(--radius-md);
+  overflow: hidden;
   list-style: none;
   padding: 0;
   margin: 0 0 32px;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  border: 1.5px solid var(--ink);
+  border: 1px solid var(--border);
   background: var(--sheet);
 }
 .ed-progress li {
@@ -163,7 +128,7 @@
   border-right: 0;
 }
 .ed-progress .pn {
-  font: italic 400 20px/1 var(--type-display);
+  font: 700 20px/1 var(--type-display);
   min-height: 20px;
   display: flex;
   align-items: center;
@@ -173,7 +138,8 @@
 }
 .ed-progress [aria-current] {
   background: var(--highlight);
-  font-weight: 600;
+  color: var(--ink);
+  font-weight: 700;
 }
 @media (min-width: 640px) {
   .ed-progress {
@@ -203,7 +169,7 @@
 }
 .ed-h1 {
   font-family: var(--type-display);
-  font-weight: 500;
+  font-weight: 700;
   font-size: clamp(32px, 4.4vw, 52px);
   line-height: 1.04;
   letter-spacing: -0.02em;
@@ -213,7 +179,7 @@
 }
 .ed-h2 {
   font-family: var(--type-display);
-  font-weight: 500;
+  font-weight: 700;
   font-size: 26px;
   line-height: 1.15;
   letter-spacing: -0.01em;
@@ -267,7 +233,7 @@
   font: 600 16px/1.2 var(--type-text);
   text-align: center;
   text-decoration: none;
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   border: 1.5px solid var(--button);
   background: var(--button);
@@ -287,11 +253,10 @@
 .ed-btn.ghost {
   background: transparent;
   color: var(--ink);
-  border-color: var(--ink);
+  border-color: var(--control-border);
 }
 .ed-btn.ghost:hover {
-  background: var(--sheet);
-  box-shadow: 3px 3px 0 var(--ink);
+  background: var(--paper-2);
 }
 .ed-btn.sm {
   min-height: 44px;
@@ -343,7 +308,8 @@
   align-items: stretch;
 }
 .ed-flow .node {
-  border: 1.5px solid var(--ink);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
   background: var(--sheet);
   padding: 12px 14px;
   display: grid;
@@ -370,11 +336,12 @@
   color: var(--ink);
 }
 .ed-flow .node.us {
-  background: var(--ink);
-  color: var(--sheet);
+  background: var(--sidebar);
+  border-color: var(--sidebar-line);
+  color: var(--sidebar-text-active);
 }
 .ed-flow .node.us span {
-  color: var(--ink-on-dark);
+  color: var(--sidebar-text);
 }
 .ed-flow .arrow {
   display: flex;
@@ -412,7 +379,7 @@
   list-style: none;
   padding: 0;
   margin: 28px 0 0;
-  border-top: 1.5px solid var(--ink);
+  border-top: 1px solid var(--border);
 }
 .ed-todo > li {
   display: grid;
@@ -423,7 +390,7 @@
   border-bottom: 1px solid var(--rule);
 }
 .ed-todo .n {
-  font: italic 400 30px/1 var(--type-display);
+  font: 700 30px/1 var(--type-display);
 }
 .ed-todo .ic {
   display: none;
@@ -455,7 +422,7 @@
 }
 .ed-todo > li.go {
   background: var(--sheet);
-  border: 1.5px solid var(--ink);
+  border: 1px solid var(--border);
   padding: 16px 10px;
 }
 @media (min-width: 640px) {
@@ -470,7 +437,7 @@
   .ed-todo .ic {
     width: 44px;
     height: 44px;
-    border: 1.5px solid var(--ink);
+    border: 1px solid var(--border);
     background: var(--sheet);
     display: grid;
     place-items: center;
@@ -505,7 +472,9 @@
 
 /* Sheet: a ruled panel on the paper (forms, disclosures). */
 .ed-sheet {
-  border: 1.5px solid var(--ink);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--card-shadow);
   background: var(--sheet);
   padding: 20px 16px;
 }
@@ -522,8 +491,9 @@
 
 /* Disclosures */
 .ed-details {
+  border-radius: var(--radius-md);
   margin-top: 24px;
-  border: 1.5px solid var(--ink);
+  border: 1px solid var(--border);
   background: var(--sheet);
 }
 .ed-details > summary {
@@ -598,11 +568,13 @@
   }
 }
 
-/* Commands, on navy like a terminal. */
+/* Commands, on a dark panel like a terminal. */
 .ed-term {
   margin: 8px 0 0;
-  background: var(--ink);
-  color: var(--sheet);
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  color: var(--code-text);
+  font-family: var(--font-mono);
   padding: 12px 14px;
   font: 400 13px/1.5 var(--type-figures);
   white-space: pre-wrap;
@@ -632,7 +604,8 @@
 
 /* The aside: what Cloudoptics can read. */
 .ed-aside {
-  border: 1.5px solid var(--ink);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
   background: var(--sheet);
   min-width: 0;
 }
@@ -644,7 +617,7 @@
 }
 .ed-aside .head {
   padding: 20px 20px 14px;
-  border-bottom: 1.5px solid var(--ink);
+  border-bottom: 1px solid var(--border);
 }
 .ed-aside .lh {
   margin: 0;
@@ -684,7 +657,7 @@
 .ed-aside .ed-details {
   margin: 0;
   border: 0;
-  border-top: 1.5px solid var(--ink);
+  border-top: 1px solid var(--border);
 }
 .ed-aside .foot {
   display: flex;
@@ -745,9 +718,9 @@
   background: var(--sheet);
 }
 .ed-tile:has(:checked) {
-  border-color: var(--ink);
-  background: var(--sheet);
-  box-shadow: 4px 4px 0 var(--ink);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent);
 }
 .ed-tile input {
   margin: 3px 0 0;
@@ -780,10 +753,6 @@
   border: 1px solid var(--control-border);
   font-weight: 600;
   color: var(--ink);
-}
-.ed-tile:has(:checked) b {
-  background: linear-gradient(transparent 60%, var(--highlight) 60%, var(--highlight) 92%, transparent 92%);
-  justify-self: start;
 }
 
 /* Waiting: a dot that pulses while the page listens. */
@@ -824,7 +793,7 @@
   list-style: none;
   margin: 24px 0 0;
   padding: 0;
-  border-top: 1.5px solid var(--ink);
+  border-top: 1px solid var(--border);
 }
 .ed-checks li {
   display: grid;
@@ -905,13 +874,14 @@
   width: 44px;
   height: 44px;
   border-radius: 50%;
-  border: 1.5px solid var(--ink);
+  border: 1px solid var(--border);
   background: var(--paper);
   display: grid;
   place-items: center;
 }
 .ed-next .done .dot {
-  background: var(--ink);
+  background: var(--good);
+  border-color: var(--good);
   color: var(--sheet);
 }
 .ed-next b {
@@ -949,11 +919,10 @@
 
 /* The workspace slip: what the country sets. */
 .ed-slip {
-  border: 1.5px solid var(--ink);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
   background: var(--sheet);
-  box-shadow:
-    6px 6px 0 var(--paper-2),
-    6px 6px 0 1.5px var(--ink);
+  box-shadow: var(--card-shadow);
   padding: 16px 18px;
   margin-right: 8px;
 }
@@ -978,7 +947,7 @@
   overflow-wrap: anywhere;
 }
 .ed-slip dd mark {
-  background: var(--highlight);
+  background: var(--brand-yellow-soft);
   color: var(--ink);
   padding: 0 4px;
 }

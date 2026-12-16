@@ -8,8 +8,11 @@ import { retryDelay, retryQuery } from './api/retry'
 import { AuthGate } from './app/AuthGate'
 import { ApiProvider } from './app/context'
 import { createAppRouter } from './app/router'
+import { applyStoredTheme } from './lib/theme'
 import { pickAttribution, rememberAttribution } from './lib/attribution'
 import './styles.css'
+
+applyStoredTheme()
 
 // Before the router or sign-in rewrites the URL: the campaign the site passed on (SITE-15),
 // whatever app page it landed on. The sign-in page and the WorkOS round trip keep it too.

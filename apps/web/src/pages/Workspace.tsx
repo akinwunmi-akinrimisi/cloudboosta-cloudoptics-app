@@ -103,7 +103,7 @@ export function Kpi({ label, value, note }: { label: string; value: string; note
   return (
     <Card className="p-5">
       <p className="text-sm text-secondary">{label}</p>
-      <p className="mt-2 text-2xl font-semibold tabular-nums">{value}</p>
+      <p className="mt-2 text-2xl font-semibold tabular-nums [overflow-wrap:anywhere] lg:text-xl 2xl:text-2xl">{value}</p>
       <p className="mt-1 text-xs text-muted">{note}</p>
     </Card>
   )
@@ -192,7 +192,7 @@ export function Overview() {
       {connections.data && connections.data.length === 0 && (
         <Alert tone="info">
           No cloud account is connected yet.{' '}
-          <Link to="/onboarding" search={{ step: 1 }} className="font-medium text-accent underline">
+          <Link to="/onboarding" search={{ step: 1 }} className="font-medium text-link underline">
             Connect one
           </Link>{' '}
           to see your costs.
@@ -388,7 +388,7 @@ export function Connections() {
           <Link
           to="/onboarding"
           search={{ step: 1 }}
-          className="inline-flex h-9 items-center gap-2 rounded-sm bg-accent px-4 text-sm font-medium text-on-accent hover:bg-accent-hover"
+          className="inline-flex h-9 items-center gap-2 rounded-sm bg-btn px-4 text-sm font-medium text-on-btn hover:bg-btn-hover"
         >
             <Plus size={16} /> Connect an account
           </Link>
@@ -656,7 +656,7 @@ function ConnectionActions({
             Disconnect {accountLabel(c.provider, c.awsAccountId)}? Cloudoptics stops reading it and its open recommendations close.
             Past costs stay. To remove our access completely, also delete the{' '}
             <code className="font-mono text-xs">{c.stackName}</code> stack in{' '}
-            <a className="text-accent underline" href={STACKS_URL} target="_blank" rel="noreferrer">
+            <a className="text-link underline" href={STACKS_URL} target="_blank" rel="noreferrer">
               CloudFormation
             </a>
             . AWS keeps the S3 bucket with your bills, and Cloudoptics reuses it if you connect again.
@@ -867,7 +867,7 @@ function StackUpdate({ connection: c, tenantId }: { connection: Connection; tena
           target="_blank"
           rel="noreferrer"
           onClick={() => setOpened(true)}
-          className="inline-flex h-9 items-center justify-center gap-2 rounded-sm bg-accent px-4 text-sm font-medium text-on-accent hover:bg-accent-hover"
+          className="inline-flex h-9 items-center justify-center gap-2 rounded-sm bg-btn px-4 text-sm font-medium text-on-btn hover:bg-btn-hover"
         >
           Update Cloudoptics access <ExternalLink size={16} />
         </a>

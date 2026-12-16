@@ -111,7 +111,7 @@ export function StackStepsList({ steps, consoleUrl }: { steps: StackSteps[]; con
       <h3 className="font-medium">Remove Cloudoptics from your AWS accounts</h3>
       <p className="text-secondary">
         Cloudoptics can only read your accounts, so it cannot delete anything there. Sign in to each account, open{' '}
-        <a className="text-accent underline" href={consoleUrl} target="_blank" rel="noreferrer">
+        <a className="text-link underline" href={consoleUrl} target="_blank" rel="noreferrer">
           CloudFormation in us-east-1
         </a>{' '}
         and delete these stacks:

@@ -111,7 +111,7 @@ export function TokenSteps() {
         hint={
           <>
             Billing team,{' '}
-            <a className="text-accent underline" href={DO_TOKEN_PAGE} target="_blank" rel="noreferrer">
+            <a className="text-link underline" href={DO_TOKEN_PAGE} target="_blank" rel="noreferrer">
               Account → API
             </a>
           </>
@@ -288,7 +288,7 @@ export function ReplaceDigitalOceanToken({ tenantId, connectionId }: { tenantId:
     >
       <p className="text-sm text-secondary">
         Make a new token with the same scopes{' '}
-        <a className="text-accent underline" href={DO_TOKEN_PAGE} target="_blank" rel="noreferrer">
+        <a className="text-link underline" href={DO_TOKEN_PAGE} target="_blank" rel="noreferrer">
           in DigitalOcean
         </a>
         , paste it here, then delete the old one there.

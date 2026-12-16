@@ -224,7 +224,7 @@ export function Recommendations() {
           {words.awsOnly ? (
             <>
               Recommendations need resource access in your AWS accounts. The single Cloudoptics stack adds it; if{' '}
-              <Link to="/settings/connections" className="font-medium text-accent underline">
+              <Link to="/settings/connections" className="font-medium text-link underline">
                 Connections
               </Link>{' '}
               offers to move your account to it, do that first. The first results appear within a few minutes of the
@@ -233,7 +233,7 @@ export function Recommendations() {
           ) : (
             <>
               Recommendations follow the first resource scan, every 12 hours. An admin can choose Scan now on{' '}
-              <Link to="/settings/connections" className="font-medium text-accent underline">
+              <Link to="/settings/connections" className="font-medium text-link underline">
                 Connections
               </Link>{' '}
               to look straight away; the first results appear within a few minutes.
@@ -608,7 +608,7 @@ function ScheduleSteps({ schedule: s }: { schedule: ScheduleFix }) {
             href={s.quickCreateUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex h-9 items-center gap-1.5 rounded-sm bg-accent px-4 text-sm font-medium text-on-accent hover:bg-accent-hover"
+            className="inline-flex h-9 items-center gap-1.5 rounded-sm bg-btn px-4 text-sm font-medium text-on-btn hover:bg-btn-hover"
           >
             Create the scheduler stack <ExternalLink size={14} />
           </a>
@@ -617,7 +617,7 @@ function ScheduleSteps({ schedule: s }: { schedule: ScheduleFix }) {
           href={s.templateUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-1 text-sm font-medium text-accent hover:underline"
+          className="inline-flex items-center gap-1 text-sm font-medium text-link hover:underline"
         >
           Download the scheduler template <ExternalLink size={14} />
         </a>
@@ -1017,7 +1017,7 @@ export function RecommendationDetail({ recommendationId }: { recommendationId: s
                   href={r.fix.console.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex h-9 items-center gap-1.5 rounded-sm bg-accent px-4 text-sm font-medium text-on-accent hover:bg-accent-hover"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-sm bg-btn px-4 text-sm font-medium text-on-btn hover:bg-btn-hover"
                 >
                   Open in AWS console <ExternalLink size={14} />
                 </a>

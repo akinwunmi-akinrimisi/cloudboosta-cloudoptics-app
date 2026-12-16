@@ -144,7 +144,7 @@ function ByHand({
         <li>Download the template.</li>
         <li>
           <a
-            className="text-accent underline"
+            className="text-link underline"
             href="https://us-east-1.console.aws.amazon.com/cloudformation/home?region=us-east-1#/stacks/create"
             target="_blank"
             rel="noreferrer"
@@ -647,7 +647,7 @@ function ConnectExisting({
               </span>
             </p>
             <div className="mt-2 pl-8">
-              <a className="text-accent underline" href={s.stackConsoleUrl} target="_blank" rel="noreferrer">
+              <a className="text-link underline" href={s.stackConsoleUrl} target="_blank" rel="noreferrer">
                 Open the stack in AWS
               </a>
             </div>
@@ -994,7 +994,7 @@ export function Onboarding({
                   {busy ? 'Creating…' : 'Create workspace'}
                 </button>
                 {another && (
-                  <Link to="/overview" className="inline-flex min-h-11 items-center self-start text-accent underline">
+                  <Link to="/overview" className="inline-flex min-h-11 items-center self-start text-link underline">
                     Back to {me?.memberships.find((m) => m.tenantId === currentTenant)?.tenantName ?? 'your workspace'}
                   </Link>
                 )}
@@ -1004,7 +1004,7 @@ export function Onboarding({
             {api.mode !== 'demo' && (
               <p className="mt-8 flex flex-wrap items-center gap-x-2 text-secondary">
                 Not ready?
-                <a className="inline-flex min-h-11 items-center text-accent underline" href={DEMO_URL}>
+                <a className="inline-flex min-h-11 items-center text-link underline" href={DEMO_URL}>
                   Explore the sample workspace
                 </a>
               </p>

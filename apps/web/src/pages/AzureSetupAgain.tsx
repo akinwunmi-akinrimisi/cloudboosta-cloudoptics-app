@@ -9,7 +9,7 @@ import { connectionLabel } from '../lib/providers'
 import { CopyBlock } from './connect/AzureConnect'
 
 const LINK_BUTTON =
-  'inline-flex min-h-9 items-center justify-center gap-2 rounded-sm bg-accent px-4 py-1 text-sm font-medium text-on-accent hover:bg-accent-hover'
+  'inline-flex min-h-9 items-center justify-center gap-2 rounded-sm bg-btn px-4 py-1 text-sm font-medium text-on-btn hover:bg-btn-hover'
 
 /**
  * "Set up again" for an Azure connection, on its card: the consent link, the Cloud Shell

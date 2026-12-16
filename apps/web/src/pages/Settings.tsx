@@ -122,7 +122,7 @@ function WorkspaceIdentity({ tenant }: { tenant: Tenant }) {
         <h2 className="text-base font-semibold">Workspace name</h2>
         <p className="mt-1 text-sm text-secondary">
           Shown in the header and in every email and monthly report. Choose who gets the monthly report on the{' '}
-          <Link to="/reports" className="text-accent underline">
+          <Link to="/reports" className="text-link underline">
             Reports
           </Link>{' '}
           page.
