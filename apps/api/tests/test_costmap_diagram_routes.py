@@ -36,7 +36,7 @@ from test_costmap_group_routes import WEB_FIXTURES, stable
 from test_costmap_routes import as_role
 from test_ingestion import connected
 
-from cloudoptics.costmap import build, diagram, diagram_routes
+from cloudoptics.costmap import build, diagram, diagram_routes, graph
 from cloudoptics.costmap.model import INFRA_KINDS, MEMBER_KINDS
 from cloudoptics.platform.settings import get_settings
 
@@ -459,3 +459,105 @@ async def test_captures_written(client: AsyncClient, login, owner_sql, monkeypat
         )
         assert json.loads(path.read_text(encoding="utf-8"))
     assert set(kinds["nodeKinds"]) >= {n["kind"] for n in aws["nodes"]}
+
+
+def _shape(d: diagram.Drawing) -> tuple[Any, ...]:
+    """A drawing without edge evidence (it names the snapshot)."""
+    return (
+        d.boxes,
+        d.placed,
+        d.not_drawn,
+        tuple((e.src, e.dst, e.kind, e.provenance, e.confidence, e.via) for e in d.edges),
+    )
+
+
+@pytest.mark.parametrize("name", ["three_tier", "serverless", "messy"])
+async def test_diagram_reads_only_the_applications_neighbourhood(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, name: str
+) -> None:
+    """The route loads the members, what is one hop from them and their subnets and VPCs, not
+    the whole snapshot, and draws exactly what a draw over the whole snapshot draws."""
+    bills = {"three_tier": bill(three_tier_resources()), "messy": messy_bill(), "serverless": None}
+    w = await workspace(client, login, owner_sql, name, bills[name])
+    [(total,)] = owner_sql("SELECT count(*) FROM map_node WHERE snapshot_id = %s", str(w.snapshot))
+    acct = account(name)
+    g = graph.derive(acct.nodes, str(w.snapshot), acct.coverage)
+    everything = [*acct.nodes, *g.synthetic]
+    real = diagram.draw
+    seen: list[tuple[int, diagram.Drawing]] = []
+
+    def spy(nodes: Any, types: Any, edges: Any, ids: Any, *, snapshot_id: str = "") -> Any:
+        got = real(nodes, types, edges, ids, snapshot_id=snapshot_id)
+        full = real(everything, g.subnet_types, g.edges, ids, snapshot_id=snapshot_id)
+        assert _shape(got) == _shape(full)
+        seen.append((len(nodes), got))
+        return got
+
+    monkeypatch.setattr(diagram, "draw", spy)
+    groups = owner_sql(
+        "SELECT DISTINCT group_id FROM map_membership WHERE snapshot_id = %s", str(w.snapshot)
+    )
+    for (gid,) in groups:
+        await get_diagram(client, w, str(gid))
+    assert len(seen) == len(groups)
+    assert min(n for n, _ in seen) < int(total)
+
+
+async def test_dangling_edge_is_dropped(client: AsyncClient, login, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
+    owner_sql(
+        "INSERT INTO map_edge (tenant_id, snapshot_id, src, dst, kind, provenance, evidence, "
+        "confidence) VALUES (%s, %s, %s, %s, 'uses', 'inferred', 'test', 'medium'), "
+        "(%s, %s, %s, %s, 'uses', 'inferred', 'test', 'medium')",
+        w.tenant,
+        str(w.snapshot),
+        WEB1,
+        "ghost-node",
+        w.tenant,
+        str(w.snapshot),
+        "ghost-node",
+        WEB1,
+    )
+    d = await get_diagram(client, w, member_group(owner_sql, w, WEB1))
+    assert not [e for e in d["edges"] if "ghost-node" in (e["src"], e["dst"])]
+
+
+async def test_kinds_and_possible_uses_from_every_member(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """Past the drawing cap the list still knows every member's kind and every possible use."""
+    w = await workspace(client, login, owner_sql, "messy", messy_bill())
+    owner_sql(
+        "UPDATE map_membership SET confidence = 'low' WHERE (snapshot_id, group_id, node_id) IN "
+        "(SELECT snapshot_id, group_id, node_id FROM map_membership WHERE snapshot_id = %s "
+        "AND role = 'shared_use')",
+        str(w.snapshot),
+    )
+    groups = [
+        str(r[0])
+        for r in owner_sql(
+            "SELECT DISTINCT group_id FROM map_membership WHERE snapshot_id = %s ORDER BY 1",
+            str(w.snapshot),
+        )
+    ]
+    full = {gid: await get_diagram(client, w, gid) for gid in groups}
+    monkeypatch.setattr(diagram_routes, "MAX_MEMBERS", 1)
+    keys_differ = False
+    for gid in groups:
+        capped = await get_diagram(client, w, gid)
+        want = [(c["key"], c["detail"]) for c in full[gid]["couldntSee"] if c["key"] != "not_drawn"]
+        got = [(c["key"], c["detail"]) for c in capped["couldntSee"] if c["key"] != "not_drawn"]
+        assert got == want, gid
+        # A possible use is a shared use, so it sorts after the one member drawn.
+        past_cap = "possible_uses" in {c["key"] for c in capped["couldntSee"]}
+        keys_differ = keys_differ or (past_cap and not any(n["possible"] for n in capped["nodes"]))
+    assert keys_differ  # the test reaches a line only members past the cap give
+
+
+async def test_edges_capped(client: AsyncClient, login, owner_sql, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
+    gid = member_group(owner_sql, w, WEB1)
+    assert len((await get_diagram(client, w, gid))["edges"]) > 1
+    monkeypatch.setattr(diagram_routes, "MAX_EDGES", 1)
+    d = await get_diagram(client, w, gid)
+    assert len(d["edges"]) == 1 and d["truncated"] is True

@@ -19,6 +19,11 @@ row-level security as the second layer).
 - ``notTiedUsd`` is data transfer not tied to a resource (``region_unattributed``; ADR-023 A5).
   Credits, tax, support and other charges with no resource are in ``notTiedBreakdown``, by the
   costs route's categories (``cost_routes.NOT_TIED``). Neither is added to the total.
+- **Reads** only the application's neighbourhood: its members, what is one edge from them, the
+  subnets and VPCs those sit in, and the edges touching all of these. That is everything
+  ``diagram.draw`` looks at (target groups and their interfaces, route tables, Auto Scaling
+  groups, cluster instances); the drawing equals one over the whole snapshot (tested).
+  Kinds and possible uses for the list come from every member, not only those drawn.
 - Labels are names or short ids, never ARNs. ``icons`` follows ``costmap_aws_icons`` (Q6).
 
 Reads only: no AWS call, no write, no outside service (S38).
@@ -65,9 +70,25 @@ NODE_GROUPS = text(
     "JOIN map_group g ON g.id = m.group_id WHERE m.snapshot_id = :s AND m.node_id = ANY(:ids) "
     "AND g.status <> 'rejected' GROUP BY m.node_id"
 )
-SNAPSHOT_EDGES = text(
+GROUP_KINDS = text(
+    "SELECT n.kind, count(*) FILTER (WHERE m.confidence = 'low') AS low FROM map_membership m "
+    "JOIN map_node n ON n.snapshot_id = m.snapshot_id AND n.node_id = m.node_id "
+    "WHERE m.snapshot_id = :s AND m.group_id = :g GROUP BY n.kind ORDER BY n.kind"
+)
+EDGES_AROUND = text(
     "SELECT src, dst, kind, provenance, evidence, confidence FROM map_edge "
-    "WHERE snapshot_id = :s ORDER BY src, dst, kind"
+    "WHERE snapshot_id = :s AND (src = ANY(:ids) OR dst = ANY(:ids)) ORDER BY src, dst, kind"
+)
+NODES_BY_ID = text(
+    "SELECT node_id, kind, arn, native_id, account_id, region, az, vpc_id, subnet_id, name, "
+    "tags, cfn_stack, attrs, subnet_type FROM map_node WHERE snapshot_id = :s "
+    "AND node_id = ANY(:ids) ORDER BY node_id"
+)
+# Subnets and VPCs by AWS id (the nodes name them by id, not by node_id).
+PLACES = text(
+    "SELECT node_id, kind, arn, native_id, account_id, region, az, vpc_id, subnet_id, name, "
+    "tags, cfn_stack, attrs, subnet_type FROM map_node WHERE snapshot_id = :s "
+    "AND kind IN ('subnet', 'vpc') AND native_id = ANY(:natives) ORDER BY node_id"
 )
 DATA_TRANSFER_NOT_TIED = text(
     "SELECT coalesce(sum(cost_usd), 0) FROM map_cost WHERE snapshot_id = :s "
@@ -163,6 +184,41 @@ async def _cost_state(
     return ("pending" if newest is not None else "none"), None
 
 
+def _place_ids(rows: list[Any]) -> set[str]:
+    """The subnet and VPC ids the loaded nodes sit in (an ECS service's subnets included)."""
+    out: set[str] = set()
+    for r in rows:
+        out.update(x for x in (r.subnet_id, r.vpc_id) if x)
+        attrs = r.attrs if isinstance(r.attrs, dict) else {}
+        config = (attrs.get("networkConfiguration") or {}).get("awsvpcConfiguration") or {}
+        out.update(str(x) for x in config.get("subnets") or [])
+    return out
+
+
+async def _neighbourhood(
+    session: AsyncSession, snapshot_id: uuid.UUID, ids: list[str]
+) -> tuple[list[Any], list[Edge]]:
+    """The node rows and edges ``diagram.draw`` needs for these members (see the module
+    docstring)."""
+    near = set(ids)
+    for e in await session.execute(EDGES_AROUND, {"s": snapshot_id, "ids": ids}):
+        near.update((e.src, e.dst))
+    rows = list(await session.execute(NODES_BY_ID, {"s": snapshot_id, "ids": sorted(near)}))
+    natives = sorted(_place_ids(rows))
+    known = {r.node_id for r in rows}
+    rows += [
+        r
+        for r in await session.execute(PLACES, {"s": snapshot_id, "natives": natives})
+        if r.node_id not in known
+    ]
+    loaded = sorted({r.node_id for r in rows})
+    edges = [
+        Edge(e.src, e.dst, e.kind, e.provenance, e.evidence, e.confidence)
+        for e in await session.execute(EDGES_AROUND, {"s": snapshot_id, "ids": loaded})
+    ]
+    return rows, edges
+
+
 async def _shared(session: AsyncSession, snapshot_id: uuid.UUID, ids: list[str]) -> set[str]:
     rows = await session.execute(NODE_GROUPS, {"s": snapshot_id, "ids": ids})
     return {r.node_id for r in rows if int(r.n) > 1}
@@ -230,6 +286,8 @@ async def application_diagram(
     members: list[Any] = []
     drawing: diagram.Drawing | None = None
     beyond = 0
+    kinds: set[str] = set()
+    possible = 0
     if snapshot_id is not None:
         snap = (await session.execute(SNAPSHOT, {"s": snapshot_id})).one()
         out.snapshot_at = snap.finished_at
@@ -241,13 +299,12 @@ async def application_diagram(
             size = (await session.execute(GROUP_SIZE, {"s": snapshot_id, "g": group_id})).scalar()
             beyond = int(size or 0) - MAX_MEMBERS
             members = members[:MAX_MEMBERS]
-        rows = list(await session.execute(build.SELECT_NODES, {"s": snapshot_id}))
+        rows, edges = await _neighbourhood(session, snapshot_id, [m.node_id for m in members])
         nodes = [build._record(r) for r in rows]
         types = {r.node_id: r.subnet_type for r in rows if r.kind == "subnet"}
-        edges = [
-            Edge(e.src, e.dst, e.kind, e.provenance, e.evidence, e.confidence)
-            for e in await session.execute(SNAPSHOT_EDGES, {"s": snapshot_id})
-        ]
+        for k in await session.execute(GROUP_KINDS, {"s": snapshot_id, "g": group_id}):
+            kinds.add(k.kind)
+            possible += int(k.low)
         drawing = diagram.draw(
             nodes, types, edges, [m.node_id for m in members], snapshot_id=str(snapshot_id)
         )
@@ -314,9 +371,9 @@ async def application_diagram(
         facts = await couldnt_see.cost_facts(session, snapshot_id, connection_id, group_id)
     out.couldnt_see = couldnt_see.for_application(
         coverage,
-        kinds={m.kind for m in members},
+        kinds=kinds,
         subnets_unknown=any(b.kind == "subnet" and b.subnet_type is None for b in out.boxes),
-        possible_uses=sum(1 for m in members if m.confidence == "low"),
+        possible_uses=possible,
         not_drawn=(len(drawing.not_drawn) if drawing is not None else 0) + beyond,
         costs=facts,
     )
