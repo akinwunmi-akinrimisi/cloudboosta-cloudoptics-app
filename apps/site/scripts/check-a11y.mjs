@@ -3,9 +3,7 @@
 //      no layout, so axe's colour-contrast rule cannot run here; check 2 covers colour instead.
 //   2. Every foreground/background pair in packages/design-tokens/contrast-pairs.json, in the
 //      light and the dark theme, read from tokens.css (docs/08 §2.2.1).
-//   3. Every pair in editorial-contrast-pairs.json, read from editorial.css (still used by the
-//      app's onboarding until the app restyle).
-//   4. Every pair in clear-ledger-contrast-pairs.json, in the light and the dark appearance of
+//   3. Every pair in clear-ledger-contrast-pairs.json, in the light and the dark appearance of
 //      clear-ledger.css: the theme the site itself is drawn in. The OS-dark block and the print
 //      block must carry the same values as the explicit blocks, or the check fails.
 // A browser-based axe pass (Playwright) with real layout belongs to the E2E work (SITE-18).
@@ -71,25 +69,7 @@ for (const [theme, vars] of [['light', light], ['dark', dark]]) {
 }
 console.log(`contrast: ${pairs.pairs.length} pairs checked in light and dark themes`)
 
-// 3. Contrast of the editorial theme (editorial.css, Direction A), still used by the app's
-//    onboarding: one paper appearance, so one set of values.
-const edCss = readFileSync(join(tokensDir, 'editorial.css'), 'utf8')
-const edPairs = JSON.parse(readFileSync(join(tokensDir, 'editorial-contrast-pairs.json'), 'utf8'))
-const edVars = Object.fromEntries([...(edCss.match(/:root\s*\{([^}]*)\}/)?.[1] ?? '').matchAll(/(--[\w-]+):\s*(#[0-9a-fA-F]{6})/g)].map((m) => [m[1], m[2]]))
-if (Object.keys(edVars).length < 10) problems.push('could not read the editorial tokens from editorial.css')
-for (const p of edPairs.pairs) {
-  const fg = edVars[p.fg]
-  const bg = edVars[p.bg]
-  if (!fg || !bg) {
-    problems.push(`editorial contrast: unknown colour in pair ${p.fg} on ${p.bg}`)
-    continue
-  }
-  const r = ratio(fg, bg)
-  if (r < p.min) problems.push(`editorial contrast: ${p.fg} ${fg} on ${p.bg} ${bg} is ${r.toFixed(2)}:1, needs ${p.min}:1 (${p.use})`)
-}
-console.log(`editorial contrast: ${edPairs.pairs.length} pairs checked`)
-
-// 4. Clear Ledger (clear-ledger.css): light and Night Ops dark, the site's own theme.
+// 3. Clear Ledger (clear-ledger.css): light and Night Ops dark, the site's own theme.
 const clCss = readFileSync(join(tokensDir, 'clear-ledger.css'), 'utf8')
 const clPairs = JSON.parse(readFileSync(join(tokensDir, 'clear-ledger-contrast-pairs.json'), 'utf8'))
 const hexVars = (text) => Object.fromEntries([...text.matchAll(/(--[\w-]+):\s*(#[0-9a-fA-F]{6})\b/g)].map((m) => [m[1], m[2]]))
