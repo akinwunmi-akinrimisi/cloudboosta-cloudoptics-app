@@ -209,6 +209,8 @@ class _Facts:
     apps: dict[tuple[str, str], MapNodeRecord] = field(default_factory=dict)
     stacks: dict[tuple[str, str | None, str], MapNodeRecord] = field(default_factory=dict)
     stack_ids: dict[tuple[str, str | None, str], MapNodeRecord] = field(default_factory=dict)
+    _seeds: dict[str, dict[str, tuple[str, Match]]] = field(default_factory=dict)
+    _index: dict[str, list[str]] | None = None
 
     def __post_init__(self) -> None:
         self.by_id = {n.node_id: n for n in self.nodes}
@@ -220,6 +222,37 @@ class _Facts:
             elif n.kind == "cfn_stack" and n.name:
                 self.stacks.setdefault((n.account_id, n.region, n.name), n)
                 self.stack_ids.setdefault((n.account_id, n.region, n.native_id), n)
+
+    def seeds(self, node_id: str) -> dict[str, tuple[str, Match]]:
+        """The node's signal 1-3 seeds (signal -> (seed key, match)), computed once."""
+        found = self._seeds.get(node_id)
+        if found is None:
+            node = self.by_id[node_id]
+            found = {}
+            for signal in ("awsApplication", "stack", "tag"):
+                seed = _signal_seed(self, node, signal)
+                if seed is not None:
+                    found[signal] = seed
+            self._seeds[node_id] = found
+        return found
+
+    def index(self, member_ids: Sequence[str]) -> dict[str, list[str]]:
+        """seed key -> member nodes carrying it, for looking rules up instead of scanning."""
+        if self._index is None:
+            self._index = {}
+            for i in member_ids:
+                for key, _ in self.seeds(i).values():
+                    self._index.setdefault(key, []).append(i)
+        return self._index
+
+    def app_keys(self, value: str) -> list[str]:
+        """Seed keys of the applications whose ARN or applicationTag value is ``value``."""
+        keys = {
+            f"awsApplication:{app.arn}"
+            for (_, v), app in self.apps.items()
+            if v == value and app.arn
+        }
+        return sorted(keys)
 
     def app(self, node: MapNodeRecord) -> MapNodeRecord | None:
         value = node.tags.get(APP_TAG)
@@ -452,6 +485,7 @@ class _Assigner:
         self._subnet_index: dict[tuple[str, str | None, str], MapNodeRecord] | None = None
         self._eni_owner: dict[str, str] | None = None
         self._before_network: dict[str, str] = {}
+        self._structural_adjacent: dict[str, set[str]] | None = None
         self.included: set[str] = set()  # nodes a customer added by hand: never moved
         self._subnet_groups: dict[tuple[str, str, str | None, str], list[str]] | None = None
 
@@ -477,9 +511,8 @@ class _Assigner:
         """Member nodes no live signal 1-3 seed would claim: signal 4 works over these."""
         domain = set()
         for i in self.member_ids:
-            node = self.facts.by_id[i]
-            seeds = [_signal_seed(self.facts, node, s) for s in ("awsApplication", "stack", "tag")]
-            if not any(s is not None and not self._rejected(s[0]) for s in seeds):
+            seeds = self.facts.seeds(i).values()
+            if not any(not self._rejected(key) for key, _ in seeds):
                 domain.add(i)
         return domain
 
@@ -500,18 +533,18 @@ class _Assigner:
             if found:
                 reason = _component_reason(_component_seed(f, found))
                 yield from ((i, reason) for i in sorted(found))
-        for i in self.member_ids:
-            node = f.by_id[i]
-            if m.aws_application:
-                app = f.app(node)
-                if app is not None and m.aws_application in (
-                    app.arn,
-                    (app.attrs.get("applicationTag") or {}).get(APP_TAG),
-                ):
-                    yield i, f"myApplications {app.name or app.native_id}"
-            if m.stack and f.stack(node) == m.stack:
+        index = f.index(self.member_ids)
+        if m.aws_application:
+            for key in f.app_keys(m.aws_application):
+                for i in index.get(key, []):
+                    app = f.app(f.by_id[i])
+                    if app is not None:
+                        yield i, f"myApplications {app.name or app.native_id}"
+        if m.stack:
+            for i in index.get(seed_key("stack", Match(stack=m.stack)), []):
                 yield i, f"stack {m.stack.root_stack_name}"
-            if m.tag and f.tag(node) == m.tag:
+        if m.tag:
+            for i in index.get(seed_key("tag", Match(tag=m.tag)), []):
                 yield i, _tag_reason(m.tag)
 
     def apply_groups(self, groups: list[GroupState], confirmed: bool) -> None:
@@ -546,7 +579,7 @@ class _Assigner:
         for i in self.member_ids:
             if i in self.owner:
                 continue
-            found = _signal_seed(f, f.by_id[i], signal)
+            found = f.seeds(i).get(signal)
             if found is None:
                 continue
             key, match = found
@@ -624,14 +657,18 @@ class _Assigner:
         """Claimed groups a structural edge links ``found`` to, each with the nearest claimed
         node (the smallest id): interfaces stand for the instance they are attached to."""
         f = self.facts
+        if self._structural_adjacent is None:
+            self._structural_adjacent = {}
+            for e in f.graph.edges:
+                if _structural(f, e):
+                    a, b = self._through_eni(e.src), self._through_eni(e.dst)
+                    self._structural_adjacent.setdefault(a, set()).add(b)
+                    self._structural_adjacent.setdefault(b, set()).add(a)
+        prior = self._before_network
         out: dict[str, MapNodeRecord] = {}
-        for e in f.graph.edges:
-            if not _structural(f, e):
-                continue
-            a, b = self._through_eni(e.src), self._through_eni(e.dst)
-            for inside, outside in ((a, b), (b, a)):
-                prior = self._before_network
-                if inside in found and outside in prior and outside not in found:
+        for inside in found:
+            for outside in self._structural_adjacent.get(inside, ()):
+                if outside in prior and outside not in found:
                     key = prior[outside]
                     held = out.get(key)
                     if held is None or outside < held.node_id:

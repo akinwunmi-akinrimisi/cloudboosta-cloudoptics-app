@@ -483,14 +483,31 @@ async def test_queue_mode_defers_the_build(
     assert owner_sql("SELECT graph_version FROM map_snapshot WHERE id = %s", str(snap)) == [(None,)]
 
 
-def clones(count: int) -> list[MapNodeRecord]:
-    """``count`` copies of the messy account, each under its own account id."""
+def clones(count: int, tagged: bool = False) -> list[MapNodeRecord]:
+    """``count`` copies of the messy account, each under its own account id; ``tagged`` gives
+    copy i's instances the tag app=app-<i>."""
     source = json.dumps([n.__dict__ for n in account("messy").nodes])
     out: list[MapNodeRecord] = []
     for i in range(count):
-        copy = source.replace(ACCOUNT, f"{900000000000 + i:012d}")
-        out += [MapNodeRecord(**n) for n in json.loads(copy)]
+        copy = [
+            MapNodeRecord(**n)
+            for n in json.loads(source.replace(ACCOUNT, f"{900000000000 + i:012d}"))
+        ]
+        if tagged:
+            copy = [
+                replace(n, tags={**n.tags, "app": f"app-{i}"}) if n.kind == "ec2_instance" else n
+                for n in copy
+            ]
+        out += copy
     return out
+
+
+async def regroup_timed(tenant: uuid.UUID, snap: uuid.UUID) -> float:
+    started = time.perf_counter()
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant)
+        assert await build.regroup(session, tenant, snap)
+    return time.perf_counter() - started
 
 
 async def test_regroup_5000_nodes_under_budget(client: AsyncClient, login, owner_sql) -> None:
@@ -500,11 +517,7 @@ async def test_regroup_5000_nodes_under_budget(client: AsyncClient, login, owner
     assert len(nodes) >= 5000
     snap = await stored(tenant, connection, "messy", nodes)
     assert await build.derive_snapshot(tenant, snap) == "built"
-    started = time.perf_counter()
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=tenant)
-        assert await build.regroup(session, tenant, snap)
-    elapsed = time.perf_counter() - started
+    elapsed = await regroup_timed(tenant, snap)
     assert elapsed < 5, elapsed
     count = owner_sql("SELECT count(*) FROM map_membership WHERE snapshot_id = %s", str(snap))
     one = account("messy")
@@ -512,3 +525,34 @@ async def test_regroup_5000_nodes_under_budget(client: AsyncClient, login, owner
     assert len(groups(owner_sql, connection)) == 67 * len(
         run(list(one.nodes), one.coverage).suggestions
     )
+
+
+async def test_regroup_5000_nodes_and_400_confirmed_groups_under_budget(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """S23 with a workspace that has confirmed 400 tag applications (review finding 9): each
+    rule is looked up, never matched by scanning every node."""
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    snap = await stored(tenant, connection, "messy", clones(67, tagged=True))
+    for i in range(400):
+        rules = {"schema": 1, "match": {"tag": {"app_key": "app", "app": f"app-{i}"}}}
+        owner_sql(
+            "INSERT INTO map_group (id, tenant_id, connection_id, seed_key, name, signal, rules, "
+            "status, confirmed_at) VALUES (gen_random_uuid(), %s, %s, %s, %s, 'tag', %s, "
+            "'confirmed', now())",
+            str(tenant),
+            str(connection),
+            f"tag:app=app-{i}",
+            f"app-{i}",
+            json.dumps(rules),
+        )
+    assert await build.derive_snapshot(tenant, snap) == "built"
+    elapsed = await regroup_timed(tenant, snap)
+    assert elapsed < 5, elapsed
+    per_group = owner_sql(
+        "SELECT g.seed_key, count(*) FROM map_membership m JOIN map_group g ON g.id = m.group_id "
+        "WHERE m.snapshot_id = %s AND g.signal = 'tag' GROUP BY 1",
+        str(snap),
+    )
+    assert len(per_group) == 67  # one per tagged copy; the other 333 match nothing
+    assert len({c for _, c in per_group}) == 1
