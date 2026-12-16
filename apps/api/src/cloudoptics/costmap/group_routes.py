@@ -50,6 +50,7 @@ from cloudoptics.audit import log as audit
 from cloudoptics.costmap import build
 from cloudoptics.costmap.graph import GRAPH_VERSION
 from cloudoptics.costmap.grouping import DEFAULT_SETTINGS
+from cloudoptics.costmap.jobs import regroup_after_commit
 from cloudoptics.costmap.model import INFRA_KINDS, MEMBER_KINDS
 from cloudoptics.costmap.routes import FIXED_LINES, CouldntSee
 from cloudoptics.costmap.rules import MAX_NODES, GroupRules, NodeId, TagKeyText, merge
@@ -289,6 +290,14 @@ class MapSettings(_Body):
         if len(set(value)) != len(value):
             raise ValueError("Each tag key once")
         return value
+
+
+class SettingsSaved(ApiModel):
+    """The saved settings, and how many connections are being regrouped with them."""
+
+    app_tag_keys: list[str]
+    env_tag_keys: list[str]
+    regrouping: int
 
 
 # --- answers ------------------------------------------------------------------------------
@@ -1021,12 +1030,13 @@ async def map_settings(access: ViewerAccess, session: Session) -> MapSettings:
     return MapSettings(app_tag_keys=list(row.app_tag_keys), env_tag_keys=list(row.env_tag_keys))
 
 
-@router.put("/map/settings", response_model=MapSettings)
+@router.put("/map/settings", response_model=SettingsSaved)
 async def put_map_settings(
     body: MapSettings, request: Request, access: AdminAccess, session: Session
-) -> MapSettings:
-    """The ordered tag keys grouping reads. Every mapped connection is regrouped at once, in this
-    transaction, so the list shows the new groups when this answers."""
+) -> SettingsSaved:
+    """The ordered tag keys grouping reads. Each mapped connection is regrouped by a job once
+    this commits (a connection whose newest snapshot is still being built regroups with the
+    new keys when its build ends), so the answer says how many are updating."""
     t = access.tenant_id
     before = await map_settings(access, session)
     await session.execute(
@@ -1034,14 +1044,8 @@ async def put_map_settings(
         {"t": t, "a": body.app_tag_keys, "e": body.env_tag_keys, "u": access.user.id},
     )
     connections = [r.id for r in (await session.execute(MAPPED, {"t": t})).all()]
-    newest = (await session.execute(NEWEST, {"t": t, "c": connections})).all()
-    regrouped = 0
-    for snap in sorted(newest, key=lambda r: str(r.connection_id)):
-        await build.lock_connection(session, snap.connection_id)
-        if snap.graph_version is None:
-            continue  # its build regroups with the new keys
-        await session.execute(build.LOCK_SNAPSHOT, {"s": snap.id})
-        regrouped += int(await build.regroup(session, t, snap.id))
+    for connection_id in connections:
+        regroup_after_commit(session, t, connection_id)
     await audit.record(
         session,
         tenant_id=t,
@@ -1050,9 +1054,13 @@ async def put_map_settings(
         target_type="tenant",
         target_id=str(t),
         before=before.model_dump(by_alias=True),
-        after={**body.model_dump(by_alias=True), "regrouped": regrouped},
+        after={**body.model_dump(by_alias=True), "regrouping": len(connections)},
     )
-    return body
+    return SettingsSaved(
+        app_tag_keys=body.app_tag_keys,
+        env_tag_keys=body.env_tag_keys,
+        regrouping=len(connections),
+    )
 
 
 ENUMS = ("live", "downtime", "sensitivity", "busiest")

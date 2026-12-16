@@ -13,6 +13,7 @@ import type {
   MapCoverage,
   MapRefresh,
   MapSettings,
+  MapSettingsSaved,
   MapUpdate,
 } from './costmap'
 
@@ -1453,8 +1454,8 @@ export interface Api {
   /** Member and up, confirmed groups only: the four questions. */
   saveAnswers(tenantId: string, groupId: string, body: AnswersInput): Promise<GroupAnswers>
   mapSettings(tenantId: string): Promise<MapSettings>
-  /** Admin: the tag keys grouping reads; regroups at once. */
-  saveMapSettings(tenantId: string, body: MapSettings): Promise<MapSettings>
+  /** Admin: the tag keys grouping reads; each mapped connection is then regrouped by a job. */
+  saveMapSettings(tenantId: string, body: MapSettings): Promise<MapSettingsSaved>
   createConnection(tenantId: string, body: ConnectionCreate): Promise<ConnectionSetup>
   /** `enableMap: true` makes the link also set EnableApplicationMap; leave it out for the default (off). */
   createIntent(tenantId: string, options?: { enableMap: true }): Promise<IntentSetup>

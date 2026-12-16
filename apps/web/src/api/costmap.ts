@@ -218,4 +218,9 @@ export interface MapSettings {
   envTagKeys: string[]
 }
 
+/** The saved settings; `regrouping` connections are being regrouped with them (a job each). */
+export interface MapSettingsSaved extends MapSettings {
+  regrouping: number
+}
+
 export type GroupAction = 'confirm' | 'reject' | 'restore'

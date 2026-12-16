@@ -11,6 +11,7 @@ import type {
   MapCoverage,
   MapRefresh,
   MapSettings,
+  MapSettingsSaved,
   MapUpdate,
 } from './costmap'
 import {
@@ -1590,12 +1591,16 @@ export class DemoApi implements Api {
     return structuredClone(this.state.mapSettings?.[tenantId] ?? DEMO_MAP_SETTINGS)
   }
 
-  async saveMapSettings(tenantId: string, body: MapSettings): Promise<MapSettings> {
+  async saveMapSettings(tenantId: string, body: MapSettings): Promise<MapSettingsSaved> {
     await this.tick()
     this.tenant(tenantId)
     ;(this.state.mapSettings ??= {})[tenantId] = structuredClone(body)
     this.save()
-    return structuredClone(body)
+    // The demo's groups are fixed sample data: nothing to regroup in the browser.
+    const regrouping = (this.state.connections[tenantId] ?? []).filter(
+      (c) => c.mapAccess === 'on' || c.mapAccess === 'lost',
+    ).length
+    return { ...structuredClone(body), regrouping }
   }
 
   async createConnection(tenantId: string, body: ConnectionCreate): Promise<ConnectionSetup> {

@@ -27,6 +27,7 @@ from test_costmap_routes import as_role
 from test_ingestion import connected
 
 from cloudoptics.costmap import build
+from cloudoptics.costmap import jobs as costmap_jobs
 from cloudoptics.costmap.gate import GateRow, exit_gate
 from cloudoptics.costmap.model import MapNodeRecord, node_id
 from cloudoptics.platform.db import get_sessionmaker, scope
@@ -729,9 +730,10 @@ async def test_settings_admin_only_and_regroups(client: AsyncClient, login, owne
     assert "orders (prod)" in before
     r = await client.put(path, headers=w.headers, json=body)
     assert r.status_code == 200, r.text
-    assert r.json() == body
+    assert r.json() == {**body, "regrouping": 1}
+    await costmap_jobs.settle()  # inline jobs: the regroup runs once the change has committed
     after = {g["name"] for g in (await listing(client, w))["groups"]}
-    assert "orders (prod)" not in after  # regrouped with the new keys at once
+    assert "orders (prod)" not in after
     for bad in (
         {"appTagKeys": [], "envTagKeys": []},
         {"appTagKeys": ["a" * 129], "envTagKeys": []},
@@ -739,6 +741,36 @@ async def test_settings_admin_only_and_regroups(client: AsyncClient, login, owne
         {"appTagKeys": ["app", "app"], "envTagKeys": []},
     ):
         assert (await client.put(path, headers=w.headers, json=bad)).status_code == 422
+
+
+async def test_settings_queue_one_regroup_per_connection(
+    client: AsyncClient, login, owner_sql, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review finding 8: the settings change queues a regroup of each mapped connection (on the
+    costmap queue, sharing the connection's run lock) instead of regrouping them all inline."""
+    from cloudoptics.platform.jobs import get_job_app
+    from cloudoptics.platform.settings import get_settings
+
+    w = await built(client, login, owner_sql, "serverless")
+    monkeypatch.setattr(get_settings(), "jobs_mode", "queue")
+    [name] = [n for n in get_job_app().tasks if n.endswith(costmap_jobs.REGROUP_TASK)]
+    monkeypatch.setattr(costmap_jobs, "REGROUP_TASK", name)
+    body = {"appTagKeys": ["team"], "envTagKeys": []}
+    r = await client.put(f"{w.base}/settings", headers=w.headers, json=body)
+    assert r.json() == {**body, "regrouping": 1}
+    await costmap_jobs.settle()
+    rows = owner_sql(
+        "SELECT queue_name, queueing_lock, lock FROM procrastinate_jobs "
+        "WHERE task_name = %s AND args->>'connection_id' = %s",
+        name,
+        w.connection,
+    )
+    assert rows == [("costmap", f"costmap-regroup:{w.connection}", f"costmap:{w.connection}")]
+    owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'connection_id' = %s", w.connection)
+    assert "orders (prod)" in {g["name"] for g in (await listing(client, w))["groups"]}
+    # The job itself (what the worker runs).
+    assert await build.regroup_connection(uuid.UUID(w.tenant), uuid.UUID(w.connection))
+    assert "orders (prod)" not in {g["name"] for g in (await listing(client, w))["groups"]}
 
 
 async def test_cross_tenant_group_is_404(client: AsyncClient, login, owner_sql) -> None:

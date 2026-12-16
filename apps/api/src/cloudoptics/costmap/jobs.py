@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 import procrastinate
@@ -29,6 +30,7 @@ log = logging.getLogger(__name__)
 blueprint = procrastinate.Blueprint()
 
 DISCOVER_TASK = "costmap:costmap.discover"
+REGROUP_TASK = "costmap:costmap.regroup"
 QUEUE = "costmap"
 MAPPED_CONNECTIONS = text(
     "SELECT tenant_id, id FROM cloud_connection WHERE provider = 'aws' "
@@ -77,8 +79,38 @@ async def start_discover(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
     return "queued"
 
 
-# Inline discoveries started after a commit, kept so they are not garbage-collected mid-run
-# and so tests can wait for them (``settle``).
+async def defer_regroup(app: procrastinate.App, tenant_id: str, connection_id: str) -> None:
+    """Queue one regroup per connection (queued twice: once). It shares the discovery's run
+    lock, as builds do, so it never runs while the same connection is discovered."""
+    await defer_once(
+        app,
+        REGROUP_TASK,
+        f"costmap-regroup:{connection_id}",
+        run_lock=f"costmap:{connection_id}",
+        tenant_id=tenant_id,
+        connection_id=connection_id,
+    )
+
+
+async def start_regroup(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
+    """Regroup now (inline jobs) or queue it (``queued``). Call it after the commit that
+    changed what grouping reads (the map settings): the regroup reads it in its own
+    transaction."""
+    if get_settings().jobs_mode == "inline":
+        return "regrouped" if await builds.regroup_connection(tenant_id, connection_id) else "none"
+    from cloudoptics.platform.jobs import get_job_app
+
+    await defer_regroup(get_job_app(), str(tenant_id), str(connection_id))
+    return "queued"
+
+
+@blueprint.task(name="costmap.regroup", queue=QUEUE, retry=1)
+async def regroup(tenant_id: str, connection_id: str) -> bool:
+    return await builds.regroup_connection(uuid.UUID(tenant_id), uuid.UUID(connection_id))
+
+
+# Inline runs started after a commit, kept so they are not garbage-collected mid-run and so
+# tests can wait for them (``settle``).
 _after_commit: set[asyncio.Task[Any]] = set()
 
 
@@ -89,6 +121,13 @@ async def _start_logged(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> None:
         log.warning("costmap discovery of %s not started (%s)", connection_id, type(exc).__name__)
 
 
+async def _regroup_logged(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> None:
+    try:
+        await start_regroup(tenant_id, connection_id)
+    except Exception as exc:  # nobody awaits this task: say what failed, ids only (S13)
+        log.warning("costmap regroup of %s not started (%s)", connection_id, type(exc).__name__)
+
+
 def discover_after_commit(
     session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID
 ) -> None:
@@ -97,6 +136,17 @@ def discover_after_commit(
     Request transactions commit after the route returns (and after FastAPI's background
     tasks), so the run is an asyncio task started by SQLAlchemy's ``after_commit`` event.
     """
+    _after_commit_run(session, lambda: _start_logged(tenant_id, connection_id))
+
+
+def regroup_after_commit(
+    session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID
+) -> None:
+    """``start_regroup`` once ``session``'s transaction commits; nothing if it rolls back."""
+    _after_commit_run(session, lambda: _regroup_logged(tenant_id, connection_id))
+
+
+def _after_commit_run(session: AsyncSession, run: Callable[[], Coroutine[Any, Any, None]]) -> None:
 
     root = session.sync_session.get_transaction()  # the outermost transaction
     started = False
@@ -108,7 +158,7 @@ def discover_after_commit(
         if started or (root is not None and root.is_active):
             return
         started = True
-        task = asyncio.get_running_loop().create_task(_start_logged(tenant_id, connection_id))
+        task = asyncio.get_running_loop().create_task(run())
         _after_commit.add(task)
         task.add_done_callback(_after_commit.discard)
 

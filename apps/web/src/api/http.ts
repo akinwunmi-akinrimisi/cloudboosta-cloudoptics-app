@@ -12,6 +12,7 @@ import type {
   MapCoverage,
   MapRefresh,
   MapSettings,
+  MapSettingsSaved,
   MapUpdate,
 } from './costmap'
 import type {
@@ -406,7 +407,7 @@ export class HttpApi implements Api {
     return this.request('GET', `/v1/tenants/${tenantId}/map/settings`)
   }
 
-  saveMapSettings(tenantId: string, body: MapSettings): Promise<MapSettings> {
+  saveMapSettings(tenantId: string, body: MapSettings): Promise<MapSettingsSaved> {
     return this.request('PUT', `/v1/tenants/${tenantId}/map/settings`, body)
   }
 
