@@ -73,7 +73,7 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
     """One row in every table that belongs to a connection."""
     tag = hashlib.sha256(conn.encode()).digest()
     batch, resource, rec = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-    snapshot = uuid.uuid4()
+    snapshot, group = uuid.uuid4(), uuid.uuid4()
     rows = [
         (
             "INSERT INTO cloud_account (id, tenant_id, connection_id, provider_account_id, "
@@ -222,6 +222,35 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
             account,
         ),
         (
+            # ADR-023 stage 2 (0054): an edge of the snapshot, an application group of the
+            # connection, the node's membership in it, and the group's four answers.
+            "INSERT INTO map_edge (tenant_id, snapshot_id, src, dst, kind, provenance, evidence) "
+            "VALUES (%s, %s, 'ec2:vol-1', 'ec2:i-1', 'attached', 'config', "
+            "'ec2:DescribeVolumes#Volumes[0].Attachments[0].InstanceId')",
+            tenant,
+            snapshot,
+        ),
+        (
+            "INSERT INTO map_group (id, tenant_id, connection_id, seed_key, name, signal, rules, "
+            "status, confirmed_at, confirmed_without_edit) VALUES (%s, %s, %s, 'stack:shop', "
+            "'shop', 'stack', '{}', 'confirmed', now(), true)",
+            group,
+            tenant,
+            conn,
+        ),
+        (
+            "INSERT INTO map_membership (tenant_id, snapshot_id, group_id, node_id, role, reason) "
+            "VALUES (%s, %s, %s, 'ec2:i-1', 'member', 'stack shop')",
+            tenant,
+            snapshot,
+            group,
+        ),
+        (
+            "INSERT INTO map_group_answer (group_id, tenant_id, live) VALUES (%s, %s, 'live')",
+            group,
+            tenant,
+        ),
+        (
             "INSERT INTO connection_intent (id, tenant_id, external_id_enc, connection_id) "
             "VALUES (%s, %s, '\\x00', %s)",
             uuid.uuid4(),
@@ -296,6 +325,8 @@ def seed_workspace(owner_sql: Sql, tenant: str) -> None:
             tenant,
         ),
         ("INSERT INTO alert_setting (tenant_id) VALUES (%s)", tenant),
+        # The workspace's tag keys for application grouping (0054): kept with the workspace.
+        ("INSERT INTO map_setting (tenant_id) VALUES (%s)", tenant),
         ("INSERT INTO rule_setting (tenant_id) VALUES (%s)", tenant),
         ("INSERT INTO report_setting (tenant_id) VALUES (%s)", tenant),
         (
