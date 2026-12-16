@@ -503,6 +503,14 @@ async def _split_state(session: AsyncSession, connection_id: uuid.UUID) -> split
     return await split_data.status(session, connection_id)
 
 
+def without_bills(newest: Any, costed: Any) -> bool:
+    """The newest good snapshot was costed and there were no bills for it (NEWEST_GOOD row,
+    COSTED row)."""
+    if newest is not None and newest.costed_at is None and newest.cost_version is not None:
+        return costed is None or newest.id != costed.id
+    return False
+
+
 async def _connection_costs(
     session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID, newest: Any
 ) -> ConnectionCosts:
@@ -513,10 +521,7 @@ async def _connection_costs(
         networking_since=split.networking_since,
     )
     row = await _costed(session, connection_id)
-    if newest is not None and newest.costed_at is None and newest.cost_version is not None:
-        no_bills = row is None or newest.id != row.id
-    else:
-        no_bills = False
+    no_bills = without_bills(newest, row)
     if row is None:
         state: Literal["ready", "pending", "no_bills", "none"] = (
             "no_bills" if no_bills else ("pending" if newest is not None else "none")

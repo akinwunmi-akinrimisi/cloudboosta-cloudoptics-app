@@ -182,6 +182,10 @@ class Settings(BaseSettings):
     # test T11 proves template 2.2.0's export switch on a real account; when off, the guided
     # steps and the on-demand export check are hidden. Env CLOUDOPTICS_COSTMAP_SPLIT_OFFER.
     costmap_split_offer: bool = False
+    # The application diagram's AWS Architecture Icons (ADR-023 section 7, Q6). On during the
+    # beta (founder S4-F3, 16 Dec 2026); false swaps every AWS icon for a neutral glyph on screen
+    # and in every export, if counsel says no. Env CLOUDOPTICS_COSTMAP_AWS_ICONS.
+    costmap_aws_icons: bool = True
 
     # Email through Postmark (docs/11a). Without a server token, emails are logged and not
     # sent. The sender's address or domain must be verified in Postmark.

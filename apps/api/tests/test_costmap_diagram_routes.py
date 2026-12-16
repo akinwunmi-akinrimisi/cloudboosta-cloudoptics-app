@@ -1,0 +1,351 @@
+"""The application diagram route (cost map stage 4 Task 4; ADR-023 sections 7, 9 and 11).
+
+Real database with row-level security, as in ``test_costmap_cost_routes``: a fixture account
+stored, built and costed from a ``tools/cur-fixture`` bill, read through the HTTP route. The
+last test writes the captures the web types and icon map are checked against.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import date, timedelta
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from costmap_accounts import account
+from costmap_bills import bill, three_tier_resources
+from httpx import AsyncClient
+from test_connect_invites import admin_email, gcp, link_token, opened, outbox, send  # noqa: F401
+from test_costmap_build import stored
+from test_costmap_cost_routes import (
+    NAT,
+    WEB1,
+    W,
+    app_costs,
+    listing,
+    member_group,
+    users,
+    with_batch,
+    without_node_ids,
+    workspace,
+)
+from test_costmap_costs import manual_rate, messy_bill
+from test_costmap_group_routes import WEB_FIXTURES, stable
+from test_costmap_routes import as_role
+from test_ingestion import connected
+
+from cloudoptics.costmap import build, diagram, diagram_routes
+from cloudoptics.costmap.model import INFRA_KINDS, MEMBER_KINDS
+from cloudoptics.platform.settings import get_settings
+
+MONEY = ("totalUsd", "notDrawnUsd", "notTiedUsd")
+NODE_MONEY = ("nodeCostUsd", "allocatedUsd")
+
+
+async def get_diagram(client: AsyncClient, w: W, gid: str, headers: Any = None) -> Any:
+    r = await client.get(f"{w.base}/applications/{gid}/diagram", headers=headers or w.headers)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def drawn_sum(d: dict[str, Any]) -> Decimal:
+    return sum(
+        (Decimal(n["allocatedUsd"]) for n in d["nodes"] if n["allocatedUsd"] is not None),
+        Decimal(0),
+    )
+
+
+def node(d: dict[str, Any], node_id: str) -> dict[str, Any]:
+    [found] = [n for n in d["nodes"] if n["nodeId"] == node_id]
+    return found
+
+
+async def test_diagram_three_tier_boxes_nodes_edges(client: AsyncClient, login, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
+    d = await get_diagram(client, w, member_group(owner_sql, w, WEB1))
+    assert d["diagramVersion"] == "d1" and d["costState"] == "ready"
+    assert d["snapshotId"] == str(w.snapshot) and d["snapshotAt"]
+    kinds = {b["kind"] for b in d["boxes"]}
+    assert {"aws_cloud", "region", "vpc", "az", "subnet", "internet"} <= kinds
+    parents = {b["boxId"]: b["parent"] for b in d["boxes"]}
+    seen: set[str] = set()
+    for b in d["boxes"]:  # parents first
+        assert b["parent"] is None or b["parent"] in seen
+        seen.add(b["boxId"])
+    web = node(d, WEB1)
+    assert web["kind"] == "ec2_instance" and web["label"] == "shop-web-1"
+    assert parents[web["boxId"]].startswith("az:")
+    assert web["role"] == "member" and web["shortId"] == "i-0a3tweb00000000001"
+    alb = next(n for n in d["nodes"] if n["kind"] == "alb")
+    assert alb["spansAzs"] == 2
+    e = next(e for e in d["edges"] if e["src"] == alb["nodeId"] and e["dst"] == WEB1)
+    assert (e["kind"], e["via"], e["provenance"]) == ("targets", ["target_group"], "config")
+    assert any(e["src"] == "internet" for e in d["edges"])
+    assert d["truncated"] is False
+
+
+async def test_diagram_costs_match_application_costs(client: AsyncClient, login, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    w, shop, batch = await with_batch(client, login, owner_sql)
+    for gid in (shop, batch):
+        d = await get_diagram(client, w, gid)
+        lines = {line["nodeId"]: line for line in (await app_costs(client, w, gid))["lines"]}
+        for n in d["nodes"]:
+            line = lines[n["nodeId"]]
+            assert Decimal(n["allocatedUsd"]) == Decimal(line["allocatedUsd"]), n["nodeId"]
+            assert Decimal(n["nodeCostUsd"]) == Decimal(line["nodeCostUsd"])
+            assert (n["rule"], n["note"], n["source"]) == (
+                line["rule"],
+                line["note"],
+                line["source"],
+            )
+        assert Decimal(d["totalUsd"]) == Decimal((await app_costs(client, w, gid))["costUsd"])
+    assert Decimal((await get_diagram(client, w, shop))["totalUsd"]) == Decimal("121.22")
+
+
+async def test_diagram_total_is_drawn_plus_not_drawn(client: AsyncClient, login, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    w = await workspace(client, login, owner_sql, "messy", messy_bill())
+    for gid in users(owner_sql, w, NAT):
+        d = await get_diagram(client, w, gid)
+        assert drawn_sum(d) + Decimal(d["notDrawnUsd"]) == Decimal(d["totalUsd"])
+    # An application with target groups: they carry no node of their own on the drawing.
+    alb = next(n for n in account("messy").nodes if n.kind == "alb" and n.name == "web-alb")
+    d = await get_diagram(client, w, member_group(owner_sql, w, alb.node_id))
+    assert drawn_sum(d) + Decimal(d["notDrawnUsd"]) == Decimal(d["totalUsd"])
+    assert not [n for n in d["nodes"] if n["kind"] == "target_group"]
+    assert "not_drawn" in {c["key"] for c in d["couldntSee"]}
+
+
+async def test_possible_use_has_no_money(client: AsyncClient, login, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    w = await workspace(client, login, owner_sql, "messy", messy_bill())
+    # The fixtures hold no self-admitting security group, so make one use "possible" (as the
+    # group-routes test does).
+    [(gid, nid)] = owner_sql(
+        "UPDATE map_membership SET confidence = 'low' WHERE (snapshot_id, group_id, node_id) = "
+        "(SELECT snapshot_id, group_id, node_id FROM map_membership WHERE snapshot_id = %s "
+        "AND role = 'shared_use' ORDER BY node_id, group_id LIMIT 1) RETURNING group_id, node_id",
+        str(w.snapshot),
+    )
+    d = await get_diagram(client, w, str(gid))
+    n = node(d, nid)
+    assert n["possible"] is True and n["role"] == "shared_use"
+    assert n["allocatedUsd"] is None
+    assert "possible_uses" in {c["key"] for c in d["couldntSee"]}
+
+
+async def test_shared_nat_marked_shared_with_share_and_rule(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql
+) -> None:
+    w = await workspace(client, login, owner_sql, "messy", messy_bill())
+    groups = users(owner_sql, w, NAT)
+    assert len(groups) > 1
+    shares = Decimal(0)
+    for gid in groups:
+        n = node(await get_diagram(client, w, gid), NAT)
+        assert n["shared"] is True and n["rule"] and n["share"] is not None
+        shares += Decimal(n["share"])
+    assert shares <= 1
+    # A resource only one application uses is not shared.
+    web = next(n for n in account("messy").nodes if n.name == "web-1").node_id
+    d = await get_diagram(client, w, member_group(owner_sql, w, web))
+    assert node(d, web)["shared"] is False
+
+
+async def test_diagram_pending_has_no_costs_on_new_topology(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Review Focus 3: a newer snapshot built but not costed is drawn without any money."""
+    w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
+    t, c = uuid.UUID(w.tenant), uuid.UUID(w.connection)
+    newer = await stored(t, c, "three_tier")
+    assert await build.derive_snapshot(t, newer) == "built"
+    # With bills present the build costs inline; take that run back, as if it were still queued.
+    owner_sql("DELETE FROM map_cost WHERE snapshot_id = %s", str(newer))
+    owner_sql(
+        "UPDATE map_snapshot SET costed_at = NULL, cost_version = NULL WHERE id = %s", str(newer)
+    )
+    [(gid,)] = owner_sql(
+        "SELECT group_id FROM map_membership WHERE snapshot_id = %s AND node_id = %s "
+        "AND role = 'member'",
+        str(newer),
+        WEB1,
+    )
+    d = await get_diagram(client, w, str(gid))
+    assert d["snapshotId"] == str(newer) and d["costState"] == "pending"
+    assert all(d[k] is None for k in MONEY) and d["period"] is None and d["fx"] is None
+    assert all(n[k] is None for n in d["nodes"] for k in (*NODE_MONEY, "share", "rule", "source"))
+    assert not {"costed_not_discovered", "data_transfer"} & {c["key"] for c in d["couldntSee"]}
+
+
+async def test_diagram_before_costing_is_none_or_no_bills(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql
+) -> None:
+    w = await workspace(client, login, owner_sql, "three_tier", None)
+    d = await get_diagram(client, w, member_group(owner_sql, w, WEB1))
+    assert d["costState"] == (await listing(client, w))["state"]
+    assert d["costState"] in ("no_bills", "pending")
+    assert all(d[k] is None for k in MONEY)
+    assert d["nodes"] and all(n["allocatedUsd"] is None for n in d["nodes"])
+
+
+async def test_diagram_in_viewer_currency_fx_and_missing_rate(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql
+) -> None:
+    w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
+    gid = member_group(owner_sql, w, WEB1)
+    owner_sql("UPDATE tenant SET display_currency = 'XQE' WHERE id = %s", w.tenant)
+    try:
+        for i in range(29):
+            manual_rate(owner_sql, "XQE", date(2026, 11, 1) + timedelta(days=i), "1612.37")
+        d = await get_diagram(client, w, gid)
+        assert d["fx"]["currency"] == "XQE" and d["fxMissing"] is False
+        assert Decimal(d["fx"]["rate"]) == Decimal("1612.37")
+        assert d["fx"] == (await listing(client, w))["fx"]
+        assert Decimal(d["totalUsd"]) > 0  # amounts stay USD; the web converts
+        owner_sql("DELETE FROM fx_rate WHERE currency = 'XQE'")
+        d = await get_diagram(client, w, gid)
+        assert d["fx"] is None and d["fxMissing"] is True
+    finally:
+        owner_sql("DELETE FROM fx_rate WHERE currency = 'XQE'")
+
+
+async def test_diagram_icons_follow_setting(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    w = await workspace(client, login, owner_sql, "serverless", None)
+    lam = next(n for n in account("serverless").nodes if n.kind == "lambda").node_id
+    gid = member_group(owner_sql, w, lam)
+    assert get_settings().costmap_aws_icons is True  # founder S4-F3: on during the beta
+    d = await get_diagram(client, w, gid)
+    assert (d["icons"], d["iconSet"]) == ("aws", "2026-07-31")
+    monkeypatch.setattr(get_settings(), "costmap_aws_icons", False)
+    d = await get_diagram(client, w, gid)
+    assert (d["icons"], d["iconSet"]) == ("neutral", "2026-07-31")
+
+
+async def test_labels_never_arns(client: AsyncClient, login, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    for name, b in (("messy", messy_bill()), ("serverless", None)):
+        w = await workspace(client, login, owner_sql, name, b)
+        [(gid,)] = owner_sql(
+            "SELECT group_id FROM map_membership WHERE snapshot_id = %s ORDER BY node_id LIMIT 1",
+            str(w.snapshot),
+        )
+        d = await get_diagram(client, w, str(gid))
+        for n in d["nodes"]:
+            assert "arn:" not in n["label"] and "arn:" not in n["shortId"]
+        for b_ in d["boxes"]:
+            assert "arn:" not in b_["label"]
+        # Node ids may embed an ARN (the stage 2 id scheme); nothing else does.
+        rest = {k: v for k, v in d.items() if k not in ("edges", "boxes")}
+        assert "arn:" not in json.dumps(without_node_ids(rest))
+
+
+async def test_truncated_over_max_members(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
+    gid = member_group(owner_sql, w, WEB1)
+    monkeypatch.setattr(diagram_routes, "MAX_MEMBERS", 3)
+    d = await get_diagram(client, w, gid)
+    assert d["truncated"] is True and len(d["nodes"]) <= 3
+    assert drawn_sum(d) + Decimal(d["notDrawnUsd"]) == Decimal(d["totalUsd"])
+    assert "not_drawn" in {c["key"] for c in d["couldntSee"]}
+
+
+@pytest.mark.parametrize("name", ["three_tier", "serverless", "messy"])
+async def test_couldnt_see_on_every_diagram(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, name: str
+) -> None:
+    """AC7: every diagram has a non-empty list, with and without costs."""
+    bills = {"three_tier": bill(three_tier_resources()), "messy": messy_bill(), "serverless": None}
+    for b in (bills[name], None) if bills[name] is not None else (None,):
+        w = await workspace(client, login, owner_sql, name, b)
+        rows = owner_sql(
+            "SELECT DISTINCT group_id FROM map_membership WHERE snapshot_id = %s",
+            str(w.snapshot),
+        )
+        assert rows
+        for (gid,) in rows:
+            d = await get_diagram(client, w, str(gid))
+            keys = [c["key"] for c in d["couldntSee"]]
+            assert keys and "traffic" in keys, (name, gid)
+
+
+async def test_cross_tenant_diagram_404(client: AsyncClient, login, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    w = await workspace(client, login, owner_sql, "three_tier", None)
+    gid = member_group(owner_sql, w, WEB1)
+    tenant_b, _, headers_b = await connected(client, login, owner_sql)
+    r = await client.get(
+        f"/v1/tenants/{tenant_b}/map/applications/{gid}/diagram", headers=headers_b
+    )
+    assert r.status_code == 404
+    r = await client.get(f"{w.base}/applications/{gid}/diagram", headers=headers_b)
+    assert r.status_code == 404
+    r = await client.get(f"{w.base}/applications/{uuid.uuid4()}/diagram", headers=w.headers)
+    assert r.status_code == 404
+
+
+@pytest.mark.usefixtures("gcp")
+async def test_viewer_can_read_invite_session_cannot(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, request: pytest.FixtureRequest
+) -> None:
+    w = await workspace(client, login, owner_sql, "three_tier", None)
+    gid = member_group(owner_sql, w, WEB1)
+    viewer = await as_role(client, login, owner_sql, w.tenant, "viewer")
+    assert (await get_diagram(client, w, gid, headers=viewer))["nodes"]
+    box = request.getfixturevalue("outbox")
+    to = admin_email()
+    assert (await send(client, w.tenant, w.headers, to, "gcp")).status_code == 201
+    link = link_token(box, to)
+    session, _ = await opened(client, box, to)
+    raw = session["Authorization"].split(" ", 1)[1]
+    for headers in (
+        session,
+        {"Authorization": f"Bearer {raw}"},
+        {"Authorization": f"Bearer {link}"},
+    ):
+        r = await client.get(f"{w.base}/applications/{gid}/diagram", headers=headers)
+        assert r.status_code in (401, 403)
+
+
+async def test_diagram_routes_make_no_aws_calls(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    import boto3
+    import boto3.session
+
+    def refuse(*_: Any, **__: Any) -> None:
+        raise AssertionError("the diagram route built a boto3 client")
+
+    w = await workspace(client, login, owner_sql, "messy", messy_bill())
+    monkeypatch.setattr(boto3, "client", refuse)
+    monkeypatch.setattr(boto3.session.Session, "client", refuse)
+    monkeypatch.setattr(boto3, "Session", refuse)
+    for gid in users(owner_sql, w, NAT):
+        await get_diagram(client, w, gid)
+
+
+async def test_captures_written(client: AsyncClient, login, owner_sql, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    w, shop, _ = await with_batch(client, login, owner_sql)
+    aws = await get_diagram(client, w, shop)
+    monkeypatch.setattr(get_settings(), "costmap_aws_icons", False)
+    neutral = await get_diagram(client, w, shop)
+    kinds = {
+        "nodeKinds": sorted((MEMBER_KINDS | INFRA_KINDS) - diagram.NOT_DRAWN),
+        "boxKinds": sorted(diagram.BoxKind.__args__),  # type: ignore[attr-defined]
+        "iconSet": aws["iconSet"],
+    }
+    ids: dict[str, str] = {}
+    WEB_FIXTURES.mkdir(parents=True, exist_ok=True)
+    for name, value in (
+        ("costmap-diagram.json", aws),
+        ("costmap-diagram-neutral.json", neutral),
+        ("costmap-diagram-kinds.json", kinds),
+    ):
+        path = WEB_FIXTURES / name
+        path.write_text(
+            json.dumps(stable(value, ids), indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        assert json.loads(path.read_text(encoding="utf-8"))
+    assert set(kinds["nodeKinds"]) >= {n["kind"] for n in aws["nodes"]}
