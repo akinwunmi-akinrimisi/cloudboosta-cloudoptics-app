@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import ROUND_DOWN, Decimal
 from typing import Literal
@@ -78,6 +78,9 @@ class RequestCounts:
 
     by_target_group: Mapping[str, int]
     status: Literal["ok", "denied", "no_role", "over_budget", "error", "missing"]
+    # Per target group node id, when known: a load balancer with a target group not read ``ok``
+    # falls back to the even split with that target group's reason.
+    statuses: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -150,8 +153,9 @@ def _alb(
 ) -> _Plan:
     tgs = sorted(set(g.out.get((node.node_id, "targets"), [])))
     tgs = [t for t in tgs if t in g.by_id and g.by_id[t].kind == "target_group"]
-    if requests.status != "ok":
-        reason = REASONS.get(requests.status, "error")
+    unread = [requests.statuses[t] for t in tgs if requests.statuses.get(t, "ok") != "ok"]
+    if requests.status != "ok" or unread:
+        reason = REASONS.get(unread[0] if unread else requests.status, "error")
         return _even(users, "even_fallback", f"couldn't read request counts ({reason})")
     total = sum((Decimal(requests.by_target_group.get(t, 0)) for t in tgs), Decimal(0))
     if total <= 0:

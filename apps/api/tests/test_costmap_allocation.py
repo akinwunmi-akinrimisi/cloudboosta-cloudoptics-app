@@ -176,6 +176,17 @@ def test_alb_split_falls_back_evenly_with_reason(messy, status, counts, note) ->
     assert got[WEB].note == note
 
 
+def test_alb_falls_back_when_one_of_its_target_groups_was_not_read(messy) -> None:  # type: ignore[no-untyped-def]
+    counts = RequestCounts(
+        {WEB_TG: 600, ADMIN_TG: 300},
+        "ok",
+        {WEB_TG: "ok", ADMIN_TG: "ok", HOOKS_TG: "denied"},
+    )
+    got = by(run(messy, alb_rows(), requests=counts, edges=alb_edges(messy))[0], WEB_ALB)
+    assert got[WEB].share == got[ADMIN].share == Decimal("0.50000")
+    assert got[WEB].note == "couldn't read request counts (access denied)"
+
+
 def test_nlb_split_evenly(messy) -> None:  # type: ignore[no-untyped-def]
     nodes, _ = messy
     alb = next(n for n in nodes if n.node_id == WEB_ALB)
