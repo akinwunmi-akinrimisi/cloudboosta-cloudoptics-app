@@ -143,9 +143,10 @@ export function CostSummary({
       <td className="py-1.5 text-right tabular-nums">{money(l.usd)}</td>
     </tr>
   )
+  // Not a landmark of its own: the table's region below carries the connection's name.
   return (
-    <section aria-labelledby={`money-${e.connectionId}`} className="flex flex-col gap-2 rounded-sm border border-border bg-surface-2 p-4">
-      <h3 id={`money-${e.connectionId}`} className="font-medium">
+    <section className="flex flex-col gap-2 rounded-sm border border-border bg-surface-2 p-4">
+      <h3 className="font-medium">
         Where the money goes
       </h3>
       <p className="text-secondary">
