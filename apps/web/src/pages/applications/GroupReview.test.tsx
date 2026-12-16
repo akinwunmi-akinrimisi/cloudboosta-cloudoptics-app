@@ -116,6 +116,51 @@ describe('Group review', () => {
     expect(merge).toHaveBeenCalledWith(ws.tenantId, g.id, 1, [{ id: admin.id, version: admin.version }])
   })
 
+  it('after a 409 and Reload the form shows the latest name and version', async () => {
+    const { api, tenantId, g, get, user } = await reviewing('member', (c) => suggestionFor(c))
+    // Someone else renamed it meanwhile.
+    get.mockResolvedValue({ ...g, name: 'Storefront', suggestedName: g.name, edited: true, version: 2 })
+    vi.spyOn(api, 'decideApplication').mockRejectedValueOnce(new ApiError(409, CHANGED))
+    await user.click(screen.getByRole('button', { name: 'Confirm' }))
+    await user.click(within(await screen.findByRole('alert')).getByRole('button', { name: 'Reload' }))
+    await screen.findByRole('heading', { level: 1, name: 'Storefront' })
+    expect((screen.getByLabelText('Application name') as HTMLInputElement).value).toBe('Storefront')
+    // Not dirty: Confirm is allowed, and Save changes has nothing to send.
+    expect((screen.getByRole('button', { name: 'Confirm' }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(true)
+    const decide = vi.spyOn(api, 'decideApplication').mockResolvedValue({ ...g, status: 'confirmed', version: 3 })
+    await user.click(screen.getByRole('button', { name: 'Confirm' }))
+    expect(decide).toHaveBeenCalledWith(tenantId, g.id, 'confirm', 2)
+  })
+
+  it('shared uses say how sure we are: configuration plain, inferred probable, self-reference possible', async () => {
+    await reviewing('viewer', (c) => {
+      const d = detailFor(c)
+      const use = d.members.find((m) => m.role === 'shared_use')!
+      return {
+        ...d,
+        members: [
+          ...d.members.filter((m) => m.role === 'member'),
+          { ...use, nodeId: 'n-config', name: 'nat-config', confidence: null },
+          { ...use, nodeId: 'n-medium', name: 'db-medium', confidence: 'medium' as const },
+          { ...use, nodeId: 'n-low', name: 'db-low', confidence: 'low' as const },
+        ],
+      }
+    })
+    const uses = screen.getByRole('list', { name: 'Shared resources it uses' })
+    const line = (name: string) => within(uses).getByText(name).closest('li')!.textContent
+    expect(line('nat-config')).not.toMatch(/probably|possible/)
+    expect(line('db-medium')).toMatch(/probably uses it \(from security group rules\)/)
+    expect(line('db-low')).toMatch(/possible\. Only a security group that allows itself links them\./)
+  })
+
+  it('says when the list of resources to add is cut short', async () => {
+    const { user } = await reviewing('member', (c) => suggestionFor(c, { addableTruncated: true }))
+    await user.click(screen.getByRole('button', { name: 'Add resources' }))
+    const picker = screen.getByRole('group', { name: 'Not in an application' })
+    expect(within(picker).getByText(/Showing the first 500\./)).toBeTruthy()
+  })
+
   it('viewer sees no actions', async () => {
     await reviewing('viewer', (c) => suggestionFor(c))
     expect(screen.queryByRole('button', { name: /Confirm|Reject|Save changes|Merge|Add resources/ })).toBeNull()

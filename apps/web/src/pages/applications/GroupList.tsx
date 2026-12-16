@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import type { ConnectionGroups, GroupSummary } from '../../api/costmap'
+import { ApiError } from '../../api/types'
 import { useApi } from '../../app/context'
 import { Alert, Button, cx } from '../../components/ui'
 import { groupProblem, plural } from './words'
@@ -81,13 +82,18 @@ export function GroupList({
   const api = useApi()
   const qc = useQueryClient()
   const list = useApplications(tenantId)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{ text: string; reload: boolean } | null>(null)
   const [showRejected, setShowRejected] = useState(false)
+  const reloadList = () => void qc.invalidateQueries({ queryKey: applicationsKey(tenantId) })
   const restore = useMutation({
     mutationFn: (g: GroupSummary) => api.decideApplication(tenantId, g.id, 'restore', g.version),
     onMutate: () => setError(null),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: applicationsKey(tenantId) }),
-    onError: (e) => setError(groupProblem(e)),
+    onSuccess: reloadList,
+    onError: (e) => {
+      // The list may be out of date (another person acted): read it again, never retry.
+      setError({ text: groupProblem(e), reload: e instanceof ApiError && e.status === 409 })
+      reloadList()
+    },
   })
   const entry: ConnectionGroups | undefined = list.data?.find((c) => c.connectionId === connectionId)
   const state = entry?.build.state
@@ -119,7 +125,23 @@ export function GroupList({
         </Alert>
       )}
       {state === 'stale' && <Alert tone="warning">Grouping is out of date; we retry every hour.</Alert>}
-      {error && <Alert tone="error">{error}</Alert>}
+      {error && (
+        <Alert tone="error">
+          <span>{error.text}</span>
+          {error.reload && (
+            <Button
+              variant="secondary"
+              className="ml-3 h-8"
+              onClick={() => {
+                setError(null)
+                reloadList()
+              }}
+            >
+              Reload
+            </Button>
+          )}
+        </Alert>
+      )}
       <Section title="To review" count={review.length}>
         {review.length === 0 ? (
           <p className="text-secondary">Nothing to review.</p>

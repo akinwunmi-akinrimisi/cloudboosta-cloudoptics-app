@@ -63,6 +63,16 @@ function Review({ tenantId, group: g, canWrite }: { tenantId: string; group: Gro
   const [mergeWith, setMergeWith] = useState<Set<string>>(new Set())
   const [error, setError] = useState<{ text: string; reload: boolean } | null>(null)
   const [message, setMessage] = useState('')
+  // A new version from the server (our own write, a Reload, a refetch): the form starts again
+  // from it, so it never shows an old name or sends what another person already changed.
+  const [drawn, setDrawn] = useState(g.version)
+  if (g.version !== drawn) {
+    setDrawn(g.version)
+    setName(g.name)
+    setExcluded(new Set())
+    setAdded(new Set())
+    setMergeWith(new Set())
+  }
 
   const nameChanged = name.trim() !== '' && name.trim() !== g.name
   const dirty = nameChanged || excluded.size > 0 || added.size > 0
@@ -255,13 +265,19 @@ function Review({ tenantId, group: g, canWrite }: { tenantId: string; group: Gro
 
         {uses.length > 0 && (
           <>
-            <h2 className="mt-6 font-medium">Shared resources it uses</h2>
-            <ul className="mt-1 flex flex-col gap-1 text-sm">
+            <h2 id={`uses-${g.id}`} className="mt-6 font-medium">
+              Shared resources it uses
+            </h2>
+            <ul aria-labelledby={`uses-${g.id}`} className="mt-1 flex flex-col gap-1 text-sm">
               {uses.map((m) => (
                 <li key={m.nodeId}>
                   <span className="font-medium">{nodeName(m)}</span> ({kindLabel(m.kind)})
+                  {/* S22: configuration is fact; an inference says how sure it is. */}
                   {m.confidence === 'low' && (
                     <span className="text-secondary">: possible. Only a security group that allows itself links them.</span>
+                  )}
+                  {(m.confidence === 'medium' || m.confidence === 'high') && (
+                    <span className="text-secondary">: probably uses it (from security group rules).</span>
                   )}
                 </li>
               ))}
@@ -318,6 +334,11 @@ function Review({ tenantId, group: g, canWrite }: { tenantId: string; group: Gro
                       </li>
                     ))}
                   </ul>
+                )}
+                {g.addableTruncated && (
+                  <p className="mt-2 text-secondary">
+                    Showing the first 500. Add some and save, and the next ones appear here.
+                  </p>
                 )}
               </fieldset>
             )}

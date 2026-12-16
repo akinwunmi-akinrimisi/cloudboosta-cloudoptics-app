@@ -2,6 +2,7 @@ import { act, cleanup, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ConnectionGroups } from '../../api/costmap'
+import { ApiError } from '../../api/types'
 import { POLL_MS } from './GroupList'
 import { listFor, open, workspace } from './testing'
 
@@ -79,6 +80,23 @@ describe('Applications: groups', () => {
     await user.click(await screen.findByRole('button', { name: 'Rejected (1)' }))
     await user.click(screen.getByRole('button', { name: 'Restore batch' }))
     expect(decide).toHaveBeenCalledWith(tenantId, batch.id, 'restore', batch.version)
+  })
+
+  it('a refused restore shows the reason with Reload and reloads the list', async () => {
+    const { api, connectionId } = await workspace('member')
+    const list = vi.spyOn(api, 'listApplications').mockResolvedValue(listFor(connectionId))
+    vi.spyOn(api, 'decideApplication').mockRejectedValue(
+      new ApiError(409, 'This group changed. Reload to see the latest.'),
+    )
+    const { user } = open(api, '/applications')
+    await user.click(await screen.findByRole('button', { name: 'Rejected (1)' }))
+    const before = list.mock.calls.length
+    await user.click(screen.getByRole('button', { name: 'Restore batch' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('This group changed. Reload to see the latest.')
+    await waitFor(() => expect(list.mock.calls.length).toBeGreaterThan(before))
+    await user.click(within(alert).getByRole('button', { name: 'Reload' }))
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
   })
 
   it('viewer sees no restore button', async () => {
