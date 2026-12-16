@@ -69,6 +69,7 @@ ADDABLE_KINDS = sorted(MEMBER_KINDS | INFRA_KINDS)
 
 CHANGED = "This group changed. Reload to see the latest."
 PENDING = "We are still grouping your resources. Try again in a minute."
+BUILD_FAILED = "We could not group this account's latest map. We try again every hour."
 SHARED_FIXED = "Shared groups are kept by Cloudoptics, so they cannot be changed."
 NOT_SUGGESTED = "Only a suggested group can be confirmed or rejected."
 NOT_CONFIRMED = "Only a confirmed application has changes to mark as seen."
@@ -651,15 +652,26 @@ async def _detail(session: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UU
 
 
 async def _lock(session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> uuid.UUID:
-    """Lock the connection (S21), then its newest good snapshot, and return it; 409 while it is
-    not built (a regroup needs its edges). The snapshot is read under the connection lock, so a
-    build that finished meanwhile is seen."""
+    """Lock the connection (S21), then the snapshot a decision regroups, and return it. That is
+    the newest good snapshot; 409 while it is being built (a regroup needs its edges). When its
+    build failed, the newest built one (what the screens show): the hourly re-check rebuilds the
+    failed one with the decision in place. Read under the connection lock, so a build that
+    finished meanwhile is seen."""
     await build.lock_connection(session, connection_id)
-    newest = (await session.execute(NEWEST, {"t": tenant_id, "c": [connection_id]})).first()
-    if newest is None or newest.graph_version is None:
+    params = {"t": tenant_id, "c": [connection_id]}
+    newest = (await session.execute(NEWEST, params)).first()
+    if newest is None:
         raise _conflict(PENDING)
-    await session.execute(build.LOCK_SNAPSHOT, {"s": newest.id})
-    return uuid.UUID(str(newest.id))
+    target = newest.id
+    if newest.graph_version is None:
+        if newest.build_error is None:
+            raise _conflict(PENDING)
+        built = (await session.execute(NEWEST_BUILT, params)).first()
+        if built is None:
+            raise _conflict(BUILD_FAILED)
+        target = built.id
+    await session.execute(build.LOCK_SNAPSHOT, {"s": target})
+    return uuid.UUID(str(target))
 
 
 async def _locked_group(

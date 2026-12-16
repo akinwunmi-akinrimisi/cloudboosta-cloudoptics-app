@@ -462,6 +462,42 @@ async def test_patch_with_stale_version_is_409(client: AsyncClient, login, owner
     assert name == "A"
 
 
+async def test_a_failed_build_never_blocks_decisions(client: AsyncClient, login, owner_sql) -> None:
+    """Review finding 3: when the newest snapshot's build failed, decisions regroup the newest
+    built one (what the screens show); the failed one is rebuilt by the hourly re-check. With no
+    built snapshot at all the refusal says the grouping failed, not that it is still running."""
+    w = await built(client, login, owner_sql)
+    web = group(await listing(client, w), "web")
+    newer = await stored(uuid.UUID(w.tenant), uuid.UUID(w.connection), "messy")
+    owner_sql(
+        "UPDATE map_snapshot SET build_error = 'RuntimeError', build_attempts = 3, "
+        "build_attempted_version = 'g1' WHERE id = %s",
+        newer,
+    )
+    r = await act(client, w, web["id"], "confirm", {"version": web["version"]})
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "confirmed" and r.json()["memberCount"] == web["memberCount"]
+    [(n,)] = owner_sql(
+        "SELECT count(*) FROM map_membership WHERE snapshot_id = %s AND group_id = %s "
+        "AND role = 'member'",
+        w.snapshot,
+        web["id"],
+    )
+    assert n == web["memberCount"]
+    # Still building (no error yet): wait for it.
+    owner_sql("UPDATE map_snapshot SET build_error = NULL WHERE id = %s", newer)
+    r = await act(client, w, web["id"], "restore", {"version": r.json()["version"]})
+    assert r.status_code == 409 and "still grouping" in r.json()["title"]
+    # Failed, and nothing built before it.
+    owner_sql("UPDATE map_snapshot SET build_error = 'RuntimeError' WHERE id = %s", newer)
+    owner_sql("UPDATE map_snapshot SET graph_version = NULL WHERE id = %s", w.snapshot)
+    r = await act(client, w, web["id"], "restore", {"version": web["version"] + 1})
+    assert r.status_code == 409
+    assert r.json()["title"] == (
+        "We could not group this account's latest map. We try again every hour."
+    )
+
+
 async def test_reject_then_restore(client: AsyncClient, login, owner_sql) -> None:
     w = await built(client, login, owner_sql)
     web = group(await listing(client, w), "web")
