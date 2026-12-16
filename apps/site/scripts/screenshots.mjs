@@ -57,19 +57,24 @@ try {
   await page.goto(`${base}/#/sign-in`)
   await page.getByLabel('Work email').fill('aisha@kolapay.example')
   await page.getByRole('button', { name: /continue/i }).click()
-  await page.getByLabel(/company or team name/i).fill('Kola Pay')
-  await page.getByLabel('Country').selectOption('NG')
-  await page.getByRole('button', { name: /create workspace/i }).click()
-  // The demo's link opens the real AWS console in a new tab; block it, the demo connects anyway.
-  await context.route(/amazon\.com|aws\.amazon/, (route) => route.abort())
-  // Without an https template URL the demo shows the "by hand" path instead of the one-click link.
-  const quick = page.getByRole('link', { name: /open aws and connect/i })
-  const byHand = page.getByRole('button', { name: /i have created the stack/i })
-  await quick.or(byHand).first().waitFor()
-  await ((await quick.count()) ? quick.first() : byHand).click()
-  await page.getByRole('button', { name: /go to my workspace/i }).waitFor({ timeout: 120_000 })
-  for (const p of context.pages()) if (p !== page) await p.close()
-  await page.getByRole('button', { name: /go to my workspace/i }).click()
+  // The demo may open a ready workspace straight away; otherwise walk onboarding.
+  const name = page.getByLabel(/company or team name/i)
+  await name.or(page.getByRole('heading', { name: 'Overview' })).first().waitFor()
+  if (await name.count()) {
+    await name.fill('Kola Pay')
+    await page.getByLabel('Country').selectOption('NG')
+    await page.getByRole('button', { name: /create workspace/i }).click()
+    // The demo's link opens the real AWS console in a new tab; block it, the demo connects anyway.
+    await context.route(/amazon\.com|aws\.amazon/, (route) => route.abort())
+    // Without an https template URL the demo shows the "by hand" path instead of the one-click link.
+    const quick = page.getByRole('link', { name: /open aws and connect/i })
+    const byHand = page.getByRole('button', { name: /i have created the stack/i })
+    await quick.or(byHand).first().waitFor()
+    await ((await quick.count()) ? quick.first() : byHand).click()
+    await page.getByRole('button', { name: /go to my workspace/i }).waitFor({ timeout: 120_000 })
+    for (const p of context.pages()) if (p !== page) await p.close()
+    await page.getByRole('button', { name: /go to my workspace/i }).click()
+  }
   await page.waitForURL(/overview/)
   await page.waitForLoadState('networkidle')
   await page.waitForTimeout(1500)
