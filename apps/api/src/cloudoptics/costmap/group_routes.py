@@ -28,7 +28,9 @@ import json
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
+from functools import lru_cache
 from typing import Annotated, Any, Literal
+from zoneinfo import available_timezones
 
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import (
@@ -202,6 +204,15 @@ CREATE = text(
     "edited, confirmed_by, confirmed_at, baseline) VALUES (:id, :t, :c, :seed, :name, 'manual', "
     "CAST(:rules AS jsonb), 'confirmed', true, :u, now(), CAST(:baseline AS text[]))"
 )
+UPSERT_ANSWERS = text(
+    "INSERT INTO map_group_answer (group_id, tenant_id, live, downtime, sensitivity, busiest, "
+    "busiest_tz, answered_by, answered_at) VALUES (:g, :t, :live, :downtime, :sensitivity, "
+    ":busiest, :tz, :u, now()) ON CONFLICT (group_id) DO UPDATE SET live = EXCLUDED.live, "
+    "downtime = EXCLUDED.downtime, sensitivity = EXCLUDED.sensitivity, "
+    "busiest = EXCLUDED.busiest, busiest_tz = EXCLUDED.busiest_tz, "
+    "answered_by = EXCLUDED.answered_by, answered_at = now() "
+    "RETURNING live, downtime, sensitivity, busiest, busiest_tz, answered_at, true AS has_answers"
+)
 SELECT_SETTINGS = text("SELECT app_tag_keys, env_tag_keys FROM map_setting WHERE tenant_id = :t")
 UPSERT_SETTINGS = text(
     "INSERT INTO map_setting (tenant_id, app_tag_keys, env_tag_keys, updated_by, updated_at) "
@@ -273,12 +284,44 @@ class MapSettings(_Body):
 
 # --- answers ------------------------------------------------------------------------------
 
+Live = Literal["live", "pre_launch", "internal", "not_used"]
+Downtime = Literal["minutes", "hours", "day", "longer"]
+Sensitivity = Literal["public", "internal", "personal", "payment_or_health"]
+Busiest = Literal["business_hours", "evenings", "around_the_clock", "unknown"]
+NO_TZ = "Choose the time zone of your business hours."
+NOT_ANSWERABLE = "Only a confirmed application has the four questions. Confirm it first."
+
+
+@lru_cache(maxsize=1)
+def _zones() -> frozenset[str]:
+    return frozenset(available_timezones())
+
+
+class AnswersBody(_Body):
+    """A missing or null field means "not answered yet". ``busiest_tz`` is needed for, and kept
+    only with, business hours."""
+
+    live: Live | None = None
+    downtime: Downtime | None = None
+    sensitivity: Sensitivity | None = None
+    busiest: Busiest | None = None
+    busiest_tz: Annotated[str, StringConstraints(max_length=64)] | None = None
+
+    @model_validator(mode="after")
+    def _time_zone(self) -> AnswersBody:
+        if self.busiest == "business_hours":
+            if not self.busiest_tz or self.busiest_tz not in _zones():
+                raise ValueError(NO_TZ)
+        else:
+            self.busiest_tz = None
+        return self
+
 
 class Answers(ApiModel):
-    live: Literal["live", "pre_launch", "internal", "not_used"] | None
-    downtime: Literal["minutes", "hours", "day", "longer"] | None
-    sensitivity: Literal["public", "internal", "personal", "payment_or_health"] | None
-    busiest: Literal["business_hours", "evenings", "around_the_clock", "unknown"] | None
+    live: Live | None
+    downtime: Downtime | None
+    sensitivity: Sensitivity | None
+    busiest: Busiest | None
     busiest_tz: str | None
     complete: bool
     answered_at: datetime | None
@@ -970,3 +1013,49 @@ async def put_map_settings(
         after={**body.model_dump(by_alias=True), "regrouped": regrouped},
     )
     return body
+
+
+ENUMS = ("live", "downtime", "sensitivity", "busiest")
+
+
+@router.put("/map/applications/{group_id}/answers", response_model=Answers)
+async def put_answers(
+    group_id: uuid.UUID, body: AnswersBody, request: Request, access: MemberAccess, session: Session
+) -> Answers:
+    """The four questions (ADR-023 section 4), stored and editable; until all four are given,
+    stage 5 shows only the moves that are safe without them. Confirmed, non-shared groups only."""
+    t = access.tenant_id
+    await _group(session, t, group_id)
+    await session.execute(LOCK_GROUP, {"g": group_id, "t": t})
+    row = await _group(session, t, group_id)
+    if row.status != "confirmed" or row.shared:
+        raise _conflict(NOT_ANSWERABLE)
+    before = answers_of(row)
+    stored = (
+        await session.execute(
+            UPSERT_ANSWERS,
+            {
+                "g": group_id,
+                "t": t,
+                "live": body.live,
+                "downtime": body.downtime,
+                "sensitivity": body.sensitivity,
+                "busiest": body.busiest,
+                "tz": body.busiest_tz,
+                "u": access.user.id,
+            },
+        )
+    ).one()
+    after = answers_of(stored)
+    assert after is not None  # the upsert returns the row it wrote
+    await audit.record(
+        session,
+        tenant_id=t,
+        actor=user_actor(request, access.user.id),
+        action="map.answers_changed",
+        target_type="map_group",
+        target_id=str(group_id),
+        before={k: getattr(before, k) for k in ENUMS} if before is not None else None,
+        after={**{k: getattr(after, k) for k in ENUMS}, "complete": after.complete},
+    )
+    return after

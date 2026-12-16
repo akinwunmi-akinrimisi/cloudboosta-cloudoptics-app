@@ -8,6 +8,7 @@ import { ApiError } from '../../api/types'
 import { useApi } from '../../app/context'
 import { Alert, Button, Card, Field, cx } from '../../components/ui'
 import { useWorkspace } from '../Workspace'
+import { FourQuestions } from './FourQuestions'
 import { applicationsKey, useApplications } from './GroupList'
 import { STATUS_LABEL, groupProblem, kindLabel, nodeName, plural, sourceLine, where } from './words'
 
@@ -407,6 +408,33 @@ function Review({ tenantId, group: g, canWrite }: { tenantId: string; group: Gro
           <p className="mt-2 text-sm text-secondary">Save your changes before you confirm.</p>
         )}
       </Card>
+
+      {g.status === 'confirmed' && !g.shared && (
+        <Card>
+          <section id="four-questions" aria-labelledby="four-questions-title" className="flex flex-col gap-3">
+            <div>
+              <h2 id="four-questions-title" className="font-medium">
+                The four questions
+              </h2>
+              <p className="text-sm text-secondary">
+                {g.answers?.complete
+                  ? 'You can change these at any time.'
+                  : 'Until all four are answered, we only suggest changes that are safe without them.'}
+              </p>
+            </div>
+            <FourQuestions
+              tenantId={tenantId}
+              groupId={g.id}
+              answers={g.answers}
+              canWrite={canWrite}
+              onSaved={(answers) => {
+                qc.setQueryData(groupKey(tenantId, g.id), { ...g, answers, answered: answers.complete })
+                void qc.invalidateQueries({ queryKey: applicationsKey(tenantId) })
+              }}
+            />
+          </section>
+        </Card>
+      )}
 
       <section className="text-sm">
         <h2 className="font-medium">What we couldn&apos;t see</h2>

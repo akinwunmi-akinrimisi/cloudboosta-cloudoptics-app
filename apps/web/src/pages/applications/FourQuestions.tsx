@@ -1,0 +1,201 @@
+import { useMutation } from '@tanstack/react-query'
+import { useEffect, useMemo, useState } from 'react'
+
+import type { AnswersInput, Busiest, Downtime, GroupAnswers, Live, Sensitivity } from '../../api/costmap'
+import { useApi } from '../../app/context'
+import { Alert, Button } from '../../components/ui'
+import { groupProblem } from './words'
+
+// ADR-023 screen 4: the four questions per confirmed application (section 4). Each can be left
+// unanswered; until all four are given, later stages only suggest changes that are safe without
+// them. Editable at any time.
+
+type Key = 'live' | 'downtime' | 'sensitivity' | 'busiest'
+
+interface Question<V extends string> {
+  key: Key
+  legend: string
+  why: string
+  options: [V, string][]
+}
+
+const QUESTIONS: [Question<Live>, Question<Downtime>, Question<Sensitivity>, Question<Busiest>] = [
+  {
+    key: 'live',
+    legend: 'Is it live?',
+    why: 'Why we ask: we only suggest changes that suit how the application is used.',
+    options: [
+      ['live', 'Live'],
+      ['pre_launch', 'Not launched yet'],
+      ['internal', 'Internal only'],
+      ['not_used', 'Not used'],
+    ],
+  },
+  {
+    key: 'downtime',
+    legend: 'How long can it be down?',
+    why: 'Why we ask: some changes need a restart. We only suggest them if it can be down that long.',
+    options: [
+      ['minutes', 'Minutes'],
+      ['hours', 'Hours'],
+      ['day', 'A day'],
+      ['longer', 'Longer'],
+    ],
+  },
+  {
+    key: 'sensitivity',
+    legend: 'How sensitive is its data?',
+    why: 'Why we ask: personal, payment or health data needs more care before anything moves.',
+    options: [
+      ['public', 'Public'],
+      ['internal', 'Internal'],
+      ['personal', 'Personal'],
+      ['payment_or_health', 'Payment or health'],
+    ],
+  },
+  {
+    key: 'busiest',
+    legend: 'When is it busiest?',
+    why: 'Why we ask: we plan changes and scaling around its busy times.',
+    options: [
+      ['business_hours', 'Business hours'],
+      ['evenings', 'Evenings'],
+      ['around_the_clock', 'Around the clock'],
+      ['unknown', "Don't know"],
+    ],
+  },
+]
+
+type Values = Record<Key, string | null>
+
+const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
+
+function zones(current: string): string[] {
+  const all = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : []
+  return all.includes(current) ? all : [current, ...all]
+}
+
+function label(key: Key, value: string | null): string {
+  const q = QUESTIONS.find((x) => x.key === key)!
+  return (q.options as [string, string][]).find(([v]) => v === value)?.[1] ?? 'Not answered yet'
+}
+
+export function FourQuestions({
+  tenantId,
+  groupId,
+  answers,
+  canWrite,
+  onSaved,
+}: {
+  tenantId: string
+  groupId: string
+  answers: GroupAnswers | null
+  canWrite: boolean
+  onSaved?: (answers: GroupAnswers) => void
+}) {
+  const api = useApi()
+  const [values, setValues] = useState<Values>({
+    live: answers?.live ?? null,
+    downtime: answers?.downtime ?? null,
+    sensitivity: answers?.sensitivity ?? null,
+    busiest: answers?.busiest ?? null,
+  })
+  const [zone, setZone] = useState(answers?.busiestTz ?? browserZone())
+  const [message, setMessage] = useState('')
+  const options = useMemo(() => zones(zone), [zone])
+  const save = useMutation({
+    mutationFn: () => {
+      const body: AnswersInput = {
+        live: values.live as Live | null,
+        downtime: values.downtime as Downtime | null,
+        sensitivity: values.sensitivity as Sensitivity | null,
+        busiest: values.busiest as Busiest | null,
+      }
+      if (values.busiest === 'business_hours') body.busiestTz = zone
+      return api.saveAnswers(tenantId, groupId, body)
+    },
+    onMutate: () => setMessage(''),
+    onSuccess: (saved) => {
+      setMessage('Saved')
+      onSaved?.(saved)
+    },
+  })
+
+  useEffect(() => {
+    if (!message) return
+    const timer = setTimeout(() => setMessage(''), 8_000)
+    return () => clearTimeout(timer)
+  }, [message])
+
+  if (!canWrite) {
+    return (
+      <ul aria-label="The four questions" className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
+        {QUESTIONS.map((q) => (
+          <li key={q.key}>
+            <span className="font-medium">{q.legend}</span>
+            <span className="block">
+              {q.key === 'busiest' && answers?.busiest === 'business_hours' && answers.busiestTz
+                ? `${label(q.key, answers.busiest)} (${answers.busiestTz})`
+                : label(q.key, answers?.[q.key] ?? null)}
+            </span>
+          </li>
+        ))}
+      </ul>
+    )
+  }
+  return (
+    <form
+      className="flex flex-col gap-4 text-sm"
+      onSubmit={(e) => {
+        e.preventDefault()
+        save.mutate()
+      }}
+    >
+      <div data-testid="four-questions-grid" className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        {QUESTIONS.map((q) => (
+          <fieldset key={q.key} className="flex min-w-0 flex-col gap-1 rounded-sm border border-border p-3">
+            <legend className="px-1 font-medium">{q.legend}</legend>
+            <p className="text-xs text-secondary">{q.why}</p>
+            {(q.options as [string, string][]).map(([value, text]) => (
+              <label key={value} className="inline-flex items-center gap-2">
+                <input
+                  type="radio"
+                  name={`${groupId}-${q.key}`}
+                  value={value}
+                  checked={values[q.key] === value}
+                  onChange={() => setValues((v) => ({ ...v, [q.key]: value }))}
+                />
+                {text}
+              </label>
+            ))}
+            {q.key === 'busiest' && values.busiest === 'business_hours' && (
+              <label className="mt-1 flex flex-col gap-1">
+                <span className="font-medium">Time zone</span>
+                <select
+                  className="h-9 max-w-full rounded-sm border border-border-strong bg-surface-1 px-2 text-primary"
+                  value={zone}
+                  onChange={(e) => setZone(e.target.value)}
+                >
+                  {options.map((z) => (
+                    <option key={z} value={z}>
+                      {z}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </fieldset>
+        ))}
+      </div>
+      {save.error && <Alert tone="error">{groupProblem(save.error)}</Alert>}
+      <div className="flex flex-wrap items-center gap-3">
+        <Button type="submit" disabled={save.isPending}>
+          Save answers
+        </Button>
+        <span aria-live="polite" aria-atomic="true" className="text-secondary">
+          {message}
+        </span>
+      </div>
+    </form>
+  )
+}
