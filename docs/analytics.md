@@ -104,6 +104,30 @@ FROM funnel_event w JOIN funnel_event c ON c.tenant_id = w.tenant_id AND c.event
 WHERE w.event = 'workspace_created';
 ```
 
+## Application map exit gate (stage 5a)
+
+`GET /v1/admin/analytics/map-gate?since=YYYY-MM-DD` (staff with MFA, as the funnel) answers the
+PRD v2 stage 5a exit gate: "Partners confirm at least 80% of suggested groups without edits".
+
+- **Score** = suggested applications confirmed without an edit / decided suggestions (founder
+  F2, `costmap/gate.py`). A decided suggestion was confirmed (with or without edits) or
+  rejected. A merge is an edit: the groups merged away count as rejected, and the group merged
+  into is not "without edit". Manual and Shared groups were never suggestions and do not count;
+  undecided suggestions do not count. `score` has 4 decimal places (half even); `met` is
+  `score >= 0.80`. Both are `null` while nothing is decided.
+- **Who counts** (founder S4-F2, 16 Dec 2026): every workspace except Cloudoptics' own and test
+  workspaces, listed by id in one setting, `CLOUDOPTICS_MAP_GATE_EXCLUDED_WORKSPACES`
+  (comma-separated workspace ids; a wrong id stops the API at start-up). Staff keep the list.
+- **Since** filters by the decision time (confirmed or rejected). The gate is measured from the
+  cost map stage 4 release: **release date: (owner fills in after PR B deploys)**. Read it with
+  `?since=<that date>`.
+- **Response:** `confirmedWithoutEdit`, `decided`, `score`, `threshold` (0.80), `met`,
+  `workspaces` (with at least one decided suggestion) and `bySignal` (`awsApplication`, `stack`,
+  `tag`, `component`). Counts only: no workspace, group or person is named.
+- **How it reads across workspaces.** `map_group` has a SELECT-only `analytics_read` policy
+  (migration 0059) that needs `app.analytics_read = 'on'`, which only the staff dependency sets,
+  after the admin and MFA checks, for that request. Nothing about the gate is shown to customers.
+
 ## Owner actions
 
 1. **Search Console and Bing Webmaster Tools.** Add the property for the production domain in
@@ -120,3 +144,6 @@ WHERE w.event = 'workspace_created';
    respected. No analytics sub-processor needs listing.
 4. **Staff access.** Funnel readers must be on `CLOUDOPTICS_PLATFORM_ADMIN_EMAILS` and sign in
    with MFA.
+5. **Exit gate population.** Set `CLOUDOPTICS_MAP_GATE_EXCLUDED_WORKSPACES` on staging and
+   production to the ids of Cloudoptics' own and test workspaces, and record the stage 4 release
+   date above as the start of the measurement.

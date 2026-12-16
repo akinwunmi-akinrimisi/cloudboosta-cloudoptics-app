@@ -13,12 +13,14 @@ they happened in. The source of a workspace is its first-touch ``utm_source``, e
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import TextClause, text
 
 from cloudoptics.analytics.funnel import STEPS
+from cloudoptics.costmap.gate import GateRow, exit_gate, is_decided
 from cloudoptics.identity.deps import (
     CurrentUser,
     Session,
@@ -28,6 +30,7 @@ from cloudoptics.identity.deps import (
     mfa_required_problem,
 )
 from cloudoptics.platform.api import ApiModel
+from cloudoptics.platform.settings import get_settings
 
 router = APIRouter(prefix="/v1/admin/analytics", tags=["analytics"])
 
@@ -202,4 +205,79 @@ async def site_report(
         referrers=await counts(TOP_REFERRERS),
         campaigns=await counts(TOP_CAMPAIGNS),
         ctas=await counts(TOP_CTAS),
+    )
+
+
+# --- Application map exit gate (stage 5a; founder F2 and S4-F2) ----------------------------
+
+GATE_THRESHOLD = Decimal("0.80")
+GATE_SIGNALS = ("awsApplication", "stack", "tag", "component")
+SCORE = Decimal("0.0001")
+# Decided groups across workspaces (the analytics_read policy, migration 0059), less the
+# excluded ones. Literal SQL only: the optional filter is bound, never formatted in.
+GATE_ROWS = text(
+    "SELECT g.signal, g.status, g.confirmed_without_edit, g.merged_into, g.tenant_id "
+    "FROM map_group g WHERE g.status IN ('confirmed', 'rejected') "
+    "AND (CAST(:since AS timestamptz) IS NULL "
+    "OR coalesce(g.confirmed_at, g.rejected_at) >= CAST(:since AS timestamptz)) "
+    "AND NOT (g.tenant_id = ANY(CAST(:excluded AS uuid[])))"
+)
+
+
+class SignalGate(ApiModel):
+    confirmed_without_edit: int
+    decided: int
+
+
+class MapGate(ApiModel):
+    since: date | None
+    confirmed_without_edit: int
+    decided: int
+    score: Decimal | None  # 4 dp, half even; None when nothing is decided
+    threshold: Decimal
+    met: bool | None  # None when nothing is decided
+    workspaces: int  # workspaces with at least one decided suggestion
+    by_signal: dict[str, SignalGate]
+
+
+@router.get("/map-gate", response_model=MapGate)
+async def map_gate(_: Staff, session: Session, since: date | None = None) -> MapGate:
+    """PRD v2 5a exit gate: suggested applications confirmed without edits / decided
+    suggestions, across every workspace except ``map_gate_excluded_workspaces``. Counts only."""
+    start = datetime.combine(since, time.min, UTC) if since is not None else None
+    excluded = [str(t) for t in get_settings().map_gate_excluded]
+    found = await session.execute(GATE_ROWS, {"since": start, "excluded": excluded})
+    rows: list[tuple[GateRow, object]] = [
+        (
+            GateRow(
+                signal=r.signal,
+                status=r.status,
+                confirmed_without_edit=r.confirmed_without_edit,
+                merged_into=str(r.merged_into) if r.merged_into else None,
+            ),
+            r.tenant_id,
+        )
+        for r in found
+    ]
+    total = exit_gate(row for row, _ in rows)
+    score = None
+    if total.decided:
+        score = (Decimal(total.confirmed_without_edit) / Decimal(total.decided)).quantize(
+            SCORE, rounding=ROUND_HALF_EVEN
+        )
+    by_signal = {}
+    for signal in GATE_SIGNALS:
+        one = exit_gate(row for row, _ in rows if row.signal == signal)
+        by_signal[signal] = SignalGate(
+            confirmed_without_edit=one.confirmed_without_edit, decided=one.decided
+        )
+    return MapGate(
+        since=since,
+        confirmed_without_edit=total.confirmed_without_edit,
+        decided=total.decided,
+        score=score,
+        threshold=GATE_THRESHOLD,
+        met=None if score is None else score >= GATE_THRESHOLD,
+        workspaces=len({tenant for row, tenant in rows if is_decided(row)}),
+        by_signal=by_signal,
     )

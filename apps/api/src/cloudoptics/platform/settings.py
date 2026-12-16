@@ -1,6 +1,7 @@
 """Process settings, read from environment variables prefixed ``CLOUDOPTICS_``."""
 
 import re
+import uuid
 from functools import lru_cache
 from typing import Literal, Self
 from urllib.parse import urlsplit
@@ -19,6 +20,11 @@ PLACEHOLDER_TEMPLATE_BASE = "https://cloudoptics-templates.invalid/cfn/v1"
 # cloudoptics-public-<12-digit account ID>, virtual-hosted-style S3 URL over HTTPS.
 _TEMPLATE_HOST = re.compile(r"cloudoptics-public-\d{12}\.s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com")
 _PRINCIPAL_ARN = re.compile(r"arn:aws:iam::(\d{12}):role/[\w+=,.@/-]+")
+
+
+def _workspace_ids(value: str) -> tuple[uuid.UUID, ...]:
+    """Comma-separated workspace ids (blanks ignored), sorted; ValueError on anything else."""
+    return tuple(sorted({uuid.UUID(v.strip()) for v in value.split(",") if v.strip()}))
 
 
 class Settings(BaseSettings):
@@ -186,6 +192,10 @@ class Settings(BaseSettings):
     # beta (founder S4-F3, 16 Dec 2026); false swaps every AWS icon for a neutral glyph on screen
     # and in every export, if counsel says no. Env CLOUDOPTICS_COSTMAP_AWS_ICONS.
     costmap_aws_icons: bool = True
+    # The stage 5a exit gate (GET /v1/admin/analytics/map-gate) counts every workspace except
+    # these: Cloudoptics' own and test workspaces (founder S4-F2, 16 Dec 2026). Comma-separated
+    # workspace ids, kept by staff. Env CLOUDOPTICS_MAP_GATE_EXCLUDED_WORKSPACES.
+    map_gate_excluded_workspaces: str = ""
 
     # Email through Postmark (docs/11a). Without a server token, emails are logged and not
     # sent. The sender's address or domain must be verified in Postmark.
@@ -260,6 +270,21 @@ class Settings(BaseSettings):
         return frozenset(
             e.strip().lower() for e in self.platform_admin_emails.split(",") if e.strip()
         )
+
+    @property
+    def map_gate_excluded(self) -> tuple[uuid.UUID, ...]:
+        return _workspace_ids(self.map_gate_excluded_workspaces)
+
+    @field_validator("map_gate_excluded_workspaces")
+    @classmethod
+    def _gate_ids(cls, value: str) -> str:
+        try:
+            _workspace_ids(value)
+        except ValueError as exc:
+            raise ValueError(
+                "map_gate_excluded_workspaces must be comma-separated workspace ids"
+            ) from exc
+        return value
 
     @field_validator("database_url", "app_database_url")
     @classmethod
