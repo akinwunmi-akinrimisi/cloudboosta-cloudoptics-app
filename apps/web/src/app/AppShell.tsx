@@ -75,6 +75,13 @@ function MainNav({ onNavigate }: { onNavigate?: () => void }) {
         <Plus size={18} aria-hidden="true" />
         New workspace
       </Link>
+      {/* Licences of what the app ships: elkjs (EPL-2.0 §3.1 statement), AWS icons, lucide. */}
+      <a
+        href={`${import.meta.env.BASE_URL}THIRD-PARTY-NOTICES.txt`}
+        className="mt-2 px-3 py-2 text-xs text-sidebar-muted underline hover:text-sidebar-strong"
+      >
+        Third-party notices
+      </a>
     </nav>
   )
 }
