@@ -174,6 +174,76 @@ async def test_costs_list_per_connection_with_buckets_that_reconcile(  # type: i
     assert "arn:" not in json.dumps({k: v for k, v in entry.items() if k != "costedNotDiscovered"})
 
 
+async def test_application_totals_hand_computed_three_tier_with_alb_and_nat(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Review of #148: the 1% reconciliation holds by construction (every bucket is derived
+    from the same bill), so it proves nothing about attribution. This checks attribution by
+    hand. The three-tier bill (``costmap_bills.three_tier_resources``), USD a day, 29 days:
+
+    - web-1 1.00 + its data transfer 0.03, web-2 1.00, vol-1 0.25, vol-2 0.25;
+    - NAT gateway A 1.08 hours + 0.50 bytes = 1.58 (billed on its ARN);
+    - ALB 0.54 hours + 0.20 LCU = 0.74; RDS 1.60; S3 bucket 0.10 + prefix 0.05 = 0.15;
+    - data transfer without a resource id 0.40; an instance the map doesn't know 2.00;
+    - the fixture's Activate credit -2.00 (no resource).
+
+    A person moves web-2 and vol-2 into their own application "Batch". The ALB (no request
+    counts: no resource role) and the RDS database (a medium-confidence use by Batch) are then
+    split evenly between shop-prod and Batch; NAT gateway A stays shop-prod's own.
+    """
+    w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
+    r = await client.post(
+        f"{w.base}/applications",
+        headers=w.headers,
+        json={
+            "connectionId": w.connection,
+            "name": "Batch",
+            "nodeIds": [P + "i-0a3tweb00000000002", P + "vol-0a3tweb0000000002"],
+        },
+    )
+    assert r.status_code == 201, r.text
+    batch = r.json()["id"]
+    shop = member_group(owner_sql, w, WEB1)
+    days = Decimal(29)
+    alb, rds = Decimal("0.74") * days, Decimal("1.60") * days  # 21.46, 46.40
+    expected_shop = (
+        (Decimal("1.03") + Decimal("0.25") + Decimal("1.58") + Decimal("0.15")) * days
+        + alb / 2
+        + rds / 2
+    )
+    expected_batch = (Decimal("1.00") + Decimal("0.25")) * days + alb / 2 + rds / 2
+    assert (expected_shop, expected_batch) == (Decimal("121.22"), Decimal("70.18"))
+
+    entry = await listing(client, w)
+    apps = {a["groupId"]: a for a in entry["applications"]}
+    assert set(apps) == {shop, batch}
+    assert Decimal(apps[shop]["costUsd"]) == expected_shop
+    assert Decimal(apps[batch]["costUsd"]) == expected_batch
+    # The part each gets from resources split by a rule (ALB and RDS halves).
+    assert Decimal(apps[shop]["sharedInUsd"]) == alb / 2 + rds / 2
+    assert Decimal(apps[batch]["sharedInUsd"]) == alb / 2 + rds / 2
+    assert [Decimal(s["costUsd"]) for s in entry["shared"]] in ([], [Decimal(0)])
+    assert Decimal(entry["notInApplicationUsd"]) == 0
+    assert entry["dataTransferNotTied"] == [
+        {"accountId": ACCOUNT, "region": REGION, "costUsd": str(Decimal("11.600000"))}
+    ]
+    assert entry["notTied"] == [{"category": "Credit", "costUsd": "-58.000000"}]
+    assert Decimal(entry["costedNotDiscovered"]["totalUsd"]) == Decimal("2.00") * days
+    # The response's parts add up to its total exactly, not just within 1%.
+    assert total_of(entry) == Decimal(entry["totalUsd"]) == Decimal("203.000000")
+    # The same figures per line on the application screen.
+    lines = {line["nodeId"]: line for line in (await app_costs(client, w, batch))["lines"]}
+    alb_line = next(line for line in lines.values() if line["kind"] == "alb")
+    assert (alb_line["rule"], Decimal(alb_line["share"])) == ("even_fallback", Decimal("0.5"))
+    assert Decimal(alb_line["allocatedUsd"]) == alb / 2
+    nat = next(
+        line
+        for line in (await app_costs(client, w, shop))["lines"]
+        if line["nodeId"] == P + "nat-0a3t00000000000a"
+    )
+    assert (nat["rule"], Decimal(nat["allocatedUsd"])) == ("own", Decimal("1.58") * days)
+
+
 async def test_costs_pending_while_new_snapshot_uncosted(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql
 ) -> None:
