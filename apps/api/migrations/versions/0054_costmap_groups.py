@@ -15,7 +15,9 @@
 - ``map_membership``: which nodes of a snapshot belong to (``member``) or use
   (``shared_use``) a group, and why (``reason``). ``share`` stays NULL until stage 3.
   ``also_matches`` lists the other confirmed groups whose rules also select the node
-  (Review Focus 6): it is never dropped silently.
+  (Review Focus 6): it is never dropped silently. ``confidence`` is set on a ``shared_use``
+  found by inference: ``low`` when only a security group admitting itself links them, so
+  stage 3 cost splitting can leave it out; NULL for configuration.
 - ``map_group_answer``: the four questions per confirmed application (ADR-023 section 4).
 - ``map_setting``: the workspace's ordered application and environment tag keys.
 
@@ -118,6 +120,7 @@ CREATE TABLE map_membership (
   share           numeric(6, 5),
   allocation_rule text,
   also_matches    uuid[] NOT NULL DEFAULT '{{}}',
+  confidence      text CHECK (confidence IN ('high', 'medium', 'low')),
   PRIMARY KEY (snapshot_id, group_id, node_id),
   FOREIGN KEY (tenant_id, snapshot_id) REFERENCES map_snapshot (tenant_id, id) ON DELETE CASCADE,
   FOREIGN KEY (tenant_id, group_id) REFERENCES map_group (tenant_id, id) ON DELETE CASCADE,

@@ -349,6 +349,11 @@ def test_default_sg_two_albs_are_two_groups_and_a_shared_db() -> None:
     }
     [owner] = [m.group_key for m in shared if m.role == "member"]
     assert owner.startswith("shared:")
+    # Re-review E: both reach it only through the default group admitting itself. That still
+    # counts as sharing, but as low confidence, so stage 3 can leave it out of cost splits.
+    uses = [m for m in shared if m.role == "shared_use"]
+    assert {m.confidence for m in uses} == {"low"}
+    assert all(m.reason.endswith("(self-reference only)") for m in uses)
 
 
 def test_low_confidence_and_self_references_never_join_components() -> None:

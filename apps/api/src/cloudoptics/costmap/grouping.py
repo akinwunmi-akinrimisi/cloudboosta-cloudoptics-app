@@ -174,6 +174,9 @@ class Member:
     node_id: str
     role: Literal["member", "shared_use"]
     reason: str
+    # A shared_use found by inference: "medium", or "low" when only a security group admitting
+    # itself links them (re-review E). Empty for configuration-based rows (stored as NULL).
+    confidence: str = ""
 
 
 @dataclass(frozen=True)
@@ -719,15 +722,23 @@ class _Assigner:
         """
         f = self.facts
         users: dict[str, set[str]] = {}  # node -> groups using it
+        # store -> group -> "medium" (a referenced group) or "low" (only self-references)
+        how: dict[str, dict[str, str]] = {}
         for e in f.graph.edges:
             node = f.by_id.get(e.dst)
             if node is None or node.kind not in DATA_STORES or e.kind != "uses":
                 continue
             # Any inferred link counts here except a non-default port (low): a group admitting
-            # itself still lets two applications reach the same database.
+            # itself still lets two applications reach the same database (decision on
+            # re-review E), but only as a low-confidence use stage 3 can leave out.
             if e.confidence != "low" and e.src in self.owner:
                 found = users.setdefault(e.dst, set())
-                found.add(self.owner[e.src])
+                group = self.owner[e.src]
+                found.add(group)
+                level = "low" if e.evidence.startswith(SELF_REFERENCE) else "medium"
+                held = how.setdefault(e.dst, {})
+                if held.get(group) != "medium":
+                    held[group] = level
                 if e.dst in self.owner:
                     found.add(self.owner[e.dst])  # the group the store was suggested in
         out: dict[str, set[str]] = {}
@@ -741,7 +752,7 @@ class _Assigner:
                 users.setdefault(lb.node_id, set()).add(self.owner[target])
         for node_id, groups in sorted(users.items()):
             if len(groups) >= 2 and node_id not in self.included:
-                self._to_shared(f.by_id[node_id], groups)
+                self._to_shared(f.by_id[node_id], groups, how.get(node_id, {}))
         self._infrastructure()
 
     def _lb_targets(self, lb: str, out: Mapping[str, set[str]]) -> set[str]:
@@ -805,14 +816,23 @@ class _Assigner:
         )
         return group.id if group else key
 
-    def _to_shared(self, node: MapNodeRecord, groups: set[str]) -> None:
+    def _to_shared(
+        self, node: MapNodeRecord, groups: set[str], how: Mapping[str, str] | None = None
+    ) -> None:
+        """Move ``node`` to its VPC's shared group; ``how`` gives each group's inferred
+        confidence (data stores only)."""
         shared = self._shared_key(node)
         self.members = [m for m in self.members if m.node_id != node.node_id]
         self.owner[node.node_id] = shared
         self.members.append(Member(shared, node.node_id, "member", self._used_by(len(groups))))
-        reason = _clip(f"uses shared {_label(node)}", REASON_MAX)
         for g in sorted(groups):
-            self.members.append(Member(g, node.node_id, "shared_use", reason))
+            level = (how or {}).get(g, "")
+            reason = f"uses shared {_label(node)}"
+            if level == "low":
+                reason += " (self-reference only)"
+            self.members.append(
+                Member(g, node.node_id, "shared_use", _clip(reason, REASON_MAX), level)
+            )
 
     @staticmethod
     def _used_by(count: int) -> str:

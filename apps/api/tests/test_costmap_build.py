@@ -130,6 +130,9 @@ def test_db_reached_from_two_groups_is_shared() -> None:
         got = roles(a, named(nodes, store).node_id)
         assert got["member"] == {SHARED}
         assert got["shared_use"] == {"tag:app=web", "tag:app=checkout"}
+        node = named(nodes, store).node_id
+        uses = [m for m in a.members if m.node_id == node and m.role == "shared_use"]
+        assert {m.confidence for m in uses} == {"medium"}  # referenced groups, default ports
     # Reached from one group only (the account as collected): it stays in that group.
     plain = run(list(acct.nodes), acct.coverage)
     assert SHARED not in roles(plain, named(nodes, "shop-db").node_id)["member"]
@@ -801,3 +804,28 @@ async def test_rejected_component_holds_across_builds_when_its_seed_is_gone(
     web_1 = named(nodes, "web-1").node_id
     assert not [k for k in groups(owner_sql, connection) if k == f"component:{web_1}"]
     assert not [r for r in memberships(owner_sql, second) if r[1] == web_1]
+
+
+async def test_shared_use_confidence_is_stored(client: AsyncClient, login, owner_sql) -> None:
+    """Re-review E at the database: a self-reference-only shared use is stored as low."""
+    from test_costmap_grouping import default_sg
+
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    nodes = default_sg(list(account("messy").nodes))
+    snap = await stored(tenant, connection, "messy", nodes)
+    assert await build.derive_snapshot(tenant, snap) == "built"
+    db = named(nodes, "shop-db").node_id
+    rows = owner_sql(
+        "SELECT role, confidence, reason FROM map_membership WHERE snapshot_id = %s "
+        "AND node_id = %s ORDER BY role",
+        str(snap),
+        db,
+    )
+    assert [r[:2] for r in rows] == [("member", None), ("shared_use", "low"), ("shared_use", "low")]
+    nat = node_id(ACCOUNT, REGION, "nat-0c0m000000000001")
+    infra = owner_sql(
+        "SELECT DISTINCT confidence FROM map_membership WHERE snapshot_id = %s AND node_id = %s",
+        str(snap),
+        nat,
+    )
+    assert infra == [(None,)]  # configuration, not inference

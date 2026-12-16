@@ -130,7 +130,8 @@ MARK_SEEN = text(
 DELETE_MEMBERSHIPS = text("DELETE FROM map_membership WHERE snapshot_id = :s")
 INSERT_MEMBERSHIP = text(
     "INSERT INTO map_membership (tenant_id, snapshot_id, group_id, node_id, role, reason, "
-    "also_matches) VALUES (:t, :s, :g, :n, :role, :reason, CAST(:also AS uuid[]))"
+    "also_matches, confidence) VALUES (:t, :s, :g, :n, :role, :reason, "
+    "CAST(:also AS uuid[]), :confidence)"
 )
 
 
@@ -352,6 +353,7 @@ async def regroup(session: AsyncSession, tenant_id: uuid.UUID, snapshot_id: uuid
             "n": m.node_id,
             "role": m.role,
             "reason": m.reason,
+            "confidence": m.confidence or None,
             # Review Focus 6: the other confirmed groups that also match, kept for the detail.
             "also": [
                 uuid.UUID(g) for g in result.also_matches.get(m.node_id, ()) if m.role == "member"
