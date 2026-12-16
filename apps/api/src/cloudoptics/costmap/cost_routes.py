@@ -68,6 +68,8 @@ COULD_NOT_SPLIT = "Container cost per service: could not split (split cost data 
 NAT_ESTIMATE = "{name}: traffic split is an estimate (no AWS cost allocation policy)"
 FARGATE_UNKNOWN = "Fargate tasks in cluster {cluster} (service unknown)"
 
+# A membership without a stored share counts 0, never 1 (fail safe: a node with several
+# applications is never counted once per application before its shares are written).
 NEWEST_GOOD = text(
     "SELECT DISTINCT ON (connection_id) connection_id, id, cost_version, costed_at "
     "FROM map_snapshot WHERE tenant_id = :t AND connection_id = ANY(:c) "
@@ -85,9 +87,9 @@ BY_DAY = text(
 GROUP_TOTALS = text(
     "SELECT m.group_id, g.signal = 'shared' AS shared, "
     "(g.status = 'rejected' OR g.merged_into IS NOT NULL) AS left_out, "
-    "sum(c.cost_usd * coalesce(m.share, 1)) AS cost, "
+    "sum(c.cost_usd * coalesce(m.share, 0)) AS cost, "
     "sum(CASE WHEN m.allocation_rule IS NULL OR m.allocation_rule LIKE 'own:%' THEN 0 "
-    "ELSE c.cost_usd * coalesce(m.share, 1) END) AS shared_in "
+    "ELSE c.cost_usd * coalesce(m.share, 0) END) AS shared_in "
     "FROM map_cost c JOIN map_membership m ON m.snapshot_id = c.snapshot_id "
     "AND m.node_id = c.node_id JOIN map_group g ON g.id = m.group_id "
     "WHERE c.snapshot_id = :s AND c.bucket = 'node' "
@@ -120,7 +122,7 @@ NOT_DISCOVERED_BY_SERVICE = text(
     "GROUP BY service_code ORDER BY sum(cost) DESC, service_code"
 )
 GROUP_COST = text(
-    "SELECT coalesce(sum(c.cost_usd * coalesce(m.share, 1)), 0) FROM map_cost c "
+    "SELECT coalesce(sum(c.cost_usd * coalesce(m.share, 0)), 0) FROM map_cost c "
     "JOIN map_membership m ON m.snapshot_id = c.snapshot_id AND m.node_id = c.node_id "
     "WHERE c.snapshot_id = :s AND c.bucket = 'node' AND m.group_id = :g"
 )
@@ -591,7 +593,7 @@ async def _lines(
                 rule=_rule(r.allocation_rule),
                 note=r.allocation_note,
                 node_cost_usd=_usd(node_cost),
-                allocated_usd=_usd(node_cost * (share if share is not None else 1)),
+                allocated_usd=_usd(node_cost * (share if share is not None else 0)),
                 by_group=groups,
                 source="aws_split" if r.node_id in from_split else "bill",
                 children=children.get(r.node_id, []),
@@ -739,7 +741,7 @@ async def put_split(
             rule=_rule(s.allocation_rule),
             note=s.allocation_note,
             allocated_usd=_usd(
-                Decimal(str(s.cost)) * (Decimal(str(s.share)) if s.share is not None else 1)
+                Decimal(str(s.cost)) * (Decimal(str(s.share)) if s.share is not None else 0)
             ),
         )
         for s in await session.execute(NODE_SHARES, {"s": row.id, "n": node_id})

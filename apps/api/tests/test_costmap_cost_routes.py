@@ -244,6 +244,37 @@ async def test_application_totals_hand_computed_three_tier_with_alb_and_nat(  # 
     assert (nat["rule"], Decimal(nat["allocatedUsd"])) == ("own", Decimal("1.58") * days)
 
 
+async def test_a_membership_without_a_share_counts_nothing(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Fail safe (review of #148): a membership whose share is not stored yet counts as 0,
+    never 1, so a node with several applications is never counted once per application."""
+    w = await workspace(client, login, owner_sql, "messy", messy_bill())
+    before = await listing(client, w)
+    owner_sql(
+        "UPDATE map_membership SET share = NULL WHERE snapshot_id = %s AND node_id = %s",
+        str(w.snapshot),
+        NAT,
+    )
+    after = await listing(client, w)
+
+    def claimed(entry: dict[str, Any]) -> Decimal:
+        return sum(
+            (Decimal(a["costUsd"]) for a in entry["applications"] + entry["shared"]), Decimal(0)
+        )
+
+    [(nat_cost,)] = owner_sql(
+        "SELECT sum(cost_usd) FROM map_cost WHERE snapshot_id = %s AND node_id = %s",
+        str(w.snapshot),
+        NAT,
+    )
+    assert nat_cost > 0
+    assert claimed(after) == claimed(before) - nat_cost
+    gid = users(owner_sql, w, NAT)[0]
+    [line] = [x for x in (await app_costs(client, w, gid))["lines"] if x["nodeId"] == NAT]
+    assert line["share"] is None and Decimal(line["allocatedUsd"]) == 0
+
+
 async def test_costs_pending_while_new_snapshot_uncosted(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql
 ) -> None:
