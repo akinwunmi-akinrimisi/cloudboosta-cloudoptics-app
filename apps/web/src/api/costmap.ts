@@ -176,6 +176,8 @@ export interface AnswersInput {
   sensitivity?: Sensitivity | null
   busiest?: Busiest | null
   busiestTz?: string | null
+  /** The `answeredAt` the form was loaded with (null before the first answers): 409 if it moved. */
+  answeredAt: string | null
 }
 
 /** GET /v1/tenants/{t}/map/applications/{g}. */

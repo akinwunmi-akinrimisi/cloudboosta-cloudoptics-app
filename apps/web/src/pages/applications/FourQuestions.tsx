@@ -2,13 +2,15 @@ import { useMutation } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 
 import type { AnswersInput, Busiest, Downtime, GroupAnswers, Live, Sensitivity } from '../../api/costmap'
+import { ApiError } from '../../api/types'
 import { useApi } from '../../app/context'
 import { Alert, Button } from '../../components/ui'
 import { groupProblem } from './words'
 
 // ADR-023 screen 4: the four questions per confirmed application (section 4). Each can be left
 // unanswered; until all four are given, later stages only suggest changes that are safe without
-// them. Editable at any time.
+// them. Editable at any time. A save says which answers it replaces (answeredAt); if someone
+// saved since, the server refuses (409) and the form offers Reload.
 
 type Key = 'live' | 'downtime' | 'sensitivity' | 'busiest'
 
@@ -75,6 +77,13 @@ function zones(current: string): string[] {
   return all.includes(current) ? all : [current, ...all]
 }
 
+const valuesOf = (answers: GroupAnswers | null): Values => ({
+  live: answers?.live ?? null,
+  downtime: answers?.downtime ?? null,
+  sensitivity: answers?.sensitivity ?? null,
+  busiest: answers?.busiest ?? null,
+})
+
 function label(key: Key, value: string | null): string {
   const q = QUESTIONS.find((x) => x.key === key)!
   return (q.options as [string, string][]).find(([v]) => v === value)?.[1] ?? 'Not answered yet'
@@ -86,21 +95,33 @@ export function FourQuestions({
   answers,
   canWrite,
   onSaved,
+  onReload,
 }: {
   tenantId: string
   groupId: string
   answers: GroupAnswers | null
   canWrite: boolean
   onSaved?: (answers: GroupAnswers) => void
+  /** Load the group again (after a 409: someone else saved first). */
+  onReload?: () => void
 }) {
   const api = useApi()
-  const [values, setValues] = useState<Values>({
-    live: answers?.live ?? null,
-    downtime: answers?.downtime ?? null,
-    sensitivity: answers?.sensitivity ?? null,
-    busiest: answers?.busiest ?? null,
-  })
+  const [values, setValues] = useState<Values>(() => valuesOf(answers))
   const [zone, setZone] = useState(answers?.busiestTz ?? browserZone())
+  // The answers this form replaces: what it loaded, then what it saved.
+  const [at, setAt] = useState<string | null>(answers?.answeredAt ?? null)
+  const loadedAt = answers?.answeredAt ?? null
+  const [seen, setSeen] = useState(loadedAt)
+  if (loadedAt !== seen) {
+    // New answers from the server. Our own save already moved `at`; anything else is someone
+    // else's (shown after Reload): show them in place of the form's.
+    setSeen(loadedAt)
+    if (loadedAt !== at) {
+      setAt(loadedAt)
+      setValues(valuesOf(answers))
+      setZone(answers?.busiestTz ?? browserZone())
+    }
+  }
   const [message, setMessage] = useState('')
   const options = useMemo(() => zones(zone), [zone])
   const save = useMutation({
@@ -110,12 +131,14 @@ export function FourQuestions({
         downtime: values.downtime as Downtime | null,
         sensitivity: values.sensitivity as Sensitivity | null,
         busiest: values.busiest as Busiest | null,
+        answeredAt: at,
       }
       if (values.busiest === 'business_hours') body.busiestTz = zone
       return api.saveAnswers(tenantId, groupId, body)
     },
     onMutate: () => setMessage(''),
     onSuccess: (saved) => {
+      setAt(saved.answeredAt)
       setMessage('Saved')
       onSaved?.(saved)
     },
@@ -187,7 +210,24 @@ export function FourQuestions({
           </fieldset>
         ))}
       </div>
-      {save.error && <Alert tone="error">{groupProblem(save.error)}</Alert>}
+      {save.error && (
+        <Alert tone="error">
+          <span>{groupProblem(save.error)}</span>
+          {save.error instanceof ApiError && save.error.status === 409 && onReload && (
+            <Button
+              type="button"
+              variant="secondary"
+              className="ml-3 h-8"
+              onClick={() => {
+                save.reset()
+                onReload()
+              }}
+            >
+              Reload
+            </Button>
+          )}
+        </Alert>
+      )}
       <div className="flex flex-wrap items-center gap-3">
         <Button type="submit" disabled={save.isPending}>
           Save answers

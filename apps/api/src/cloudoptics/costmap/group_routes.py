@@ -308,6 +308,7 @@ Sensitivity = Literal["public", "internal", "personal", "payment_or_health"]
 Busiest = Literal["business_hours", "evenings", "around_the_clock", "unknown"]
 NO_TZ = "Choose the time zone of your business hours."
 NOT_ANSWERABLE = "Only a confirmed application has the four questions. Confirm it first."
+ANSWERS_CHANGED = "These answers changed. Reload to see the latest."
 
 
 @lru_cache(maxsize=1)
@@ -317,7 +318,10 @@ def _zones() -> frozenset[str]:
 
 class AnswersBody(_Body):
     """A missing or null field means "not answered yet". ``busiest_tz`` is needed for, and kept
-    only with, business hours."""
+    only with, business hours. ``answered_at`` is required: the value the client loaded (null
+    before the first answers), refused with a 409 when someone saved since (S21)."""
+
+    answered_at: datetime | None
 
     live: Live | None = None
     downtime: Downtime | None = None
@@ -1079,6 +1083,8 @@ async def put_answers(
     if row.status != "confirmed" or row.shared:
         raise _conflict(NOT_ANSWERABLE)
     before = answers_of(row)
+    if (before.answered_at if before is not None else None) != body.answered_at:
+        raise _conflict(ANSWERS_CHANGED)
     stored = (
         await session.execute(
             UPSERT_ANSWERS,

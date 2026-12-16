@@ -431,6 +431,7 @@ function Review({ tenantId, group: g, canWrite }: { tenantId: string; group: Gro
                 qc.setQueryData(groupKey(tenantId, g.id), { ...g, answers, answered: answers.complete })
                 void qc.invalidateQueries({ queryKey: applicationsKey(tenantId) })
               }}
+              onReload={() => void qc.invalidateQueries({ queryKey: groupKey(tenantId, g.id) })}
             />
           </section>
         </Card>

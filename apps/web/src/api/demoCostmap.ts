@@ -406,7 +406,10 @@ export function demoAnswers(estate: DemoGroups, groupId: string, body: AnswersIn
   const g = estate.groups.find((x) => x.id === groupId)
   if (!g) throw new ApiError(404, 'Group not found')
   if (g.status !== 'confirmed' || g.shared) {
-    throw new ApiError(409, 'Only a confirmed application has the four questions.')
+    throw new ApiError(409, 'Only a confirmed application has the four questions. Confirm it first.')
+  }
+  if ((g.answers?.answeredAt ?? null) !== body.answeredAt) {
+    throw new ApiError(409, 'These answers changed. Reload to see the latest.')
   }
   const tz = body.busiest === 'business_hours' ? (body.busiestTz ?? null) : null
   if (body.busiest === 'business_hours' && (!tz || (ZONES.size > 0 && !ZONES.has(tz)) )) {

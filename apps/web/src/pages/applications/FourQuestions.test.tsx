@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { GroupAnswers } from '../../api/costmap'
 import { DemoApi } from '../../api/demo'
+import { ApiError } from '../../api/types'
 import { ApiProvider } from '../../app/context'
 import { FourQuestions } from './FourQuestions'
 import { detailFor, open, workspace } from './testing'
@@ -21,7 +22,7 @@ const STORED: GroupAnswers = {
   answeredAt: '2026-12-16T09:00:00Z',
 }
 
-function mount(props: { answers: GroupAnswers | null; canWrite: boolean }) {
+function mount(props: { answers: GroupAnswers | null; canWrite: boolean; onReload?: () => void }) {
   const api = new DemoApi(0)
   const save = vi.spyOn(api, 'saveAnswers').mockImplementation(async (_t, _g, body) => ({
     live: body.live ?? null,
@@ -93,17 +94,40 @@ describe('Four questions', () => {
       sensitivity: null,
       busiest: 'business_hours',
       busiestTz: 'Europe/London',
+      answeredAt: null,
     })
     expect(await screen.findByText('Saved')).toBeTruthy()
     expect(screen.getByText('Saved').closest('[aria-live]')).toBeTruthy()
     await user.click(screen.getByRole('radio', { name: "Don't know" }))
     await user.click(screen.getByRole('button', { name: 'Save answers' }))
+    // The second save says which answers it replaces: the ones it just saved.
     expect(save.mock.calls[1]![2]).toEqual({
       live: 'live',
       downtime: 'minutes',
       sensitivity: null,
       busiest: 'unknown',
+      answeredAt: '2026-12-16T10:00:00Z',
     })
+  })
+
+  it('sends the answeredAt it loaded, and offers Reload when someone saved first', async () => {
+    const onReload = vi.fn()
+    const { save, user } = mount({ answers: STORED, canWrite: true, onReload })
+    save.mockRejectedValueOnce(new ApiError(409, 'These answers changed. Reload to see the latest.'))
+    await user.click(screen.getByRole('radio', { name: 'Live' }))
+    await user.click(screen.getByRole('button', { name: 'Save answers' }))
+    expect(save.mock.calls[0]![2].answeredAt).toBe(STORED.answeredAt)
+    expect(await screen.findByText('These answers changed. Reload to see the latest.')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    expect(onReload).toHaveBeenCalledOnce()
+  })
+
+  it('says plainly when the group is gone (404), with no Reload', async () => {
+    const { save, user } = mount({ answers: null, canWrite: true, onReload: vi.fn() })
+    save.mockRejectedValueOnce(new ApiError(404, 'Group not found'))
+    await user.click(screen.getByRole('button', { name: 'Save answers' }))
+    expect(await screen.findByText(/could not find this group any more/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Reload' })).toBeNull()
   })
 
   it('edit later shows stored answers', () => {
