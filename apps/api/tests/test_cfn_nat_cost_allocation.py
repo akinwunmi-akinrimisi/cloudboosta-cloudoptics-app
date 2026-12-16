@@ -65,3 +65,47 @@ def test_the_access_stack_does_not_carry_it() -> None:
     assert "FcaPolicy" not in access
     for path in Path(REPO / "apps" / "api" / "src").rglob("*.py"):
         assert "FcaPolicy" not in path.read_text(encoding="utf-8"), path
+
+
+# The handler permissions of the two resource types, from the CloudFormation resource schemas
+# (aws-ec2-fcapolicy.json, aws-ec2-fcapolicyassociation.json in
+# https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip, read 16 Dec 2026).
+# CloudFormation calls these as the person running the stack (no service role): create and read
+# back, update, and delete on rollback or when the stack is deleted.
+HANDLER_PERMISSIONS = {
+    "AWS::EC2::FcaPolicy": {
+        "create": ["ec2:CreateNetworkingFlexCostAllocationPolicy", "ec2:CreateTags"],
+        "read": ["ec2:DescribeNetworkingFlexCostAllocationPolicies"],
+        "update": [
+            "ec2:ModifyNetworkingFlexCostAllocationPolicy",
+            "ec2:DescribeNetworkingFlexCostAllocationPolicies",
+            "ec2:CreateTags",
+            "ec2:DeleteTags",
+        ],
+        "delete": ["ec2:DeleteNetworkingFlexCostAllocationPolicies"],
+    },
+    "AWS::EC2::FcaPolicyAssociation": {
+        "create": [
+            "ec2:AssociateNetworkingFlexCostAllocationPolicy",
+            "ec2:DescribeInstances",
+            "ec2:DescribeNatGateways",
+            "ec2:DescribeSubnets",
+            "ec2:DescribeVpcPeeringConnections",
+            "ec2:DescribeVpcs",
+        ],
+        "read": ["ec2:DescribeNetworkingFlexCostAllocationPolicyAssociations"],
+        "delete": ["ec2:DisassociateNetworkingFlexCostAllocationPolicy"],
+    },
+}
+
+
+def test_permissions_doc_lists_every_handler_permission() -> None:
+    """Review of #149: three actions were too few for CloudFormation to read back, roll back
+    and delete the stack."""
+    doc = (REPO / "docs" / "aws-map-permissions.md").read_text(encoding="utf-8")
+    section = doc.split("## What you change yourself", 1)[1].split("\n## ", 1)[0]
+    needed = {a for handlers in HANDLER_PERMISSIONS.values() for h in handlers.values() for a in h}
+    missing = sorted(a for a in needed if f"`{a}`" not in section)
+    assert not missing, missing
+    for stack_action in ("CreateStack", "UpdateStack", "DeleteStack"):
+        assert f"`cloudformation:{stack_action}`" in section

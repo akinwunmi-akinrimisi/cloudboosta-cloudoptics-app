@@ -979,7 +979,7 @@ All accessed 15 Dec 2026.
 - NAT gateway traffic is split by AWS only with a networking flexible cost allocation policy on each NAT gateway, which the owning account attaches; AWS never splits earlier days (no backfill), and container data starts from the current month.
 - The Data Exports pages disagree on whether table configurations can be changed after an export is created (one says no, the edit page and `UpdateExport` say yes); owner test T11 settles it for the in-place stack update.
 - The VPC guide says `--show-back-disabled`; the CLI reference gives `--show-back-enabled | --no-show-back-enabled`. We follow the CLI reference (and only use `--show-back-enabled`).
-- The Service Authorization Reference did not list the `ec2:*NetworkingFlexCostAllocation*` actions on 16 Dec 2026; the action names in our docs come from the VPC guide's IAM examples.
+- The Service Authorization Reference did not list the `ec2:*NetworkingFlexCostAllocation*` actions on 16 Dec 2026. The action names in our docs come from the CloudFormation resource schemas' handler permissions (`aws-ec2-fcapolicy.json`, `aws-ec2-fcapolicyassociation.json` in https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip , read 16 Dec 2026) and the VPC guide's IAM examples; the two agree. The template needs the full create, read, update and delete set, not only create and associate (review of #149): see docs/aws-map-permissions.md, "Permissions for the NAT gateway template".
 
 **Where the docs contradicted our assumptions**
 - Resource Explorer is partly on by default now, through the AWS-owned index.
