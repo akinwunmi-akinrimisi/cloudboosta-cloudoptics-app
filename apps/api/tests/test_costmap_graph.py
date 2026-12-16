@@ -273,6 +273,21 @@ def test_endpoint_only_subnet_is_isolated() -> None:
     assert g.subnet_types[nid("subnet-0c0miso00000000c")] == "isolated"
 
 
+def test_only_a_gateway_endpoint_route_keeps_a_subnet_isolated() -> None:
+    """Review finding 6: a vpce- route target that is an interface or Gateway Load Balancer
+    endpoint (or one the map did not see) is a way out of the VPC: the subnet is private."""
+    from dataclasses import replace
+
+    acct = account("messy")
+    iso = nid("subnet-0c0miso00000000c")
+    endpoint = next(n for n in acct.nodes if n.native_id == "vpce-0c0ms3000000001")
+    assert endpoint.kind == "vpce_gateway"
+    as_interface = [replace(n, kind="vpce_interface") if n is endpoint else n for n in acct.nodes]
+    assert derive(as_interface, SNAP, acct.coverage).subnet_types[iso] == "private"
+    unseen = [n for n in acct.nodes if n is not endpoint]
+    assert derive(unseen, SNAP, acct.coverage).subnet_types[iso] == "private"
+
+
 def test_subnet_type_unknown_when_route_tables_denied() -> None:
     acct, g = built("messy", deny=["ec2:DescribeRouteTables"])
     assert acct.coverage["calls"]["ec2:DescribeRouteTables"] == {REGION: "denied"}

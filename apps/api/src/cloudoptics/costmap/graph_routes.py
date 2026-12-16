@@ -5,7 +5,8 @@ https://docs.aws.amazon.com/vpc/latest/userguide/configure-subnets.html):
 
 - **public**: "a direct route to an internet gateway": an active route to an ``igw-``;
 - **isolated**: "no routes to destinations outside its VPC": every active route is ``local``,
-  or a gateway endpoint prefix-list route (``DestinationPrefixListId`` to a ``vpce-``). Those
+  or a gateway endpoint prefix-list route (``DestinationPrefixListId`` to a ``vpce-`` that is a
+  collected ``vpce_gateway`` node; an interface or Gateway Load Balancer endpoint is not). Those
   reach an AWS service only, never the internet or another network (stage 2 ambiguity A3;
   bump ``graph.GRAPH_VERSION`` to reverse it);
 - **private**: anything else (NAT, transit gateway, peering, virtual private gateway,
@@ -60,7 +61,12 @@ def routes_read(coverage: Mapping[str, Any], region: str | None) -> bool:
     return region is not None and verdicts.get(region) == "ok"
 
 
-def subnet_type(table: MapNodeRecord | None) -> str | None:
+def subnet_type(
+    table: MapNodeRecord | None, gateway_endpoint: Callable[[MapNodeRecord, str], bool]
+) -> str | None:
+    """``gateway_endpoint(table, "vpce-...")``: the id names a collected gateway endpoint. An
+    interface or Gateway Load Balancer endpoint (or one not collected) is a way out of the
+    VPC, so a prefix-list route to it does not keep the subnet isolated."""
     if table is None:
         return None
     active = [r for r in table.attrs.get("Routes") or [] if _active(r)]
@@ -71,7 +77,7 @@ def subnet_type(table: MapNodeRecord | None) -> str | None:
         gateway = str(route.get("GatewayId") or "")
         if gateway == "local":
             continue
-        if route.get("DestinationPrefixListId") and gateway.startswith("vpce-"):
+        if route.get("DestinationPrefixListId") and gateway_endpoint(table, gateway):
             continue
         return "private"
     return "isolated"

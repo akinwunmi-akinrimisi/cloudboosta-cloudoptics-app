@@ -22,7 +22,7 @@ every newest snapshot whose ``graph_version`` differs.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -68,6 +68,16 @@ def strongest(edges: Iterable[Edge]) -> tuple[Edge, ...]:
         if held is None or (RANK[e.provenance], e) < (RANK[held.provenance], held):
             best[key] = e
     return tuple(sorted(best.values()))
+
+
+def _gateway_endpoint(b: _Builder) -> Callable[[MapNodeRecord, str], bool]:
+    kinds = {n.node_id: n.kind for n in b.nodes}
+
+    def check(table: MapNodeRecord, endpoint_id: str) -> bool:
+        found = b.native(table, endpoint_id)
+        return found is not None and kinds.get(found) == "vpce_gateway"
+
+    return check
 
 
 class _Builder:
@@ -264,7 +274,7 @@ def derive(nodes: Sequence[MapNodeRecord], snapshot_id: str, coverage: Mapping[s
         unknown.add("route_tables")
     for s in readable:
         table, _ = tables.for_subnet(s)
-        types[s.node_id] = graph_routes.subnet_type(table)
+        types[s.node_id] = graph_routes.subnet_type(table, _gateway_endpoint(b))
     if readable:
         graph_routes.route_edges(tables, readable, b.native, _tgw_attachment(b), b.emit, b.at)
     _nat_to_igw(b, tables, types)
