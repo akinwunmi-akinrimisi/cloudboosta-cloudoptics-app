@@ -17,6 +17,8 @@ import type {
   MapSettingsSaved,
   MapUpdate,
   SplitData,
+  SplitInput,
+  SplitSaved,
 } from './costmap'
 import type {
   AccountList,
@@ -412,6 +414,11 @@ export class HttpApi implements Api {
 
   getApplicationCosts(tenantId: string, groupId: string): Promise<ApplicationCosts> {
     return this.request('GET', `/v1/tenants/${tenantId}/map/applications/${groupId}/costs`)
+  }
+
+  putSplit(tenantId: string, connectionId: string, nodeId: string, body: SplitInput): Promise<SplitSaved> {
+    // Node ids can hold slashes and colons (an ALB's ARN): one encoded path segment.
+    return this.request('PUT', `/v1/tenants/${tenantId}/map/splits/${connectionId}/${encodeURIComponent(nodeId)}`, body)
   }
 
   getSplitData(tenantId: string): Promise<SplitData[]> {

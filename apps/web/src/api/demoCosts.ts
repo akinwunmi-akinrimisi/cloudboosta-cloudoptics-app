@@ -5,7 +5,7 @@
 // nothing; the Shared group keeps what no application takes. The parts add up to the total.
 
 import { ApiError } from './types'
-import type { ApplicationCosts, CostLine, MapCosts, SplitData, SplitRule } from './costmap'
+import type { ApplicationCosts, CostLine, MapCosts, SplitData, SplitInput, SplitRule, SplitSaved } from './costmap'
 import type { DemoGroups } from './demoCostmap'
 
 type Group = DemoGroups['groups'][number]
@@ -258,7 +258,13 @@ export function demoApplicationCosts(estate: DemoGroups, groupId: string, now = 
       children: Object.entries(ATTACHED)
         .filter(([, parent]) => parent === n)
         .map(([vol]) => ({ nodeId: nid(vol), kind: 'ebs_volume', name: `${vol}`, costUsd: usd(nodeTotal(vol)) })),
-      // T10: overrideVersion, users
+      overrideVersion: estate.splits?.[m.nodeId]?.version ?? 0,
+      users: splittable(rowsByNode(estate).get(m.nodeId) ?? [])
+        ? usersOf(rowsByNode(estate).get(m.nodeId)!).map((u) => ({
+            groupId: u,
+            share: (byNode.get(m.nodeId)?.get(u)?.share ?? 0).toFixed(5),
+          }))
+        : [],
     }
   })
   const kindOrder = (l: CostLine) => `${l.role === 'member' ? 0 : 1}${l.kind}${l.nodeId}`
@@ -274,6 +280,37 @@ export function demoApplicationCosts(estate: DemoGroups, groupId: string, now = 
     couldNotSplit: nat,
     overridesOutOfDate: stale.filter((n) => lines.some((l) => l.nodeId === n)),
     truncated: false,
+  }
+}
+
+const splittable = (rows: Row[]) => rows.some((r) => r.role === 'shared_use' && !r.low)
+
+/** PUT …/splits: as the server (version check, the same applications, shares adding up to 1). */
+export function demoPutSplit(estate: DemoGroups, nodeId: string, body: SplitInput): SplitSaved {
+  const rows = rowsByNode(estate).get(nodeId)
+  if (!rows) throw new ApiError(404, 'Resource not found')
+  const stored = (estate.splits ??= {})
+  if (body.version !== (stored[nodeId]?.version ?? 0)) throw new ApiError(409, 'This split changed. Reload to see the latest.')
+  if (body.mode === 'custom') {
+    if (!splittable(rows)) throw new ApiError(409, 'Only a resource used by more than one application can be split.')
+    const shares = Object.fromEntries((body.shares ?? []).map((s) => [s.groupId, Number(s.share).toFixed(5)]))
+    if (!sameSet(Object.keys(shares), usersOf(rows))) {
+      throw new ApiError(409, 'The applications using this resource changed. Reload and split it again.')
+    }
+    if (Math.round(sum(Object.values(shares).map((v) => Number(v) * UNIT))) !== UNIT) {
+      throw new ApiError(422, 'The shares must add up to 1.')
+    }
+    stored[nodeId] = { version: (stored[nodeId]?.version ?? 0) + 1, shares }
+  } else {
+    delete stored[nodeId]
+  }
+  const total = nodeTotal(native(nodeId))
+  const now = splits(estate).byNode.get(nodeId) ?? new Map<string, Split>()
+  return {
+    nodeId,
+    version: stored[nodeId]?.version ?? 0,
+    mode: body.mode,
+    shares: [...now].map(([groupId, s]) => ({ groupId, share: s.share.toFixed(5), rule: s.rule, note: s.note, allocatedUsd: usd(total * s.share) })),
   }
 }
 

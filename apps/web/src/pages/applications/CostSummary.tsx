@@ -12,6 +12,8 @@ import { useWorkspace } from '../Workspace'
 // the server, shown in the viewer's currency at the period's spend-weighted rate.
 
 export const costsKey = (tenantId: string) => ['map-costs', tenantId] as const
+export const appCostsKey = (tenantId: string, groupId: string) => ['map-application-costs', tenantId, groupId] as const
+export const splitDataKey = (tenantId: string) => ['map-split-data', tenantId] as const
 
 /** How often costs are read again while a newer map is being costed, and for how long. */
 const POLL_MS = 10_000

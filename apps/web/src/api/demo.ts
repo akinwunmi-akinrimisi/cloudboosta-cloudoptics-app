@@ -16,8 +16,10 @@ import type {
   MapSettingsSaved,
   MapUpdate,
   SplitData,
+  SplitInput,
+  SplitSaved,
 } from './costmap'
-import { demoApplicationCosts, demoMapCosts, demoSplitData } from './demoCosts'
+import { demoApplicationCosts, demoMapCosts, demoPutSplit, demoSplitData } from './demoCosts'
 import {
   DEMO_MAP_SETTINGS,
   DEMO_MAP_UPDATE,
@@ -1601,6 +1603,15 @@ export class DemoApi implements Api {
   async getApplicationCosts(tenantId: string, groupId: string): Promise<ApplicationCosts> {
     await this.tick()
     return structuredClone(demoApplicationCosts(this.estateOf(tenantId, groupId), groupId))
+  }
+
+  async putSplit(tenantId: string, connectionId: string, nodeId: string, body: SplitInput): Promise<SplitSaved> {
+    await this.tick()
+    const found = this.mapped(tenantId).find(([c]) => c.id === connectionId)
+    if (!found) throw new ApiError(404, 'Connection not found')
+    const out = demoPutSplit(found[1], nodeId, body)
+    this.save()
+    return structuredClone(out)
   }
 
   async getSplitData(tenantId: string): Promise<SplitData[]> {

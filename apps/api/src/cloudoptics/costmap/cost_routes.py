@@ -156,6 +156,15 @@ NODE_SHARES = text(
     "AND c.bucket = 'node' AND c.node_id = m.node_id), 0) AS cost "
     "FROM map_membership m WHERE m.snapshot_id = :s AND m.node_id = :n ORDER BY m.group_id"
 )
+NODES_ROWS = text(
+    "SELECT m.group_id, m.node_id, m.role, m.confidence, m.share, g.signal = 'shared' AS shared "
+    "FROM map_membership m JOIN map_group g ON g.id = m.group_id "
+    "WHERE m.snapshot_id = :s AND m.node_id = ANY(:ids) ORDER BY m.node_id, m.group_id"
+)
+OVERRIDE_VERSIONS = text(
+    "SELECT node_id, version FROM map_split_override WHERE connection_id = :c "
+    "AND node_id = ANY(:ids)"
+)
 OVERRIDE = text(
     "SELECT version FROM map_split_override WHERE connection_id = :c AND node_id = :n FOR UPDATE"
 )
@@ -299,6 +308,11 @@ class Child(ApiModel):
     cost_usd: Decimal
 
 
+class LineUser(ApiModel):
+    group_id: uuid.UUID
+    share: Decimal | None
+
+
 class Line(ApiModel):
     node_id: str
     kind: str
@@ -313,6 +327,10 @@ class Line(ApiModel):
     by_group: dict[str, Decimal]
     source: Literal["bill", "aws_split"]
     children: list[Child]
+    # The split editor: the applications the resource is split between (allocation.users_of,
+    # empty unless it can be split) and the override version to send back (0 when none).
+    users: list[LineUser]
+    override_version: int
 
 
 class ApplicationCosts(ApiModel):
@@ -552,8 +570,39 @@ async def _group(session: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UUI
     return row
 
 
+async def _split_users(
+    session: AsyncSession, snapshot_id: uuid.UUID, connection_id: uuid.UUID, ids: list[str]
+) -> tuple[dict[str, list[LineUser]], dict[str, int]]:
+    """Per node: the applications a custom split must name (with today's shares), and the
+    current override version. Nodes that can't be split get no users."""
+    rows: dict[str, list[Any]] = defaultdict(list)
+    for m in await session.execute(NODES_ROWS, {"s": snapshot_id, "ids": ids}):
+        rows[m.node_id].append(m)
+    users: dict[str, list[LineUser]] = {}
+    for node_id, found in rows.items():
+        members = [
+            allocation.MembershipRow(str(m.group_id), node_id, m.role, m.confidence, bool(m.shared))
+            for m in found
+        ]
+        if not allocation.splittable(members):
+            continue
+        share = {str(m.group_id): m.share for m in found}
+        users[node_id] = [
+            LineUser(
+                group_id=uuid.UUID(g),
+                share=Decimal(str(share[g])) if share.get(g) is not None else None,
+            )
+            for g in allocation.users_of(members)
+        ]
+    versions = {
+        r.node_id: int(r.version)
+        for r in await session.execute(OVERRIDE_VERSIONS, {"c": connection_id, "ids": ids})
+    }
+    return users, versions
+
+
 async def _lines(
-    session: AsyncSession, snapshot_id: uuid.UUID, group_id: uuid.UUID
+    session: AsyncSession, snapshot_id: uuid.UUID, group_id: uuid.UUID, connection_id: uuid.UUID
 ) -> tuple[list[Line], bool]:
     rows = list(
         await session.execute(LINES, {"s": snapshot_id, "g": group_id, "limit": MAX_LINES + 1})
@@ -577,6 +626,7 @@ async def _lines(
                 cost_usd=_usd(c.cost),
             )
         )
+    users, versions = await _split_users(session, snapshot_id, connection_id, ids)
     lines = []
     for r in rows:
         groups = by_group.get(r.node_id, {})
@@ -597,6 +647,8 @@ async def _lines(
                 by_group=groups,
                 source="aws_split" if r.node_id in from_split else "bill",
                 children=children.get(r.node_id, []),
+                users=users.get(r.node_id, []),
+                override_version=versions.get(r.node_id, 0),
             )
         )
     return lines, truncated
@@ -662,7 +714,7 @@ async def application_costs(
             overrides_out_of_date=[],
             truncated=False,
         )
-    lines, truncated = await _lines(session, row.id, group_id)
+    lines, truncated = await _lines(session, row.id, group_id, group.connection_id)
     split = await _split_state(session, group.connection_id)
     total = (await session.execute(GROUP_COST, {"s": row.id, "g": group_id})).scalar()
     member_ids = {line.node_id for line in lines}
@@ -679,7 +731,8 @@ async def application_costs(
     )
 
 
-@router.put("/map/splits/{connection_id}/{node_id}", response_model=SplitSaved)
+# ``:path``: node ids of ARN-native kinds hold slashes (an ALB's ``loadbalancer/app/...``).
+@router.put("/map/splits/{connection_id}/{node_id:path}", response_model=SplitSaved)
 async def put_split(
     connection_id: uuid.UUID,
     node_id: Annotated[str, StringConstraints(min_length=1, max_length=512)],

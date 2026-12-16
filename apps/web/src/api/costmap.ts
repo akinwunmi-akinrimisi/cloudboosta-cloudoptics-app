@@ -332,6 +332,25 @@ export interface CostLine {
   source: 'bill' | 'aws_split'
   /** EBS volumes attached to this instance (display only; each is also its own line). */
   children: { nodeId: string; kind: string; name: string; costUsd: UsdText }[]
+  /** The applications this resource is split between, with today's shares; empty when it can't be split. */
+  users: { groupId: string; share: string | null }[]
+  /** Sent back with a split change (0 when there is no custom split). */
+  overrideVersion: number
+}
+
+/** PUT …/map/splits/{connection}/{node}: a custom split (shares add up to 1), or back to the rule. */
+export interface SplitInput {
+  version: number
+  mode: 'rule' | 'custom'
+  /** Decimal strings with 5 places, one per application in `users`. */
+  shares?: { groupId: string; share: string }[]
+}
+
+export interface SplitSaved {
+  nodeId: string
+  version: number
+  mode: 'rule' | 'custom'
+  shares: { groupId: string; share: string | null; rule: SplitRule | null; note: string | null; allocatedUsd: UsdText }[]
 }
 
 /** GET /v1/tenants/{t}/map/applications/{g}/costs. */

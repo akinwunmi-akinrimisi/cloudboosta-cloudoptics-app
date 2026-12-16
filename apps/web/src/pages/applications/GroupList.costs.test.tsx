@@ -145,7 +145,7 @@ describe('Applications: costs', () => {
   })
 
   it('renders in dark mode with token classes only', async () => {
-    document.documentElement.classList.add('dark')
+    document.documentElement.dataset.theme = 'dark'
     try {
       const w = await setUp({ reconciled: false, state: 'pending' })
       open(w.api, '/applications')
@@ -156,7 +156,7 @@ describe('Applications: costs', () => {
       expect(raw).toEqual([])
       expect(classes.some((c) => c.startsWith('dark:'))).toBe(false)
     } finally {
-      document.documentElement.classList.remove('dark')
+      delete document.documentElement.dataset.theme
     }
   })
 

@@ -63,6 +63,8 @@ const LINE = keys<CostLine>({
   byGroup: true,
   source: true,
   children: true,
+  users: true,
+  overrideVersion: true,
 })
 const SPLIT_REQUIRED = ['connectionId', 'offer', 'state']
 const SPLIT = keys<SplitData>({
@@ -105,6 +107,10 @@ describe('costmap cost types', () => {
       for (const c of l.children) expect(sorted(c)).toEqual(['costUsd', 'kind', 'name', 'nodeId'])
     }
     expect(app.lines.some((l) => l.children.length > 0)).toBe(true)
+    // The capture holds shared lines, each with the applications it is split between.
+    const shared = app.lines.filter((l) => l.users.length > 0)
+    expect(shared.length).toBeGreaterThan(0)
+    for (const l of shared) for (const u of l.users) expect(sorted(u)).toEqual(['groupId', 'share'])
 
     for (const s of capturedSplit as unknown as SplitData[]) {
       for (const k of SPLIT_REQUIRED) expect(Object.keys(s)).toContain(k)

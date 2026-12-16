@@ -18,6 +18,8 @@ import type {
   MapSettingsSaved,
   MapUpdate,
   SplitData,
+  SplitInput,
+  SplitSaved,
 } from './costmap'
 
 export type Role = 'admin' | 'member' | 'viewer'
@@ -1460,6 +1462,8 @@ export interface Api {
   listMapCosts(tenantId: string): Promise<MapCosts[]>
   /** Viewer and up: one application's cost, resource by resource, with how each is counted. */
   getApplicationCosts(tenantId: string, groupId: string): Promise<ApplicationCosts>
+  /** Member and up: a custom split of a shared resource, or back to the rule. 409 when `version` is stale. */
+  putSplit(tenantId: string, connectionId: string, nodeId: string, body: SplitInput): Promise<SplitSaved>
   /** Viewer and up: AWS split cost data per connection (admins also get the stack fields). */
   getSplitData(tenantId: string): Promise<SplitData[]>
   /** Admin: read the export definition now (at most once per 10 minutes per connection). */

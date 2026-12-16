@@ -19,6 +19,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 from costmap_accounts import ACCOUNT, REGION, account
@@ -492,6 +493,52 @@ async def test_override_custom_then_rule(client: AsyncClient, login, owner_sql) 
     assert_reconciles(await listing(client, w))
 
 
+async def with_batch(client: AsyncClient, login, owner_sql) -> tuple[W, str, str]:  # type: ignore[no-untyped-def]
+    """The three-tier account with web-2 and vol-2 moved to "Batch": the ALB and the database
+    are then used by shop-prod and Batch (see the hand-computed test above)."""
+    w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
+    r = await client.post(
+        f"{w.base}/applications",
+        headers=w.headers,
+        json={
+            "connectionId": w.connection,
+            "name": "Batch",
+            "nodeIds": [P + "i-0a3tweb00000000002", P + "vol-0a3tweb0000000002"],
+        },
+    )
+    assert r.status_code == 201, r.text
+    return w, member_group(owner_sql, w, WEB1), r.json()["id"]
+
+
+async def test_lines_carry_split_users_and_override_version(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Stage 3 PR B: the split editor needs every application on a shared resource (with its
+    share) and the override version to send back."""
+    w, shop, batch = await with_batch(client, login, owner_sql)
+    lines = {line["kind"]: line for line in (await app_costs(client, w, batch))["lines"]}
+    alb = lines["alb"]
+    assert alb["overrideVersion"] == 0
+    assert sorted(u["groupId"] for u in alb["users"]) == sorted([shop, batch])
+    assert sum(Decimal(u["share"]) for u in alb["users"]) == 1
+    # A resource only this application uses has nobody to split with.
+    assert lines["ec2_instance"]["users"] == [] and lines["ec2_instance"]["overrideVersion"] == 0
+    # ALB node ids hold slashes (the ARN's loadbalancer/app/...); the web sends them encoded.
+    path = f"{w.base}/splits/{w.connection}/{quote(alb['nodeId'], safe='')}"
+    body = {
+        "version": 0,
+        "mode": "custom",
+        "shares": [{"groupId": shop, "share": "0.25"}, {"groupId": batch, "share": "0.75"}],
+    }
+    r = await client.put(path, headers=w.headers, json=body)
+    assert r.status_code == 200, r.text
+    assert r.json()["nodeId"] == alb["nodeId"]
+    after = {line["kind"]: line for line in (await app_costs(client, w, batch))["lines"]}["alb"]
+    assert (after["overrideVersion"], after["rule"], after["share"]) == (1, "custom", "0.75000")
+    assert {u["groupId"]: u["share"] for u in after["users"]} == {shop: "0.25000", batch: "0.75000"}
+    assert_reconciles(await listing(client, w))
+
+
 async def test_override_shares_must_sum_to_one_and_match_groups(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql
 ) -> None:
@@ -790,12 +837,14 @@ def test_no_llm_or_write_calls_in_costmap() -> None:
 
 
 async def test_response_captures_written(client: AsyncClient, login, owner_sql) -> None:  # type: ignore[no-untyped-def]
-    w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
+    # With "Batch" the capture holds shared lines (ALB, database) as well as an own line with
+    # an EBS child.
+    w, shop, _ = await with_batch(client, login, owner_sql)
     entries = (await client.get(f"{w.base}/costs", headers=w.headers)).json()
     for e in entries:  # group ids are uuid7s made in the same instant: order by cost instead
         e["applications"].sort(key=lambda a: (a["costUsd"], a["sharedInUsd"]))
         e["shared"].sort(key=lambda a: a["costUsd"])
-    one = await app_costs(client, w, member_group(owner_sql, w, WEB1))
+    one = await app_costs(client, w, shop)
     split = (await client.get(f"{w.base}/split-data", headers=w.headers)).json()
     ids: dict[str, str] = {}
     WEB_FIXTURES.mkdir(parents=True, exist_ok=True)

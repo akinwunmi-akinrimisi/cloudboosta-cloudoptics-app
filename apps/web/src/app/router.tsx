@@ -35,6 +35,7 @@ const Budgets = lazyRouteComponent(() => import('../pages/Budgets'), 'Budgets')
 const Commitments = lazyRouteComponent(() => import('../pages/Commitments'), 'Commitments')
 const Applications = lazyRouteComponent(() => import('../pages/Applications'), 'Applications')
 const GroupReview = lazyRouteComponent(() => import('../pages/applications/GroupReview'), 'GroupReview')
+const SplitData = lazyRouteComponent(() => import('../pages/applications/SplitData'), 'SplitData')
 
 /** For routes whose component wraps a lazy page: load the page's chunk with the route. */
 const preload = (page: { preload?: () => Promise<void> | undefined }) => async () => {
@@ -243,6 +244,12 @@ const anomalies = createRoute({
 const budgets = createRoute({ getParentRoute: () => app, path: '/budgets', component: Budgets })
 const commitments = createRoute({ getParentRoute: () => app, path: '/commitments', component: Commitments })
 const applications = createRoute({ getParentRoute: () => app, path: '/applications', component: Applications })
+// Before /applications/$groupId so "split-data" is never read as a group id.
+const applicationSplitData = createRoute({
+  getParentRoute: () => app,
+  path: '/applications/split-data',
+  component: SplitData,
+})
 const applicationGroup = createRoute({
   getParentRoute: () => app,
   path: '/applications/$groupId',
@@ -293,6 +300,7 @@ const routeTree = root.addChildren([
     budgets,
     commitments,
     applications,
+    applicationSplitData,
     applicationGroup,
     reports,
     settings,

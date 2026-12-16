@@ -8,6 +8,7 @@ import { ApiError } from '../../api/types'
 import { useApi } from '../../app/context'
 import { Alert, Button, Card, Field, cx } from '../../components/ui'
 import { useWorkspace } from '../Workspace'
+import { CostPanel } from './CostPanel'
 import { FourQuestions } from './FourQuestions'
 import { applicationsKey, useApplications } from './GroupList'
 import { STATUS_LABEL, groupProblem, kindLabel, nodeName, plural, sourceLine, where } from './words'
@@ -429,6 +430,8 @@ function Review({ tenantId, group: g, canWrite }: { tenantId: string; group: Gro
           <p className="mt-2 text-sm text-secondary">Save your changes before you confirm.</p>
         )}
       </Card>
+
+      {g.status !== 'rejected' && <CostPanel tenantId={tenantId} group={g} canWrite={canWrite} />}
 
       {g.status === 'confirmed' && !g.shared && (
         <Card>

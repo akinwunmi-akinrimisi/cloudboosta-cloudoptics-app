@@ -2,12 +2,17 @@
   {
     "applications": [
       {
-        "costUsd": "191.400000",
+        "costUsd": "121.220000",
         "groupId": "00000000-0000-4000-8000-000000000001",
-        "sharedInUsd": "0.000000"
+        "sharedInUsd": "33.930000"
+      },
+      {
+        "costUsd": "70.180000",
+        "groupId": "00000000-0000-4000-8000-000000000002",
+        "sharedInUsd": "33.930000"
       }
     ],
-    "connectionId": "00000000-0000-4000-8000-000000000002",
+    "connectionId": "00000000-0000-4000-8000-000000000003",
     "costedNotDiscovered": {
       "byService": [
         {
@@ -72,8 +77,13 @@
       "through": "2026-11-29"
     },
     "reconciled": true,
-    "shared": [],
-    "snapshotId": "00000000-0000-4000-8000-000000000003",
+    "shared": [
+      {
+        "costUsd": "0.000000",
+        "groupId": "00000000-0000-4000-8000-000000000004"
+      }
+    ],
+    "snapshotId": "00000000-0000-4000-8000-000000000005",
     "split": {
       "containersSince": null,
       "networkingSince": null,
