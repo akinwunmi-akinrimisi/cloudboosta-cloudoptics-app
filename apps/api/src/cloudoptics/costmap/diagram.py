@@ -29,7 +29,7 @@ from typing import Literal
 from cloudoptics.costmap.graph import EVIDENCE_MAX, RANK, Edge
 from cloudoptics.costmap.model import STRUCTURAL_KINDS, MapNodeRecord
 
-DIAGRAM_VERSION = "d1"
+DIAGRAM_VERSION = "d2"  # d2: volumes of undrawn instances in their AZ; "Region unknown"
 
 BoxKind = Literal[
     "internet",
@@ -160,7 +160,7 @@ class _Plan:
         parent = self.cloud()
         if self.multi_account:
             parent = self._box(Box(f"account:{a}", "account", f"AWS account {a}", parent))
-        return self._box(Box(f"region:{a}:{r}", "region", r, parent))
+        return self._box(Box(f"region:{a}:{r}", "region", r or "Region unknown", parent))
 
     def services(self, a: str, r: str) -> str:
         parent = self.region(a, r)
@@ -268,7 +268,8 @@ class _Plan:
 
     def follow(self, n: MapNodeRecord, placed: Mapping[str, Placed]) -> Placed:
         """EBS volumes and Elastic IPs where their instance (or interface's subnet) is; a node
-        group with its cluster. Else the ordinary rules."""
+        group with its cluster. A volume whose instance is not drawn (another application holds
+        it) goes in its Availability Zone in that instance's VPC. Else the ordinary rules."""
         wanted = "member_of" if n.kind == "eks_nodegroup" else "attached"
         targets = [e.dst for e in self.out.get(n.node_id, []) if e.kind == wanted]
         for dst in targets:
@@ -279,6 +280,11 @@ class _Plan:
             subnet = self.subnet_of(target, target.subnet_id) if target is not None else None
             if target is not None and target.kind == "eni" and subnet is not None:
                 return Placed(n.node_id, self.subnet(subnet))
+        for dst in targets:
+            target = self.by_id.get(dst)
+            az = n.az or (target.az if target is not None else None)
+            if n.kind == "ebs_volume" and target is not None and target.vpc_id and az:
+                return Placed(n.node_id, self.az(n.account_id, n.region or "", target.vpc_id, az))
         return self.place(n)
 
     def auto_scaling(self, placed: dict[str, Placed]) -> None:

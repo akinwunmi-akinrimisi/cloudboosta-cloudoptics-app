@@ -283,6 +283,24 @@ def test_dangling_and_undrawn_ends_dropped() -> None:
     assert all(e.src in drawn and e.dst in drawn for e in messy.edges)
 
 
+def test_volume_of_another_applications_instance_in_its_az() -> None:
+    """The instance is not drawn (another application holds it): the volume goes in its
+    Availability Zone in the instance's VPC, not in "Region services"."""
+    vol = P + "vol-0a3tweb0000000001"
+    d = drawing("three_tier", [vol])
+    assert where(d)[vol].box_id == f"az:{ACCOUNT}:{REGION}:vpc-0a3t00000000000001:us-east-1a"
+    assert not [b for b in d.boxes if b.kind == "region_services"]
+
+
+def test_unknown_region_box_is_labelled() -> None:
+    nodes, g = inputs("three_tier")
+    moved = [replace(n, region=None) if n.node_id in (WEB1, PRV_A) else n for n in nodes]
+    d = diagram.draw(moved, g.subnet_types, g.edges, [WEB1], snapshot_id=SNAP)
+    regions = [b for b in d.boxes if b.kind == "region"]
+    assert regions and all(b.label == "Region unknown" for b in regions)
+    assert all(b.label for b in d.boxes)
+
+
 def test_target_groups_listed_as_not_drawn() -> None:
     d = drawing("messy")
     nodes, _ = inputs("messy")
@@ -368,4 +386,4 @@ def test_diagram_module_makes_no_aws_calls(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(boto3.session.Session, "client", refuse)
     for name in ("three_tier", "serverless", "messy"):
         drawing(name)
-    assert diagram.DIAGRAM_VERSION == "d1"
+    assert diagram.DIAGRAM_VERSION == "d2"

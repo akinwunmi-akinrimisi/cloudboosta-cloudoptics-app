@@ -65,7 +65,7 @@ def node(d: dict[str, Any], node_id: str) -> dict[str, Any]:
 async def test_diagram_three_tier_boxes_nodes_edges(client: AsyncClient, login, owner_sql) -> None:  # type: ignore[no-untyped-def]
     w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
     d = await get_diagram(client, w, member_group(owner_sql, w, WEB1))
-    assert d["diagramVersion"] == "d1" and d["costState"] == "ready"
+    assert d["diagramVersion"] == "d2" and d["costState"] == "ready"
     assert d["snapshotId"] == str(w.snapshot) and d["snapshotAt"]
     kinds = {b["kind"] for b in d["boxes"]}
     assert {"aws_cloud", "region", "vpc", "az", "subnet", "internet"} <= kinds
