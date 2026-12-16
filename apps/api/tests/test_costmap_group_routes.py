@@ -182,7 +182,10 @@ async def test_detail_members_with_reasons_and_edges(client: AsyncClient, login,
     ids = set(members)
     assert all(e["src"] in ids and e["dst"] in ids for e in d["edges"])
     items = [c["item"] for c in d["couldntSee"]]
-    assert "Lambda VPC placement" in items and "Actual traffic between resources" in items
+    assert "Actual traffic between resources" in items
+    # Stage 4: a fixed line only for a kind the application has.
+    has_lambda = any(m["kind"] == "lambda" for m in d["members"])
+    assert ("Lambda VPC placement" in items) == has_lambda
     assert "Subnet types" not in items
     assert d["answers"] is None and d["linked"] == []
     assert {a["nodeId"] for a in d["addable"]} and all(a["nodeId"] not in ids for a in d["addable"])

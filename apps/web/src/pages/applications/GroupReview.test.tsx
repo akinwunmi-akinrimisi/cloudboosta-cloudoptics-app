@@ -196,7 +196,7 @@ describe('Group review', () => {
     expect(screen.getAllByText(/probably uses .+ \(from security group rules\)/).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/possible\. Only a security group that allows itself links them\./).length).toBeGreaterThan(0)
     const unseen = screen.getByRole('list', { name: "What we couldn't see for this group" })
-    expect(within(unseen).getByText('Lambda VPC placement')).toBeTruthy()
+    expect(within(unseen).getByText('Actual traffic between resources')).toBeTruthy() // on every map (AC7)
   })
 
   it('members table region has a unique aria-label', async () => {

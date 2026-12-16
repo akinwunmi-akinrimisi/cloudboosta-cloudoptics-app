@@ -11,6 +11,12 @@ export type DiscoveryStatus = 'succeeded' | 'partial' | 'failed'
 export interface CouldntSee {
   item: string
   detail: string
+  /** Stable name of the line (stage 4; apps/api costmap/couldnt_see.py KEYS). */
+  key?: string
+  /** An amount the line is about, in USD; shown in the viewer's currency. */
+  costUsd?: string | null
+  /** Where the customer can let us see more. */
+  link?: 'map_role' | 'split_data' | 'refresh' | null
 }
 
 /** The newest good snapshot of a connection, else its newest finished one. */

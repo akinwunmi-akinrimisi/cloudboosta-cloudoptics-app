@@ -47,12 +47,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.audit import log as audit
-from cloudoptics.costmap import build
+from cloudoptics.costmap import build, costs, couldnt_see
 from cloudoptics.costmap.graph import GRAPH_VERSION
 from cloudoptics.costmap.grouping import DEFAULT_SETTINGS
 from cloudoptics.costmap.jobs import regroup_after_commit
 from cloudoptics.costmap.model import INFRA_KINDS, MEMBER_KINDS
-from cloudoptics.costmap.routes import FIXED_LINES, CouldntSee
+from cloudoptics.costmap.routes import CouldntSee
 from cloudoptics.costmap.rules import MAX_NODES, GroupRules, NodeId, TagKeyText, merge
 from cloudoptics.identity.deps import AdminAccess, MemberAccess, Session, TenantAccess, ViewerAccess
 from cloudoptics.platform.api import ApiModel, user_actor
@@ -82,14 +82,6 @@ MERGE_SELF = "Choose other groups to merge with this one."
 MERGE_TOO_WIDE = "These groups have too many rules to merge. Merge fewer at a time."
 UNREADABLE = "This group's rules could not be read, so it cannot be changed here. Contact support."
 TOO_MANY = f"A group can have at most {MAX_NODES} resources added or taken out by hand."
-SUBNETS_UNKNOWN = CouldntSee(
-    item="Subnet types",
-    detail="Couldn't check, because we could not read your route tables.",
-)
-# The section 11 lines that apply to one application (SNS subscribers do not).
-GROUP_LINES = tuple(
-    CouldntSee(item=item, detail=detail) for item, detail in FIXED_LINES if "SNS" not in item
-)
 
 MAPPED = text(
     "SELECT id FROM cloud_connection WHERE tenant_id = :t AND provider = 'aws' "
@@ -127,6 +119,7 @@ ONE_GROUP = text(
     "WHERE g.tenant_id = :t AND g.id = :g AND c.provider = 'aws' AND c.status <> 'disconnected' "
     "AND c.map_access IN ('on', 'lost')"
 )
+SNAPSHOT_COVERAGE = text("SELECT coverage FROM map_snapshot WHERE id = :s")
 LOCK_GROUP = text("SELECT id FROM map_group WHERE id = :g AND tenant_id = :t FOR UPDATE")
 MEMBER_IDS = text(
     "SELECT snapshot_id, group_id, node_id FROM map_membership WHERE tenant_id = :t "
@@ -647,9 +640,15 @@ async def _detail(session: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UU
                 )
                 for n in (await session.execute(ADDABLE, params)).all()
             ]
-    lines = list(GROUP_LINES)
-    if any(m.subnet_type == "unknown" for m in out_members):
-        lines.insert(0, SUBNETS_UNKNOWN)
+    lines = await application_lines(
+        session,
+        snapshot_id,
+        row.connection_id,
+        row.id,
+        kinds={m.kind for m in out_members},
+        subnets_unknown=any(m.subnet_type == "unknown" for m in out_members),
+        possible_uses=sum(1 for m in out_members if m.confidence == "low"),
+    )
     rules = _rules(row)
     return GroupDetail(
         **_summary(row, snapshot_id, held),
@@ -666,6 +665,32 @@ async def _detail(session: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UU
         couldnt_see=lines,
         addable=addable[:MAX_ADDABLE],
         addable_truncated=len(addable) > MAX_ADDABLE,
+    )
+
+
+async def application_lines(
+    session: AsyncSession,
+    snapshot_id: uuid.UUID | None,
+    connection_id: uuid.UUID,
+    group_id: uuid.UUID,
+    *,
+    kinds: set[str],
+    subnets_unknown: bool,
+    possible_uses: int,
+) -> list[CouldntSee]:
+    """The review screen's "What we couldn't see": the drawn snapshot's coverage, and the
+    connection's costed snapshot's cost facts (the same snapshot the cost panel reads)."""
+    coverage: Any = None
+    if snapshot_id is not None:
+        coverage = (await session.execute(SNAPSHOT_COVERAGE, {"s": snapshot_id})).scalar()
+    costed = await costs.newest_costed_snapshot(session, connection_id)
+    return couldnt_see.for_application(
+        coverage if isinstance(coverage, dict) else {},
+        kinds=kinds,
+        subnets_unknown=subnets_unknown,
+        possible_uses=possible_uses,
+        not_drawn=0,
+        costs=await couldnt_see.cost_facts(session, costed, connection_id, group_id),
     )
 
 

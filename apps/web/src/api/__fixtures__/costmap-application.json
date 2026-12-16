@@ -66,16 +66,11 @@
   "connectionId": "00000000-0000-4000-8000-000000000001",
   "couldntSee": [
     {
-      "detail": "Not read, because these settings can hold secrets.",
-      "item": "Lambda VPC placement"
-    },
-    {
-      "detail": "Not read, because these settings can hold secrets.",
-      "item": "CloudFront origins and API Gateway integrations"
-    },
-    {
+      "costUsd": null,
       "detail": "Needs VPC Flow Logs, which Cloudoptics does not ask for yet.",
-      "item": "Actual traffic between resources"
+      "item": "Actual traffic between resources",
+      "key": "traffic",
+      "link": null
     }
   ],
   "current": true,
