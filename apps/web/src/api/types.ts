@@ -162,6 +162,10 @@ export interface ConnectionSetup {
   latestStackVersion: string
   /** True while on the older stacks, or when the single stack is older than the latest. */
   updateAvailable: boolean
+  /** The update only adds optional AWS split cost data (2.1.0 to 2.2.0): nothing is lost by staying. */
+  updateOptional?: boolean
+  /** The server's sentence for an optional update. */
+  updateNote?: string | null
   /** The stack's page in the AWS console (Update and Delete are there). */
   stackConsoleUrl: string
   /** AWS's Update stack page with the latest template already chosen. */

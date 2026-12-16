@@ -1757,7 +1757,8 @@ export class DemoApi implements Api {
         lastValidatedAt: null,
         createdAt: new Date().toISOString(),
         stackName: 'cloudoptics-access',
-        stackVersion: '2.1.0',
+        // A stack made now is made from the latest template.
+        stackVersion: '2.2.0',
       }
       ;(this.state.connections[tenantId] ??= []).push(conn)
       this.state.externalIds[conn.id] = this.state.externalIds[intentId] ?? externalId()
@@ -3686,11 +3687,14 @@ export class DemoApi implements Api {
       callbackUrl: 'https://cloudoptics.example/api/v1/cfn/callback',
       connectionRef: `c:${conn.id}`,
       latestStackVersion: '2.2.0',
-      // As the API with the split cost data offer off: 2.1.0 -> 2.2.0 only adds that optional
-      // data, so a 2.1.0 stack is not told to update.
-      updateAvailable:
-        conn.stackName !== 'cloudoptics-access' ||
-        !['2.1.0', '2.2.0'].includes(conn.stackVersion ?? ''),
+      // As the API with the split cost data offer on (the demo shows the opt-in): 2.1.0 -> 2.2.0
+      // only adds that optional data, so it is offered as optional.
+      updateAvailable: conn.stackName !== 'cloudoptics-access' || conn.stackVersion !== '2.2.0',
+      updateOptional: conn.stackName === 'cloudoptics-access' && conn.stackVersion === '2.1.0',
+      updateNote:
+        conn.stackName === 'cloudoptics-access' && conn.stackVersion === '2.1.0'
+          ? 'This update is optional. You only need it to add AWS split cost data (containers and NAT gateway traffic) to your bill export.'
+          : null,
       stackConsoleUrl:
         'https://us-east-1.console.aws.amazon.com/cloudformation/home?region=us-east-1#/stacks/stackinfo?stackId=' +
         (conn.stackName ?? 'cloudoptics-billing-access'),
