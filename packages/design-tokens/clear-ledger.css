@@ -2,7 +2,7 @@
    cards, navy ink and Boosta Blue, and Night Ops as its dark mode. Source of the values:
    cloudoptics-reports/ux-journey (28 screens, light = Clear Ledger, dark = Night Ops).
    Used by apps/site now; the app and onboarding move to it in the next restyle step. The names do
-   not overlap tokens.css or editorial.css, so importing them together is safe.
+   not overlap tokens.css, so importing them together is safe.
    Appearance: light by default; dark when the OS asks for it (prefers-color-scheme) unless the
    visitor chose light with data-theme="light"; data-theme="dark" forces dark. Print is always
    light. The three dark blocks and the print block must stay in step with the values below:

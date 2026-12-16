@@ -2,15 +2,18 @@
   "name": "@cloudoptics/design-tokens",
   "private": true,
   "version": "0.0.0",
-  "description": "Colour, font and radius tokens shared by apps/web and apps/site (docs/08 §2.2.1, docs/14 §8.1), the editorial theme (Direction A) still used by the app onboarding, and the Clear Ledger theme (light, with Night Ops dark) used by apps/site.",
+  "description": "Colour, font and radius tokens: tokens.css (Clear Ledger light with Night Ops dark) for apps/web, and clear-ledger.css for apps/site (docs/08 §2.2.1, docs/14 §8.1).",
   "type": "module",
   "exports": {
     "./tokens.css": "./tokens.css",
     "./contrast-pairs.json": "./contrast-pairs.json",
-    "./editorial.css": "./editorial.css",
-    "./editorial-contrast-pairs.json": "./editorial-contrast-pairs.json",
     "./clear-ledger.css": "./clear-ledger.css",
     "./clear-ledger-contrast-pairs.json": "./clear-ledger-contrast-pairs.json"
   },
-  "files": ["tokens.css", "contrast-pairs.json", "editorial.css", "editorial-contrast-pairs.json", "clear-ledger.css", "clear-ledger-contrast-pairs.json"]
+  "files": [
+    "tokens.css",
+    "contrast-pairs.json",
+    "clear-ledger.css",
+    "clear-ledger-contrast-pairs.json"
+  ]
 }
