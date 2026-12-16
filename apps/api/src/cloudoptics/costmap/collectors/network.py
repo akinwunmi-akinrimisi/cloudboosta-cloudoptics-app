@@ -339,8 +339,18 @@ def collect(ec2: Any, *, account_id: str, region: str) -> Collected:
     for n in _call(
         ec2, out, "DescribeNetworkInterfaces", "describe_network_interfaces", "NetworkInterfaces"
     ):
+        # Status (available | associated | attaching | in-use | detaching): stage 3 counts
+        # running interfaces when it splits a NAT gateway (EC2 NetworkInterface, 16 Dec 2026).
         attrs = keep(
-            n, ("InterfaceType", "RequesterManaged", "SubnetId", "VpcId", "PrivateIpAddress")
+            n,
+            (
+                "InterfaceType",
+                "RequesterManaged",
+                "SubnetId",
+                "VpcId",
+                "PrivateIpAddress",
+                "Status",
+            ),
         )
         attachment = keep(n.get("Attachment") or {}, ("InstanceId",))
         if attachment:

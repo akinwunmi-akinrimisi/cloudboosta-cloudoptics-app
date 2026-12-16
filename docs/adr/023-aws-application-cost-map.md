@@ -843,6 +843,12 @@ Built from `map_snapshot.coverage` and the cost join, on every map and report:
   - `baseline` is the set of members at the customer's last decision; "new since you confirmed" is members minus baseline, cleared by "Mark as seen" (`acknowledge`), which is not an edit.
   - Routes: `POST /map/applications` (manual group), `POST …/{g}/restore` (rejected or confirmed back to suggested), `POST …/{g}/merge`, `GET/PUT /map/settings`; the list reports the build state (`ready`, `pending`, `stale`, `none`).
 
+## Decisions for stage 3 (16 Dec 2026)
+
+- **Q3 (16 Dec 2026, founder): split shared costs by default** by the §4 rules; customer override per resource; rule shown on hover; rules versioned (`a1`). Low-confidence uses are left out. The part of a NAT gateway we can't tie to an application stays in its Shared group.
+  - Rules `a1` (`costmap/allocation.py`): `own`, `alb_requests` (CloudWatch `RequestCount` per target group; `even_fallback` with the reason when it can't be read or is zero), `nat_enis` (running network interfaces in the subnets routed to the NAT gateway; always labelled an estimate), `aws_split` (traffic from AWS split cost data when present, hours by the estimate; before the first split day, by the estimate), `even` (every other shared kind, including NLB), `custom` (an override applies only while its applications equal the current users; otherwise it is reported as out of date), `excluded_low_confidence`, `unallocated` (the Shared group's remainder). Shares are rounded to 5 decimal places by largest remainder so each resource's shares sum to exactly 1.
+  - Network interfaces keep `Status` from stage 3 (`COLLECTOR_VERSION` `s3.0`); maps collected earlier count every interface and say "older map; counted all".
+
 ## Open questions for the founder (as raised)
 
 - **Q1.** PRD AC1 says billing-only stays the default, but `cloudoptics-access` already creates the resource role for everyone. Make the resource role optional too, or accept it as the default?

@@ -185,6 +185,8 @@ def test_eni_keeps_interface_type_and_owner() -> None:
         "VpcId": "vpc-0ee975135dEXAMPLE",
         "Groups": ["sg-e4076980"],
         "PrivateIpAddress": "10.0.1.146",
+        # Stage 3: running interfaces count in the NAT gateway estimate (NetworkInterface.status).
+        "Status": "in-use",
     }
     assert (eni.az, eni.subnet_id) == ("us-east-1a", "subnet-0aaa1111EXAMPLE")
     lam = one(out, "eni-0lambda00000001")
@@ -593,6 +595,7 @@ EXPECTED_ATTRS: dict[str, set[str]] = {
         "VpcId",
         "PrivateIpAddress",
         "Groups",
+        "Status",
     },
     "ec2_instance": {
         "InstanceType",
