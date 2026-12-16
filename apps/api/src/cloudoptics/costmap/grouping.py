@@ -732,7 +732,6 @@ class _Assigner:
         shared groups themselves, so the customer sees sharing while still reviewing.
         """
         f = self.facts
-        users: dict[str, set[str]] = {}  # node -> groups using it
         # store -> group -> "medium" (a referenced group) or "low" (only self-references)
         how: dict[str, dict[str, str]] = {}
         for e in f.graph.edges:
@@ -740,18 +739,17 @@ class _Assigner:
             if node is None or node.kind not in DATA_STORES or e.kind != "uses":
                 continue
             # Any inferred link counts here except a non-default port (low): a group admitting
-            # itself still lets two applications reach the same database (decision on
-            # re-review E), but only as a low-confidence use stage 3 can leave out.
+            # itself is recorded as a low-confidence use (re-review E) that never moves the
+            # store on its own (final review 2).
             if e.confidence != "low" and e.src in self.owner:
-                found = users.setdefault(e.dst, set())
                 group = self.owner[e.src]
-                found.add(group)
                 level = "low" if e.evidence.startswith(SELF_REFERENCE) else "medium"
                 held = how.setdefault(e.dst, {})
                 if held.get(group) != "medium":
                     held[group] = level
-                if e.dst in self.owner:
-                    found.add(self.owner[e.dst])  # the group the store was suggested in
+        for node_id, held in sorted(how.items()):
+            self._share_store(f.by_id[node_id], held)
+        users: dict[str, set[str]] = {}  # load balancer -> groups behind it
         out: dict[str, set[str]] = {}
         for e in f.graph.edges:
             if e.kind in ("targets", "attached"):
@@ -763,8 +761,35 @@ class _Assigner:
                 users.setdefault(lb.node_id, set()).add(self.owner[target])
         for node_id, groups in sorted(users.items()):
             if len(groups) >= 2 and node_id not in self.included:
-                self._to_shared(f.by_id[node_id], groups, how.get(node_id, {}))
+                self._to_shared(f.by_id[node_id], groups)
         self._infrastructure()
+
+    def _share_store(self, node: MapNodeRecord, held: dict[str, str]) -> None:
+        """Share a data store only when two applications reach it with medium confidence.
+
+        The group the store sits in counts as a user: at its own level when it reaches the
+        store, else at the strongest inferred level into it (final review 3). Otherwise the
+        store stays put and each other user gets a ``shared_use`` row at its level.
+        """
+        if node.node_id in self.included:
+            return  # the customer placed it: no sharing rows either
+        levels = dict(held)
+        owner = self.owner.get(node.node_id)
+        if owner is not None and owner not in levels:
+            levels[owner] = "medium" if "medium" in held.values() else "low"
+        medium = {g for g, level in levels.items() if level == "medium"}
+        if len(medium) >= 2:
+            self._to_shared(node, set(levels), levels)
+            return
+        for g, level in sorted(levels.items()):
+            if g == owner:
+                continue
+            reason = f"uses {_label(node)}"
+            if level == "low":
+                reason += " (self-reference only)"
+            self.members.append(
+                Member(g, node.node_id, "shared_use", _clip(reason, REASON_MAX), level)
+            )
 
     def _lb_targets(self, lb: str, out: Mapping[str, set[str]]) -> set[str]:
         """Claimed nodes behind the load balancer's target groups (interfaces resolved)."""

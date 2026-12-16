@@ -821,7 +821,7 @@ async def test_shared_use_confidence_is_stored(client: AsyncClient, login, owner
         str(snap),
         db,
     )
-    assert [r[:2] for r in rows] == [("member", None), ("shared_use", "low"), ("shared_use", "low")]
+    assert [r[:2] for r in rows] == [("shared_use", "low"), ("shared_use", "low")]
     nat = node_id(ACCOUNT, REGION, "nat-0c0m000000000001")
     infra = owner_sql(
         "SELECT DISTINCT confidence FROM map_membership WHERE snapshot_id = %s AND node_id = %s",

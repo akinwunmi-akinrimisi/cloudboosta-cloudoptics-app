@@ -341,19 +341,61 @@ def test_default_sg_two_albs_are_two_groups_and_a_shared_db() -> None:
     assert names(nodes, admin) >= {"admin-alb", "admin-api"}
     assert not set(web) & set(admin)
     db = next(n for n in nodes if n.name == "shop-db").node_id
-    shared = [m for m in a.members if m.node_id == db]
-    assert {m.role for m in shared} == {"member", "shared_use"}
-    assert {m.group_key for m in shared if m.role == "shared_use"} == {
-        f"component:{web_alb}",
-        f"component:{admin_alb}",
+    rows = [m for m in a.members if m.node_id == db]
+    # Both reach it only through the default group admitting itself (re-review E, final
+    # review 2): each records a low-confidence shared use, and the database is not moved to
+    # a shared group on that evidence alone.
+    assert {m.role for m in rows} == {"shared_use"}
+    assert {m.group_key for m in rows} == {f"component:{web_alb}", f"component:{admin_alb}"}
+    assert {m.confidence for m in rows} == {"low"}
+    assert all(m.reason.endswith("(self-reference only)") for m in rows)
+    assert db in a.leftovers[(ACCOUNT, REGION)]
+
+
+def test_database_stays_with_its_one_medium_user_and_low_users_get_a_row() -> None:
+    """Final review 2: app A reaches the database through its own security group (medium);
+    app B only through the default group (low). It stays in A; B gets a low shared use."""
+    acct = account("messy")
+    nodes = default_sg(list(acct.nodes))
+    nodes = [  # web keeps its own group (the db rule admits it); shop-db is in both groups
+        replace(n, attrs={**n.attrs, "SecurityGroupIds": ["sg-0c0mweb000000001"]})
+        if n.name in ("web-1", "web-2")
+        else replace(
+            n, attrs={**n.attrs, "VpcSecurityGroupIds": ["sg-0c0mdb0000000001", DEFAULT_SG]}
+        )
+        if n.name == "shop-db"
+        else n
+        for n in nodes
+    ]
+    a = run(nodes, coverage=acct.coverage)
+    web_alb = next(n for n in nodes if n.name == "web-alb").node_id
+    admin_alb = next(n for n in nodes if n.name == "admin-alb").node_id
+    db = next(n for n in nodes if n.name == "shop-db").node_id
+    rows = {(m.group_key, m.role): m for m in a.members if m.node_id == db}
+    assert set(rows) == {
+        (f"component:{web_alb}", "member"),
+        (f"component:{admin_alb}", "shared_use"),
     }
-    [owner] = [m.group_key for m in shared if m.role == "member"]
-    assert owner.startswith("shared:")
-    # Re-review E: both reach it only through the default group admitting itself. That still
-    # counts as sharing, but as low confidence, so stage 3 can leave it out of cost splits.
-    uses = [m for m in shared if m.role == "shared_use"]
-    assert {m.confidence for m in uses} == {"low"}
-    assert all(m.reason.endswith("(self-reference only)") for m in uses)
+    assert rows[(f"component:{admin_alb}", "shared_use")].confidence == "low"
+    assert not [s for s in a.suggestions if s.signal == "shared" and db in str(s)]
+
+
+def test_store_owner_shared_use_carries_the_inferred_confidence() -> None:
+    """Final review 3: the database sits in its stack, but only another application's
+    instances reach it (medium). It is shared; the stack's row is medium, not empty."""
+    acct = account("three_tier")
+    nodes = [
+        replace(n, cfn_stack=None, tags={"app": "checkout", "Name": n.name or ""})
+        if n.kind == "ec2_instance"
+        else n
+        for n in acct.nodes
+    ]
+    a = run(nodes, coverage=acct.coverage)
+    db = next(n for n in nodes if n.name == "shop-db").node_id
+    uses = {
+        m.group_key: m.confidence for m in a.members if m.node_id == db and m.role == "shared_use"
+    }
+    assert uses == {SHOP: "medium", "tag:app=checkout": "medium"}
 
 
 def test_low_confidence_and_self_references_never_join_components() -> None:
