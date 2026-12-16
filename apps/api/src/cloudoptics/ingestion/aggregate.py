@@ -168,6 +168,11 @@ def _money(value: float) -> Decimal:
     return Decimal(f"{value:.6f}")
 
 
+def _zero(column: Any) -> Any:
+    """True where the amount is 0 or missing."""
+    return pc.fill_null(pc.equal(pc.fill_null(column, 0.0), 0.0), pa.scalar(True))
+
+
 @dataclass
 class DailyAggregator:
     tag_sets: dict[bytes, dict[str, str]] = field(default_factory=dict)
@@ -188,7 +193,11 @@ class DailyAggregator:
         is_split: Any = pc.fill_null(pc.not_equal(parent, pa.scalar("")), pa.scalar(False))
         if pc.any(is_split).as_py():
             self._update_splits(table.filter(is_split))
-            table = table.filter(pc.invert(is_split))
+            # Only a split row with no cost of its own (AWS writes UnblendedCost 0: the parent
+            # keeps the cost) leaves the totals. One that carries cost is a charge and stays,
+            # so nothing billed is dropped (review of #148).
+            costless: Any = pc.and_(_zero(table["EffectiveCost"]), _zero(table["BilledCost"]))
+            table = table.filter(pc.invert(pc.and_(is_split, costless)))
 
         for acct, name in zip(
             table["SubAccountId"].to_pylist(), table["SubAccountName"].to_pylist(), strict=True

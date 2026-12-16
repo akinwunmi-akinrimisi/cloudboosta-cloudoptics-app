@@ -56,6 +56,28 @@ def test_split_rows_do_not_change_daily_totals() -> None:
     assert split.split_rows()
 
 
+def test_a_split_row_with_its_own_cost_stays_in_the_totals() -> None:
+    """Review of #148: only a split row with no cost of its own (UnblendedCost 0, as AWS writes
+    them) leaves the totals. A split row that carries cost is a charge: it is counted in the
+    daily and resource totals (and still stored as a split line), so nothing billed is lost."""
+    table = generate(SEPT, split=True).table
+    parents = table["split_line_item_parent_resource_id"].to_pylist()
+    i = next(k for k, v in enumerate(parents) if v)
+    costs = table["line_item_unblended_cost"].to_pylist()
+    costs[i] = 2.5
+    for name in ("line_item_unblended_cost", "line_item_net_unblended_cost"):
+        idx = table.schema.get_field_index(name)
+        table = table.set_column(idx, name, pa.array(costs, pa.float64()))
+    plain = aggregate(generate(SEPT).table)
+    agg = aggregate(table)
+
+    def total(rows: Any) -> Decimal:
+        return sum((Decimal(str(r.effective_cost)) for r in rows), Decimal(0))
+
+    assert total(agg.finish()) - total(plain.finish()) == Decimal("2.5")
+    assert len(agg.split_rows()) == len(aggregate(generate(SEPT, split=True).table).split_rows())
+
+
 def test_split_rows_are_collected_with_kind() -> None:
     rows = aggregate(generate(SEPT, split=True).table).split_rows()
     kinds = {r.kind for r in rows}
