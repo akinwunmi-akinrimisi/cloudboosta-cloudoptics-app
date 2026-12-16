@@ -613,3 +613,73 @@ def test_items_missing_their_key_are_skipped_and_counted_as_errors() -> None:
     out = only(rig)
     assert out.nodes == []
     assert out.calls["servicecatalog:ListApplications"] == "error"
+
+
+# ---- Planted missing keys: Route 53 and CloudFormation -----------------------------------------
+# Shapes from the API Reference data types, read 16 Dec 2026 (Stubber also checks each response
+# against the botocore model, so only what AWS may really send is planted):
+# https://docs.aws.amazon.com/Route53/latest/APIReference/API_HostedZone.html (Id, Name and
+#   CallerReference required, Id "Maximum length of 32" and no minimum; ResourceRecordSetCount
+#   not required)
+# https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_StackSummary.html
+#   (StackName, StackStatus, CreationTime required; StackId not required)
+# https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_StackResourceSummary.html
+#   (PhysicalResourceId not required)
+
+
+def test_route53_zone_with_an_empty_id_is_skipped_and_a_missing_count_is_left_out() -> None:
+    good = load("route53_list_hosted_zones")["HostedZones"][0]
+    no_count = {k: v for k, v in good.items() if k != "ResourceRecordSetCount"}
+    no_count |= {"Id": "/hostedzone/Z0SECONDZONE00", "Name": "example.org."}
+    empty_id = {**good, "Id": "", "Name": "no-id.example."}  # Id is required but may be empty
+    rig = Rig()
+    rig.global_client("route53")
+    rig.add(
+        "route53",
+        "list_hosted_zones",
+        {
+            "HostedZones": [empty_id, no_count],
+            "Marker": "",
+            "IsTruncated": False,
+            "MaxItems": "100",
+        },
+        MaxItems="100",
+    )
+    out = only(rig)
+    (zone,) = [n for n in out.nodes if n.kind == "route53_zone"]
+    assert (zone.native_id, zone.name) == ("Z0SECONDZONE00", "example.org.")
+    assert zone.attrs == {}
+    assert out.calls["route53:ListHostedZones"] == "error"  # one zone could not be read
+
+
+def test_stack_without_an_id_is_skipped_and_resources_without_a_physical_id_kept() -> None:
+    summaries = load("cloudformation_list_stacks")["StackSummaries"]
+    no_id = {k: v for k, v in summaries[0].items() if k != "StackId"}
+    no_id["StackName"] = "no-id-stack"
+    resources = load("cloudformation_list_stack_resources")["StackResourceSummaries"]
+    unnamed = {k: v for k, v in resources[0].items() if k != "PhysicalResourceId"}
+    unnamed["LogicalResourceId"] = "NotCreatedYet"
+    rig = Rig()
+    rig.regional("cloudformation", "cloudformation_by_region")
+    name = f"cloudformation:{US}"
+    rig.add(
+        name, "list_stacks", {"StackSummaries": [no_id, summaries[0]]}, StackStatusFilter=ACTIVE
+    )
+    # No ListStackResources for the stack without an id: only the one with an id is read.
+    rig.add(
+        name,
+        "list_stack_resources",
+        {"StackResourceSummaries": [unnamed, resources[1]]},
+        StackName=STACK_ARN,
+    )
+    out = only(rig)
+    (stack,) = [n for n in out.nodes if n.kind == "cfn_stack"]
+    assert stack.native_id == STACK_ARN
+    assert out.calls["cloudformation:ListStacks"] == "error"
+    assert out.calls["cloudformation:ListStackResources"] == "ok"
+    assert stack.attrs["Resources"][0] == {
+        "LogicalResourceId": "NotCreatedYet",
+        "ResourceType": "AWS::S3::Bucket",
+    }
+    # A resource without a physical id cannot be joined to anything, so stack_of skips it.
+    assert out.stack_of == {resources[1]["PhysicalResourceId"]: "orders-api"}

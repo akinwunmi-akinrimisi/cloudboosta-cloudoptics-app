@@ -195,6 +195,21 @@ describe('Applications: opt-in', () => {
     await user.click(await screen.findByRole('button', { name: 'Update AWS setup' }))
     expect((await screen.findByRole('alert')).textContent).toMatch(/not allowed|admin/i)
   })
+
+  it('shows the server\'s words and opens nothing when an older stack must move first (409)', async () => {
+    const { api } = await workspace('admin', (id) => [entry(id)])
+    // The API's refusal when quick-create links are off and the account is on an older stack.
+    const words =
+      'This AWS account still uses an older CloudOptics stack, which cannot turn on the map. ' +
+      'In Connections, choose Move to the single stack first, then turn on the map.'
+    vi.spyOn(api, 'enableMap').mockRejectedValue(new ApiError(409, words))
+    const win = vi.spyOn(window, 'open').mockReturnValue(null)
+    const { user } = open(api)
+    await user.click(await screen.findByRole('button', { name: 'Update AWS setup' }))
+    expect((await screen.findByRole('alert')).textContent).toContain(words)
+    expect(win).not.toHaveBeenCalled()
+    expect(screen.queryByRole('list', { name: 'Steps in AWS' })).toBeNull()
+  })
 })
 
 describe('Applications: discovery status', () => {

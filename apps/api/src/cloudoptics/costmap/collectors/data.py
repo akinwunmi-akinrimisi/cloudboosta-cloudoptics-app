@@ -34,8 +34,16 @@ ELASTICACHE_MAX_RECORDS = 100
 ELASTICACHE_SERVERLESS_MAX = 50
 DYNAMODB_LIST_LIMIT = 100
 SQS_LIST_MAX = 1000
+# GetRestApis and GetVpcLinks: "The default value is 25 and the maximum value is 500" (limit),
+# next page via ``position``. Sources, read 16 Dec 2026:
+# https://docs.aws.amazon.com/apigateway/latest/api/API_GetRestApis.html
+# https://docs.aws.amazon.com/apigateway/latest/api/API_GetVpcLinks.html
 APIGATEWAY_LIMIT = 500
-# GetApis documents MaxResults (a string) without a range, so it is left at its default.
+# GetApis (v2) documents maxResults only as a string, "The maximum number of elements to be
+# returned for this resource", with no default or maximum (the botocore model says the same and
+# pages it by NextToken), so no page size is sent and every NextToken is followed instead; a
+# made-up size could be refused as BadRequestException. Source, read 16 Dec 2026:
+# https://docs.aws.amazon.com/apigatewayv2/latest/api-reference/apis.html (GET /v2/apis)
 
 # S7: one GetQueueAttributes per queue, no more than this many per Region. Past it the verdict for
 # sqs:GetQueueAttributes is "error" and the queues already read are kept.

@@ -502,6 +502,21 @@ def test_apigateway_follows_position_token() -> None:
     assert [n.name for n in by_kind(out, "apigw_rest")] == ["orders-api", "internal-api"]
 
 
+def test_apigatewayv2_sends_no_page_size_and_follows_next_token() -> None:
+    """GET /v2/apis documents no default or maximum for maxResults, so none is sent (Stubber
+    checks the exact parameters) and the pages are joined by NextToken alone."""
+    items = load("apigatewayv2_get_apis")["Items"]
+    rig = Rig("apigateway", "apigatewayv2")
+    rig.add("apigateway", "get_rest_apis", {"items": []}, limit=500)
+    rig.add("apigateway", "get_vpc_links", {"items": []}, limit=500)
+    rig.add("apigatewayv2", "get_apis", {"Items": items[:1], "NextToken": "n2"})
+    rig.add("apigatewayv2", "get_apis", {"Items": items[1:]}, NextToken="n2")
+    with rig:
+        out = rig.collect()
+    assert [n.native_id for n in out.nodes] == ["h1t2t3p4ex", "w5s6o7c8ke"]
+    assert out.calls[data.APIGATEWAY_ACTION] == "ok"
+
+
 def test_collect_with_every_client_is_one_region_of_everything() -> None:
     rigs = [rds_rig(), elasticache_rig(), dynamodb_rig(), sqs_rig(), apigw_rig()]
     sns = Rig("sns")

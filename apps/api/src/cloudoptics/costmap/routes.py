@@ -113,6 +113,12 @@ FIXED_LINES: tuple[tuple[str, str], ...] = (
 )
 
 
+OLDER_STACK = (
+    "This AWS account still uses an older CloudOptics stack, which cannot turn on the map. "
+    "In Connections, choose Move to the single stack first, then turn on the map."
+)
+
+
 class MapUpdate(ApiModel):
     update_url: str
     parameter: Literal["EnableApplicationMap"] = "EnableApplicationMap"
@@ -290,13 +296,40 @@ async def enable_map(
     connection_id: uuid.UUID, request: Request, access: AdminAccess, session: Session
 ) -> MapUpdate:
     """Where to set ``EnableApplicationMap`` on the customer's stack. The stack's callback and
-    the role check turn the map on; nothing here changes ``map_access``."""
+    the role check turn the map on; nothing here changes ``map_access``.
+
+    The access stack gets its in-place update page. An older stack gets the move link (the
+    access stack, created with the map on), or 409 when quick-create links are off."""
     try:
         row = await get_connection(session, connection_id)
     except ConnectionNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Connection not found") from exc
     if row.provider != "aws" or row.tenant_id != access.tenant_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Connection not found")
+    settings = get_settings()
+    link: Literal["stack_update", "move"]
+    if row.stack_name == aws.ACCESS_STACK_NAME:
+        url = aws.stack_update_url(settings.cfn_access_template_url, row.stack_name)
+        link = "stack_update"
+    else:
+        # An older stack (the billing-only template) cannot take the map parameter: the move
+        # link creates the combined access stack, with the map on, for this same connection.
+        moved = access_link(
+            settings,
+            external_id=await read_external_id(session, row, access.tenant_id),
+            connection_ref=f"c:{row.id}",
+            tenant_id=row.tenant_id,
+            enable_map=True,
+        )
+        if moved is None:
+            # Quick-create links are off, so no link can create the access stack with the map
+            # on. Updating the older stack in place with the access template is not the move
+            # (it would replace that stack's roles and need values typed by hand): send the
+            # admin to the move steps instead. Nothing was handed out, so nothing is audited.
+            raise HTTPException(status.HTTP_409_CONFLICT, OLDER_STACK)
+        url, link = moved, "move"
+    # Written once the link is known, so the row says which link the admin was given (never
+    # the link itself: it carries the external id).
     await audit.record(
         session,
         tenant_id=access.tenant_id,
@@ -304,22 +337,8 @@ async def enable_map(
         action="connection.map_requested",
         target_type="cloud_connection",
         target_id=str(connection_id),
-        after={"parameter": "EnableApplicationMap", "value": "true"},
+        after={"parameter": "EnableApplicationMap", "value": "true", "link": link},
     )
-    settings = get_settings()
-    url = None
-    if row.stack_name != aws.ACCESS_STACK_NAME:
-        # An older stack (the billing-only template) cannot take the map parameter: the move
-        # link creates the combined access stack, with the map on, for this same connection.
-        url = access_link(
-            settings,
-            external_id=await read_external_id(session, row, access.tenant_id),
-            connection_ref=f"c:{row.id}",
-            tenant_id=row.tenant_id,
-            enable_map=True,
-        )
-    if url is None:
-        url = aws.stack_update_url(settings.cfn_access_template_url, row.stack_name)
     return MapUpdate(update_url=url)
 
 
