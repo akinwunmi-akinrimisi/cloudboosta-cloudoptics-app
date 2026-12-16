@@ -464,6 +464,9 @@ mark {
   height: 18px;
   color: var(--good);
 }
+.hero .hero-sub {
+  margin: 0 0 20px;
+}
 .intro {
   font-size: 19px;
   color: var(--ink-2);
