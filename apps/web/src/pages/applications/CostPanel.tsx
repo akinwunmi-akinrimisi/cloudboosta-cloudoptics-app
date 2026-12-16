@@ -29,14 +29,19 @@ export type FoldedLine = CostLine & { volumes: Volume[] }
 /**
  * EBS volumes shown once (review of #148): a volume attached to an instance of this application
  * is a child row under the instance, not also a line of its own. Its cost is the volume line's
- * part for this application, so the rows still add up to the application's total.
+ * part for this application, so the rows still add up to the application's total. A volume
+ * that several applications use keeps its own line, so its rule, "Change split" and
+ * out-of-date marker stay visible.
  */
 export function foldVolumes(lines: CostLine[]): FoldedLine[] {
   const byId = new Map(lines.map((l) => [l.nodeId, l]))
   const folded = new Set<string>()
   const out = lines.map((l) => {
     const volumes = l.children
-      .filter((c) => byId.has(c.nodeId) && c.nodeId !== l.nodeId && !folded.has(c.nodeId))
+      .filter(
+        (c) =>
+          byId.has(c.nodeId) && c.nodeId !== l.nodeId && !folded.has(c.nodeId) && byId.get(c.nodeId)!.users.length <= 1,
+      )
       .map((c) => {
         folded.add(c.nodeId)
         return { nodeId: c.nodeId, name: c.name, allocatedUsd: byId.get(c.nodeId)!.allocatedUsd }
@@ -53,6 +58,15 @@ function HowCounted({ line }: { line: CostLine }) {
   const [focus, setFocus] = useState(false)
   const [dismissed, setDismissed] = useState(false)
   const open = (hover || focus) && !dismissed
+  // Escape closes it wherever focus is, also when only the pointer opened it (WCAG 2.2, 1.4.13).
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDismissed(true)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [open])
   return (
     <span
       className="relative inline-block"
@@ -70,9 +84,6 @@ function HowCounted({ line }: { line: CostLine }) {
           setDismissed(false)
         }}
         onBlur={() => setFocus(false)}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') setDismissed(true)
-        }}
         className="text-left text-link underline decoration-dotted underline-offset-2"
       >
         {line.rule ? RULE_LABEL[line.rule] : 'Not split yet'}

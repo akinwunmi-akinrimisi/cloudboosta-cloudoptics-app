@@ -76,6 +76,22 @@ describe('Cost panel', () => {
     expect(shown.toFixed(2)).toBe(Number(costs.costUsd).toFixed(2))
   })
 
+  it('a volume shared by several applications keeps its own line (rule, split, marker)', async () => {
+    const SHARED_VOL = appCostsFor('c').lines.find((l) => l.name === 'vol-0a3tweb0000000001')!
+    const users = [
+      { groupId: SHOP, share: '0.50000' },
+      { groupId: BATCH, share: '0.50000' },
+    ]
+    const lines = appCostsFor('c').lines.map((l) =>
+      l.nodeId === SHARED_VOL.nodeId ? { ...l, users, rule: 'even' as const, note: 'split evenly between 2 applications' } : l,
+    )
+    expect(foldVolumes(lines).some((l) => l.nodeId === SHARED_VOL.nodeId)).toBe(true)
+    const { region } = await panel('member', { lines })
+    const own = rowOf(region, 'vol-0a3tweb0000000001')
+    expect(within(own).getByRole('button', { name: 'Change split for vol-0a3tweb0000000001' })).toBeTruthy()
+    expect(rowOf(region, 'shop-web-1').nextElementSibling!.textContent).not.toContain('vol-0a3tweb0000000001')
+  })
+
   it('member without cost shows zero for the period', async () => {
     const { region } = await panel('viewer')
     expect(rowOf(region, 'shop-web-asg').textContent).toContain('No cost in the last 29 days')
@@ -97,6 +113,12 @@ describe('Cost panel', () => {
     expect(tip.hidden).toBe(false)
     await user.unhover(how)
     expect(tip.hidden).toBe(true)
+    // Opened by the pointer alone (focus elsewhere), Escape still closes it (WCAG 2.2, 1.4.13).
+    await user.hover(how)
+    expect(tip.hidden).toBe(false)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(tip.hidden).toBe(true)
+    await user.unhover(how)
     act(() => how.focus())
     expect(tip.hidden).toBe(false)
     // Dismissible without moving focus (WCAG 2.2, 1.4.13).
