@@ -146,7 +146,10 @@ def edges(nodes: Sequence[MapNodeRecord], snapshot_id: str) -> list[Edge]:
                 how = _covers(rule, port)
                 confidence = "medium" if how else "low"
                 label = how or "port-not-default"
-                evidence = f"inferred:sg-reference({gid}[{i}])->{label}({engine or 'unknown'}){at}"
+                # A group admitting itself (the default security group's rule) says only that
+                # members of the group may talk: named so grouping never joins on it.
+                rule_name = "sg-self-reference" if ref == gid else "sg-reference"
+                evidence = f"inferred:{rule_name}({gid}[{i}])->{label}({engine or 'unknown'}){at}"
                 for sender in senders.get((store.account_id, store.region, ref), []):
                     if sender.node_id == store.node_id:
                         continue

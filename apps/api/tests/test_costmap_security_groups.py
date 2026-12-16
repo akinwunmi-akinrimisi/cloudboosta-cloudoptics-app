@@ -192,7 +192,10 @@ def test_inferred_evidence_names_rule() -> None:
     assert inferred
     for e in inferred:
         assert e.kind == "uses"
-        assert e.evidence.startswith("inferred:sg-reference(sg-")
+        # The reports group admits itself on 443: named as a self-reference (never joins).
+        assert e.evidence.startswith(
+            ("inferred:sg-reference(sg-", "inferred:sg-self-reference(sg-")
+        )
         assert "->" in e.evidence and e.evidence.endswith(f"@{SNAP}")
     e = find(
         found,

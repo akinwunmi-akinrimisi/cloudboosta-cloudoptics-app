@@ -166,11 +166,18 @@ def test_serverless_awsapplication_claims_first_then_tags() -> None:
         "orders-jobs-dlq",
         "E2ORDERS00001",
         "orders-exports",
+        "orders-replay",
     }
-    assert set(tagged.values()) == {"tag app=orders, env=prod"}
-    # Untagged and unconnected to anything unclaimed: not in an application.
+    assert set(tagged.values()) == {
+        "tag app=orders, env=prod",
+        "connected to Queue orders-jobs-dlq",
+    }
+    # Untagged, but its event source is the orders dead-letter queue: it joins that group.
+    replay = next(n for n in nodes if n.name == "orders-replay").node_id
+    assert members(a, tag_key)[replay] == "connected to Queue orders-jobs-dlq"
+    # Untagged and connected to nothing: not in an application.
     left = set(a.leftovers[(ACCOUNT, REGION)])
-    assert names(nodes, left) >= {"orders-replay", "orders-events"}
+    assert names(nodes, left) == {"orders-events"}
 
 
 def test_awsapplication_matches_application_tag_value() -> None:
@@ -252,12 +259,11 @@ def test_messy_components_from_alb_and_sg_links() -> None:
     # Clusters join their members; a group with no load balancer is named after its seed.
     analytics = [s for s in a.suggestions if s.signal == "component" and "EKS" in s.name]
     assert [s.name for s in analytics] == ["EKS cluster analytics"]
-    assert names(nodes, members(a, analytics[0].seed_key)) == {
-        "analytics",
-        "ng-1",
-        "reports-1",
-        "reports-cluster",
-    }
+    assert names(nodes, members(a, analytics[0].seed_key)) == {"analytics", "ng-1"}
+    # The database cluster is reached only through its own group's self-reference on 443
+    # (low confidence): it is its own component, never part of the EKS one.
+    reports = [s for s in a.suggestions if s.name == "Database cluster reports-cluster"]
+    assert names(nodes, members(a, reports[0].seed_key)) == {"reports-1", "reports-cluster"}
 
 
 def test_vpc_infra_never_merges_components() -> None:
@@ -270,7 +276,8 @@ def test_vpc_infra_never_merges_components() -> None:
     }
     assert infra and not infra & signalled
     components = [s for s in a.suggestions if s.signal == "component"]
-    assert len(components) == 5  # web, admin, analytics, the dev box, the batch worker
+    # web, admin, analytics, the reports database, the dev box, the batch worker
+    assert len(components) == 6
     owners: dict[str, str] = {}
     for m in a.members:
         if m.role == "member":  # one owner each; shared_use rows are extra
@@ -284,6 +291,117 @@ def test_singletons_are_leftovers() -> None:
     by_id = {n.node_id: n for n in nodes}
     assert all(by_id[i].kind in ("s3_bucket", "sns_topic") for i in left)
     assert left.isdisjoint({m.node_id for m in a.members})
+
+
+# Components are structural; data stores join only one (review of PR 145, findings 1 and 3) -
+
+
+DEFAULT_SG = "sg-0c0mdefault00001"
+
+
+def default_sg(nodes: Sequence[MapNodeRecord]) -> list[MapNodeRecord]:
+    """The messy account with the web instances, the admin service and shop-db all in the VPC's
+    default security group, whose only rule admits itself on all traffic (the AWS default)."""
+    db_sg = next(n for n in nodes if n.native_id == "sg-0c0mdb0000000001")
+    rule = {"IsEgress": False, "IpProtocol": "-1", "ReferencedGroupId": DEFAULT_SG}
+    group = replace(
+        db_sg,
+        node_id=nid(DEFAULT_SG),
+        native_id=DEFAULT_SG,
+        arn=db_sg.arn.replace("sg-0c0mdb0000000001", DEFAULT_SG) if db_sg.arn else None,
+        attrs={"GroupName": "default", "Rules": [rule]},
+    )
+    out: list[MapNodeRecord] = []
+    for n in nodes:
+        if n.name in ("web-1", "web-2"):
+            n = replace(n, attrs={**n.attrs, "SecurityGroupIds": [DEFAULT_SG]})
+        elif n.name == "admin-api":
+            net = {
+                "awsvpcConfiguration": {
+                    **n.attrs["networkConfiguration"]["awsvpcConfiguration"],
+                    "securityGroups": [DEFAULT_SG],
+                }
+            }
+            n = replace(n, attrs={**n.attrs, "networkConfiguration": net})
+        elif n.name == "shop-db":
+            n = replace(n, attrs={**n.attrs, "VpcSecurityGroupIds": [DEFAULT_SG]})
+        out.append(n)
+    return [*out, group]
+
+
+def test_default_sg_two_albs_are_two_groups_and_a_shared_db() -> None:
+    acct = account("messy")
+    nodes = default_sg(list(acct.nodes))
+    a = run(nodes, coverage=acct.coverage)
+    web_alb = next(n for n in nodes if n.name == "web-alb").node_id
+    admin_alb = next(n for n in nodes if n.name == "admin-alb").node_id
+    web = members(a, f"component:{web_alb}")
+    admin = members(a, f"component:{admin_alb}")
+    assert names(nodes, web) >= {"web-alb", "web-1", "web-2"}
+    assert names(nodes, admin) >= {"admin-alb", "admin-api"}
+    assert not set(web) & set(admin)
+    db = next(n for n in nodes if n.name == "shop-db").node_id
+    shared = [m for m in a.members if m.node_id == db]
+    assert {m.role for m in shared} == {"member", "shared_use"}
+    assert {m.group_key for m in shared if m.role == "shared_use"} == {
+        f"component:{web_alb}",
+        f"component:{admin_alb}",
+    }
+    [owner] = [m.group_key for m in shared if m.role == "member"]
+    assert owner.startswith("shared:")
+
+
+def test_low_confidence_and_self_references_never_join_components() -> None:
+    nodes, a = fixture("messy")
+    # analytics reaches reports-1 only on a non-default port (low): the database cluster is
+    # its own component, not part of the EKS one.
+    analytics = [s for s in a.suggestions if s.signal == "component" and "EKS" in s.name]
+    assert names(nodes, members(a, analytics[0].seed_key)) == {"analytics", "ng-1"}
+    reports = next(n for n in nodes if n.name == "reports-cluster").node_id
+    owner = next(m.group_key for m in a.members if m.node_id == reports and m.role == "member")
+    assert owner not in (analytics[0].seed_key,)
+    # The self-referencing rule on the default group gives a uses edge that says so.
+    acct = account("messy")
+    g = derive(default_sg(list(acct.nodes)), SNAP, acct.coverage)
+    selfref = [e for e in g.edges if e.kind == "uses" and "self-reference" in e.evidence]
+    assert any(DEFAULT_SG in e.evidence for e in selfref)
+    assert all(e.evidence.startswith("inferred:sg-self-reference(") for e in selfref)
+
+
+def test_two_load_balancers_never_merge() -> None:
+    nodes, _ = fixture("messy")
+    web_1 = next(n for n in nodes if n.name == "web-1")
+    changed = []
+    for n in nodes:
+        if n.name == "admin-tg":  # the admin load balancer now also sends to web-1
+            targets = [*n.attrs["Targets"], {"Id": web_1.native_id, "Port": 80}]
+            n = replace(n, attrs={**n.attrs, "TargetType": "instance", "Targets": targets})
+        changed.append(n)
+    a = run(changed, coverage=account("messy").coverage)
+    lbs = sorted(n.node_id for n in changed if n.kind == "alb")
+    suggested = {s.seed_key for s in a.suggestions if s.signal == "component"}
+    assert {f"component:{lb}" for lb in lbs} <= suggested  # two applications, not one
+    # web-1 sits behind both; it joins one of them, and neither absorbs the other.
+    owners = {m.node_id: m.group_key for m in a.members if m.role == "member"}
+    web_1_owner = owners[web_1.node_id]
+    assert web_1_owner in {f"component:{lb}" for lb in lbs}
+
+
+def test_untagged_asg_behind_tagged_alb_joins_its_group() -> None:
+    acct = account("three_tier")
+    keep = ("aws:autoscaling:groupName", "Name")
+    nodes = [
+        replace(n, cfn_stack=None, tags={k: v for k, v in n.tags.items() if k in keep})
+        if n.kind == "ec2_instance"
+        else n
+        for n in acct.nodes
+    ]
+    a = run(nodes, coverage=acct.coverage)
+    assert [s.seed_key for s in a.suggestions] == [SHOP]
+    got = members(a, SHOP)
+    assert names(nodes, got) >= {"shop-web-1", "shop-web-2", "shop-web-asg"}
+    assert got[nid("i-0a3tweb00000000001")] == "connected to Target group shop-web-tg"
+    assert not [s for s in a.suggestions if s.signal == "component"]
 
 
 # Customer decisions -------------------------------------------------------------------------
@@ -315,6 +433,23 @@ def test_include_and_exclude_apply() -> None:
     # The excluded bucket is not suggested again under the same stack; it is left over.
     assert not [s for s in a.suggestions if s.seed_key == SHOP]
     assert bucket in a.leftovers[(ACCOUNT, REGION)]
+
+
+def test_included_node_is_never_moved_to_shared() -> None:
+    """Review finding 7: a database a customer added by hand stays where they put it, even
+    when another application uses it too."""
+    nodes, _ = fixture("three_tier")
+    db = next(n for n in nodes if n.name == "shop-db").node_id
+    manual = state(
+        "manual:00000000-0000-7000-8000-00000000000a",
+        "manual",
+        Match(),
+        include=[db],
+        gid="g-manual",
+    )
+    a = run(nodes, [manual], coverage=account("three_tier").coverage)
+    assert members(a, "g-manual") == {db: "included by you"}
+    assert not [m for m in a.members if m.node_id == db and m.role == "shared_use"]
 
 
 def test_edited_suggestion_rules_hold() -> None:

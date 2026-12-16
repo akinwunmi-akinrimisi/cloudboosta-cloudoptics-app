@@ -121,12 +121,15 @@ def test_alb_with_targets_in_two_groups_is_shared() -> None:
 
 def test_db_reached_from_two_groups_is_shared() -> None:
     acct = account("messy")
-    nodes = retagged(list(acct.nodes), "web-2", {"app": "checkout"})
+    nodes = list(acct.nodes)
+    for name in ("web-alb", "web-tg", "web-1"):
+        nodes = retagged(nodes, name, {"app": "web"})
+    nodes = retagged(nodes, "web-2", {"app": "checkout"})
     a = run(nodes, acct.coverage)
     for store in ("shop-db", "sessions"):
         got = roles(a, named(nodes, store).node_id)
         assert got["member"] == {SHARED}
-        assert "tag:app=checkout" in got["shared_use"] and len(got["shared_use"]) == 2
+        assert got["shared_use"] == {"tag:app=web", "tag:app=checkout"}
     # Reached from one group only (the account as collected): it stays in that group.
     plain = run(list(acct.nodes), acct.coverage)
     assert SHARED not in roles(plain, named(nodes, "shop-db").node_id)["member"]
@@ -506,4 +509,6 @@ async def test_regroup_5000_nodes_under_budget(client: AsyncClient, login, owner
     count = owner_sql("SELECT count(*) FROM map_membership WHERE snapshot_id = %s", str(snap))
     one = account("messy")
     assert count == [(67 * len(run(list(one.nodes), one.coverage).members),)]
-    assert len(groups(owner_sql, connection)) == 67 * 6  # 5 components and a shared VPC each
+    assert len(groups(owner_sql, connection)) == 67 * len(
+        run(list(one.nodes), one.coverage).suggestions
+    )

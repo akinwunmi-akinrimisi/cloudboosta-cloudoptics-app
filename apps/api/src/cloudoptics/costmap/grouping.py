@@ -16,10 +16,14 @@ take nodes still unclaimed:
    ``CDKToolkit`` and ``StackSet-*`` stacks are left out.
 4. Tags: the first application key in the workspace's list gives the app, the first
    environment key the environment.
-5. Network components over ``config``/``derived`` ``targets``, ``attached``, ``invokes``,
-   ``dlq``, ``member_of`` to an ``asg``/``rds_cluster``/``eks_cluster`` (A4), and inferred
-   ``uses`` edges. Only member kinds join; interfaces are crossed but are not members; a
-   component with fewer than two members is not a group.
+5. Network components (``_Components``) over structural ``config``/``derived`` edges only:
+   ``targets``, ``attached``, ``invokes``, ``dlq``, and ``member_of`` to an
+   ``asg``/``rds_cluster``/``eks_cluster`` (A4). Interfaces are crossed but are not members, and
+   two parts that each hold a load balancer are never joined. A data store joins the one
+   component that reaches it by a medium-confidence inferred ``uses`` edge (never a group
+   admitting itself); reached from more, it is left to the shared step. A component that a
+   structural edge links to exactly one group found before this step joins that group
+   ("connected to <kind> <name>"); otherwise, with two or more members, it is suggested.
 6. Unclaimed volumes and Elastic IPs follow the instance they are attached to.
 7. Shared resources, over the groups above (never a rejected one): a load balancer whose
    targets sit in two or more groups, and a data store reached by ``uses`` edges from two or
@@ -49,7 +53,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 
-from cloudoptics.costmap.graph import Graph
+from cloudoptics.costmap.graph import Edge, Graph
 from cloudoptics.costmap.model import (
     INFRA_KINDS,
     MEMBER_KINDS,
@@ -113,6 +117,10 @@ KIND_LABEL = {
     "sqs_queue": "Queue",
     "sns_topic": "Topic",
     "s3_bucket": "Bucket",
+    "target_group": "Target group",
+    "eks_nodegroup": "Node group",
+    "ebs_volume": "Volume",
+    "elastic_ip": "Elastic IP",
     "nat_gateway": "NAT gateway",
     "igw": "Internet gateway",
     "eigw": "Egress-only internet gateway",
@@ -126,6 +134,7 @@ KIND_LABEL = {
 ROUTED_INFRA = frozenset({"nat_gateway", "vpce_gateway", "eigw"})
 VPC_INFRA = frozenset({"vpce_interface", "tgw_attachment", "vpc_peering"})
 DATA_STORES = frozenset({"rds_cluster", "rds_instance", "elasticache"})
+SELF_REFERENCE = "inferred:sg-self-reference("
 SHARED_NAME = "Shared \u2013 {vpc}"  # en dash, as the ADR writes it
 ONLY_USER = "only this application uses it"
 
@@ -295,47 +304,100 @@ def _tag_name(tag: TagKey) -> str:
 
 
 class _Components:
-    """Connected components over the signal 4 edges, within ``domain``."""
+    """A partition of ``allowed`` into network components (signal 4).
 
-    def __init__(self, facts: _Facts, domain: set[str]) -> None:
+    Built from structural edges only: ``config``/``derived`` ``targets``, ``attached``,
+    ``invokes``, ``dlq``, and ``member_of`` to an ``asg``/``rds_cluster``/``eks_cluster`` (A4).
+    Interfaces are crossed but are not members. Two parts that each hold a load balancer are
+    never joined: a load balancer is an application's front door.
+
+    A data store (with its cluster) then joins the one component whose resources reach it by an
+    inferred ``uses`` edge, counting only medium-confidence edges from a referenced group (never
+    a group admitting itself, as the default security group does). Reached from two or more, it
+    stays apart for the shared step.
+    """
+
+    def __init__(self, facts: _Facts, allowed: set[str]) -> None:
         self.facts = facts
-        crossable = domain | {n.node_id for n in facts.nodes if n.kind == "eni"}
-        self.adjacent: dict[str, set[str]] = {}
+        self.allowed = allowed
+        self.parent: dict[str, str] = {}
+        self.lbs: dict[str, int] = {}
+        enis = {n.node_id for n in facts.nodes if n.kind == "eni"}
+        for i in sorted(allowed | enis):
+            self.parent[i] = i
+            node = facts.by_id.get(i)
+            self.lbs[i] = 1 if node is not None and node.kind in LOAD_BALANCERS else 0
         for e in facts.graph.edges:
-            if not _component_edge(facts, e.kind, e.provenance, e.dst):
+            if e.src in self.parent and e.dst in self.parent and _structural(facts, e):
+                self._union(e.src, e.dst)
+        self._attach_stores()
+        self.parts: dict[str, set[str]] = {}
+        for i in sorted(allowed):
+            self.parts.setdefault(self._find(i), set()).add(i)
+
+    def _find(self, i: str) -> str:
+        root = i
+        while self.parent[root] != root:
+            root = self.parent[root]
+        while self.parent[i] != root:
+            self.parent[i], i = root, self.parent[i]
+        return root
+
+    def _union(self, a: str, b: str) -> None:
+        ra, rb = self._find(a), self._find(b)
+        if ra == rb or (self.lbs[ra] and self.lbs[rb]):
+            return
+        low, high = sorted((ra, rb))
+        self.parent[high] = low
+        self.lbs[low] += self.lbs[high]
+
+    def _attach_stores(self) -> None:
+        f = self.facts
+        members: dict[str, list[str]] = {}
+        for i in sorted(self.allowed):
+            members.setdefault(self._find(i), []).append(i)
+        store_parts = {
+            root
+            for root, ids in members.items()
+            if all(f.by_id[i].kind in DATA_STORES for i in ids)
+        }
+        reached: dict[str, set[str]] = {}
+        for e in f.graph.edges:
+            if not _joins_store(e) or e.src not in self.allowed or e.dst not in self.allowed:
                 continue
-            if e.src in crossable and e.dst in crossable:
-                self.adjacent.setdefault(e.src, set()).add(e.dst)
-                self.adjacent.setdefault(e.dst, set()).add(e.src)
-        self.domain = domain
+            store, user = self._find(e.dst), self._find(e.src)
+            if store in store_parts and user not in store_parts:
+                reached.setdefault(store, set()).add(user)
+        for store, users in sorted(reached.items()):
+            if len(users) == 1:
+                self._union(store, next(iter(users)))
 
-    def of(self, start: str, within: set[str] | None = None) -> set[str]:
-        """Member nodes connected to ``start`` (interfaces crossed, not returned)."""
-        allowed = self.domain if within is None else within
-        if start not in allowed:
+    def of(self, start: str) -> set[str]:
+        """The members of the component holding ``start`` (empty when not allowed)."""
+        if start not in self.allowed:
             return set()
-        seen, todo = {start}, [start]
-        while todo:
-            for nxt in sorted(self.adjacent.get(todo.pop(), ())):
-                node = self.facts.by_id.get(nxt)
-                if nxt in seen or node is None:
-                    continue
-                if node.kind != "eni" and nxt not in allowed:
-                    continue
-                seen.add(nxt)
-                todo.append(nxt)
-        return {n for n in seen if n in allowed}
+        return set(self.parts[self._find(start)])
+
+    def all(self) -> list[set[str]]:
+        return [self.parts[root] for root in sorted(self.parts)]
 
 
-def _component_edge(facts: _Facts, kind: str, provenance: str, dst: str) -> bool:
-    if provenance == "inferred":
-        return kind == "uses"
-    if provenance not in ("config", "derived"):
+def _structural(facts: _Facts, e: Edge) -> bool:
+    if e.provenance not in ("config", "derived"):
         return False
-    if kind == "member_of":
-        target = facts.by_id.get(dst)
+    if e.kind == "member_of":
+        target = facts.by_id.get(e.dst)
         return target is not None and target.kind in CLUSTER_KINDS
-    return kind in COMPONENT_EDGES
+    return e.kind in COMPONENT_EDGES
+
+
+def _joins_store(e: Edge) -> bool:
+    return (
+        e.kind == "uses"
+        and e.provenance == "inferred"
+        and e.confidence == "medium"
+        and not e.evidence.startswith(SELF_REFERENCE)
+    )
 
 
 def _component_seed(facts: _Facts, members: set[str]) -> MapNodeRecord:
@@ -388,6 +450,9 @@ class _Assigner:
         self.domain = self._component_domain()
         self.components = _Components(self.facts, self.domain)
         self._subnet_index: dict[tuple[str, str | None, str], MapNodeRecord] | None = None
+        self._eni_owner: dict[str, str] | None = None
+        self._before_network: dict[str, str] = {}
+        self.included: set[str] = set()  # nodes a customer added by hand: never moved
         self._subnet_groups: dict[tuple[str, str, str | None, str], list[str]] | None = None
 
     # -- helpers -------------------------------------------------------------------------
@@ -454,7 +519,11 @@ class _Assigner:
         allowed = {n.node_id for n in includes}
         for g in groups:
             for node_id in sorted(set(g.rules.include) - set(g.rules.exclude)):
-                if node_id in allowed and not self.claim(g.id, node_id, "included by you"):
+                if node_id not in allowed:
+                    continue
+                if self.claim(g.id, node_id, "included by you"):
+                    self.included.add(node_id)
+                else:
                     self._also(node_id, g, confirmed)
         for g in groups:
             excluded = set(g.rules.exclude)
@@ -506,12 +575,20 @@ class _Assigner:
 
     def network(self) -> None:
         free = {i for i in self.domain if i not in self.owner}
-        done: set[str] = set()
-        for i in sorted(free):
-            if i in done:
+        # Linking (below) only joins groups found before this step: a component suggested
+        # here never absorbs another, so two load balancers stay two applications.
+        self._before_network = dict(self.owner)
+        for found in _Components(self.facts, free).all():
+            linked = self._linked(found)
+            lone = len(found) == 1 and self.facts.by_id[next(iter(found))].kind in DEPENDANTS
+            # Part of one application found before (finding 3); a lone volume or address is
+            # left to the dependants step.
+            if len(linked) == 1 and not lone:
+                [(key, via)] = linked.items()
+                reason = f"connected to {_label(via)}"
+                for node_id in sorted(found):
+                    self.claim(key, node_id, reason)
                 continue
-            found = self.components.of(i, free)
-            done |= found
             if len(found) < 2:
                 continue
             seed = _component_seed(self.facts, found)
@@ -524,6 +601,33 @@ class _Assigner:
             reason = _component_reason(seed)
             for node_id in sorted(found):
                 self.claim(group.id if group else key, node_id, reason)
+
+    def _linked(self, found: set[str]) -> dict[str, MapNodeRecord]:
+        """Claimed groups a structural edge links ``found`` to, each with the nearest claimed
+        node (the smallest id): interfaces stand for the instance they are attached to."""
+        f = self.facts
+        out: dict[str, MapNodeRecord] = {}
+        for e in f.graph.edges:
+            if not _structural(f, e):
+                continue
+            a, b = self._through_eni(e.src), self._through_eni(e.dst)
+            for inside, outside in ((a, b), (b, a)):
+                prior = self._before_network
+                if inside in found and outside in prior and outside not in found:
+                    key = prior[outside]
+                    held = out.get(key)
+                    if held is None or outside < held.node_id:
+                        out[key] = f.by_id[outside]
+        return out
+
+    def _through_eni(self, node_id: str) -> str:
+        if self._eni_owner is None:
+            self._eni_owner = {}
+            for e in self.facts.graph.edges:
+                src = self.facts.by_id.get(e.src)
+                if e.kind == "attached" and src is not None and src.kind == "eni":
+                    self._eni_owner.setdefault(e.src, e.dst)
+        return self._eni_owner.get(node_id, node_id)
 
     def dependants(self) -> None:
         f = self.facts
@@ -546,13 +650,18 @@ class _Assigner:
         shared groups themselves, so the customer sees sharing while still reviewing.
         """
         f = self.facts
-        users: dict[str, set[str]] = {}  # claimed node -> groups using it
+        users: dict[str, set[str]] = {}  # node -> groups using it
         for e in f.graph.edges:
             node = f.by_id.get(e.dst)
-            if node is None:
+            if node is None or node.kind not in DATA_STORES or e.kind != "uses":
                 continue
-            if node.kind in DATA_STORES and e.kind == "uses" and e.src in self.owner:
-                users.setdefault(e.dst, set()).add(self.owner[e.src])
+            # Any inferred link counts here except a non-default port (low): a group admitting
+            # itself still lets two applications reach the same database.
+            if e.confidence != "low" and e.src in self.owner:
+                found = users.setdefault(e.dst, set())
+                found.add(self.owner[e.src])
+                if e.dst in self.owner:
+                    found.add(self.owner[e.dst])  # the group the store was suggested in
         out: dict[str, set[str]] = {}
         for e in f.graph.edges:
             if e.kind in ("targets", "attached"):
@@ -563,7 +672,7 @@ class _Assigner:
             for target in self._lb_targets(lb.node_id, out):
                 users.setdefault(lb.node_id, set()).add(self.owner[target])
         for node_id, groups in sorted(users.items()):
-            if len(groups) >= 2 and node_id in self.owner:
+            if len(groups) >= 2 and node_id not in self.included:
                 self._to_shared(f.by_id[node_id], groups)
         self._infrastructure()
 
