@@ -594,13 +594,31 @@ class _Assigner:
             seed = _component_seed(self.facts, found)
             match = Match(component_seed=seed.node_id)
             key = seed_key("component", match)
-            if not self._seed_free(key):
+            stored = self._stored_component(found)
+            if stored is not None:  # finding 2: the customer's decision holds, whatever the seed
+                if stored.status != "suggested" or stored.edited:
+                    continue
+                key, match = stored.seed_key, stored.rules.match
+            elif not self._seed_free(key):
                 continue
             group = self.by_seed.get(key)
             self.suggest(key, "component", _component_name(self.facts, found, seed), match)
             reason = _component_reason(seed)
             for node_id in sorted(found):
                 self.claim(group.id if group else key, node_id, reason)
+
+    def _stored_component(self, found: set[str]) -> GroupState | None:
+        """The stored component group whose seed node is in ``found``: a decided one (rejected,
+        confirmed or edited) first, then the oldest id. None when there is none."""
+        stored = [
+            g
+            for g in self.groups
+            if g.signal == "component" and g.rules.match.component_seed in found
+        ]
+        if not stored:
+            return None
+        decided = [g for g in stored if g.status != "suggested" or g.edited]
+        return (decided or stored)[0]
 
     def _linked(self, found: set[str]) -> dict[str, MapNodeRecord]:
         """Claimed groups a structural edge links ``found`` to, each with the nearest claimed

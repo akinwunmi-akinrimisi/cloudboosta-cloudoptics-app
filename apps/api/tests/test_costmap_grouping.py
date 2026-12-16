@@ -486,6 +486,60 @@ def test_rejected_seed_not_resuggested_and_nodes_fall_through() -> None:
     assert bucket in a.leftovers[(ACCOUNT, REGION)]
 
 
+def with_dev_alb(nodes: Sequence[MapNodeRecord]) -> list[MapNodeRecord]:
+    """The messy account plus a load balancer and target group in front of the dev box."""
+    alb = next(n for n in nodes if n.name == "web-alb")
+    tg = next(n for n in nodes if n.name == "web-tg")
+    dev = next(n for n in nodes if n.kind == "ec2_instance" and "dev" in n.native_id)
+    alb_arn = str(alb.arn).replace("web-alb/1111aaaa2222bbbb", "dev-alb/5555eeee6666ffff")
+    tg_arn = str(tg.arn).replace("web-tg/", "dev-tg/")
+    new_alb = replace(alb, node_id=nid(alb_arn), native_id=alb_arn, arn=alb_arn, name="dev-alb")
+    new_tg = replace(
+        tg,
+        node_id=nid(tg_arn),
+        native_id=tg_arn,
+        arn=tg_arn,
+        name="dev-tg",
+        attrs={
+            **tg.attrs,
+            "TargetType": "instance",
+            "LoadBalancerArns": [alb_arn],
+            "Targets": [{"Id": dev.native_id, "Port": 22}],
+        },
+    )
+    return [*nodes, new_alb, new_tg]
+
+
+def test_rejected_component_stays_rejected_when_its_seed_changes() -> None:
+    """Review finding 2: a node that outranks the old seed joins the rejected component."""
+    nodes, first = fixture("messy")
+    dev = [s for s in first.suggestions if s.signal == "component" and "dev" in s.seed_key]
+    [old] = dev
+    rejected = state(old.seed_key, "component", old.rules.match, status="rejected", gid="g-no")
+    changed = with_dev_alb(nodes)
+    plain = run(changed, coverage=account("messy").coverage)
+    dev_alb = next(n for n in changed if n.name == "dev-alb").node_id
+    assert f"component:{dev_alb}" in {s.seed_key for s in plain.suggestions}  # the new seed
+    a = run(changed, [rejected], coverage=account("messy").coverage)
+    assert f"component:{dev_alb}" not in {s.seed_key for s in a.suggestions}
+    assert not members(a, "g-no")
+    dev_node = old.rules.match.component_seed
+    assert dev_node in a.leftovers[(ACCOUNT, REGION)]
+
+
+def test_unedited_component_suggestion_keeps_its_id_when_its_seed_changes() -> None:
+    nodes, first = fixture("messy")
+    [old] = [s for s in first.suggestions if s.signal == "component" and "dev" in s.seed_key]
+    kept = state(old.seed_key, "component", old.rules.match, status="suggested", gid="g-dev")
+    changed = with_dev_alb(nodes)
+    a = run(changed, [kept], coverage=account("messy").coverage)
+    dev_alb = next(n for n in changed if n.name == "dev-alb").node_id
+    assert dev_alb in members(a, "g-dev")
+    assert f"component:{dev_alb}" not in {s.seed_key for s in a.suggestions}
+    [again] = [s for s in a.suggestions if s.seed_key == old.seed_key]
+    assert again.rules.match == old.rules.match
+
+
 def test_node_matched_by_two_confirmed_groups_is_deterministic() -> None:
     nodes, _ = fixture("three_tier")
     db = next(n for n in nodes if n.name == "shop-db").node_id
