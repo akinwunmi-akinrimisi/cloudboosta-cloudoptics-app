@@ -1,7 +1,20 @@
 import { readAttribution } from '../lib/attribution'
 import type { CurrencyMode } from '../lib/currency'
 import { read, write } from '../lib/storage'
-import type { MapCoverage, MapRefresh, MapUpdate } from './costmap'
+import type {
+  AnswersInput,
+  ConnectionGroups,
+  GroupAction,
+  GroupAnswers,
+  GroupCreate,
+  GroupDetail,
+  GroupEdit,
+  MapCoverage,
+  MapRefresh,
+  MapSettings,
+  MapSettingsSaved,
+  MapUpdate,
+} from './costmap'
 import type {
   AccountList,
   AlertSettings,
@@ -354,6 +367,48 @@ export class HttpApi implements Api {
 
   refreshMap(tenantId: string): Promise<MapRefresh> {
     return this.request('POST', `/v1/tenants/${tenantId}/map/refresh`)
+  }
+
+  listApplications(tenantId: string, options?: { rejected?: boolean }): Promise<ConnectionGroups[]> {
+    const query = options?.rejected ? '?include=rejected' : ''
+    return this.request('GET', `/v1/tenants/${tenantId}/map/applications${query}`)
+  }
+
+  getApplication(tenantId: string, groupId: string): Promise<GroupDetail> {
+    return this.request('GET', `/v1/tenants/${tenantId}/map/applications/${groupId}`)
+  }
+
+  editApplication(tenantId: string, groupId: string, body: GroupEdit): Promise<GroupDetail> {
+    return this.request('PATCH', `/v1/tenants/${tenantId}/map/applications/${groupId}`, body)
+  }
+
+  decideApplication(tenantId: string, groupId: string, action: GroupAction, version: number): Promise<GroupDetail> {
+    return this.request('POST', `/v1/tenants/${tenantId}/map/applications/${groupId}/${action}`, { version })
+  }
+
+  mergeApplications(
+    tenantId: string,
+    groupId: string,
+    version: number,
+    others: { id: string; version: number }[],
+  ): Promise<GroupDetail> {
+    return this.request('POST', `/v1/tenants/${tenantId}/map/applications/${groupId}/merge`, { version, others })
+  }
+
+  createApplication(tenantId: string, body: GroupCreate): Promise<GroupDetail> {
+    return this.request('POST', `/v1/tenants/${tenantId}/map/applications`, body)
+  }
+
+  saveAnswers(tenantId: string, groupId: string, body: AnswersInput): Promise<GroupAnswers> {
+    return this.request('PUT', `/v1/tenants/${tenantId}/map/applications/${groupId}/answers`, body)
+  }
+
+  mapSettings(tenantId: string): Promise<MapSettings> {
+    return this.request('GET', `/v1/tenants/${tenantId}/map/settings`)
+  }
+
+  saveMapSettings(tenantId: string, body: MapSettings): Promise<MapSettingsSaved> {
+    return this.request('PUT', `/v1/tenants/${tenantId}/map/settings`, body)
   }
 
   getIntent(tenantId: string, intentId: string): Promise<ConnectionIntent> {

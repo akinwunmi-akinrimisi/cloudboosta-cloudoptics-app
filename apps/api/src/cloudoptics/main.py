@@ -17,6 +17,7 @@ from cloudoptics.commitments import routes as commitment_routes
 from cloudoptics.connectors import access as connector_access
 from cloudoptics.connectors import handoff as connector_handoff
 from cloudoptics.connectors import routes as connector_routes
+from cloudoptics.costmap import group_routes as costmap_group_routes
 from cloudoptics.costmap import routes as costmap_routes
 from cloudoptics.credits import routes as credit_routes
 from cloudoptics.exports import routes as export_routes
@@ -125,6 +126,7 @@ def create_app() -> FastAPI:
     app.include_router(connector_routes.router)
     app.include_router(connector_routes.accounts_router)
     app.include_router(costmap_routes.router)
+    app.include_router(costmap_group_routes.router)
     app.include_router(ingestion_routes.router)
     app.include_router(fx_routes.router)
     app.include_router(inventory_routes.router)

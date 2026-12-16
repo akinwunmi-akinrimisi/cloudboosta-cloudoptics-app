@@ -9,9 +9,10 @@ the result: new suggestions, refreshed unedited suggestions (compare-and-set on 
 ``last_seen_snapshot_id``, and the snapshot's memberships. The group routes (stage 2 Task 7)
 call it too, after a customer's decision.
 
-Both take the snapshot row lock (``FOR UPDATE``) first, as the routes do, so a build never
-interleaves with a customer's edit of the same connection's groups: the edit either lands first
-(the build then sees ``edited``) or waits. A confirmed, edited or rejected group is never
+Both take the connection's advisory lock (``lock_connection``) first, then the snapshot row lock
+(``FOR UPDATE``), as the routes do, so a build never interleaves with a customer's edit of the
+same connection's groups, even when the two work on different snapshots: the edit either lands
+first (the build then reads its rules) or waits. A confirmed, edited or rejected group is never
 changed here, and a confirmed group that matches nothing is kept with no members.
 
 Reads the database only: no AWS calls (S1). Every statement is a module constant (S7).
@@ -57,6 +58,11 @@ BUILD_TASK = "costmap:costmap.build"
 BuildResult = Literal["built", "gone", "skipped"]
 GOOD = ("succeeded", "partial")
 
+# One writer of a connection's groups at a time (S21), taken before any snapshot or group row
+# lock: a route locks the snapshot it regroups, and a build of a newer one would otherwise read
+# the groups before the route's decision commits.
+LOCK_CONNECTION = text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))")
+SNAPSHOT_CONNECTION = text("SELECT connection_id FROM map_snapshot WHERE id = :s")
 LOCK_SNAPSHOT = text(
     "SELECT id, connection_id, status, graph_version, coverage FROM map_snapshot "
     "WHERE id = :s FOR UPDATE"
@@ -66,6 +72,17 @@ NEWEST_GOOD = text(
     "SELECT id FROM map_snapshot WHERE connection_id = :c "
     "AND status IN ('succeeded', 'partial') ORDER BY started_at DESC, id DESC LIMIT 1"
 )
+# What a regroup works on: the newest good snapshot, or, when its build failed, the newest
+# built one (what the screens show).
+NEWEST_GOOD_STATE = text(
+    "SELECT id, graph_version, build_error FROM map_snapshot WHERE connection_id = :c "
+    "AND status IN ('succeeded', 'partial') ORDER BY started_at DESC, id DESC LIMIT 1"
+)
+NEWEST_BUILT_GOOD = text(
+    "SELECT id FROM map_snapshot WHERE connection_id = :c AND status IN ('succeeded', 'partial') "
+    "AND graph_version IS NOT NULL ORDER BY started_at DESC, id DESC LIMIT 1"
+)
+MARK_REGROUPED = text("UPDATE map_snapshot SET regrouped_at = now() WHERE id = :s")
 SELECT_NODES = text(
     "SELECT node_id, kind, arn, native_id, account_id, region, az, vpc_id, subnet_id, name, "
     "tags, cfn_stack, attrs, subnet_type FROM map_node WHERE snapshot_id = :s ORDER BY node_id"
@@ -97,14 +114,16 @@ SELECT_GROUPS = text(
     "SELECT id, seed_key, signal, status, edited, rules, confirmed_at, name, version "
     "FROM map_group WHERE connection_id = :c ORDER BY id"
 )
-# What each component group last held: its members in the snapshot it was last seen in (kept
-# while retention keeps that snapshot), and its baseline.
+# What each component group, or group with merged-in criteria, last held: its members in the
+# snapshot it was last seen in (kept while retention keeps that snapshot), and its baseline.
 SELECT_LAST_MEMBERS = text(
     "SELECT g.id, m.node_id FROM map_group g JOIN map_membership m ON m.group_id = g.id "
     "AND m.snapshot_id = g.last_seen_snapshot_id AND m.role = 'member' "
-    "WHERE g.connection_id = :c AND g.signal = 'component' "
+    "WHERE g.connection_id = :c AND (g.signal = 'component' OR jsonb_array_length("
+    "COALESCE(g.rules->'match'->'any_of', '[]'::jsonb)) > 0) "
     "UNION SELECT g.id, b.node_id FROM map_group g, unnest(g.baseline) AS b(node_id) "
-    "WHERE g.connection_id = :c AND g.signal = 'component'"
+    "WHERE g.connection_id = :c AND (g.signal = 'component' OR jsonb_array_length("
+    "COALESCE(g.rules->'match'->'any_of', '[]'::jsonb)) > 0)"
 )
 SELECT_SETTINGS = text("SELECT app_tag_keys, env_tag_keys FROM map_setting WHERE tenant_id = :t")
 INSERT_GROUP = text(
@@ -126,6 +145,21 @@ REFRESH_SUGGESTION = text(
 MARK_SEEN = text(
     "UPDATE map_group SET last_seen_snapshot_id = :s WHERE id = ANY(:ids) "
     "AND last_seen_snapshot_id IS DISTINCT FROM :s"
+)
+# A decided component group whose seed node is gone takes a live one (grouping reseeds). Its
+# seed key (identity) and version stay: the component it selects is the same, so a customer's
+# open page is not made stale, and a route reads the rules afresh under the snapshot lock.
+RESEED = text(
+    "UPDATE map_group SET rules = jsonb_set(rules, '{match,component_seed}', to_jsonb("
+    "CAST(:seed AS text))), updated_at = now() WHERE id = :id AND signal = 'component' "
+    "AND rules->'match'->>'component_seed' IS DISTINCT FROM :seed"
+)
+# The same for a component merged into the group (``any_of`` entry :path).
+RESEED_ANY_OF = text(
+    "UPDATE map_group SET rules = jsonb_set(rules, CAST(:path AS text[]), to_jsonb("
+    "CAST(:seed AS text))), updated_at = now() WHERE id = :id "
+    "AND rules #>> CAST(:path AS text[]) IS NOT NULL "
+    "AND rules #>> CAST(:path AS text[]) IS DISTINCT FROM :seed"
 )
 DELETE_MEMBERSHIPS = text("DELETE FROM map_membership WHERE snapshot_id = :s")
 INSERT_MEMBERSHIP = text(
@@ -158,9 +192,47 @@ async def _batches(session: AsyncSession, statement: Any, rows: Sequence[dict[st
         await session.execute(statement, list(rows[start : start + BATCH]))
 
 
+async def lock_connection(session: AsyncSession, connection_id: uuid.UUID) -> None:
+    """Hold the connection's group lock until the transaction ends (re-entrant)."""
+    await session.execute(LOCK_CONNECTION, {"k": f"costmap-groups:{connection_id}"})
+
+
+async def _lock_snapshot(session: AsyncSession, snapshot_id: uuid.UUID) -> Any:
+    """The connection lock, then the snapshot row lock; None when the snapshot is gone."""
+    connection_id = (await session.execute(SNAPSHOT_CONNECTION, {"s": snapshot_id})).scalar()
+    if connection_id is None:
+        return None
+    await lock_connection(session, connection_id)
+    return (await session.execute(LOCK_SNAPSHOT, {"s": snapshot_id})).first()
+
+
 async def newest_good_snapshot(session: AsyncSession, connection_id: uuid.UUID) -> uuid.UUID | None:
     found = (await session.execute(NEWEST_GOOD, {"c": connection_id})).scalar()
     return cast(uuid.UUID | None, found)
+
+
+TargetState = Literal["ready", "none", "building", "failed"]
+
+
+async def regroup_target(
+    session: AsyncSession, connection_id: uuid.UUID
+) -> tuple[uuid.UUID | None, TargetState]:
+    """The snapshot a regroup of the connection works on, for decisions and settings alike.
+
+    ``ready``: the newest good snapshot is built; or its build failed and an older one is (the
+    hourly re-check rebuilds the failed one with the change in place). ``building``: the newest
+    is being built and its build regroups. ``failed``: its build failed and nothing is built.
+    ``none``: no good snapshot. Call it under the connection lock.
+    """
+    newest = (await session.execute(NEWEST_GOOD_STATE, {"c": connection_id})).first()
+    if newest is None:
+        return None, "none"
+    if newest.graph_version is not None:
+        return newest.id, "ready"
+    if newest.build_error is None:
+        return None, "building"
+    built = (await session.execute(NEWEST_BUILT_GOOD, {"c": connection_id})).scalar()
+    return (built, "ready") if built is not None else (None, "failed")
 
 
 async def _write_graph(
@@ -207,7 +279,7 @@ async def derive_snapshot(tenant_id: uuid.UUID, snapshot_id: uuid.UUID) -> Build
     try:
         async with get_sessionmaker()() as session, session.begin():
             await scope(session, tenant_id=tenant_id)
-            snap = (await session.execute(LOCK_SNAPSHOT, {"s": snapshot_id})).first()
+            snap = await _lock_snapshot(session, snapshot_id)
             if snap is None:
                 return "gone"
             if snap.status not in GOOD or snap.graph_version == GRAPH_VERSION:
@@ -308,9 +380,10 @@ async def _load(
 async def regroup(session: AsyncSession, tenant_id: uuid.UUID, snapshot_id: uuid.UUID) -> bool:
     """Assign the snapshot's nodes to applications and store it; False when it is gone.
 
-    Runs in the caller's transaction, scoped to ``tenant_id``.
+    Runs in the caller's transaction, scoped to ``tenant_id``. Takes the connection lock, then
+    the snapshot row lock (both held already when a route or a build calls it).
     """
-    snap = (await session.execute(LOCK_SNAPSHOT, {"s": snapshot_id})).first()
+    snap = await _lock_snapshot(session, snapshot_id)
     if snap is None:
         return False
     connection_id = snap.connection_id
@@ -361,12 +434,34 @@ async def regroup(session: AsyncSession, tenant_id: uuid.UUID, snapshot_id: uuid
         }
         for m in result.members
     ]
+    for gid, seed in result.reseeds.items():
+        await session.execute(RESEED, {"id": uuid.UUID(gid), "seed": seed})
+    for gid, entries in result.any_of_reseeds.items():
+        for index, seed in entries.items():
+            path = ["match", "any_of", str(index), "component_seed"]
+            await session.execute(RESEED_ANY_OF, {"id": uuid.UUID(gid), "path": path, "seed": seed})
     seen = sorted({cast(uuid.UUID, m["g"]) for m in members}, key=str)
     if seen:
         await session.execute(MARK_SEEN, {"s": snapshot_id, "ids": seen})
     await session.execute(DELETE_MEMBERSHIPS, {"s": snapshot_id})
     await _batches(session, INSERT_MEMBERSHIP, members)
+    # With the settings of this transaction: the sweep compares it with map_setting.updated_at.
+    await session.execute(MARK_REGROUPED, {"s": snapshot_id})
     return True
+
+
+async def regroup_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> bool:
+    """Regroup the connection in a transaction of its own (after the map settings changed), on
+    the snapshot ``regroup_target`` names. False when there is nothing to regroup: no good
+    snapshot, the newest is being built (its build regroups with the current settings), or
+    its build failed with nothing built before it."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant_id)
+        await lock_connection(session, connection_id)
+        target, _ = await regroup_target(session, connection_id)
+        if target is None:
+            return False
+        return await regroup(session, tenant_id, target)
 
 
 async def defer_build(

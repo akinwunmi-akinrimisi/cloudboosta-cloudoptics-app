@@ -21,6 +21,7 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.1.9",
     "structlog>=24.4",
     "uvicorn[standard]>=0.54.0",
+    "tzdata>=2026.5",
 ]
 
 [build-system]

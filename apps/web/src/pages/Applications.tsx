@@ -8,6 +8,7 @@ import { ApiError, type Connection } from '../api/types'
 import { useApi } from '../app/context'
 import { Alert, Button, Card, cx } from '../components/ui'
 import { connectionLabel } from '../lib/providers'
+import { GroupList } from './applications/GroupList'
 import { useWorkspace } from './Workspace'
 
 // The application map's opt-in and discovery status (ADR-023 sections 2, 9 and 11). Buttons are
@@ -136,6 +137,7 @@ export function Applications() {
           coverage={c}
           connection={labels.get(c.connectionId)}
           canAdmin={canAdmin}
+          canWrite={canRefresh}
           onError={setError}
         />
       ))}
@@ -148,12 +150,14 @@ function MapCard({
   coverage: c,
   connection,
   canAdmin,
+  canWrite,
   onError,
 }: {
   tenantId: string
   coverage: MapCoverage
   connection: Connection | undefined
   canAdmin: boolean
+  canWrite: boolean
   onError: (message: string | null) => void
 }) {
   const api = useApi()
@@ -227,10 +231,8 @@ function MapCard({
       {!c.latest && c.mapAccess === 'on' && (
         <p className="mt-4 text-sm text-secondary">No discovery has finished yet. Use Refresh to queue one.</p>
       )}
-      {c.mapAccess === 'on' && (
-        <p className="mt-4 text-sm text-secondary">
-          Drawing applications arrives in the next stage. Until then, this page shows what discovery found.
-        </p>
+      {(c.mapAccess === 'on' || c.mapAccess === 'lost') && c.latest && (
+        <GroupList tenantId={tenantId} connectionId={c.connectionId} canWrite={canWrite} />
       )}
     </Card>
   )

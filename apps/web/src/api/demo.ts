@@ -1,7 +1,33 @@
 import type { CurrencyMode } from '../lib/currency'
 import { read, write } from '../lib/storage'
-import type { MapCoverage, MapRefresh, MapUpdate } from './costmap'
-import { DEMO_MAP_UPDATE, demoCoverage } from './demoCostmap'
+import type {
+  AnswersInput,
+  ConnectionGroups,
+  GroupAction,
+  GroupAnswers,
+  GroupCreate,
+  GroupDetail,
+  GroupEdit,
+  MapCoverage,
+  MapRefresh,
+  MapSettings,
+  MapSettingsSaved,
+  MapUpdate,
+} from './costmap'
+import {
+  DEMO_MAP_SETTINGS,
+  DEMO_MAP_UPDATE,
+  type DemoGroups,
+  demoAnswers,
+  demoCoverage,
+  demoCreate,
+  demoDecide,
+  demoDetail,
+  demoEdit,
+  demoGroups,
+  demoList,
+  demoMerge,
+} from './demoCostmap'
 import type { Provider } from '../lib/providers'
 import { connectionKind, connectionLabel, providerOf } from '../lib/providers'
 import type {
@@ -180,6 +206,10 @@ interface State {
   gcp?: Record<string, { settings: GcpSettings; serviceAccount?: string }>
   /** Azure connections' own settings (the Connections page lists them with the others). */
   azure?: Record<string, { tenantId: string; conn: AzureConnection; code: string }>
+  /** connectionId -> the demo's application groups (made on first read). */
+  mapGroups?: Record<string, DemoGroups>
+  /** tenantId -> the map's tag keys. */
+  mapSettings?: Record<string, MapSettings>
   /** deletionId -> the deleted connection's provider (its audit entry names it, as the API's). */
   deletionProviders?: Record<string, Provider>
   /** "Connect DigitalOcean" sign-ins in progress: state -> the workspace that started it. */
@@ -1483,6 +1513,94 @@ export class DemoApi implements Api {
     await this.tick()
     this.tenant(tenantId)
     return { queued: (this.state.connections[tenantId] ?? []).filter((c) => c.mapAccess === 'on').length }
+  }
+
+  /** The AWS connections with the map on or lost, and each one's demo groups. */
+  private mapped(tenantId: string): [Connection, DemoGroups][] {
+    this.tenant(tenantId)
+    const all = (this.state.mapGroups ??= {})
+    return (this.state.connections[tenantId] ?? [])
+      .filter((c) => providerOf(c.provider) === 'aws' && c.status !== 'disconnected')
+      .filter((c) => c.mapAccess === 'on' || c.mapAccess === 'lost')
+      .map((c) => [c, (all[c.id] ??= demoGroups(c.id))])
+  }
+
+  private estateOf(tenantId: string, groupId: string): DemoGroups {
+    const found = this.mapped(tenantId).find(([, e]) => e.groups.some((g) => g.id === groupId))
+    if (!found) throw new ApiError(404, 'Group not found')
+    return found[1]
+  }
+
+  async listApplications(tenantId: string, options?: { rejected?: boolean }): Promise<ConnectionGroups[]> {
+    await this.tick()
+    const out = this.mapped(tenantId).map(([c, e]) => demoList(c.id, e, options?.rejected ?? false))
+    this.save()
+    return structuredClone(out)
+  }
+
+  async getApplication(tenantId: string, groupId: string): Promise<GroupDetail> {
+    await this.tick()
+    return structuredClone(demoDetail(this.estateOf(tenantId, groupId), groupId))
+  }
+
+  async editApplication(tenantId: string, groupId: string, body: GroupEdit): Promise<GroupDetail> {
+    await this.tick()
+    const out = demoEdit(this.estateOf(tenantId, groupId), groupId, body)
+    this.save()
+    return structuredClone(out)
+  }
+
+  async decideApplication(tenantId: string, groupId: string, action: GroupAction, version: number): Promise<GroupDetail> {
+    await this.tick()
+    const out = demoDecide(this.estateOf(tenantId, groupId), groupId, action, version)
+    this.save()
+    return structuredClone(out)
+  }
+
+  async mergeApplications(
+    tenantId: string,
+    groupId: string,
+    version: number,
+    others: { id: string; version: number }[],
+  ): Promise<GroupDetail> {
+    await this.tick()
+    const out = demoMerge(this.estateOf(tenantId, groupId), groupId, version, others)
+    this.save()
+    return structuredClone(out)
+  }
+
+  async createApplication(tenantId: string, body: GroupCreate): Promise<GroupDetail> {
+    await this.tick()
+    const found = this.mapped(tenantId).find(([c]) => c.id === body.connectionId)
+    if (!found) throw new ApiError(404, 'Connection not found')
+    const out = demoCreate(found[1], body, crypto.randomUUID())
+    this.save()
+    return structuredClone(out)
+  }
+
+  async saveAnswers(tenantId: string, groupId: string, body: AnswersInput): Promise<GroupAnswers> {
+    await this.tick()
+    const out = demoAnswers(this.estateOf(tenantId, groupId), groupId, body)
+    this.save()
+    return structuredClone(out)
+  }
+
+  async mapSettings(tenantId: string): Promise<MapSettings> {
+    await this.tick()
+    this.tenant(tenantId)
+    return structuredClone(this.state.mapSettings?.[tenantId] ?? DEMO_MAP_SETTINGS)
+  }
+
+  async saveMapSettings(tenantId: string, body: MapSettings): Promise<MapSettingsSaved> {
+    await this.tick()
+    this.tenant(tenantId)
+    ;(this.state.mapSettings ??= {})[tenantId] = structuredClone(body)
+    this.save()
+    // The demo's groups are fixed sample data: nothing to regroup in the browser.
+    const regrouping = (this.state.connections[tenantId] ?? []).filter(
+      (c) => c.mapAccess === 'on' || c.mapAccess === 'lost',
+    ).length
+    return { ...structuredClone(body), regrouping }
   }
 
   async createConnection(tenantId: string, body: ConnectionCreate): Promise<ConnectionSetup> {

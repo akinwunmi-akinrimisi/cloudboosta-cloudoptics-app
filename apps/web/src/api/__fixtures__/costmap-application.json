@@ -1,0 +1,379 @@
+{
+  "addable": [
+    {
+      "kind": "ebs_volume",
+      "name": null,
+      "nodeId": "111122223333:us-east-1:vol-0c0mbatch0000001",
+      "region": "us-east-1",
+      "shortId": "vol-0c0mbatch0000001"
+    },
+    {
+      "kind": "ec2_instance",
+      "name": "batch-worker",
+      "nodeId": "111122223333:us-east-1:i-0c0mbatch000000001",
+      "region": "us-east-1",
+      "shortId": "i-0c0mbatch000000001"
+    },
+    {
+      "kind": "s3_bucket",
+      "name": "cdk-hnb659fds-assets-111122223333-us-east-1",
+      "nodeId": "111122223333:us-east-1:cdk-hnb659fds-assets-111122223333-us-east-1",
+      "region": "us-east-1",
+      "shortId": "cdk-hnb659fds-assets-111122223333-us-east-1"
+    },
+    {
+      "kind": "s3_bucket",
+      "name": "messy-backups",
+      "nodeId": "111122223333:us-east-1:messy-backups",
+      "region": "us-east-1",
+      "shortId": "messy-backups"
+    },
+    {
+      "kind": "sns_topic",
+      "name": "baseline-alerts",
+      "nodeId": "111122223333:us-east-1:arn:aws:sns:us-east-1:111122223333:baseline-alerts",
+      "region": "us-east-1",
+      "shortId": "baseline-alerts"
+    },
+    {
+      "kind": "sns_topic",
+      "name": "ops-pager",
+      "nodeId": "111122223333:us-east-1:arn:aws:sns:us-east-1:111122223333:ops-pager",
+      "region": "us-east-1",
+      "shortId": "ops-pager"
+    },
+    {
+      "kind": "vpce_gateway",
+      "name": null,
+      "nodeId": "111122223333:us-east-1:vpce-0c0ms3000000001",
+      "region": "us-east-1",
+      "shortId": "vpce-0c0ms3000000001"
+    }
+  ],
+  "addableTruncated": false,
+  "answered": true,
+  "answers": {
+    "answeredAt": "2026-12-16T09:00:00Z",
+    "busiest": "business_hours",
+    "busiestTz": "Europe/London",
+    "complete": true,
+    "downtime": "hours",
+    "live": "live",
+    "sensitivity": "personal"
+  },
+  "confirmedAt": "2026-12-16T09:00:00Z",
+  "confirmedWithoutEdit": true,
+  "connectionId": "00000000-0000-4000-8000-000000000001",
+  "couldntSee": [
+    {
+      "detail": "Not read, because these settings can hold secrets.",
+      "item": "Lambda VPC placement"
+    },
+    {
+      "detail": "Not read, because these settings can hold secrets.",
+      "item": "CloudFront origins and API Gateway integrations"
+    },
+    {
+      "detail": "Needs VPC Flow Logs, which Cloudoptics does not ask for yet.",
+      "item": "Actual traffic between resources"
+    }
+  ],
+  "current": true,
+  "edges": [
+    {
+      "confidence": null,
+      "dst": "111122223333:us-east-1:arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/web-tg/0000aaaa00000001",
+      "evidence": "elbv2:DescribeTargetGroups#TargetGroups[arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/web-tg/0000aaaa00000001].LoadBalancerArns[0]@00000000-0000-4000-8000-000000000009",
+      "kind": "targets",
+      "provenance": "config",
+      "src": "111122223333:us-east-1:arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/web-alb/1111aaaa2222bbbb"
+    },
+    {
+      "confidence": null,
+      "dst": "111122223333:us-east-1:i-0c0mweb0000000001",
+      "evidence": "elbv2:DescribeTargetHealth#TargetHealthDescriptions[0].Target.Id@00000000-0000-4000-8000-000000000009",
+      "kind": "targets",
+      "provenance": "config",
+      "src": "111122223333:us-east-1:arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/web-tg/0000aaaa00000001"
+    },
+    {
+      "confidence": null,
+      "dst": "111122223333:us-east-1:i-0c0mweb0000000002",
+      "evidence": "elbv2:DescribeTargetHealth#TargetHealthDescriptions[1].Target.Id@00000000-0000-4000-8000-000000000009",
+      "kind": "targets",
+      "provenance": "config",
+      "src": "111122223333:us-east-1:arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/web-tg/0000aaaa00000001"
+    },
+    {
+      "confidence": "medium",
+      "dst": "111122223333:us-east-1:arn:aws:elasticache:us-east-1:111122223333:cluster:sessions",
+      "evidence": "inferred:sg-reference(sg-0c0mcache000001[0])->all-traffic(redis)@00000000-0000-4000-8000-000000000009",
+      "kind": "uses",
+      "provenance": "inferred",
+      "src": "111122223333:us-east-1:i-0c0mweb0000000001"
+    },
+    {
+      "confidence": "medium",
+      "dst": "111122223333:us-east-1:arn:aws:rds:us-east-1:111122223333:db:shop-db",
+      "evidence": "inferred:sg-reference(sg-0c0mdb0000000001[0])->default-port(mysql)@00000000-0000-4000-8000-000000000009",
+      "kind": "uses",
+      "provenance": "inferred",
+      "src": "111122223333:us-east-1:i-0c0mweb0000000001"
+    },
+    {
+      "confidence": "medium",
+      "dst": "111122223333:us-east-1:arn:aws:elasticache:us-east-1:111122223333:cluster:sessions",
+      "evidence": "inferred:sg-reference(sg-0c0mcache000001[0])->all-traffic(redis)@00000000-0000-4000-8000-000000000009",
+      "kind": "uses",
+      "provenance": "inferred",
+      "src": "111122223333:us-east-1:i-0c0mweb0000000002"
+    },
+    {
+      "confidence": "medium",
+      "dst": "111122223333:us-east-1:arn:aws:rds:us-east-1:111122223333:db:shop-db",
+      "evidence": "inferred:sg-reference(sg-0c0mdb0000000001[0])->default-port(mysql)@00000000-0000-4000-8000-000000000009",
+      "kind": "uses",
+      "provenance": "inferred",
+      "src": "111122223333:us-east-1:i-0c0mweb0000000002"
+    },
+    {
+      "confidence": null,
+      "dst": "111122223333:us-east-1:igw-0c0m000000000001",
+      "evidence": "derived:nat-in-public-subnet(subnet-0c0mpub00000000a)#ec2:DescribeNatGateways#NatGateways[nat-0c0m000000000001].SubnetId@00000000-0000-4000-8000-000000000009",
+      "kind": "routes_to",
+      "provenance": "derived",
+      "src": "111122223333:us-east-1:nat-0c0m000000000001"
+    },
+    {
+      "confidence": null,
+      "dst": "111122223333:us-east-1:i-0c0mweb0000000001",
+      "evidence": "ec2:DescribeVolumes#Volumes[vol-0c0mweb00000001].Attachments[0].InstanceId@00000000-0000-4000-8000-000000000009",
+      "kind": "attached",
+      "provenance": "config",
+      "src": "111122223333:us-east-1:vol-0c0mweb00000001"
+    },
+    {
+      "confidence": null,
+      "dst": "111122223333:us-east-1:i-0c0mweb0000000002",
+      "evidence": "ec2:DescribeVolumes#Volumes[vol-0c0mweb00000002].Attachments[0].InstanceId@00000000-0000-4000-8000-000000000009",
+      "kind": "attached",
+      "provenance": "config",
+      "src": "111122223333:us-east-1:vol-0c0mweb00000002"
+    }
+  ],
+  "edited": false,
+  "exclude": [],
+  "goneSinceConfirmed": 0,
+  "id": "00000000-0000-4000-8000-000000000008",
+  "include": [],
+  "linked": [],
+  "memberCount": 9,
+  "members": [
+    {
+      "alsoMatches": [],
+      "az": null,
+      "confidence": null,
+      "kind": "alb",
+      "name": "web-alb",
+      "newSinceConfirmed": false,
+      "nodeId": "111122223333:us-east-1:arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/web-alb/1111aaaa2222bbbb",
+      "reason": "connected via load balancer web-alb",
+      "region": "us-east-1",
+      "role": "member",
+      "shortId": "1111aaaa2222bbbb",
+      "subnetType": null
+    },
+    {
+      "alsoMatches": [],
+      "az": "us-east-1a",
+      "confidence": null,
+      "kind": "ebs_volume",
+      "name": null,
+      "newSinceConfirmed": false,
+      "nodeId": "111122223333:us-east-1:vol-0c0mweb00000001",
+      "reason": "connected via load balancer web-alb",
+      "region": "us-east-1",
+      "role": "member",
+      "shortId": "vol-0c0mweb00000001",
+      "subnetType": null
+    },
+    {
+      "alsoMatches": [],
+      "az": "us-east-1b",
+      "confidence": null,
+      "kind": "ebs_volume",
+      "name": null,
+      "newSinceConfirmed": false,
+      "nodeId": "111122223333:us-east-1:vol-0c0mweb00000002",
+      "reason": "connected via load balancer web-alb",
+      "region": "us-east-1",
+      "role": "member",
+      "shortId": "vol-0c0mweb00000002",
+      "subnetType": null
+    },
+    {
+      "alsoMatches": [],
+      "az": "us-east-1a",
+      "confidence": null,
+      "kind": "ec2_instance",
+      "name": "web-1",
+      "newSinceConfirmed": false,
+      "nodeId": "111122223333:us-east-1:i-0c0mweb0000000001",
+      "reason": "connected via load balancer web-alb",
+      "region": "us-east-1",
+      "role": "member",
+      "shortId": "i-0c0mweb0000000001",
+      "subnetType": "private"
+    },
+    {
+      "alsoMatches": [],
+      "az": "us-east-1b",
+      "confidence": null,
+      "kind": "ec2_instance",
+      "name": "web-2",
+      "newSinceConfirmed": false,
+      "nodeId": "111122223333:us-east-1:i-0c0mweb0000000002",
+      "reason": "connected via load balancer web-alb",
+      "region": "us-east-1",
+      "role": "member",
+      "shortId": "i-0c0mweb0000000002",
+      "subnetType": "private"
+    },
+    {
+      "alsoMatches": [],
+      "az": null,
+      "confidence": null,
+      "kind": "elasticache",
+      "name": "sessions",
+      "newSinceConfirmed": false,
+      "nodeId": "111122223333:us-east-1:arn:aws:elasticache:us-east-1:111122223333:cluster:sessions",
+      "reason": "connected via load balancer web-alb",
+      "region": "us-east-1",
+      "role": "member",
+      "shortId": "sessions",
+      "subnetType": null
+    },
+    {
+      "alsoMatches": [],
+      "az": null,
+      "confidence": null,
+      "kind": "igw",
+      "name": null,
+      "newSinceConfirmed": false,
+      "nodeId": "111122223333:us-east-1:igw-0c0m000000000001",
+      "reason": "only this application uses it",
+      "region": "us-east-1",
+      "role": "member",
+      "shortId": "igw-0c0m000000000001",
+      "subnetType": null
+    },
+    {
+      "alsoMatches": [],
+      "az": "us-east-1a",
+      "confidence": null,
+      "kind": "rds_instance",
+      "name": "shop-db",
+      "newSinceConfirmed": false,
+      "nodeId": "111122223333:us-east-1:arn:aws:rds:us-east-1:111122223333:db:shop-db",
+      "reason": "connected via load balancer web-alb",
+      "region": "us-east-1",
+      "role": "member",
+      "shortId": "shop-db",
+      "subnetType": null
+    },
+    {
+      "alsoMatches": [],
+      "az": null,
+      "confidence": null,
+      "kind": "target_group",
+      "name": "web-tg",
+      "newSinceConfirmed": false,
+      "nodeId": "111122223333:us-east-1:arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/web-tg/0000aaaa00000001",
+      "reason": "connected via load balancer web-alb",
+      "region": "us-east-1",
+      "role": "member",
+      "shortId": "0000aaaa00000001",
+      "subnetType": null
+    },
+    {
+      "alsoMatches": [],
+      "az": null,
+      "confidence": null,
+      "kind": "eigw",
+      "name": null,
+      "newSinceConfirmed": false,
+      "nodeId": "111122223333:us-east-1:eigw-0c0m000000000001",
+      "reason": "uses shared Egress-only internet gateway eigw-0c0m000000000001",
+      "region": "us-east-1",
+      "role": "shared_use",
+      "shortId": "eigw-0c0m000000000001",
+      "subnetType": null
+    },
+    {
+      "alsoMatches": [],
+      "az": null,
+      "confidence": null,
+      "kind": "nat_gateway",
+      "name": null,
+      "newSinceConfirmed": false,
+      "nodeId": "111122223333:us-east-1:nat-0c0m000000000001",
+      "reason": "uses shared NAT gateway nat-0c0m000000000001",
+      "region": "us-east-1",
+      "role": "shared_use",
+      "shortId": "nat-0c0m000000000001",
+      "subnetType": "public"
+    },
+    {
+      "alsoMatches": [],
+      "az": null,
+      "confidence": null,
+      "kind": "tgw_attachment",
+      "name": null,
+      "newSinceConfirmed": false,
+      "nodeId": "111122223333:us-east-1:tgw-attach-0c0m0000001",
+      "reason": "uses shared Transit gateway attachment tgw-attach-0c0m0000001",
+      "region": "us-east-1",
+      "role": "shared_use",
+      "shortId": "tgw-attach-0c0m0000001",
+      "subnetType": null
+    },
+    {
+      "alsoMatches": [],
+      "az": null,
+      "confidence": null,
+      "kind": "vpc_peering",
+      "name": null,
+      "newSinceConfirmed": false,
+      "nodeId": "111122223333:us-east-1:pcx-0c0m000000000001",
+      "reason": "uses shared Peering connection pcx-0c0m000000000001",
+      "region": "us-east-1",
+      "role": "shared_use",
+      "shortId": "pcx-0c0m000000000001",
+      "subnetType": null
+    },
+    {
+      "alsoMatches": [],
+      "az": null,
+      "confidence": null,
+      "kind": "vpce_interface",
+      "name": null,
+      "newSinceConfirmed": false,
+      "nodeId": "111122223333:us-east-1:vpce-0c0mssm00000001",
+      "reason": "uses shared Interface endpoint vpce-0c0mssm00000001",
+      "region": "us-east-1",
+      "role": "shared_use",
+      "shortId": "vpce-0c0mssm00000001",
+      "subnetType": null
+    }
+  ],
+  "mergedInto": null,
+  "name": "web",
+  "newSinceConfirmed": 0,
+  "shared": false,
+  "signal": "component",
+  "source": "web-alb",
+  "status": "confirmed",
+  "suggestedName": "web",
+  "truncated": false,
+  "version": 2
+}
