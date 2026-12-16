@@ -177,18 +177,19 @@ export function CostSummary({
               </th>
             </tr>
           </thead>
-          <tbody>
-            {lines.filter((l) => !l.notTied && l.key !== 'not-found').map(row)}
-            {notTied.length > 0 && (
+          <tbody>{lines.filter((l) => !l.notTied && l.key !== 'not-found').map(row)}</tbody>
+          {notTied.length > 0 && (
+            // Its own row group, so the heading's scope covers exactly these rows.
+            <tbody>
               <tr className="border-t border-border">
-                <th scope="colgroup" colSpan={2} className="py-1.5 pr-3 font-normal">
+                <th scope="rowgroup" colSpan={2} className="py-1.5 pr-3 font-normal">
                   Not tied to a resource
                 </th>
               </tr>
-            )}
-            {notTied.map(row)}
-            {lines.filter((l) => l.key === 'not-found').map(row)}
-          </tbody>
+              {notTied.map(row)}
+            </tbody>
+          )}
+          <tbody>{lines.filter((l) => l.key === 'not-found').map(row)}</tbody>
           <tfoot>
             <tr className="border-t border-border-strong font-medium">
               <th scope="row" className="py-1.5 pr-3">

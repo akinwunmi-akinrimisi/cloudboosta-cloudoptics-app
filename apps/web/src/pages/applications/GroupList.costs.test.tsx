@@ -109,6 +109,20 @@ describe('Applications: costs', () => {
     expect(parts).toEqual(total)
   })
 
+  it('the not-tied heading names its own group of rows', async () => {
+    const w = await setUp()
+    open(w.api, '/applications')
+    const region = await summary()
+    const heading = within(region).getByRole('rowheader', { name: 'Not tied to a resource' })
+    expect(heading.getAttribute('scope')).toBe('rowgroup')
+    const group = heading.closest('tbody')!
+    expect([...group.querySelectorAll('tr')].map((r) => r.textContent)).toEqual([
+      'Not tied to a resource',
+      'Credits-$5.00',
+      'Tax$3.00',
+    ])
+  })
+
   it('reconciliation warning when not reconciled', async () => {
     const w = await setUp({ reconciled: false })
     open(w.api, '/applications')
