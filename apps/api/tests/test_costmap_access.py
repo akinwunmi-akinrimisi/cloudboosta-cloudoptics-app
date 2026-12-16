@@ -261,8 +261,11 @@ async def test_a_lost_map_is_rechecked_and_comes_back_on(
 
 
 async def test_a_new_map_request_delays_the_validation(
-    client: AsyncClient, login, quick_create, factory, monkeypatch
+    client: AsyncClient, login, quick_create, factory, monkeypatch, owner_sql
 ) -> None:
+    """Each callback compared here differs from the one before it only in ``mapEnabled``, on
+    the same connection, with no stack change pending: the delay can only come from the map
+    request (I3), not from a fresh connection or from changed stack values."""
     from cloudoptics.connectors import access
 
     seen: list[int] = []
@@ -274,12 +277,25 @@ async def test_a_new_map_request_delays_the_validation(
 
     monkeypatch.setattr(access, "start_validation", spy)
     acct = account()
-    factory(acct)
-    _, _, params, _ = await connect(client, login, acct, mapEnabled=True)
-    assert seen == [access.NEW_ROLE_DELAY_SECONDS]
-    # No new map request and nothing else changed: validate at once.
-    await client.post("/v1/cfn/callback", json=callback_body(params, acct, requestType="Update"))
-    assert seen[-1] == 0
+    factory(acct, map_error=DENIED)  # the role is not reachable yet, so the map stays requested
+    _, _, params, conn = await connect(client, login, acct)  # no map flag
+    assert seen == [0]  # a fresh connection on its own is not delayed
+
+    def pending() -> Any:
+        [(row,)] = owner_sql("SELECT pending_stack FROM cloud_connection WHERE id = %s", conn)
+        return row
+
+    update = callback_body(params, acct, requestType="Update")
+    await client.post("/v1/cfn/callback", json=update)
+    assert seen[-1] == 0  # the same stack again, map not asked for: at once
+    assert pending() is None
+    await client.post("/v1/cfn/callback", json={**update, "mapEnabled": True})
+    assert seen[-1] == access.NEW_ROLE_DELAY_SECONDS  # only the map flag changed
+    assert pending() is None  # so the delay is not the changed-stack delay
+    assert stored(owner_sql, conn)[0] == "requested"
+    await client.post("/v1/cfn/callback", json={**update, "mapEnabled": True})
+    assert seen[-1] == 0  # already requested: not a new request, no delay
+    assert len(seen) == 4
 
 
 async def test_validation_transient_error_leaves_map_access(

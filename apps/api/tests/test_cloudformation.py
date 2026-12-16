@@ -45,16 +45,26 @@ def load(name: str) -> dict[str, Any]:
     return yaml.load((TEMPLATES / name).read_text(), Loader=CfnLoader)  # noqa: S506
 
 
+# The only role allowed explicit Deny statements: ADR-023 section 2 gives the map role a
+# belt-and-braces deny list (checked against its Allow list in test_cfn_map_role.py). A Deny on
+# any other role is a design change (ADR-024 plans one for the resource role) and must come with
+# its own checks, so this helper refuses it rather than skipping it.
+DENY_ROLES = frozenset({"MapRole"})
+
+
 def role_actions(template: dict[str, Any]) -> list[str]:
+    """Every action an IAM role in the template allows (each role's Allow statements)."""
     actions: list[str] = []
-    for resource in template["Resources"].values():
+    for logical_id, resource in template["Resources"].items():
         if resource["Type"] != "AWS::IAM::Role":
             continue
         for policy in resource["Properties"]["Policies"]:
             for stmt in policy["PolicyDocument"]["Statement"]:
                 if "If" in stmt:  # Fn::If [condition, statement, NoValue]
                     stmt = stmt["If"][1]
-                if stmt["Effect"] == "Deny":  # the map role's explicit Denies only narrow access
+                if stmt["Effect"] == "Deny":
+                    # An explicit Deny only narrows access, so it adds no allowed action.
+                    assert logical_id in DENY_ROLES, f"{logical_id} has a Deny (ADR-023 s2)"
                     continue
                 assert stmt["Effect"] == "Allow"
                 acts = stmt["Action"]
@@ -72,6 +82,36 @@ def test_roles_are_read_only(name: str) -> None:
         assert not verb.startswith(WRITE_VERBS), action
         assert action != "*" and verb != "*", action
     assert "s3:GetObject" not in actions or name == "billing-role.yaml"
+
+
+def _role(statements: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "Type": "AWS::IAM::Role",
+        "Properties": {"Policies": [{"PolicyDocument": {"Statement": statements}}]},
+    }
+
+
+def test_only_the_map_role_may_carry_deny_statements() -> None:
+    allow = {"Effect": "Allow", "Action": ["ec2:DescribeVpcs"], "Resource": "*"}
+    deny = {"Effect": "Deny", "Action": ["s3:GetObject*"], "Resource": "*"}
+    # The map role's deny list is skipped: it adds no allowed action.
+    template = {"Resources": {"MapRole": _role([allow, deny])}}
+    assert role_actions(template) == ["ec2:DescribeVpcs"]
+    # The same Deny on another role is refused, not silently skipped.
+    for other in ("ResourceRole", "BillingRole"):
+        with pytest.raises(AssertionError, match=other):
+            role_actions({"Resources": {other: _role([allow, deny])}})
+    # The shipped templates: the map role is the only role with Deny statements.
+    for name in ("billing-role.yaml", "resource-role.yaml", "cloudoptics-access.yaml"):
+        for logical_id, resource in load(name)["Resources"].items():
+            if resource["Type"] != "AWS::IAM::Role":
+                continue
+            effects = {
+                (s["If"][1] if "If" in s else s)["Effect"]
+                for p in resource["Properties"]["Policies"]
+                for s in p["PolicyDocument"]["Statement"]
+            }
+            assert ("Deny" in effects) == (logical_id in DENY_ROLES), (name, logical_id)
 
 
 @pytest.mark.parametrize("name", ["billing-role.yaml", "resource-role.yaml"])

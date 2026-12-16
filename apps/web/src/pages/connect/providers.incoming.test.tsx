@@ -2,14 +2,21 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DemoApi } from '../../api/demo'
 import { ApiProvider } from '../../app/context'
 import { createAppRouter } from '../../app/router'
-import { isIncoming } from '../../lib/providers'
-import { incomingFrom } from '../../lib/providers'
+import { incomingFrom, isIncoming } from '../../lib/providers'
 import { CONNECT_PROVIDERS } from './providers'
+
+// lib/providers reads VITE_OPEN_PROVIDERS once, when it loads, and the E2E build sets it. Pin it
+// to unset before any import runs, so these checks of the deployed gating never depend on the
+// shell that starts vitest.
+vi.hoisted(() => vi.stubEnv('VITE_OPEN_PROVIDERS', ''))
+afterAll(() => {
+  vi.unstubAllEnvs()
+})
 
 async function reachConnectStep() {
   const api = new DemoApi(0)

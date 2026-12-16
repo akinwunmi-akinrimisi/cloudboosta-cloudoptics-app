@@ -3,7 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { Circle, CircleCheck, Hourglass, RefreshCw, TriangleAlert } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
-import { LAST_CHECK_ITEM, isAwsConsoleUrl, type MapAccess, type MapCoverage } from '../api/costmap'
+import { LAST_CHECK_ITEM, isAwsConsoleUrl, type MapAccess, type MapCoverage, type MapUpdate } from '../api/costmap'
 import { ApiError, type Connection } from '../api/types'
 import { useApi } from '../app/context'
 import { Alert, Button, Card, cx } from '../components/ui'
@@ -158,7 +158,7 @@ function MapCard({
 }) {
   const api = useApi()
   const qc = useQueryClient()
-  const [updateUrl, setUpdateUrl] = useState<string | null>(null)
+  const [update, setUpdate] = useState<MapUpdate | null>(null)
   const enable = useMutation({
     mutationFn: () => api.enableMap(tenantId, c.connectionId),
     onMutate: () => onError(null),
@@ -168,7 +168,7 @@ function MapCard({
         onError('Cloudoptics got an unexpected link from the server, so it did not open it. Try again later.')
         return
       }
-      setUpdateUrl(r.updateUrl)
+      setUpdate(r)
       window.open(r.updateUrl, '_blank', 'noopener,noreferrer')
       void qc.invalidateQueries({ queryKey: ['map-coverage', tenantId] })
     },
@@ -188,7 +188,7 @@ function MapCard({
       </div>
       {c.mapAccess === 'requested' && (
         <div className="mt-4 flex flex-col gap-1 text-sm">
-          <p>Waiting for AWS: update the stack, then we check the role.</p>
+          <p>Waiting for AWS: finish the steps there, then we check the role.</p>
           <p className="text-secondary">{c.mapCheckedAt ? `Last checked ${when(c.mapCheckedAt)}.` : 'Not checked yet.'}</p>
           {canAdmin && (
             <div className="mt-2">
@@ -222,7 +222,7 @@ function MapCard({
       {!canAdmin && (c.mapAccess === 'off' || c.mapAccess === 'lost') && (
         <p className="mt-4 text-sm text-secondary">Only a workspace admin can update the AWS setup.</p>
       )}
-      {updateUrl && <UpdateSteps url={updateUrl} />}
+      {update && <UpdateSteps url={update.updateUrl} link={update.link} />}
       {c.latest && <Discovery latest={c.latest} lastRun={c.lastRun} />}
       {!c.latest && c.mapAccess === 'on' && (
         <p className="mt-4 text-sm text-secondary">No discovery has finished yet. Use Refresh to queue one.</p>
@@ -260,7 +260,35 @@ function WhatTheRoleReads() {
   )
 }
 
-function UpdateSteps({ url }: { url: string }) {
+function UpdateSteps({ url, link }: { url: string; link: MapUpdate['link'] }) {
+  if (link === 'move') {
+    // An older stack cannot take the map: the link creates the single access stack, map on.
+    return (
+      <div className="mt-4 text-sm">
+        <p>
+          AWS opened in a new tab. If it did not,{' '}
+          <a className="text-link underline" href={url} target="_blank" rel="noopener noreferrer">
+            open the new stack in AWS
+          </a>
+          .
+        </p>
+        <ol aria-label="Steps in AWS" className="mt-2 list-decimal pl-5">
+          <li>
+            The page that opened creates the single CloudOptics stack, which replaces your older stacks. Keep every
+            value it shows.
+          </li>
+          <li>
+            Check that <code>EnableApplicationMap</code> is <code>true</code>: it is already set.
+          </li>
+          <li>Tick the box that says AWS may create IAM resources, then choose Create stack.</li>
+        </ol>
+        <p className="mt-2 text-secondary">
+          When AWS finishes, we check the role and remove the old stacks for you. Your costs and history stay. This
+          page updates by itself.
+        </p>
+      </div>
+    )
+  }
   return (
     <div className="mt-4 text-sm">
       <p>

@@ -431,6 +431,40 @@ def test_update_refreshes_the_existing_rollout(setup_step: Any) -> None:
     assert "create_stack_instances" not in cfn.names()
 
 
+@pytest.mark.parametrize("value", ["true", "false"])
+@pytest.mark.parametrize("kind", ["Create", "Update"])
+def test_the_stacks_map_parameter_reaches_the_member_rollout(
+    setup_step: Any, kind: str, value: str
+) -> None:
+    """The template passes EnableApplicationMap to the setup step as MapEnabled; members get the
+    same value whether the StackSet is created now or already exists, and so does the callback."""
+    setup_step.clients["organizations"] = Fake(
+        describe_organization={
+            "Organization": {"MasterAccountId": PROPS["AccountId"], "FeatureSet": "ALL"}
+        },
+        list_roots={"Roots": [{"Id": "r-ab12"}]},
+    )
+    cfn = Fake(
+        describe_organizations_access={"Status": "ENABLED"},
+        describe_stack_set=(
+            client_error("StackSetNotFoundException") if kind == "Create" else {"StackSet": {}}
+        ),
+        list_stack_set_operations={"Summaries": []},
+        update_stack_set={"OperationId": "op1"},
+        describe_stack_set_operation={"StackSetOperation": {"Status": "SUCCEEDED"}},
+        list_stack_instances={"Summaries": [{"Account": "172630973115"}]},
+    )
+    setup_step.clients["cloudformation"] = cfn
+    assert run(setup_step, "setup", kind=kind, MapEnabled=value)["status"] == "SUCCESS"
+    method = "create_stack_set" if kind == "Create" else "update_stack_set"
+    [sent] = [kw["Parameters"] for name, kw in cfn.calls if name == method]
+    params = {p["ParameterKey"]: p["ParameterValue"] for p in sent}
+    assert params["EnableApplicationMap"] == value
+    assert params["RoleName"] == aws.ACCESS_RESOURCE_ROLE_NAME
+    [posted] = setup_step.posted
+    assert posted["mapEnabled"] is (value == "true")
+
+
 def test_delete_removes_the_rollout_and_tells_cloudoptics(setup_step: Any) -> None:
     setup_step.clients["organizations"] = Fake(
         describe_organization={

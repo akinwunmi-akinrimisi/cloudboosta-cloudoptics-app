@@ -44,6 +44,8 @@ export interface MapCoverage {
 /** POST /v1/tenants/{t}/connections/{c}/map/enable (admin): where to set the stack parameter. */
 export interface MapUpdate {
   updateUrl: string
+  /** stack_update: update the access stack in place; move: create the access stack, map on. */
+  link: 'stack_update' | 'move'
   parameter: 'EnableApplicationMap'
   value: 'true'
 }

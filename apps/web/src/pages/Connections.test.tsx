@@ -2,12 +2,20 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DemoApi } from '../api/demo'
 import { ApiProvider } from '../app/context'
 import { createAppRouter } from '../app/router'
 import { browser } from './connect/DigitalOceanConnect'
+
+// lib/providers reads VITE_OPEN_PROVIDERS once, when it loads, and the E2E build sets it. Pin it
+// to unset before any import runs, so these checks of the deployed gating never depend on the
+// shell that starts vitest.
+vi.hoisted(() => vi.stubEnv('VITE_OPEN_PROVIDERS', ''))
+afterAll(() => {
+  vi.unstubAllEnvs()
+})
 
 // Real gating by default, so "existing connections are never labelled incoming" is a real check.
 // The DigitalOcean sign-in test opens the picker as it will be once that cloud goes live.

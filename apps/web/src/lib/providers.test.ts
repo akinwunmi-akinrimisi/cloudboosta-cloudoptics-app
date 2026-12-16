@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 
 import {
   PROVIDER_LABEL,
@@ -14,6 +14,14 @@ import {
   supports,
   workspaceProviders,
 } from './providers'
+
+// lib/providers reads VITE_OPEN_PROVIDERS once, when it loads, and the E2E build sets it. Pin it
+// to unset before any import runs, so these checks of the deployed gating never depend on the
+// shell that starts vitest.
+vi.hoisted(() => vi.stubEnv('VITE_OPEN_PROVIDERS', ''))
+afterAll(() => {
+  vi.unstubAllEnvs()
+})
 
 describe('PROVIDER_LABEL', () => {
   it('names every provider', () => {
@@ -149,5 +157,18 @@ describe('isIncoming', () => {
     expect(isIncoming('gcp')).toBe(true)
     expect(isIncoming('azure')).toBe(true)
     expect(isIncoming('digitalocean')).toBe(true)
+  })
+
+  it('reads VITE_OPEN_PROVIDERS when the module loads, as the E2E build sets it', async () => {
+    vi.resetModules()
+    vi.stubEnv('VITE_OPEN_PROVIDERS', 'gcp,azure,digitalocean')
+    try {
+      const opened = await import('./providers')
+      expect(opened.INCOMING_PROVIDERS).toEqual([])
+      expect(opened.isIncoming('gcp')).toBe(false)
+    } finally {
+      vi.stubEnv('VITE_OPEN_PROVIDERS', '')
+      vi.resetModules()
+    }
   })
 })

@@ -80,25 +80,40 @@ def add_snapshot(
 # --- enable ------------------------------------------------------------------------------
 
 
+LINKS = (
+    "SELECT after FROM audit_log WHERE tenant_id = %s AND action = 'connection.map_requested' "
+    "ORDER BY id"
+)
+
+
+def on_stack(owner_sql, connection: str, stack: str) -> None:  # type: ignore[no-untyped-def]
+    owner_sql("UPDATE cloud_connection SET stack_name = %s WHERE id = %s", stack, connection)
+
+
 async def test_enable_returns_update_url_for_admin(client: AsyncClient, login, owner_sql) -> None:
     tenant, connection, headers = await connected(client, login, owner_sql)
-    [(stack,)] = owner_sql("SELECT stack_name FROM cloud_connection WHERE id = %s", connection)
+    on_stack(owner_sql, connection, aws.ACCESS_STACK_NAME)
     r = await client.post(enable_path(tenant, connection), headers=headers)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert set(body) == {"updateUrl", "parameter", "value"}
+    assert set(body) == {"updateUrl", "link", "parameter", "value"}
+    assert body["link"] == "stack_update"
     assert (body["parameter"], body["value"]) == ("EnableApplicationMap", "true")
     assert aws.ACCESS_TEMPLATE_VERSION == "2.1.0"
-    expected = aws.stack_update_url(get_settings().cfn_access_template_url, stack)
+    expected = aws.stack_update_url(get_settings().cfn_access_template_url, aws.ACCESS_STACK_NAME)
     assert body["updateUrl"] == expected
     assert "cloudoptics-access.yaml" in body["updateUrl"]
-    assert f"stackId={stack}" in body["updateUrl"]
+    assert f"stackId={aws.ACCESS_STACK_NAME}" in body["updateUrl"]
     # The callback changes map_access, not this request.
     assert owner_sql("SELECT map_access FROM cloud_connection WHERE id = %s", connection) == [
         ("off",)
     ]
     log = await client.get(f"/v1/tenants/{tenant}/audit-log", headers=headers)
     assert "connection.map_requested" in [e["action"] for e in log.json()["entries"]]
+    # The row names the link the admin was given, never the link (it carries the external id).
+    assert owner_sql(LINKS, tenant) == [
+        ({"parameter": "EnableApplicationMap", "value": "true", "link": "stack_update"},)
+    ]
 
 
 async def test_enable_for_an_older_stack_opens_the_move_link(
@@ -110,24 +125,52 @@ async def test_enable_for_an_older_stack_opens_the_move_link(
     # The access stack: its own update page. An older billing-only stack cannot take the map
     # parameter, so it gets the move link: the access stack, created with the map on, for
     # this same connection.
-    owner_sql(
-        "UPDATE cloud_connection SET stack_name = %s WHERE id = %s",
-        aws.ACCESS_STACK_NAME,
-        connection,
-    )
+    on_stack(owner_sql, connection, aws.ACCESS_STACK_NAME)
     same = (await client.post(enable_path(tenant, connection), headers=headers)).json()
     assert "stacks/update" in same["updateUrl"]
-    owner_sql(
-        "UPDATE cloud_connection SET stack_name = 'cloudoptics-billing' WHERE id = %s", connection
-    )
+    for older in (aws.STACK_NAME, "cloudoptics-billing"):
+        on_stack(owner_sql, connection, older)
+        r = await client.post(enable_path(tenant, connection), headers=headers)
+        assert r.status_code == 200, r.text
+        url = r.json()["updateUrl"]
+        assert r.json()["link"] == "move"
+        assert "stacks/create/review" in url and "stacks/update" not in url
+        params = link_params(url)
+        assert params["param_EnableApplicationMap"] == "true"
+        assert params["param_ConnectionRef"] == f"c:{connection}"
+        assert params["param_TenantId"] == tenant
+        assert params["param_ExternalId"] not in json.dumps(owner_sql(LINKS, tenant))
+    assert [after["link"] for (after,) in owner_sql(LINKS, tenant)] == [
+        "stack_update",
+        "move",
+        "move",
+    ]
+
+
+async def test_enable_for_an_older_stack_without_quick_create_sends_to_the_move_steps(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Quick-create off (the default): no link can create the access stack with the map on,
+    and updating the older stack in place with the access template is not the move. So the
+    admin is told to move first, and nothing is audited because no link was given."""
+    assert get_settings().cfn_quick_create_enabled is False
+    tenant, connection, headers = await connected(client, login, owner_sql)
+    for older in (aws.STACK_NAME, "cloudoptics-billing"):
+        on_stack(owner_sql, connection, older)
+        r = await client.post(enable_path(tenant, connection), headers=headers)
+        assert r.status_code == 409, r.text
+        body = r.json()
+        assert "Move to the single stack" in body["title"]
+        assert "updateUrl" not in body
+    assert owner_sql(AUDITED, tenant, "connection.map_requested") == [(0,)]
+    assert owner_sql("SELECT map_access FROM cloud_connection WHERE id = %s", connection) == [
+        ("off",)
+    ]
+    # The access stack still gets its in-place update page with quick-create off.
+    on_stack(owner_sql, connection, aws.ACCESS_STACK_NAME)
     r = await client.post(enable_path(tenant, connection), headers=headers)
     assert r.status_code == 200, r.text
-    url = r.json()["updateUrl"]
-    assert "stacks/create/review" in url and "stacks/update" not in url
-    params = link_params(url)
-    assert params["param_EnableApplicationMap"] == "true"
-    assert params["param_ConnectionRef"] == f"c:{connection}"
-    assert params["param_TenantId"] == tenant
+    assert "stacks/update" in r.json()["updateUrl"]
 
 
 async def test_enable_forbidden_for_member(client: AsyncClient, login, owner_sql) -> None:
@@ -153,6 +196,7 @@ async def test_enable_other_workspaces_connection_is_404(
     client: AsyncClient, login, owner_sql
 ) -> None:
     tenant_a, connection_a, headers_a = await connected(client, login, owner_sql)
+    on_stack(owner_sql, connection_a, aws.ACCESS_STACK_NAME)
     tenant_b, _, headers_b = await connected(client, login, owner_sql)
     # B's admin names A's connection under B's own path: 404, not 403.
     assert (
