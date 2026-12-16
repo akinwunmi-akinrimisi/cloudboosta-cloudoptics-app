@@ -1,0 +1,226 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import { ChevronDown, ChevronRight } from 'lucide-react'
+import { useEffect, useState } from 'react'
+
+import type { ConnectionGroups, GroupSummary } from '../../api/costmap'
+import { useApi } from '../../app/context'
+import { Alert, Button, cx } from '../../components/ui'
+import { groupProblem, plural } from './words'
+
+// ADR-023 screen 2: the applications of one AWS connection, in the order a person works through
+// them: what to review, what is confirmed, what is shared, what is in no application, and what
+// was rejected. The server decides every action; roles only hide buttons here.
+
+/** How often the list is read again while grouping runs, and for how long. */
+export const POLL_MS = 10_000
+export const POLL_FOR_MS = 120_000
+
+export const applicationsKey = (tenantId: string) => ['map-applications', tenantId] as const
+
+/** Every connection's groups, rejected ones included (the list folds them away). */
+export function useApplications(tenantId: string) {
+  const api = useApi()
+  const [since] = useState(() => Date.now())
+  return useQuery({
+    queryKey: applicationsKey(tenantId),
+    queryFn: () => api.listApplications(tenantId, { rejected: true }),
+    refetchInterval: (q) =>
+      q.state.data?.some((c) => c.build.state === 'pending') && Date.now() - since < POLL_FOR_MS ? POLL_MS : false,
+  })
+}
+
+function Row({ group, children }: { group: GroupSummary; children?: React.ReactNode }) {
+  return (
+    <li className="flex flex-col gap-1 border-t border-border py-2 first:border-t-0 sm:flex-row sm:items-center sm:justify-between">
+      <div className="min-w-0">
+        <Link
+          to="/applications/$groupId"
+          params={{ groupId: group.id }}
+          className="font-medium break-words text-link underline-offset-2 hover:underline"
+        >
+          {group.name}
+        </Link>
+        <span className="block text-secondary">
+          {group.memberCount === 0 && group.status === 'confirmed'
+            ? 'No resources found in the latest map'
+            : plural(group.memberCount, 'resource', 'resources')}
+        </span>
+      </div>
+      {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
+    </li>
+  )
+}
+
+function Section({ title, count, children }: { title: string; count?: number; children: React.ReactNode }) {
+  return (
+    <section className="flex flex-col gap-1">
+      <h3 className="flex items-center gap-2 font-medium">
+        {title}
+        {count !== undefined && (
+          <span className="rounded-full bg-accent-soft px-2 py-0.5 text-xs text-primary">
+            {count.toLocaleString()}
+            <span className="sr-only"> to review</span>
+          </span>
+        )}
+      </h3>
+      {children}
+    </section>
+  )
+}
+
+export function GroupList({
+  tenantId,
+  connectionId,
+  canWrite,
+}: {
+  tenantId: string
+  connectionId: string
+  canWrite: boolean
+}) {
+  const api = useApi()
+  const qc = useQueryClient()
+  const list = useApplications(tenantId)
+  const [error, setError] = useState<string | null>(null)
+  const [showRejected, setShowRejected] = useState(false)
+  const restore = useMutation({
+    mutationFn: (g: GroupSummary) => api.decideApplication(tenantId, g.id, 'restore', g.version),
+    onMutate: () => setError(null),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: applicationsKey(tenantId) }),
+    onError: (e) => setError(groupProblem(e)),
+  })
+  const entry: ConnectionGroups | undefined = list.data?.find((c) => c.connectionId === connectionId)
+  const state = entry?.build.state
+  // Once the build is done, read once more so the groups appear.
+  const [waited, setWaited] = useState(false)
+  useEffect(() => {
+    if (state !== 'pending') return
+    const timer = setTimeout(() => setWaited(true), POLL_FOR_MS)
+    return () => clearTimeout(timer)
+  }, [state])
+
+  if (list.isLoading) return <p className="mt-4 text-sm text-secondary">Loading applications…</p>
+  if (list.error) return <div className="mt-4"><Alert tone="error">{groupProblem(list.error)}</Alert></div>
+  if (!entry || state === 'none') return null
+  const groups = entry.groups
+  const review = groups.filter((g) => g.status === 'suggested' && !g.shared)
+  const confirmed = groups.filter((g) => g.status === 'confirmed' && !g.shared)
+  const shared = groups.filter((g) => g.shared)
+  const rejected = groups.filter((g) => g.status === 'rejected')
+  const names = new Map(groups.map((g) => [g.id, g.name]))
+  return (
+    <div className="mt-6 flex flex-col gap-5 text-sm">
+      <h2 className="sr-only">Applications in this account</h2>
+      {state === 'pending' && (
+        <Alert tone="info">
+          {waited
+            ? 'Grouping is taking longer than usual. Reload the page in a few minutes.'
+            : "Grouping your resources. This page updates when it's ready."}
+        </Alert>
+      )}
+      {state === 'stale' && <Alert tone="warning">Grouping is out of date; we retry every hour.</Alert>}
+      {error && <Alert tone="error">{error}</Alert>}
+      <Section title="To review" count={review.length}>
+        {review.length === 0 ? (
+          <p className="text-secondary">Nothing to review.</p>
+        ) : (
+          <ul aria-label="Groups to review">
+            {review.map((g) => (
+              <Row key={g.id} group={g}>
+                {g.edited && <span className="text-secondary">Changed by you</span>}
+              </Row>
+            ))}
+          </ul>
+        )}
+      </Section>
+      <Section title="Applications">
+        {confirmed.length === 0 ? (
+          <p className="text-secondary">No confirmed applications yet. Confirm a group to add it here.</p>
+        ) : (
+          <ul aria-label="Confirmed applications">
+            {confirmed.map((g) => (
+              <Row key={g.id} group={g}>
+                {g.newSinceConfirmed > 0 && (
+                  <span className="rounded-sm bg-warning-soft px-2 py-0.5 text-warning-ink">
+                    {plural(g.newSinceConfirmed, 'new since you confirmed', 'new since you confirmed')}
+                  </span>
+                )}
+                {!g.answered && (
+                  <Link
+                    to="/applications/$groupId"
+                    params={{ groupId: g.id }}
+                    hash="four-questions"
+                    className="text-link underline"
+                  >
+                    Answer the four questions<span className="sr-only"> for {g.name}</span>
+                  </Link>
+                )}
+              </Row>
+            ))}
+          </ul>
+        )}
+      </Section>
+      {shared.length > 0 && (
+        <Section title="Shared">
+          <p className="text-secondary">Resources more than one application uses. Cloudoptics keeps these.</p>
+          <ul aria-label="Shared groups">
+            {shared.map((g) => (
+              <Row key={g.id} group={g} />
+            ))}
+          </ul>
+        </Section>
+      )}
+      <Section title="Not in an application">
+        {entry.notInApplication.length === 0 ? (
+          <p className="text-secondary">Every resource we found is in an application.</p>
+        ) : (
+          <ul aria-label="Not in an application">
+            {entry.notInApplication.map((l) => (
+              <li key={`${l.accountId}:${l.region ?? 'global'}`}>
+                {plural(l.count, 'resource', 'resources')} in account {l.accountId}, {l.region ?? 'global'}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Section>
+      {rejected.length > 0 && (
+        <section className="flex flex-col gap-1">
+          <h3>
+            <button
+              type="button"
+              aria-expanded={showRejected}
+              aria-controls={`rejected-${connectionId}`}
+              onClick={() => setShowRejected((v) => !v)}
+              className="inline-flex items-center gap-1 font-medium text-link underline-offset-2 hover:underline"
+            >
+              {showRejected ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
+              Rejected ({rejected.length.toLocaleString()})
+            </button>
+          </h3>
+          {showRejected && (
+            <ul id={`rejected-${connectionId}`} aria-label="Rejected groups">
+              {rejected.map((g) => (
+                <Row key={g.id} group={g}>
+                  {g.mergedInto && (
+                    <span className="text-secondary">Merged into {names.get(g.mergedInto) ?? 'another group'}</span>
+                  )}
+                  {canWrite && (
+                    <Button
+                      variant="secondary"
+                      className={cx('h-8')}
+                      aria-label={`Restore ${g.name}`}
+                      onClick={() => restore.mutate(g)}
+                      disabled={restore.isPending}
+                    >
+                      Restore
+                    </Button>
+                  )}
+                </Row>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+    </div>
+  )
+}

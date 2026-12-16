@@ -247,7 +247,7 @@ describe('Applications: discovery status', () => {
     // The server's words, as they come.
     expect(within(unseen).getByText('Lambda VPC placement')).toBeTruthy()
     expect(within(unseen).getByText('Not offered, because subscribers can be personal data.')).toBeTruthy()
-    expect(screen.getByText(/drawing applications arrives in the next stage/i)).toBeTruthy()
+    expect(screen.queryByText(/drawing applications arrives in the next stage/i)).toBeNull()
     expect(screen.queryByRole('button', { name: 'Update AWS setup' })).toBeNull()
   })
 

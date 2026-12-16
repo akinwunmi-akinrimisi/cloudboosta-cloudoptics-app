@@ -34,6 +34,7 @@ const Anomalies = lazyRouteComponent(() => import('../pages/Anomalies'), 'Anomal
 const Budgets = lazyRouteComponent(() => import('../pages/Budgets'), 'Budgets')
 const Commitments = lazyRouteComponent(() => import('../pages/Commitments'), 'Commitments')
 const Applications = lazyRouteComponent(() => import('../pages/Applications'), 'Applications')
+const GroupReview = lazyRouteComponent(() => import('../pages/applications/GroupReview'), 'GroupReview')
 
 /** For routes whose component wraps a lazy page: load the page's chunk with the route. */
 const preload = (page: { preload?: () => Promise<void> | undefined }) => async () => {
@@ -242,6 +243,15 @@ const anomalies = createRoute({
 const budgets = createRoute({ getParentRoute: () => app, path: '/budgets', component: Budgets })
 const commitments = createRoute({ getParentRoute: () => app, path: '/commitments', component: Commitments })
 const applications = createRoute({ getParentRoute: () => app, path: '/applications', component: Applications })
+const applicationGroup = createRoute({
+  getParentRoute: () => app,
+  path: '/applications/$groupId',
+  loader: preload(GroupReview),
+  component: function ApplicationGroupRoute() {
+    const { groupId } = applicationGroup.useParams()
+    return <GroupReview groupId={groupId} />
+  },
+})
 const reports = createRoute({
   getParentRoute: () => app,
   path: '/reports',
@@ -283,6 +293,7 @@ const routeTree = root.addChildren([
     budgets,
     commitments,
     applications,
+    applicationGroup,
     reports,
     settings,
   ]),

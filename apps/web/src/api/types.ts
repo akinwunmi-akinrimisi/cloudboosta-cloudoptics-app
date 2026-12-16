@@ -1,7 +1,20 @@
 // Mirrors the API's camelCase JSON (docs/09 §3). Generated OpenAPI types replace these
 // once the contract stabilises (ADR-005).
 import type { CurrencyMode } from '../lib/currency'
-import type { MapAccess, MapCoverage, MapRefresh, MapUpdate } from './costmap'
+import type {
+  AnswersInput,
+  ConnectionGroups,
+  GroupAction,
+  GroupAnswers,
+  GroupCreate,
+  GroupDetail,
+  GroupEdit,
+  MapAccess,
+  MapCoverage,
+  MapRefresh,
+  MapSettings,
+  MapUpdate,
+} from './costmap'
 
 export type Role = 'admin' | 'member' | 'viewer'
 
@@ -1420,6 +1433,28 @@ export interface Api {
   enableMap(tenantId: string, connectionId: string): Promise<MapUpdate>
   /** Member and up: queue discovery for every connection with the map on. */
   refreshMap(tenantId: string): Promise<MapRefresh>
+  /** Viewer and up: suggested, confirmed and shared groups per AWS connection (`rejected`: those too). */
+  listApplications(tenantId: string, options?: { rejected?: boolean }): Promise<ConnectionGroups[]>
+  /** Viewer and up: one group with its resources, links, answers and what we couldn't see. */
+  getApplication(tenantId: string, groupId: string): Promise<GroupDetail>
+  /** Member and up: rename, add or take out resources, or mark changes as seen. 409 when `version` is stale. */
+  editApplication(tenantId: string, groupId: string, body: GroupEdit): Promise<GroupDetail>
+  /** Member and up: confirm or reject a suggestion, or restore a rejected or confirmed group to a suggestion. */
+  decideApplication(tenantId: string, groupId: string, action: GroupAction, version: number): Promise<GroupDetail>
+  /** Member and up: the others join this group (each other group is marked merged). */
+  mergeApplications(
+    tenantId: string,
+    groupId: string,
+    version: number,
+    others: { id: string; version: number }[],
+  ): Promise<GroupDetail>
+  /** Member and up: a group made by hand, confirmed at once. */
+  createApplication(tenantId: string, body: GroupCreate): Promise<GroupDetail>
+  /** Member and up, confirmed groups only: the four questions. */
+  saveAnswers(tenantId: string, groupId: string, body: AnswersInput): Promise<GroupAnswers>
+  mapSettings(tenantId: string): Promise<MapSettings>
+  /** Admin: the tag keys grouping reads; regroups at once. */
+  saveMapSettings(tenantId: string, body: MapSettings): Promise<MapSettings>
   createConnection(tenantId: string, body: ConnectionCreate): Promise<ConnectionSetup>
   /** `enableMap: true` makes the link also set EnableApplicationMap; leave it out for the default (off). */
   createIntent(tenantId: string, options?: { enableMap: true }): Promise<IntentSetup>
