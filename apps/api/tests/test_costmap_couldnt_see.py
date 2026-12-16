@@ -8,12 +8,13 @@ from decimal import Decimal
 from typing import Any
 
 from costmap_accounts import account
+from costmap_bills import bill, three_tier_resources
 from httpx import AsyncClient
-from test_costmap_cost_routes import member_group, workspace
+from test_costmap_cost_routes import app_costs, member_group, workspace
 from test_costmap_costs import messy_bill
 from test_costmap_routes import COVERAGE
 
-from cloudoptics.costmap import couldnt_see
+from cloudoptics.costmap import cost_routes, couldnt_see
 from cloudoptics.costmap.couldnt_see import CostFacts, for_application
 from cloudoptics.costmap.routes import couldnt_see as coverage_lines
 
@@ -163,3 +164,50 @@ async def test_group_detail_uses_builder(client: AsyncClient, login, owner_sql) 
     assert all(set(line) == {"key", "item", "detail", "costUsd", "link"} for line in lines.values())
     # The same lines as the builder over the same facts.
     assert lines["traffic"]["detail"] == S1_FIXED["Actual traffic between resources"]
+
+
+async def test_group_detail_reads_only_what_the_lines_need(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """The review screen's list does not run the costs route's full line query, and its NAT
+    estimate lines are the costs route's own (a NAT with AWS split data has none)."""
+    w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
+    nats = {n.name: n.node_id for n in account("three_tier").nodes if n.kind == "nat_gateway"}
+    [(n,)] = owner_sql(
+        "WITH u AS (UPDATE map_cost SET source = 'aws_split' WHERE snapshot_id = %s "
+        "AND bucket = 'node' AND node_id = %s RETURNING 1) SELECT count(*) FROM u",
+        str(w.snapshot),
+        nats["shop-nat-a"],
+    )
+    assert n > 0
+    groups = [
+        str(r[0])
+        for r in owner_sql(
+            "SELECT DISTINCT group_id FROM map_membership WHERE snapshot_id = %s ORDER BY 1",
+            str(w.snapshot),
+        )
+    ]
+    expected: dict[str, list[str]] = {}
+    for gid in groups:
+        lines = (await app_costs(client, w, gid))["lines"]
+        expected[gid] = [
+            line["name"]
+            for line in lines
+            if line["kind"] == "nat_gateway" and line["source"] != "aws_split"
+        ]
+    names = {name for found in expected.values() for name in found}
+    assert names == {"shop-nat-b"}
+
+    async def refuse(*_: Any, **__: Any) -> Any:
+        raise AssertionError("group detail ran cost_routes.line_costs")
+
+    monkeypatch.setattr(cost_routes, "line_costs", refuse)
+    for gid in groups:
+        r = await client.get(f"{w.base}/applications/{gid}", headers=w.headers)
+        assert r.status_code == 200, r.text
+        found = [
+            c["detail"].split(":", 1)[0]
+            for c in r.json()["couldntSee"]
+            if c["key"] == "nat_estimate"
+        ]
+        assert found == expected[gid], gid

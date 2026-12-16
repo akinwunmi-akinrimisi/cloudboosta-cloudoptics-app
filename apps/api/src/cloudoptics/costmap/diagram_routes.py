@@ -311,7 +311,7 @@ async def application_diagram(
         out.rounding_usd = out.total_usd - drawn - out.not_drawn_usd
     facts = None
     if state == "ready" and snapshot_id is not None:
-        facts = await couldnt_see.cost_facts(session, snapshot_id, connection_id, group_id, lines)
+        facts = await couldnt_see.cost_facts(session, snapshot_id, connection_id, group_id)
     out.couldnt_see = couldnt_see.for_application(
         coverage,
         kinds={m.kind for m in members},

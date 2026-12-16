@@ -6,7 +6,9 @@ connection can show (the fixed lines, only for kinds the application has), what 
 that the map can't place, and what the drawing leaves out. "Actual traffic between resources"
 is always there, so the list is never empty.
 
-``cost_facts`` reads a costed snapshot's connection-level figures with the cost routes' own SQL.
+``cost_facts`` reads a costed snapshot's connection-level figures with the cost routes' own SQL,
+and the application's NAT gateways without AWS split data with one narrow query (never the costs
+route's full lines, so the review screen stays cheap to load).
 Amounts travel in ``cost_usd`` and never inside the text, so the screens show them in the
 viewer's currency (PRD CUR AC4). Pure apart from ``cost_facts``; no AWS call.
 """
@@ -14,18 +16,16 @@ viewer's currency (PRD CUR AC4). Pure apart from ``cost_facts``; no AWS call.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.costmap import split_data
 from cloudoptics.costmap.routes import CouldntSee, coverage_lines, fixed_line
-
-if TYPE_CHECKING:
-    from cloudoptics.costmap.cost_routes import Line
 
 Key = Literal[
     "denied",
@@ -52,6 +52,16 @@ KEYS: frozenset[str] = frozenset(Key.__args__)  # type: ignore[attr-defined]
 
 CONTAINER_KINDS = frozenset({"ecs_service", "eks_cluster"})
 ORIGIN_KINDS = frozenset({"cloudfront", "apigw_rest", "apigw_http"})
+
+# The application's NAT gateways whose traffic split is our estimate: no AWS split cost on them
+# (as ``cost_routes.nat_estimates`` over the costs route's lines, in the same order).
+NAT_ESTIMATES = text(
+    "SELECT n.name, n.native_id FROM map_membership m JOIN map_node n "
+    "ON n.snapshot_id = m.snapshot_id AND n.node_id = m.node_id WHERE m.snapshot_id = :s "
+    "AND m.group_id = :g AND n.kind = 'nat_gateway' AND NOT EXISTS (SELECT 1 FROM map_cost c "
+    "WHERE c.snapshot_id = m.snapshot_id AND c.node_id = m.node_id AND c.bucket = 'node' "
+    "AND c.source = 'aws_split') ORDER BY (m.role <> 'member'), m.node_id"
+)
 
 SUBNETS_UNKNOWN = CouldntSee(
     key="subnets_unknown",
@@ -177,14 +187,13 @@ async def cost_facts(
     snapshot_id: uuid.UUID | None,
     connection_id: uuid.UUID,
     group_id: uuid.UUID,
-    lines: Sequence[Line] | None = None,
 ) -> CostFacts | None:
     """Facts from the connection's costed snapshot ``snapshot_id`` (None: not costed, so no
-    facts). ``lines``: the application's cost lines when the caller has them already."""
+    facts)."""
     if snapshot_id is None:
         return None
     # Imported here: cost_routes imports group_routes, which imports this module.
-    from cloudoptics.costmap import cost_routes
+    from cloudoptics.costmap import cost_routes, group_routes
 
     row = (await session.execute(cost_routes.COSTED, {"s": snapshot_id})).one()
     period = cost_routes._period(row)
@@ -199,8 +208,7 @@ async def cost_facts(
         ),
         Decimal(0),
     )
-    if lines is None:
-        lines, _ = await cost_routes.line_costs(session, snapshot_id, group_id, connection_id)
+    nats = await session.execute(NAT_ESTIMATES, {"s": snapshot_id, "g": group_id})
     split = await split_data.status(session, connection_id)
     return CostFacts(
         costed=True,
@@ -209,5 +217,5 @@ async def cost_facts(
         not_discovered_usd=cost_routes._usd(not_discovered),
         data_transfer_not_tied_usd=cost_routes._usd(dt),
         split_state=split.state,
-        nat_estimates=tuple(cost_routes.nat_estimates(lines)),
+        nat_estimates=tuple(n.name or group_routes.short_id(n.native_id) for n in nats),
     )
