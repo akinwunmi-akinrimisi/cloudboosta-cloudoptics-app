@@ -72,6 +72,17 @@ NEWEST_GOOD = text(
     "SELECT id FROM map_snapshot WHERE connection_id = :c "
     "AND status IN ('succeeded', 'partial') ORDER BY started_at DESC, id DESC LIMIT 1"
 )
+# What a regroup works on: the newest good snapshot, or, when its build failed, the newest
+# built one (what the screens show).
+NEWEST_GOOD_STATE = text(
+    "SELECT id, graph_version, build_error FROM map_snapshot WHERE connection_id = :c "
+    "AND status IN ('succeeded', 'partial') ORDER BY started_at DESC, id DESC LIMIT 1"
+)
+NEWEST_BUILT_GOOD = text(
+    "SELECT id FROM map_snapshot WHERE connection_id = :c AND status IN ('succeeded', 'partial') "
+    "AND graph_version IS NOT NULL ORDER BY started_at DESC, id DESC LIMIT 1"
+)
+MARK_REGROUPED = text("UPDATE map_snapshot SET regrouped_at = now() WHERE id = :s")
 SELECT_NODES = text(
     "SELECT node_id, kind, arn, native_id, account_id, region, az, vpc_id, subnet_id, name, "
     "tags, cfn_stack, attrs, subnet_type FROM map_node WHERE snapshot_id = :s ORDER BY node_id"
@@ -198,6 +209,30 @@ async def _lock_snapshot(session: AsyncSession, snapshot_id: uuid.UUID) -> Any:
 async def newest_good_snapshot(session: AsyncSession, connection_id: uuid.UUID) -> uuid.UUID | None:
     found = (await session.execute(NEWEST_GOOD, {"c": connection_id})).scalar()
     return cast(uuid.UUID | None, found)
+
+
+TargetState = Literal["ready", "none", "building", "failed"]
+
+
+async def regroup_target(
+    session: AsyncSession, connection_id: uuid.UUID
+) -> tuple[uuid.UUID | None, TargetState]:
+    """The snapshot a regroup of the connection works on, for decisions and settings alike.
+
+    ``ready``: the newest good snapshot is built; or its build failed and an older one is (the
+    hourly re-check rebuilds the failed one with the change in place). ``building``: the newest
+    is being built and its build regroups. ``failed``: its build failed and nothing is built.
+    ``none``: no good snapshot. Call it under the connection lock.
+    """
+    newest = (await session.execute(NEWEST_GOOD_STATE, {"c": connection_id})).first()
+    if newest is None:
+        return None, "none"
+    if newest.graph_version is not None:
+        return newest.id, "ready"
+    if newest.build_error is None:
+        return None, "building"
+    built = (await session.execute(NEWEST_BUILT_GOOD, {"c": connection_id})).scalar()
+    return (built, "ready") if built is not None else (None, "failed")
 
 
 async def _write_graph(
@@ -410,23 +445,23 @@ async def regroup(session: AsyncSession, tenant_id: uuid.UUID, snapshot_id: uuid
         await session.execute(MARK_SEEN, {"s": snapshot_id, "ids": seen})
     await session.execute(DELETE_MEMBERSHIPS, {"s": snapshot_id})
     await _batches(session, INSERT_MEMBERSHIP, members)
+    # With the settings of this transaction: the sweep compares it with map_setting.updated_at.
+    await session.execute(MARK_REGROUPED, {"s": snapshot_id})
     return True
 
 
 async def regroup_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> bool:
-    """Regroup the connection's newest good snapshot in a transaction of its own (after the map
-    settings changed). False when there is nothing to regroup: no good snapshot yet, or the
-    newest is not built (its build regroups with the current settings)."""
+    """Regroup the connection in a transaction of its own (after the map settings changed), on
+    the snapshot ``regroup_target`` names. False when there is nothing to regroup: no good
+    snapshot, the newest is being built (its build regroups with the current settings), or
+    its build failed with nothing built before it."""
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=tenant_id)
         await lock_connection(session, connection_id)
-        newest = await newest_good_snapshot(session, connection_id)
-        if newest is None:
+        target, _ = await regroup_target(session, connection_id)
+        if target is None:
             return False
-        snap = (await session.execute(LOCK_SNAPSHOT, {"s": newest})).first()
-        if snap is None or snap.graph_version is None:
-            return False
-        return await regroup(session, tenant_id, newest)
+        return await regroup(session, tenant_id, target)
 
 
 async def defer_build(

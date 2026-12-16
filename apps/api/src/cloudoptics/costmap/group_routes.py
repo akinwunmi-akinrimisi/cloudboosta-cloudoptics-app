@@ -676,18 +676,11 @@ async def _lock(session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid
     failed one with the decision in place. Read under the connection lock, so a build that
     finished meanwhile is seen."""
     await build.lock_connection(session, connection_id)
-    params = {"t": tenant_id, "c": [connection_id]}
-    newest = (await session.execute(NEWEST, params)).first()
-    if newest is None:
+    target, state = await build.regroup_target(session, connection_id)
+    if state == "failed":
+        raise _conflict(BUILD_FAILED)
+    if target is None:
         raise _conflict(PENDING)
-    target = newest.id
-    if newest.graph_version is None:
-        if newest.build_error is None:
-            raise _conflict(PENDING)
-        built = (await session.execute(NEWEST_BUILT, params)).first()
-        if built is None:
-            raise _conflict(BUILD_FAILED)
-        target = built.id
     await session.execute(build.LOCK_SNAPSHOT, {"s": target})
     return uuid.UUID(str(target))
 

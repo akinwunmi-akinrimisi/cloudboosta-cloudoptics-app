@@ -53,6 +53,22 @@ UNBUILT = text(
 )
 
 
+# Connections whose map settings changed after their visible snapshot (the newest built good
+# one) was last regrouped: the settings route's after-commit job was lost. Same connections as
+# the poll (AWS, usable, map on).
+SETTINGS_NEWER = text(
+    "SELECT visible.tenant_id, visible.connection_id FROM (SELECT DISTINCT ON (s.connection_id) "
+    "s.tenant_id, "
+    "s.connection_id, COALESCE(s.regrouped_at, s.built_at) AS grouped_at FROM map_snapshot s "
+    "JOIN cloud_connection c ON c.id = s.connection_id AND c.tenant_id = s.tenant_id "
+    "WHERE s.status IN ('succeeded', 'partial') AND s.graph_version IS NOT NULL "
+    "AND c.provider = 'aws' AND c.status = ANY(:ok) AND c.map_access = 'on' "
+    "ORDER BY s.connection_id, s.started_at DESC, s.id DESC) visible "
+    "JOIN map_setting m ON m.tenant_id = visible.tenant_id "
+    "WHERE m.updated_at > visible.grouped_at"
+)
+
+
 async def defer_discover(app: procrastinate.App, tenant_id: str, connection_id: str) -> None:
     await defer_once(
         app,
@@ -199,14 +215,19 @@ async def build(tenant_id: str, snapshot_id: str) -> str:
 @blueprint.periodic(cron="41 * * * *")
 @blueprint.task(name="costmap.build_sweep", queue=QUEUE, queueing_lock="costmap.build_sweep")
 async def build_sweep(timestamp: int) -> int:
-    """Hourly: queue a build of every newest good snapshot not built with this GRAPH_VERSION."""
+    """Hourly: queue a build of every newest good snapshot not built with this GRAPH_VERSION,
+    and a regroup of every connection whose map settings are newer than its visible map.
+    Returns how many jobs it queued."""
     async with get_sessionmaker()() as session, session.begin():
         await scheduler_scope(session)
         params = {"v": GRAPH_VERSION, "max": builds.MAX_BUILD_ATTEMPTS, "ok": list(USABLE)}
         rows = (await session.execute(UNBUILT, params)).all()
+        stale = (await session.execute(SETTINGS_NEWER, {"ok": list(USABLE)})).all()
     from cloudoptics.platform.jobs import get_job_app
 
     app = get_job_app()
     for tenant_id, connection_id, snapshot_id in rows:
         await builds.defer_build(app, str(tenant_id), str(connection_id), str(snapshot_id))
-    return len(rows)
+    for tenant_id, connection_id in stale:
+        await defer_regroup(app, str(tenant_id), str(connection_id))
+    return len(rows) + len(stale)

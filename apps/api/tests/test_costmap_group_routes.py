@@ -773,6 +773,55 @@ async def test_settings_queue_one_regroup_per_connection(
     assert "orders (prod)" not in {g["name"] for g in (await listing(client, w))["groups"]}
 
 
+async def test_settings_reach_the_visible_map_when_the_newest_build_failed(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Re-review A: the settings regroup falls back to the newest built snapshot, as decisions
+    do (build.regroup_target), when the newest one's build failed."""
+    w = await built(client, login, owner_sql, "serverless")
+    newer = await stored(uuid.UUID(w.tenant), uuid.UUID(w.connection), "serverless")
+    owner_sql("UPDATE map_snapshot SET build_error = 'RuntimeError' WHERE id = %s", newer)
+    body = {"appTagKeys": ["team"], "envTagKeys": []}
+    assert (await client.put(f"{w.base}/settings", headers=w.headers, json=body)).is_success
+    await costmap_jobs.settle()
+    assert "orders (prod)" not in {g["name"] for g in (await listing(client, w))["groups"]}
+
+
+async def test_sweep_requeues_a_settings_regroup_that_was_lost(
+    client: AsyncClient, login, owner_sql, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Re-review B: the after-commit job is the fast path only. The hourly sweep also queues a
+    regroup of every connection whose settings changed after its visible snapshot was last
+    regrouped (a crash between the commit and the enqueue loses nothing)."""
+    import cloudoptics.platform.jobs as platform_jobs
+
+    w = await built(client, login, owner_sql, "serverless")
+    owner_sql(
+        "INSERT INTO map_setting (tenant_id, app_tag_keys, env_tag_keys) "
+        "VALUES (%s, ARRAY['team'], ARRAY[]::text[])",
+        w.tenant,
+    )  # committed, and its regroup never queued
+    queued: list[tuple[str, str]] = []
+
+    async def fake_regroup(app: Any, tenant_id: str, connection_id: str) -> None:
+        queued.append((tenant_id, connection_id))
+
+    async def fake_build(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(costmap_jobs, "defer_regroup", fake_regroup)
+    monkeypatch.setattr(build, "defer_build", fake_build)
+    monkeypatch.setattr(platform_jobs, "get_job_app", lambda: None)
+    await costmap_jobs.build_sweep(0)
+    assert (w.tenant, w.connection) in queued
+    # The queued job runs; the next sweep leaves the connection alone.
+    assert await build.regroup_connection(uuid.UUID(w.tenant), uuid.UUID(w.connection))
+    assert "orders (prod)" not in {g["name"] for g in (await listing(client, w))["groups"]}
+    queued.clear()
+    await costmap_jobs.build_sweep(0)
+    assert (w.tenant, w.connection) not in queued
+
+
 async def test_cross_tenant_group_is_404(client: AsyncClient, login, owner_sql) -> None:
     w = await built(client, login, owner_sql)
     web = group(await listing(client, w), "web")
