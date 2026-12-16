@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
 
-import { costFx, formatCostMoney, type CostPeriod, type MapCosts, type PeriodFx } from '../../api/costmap'
+import { costFx, formatCostMoney, formatCostParts, type CostPeriod, type MapCosts, type PeriodFx } from '../../api/costmap'
 import { useApi } from '../../app/context'
 import { formatMoney } from '../../lib/currency'
 import { Alert } from '../../components/ui'
@@ -135,12 +135,20 @@ export function CostSummary({
   const notTied = lines.filter((l) => l.notTied)
   const stale = staleSince(e.period)
   const nf = e.costedNotDiscovered
+  // Rounded together, so the rows shown add up to the total shown in every currency view.
+  const shown = formatCostParts(
+    lines.map((l) => l.usd),
+    e.totalUsd,
+    rate,
+    view,
+  )
+  const text = new Map(lines.map((l, i) => [l.key, shown.parts[i]!]))
   const row = (l: SummaryLine) => (
     <tr key={l.key} className="border-t border-border">
       <th scope="row" className={l.notTied ? 'py-1.5 pr-3 pl-4 font-normal' : 'py-1.5 pr-3 font-normal'}>
         {l.label}
       </th>
-      <td className="py-1.5 text-right tabular-nums">{money(l.usd)}</td>
+      <td className="py-1.5 text-right tabular-nums">{text.get(l.key)}</td>
     </tr>
   )
   // Not a landmark of its own: the table's region below carries the connection's name.
@@ -186,7 +194,7 @@ export function CostSummary({
               <th scope="row" className="py-1.5 pr-3">
                 Total for the last {e.period.days.toLocaleString()} complete {e.period.days === 1 ? 'day' : 'days'}
               </th>
-              <td className="py-1.5 text-right tabular-nums">{money(e.totalUsd)}</td>
+              <td className="py-1.5 text-right tabular-nums">{shown.total}</td>
             </tr>
           </tfoot>
         </table>

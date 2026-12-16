@@ -1,6 +1,6 @@
 // The application map's API (ADR-023): field names are the server's (apps/api costmap/routes.py).
 
-import { formatDual, type CurrencyMode, type FxRate } from '../lib/currency'
+import { formatDual, formatMoney, type CurrencyMode, type FxRate } from '../lib/currency'
 
 /** Where the map is in its life on one AWS connection. */
 export type MapAccess = 'off' | 'requested' | 'on' | 'lost'
@@ -394,4 +394,55 @@ export function costFx(fx: PeriodFx | null): FxRate | null {
 /** A cost route amount in the viewer's currency mode, at the period rate. */
 export function formatCostMoney(usd: UsdText | number, fx: FxRate | null, view: CurrencyMode): string {
   return formatDual(Number(usd), view, fx)
+}
+
+const roundHalfAway = (x: number) => Math.sign(x) * Math.round(Math.abs(x))
+
+/**
+ * Rounds parts to whole minor units so they add up to the total rounded once: each part is
+ * floored and the units left over go to the largest remainders (as the demo's share
+ * quantiser does). When the parts are too far from the total to share out (the figures are
+ * not reconciled), each part is rounded on its own and the gap stays visible.
+ */
+export function shareOut(parts: number[], total: number): { parts: number[]; total: number } {
+  const whole = roundHalfAway(total)
+  const floors = parts.map(Math.floor)
+  const left = whole - floors.reduce((n, x) => n + x, 0)
+  if (left < 0 || left > parts.length) return { parts: parts.map(roundHalfAway), total: whole }
+  const order = parts.map((p, i) => [p - floors[i]!, i] as const).sort((a, b) => b[0] - a[0] || a[1] - b[1])
+  for (const [, i] of order.slice(0, left)) floors[i]! += 1
+  return { parts: floors, total: whole }
+}
+
+/**
+ * A table of USD amounts and their total in the viewer's currency mode, so the displayed
+ * rows add up to the displayed total in USD, local and both views.
+ */
+export function formatCostParts(
+  parts: (UsdText | number)[],
+  total: UsdText | number,
+  fx: FxRate | null,
+  view: CurrencyMode,
+): { parts: string[]; total: string } {
+  const inMinor = (rate: number) =>
+    shareOut(
+      parts.map((p) => Number(p) * rate * 100),
+      Number(total) * rate * 100,
+    )
+  const text = (minor: number, currency: string, approx: boolean) =>
+    `${approx ? '≈' : ''}${formatMoney(minor / 100, currency)}`
+  const usd = inMinor(1)
+  const usdText = { parts: usd.parts.map((m) => text(m, 'USD', false)), total: text(usd.total, 'USD', false) }
+  if (view === 'usd' || fx === null) return usdText
+  const local = inMinor(fx.rate)
+  const est = fx.estimated ?? false
+  const localText = {
+    parts: local.parts.map((m) => text(m, fx.currency, est)),
+    total: text(local.total, fx.currency, est),
+  }
+  if (view === 'local') return localText
+  return {
+    parts: usdText.parts.map((u, i) => `${u} · ${localText.parts[i]}`),
+    total: `${usdText.total} · ${localText.total}`,
+  }
 }

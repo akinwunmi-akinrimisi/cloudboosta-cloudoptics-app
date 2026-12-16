@@ -6,6 +6,8 @@ import capturedSplit from './__fixtures__/costmap-split-data.json'
 import {
   costFx,
   formatCostMoney,
+  formatCostParts,
+  shareOut,
   type ApplicationCosts,
   type CostLine,
   type MapCosts,
@@ -128,5 +130,29 @@ describe('costmap cost types', () => {
     expect(formatCostMoney('10.000000', fx, 'local')).toBe('₦16,125.00')
     expect(formatCostMoney('10.000000', fx, 'both')).toBe('$10.00 · ₦16,125.00')
     expect(formatCostMoney('10', null, 'both')).toBe('$10.00')
+  })
+})
+
+describe('shareOut', () => {
+  it('rounds the total once and gives the left-over units to the largest remainders', () => {
+    expect(shareOut([1000.5, 1000.5, 999], 3000)).toEqual({ parts: [1001, 1000, 999], total: 3000 })
+  })
+
+  it('handles credits (negative parts)', () => {
+    const r = shareOut([-500.4, 1000.7, 300.7], 801)
+    expect(r.parts.reduce((n, x) => n + x, 0)).toBe(r.total)
+    r.parts.forEach((p, i) => expect(Math.abs(p - [-500.4, 1000.7, 300.7][i]!)).toBeLessThan(1))
+  })
+
+  it('leaves a visible gap when the parts are not reconciled with the total', () => {
+    expect(shareOut([100.4, 200.4], 500)).toEqual({ parts: [100, 200], total: 500 })
+  })
+
+  it('formats the parts and total in every view', () => {
+    const fx = { currency: 'NGN', rate: 2, estimated: true }
+    const parts = ['10.005', '10.005', '9.99']
+    expect(formatCostParts(parts, '30', null, 'local').total).toBe('$30.00')
+    expect(formatCostParts(parts, '30', fx, 'usd').parts).toEqual(['$10.01', '$10.00', '$9.99'])
+    expect(formatCostParts(parts, '30', fx, 'both').total).toBe('$30.00 · ≈₦60.00')
   })
 })

@@ -1,8 +1,7 @@
 import { cleanup, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { summaryLines } from './CostSummary'
-import { costsFor, listFor, open, workspace } from './testing'
+import { costsFor, GROUP, listFor, open, workspace } from './testing'
 
 // ADR-023 screen 2, cost per application (stage 3 Task 9): each application's cost for the
 // period, the "where the money goes" summary that adds up to the total, the period and its
@@ -28,6 +27,23 @@ async function setUp(over: Parameters<typeof costsFor>[1] = {}, view: 'usd' | 'l
 }
 
 const summary = () => screen.findByRole('region', { name: /^Where the money goes for / })
+
+/** Minor units shown in a row, per currency ("$10.01 · ₦16,129.30", "-$5.00", "≈-₦8.06"). */
+function amounts(text: string) {
+  const out = { usd: 0, local: 0 }
+  for (const m of text.matchAll(/≈?(-)?([$₦])([\d,]+)\.(\d{2})/g)) {
+    const minor = Number(m[3]!.replaceAll(',', '')) * 100 + Number(m[4])
+    out[m[2] === '$' ? 'usd' : 'local'] += m[1] ? -minor : minor
+  }
+  return out
+}
+
+/** The summed parts (every row but the header and the total) and the total, as displayed. */
+function displayed(rows: HTMLElement[]) {
+  const body = rows.slice(1, -1).map((r) => amounts(r.textContent ?? ''))
+  const parts = body.reduce((a, b) => ({ usd: a.usd + b.usd, local: a.local + b.local }), { usd: 0, local: 0 })
+  return [parts, amounts(rows.at(-1)!.textContent ?? '')] as const
+}
 
 describe('Applications: costs', () => {
   it('shows cost per application and shared part', async () => {
@@ -61,12 +77,36 @@ describe('Applications: costs', () => {
     expect(text).toContain('Credits-$5.00')
     expect(text).toContain('Costed but not found on the map$58.00')
     expect(text.at(-1)).toBe('Total for the last 29 complete days$288.50')
-    // The parts are the server's buckets, and they add up to its total.
-    const [entry] = costsFor(w.connectionId)
-    const lines = summaryLines(entry!)
-    const sum = lines.reduce((n, l) => n + Number(l.usd), 0)
-    expect(Math.abs(sum - Number(entry!.totalUsd))).toBeLessThan(0.005)
+    // The displayed parts add up to the displayed total.
+    const [parts, total] = displayed(rows)
+    expect(parts.usd).toBe(total.usd)
     expect(screen.queryByText("These totals don't add up yet. We're checking.")).toBeNull()
+  })
+
+  // Parts that each round up (10.005 + 10.005 + 9.99 = 30.00): rounded one by one they would show
+  // 30.01. The total is rounded once and shared out by largest remainder, in every view.
+  it.each(['usd', 'local', 'both'] as const)('displayed rows add up to the displayed total (%s)', async (view) => {
+    const fx = { currency: 'NGN', rate: '1612.123457', estimated: false, basis: 'manual' }
+    const [base] = costsFor('x')
+    const w = await setUp(
+      {
+        fx,
+        totalUsd: '30.000000',
+        applications: [],
+        shared: [{ groupId: GROUP.shared, costUsd: '10.005000' }],
+        notInApplicationUsd: '10.005000',
+        dataTransferNotTied: [{ accountId: '111122223333', region: 'us-east-1', costUsd: '9.990000' }],
+        notTied: [],
+        costedNotDiscovered: { ...base!.costedNotDiscovered!, totalUsd: '0.000000', count: 0, top: [] },
+      },
+      view,
+    )
+    open(w.api, '/applications')
+    const rows = within(await summary()).getAllByRole('row')
+    const [parts, total] = displayed(rows)
+    if (view !== 'local') expect(total.usd).toBe(3000)
+    if (view !== 'usd') expect(total.local).toBe(4836370) // 30 x 1612.123457 = 48,363.70
+    expect(parts).toEqual(total)
   })
 
   it('reconciliation warning when not reconciled', async () => {
