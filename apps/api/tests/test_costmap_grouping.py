@@ -599,6 +599,27 @@ def test_rejected_component_stays_rejected_when_its_seed_changes() -> None:
     assert dev_node in a.leftovers[(ACCOUNT, REGION)]
 
 
+def test_rejected_component_holds_when_its_seed_node_disappears() -> None:
+    """Re-review D: the seed (the load balancer) was deleted; the rest of the component is
+    matched to the rejected group by its last members, so it is not suggested again."""
+    nodes, first = fixture("messy")
+    web_alb = next(n for n in nodes if n.name == "web-alb").node_id
+    key = f"component:{web_alb}"
+    last = frozenset(members(first, key))
+    rejected = replace(
+        state(key, "component", Match(component_seed=web_alb), status="rejected", gid="g-no"),
+        last_members=last,
+    )
+    gone = [n for n in nodes if n.node_id != web_alb]
+    coverage = account("messy").coverage
+    web_1 = next(n for n in nodes if n.name == "web-1").node_id
+    before = run(gone, [replace(rejected, last_members=frozenset())], coverage=coverage)
+    assert f"component:{web_1}" in {s.seed_key for s in before.suggestions}  # new seed
+    a = run(gone, [rejected], coverage=coverage)
+    assert not [s for s in a.suggestions if s.signal == "component" and web_1 in s.seed_key]
+    assert web_1 in a.leftovers[(ACCOUNT, REGION)]
+
+
 def test_unedited_component_suggestion_keeps_its_id_when_its_seed_changes() -> None:
     nodes, first = fixture("messy")
     [old] = [s for s in first.suggestions if s.signal == "component" and "dev" in s.seed_key]

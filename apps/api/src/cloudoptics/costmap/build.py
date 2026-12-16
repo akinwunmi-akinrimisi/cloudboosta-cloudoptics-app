@@ -24,6 +24,7 @@ import json
 import logging
 import uuid
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any, Literal, cast
 
 import procrastinate
@@ -95,6 +96,15 @@ SELECT_EDGES = text(
 SELECT_GROUPS = text(
     "SELECT id, seed_key, signal, status, edited, rules, confirmed_at, name, version "
     "FROM map_group WHERE connection_id = :c ORDER BY id"
+)
+# What each component group last held: its members in the snapshot it was last seen in (kept
+# while retention keeps that snapshot), and its baseline.
+SELECT_LAST_MEMBERS = text(
+    "SELECT g.id, m.node_id FROM map_group g JOIN map_membership m ON m.group_id = g.id "
+    "AND m.snapshot_id = g.last_seen_snapshot_id AND m.role = 'member' "
+    "WHERE g.connection_id = :c AND g.signal = 'component' "
+    "UNION SELECT g.id, b.node_id FROM map_group g, unnest(g.baseline) AS b(node_id) "
+    "WHERE g.connection_id = :c AND g.signal = 'component'"
 )
 SELECT_SETTINGS = text("SELECT app_tag_keys, env_tag_keys FROM map_setting WHERE tenant_id = :t")
 INSERT_GROUP = text(
@@ -285,8 +295,13 @@ async def _load(
         unknown=frozenset(),
     )
     groups = (await session.execute(SELECT_GROUPS, {"c": connection_id})).all()
+    last: dict[str, set[str]] = {}
+    for gid, node in (await session.execute(SELECT_LAST_MEMBERS, {"c": connection_id})).all():
+        last.setdefault(str(gid), set()).add(node)
+    states = [_state(g) for g in groups]
+    states = [replace(s, last_members=frozenset(last.get(s.id, ()))) for s in states]
     settings = await _settings(session, tenant_id)
-    return assign(nodes, graph, [_state(g) for g in groups], settings), list(groups)
+    return assign(nodes, graph, states, settings), list(groups)
 
 
 async def regroup(session: AsyncSession, tenant_id: uuid.UUID, snapshot_id: uuid.UUID) -> bool:

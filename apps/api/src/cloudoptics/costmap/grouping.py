@@ -151,6 +151,9 @@ class GroupState:
     rules: GroupRules
     confirmed_at: datetime | None
     name: str
+    # Nodes it last held (its newest stored memberships, and its baseline): a component group
+    # whose seed node is gone is recognised by these (re-review D).
+    last_members: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -641,17 +644,27 @@ class _Assigner:
                 self.claim(group.id if group else key, node_id, reason)
 
     def _stored_component(self, found: set[str]) -> GroupState | None:
-        """The stored component group whose seed node is in ``found``: a decided one (rejected,
-        confirmed or edited) first, then the oldest id. None when there is none."""
-        stored = [
-            g
-            for g in self.groups
-            if g.signal == "component" and g.rules.match.component_seed in found
-        ]
+        """The stored component group this component is: one whose seed node is in ``found``,
+        or, when its seed node is no longer in the snapshot, one whose last members overlap
+        ``found``. A decided one (rejected, confirmed or edited) first, then the largest
+        overlap, then the oldest id. None when there is none."""
+        stored: list[tuple[GroupState, int]] = []
+        for g in self.groups:
+            if g.signal != "component":
+                continue
+            seed = g.rules.match.component_seed
+            if seed in found:
+                stored.append((g, len(found)))
+            elif seed not in self.facts.by_id and g.last_members & found:
+                stored.append((g, len(g.last_members & found)))
         if not stored:
             return None
-        decided = [g for g in stored if g.status != "suggested" or g.edited]
-        return (decided or stored)[0]
+
+        def rank(item: tuple[GroupState, int]) -> tuple[bool, int, str]:
+            g, overlap = item
+            return (g.status == "suggested" and not g.edited, -overlap, g.id)
+
+        return min(stored, key=rank)[0]
 
     def _linked(self, found: set[str]) -> dict[str, MapNodeRecord]:
         """Claimed groups a structural edge links ``found`` to, each with the nearest claimed

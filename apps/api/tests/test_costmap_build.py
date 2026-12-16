@@ -779,3 +779,25 @@ async def test_cancelled_build_counts_and_recording_never_masks_the_error(
     monkeypatch.setattr(build, "_record_failure", unrecordable)
     with pytest.raises(ValueError, match="own error"):
         await build.derive_snapshot(tenant, snap)
+
+
+async def test_rejected_component_holds_across_builds_when_its_seed_is_gone(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Re-review D at the database: the last memberships are read back for the match."""
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    first = await stored(tenant, connection, "messy")
+    assert await build.derive_snapshot(tenant, first) == "built"
+    nodes = list(account("messy").nodes)
+    web_alb = named(nodes, "web-alb").node_id
+    owner_sql(
+        "UPDATE map_group SET status = 'rejected', rejected_at = now() "
+        "WHERE connection_id = %s AND seed_key = %s",
+        str(connection),
+        f"component:{web_alb}",
+    )
+    second = await stored(tenant, connection, "messy", [n for n in nodes if n.node_id != web_alb])
+    assert await build.derive_snapshot(tenant, second) == "built"
+    web_1 = named(nodes, "web-1").node_id
+    assert not [k for k in groups(owner_sql, connection) if k == f"component:{web_1}"]
+    assert not [r for r in memberships(owner_sql, second) if r[1] == web_1]
