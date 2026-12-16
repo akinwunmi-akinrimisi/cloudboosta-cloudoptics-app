@@ -941,6 +941,8 @@ async def test_response_captures_written(client: AsyncClient, login, owner_sql) 
     entries = (
         await client.get(f"{w.base}/applications?include=rejected", headers=w.headers)
     ).json()
+    for e in entries:  # group ids are uuid7s made in the same instant: order by name instead
+        e["groups"].sort(key=lambda g: (g["name"], g["signal"]))
     one = await detail(client, w, web["id"])
     ids: dict[str, str] = {}
     WEB_FIXTURES.mkdir(parents=True, exist_ok=True)

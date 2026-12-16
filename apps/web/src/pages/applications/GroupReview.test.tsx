@@ -101,12 +101,14 @@ describe('Group review', () => {
     const offered = within(panel)
       .getAllByRole('checkbox')
       .map((c) => c.closest('label')!.textContent)
-    expect(offered).toEqual([
-      'EKS cluster analytics (to review)',
-      'admin-alb (to review)',
-      'Database cluster reports-cluster (to review)',
-      'shop-dev (to review)',
-    ])
+    expect(offered.sort()).toEqual(
+      [
+        'EKS cluster analytics (to review)',
+        'admin-alb (to review)',
+        'Database cluster reports-cluster (to review)',
+        'shop-dev (to review)',
+      ].sort(),
+    )
     const merge = vi.spyOn(ws.api, 'mergeApplications').mockResolvedValue({ ...g, version: 2 })
     await user.click(within(panel).getByRole('checkbox', { name: /admin-alb/ }))
     await user.click(within(panel).getByRole('button', { name: 'Merge' }))
