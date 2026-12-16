@@ -2,6 +2,9 @@
 
 - ``map_snapshot.graph_version`` / ``built_at``: the graph rules a snapshot was built with.
   NULL means "not built yet"; the hourly ``costmap.build_sweep`` re-checks those.
+- ``map_snapshot.build_attempts`` / ``build_attempted_version`` / ``build_error``: failed
+  builds for that graph version, with the error type only (S13). The sweep stops retrying a
+  snapshot after ``build.MAX_BUILD_ATTEMPTS`` until the graph version changes.
 - ``map_node.subnet_type``: public, private or isolated (VPC User Guide definitions), on
   subnets only. NULL means the route tables could not be read ("couldn't check").
 - ``map_edge``: how two nodes of a snapshot connect, with where that came from
@@ -11,6 +14,8 @@
   optimistic-concurrency counter every customer write compares and bumps.
 - ``map_membership``: which nodes of a snapshot belong to (``member``) or use
   (``shared_use``) a group, and why (``reason``). ``share`` stays NULL until stage 3.
+  ``also_matches`` lists the other confirmed groups whose rules also select the node
+  (Review Focus 6): it is never dropped silently.
 - ``map_group_answer``: the four questions per confirmed application (ADR-023 section 4).
 - ``map_setting``: the workspace's ordered application and environment tag keys.
 
@@ -41,7 +46,10 @@ APP_ROLE = "cloudoptics_app"
 UPGRADE = f"""
 ALTER TABLE map_snapshot
   ADD COLUMN graph_version text,
-  ADD COLUMN built_at timestamptz;
+  ADD COLUMN built_at timestamptz,
+  ADD COLUMN build_attempts integer NOT NULL DEFAULT 0,
+  ADD COLUMN build_attempted_version text,
+  ADD COLUMN build_error text CHECK (char_length(build_error) <= 200);
 ALTER TABLE map_node
   ADD COLUMN subnet_type text CHECK (subnet_type IN ('public', 'private', 'isolated'));
 
@@ -109,6 +117,7 @@ CREATE TABLE map_membership (
   reason          text NOT NULL CHECK (char_length(reason) <= 200),
   share           numeric(6, 5),
   allocation_rule text,
+  also_matches    uuid[] NOT NULL DEFAULT '{{}}',
   PRIMARY KEY (snapshot_id, group_id, node_id),
   FOREIGN KEY (tenant_id, snapshot_id) REFERENCES map_snapshot (tenant_id, id) ON DELETE CASCADE,
   FOREIGN KEY (tenant_id, group_id) REFERENCES map_group (tenant_id, id) ON DELETE CASCADE,
@@ -186,7 +195,10 @@ DROP TABLE IF EXISTS map_group;
 DROP TABLE IF EXISTS map_edge;
 DROP POLICY IF EXISTS scheduler_read ON map_snapshot;
 ALTER TABLE map_node DROP COLUMN IF EXISTS subnet_type;
-ALTER TABLE map_snapshot DROP COLUMN IF EXISTS built_at,
+ALTER TABLE map_snapshot DROP COLUMN IF EXISTS build_error,
+  DROP COLUMN IF EXISTS build_attempted_version,
+  DROP COLUMN IF EXISTS build_attempts,
+  DROP COLUMN IF EXISTS built_at,
   DROP COLUMN IF EXISTS graph_version;
 """
 

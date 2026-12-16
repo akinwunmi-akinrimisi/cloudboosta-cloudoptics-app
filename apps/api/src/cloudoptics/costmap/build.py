@@ -26,6 +26,7 @@ from collections.abc import Sequence
 from typing import Any, Literal, cast
 
 import procrastinate
+from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,7 +40,7 @@ from cloudoptics.costmap.grouping import (
     assign,
 )
 from cloudoptics.costmap.model import MapNodeRecord
-from cloudoptics.costmap.rules import GroupRules
+from cloudoptics.costmap.rules import GroupRules, Match
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.jobs import defer_once
@@ -48,6 +49,8 @@ from cloudoptics.platform.settings import get_settings
 log = logging.getLogger(__name__)
 
 BATCH = 500
+#: Failed builds of one snapshot for one GRAPH_VERSION before the sweep stops queueing it.
+MAX_BUILD_ATTEMPTS = 3
 BUILD_TASK = "costmap:costmap.build"
 BuildResult = Literal["built", "gone", "skipped"]
 GOOD = ("succeeded", "partial")
@@ -75,7 +78,15 @@ INSERT_EDGE = text(
 SET_SUBNET_TYPE = text(
     "UPDATE map_node SET subnet_type = :type WHERE snapshot_id = :s AND node_id = :n"
 )
-MARK_BUILT = text("UPDATE map_snapshot SET graph_version = :v, built_at = now() WHERE id = :s")
+MARK_BUILT = text(
+    "UPDATE map_snapshot SET graph_version = :v, built_at = now(), build_error = NULL WHERE id = :s"
+)
+# In its own transaction after the build's rolled back; the error type only (S13).
+MARK_BUILD_FAILED = text(
+    "UPDATE map_snapshot SET build_attempts = CASE WHEN build_attempted_version = :v "
+    "THEN build_attempts + 1 ELSE 1 END, build_attempted_version = :v, build_error = :e "
+    "WHERE id = :s"
+)
 SELECT_EDGES = text(
     "SELECT src, dst, kind, provenance, evidence, confidence FROM map_edge "
     "WHERE snapshot_id = :s ORDER BY src, dst, kind"
@@ -107,8 +118,8 @@ MARK_SEEN = text(
 )
 DELETE_MEMBERSHIPS = text("DELETE FROM map_membership WHERE snapshot_id = :s")
 INSERT_MEMBERSHIP = text(
-    "INSERT INTO map_membership (tenant_id, snapshot_id, group_id, node_id, role, reason) "
-    "VALUES (:t, :s, :g, :n, :role, :reason)"
+    "INSERT INTO map_membership (tenant_id, snapshot_id, group_id, node_id, role, reason, "
+    "also_matches) VALUES (:t, :s, :g, :n, :role, :reason, CAST(:also AS uuid[]))"
 )
 
 
@@ -181,28 +192,62 @@ async def derive_snapshot(tenant_id: uuid.UUID, snapshot_id: uuid.UUID) -> Build
     ``gone``: retention deleted it before the build ran. ``skipped``: not a good snapshot, or
     already built with this ``GRAPH_VERSION``.
     """
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=tenant_id)
-        snap = (await session.execute(LOCK_SNAPSHOT, {"s": snapshot_id})).first()
-        if snap is None:
-            return "gone"
-        if snap.status not in GOOD or snap.graph_version == GRAPH_VERSION:
-            return "skipped"
-        await _write_graph(session, tenant_id, snapshot_id, snap.coverage)
-        if await newest_good_snapshot(session, snap.connection_id) == snapshot_id:
-            await regroup(session, tenant_id, snapshot_id)
+    try:
+        async with get_sessionmaker()() as session, session.begin():
+            await scope(session, tenant_id=tenant_id)
+            snap = (await session.execute(LOCK_SNAPSHOT, {"s": snapshot_id})).first()
+            if snap is None:
+                return "gone"
+            if snap.status not in GOOD or snap.graph_version == GRAPH_VERSION:
+                return "skipped"
+            await _write_graph(session, tenant_id, snapshot_id, snap.coverage)
+            if await newest_good_snapshot(session, snap.connection_id) == snapshot_id:
+                await regroup(session, tenant_id, snapshot_id)
+    except Exception as exc:
+        await _record_failure(tenant_id, snapshot_id, type(exc).__name__)
+        raise
     log.info("costmap snapshot %s built (%s)", snapshot_id, GRAPH_VERSION)
     return "built"
 
 
+async def _record_failure(tenant_id: uuid.UUID, snapshot_id: uuid.UUID, error: str) -> None:
+    """Count a failed build for this GRAPH_VERSION (the sweep backs off), in a transaction of
+    its own: the build's own rolled back."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant_id)
+        await session.execute(
+            MARK_BUILD_FAILED, {"s": snapshot_id, "v": GRAPH_VERSION, "e": error[:200]}
+        )
+
+
 def _state(row: Any) -> GroupState:
+    """The stored group; one whose rules no longer validate holds its seed and claims nothing
+    (it is logged by id, never fails the build for every other group)."""
+    try:
+        rules = GroupRules.model_validate(row.rules)
+    except ValidationError as exc:
+        log.warning(
+            "costmap group %s has rules that do not validate (%s): left as it is",
+            row.id,
+            type(exc).__name__,
+        )
+        return GroupState(
+            id=str(row.id),
+            seed_key=row.seed_key,
+            signal=row.signal,
+            status="rejected",  # in this assignment only: nothing is written back
+            edited=True,
+            rules=GroupRules(match=Match()),
+            confirmed_at=row.confirmed_at,
+            name=row.name,
+        )
     return GroupState(
         id=str(row.id),
         seed_key=row.seed_key,
         signal=row.signal,
         status=row.status,
         edited=row.edited,
-        rules=GroupRules.model_validate(row.rules),
+        rules=rules,
         confirmed_at=row.confirmed_at,
         name=row.name,
     )
@@ -284,6 +329,10 @@ async def regroup(session: AsyncSession, tenant_id: uuid.UUID, snapshot_id: uuid
             "n": m.node_id,
             "role": m.role,
             "reason": m.reason,
+            # Review Focus 6: the other confirmed groups that also match, kept for the detail.
+            "also": [
+                uuid.UUID(g) for g in result.also_matches.get(m.node_id, ()) if m.role == "member"
+            ],
         }
         for m in result.members
     ]

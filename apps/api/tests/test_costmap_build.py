@@ -556,3 +556,117 @@ async def test_regroup_5000_nodes_and_400_confirmed_groups_under_budget(
     )
     assert len(per_group) == 67  # one per tagged copy; the other 333 match nothing
     assert len({c for _, c in per_group}) == 1
+
+
+# Review fixes 4 and 8 -----------------------------------------------------------------------
+
+
+async def test_invalid_stored_rules_skip_that_group_only(
+    client: AsyncClient, login, owner_sql, caplog: pytest.LogCaptureFixture
+) -> None:
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    shop = "stack:111122223333:us-east-1:shop-prod"
+    [(bad,)] = owner_sql(
+        "INSERT INTO map_group (id, tenant_id, connection_id, seed_key, name, signal, rules, "
+        "status, confirmed_at) VALUES (gen_random_uuid(), %s, %s, %s, 'Shop', 'stack', "
+        '\'{"schema": 1, "match": {"bogus": true}}\', \'confirmed\', now()) RETURNING id',
+        str(tenant),
+        str(connection),
+        shop,
+    )
+    snap = await stored(tenant, connection, "three_tier")
+    with caplog.at_level("WARNING"):
+        assert await build.derive_snapshot(tenant, snap) == "built"
+    assert str(bad) in caplog.text and "bogus" not in caplog.text  # ids only (S13)
+    # The broken group is left alone and claims nothing; its seed is not suggested again.
+    found = groups(owner_sql, connection)
+    assert found[shop][1:4] == ("Shop", "stack", "confirmed")
+    assert not [r for r in memberships(owner_sql, snap) if r[0] == shop]
+    assert "tag:app=shop|env=prod" in found  # the rest of the build went on
+
+
+async def test_failed_build_is_counted_and_the_sweep_backs_off(
+    client: AsyncClient, login, owner_sql, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import cloudoptics.platform.jobs as platform_jobs
+    from cloudoptics.costmap import jobs
+
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    snap = await stored(tenant, connection, "serverless")
+
+    async def broken(*_: Any) -> None:
+        raise RuntimeError("boom: secret detail")
+
+    monkeypatch.setattr(build, "_write_graph", broken)
+    for attempt in range(1, build.MAX_BUILD_ATTEMPTS + 1):
+        with pytest.raises(RuntimeError):
+            await build.derive_snapshot(tenant, snap)
+        [(attempts, error, version, graph)] = owner_sql(
+            "SELECT build_attempts, build_error, build_attempted_version, graph_version "
+            "FROM map_snapshot WHERE id = %s",
+            str(snap),
+        )
+        assert (attempts, error, version, graph) == (attempt, "RuntimeError", GRAPH_VERSION, None)
+    queued: list[str] = []
+
+    async def fake_defer(app: Any, tenant_id: str, connection_id: str, snapshot_id: str) -> None:
+        queued.append(snapshot_id)
+
+    monkeypatch.setattr(build, "defer_build", fake_defer)
+    monkeypatch.setattr(platform_jobs, "get_job_app", lambda: None)
+    await jobs.build_sweep(0)
+    assert str(snap) not in queued  # given up on this graph version
+    monkeypatch.setattr(jobs, "GRAPH_VERSION", "g-next")
+    await jobs.build_sweep(0)
+    assert str(snap) in queued  # a new graph version tries again
+    monkeypatch.undo()
+    assert await build.derive_snapshot(tenant, snap) == "built"
+    assert owner_sql("SELECT build_error FROM map_snapshot WHERE id = %s", str(snap)) == [(None,)]
+
+
+async def test_also_matches_are_stored(client: AsyncClient, login, owner_sql) -> None:
+    """Review Focus 6 / finding 8: the node a second confirmed group also matches says so."""
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    ids = {}
+    for seed, signal, rules, day in (
+        (
+            "stack:111122223333:us-east-1:shop-prod",
+            "stack",
+            {"stack": {"account_id": ACCOUNT, "region": REGION, "root_stack_name": "shop-prod"}},
+            1,
+        ),
+        (
+            "tag:app=shop|env=prod",
+            "tag",
+            {"tag": {"app_key": "app", "app": "shop", "env_key": "env", "env": "prod"}},
+            2,
+        ),
+    ):
+        [(gid,)] = owner_sql(
+            "INSERT INTO map_group (id, tenant_id, connection_id, seed_key, name, signal, rules, "
+            "status, confirmed_at) VALUES (gen_random_uuid(), %s, %s, %s, %s, %s, %s, "
+            "'confirmed', now() + make_interval(days => %s)) RETURNING id",
+            str(tenant),
+            str(connection),
+            seed,
+            seed,
+            signal,
+            json.dumps({"schema": 1, "match": rules}),
+            day,
+        )
+        ids[signal] = gid
+    snap = await stored(tenant, connection, "three_tier")
+    assert await build.derive_snapshot(tenant, snap) == "built"
+    alb = named(account("three_tier").nodes, "shop-alb").node_id
+    rows = owner_sql(
+        "SELECT group_id, also_matches FROM map_membership WHERE snapshot_id = %s "
+        "AND node_id = %s AND role = 'member'",
+        str(snap),
+        alb,
+    )
+    assert rows == [(ids["stack"], [ids["tag"]])]
+    plain = owner_sql(
+        "SELECT count(*) FROM map_membership WHERE snapshot_id = %s AND also_matches <> '{}'",
+        str(snap),
+    )
+    assert plain[0][0] >= 1

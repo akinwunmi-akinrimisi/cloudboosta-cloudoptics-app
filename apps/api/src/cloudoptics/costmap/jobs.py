@@ -35,12 +35,15 @@ MAPPED_CONNECTIONS = text(
     "AND status = ANY(:ok) AND map_access = 'on'"
 )
 # Each connection's newest good snapshot not built with this GRAPH_VERSION: a build that failed,
-# or one from before a version bump (scheduler_read on map_snapshot, migration 0054).
+# or one from before a version bump (scheduler_read on map_snapshot, migration 0054). A snapshot
+# that failed MAX_BUILD_ATTEMPTS times for this version is left until the version changes.
 UNBUILT = text(
     "SELECT tenant_id, connection_id, id FROM (SELECT DISTINCT ON (connection_id) tenant_id, "
-    "connection_id, id, graph_version FROM map_snapshot WHERE status IN ('succeeded', 'partial') "
+    "connection_id, id, graph_version, build_attempts, build_attempted_version "
+    "FROM map_snapshot WHERE status IN ('succeeded', 'partial') "
     "ORDER BY connection_id, started_at DESC, id DESC) newest "
-    "WHERE graph_version IS DISTINCT FROM :v"
+    "WHERE graph_version IS DISTINCT FROM :v "
+    "AND NOT (build_attempted_version IS NOT DISTINCT FROM :v AND build_attempts >= :max)"
 )
 
 
@@ -145,7 +148,8 @@ async def build_sweep(timestamp: int) -> int:
     """Hourly: queue a build of every newest good snapshot not built with this GRAPH_VERSION."""
     async with get_sessionmaker()() as session, session.begin():
         await scheduler_scope(session)
-        rows = (await session.execute(UNBUILT, {"v": GRAPH_VERSION})).all()
+        params = {"v": GRAPH_VERSION, "max": builds.MAX_BUILD_ATTEMPTS}
+        rows = (await session.execute(UNBUILT, params)).all()
     from cloudoptics.platform.jobs import get_job_app
 
     app = get_job_app()
