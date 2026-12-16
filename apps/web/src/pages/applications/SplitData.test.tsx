@@ -155,6 +155,25 @@ describe('Split cost data', () => {
     expect(screen.getByText('To turn it off, set the parameter back to false. We go back to our estimates on the next update.')).toBeTruthy()
   })
 
+  it('with several connections, each one heads its own status and steps', async () => {
+    const ws = await workspace('member')
+    const one: SplitData = {
+      connectionId: ws.connectionId,
+      offer: true,
+      state: 'off',
+      natTemplateUrl: 'https://cloudoptics.example/cfn/nat-cost-allocation.yaml',
+    }
+    const other = { ...one, connectionId: '00000000-0000-4000-8000-0000000000c2' }
+    vi.spyOn(ws.api, 'getSplitData').mockResolvedValue([one, other])
+    open(ws.api, '/applications/split-data')
+    await screen.findAllByText(/^Step 1\./)
+    const h2 = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
+    expect(h2).toHaveLength(2)
+    expect(h2.some((t) => /^Status|^Step/.test(t ?? ''))).toBe(false)
+    expect(screen.getAllByRole('heading', { level: 3, name: 'Step 1. In AWS, in your management account' })).toHaveLength(2)
+    expect(screen.getAllByRole('heading', { level: 3, name: /^Status for / })).toHaveLength(2)
+  })
+
   it('no FinOps or showback words', async () => {
     await page('admin', { state: 'waiting' })
     const text = document.body.textContent!.toLowerCase()

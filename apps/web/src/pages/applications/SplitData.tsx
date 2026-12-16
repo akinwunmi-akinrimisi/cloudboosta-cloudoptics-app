@@ -183,14 +183,16 @@ function Steps({
   const ownExport = connection?.createCurExport === false
   const label = connection ? connectionLabel(connection) : 'AWS account'
   const stackLink = s.stackUpdateUrl && isAwsConsoleUrl(s.stackUpdateUrl) ? s.stackUpdateUrl : null
+  // With several connections each has its own h2 (its name), so status and steps go one level down.
+  const H = many ? 'h3' : 'h2'
   return (
     <Card>
       <div className="flex flex-col gap-6 text-sm">
         {many && <h2 className="text-lg font-semibold">{label}</h2>}
         <section aria-labelledby={`status-${s.connectionId}`} className="flex flex-col gap-1 rounded-sm bg-surface-2 p-3">
-          <h2 id={`status-${s.connectionId}`} className="font-medium">
+          <H id={`status-${s.connectionId}`} className="font-medium">
             Status{many ? ` for ${label}` : ''}
-          </h2>
+          </H>
           <Status s={s} />
           {s.state !== 'off' && (
             <p className="text-secondary">
@@ -200,7 +202,7 @@ function Steps({
         </section>
 
         <section className="flex flex-col gap-2">
-          <h2 className="font-medium">Step 1. In AWS, in your management account</h2>
+          <H className="font-medium">Step 1. In AWS, in your management account</H>
           <p>
             Open Billing and Cost Management &gt; Cost Management preferences. Under Split cost allocation data, tick
             Amazon ECS, Amazon EKS (choose Resource requests), and Networking flexible cost allocation. Save.
@@ -221,7 +223,7 @@ function Steps({
         </section>
 
         <section className="flex flex-col gap-2">
-          <h2 className="font-medium">Step 2. Update the Cloudoptics stack</h2>
+          <H className="font-medium">Step 2. Update the Cloudoptics stack</H>
           {ownExport ? (
             <p>Edit your CUR 2.0 export in Data Exports and select Split cost allocation data and Include resource IDs.</p>
           ) : !admin ? (
@@ -256,7 +258,7 @@ function Steps({
         </section>
 
         <section id="nat-gateways" className="flex flex-col gap-2">
-          <h2 className="font-medium">Step 3 (optional). NAT gateways</h2>
+          <H className="font-medium">Step 3 (optional). NAT gateways</H>
           <p>
             For each NAT gateway, add a cost allocation policy (VPC console &gt; Networking flexible cost allocation
             policies &gt; Create policy: NAT gateways, Data transfer and Data processing, reporting by network
