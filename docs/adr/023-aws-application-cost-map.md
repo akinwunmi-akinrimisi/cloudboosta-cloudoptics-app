@@ -346,9 +346,11 @@ Signals are applied in priority order. The first signal that claims a resource w
 **AI and confirmation (AC2).**
 
 - An optional naming step may suggest group names and merges ("these two components look like one app"). It runs under the same evidence-pack and validator rules as the report narrative (§10.4).
+  - **Decision (16 Dec 2026, founder, F1): no AI naming.** Customer resource names, tags and stack names are never sent to an outside model for naming. Groups take their names from rules only (application tag values, stack names, load balancer names, `Name` tag prefixes) and people rename them. Stage 2 builds no naming module, flag or migration. See §10.4.
 - Nothing becomes an application until an admin or member **confirms** it.
 - A confirmed group is saved as **membership rules** (tag rule, stack, component seed, explicit includes and excludes), not as a frozen list, so new resources fall into place on the next run. A change still shows as "new since you confirmed".
 - `map_group.confirmed_without_edit` feeds the stage 5a exit gate (80% confirmed without edits).
+  - **Decision (16 Dec 2026, founder, F2): how the gate is counted.** Score = suggestions confirmed without edit / decided suggestions, where decided = confirmed (with or without edits) + rejected. A merge counts as an edit: the groups merged away are rejected (`merged_into` set) and the target is marked edited. Suggestions nobody has decided on are left out. Manual groups (never suggested) and shared groups (infrastructure) do not count. `costmap/gate.py` computes it; stage 4 reports it.
 
 **Four questions (AC3)**, per confirmed application:
 
@@ -683,6 +685,8 @@ Same facts and same catalogue version give the same plan, byte for byte (`facts_
 
 ### 10.4 Narrative
 
+> **Decision (16 Dec 2026, founder, F1).** The optional AI naming step of §4 is not built: customer resource names, tags and stack names are never sent to an outside model to name or merge groups. Names come from rules and from people. Whether the report narrative below sends names (with or without redaction) stays open as Q7 and is decided in S6.
+
 - **What the model sees.** Claude (a pinned model id, recorded as `model_id`) writes the summary and the "why" paragraph of each recommendation **only** from a JSON evidence pack: facts plus plan, each item with an id. The instruction requires every claim to cite `[F-…]` or `[P-…]` ids.
 - **Validator.**
   1. Extract every number (currency, %, counts, sizes), every resource name or id, and every cited id from the text.
@@ -785,7 +789,7 @@ Built from `map_snapshot.coverage` and the cost join, on every map and report:
 | Stage | Scope | Acceptance criteria |
 |---|---|---|
 | **S1 Role and discovery** | Template 2.1.0 (`EnableApplicationMap`, `MapRole`, StackSet parameter), callback and Check access, opt-in screen, collectors, `map_snapshot`/`map_node` raw storage, coverage, daily job | **AC1:** role off by default; policy matches §2; CI guards pass; deny list in place; billing-only connections unaffected. **AC8:** collector allow-list test; no write calls. T1, T2, T8, T10 done. |
-| **S2 Graph and grouping** | Edges with provenance, subnet types, group signals 1–5, shared detection, confirm/edit/reject, four questions, AI naming (optional, validator) | **AC2:** groups from awsApplication, stacks, tags and network; customer confirms every group; `confirmed_without_edit` recorded. **AC3:** four questions stored and editable. T3 done. |
+| **S2 Graph and grouping** | Edges with provenance, subnet types, group signals 1–5, shared detection, confirm/edit/reject, four questions (AI naming dropped, F1) | **AC2:** groups from awsApplication, stacks, tags and network; customer confirms every group; `confirmed_without_edit` recorded. **AC3:** four questions stored and editable. T3 done. |
 | **S3 Cost join** | `map_cost`, allocation rules, reconciliation, applications list with cost in the viewer's currency | **AC4** (cost part): cost per application in the viewer's currency; reconciliation within 1%; costed-not-discovered listed. T4, T9 done. |
 | **S4 Diagram** | Icons bundled, ELK worker, SVG renderer, cost overlay, PNG/SVG/draw.io export, "What we couldn't see" panel, accessible table | **AC4** (diagram): AWS group conventions, costs on the diagram, PNG and draw.io export open correctly in diagrams.net. **AC7:** couldn't-see on every map. Exit gate of 5a measured from here. |
 | **S5 Moves** | Catalogue v1 (M1–M12), CloudWatch facts, Price List facts, move cards | **AC5:** only catalogue moves; each with saving, six pillars, assumptions, confidence, steps/IaC. **AC6:** M11/M12 shown for live apps lacking resilience. **AC8:** advisory only, no apply button. T5, T6, T7 done. |
@@ -822,6 +826,18 @@ Built from `map_snapshot.coverage` and the cost join, on every map and report:
   - S1 stores raw configuration nodes (`route_table`, `security_group`, `eni`, `listener`, `listener_rule`, `event_source_mapping`, subnet groups, `cfn_stack`, `aws_application`, `elastic_ip`, `eigw`, `vpc_peering`, `tgw_attachment`, plus `vpc`, `az`, `subnet`) that S2 turns into edges and groups.
   - S1 Task 4: attrs extended with non-sensitive configuration fields needed by S5b (listed in §1), 15 Dec 2026. Task 5: RDS instance keeps its cluster identifier (instance -> cluster link).
 - Implementation plan for S1: `docs/superpowers/plans/2026-12-15-costmap-s1-aws.md`.
+
+## Decisions for stage 2 (16 Dec 2026)
+
+- **F1: no AI naming** (§4, §10.4). No naming module, flag or migration.
+- **F2: the 5a exit gate** = confirmed without edit / (confirmed + rejected suggestions); merges count as edits; undecided suggestions excluded (§4).
+- **Amendments made while building S2** (plan `costmap-s2-sdd`, PR A #145 and PR B):
+  - `map_group` carries `seed_key`, `suggested_name`, `signal` (adds `shared` and `manual`), `edited`, `rejected_by/at`, `merged_into`, `baseline` and `version` (optimistic concurrency); `map_membership` carries `role` (`member`, `shared_use`), `reason`, `also_matches` and `confidence` (`low` = only a security group admitting itself: shown as "possible", left out of any cost split); `share` and `allocation_rule` stay NULL until S3. New `map_setting` (per-workspace tag keys).
+  - `map_node.subnet_type` (NULL = couldn't check) and `map_snapshot.graph_version`/`built_at` plus build attempts; tag-only Lambda and CloudFront nodes; the synthetic `asg` kind; `member_of` edges to clusters in signal 4; a subnet whose only non-local routes go to gateway endpoints is isolated; inferred links use the engine's default port; `awsApplication` matches the application ARN or its `applicationTag` value.
+  - Shared groups are stored confirmed by the system (`confirmed_by` NULL), are read-only and have no questions. Manual groups are confirmed when made, are never "without edit", and stay applied if unconfirmed.
+  - A decided component group whose seed resource is deleted is re-seeded to a live member of its component by the build (its identity and version are kept).
+  - `baseline` is the set of members at the customer's last decision; "new since you confirmed" is members minus baseline, cleared by "Mark as seen" (`acknowledge`), which is not an edit.
+  - Routes: `POST /map/applications` (manual group), `POST …/{g}/restore` (rejected or confirmed back to suggested), `POST …/{g}/merge`, `GET/PUT /map/settings`; the list reports the build state (`ready`, `pending`, `stale`, `none`).
 
 ## Open questions for the founder (as raised)
 
