@@ -21,12 +21,22 @@ take nodes still unclaimed:
    ``uses`` edges. Only member kinds join; interfaces are crossed but are not members; a
    component with fewer than two members is not a group.
 6. Unclaimed volumes and Elastic IPs follow the instance they are attached to.
-7. Whatever member is left is "not in an application", per account and Region (A6).
+7. Shared resources, over the groups above (never a rejected one): a load balancer whose
+   targets sit in two or more groups, and a data store reached by ``uses`` edges from two or
+   more, move to the "Shared <vpc>" group (``SHARED_NAME``) and are ``shared_use`` in each
+   group. Network
+   infrastructure is used by a group with members in a subnet whose route table routes to it
+   (NAT, gateway endpoint, egress-only gateway), in a public subnet of its VPC (internet
+   gateway), or in its VPC (interface endpoint, transit gateway attachment, peering). Used by
+   two or more groups it is shared the same way; by one it joins that group ("only this
+   application uses it"); by none it is left over. A NAT gateway's Elastic IPs follow it.
+8. Whatever member or infrastructure is left is "not in an application", per account and
+   Region (A6).
 
 Signals 1-4 claim member kinds only (``model.MEMBER_KINDS``). A rejected seed never claims:
 its nodes fall through to the next signal. A seed that is confirmed or edited is applied in
 step 1 through its rules, so the signal never re-suggests it. Reasons are fixed templates
-filled from names only. Shared resources are added by ``shared`` (stage 2 Task 6).
+filled from names only.
 
 Pure and deterministic: no I/O, no AWS calls, sorted output.
 """
@@ -40,7 +50,13 @@ from datetime import datetime
 from typing import Literal
 
 from cloudoptics.costmap.graph import Graph
-from cloudoptics.costmap.model import MEMBER_KINDS, STRUCTURAL_KINDS, MapNodeRecord
+from cloudoptics.costmap.model import (
+    INFRA_KINDS,
+    MEMBER_KINDS,
+    STRUCTURAL_KINDS,
+    MapNodeRecord,
+)
+from cloudoptics.costmap.model import node_id as make_node_id
 from cloudoptics.costmap.rules import GroupRules, Match, StackKey, TagKey, seed_key
 
 PRIORITY = {"awsApplication": 0, "stack": 1, "tag": 2, "component": 3, "manual": 4}
@@ -97,7 +113,21 @@ KIND_LABEL = {
     "sqs_queue": "Queue",
     "sns_topic": "Topic",
     "s3_bucket": "Bucket",
+    "nat_gateway": "NAT gateway",
+    "igw": "Internet gateway",
+    "eigw": "Egress-only internet gateway",
+    "vpce_gateway": "Gateway endpoint",
+    "vpce_interface": "Interface endpoint",
+    "tgw_attachment": "Transit gateway attachment",
+    "vpc_peering": "Peering connection",
 }
+# Shared detection (ADR-023 section 4): infrastructure used through the route table of a
+# member's subnet, and infrastructure used by every member in its VPC.
+ROUTED_INFRA = frozenset({"nat_gateway", "vpce_gateway", "eigw"})
+VPC_INFRA = frozenset({"vpce_interface", "tgw_attachment", "vpc_peering"})
+DATA_STORES = frozenset({"rds_cluster", "rds_instance", "elasticache"})
+SHARED_NAME = "Shared \u2013 {vpc}"  # en dash, as the ADR writes it
+ONLY_USER = "only this application uses it"
 
 
 @dataclass(frozen=True)
@@ -222,6 +252,21 @@ class _Facts:
         )
 
 
+def _vpcs(node: MapNodeRecord) -> list[str]:
+    """Every VPC a node sits in: its own, an internet gateway's attachments, both peer VPCs."""
+    found = [node.vpc_id] if node.vpc_id else []
+    found += [str(v) for v in node.attrs.get("VpcIds") or []]
+    for side in ("RequesterVpc", "AccepterVpc"):
+        vpc = (node.attrs.get(side) or {}).get("VpcId")
+        if vpc and (node.attrs.get(side) or {}).get("Region") in (None, node.region):
+            found.append(str(vpc))
+    return sorted(set(found), key=found.index)
+
+
+def _is_map(value: object) -> bool:
+    return isinstance(value, Mapping)
+
+
 def _excluded(stack: str) -> bool:
     return stack in EXCLUDED_STACKS or stack.startswith(EXCLUDED_STACK_PREFIXES)
 
@@ -342,6 +387,8 @@ class _Assigner:
         self.member_ids = [n.node_id for n in everything if n.kind in MEMBER_KINDS]
         self.domain = self._component_domain()
         self.components = _Components(self.facts, self.domain)
+        self._subnet_index: dict[tuple[str, str | None, str], MapNodeRecord] | None = None
+        self._subnet_groups: dict[tuple[str, str, str | None, str], list[str]] | None = None
 
     # -- helpers -------------------------------------------------------------------------
 
@@ -490,9 +537,211 @@ class _Assigner:
                 name = dst.tags.get("Name") or dst.name or dst.native_id
                 self.claim(self.owner[e.dst], e.src, f"attached to {name}")
 
+    # -- shared resources (ADR-023 section 4) ----------------------------------------------
+
+    def share(self) -> None:
+        """Shared load balancers and data stores, then the network infrastructure.
+
+        Runs over the groups that claimed nodes above: never a rejected one, and never the
+        shared groups themselves, so the customer sees sharing while still reviewing.
+        """
+        f = self.facts
+        users: dict[str, set[str]] = {}  # claimed node -> groups using it
+        for e in f.graph.edges:
+            node = f.by_id.get(e.dst)
+            if node is None:
+                continue
+            if node.kind in DATA_STORES and e.kind == "uses" and e.src in self.owner:
+                users.setdefault(e.dst, set()).add(self.owner[e.src])
+        out: dict[str, set[str]] = {}
+        for e in f.graph.edges:
+            if e.kind in ("targets", "attached"):
+                out.setdefault(e.src, set()).add(e.dst)
+        for lb in f.nodes:
+            if lb.kind != "alb" or lb.node_id not in self.owner:
+                continue
+            for target in self._lb_targets(lb.node_id, out):
+                users.setdefault(lb.node_id, set()).add(self.owner[target])
+        for node_id, groups in sorted(users.items()):
+            if len(groups) >= 2 and node_id in self.owner:
+                self._to_shared(f.by_id[node_id], groups)
+        self._infrastructure()
+
+    def _lb_targets(self, lb: str, out: Mapping[str, set[str]]) -> set[str]:
+        """Claimed nodes behind the load balancer's target groups (interfaces resolved)."""
+        f = self.facts
+        found: set[str] = set()
+        for tg in out.get(lb, set()):
+            if f.by_id.get(tg) is None or f.by_id[tg].kind != "target_group":
+                continue
+            for target in out.get(tg, set()):
+                node = f.by_id.get(target)
+                ends = (
+                    out.get(target, set()) if node is not None and node.kind == "eni" else {target}
+                )
+                found |= {t for t in ends if t in self.owner}
+        return found
+
+    def _vpc_of(self, node: MapNodeRecord) -> str | None:
+        """The node's VPC: its own, an attachment's, else its subnets' (databases, caches)."""
+        found = _vpcs(node)
+        if found:
+            return found[0]
+        groups = [
+            str(g)
+            for key in ("VpcSecurityGroupIds", "SecurityGroupIds", "SecurityGroups")
+            for g in node.attrs.get(key) or []
+            if isinstance(g, str)
+        ]
+        for group in groups:
+            sg = self.facts.by_id.get(make_node_id(node.account_id, node.region, str(group)))
+            if sg is not None and sg.vpc_id:
+                return sg.vpc_id
+        subnets = self._subnets()
+        for subnet_id in self._subnet_ids(node):
+            subnet = subnets.get((node.account_id, node.region, subnet_id))
+            if subnet is not None and subnet.vpc_id:
+                return subnet.vpc_id
+        return None
+
+    def _subnets(self) -> dict[tuple[str, str | None, str], MapNodeRecord]:
+        if self._subnet_index is None:
+            self._subnet_index = {
+                (n.account_id, n.region, n.native_id): n
+                for n in self.facts.nodes
+                if n.kind == "subnet"
+            }
+        return self._subnet_index
+
+    def _shared_key(self, node: MapNodeRecord) -> str:
+        vpc = self._vpc_of(node)
+        key = seed_key("shared", vpc=(node.account_id, node.region, vpc))
+        group = self.by_seed.get(key)
+        self.suggestions.setdefault(
+            key,
+            Suggestion(
+                key,
+                "shared",
+                _clip(SHARED_NAME.format(vpc=vpc or node.region or "global"), NAME_MAX),
+                GroupRules(match=Match()),
+            ),
+        )
+        return group.id if group else key
+
+    def _to_shared(self, node: MapNodeRecord, groups: set[str]) -> None:
+        shared = self._shared_key(node)
+        self.members = [m for m in self.members if m.node_id != node.node_id]
+        self.owner[node.node_id] = shared
+        self.members.append(Member(shared, node.node_id, "member", self._used_by(len(groups))))
+        reason = _clip(f"uses shared {_label(node)}", REASON_MAX)
+        for g in sorted(groups):
+            self.members.append(Member(g, node.node_id, "shared_use", reason))
+
+    @staticmethod
+    def _used_by(count: int) -> str:
+        return f"used by {count} applications"
+
+    def _infrastructure(self) -> None:
+        f = self.facts
+        shared = {k for k in self.owner.values() if k.startswith("shared:")}
+        shared |= {g.id for g in self.groups if g.signal == "shared"}
+        tables: dict[str, set[str]] = {}  # subnet or route table -> routes_to targets
+        for e in f.graph.edges:
+            if e.kind == "routes_to":
+                tables.setdefault(e.src, set()).add(e.dst)
+        subnets = self._subnets()
+        by_vpc: dict[tuple[str, str | None, str], list[MapNodeRecord]] = {}
+        igws: dict[tuple[str, str | None, str], list[MapNodeRecord]] = {}
+        for n in f.nodes:
+            for vpc in _vpcs(n):
+                if n.kind in VPC_INFRA:
+                    by_vpc.setdefault((n.account_id, n.region, vpc), []).append(n)
+                elif n.kind == "igw":
+                    igws.setdefault((n.account_id, n.region, vpc), []).append(n)
+        users: dict[str, set[str]] = {}
+        for node_id, group in sorted(self.owner.items()):
+            node = f.by_id[node_id]
+            if group in shared:
+                continue
+            found = [
+                subnets[k]
+                for k in ((node.account_id, node.region, s) for s in self._subnet_ids(node))
+                if k in subnets
+            ]
+            vpcs = {node.vpc_id} if node.vpc_id else {s.vpc_id for s in found if s.vpc_id}
+            for subnet in found:
+                for table in tables.get(subnet.node_id, set()):
+                    for target in tables.get(table, set()):
+                        infra = f.by_id.get(target)
+                        if infra is not None and infra.kind in ROUTED_INFRA:
+                            users.setdefault(target, set()).add(group)
+                if f.graph.subnet_types.get(subnet.node_id) == "public" and subnet.vpc_id:
+                    for igw in igws.get((node.account_id, node.region, subnet.vpc_id), []):
+                        users.setdefault(igw.node_id, set()).add(group)
+            for vpc in sorted(vpcs):
+                for infra in by_vpc.get((node.account_id, node.region, vpc), []):
+                    users.setdefault(infra.node_id, set()).add(group)
+        for node in f.nodes:
+            if node.kind not in INFRA_KINDS or node.node_id in self.owner:
+                continue
+            groups = users.get(node.node_id, set())
+            if len(groups) == 1:
+                self.claim(next(iter(groups)), node.node_id, ONLY_USER)
+            elif len(groups) >= 2:
+                self._to_shared(node, groups)
+        self._nat_addresses()
+
+    def _subnet_ids(self, node: MapNodeRecord) -> list[str]:
+        """Every subnet a member sits in, from the attributes S1 keeps."""
+        a = node.attrs
+        found = [node.subnet_id] if node.subnet_id else []
+        found += [str(z.get("SubnetId")) for z in a.get("AvailabilityZones") or [] if _is_map(z)]
+        found += [str(x) for x in a.get("subnets") or []]  # EKS node groups
+        found += [str(x) for x in (a.get("resourcesVpcConfig") or {}).get("subnetIds") or []]
+        network = (a.get("networkConfiguration") or {}).get("awsvpcConfiguration") or {}
+        found += [str(x) for x in network.get("subnets") or []]  # ECS services
+        found += [str(x) for x in (a.get("VpcConfig") or {}).get("SubnetIds") or []]  # Lambda
+        group = (
+            a.get("DBSubnetGroupName") or a.get("DBSubnetGroup") or a.get("CacheSubnetGroupName")
+        )
+        if group:
+            found += self._subnet_group(node, str(group))
+        return sorted({s for s in found if s and s != "None"})
+
+    def _subnet_group(self, node: MapNodeRecord, name: str) -> list[str]:
+        if self._subnet_groups is None:
+            self._subnet_groups = {}
+            for g in self.facts.nodes:
+                if g.kind in ("db_subnet_group", "cache_subnet_group"):
+                    ids = [str(s.get("SubnetIdentifier")) for s in g.attrs.get("Subnets") or []]
+                    for label in (g.native_id, g.name):
+                        if label:
+                            key = (g.kind, g.account_id, g.region, label)
+                            self._subnet_groups.setdefault(key, ids)
+        kind = "cache_subnet_group" if node.kind == "elasticache" else "db_subnet_group"
+        return self._subnet_groups.get((kind, node.account_id, node.region, name), [])
+
+    def _nat_addresses(self) -> None:
+        """A NAT gateway's Elastic IPs follow it (they are billed for it)."""
+        f = self.facts
+        nats = {
+            (n.account_id, n.region, str(alloc)): n
+            for n in f.nodes
+            if n.kind == "nat_gateway" and n.node_id in self.owner
+            for alloc in n.attrs.get("AllocationIds") or []
+        }
+        for ip in f.nodes:
+            if ip.kind != "elastic_ip":
+                continue
+            nat = nats.get((ip.account_id, ip.region, ip.native_id))
+            if nat is not None:
+                name = nat.name or nat.native_id
+                self.claim(self.owner[nat.node_id], ip.node_id, f"attached to {name}")
+
     def result(self) -> Assignment:
         left: dict[tuple[str, str | None], list[str]] = {}
-        for i in self.member_ids:
+        infra = [n.node_id for n in self.facts.nodes if n.kind in INFRA_KINDS]
+        for i in [*self.member_ids, *infra]:
             if i not in self.owner:
                 node = self.facts.by_id[i]
                 left.setdefault((node.account_id, node.region), []).append(i)
@@ -526,4 +775,5 @@ def assign(
         a.signal(signal)
     a.network()
     a.dependants()
+    a.share()
     return a.result()

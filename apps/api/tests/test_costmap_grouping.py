@@ -25,7 +25,7 @@ from cloudoptics.costmap.grouping import (
     Settings,
     assign,
 )
-from cloudoptics.costmap.model import MapNodeRecord, node_id
+from cloudoptics.costmap.model import INFRA_KINDS, MapNodeRecord, node_id
 from cloudoptics.costmap.rules import GroupRules, Match, StackKey, TagKey, seed_key
 
 SNAP = "0193aaaa-0000-7000-8000-000000000003"
@@ -38,6 +38,9 @@ REASONS = [
     r"connected to .+",
     r"included by you",
     r"attached to .+",
+    r"only this application uses it",
+    r"used by \d+ applications",
+    r"uses shared .+",
 ]
 
 
@@ -124,12 +127,19 @@ def test_three_tier_one_stack_group_with_nested_rollup() -> None:
         "shop-prod-flowlogs",  # in the nested stack shop-prod-Network-ABC: rolled up (T3)
         "vol-0a3tweb0000000001",
         "vol-0a3tweb0000000002",
+        # Network infrastructure only this application uses (Task 6), with the NATs' addresses.
+        "shop-igw",
+        "shop-nat-a",
+        "shop-nat-b",
+        "eipalloc-0a3tnata0000001",
+        "eipalloc-0a3tnatb0000001",
     }
     assert got[nid("vol-0a3tweb0000000001")] == "attached to shop-web-1"
     assert got[next(i for i in got if i.endswith("shop-prod-flowlogs"))] == "stack shop-prod"
-    # Network infrastructure is never claimed by a signal.
-    claimed = {m.node_id for m in a.members}
-    assert nid("nat-0a3t00000000000a") not in claimed and nid("igw-0a3t000000000001") not in claimed
+    # Network infrastructure is never claimed by a signal: only the shared step adds it.
+    assert got[nid("nat-0a3t00000000000a")] == "only this application uses it"
+    assert got[nid("igw-0a3t000000000001")] == "only this application uses it"
+    assert not a.leftovers
     [rules] = [s.rules for s in a.suggestions]
     assert rules.match == SHOP_MATCH
 
@@ -233,8 +243,9 @@ def test_messy_components_from_alb_and_sg_links() -> None:
         "vol-0c0mweb00000002",
         "shop-db",  # inferred: the web group may reach it on 3306
         "sessions",  # inferred: the web group may reach it on all ports
+        "igw-0c0m000000000001",  # only the web ALB sits in a public subnet (Task 6)
     }
-    assert set(web.values()) == {"connected via load balancer web-alb"}
+    assert {r for n, r in web.items() if "igw-" not in n} == {"connected via load balancer web-alb"}
     admin = members(a, f"component:{admin_alb}")
     assert suggestion(a, f"component:{admin_alb}") == ("component", "admin-alb")
     assert names(nodes, admin) == {"admin-alb", "admin-tg", "hooks-tg", "admin-api", "admin-hook"}
@@ -251,13 +262,19 @@ def test_messy_components_from_alb_and_sg_links() -> None:
 
 def test_vpc_infra_never_merges_components() -> None:
     nodes, a = fixture("messy")
-    infra = {n.node_id for n in nodes if n.kind in ("nat_gateway", "igw", "vpce_interface")}
-    assert infra and not infra & {m.node_id for m in a.members}
+    infra = {n.node_id for n in nodes if n.kind in INFRA_KINDS}
+    signalled = {
+        m.node_id
+        for m in a.members
+        if m.reason.startswith(("connected", "stack", "tag", "myApplications"))
+    }
+    assert infra and not infra & signalled
     components = [s for s in a.suggestions if s.signal == "component"]
     assert len(components) == 5  # web, admin, analytics, the dev box, the batch worker
     owners: dict[str, str] = {}
     for m in a.members:
-        assert owners.setdefault(m.node_id, m.group_key) == m.group_key
+        if m.role == "member":  # one owner each; shared_use rows are extra
+            assert owners.setdefault(m.node_id, m.group_key) == m.group_key
 
 
 def test_singletons_are_leftovers() -> None:
@@ -265,7 +282,7 @@ def test_singletons_are_leftovers() -> None:
     left = set(a.leftovers[(ACCOUNT, REGION)])
     assert names(nodes, left) >= {"messy-backups", "ops-pager", "baseline-alerts"}
     by_id = {n.node_id: n for n in nodes}
-    assert all(by_id[i].kind in ("s3_bucket", "sns_topic", "elastic_ip") for i in left)
+    assert all(by_id[i].kind in ("s3_bucket", "sns_topic") for i in left)
     assert left.isdisjoint({m.node_id for m in a.members})
 
 
@@ -357,9 +374,13 @@ def test_confirmed_component_rule_follows_its_seed() -> None:
     web_alb = next(n for n in nodes if n.name == "web-alb").node_id
     match = Match(component_seed=web_alb)
     key = seed_key("component", match)
-    a = run(nodes, [state(key, "component", match, gid="g-web")])
-    assert members(a, "g-web") == {
-        n: "connected via load balancer web-alb" for n in members(first, key)
+    a = run(
+        nodes, [state(key, "component", match, gid="g-web")], coverage=account("messy").coverage
+    )
+    assert members(a, "g-web") == members(first, key)
+    assert set(members(a, "g-web").values()) == {
+        "connected via load balancer web-alb",
+        "only this application uses it",  # the internet gateway (Task 6)
     }
 
 

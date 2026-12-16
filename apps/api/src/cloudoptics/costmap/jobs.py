@@ -1,4 +1,5 @@
-"""Background jobs for the application map (ADR-023): one discovery per connection, daily.
+"""Background jobs for the application map (ADR-023): one discovery per connection, daily,
+then one build of the snapshot it stored (stage 2), and an hourly re-check of unbuilt snapshots.
 
 Both tasks run on the ``costmap`` queue, which the worker serves (``cloudoptics.worker``). A
 deferred job on a queue nobody serves would wait forever holding its ``costmap:<connection>``
@@ -16,7 +17,9 @@ import procrastinate
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cloudoptics.costmap import build as builds
 from cloudoptics.costmap.discovery import discover_connection
+from cloudoptics.costmap.graph import GRAPH_VERSION
 from cloudoptics.inventory.scanner import USABLE
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope
 from cloudoptics.platform.jobs import defer_once
@@ -30,6 +33,14 @@ QUEUE = "costmap"
 MAPPED_CONNECTIONS = text(
     "SELECT tenant_id, id FROM cloud_connection WHERE provider = 'aws' "
     "AND status = ANY(:ok) AND map_access = 'on'"
+)
+# Each connection's newest good snapshot not built with this GRAPH_VERSION: a build that failed,
+# or one from before a version bump (scheduler_read on map_snapshot, migration 0054).
+UNBUILT = text(
+    "SELECT tenant_id, connection_id, id FROM (SELECT DISTINCT ON (connection_id) tenant_id, "
+    "connection_id, id, graph_version FROM map_snapshot WHERE status IN ('succeeded', 'partial') "
+    "ORDER BY connection_id, started_at DESC, id DESC) newest "
+    "WHERE graph_version IS DISTINCT FROM :v"
 )
 
 
@@ -120,4 +131,24 @@ async def poll(timestamp: int) -> int:
     app = get_job_app()
     for tenant_id, connection_id in rows:
         await defer_discover(app, str(tenant_id), str(connection_id))
+    return len(rows)
+
+
+@blueprint.task(name="costmap.build", queue=QUEUE, retry=1)
+async def build(tenant_id: str, snapshot_id: str) -> str:
+    return await builds.derive_snapshot(uuid.UUID(tenant_id), uuid.UUID(snapshot_id))
+
+
+@blueprint.periodic(cron="41 * * * *")
+@blueprint.task(name="costmap.build_sweep", queue=QUEUE, queueing_lock="costmap.build_sweep")
+async def build_sweep(timestamp: int) -> int:
+    """Hourly: queue a build of every newest good snapshot not built with this GRAPH_VERSION."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scheduler_scope(session)
+        rows = (await session.execute(UNBUILT, {"v": GRAPH_VERSION})).all()
+    from cloudoptics.platform.jobs import get_job_app
+
+    app = get_job_app()
+    for tenant_id, connection_id, snapshot_id in rows:
+        await builds.defer_build(app, str(tenant_id), str(connection_id), str(snapshot_id))
     return len(rows)

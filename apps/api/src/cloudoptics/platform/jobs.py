@@ -49,6 +49,9 @@ TASK_TIMEOUTS: dict[str, int] = {
     "costmap:costmap.discover": 30 * 60,
     # Reads the map-on connections and queues one job each: no AWS calls.
     "costmap:costmap.poll": 5 * 60,
+    # Reads one snapshot from the database and writes its graph and groups: no AWS calls.
+    "costmap:costmap.build": 10 * 60,
+    "costmap:costmap.build_sweep": 5 * 60,
 }
 #: A worker with no heartbeat for this long is gone (it beats every 10 s).
 STALLED_AFTER_SECONDS = 120

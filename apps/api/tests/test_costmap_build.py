@@ -1,0 +1,509 @@
+"""Shared resources, the build job and the hourly re-check (stage 2 Task 6).
+
+The shared-detection tests run ``grouping.assign`` over the fixture accounts the real
+collectors produced (``costmap_accounts``), changing one field of a collected node where a
+case needs it. The build tests store a fixture account as a snapshot of a real connection in
+the test database (row-level security on), run ``build.derive_snapshot`` and read the rows
+back. Procrastinate job rows a test queues are deleted in ``finally``.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from collections.abc import Sequence
+from dataclasses import replace
+from typing import Any
+
+import pytest
+from costmap_accounts import ACCOUNT, REGION, account
+from httpx import AsyncClient
+from test_costmap_discovery import World, mapped, registered, snapshots
+from test_costmap_discovery import world as world
+
+from cloudoptics.costmap import build
+from cloudoptics.costmap import snapshots as snapshot_store
+from cloudoptics.costmap.graph import GRAPH_VERSION, derive
+from cloudoptics.costmap.grouping import (
+    DEFAULT_SETTINGS,
+    ONLY_USER,
+    SHARED_NAME,
+    Assignment,
+    assign,
+)
+from cloudoptics.costmap.model import MapNodeRecord, node_id
+from cloudoptics.costmap.rules import seed_key
+from cloudoptics.platform.db import get_sessionmaker, scope
+
+SNAP = "0193aaaa-0000-7000-8000-000000000006"
+VPC = "vpc-0c0m000000000001"
+SHARED = seed_key("shared", vpc=(ACCOUNT, REGION, VPC))
+
+
+def run(nodes: Sequence[MapNodeRecord], coverage: dict[str, Any]) -> Assignment:
+    return assign(nodes, derive(nodes, SNAP, coverage), [], DEFAULT_SETTINGS)
+
+
+def named(nodes: Sequence[MapNodeRecord], name: str) -> MapNodeRecord:
+    return next(n for n in nodes if n.name == name or n.tags.get("Name") == name)
+
+
+def roles(a: Assignment, node: str) -> dict[str, set[str]]:
+    """role -> group keys holding the node."""
+    out: dict[str, set[str]] = {}
+    for m in a.members:
+        if m.node_id == node:
+            out.setdefault(m.role, set()).add(m.group_key)
+    return out
+
+
+def retagged(nodes: list[MapNodeRecord], name: str, tags: dict[str, str]) -> list[MapNodeRecord]:
+    """The node named ``name`` out of its stack, with ``tags`` instead of its own."""
+    target = named(nodes, name)
+    return [replace(n, cfn_stack=None, tags=tags) if n is target else n for n in nodes]
+
+
+# Shared detection (pure) --------------------------------------------------------------------
+
+
+def test_nat_used_by_two_apps_is_shared() -> None:
+    acct = account("messy")
+    nodes = list(acct.nodes)
+    a = run(nodes, acct.coverage)
+    nat = next(n for n in nodes if n.kind == "nat_gateway").node_id
+    got = roles(a, nat)
+    assert got["member"] == {SHARED}
+    assert len(got["shared_use"]) >= 2 and SHARED not in got["shared_use"]
+    [shared] = [s for s in a.suggestions if s.signal == "shared"]
+    assert (shared.seed_key, shared.name) == (SHARED, SHARED_NAME.format(vpc=VPC))
+    # Its Elastic IP follows it; the members' reasons say how many applications use it.
+    eip = next(n for n in nodes if n.kind == "elastic_ip" and "nat" in n.native_id).node_id
+    assert roles(a, eip) == {"member": {SHARED}}
+    reasons = {m.reason for m in a.members if m.node_id == nat}
+    assert f"used by {len(got['shared_use'])} applications" in reasons
+    assert "uses shared NAT gateway nat-0c0m000000000001" in reasons
+
+
+def test_nat_used_by_one_app_is_its_member() -> None:
+    acct = account("three_tier")
+    nodes = list(acct.nodes)
+    a = run(nodes, acct.coverage)
+    shop = "stack:111122223333:us-east-1:shop-prod"
+    for kind in ("nat_gateway", "igw"):
+        for infra in (n for n in nodes if n.kind == kind):
+            assert roles(a, infra.node_id) == {"member": {shop}}
+            [m] = [m for m in a.members if m.node_id == infra.node_id]
+            assert m.reason == ONLY_USER
+    assert not [s for s in a.suggestions if s.signal == "shared"]
+    # Route tables unreadable: no route is known, so no group is known to use the NATs.
+    blind = run(nodes, {"calls": {}})
+    nats = {n.node_id for n in nodes if n.kind == "nat_gateway"}
+    assert nats <= set(blind.leftovers[(ACCOUNT, REGION)])
+
+
+def test_alb_with_targets_in_two_groups_is_shared() -> None:
+    acct = account("three_tier")
+    nodes = retagged(list(acct.nodes), "shop-web-2", {"app": "checkout"})
+    a = run(nodes, acct.coverage)
+    alb = named(nodes, "shop-alb").node_id
+    shop = "stack:111122223333:us-east-1:shop-prod"
+    vpc = named(nodes, "shop-alb").vpc_id
+    shared = seed_key("shared", vpc=(ACCOUNT, REGION, vpc))
+    assert roles(a, alb) == {"member": {shared}, "shared_use": {shop, "tag:app=checkout"}}
+    assert named(nodes, "shop-web-2").node_id in {
+        m.node_id for m in a.members if m.group_key == "tag:app=checkout"
+    }
+    # The unchanged account keeps its load balancer in its stack.
+    plain = run(list(acct.nodes), acct.coverage)
+    assert roles(plain, alb) == {"member": {shop}}
+
+
+def test_db_reached_from_two_groups_is_shared() -> None:
+    acct = account("messy")
+    nodes = retagged(list(acct.nodes), "web-2", {"app": "checkout"})
+    a = run(nodes, acct.coverage)
+    for store in ("shop-db", "sessions"):
+        got = roles(a, named(nodes, store).node_id)
+        assert got["member"] == {SHARED}
+        assert "tag:app=checkout" in got["shared_use"] and len(got["shared_use"]) == 2
+    # Reached from one group only (the account as collected): it stays in that group.
+    plain = run(list(acct.nodes), acct.coverage)
+    assert SHARED not in roles(plain, named(nodes, "shop-db").node_id)["member"]
+
+
+# The build (database) -----------------------------------------------------------------------
+
+
+async def stored(
+    tenant: uuid.UUID, connection: uuid.UUID, name: str, nodes: Sequence[MapNodeRecord] = ()
+) -> uuid.UUID:
+    """A good snapshot of ``connection`` holding a fixture account, not built yet."""
+    acct = account(name)
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant)
+        snap = await snapshot_store.start(session, tenant, connection, "s2.0")
+    await snapshot_store.finish(
+        tenant,
+        connection,
+        snap,
+        nodes=list(nodes or acct.nodes),
+        status="succeeded",
+        regions=[REGION],
+        coverage={"accounts": {ACCOUNT: "ok"}, **acct.coverage},
+    )
+    return snap
+
+
+def groups(owner_sql, connection: uuid.UUID) -> dict[str, tuple[Any, ...]]:  # type: ignore[no-untyped-def]
+    """seed_key -> (id, name, signal, status, shared, edited, version, confirmed_by, last_seen)."""
+    rows = owner_sql(
+        "SELECT seed_key, id, name, signal, status, shared, edited, version, confirmed_by, "
+        "last_seen_snapshot_id FROM map_group WHERE connection_id = %s",
+        str(connection),
+    )
+    return {r[0]: r[1:] for r in rows}
+
+
+def memberships(owner_sql, snap: uuid.UUID) -> set[tuple[Any, ...]]:  # type: ignore[no-untyped-def]
+    rows = owner_sql(
+        "SELECT g.seed_key, m.node_id, m.role, m.reason, m.tenant_id FROM map_membership m "
+        "JOIN map_group g ON g.id = m.group_id WHERE m.snapshot_id = %s",
+        str(snap),
+    )
+    return {tuple(r) for r in rows}
+
+
+async def test_build_writes_edges_subnet_types_and_suggestions(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    snap = await stored(tenant, connection, "three_tier")
+    assert await build.derive_snapshot(tenant, snap) == "built"
+    [(version, built)] = owner_sql(
+        "SELECT graph_version, built_at FROM map_snapshot WHERE id = %s", str(snap)
+    )
+    assert version == GRAPH_VERSION and built is not None
+    acct = account("three_tier")
+    graph = derive(list(acct.nodes), str(snap), acct.coverage)
+    edges = owner_sql(
+        "SELECT src, dst, kind, provenance, evidence, confidence, tenant_id FROM map_edge "
+        "WHERE snapshot_id = %s",
+        str(snap),
+    )
+    assert {e[:6] for e in edges} == {
+        (e.src, e.dst, e.kind, e.provenance, e.evidence, e.confidence) for e in graph.edges
+    }
+    assert {str(e[6]) for e in edges} == {str(tenant)}
+    types = dict(
+        owner_sql(
+            "SELECT node_id, subnet_type FROM map_node WHERE snapshot_id = %s AND kind = 'subnet'",
+            str(snap),
+        )
+    )
+    assert types == dict(graph.subnet_types) and set(types.values()) == {"public", "private"}
+    asg = owner_sql(
+        "SELECT node_id, name FROM map_node WHERE snapshot_id = %s AND kind = 'asg'", str(snap)
+    )
+    assert [n for _, n in asg] == ["shop-web-asg"]
+    found = groups(owner_sql, connection)
+    shop = "stack:111122223333:us-east-1:shop-prod"
+    assert set(found) == {shop}
+    gid, name, signal, status, shared, edited, version_, _, seen = found[shop]
+    assert (name, signal, status, shared, edited, version_) == (
+        "shop-prod",
+        "stack",
+        "suggested",
+        False,
+        False,
+        1,
+    )
+    assert seen == snap and uuid.UUID(str(gid)).version == 7
+    rows = memberships(owner_sql, snap)
+    assert {r[0] for r in rows} == {shop}
+    assert {str(r[4]) for r in rows} == {str(tenant)}
+    assert (shop, node_id(ACCOUNT, REGION, "nat-0a3t00000000000a"), "member", ONLY_USER) in {
+        r[:4] for r in rows
+    }
+
+
+async def test_build_is_idempotent(client: AsyncClient, login, owner_sql) -> None:
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    snap = await stored(tenant, connection, "messy")
+    assert await build.derive_snapshot(tenant, snap) == "built"
+    edges = "SELECT src, dst, kind, evidence FROM map_edge WHERE snapshot_id = %s ORDER BY 1, 2, 3"
+    first = (owner_sql(edges, str(snap)), groups(owner_sql, connection))
+    members = memberships(owner_sql, snap)
+    assert await build.derive_snapshot(tenant, snap) == "skipped"
+    # Forced again (as after a GRAPH_VERSION bump), and regrouped again (as a route does).
+    owner_sql("UPDATE map_snapshot SET graph_version = NULL WHERE id = %s", str(snap))
+    assert await build.derive_snapshot(tenant, snap) == "built"
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant)
+        assert await build.regroup(session, tenant, snap)
+    assert (owner_sql(edges, str(snap)), groups(owner_sql, connection)) == first
+    assert memberships(owner_sql, snap) == members
+    assert {g[6] for g in first[1].values()} == {1}  # no version bumped
+
+
+async def test_shared_groups_need_no_confirmation_and_have_no_answers(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    snap = await stored(tenant, connection, "messy")
+    assert await build.derive_snapshot(tenant, snap) == "built"
+    found = groups(owner_sql, connection)
+    gid, name, signal, status, shared, edited, _, confirmed_by, _ = found[SHARED]
+    assert (name, signal, status, shared, edited, confirmed_by) == (
+        SHARED_NAME.format(vpc=VPC),
+        "shared",
+        "confirmed",
+        True,
+        False,
+        None,
+    )
+    [(confirmed_at, without_edit)] = owner_sql(
+        "SELECT confirmed_at, confirmed_without_edit FROM map_group WHERE id = %s", str(gid)
+    )
+    assert confirmed_at is not None and without_edit is None
+    assert owner_sql("SELECT count(*) FROM map_group_answer WHERE group_id = %s", str(gid)) == [
+        (0,)
+    ]
+    # Everything else is still a suggestion for the customer to review.
+    assert {g[3] for k, g in found.items() if k != SHARED} == {"suggested"}
+    rows = memberships(owner_sql, snap)
+    nat = node_id(ACCOUNT, REGION, "nat-0c0m000000000001")
+    assert (SHARED, nat, "member") in {r[:3] for r in rows}
+    assert len({r[0] for r in rows if r[1] == nat and r[2] == "shared_use"}) >= 2
+
+
+async def test_build_never_overwrites_an_edited_suggestion(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Review Focus 1: the customer's edit landed between two builds."""
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    first = await stored(tenant, connection, "three_tier")
+    assert await build.derive_snapshot(tenant, first) == "built"
+    shop = "stack:111122223333:us-east-1:shop-prod"
+    owner_sql(
+        "UPDATE map_group SET name = 'Shop', edited = true, version = version + 1, "
+        "rules = jsonb_set(rules, '{exclude}', %s::jsonb) WHERE seed_key = %s "
+        "AND connection_id = %s",
+        json.dumps([node_id(ACCOUNT, REGION, "i-0a3tweb00000000002")]),
+        shop,
+        str(connection),
+    )
+    mine = "SELECT name, rules, version FROM map_group WHERE seed_key = %s AND connection_id = %s"
+    before = owner_sql(mine, shop, str(connection))
+    assert before[0][0] == "Shop" and before[0][2] == 2
+    second = await stored(tenant, connection, "three_tier")
+    assert await build.derive_snapshot(tenant, second) == "built"
+    assert owner_sql(mine, shop, str(connection)) == before
+    rows = memberships(owner_sql, second)
+    nodes = {r[1] for r in rows if r[0] == shop and r[2] == "member"}
+    assert node_id(ACCOUNT, REGION, "i-0a3tweb00000000001") in nodes
+    assert node_id(ACCOUNT, REGION, "i-0a3tweb00000000002") not in nodes  # the edit holds
+
+
+async def test_confirmed_group_without_members_is_kept(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Review Focus 5: the confirmed application's stack was deleted."""
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    first = await stored(tenant, connection, "three_tier")
+    assert await build.derive_snapshot(tenant, first) == "built"
+    shop = "stack:111122223333:us-east-1:shop-prod"
+    [(gid,)] = owner_sql(
+        "SELECT id FROM map_group WHERE seed_key = %s AND connection_id = %s", shop, str(connection)
+    )
+    owner_sql(
+        "UPDATE map_group SET status = 'confirmed', confirmed_at = now(), "
+        "confirmed_without_edit = true WHERE id = %s",
+        str(gid),
+    )
+    owner_sql(
+        "INSERT INTO map_group_answer (group_id, tenant_id, live) VALUES (%s, %s, 'live')",
+        str(gid),
+        str(tenant),
+    )
+    second = await stored(tenant, connection, "serverless")  # the shop is gone
+    assert await build.derive_snapshot(tenant, second) == "built"
+    [(status, version, seen)] = owner_sql(
+        "SELECT status, version, last_seen_snapshot_id FROM map_group WHERE id = %s", str(gid)
+    )
+    assert (status, version, seen) == ("confirmed", 1, first)
+    assert not [r for r in memberships(owner_sql, second) if r[0] == shop]
+    assert owner_sql("SELECT live FROM map_group_answer WHERE group_id = %s", str(gid)) == [
+        ("live",)
+    ]
+
+
+async def test_regroup_only_on_newest_good_snapshot(client: AsyncClient, login, owner_sql) -> None:
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    older = await stored(tenant, connection, "three_tier")
+    newer = await stored(tenant, connection, "serverless")
+    assert await build.derive_snapshot(tenant, older) == "built"  # its graph, no groups
+    assert owner_sql("SELECT graph_version FROM map_snapshot WHERE id = %s", str(older)) == [
+        (GRAPH_VERSION,)
+    ]
+    assert groups(owner_sql, connection) == {}
+    assert owner_sql("SELECT count(*) FROM map_membership WHERE snapshot_id = %s", str(older)) == [
+        (0,)
+    ]
+    assert await build.derive_snapshot(tenant, newer) == "built"
+    assert set(groups(owner_sql, connection)) == {
+        f"awsApplication:arn:aws:servicecatalog:{REGION}:{ACCOUNT}:/applications/"
+        "0abc1234567890def12345678a",
+        "tag:app=orders|env=prod",
+    }
+    # A failed newer run does not make the older good one regroup.
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant)
+        failed = await snapshot_store.start(session, tenant, connection, "s2.0")
+    await snapshot_store.fail(tenant, failed)
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant)
+        assert await build.newest_good_snapshot(session, connection) == newer
+    assert await build.derive_snapshot(tenant, failed) == "skipped"
+
+
+async def test_build_of_deleted_snapshot_is_gone(client: AsyncClient, login, owner_sql) -> None:
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    snap = await stored(tenant, connection, "serverless")
+    owner_sql("DELETE FROM map_snapshot WHERE id = %s", str(snap))
+    assert await build.derive_snapshot(tenant, snap) == "gone"
+    # Another workspace's snapshot is gone too, as far as this workspace can see.
+    other, other_connection, _ = await mapped(client, login, owner_sql)
+    theirs = await stored(other, other_connection, "serverless")
+    assert await build.derive_snapshot(tenant, theirs) == "gone"
+    assert owner_sql("SELECT graph_version FROM map_snapshot WHERE id = %s", str(theirs)) == [
+        (None,)
+    ]
+
+
+async def test_sweep_rebuilds_unbuilt_newest_snapshot(
+    client: AsyncClient, login, owner_sql, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review Focus 4: the build failed; the S1 screens still read the snapshot."""
+    import cloudoptics.platform.jobs as platform_jobs
+    from cloudoptics.costmap import jobs
+
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    old = await stored(tenant, connection, "three_tier")
+    unbuilt = await stored(tenant, connection, "serverless")
+    done_tenant, done_connection, _ = await mapped(client, login, owner_sql)
+    done = await stored(done_tenant, done_connection, "three_tier")
+    assert await build.derive_snapshot(done_tenant, done) == "built"
+    queued: list[tuple[str, str, str]] = []
+
+    async def fake_defer(app: Any, tenant_id: str, connection_id: str, snapshot_id: str) -> None:
+        queued.append((tenant_id, connection_id, snapshot_id))
+
+    monkeypatch.setattr(build, "defer_build", fake_defer)
+    monkeypatch.setattr(platform_jobs, "get_job_app", lambda: None)
+    assert await jobs.build_sweep(0) == len(queued)
+    assert (str(tenant), str(connection), str(unbuilt)) in queued
+    assert not [q for q in queued if q[2] in (str(old), str(done))]
+    # The queued build then builds it.
+    assert await build.derive_snapshot(tenant, unbuilt) == "built"
+
+
+async def test_discovery_starts_build_and_build_failure_keeps_snapshot_status(
+    client: AsyncClient, login, owner_sql, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cloudoptics.costmap import discovery
+
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    assert await discovery.discover_connection(tenant, connection) == "succeeded"
+    [(snap, *_)] = snapshots(owner_sql, connection)
+    assert owner_sql("SELECT graph_version FROM map_snapshot WHERE id = %s", str(snap)) == [
+        (GRAPH_VERSION,)
+    ]
+
+    async def broken(tenant_id: uuid.UUID, snapshot_id: uuid.UUID) -> str:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(build, "derive_snapshot", broken)
+    assert await discovery.discover_connection(tenant, connection) == "succeeded"
+    newest = snapshots(owner_sql, connection)[0]
+    assert newest[1] == "succeeded"
+    assert owner_sql("SELECT graph_version FROM map_snapshot WHERE id = %s", str(newest[0])) == [
+        (None,)
+    ]
+
+
+async def test_build_and_discovery_share_run_lock(app, owner_sql, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from cloudoptics.costmap.jobs import defer_discover
+    from cloudoptics.platform.jobs import get_job_app
+
+    monkeypatch.setattr(build, "BUILD_TASK", registered(build.BUILD_TASK).name)
+    from cloudoptics.costmap import jobs
+
+    monkeypatch.setattr(jobs, "DISCOVER_TASK", registered(jobs.DISCOVER_TASK).name)
+    tenant, connection, snap = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    try:
+        await defer_discover(get_job_app(), tenant, connection)
+        await build.defer_build(get_job_app(), tenant, connection, snap)
+        await build.defer_build(get_job_app(), tenant, connection, snap)  # queued once
+        rows = owner_sql(
+            "SELECT queue_name, queueing_lock, lock FROM procrastinate_jobs "
+            "WHERE args->>'tenant_id' = %s ORDER BY id",
+            tenant,
+        )
+        assert rows == [
+            ("costmap", f"costmap:{connection}", f"costmap:{connection}"),
+            ("costmap", f"costmap-build:{snap}", f"costmap:{connection}"),
+        ]
+    finally:
+        owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'tenant_id' = %s", tenant)
+
+
+async def test_queue_mode_defers_the_build(
+    app, client: AsyncClient, login, owner_sql, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    from cloudoptics.platform.settings import get_settings
+
+    monkeypatch.setattr(build, "BUILD_TASK", registered(build.BUILD_TASK).name)
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    snap = await stored(tenant, connection, "serverless")
+    monkeypatch.setattr(get_settings(), "jobs_mode", "queue")
+    try:
+        assert await build.start_build(tenant, connection, snap) == "queued"
+        rows = owner_sql(
+            "SELECT args->>'snapshot_id', lock FROM procrastinate_jobs "
+            "WHERE args->>'tenant_id' = %s",
+            str(tenant),
+        )
+        assert rows == [(str(snap), f"costmap:{connection}")]
+    finally:
+        owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'tenant_id' = %s", str(tenant))
+    assert owner_sql("SELECT graph_version FROM map_snapshot WHERE id = %s", str(snap)) == [(None,)]
+
+
+def clones(count: int) -> list[MapNodeRecord]:
+    """``count`` copies of the messy account, each under its own account id."""
+    source = json.dumps([n.__dict__ for n in account("messy").nodes])
+    out: list[MapNodeRecord] = []
+    for i in range(count):
+        copy = source.replace(ACCOUNT, f"{900000000000 + i:012d}")
+        out += [MapNodeRecord(**n) for n in json.loads(copy)]
+    return out
+
+
+async def test_regroup_5000_nodes_under_budget(client: AsyncClient, login, owner_sql) -> None:
+    """S23: a regroup of 5,000 nodes takes under 2 s locally; CI asserts under 5 s."""
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    nodes = clones(67)  # 75 nodes each
+    assert len(nodes) >= 5000
+    snap = await stored(tenant, connection, "messy", nodes)
+    assert await build.derive_snapshot(tenant, snap) == "built"
+    started = time.perf_counter()
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant)
+        assert await build.regroup(session, tenant, snap)
+    elapsed = time.perf_counter() - started
+    assert elapsed < 5, elapsed
+    count = owner_sql("SELECT count(*) FROM map_membership WHERE snapshot_id = %s", str(snap))
+    one = account("messy")
+    assert count == [(67 * len(run(list(one.nodes), one.coverage).members),)]
+    assert len(groups(owner_sql, connection)) == 67 * 6  # 5 components and a shared VPC each

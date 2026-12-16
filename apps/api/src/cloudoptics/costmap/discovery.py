@@ -31,7 +31,7 @@ from cloudoptics.connectors.aws import map_role_arn, session_name
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.service import get_connection, get_session_factory
 from cloudoptics.connectors.validation import Check
-from cloudoptics.costmap import snapshots
+from cloudoptics.costmap import build, snapshots
 from cloudoptics.costmap.access import CHECK_ID, CHECK_LABEL, DENIED_CODES, apply_map_check
 from cloudoptics.costmap.collectors import account, compute, data, network
 from cloudoptics.costmap.model import (
@@ -434,7 +434,26 @@ async def discover_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) ->
                 await scope(session, tenant_id=tenant_id)
                 # Compare-and-set from "on", with its audit row (costmap.access).
                 await apply_map_check(session, connection_id, lost, "on")
-        return await _store(tenant_id, connection_id, snapshot_id, run)
+        status = await _store(tenant_id, connection_id, snapshot_id, run)
     except BaseException:
         await snapshots.fail(tenant_id, snapshot_id)  # cancelled (job deadline) or a bug
         raise
+    if status in ("succeeded", "partial"):
+        await _start_build(tenant_id, connection_id, snapshot_id)
+    return status
+
+
+async def _start_build(
+    tenant_id: uuid.UUID, connection_id: uuid.UUID, snapshot_id: uuid.UUID
+) -> None:
+    """Build the stored snapshot (stage 2). A failure never changes the snapshot's status: the
+    S1 screens still read it, and the hourly sweep builds it again."""
+    try:
+        await build.start_build(tenant_id, connection_id, snapshot_id)
+    except Exception as exc:  # ids and the error type only (S13)
+        log.warning(
+            "costmap build of snapshot %s (connection %s) not done (%s)",
+            snapshot_id,
+            connection_id,
+            type(exc).__name__,
+        )

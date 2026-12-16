@@ -158,3 +158,20 @@ async def test_the_worker_listens_on_every_registered_queue(monkeypatch) -> None
     queues = {task.queue for task in jobs.get_job_app().tasks.values()} - {"builtin"}
     assert "costmap" in queues
     assert queues <= set(seen["queues"])
+
+
+def test_costmap_build_tasks_registered(app) -> None:  # type: ignore[no-untyped-def]
+    """Stage 2 Task 6: the build runs on the costmap queue (which the worker serves) with one
+    retry; the hourly sweep is periodic and queued once."""
+    from cloudoptics.costmap import build
+
+    tasks = jobs.get_job_app().tasks
+    [built] = [t for n, t in tasks.items() if n.endswith(build.BUILD_TASK)]
+    [sweep] = [t for n, t in tasks.items() if n.endswith("costmap:costmap.build_sweep")]
+    assert built.queue == sweep.queue == "costmap"
+    assert built.retry_strategy is not None and built.retry_strategy.max_attempts == 1
+    assert sweep.queueing_lock == "costmap.build_sweep"
+    periodic = jobs.get_job_app().periodic_registry.periodic_tasks.values()
+    crons = {p.task.name: p.cron for p in periodic}
+    assert crons[sweep.name] == "41 * * * *"
+    assert jobs.task_timeout(build.BUILD_TASK) == 10 * 60
