@@ -857,7 +857,7 @@ function StackUpdate({ connection: c, tenantId }: { connection: Connection; tena
       {s.updateOptional ? (
         <div>
           <p className="font-medium">Optional update to version {s.latestStackVersion}</p>
-          <p className="text-secondary">{s.updateNote}</p>
+          {s.updateNote && <p className="text-secondary">{s.updateNote}</p>}
           <p className="text-secondary">
             If you don&apos;t update, you lose nothing. To turn the split on, see{' '}
             <Link to="/applications/split-data" className="text-link underline">
