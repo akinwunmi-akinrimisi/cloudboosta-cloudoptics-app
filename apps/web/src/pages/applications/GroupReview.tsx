@@ -9,6 +9,7 @@ import { useApi } from '../../app/context'
 import { Alert, Button, Card, Field, cx } from '../../components/ui'
 import { useWorkspace } from '../Workspace'
 import { CostPanel } from './CostPanel'
+import { useCostMoney, useMapCosts } from './CostSummary'
 import { FourQuestions } from './FourQuestions'
 import { applicationsKey, useApplications } from './GroupList'
 import { STATUS_LABEL, groupProblem, kindLabel, nodeName, plural, sourceLine, where } from './words'
@@ -51,7 +52,15 @@ export function GroupReview({ groupId }: { groupId: string }) {
   )
 }
 
+// Where a couldn't-see line's link goes ("refresh" has no page of its own).
+const LINKS: Partial<Record<string, { to: '/applications' | '/applications/split-data'; label: string }>> = {
+  map_role: { to: '/applications', label: 'Set up the map role' },
+  split_data: { to: '/applications/split-data', label: 'Split cost data' },
+}
+
 function Review({ tenantId, group: g, canWrite }: { tenantId: string; group: GroupDetail; canWrite: boolean }) {
+  const costs = useMapCosts(tenantId)
+  const { money } = useCostMoney(costs.data?.find((c) => c.connectionId === g.connectionId)?.fx ?? null)
   const api = useApi()
   const qc = useQueryClient()
   const list = useApplications(tenantId)
@@ -464,10 +473,22 @@ function Review({ tenantId, group: g, canWrite }: { tenantId: string; group: Gro
       <section className="text-sm">
         <h2 className="font-medium">What we couldn&apos;t see</h2>
         <ul aria-label="What we couldn't see for this group" className="mt-1 flex flex-col gap-1">
-          {g.couldntSee.map((l) => (
-            <li key={l.item}>
+          {g.couldntSee.map((l, i) => (
+            // Keys can repeat (one NAT estimate line per gateway), so the position makes it unique.
+            <li key={`${l.key ?? l.item}:${i}`}>
               <span className="font-medium">{l.item}</span>
-              <span className="block text-secondary">{l.detail}</span>
+              {l.costUsd != null && <span className="ml-2 tabular-nums">{money(l.costUsd)}</span>}
+              <span className="block text-secondary">
+                {l.detail}
+                {l.link && LINKS[l.link] && (
+                  <>
+                    {' '}
+                    <Link to={LINKS[l.link]!.to} className="text-link underline">
+                      {LINKS[l.link]!.label}
+                    </Link>
+                  </>
+                )}
+              </span>
             </li>
           ))}
         </ul>
