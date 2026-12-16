@@ -178,11 +178,17 @@ def _setup(row: Any, external_id: str) -> ConnectionSetup:
     update_available = not on_access_stack or version < aws.version_tuple(
         aws.ACCESS_TEMPLATE_VERSION
     )
-    update_optional = (
+    only_optional = (
         update_available
         and on_access_stack
         and version >= aws.version_tuple(aws.OPTIONAL_UPDATE_FROM)
     )
+    # An update that only adds the optional split cost data is offered with that offer (owner
+    # test T11, and the template published): before that the Update button would apply the
+    # hosted copy, still the older version, and the banner would never clear.
+    update_optional = only_optional and settings.costmap_split_offer
+    if only_optional and not update_optional:
+        update_available = False
     return ConnectionSetup(
         connection=_to_model(row),
         external_id=external_id,

@@ -3642,8 +3642,12 @@ export class DemoApi implements Api {
       accessTemplateDownloadUrl: `${base}/cloudoptics-access.yaml`,
       callbackUrl: 'https://cloudoptics.example/api/v1/cfn/callback',
       connectionRef: `c:${conn.id}`,
-      latestStackVersion: '2.1.0',
-      updateAvailable: conn.stackName !== 'cloudoptics-access' || conn.stackVersion !== '2.1.0',
+      latestStackVersion: '2.2.0',
+      // As the API with the split cost data offer off: 2.1.0 -> 2.2.0 only adds that optional
+      // data, so a 2.1.0 stack is not told to update.
+      updateAvailable:
+        conn.stackName !== 'cloudoptics-access' ||
+        !['2.1.0', '2.2.0'].includes(conn.stackVersion ?? ''),
       stackConsoleUrl:
         'https://us-east-1.console.aws.amazon.com/cloudformation/home?region=us-east-1#/stacks/stackinfo?stackId=' +
         (conn.stackName ?? 'cloudoptics-billing-access'),
