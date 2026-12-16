@@ -8,8 +8,9 @@ security as the second layer.
 
 Writes:
 
-- take the snapshot row lock first (``build.LOCK_SNAPSHOT``), then the group rows, so a build
-  never interleaves with a decision (S21);
+- take the connection's advisory lock first (``build.lock_connection``), then the snapshot row
+  lock (``build.LOCK_SNAPSHOT``), then the group rows, so a build never interleaves with a
+  decision, whichever snapshot each works on (S21);
 - compare the client's ``version`` with the stored one (409 ``CHANGED`` when it moved);
 - bump ``version``, store the decision and run ``build.regroup`` in the same transaction, so
   the answer is the new state;
@@ -648,8 +649,10 @@ async def _detail(session: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UU
 
 
 async def _lock(session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> uuid.UUID:
-    """Lock the connection's newest good snapshot (S21) and return it; 409 while it is not built
-    (a regroup needs its edges)."""
+    """Lock the connection (S21), then its newest good snapshot, and return it; 409 while it is
+    not built (a regroup needs its edges). The snapshot is read under the connection lock, so a
+    build that finished meanwhile is seen."""
+    await build.lock_connection(session, connection_id)
     newest = (await session.execute(NEWEST, {"t": tenant_id, "c": [connection_id]})).first()
     if newest is None or newest.graph_version is None:
         raise _conflict(PENDING)
@@ -997,7 +1000,8 @@ async def put_map_settings(
     connections = [r.id for r in (await session.execute(MAPPED, {"t": t})).all()]
     newest = (await session.execute(NEWEST, {"t": t, "c": connections})).all()
     regrouped = 0
-    for snap in sorted(newest, key=lambda r: str(r.id)):
+    for snap in sorted(newest, key=lambda r: str(r.connection_id)):
+        await build.lock_connection(session, snap.connection_id)
         if snap.graph_version is None:
             continue  # its build regroups with the new keys
         await session.execute(build.LOCK_SNAPSHOT, {"s": snap.id})

@@ -10,6 +10,7 @@ captures the web types are checked against.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
@@ -28,6 +29,7 @@ from test_ingestion import connected
 from cloudoptics.costmap import build
 from cloudoptics.costmap.gate import GateRow, exit_gate
 from cloudoptics.costmap.model import MapNodeRecord, node_id
+from cloudoptics.platform.db import get_sessionmaker, scope
 
 AUDITED = (
     "SELECT action, after FROM audit_log WHERE tenant_id = %s AND action LIKE 'map.%%' ORDER BY id"
@@ -711,6 +713,29 @@ async def test_writes_audit_rows(client: AsyncClient, login, owner_sql) -> None:
 
 
 # --- exit gate (F2) --------------------------------------------------------------------------
+
+
+async def test_writes_and_builds_wait_for_the_connection_lock(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """S21: a route's decision and a build of the same connection never interleave. Both take
+    the connection's advisory lock before any snapshot or group row lock, so a build of a newer
+    snapshot reads the groups only once the decision has committed."""
+    w = await built(client, login, owner_sql)
+    web = group(await listing(client, w), "web")
+    t, c = uuid.UUID(w.tenant), uuid.UUID(w.connection)
+    async with get_sessionmaker()() as holder, holder.begin():
+        await scope(holder, tenant_id=t)
+        await build.lock_connection(holder, c)
+        confirm = act(client, w, web["id"], "confirm", {"version": web["version"]})
+        route = asyncio.create_task(confirm)
+        rebuild = asyncio.create_task(build.derive_snapshot(t, w.snapshot))
+        regroup = asyncio.create_task(build.regroup_connection(t, c))
+        await asyncio.sleep(1.5)
+        assert not route.done() and not rebuild.done() and not regroup.done()
+    assert (await route).status_code == 200
+    assert await rebuild == "skipped"
+    assert await regroup is True
 
 
 def test_exit_gate_counts_decided_suggestions_only() -> None:

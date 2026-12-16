@@ -9,9 +9,10 @@ the result: new suggestions, refreshed unedited suggestions (compare-and-set on 
 ``last_seen_snapshot_id``, and the snapshot's memberships. The group routes (stage 2 Task 7)
 call it too, after a customer's decision.
 
-Both take the snapshot row lock (``FOR UPDATE``) first, as the routes do, so a build never
-interleaves with a customer's edit of the same connection's groups: the edit either lands first
-(the build then sees ``edited``) or waits. A confirmed, edited or rejected group is never
+Both take the connection's advisory lock (``lock_connection``) first, then the snapshot row lock
+(``FOR UPDATE``), as the routes do, so a build never interleaves with a customer's edit of the
+same connection's groups, even when the two work on different snapshots: the edit either lands
+first (the build then reads its rules) or waits. A confirmed, edited or rejected group is never
 changed here, and a confirmed group that matches nothing is kept with no members.
 
 Reads the database only: no AWS calls (S1). Every statement is a module constant (S7).
@@ -57,6 +58,11 @@ BUILD_TASK = "costmap:costmap.build"
 BuildResult = Literal["built", "gone", "skipped"]
 GOOD = ("succeeded", "partial")
 
+# One writer of a connection's groups at a time (S21), taken before any snapshot or group row
+# lock: a route locks the snapshot it regroups, and a build of a newer one would otherwise read
+# the groups before the route's decision commits.
+LOCK_CONNECTION = text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))")
+SNAPSHOT_CONNECTION = text("SELECT connection_id FROM map_snapshot WHERE id = :s")
 LOCK_SNAPSHOT = text(
     "SELECT id, connection_id, status, graph_version, coverage FROM map_snapshot "
     "WHERE id = :s FOR UPDATE"
@@ -166,6 +172,20 @@ async def _batches(session: AsyncSession, statement: Any, rows: Sequence[dict[st
         await session.execute(statement, list(rows[start : start + BATCH]))
 
 
+async def lock_connection(session: AsyncSession, connection_id: uuid.UUID) -> None:
+    """Hold the connection's group lock until the transaction ends (re-entrant)."""
+    await session.execute(LOCK_CONNECTION, {"k": f"costmap-groups:{connection_id}"})
+
+
+async def _lock_snapshot(session: AsyncSession, snapshot_id: uuid.UUID) -> Any:
+    """The connection lock, then the snapshot row lock; None when the snapshot is gone."""
+    connection_id = (await session.execute(SNAPSHOT_CONNECTION, {"s": snapshot_id})).scalar()
+    if connection_id is None:
+        return None
+    await lock_connection(session, connection_id)
+    return (await session.execute(LOCK_SNAPSHOT, {"s": snapshot_id})).first()
+
+
 async def newest_good_snapshot(session: AsyncSession, connection_id: uuid.UUID) -> uuid.UUID | None:
     found = (await session.execute(NEWEST_GOOD, {"c": connection_id})).scalar()
     return cast(uuid.UUID | None, found)
@@ -215,7 +235,7 @@ async def derive_snapshot(tenant_id: uuid.UUID, snapshot_id: uuid.UUID) -> Build
     try:
         async with get_sessionmaker()() as session, session.begin():
             await scope(session, tenant_id=tenant_id)
-            snap = (await session.execute(LOCK_SNAPSHOT, {"s": snapshot_id})).first()
+            snap = await _lock_snapshot(session, snapshot_id)
             if snap is None:
                 return "gone"
             if snap.status not in GOOD or snap.graph_version == GRAPH_VERSION:
@@ -316,9 +336,10 @@ async def _load(
 async def regroup(session: AsyncSession, tenant_id: uuid.UUID, snapshot_id: uuid.UUID) -> bool:
     """Assign the snapshot's nodes to applications and store it; False when it is gone.
 
-    Runs in the caller's transaction, scoped to ``tenant_id``.
+    Runs in the caller's transaction, scoped to ``tenant_id``. Takes the connection lock, then
+    the snapshot row lock (both held already when a route or a build calls it).
     """
-    snap = (await session.execute(LOCK_SNAPSHOT, {"s": snapshot_id})).first()
+    snap = await _lock_snapshot(session, snapshot_id)
     if snap is None:
         return False
     connection_id = snap.connection_id
@@ -377,6 +398,22 @@ async def regroup(session: AsyncSession, tenant_id: uuid.UUID, snapshot_id: uuid
     await session.execute(DELETE_MEMBERSHIPS, {"s": snapshot_id})
     await _batches(session, INSERT_MEMBERSHIP, members)
     return True
+
+
+async def regroup_connection(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> bool:
+    """Regroup the connection's newest good snapshot in a transaction of its own (after the map
+    settings changed). False when there is nothing to regroup: no good snapshot yet, or the
+    newest is not built (its build regroups with the current settings)."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant_id)
+        await lock_connection(session, connection_id)
+        newest = await newest_good_snapshot(session, connection_id)
+        if newest is None:
+            return False
+        snap = (await session.execute(LOCK_SNAPSHOT, {"s": newest})).first()
+        if snap is None or snap.graph_version is None:
+            return False
+        return await regroup(session, tenant_id, newest)
 
 
 async def defer_build(
