@@ -3,17 +3,22 @@ import type { CurrencyMode } from '../lib/currency'
 import { read, write } from '../lib/storage'
 import type {
   AnswersInput,
+  ApplicationCosts,
   ConnectionGroups,
   GroupAction,
   GroupAnswers,
   GroupCreate,
   GroupDetail,
   GroupEdit,
+  MapCosts,
   MapCoverage,
   MapRefresh,
   MapSettings,
   MapSettingsSaved,
   MapUpdate,
+  SplitData,
+  SplitInput,
+  SplitSaved,
 } from './costmap'
 import type {
   AccountList,
@@ -401,6 +406,27 @@ export class HttpApi implements Api {
 
   saveAnswers(tenantId: string, groupId: string, body: AnswersInput): Promise<GroupAnswers> {
     return this.request('PUT', `/v1/tenants/${tenantId}/map/applications/${groupId}/answers`, body)
+  }
+
+  listMapCosts(tenantId: string): Promise<MapCosts[]> {
+    return this.request('GET', `/v1/tenants/${tenantId}/map/costs`)
+  }
+
+  getApplicationCosts(tenantId: string, groupId: string): Promise<ApplicationCosts> {
+    return this.request('GET', `/v1/tenants/${tenantId}/map/applications/${groupId}/costs`)
+  }
+
+  putSplit(tenantId: string, connectionId: string, nodeId: string, body: SplitInput): Promise<SplitSaved> {
+    // Node ids can hold slashes and colons (an ALB's ARN): one encoded path segment.
+    return this.request('PUT', `/v1/tenants/${tenantId}/map/splits/${connectionId}/${encodeURIComponent(nodeId)}`, body)
+  }
+
+  getSplitData(tenantId: string): Promise<SplitData[]> {
+    return this.request('GET', `/v1/tenants/${tenantId}/map/split-data`)
+  }
+
+  checkSplitData(tenantId: string, connectionId: string): Promise<SplitData> {
+    return this.request('POST', `/v1/tenants/${tenantId}/map/split-data/${connectionId}/check`)
   }
 
   mapSettings(tenantId: string): Promise<MapSettings> {

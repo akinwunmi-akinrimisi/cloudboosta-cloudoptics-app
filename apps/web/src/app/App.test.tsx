@@ -1066,4 +1066,53 @@ describe('Cloudoptics web app', () => {
     expect(screen.getByText(/^Updated /)).toBeTruthy()
   })
 
+  it('an optional update says it is only for AWS split cost data', async () => {
+    const { api } = renderApp('/sign-in')
+    await api.signIn('efua@example.com')
+    const tenant = await api.createTenant({ name: 'Tema Tech', countryCode: 'GH' })
+    const link = await api.createIntent(tenant.id)
+    await api.getIntent(tenant.id, link.intent.id)
+    const note =
+      'This update is optional. You only need it to add AWS split cost data (containers and NAT gateway traffic) to your bill export.'
+    const real = api.getSetup.bind(api)
+    vi.spyOn(api, 'getSetup').mockImplementation(async (t, c) => ({
+      ...(await real(t, c)),
+      latestStackVersion: '2.2.0',
+      updateAvailable: true,
+      updateOptional: true,
+      updateNote: note,
+    }))
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Work email'), 'efua@example.com')
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    await user.click(await screen.findByRole('link', { name: 'Connections' }))
+    expect(await screen.findByText('Optional update to version 2.2.0')).toBeTruthy()
+    expect(screen.getByText(note)).toBeTruthy()
+    expect(screen.getByText(/If you don't update, you lose nothing\./)).toBeTruthy()
+    expect(screen.queryByText(/A newer version of the/)).toBeNull()
+  })
+
+  it('an optional update without a note draws no empty paragraph', async () => {
+    const { api } = renderApp('/sign-in')
+    await api.signIn('efua@example.com')
+    const tenant = await api.createTenant({ name: 'Tema Tech', countryCode: 'GH' })
+    const link = await api.createIntent(tenant.id)
+    await api.getIntent(tenant.id, link.intent.id)
+    const real = api.getSetup.bind(api)
+    vi.spyOn(api, 'getSetup').mockImplementation(async (t, c) => ({
+      ...(await real(t, c)),
+      latestStackVersion: '2.2.0',
+      updateAvailable: true,
+      updateOptional: true,
+      updateNote: null,
+    }))
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Work email'), 'efua@example.com')
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    await user.click(await screen.findByRole('link', { name: 'Connections' }))
+    const title = await screen.findByText('Optional update to version 2.2.0')
+    const paragraphs = [...title.parentElement!.querySelectorAll('p')]
+    expect(paragraphs.filter((p) => !p.textContent?.trim())).toEqual([])
+  })
+
 })

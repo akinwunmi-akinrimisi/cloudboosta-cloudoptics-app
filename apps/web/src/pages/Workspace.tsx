@@ -854,13 +854,27 @@ function StackUpdate({ connection: c, tenantId }: { connection: Connection; tena
   }
   return (
     <div className="mt-4 flex flex-col gap-3 rounded-sm bg-accent-soft p-3 text-sm">
-      <div>
-        <p className="font-medium">Update Cloudoptics access to version {s.latestStackVersion}</p>
-        <p className="text-secondary">
-          A newer version of the {ACCESS_STACK_NAME} stack is ready. Until you update, everything that works today keeps
-          working.
-        </p>
-      </div>
+      {s.updateOptional ? (
+        <div>
+          <p className="font-medium">Optional update to version {s.latestStackVersion}</p>
+          {s.updateNote && <p className="text-secondary">{s.updateNote}</p>}
+          <p className="text-secondary">
+            If you don&apos;t update, you lose nothing. To turn the split on, see{' '}
+            <Link to="/applications/split-data" className="text-link underline">
+              Container and NAT gateway costs from AWS
+            </Link>
+            .
+          </p>
+        </div>
+      ) : (
+        <div>
+          <p className="font-medium">Update Cloudoptics access to version {s.latestStackVersion}</p>
+          <p className="text-secondary">
+            A newer version of the {ACCESS_STACK_NAME} stack is ready. Until you update, everything that works today
+            keeps working.
+          </p>
+        </div>
+      )}
       <div>
         <a
           href={s.stackUpdateUrl}

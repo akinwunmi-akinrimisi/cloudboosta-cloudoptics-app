@@ -162,7 +162,10 @@ NODE_COSTS = text(
     "SELECT node_id, usage_type_group, sum(cost_usd) AS cost FROM map_cost "
     "WHERE snapshot_id = :s AND bucket = 'node' GROUP BY node_id, usage_type_group"
 )
-OVERRIDES = text("SELECT node_id, shares, version FROM map_split_override WHERE connection_id = :c")
+OVERRIDES = text(
+    "SELECT node_id, shares, version FROM map_split_override "
+    "WHERE connection_id = :c AND mode = 'custom'"
+)
 # One statement for every row of the snapshot (thousands at the S30 scale).
 SET_SHARES = text(
     "UPDATE map_membership m SET share = v.share, allocation_rule = v.rule, "

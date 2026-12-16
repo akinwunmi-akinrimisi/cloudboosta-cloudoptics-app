@@ -2,18 +2,24 @@ import type { CurrencyMode } from '../lib/currency'
 import { read, write } from '../lib/storage'
 import type {
   AnswersInput,
+  ApplicationCosts,
   ConnectionGroups,
   GroupAction,
   GroupAnswers,
   GroupCreate,
   GroupDetail,
   GroupEdit,
+  MapCosts,
   MapCoverage,
   MapRefresh,
   MapSettings,
   MapSettingsSaved,
   MapUpdate,
+  SplitData,
+  SplitInput,
+  SplitSaved,
 } from './costmap'
+import { demoApplicationCosts, demoMapCosts, demoPutSplit, demoSplitData } from './demoCosts'
 import {
   DEMO_MAP_SETTINGS,
   DEMO_MAP_UPDATE,
@@ -1585,6 +1591,43 @@ export class DemoApi implements Api {
     return structuredClone(out)
   }
 
+  async listMapCosts(tenantId: string): Promise<MapCosts[]> {
+    await this.tick()
+    const currency = this.tenant(tenantId).displayCurrency
+    const rate = currency === 'USD' ? 1 : DEMO_RATES[currency]
+    const out = this.mapped(tenantId).map(([c, e]) => demoMapCosts(c.id, e, currency, rate))
+    this.save()
+    return structuredClone(out)
+  }
+
+  async getApplicationCosts(tenantId: string, groupId: string): Promise<ApplicationCosts> {
+    await this.tick()
+    return structuredClone(demoApplicationCosts(this.estateOf(tenantId, groupId), groupId))
+  }
+
+  async putSplit(tenantId: string, connectionId: string, nodeId: string, body: SplitInput): Promise<SplitSaved> {
+    await this.tick()
+    const found = this.mapped(tenantId).find(([c]) => c.id === connectionId)
+    if (!found) throw new ApiError(404, 'Connection not found')
+    const out = demoPutSplit(found[1], nodeId, body)
+    this.save()
+    return structuredClone(out)
+  }
+
+  async getSplitData(tenantId: string): Promise<SplitData[]> {
+    await this.tick()
+    const base = `${import.meta.env.BASE_URL}cfn`
+    // The demo user is the workspace's admin.
+    return this.mapped(tenantId).map(([c]) => demoSplitData(c.id, true, c.stackVersion ?? null, base))
+  }
+
+  async checkSplitData(tenantId: string, connectionId: string): Promise<SplitData> {
+    const found = (await this.getSplitData(tenantId)).find((s) => s.connectionId === connectionId)
+    if (!found) throw new ApiError(404, 'Connection not found')
+    // The demo has no AWS account to read: the export never has split data.
+    return { ...found, export: 'off', checkedAt: new Date().toISOString() }
+  }
+
   async mapSettings(tenantId: string): Promise<MapSettings> {
     await this.tick()
     this.tenant(tenantId)
@@ -1714,7 +1757,8 @@ export class DemoApi implements Api {
         lastValidatedAt: null,
         createdAt: new Date().toISOString(),
         stackName: 'cloudoptics-access',
-        stackVersion: '2.1.0',
+        // A stack made now is made from the latest template.
+        stackVersion: '2.2.0',
       }
       ;(this.state.connections[tenantId] ??= []).push(conn)
       this.state.externalIds[conn.id] = this.state.externalIds[intentId] ?? externalId()
@@ -3643,11 +3687,14 @@ export class DemoApi implements Api {
       callbackUrl: 'https://cloudoptics.example/api/v1/cfn/callback',
       connectionRef: `c:${conn.id}`,
       latestStackVersion: '2.2.0',
-      // As the API with the split cost data offer off: 2.1.0 -> 2.2.0 only adds that optional
-      // data, so a 2.1.0 stack is not told to update.
-      updateAvailable:
-        conn.stackName !== 'cloudoptics-access' ||
-        !['2.1.0', '2.2.0'].includes(conn.stackVersion ?? ''),
+      // As the API with the split cost data offer on (the demo shows the opt-in): 2.1.0 -> 2.2.0
+      // only adds that optional data, so it is offered as optional.
+      updateAvailable: conn.stackName !== 'cloudoptics-access' || conn.stackVersion !== '2.2.0',
+      updateOptional: conn.stackName === 'cloudoptics-access' && conn.stackVersion === '2.1.0',
+      updateNote:
+        conn.stackName === 'cloudoptics-access' && conn.stackVersion === '2.1.0'
+          ? 'This update is optional. You only need it to add AWS split cost data (containers and NAT gateway traffic) to your bill export.'
+          : null,
       stackConsoleUrl:
         'https://us-east-1.console.aws.amazon.com/cloudformation/home?region=us-east-1#/stacks/stackinfo?stackId=' +
         (conn.stackName ?? 'cloudoptics-billing-access'),

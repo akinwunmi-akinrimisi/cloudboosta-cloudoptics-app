@@ -9,12 +9,17 @@ import type {
   GroupCreate,
   GroupDetail,
   GroupEdit,
+  ApplicationCosts,
   MapAccess,
+  MapCosts,
   MapCoverage,
   MapRefresh,
   MapSettings,
   MapSettingsSaved,
   MapUpdate,
+  SplitData,
+  SplitInput,
+  SplitSaved,
 } from './costmap'
 
 export type Role = 'admin' | 'member' | 'viewer'
@@ -157,6 +162,10 @@ export interface ConnectionSetup {
   latestStackVersion: string
   /** True while on the older stacks, or when the single stack is older than the latest. */
   updateAvailable: boolean
+  /** The update only adds optional AWS split cost data (2.1.0 to 2.2.0): nothing is lost by staying. */
+  updateOptional?: boolean
+  /** The server's sentence for an optional update. */
+  updateNote?: string | null
   /** The stack's page in the AWS console (Update and Delete are there). */
   stackConsoleUrl: string
   /** AWS's Update stack page with the latest template already chosen. */
@@ -1453,6 +1462,16 @@ export interface Api {
   createApplication(tenantId: string, body: GroupCreate): Promise<GroupDetail>
   /** Member and up, confirmed groups only: the four questions. */
   saveAnswers(tenantId: string, groupId: string, body: AnswersInput): Promise<GroupAnswers>
+  /** Viewer and up: each AWS connection's costs over the period, split by application. */
+  listMapCosts(tenantId: string): Promise<MapCosts[]>
+  /** Viewer and up: one application's cost, resource by resource, with how each is counted. */
+  getApplicationCosts(tenantId: string, groupId: string): Promise<ApplicationCosts>
+  /** Member and up: a custom split of a shared resource, or back to the rule. 409 when `version` is stale. */
+  putSplit(tenantId: string, connectionId: string, nodeId: string, body: SplitInput): Promise<SplitSaved>
+  /** Viewer and up: AWS split cost data per connection (admins also get the stack fields). */
+  getSplitData(tenantId: string): Promise<SplitData[]>
+  /** Admin: read the export definition now (at most once per 10 minutes per connection). */
+  checkSplitData(tenantId: string, connectionId: string): Promise<SplitData>
   mapSettings(tenantId: string): Promise<MapSettings>
   /** Admin: the tag keys grouping reads; each mapped connection is then regrouped by a job. */
   saveMapSettings(tenantId: string, body: MapSettings): Promise<MapSettingsSaved>

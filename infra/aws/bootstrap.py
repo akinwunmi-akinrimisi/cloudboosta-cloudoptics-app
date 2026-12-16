@@ -207,6 +207,8 @@ def upload_templates(s3: Any, bucket: str) -> dict[str, str]:
         "resource-role.yaml",
         "resource-stackset.yaml",
         "cloudoptics-access.yaml",
+        # Optional, run by the customer for one NAT gateway (founder O1); never applied by us.
+        "nat-cost-allocation.yaml",
     ):
         key = f"{TEMPLATE_PREFIX}/{name}"
         s3.put_object(

@@ -1,0 +1,66 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Cloudoptics, optional (version 1.0.0). Adds a networking flexible cost allocation policy to
+  one NAT gateway, so AWS splits its data transfer and data processing charges by network
+  interface in your bill export. Run it in the account and Region that own the NAT gateway.
+  Cloudoptics never runs this for you, and it grants Cloudoptics nothing. AWS also needs the
+  "Networking flexible cost allocation" preference turned on in your management account, and
+  your bill export must include split cost allocation data. The split starts about an hour
+  after the stack finishes and is not applied to earlier days. Delete the stack to stop it.
+
+# Names checked against the AWS documentation on 16 Dec 2026 (docs/adr/023, Sources):
+# - AWS::EC2::FcaPolicy and AWS::EC2::FcaPolicyAssociation, AWS CloudFormation template
+#   reference (docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/
+#   aws-resource-ec2-fcapolicy.html and aws-resource-ec2-fcapolicyassociation.html);
+# - the NAT gateway example in the Amazon VPC user guide
+#   (docs.aws.amazon.com/vpc/latest/userguide/networking-flex-cost-allocation-natgw.html).
+# Ref on the policy returns its ARN; the association needs the policy ID (GetAtt FcaPolicyId).
+
+Metadata:
+  Version: 1.0.0
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: NAT gateway
+        Parameters:
+          - NatGatewayId
+    ParameterLabels:
+      NatGatewayId:
+        default: NAT gateway ID
+
+Parameters:
+  NatGatewayId:
+    Type: String
+    AllowedPattern: '^nat-[0-9a-f]{8,17}$'
+    ConstraintDescription: A NAT gateway ID, such as nat-0123456789abcdef0.
+    Description: >-
+      The NAT gateway whose traffic AWS should split, such as nat-0123456789abcdef0. Find it in
+      the VPC console under NAT gateways. A NAT gateway can have only one policy.
+
+Resources:
+  NatCostAllocationPolicy:
+    Type: AWS::EC2::FcaPolicy
+    Properties:
+      NetworkResourceType: natgw
+      NatFcaPolicyDocument:
+        ReportingGranularity:
+          - eni
+        Dimensions:
+          - data-transfer
+          - data-processing
+      ShowBackEnabled: true
+      Description: !Sub Cloudoptics - split ${NatGatewayId} traffic by network interface
+
+  NatCostAllocationAssociation:
+    Type: AWS::EC2::FcaPolicyAssociation
+    Properties:
+      FcaPolicyId: !GetAtt NatCostAllocationPolicy.FcaPolicyId
+      NetworkResourceId: !Ref NatGatewayId
+
+Outputs:
+  FcaPolicyId:
+    Description: The cost allocation policy on this NAT gateway.
+    Value: !GetAtt NatCostAllocationPolicy.FcaPolicyId
+  ExpectedEffectiveAt:
+    Description: When AWS starts splitting the NAT gateway's traffic (about an hour from now).
+    Value: !GetAtt NatCostAllocationAssociation.ExpectedEffectiveAt
