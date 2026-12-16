@@ -58,6 +58,7 @@ CENT = Decimal("0.01")
 MICRO = Decimal("0.000001")
 CONTAINER_KINDS = ("ecs_service", "eks_cluster")
 SPLIT_TEMPLATE = "2.2.0"
+NAT_TEMPLATE = "nat-cost-allocation.yaml"
 
 CHANGED = "This split changed. Reload to see the latest."
 NOT_COSTED = "This account's costs are not ready yet. Try again in a few minutes."
@@ -368,6 +369,8 @@ class SplitData(ApiModel):
     state: Literal["off", "waiting", "on", "unknown"]
     containers_since: date | None
     networking_since: date | None
+    # The optional NAT gateway template (founder O1): the customer runs it; we never do.
+    nat_template_url: str
     # Admins only.
     stack_update_url: str | None = None
     stack_version: str | None = None
@@ -827,6 +830,7 @@ async def _split_data(session: AsyncSession, access: Any, connection_id: uuid.UU
         state=s.state,
         containers_since=s.containers_since,
         networking_since=s.networking_since,
+        nat_template_url=f"{settings.cfn_template_download_base}/{NAT_TEMPLATE}",
     )
     if ROLE_RANK[access.role] >= ROLE_RANK["admin"]:
         stack = (await session.execute(STACK, {"c": connection_id})).one()

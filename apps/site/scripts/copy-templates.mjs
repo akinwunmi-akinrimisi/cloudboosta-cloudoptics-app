@@ -11,6 +11,8 @@ const TEMPLATES = [
   'billing-role.yaml',
   'resource-role.yaml',
   'resource-stackset.yaml',
+  // Optional, run by the customer for one NAT gateway (founder O1); never applied by Cloudoptics.
+  'nat-cost-allocation.yaml',
   'scheduler/cloudoptics-scheduler.yaml',
 ]
 for (const name of TEMPLATES) {

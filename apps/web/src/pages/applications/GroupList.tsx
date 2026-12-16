@@ -169,7 +169,7 @@ export function GroupList({
       )}
       {state === 'stale' && <Alert tone="warning">Grouping is out of date; we retry every hour.</Alert>}
       {costEntry && costEntry.state !== 'none' && (
-        <CostSummary entry={costEntry} label={label} currency={tenant.data?.displayCurrency ?? 'USD'} />
+        <CostSummary tenantId={tenantId} entry={costEntry} label={label} currency={tenant.data?.displayCurrency ?? 'USD'} />
       )}
       {error && (
         <Alert tone="error">

@@ -7,7 +7,7 @@ import { ApiError } from '../../api/types'
 import { useApi } from '../../app/context'
 import { Alert, Button, Card, cx } from '../../components/ui'
 import { useWorkspace } from '../Workspace'
-import { appCostsKey, periodText, splitDataKey, staleSince, useCostMoney, useMapCosts } from './CostSummary'
+import { appCostsKey, periodText, staleSince, useCostMoney, useMapCosts, useSplitData } from './CostSummary'
 import { useApplications } from './GroupList'
 import { SplitEditor } from './SplitEditor'
 import { OUT_OF_DATE, RULE_LABEL, RULES_VERSION, USAGE_GROUP, kindLabel, ruleText } from './words'
@@ -18,11 +18,6 @@ import { OUT_OF_DATE, RULE_LABEL, RULES_VERSION, USAGE_GROUP, kindLabel, ruleTex
 // the server's USD in the viewer's currency at the period rate.
 
 
-/** Is AWS split cost data reaching us, and is the opt-in offered? */
-export function useSplitData(tenantId: string) {
-  const api = useApi()
-  return useQuery({ queryKey: splitDataKey(tenantId), queryFn: () => api.getSplitData(tenantId) })
-}
 
 export interface Volume {
   nodeId: string

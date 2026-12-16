@@ -66,7 +66,7 @@ const LINE = keys<CostLine>({
   users: true,
   overrideVersion: true,
 })
-const SPLIT_REQUIRED = ['connectionId', 'offer', 'state']
+const SPLIT_REQUIRED = ['connectionId', 'offer', 'state', 'natTemplateUrl']
 const SPLIT = keys<SplitData>({
   connectionId: true,
   offer: true,
@@ -75,6 +75,7 @@ const SPLIT = keys<SplitData>({
   state: true,
   containersSince: true,
   networkingSince: true,
+  natTemplateUrl: true,
   stackUpdateUrl: true,
   stackVersion: true,
   needsTemplate: true,

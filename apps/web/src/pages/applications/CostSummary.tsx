@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
 
 import { costFx, formatCostMoney, type CostPeriod, type MapCosts, type PeriodFx } from '../../api/costmap'
@@ -28,6 +29,16 @@ export function useMapCosts(tenantId: string) {
     queryFn: () => api.listMapCosts(tenantId),
     refetchInterval: (q) =>
       q.state.data?.some((c) => c.state === 'pending') && Date.now() - since < POLL_FOR_MS ? POLL_MS : false,
+  })
+}
+
+/** Is AWS split cost data reaching us, and is the opt-in offered? */
+export function useSplitData(tenantId: string) {
+  const api = useApi()
+  return useQuery({
+    queryKey: splitDataKey(tenantId),
+    queryFn: () => api.getSplitData(tenantId),
+    enabled: tenantId !== '',
   })
 }
 
@@ -104,8 +115,20 @@ export function summaryLines(e: MapCosts): SummaryLine[] {
   ]
 }
 
-export function CostSummary({ entry: e, label, currency }: { entry: MapCosts; label: string; currency: string }) {
+export function CostSummary({
+  tenantId,
+  entry: e,
+  label,
+  currency,
+}: {
+  tenantId: string
+  entry: MapCosts
+  label: string
+  currency: string
+}) {
   const { money, view, rate } = useCostMoney(e.fx)
+  const split = useSplitData(tenantId)
+  const offered = split.data?.find((s) => s.connectionId === e.connectionId)?.offer ?? false
   if (e.state === 'no_bills') return <p className="text-secondary">Costs appear after your first bill export arrives.</p>
   if (!e.period || e.totalUsd === null) return null
   const lines = summaryLines(e)
@@ -177,6 +200,13 @@ export function CostSummary({ entry: e, label, currency }: { entry: MapCosts; la
             {formatMoney(rate.rate, rate.currency)} per $ (average of daily rates).
           </p>
         )
+      )}
+      {offered && e.split.state !== 'on' && (
+        <p>
+          <Link to="/applications/split-data" className="text-link underline">
+            Container and NAT gateway costs from AWS (optional)
+          </Link>
+        </p>
       )}
       {nf && nf.count > 0 && (
         <details>

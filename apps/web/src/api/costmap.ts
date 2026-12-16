@@ -377,6 +377,8 @@ export interface SplitData {
   state: SplitDataState
   containersSince?: string | null
   networkingSince?: string | null
+  /** The optional NAT gateway template (founder O1): the customer runs it; Cloudoptics never does. */
+  natTemplateUrl: string
   /** Admins only. */
   stackUpdateUrl?: string | null
   stackVersion?: string | null

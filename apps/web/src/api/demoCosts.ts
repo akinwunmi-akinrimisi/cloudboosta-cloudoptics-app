@@ -316,7 +316,7 @@ export function demoPutSplit(estate: DemoGroups, nodeId: string, body: SplitInpu
 
 /** The demo's split cost data: offered, not turned on (an admin sees the stack fields). */
 export function demoSplitData(connectionId: string, admin: boolean, stackVersion: string | null, templateBase: string): SplitData {
-  const out: SplitData = { connectionId, offer: true, state: 'off' }
+  const out: SplitData = { connectionId, offer: true, state: 'off', natTemplateUrl: `${templateBase}/nat-cost-allocation.yaml` }
   if (admin) {
     out.stackUpdateUrl =
       'https://us-east-1.console.aws.amazon.com/cloudformation/home?region=us-east-1#/stacks/update/template?stackId=cloudoptics-access&templateURL=' +

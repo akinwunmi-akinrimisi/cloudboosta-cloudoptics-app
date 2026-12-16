@@ -160,6 +160,26 @@ describe('Applications: costs', () => {
     }
   })
 
+  it('links to the split cost data opt-in while it is offered and not on', async () => {
+    const w = await setUp()
+    vi.spyOn(w.api, 'getSplitData').mockResolvedValue([
+      { connectionId: w.connectionId, offer: true, state: 'off', natTemplateUrl: 'x' },
+    ])
+    open(w.api, '/applications')
+    const link = await screen.findByRole('link', { name: 'Container and NAT gateway costs from AWS (optional)' })
+    expect(link.getAttribute('href')).toBe('/applications/split-data')
+    cleanup()
+    vi.restoreAllMocks()
+    localStorage.clear()
+    const off = await setUp()
+    vi.spyOn(off.api, 'getSplitData').mockResolvedValue([
+      { connectionId: off.connectionId, offer: false, state: 'off', natTemplateUrl: 'x' },
+    ])
+    open(off.api, '/applications')
+    await summary()
+    expect(screen.queryByRole('link', { name: /Container and NAT gateway costs/ })).toBeNull()
+  })
+
   it('shows a costed-but-not-found list with large ones marked', async () => {
     const w = await setUp()
     open(w.api, '/applications')

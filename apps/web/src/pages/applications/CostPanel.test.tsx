@@ -48,7 +48,7 @@ async function panel(role: 'admin' | 'member' | 'viewer', over: Partial<Applicat
   const costs = appCostsFor(ws.connectionId, over)
   const get = vi.spyOn(ws.api, 'getApplicationCosts').mockResolvedValue(costs)
   vi.spyOn(ws.api, 'listMapCosts').mockResolvedValue(costsFor(ws.connectionId))
-  vi.spyOn(ws.api, 'getSplitData').mockResolvedValue([{ connectionId: ws.connectionId, offer, state: 'off' }])
+  vi.spyOn(ws.api, 'getSplitData').mockResolvedValue([{ connectionId: ws.connectionId, offer, state: 'off', natTemplateUrl: 'x' }])
   const { user } = open(ws.api, `/applications/${SHOP}`)
   const region = await screen.findByRole('region', { name: 'Costs of shop-prod' })
   return { ...ws, user, region, costs, get }

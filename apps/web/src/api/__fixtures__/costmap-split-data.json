@@ -1,6 +1,7 @@
 [
   {
     "connectionId": "00000000-0000-4000-8000-000000000003",
+    "natTemplateUrl": "https://raw.githubusercontent.com/akinwunmi-akinrimisi/cloudboosta-cloudoptics-app/main/infra/cloudformation/nat-cost-allocation.yaml",
     "needsTemplate": true,
     "offer": false,
     "stackUpdateUrl": "https://us-east-1.console.aws.amazon.com/cloudformation/home?region=us-east-1#/stacks/update/template?stackId=cloudoptics-access&templateURL=https%3A%2F%2Fcloudoptics-templates.invalid%2Fcfn%2Fv1%2Fcloudoptics-access.yaml",

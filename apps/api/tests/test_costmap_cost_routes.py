@@ -673,6 +673,10 @@ async def test_split_data_status_and_admin_only_fields(  # type: ignore[no-untyp
     [seen] = (await client.get(f"{w.base}/split-data", headers=viewer)).json()
     assert {"stackUpdateUrl", "stackVersion", "needsTemplate"} & set(seen) == set()
     assert seen["state"] == "off"
+    # Founder O1: the optional NAT gateway template, served beside the other templates.
+    base = get_settings().cfn_template_download_base
+    for entry in (admin, seen):
+        assert entry["natTemplateUrl"] == f"{base}/nat-cost-allocation.yaml"
 
 
 async def test_split_check_admin_only_and_rate_limited(  # type: ignore[no-untyped-def]
