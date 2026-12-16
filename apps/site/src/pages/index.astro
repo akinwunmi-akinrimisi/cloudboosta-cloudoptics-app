@@ -11,9 +11,9 @@ import { LANDING_FAQ } from '../data/faq'
 import { ledgerOther, ledgerTotal, sample } from '../data/sample'
 import Base from '../layouts/Base.astro'
 
-const title = 'Cloudoptics: your AWS bill in dollars and naira'
+const title = 'Cloudoptics: cut AWS costs, not engineering time'
 const description =
-  'See your AWS bill in USD and your local currency, and know what is safe to cut. Read-only access, set up in about 15 minutes. Free during the beta.'
+  'Cut AWS costs without pulling engineers off the roadmap. Each saving shows its risk and rollback, and we check your bills for it. Read-only, free in beta.'
 
 const software = {
   '@context': 'https://schema.org',
@@ -47,7 +47,8 @@ const included = [
     <div class="wrap">
       <div>
         <span class="kicker">For African teams on AWS</span>
-        <h1 id="h1">Your AWS bill in dollars and <span class="hl"><em>naira</em></span>. And what’s safe to cut.</h1>
+        <h1 id="h1">Cut your AWS costs without pulling <span class="hl"><em>engineers</em></span> off the roadmap.</h1>
+        <p class="intro hero-sub">Cloudoptics finds the waste, shows each saving’s risk and rollback, and checks your next bills to prove it landed.</p>
         <ul class="lede" aria-label="In short">
           <li><Icon name="check" />Read-only</li>
           <li><Icon name="check" />About {claims.setupMinutes} minutes to set up</li>

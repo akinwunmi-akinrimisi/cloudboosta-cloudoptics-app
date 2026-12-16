@@ -1,7 +1,7 @@
 ---
-// Masthead (docs/14 §4.2): a dateline strip, then the sticky header. The mobile menu is a native
+// Masthead (docs/14 §4.2): the sticky header. The mobile menu is a native
 // <details>, so it works without JavaScript.
-import { DEMO_URL, SIGN_IN_URL, START_URL, claims } from '../config'
+import { DEMO_URL, SIGN_IN_URL, START_URL } from '../config'
 import Logo from './Logo.astro'
 
 const path = Astro.url.pathname.replace(/\/$/, '') || '/'
@@ -12,14 +12,8 @@ const links = [
   { href: DEMO_URL, label: 'Demo' },
 ]
 const current = (href: string) => (href === path ? 'page' : undefined)
-// The countries whose currency the sample figures can switch to.
-const rates = claims.sampleRates as Record<string, number>
-const countries = claims.localCurrencies.filter((c) => c.code in rates).map((c) => c.country)
 ---
 
-<aside class="strip" aria-label="At a glance">
-  <div class="wrap"><span>{claims.pricing.headline} · No card needed</span><span>{countries.join(' · ')}</span></div>
-</aside>
 <header class="top">
   <div class="wrap">
     <a class="brand" href="/" aria-label="Cloudoptics by Cloudboosta, home"><Logo /></a>

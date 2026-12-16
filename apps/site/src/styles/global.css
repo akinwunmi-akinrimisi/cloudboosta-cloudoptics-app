@@ -202,18 +202,6 @@ mark {
 }
 
 /* Masthead */
-.strip {
-  border-bottom: 1px solid var(--rule);
-  font: 500 13px/1.2 var(--type-figures);
-  color: var(--ink-2);
-}
-.strip .wrap {
-  display: flex;
-  justify-content: space-between;
-  gap: 16px;
-  padding-top: 9px;
-  padding-bottom: 9px;
-}
 .top {
   position: sticky;
   top: 0;
@@ -463,6 +451,9 @@ mark {
   width: 18px;
   height: 18px;
   color: var(--good);
+}
+.hero .hero-sub {
+  margin: 0 0 20px;
 }
 .intro {
   font-size: 19px;
@@ -1626,9 +1617,6 @@ mark {
   }
   .wrap {
     padding: 0 20px;
-  }
-  .strip .wrap span:last-child {
-    display: none;
   }
   .top .wrap {
     height: 64px;

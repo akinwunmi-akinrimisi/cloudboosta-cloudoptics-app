@@ -24,7 +24,7 @@ const html = `<!doctype html><html><body style="margin:0">
       <circle cx="47" cy="17" r="6" fill="#FAC812"/></svg>
     <div><div style="font-size:40px;font-weight:700">Cloudoptics</div><div style="font-size:24px;color:#b8c4de">by Cloudboosta</div></div>
   </div>
-  <div style="font-size:64px;font-weight:700;line-height:1.1;max-width:1000px">Your AWS bill in dollars and naira. And what's safe to cut.</div>
+  <div style="font-size:64px;font-weight:700;line-height:1.1;max-width:1000px">Cut your AWS costs without pulling engineers off the roadmap.</div>
   <div style="display:flex;gap:16px;font-size:26px">
     <span style="background:#fac812;color:#0b1f4b;padding:8px 16px;border-radius:6px;font-weight:600">Read-only access</span>
     <span style="color:#b8c4de;padding:8px 0">Set up in about 15 minutes · Free during the beta</span>
