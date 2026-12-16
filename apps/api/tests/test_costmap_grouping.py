@@ -481,6 +481,32 @@ def test_include_and_exclude_apply() -> None:
     assert bucket in a.leftovers[(ACCOUNT, REGION)]
 
 
+def test_excluded_nodes_are_never_linked_back() -> None:
+    """Re-review B: the customer took nodes out of a confirmed group. Linking, the dependants
+    step and the one-user infrastructure step must not put them back."""
+    acct = account("three_tier")
+    keep = ("aws:autoscaling:groupName", "Name")
+    nodes = [  # untagged instances behind the stack's target group (linked, finding 3)
+        replace(n, cfn_stack=None, tags={k: v for k, v in n.tags.items() if k in keep})
+        if n.kind == "ec2_instance"
+        else n
+        for n in acct.nodes
+    ]
+    web_1, vol_2, nat = (
+        nid("i-0a3tweb00000000001"),
+        nid("vol-0a3tweb0000000002"),
+        nid("nat-0a3t00000000000a"),
+    )
+    plain = run(nodes, [state(SHOP, "stack", SHOP_MATCH, gid="g-shop")], coverage=acct.coverage)
+    assert {web_1, vol_2, nat} <= set(members(plain, "g-shop"))  # all three come back unexcluded
+    shop = state(SHOP, "stack", SHOP_MATCH, exclude=[web_1, vol_2, nat], gid="g-shop")
+    a = run(nodes, [shop], coverage=acct.coverage)
+    got = members(a, "g-shop")
+    assert not {web_1, vol_2, nat} & set(got)
+    assert nid("i-0a3tweb00000000002") in got  # the rest still links
+    assert {web_1, vol_2, nat} <= set(a.leftovers[(ACCOUNT, REGION)])
+
+
 def test_included_node_is_never_moved_to_shared() -> None:
     """Review finding 7: a database a customer added by hand stays where they put it, even
     when another application uses it too."""

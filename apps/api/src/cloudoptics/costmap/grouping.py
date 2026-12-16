@@ -472,6 +472,7 @@ class _Assigner:
         self.facts = _Facts(everything, graph, settings)
         self.groups = sorted(groups, key=lambda g: g.id)
         self.by_seed = {g.seed_key: g for g in self.groups}
+        self.excluded = {g.id: frozenset(g.rules.exclude) for g in self.groups if g.rules.exclude}
         self.owner: dict[str, str] = {}
         self.members: list[Member] = []
         self.also: dict[str, list[str]] = {}
@@ -489,7 +490,9 @@ class _Assigner:
     # -- helpers -------------------------------------------------------------------------
 
     def claim(self, key: str, node_id: str, reason: str) -> bool:
-        if node_id in self.owner:
+        """``node_id`` joins ``key`` unless it is claimed, or the customer excluded it from that
+        group: no later step (linking, dependants, infrastructure) puts it back."""
+        if node_id in self.owner or node_id in self.excluded.get(key, ()):
             return False
         self.owner[node_id] = key
         self.members.append(Member(key, node_id, "member", _clip(reason, REASON_MAX)))
