@@ -551,7 +551,11 @@ def generate(
                 "product_instance_type": res.instance_type,
                 "product_servicecode": res.product_code,
                 "product": [("region", res.region), ("servicecode", res.product_code)],
-                "resource_tags": [(f"user_{k}", v) for k, v in sorted(res.tags.items())],
+                # AWS-generated tags keep their aws_ key; user tags get the CUR 2.0 user_ prefix.
+                "resource_tags": [
+                    (k if k.startswith("aws_") else f"user_{k}", v)
+                    for k, v in sorted(res.tags.items())
+                ],
             }
             if res.sp_covered:
                 effective = round(cost * (1 - SP_DISCOUNT), 6)
