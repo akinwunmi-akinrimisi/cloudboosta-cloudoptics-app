@@ -10,7 +10,15 @@ row-level security as the second layer).
   cost routes' own SQL and rounding (``cost_routes.line_costs``, ``GROUP_COST``). Otherwise
   ``costState`` says why (``pending``, ``no_bills``, ``none``) and every money field is null:
   costs from one snapshot are never drawn on another's resources (ambiguity A1).
-- ``totalUsd`` = the sum of drawn nodes' ``allocatedUsd`` + ``notDrawnUsd``, exactly.
+- ``totalUsd`` is the application's total (``GROUP_COST``, rounded once, as the costs route's
+  ``costUsd``); each drawn node's ``allocatedUsd`` is the costs route's line. ``notDrawnUsd`` is
+  the left-out members' own money: their lines, plus one sum for members past ``MAX_MEMBERS``.
+  ``roundingUsd`` is what per-line rounding leaves: total - drawn - not drawn, at most half a
+  micro-dollar per rounding (the total, each line, each line's usage-type groups). It is shown,
+  never folded into ``notDrawnUsd``, so that is 0 when nothing is left out.
+- ``notTiedUsd`` is data transfer not tied to a resource (``region_unattributed``; ADR-023 A5).
+  Credits, tax, support and other charges with no resource are in ``notTiedBreakdown``, by the
+  costs route's categories (``cost_routes.NOT_TIED``). Neither is added to the total.
 - Labels are names or short ids, never ARNs. ``icons`` follows ``costmap_aws_icons`` (Q6).
 
 Reads only: no AWS call, no write, no outside service (S38).
@@ -38,7 +46,8 @@ from cloudoptics.platform.settings import get_settings
 
 router = APIRouter(prefix="/v1/tenants/{tenant_id}", tags=["map"])
 
-MAX_MEMBERS = 2000  # S37 (= group_routes.MAX_MEMBERS)
+# One cap with the costs route's lines (S23), so every drawn or left-out member has its line.
+MAX_MEMBERS = cost_routes.MAX_LINES
 MAX_EDGES = 5000
 ICON_SET = "2026-07-31"
 
@@ -60,9 +69,17 @@ SNAPSHOT_EDGES = text(
     "SELECT src, dst, kind, provenance, evidence, confidence FROM map_edge "
     "WHERE snapshot_id = :s ORDER BY src, dst, kind"
 )
-NOT_TIED_TOTAL = text(
+DATA_TRANSFER_NOT_TIED = text(
     "SELECT coalesce(sum(cost_usd), 0) FROM map_cost WHERE snapshot_id = :s "
-    "AND bucket IN ('no_resource', 'region_unattributed')"
+    "AND bucket = 'region_unattributed'"
+)
+# The application's money on members past the first :skip (in the GROUP_NODES order).
+PAST_CAP_COST = text(
+    "SELECT coalesce(sum(c.cost_usd * coalesce(p.share, 0)), 0) FROM (SELECT m.node_id, m.share "
+    "FROM map_membership m JOIN map_node n ON n.snapshot_id = m.snapshot_id "
+    "AND n.node_id = m.node_id WHERE m.snapshot_id = :s AND m.group_id = :g "
+    "ORDER BY (m.role <> 'member'), n.kind, m.node_id OFFSET :skip) p JOIN map_cost c "
+    "ON c.snapshot_id = :s AND c.node_id = p.node_id AND c.bucket = 'node'"
 )
 
 CostState = Literal["ready", "pending", "no_bills", "none"]
@@ -118,8 +135,10 @@ class Diagram(ApiModel):
     fx: Fx | None
     fx_missing: bool
     total_usd: Decimal | None  # GROUP_COST: every line of the application
-    not_drawn_usd: Decimal | None  # total - the drawn nodes' allocatedUsd
-    not_tied_usd: Decimal | None  # connection-level, never added to the total (A5)
+    not_drawn_usd: Decimal | None  # the left-out members' own lines (and past the cap)
+    rounding_usd: Decimal | None  # total - drawn - not drawn: per-line rounding only
+    not_tied_usd: Decimal | None  # data transfer, connection-level, never in the total (A5)
+    not_tied_breakdown: list[cost_routes.CategoryCost]  # the other no-resource charges
     icons: Literal["aws", "neutral"]
     icon_set: str
     boxes: list[DiagramBoxOut]
@@ -196,7 +215,9 @@ async def application_diagram(
         fx_missing=False,
         total_usd=None,
         not_drawn_usd=None,
+        rounding_usd=None,
         not_tied_usd=None,
+        not_tied_breakdown=[],
         icons=icons,
         icon_set=ICON_SET,
         boxes=[],
@@ -242,8 +263,12 @@ async def application_diagram(
         out.period = cost_routes._period(costed)
         out.fx, out.fx_missing = await cost_routes._fx(session, t, connection_id, costed)
         out.not_tied_usd = cost_routes._usd(
-            (await session.execute(NOT_TIED_TOTAL, {"s": snapshot_id})).scalar()
+            (await session.execute(DATA_TRANSFER_NOT_TIED, {"s": snapshot_id})).scalar()
         )
+        out.not_tied_breakdown = [
+            cost_routes.CategoryCost(category=r.category, cost_usd=cost_routes._usd(r.cost))
+            for r in await session.execute(cost_routes.NOT_TIED, {"s": snapshot_id})
+        ]
     by_line = {line.node_id: line for line in lines}
     if drawing is not None and snapshot_id is not None:
         by_member = {m.node_id: m for m in members}
@@ -273,9 +298,17 @@ async def application_diagram(
             for e in drawing.edges[:MAX_EDGES]
         ]
         out.truncated = out.truncated or len(drawing.edges) > MAX_EDGES
-    if out.total_usd is not None:
+    if out.total_usd is not None and snapshot_id is not None:
+        left_out = set(drawing.not_drawn) if drawing is not None else set()
+        not_drawn = sum(
+            (line.allocated_usd for line in lines if line.node_id in left_out), Decimal(0)
+        )
+        if beyond > 0:
+            params = {"s": snapshot_id, "g": group_id, "skip": MAX_MEMBERS}
+            not_drawn += Decimal(str((await session.execute(PAST_CAP_COST, params)).scalar()))
         drawn = sum((n.allocated_usd or Decimal(0) for n in out.nodes), Decimal(0))
-        out.not_drawn_usd = out.total_usd - drawn
+        out.not_drawn_usd = cost_routes._usd(not_drawn)
+        out.rounding_usd = out.total_usd - drawn - out.not_drawn_usd
     facts = None
     if state == "ready" and snapshot_id is not None:
         facts = await couldnt_see.cost_facts(session, snapshot_id, connection_id, group_id, lines)

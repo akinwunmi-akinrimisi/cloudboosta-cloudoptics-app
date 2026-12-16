@@ -40,7 +40,7 @@ from cloudoptics.costmap import build, diagram, diagram_routes
 from cloudoptics.costmap.model import INFRA_KINDS, MEMBER_KINDS
 from cloudoptics.platform.settings import get_settings
 
-MONEY = ("totalUsd", "notDrawnUsd", "notTiedUsd")
+MONEY = ("totalUsd", "notDrawnUsd", "notTiedUsd", "roundingUsd")
 NODE_MONEY = ("nodeCostUsd", "allocatedUsd")
 
 
@@ -104,17 +104,126 @@ async def test_diagram_costs_match_application_costs(client: AsyncClient, login,
     assert Decimal((await get_diagram(client, w, shop))["totalUsd"]) == Decimal("121.22")
 
 
-async def test_diagram_total_is_drawn_plus_not_drawn(client: AsyncClient, login, owner_sql) -> None:  # type: ignore[no-untyped-def]
+def not_drawn_from_lines(d: dict[str, Any], lines: list[dict[str, Any]]) -> Decimal:
+    """The costs route's own lines for the members the diagram does not draw."""
+    drawn = {n["nodeId"] for n in d["nodes"]}
+    return sum(
+        (Decimal(line["allocatedUsd"]) for line in lines if line["nodeId"] not in drawn),
+        Decimal(0),
+    )
+
+
+def rounding_bound(lines: list[dict[str, Any]]) -> Decimal:
+    """Half a micro-dollar per rounding: the total once, each line once, and each line's
+    usage-type groups (``cost_routes.line_costs`` rounds those before multiplying)."""
+    half = Decimal("0.0000005")
+    return half * (1 + sum(1 + len(line["byGroup"]) for line in lines))
+
+
+async def check_parts(client: AsyncClient, w: W, gid: str) -> dict[str, Any]:
+    d = await get_diagram(client, w, gid)
+    lines = (await app_costs(client, w, gid))["lines"]
+    not_drawn = Decimal(d["notDrawnUsd"])
+    assert not_drawn >= 0
+    assert not_drawn == not_drawn_from_lines(d, lines)
+    rounding = Decimal(d["roundingUsd"])
+    assert drawn_sum(d) + not_drawn + rounding == Decimal(d["totalUsd"])
+    assert abs(rounding) <= rounding_bound(lines)
+    return d
+
+
+async def test_not_drawn_is_what_is_left_out(client: AsyncClient, login, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    """notDrawnUsd is the left-out members' own money, never a leftover of the total."""
     w = await workspace(client, login, owner_sql, "messy", messy_bill())
     for gid in users(owner_sql, w, NAT):
-        d = await get_diagram(client, w, gid)
-        assert drawn_sum(d) + Decimal(d["notDrawnUsd"]) == Decimal(d["totalUsd"])
+        await check_parts(client, w, gid)
     # An application with target groups: they carry no node of their own on the drawing.
     alb = next(n for n in account("messy").nodes if n.kind == "alb" and n.name == "web-alb")
-    d = await get_diagram(client, w, member_group(owner_sql, w, alb.node_id))
-    assert drawn_sum(d) + Decimal(d["notDrawnUsd"]) == Decimal(d["totalUsd"])
+    d = await check_parts(client, w, member_group(owner_sql, w, alb.node_id))
     assert not [n for n in d["nodes"] if n["kind"] == "target_group"]
     assert "not_drawn" in {c["key"] for c in d["couldntSee"]}
+
+
+async def test_not_drawn_is_zero_when_everything_is_drawn(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql
+) -> None:
+    w, shop, batch = await with_batch(client, login, owner_sql)
+    for gid in (shop, batch):
+        d = await check_parts(client, w, gid)
+        if "not_drawn" not in {c["key"] for c in d["couldntSee"]}:
+            assert d["notDrawnUsd"] == "0.000000", gid
+
+
+async def test_rounding_is_shown_not_hidden_in_not_drawn(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Hand-computed: two drawn nodes of $0.000003 at a 0.5 share. The costs route rounds each
+    line to $0.000002 (half to even); the application's total is $0.000003. Nothing is left
+    out, so notDrawnUsd is 0 and the difference is roundingUsd, -$0.000001."""
+    w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
+    gid = member_group(owner_sql, w, WEB1)
+    s = str(w.snapshot)
+    two = [
+        r[0]
+        for r in owner_sql(
+            "SELECT DISTINCT c.node_id FROM map_cost c JOIN map_membership m "
+            "ON m.snapshot_id = c.snapshot_id AND m.node_id = c.node_id JOIN map_node n "
+            "ON n.snapshot_id = c.snapshot_id AND n.node_id = c.node_id WHERE c.snapshot_id = %s "
+            "AND c.bucket = 'node' AND m.group_id = %s AND m.role = 'member' "
+            "AND n.kind = ANY(%s) ORDER BY 1 LIMIT 2",
+            s,
+            gid,
+            ["ec2_instance", "rds_instance", "alb", "ebs_volume"],
+        )
+    ]
+    assert len(two) == 2
+    owner_sql(
+        "DELETE FROM map_cost c WHERE c.snapshot_id = %s AND c.bucket = 'node' AND c.node_id IN "
+        "(SELECT node_id FROM map_membership WHERE snapshot_id = %s AND group_id = %s) "
+        "AND c.ctid NOT IN (SELECT min(ctid) FROM map_cost WHERE snapshot_id = %s "
+        "AND bucket = 'node' AND node_id = ANY(%s) GROUP BY node_id)",
+        s,
+        s,
+        gid,
+        s,
+        two,
+    )
+    owner_sql(
+        "UPDATE map_cost SET cost_usd = 0.000003 WHERE snapshot_id = %s AND bucket = 'node' "
+        "AND node_id = ANY(%s)",
+        s,
+        two,
+    )
+    owner_sql(
+        "UPDATE map_membership SET share = 0.5 WHERE snapshot_id = %s AND group_id = %s "
+        "AND node_id = ANY(%s)",
+        s,
+        gid,
+        two,
+    )
+    d = await get_diagram(client, w, gid)
+    assert d["totalUsd"] == "0.000003"
+    assert [node(d, i)["allocatedUsd"] for i in two] == ["0.000002", "0.000002"]
+    assert d["notDrawnUsd"] == "0.000000"
+    assert d["roundingUsd"] == "-0.000001"
+    assert d["totalUsd"] == (await app_costs(client, w, gid))["costUsd"]
+
+
+async def test_not_tied_is_data_transfer_with_the_rest_itemised(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """notTiedUsd is data transfer not tied to a resource only (ADR-023 A5); credits, tax and
+    support are itemised beside it, as the costs route groups them, never folded in."""
+    w = await workspace(client, login, owner_sql, "messy", messy_bill())
+    entry = await listing(client, w)
+    d = await get_diagram(client, w, users(owner_sql, w, NAT)[0])
+    dt = sum((Decimal(r["costUsd"]) for r in entry["dataTransferNotTied"]), Decimal(0))
+    assert Decimal(d["notTiedUsd"]) == dt and dt >= 0
+    assert d["notTiedBreakdown"] == entry["notTied"]
+    assert sum((Decimal(c["costUsd"]) for c in d["notTiedBreakdown"]), Decimal(0)) == sum(
+        (Decimal(c["costUsd"]) for c in entry["notTied"]), Decimal(0)
+    )
+    assert any(Decimal(c["costUsd"]) < 0 for c in d["notTiedBreakdown"])  # credits stay visible
 
 
 async def test_possible_use_has_no_money(client: AsyncClient, login, owner_sql) -> None:  # type: ignore[no-untyped-def]
@@ -174,6 +283,7 @@ async def test_diagram_pending_has_no_costs_on_new_topology(  # type: ignore[no-
     d = await get_diagram(client, w, str(gid))
     assert d["snapshotId"] == str(newer) and d["costState"] == "pending"
     assert all(d[k] is None for k in MONEY) and d["period"] is None and d["fx"] is None
+    assert d["notTiedBreakdown"] == []
     assert all(n[k] is None for n in d["nodes"] for k in (*NODE_MONEY, "share", "rule", "source"))
     assert not {"costed_not_discovered", "data_transfer"} & {c["key"] for c in d["couldntSee"]}
 
@@ -249,7 +359,7 @@ async def test_truncated_over_max_members(  # type: ignore[no-untyped-def]
     monkeypatch.setattr(diagram_routes, "MAX_MEMBERS", 3)
     d = await get_diagram(client, w, gid)
     assert d["truncated"] is True and len(d["nodes"]) <= 3
-    assert drawn_sum(d) + Decimal(d["notDrawnUsd"]) == Decimal(d["totalUsd"])
+    await check_parts(client, w, gid)  # the members past the cap are in notDrawnUsd
     assert "not_drawn" in {c["key"] for c in d["couldntSee"]}
 
 

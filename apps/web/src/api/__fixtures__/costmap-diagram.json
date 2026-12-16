@@ -297,12 +297,19 @@
     }
   ],
   "notDrawnUsd": "0.000000",
-  "notTiedUsd": "-46.400000",
+  "notTiedBreakdown": [
+    {
+      "category": "Credit",
+      "costUsd": "-58.000000"
+    }
+  ],
+  "notTiedUsd": "11.600000",
   "period": {
     "days": 29,
     "start": "2026-11-01",
     "through": "2026-11-29"
   },
+  "roundingUsd": "0.000000",
   "snapshotAt": "2026-12-16T09:00:00Z",
   "snapshotId": "00000000-0000-4000-8000-000000000003",
   "status": "suggested",
