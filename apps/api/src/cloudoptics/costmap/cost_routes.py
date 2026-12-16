@@ -106,14 +106,11 @@ NOT_TIED = text(
     "SELECT detail AS category, sum(cost_usd) AS cost FROM map_cost WHERE snapshot_id = :s "
     "AND bucket = 'no_resource' GROUP BY detail ORDER BY detail"
 )
-NOT_DISCOVERED = (
+NOT_DISCOVERED_TOP = text(
     "SELECT account_id, region, service_code, resource_id, detail, sum(cost_usd) AS cost "
     "FROM map_cost WHERE snapshot_id = :s AND bucket = 'costed_not_discovered' "
-    "GROUP BY account_id, region, service_code, resource_id, detail"
-)
-NOT_DISCOVERED_TOP = text(
-    NOT_DISCOVERED + " ORDER BY cost DESC, account_id, region, service_code, resource_id "
-    "LIMIT :limit"
+    "GROUP BY account_id, region, service_code, resource_id, detail "
+    "ORDER BY cost DESC, account_id, region, service_code, resource_id LIMIT :limit"
 )
 NOT_DISCOVERED_BY_SERVICE = text(
     "SELECT service_code, count(*) AS n, sum(cost) AS cost FROM (SELECT service_code, "
