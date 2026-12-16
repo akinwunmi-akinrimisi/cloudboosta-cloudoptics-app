@@ -747,3 +747,35 @@ async def test_refresh_never_touches_a_stale_or_edited_suggestion(
     name, _, version, _, _ = owner_sql(read, str(gid))[0]
     assert (name, version) == ("renamed", 2)
     assert await refresh(version=2) == 0  # nothing changed: no version bump
+
+
+async def test_cancelled_build_counts_and_recording_never_masks_the_error(
+    client: AsyncClient, login, owner_sql, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Re-review C: a job deadline cancels the build; that is a failed attempt too. And when
+    recording the failure itself fails, the build's own error is what is raised."""
+    import asyncio
+
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    snap = await stored(tenant, connection, "serverless")
+
+    async def cancelled(*_: Any) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(build, "_write_graph", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await build.derive_snapshot(tenant, snap)
+    assert owner_sql(
+        "SELECT build_attempts, build_error FROM map_snapshot WHERE id = %s", str(snap)
+    ) == [(1, "CancelledError")]
+
+    async def broken(*_: Any) -> None:
+        raise ValueError("the build's own error")
+
+    async def unrecordable(*_: Any) -> None:
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(build, "_write_graph", broken)
+    monkeypatch.setattr(build, "_record_failure", unrecordable)
+    with pytest.raises(ValueError, match="own error"):
+        await build.derive_snapshot(tenant, snap)

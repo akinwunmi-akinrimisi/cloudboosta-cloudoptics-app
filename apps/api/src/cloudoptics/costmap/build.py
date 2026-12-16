@@ -19,6 +19,7 @@ Reads the database only: no AWS calls (S1). Every statement is a module constant
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -203,8 +204,15 @@ async def derive_snapshot(tenant_id: uuid.UUID, snapshot_id: uuid.UUID) -> Build
             await _write_graph(session, tenant_id, snapshot_id, snap.coverage)
             if await newest_good_snapshot(session, snap.connection_id) == snapshot_id:
                 await regroup(session, tenant_id, snapshot_id)
-    except Exception as exc:
-        await _record_failure(tenant_id, snapshot_id, type(exc).__name__)
+    except (Exception, asyncio.CancelledError) as exc:  # a job deadline cancels: count it too
+        try:
+            await _record_failure(tenant_id, snapshot_id, type(exc).__name__)
+        except Exception as record_exc:  # never mask the build's own error; ids only (S13)
+            log.warning(
+                "costmap snapshot %s: failed build not recorded (%s)",
+                snapshot_id,
+                type(record_exc).__name__,
+            )
         raise
     log.info("costmap snapshot %s built (%s)", snapshot_id, GRAPH_VERSION)
     return "built"
