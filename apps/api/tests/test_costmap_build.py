@@ -670,3 +670,32 @@ async def test_also_matches_are_stored(client: AsyncClient, login, owner_sql) ->
         str(snap),
     )
     assert plain[0][0] >= 1
+
+
+async def test_sweep_skips_connections_with_the_map_off_or_unusable(
+    client: AsyncClient, login, owner_sql, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review finding 5: only connections the daily discovery would also run."""
+    import cloudoptics.platform.jobs as platform_jobs
+    from cloudoptics.costmap import jobs
+
+    on_tenant, on, _ = await mapped(client, login, owner_sql)
+    on_snap = await stored(on_tenant, on, "serverless")
+    skipped: list[uuid.UUID] = []
+    for change in (
+        "UPDATE cloud_connection SET map_access = 'requested' WHERE id = %s",
+        "UPDATE cloud_connection SET status = 'disconnected' WHERE id = %s",
+    ):
+        tenant, connection, _ = await mapped(client, login, owner_sql)
+        skipped.append(await stored(tenant, connection, "serverless"))
+        owner_sql(change, str(connection))
+    queued: list[str] = []
+
+    async def fake_defer(app: Any, tenant_id: str, connection_id: str, snapshot_id: str) -> None:
+        queued.append(snapshot_id)
+
+    monkeypatch.setattr(build, "defer_build", fake_defer)
+    monkeypatch.setattr(platform_jobs, "get_job_app", lambda: None)
+    await jobs.build_sweep(0)
+    assert str(on_snap) in queued
+    assert not {str(s) for s in skipped} & set(queued)

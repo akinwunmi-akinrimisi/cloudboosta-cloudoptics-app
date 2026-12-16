@@ -36,12 +36,16 @@ MAPPED_CONNECTIONS = text(
 )
 # Each connection's newest good snapshot not built with this GRAPH_VERSION: a build that failed,
 # or one from before a version bump (scheduler_read on map_snapshot, migration 0054). A snapshot
-# that failed MAX_BUILD_ATTEMPTS times for this version is left until the version changes.
+# that failed MAX_BUILD_ATTEMPTS times for this version is left until the version changes. Only
+# connections the daily poll would discover: AWS, usable, map on (MAPPED_CONNECTIONS).
 UNBUILT = text(
-    "SELECT tenant_id, connection_id, id FROM (SELECT DISTINCT ON (connection_id) tenant_id, "
-    "connection_id, id, graph_version, build_attempts, build_attempted_version "
-    "FROM map_snapshot WHERE status IN ('succeeded', 'partial') "
-    "ORDER BY connection_id, started_at DESC, id DESC) newest "
+    "SELECT tenant_id, connection_id, id FROM (SELECT DISTINCT ON (s.connection_id) "
+    "s.tenant_id, s.connection_id, s.id, s.graph_version, s.build_attempts, "
+    "s.build_attempted_version FROM map_snapshot s JOIN cloud_connection c "
+    "ON c.id = s.connection_id AND c.tenant_id = s.tenant_id "
+    "WHERE s.status IN ('succeeded', 'partial') AND c.provider = 'aws' "
+    "AND c.status = ANY(:ok) AND c.map_access = 'on' "
+    "ORDER BY s.connection_id, s.started_at DESC, s.id DESC) newest "
     "WHERE graph_version IS DISTINCT FROM :v "
     "AND NOT (build_attempted_version IS NOT DISTINCT FROM :v AND build_attempts >= :max)"
 )
@@ -148,7 +152,7 @@ async def build_sweep(timestamp: int) -> int:
     """Hourly: queue a build of every newest good snapshot not built with this GRAPH_VERSION."""
     async with get_sessionmaker()() as session, session.begin():
         await scheduler_scope(session)
-        params = {"v": GRAPH_VERSION, "max": builds.MAX_BUILD_ATTEMPTS}
+        params = {"v": GRAPH_VERSION, "max": builds.MAX_BUILD_ATTEMPTS, "ok": list(USABLE)}
         rows = (await session.execute(UNBUILT, params)).all()
     from cloudoptics.platform.jobs import get_job_app
 
