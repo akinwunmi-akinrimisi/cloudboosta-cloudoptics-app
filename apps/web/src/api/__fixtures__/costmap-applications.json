@@ -1,0 +1,139 @@
+[
+  {
+    "build": {
+      "builtAt": "2026-12-16T09:00:00Z",
+      "state": "ready"
+    },
+    "connectionId": "00000000-0000-4000-8000-000000000001",
+    "groups": [
+      {
+        "answered": false,
+        "connectionId": "00000000-0000-4000-8000-000000000001",
+        "current": true,
+        "edited": false,
+        "goneSinceConfirmed": 0,
+        "id": "00000000-0000-4000-8000-000000000002",
+        "memberCount": 2,
+        "mergedInto": null,
+        "name": "EKS cluster analytics",
+        "newSinceConfirmed": 0,
+        "shared": false,
+        "signal": "component",
+        "status": "suggested",
+        "suggestedName": "EKS cluster analytics",
+        "version": 1
+      },
+      {
+        "answered": false,
+        "connectionId": "00000000-0000-4000-8000-000000000001",
+        "current": true,
+        "edited": false,
+        "goneSinceConfirmed": 0,
+        "id": "00000000-0000-4000-8000-000000000003",
+        "memberCount": 5,
+        "mergedInto": null,
+        "name": "admin-alb",
+        "newSinceConfirmed": 0,
+        "shared": false,
+        "signal": "component",
+        "status": "suggested",
+        "suggestedName": "admin-alb",
+        "version": 1
+      },
+      {
+        "answered": true,
+        "connectionId": "00000000-0000-4000-8000-000000000001",
+        "current": true,
+        "edited": false,
+        "goneSinceConfirmed": 0,
+        "id": "00000000-0000-4000-8000-000000000004",
+        "memberCount": 9,
+        "mergedInto": null,
+        "name": "web",
+        "newSinceConfirmed": 0,
+        "shared": false,
+        "signal": "component",
+        "status": "confirmed",
+        "suggestedName": "web",
+        "version": 2
+      },
+      {
+        "answered": false,
+        "connectionId": "00000000-0000-4000-8000-000000000001",
+        "current": true,
+        "edited": false,
+        "goneSinceConfirmed": 0,
+        "id": "00000000-0000-4000-8000-000000000005",
+        "memberCount": 2,
+        "mergedInto": null,
+        "name": "Database cluster reports-cluster",
+        "newSinceConfirmed": 0,
+        "shared": false,
+        "signal": "component",
+        "status": "suggested",
+        "suggestedName": "Database cluster reports-cluster",
+        "version": 1
+      },
+      {
+        "answered": false,
+        "connectionId": "00000000-0000-4000-8000-000000000001",
+        "current": false,
+        "edited": false,
+        "goneSinceConfirmed": 0,
+        "id": "00000000-0000-4000-8000-000000000006",
+        "memberCount": 0,
+        "mergedInto": null,
+        "name": "batch",
+        "newSinceConfirmed": 0,
+        "shared": false,
+        "signal": "component",
+        "status": "rejected",
+        "suggestedName": "batch",
+        "version": 2
+      },
+      {
+        "answered": false,
+        "connectionId": "00000000-0000-4000-8000-000000000001",
+        "current": true,
+        "edited": false,
+        "goneSinceConfirmed": 0,
+        "id": "00000000-0000-4000-8000-000000000007",
+        "memberCount": 3,
+        "mergedInto": null,
+        "name": "shop-dev",
+        "newSinceConfirmed": 0,
+        "shared": false,
+        "signal": "component",
+        "status": "suggested",
+        "suggestedName": "shop-dev",
+        "version": 1
+      },
+      {
+        "answered": false,
+        "connectionId": "00000000-0000-4000-8000-000000000001",
+        "current": true,
+        "edited": false,
+        "goneSinceConfirmed": 0,
+        "id": "00000000-0000-4000-8000-000000000008",
+        "memberCount": 6,
+        "mergedInto": null,
+        "name": "Shared \u2013 vpc-0c0m000000000001",
+        "newSinceConfirmed": 0,
+        "shared": true,
+        "signal": "shared",
+        "status": "confirmed",
+        "suggestedName": "Shared \u2013 vpc-0c0m000000000001",
+        "version": 1
+      }
+    ],
+    "groupsTruncated": false,
+    "notInApplication": [
+      {
+        "accountId": "111122223333",
+        "count": 7,
+        "region": "us-east-1"
+      }
+    ],
+    "snapshotId": "00000000-0000-4000-8000-000000000009"
+  }
+]

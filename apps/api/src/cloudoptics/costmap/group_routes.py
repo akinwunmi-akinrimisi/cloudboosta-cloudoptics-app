@@ -1,0 +1,972 @@
+"""Application groups: list, review, confirm, edit, reject, restore, merge, create, settings.
+
+ADR-023 sections 4 and 9 (cost map stage 2 Task 7). Every route goes through ``require_role``
+(S20: reads for viewers and up, decisions for members and admins, settings for admins; a
+connect-invite session never gets here). A group is found only in the path's workspace and in
+an AWS connection of it with the map on (or lost): anything else is a 404 (S18), with row-level
+security as the second layer.
+
+Writes:
+
+- take the snapshot row lock first (``build.LOCK_SNAPSHOT``), then the group rows, so a build
+  never interleaves with a decision (S21);
+- compare the client's ``version`` with the stored one (409 ``CHANGED`` when it moved);
+- bump ``version``, store the decision and run ``build.regroup`` in the same transaction, so
+  the answer is the new state;
+- write ``baseline`` (the member node ids at decision time): confirm, edit and acknowledge
+  after the regroup; reject before it, since a rejected group holds nothing afterwards;
+- audit after the regroup (the audit chain takes an advisory lock), with ids, names and
+  counts only.
+
+Request bodies forbid unknown fields (S19): status, flags, signal and version are never set by
+a client. Responses carry node ids, kinds, names and short ids, never ARNs or attributes.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Sequence
+from datetime import datetime
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, HTTPException, Request, status
+from pydantic import (
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+from pydantic.alias_generators import to_camel
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from cloudoptics.audit import log as audit
+from cloudoptics.costmap import build
+from cloudoptics.costmap.graph import GRAPH_VERSION
+from cloudoptics.costmap.grouping import DEFAULT_SETTINGS
+from cloudoptics.costmap.model import INFRA_KINDS, MEMBER_KINDS
+from cloudoptics.costmap.routes import FIXED_LINES, CouldntSee
+from cloudoptics.costmap.rules import MAX_NODES, GroupRules, NodeId, TagKeyText, merge
+from cloudoptics.identity.deps import AdminAccess, MemberAccess, Session, TenantAccess, ViewerAccess
+from cloudoptics.platform.api import ApiModel, user_actor
+from cloudoptics.platform.ids import uuid7
+
+router = APIRouter(prefix="/v1/tenants/{tenant_id}", tags=["map"])
+
+MAX_MEMBERS = 2000  # S23
+MAX_GROUPS = 1000  # per connection
+MAX_EDGES = 5000
+MAX_ADDABLE = 500
+MAX_MERGE = 5
+#: Kinds a person may add to a group, and that count as "not in an application" when unclaimed.
+ADDABLE_KINDS = sorted(MEMBER_KINDS | INFRA_KINDS)
+
+CHANGED = "This group changed. Reload to see the latest."
+PENDING = "We are still grouping your resources. Try again in a minute."
+SHARED_FIXED = "Shared groups are kept by Cloudoptics, so they cannot be changed."
+NOT_SUGGESTED = "Only a suggested group can be confirmed or rejected."
+NOT_CONFIRMED = "Only a confirmed application has changes to mark as seen."
+RESTORE_FIRST = "This group was rejected. Restore it first."
+NOTHING_TO_RESTORE = "This group is already a suggestion."
+NOT_IN_MAP = "Some of these resources are not in the latest map. Reload and choose again."
+MERGE_STATUS = "Only suggested and confirmed groups can be merged."
+MERGE_SELF = "Choose other groups to merge with this one."
+MERGE_TOO_WIDE = "These groups have too many rules to merge. Merge fewer at a time."
+SUBNETS_UNKNOWN = CouldntSee(
+    item="Subnet types",
+    detail="Couldn't check, because we could not read your route tables.",
+)
+# The section 11 lines that apply to one application (SNS subscribers do not).
+GROUP_LINES = tuple(
+    CouldntSee(item=item, detail=detail) for item, detail in FIXED_LINES if "SNS" not in item
+)
+
+MAPPED = text(
+    "SELECT id FROM cloud_connection WHERE tenant_id = :t AND provider = 'aws' "
+    "AND status <> 'disconnected' AND map_access IN ('on', 'lost') ORDER BY created_at, id"
+)
+# The newest good snapshot of each connection (what the build works on) ...
+NEWEST = text(
+    "SELECT DISTINCT ON (connection_id) connection_id, id, graph_version, built_at, build_error "
+    "FROM map_snapshot WHERE tenant_id = :t AND connection_id = ANY(:c) "
+    "AND status IN ('succeeded', 'partial') ORDER BY connection_id, started_at DESC, id DESC"
+)
+# ... and the newest good one that has been built (what the screens read until it is).
+NEWEST_BUILT = text(
+    "SELECT DISTINCT ON (connection_id) connection_id, id FROM map_snapshot "
+    "WHERE tenant_id = :t AND connection_id = ANY(:c) AND status IN ('succeeded', 'partial') "
+    "AND graph_version IS NOT NULL ORDER BY connection_id, started_at DESC, id DESC"
+)
+# The same columns in both (semgrep: no f-strings in text()).
+LIST_GROUPS = text(
+    "SELECT g.id, g.connection_id, g.name, g.suggested_name, g.signal, g.status, g.shared, "
+    "g.edited, g.rules, g.confirmed_at, g.confirmed_without_edit, g.merged_into, g.baseline, "
+    "g.last_seen_snapshot_id, g.version, a.live, a.downtime, a.sensitivity, a.busiest, "
+    "a.busiest_tz, a.answered_at, a.group_id IS NOT NULL AS has_answers "
+    "FROM map_group g LEFT JOIN map_group_answer a ON a.group_id = g.id "
+    "WHERE g.tenant_id = :t AND g.connection_id = ANY(:c) ORDER BY g.connection_id, g.id"
+)
+ONE_GROUP = text(
+    "SELECT g.id, g.connection_id, g.name, g.suggested_name, g.signal, g.status, g.shared, "
+    "g.edited, g.rules, g.confirmed_at, g.confirmed_without_edit, g.merged_into, g.baseline, "
+    "g.last_seen_snapshot_id, g.version, a.live, a.downtime, a.sensitivity, a.busiest, "
+    "a.busiest_tz, a.answered_at, a.group_id IS NOT NULL AS has_answers "
+    "FROM map_group g JOIN cloud_connection c "
+    "ON c.tenant_id = g.tenant_id AND c.id = g.connection_id "
+    "LEFT JOIN map_group_answer a ON a.group_id = g.id "
+    "WHERE g.tenant_id = :t AND g.id = :g AND c.provider = 'aws' AND c.status <> 'disconnected' "
+    "AND c.map_access IN ('on', 'lost')"
+)
+LOCK_GROUP = text("SELECT id FROM map_group WHERE id = :g AND tenant_id = :t FOR UPDATE")
+MEMBER_IDS = text(
+    "SELECT snapshot_id, group_id, node_id FROM map_membership WHERE tenant_id = :t "
+    "AND snapshot_id = ANY(:s) AND role = 'member'"
+)
+GROUP_MEMBER_IDS = text(
+    "SELECT node_id FROM map_membership WHERE snapshot_id = :s AND group_id = :g "
+    "AND role = 'member' ORDER BY node_id"
+)
+LEFTOVERS = text(
+    "SELECT n.snapshot_id, n.account_id, n.region, count(*) AS n FROM map_node n "
+    "WHERE n.tenant_id = :t AND n.snapshot_id = ANY(:s) AND n.kind = ANY(:k) AND NOT EXISTS ("
+    "SELECT 1 FROM map_membership m WHERE m.snapshot_id = n.snapshot_id "
+    "AND m.node_id = n.node_id AND m.role = 'member') "
+    "GROUP BY n.snapshot_id, n.account_id, n.region ORDER BY n.account_id, n.region"
+)
+ADDABLE = text(
+    "SELECT n.node_id, n.kind, n.name, n.native_id, n.region FROM map_node n "
+    "WHERE n.snapshot_id = :s AND n.kind = ANY(:k) AND NOT EXISTS ("
+    "SELECT 1 FROM map_membership m WHERE m.snapshot_id = n.snapshot_id "
+    "AND m.node_id = n.node_id AND m.role = 'member') ORDER BY n.kind, n.node_id LIMIT :limit"
+)
+MEMBERS = text(
+    "SELECT m.node_id, m.role, m.reason, m.also_matches, m.confidence, n.kind, n.name, "
+    "n.native_id, n.region, n.az, s.subnet_type, s.node_id IS NOT NULL AS in_subnet "
+    "FROM map_membership m JOIN map_node n ON n.snapshot_id = m.snapshot_id "
+    "AND n.node_id = m.node_id LEFT JOIN map_node s ON s.snapshot_id = n.snapshot_id "
+    "AND s.kind = 'subnet' AND s.native_id = n.subnet_id AND s.account_id = n.account_id "
+    "AND s.region IS NOT DISTINCT FROM n.region "
+    "WHERE m.snapshot_id = :s AND m.group_id = :g "
+    "ORDER BY (m.role <> 'member'), n.kind, m.node_id LIMIT :limit"
+)
+EDGES = text(
+    "SELECT src, dst, kind, provenance, confidence, evidence FROM map_edge "
+    "WHERE snapshot_id = :s AND src = ANY(:ids) AND dst = ANY(:ids) "
+    "ORDER BY src, dst, kind LIMIT :limit"
+)
+GROUP_NAMES = text("SELECT id, name FROM map_group WHERE tenant_id = :t AND id = ANY(:ids)")
+TAG_GROUPS = text(
+    "SELECT id, name, rules FROM map_group WHERE tenant_id = :t AND connection_id = :c "
+    "AND signal = 'tag' AND status <> 'rejected' AND id <> :g ORDER BY name, id"
+)
+SEED_NODE = text(
+    "SELECT kind, name, native_id FROM map_node WHERE snapshot_id = :s AND node_id = :n"
+)
+APP_NODE = text(
+    "SELECT name FROM map_node WHERE snapshot_id = :s AND kind = 'aws_application' "
+    "AND arn = :arn ORDER BY node_id LIMIT 1"
+)
+NODES_IN = text(
+    "SELECT node_id FROM map_node WHERE snapshot_id = :s AND node_id = ANY(:ids) AND kind = ANY(:k)"
+)
+CONNECTION = text(
+    "SELECT id FROM cloud_connection WHERE tenant_id = :t AND id = :c AND provider = 'aws' "
+    "AND status <> 'disconnected' AND map_access IN ('on', 'lost')"
+)
+CONFIRM = text(
+    "UPDATE map_group SET status = 'confirmed', confirmed_by = :u, confirmed_at = now(), "
+    "confirmed_without_edit = CASE WHEN signal IN ('manual', 'shared') THEN NULL "
+    "ELSE NOT edited END, version = version + 1, updated_at = now() WHERE id = :g"
+)
+REJECT = text(
+    "UPDATE map_group SET status = 'rejected', rejected_by = :u, rejected_at = now(), "
+    "merged_into = :into, baseline = CAST(:baseline AS text[]), confirmed_by = NULL, "
+    "confirmed_at = NULL, confirmed_without_edit = NULL, version = version + 1, "
+    "updated_at = now() WHERE id = :g"
+)
+RESTORE = text(
+    "UPDATE map_group SET status = 'suggested', rejected_by = NULL, rejected_at = NULL, "
+    "merged_into = NULL, confirmed_by = NULL, confirmed_at = NULL, "
+    "confirmed_without_edit = NULL, version = version + 1, updated_at = now() WHERE id = :g"
+)
+EDIT = text(
+    "UPDATE map_group SET name = :name, rules = CAST(:rules AS jsonb), "
+    "edited = edited OR :changed, version = version + 1, updated_at = now() WHERE id = :g"
+)
+SET_BASELINE = text("UPDATE map_group SET baseline = CAST(:baseline AS text[]) WHERE id = :g")
+CREATE = text(
+    "INSERT INTO map_group (id, tenant_id, connection_id, seed_key, name, signal, rules, status, "
+    "edited, confirmed_by, confirmed_at, baseline) VALUES (:id, :t, :c, :seed, :name, 'manual', "
+    "CAST(:rules AS jsonb), 'confirmed', true, :u, now(), CAST(:baseline AS text[]))"
+)
+SELECT_SETTINGS = text("SELECT app_tag_keys, env_tag_keys FROM map_setting WHERE tenant_id = :t")
+UPSERT_SETTINGS = text(
+    "INSERT INTO map_setting (tenant_id, app_tag_keys, env_tag_keys, updated_by, updated_at) "
+    "VALUES (:t, CAST(:a AS text[]), CAST(:e AS text[]), :u, now()) ON CONFLICT (tenant_id) "
+    "DO UPDATE SET app_tag_keys = EXCLUDED.app_tag_keys, env_tag_keys = EXCLUDED.env_tag_keys, "
+    "updated_by = EXCLUDED.updated_by, updated_at = now()"
+)
+
+Status = Literal["suggested", "confirmed", "rejected"]
+Signal = Literal["awsApplication", "stack", "tag", "component", "manual", "shared"]
+GroupName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+
+
+# --- bodies (S19: unknown fields are refused) ---------------------------------------------
+
+
+class _Body(ApiModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
+
+
+class VersionBody(_Body):
+    version: int
+
+
+class GroupEdit(_Body):
+    """``include``: node ids to add (taken off the exclude list); ``exclude``: node ids to take
+    out (taken off the include list). ``acknowledge`` marks "new since you confirmed" as seen."""
+
+    version: int
+    name: GroupName | None = None
+    include: list[NodeId] | None = Field(None, max_length=MAX_NODES)
+    exclude: list[NodeId] | None = Field(None, max_length=MAX_NODES)
+    acknowledge: bool = False
+
+    @model_validator(mode="after")
+    def _something(self) -> GroupEdit:
+        if self.name is None and not self.include and not self.exclude and not self.acknowledge:
+            raise ValueError("Nothing to change")
+        return self
+
+
+class MergeRef(_Body):
+    id: uuid.UUID
+    version: int
+
+
+class MergeBody(_Body):
+    version: int
+    others: list[MergeRef] = Field(min_length=1, max_length=MAX_MERGE)
+
+
+class CreateBody(_Body):
+    connection_id: uuid.UUID
+    name: GroupName
+    node_ids: list[NodeId] = Field(min_length=1, max_length=MAX_NODES)
+
+
+class MapSettings(_Body):
+    app_tag_keys: list[TagKeyText] = Field(min_length=1, max_length=10)
+    env_tag_keys: list[TagKeyText] = Field(max_length=10)
+
+    @field_validator("app_tag_keys", "env_tag_keys")
+    @classmethod
+    def _unique(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("Each tag key once")
+        return value
+
+
+# --- answers ------------------------------------------------------------------------------
+
+
+class Answers(ApiModel):
+    live: Literal["live", "pre_launch", "internal", "not_used"] | None
+    downtime: Literal["minutes", "hours", "day", "longer"] | None
+    sensitivity: Literal["public", "internal", "personal", "payment_or_health"] | None
+    busiest: Literal["business_hours", "evenings", "around_the_clock", "unknown"] | None
+    busiest_tz: str | None
+    complete: bool
+    answered_at: datetime | None
+
+
+def answers_of(row: Any) -> Answers | None:
+    if not row.has_answers:
+        return None
+    given = (row.live, row.downtime, row.sensitivity, row.busiest)
+    return Answers(
+        live=row.live,
+        downtime=row.downtime,
+        sensitivity=row.sensitivity,
+        busiest=row.busiest,
+        busiest_tz=row.busiest_tz,
+        complete=all(v is not None for v in given),
+        answered_at=row.answered_at,
+    )
+
+
+# --- responses ----------------------------------------------------------------------------
+
+
+class BuildState(ApiModel):
+    """ready: built with the current rules. pending: grouping now. stale: built with older rules,
+    or the last build failed (the hourly re-check retries). none: no discovery has finished."""
+
+    state: Literal["ready", "pending", "stale", "none"]
+    built_at: datetime | None
+
+
+class GroupSummary(ApiModel):
+    id: uuid.UUID
+    connection_id: uuid.UUID
+    name: str
+    suggested_name: str | None
+    signal: Signal
+    status: Status
+    shared: bool
+    edited: bool
+    member_count: int
+    new_since_confirmed: int
+    gone_since_confirmed: int
+    answered: bool
+    version: int
+    current: bool
+    merged_into: uuid.UUID | None
+
+
+class Leftover(ApiModel):
+    account_id: str
+    region: str | None
+    count: int
+
+
+class ConnectionGroups(ApiModel):
+    connection_id: uuid.UUID
+    snapshot_id: uuid.UUID | None
+    build: BuildState
+    groups: list[GroupSummary]
+    groups_truncated: bool
+    not_in_application: list[Leftover]
+
+
+class GroupRef(ApiModel):
+    id: uuid.UUID
+    name: str
+
+
+class Member(ApiModel):
+    node_id: str
+    kind: str
+    name: str | None
+    short_id: str
+    region: str | None
+    az: str | None
+    # unknown: in a subnet whose route tables we could not read ("couldn't check").
+    subnet_type: Literal["public", "private", "isolated", "unknown"] | None
+    role: Literal["member", "shared_use"]
+    reason: str
+    # A shared use found by inference: medium, or low (only a security group admitting itself:
+    # shown as "possible", and left out of any cost split). None for configuration.
+    confidence: Literal["high", "medium", "low"] | None
+    new_since_confirmed: bool
+    also_matches: list[GroupRef]
+
+
+class MapEdgeOut(ApiModel):
+    src: str
+    dst: str
+    kind: str
+    provenance: Literal["config", "derived", "inferred", "customer", "bill"]
+    confidence: Literal["high", "medium", "low"] | None
+    evidence: str
+
+
+class Linked(ApiModel):
+    id: uuid.UUID
+    name: str
+    env: str | None
+
+
+class Addable(ApiModel):
+    node_id: str
+    kind: str
+    name: str | None
+    short_id: str
+    region: str | None
+
+
+class GroupDetail(GroupSummary):
+    source: str | None  # what the suggestion came from: a stack, a tag, an application, a seed
+    confirmed_at: datetime | None
+    confirmed_without_edit: bool | None
+    include: list[str]
+    exclude: list[str]
+    members: list[Member]
+    truncated: bool
+    edges: list[MapEdgeOut]
+    linked: list[Linked]
+    answers: Answers | None
+    couldnt_see: list[CouldntSee]
+    addable: list[Addable]
+    addable_truncated: bool
+
+
+# --- helpers ------------------------------------------------------------------------------
+
+
+def short_id(native_id: str) -> str:
+    """The last part of an id or ARN: never the ARN itself (no account id)."""
+    return native_id.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+
+
+def _rules(row: Any) -> GroupRules | None:
+    try:
+        return GroupRules.model_validate(row.rules)
+    except ValidationError:
+        return None
+
+
+def _build_state(newest: Any) -> BuildState:
+    if newest is None:
+        return BuildState(state="none", built_at=None)
+    if newest.graph_version == GRAPH_VERSION:
+        return BuildState(state="ready", built_at=newest.built_at)
+    if newest.graph_version is None and newest.build_error is None:
+        return BuildState(state="pending", built_at=None)
+    return BuildState(state="stale", built_at=newest.built_at)
+
+
+def _visible(row: Any, members: set[str], include_rejected: bool) -> bool:
+    if row.status == "rejected":
+        return include_rejected
+    # A suggestion the newest map no longer produces is hidden unless the customer edited it.
+    return not (row.status == "suggested" and not row.edited and not members)
+
+
+def _summary(row: Any, snapshot_id: uuid.UUID | None, members: set[str]) -> dict[str, Any]:
+    confirmed = row.status == "confirmed" and not row.shared
+    baseline = set(row.baseline or ())
+    answers = answers_of(row)
+    return {
+        "id": row.id,
+        "connection_id": row.connection_id,
+        "name": row.name,
+        "suggested_name": row.suggested_name,
+        "signal": row.signal,
+        "status": row.status,
+        "shared": row.shared,
+        "edited": row.edited,
+        "member_count": len(members),
+        "new_since_confirmed": len(members - baseline) if confirmed else 0,
+        "gone_since_confirmed": len(baseline - members) if confirmed else 0,
+        "answered": answers is not None and answers.complete,
+        "version": row.version,
+        # In the newest map: it holds resources there. (``last_seen_snapshot_id`` alone is not
+        # enough: a regroup of the same snapshot can leave a group with nothing.)
+        "current": bool(members),
+        "merged_into": row.merged_into,
+    }
+
+
+async def _base_snapshot(
+    session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID
+) -> uuid.UUID | None:
+    found = (await session.execute(NEWEST_BUILT, {"t": tenant_id, "c": [connection_id]})).first()
+    return found.id if found is not None else None
+
+
+async def _group(session: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UUID) -> Any:
+    row = (await session.execute(ONE_GROUP, {"t": tenant_id, "g": group_id})).first()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found")
+    return row
+
+
+def _conflict(detail: str) -> HTTPException:
+    return HTTPException(status.HTTP_409_CONFLICT, detail)
+
+
+async def _source(session: AsyncSession, row: Any, snapshot_id: uuid.UUID | None) -> str | None:
+    rules = _rules(row)
+    if rules is None:
+        return None
+    m = rules.match
+    if m.stack is not None:
+        return m.stack.root_stack_name
+    if m.tag is not None:
+        env = f", {m.tag.env_key}={m.tag.env}" if m.tag.env_key else ""
+        return f"{m.tag.app_key}={m.tag.app}{env}"
+    if m.aws_application:
+        if snapshot_id is not None:
+            name = (
+                await session.execute(APP_NODE, {"s": snapshot_id, "arn": m.aws_application})
+            ).scalar()
+            if name:
+                return str(name)
+        return short_id(m.aws_application)
+    if m.component_seed and snapshot_id is not None:
+        seed = (await session.execute(SEED_NODE, {"s": snapshot_id, "n": m.component_seed})).first()
+        if seed is not None:
+            return str(seed.name or short_id(seed.native_id))
+    return None
+
+
+async def _linked(session: AsyncSession, tenant_id: uuid.UUID, row: Any) -> list[Linked]:
+    rules = _rules(row)
+    if row.signal != "tag" or rules is None or rules.match.tag is None:
+        return []
+    mine = rules.match.tag
+    found = []
+    params = {"t": tenant_id, "c": row.connection_id, "g": row.id}
+    for other in (await session.execute(TAG_GROUPS, params)).all():
+        theirs = _rules(other)
+        tag = theirs.match.tag if theirs is not None else None
+        same_app = tag is not None and (tag.app_key, tag.app) == (mine.app_key, mine.app)
+        if same_app and tag is not None and (tag.env_key, tag.env) != (mine.env_key, mine.env):
+            found.append(Linked(id=other.id, name=other.name, env=tag.env))
+    return found
+
+
+async def _detail(session: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UUID) -> GroupDetail:
+    row = await _group(session, tenant_id, group_id)
+    snapshot_id = await _base_snapshot(session, tenant_id, row.connection_id)
+    members: list[Any] = []
+    held: set[str] = set()
+    if snapshot_id is not None:
+        params = {"s": snapshot_id, "g": row.id, "limit": MAX_MEMBERS + 1}
+        members = list((await session.execute(MEMBERS, params)).all())
+        held = {
+            r.node_id
+            for r in (
+                await session.execute(GROUP_MEMBER_IDS, {"s": snapshot_id, "g": row.id})
+            ).all()
+        }
+    truncated = len(members) > MAX_MEMBERS
+    members = members[:MAX_MEMBERS]
+    other_ids = sorted({g for m in members for g in (m.also_matches or ())}, key=str)
+    names: dict[uuid.UUID, str] = {}
+    if other_ids:
+        found = await session.execute(GROUP_NAMES, {"t": tenant_id, "ids": other_ids})
+        names = {r.id: r.name for r in found.all()}
+    confirmed = row.status == "confirmed" and not row.shared
+    baseline = set(row.baseline or ())
+    out_members = [
+        Member(
+            node_id=m.node_id,
+            kind=m.kind,
+            name=m.name,
+            short_id=short_id(m.native_id),
+            region=m.region,
+            az=m.az,
+            subnet_type=(m.subnet_type or "unknown") if m.in_subnet else None,
+            role=m.role,
+            reason=m.reason,
+            confidence=m.confidence,
+            new_since_confirmed=confirmed and m.role == "member" and m.node_id not in baseline,
+            also_matches=[
+                GroupRef(id=g, name=names[g]) for g in (m.also_matches or ()) if g in names
+            ],
+        )
+        for m in members
+    ]
+    edges: list[MapEdgeOut] = []
+    addable: list[Addable] = []
+    if snapshot_id is not None:
+        ids = [m.node_id for m in out_members]
+        if ids:
+            params = {"s": snapshot_id, "ids": ids, "limit": MAX_EDGES}
+            edges = [MapEdgeOut.model_validate(e) for e in (await session.execute(EDGES, params))]
+        if not row.shared:
+            params = {"s": snapshot_id, "k": ADDABLE_KINDS, "limit": MAX_ADDABLE + 1}
+            addable = [
+                Addable(
+                    node_id=n.node_id,
+                    kind=n.kind,
+                    name=n.name,
+                    short_id=short_id(n.native_id),
+                    region=n.region,
+                )
+                for n in (await session.execute(ADDABLE, params)).all()
+            ]
+    lines = list(GROUP_LINES)
+    if any(m.subnet_type == "unknown" for m in out_members):
+        lines.insert(0, SUBNETS_UNKNOWN)
+    rules = _rules(row)
+    return GroupDetail(
+        **_summary(row, snapshot_id, held),
+        source=await _source(session, row, snapshot_id),
+        confirmed_at=row.confirmed_at,
+        confirmed_without_edit=row.confirmed_without_edit,
+        include=list(rules.include) if rules else [],
+        exclude=list(rules.exclude) if rules else [],
+        members=out_members,
+        truncated=truncated,
+        edges=edges,
+        linked=await _linked(session, tenant_id, row),
+        answers=answers_of(row),
+        couldnt_see=lines,
+        addable=addable[:MAX_ADDABLE],
+        addable_truncated=len(addable) > MAX_ADDABLE,
+    )
+
+
+async def _lock(session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> uuid.UUID:
+    """Lock the connection's newest good snapshot (S21) and return it; 409 while it is not built
+    (a regroup needs its edges)."""
+    newest = (await session.execute(NEWEST, {"t": tenant_id, "c": [connection_id]})).first()
+    if newest is None or newest.graph_version is None:
+        raise _conflict(PENDING)
+    await session.execute(build.LOCK_SNAPSHOT, {"s": newest.id})
+    return uuid.UUID(str(newest.id))
+
+
+async def _locked_group(
+    session: AsyncSession, access: TenantAccess, group_id: uuid.UUID, version: int
+) -> tuple[Any, uuid.UUID]:
+    """The group, read again under the snapshot lock and its own row lock, at ``version``."""
+    row = await _group(session, access.tenant_id, group_id)
+    snapshot_id = await _lock(session, access.tenant_id, row.connection_id)
+    await session.execute(LOCK_GROUP, {"g": group_id, "t": access.tenant_id})
+    row = await _group(session, access.tenant_id, group_id)
+    if row.version != version:
+        raise _conflict(CHANGED)
+    if row.shared:
+        raise _conflict(SHARED_FIXED)
+    return row, snapshot_id
+
+
+async def _member_ids(session: AsyncSession, snapshot_id: uuid.UUID, group_id: Any) -> list[str]:
+    params = {"s": snapshot_id, "g": group_id}
+    return [r.node_id for r in (await session.execute(GROUP_MEMBER_IDS, params)).all()]
+
+
+async def _check_nodes(session: AsyncSession, snapshot_id: uuid.UUID, ids: Sequence[str]) -> None:
+    wanted = sorted(set(ids))
+    if not wanted:
+        return
+    params = {"s": snapshot_id, "ids": wanted, "k": ADDABLE_KINDS}
+    found = {r.node_id for r in (await session.execute(NODES_IN, params)).all()}
+    if found != set(wanted):
+        raise _conflict(NOT_IN_MAP)
+
+
+async def _audit(
+    session: AsyncSession,
+    request: Request,
+    access: TenantAccess,
+    action: str,
+    group_id: Any,
+    before: dict[str, Any] | None = None,
+    after: dict[str, Any] | None = None,
+) -> None:
+    await audit.record(
+        session,
+        tenant_id=access.tenant_id,
+        actor=user_actor(request, access.user.id),
+        action=action,
+        target_type="map_group",
+        target_id=str(group_id),
+        before=before,
+        after=after,
+    )
+
+
+# --- routes -------------------------------------------------------------------------------
+
+
+@router.get("/map/applications", response_model=list[ConnectionGroups])
+async def list_applications(
+    access: ViewerAccess, session: Session, include: Literal["rejected"] | None = None
+) -> list[ConnectionGroups]:
+    """Per AWS connection with the map on (or lost): its groups, what is not in an application,
+    and how far grouping is."""
+    t = access.tenant_id
+    connections = [r.id for r in (await session.execute(MAPPED, {"t": t})).all()]
+    newest = {
+        r.connection_id: r for r in (await session.execute(NEWEST, {"t": t, "c": connections}))
+    }
+    base = {
+        r.connection_id: r.id
+        for r in (await session.execute(NEWEST_BUILT, {"t": t, "c": connections})).all()
+    }
+    snapshots = list(base.values())
+    held: dict[tuple[uuid.UUID, uuid.UUID], set[str]] = {}
+    for r in (await session.execute(MEMBER_IDS, {"t": t, "s": snapshots})).all():
+        held.setdefault((r.snapshot_id, r.group_id), set()).add(r.node_id)
+    left: dict[uuid.UUID, list[Leftover]] = {}
+    params = {"t": t, "s": snapshots, "k": ADDABLE_KINDS}
+    for r in (await session.execute(LEFTOVERS, params)).all():
+        left.setdefault(r.snapshot_id, []).append(
+            Leftover(account_id=str(r.account_id).strip(), region=r.region, count=r.n)
+        )
+    by_connection: dict[uuid.UUID, list[GroupSummary]] = {c: [] for c in connections}
+    for row in (await session.execute(LIST_GROUPS, {"t": t, "c": connections})).all():
+        snap = base.get(row.connection_id)
+        members = held.get((snap, row.id), set()) if snap is not None else set()
+        if snap is None or not _visible(row, members, include == "rejected"):
+            continue
+        by_connection[row.connection_id].append(
+            GroupSummary.model_validate(_summary(row, snap, members))
+        )
+    out = []
+    for c in connections:
+        snap = base.get(c)
+        groups = by_connection[c]
+        out.append(
+            ConnectionGroups(
+                connection_id=c,
+                snapshot_id=snap,
+                build=_build_state(newest.get(c)),
+                groups=groups[:MAX_GROUPS],
+                groups_truncated=len(groups) > MAX_GROUPS,
+                not_in_application=left.get(snap, []) if snap is not None else [],
+            )
+        )
+    return out
+
+
+@router.get("/map/applications/{group_id}", response_model=GroupDetail)
+async def application(group_id: uuid.UUID, access: ViewerAccess, session: Session) -> GroupDetail:
+    return await _detail(session, access.tenant_id, group_id)
+
+
+@router.post("/map/applications", response_model=GroupDetail, status_code=status.HTTP_201_CREATED)
+async def create_application(
+    body: CreateBody, request: Request, access: MemberAccess, session: Session
+) -> GroupDetail:
+    """A group the customer makes by hand: confirmed at once, never "without edit"."""
+    t = access.tenant_id
+    found = (await session.execute(CONNECTION, {"t": t, "c": body.connection_id})).first()
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Connection not found")
+    snapshot_id = await _lock(session, t, body.connection_id)
+    await _check_nodes(session, snapshot_id, body.node_ids)
+    gid = uuid7()
+    rules = GroupRules.model_validate({"match": {}, "include": sorted(set(body.node_ids))})
+    await session.execute(
+        CREATE,
+        {
+            "id": gid,
+            "t": t,
+            "c": body.connection_id,
+            "seed": f"manual:{gid}",
+            "name": body.name,
+            "rules": json.dumps(rules.dump(), sort_keys=True),
+            "u": access.user.id,
+            "baseline": [],
+        },
+    )
+    await build.regroup(session, t, snapshot_id)
+    held = await _member_ids(session, snapshot_id, gid)
+    await session.execute(SET_BASELINE, {"g": gid, "baseline": held})
+    await _audit(
+        session, request, access, "map.group_created", gid,
+        after={"name": body.name, "connectionId": str(body.connection_id), "members": len(held)},
+    )  # fmt: skip
+    return await _detail(session, t, gid)
+
+
+@router.patch("/map/applications/{group_id}", response_model=GroupDetail)
+async def edit_application(
+    group_id: uuid.UUID, body: GroupEdit, request: Request, access: MemberAccess, session: Session
+) -> GroupDetail:
+    """Rename, add or take out resources, or mark "new since you confirmed" as seen. While the
+    group is a suggestion, any change marks it edited; marking as seen is never an edit."""
+    row, snapshot_id = await _locked_group(session, access, group_id, body.version)
+    if row.status == "rejected":
+        raise _conflict(RESTORE_FIRST)
+    if body.acknowledge and row.status != "confirmed":
+        raise _conflict(NOT_CONFIRMED)
+    rules = _rules(row) or GroupRules.model_validate({"match": {}})
+    include, exclude = set(rules.include), set(rules.exclude)
+    added, removed = set(body.include or ()), set(body.exclude or ())
+    await _check_nodes(session, snapshot_id, sorted(added | removed))
+    include = (include | added) - removed
+    exclude = (exclude | removed) - added
+    new_rules = rules.model_copy(update={"include": sorted(include), "exclude": sorted(exclude)})
+    name = body.name if body.name is not None else row.name
+    changed = name != row.name or new_rules != rules
+    await session.execute(
+        EDIT,
+        {
+            "g": row.id,
+            "name": name,
+            "rules": json.dumps(new_rules.dump(), sort_keys=True),
+            "changed": changed,
+        },
+    )
+    await build.regroup(session, access.tenant_id, snapshot_id)
+    held = await _member_ids(session, snapshot_id, row.id)
+    if row.status == "confirmed" and not body.acknowledge:
+        # What the customer has seen: the old baseline with their own changes. Other resources
+        # new since they confirmed stay "new" until they mark them as seen.
+        baseline = sorted((set(row.baseline or ()) | (added & set(held))) - removed)
+    else:
+        baseline = held
+    await session.execute(SET_BASELINE, {"g": row.id, "baseline": baseline})
+    after: dict[str, Any] = {"members": len(held)}
+    if name != row.name:
+        after["name"] = name
+    if added or removed:
+        after |= {"included": len(added), "excluded": len(removed)}
+    if body.acknowledge:
+        after["acknowledged"] = True
+    await _audit(
+        session, request, access, "map.group_edited", row.id,
+        before={"name": row.name, "status": row.status}, after=after,
+    )  # fmt: skip
+    return await _detail(session, access.tenant_id, row.id)
+
+
+@router.post("/map/applications/{group_id}/confirm", response_model=GroupDetail)
+async def confirm_application(
+    group_id: uuid.UUID, body: VersionBody, request: Request, access: MemberAccess, session: Session
+) -> GroupDetail:
+    row, snapshot_id = await _locked_group(session, access, group_id, body.version)
+    if row.status != "suggested":
+        raise _conflict(NOT_SUGGESTED)
+    await session.execute(CONFIRM, {"g": row.id, "u": access.user.id})
+    await build.regroup(session, access.tenant_id, snapshot_id)
+    held = await _member_ids(session, snapshot_id, row.id)
+    await session.execute(SET_BASELINE, {"g": row.id, "baseline": held})
+    await _audit(
+        session, request, access, "map.group_confirmed", row.id,
+        after={"name": row.name, "signal": row.signal, "edited": row.edited, "members": len(held)},
+    )  # fmt: skip
+    return await _detail(session, access.tenant_id, row.id)
+
+
+@router.post("/map/applications/{group_id}/reject", response_model=GroupDetail)
+async def reject_application(
+    group_id: uuid.UUID, body: VersionBody, request: Request, access: MemberAccess, session: Session
+) -> GroupDetail:
+    """A suggestion only: a confirmed group is restored to a suggestion first (Unconfirm)."""
+    row, snapshot_id = await _locked_group(session, access, group_id, body.version)
+    if row.status != "suggested":
+        raise _conflict(NOT_SUGGESTED)
+    held = await _member_ids(session, snapshot_id, row.id)
+    await session.execute(
+        REJECT, {"g": row.id, "u": access.user.id, "into": None, "baseline": held}
+    )
+    await build.regroup(session, access.tenant_id, snapshot_id)
+    await _audit(
+        session, request, access, "map.group_rejected", row.id,
+        after={"name": row.name, "signal": row.signal, "members": len(held)},
+    )  # fmt: skip
+    return await _detail(session, access.tenant_id, row.id)
+
+
+@router.post("/map/applications/{group_id}/restore", response_model=GroupDetail)
+async def restore_application(
+    group_id: uuid.UUID, body: VersionBody, request: Request, access: MemberAccess, session: Session
+) -> GroupDetail:
+    """Rejected back to suggested, or confirmed back to suggested (Unconfirm). ``edited`` and the
+    answers are kept."""
+    row, snapshot_id = await _locked_group(session, access, group_id, body.version)
+    if row.status == "suggested":
+        raise _conflict(NOTHING_TO_RESTORE)
+    await session.execute(RESTORE, {"g": row.id})
+    await build.regroup(session, access.tenant_id, snapshot_id)
+    await _audit(
+        session, request, access, "map.group_restored", row.id,
+        before={"status": row.status}, after={"name": row.name, "status": "suggested"},
+    )  # fmt: skip
+    return await _detail(session, access.tenant_id, row.id)
+
+
+@router.post("/map/applications/{group_id}/merge", response_model=GroupDetail)
+async def merge_applications(
+    group_id: uuid.UUID, body: MergeBody, request: Request, access: MemberAccess, session: Session
+) -> GroupDetail:
+    """The others' rules join this group's (``any_of``, includes and excludes); each other group
+    is rejected with ``merged_into`` set. A merge is an edit (F2)."""
+    t = access.tenant_id
+    target = await _group(session, t, group_id)
+    others = [await _group(session, t, o.id) for o in body.others]
+    snapshot_id = await _lock(session, t, target.connection_id)
+    wanted = {o.id: o.version for o in body.others}
+    if group_id in wanted or len(wanted) != len(body.others):
+        raise _conflict(MERGE_SELF)
+    for gid in sorted([group_id, *wanted], key=str):
+        await session.execute(LOCK_GROUP, {"g": gid, "t": t})
+    target = await _group(session, t, group_id)
+    others = [await _group(session, t, o.id) for o in body.others]
+    if target.version != body.version or any(o.version != wanted[o.id] for o in others):
+        raise _conflict(CHANGED)
+    if any(g.shared for g in (target, *others)):
+        raise _conflict(SHARED_FIXED)
+    if any(g.status == "rejected" for g in (target, *others)):
+        raise _conflict(MERGE_STATUS)
+    if any(o.connection_id != target.connection_id for o in others):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found")
+    rules = [_rules(g) for g in (target, *others)]
+    if any(r is None for r in rules):
+        raise _conflict(MERGE_TOO_WIDE)
+    try:
+        merged = merge(rules[0], [r for r in rules[1:] if r is not None])  # type: ignore[arg-type]
+    except ValidationError as exc:
+        raise _conflict(MERGE_TOO_WIDE) from exc
+    for other in others:
+        held = await _member_ids(session, snapshot_id, other.id)
+        await session.execute(
+            REJECT, {"g": other.id, "u": access.user.id, "into": target.id, "baseline": held}
+        )
+    await session.execute(
+        EDIT,
+        {
+            "g": target.id,
+            "name": target.name,
+            "rules": json.dumps(merged.dump(), sort_keys=True),
+            "changed": True,
+        },
+    )
+    await build.regroup(session, t, snapshot_id)
+    held = await _member_ids(session, snapshot_id, target.id)
+    if target.status == "confirmed":
+        baseline = sorted(set(target.baseline or ()) | set(held))  # the customer chose these
+    else:
+        baseline = held
+    await session.execute(SET_BASELINE, {"g": target.id, "baseline": baseline})
+    await _audit(
+        session, request, access, "map.group_merged", target.id,
+        after={"name": target.name, "others": [str(o.id) for o in others], "members": len(held)},
+    )  # fmt: skip
+    return await _detail(session, t, target.id)
+
+
+@router.get("/map/settings", response_model=MapSettings)
+async def map_settings(access: ViewerAccess, session: Session) -> MapSettings:
+    row = (await session.execute(SELECT_SETTINGS, {"t": access.tenant_id})).first()
+    if row is None:
+        return MapSettings(
+            app_tag_keys=list(DEFAULT_SETTINGS.app_tag_keys),
+            env_tag_keys=list(DEFAULT_SETTINGS.env_tag_keys),
+        )
+    return MapSettings(app_tag_keys=list(row.app_tag_keys), env_tag_keys=list(row.env_tag_keys))
+
+
+@router.put("/map/settings", response_model=MapSettings)
+async def put_map_settings(
+    body: MapSettings, request: Request, access: AdminAccess, session: Session
+) -> MapSettings:
+    """The ordered tag keys grouping reads. Every mapped connection is regrouped at once, in this
+    transaction, so the list shows the new groups when this answers."""
+    t = access.tenant_id
+    before = await map_settings(access, session)
+    await session.execute(
+        UPSERT_SETTINGS,
+        {"t": t, "a": body.app_tag_keys, "e": body.env_tag_keys, "u": access.user.id},
+    )
+    connections = [r.id for r in (await session.execute(MAPPED, {"t": t})).all()]
+    newest = (await session.execute(NEWEST, {"t": t, "c": connections})).all()
+    regrouped = 0
+    for snap in sorted(newest, key=lambda r: str(r.id)):
+        if snap.graph_version is None:
+            continue  # its build regroups with the new keys
+        await session.execute(build.LOCK_SNAPSHOT, {"s": snap.id})
+        regrouped += int(await build.regroup(session, t, snap.id))
+    await audit.record(
+        session,
+        tenant_id=t,
+        actor=user_actor(request, access.user.id),
+        action="map.settings_changed",
+        target_type="tenant",
+        target_id=str(t),
+        before=before.model_dump(by_alias=True),
+        after={**body.model_dump(by_alias=True), "regrouped": regrouped},
+    )
+    return body

@@ -1,0 +1,14 @@
+{
+  "appTagKeys": [
+    "app",
+    "application",
+    "service",
+    "project",
+    "product"
+  ],
+  "envTagKeys": [
+    "env",
+    "environment",
+    "stage"
+  ]
+}
