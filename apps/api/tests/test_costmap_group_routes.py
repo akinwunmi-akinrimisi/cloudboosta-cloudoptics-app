@@ -590,6 +590,55 @@ async def test_merge_refusals(client: AsyncClient, login, owner_sql) -> None:
     assert (await act(client, w, web["id"], "merge", too_many)).status_code == 422
 
 
+async def test_merge_with_another_connections_group_is_404(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Review findings 7 and 14: the others are checked against the target's connection before
+    any group row is locked (two connections' locks are never taken together)."""
+    w = await built(client, login, owner_sql)
+    web = group(await listing(client, w), "web")
+    r = await client.post(
+        f"/v1/tenants/{w.tenant}/connections", json={"awsAccountId": "444455556666"},
+        headers=w.headers,
+    )  # fmt: skip
+    second = r.json()["connection"]["id"]
+    owner_sql(
+        "UPDATE cloud_connection SET status = 'healthy', map_access = 'on' WHERE id = %s", second
+    )
+    snap = await stored(uuid.UUID(w.tenant), uuid.UUID(second), "messy")
+    assert await build.derive_snapshot(uuid.UUID(w.tenant), snap) == "built"
+    [far] = owner_sql(
+        "SELECT id, version FROM map_group WHERE connection_id = %s AND name = 'web'", second
+    )
+    others = [{"id": str(far[0]), "version": far[1]}]
+    r = await act(client, w, web["id"], "merge", {"version": web["version"], "others": others})
+    assert r.status_code == 404
+    [(status, version)] = owner_sql("SELECT status, version FROM map_group WHERE id = %s", far[0])
+    assert (status, version) == ("suggested", far[1])
+
+
+async def test_merge_into_a_confirmed_group_is_an_edit(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Review finding 9 (F2): a merge counts as an edit, also after the target was confirmed."""
+    w = await built(client, login, owner_sql)
+    entry = await listing(client, w)
+    web, admin = group(entry, "web"), group(entry, "admin-alb")
+    r = await act(client, w, web["id"], "confirm", {"version": web["version"]})
+    assert r.json()["confirmedWithoutEdit"] is True
+    others = [{"id": admin["id"], "version": admin["version"]}]
+    r = await act(client, w, web["id"], "merge", {"version": r.json()["version"], "others": others})
+    assert r.status_code == 200, r.text
+    assert r.json()["confirmedWithoutEdit"] is False
+    rows = owner_sql(
+        "SELECT signal, status, confirmed_without_edit, merged_into FROM map_group "
+        "WHERE connection_id = %s",
+        w.connection,
+    )
+    gate = exit_gate([GateRow(*row) for row in rows])
+    assert (gate.confirmed_without_edit, gate.decided) == (0, 2)
+
+
 async def test_manual_group_is_confirmed_with_null_flag(
     client: AsyncClient, login, owner_sql
 ) -> None:

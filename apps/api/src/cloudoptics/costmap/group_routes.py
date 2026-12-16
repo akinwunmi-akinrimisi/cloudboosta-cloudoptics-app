@@ -202,6 +202,11 @@ EDIT = text(
     "UPDATE map_group SET name = :name, rules = CAST(:rules AS jsonb), "
     "edited = edited OR :changed, version = version + 1, updated_at = now() WHERE id = :g"
 )
+# A merge is an edit (F2), also into a group confirmed before it.
+MERGED_INTO_CONFIRMED = text(
+    "UPDATE map_group SET confirmed_without_edit = false WHERE id = :g AND status = 'confirmed' "
+    "AND confirmed_without_edit IS NOT NULL"
+)
 SET_BASELINE = text("UPDATE map_group SET baseline = CAST(:baseline AS text[]) WHERE id = :g")
 CREATE = text(
     "INSERT INTO map_group (id, tenant_id, connection_id, seed_key, name, signal, rules, status, "
@@ -950,7 +955,11 @@ async def merge_applications(
     is rejected with ``merged_into`` set. A merge is an edit (F2)."""
     t = access.tenant_id
     target = await _group(session, t, group_id)
-    others = [await _group(session, t, o.id) for o in body.others]
+    others = [await _group(session, t, o.id) for o in body.others]  # 404: another workspace
+    # Another connection's group is a 404 before any lock: two connections are never locked
+    # together (a merge the other way round would wait on this one).
+    if any(o.connection_id != target.connection_id for o in others):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found")
     snapshot_id = await _lock(session, t, target.connection_id)
     wanted = {o.id: o.version for o in body.others}
     if group_id in wanted or len(wanted) != len(body.others):
@@ -965,8 +974,6 @@ async def merge_applications(
         raise _conflict(SHARED_FIXED)
     if any(g.status == "rejected" for g in (target, *others)):
         raise _conflict(MERGE_STATUS)
-    if any(o.connection_id != target.connection_id for o in others):
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found")
     rules = [_rules(g) for g in (target, *others)]
     if any(r is None for r in rules):
         raise _conflict(MERGE_TOO_WIDE)
@@ -988,6 +995,7 @@ async def merge_applications(
             "changed": True,
         },
     )
+    await session.execute(MERGED_INTO_CONFIRMED, {"g": target.id})
     await build.regroup(session, t, snapshot_id)
     held = await _member_ids(session, snapshot_id, target.id)
     if target.status == "confirmed":
