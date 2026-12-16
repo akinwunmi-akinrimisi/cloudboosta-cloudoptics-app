@@ -96,7 +96,8 @@ async def test_enable_returns_update_url_for_admin(client: AsyncClient, login, o
     r = await client.post(enable_path(tenant, connection), headers=headers)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert set(body) == {"updateUrl", "parameter", "value"}
+    assert set(body) == {"updateUrl", "link", "parameter", "value"}
+    assert body["link"] == "stack_update"
     assert (body["parameter"], body["value"]) == ("EnableApplicationMap", "true")
     assert aws.ACCESS_TEMPLATE_VERSION == "2.1.0"
     expected = aws.stack_update_url(get_settings().cfn_access_template_url, aws.ACCESS_STACK_NAME)
@@ -132,6 +133,7 @@ async def test_enable_for_an_older_stack_opens_the_move_link(
         r = await client.post(enable_path(tenant, connection), headers=headers)
         assert r.status_code == 200, r.text
         url = r.json()["updateUrl"]
+        assert r.json()["link"] == "move"
         assert "stacks/create/review" in url and "stacks/update" not in url
         params = link_params(url)
         assert params["param_EnableApplicationMap"] == "true"

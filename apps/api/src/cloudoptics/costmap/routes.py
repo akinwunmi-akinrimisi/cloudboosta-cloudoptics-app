@@ -121,6 +121,8 @@ OLDER_STACK = (
 
 class MapUpdate(ApiModel):
     update_url: str
+    # "stack_update": update the access stack in place; "move": create the access stack (map on).
+    link: Literal["stack_update", "move"] = "stack_update"
     parameter: Literal["EnableApplicationMap"] = "EnableApplicationMap"
     value: Literal["true"] = "true"
 
@@ -339,7 +341,7 @@ async def enable_map(
         target_id=str(connection_id),
         after={"parameter": "EnableApplicationMap", "value": "true", "link": link},
     )
-    return MapUpdate(update_url=url)
+    return MapUpdate(update_url=url, link=link)
 
 
 @router.post("/map/refresh", response_model=MapRefresh)

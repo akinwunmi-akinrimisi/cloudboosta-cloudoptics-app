@@ -6,6 +6,7 @@ import type { MapCoverage, MapUpdate } from './costmap'
 /** The Update stack page AWS would open, for the demo's "Update AWS setup". */
 export const DEMO_MAP_UPDATE: MapUpdate = {
   updateUrl: 'https://us-east-1.console.aws.amazon.com/cloudformation/home?region=us-east-1#/stacks',
+  link: 'stack_update',
   parameter: 'EnableApplicationMap',
   value: 'true',
 }

@@ -89,6 +89,7 @@ describe('Applications: opt-in', () => {
     const { api, tenantId, connectionId } = await workspace('admin', (id) => [entry(id)])
     const enable = vi.spyOn(api, 'enableMap').mockResolvedValue({
       updateUrl: UPDATE_URL,
+      link: 'stack_update',
       parameter: 'EnableApplicationMap',
       value: 'true',
     })
@@ -106,10 +107,30 @@ describe('Applications: opt-in', () => {
     expect(items[2]!.textContent).toMatch(/IAM/)
   })
 
+  it('an older stack gets the move link, and the steps say to create the new stack, not update', async () => {
+    const { api } = await workspace('admin', (id) => [entry(id)])
+    vi.spyOn(api, 'enableMap').mockResolvedValue({
+      updateUrl: UPDATE_URL,
+      link: 'move',
+      parameter: 'EnableApplicationMap',
+      value: 'true',
+    })
+    vi.spyOn(window, 'open').mockReturnValue(null)
+    const { user } = open(api)
+    await user.click(await screen.findByRole('button', { name: 'Update AWS setup' }))
+    const steps = await screen.findByRole('list', { name: 'Steps in AWS' })
+    const items = within(steps).getAllByRole('listitem')
+    expect(items).toHaveLength(3)
+    expect(items[0]!.textContent).toMatch(/single CloudOptics stack/)
+    expect(items[2]!.textContent).toMatch(/Create stack/)
+    expect(steps.textContent).not.toMatch(/update the stack/i)
+  })
+
   it('does not open a link that is not an AWS console address', async () => {
     const { api } = await workspace('admin', (id) => [entry(id)])
     vi.spyOn(api, 'enableMap').mockResolvedValue({
       updateUrl: 'https://console.aws.amazon.com.evil.example/cloudformation',
+      link: 'stack_update',
       parameter: 'EnableApplicationMap',
       value: 'true',
     })
@@ -155,7 +176,7 @@ describe('Applications: opt-in', () => {
   it('says it is waiting for AWS when requested, with the last check time', async () => {
     const { api } = await workspace('admin', (id) => [entry(id, { mapAccess: 'requested', mapCheckedAt: ISO })])
     open(api)
-    expect(await screen.findByText(/Waiting for AWS: update the stack, then we check the role/)).toBeTruthy()
+    expect(await screen.findByText(/Waiting for AWS: finish the steps there, then we check the role/)).toBeTruthy()
     expect(screen.getByText(/Last checked/)).toBeTruthy()
   })
 
@@ -163,6 +184,7 @@ describe('Applications: opt-in', () => {
     const { api, tenantId, connectionId } = await workspace('admin', (id) => [entry(id, { mapAccess: 'requested' })])
     const enable = vi.spyOn(api, 'enableMap').mockResolvedValue({
       updateUrl: UPDATE_URL,
+      link: 'stack_update',
       parameter: 'EnableApplicationMap',
       value: 'true',
     })
@@ -176,7 +198,7 @@ describe('Applications: opt-in', () => {
     cleanup()
     const member = await workspace('member', (id) => [entry(id, { mapAccess: 'requested' })], '123123123123')
     open(member.api)
-    await screen.findByText(/Waiting for AWS: update the stack/)
+    await screen.findByText(/Waiting for AWS: finish the steps there/)
     expect(screen.queryByRole('button', { name: 'Show the steps again' })).toBeNull()
   })
 
