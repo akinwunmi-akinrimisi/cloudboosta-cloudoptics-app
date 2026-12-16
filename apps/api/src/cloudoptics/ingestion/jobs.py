@@ -85,6 +85,10 @@ async def _after_new_bills(
 
     await defer_evaluate(app, tenant_id)
     await defer_detect(app, tenant_id)
+    # Cost map stage 3: the application costs follow the new bills (map on only).
+    from cloudoptics.costmap.jobs import defer_cost_after_new_bills
+
+    await defer_cost_after_new_bills(tenant_id, connection_id)
     if analysis:
         from cloudoptics.analysis.jobs import defer_analysis
 

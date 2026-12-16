@@ -174,6 +174,11 @@ async def test_share_bounds_check(client: AsyncClient, login, owner_sql: Sql) ->
             owner_sql(update, value, "even:a1", w["snap"])
     with pytest.raises(psycopg.errors.CheckViolation):
         owner_sql(update, "1", "x" * 65, w["snap"])
+    # The rule's note shown on hover (stage 3 Task 6): at most 200 characters.
+    note = "UPDATE map_membership SET allocation_note = %s WHERE snapshot_id = %s"
+    owner_sql(note, "n" * 200, w["snap"])
+    with pytest.raises(psycopg.errors.CheckViolation):
+        owner_sql(note, "n" * 201, w["snap"])
 
 
 async def test_split_export_values(client: AsyncClient, login, owner_sql: Sql) -> None:

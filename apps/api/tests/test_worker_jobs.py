@@ -175,3 +175,16 @@ def test_costmap_build_tasks_registered(app) -> None:  # type: ignore[no-untyped
     crons = {p.task.name: p.cron for p in periodic}
     assert crons[sweep.name] == "41 * * * *"
     assert jobs.task_timeout(build.BUILD_TASK) == 10 * 60
+
+
+def test_costmap_cost_tasks_registered(app) -> None:  # type: ignore[no-untyped-def]
+    """Stage 3 Task 6: the cost run and the request-count read run on the costmap queue (which
+    the worker serves) with one retry and a deadline of their own."""
+    from cloudoptics.costmap import jobs as costmap_jobs
+
+    tasks = jobs.get_job_app().tasks
+    for name in (costmap_jobs.COST_TASK, costmap_jobs.ALB_TASK):
+        [task] = [t for n, t in tasks.items() if n.endswith(name)]
+        assert task.queue == "costmap"
+        assert task.retry_strategy is not None and task.retry_strategy.max_attempts == 1
+        assert jobs.task_timeout(name) == 10 * 60

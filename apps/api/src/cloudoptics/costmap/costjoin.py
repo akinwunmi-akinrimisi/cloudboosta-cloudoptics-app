@@ -34,7 +34,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_EVEN, Decimal
-from typing import Literal
+from typing import Any, Literal
 
 from cloudoptics.costmap.model import (
     INFRA_KINDS,
@@ -63,6 +63,13 @@ class BillLine:
     resource_id: str
     cost_usd: Decimal
     tags: Mapping[str, str]
+    # Set when the line already sums one usage group of the resource (``costs`` aggregates in
+    # SQL by group: the join needs no finer grain); else derived from ``usage_type``.
+    usage_group: str | None = None
+
+    @property
+    def group(self) -> str:
+        return self.usage_group or usage_group(self.usage_type)
 
 
 @dataclass(frozen=True)
@@ -279,22 +286,28 @@ def join(
     landed: dict[tuple[str, str, str, str, str | None, date | None], Decimal] = defaultdict(Decimal)
     missed: dict[tuple[str, str | None, str, str, str | None], Decimal] = defaultdict(Decimal)
 
-    ordered = sorted(
-        lines,
-        key=lambda ln: (
-            ln.account_id,
-            ln.region or "",
-            ln.service_code,
-            ln.usage_type,
-            ln.resource_id,
-            sorted(ln.tags.items()),
-            ln.cost_usd,
-        ),
-    )
-    for line in ordered:
-        node, rule, label, override = _match(index, line, counts)
+    # No sort needed for bill lines: Decimal sums at these magnitudes (numeric(18,6)) are exact
+    # in any order, a match depends on the line alone, and every output below is sorted.
+    # A resource is billed on many lines (usage types, tag sets): match it once. Only an ECS
+    # task line's match depends on its tags (the service name).
+    matched: dict[tuple[str, str | None, str, str | None], tuple[Any, ...]] = {}
+    for line in lines:
+        rid = line.resource_id
+        key = (
+            line.account_id,
+            line.region,
+            rid,
+            tag(line.tags, "aws:ecs:serviceName") if ":task/" in rid else None,
+        )
+        hit = matched.get(key)
+        if hit is None:
+            local = {"ambiguous": 0}
+            hit = (*_match(index, line, local), local["ambiguous"])
+            matched[key] = hit
+        node, rule, label, override, ambiguous = hit
+        counts["ambiguous"] += ambiguous
         by_rule[rule] += 1
-        group = usage_group(line.usage_type)
+        group = line.group
         if node is None:
             by_service[line.service_code] += 1
             rid = override or line.resource_id

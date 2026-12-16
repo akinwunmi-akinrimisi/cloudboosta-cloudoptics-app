@@ -4,7 +4,8 @@
   a snapshot costed with an older ``costs.COST_VERSION``), ``costed_at``, ``cost_period``
   (``[start, through]``, the last complete days), ``cost_total_usd`` (the account total for the
   period from ``cost_daily``), ``cost_reconciled`` (the parts add up within 1%) and
-  ``cost_stats`` (join counts only, never names or ids: owner tests T4 and T9 read them).
+  ``cost_stats`` (join counts and bucket totals, never names or tags: owner tests T4 and T9
+  read them; plus the node ids of the workspace's own split overrides that are out of date).
 - ``cloud_connection.split_export``: does the bill export include AWS split cost allocation
   data (``bcm-data-exports:GetExport``)? NULL = never checked; ``unknown`` = couldn't check.
 - ``map_cost``: one row per node, usage group and source (``bill`` or ``aws_split``), plus the
@@ -18,7 +19,8 @@
 - ``map_split_override``: the customer's split of one shared resource between applications,
   keyed by the stable node id; ``version`` is its optimistic-concurrency counter.
 - ``map_membership``: ``share`` stays in [0, 1] and ``allocation_rule`` is short (it holds
-  ``<rule>:<version>``).
+  ``<rule>:<version>``); ``allocation_note`` is the rule's fixed-template explanation shown on
+  hover (at most 200 characters).
 
 Every reference to a parent is composite ``(tenant_id, ...)``: foreign-key checks bypass RLS,
 so a plain reference would let a row of one workspace point at another workspace's row (the
@@ -51,6 +53,7 @@ ALTER TABLE cloud_connection
   ADD COLUMN split_export text CHECK (split_export IN ('on', 'off', 'unknown')),
   ADD COLUMN split_checked_at timestamptz;
 ALTER TABLE map_membership
+  ADD COLUMN allocation_note text CHECK (char_length(allocation_note) <= 200),
   ADD CONSTRAINT map_membership_share_check CHECK (share IS NULL OR share BETWEEN 0 AND 1),
   ADD CONSTRAINT map_membership_allocation_rule_check
     CHECK (char_length(allocation_rule) <= 64);
@@ -132,7 +135,8 @@ DROP TABLE IF EXISTS map_split_override;
 DROP TABLE IF EXISTS map_metric_sum;
 DROP TABLE IF EXISTS map_cost;
 ALTER TABLE map_membership DROP CONSTRAINT IF EXISTS map_membership_allocation_rule_check,
-  DROP CONSTRAINT IF EXISTS map_membership_share_check;
+  DROP CONSTRAINT IF EXISTS map_membership_share_check,
+  DROP COLUMN IF EXISTS allocation_note;
 ALTER TABLE cloud_connection DROP COLUMN IF EXISTS split_checked_at,
   DROP COLUMN IF EXISTS split_export;
 ALTER TABLE map_snapshot DROP COLUMN IF EXISTS cost_stats,

@@ -285,7 +285,9 @@ async def derive_snapshot(tenant_id: uuid.UUID, snapshot_id: uuid.UUID) -> Build
             if snap.status not in GOOD or snap.graph_version == GRAPH_VERSION:
                 return "skipped"
             await _write_graph(session, tenant_id, snapshot_id, snap.coverage)
-            if await newest_good_snapshot(session, snap.connection_id) == snapshot_id:
+            connection_id = snap.connection_id
+            newest = await newest_good_snapshot(session, connection_id) == snapshot_id
+            if newest:
                 await regroup(session, tenant_id, snapshot_id)
     except (Exception, asyncio.CancelledError) as exc:  # a job deadline cancels: count it too
         try:
@@ -298,7 +300,22 @@ async def derive_snapshot(tenant_id: uuid.UUID, snapshot_id: uuid.UUID) -> Build
             )
         raise
     log.info("costmap snapshot %s built (%s)", snapshot_id, GRAPH_VERSION)
+    if newest:
+        await _start_cost(tenant_id, connection_id)
     return "built"
+
+
+async def _start_cost(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> None:
+    """Cost the newly built map (stage 3). A failure never fails the build: the hourly sweep
+    costs a visible map that is not costed with this COST_VERSION."""
+    from cloudoptics.costmap import jobs
+
+    try:
+        await jobs.start_cost(tenant_id, connection_id)
+    except Exception as exc:  # ids and the error type only (S13)
+        log.warning(
+            "costmap costs of connection %s not computed (%s)", connection_id, type(exc).__name__
+        )
 
 
 async def _record_failure(tenant_id: uuid.UUID, snapshot_id: uuid.UUID, error: str) -> None:
@@ -447,6 +464,10 @@ async def regroup(session: AsyncSession, tenant_id: uuid.UUID, snapshot_id: uuid
     await _batches(session, INSERT_MEMBERSHIP, members)
     # With the settings of this transaction: the sweep compares it with map_setting.updated_at.
     await session.execute(MARK_REGROUPED, {"s": snapshot_id})
+    # Stage 3: a decision re-splits shared costs in the same transaction (no-op before costs).
+    from cloudoptics.costmap import costs
+
+    await costs.apply_shares(session, tenant_id, snapshot_id)
     return True
 
 
