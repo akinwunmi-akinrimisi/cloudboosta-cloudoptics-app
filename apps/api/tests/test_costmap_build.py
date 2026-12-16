@@ -882,3 +882,42 @@ async def test_unedited_component_suggestion_follows_its_current_seed(
     )
     assert rules["match"]["component_seed"] == dev_alb
     assert version == 2
+
+
+async def test_confirmed_component_is_reseeded_and_holds_once_old_snapshots_are_pruned(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """PR B (TODO from PR A): the stored component_seed moves to a live member, so the group
+    keeps its resources after retention deletes the snapshot it was last seen in."""
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    first = await stored(tenant, connection, "messy")
+    assert await build.derive_snapshot(tenant, first) == "built"
+    nodes = list(account("messy").nodes)
+    web_alb = named(nodes, "web-alb").node_id
+    [(gid, version)] = owner_sql(
+        "UPDATE map_group SET status = 'confirmed', confirmed_at = now(), "
+        "confirmed_without_edit = true WHERE connection_id = %s AND seed_key = %s "
+        "RETURNING id, version",
+        str(connection),
+        f"component:{web_alb}",
+    )
+    gone = [n for n in nodes if n.node_id != web_alb]
+    second = await stored(tenant, connection, "messy", gone)
+    assert await build.derive_snapshot(tenant, second) == "built"
+    [(rules, after, key)] = owner_sql(
+        "SELECT rules, version, seed_key FROM map_group WHERE id = %s", str(gid)
+    )
+    seed = rules["match"]["component_seed"]
+    assert seed != web_alb and seed in {n.node_id for n in gone}
+    assert (after, key) == (version, f"component:{web_alb}")  # identity and version kept
+    # Retention prunes both older snapshots; the next build still finds the group's nodes.
+    owner_sql("DELETE FROM map_snapshot WHERE id IN (%s, %s)", str(first), str(second))
+    third = await stored(tenant, connection, "messy", gone)
+    assert await build.derive_snapshot(tenant, third) == "built"
+    held = owner_sql(
+        "SELECT node_id FROM map_membership WHERE snapshot_id = %s AND group_id = %s "
+        "AND role = 'member'",
+        str(third),
+        str(gid),
+    )
+    assert {named(nodes, "web-1").node_id, named(nodes, "web-tg").node_id} <= {r[0] for r in held}

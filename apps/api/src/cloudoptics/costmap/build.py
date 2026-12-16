@@ -127,6 +127,14 @@ MARK_SEEN = text(
     "UPDATE map_group SET last_seen_snapshot_id = :s WHERE id = ANY(:ids) "
     "AND last_seen_snapshot_id IS DISTINCT FROM :s"
 )
+# A decided component group whose seed node is gone takes a live one (grouping reseeds). Its
+# seed key (identity) and version stay: the component it selects is the same, so a customer's
+# open page is not made stale, and a route reads the rules afresh under the snapshot lock.
+RESEED = text(
+    "UPDATE map_group SET rules = jsonb_set(rules, '{match,component_seed}', to_jsonb("
+    "CAST(:seed AS text))), updated_at = now() WHERE id = :id AND signal = 'component' "
+    "AND rules->'match'->>'component_seed' IS DISTINCT FROM :seed"
+)
 DELETE_MEMBERSHIPS = text("DELETE FROM map_membership WHERE snapshot_id = :s")
 INSERT_MEMBERSHIP = text(
     "INSERT INTO map_membership (tenant_id, snapshot_id, group_id, node_id, role, reason, "
@@ -361,6 +369,8 @@ async def regroup(session: AsyncSession, tenant_id: uuid.UUID, snapshot_id: uuid
         }
         for m in result.members
     ]
+    for gid, seed in result.reseeds.items():
+        await session.execute(RESEED, {"id": uuid.UUID(gid), "seed": seed})
     seen = sorted({cast(uuid.UUID, m["g"]) for m in members}, key=str)
     if seen:
         await session.execute(MARK_SEEN, {"s": snapshot_id, "ids": seen})

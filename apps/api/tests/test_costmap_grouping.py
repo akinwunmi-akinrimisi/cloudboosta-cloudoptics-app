@@ -799,3 +799,42 @@ def test_grouping_makes_no_aws_calls(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(boto3.session.Session, "client", refuse)
     for name in ("three_tier", "serverless", "messy"):
         fixture(name)
+
+
+def test_decided_component_whose_seed_is_gone_is_reseeded_to_a_live_member() -> None:
+    """PR B: a confirmed (or rejected) component group whose seed node was deleted gets a
+    live seed, so it no longer depends on its last memberships, which retention prunes."""
+    nodes, first = fixture("messy")
+    web_alb = next(n for n in nodes if n.name == "web-alb").node_id
+    key = f"component:{web_alb}"
+    last = frozenset(members(first, key))
+    gone = [n for n in nodes if n.node_id != web_alb]
+    coverage = account("messy").coverage
+    for status in ("confirmed", "rejected"):
+        group = replace(
+            state(key, "component", Match(component_seed=web_alb), status=status, gid="g-1"),
+            last_members=last,
+        )
+        a = run(gone, [group], coverage=coverage)
+        [(gid, seed)] = a.reseeds.items()
+        assert gid == "g-1" and seed in last and seed != web_alb
+        if status == "confirmed":
+            assert seed in members(a, "g-1")
+        # With the new seed and no last members, the same nodes are found.
+        again = run(
+            gone,
+            [
+                replace(
+                    group,
+                    rules=GroupRules(match=Match(component_seed=seed)),
+                    last_members=frozenset(),
+                )
+            ],
+            coverage=coverage,
+        )
+        assert again.reseeds == {}
+        assert members(again, "g-1") == members(a, "g-1")
+    # A live seed, or an unedited suggestion (refreshed by the build instead): no reseed.
+    assert run(nodes, [replace(group, last_members=last)], coverage=coverage).reseeds == {}
+    fresh = state(key, "component", Match(component_seed=web_alb), status="suggested", gid="g-2")
+    assert run(gone, [replace(fresh, last_members=last)], coverage=coverage).reseeds == {}

@@ -193,6 +193,10 @@ class Assignment:
     suggestions: tuple[Suggestion, ...]
     also_matches: Mapping[str, tuple[str, ...]]  # node_id -> other confirmed group ids
     leftovers: Mapping[tuple[str, str | None], tuple[str, ...]]  # (account, region) -> nodes
+    # Decided component groups whose stored seed node is gone: group id -> a live seed node in
+    # the component they hold now. The build stores it, so the group no longer depends on its
+    # last memberships (which retention prunes). Identity (seed key) and version are kept.
+    reseeds: Mapping[str, str] = field(default_factory=dict)
 
 
 def _clip(text: str, limit: int) -> str:
@@ -492,6 +496,7 @@ class _Assigner:
         self._structural_adjacent: dict[str, set[str]] | None = None
         self.included: set[str] = set()  # nodes a customer added by hand: never moved
         self._subnet_groups: dict[tuple[str, str, str | None, str], list[str]] | None = None
+        self.reseeds: dict[str, str] = {}
 
     # -- helpers -------------------------------------------------------------------------
 
@@ -623,12 +628,14 @@ class _Assigner:
                 # The customer's decision holds, whatever the seed now is (finding 2), even
                 # when the seed node is gone (final review 1): a rejected component stays out;
                 # a confirmed or edited one keeps the rest, its excludes still applied.
+                seed = _component_seed(self.facts, found)
                 if stored.status != "rejected":
-                    reason = _component_reason(_component_seed(self.facts, found))
+                    reason = _component_reason(seed)
                     for node_id in sorted(found):
                         self.claim(stored.id, node_id, reason)
-                # TODO(PR B): a confirmed group's stored component_seed still names the deleted
-                # node; the group routes should move it to the current seed when they write.
+                if stored.rules.match.component_seed not in self.facts.by_id:
+                    # Its seed node is gone: name a live one (the build stores it).
+                    self.reseeds[stored.id] = seed.node_id
                 continue
             linked = self._linked(found)
             lone = len(found) == 1 and self.facts.by_id[next(iter(found))].kind in DEPENDANTS
@@ -983,6 +990,7 @@ class _Assigner:
             suggestions=tuple(sorted(self.suggestions.values(), key=lambda s: s.seed_key)),
             also_matches={k: tuple(v) for k, v in sorted(self.also.items())},
             leftovers={k: tuple(sorted(v)) for k, v in sorted(left.items(), key=str)},
+            reseeds=dict(sorted(self.reseeds.items())),
         )
 
 
