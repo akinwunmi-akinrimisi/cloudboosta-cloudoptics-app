@@ -85,7 +85,8 @@ export interface DemoGroups {
   /** Resources not in an application. */
   loose: GroupDetail['addable']
   /** Custom splits of shared resources, by node id (stage 3; the demo's map_split_override). */
-  splits?: Record<string, { version: number; shares: Record<string, string> }>
+  /** As map_split_override: a reset keeps the entry in mode 'rule' so its version keeps counting. */
+  splits?: Record<string, { version: number; mode: 'custom' | 'rule'; shares: Record<string, string> }>
 }
 
 const ACCOUNT = '210987654321'

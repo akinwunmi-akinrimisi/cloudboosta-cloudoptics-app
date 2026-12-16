@@ -115,7 +115,7 @@ export function SplitEditor({
         >
           Save split
         </Button>
-        {line.overrideVersion > 0 && (
+        {line.rule === 'custom' && (
           <Button
             variant="secondary"
             disabled={save.isPending}

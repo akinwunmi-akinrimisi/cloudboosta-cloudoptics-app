@@ -483,14 +483,40 @@ async def test_override_custom_then_rule(client: AsyncClient, login, owner_sql) 
     assert line and line[0]["rule"] == "custom" and line[0]["note"] == "set by your team"
     r = await put(client, w, NAT, {"version": 1, "mode": "rule"})
     assert r.status_code == 200, r.text
-    assert r.json()["version"] == 0
+    # The row is kept with mode 'rule' and a new version, so the counter never restarts.
+    assert (r.json()["version"], r.json()["mode"]) == (2, "rule")
     assert {s["rule"] for s in r.json()["shares"]} & {"custom"} == set()
     assert owner_sql(
-        "SELECT count(*) FROM map_split_override WHERE connection_id = %s AND node_id = %s",
+        "SELECT mode, version FROM map_split_override WHERE connection_id = %s AND node_id = %s",
         w.connection,
         NAT,
-    ) == [(0,)]
+    ) == [("rule", 2)]
+    line = [
+        line for line in (await app_costs(client, w, groups[0]))["lines"] if line["nodeId"] == NAT
+    ]
+    assert line[0]["rule"] != "custom" and line[0]["overrideVersion"] == 2
     assert_reconciles(await listing(client, w))
+
+
+async def test_reset_then_new_split_rejects_a_stale_save(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Review of #149: "Use the default rule" deleted the row, so the next custom split
+    restarted at version 1 and a save made against the first version 1 overwrote it."""
+    w = await workspace(client, login, owner_sql, "messy", messy_bill())
+    groups = users(owner_sql, w, NAT)
+    assert (await put(client, w, NAT, custom(groups))).json()["version"] == 1
+    # Tab B read version 1 and is still open. Tab A resets, then sets a new split.
+    assert (await put(client, w, NAT, {"version": 1, "mode": "rule"})).json()["version"] == 2
+    r = await put(client, w, NAT, {**custom(groups, "0.4"), "version": 2})
+    assert r.json()["version"] == 3
+    # Tab B saves against version 1: refused, A's split stays.
+    stale = await put(client, w, NAT, {**custom(groups, "0.1"), "version": 1})
+    assert stale.status_code == 409 and stale.json()["title"] == CHANGED
+    line = [
+        line for line in (await app_costs(client, w, groups[0]))["lines"] if line["nodeId"] == NAT
+    ]
+    assert line[0]["rule"] == "custom" and line[0]["overrideVersion"] == 3
 
 
 async def with_batch(client: AsyncClient, login, owner_sql) -> tuple[W, str, str]:  # type: ignore[no-untyped-def]

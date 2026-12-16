@@ -128,12 +128,12 @@ function splits(estate: DemoGroups): { byNode: Map<string, Map<string, Split>>; 
     const kind = rows[0]!.kind
     if (!shared) {
       for (const u of users) weights.set(u, 1 / users.length)
-    } else if (override && sameSet(Object.keys(override.shares), users)) {
+    } else if (override?.mode === 'custom' && sameSet(Object.keys(override.shares), users)) {
       rule = 'custom'
       note = 'set by your team'
       for (const u of users) weights.set(u, Number(override.shares[u]))
     } else {
-      if (override) stale.push(nodeId)
+      if (override?.mode === 'custom') stale.push(nodeId)
       if (kind === 'nat_gateway') {
         rule = 'nat_enis'
         const everyone = sum(users.map((u) => ENIS[nameOf(estate, u)] ?? 0))
@@ -300,9 +300,9 @@ export function demoPutSplit(estate: DemoGroups, nodeId: string, body: SplitInpu
     if (Math.round(sum(Object.values(shares).map((v) => Number(v) * UNIT))) !== UNIT) {
       throw new ApiError(422, 'The shares must add up to 1.')
     }
-    stored[nodeId] = { version: (stored[nodeId]?.version ?? 0) + 1, shares }
-  } else {
-    delete stored[nodeId]
+    stored[nodeId] = { version: (stored[nodeId]?.version ?? 0) + 1, mode: 'custom', shares }
+  } else if (stored[nodeId]) {
+    stored[nodeId] = { version: stored[nodeId].version + 1, mode: 'rule', shares: {} }
   }
   const total = nodeTotal(native(nodeId))
   const now = splits(estate).byNode.get(nodeId) ?? new Map<string, Split>()

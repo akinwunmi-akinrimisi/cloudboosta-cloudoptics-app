@@ -212,6 +212,17 @@ describe('Cost panel', () => {
     expect(put).toHaveBeenCalledWith(tenantId, connectionId, ALB, { version: 3, mode: 'rule' })
   })
 
+  it('after a reset the line keeps its version and offers no reset', async () => {
+    // The server keeps the row (mode 'rule') and bumps the version; the line is back on its rule.
+    const lines = appCostsFor('c').lines.map((l) => (l.kind === 'alb' ? { ...l, overrideVersion: 4 } : l))
+    const { api, region, user } = await panel('admin', { lines })
+    const put = vi.spyOn(api, 'putSplit').mockResolvedValue({ nodeId: ALB, version: 5, mode: 'custom', shares: [] })
+    await user.click(within(rowOf(region, 'shop-alb')).getByRole('button', { name: 'Change split for shop-alb' }))
+    expect(screen.queryByRole('button', { name: 'Use the default rule' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Save split' }))
+    expect(put.mock.calls[0]![3]).toMatchObject({ version: 4, mode: 'custom' })
+  })
+
   it('409 shows reload, no retry', async () => {
     const { api, region, user, get } = await panel('member')
     const put = vi.spyOn(api, 'putSplit').mockRejectedValue(new ApiError(409, CHANGED))

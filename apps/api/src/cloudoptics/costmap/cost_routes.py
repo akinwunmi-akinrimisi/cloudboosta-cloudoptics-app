@@ -170,12 +170,19 @@ OVERRIDE = text(
     "SELECT version FROM map_split_override WHERE connection_id = :c AND node_id = :n FOR UPDATE"
 )
 UPSERT_OVERRIDE = text(
-    "INSERT INTO map_split_override (tenant_id, connection_id, node_id, shares, updated_by) "
-    "VALUES (:t, :c, :n, CAST(:shares AS jsonb), :u) ON CONFLICT (connection_id, node_id) "
-    "DO UPDATE SET shares = EXCLUDED.shares, version = map_split_override.version + 1, "
+    "INSERT INTO map_split_override (tenant_id, connection_id, node_id, shares, mode, updated_by) "
+    "VALUES (:t, :c, :n, CAST(:shares AS jsonb), 'custom', :u) "
+    "ON CONFLICT (connection_id, node_id) DO UPDATE SET shares = EXCLUDED.shares, "
+    "mode = 'custom', version = map_split_override.version + 1, "
     "updated_by = EXCLUDED.updated_by, updated_at = now() RETURNING version"
 )
-DELETE_OVERRIDE = text("DELETE FROM map_split_override WHERE connection_id = :c AND node_id = :n")
+# Back to the default rule: the row stays (mode 'rule') so its version keeps counting and a save
+# made against an older version is still refused (review of #149).
+RESET_OVERRIDE = text(
+    "UPDATE map_split_override SET shares = '{}'::jsonb, mode = 'rule', version = version + 1, "
+    "updated_by = :u, updated_at = now() WHERE connection_id = :c AND node_id = :n "
+    "RETURNING version"
+)
 CHECKED_RECENTLY = text(
     "SELECT ceil(extract(epoch FROM split_checked_at + make_interval(mins => :m) - now())) "
     "FROM cloud_connection WHERE id = :c AND split_checked_at > now() - make_interval(mins => :m)"
@@ -787,8 +794,10 @@ async def put_split(
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY, "Shares are only for a custom split."
             )
-        await session.execute(DELETE_OVERRIDE, {"c": connection_id, "n": node_id})
-        stored, version = {}, 0
+        reset = await session.execute(
+            RESET_OVERRIDE, {"c": connection_id, "n": node_id, "u": access.user.id}
+        )
+        stored, version = {}, reset.scalar_one_or_none() or 0
     await costs.apply_shares(session, t, row.id)
     out = [
         ShareOut(
