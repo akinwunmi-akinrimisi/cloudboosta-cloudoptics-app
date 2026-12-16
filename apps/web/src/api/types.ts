@@ -9,12 +9,15 @@ import type {
   GroupCreate,
   GroupDetail,
   GroupEdit,
+  ApplicationCosts,
   MapAccess,
+  MapCosts,
   MapCoverage,
   MapRefresh,
   MapSettings,
   MapSettingsSaved,
   MapUpdate,
+  SplitData,
 } from './costmap'
 
 export type Role = 'admin' | 'member' | 'viewer'
@@ -1453,6 +1456,14 @@ export interface Api {
   createApplication(tenantId: string, body: GroupCreate): Promise<GroupDetail>
   /** Member and up, confirmed groups only: the four questions. */
   saveAnswers(tenantId: string, groupId: string, body: AnswersInput): Promise<GroupAnswers>
+  /** Viewer and up: each AWS connection's costs over the period, split by application. */
+  listMapCosts(tenantId: string): Promise<MapCosts[]>
+  /** Viewer and up: one application's cost, resource by resource, with how each is counted. */
+  getApplicationCosts(tenantId: string, groupId: string): Promise<ApplicationCosts>
+  /** Viewer and up: AWS split cost data per connection (admins also get the stack fields). */
+  getSplitData(tenantId: string): Promise<SplitData[]>
+  /** Admin: read the export definition now (at most once per 10 minutes per connection). */
+  checkSplitData(tenantId: string, connectionId: string): Promise<SplitData>
   mapSettings(tenantId: string): Promise<MapSettings>
   /** Admin: the tag keys grouping reads; each mapped connection is then regrouped by a job. */
   saveMapSettings(tenantId: string, body: MapSettings): Promise<MapSettingsSaved>

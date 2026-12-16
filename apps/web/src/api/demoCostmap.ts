@@ -84,6 +84,8 @@ export interface DemoGroups {
   groups: Stored[]
   /** Resources not in an application. */
   loose: GroupDetail['addable']
+  /** Custom splits of shared resources, by node id (stage 3; the demo's map_split_override). */
+  splits?: Record<string, { version: number; shares: Record<string, string> }>
 }
 
 const ACCOUNT = '210987654321'
@@ -161,8 +163,17 @@ export function demoGroups(connectionId: string, now = Date.now()): DemoGroups {
       member('alb-shop', 'alb', 'shop-alb', 'stack shop-prod', { subnetType: 'public', az: null }),
       member('i-0a1shopweb000001', 'ec2_instance', 'shop-web-1', 'stack shop-prod'),
       member('i-0a1shopweb000002', 'ec2_instance', 'shop-web-2', 'stack shop-prod', { az: 'eu-west-1b' }),
+      member('vol-0a1shopweb0001', 'ebs_volume', 'shop-web-1-data', 'attached to shop-web-1'),
       db,
-      member('nat-0a1shop000001', 'nat_gateway', 'shop-nat', 'only this application uses it', { subnetType: 'public' }),
+      member('i-0a1shared000db1', 'rds_instance', 'shared-db', 'uses shared Database shared-db', {
+        role: 'shared_use',
+        confidence: 'medium',
+        subnetType: 'isolated',
+      }),
+      member('nat-0a1shop000001', 'nat_gateway', 'shop-nat', 'its private subnets route through shop-nat', {
+        role: 'shared_use',
+        subnetType: 'public',
+      }),
     ],
     edges: [
       { src: nid('alb-shop'), dst: nid('i-0a1shopweb000001'), kind: 'targets', provenance: 'config', confidence: null, evidence: 'elasticloadbalancing:DescribeTargetHealth' },
@@ -179,6 +190,15 @@ export function demoGroups(connectionId: string, now = Date.now()): DemoGroups {
       member('i-0a1reports00001', 'ec2_instance', 'reports-worker-1', 'connected to Instance reports-worker-1'),
       member('vol-0a1reports0001', 'ebs_volume', 'reports-data', 'attached to reports-worker-1'),
       member('reports-queue', 'sqs_queue', 'reports-queue', 'connected to Instance reports-worker-1', { subnetType: null, az: null }),
+      member('i-0a1shared000db1', 'rds_instance', 'shared-db', 'uses shared Database shared-db', {
+        role: 'shared_use',
+        confidence: 'medium',
+        subnetType: 'isolated',
+      }),
+      member('nat-0a1shop000001', 'nat_gateway', 'shop-nat', 'its private subnets route through shop-nat', {
+        role: 'shared_use',
+        subnetType: 'public',
+      }),
     ],
   })
   const orders = blank(id(3), connectionId, {
@@ -224,6 +244,7 @@ export function demoGroups(connectionId: string, now = Date.now()): DemoGroups {
     members: [
       member('i-0a1shared000db1', 'rds_instance', 'shared-db', 'used by 2 applications', { subnetType: 'isolated' }),
       member('igw-0a1demo000001', 'igw', 'main-igw', 'used by 2 applications', { subnetType: null, az: null }),
+      member('nat-0a1shop000001', 'nat_gateway', 'shop-nat', 'used by 2 applications', { subnetType: 'public' }),
     ],
   })
   return {

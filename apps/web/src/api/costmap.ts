@@ -1,5 +1,7 @@
 // The application map's API (ADR-023): field names are the server's (apps/api costmap/routes.py).
 
+import { formatDual, type CurrencyMode, type FxRate } from '../lib/currency'
+
 /** Where the map is in its life on one AWS connection. */
 export type MapAccess = 'off' | 'requested' | 'on' | 'lost'
 
@@ -226,3 +228,149 @@ export interface MapSettingsSaved extends MapSettings {
 }
 
 export type GroupAction = 'confirm' | 'reject' | 'restore'
+
+// --- Costs (stage 3; apps/api costmap/cost_routes.py) ---------------------------------------
+
+/**
+ * Money from the cost routes: USD as a decimal string (the server keeps Decimal end to end).
+ * Turn it into a number only to format it.
+ */
+export type UsdText = string
+
+/** The cost period: the last complete days the bill holds (through = newest bill day - 1). */
+export interface CostPeriod {
+  start: string
+  through: string
+  days: number
+}
+
+/** The period's rate for the workspace's currency: each day's rate weighted by that day's spend. */
+export interface PeriodFx {
+  currency: string
+  rate: string
+  estimated: boolean
+  basis: string
+}
+
+export type SplitDataState = 'off' | 'waiting' | 'on' | 'unknown'
+
+/**
+ * ready: costed with the newest map. pending: a newer map is being costed (these figures are the
+ * last ones). no_bills: costed, but no bill has arrived yet. none: no map yet.
+ */
+export type CostState = 'ready' | 'pending' | 'no_bills' | 'none'
+
+/** GET /v1/tenants/{t}/map/costs: one entry per AWS connection with the map on or lost. */
+export interface MapCosts {
+  connectionId: string
+  snapshotId: string | null
+  state: CostState
+  period: CostPeriod | null
+  totalUsd: UsdText | null
+  reconciled: boolean | null
+  /** null with fxMissing: a day with spend had no rate, so amounts stay in USD. */
+  fx: PeriodFx | null
+  fxMissing: boolean
+  applications: { groupId: string; costUsd: UsdText; sharedInUsd: UsdText }[]
+  shared: { groupId: string; costUsd: UsdText }[]
+  notInApplicationUsd: UsdText | null
+  dataTransferNotTied: { accountId: string; region: string | null; costUsd: UsdText }[]
+  /** Charge categories with no resource: Usage, Tax, Credit, purchases and so on. */
+  notTied: { category: string | null; costUsd: UsdText }[]
+  costedNotDiscovered: {
+    totalUsd: UsdText
+    count: number
+    top: {
+      accountId: string | null
+      region: string | null
+      service: string | null
+      resourceId: string | null
+      label: string
+      costUsd: UsdText
+      large: boolean
+    }[]
+    byService: { service: string | null; count: number; costUsd: UsdText }[]
+  } | null
+  split: { state: SplitDataState; containersSince: string | null; networkingSince: string | null }
+  joinStats: {
+    byRule: Record<string, number>
+    byServiceUnmatched: Record<string, number>
+    dataTransferWithId: number
+    ambiguous: number
+    clamped: number
+  } | null
+}
+
+/** How a shared resource's cost is split (the server's rule names, versioned "a1"). */
+export type SplitRule =
+  | 'own'
+  | 'alb_requests'
+  | 'nat_enis'
+  | 'even'
+  | 'even_fallback'
+  | 'aws_split'
+  | 'custom'
+  | 'excluded_low_confidence'
+  | 'unallocated'
+
+/** One resource on an application's cost panel. */
+export interface CostLine {
+  nodeId: string
+  kind: string
+  name: string
+  shortId: string
+  role: 'member' | 'shared_use'
+  /** This application's part of the resource, 0 to 1 (5 places). */
+  share: string | null
+  rule: SplitRule | null
+  /** The server's fixed-template note for the rule (dates, counts, reasons). */
+  note: string | null
+  nodeCostUsd: UsdText
+  allocatedUsd: UsdText
+  /** compute, storage, data_processing, data_transfer, requests, other. */
+  byGroup: Record<string, UsdText>
+  source: 'bill' | 'aws_split'
+  /** EBS volumes attached to this instance (display only; each is also its own line). */
+  children: { nodeId: string; kind: string; name: string; costUsd: UsdText }[]
+}
+
+/** GET /v1/tenants/{t}/map/applications/{g}/costs. */
+export interface ApplicationCosts {
+  groupId: string
+  connectionId: string
+  snapshotId: string | null
+  costUsd: UsdText
+  period: CostPeriod | null
+  lines: CostLine[]
+  couldNotSplit: string[]
+  overridesOutOfDate: string[]
+  truncated: boolean
+}
+
+/** GET /v1/tenants/{t}/map/split-data: is AWS split cost data reaching us? */
+export interface SplitData {
+  connectionId: string
+  /** False until Cloudoptics offers the opt-in (the page says "Coming soon"). */
+  offer: boolean
+  /** What the export definition said at the last check; left out when never checked. */
+  export?: 'on' | 'off' | 'unknown' | null
+  checkedAt?: string | null
+  state: SplitDataState
+  containersSince?: string | null
+  networkingSince?: string | null
+  /** Admins only. */
+  stackUpdateUrl?: string | null
+  stackVersion?: string | null
+  needsTemplate?: boolean | null
+}
+
+/** The period rate as the formatter's rate; null for USD (nothing to convert). */
+export function costFx(fx: PeriodFx | null): FxRate | null {
+  if (!fx || fx.currency === 'USD') return null
+  return { currency: fx.currency, rate: Number(fx.rate), estimated: fx.estimated }
+}
+
+/** A cost route amount in the viewer's currency mode, at the period rate. */
+export function formatCostMoney(usd: UsdText | number, fx: FxRate | null, view: CurrencyMode): string {
+  return formatDual(Number(usd), view, fx)
+}

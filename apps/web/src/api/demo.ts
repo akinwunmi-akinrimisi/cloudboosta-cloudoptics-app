@@ -2,18 +2,22 @@ import type { CurrencyMode } from '../lib/currency'
 import { read, write } from '../lib/storage'
 import type {
   AnswersInput,
+  ApplicationCosts,
   ConnectionGroups,
   GroupAction,
   GroupAnswers,
   GroupCreate,
   GroupDetail,
   GroupEdit,
+  MapCosts,
   MapCoverage,
   MapRefresh,
   MapSettings,
   MapSettingsSaved,
   MapUpdate,
+  SplitData,
 } from './costmap'
+import { demoApplicationCosts, demoMapCosts, demoSplitData } from './demoCosts'
 import {
   DEMO_MAP_SETTINGS,
   DEMO_MAP_UPDATE,
@@ -1583,6 +1587,34 @@ export class DemoApi implements Api {
     const out = demoAnswers(this.estateOf(tenantId, groupId), groupId, body)
     this.save()
     return structuredClone(out)
+  }
+
+  async listMapCosts(tenantId: string): Promise<MapCosts[]> {
+    await this.tick()
+    const currency = this.tenant(tenantId).displayCurrency
+    const rate = currency === 'USD' ? 1 : DEMO_RATES[currency]
+    const out = this.mapped(tenantId).map(([c, e]) => demoMapCosts(c.id, e, currency, rate))
+    this.save()
+    return structuredClone(out)
+  }
+
+  async getApplicationCosts(tenantId: string, groupId: string): Promise<ApplicationCosts> {
+    await this.tick()
+    return structuredClone(demoApplicationCosts(this.estateOf(tenantId, groupId), groupId))
+  }
+
+  async getSplitData(tenantId: string): Promise<SplitData[]> {
+    await this.tick()
+    const base = `${import.meta.env.BASE_URL}cfn`
+    // The demo user is the workspace's admin.
+    return this.mapped(tenantId).map(([c]) => demoSplitData(c.id, true, c.stackVersion ?? null, base))
+  }
+
+  async checkSplitData(tenantId: string, connectionId: string): Promise<SplitData> {
+    const found = (await this.getSplitData(tenantId)).find((s) => s.connectionId === connectionId)
+    if (!found) throw new ApiError(404, 'Connection not found')
+    // The demo has no AWS account to read: the export never has split data.
+    return { ...found, export: 'off', checkedAt: new Date().toISOString() }
   }
 
   async mapSettings(tenantId: string): Promise<MapSettings> {

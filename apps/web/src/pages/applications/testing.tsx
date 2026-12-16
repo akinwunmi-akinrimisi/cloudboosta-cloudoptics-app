@@ -7,9 +7,11 @@ import { render } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 
+import capturedAppCosts from '../../api/__fixtures__/costmap-application-costs.json'
 import capturedDetail from '../../api/__fixtures__/costmap-application.json'
 import capturedList from '../../api/__fixtures__/costmap-applications.json'
-import type { ConnectionGroups, GroupDetail, MapCoverage } from '../../api/costmap'
+import capturedCosts from '../../api/__fixtures__/costmap-costs.json'
+import type { ApplicationCosts, ConnectionGroups, GroupDetail, MapCosts, MapCoverage } from '../../api/costmap'
 import { DemoApi } from '../../api/demo'
 import type { Role } from '../../api/types'
 import { ApiProvider } from '../../app/context'
@@ -40,6 +42,52 @@ export function suggestionFor(connectionId: string, over: Partial<GroupDetail> =
     version: 1,
     ...over,
   })
+}
+
+/** Group ids in the captured list, by name. */
+export const GROUP = {
+  reports: '00000000-0000-4000-8000-000000000002',
+  analytics: '00000000-0000-4000-8000-000000000003',
+  shared: '00000000-0000-4000-8000-000000000004',
+  adminAlb: '00000000-0000-4000-8000-000000000005',
+  batch: '00000000-0000-4000-8000-000000000006',
+  shopDev: '00000000-0000-4000-8000-000000000007',
+  web: '00000000-0000-4000-8000-000000000008',
+} as const
+
+/**
+ * The captured costs entry, re-pointed at the captured list's groups: every part below adds up
+ * to the total (288.50), as the server's do.
+ */
+export function costsFor(connectionId: string, over: Partial<MapCosts> = {}): MapCosts[] {
+  const [base] = capturedCosts as unknown as MapCosts[]
+  return [
+    {
+      ...base!,
+      connectionId,
+      totalUsd: '288.500000',
+      applications: [
+        { groupId: GROUP.shopDev, costUsd: '30.000000', sharedInUsd: '0.000000' },
+        { groupId: GROUP.web, costUsd: '120.000000', sharedInUsd: '20.000000' },
+        { groupId: GROUP.adminAlb, costUsd: '45.500000', sharedInUsd: '0.000000' },
+        { groupId: GROUP.reports, costUsd: '10.000000', sharedInUsd: '0.000000' },
+        { groupId: GROUP.analytics, costUsd: '0.000000', sharedInUsd: '0.000000' },
+      ],
+      shared: [{ groupId: GROUP.shared, costUsd: '15.000000' }],
+      notInApplicationUsd: '8.000000',
+      dataTransferNotTied: [{ accountId: '111122223333', region: 'us-east-1', costUsd: '4.000000' }],
+      notTied: [
+        { category: 'Credit', costUsd: '-5.000000' },
+        { category: 'Tax', costUsd: '3.000000' },
+      ],
+      ...over,
+    },
+  ]
+}
+
+/** The captured application costs, changed as a test needs. */
+export function appCostsFor(connectionId: string, over: Partial<ApplicationCosts> = {}): ApplicationCosts {
+  return { ...(capturedAppCosts as unknown as ApplicationCosts), connectionId, ...over }
 }
 
 export async function workspace(role: Role) {

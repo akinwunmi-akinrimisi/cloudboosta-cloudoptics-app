@@ -232,7 +232,12 @@ function MapCard({
         <p className="mt-4 text-sm text-secondary">No discovery has finished yet. Use Refresh to queue one.</p>
       )}
       {(c.mapAccess === 'on' || c.mapAccess === 'lost') && c.latest && (
-        <GroupList tenantId={tenantId} connectionId={c.connectionId} canWrite={canWrite} />
+        <GroupList
+          tenantId={tenantId}
+          connectionId={c.connectionId}
+          canWrite={canWrite}
+          label={connection ? connectionLabel(connection) : `AWS connection ${c.connectionId.slice(0, 8)}`}
+        />
       )}
     </Card>
   )

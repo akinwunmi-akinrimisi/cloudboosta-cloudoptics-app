@@ -3,10 +3,12 @@ import { Link } from '@tanstack/react-router'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
-import type { ConnectionGroups, GroupSummary } from '../../api/costmap'
+import type { ConnectionGroups, GroupSummary, MapCosts } from '../../api/costmap'
 import { ApiError } from '../../api/types'
 import { useApi } from '../../app/context'
 import { Alert, Button, cx } from '../../components/ui'
+import { CostSummary, useCostMoney, useMapCosts } from './CostSummary'
+import { useWorkspace } from '../Workspace'
 import { groupProblem, plural } from './words'
 
 // ADR-023 screen 2: the applications of one AWS connection, in the order a person works through
@@ -31,7 +33,15 @@ export function useApplications(tenantId: string) {
   })
 }
 
-function Row({ group, children }: { group: GroupSummary; children?: React.ReactNode }) {
+/** One group's cost for the period, as the list shows it. */
+export interface RowCost {
+  usd: string
+  sharedUsd: string
+  days: number
+  money: (usd: string | number) => string
+}
+
+function Row({ group, cost, children }: { group: GroupSummary; cost?: RowCost; children?: React.ReactNode }) {
   return (
     <li className="flex flex-col gap-1 border-t border-border py-2 first:border-t-0 sm:flex-row sm:items-center sm:justify-between">
       <div className="min-w-0">
@@ -47,6 +57,15 @@ function Row({ group, children }: { group: GroupSummary; children?: React.ReactN
             ? 'No resources found in the latest map'
             : plural(group.memberCount, 'resource', 'resources')}
         </span>
+        {cost && (
+          <span className="block">
+            <span className="font-medium tabular-nums">{cost.money(cost.usd)}</span>
+            <span className="text-secondary"> · last {cost.days.toLocaleString()} days</span>
+            {Number(cost.sharedUsd) > 0 && (
+              <span className="text-secondary"> · includes {cost.money(cost.sharedUsd)} shared</span>
+            )}
+          </span>
+        )}
       </div>
       {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
     </li>
@@ -70,18 +89,42 @@ function Section({ title, count, children }: { title: string; count?: number; ch
   )
 }
 
+/** Each group's cost from the costs entry, and the list sorted most expensive first. */
+function costing(entry: MapCosts | undefined, money: RowCost['money']) {
+  const by = new Map<string, RowCost>()
+  if (entry?.period && entry.state !== 'no_bills') {
+    const days = entry.period.days
+    for (const a of entry.applications) by.set(a.groupId, { usd: a.costUsd, sharedUsd: a.sharedInUsd, days, money })
+    for (const a of entry.shared) by.set(a.groupId, { usd: a.costUsd, sharedUsd: '0', days, money })
+  }
+  const sort = (gs: GroupSummary[]) =>
+    gs
+      .map((g, i) => ({ g, i, c: by.has(g.id) ? Number(by.get(g.id)!.usd) : -Infinity }))
+      .sort((a, b) => b.c - a.c || a.i - b.i)
+      .map((x) => x.g)
+  return { cost: (g: GroupSummary) => by.get(g.id), sort }
+}
+
 export function GroupList({
   tenantId,
   connectionId,
   canWrite,
+  label = 'this AWS account',
 }: {
   tenantId: string
   connectionId: string
   canWrite: boolean
+  /** The connection's name, for the cost table's label. */
+  label?: string
 }) {
   const api = useApi()
   const qc = useQueryClient()
   const list = useApplications(tenantId)
+  const costs = useMapCosts(tenantId)
+  const { tenant } = useWorkspace()
+  const costEntry = costs.data?.find((c) => c.connectionId === connectionId)
+  const { money } = useCostMoney(costEntry?.fx ?? null)
+  const { cost, sort } = costing(costEntry, money)
   const [error, setError] = useState<{ text: string; reload: boolean } | null>(null)
   const [showRejected, setShowRejected] = useState(false)
   const reloadList = () => void qc.invalidateQueries({ queryKey: applicationsKey(tenantId) })
@@ -109,9 +152,9 @@ export function GroupList({
   if (list.error) return <div className="mt-4"><Alert tone="error">{groupProblem(list.error)}</Alert></div>
   if (!entry || state === 'none') return null
   const groups = entry.groups
-  const review = groups.filter((g) => g.status === 'suggested' && !g.shared)
-  const confirmed = groups.filter((g) => g.status === 'confirmed' && !g.shared)
-  const shared = groups.filter((g) => g.shared)
+  const review = sort(groups.filter((g) => g.status === 'suggested' && !g.shared))
+  const confirmed = sort(groups.filter((g) => g.status === 'confirmed' && !g.shared))
+  const shared = sort(groups.filter((g) => g.shared))
   const rejected = groups.filter((g) => g.status === 'rejected')
   const names = new Map(groups.map((g) => [g.id, g.name]))
   return (
@@ -125,6 +168,9 @@ export function GroupList({
         </Alert>
       )}
       {state === 'stale' && <Alert tone="warning">Grouping is out of date; we retry every hour.</Alert>}
+      {costEntry && costEntry.state !== 'none' && (
+        <CostSummary entry={costEntry} label={label} currency={tenant.data?.displayCurrency ?? 'USD'} />
+      )}
       {error && (
         <Alert tone="error">
           <span>{error.text}</span>
@@ -148,7 +194,7 @@ export function GroupList({
         ) : (
           <ul aria-label="Groups to review">
             {review.map((g) => (
-              <Row key={g.id} group={g}>
+              <Row key={g.id} group={g} cost={cost(g)}>
                 {g.edited && <span className="text-secondary">Changed by you</span>}
               </Row>
             ))}
@@ -161,7 +207,7 @@ export function GroupList({
         ) : (
           <ul aria-label="Confirmed applications">
             {confirmed.map((g) => (
-              <Row key={g.id} group={g}>
+              <Row key={g.id} group={g} cost={cost(g)}>
                 {g.newSinceConfirmed > 0 && (
                   <span className="rounded-sm bg-warning-soft px-2 py-0.5 text-warning-ink">
                     {plural(g.newSinceConfirmed, 'new since you confirmed', 'new since you confirmed')}
@@ -187,7 +233,7 @@ export function GroupList({
           <p className="text-secondary">Resources more than one application uses. Cloudoptics keeps these.</p>
           <ul aria-label="Shared groups">
             {shared.map((g) => (
-              <Row key={g.id} group={g} />
+              <Row key={g.id} group={g} cost={cost(g)} />
             ))}
           </ul>
         </Section>
