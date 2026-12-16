@@ -1,0 +1,154 @@
+{
+  "RouteTables": [
+    {
+      "RouteTableId": "rtb-0a3tmain000000001",
+      "VpcId": "vpc-0a3t00000000000001",
+      "OwnerId": "111122223333",
+      "Routes": [
+        {
+          "DestinationCidrBlock": "10.0.0.0/16",
+          "GatewayId": "local",
+          "State": "active",
+          "Origin": "CreateRouteTable"
+        }
+      ],
+      "Associations": [
+        {
+          "RouteTableAssociationId": "rtbassoc-0a3tmain0000000011",
+          "RouteTableId": "rtb-0a3tmain000000001",
+          "Main": true,
+          "AssociationState": {
+            "State": "associated"
+          }
+        }
+      ],
+      "PropagatingVgws": [],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "shop-main"
+        }
+      ]
+    },
+    {
+      "RouteTableId": "rtb-0a3tpub0000000001",
+      "VpcId": "vpc-0a3t00000000000001",
+      "OwnerId": "111122223333",
+      "Routes": [
+        {
+          "DestinationCidrBlock": "10.0.0.0/16",
+          "GatewayId": "local",
+          "State": "active",
+          "Origin": "CreateRouteTable"
+        },
+        {
+          "DestinationCidrBlock": "0.0.0.0/0",
+          "GatewayId": "igw-0a3t000000000001",
+          "State": "active",
+          "Origin": "CreateRoute"
+        }
+      ],
+      "Associations": [
+        {
+          "RouteTableAssociationId": "rtbassoc-0a3tpub00000000011",
+          "RouteTableId": "rtb-0a3tpub0000000001",
+          "Main": false,
+          "AssociationState": {
+            "State": "associated"
+          },
+          "SubnetId": "subnet-0a3tpub000000000a"
+        },
+        {
+          "RouteTableAssociationId": "rtbassoc-0a3tpub00000000012",
+          "RouteTableId": "rtb-0a3tpub0000000001",
+          "Main": false,
+          "AssociationState": {
+            "State": "associated"
+          },
+          "SubnetId": "subnet-0a3tpub000000000b"
+        }
+      ],
+      "PropagatingVgws": [],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "shop-public"
+        }
+      ]
+    },
+    {
+      "RouteTableId": "rtb-0a3tprva000000001",
+      "VpcId": "vpc-0a3t00000000000001",
+      "OwnerId": "111122223333",
+      "Routes": [
+        {
+          "DestinationCidrBlock": "10.0.0.0/16",
+          "GatewayId": "local",
+          "State": "active",
+          "Origin": "CreateRouteTable"
+        },
+        {
+          "DestinationCidrBlock": "0.0.0.0/0",
+          "NatGatewayId": "nat-0a3t00000000000a",
+          "State": "active",
+          "Origin": "CreateRoute"
+        }
+      ],
+      "Associations": [
+        {
+          "RouteTableAssociationId": "rtbassoc-0a3tprva0000000011",
+          "RouteTableId": "rtb-0a3tprva000000001",
+          "Main": false,
+          "AssociationState": {
+            "State": "associated"
+          },
+          "SubnetId": "subnet-0a3tprv000000000a"
+        }
+      ],
+      "PropagatingVgws": [],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "shop-private-a"
+        }
+      ]
+    },
+    {
+      "RouteTableId": "rtb-0a3tprvb000000001",
+      "VpcId": "vpc-0a3t00000000000001",
+      "OwnerId": "111122223333",
+      "Routes": [
+        {
+          "DestinationCidrBlock": "10.0.0.0/16",
+          "GatewayId": "local",
+          "State": "active",
+          "Origin": "CreateRouteTable"
+        },
+        {
+          "DestinationCidrBlock": "0.0.0.0/0",
+          "NatGatewayId": "nat-0a3t00000000000b",
+          "State": "active",
+          "Origin": "CreateRoute"
+        }
+      ],
+      "Associations": [
+        {
+          "RouteTableAssociationId": "rtbassoc-0a3tprvb0000000011",
+          "RouteTableId": "rtb-0a3tprvb000000001",
+          "Main": false,
+          "AssociationState": {
+            "State": "associated"
+          },
+          "SubnetId": "subnet-0a3tprv000000000b"
+        }
+      ],
+      "PropagatingVgws": [],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "shop-private-b"
+        }
+      ]
+    }
+  ]
+}

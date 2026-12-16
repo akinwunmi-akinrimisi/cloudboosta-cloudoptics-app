@@ -1,0 +1,18 @@
+{
+  "Buckets": [
+    {
+      "Name": "orders-uploads",
+      "CreationDate": "2026-11-02T09:00:00Z",
+      "BucketRegion": "us-east-1"
+    },
+    {
+      "Name": "orders-exports",
+      "CreationDate": "2026-11-02T09:00:00Z",
+      "BucketRegion": "us-east-1"
+    }
+  ],
+  "Owner": {
+    "DisplayName": "owner",
+    "ID": "abc"
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "Addresses": [
+    {
+      "AllocationId": "eipalloc-0c0mdev00000001",
+      "Domain": "vpc",
+      "PublicIp": "198.51.100.7",
+      "InstanceId": "i-0c0mdev0000000001",
+      "NetworkInterfaceId": "eni-0c0mdev00000001",
+      "PrivateIpAddress": "10.1.12.13"
+    },
+    {
+      "AllocationId": "eipalloc-0c0mnat00000001",
+      "Domain": "vpc",
+      "PublicIp": "198.51.100.10",
+      "NetworkInterfaceId": "eni-0c0mnat000000001",
+      "PrivateIpAddress": "10.1.0.10"
+    }
+  ]
+}

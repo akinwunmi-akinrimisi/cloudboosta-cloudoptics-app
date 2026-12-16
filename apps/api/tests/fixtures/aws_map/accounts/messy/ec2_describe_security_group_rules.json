@@ -1,0 +1,107 @@
+{
+  "SecurityGroupRules": [
+    {
+      "SecurityGroupRuleId": "sgr-0c0m000000000001",
+      "GroupId": "sg-0c0malb000000001",
+      "GroupOwnerId": "111122223333",
+      "IsEgress": false,
+      "IpProtocol": "tcp",
+      "FromPort": 80,
+      "ToPort": 80,
+      "Tags": [],
+      "CidrIpv4": "0.0.0.0/0"
+    },
+    {
+      "SecurityGroupRuleId": "sgr-0c0m000000000002",
+      "GroupId": "sg-0c0mweb000000001",
+      "GroupOwnerId": "111122223333",
+      "IsEgress": false,
+      "IpProtocol": "tcp",
+      "FromPort": 80,
+      "ToPort": 80,
+      "Tags": [],
+      "ReferencedGroupInfo": {
+        "GroupId": "sg-0c0malb000000001",
+        "UserId": "111122223333"
+      }
+    },
+    {
+      "SecurityGroupRuleId": "sgr-0c0m000000000003",
+      "GroupId": "sg-0c0mdb0000000001",
+      "GroupOwnerId": "111122223333",
+      "IsEgress": false,
+      "IpProtocol": "tcp",
+      "FromPort": 3306,
+      "ToPort": 3306,
+      "Tags": [],
+      "ReferencedGroupInfo": {
+        "GroupId": "sg-0c0mweb000000001",
+        "UserId": "111122223333"
+      }
+    },
+    {
+      "SecurityGroupRuleId": "sgr-0c0m000000000004",
+      "GroupId": "sg-0c0mrep00000001",
+      "GroupOwnerId": "111122223333",
+      "IsEgress": false,
+      "IpProtocol": "tcp",
+      "FromPort": 443,
+      "ToPort": 443,
+      "Tags": [],
+      "ReferencedGroupInfo": {
+        "GroupId": "sg-0c0mrep00000001",
+        "UserId": "111122223333"
+      }
+    },
+    {
+      "SecurityGroupRuleId": "sgr-0c0m000000000005",
+      "GroupId": "sg-0c0mcache000001",
+      "GroupOwnerId": "111122223333",
+      "IsEgress": false,
+      "IpProtocol": "-1",
+      "FromPort": -1,
+      "ToPort": -1,
+      "Tags": [],
+      "ReferencedGroupInfo": {
+        "GroupId": "sg-0c0mweb000000001",
+        "UserId": "111122223333"
+      }
+    },
+    {
+      "SecurityGroupRuleId": "sgr-0c0m000000000006",
+      "GroupId": "sg-0c0mweb000000001",
+      "GroupOwnerId": "111122223333",
+      "IsEgress": true,
+      "IpProtocol": "tcp",
+      "FromPort": 3306,
+      "ToPort": 3306,
+      "Tags": [],
+      "ReferencedGroupInfo": {
+        "GroupId": "sg-0c0mdb0000000001",
+        "UserId": "111122223333"
+      }
+    },
+    {
+      "SecurityGroupRuleId": "sgr-0c0m000000000007",
+      "GroupId": "sg-0c0mdb0000000001",
+      "GroupOwnerId": "111122223333",
+      "IsEgress": false,
+      "IpProtocol": "tcp",
+      "FromPort": 3306,
+      "ToPort": 3306,
+      "Tags": [],
+      "CidrIpv4": "10.1.0.0/16"
+    },
+    {
+      "SecurityGroupRuleId": "sgr-0c0m000000000008",
+      "GroupId": "sg-0c0mweb000000001",
+      "GroupOwnerId": "111122223333",
+      "IsEgress": true,
+      "IpProtocol": "-1",
+      "FromPort": -1,
+      "ToPort": -1,
+      "Tags": [],
+      "CidrIpv4": "0.0.0.0/0"
+    }
+  ]
+}

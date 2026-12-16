@@ -1,0 +1,118 @@
+{
+  "ResourceTagMappingList": [
+    {
+      "ResourceARN": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/shop-alb/50dc6c495c0c9188",
+      "Tags": [
+        {
+          "Key": "app",
+          "Value": "shop"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        },
+        {
+          "Key": "aws:cloudformation:stack-name",
+          "Value": "shop-prod"
+        }
+      ]
+    },
+    {
+      "ResourceARN": "arn:aws:rds:us-east-1:111122223333:db:shop-db",
+      "Tags": [
+        {
+          "Key": "app",
+          "Value": "shop"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        },
+        {
+          "Key": "aws:cloudformation:stack-name",
+          "Value": "shop-prod"
+        }
+      ]
+    },
+    {
+      "ResourceARN": "arn:aws:ec2:us-east-1:111122223333:instance/i-0a3tweb00000000001",
+      "Tags": [
+        {
+          "Key": "app",
+          "Value": "shop"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        },
+        {
+          "Key": "aws:autoscaling:groupName",
+          "Value": "shop-web-asg"
+        },
+        {
+          "Key": "aws:cloudformation:stack-name",
+          "Value": "shop-prod"
+        },
+        {
+          "Key": "aws:cloudformation:stack-id",
+          "Value": "arn:aws:cloudformation:us-east-1:111122223333:stack/shop-prod/aaaa0000-0000-0000-0000-000000000001"
+        },
+        {
+          "Key": "aws:cloudformation:logical-id",
+          "Value": "WebAsg"
+        }
+      ]
+    },
+    {
+      "ResourceARN": "arn:aws:ec2:us-east-1:111122223333:instance/i-0a3tweb00000000002",
+      "Tags": [
+        {
+          "Key": "app",
+          "Value": "shop"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        },
+        {
+          "Key": "aws:autoscaling:groupName",
+          "Value": "shop-web-asg"
+        },
+        {
+          "Key": "aws:cloudformation:stack-name",
+          "Value": "shop-prod"
+        },
+        {
+          "Key": "aws:cloudformation:stack-id",
+          "Value": "arn:aws:cloudformation:us-east-1:111122223333:stack/shop-prod/aaaa0000-0000-0000-0000-000000000001"
+        },
+        {
+          "Key": "aws:cloudformation:logical-id",
+          "Value": "WebAsg"
+        }
+      ]
+    },
+    {
+      "ResourceARN": "arn:aws:s3:::shop-prod-flowlogs",
+      "Tags": [
+        {
+          "Key": "aws:cloudformation:stack-name",
+          "Value": "shop-prod-Network-ABC"
+        }
+      ]
+    },
+    {
+      "ResourceARN": "arn:aws:logs:us-east-1:111122223333:log-group:/shop/prod/web",
+      "Tags": [
+        {
+          "Key": "app",
+          "Value": "shop"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "NatGateways": [
+    {
+      "NatGatewayId": "nat-0a3t00000000000a",
+      "SubnetId": "subnet-0a3tpub000000000a",
+      "VpcId": "vpc-0a3t00000000000001",
+      "State": "available",
+      "ConnectivityType": "public",
+      "NatGatewayAddresses": [
+        {
+          "AllocationId": "eipalloc-0a3tnata0000001",
+          "NetworkInterfaceId": "eni-0a3tnata0000001",
+          "PrivateIp": "10.0.0.10",
+          "PublicIp": "203.0.113.10",
+          "IsPrimary": true,
+          "Status": "succeeded"
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "shop-nat-a"
+        }
+      ]
+    },
+    {
+      "NatGatewayId": "nat-0a3t00000000000b",
+      "SubnetId": "subnet-0a3tpub000000000b",
+      "VpcId": "vpc-0a3t00000000000001",
+      "State": "available",
+      "ConnectivityType": "public",
+      "NatGatewayAddresses": [
+        {
+          "AllocationId": "eipalloc-0a3tnatb0000001",
+          "NetworkInterfaceId": "eni-0a3tnatb0000001",
+          "PrivateIp": "10.0.1.10",
+          "PublicIp": "203.0.113.11",
+          "IsPrimary": true,
+          "Status": "succeeded"
+        }
+      ],
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "shop-nat-b"
+        }
+      ]
+    }
+  ]
+}

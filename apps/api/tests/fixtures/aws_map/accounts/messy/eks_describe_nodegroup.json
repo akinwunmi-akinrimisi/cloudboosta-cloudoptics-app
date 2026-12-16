@@ -1,0 +1,27 @@
+{
+  "byParam": "nodegroupName",
+  "responses": {
+    "ng-1": {
+      "nodegroup": {
+        "nodegroupName": "ng-1",
+        "clusterName": "analytics",
+        "nodegroupArn": "arn:aws:eks:us-east-1:111122223333:nodegroup/analytics/ng-1/abcd",
+        "status": "ACTIVE",
+        "capacityType": "ON_DEMAND",
+        "instanceTypes": [
+          "m6i.large"
+        ],
+        "subnets": [
+          "subnet-0c0mprv00000000a",
+          "subnet-0c0mprv00000000b"
+        ],
+        "amiType": "AL2023_x86_64_STANDARD",
+        "scalingConfig": {
+          "minSize": 2,
+          "maxSize": 4,
+          "desiredSize": 2
+        }
+      }
+    }
+  }
+}

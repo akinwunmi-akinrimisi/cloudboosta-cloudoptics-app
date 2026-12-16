@@ -1,0 +1,139 @@
+{
+  "byParam": "StackName",
+  "responses": {
+    "arn:aws:cloudformation:us-east-1:111122223333:stack/shop-prod/aaaa0000-0000-0000-0000-000000000001": {
+      "StackResourceSummaries": [
+        {
+          "LogicalResourceId": "Network",
+          "PhysicalResourceId": "arn:aws:cloudformation:us-east-1:111122223333:stack/shop-prod-Network-ABC/aaaa0000-0000-0000-0000-000000000002",
+          "ResourceType": "AWS::CloudFormation::Stack",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        },
+        {
+          "LogicalResourceId": "Alb",
+          "PhysicalResourceId": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/shop-alb/50dc6c495c0c9188",
+          "ResourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        },
+        {
+          "LogicalResourceId": "Listener",
+          "PhysicalResourceId": "arn:aws:elasticloadbalancing:us-east-1:111122223333:listener/app/shop-alb/50dc6c495c0c9188/f2f7dc8efc522ab2",
+          "ResourceType": "AWS::ElasticLoadBalancingV2::Listener",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        },
+        {
+          "LogicalResourceId": "WebTargetGroup",
+          "PhysicalResourceId": "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/shop-web-tg/73e2d6bc24d8a067",
+          "ResourceType": "AWS::ElasticLoadBalancingV2::TargetGroup",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        },
+        {
+          "LogicalResourceId": "WebAsg",
+          "PhysicalResourceId": "shop-web-asg",
+          "ResourceType": "AWS::AutoScaling::AutoScalingGroup",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        },
+        {
+          "LogicalResourceId": "Db",
+          "PhysicalResourceId": "shop-db",
+          "ResourceType": "AWS::RDS::DBInstance",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        },
+        {
+          "LogicalResourceId": "AlbSg",
+          "PhysicalResourceId": "sg-0a3talb000000001",
+          "ResourceType": "AWS::EC2::SecurityGroup",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        },
+        {
+          "LogicalResourceId": "WebSg",
+          "PhysicalResourceId": "sg-0a3tweb000000001",
+          "ResourceType": "AWS::EC2::SecurityGroup",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        },
+        {
+          "LogicalResourceId": "DbSg",
+          "PhysicalResourceId": "sg-0a3tdb0000000001",
+          "ResourceType": "AWS::EC2::SecurityGroup",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        }
+      ]
+    },
+    "arn:aws:cloudformation:us-east-1:111122223333:stack/shop-prod-Network-ABC/aaaa0000-0000-0000-0000-000000000002": {
+      "StackResourceSummaries": [
+        {
+          "LogicalResourceId": "Vpc",
+          "PhysicalResourceId": "vpc-0a3t00000000000001",
+          "ResourceType": "AWS::EC2::VPC",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        },
+        {
+          "LogicalResourceId": "PublicA",
+          "PhysicalResourceId": "subnet-0a3tpub000000000a",
+          "ResourceType": "AWS::EC2::Subnet",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        },
+        {
+          "LogicalResourceId": "PublicB",
+          "PhysicalResourceId": "subnet-0a3tpub000000000b",
+          "ResourceType": "AWS::EC2::Subnet",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        },
+        {
+          "LogicalResourceId": "PrivateA",
+          "PhysicalResourceId": "subnet-0a3tprv000000000a",
+          "ResourceType": "AWS::EC2::Subnet",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        },
+        {
+          "LogicalResourceId": "PrivateB",
+          "PhysicalResourceId": "subnet-0a3tprv000000000b",
+          "ResourceType": "AWS::EC2::Subnet",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        },
+        {
+          "LogicalResourceId": "Igw",
+          "PhysicalResourceId": "igw-0a3t000000000001",
+          "ResourceType": "AWS::EC2::InternetGateway",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        },
+        {
+          "LogicalResourceId": "NatA",
+          "PhysicalResourceId": "nat-0a3t00000000000a",
+          "ResourceType": "AWS::EC2::NatGateway",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        },
+        {
+          "LogicalResourceId": "NatB",
+          "PhysicalResourceId": "nat-0a3t00000000000b",
+          "ResourceType": "AWS::EC2::NatGateway",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        },
+        {
+          "LogicalResourceId": "FlowLogs",
+          "PhysicalResourceId": "shop-prod-flowlogs",
+          "ResourceType": "AWS::S3::Bucket",
+          "LastUpdatedTimestamp": "2026-11-02T09:00:00Z",
+          "ResourceStatus": "CREATE_COMPLETE"
+        }
+      ]
+    }
+  }
+}

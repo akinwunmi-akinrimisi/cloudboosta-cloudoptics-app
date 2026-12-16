@@ -1,0 +1,77 @@
+{
+  "SecurityGroupRules": [
+    {
+      "SecurityGroupRuleId": "sgr-0a3t0000000000001",
+      "GroupId": "sg-0a3talb000000001",
+      "GroupOwnerId": "111122223333",
+      "IsEgress": false,
+      "IpProtocol": "tcp",
+      "FromPort": 443,
+      "ToPort": 443,
+      "Tags": [],
+      "CidrIpv4": "0.0.0.0/0"
+    },
+    {
+      "SecurityGroupRuleId": "sgr-0a3t0000000000002",
+      "GroupId": "sg-0a3talb000000001",
+      "GroupOwnerId": "111122223333",
+      "IsEgress": true,
+      "IpProtocol": "-1",
+      "FromPort": -1,
+      "ToPort": -1,
+      "Tags": [],
+      "CidrIpv4": "0.0.0.0/0"
+    },
+    {
+      "SecurityGroupRuleId": "sgr-0a3t0000000000003",
+      "GroupId": "sg-0a3tweb000000001",
+      "GroupOwnerId": "111122223333",
+      "IsEgress": false,
+      "IpProtocol": "tcp",
+      "FromPort": 80,
+      "ToPort": 80,
+      "Tags": [],
+      "ReferencedGroupInfo": {
+        "GroupId": "sg-0a3talb000000001",
+        "UserId": "111122223333"
+      }
+    },
+    {
+      "SecurityGroupRuleId": "sgr-0a3t0000000000004",
+      "GroupId": "sg-0a3tweb000000001",
+      "GroupOwnerId": "111122223333",
+      "IsEgress": true,
+      "IpProtocol": "-1",
+      "FromPort": -1,
+      "ToPort": -1,
+      "Tags": [],
+      "CidrIpv4": "0.0.0.0/0"
+    },
+    {
+      "SecurityGroupRuleId": "sgr-0a3t0000000000005",
+      "GroupId": "sg-0a3tdb0000000001",
+      "GroupOwnerId": "111122223333",
+      "IsEgress": false,
+      "IpProtocol": "tcp",
+      "FromPort": 5432,
+      "ToPort": 5432,
+      "Tags": [],
+      "ReferencedGroupInfo": {
+        "GroupId": "sg-0a3tweb000000001",
+        "UserId": "111122223333"
+      },
+      "Description": "postgres from web"
+    },
+    {
+      "SecurityGroupRuleId": "sgr-0a3t0000000000006",
+      "GroupId": "sg-0a3tdb0000000001",
+      "GroupOwnerId": "111122223333",
+      "IsEgress": true,
+      "IpProtocol": "-1",
+      "FromPort": -1,
+      "ToPort": -1,
+      "Tags": [],
+      "CidrIpv4": "0.0.0.0/0"
+    }
+  ]
+}

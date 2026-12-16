@@ -1,0 +1,42 @@
+{
+  "Volumes": [
+    {
+      "VolumeId": "vol-0a3tweb0000000001",
+      "AvailabilityZone": "us-east-1a",
+      "Size": 30,
+      "VolumeType": "gp3",
+      "State": "in-use",
+      "Encrypted": true,
+      "Iops": 3000,
+      "Attachments": [
+        {
+          "VolumeId": "vol-0a3tweb0000000001",
+          "InstanceId": "i-0a3tweb00000000001",
+          "Device": "/dev/xvda",
+          "State": "attached",
+          "DeleteOnTermination": true
+        }
+      ],
+      "Throughput": 125
+    },
+    {
+      "VolumeId": "vol-0a3tweb0000000002",
+      "AvailabilityZone": "us-east-1b",
+      "Size": 30,
+      "VolumeType": "gp3",
+      "State": "in-use",
+      "Encrypted": true,
+      "Iops": 3000,
+      "Attachments": [
+        {
+          "VolumeId": "vol-0a3tweb0000000002",
+          "InstanceId": "i-0a3tweb00000000002",
+          "Device": "/dev/xvda",
+          "State": "attached",
+          "DeleteOnTermination": true
+        }
+      ],
+      "Throughput": 125
+    }
+  ]
+}

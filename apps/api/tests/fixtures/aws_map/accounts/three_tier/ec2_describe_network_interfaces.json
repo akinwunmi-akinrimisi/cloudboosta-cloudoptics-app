@@ -1,0 +1,82 @@
+{
+  "NetworkInterfaces": [
+    {
+      "NetworkInterfaceId": "eni-0a3tweb0000000001",
+      "SubnetId": "subnet-0a3tprv000000000a",
+      "VpcId": "vpc-0a3t00000000000001",
+      "AvailabilityZone": "us-east-1a",
+      "PrivateIpAddress": "10.0.10.21",
+      "InterfaceType": "interface",
+      "RequesterManaged": false,
+      "Status": "in-use",
+      "Description": "",
+      "OwnerId": "111122223333",
+      "Groups": [
+        {
+          "GroupId": "sg-0a3tweb000000001",
+          "GroupName": "sg-0a3tweb000000001"
+        }
+      ],
+      "TagSet": [],
+      "Attachment": {
+        "AttachmentId": "eni-attach-0a3tweb0000000001",
+        "InstanceId": "i-0a3tweb00000000001",
+        "DeviceIndex": 0,
+        "Status": "attached"
+      }
+    },
+    {
+      "NetworkInterfaceId": "eni-0a3tweb0000000002",
+      "SubnetId": "subnet-0a3tprv000000000b",
+      "VpcId": "vpc-0a3t00000000000001",
+      "AvailabilityZone": "us-east-1b",
+      "PrivateIpAddress": "10.0.11.22",
+      "InterfaceType": "interface",
+      "RequesterManaged": false,
+      "Status": "in-use",
+      "Description": "",
+      "OwnerId": "111122223333",
+      "Groups": [
+        {
+          "GroupId": "sg-0a3tweb000000001",
+          "GroupName": "sg-0a3tweb000000001"
+        }
+      ],
+      "TagSet": [],
+      "Attachment": {
+        "AttachmentId": "eni-attach-0a3tweb0000000002",
+        "InstanceId": "i-0a3tweb00000000002",
+        "DeviceIndex": 0,
+        "Status": "attached"
+      }
+    },
+    {
+      "NetworkInterfaceId": "eni-0a3tnata0000001",
+      "SubnetId": "subnet-0a3tpub000000000a",
+      "VpcId": "vpc-0a3t00000000000001",
+      "AvailabilityZone": "us-east-1a",
+      "PrivateIpAddress": "10.0.0.10",
+      "InterfaceType": "nat_gateway",
+      "RequesterManaged": true,
+      "Status": "in-use",
+      "Description": "",
+      "OwnerId": "111122223333",
+      "Groups": [],
+      "TagSet": []
+    },
+    {
+      "NetworkInterfaceId": "eni-0a3tnatb0000001",
+      "SubnetId": "subnet-0a3tpub000000000b",
+      "VpcId": "vpc-0a3t00000000000001",
+      "AvailabilityZone": "us-east-1b",
+      "PrivateIpAddress": "10.0.1.11",
+      "InterfaceType": "nat_gateway",
+      "RequesterManaged": true,
+      "Status": "in-use",
+      "Description": "",
+      "OwnerId": "111122223333",
+      "Groups": [],
+      "TagSet": []
+    }
+  ]
+}

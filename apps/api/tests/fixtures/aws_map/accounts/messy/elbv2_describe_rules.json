@@ -1,0 +1,58 @@
+{
+  "byParam": "ListenerArn",
+  "responses": {
+    "arn:aws:elasticloadbalancing:us-east-1:111122223333:listener/app/web-alb/1111aaaa2222bbbb/aaaa000000000001": {
+      "Rules": [
+        {
+          "RuleArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:listener-rule/app/web-alb/1111aaaa2222bbbb/aaaa000000000001/0000000000000001",
+          "Priority": "default",
+          "IsDefault": true,
+          "Conditions": [],
+          "Actions": [
+            {
+              "Type": "forward",
+              "TargetGroupArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/web-tg/0000aaaa00000001"
+            }
+          ]
+        }
+      ]
+    },
+    "arn:aws:elasticloadbalancing:us-east-1:111122223333:listener/app/admin-alb/3333cccc4444dddd/aaaa000000000002": {
+      "Rules": [
+        {
+          "RuleArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:listener-rule/app/admin-alb/3333cccc4444dddd/aaaa000000000002/0000000000000002",
+          "Priority": "10",
+          "IsDefault": false,
+          "Conditions": [
+            {
+              "Field": "path-pattern",
+              "PathPatternConfig": {
+                "Values": [
+                  "/hooks/*"
+                ]
+              }
+            }
+          ],
+          "Actions": [
+            {
+              "Type": "forward",
+              "TargetGroupArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/hooks-tg/0000aaaa00000003"
+            }
+          ]
+        },
+        {
+          "RuleArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:listener-rule/app/admin-alb/3333cccc4444dddd/aaaa000000000002/0000000000000003",
+          "Priority": "default",
+          "IsDefault": true,
+          "Conditions": [],
+          "Actions": [
+            {
+              "Type": "forward",
+              "TargetGroupArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/admin-tg/0000aaaa00000002"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

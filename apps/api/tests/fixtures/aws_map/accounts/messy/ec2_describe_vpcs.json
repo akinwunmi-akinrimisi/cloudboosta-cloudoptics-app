@@ -1,0 +1,24 @@
+{
+  "Vpcs": [
+    {
+      "VpcId": "vpc-0c0m000000000001",
+      "CidrBlock": "10.1.0.0/16",
+      "State": "available",
+      "IsDefault": true,
+      "OwnerId": "111122223333"
+    },
+    {
+      "VpcId": "vpc-0c0m000000000002",
+      "CidrBlock": "10.1.0.0/16",
+      "State": "available",
+      "IsDefault": false,
+      "OwnerId": "111122223333",
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "legacy"
+        }
+      ]
+    }
+  ]
+}

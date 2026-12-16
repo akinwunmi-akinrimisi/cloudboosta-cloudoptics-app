@@ -1,0 +1,20 @@
+{
+  "AvailabilityZones": [
+    {
+      "ZoneName": "us-east-1a",
+      "ZoneId": "use1-az1",
+      "State": "available",
+      "ZoneType": "availability-zone",
+      "RegionName": "us-east-1",
+      "OptInStatus": "opt-in-not-required"
+    },
+    {
+      "ZoneName": "us-east-1b",
+      "ZoneId": "use1-az2",
+      "State": "available",
+      "ZoneType": "availability-zone",
+      "RegionName": "us-east-1",
+      "OptInStatus": "opt-in-not-required"
+    }
+  ]
+}

@@ -49,3 +49,62 @@ summaries carry the timestamps their models require, as ISO strings.
 | `appregistry_list_applications.json`, `appregistry_get_application.json` | servicecatalog-appregistry 2020-06-24 | AWS Service Catalog AppRegistry API Reference: `ListApplications`, `GetApplication` (`applicationTag` holds the `awsApplication` tag) |
 | `route53_list_hosted_zones.json` | route53 2013-04-01 | Amazon Route 53 API Reference: `ListHostedZones` |
 | `resource_explorer_list_resources.json` | resource-explorer-2 2022-07-28 | AWS Resource Explorer API Reference: `ListResources` (resource type strings follow the "Supported resource types" page, read 15 Dec 2026) |
+
+## Fixture accounts (cost map stage 2)
+
+`accounts/three_tier/`, `accounts/serverless/` and `accounts/messy/` are the three synthetic
+accounts of ADR-023 section 12, one folder per account (account 111122223333, us-east-1).
+`tests/costmap_accounts.py` serves them to the real S1 collectors through boto3 clients with the
+allow-list guard on, and checks every response with `Stubber.add_response` against the botocore
+service model before serving it. Each file is the documented response of one operation, named
+`<boto3 service>_<operation>.json`. A call made once per parent is answered from
+`{"byParam": "<request parameter>", "responses": {"<value>": <documented response>}}`; the
+inner objects are the documented shape. A missing file, or a value with no entry, answers `{}`.
+
+- **three_tier**: 2 AZs; an internet-facing ALB, its listener and default rule, an instance
+  target group with two instances carrying the AWS-applied `aws:autoscaling:groupName` tag; RDS
+  PostgreSQL Multi-AZ reached through a security group reference on 5432; one NAT gateway per
+  AZ; tags `app=shop`, `env=prod`; root stack `shop-prod` and nested stack
+  `shop-prod-Network-ABC` (`ParentId`/`RootId` set) holding the network and a flow-log bucket.
+- **serverless**: API Gateway REST API; Lambda functions known only from tagging, from event
+  source mappings (one on the queue through an alias, one on the dead-letter queue, one on the
+  DynamoDB stream) and none from Lambda calls; an SQS queue with a dead-letter queue
+  (`RedrivePolicy`); a DynamoDB table with a stream; two S3 buckets; an SNS topic; a CloudFront
+  distribution known from tagging; an AppRegistry application whose `applicationTag` value is a
+  resource-group ARN. Half the resources carry `awsApplication` = the application ARN, one
+  bucket carries the `applicationTag` value, the rest only `app`/`env`; a log group and an
+  EventBridge rule are tag-only ARNs that are not nodes.
+- **messy**: untagged (Name tags only); 3 AZs and one NAT gateway; gp2 volumes; single-AZ MySQL;
+  an Aurora PostgreSQL cluster and instance; two ALBs (one with an `ip` target group served by
+  an ECS service, and a `lambda` target group behind a path rule); an EKS cluster and node
+  group; a `dev` instance with an Elastic IP; a subnet with no association (the main table,
+  which still routes to the internet gateway); an isolated subnet whose only non-local route is
+  an S3 gateway endpoint prefix list; a subnet whose internet route is `blackhole`; a second
+  VPC with an interface holding the same private IP as the ECS task; egress-only, transit
+  gateway and peering routes; security group rules by reference (default port, other port,
+  all traffic, egress, CIDR only); stacks `cloudoptics-access`, `CDKToolkit` and a
+  `StackSet-*` instance.
+
+| Files (in each account folder that has them) | API Reference (read 16 Dec 2026) |
+|---|---|
+| `ec2_describe_route_tables.json` | https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeRouteTables.html, https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Route.html, https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_RouteTableAssociation.html; subnet types and main route table: https://docs.aws.amazon.com/vpc/latest/userguide/configure-subnets.html, https://docs.aws.amazon.com/vpc/latest/userguide/VPC_Route_Tables.html |
+| `ec2_describe_security_group_rules.json`, `ec2_describe_security_groups.json` | https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeSecurityGroupRules.html, https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_SecurityGroupRule.html, https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ReferencedSecurityGroup.html |
+| `ec2_describe_network_interfaces.json` | https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_NetworkInterface.html |
+| `ec2_describe_instances.json` | https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Instance.html; the `aws:autoscaling:groupName` tag: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-tagging.html |
+| `ec2_describe_volumes.json` | https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_VolumeAttachment.html |
+| `ec2_describe_addresses.json` | https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Address.html |
+| `ec2_describe_availability_zones.json`, `ec2_describe_vpcs.json`, `ec2_describe_subnets.json`, `ec2_describe_internet_gateways.json`, `ec2_describe_egress_only_internet_gateways.json`, `ec2_describe_nat_gateways.json`, `ec2_describe_vpc_endpoints.json`, `ec2_describe_vpc_peering_connections.json`, `ec2_describe_transit_gateway_attachments.json` | EC2 API Reference, `API_<Operation>.html` under https://docs.aws.amazon.com/AWSEC2/latest/APIReference/ |
+| `elbv2_describe_load_balancers.json`, `elbv2_describe_listeners.json`, `elbv2_describe_rules.json`, `elbv2_describe_target_groups.json`, `elbv2_describe_target_health.json`, `elbv2_describe_tags.json` | https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_DescribeTargetHealth.html, https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_TargetDescription.html, https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_DescribeTargetGroups.html, https://docs.aws.amazon.com/elasticloadbalancing/latest/APIReference/API_Action.html |
+| `ecs_list_clusters.json`, `ecs_describe_clusters.json`, `ecs_list_services.json`, `ecs_describe_services.json` | https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_Service.html (`loadBalancers`, `networkConfiguration`) |
+| `eks_list_clusters.json`, `eks_describe_cluster.json`, `eks_list_nodegroups.json`, `eks_describe_nodegroup.json` | Amazon EKS API Reference: `DescribeCluster`, `DescribeNodegroup` |
+| `lambda_list_event_source_mappings.json` | https://docs.aws.amazon.com/lambda/latest/api/API_ListEventSourceMappings.html |
+| `sqs_list_queues.json`, `sqs_get_queue_attributes.json` | https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_GetQueueAttributes.html (`RedrivePolicy`) |
+| `rds_describe_db_instances.json`, `rds_describe_db_clusters.json`, `rds_describe_db_subnet_groups.json` | https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DBInstance.html; default port per engine: https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_CreateDBInstance.html |
+| `elasticache_describe_cache_clusters.json` | https://docs.aws.amazon.com/AmazonElastiCache/latest/APIReference/API_CreateCacheCluster.html (default `Port`) |
+| `dynamodb_list_tables.json`, `dynamodb_describe_table.json` | Amazon DynamoDB API Reference: `DescribeTable` (`LatestStreamArn`) |
+| `sns_list_topics.json` | Amazon SNS API Reference: `ListTopics` |
+| `apigateway_get_rest_apis.json` | Amazon API Gateway REST API Reference: `GET /restapis` |
+| `s3_list_buckets.json`, `s3_get_bucket_tagging.json` | Amazon S3 API Reference: `ListBuckets`, `GetBucketTagging` |
+| `cloudformation_list_stacks.json`, `cloudformation_list_stack_resources.json` | https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_StackSummary.html, https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_ListStackResources.html, https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-nested-stacks.html, https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html |
+| `resourcegroupstaggingapi_get_resources.json` | https://docs.aws.amazon.com/resourcegroupstagging/latest/APIReference/API_GetResources.html |
+| `servicecatalog-appregistry_list_applications.json`, `servicecatalog-appregistry_get_application.json` | https://docs.aws.amazon.com/servicecatalog/latest/dg/API_app-registry_GetApplication.html (`applicationTag`); the `awsApplication` tag: https://docs.aws.amazon.com/servicecatalog/latest/arguide/ar-user-tags.html |

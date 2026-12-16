@@ -1,0 +1,60 @@
+{
+  "DBInstances": [
+    {
+      "DBInstanceIdentifier": "shop-db",
+      "DBInstanceClass": "db.m6g.large",
+      "Engine": "postgres",
+      "DBInstanceStatus": "available",
+      "MasterUsername": "shopadmin",
+      "DBName": "shop",
+      "Endpoint": {
+        "Address": "shop-db.abc.us-east-1.rds.amazonaws.com",
+        "Port": 5432
+      },
+      "AvailabilityZone": "us-east-1a",
+      "SecondaryAvailabilityZone": "us-east-1b",
+      "MultiAZ": true,
+      "StorageType": "gp3",
+      "DBInstanceArn": "arn:aws:rds:us-east-1:111122223333:db:shop-db",
+      "VpcSecurityGroups": [
+        {
+          "VpcSecurityGroupId": "sg-0a3tdb0000000001",
+          "Status": "active"
+        }
+      ],
+      "DBSubnetGroup": {
+        "DBSubnetGroupName": "shop-db-subnets",
+        "VpcId": "vpc-0a3t00000000000001",
+        "SubnetGroupStatus": "Complete",
+        "Subnets": [
+          {
+            "SubnetIdentifier": "subnet-0a3tprv000000000a",
+            "SubnetAvailabilityZone": {
+              "Name": "us-east-1a"
+            }
+          },
+          {
+            "SubnetIdentifier": "subnet-0a3tprv000000000b",
+            "SubnetAvailabilityZone": {
+              "Name": "us-east-1b"
+            }
+          }
+        ]
+      },
+      "TagList": [
+        {
+          "Key": "app",
+          "Value": "shop"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        },
+        {
+          "Key": "aws:cloudformation:stack-name",
+          "Value": "shop-prod"
+        }
+      ]
+    }
+  ]
+}

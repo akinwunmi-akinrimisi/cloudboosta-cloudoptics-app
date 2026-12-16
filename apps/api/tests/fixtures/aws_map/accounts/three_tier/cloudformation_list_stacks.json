@@ -1,0 +1,18 @@
+{
+  "StackSummaries": [
+    {
+      "StackId": "arn:aws:cloudformation:us-east-1:111122223333:stack/shop-prod/aaaa0000-0000-0000-0000-000000000001",
+      "StackName": "shop-prod",
+      "CreationTime": "2026-11-02T09:00:00Z",
+      "StackStatus": "CREATE_COMPLETE"
+    },
+    {
+      "StackId": "arn:aws:cloudformation:us-east-1:111122223333:stack/shop-prod-Network-ABC/aaaa0000-0000-0000-0000-000000000002",
+      "StackName": "shop-prod-Network-ABC",
+      "CreationTime": "2026-11-02T09:00:00Z",
+      "StackStatus": "CREATE_COMPLETE",
+      "ParentId": "arn:aws:cloudformation:us-east-1:111122223333:stack/shop-prod/aaaa0000-0000-0000-0000-000000000001",
+      "RootId": "arn:aws:cloudformation:us-east-1:111122223333:stack/shop-prod/aaaa0000-0000-0000-0000-000000000001"
+    }
+  ]
+}

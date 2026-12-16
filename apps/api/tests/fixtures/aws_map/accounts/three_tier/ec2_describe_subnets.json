@@ -1,0 +1,76 @@
+{
+  "Subnets": [
+    {
+      "SubnetId": "subnet-0a3tpub000000000a",
+      "VpcId": "vpc-0a3t00000000000001",
+      "AvailabilityZone": "us-east-1a",
+      "AvailabilityZoneId": "use1-az1",
+      "CidrBlock": "10.0.0.0/24",
+      "State": "available",
+      "MapPublicIpOnLaunch": true,
+      "OwnerId": "111122223333",
+      "AvailableIpAddressCount": 250,
+      "DefaultForAz": false,
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "shop-public-a"
+        }
+      ]
+    },
+    {
+      "SubnetId": "subnet-0a3tpub000000000b",
+      "VpcId": "vpc-0a3t00000000000001",
+      "AvailabilityZone": "us-east-1b",
+      "AvailabilityZoneId": "use1-az2",
+      "CidrBlock": "10.0.1.0/24",
+      "State": "available",
+      "MapPublicIpOnLaunch": true,
+      "OwnerId": "111122223333",
+      "AvailableIpAddressCount": 250,
+      "DefaultForAz": false,
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "shop-public-b"
+        }
+      ]
+    },
+    {
+      "SubnetId": "subnet-0a3tprv000000000a",
+      "VpcId": "vpc-0a3t00000000000001",
+      "AvailabilityZone": "us-east-1a",
+      "AvailabilityZoneId": "use1-az1",
+      "CidrBlock": "10.0.10.0/24",
+      "State": "available",
+      "MapPublicIpOnLaunch": false,
+      "OwnerId": "111122223333",
+      "AvailableIpAddressCount": 250,
+      "DefaultForAz": false,
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "shop-private-a"
+        }
+      ]
+    },
+    {
+      "SubnetId": "subnet-0a3tprv000000000b",
+      "VpcId": "vpc-0a3t00000000000001",
+      "AvailabilityZone": "us-east-1b",
+      "AvailabilityZoneId": "use1-az2",
+      "CidrBlock": "10.0.11.0/24",
+      "State": "available",
+      "MapPublicIpOnLaunch": false,
+      "OwnerId": "111122223333",
+      "AvailableIpAddressCount": 250,
+      "DefaultForAz": false,
+      "Tags": [
+        {
+          "Key": "Name",
+          "Value": "shop-private-b"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+{
+  "LoadBalancers": [
+    {
+      "LoadBalancerArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/web-alb/1111aaaa2222bbbb",
+      "DNSName": "web-alb-123.us-east-1.elb.amazonaws.com",
+      "LoadBalancerName": "web-alb",
+      "Scheme": "internet-facing",
+      "VpcId": "vpc-0c0m000000000001",
+      "State": {
+        "Code": "active"
+      },
+      "Type": "application",
+      "SecurityGroups": [
+        "sg-0c0malb000000001"
+      ],
+      "AvailabilityZones": [
+        {
+          "ZoneName": "us-east-1a",
+          "SubnetId": "subnet-0c0mpub00000000a"
+        },
+        {
+          "ZoneName": "us-east-1b",
+          "SubnetId": "subnet-0c0mpub00000000b"
+        }
+      ],
+      "IpAddressType": "ipv4"
+    },
+    {
+      "LoadBalancerArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/admin-alb/3333cccc4444dddd",
+      "DNSName": "admin-alb-123.us-east-1.elb.amazonaws.com",
+      "LoadBalancerName": "admin-alb",
+      "Scheme": "internal",
+      "VpcId": "vpc-0c0m000000000001",
+      "State": {
+        "Code": "active"
+      },
+      "Type": "application",
+      "SecurityGroups": [
+        "sg-0c0madmin0000001"
+      ],
+      "AvailabilityZones": [
+        {
+          "ZoneName": "us-east-1a",
+          "SubnetId": "subnet-0c0mprv00000000a"
+        },
+        {
+          "ZoneName": "us-east-1b",
+          "SubnetId": "subnet-0c0mprv00000000b"
+        }
+      ],
+      "IpAddressType": "ipv4"
+    }
+  ]
+}

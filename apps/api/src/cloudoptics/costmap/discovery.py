@@ -34,13 +34,20 @@ from cloudoptics.connectors.validation import Check
 from cloudoptics.costmap import snapshots
 from cloudoptics.costmap.access import CHECK_ID, CHECK_LABEL, DENIED_CODES, apply_map_check
 from cloudoptics.costmap.collectors import account, compute, data, network
-from cloudoptics.costmap.model import Collected, Coverage, MapNodeRecord, single
+from cloudoptics.costmap.model import (
+    Collected,
+    Coverage,
+    MapNodeRecord,
+    function_arn,
+    node_id,
+    single,
+)
 from cloudoptics.inventory.scanner import USABLE
 from cloudoptics.platform.db import get_sessionmaker, scope
 
 log = logging.getLogger(__name__)
 
-COLLECTOR_VERSION = "s1.0"
+COLLECTOR_VERSION = "s2.0"  # s2.0: tag-only Lambda and CloudFront nodes (stage 2)
 DISCOVERY_DEADLINE_S = 900  # a whole discovery; Regions not started by then are "error" (S16)
 REGION_CONCURRENCY = 4  # Regions per account at once (S7)
 HOME_REGION = "us-east-1"
@@ -211,8 +218,91 @@ def _collect_account(
     return per_region, whole
 
 
+def _arn_kind(arn: str) -> str | None:
+    """``lambda`` for a function ARN, ``cloudfront`` for a distribution ARN, else None."""
+    parts = arn.split(":")
+    if len(parts) < 6 or parts[0] != "arn":
+        return None
+    if parts[2] == "lambda" and parts[5] == "function" and len(parts) >= 7 and parts[6]:
+        return "lambda"
+    if parts[2] == "cloudfront" and parts[5].startswith("distribution/"):
+        return "cloudfront"
+    return None
+
+
+def _function_targets(node: MapNodeRecord) -> list[str]:
+    """Function ARNs an event source mapping invokes or a target group sends to."""
+    if node.kind == "event_source_mapping":
+        found = node.attrs.get("FunctionArn")
+        return [found] if isinstance(found, str) else []
+    if node.kind == "target_group":
+        return [
+            t["Id"]
+            for t in node.attrs.get("Targets") or []
+            if isinstance(t, dict) and isinstance(t.get("Id"), str)
+        ]
+    return []
+
+
+def _unlisted_nodes(
+    whole: account.AccountCollected, nodes: list[MapNodeRecord]
+) -> list[MapNodeRecord]:
+    """Lambda functions and CloudFront distributions that no collector lists (stage 2).
+
+    No Lambda or CloudFront API is called (ADR-023 Q2 = no): a function is known from the
+    tagging API, an event source mapping's ``FunctionArn`` or a target group's Lambda target,
+    in that order (``seenVia``); a distribution from the tagging API only. Qualified function
+    ARNs (``:alias``, ``:version``) become the function. Any other tag-only ARN is not a node:
+    Resource Explorer already counts it under ``uncovered``.
+    """
+    known = {n.arn for n in nodes if n.arn} | {n.native_id for n in nodes}
+    seen: dict[str, str] = {}
+    tags: dict[str, dict[str, str]] = {}
+    sources = [(arn, "tagging") for arn in sorted(whole.tags_by_arn)]
+    for node in sorted(nodes, key=lambda n: n.node_id):
+        via = "event_source_mapping" if node.kind == "event_source_mapping" else "target_group"
+        sources += [(arn, via) for arn in _function_targets(node)]
+    for raw, via in sources:
+        kind = _arn_kind(raw)
+        if kind is None:
+            continue
+        arn = function_arn(raw) if kind == "lambda" else raw
+        if arn in known:
+            continue
+        seen.setdefault(arn, via)
+        if via == "tagging":
+            tags[arn] = {**tags.get(arn, {}), **whole.tags_by_arn[raw]}
+    out: list[MapNodeRecord] = []
+    for arn in sorted(seen):
+        parts = arn.split(":")
+        if _arn_kind(arn) == "lambda":
+            region: str | None = parts[3]
+            kind, name = "lambda", parts[6]
+            stack = whole.stack_of.get(arn) or whole.stack_of.get((parts[3], name))
+        else:
+            region, kind, name = None, "cloudfront", parts[5].split("/", 1)[1]
+            stack = whole.stack_of.get(arn)
+        out.append(
+            MapNodeRecord(
+                node_id=node_id(parts[4], region, arn),
+                kind=kind,
+                native_id=arn,
+                account_id=parts[4],
+                region=region,
+                arn=arn,
+                name=name,
+                tags=dict(sorted(tags.get(arn, {}).items())),
+                cfn_stack=stack,
+                attrs={"seenVia": seen[arn]},
+            )
+        )
+    return out
+
+
 def _merge_account(run: Run, whole: account.AccountCollected, nodes: list[MapNodeRecord]) -> None:
-    """Tagging API tags (the collector's own tags win) and the CloudFormation stack."""
+    """Tagging API tags (the collector's own tags win) and the CloudFormation stack, plus the
+    Lambda and CloudFront nodes only tags, event sources and target groups name."""
+    nodes = [*nodes, *_unlisted_nodes(whole, nodes)]
     for node in nodes:
         tags = node.tags
         if node.arn and node.arn in whole.tags_by_arn:

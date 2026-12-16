@@ -1,0 +1,60 @@
+{
+  "SecurityGroups": [
+    {
+      "GroupId": "sg-0c0malb000000001",
+      "GroupName": "web-alb",
+      "VpcId": "vpc-0c0m000000000001",
+      "OwnerId": "111122223333",
+      "Description": "web-alb (description is dropped)",
+      "Tags": []
+    },
+    {
+      "GroupId": "sg-0c0mweb000000001",
+      "GroupName": "web",
+      "VpcId": "vpc-0c0m000000000001",
+      "OwnerId": "111122223333",
+      "Description": "web (description is dropped)",
+      "Tags": []
+    },
+    {
+      "GroupId": "sg-0c0mdb0000000001",
+      "GroupName": "db",
+      "VpcId": "vpc-0c0m000000000001",
+      "OwnerId": "111122223333",
+      "Description": "db (description is dropped)",
+      "Tags": []
+    },
+    {
+      "GroupId": "sg-0c0madmin0000001",
+      "GroupName": "admin",
+      "VpcId": "vpc-0c0m000000000001",
+      "OwnerId": "111122223333",
+      "Description": "admin (description is dropped)",
+      "Tags": []
+    },
+    {
+      "GroupId": "sg-0c0mdev00000001",
+      "GroupName": "dev",
+      "VpcId": "vpc-0c0m000000000001",
+      "OwnerId": "111122223333",
+      "Description": "dev (description is dropped)",
+      "Tags": []
+    },
+    {
+      "GroupId": "sg-0c0mcache000001",
+      "GroupName": "cache",
+      "VpcId": "vpc-0c0m000000000001",
+      "OwnerId": "111122223333",
+      "Description": "cache (description is dropped)",
+      "Tags": []
+    },
+    {
+      "GroupId": "sg-0c0mrep00000001",
+      "GroupName": "reports",
+      "VpcId": "vpc-0c0m000000000001",
+      "OwnerId": "111122223333",
+      "Description": "reports (description is dropped)",
+      "Tags": []
+    }
+  ]
+}

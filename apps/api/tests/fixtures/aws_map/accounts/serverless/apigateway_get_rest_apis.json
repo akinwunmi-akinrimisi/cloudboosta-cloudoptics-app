@@ -1,0 +1,21 @@
+{
+  "items": [
+    {
+      "id": "a1b2c3d4e5",
+      "name": "orders-api",
+      "description": "Orders (dropped)",
+      "createdDate": "2026-11-02T09:00:00Z",
+      "apiKeySource": "HEADER",
+      "endpointConfiguration": {
+        "types": [
+          "REGIONAL"
+        ]
+      },
+      "tags": {
+        "app": "orders",
+        "env": "prod",
+        "awsApplication": "arn:aws:servicecatalog:us-east-1:111122223333:/applications/0abc1234567890def12345678a"
+      }
+    }
+  ]
+}

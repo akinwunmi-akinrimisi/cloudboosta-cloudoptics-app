@@ -1,0 +1,38 @@
+{
+  "TagDescriptions": [
+    {
+      "ResourceArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/shop-alb/50dc6c495c0c9188",
+      "Tags": [
+        {
+          "Key": "app",
+          "Value": "shop"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        },
+        {
+          "Key": "aws:cloudformation:stack-name",
+          "Value": "shop-prod"
+        }
+      ]
+    },
+    {
+      "ResourceArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/shop-web-tg/73e2d6bc24d8a067",
+      "Tags": [
+        {
+          "Key": "app",
+          "Value": "shop"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        },
+        {
+          "Key": "aws:cloudformation:stack-name",
+          "Value": "shop-prod"
+        }
+      ]
+    }
+  ]
+}

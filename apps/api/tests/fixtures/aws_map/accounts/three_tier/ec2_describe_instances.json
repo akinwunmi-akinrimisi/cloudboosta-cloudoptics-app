@@ -1,0 +1,118 @@
+{
+  "Reservations": [
+    {
+      "ReservationId": "r-0a3t000000000001",
+      "OwnerId": "111122223333",
+      "Instances": [
+        {
+          "InstanceId": "i-0a3tweb00000000001",
+          "ImageId": "ami-0abcdef1234567890",
+          "InstanceType": "t3.medium",
+          "KeyName": "ops-key",
+          "Placement": {
+            "AvailabilityZone": "us-east-1a",
+            "Tenancy": "default"
+          },
+          "PrivateIpAddress": "10.0.10.21",
+          "SubnetId": "subnet-0a3tprv000000000a",
+          "VpcId": "vpc-0a3t00000000000001",
+          "Architecture": "x86_64",
+          "State": {
+            "Code": 16,
+            "Name": "running"
+          },
+          "SecurityGroups": [
+            {
+              "GroupId": "sg-0a3tweb000000001",
+              "GroupName": "sg-0a3tweb000000001"
+            }
+          ],
+          "Tags": [
+            {
+              "Key": "Name",
+              "Value": "shop-web-1"
+            },
+            {
+              "Key": "app",
+              "Value": "shop"
+            },
+            {
+              "Key": "env",
+              "Value": "prod"
+            },
+            {
+              "Key": "aws:autoscaling:groupName",
+              "Value": "shop-web-asg"
+            },
+            {
+              "Key": "aws:cloudformation:stack-name",
+              "Value": "shop-prod"
+            },
+            {
+              "Key": "aws:cloudformation:stack-id",
+              "Value": "arn:aws:cloudformation:us-east-1:111122223333:stack/shop-prod/aaaa0000-0000-0000-0000-000000000001"
+            },
+            {
+              "Key": "aws:cloudformation:logical-id",
+              "Value": "WebAsg"
+            }
+          ]
+        },
+        {
+          "InstanceId": "i-0a3tweb00000000002",
+          "ImageId": "ami-0abcdef1234567890",
+          "InstanceType": "t3.medium",
+          "KeyName": "ops-key",
+          "Placement": {
+            "AvailabilityZone": "us-east-1b",
+            "Tenancy": "default"
+          },
+          "PrivateIpAddress": "10.0.11.22",
+          "SubnetId": "subnet-0a3tprv000000000b",
+          "VpcId": "vpc-0a3t00000000000001",
+          "Architecture": "x86_64",
+          "State": {
+            "Code": 16,
+            "Name": "running"
+          },
+          "SecurityGroups": [
+            {
+              "GroupId": "sg-0a3tweb000000001",
+              "GroupName": "sg-0a3tweb000000001"
+            }
+          ],
+          "Tags": [
+            {
+              "Key": "Name",
+              "Value": "shop-web-2"
+            },
+            {
+              "Key": "app",
+              "Value": "shop"
+            },
+            {
+              "Key": "env",
+              "Value": "prod"
+            },
+            {
+              "Key": "aws:autoscaling:groupName",
+              "Value": "shop-web-asg"
+            },
+            {
+              "Key": "aws:cloudformation:stack-name",
+              "Value": "shop-prod"
+            },
+            {
+              "Key": "aws:cloudformation:stack-id",
+              "Value": "arn:aws:cloudformation:us-east-1:111122223333:stack/shop-prod/aaaa0000-0000-0000-0000-000000000001"
+            },
+            {
+              "Key": "aws:cloudformation:logical-id",
+              "Value": "WebAsg"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

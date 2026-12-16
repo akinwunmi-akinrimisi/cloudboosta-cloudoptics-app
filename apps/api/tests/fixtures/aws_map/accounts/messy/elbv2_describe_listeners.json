@@ -1,0 +1,41 @@
+{
+  "byParam": "LoadBalancerArn",
+  "responses": {
+    "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/web-alb/1111aaaa2222bbbb": {
+      "Listeners": [
+        {
+          "ListenerArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:listener/app/web-alb/1111aaaa2222bbbb/aaaa000000000001",
+          "LoadBalancerArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/web-alb/1111aaaa2222bbbb",
+          "Port": 80,
+          "Protocol": "HTTP",
+          "Certificates": [],
+          "DefaultActions": [
+            {
+              "Type": "forward",
+              "TargetGroupArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/web-tg/0000aaaa00000001",
+              "Order": 1
+            }
+          ]
+        }
+      ]
+    },
+    "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/admin-alb/3333cccc4444dddd": {
+      "Listeners": [
+        {
+          "ListenerArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:listener/app/admin-alb/3333cccc4444dddd/aaaa000000000002",
+          "LoadBalancerArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/admin-alb/3333cccc4444dddd",
+          "Port": 80,
+          "Protocol": "HTTP",
+          "Certificates": [],
+          "DefaultActions": [
+            {
+              "Type": "forward",
+              "TargetGroupArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/admin-tg/0000aaaa00000002",
+              "Order": 1
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

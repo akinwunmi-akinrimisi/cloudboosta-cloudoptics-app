@@ -1,0 +1,24 @@
+{
+  "DBSubnetGroups": [
+    {
+      "DBSubnetGroupName": "shop-db-subnets",
+      "VpcId": "vpc-0a3t00000000000001",
+      "SubnetGroupStatus": "Complete",
+      "DBSubnetGroupArn": "arn:aws:rds:us-east-1:111122223333:subgrp:shop-db-subnets",
+      "Subnets": [
+        {
+          "SubnetIdentifier": "subnet-0a3tprv000000000a",
+          "SubnetAvailabilityZone": {
+            "Name": "us-east-1a"
+          }
+        },
+        {
+          "SubnetIdentifier": "subnet-0a3tprv000000000b",
+          "SubnetAvailabilityZone": {
+            "Name": "us-east-1b"
+          }
+        }
+      ]
+    }
+  ]
+}

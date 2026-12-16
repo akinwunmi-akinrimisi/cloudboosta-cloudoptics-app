@@ -1,0 +1,33 @@
+{
+  "byParam": "Bucket",
+  "responses": {
+    "orders-uploads": {
+      "TagSet": [
+        {
+          "Key": "app",
+          "Value": "orders"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        },
+        {
+          "Key": "awsApplication",
+          "Value": "arn:aws:resource-groups:us-east-1:111122223333:group/orders/0abc1234567890def12345678a"
+        }
+      ]
+    },
+    "orders-exports": {
+      "TagSet": [
+        {
+          "Key": "app",
+          "Value": "orders"
+        },
+        {
+          "Key": "env",
+          "Value": "prod"
+        }
+      ]
+    }
+  }
+}

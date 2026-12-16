@@ -1,0 +1,21 @@
+{
+  "byParam": "ListenerArn",
+  "responses": {
+    "arn:aws:elasticloadbalancing:us-east-1:111122223333:listener/app/shop-alb/50dc6c495c0c9188/f2f7dc8efc522ab2": {
+      "Rules": [
+        {
+          "RuleArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:listener-rule/app/shop-alb/50dc6c495c0c9188/f2f7dc8efc522ab2/9683b2d02a6cabee",
+          "Priority": "default",
+          "IsDefault": true,
+          "Conditions": [],
+          "Actions": [
+            {
+              "Type": "forward",
+              "TargetGroupArn": "arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/shop-web-tg/73e2d6bc24d8a067"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
