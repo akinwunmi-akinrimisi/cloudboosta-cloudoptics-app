@@ -18,6 +18,12 @@ const LINES: { dash: string | null; dot?: boolean; text: string }[] = [
   { dash: '2 4', text: 'Seen only on the bill: dotted line' },
 ]
 
+const SHARED = 'Shared with other applications: dashed outline and the word “shared”, with this application’s part of its cost'
+const POSSIBLE = 'Possible use, not counted: no amount is shown or added'
+
+/** The key in words, for exports (the same sentences as on screen). */
+export const KEY_TEXT: string[] = [...LINES.map((l) => l.text), SHARED, POSSIBLE]
+
 export function drawnOn(iso: string): string {
   return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
 }
@@ -42,11 +48,11 @@ export function Legend({ icons, snapshotAt }: { icons: IconMode; snapshotAt: str
           <svg width="40" height="14" aria-hidden="true" className="shrink-0">
             <rect x="2" y="2" width="36" height="10" fill="none" stroke="var(--ink-2)" strokeDasharray="4 3" />
           </svg>
-          <span>Shared with other applications: dashed outline and the word &ldquo;shared&rdquo;, with this application&apos;s part of its cost</span>
+          <span>{SHARED}</span>
         </li>
         <li className="flex items-center gap-2">
           <span className="w-10 shrink-0 text-center text-xs">possible</span>
-          <span>Possible use, not counted: no amount is shown or added</span>
+          <span>{POSSIBLE}</span>
         </li>
       </ul>
       {snapshotAt && <p className="text-secondary">Drawn from configuration on {drawnOn(snapshotAt)}. Advisory only.</p>}

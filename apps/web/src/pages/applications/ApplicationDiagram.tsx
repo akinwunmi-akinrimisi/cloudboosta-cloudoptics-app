@@ -1,12 +1,12 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { ArrowLeft, Maximize, ZoomIn, ZoomOut } from 'lucide-react'
+import { ArrowLeft, Download, Maximize, ZoomIn, ZoomOut } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 
 import type { Diagram } from '../../api/costmap'
 import { useApi } from '../../app/context'
 import { Alert, Button, Card } from '../../components/ui'
-import { diagramAmounts, nodeBadge } from '../../diagram/amounts'
+import { diagramAmounts, nodeBadge, type DiagramAmounts } from '../../diagram/amounts'
 import { CouldntSeePanel } from '../../diagram/CouldntSeePanel'
 import { DiagramSvg } from '../../diagram/DiagramSvg'
 import { DiagramTable } from '../../diagram/DiagramTable'
@@ -14,7 +14,7 @@ import { Legend } from '../../diagram/Legend'
 import { DRAW_MAX_NODES, createElk, layoutDiagram, type ElkLike, type LayoutResult } from '../../diagram/layout'
 import { kindLabel, linkSentence, nodeNotes, tableLinks, whereText } from '../../diagram/model'
 import { useTheme } from '../../diagram/useTheme'
-import { formatMoney } from '../../lib/currency'
+import { formatMoney, type CurrencyMode, type FxRate } from '../../lib/currency'
 import { useWorkspace } from '../Workspace'
 import { periodText, staleSince, useCostMoney } from './CostSummary'
 import { STATUS_LABEL, groupProblem, ruleText } from './words'
@@ -50,6 +50,100 @@ function useLayout(d: Diagram | undefined): LayoutResult | null {
     }
   }, [d])
   return result && result.for === d ? result.r : null
+}
+
+const EXPORT_REASON: Record<'drawing' | 'pending' | 'too_many' | 'timeout' | 'failed', string> = {
+  drawing: 'Exports are available once the diagram is drawn.',
+  pending: 'Exports are available once costs are updated.',
+  too_many: 'Exports need the drawing, and this application has too many resources to draw.',
+  timeout: 'Exports need the drawing, and this diagram could not be drawn.',
+  failed: 'Exports need the drawing, and this diagram could not be drawn.',
+}
+
+type ExportKind = 'svg' | 'png' | 'drawio'
+const EXPORTS: { kind: ExportKind; label: string }[] = [
+  { kind: 'svg', label: 'SVG' },
+  { kind: 'png', label: 'PNG (opens in diagrams.net)' },
+  { kind: 'drawio', label: 'draw.io (.drawio)' },
+]
+
+function download(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 0)
+}
+
+/** SVG, PNG with the diagram inside, and draw.io; disabled, with the reason shown, when not possible. */
+function ExportMenu({
+  d,
+  layout,
+  amounts,
+  fx,
+  view,
+}: {
+  d: Diagram
+  layout: LayoutResult | null
+  amounts: DiagramAmounts | null
+  fx: FxRate | null
+  view: CurrencyMode
+}) {
+  const id = useId()
+  const [busy, setBusy] = useState<ExportKind | null>(null)
+  const [failed, setFailed] = useState(false)
+  const reason =
+    d.costState === 'pending' ? EXPORT_REASON.pending : !layout ? EXPORT_REASON.drawing : layout.ok ? null : EXPORT_REASON[layout.reason]
+  const run = async (kind: ExportKind) => {
+    if (!layout?.ok) return
+    setBusy(kind)
+    setFailed(false)
+    try {
+      const ex = await import('../../diagram/exports')
+      const input = { diagram: d, layout: layout.layout, amounts, fx, view, generatedAt: new Date() }
+      if (kind === 'svg') download(await ex.exportSvg(input), ex.exportFileName(d.name, 'svg'))
+      else if (kind === 'png') download(await ex.exportPng(input), ex.exportFileName(d.name, 'drawio.png'))
+      else download(new Blob([ex.exportDrawio(input)], { type: ex.DRAWIO_MIME }), ex.exportFileName(d.name, 'drawio'))
+    } catch {
+      setFailed(true)
+    } finally {
+      setBusy(null)
+    }
+  }
+  return (
+    <div role="group" aria-labelledby={`${id}-label`} className="flex flex-col gap-1">
+      <div className="flex flex-wrap items-center gap-1">
+        <span id={`${id}-label`} className="inline-flex items-center gap-1 pr-1 text-sm font-medium">
+          <Download size={16} aria-hidden="true" />
+          Export
+        </span>
+        {EXPORTS.map((e) => (
+          <Button
+            key={e.kind}
+            variant="secondary"
+            className="h-10"
+            disabled={reason !== null || busy !== null}
+            aria-describedby={reason ? `${id}-reason` : undefined}
+            onClick={() => void run(e.kind)}
+          >
+            {e.label}
+          </Button>
+        ))}
+      </div>
+      {reason && (
+        <p id={`${id}-reason`} className="text-sm text-secondary">
+          {reason}
+        </p>
+      )}
+      <p role="status" className="text-sm text-secondary">
+        {busy ? 'Preparing the export…' : ''}
+      </p>
+      {failed && <Alert tone="error">We couldn't make the export. Try again; the table has the same information.</Alert>}
+    </div>
+  )
 }
 
 const FALLBACK: Record<'too_many' | 'timeout' | 'failed', (n: number) => string> = {
@@ -184,6 +278,7 @@ function Page({ d, groupId, view }: { d: Diagram; groupId: string; view: Diagram
             )}
           </div>
 
+          <ExportMenu d={d} layout={layout} amounts={amounts} fx={rate} view={currency} />
           {fallback && <Alert tone="info">{fallback}</Alert>}
           {showTable ? (
             <DiagramTable diagram={d} amounts={amounts} fx={rate} view={currency} />

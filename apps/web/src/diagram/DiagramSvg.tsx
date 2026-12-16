@@ -40,6 +40,8 @@ export interface DiagramSvgProps {
   top?: number
   /** Lines drawn in that space (exports only). */
   header?: string[]
+  /** At least this wide (exports: room for the header). */
+  minWidth?: number
   onOpenNode?: (nodeId: string) => void
 }
 
@@ -76,7 +78,7 @@ function groupStyle(box: DiagramBox): AwsGroupStyle | null {
 const safeId = (s: string) => s.replace(/[^A-Za-z0-9_-]/g, '')
 
 export function DiagramSvg(props: DiagramSvgProps) {
-  const { diagram: d, layout, amounts, fx, view, mode, scale = 1, top = 0, header = [], onOpenNode } = props
+  const { diagram: d, layout, amounts, fx, view, mode, scale = 1, top = 0, header = [], minWidth = 0, onOpenNode } = props
   const theme: Theme = mode === 'export' ? 'light' : props.theme
   const iconHref = props.iconHref ?? iconUrl
   const p: Palette = mode === 'export' ? EXPORT_THEME : SCREEN_THEME
@@ -156,7 +158,8 @@ export function DiagramSvg(props: DiagramSvgProps) {
     const total = amounts?.box.get(b.boxId)
     const hasIcon = d.icons === 'neutral' || file !== null
     return (
-      <g key={b.boxId} data-box={b.boxId} role="group" aria-label={total ? `${b.label}, ${total}` : b.label}>
+      // Exports carry no ids (S36: no ARNs or account ids leave in a file) and no roles.
+      <g key={b.boxId} {...(screen ? { 'data-box': b.boxId, role: 'group', 'aria-label': total ? `${b.label}, ${total}` : b.label } : {})}>
         <rect
           x={r.x}
           y={r.y}
@@ -221,7 +224,7 @@ export function DiagramSvg(props: DiagramSvgProps) {
         }
       : {}
     return (
-      <g key={n.nodeId} data-node={n.nodeId} {...interactive}>
+      <g key={n.nodeId} {...(screen ? { 'data-node': n.nodeId } : {})} {...interactive}>
         <title>{label}</title>
         <rect x={r.x} y={r.y} width={r.width} height={r.height} fill={p.card} fillOpacity={0} />
         {n.shared && (
@@ -263,7 +266,7 @@ export function DiagramSvg(props: DiagramSvgProps) {
 
   const arrow = `arrow-${uid}`
   const dot = `dot-${uid}`
-  const width = layout.width
+  const width = Math.max(layout.width, minWidth)
   const height = layout.height + top
   return (
     <svg

@@ -174,6 +174,56 @@ describe('Application diagram', () => {
     expect(terminated.count).toBeGreaterThan(0)
   })
 
+  it('exports download the drawing as svg, png and draw.io', async () => {
+    const { user } = await viewing()
+    await screen.findAllByRole('button', { name: /^shop-/ })
+    const exports = screen.getByRole('group', { name: 'Export' })
+    const names: string[] = []
+    const blobs: Blob[] = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      names.push(this.download)
+    })
+    Object.assign(URL, {
+      createObjectURL: vi.fn((b: Blob) => (blobs.push(b), `blob:${location.origin}/x`)),
+      revokeObjectURL: vi.fn(),
+    })
+    await user.click(within(exports).getByRole('button', { name: 'draw.io (.drawio)' }))
+    await waitFor(() => expect(names).toEqual(['shop-prod.drawio']))
+    expect(blobs[0]!.type).toBe('application/vnd.jgraph.mxfile')
+    for (const b of within(exports).getAllByRole('button')) expect(b.hasAttribute('disabled')).toBe(false)
+  })
+
+  it('layout failure disables exports and says why', async () => {
+    elkFactory.make = () => ({ layout: () => Promise.reject(new Error('blocked')), terminateWorker: () => {} })
+    await viewing()
+    await screen.findByText("We couldn't draw this diagram. The table has the same information.")
+    const exports = screen.getByRole('group', { name: 'Export' })
+    const reason = 'Exports need the drawing, and this diagram could not be drawn.'
+    expect(within(exports).getByText(reason)).toBeTruthy()
+    for (const b of within(exports).getAllByRole('button')) {
+      expect(b.hasAttribute('disabled')).toBe(true)
+      expect(b.getAttribute('aria-describedby')).toBeTruthy()
+      expect(document.getElementById(b.getAttribute('aria-describedby')!)!.textContent).toBe(reason)
+    }
+  })
+
+  it('exports wait while costs are updating', async () => {
+    await viewing({
+      costState: 'pending',
+      totalUsd: null,
+      notDrawnUsd: null,
+      roundingUsd: null,
+      period: null,
+      nodes: (capture.nodes as DiagramNode[]).map((n) => ({ ...n, allocatedUsd: null, nodeCostUsd: null, share: null, rule: null })),
+    })
+    const exports = screen.getByRole('group', { name: 'Export' })
+    expect(within(exports).getByText('Exports are available once costs are updated.')).toBeTruthy()
+    for (const b of within(exports).getAllByRole('button')) expect(b.hasAttribute('disabled')).toBe(true)
+    // Still disabled once drawn (and the layout finishes inside this test, not the next one).
+    await screen.findAllByRole('button', { name: /^shop-/ })
+    for (const b of within(exports).getAllByRole('button')) expect(b.hasAttribute('disabled')).toBe(true)
+  })
+
   it('stops the worker when the page closes', async () => {
     await viewing()
     await screen.findAllByRole('button', { name: /^shop-/ })
