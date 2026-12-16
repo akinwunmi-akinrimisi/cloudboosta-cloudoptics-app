@@ -103,14 +103,16 @@ SELECT_GROUPS = text(
     "SELECT id, seed_key, signal, status, edited, rules, confirmed_at, name, version "
     "FROM map_group WHERE connection_id = :c ORDER BY id"
 )
-# What each component group last held: its members in the snapshot it was last seen in (kept
-# while retention keeps that snapshot), and its baseline.
+# What each component group, or group with merged-in criteria, last held: its members in the
+# snapshot it was last seen in (kept while retention keeps that snapshot), and its baseline.
 SELECT_LAST_MEMBERS = text(
     "SELECT g.id, m.node_id FROM map_group g JOIN map_membership m ON m.group_id = g.id "
     "AND m.snapshot_id = g.last_seen_snapshot_id AND m.role = 'member' "
-    "WHERE g.connection_id = :c AND g.signal = 'component' "
+    "WHERE g.connection_id = :c AND (g.signal = 'component' OR jsonb_array_length("
+    "COALESCE(g.rules->'match'->'any_of', '[]'::jsonb)) > 0) "
     "UNION SELECT g.id, b.node_id FROM map_group g, unnest(g.baseline) AS b(node_id) "
-    "WHERE g.connection_id = :c AND g.signal = 'component'"
+    "WHERE g.connection_id = :c AND (g.signal = 'component' OR jsonb_array_length("
+    "COALESCE(g.rules->'match'->'any_of', '[]'::jsonb)) > 0)"
 )
 SELECT_SETTINGS = text("SELECT app_tag_keys, env_tag_keys FROM map_setting WHERE tenant_id = :t")
 INSERT_GROUP = text(
@@ -140,6 +142,13 @@ RESEED = text(
     "UPDATE map_group SET rules = jsonb_set(rules, '{match,component_seed}', to_jsonb("
     "CAST(:seed AS text))), updated_at = now() WHERE id = :id AND signal = 'component' "
     "AND rules->'match'->>'component_seed' IS DISTINCT FROM :seed"
+)
+# The same for a component merged into the group (``any_of`` entry :path).
+RESEED_ANY_OF = text(
+    "UPDATE map_group SET rules = jsonb_set(rules, CAST(:path AS text[]), to_jsonb("
+    "CAST(:seed AS text))), updated_at = now() WHERE id = :id "
+    "AND rules #>> CAST(:path AS text[]) IS NOT NULL "
+    "AND rules #>> CAST(:path AS text[]) IS DISTINCT FROM :seed"
 )
 DELETE_MEMBERSHIPS = text("DELETE FROM map_membership WHERE snapshot_id = :s")
 INSERT_MEMBERSHIP = text(
@@ -392,6 +401,10 @@ async def regroup(session: AsyncSession, tenant_id: uuid.UUID, snapshot_id: uuid
     ]
     for gid, seed in result.reseeds.items():
         await session.execute(RESEED, {"id": uuid.UUID(gid), "seed": seed})
+    for gid, entries in result.any_of_reseeds.items():
+        for index, seed in entries.items():
+            path = ["match", "any_of", str(index), "component_seed"]
+            await session.execute(RESEED_ANY_OF, {"id": uuid.UUID(gid), "path": path, "seed": seed})
     seen = sorted({cast(uuid.UUID, m["g"]) for m in members}, key=str)
     if seen:
         await session.execute(MARK_SEEN, {"s": snapshot_id, "ids": seen})

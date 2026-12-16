@@ -49,7 +49,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Literal
 
@@ -197,6 +197,9 @@ class Assignment:
     # the component they hold now. The build stores it, so the group no longer depends on its
     # last memberships (which retention prunes). Identity (seed key) and version are kept.
     reseeds: Mapping[str, str] = field(default_factory=dict)
+    # The same for a component merged into a decided group (an ``any_of`` entry): group id ->
+    # {entry index -> a live seed node}.
+    any_of_reseeds: Mapping[str, Mapping[int, str]] = field(default_factory=dict)
 
 
 def _clip(text: str, limit: int) -> str:
@@ -497,6 +500,7 @@ class _Assigner:
         self.included: set[str] = set()  # nodes a customer added by hand: never moved
         self._subnet_groups: dict[tuple[str, str, str | None, str], list[str]] | None = None
         self.reseeds: dict[str, str] = {}
+        self.any_of_reseeds: dict[str, dict[int, str]] = {}
 
     # -- helpers -------------------------------------------------------------------------
 
@@ -526,6 +530,51 @@ class _Assigner:
             if not any(not self._rejected(key) for key, _ in seeds):
                 domain.add(i)
         return domain
+
+    def reseed_merged(self) -> None:
+        """A decided group's merged-in component (``any_of``) whose seed node is gone takes a
+        live seed: the component its last members overlap most (then the smallest seed id), one
+        no other criterion of the group already selects. Used for this assignment at once, and
+        stored by the build. A rejected group holds nothing, so it is left as it is."""
+        changed = False
+        groups = []
+        for g in self.groups:
+            decided = g.status == "confirmed" or (g.status == "suggested" and g.edited)
+            entries = list(g.rules.match.any_of)
+            lost = [
+                i
+                for i, m in enumerate(entries)
+                if m.component_seed and m.component_seed not in self.facts.by_id
+            ]
+            if not decided or not lost or not g.last_members:
+                groups.append(g)
+                continue
+            live = {
+                m.component_seed
+                for m in g.rules.match.criteria()
+                if m.component_seed in self.facts.by_id
+            }
+            parts = [p for p in self.components.parts.values() if not (p & live)]
+            for i in lost:
+                ranked = [
+                    (len(p & g.last_members), _component_seed(self.facts, p).node_id, p)
+                    for p in parts
+                    if p & g.last_members
+                ]
+                if not ranked:
+                    continue
+                _, seed, part = min(ranked, key=lambda r: (-r[0], r[1]))
+                parts.remove(part)
+                entries[i] = entries[i].model_copy(update={"component_seed": seed})
+                self.any_of_reseeds.setdefault(g.id, {})[i] = seed
+            if g.id in self.any_of_reseeds:
+                match = g.rules.match.model_copy(update={"any_of": entries})
+                g = replace(g, rules=g.rules.model_copy(update={"match": match}))
+                changed = True
+            groups.append(g)
+        if changed:
+            self.groups = groups
+            self.by_seed = {g.seed_key: g for g in self.groups}
 
     # -- rules -----------------------------------------------------------------------------
 
@@ -991,6 +1040,9 @@ class _Assigner:
             also_matches={k: tuple(v) for k, v in sorted(self.also.items())},
             leftovers={k: tuple(sorted(v)) for k, v in sorted(left.items(), key=str)},
             reseeds=dict(sorted(self.reseeds.items())),
+            any_of_reseeds={
+                k: dict(sorted(v.items())) for k, v in sorted(self.any_of_reseeds.items())
+            },
         )
 
 
@@ -1009,6 +1061,7 @@ def assign(
     settings: Settings,
 ) -> Assignment:
     a = _Assigner(nodes, graph, groups, settings)
+    a.reseed_merged()
     live = [g for g in a.groups if g.signal != "shared"]
     a.apply_groups(_order(g for g in live if g.status == "confirmed"), confirmed=True)
     a.apply_groups(_order(g for g in live if g.status == "suggested" and g.edited), False)

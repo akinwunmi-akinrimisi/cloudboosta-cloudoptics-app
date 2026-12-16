@@ -921,3 +921,49 @@ async def test_confirmed_component_is_reseeded_and_holds_once_old_snapshots_are_
         str(gid),
     )
     assert {named(nodes, "web-1").node_id, named(nodes, "web-tg").node_id} <= {r[0] for r in held}
+
+
+async def test_merged_component_is_reseeded_and_holds_once_old_snapshots_are_pruned(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Review finding 10: the build stores the live seed of a merged-in component (any_of)."""
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    first = await stored(tenant, connection, "messy")
+    assert await build.derive_snapshot(tenant, first) == "built"
+    nodes = list(account("messy").nodes)
+    admin_alb, web_alb = named(nodes, "admin-alb").node_id, named(nodes, "web-alb").node_id
+    rules = {"match": {"component_seed": admin_alb, "any_of": [{"component_seed": web_alb}]}}
+    [(gid, version)] = owner_sql(
+        "UPDATE map_group SET status = 'confirmed', confirmed_at = now(), edited = true, "
+        "rules = %s::jsonb WHERE connection_id = %s AND seed_key = %s RETURNING id, version",
+        json.dumps(rules),
+        str(connection),
+        f"component:{admin_alb}",
+    )
+    owner_sql(
+        "UPDATE map_group SET status = 'rejected', merged_into = %s WHERE connection_id = %s "
+        "AND seed_key = %s",
+        str(gid),
+        str(connection),
+        f"component:{web_alb}",
+    )
+    assert await build.derive_snapshot(tenant, await stored(tenant, connection, "messy")) == "built"
+    gone = [n for n in nodes if n.node_id != web_alb]
+    second = await stored(tenant, connection, "messy", gone)
+    assert await build.derive_snapshot(tenant, second) == "built"
+    [(after, now_version)] = owner_sql(
+        "SELECT rules, version FROM map_group WHERE id = %s", str(gid)
+    )
+    seed = after["match"]["any_of"][0]["component_seed"]
+    assert seed != web_alb and seed in {n.node_id for n in gone}
+    assert after["match"]["component_seed"] == admin_alb and now_version == version
+    owner_sql("DELETE FROM map_snapshot WHERE connection_id = %s", str(connection))  # retention
+    third = await stored(tenant, connection, "messy", gone)
+    assert await build.derive_snapshot(tenant, third) == "built"
+    held = owner_sql(
+        "SELECT node_id FROM map_membership WHERE snapshot_id = %s AND group_id = %s "
+        "AND role = 'member'",
+        str(third),
+        str(gid),
+    )
+    assert {named(nodes, "web-1").node_id, admin_alb} <= {r[0] for r in held}

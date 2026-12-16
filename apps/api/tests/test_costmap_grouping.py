@@ -838,3 +838,31 @@ def test_decided_component_whose_seed_is_gone_is_reseeded_to_a_live_member() -> 
     assert run(nodes, [replace(group, last_members=last)], coverage=coverage).reseeds == {}
     fresh = state(key, "component", Match(component_seed=web_alb), status="suggested", gid="g-2")
     assert run(gone, [replace(fresh, last_members=last)], coverage=coverage).reseeds == {}
+
+
+def test_merged_component_whose_seed_is_gone_is_reseeded_to_a_live_member() -> None:
+    """Review finding 10: a component merged into a decided group (an ``any_of`` entry) whose
+    seed node was deleted takes a live seed, found by the group's last members; it keeps its
+    resources instead of turning back into a new suggestion."""
+    nodes, first = fixture("messy")
+    by_name = {n.name: n.node_id for n in nodes if n.name}
+    admin_alb, web_alb = by_name["admin-alb"], by_name["web-alb"]
+    web_key = f"component:{web_alb}"
+    web_members = frozenset(members(first, web_key))
+    last = frozenset(members(first, f"component:{admin_alb}")) | web_members
+    match = Match(component_seed=admin_alb, any_of=[Match(component_seed=web_alb)])
+    merged = replace(
+        state(f"component:{admin_alb}", "component", match, edited=True, gid="g-1"),
+        last_members=last,
+    )
+    gone = [n for n in nodes if n.node_id != web_alb]
+    a = run(gone, [merged], coverage=account("messy").coverage)
+    [(gid, entries)] = a.any_of_reseeds.items()
+    [(index, seed)] = entries.items()
+    assert (gid, index) == ("g-1", 0) and seed in web_members and seed != web_alb
+    assert {by_name["web-1"], by_name["web-2"], by_name["web-tg"]} <= set(members(a, "g-1"))
+    assert not any(s.signal == "component" and seed in s.seed_key for s in a.suggestions)
+    # A live merged seed, or a rejected group: nothing to reseed.
+    assert run(nodes, [merged], coverage=account("messy").coverage).any_of_reseeds == {}
+    rejected = replace(merged, status="rejected")
+    assert run(gone, [rejected], coverage=account("messy").coverage).any_of_reseeds == {}
