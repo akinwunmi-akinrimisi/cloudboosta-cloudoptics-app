@@ -70,9 +70,15 @@ ACCESS_SQL = (
     "SELECT provider_account_id, resource_access FROM cloud_account WHERE connection_id = :c"
 )
 USED_SQL = "SELECT units FROM aws_api_usage WHERE tenant_id = :t AND day = :d AND api = :api"
+# Reserve n units only if the day's total stays within the budget, in one statement: the row
+# lock of ON CONFLICT DO UPDATE makes a concurrent pull wait and re-check, so two pulls can
+# never both spend the last units (review of #148). No row back: over budget.
 RESERVE_SQL = (
-    "INSERT INTO aws_api_usage (tenant_id, day, api, units) VALUES (:t, :d, :api, :n) "
-    "ON CONFLICT (tenant_id, day, api) DO UPDATE SET units = aws_api_usage.units + EXCLUDED.units"
+    "INSERT INTO aws_api_usage AS u (tenant_id, day, api, units) "
+    "SELECT CAST(:t AS uuid), CAST(:d AS date), CAST(:api AS text), CAST(:n AS bigint) "
+    "WHERE CAST(:n AS bigint) <= CAST(:budget AS bigint) "
+    "ON CONFLICT (tenant_id, day, api) DO UPDATE SET units = u.units + EXCLUDED.units "
+    "WHERE u.units + EXCLUDED.units <= CAST(:budget AS bigint) RETURNING u.units"
 )
 UPSERT_SQL = (
     "INSERT INTO map_metric_sum (tenant_id, connection_id, target_group_arn, period, "
@@ -229,23 +235,36 @@ async def pull_requests(
         used = (
             await session.execute(text(USED_SQL), {"t": tenant_id, "d": today, "api": BUDGET_API})
         ).scalar_one_or_none() or 0
-        remaining = max(get_settings().metrics_daily_budget - used, 0)
+        budget = get_settings().metrics_daily_budget
+        remaining = max(budget - used, 0)
         planned: dict[tuple[str, str], list[tuple[str, str]]] = {}
         for key in sorted(groups):
             pairs = sorted(set(groups[key]))
             if not access.get(key[0], False):
                 pull.statuses.update({tg: "no_role" for _, tg in pairs})
-            elif len(pairs) > remaining:
+                continue
+            # Reserved before calling AWS, and only within the budget (atomic: RESERVE_SQL).
+            reserved = (
+                None
+                if len(pairs) > remaining
+                else (
+                    await session.execute(
+                        text(RESERVE_SQL),
+                        {
+                            "t": tenant_id,
+                            "d": today,
+                            "api": BUDGET_API,
+                            "n": len(pairs),
+                            "budget": budget,
+                        },
+                    )
+                ).scalar_one_or_none()
+            )
+            if reserved is None:
                 pull.statuses.update({tg: "over_budget" for _, tg in pairs})
             else:
-                remaining -= len(pairs)
+                remaining = budget - int(reserved)
                 planned[key] = pairs
-        units = sum(len(p) for p in planned.values())
-        if units:
-            # Reserved before calling AWS, so parallel pulls cannot both spend the budget.
-            await session.execute(
-                text(RESERVE_SQL), {"t": tenant_id, "d": today, "api": BUDGET_API, "n": units}
-            )
     if planned:
         external_id = get_encryptor().decrypt(bytes(conn.external_id_enc), tenant_id)
         factory = get_session_factory()

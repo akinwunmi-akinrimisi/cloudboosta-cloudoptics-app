@@ -397,6 +397,36 @@ async def test_budget_reserved_before_call_and_over_budget_skips(  # type: ignor
         clear_budget(owner_sql, tenant)
 
 
+async def test_budget_reservation_is_atomic_under_a_stale_read(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, cw, monkeypatch
+) -> None:
+    """Review of #148: two pulls running at once each read the units used, then both added
+    theirs. The reservation itself now checks the budget (one statement), so a pull that read
+    a stale count still cannot go over it. The stale read is simulated: the usage row is
+    already at the budget while the pull is told nothing was used."""
+    tenant, connection, snap = await messy_snapshot(client, login, owner_sql)
+    today = datetime.now(UTC).date()
+    try:
+        monkeypatch.setattr(get_settings(), "metrics_daily_budget", 10)
+        owner_sql(
+            "INSERT INTO aws_api_usage (tenant_id, day, api, units) VALUES (%s, %s, %s, 9)",
+            str(tenant),
+            today,
+            alb_metrics.BUDGET_API,
+        )
+        stale = (
+            "SELECT 0 WHERE CAST(:t AS uuid) IS NOT NULL AND CAST(:d AS date) IS NOT NULL "
+            "AND CAST(:api AS text) IS NOT NULL"
+        )
+        monkeypatch.setattr(alb_metrics, "USED_SQL", stale)
+        assert await alb_metrics.pull_requests(tenant, connection, snap, PERIOD) == "partial"
+        assert cw.calls == []  # three queries, one unit left: nothing called
+        assert used(owner_sql, tenant) == 9  # and nothing reserved
+        assert {v[:2] for v in sums(owner_sql, connection).values()} == {(None, "over_budget")}
+    finally:
+        clear_budget(owner_sql, tenant)
+
+
 @pytest.mark.parametrize("code", ["AccessDenied", "AccessDeniedException"])
 async def test_access_denied_recorded_as_denied(
     client: AsyncClient, login, owner_sql, cw, code
