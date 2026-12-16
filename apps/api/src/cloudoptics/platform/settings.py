@@ -178,6 +178,11 @@ class Settings(BaseSettings):
     # $0.01 per 1,000 metrics, so 20,000 is about $0.20 a day in the customer's account.
     metrics_daily_budget: int = 20_000
 
+    # The cost map's AWS split cost allocation data opt-in (founder Q5, ADR-023). Off until owner
+    # test T11 proves template 2.2.0's export switch on a real account; when off, the guided
+    # steps and the on-demand export check are hidden. Env CLOUDOPTICS_COSTMAP_SPLIT_OFFER.
+    costmap_split_offer: bool = False
+
     # Email through Postmark (docs/11a). Without a server token, emails are logged and not
     # sent. The sender's address or domain must be verified in Postmark.
     postmark_server_token: str = ""

@@ -1,0 +1,85 @@
+[
+  {
+    "applications": [
+      {
+        "costUsd": "191.400000",
+        "groupId": "00000000-0000-4000-8000-000000000001",
+        "sharedInUsd": "0.000000"
+      }
+    ],
+    "connectionId": "00000000-0000-4000-8000-000000000002",
+    "costedNotDiscovered": {
+      "byService": [
+        {
+          "costUsd": "58.000000",
+          "count": 1,
+          "service": "AmazonEC2"
+        }
+      ],
+      "count": 1,
+      "top": [
+        {
+          "accountId": "111122223333",
+          "costUsd": "58.000000",
+          "label": "i-0gone000000000001",
+          "large": false,
+          "region": "us-east-1",
+          "resourceId": "i-0gone000000000001",
+          "service": "AmazonEC2"
+        }
+      ],
+      "totalUsd": "58.000000"
+    },
+    "dataTransferNotTied": [
+      {
+        "accountId": "111122223333",
+        "costUsd": "11.600000",
+        "region": "us-east-1"
+      }
+    ],
+    "fx": {
+      "basis": "official",
+      "currency": "USD",
+      "estimated": false,
+      "rate": "1"
+    },
+    "fxMissing": false,
+    "joinStats": {
+      "ambiguous": 0,
+      "byRule": {
+        "arn": 5,
+        "ecs_task": 0,
+        "native_id": 6,
+        "none": 1,
+        "s3_prefix": 1
+      },
+      "byServiceUnmatched": {
+        "AmazonEC2": 1
+      },
+      "clamped": 0,
+      "dataTransferWithId": 1
+    },
+    "notInApplicationUsd": "0.000000",
+    "notTied": [
+      {
+        "category": "Credit",
+        "costUsd": "-58.000000"
+      }
+    ],
+    "period": {
+      "days": 29,
+      "start": "2026-11-01",
+      "through": "2026-11-29"
+    },
+    "reconciled": true,
+    "shared": [],
+    "snapshotId": "00000000-0000-4000-8000-000000000003",
+    "split": {
+      "containersSince": null,
+      "networkingSince": null,
+      "state": "off"
+    },
+    "state": "ready",
+    "totalUsd": "203.000000"
+  }
+]

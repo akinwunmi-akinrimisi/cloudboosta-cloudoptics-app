@@ -125,11 +125,13 @@ def test_never_called_actions_are_denied() -> None:
     assert all("apikeys" not in str(r) for r in gateway["Resource"])
 
 
-def test_version_is_2_1_0() -> None:
+def test_version_is_2_2_0() -> None:
+    # The map role came in 2.1.0; 2.2.0 (cost map stage 3) only adds the optional split cost
+    # data parameter to the export (tests/test_costmap_split_data.py).
     template = load("cloudoptics-access.yaml")
-    assert template["Metadata"]["cloudoptics"]["templateVersion"] == "2.1.0"
-    assert template["Resources"]["Setup"]["Properties"]["TemplateVersion"] == "2.1.0"
-    assert template["Outputs"]["TemplateVersion"]["Value"] == "2.1.0"
+    assert template["Metadata"]["cloudoptics"]["templateVersion"] == "2.2.0"
+    assert template["Resources"]["Setup"]["Properties"]["TemplateVersion"] == "2.2.0"
+    assert template["Outputs"]["TemplateVersion"]["Value"] == "2.2.0"
 
 
 def test_setup_waits_for_the_map_role_only_when_the_map_is_on() -> None:

@@ -16,7 +16,7 @@ import boto3
 from botocore.config import Config
 from botocore.stub import Stubber
 
-from cloudoptics.costmap.permissions import MAP_ACTIONS, OPERATION_ACTION
+from cloudoptics.costmap.permissions import MAP_ACTIONS, ROLE_OPERATIONS, Role
 
 FIXTURES = Path(__file__).parent / "fixtures" / "aws_map"
 
@@ -27,7 +27,10 @@ def load(name: str) -> dict[str, Any]:
     return data
 
 
-def stubbed(service: str, region: str = "us-east-1") -> tuple[Any, Stubber]:
+def stubbed(service: str, region: str = "us-east-1", role: Role = "map") -> tuple[Any, Stubber]:
+    """``role``: which Cloudoptics role the client stands for; only its operations are allowed
+    (``ROLE_OPERATIONS``), and map-role calls must also be in ``MAP_ACTIONS``."""
+    allowed = ROLE_OPERATIONS[role]
     client = boto3.client(
         service,
         region_name=region,
@@ -38,10 +41,10 @@ def stubbed(service: str, region: str = "us-east-1") -> tuple[Any, Stubber]:
 
     def guard(model: Any, **_: Any) -> None:
         # Explicit raises, not assert statements: python -O must not switch the guard off.
-        action = OPERATION_ACTION.get((service, model.name))
+        action = allowed.get((service, model.name))
         if action is None:
-            raise AssertionError(f"{service}:{model.name} is not a map operation")
-        if action not in MAP_ACTIONS:
+            raise AssertionError(f"{service}:{model.name} is not a {role} operation")
+        if role == "map" and action not in MAP_ACTIONS:
             raise AssertionError(f"{action} is not in MAP_ACTIONS ({service}:{model.name})")
 
     # register_first: runs before Stubber's own handlers, so a forbidden call fails with this

@@ -5,7 +5,15 @@ infra/cloudformation/cloudoptics-access.yaml; tests/test_cfn_map_role.py fails w
 OPERATION_ACTION maps (boto3 service name, botocore operation name) to the IAM action that call
 needs, so a test hook can prove the collectors never call anything outside MAP_ACTIONS.
 STS AssumeRole is not listed: we assume the role from our own side.
+
+ROLE_OPERATIONS lists, per Cloudoptics role, the calls the cost map makes with it. The map role
+is OPERATION_ACTION. From stage 3 the map also reads ALB request counts with the customer's
+existing resource role (``cloudwatch:GetMetricData``, already granted for usage metrics) and
+reads the export definition with the existing billing role (``bcm-data-exports:GetExport``,
+already granted for setup checks). No new permission is added to any role.
 """
+
+from typing import Literal
 
 # Allowed: configuration reads only, no wildcard verbs. apigateway:GET is limited to the list paths
 # in the template.
@@ -175,4 +183,12 @@ OPERATION_ACTION: dict[tuple[str, str], str] = {
     ("apigateway", "GetRestApis"): "apigateway:GET",
     ("apigateway", "GetVpcLinks"): "apigateway:GET",
     ("apigatewayv2", "GetApis"): "apigateway:GET",
+}
+
+Role = Literal["map", "resource", "billing"]
+
+ROLE_OPERATIONS: dict[Role, dict[tuple[str, str], str]] = {
+    "map": OPERATION_ACTION,
+    "resource": {("cloudwatch", "GetMetricData"): "cloudwatch:GetMetricData"},
+    "billing": {("bcm-data-exports", "GetExport"): "bcm-data-exports:GetExport"},
 }

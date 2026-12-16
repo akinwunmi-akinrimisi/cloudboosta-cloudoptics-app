@@ -175,7 +175,7 @@ def test_fixture_accounts_load(name: str) -> None:
         if set(verdicts.values()) - {"ok"}
     }
     assert failing == {}
-    assert discovery.COLLECTOR_VERSION == "s2.0"
+    assert discovery.COLLECTOR_VERSION == "s3.0"
 
 
 def test_fixture_files_are_cited_in_the_readme() -> None:

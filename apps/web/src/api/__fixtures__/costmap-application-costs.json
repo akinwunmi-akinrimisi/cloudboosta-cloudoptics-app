@@ -1,0 +1,263 @@
+{
+  "connectionId": "00000000-0000-4000-8000-000000000002",
+  "costUsd": "191.400000",
+  "couldNotSplit": [
+    "shop-nat-a: traffic split is an estimate (no AWS cost allocation policy)",
+    "shop-nat-b: traffic split is an estimate (no AWS cost allocation policy)"
+  ],
+  "groupId": "00000000-0000-4000-8000-000000000001",
+  "lines": [
+    {
+      "allocatedUsd": "21.460000",
+      "byGroup": {
+        "compute": "15.660000",
+        "data_processing": "5.800000"
+      },
+      "children": [],
+      "kind": "alb",
+      "name": "shop-alb",
+      "nodeCostUsd": "21.460000",
+      "nodeId": "111122223333:us-east-1:arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/shop-alb/50dc6c495c0c9188",
+      "note": "only this application",
+      "role": "member",
+      "rule": "own",
+      "share": "1.00000",
+      "shortId": "50dc6c495c0c9188",
+      "source": "bill"
+    },
+    {
+      "allocatedUsd": "0.000000",
+      "byGroup": {},
+      "children": [],
+      "kind": "asg",
+      "name": "shop-web-asg",
+      "nodeCostUsd": "0.000000",
+      "nodeId": "111122223333:us-east-1:asg:shop-web-asg",
+      "note": "only this application",
+      "role": "member",
+      "rule": "own",
+      "share": "1.00000",
+      "shortId": "shop-web-asg",
+      "source": "bill"
+    },
+    {
+      "allocatedUsd": "7.250000",
+      "byGroup": {
+        "storage": "7.250000"
+      },
+      "children": [],
+      "kind": "ebs_volume",
+      "name": "vol-0a3tweb0000000001",
+      "nodeCostUsd": "7.250000",
+      "nodeId": "111122223333:us-east-1:vol-0a3tweb0000000001",
+      "note": "only this application",
+      "role": "member",
+      "rule": "own",
+      "share": "1.00000",
+      "shortId": "vol-0a3tweb0000000001",
+      "source": "bill"
+    },
+    {
+      "allocatedUsd": "7.250000",
+      "byGroup": {
+        "storage": "7.250000"
+      },
+      "children": [],
+      "kind": "ebs_volume",
+      "name": "vol-0a3tweb0000000002",
+      "nodeCostUsd": "7.250000",
+      "nodeId": "111122223333:us-east-1:vol-0a3tweb0000000002",
+      "note": "only this application",
+      "role": "member",
+      "rule": "own",
+      "share": "1.00000",
+      "shortId": "vol-0a3tweb0000000002",
+      "source": "bill"
+    },
+    {
+      "allocatedUsd": "29.870000",
+      "byGroup": {
+        "compute": "29.000000",
+        "data_transfer": "0.870000"
+      },
+      "children": [
+        {
+          "costUsd": "7.250000",
+          "kind": "ebs_volume",
+          "name": "vol-0a3tweb0000000001",
+          "nodeId": "111122223333:us-east-1:vol-0a3tweb0000000001"
+        }
+      ],
+      "kind": "ec2_instance",
+      "name": "shop-web-1",
+      "nodeCostUsd": "29.870000",
+      "nodeId": "111122223333:us-east-1:i-0a3tweb00000000001",
+      "note": "only this application",
+      "role": "member",
+      "rule": "own",
+      "share": "1.00000",
+      "shortId": "i-0a3tweb00000000001",
+      "source": "bill"
+    },
+    {
+      "allocatedUsd": "29.000000",
+      "byGroup": {
+        "compute": "29.000000"
+      },
+      "children": [
+        {
+          "costUsd": "7.250000",
+          "kind": "ebs_volume",
+          "name": "vol-0a3tweb0000000002",
+          "nodeId": "111122223333:us-east-1:vol-0a3tweb0000000002"
+        }
+      ],
+      "kind": "ec2_instance",
+      "name": "shop-web-2",
+      "nodeCostUsd": "29.000000",
+      "nodeId": "111122223333:us-east-1:i-0a3tweb00000000002",
+      "note": "only this application",
+      "role": "member",
+      "rule": "own",
+      "share": "1.00000",
+      "shortId": "i-0a3tweb00000000002",
+      "source": "bill"
+    },
+    {
+      "allocatedUsd": "0.000000",
+      "byGroup": {},
+      "children": [],
+      "kind": "elastic_ip",
+      "name": "eipalloc-0a3tnata0000001",
+      "nodeCostUsd": "0.000000",
+      "nodeId": "111122223333:us-east-1:eipalloc-0a3tnata0000001",
+      "note": "only this application",
+      "role": "member",
+      "rule": "own",
+      "share": "1.00000",
+      "shortId": "eipalloc-0a3tnata0000001",
+      "source": "bill"
+    },
+    {
+      "allocatedUsd": "0.000000",
+      "byGroup": {},
+      "children": [],
+      "kind": "elastic_ip",
+      "name": "eipalloc-0a3tnatb0000001",
+      "nodeCostUsd": "0.000000",
+      "nodeId": "111122223333:us-east-1:eipalloc-0a3tnatb0000001",
+      "note": "only this application",
+      "role": "member",
+      "rule": "own",
+      "share": "1.00000",
+      "shortId": "eipalloc-0a3tnatb0000001",
+      "source": "bill"
+    },
+    {
+      "allocatedUsd": "0.000000",
+      "byGroup": {},
+      "children": [],
+      "kind": "igw",
+      "name": "shop-igw",
+      "nodeCostUsd": "0.000000",
+      "nodeId": "111122223333:us-east-1:igw-0a3t000000000001",
+      "note": "only this application",
+      "role": "member",
+      "rule": "own",
+      "share": "1.00000",
+      "shortId": "igw-0a3t000000000001",
+      "source": "bill"
+    },
+    {
+      "allocatedUsd": "45.820000",
+      "byGroup": {
+        "compute": "31.320000",
+        "data_processing": "14.500000"
+      },
+      "children": [],
+      "kind": "nat_gateway",
+      "name": "shop-nat-a",
+      "nodeCostUsd": "45.820000",
+      "nodeId": "111122223333:us-east-1:nat-0a3t00000000000a",
+      "note": "only this application",
+      "role": "member",
+      "rule": "own",
+      "share": "1.00000",
+      "shortId": "nat-0a3t00000000000a",
+      "source": "bill"
+    },
+    {
+      "allocatedUsd": "0.000000",
+      "byGroup": {},
+      "children": [],
+      "kind": "nat_gateway",
+      "name": "shop-nat-b",
+      "nodeCostUsd": "0.000000",
+      "nodeId": "111122223333:us-east-1:nat-0a3t00000000000b",
+      "note": "only this application",
+      "role": "member",
+      "rule": "own",
+      "share": "1.00000",
+      "shortId": "nat-0a3t00000000000b",
+      "source": "bill"
+    },
+    {
+      "allocatedUsd": "46.400000",
+      "byGroup": {
+        "compute": "46.400000"
+      },
+      "children": [],
+      "kind": "rds_instance",
+      "name": "shop-db",
+      "nodeCostUsd": "46.400000",
+      "nodeId": "111122223333:us-east-1:arn:aws:rds:us-east-1:111122223333:db:shop-db",
+      "note": "only this application",
+      "role": "member",
+      "rule": "own",
+      "share": "1.00000",
+      "shortId": "shop-db",
+      "source": "bill"
+    },
+    {
+      "allocatedUsd": "4.350000",
+      "byGroup": {
+        "requests": "1.450000",
+        "storage": "2.900000"
+      },
+      "children": [],
+      "kind": "s3_bucket",
+      "name": "shop-prod-flowlogs",
+      "nodeCostUsd": "4.350000",
+      "nodeId": "111122223333:us-east-1:shop-prod-flowlogs",
+      "note": "only this application",
+      "role": "member",
+      "rule": "own",
+      "share": "1.00000",
+      "shortId": "shop-prod-flowlogs",
+      "source": "bill"
+    },
+    {
+      "allocatedUsd": "0.000000",
+      "byGroup": {},
+      "children": [],
+      "kind": "target_group",
+      "name": "shop-web-tg",
+      "nodeCostUsd": "0.000000",
+      "nodeId": "111122223333:us-east-1:arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/shop-web-tg/73e2d6bc24d8a067",
+      "note": "only this application",
+      "role": "member",
+      "rule": "own",
+      "share": "1.00000",
+      "shortId": "73e2d6bc24d8a067",
+      "source": "bill"
+    }
+  ],
+  "overridesOutOfDate": [],
+  "period": {
+    "days": 29,
+    "start": "2026-11-01",
+    "through": "2026-11-29"
+  },
+  "snapshotId": "00000000-0000-4000-8000-000000000003",
+  "truncated": false
+}

@@ -109,11 +109,18 @@ TABLES: dict[str, TenantTable] = {
     "map_membership": TenantTable("map_snapshot"),
     "map_group_answer": TenantTable("map_group"),
     "map_setting": TenantTable(None),
+    # Stage 3 (migration 0056): costs go with their snapshot, request counts and the
+    # customer's split overrides with their connection (ON DELETE CASCADE).
+    "map_cost": TenantTable("map_snapshot"),
+    "map_metric_sum": TenantTable("connection_id"),
+    "map_split_override": TenantTable("connection_id"),
     "sync_run": TenantTable("connection_id"),
     "ingest_batch": TenantTable("connection_id"),
     "billing_file": TenantTable("connection_id"),
     "cost_daily": TenantTable("connection_id"),
     "cost_resource_daily": TenantTable("connection_id"),
+    # AWS split cost allocation lines (migration 0057): go with their connection.
+    "cost_split_daily": TenantTable("connection_id"),
     "cost_snapshot_ce": TenantTable("connection_id"),
     "cost_reconciliation": TenantTable("connection_id"),
     "resource": TenantTable("connection_id"),

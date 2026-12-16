@@ -47,7 +47,8 @@ from cloudoptics.platform.db import get_sessionmaker, scope
 
 log = logging.getLogger(__name__)
 
-COLLECTOR_VERSION = "s2.0"  # s2.0: tag-only Lambda and CloudFront nodes (stage 2)
+# s2.0: tag-only Lambda and CloudFront nodes (stage 2); s3.0: ENI Status kept (stage 3).
+COLLECTOR_VERSION = "s3.0"
 DISCOVERY_DEADLINE_S = 900  # a whole discovery; Regions not started by then are "error" (S16)
 REGION_CONCURRENCY = 4  # Regions per account at once (S7)
 HOME_REGION = "us-east-1"

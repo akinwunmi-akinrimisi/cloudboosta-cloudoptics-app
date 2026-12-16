@@ -4,6 +4,8 @@ Column names follow the CUR 2.0 table in BCM Data Exports. Rates are strings in 
 costs and amounts are doubles; ``product`` and ``resource_tags`` are string maps.
 """
 
+from typing import Any
+
 import pyarrow as pa
 
 STRING_MAP: pa.DataType = pa.map_(pa.string(), pa.string())
@@ -47,6 +49,17 @@ CUR2_SCHEMA = pa.schema(
         pa.field("savings_plan_savings_plan_effective_cost", pa.float64()),
     ]
 )
+
+# CUR 2.0 split line item columns (table-dictionary-cur2-split-line-item, read 16 Dec 2026).
+# Present only when the export includes split cost allocation data
+# (INCLUDE_SPLIT_COST_ALLOCATION_DATA = TRUE); ``generate(..., split=True)`` adds them.
+SPLIT_FIELDS: list[Any] = [
+    pa.field("split_line_item_parent_resource_id", pa.string()),
+    pa.field("split_line_item_split_cost", pa.float64()),
+    pa.field("split_line_item_unused_cost", pa.float64()),
+    pa.field("split_line_item_split_usage", pa.float64()),
+]
+CUR2_SPLIT_SCHEMA = pa.schema(list(CUR2_SCHEMA) + SPLIT_FIELDS)
 
 LINE_ITEM_TYPES = frozenset(
     {

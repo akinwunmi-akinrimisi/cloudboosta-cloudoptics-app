@@ -109,3 +109,12 @@ An explicit Deny wins over any Allow, including a broad policy such as `ViewOnly
 | `sqs:ReceiveMessage` | Message bodies. |
 | `ssm:GetParameter*` | Parameter values, often secrets. |
 | `apigateway:GET` on `/apikeys*` | `GetApiKeys` can return key values (`includeValues`). |
+
+## Calls the map makes with your other Cloudoptics roles
+
+From stage 3 (cost per application) the map makes two calls with roles you already have. Neither role gains a permission: both actions were already granted for other features. Source of truth: `ROLE_OPERATIONS` in `apps/api/src/cloudoptics/costmap/permissions.py`; tests check each action is in the role's policy.
+
+| Action | Role | Why | Access level | Service Authorization Reference |
+|---|---|---|---|---|
+| `cloudwatch:GetMetricData` | Resource role (`ResourceRole`) | ALB `RequestCount` per target group over the cost period, to split a shared load balancer by requests. Counted against the same daily metrics budget as usage metrics, and read once per period. | Read | [cloudwatch](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatch.html) |
+| `bcm-data-exports:GetExport` | Billing role (`BillingRole`) | Whether your CUR 2.0 export includes split cost allocation data (`INCLUDE_SPLIT_COST_ALLOCATION_DATA`). | Read | [bcm-data-exports](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsbillingandcostmanagementdataexports.html) |

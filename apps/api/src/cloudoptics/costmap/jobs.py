@@ -1,5 +1,6 @@
 """Background jobs for the application map (ADR-023): one discovery per connection, daily,
-then one build of the snapshot it stored (stage 2), and an hourly re-check of unbuilt snapshots.
+then one build of the snapshot it stored (stage 2), then its costs (stage 3), and an hourly
+re-check of unbuilt and out-of-date snapshots.
 
 Both tasks run on the ``costmap`` queue, which the worker serves (``cloudoptics.worker``). A
 deferred job on a queue nobody serves would wait forever holding its ``costmap:<connection>``
@@ -18,11 +19,12 @@ import procrastinate
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cloudoptics.costmap import alb_metrics, costs, split_data
 from cloudoptics.costmap import build as builds
 from cloudoptics.costmap.discovery import discover_connection
 from cloudoptics.costmap.graph import GRAPH_VERSION
 from cloudoptics.inventory.scanner import USABLE
-from cloudoptics.platform.db import get_sessionmaker, scheduler_scope
+from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.jobs import defer_once
 from cloudoptics.platform.settings import get_settings
 
@@ -31,6 +33,8 @@ blueprint = procrastinate.Blueprint()
 
 DISCOVER_TASK = "costmap:costmap.discover"
 REGROUP_TASK = "costmap:costmap.regroup"
+COST_TASK = "costmap:costmap.cost"
+ALB_TASK = "costmap:costmap.alb_requests"
 QUEUE = "costmap"
 MAPPED_CONNECTIONS = text(
     "SELECT tenant_id, id FROM cloud_connection WHERE provider = 'aws' "
@@ -67,6 +71,29 @@ SETTINGS_NEWER = text(
     "JOIN map_setting m ON m.tenant_id = visible.tenant_id "
     "WHERE m.updated_at > visible.grouped_at"
 )
+
+# Each mapped connection's visible snapshot (the newest built good one) with its cost state
+# (scheduler_read on map_snapshot, migration 0054). One costed with another COST_VERSION, or
+# never, is re-costed; for the others the sweep checks, inside the workspace's own scope,
+# whether bills newer than the costed period have arrived (cost_daily has no cross-workspace
+# policy, and gets none).
+COST_STATE = text(
+    "SELECT tenant_id, connection_id, cost_version, upper(cost_period) AS after "
+    "FROM (SELECT DISTINCT ON (s.connection_id) s.tenant_id, s.connection_id, s.cost_version, "
+    "s.cost_period FROM map_snapshot s JOIN cloud_connection c ON c.id = s.connection_id "
+    "AND c.tenant_id = s.tenant_id WHERE s.status IN ('succeeded', 'partial') "
+    "AND s.graph_version IS NOT NULL AND c.provider = 'aws' AND c.status = ANY(:ok) "
+    "AND c.map_access = 'on' ORDER BY s.connection_id, s.started_at DESC, s.id DESC) visible"
+)
+# Bills for a day after the costed period's last day plus the day still filling (:after is
+# the day after the period; the period ends a day before the newest bill day).
+NEWER_BILLS = text(
+    "SELECT EXISTS (SELECT 1 FROM cost_daily WHERE connection_id = :c "
+    "AND billing_period >= date_trunc('month', CAST(:after AS date))::date "
+    "AND usage_date > :after)"
+)
+MAP_ON = text("SELECT provider = 'aws' AND map_access = 'on' FROM cloud_connection WHERE id = :c")
+ANY_BILLS = text("SELECT EXISTS (SELECT 1 FROM cost_daily WHERE connection_id = :c)")
 
 
 async def defer_discover(app: procrastinate.App, tenant_id: str, connection_id: str) -> None:
@@ -118,6 +145,94 @@ async def start_regroup(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
 
     await defer_regroup(get_job_app(), str(tenant_id), str(connection_id))
     return "queued"
+
+
+async def defer_cost(app: procrastinate.App, tenant_id: str, connection_id: str) -> None:
+    """Queue one cost run per connection (queued twice: once), under the discovery's run lock:
+    one writer of a connection's map at a time."""
+    await defer_once(
+        app,
+        COST_TASK,
+        f"costmap-cost:{connection_id}",
+        run_lock=f"costmap:{connection_id}",
+        tenant_id=tenant_id,
+        connection_id=connection_id,
+    )
+
+
+async def defer_alb_requests(app: procrastinate.App, tenant_id: str, connection_id: str) -> None:
+    await defer_once(
+        app,
+        ALB_TASK,
+        f"costmap-alb:{connection_id}",
+        run_lock=f"costmap:{connection_id}",
+        tenant_id=tenant_id,
+        connection_id=connection_id,
+    )
+
+
+async def start_cost(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
+    """Cost now (inline jobs) or queue it (``queued``). Call it after the commit that changed
+    what costing reads (a build, new bills)."""
+    if get_settings().jobs_mode == "inline":
+        return await costs.compute_costs(tenant_id, connection_id)
+    from cloudoptics.platform.jobs import get_job_app
+
+    await defer_cost(get_job_app(), str(tenant_id), str(connection_id))
+    return "queued"
+
+
+async def start_alb_requests(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
+    if get_settings().jobs_mode == "inline":
+        return await read_requests(tenant_id, connection_id)
+    from cloudoptics.platform.jobs import get_job_app
+
+    await defer_alb_requests(get_job_app(), str(tenant_id), str(connection_id))
+    return "queued"
+
+
+async def read_requests(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
+    """Read the ALB request counts the newest costed snapshot lacks, then cost again with
+    them. ``cached``: nothing to read; ``skipped``: nothing costed yet."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant_id)
+        snapshot_id = await costs.newest_costed_snapshot(session, connection_id)
+        if snapshot_id is None:
+            return "skipped"
+        row = (await session.execute(costs.SNAPSHOT_PERIOD, {"s": snapshot_id})).one()
+        period = (row.start, row.through)
+        counts = await alb_metrics.request_counts(session, connection_id, snapshot_id, period)
+    if all(status == "ok" for status in counts.statuses.values()):
+        return "cached"
+    result = await alb_metrics.pull_requests(tenant_id, connection_id, snapshot_id, period)
+    await costs.compute_costs(tenant_id, connection_id, read_requests=False)
+    return result
+
+
+@blueprint.task(name="costmap.cost", queue=QUEUE, retry=1)
+async def cost(tenant_id: str, connection_id: str) -> str:
+    # Once a day, while the split data offer is on: does the export carry split data (Q5)?
+    await split_data.daily_check(uuid.UUID(tenant_id), uuid.UUID(connection_id))
+    return await costs.compute_costs(uuid.UUID(tenant_id), uuid.UUID(connection_id))
+
+
+@blueprint.task(name="costmap.alb_requests", queue=QUEUE, retry=1)
+async def alb_requests(tenant_id: str, connection_id: str) -> str:
+    return await read_requests(uuid.UUID(tenant_id), uuid.UUID(connection_id))
+
+
+async def defer_cost_after_new_bills(tenant_id: str, connection_id: str) -> None:
+    """New bills (ingestion): queue a cost run when the connection's map is on."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=uuid.UUID(tenant_id))
+        mapped = (
+            await session.execute(MAP_ON, {"c": uuid.UUID(connection_id)})
+        ).scalar_one_or_none()
+    if not mapped:
+        return
+    from cloudoptics.platform.jobs import get_job_app
+
+    await defer_cost(get_job_app(), tenant_id, connection_id)
 
 
 @blueprint.task(name="costmap.regroup", queue=QUEUE, retry=1)
@@ -216,13 +331,19 @@ async def build(tenant_id: str, snapshot_id: str) -> str:
 @blueprint.task(name="costmap.build_sweep", queue=QUEUE, queueing_lock="costmap.build_sweep")
 async def build_sweep(timestamp: int) -> int:
     """Hourly: queue a build of every newest good snapshot not built with this GRAPH_VERSION,
-    and a regroup of every connection whose map settings are newer than its visible map.
-    Returns how many jobs it queued."""
+    a regroup of every connection whose map settings are newer than its visible map, and a
+    cost run of every visible map costed with another COST_VERSION (or never) or before newer
+    bills arrived. Returns how many jobs it queued."""
     async with get_sessionmaker()() as session, session.begin():
         await scheduler_scope(session)
         params = {"v": GRAPH_VERSION, "max": builds.MAX_BUILD_ATTEMPTS, "ok": list(USABLE)}
         rows = (await session.execute(UNBUILT, params)).all()
         stale = (await session.execute(SETTINGS_NEWER, {"ok": list(USABLE)})).all()
+        visible = (await session.execute(COST_STATE, {"ok": list(USABLE)})).all()
+    recost = [(t, c) for t, c, version, _ in visible if version != costs.COST_VERSION]
+    for t, c, version, after in visible:
+        if version == costs.COST_VERSION and await _newer_bills(t, c, after):
+            recost.append((t, c))
     from cloudoptics.platform.jobs import get_job_app
 
     app = get_job_app()
@@ -230,4 +351,17 @@ async def build_sweep(timestamp: int) -> int:
         await builds.defer_build(app, str(tenant_id), str(connection_id), str(snapshot_id))
     for tenant_id, connection_id in stale:
         await defer_regroup(app, str(tenant_id), str(connection_id))
-    return len(rows) + len(stale)
+    for tenant_id, connection_id in recost:
+        await defer_cost(app, str(tenant_id), str(connection_id))
+    return len(rows) + len(stale) + len(recost)
+
+
+async def _newer_bills(tenant_id: uuid.UUID, connection_id: uuid.UUID, after: Any) -> bool:
+    """Inside the workspace's own scope: bills newer than the costed period (or, for a map
+    costed while there were none, any bills)."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant_id)
+        if after is None:
+            return bool((await session.execute(ANY_BILLS, {"c": connection_id})).scalar())
+        found = await session.execute(NEWER_BILLS, {"c": connection_id, "after": after})
+        return bool(found.scalar())

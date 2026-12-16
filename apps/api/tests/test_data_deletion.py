@@ -136,6 +136,17 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
             tag,
         ),
         (
+            # AWS split cost allocation lines (0057).
+            "INSERT INTO cost_split_daily (tenant_id, connection_id, usage_date, billing_period, "
+            "provider_account_id, kind, parent_resource_id, resource_id, service_code, "
+            "usage_type, split_cost_usd) VALUES (%s, %s, '2026-10-02', '2026-10-01', %s, "
+            "'container', 'i-1', 'arn:aws:ecs:us-east-1:111111111111:task/web/1', 'AmazonECS', "
+            "'ECS-EC2-vCPU-Hours', 1)",
+            tenant,
+            conn,
+            account,
+        ),
+        (
             "INSERT INTO cost_snapshot_ce (tenant_id, connection_id, period_start, through_date, "
             "effective_cost_usd, billed_cost_usd, credits_usd) "
             "VALUES (%s, %s, '2026-10-01', '2026-10-02', 1, 1, 0)",
@@ -249,6 +260,28 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
             "INSERT INTO map_group_answer (group_id, tenant_id, live) VALUES (%s, %s, 'live')",
             group,
             tenant,
+        ),
+        (
+            # ADR-023 stage 3 (0056): the node's cost, a target group's request count and a
+            # customer's split of a shared resource.
+            "INSERT INTO map_cost (tenant_id, snapshot_id, bucket, node_id, usage_type_group, "
+            "cost_usd) VALUES (%s, %s, 'node', 'ec2:i-1', 'compute', 1)",
+            tenant,
+            snapshot,
+        ),
+        (
+            "INSERT INTO map_metric_sum (tenant_id, connection_id, target_group_arn, period, "
+            "request_count, status) VALUES (%s, %s, 'arn:aws:elasticloadbalancing:us-east-1:"
+            "111111111111:targetgroup/web/1', '[2026-10-01,2026-10-30]', 10, 'ok')",
+            tenant,
+            conn,
+        ),
+        (
+            "INSERT INTO map_split_override (tenant_id, connection_id, node_id, shares) "
+            "VALUES (%s, %s, 'ec2:nat-1', %s)",
+            tenant,
+            conn,
+            f'{{"{group}": "1.00000"}}',
         ),
         (
             "INSERT INTO connection_intent (id, tenant_id, external_id_enc, connection_id) "

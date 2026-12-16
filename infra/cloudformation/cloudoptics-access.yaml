@@ -8,14 +8,14 @@ Description: >-
 
 Metadata:
   cloudoptics:
-    templateVersion: "2.1.0"
+    templateVersion: "2.2.0"
   AWS::CloudFormation::Interface:
     ParameterGroups:
       - Label: { default: Connection (pre-filled by Cloudoptics) }
         Parameters:
           [ExternalId, CloudopticsPrincipalArn, ResourceTemplateUrl, CallbackUrl, ConnectionRef, TenantId]
       - Label: { default: Application map (optional) }
-        Parameters: [EnableApplicationMap]
+        Parameters: [EnableApplicationMap, IncludeSplitCostAllocationData]
 
 Parameters:
   ExternalId:
@@ -56,6 +56,14 @@ Parameters:
     Description: >-
       Optional. "true" creates the read-only CloudopticsMapReader role that Cloudoptics uses to draw
       the application map (resource configuration only, no data and no secrets). "false" removes it.
+  IncludeSplitCostAllocationData:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Optional. "true" adds AWS split cost allocation data (container tasks and pods, and NAT
+      gateway traffic with a cost allocation policy) to the Cloudoptics bill export. Also turn on
+      split cost allocation data in Cost Management preferences in your management account.
 
 Rules:
   # Data Exports delivers to us-east-1, and the bucket is made where this stack runs.
@@ -66,6 +74,7 @@ Rules:
 
 Conditions:
   MapEnabled: !Equals [!Ref EnableApplicationMap, "true"]
+  SplitData: !Equals [!Ref IncludeSplitCostAllocationData, "true"]
 
 Resources:
   # The setup step's own role. It runs only while this stack is created, updated or deleted;
@@ -823,25 +832,36 @@ Resources:
         Name: cloudoptics-cur2
         Description: CUR 2.0 for Cloudoptics (hourly, resource IDs, Parquet)
         DataQuery:
-          QueryStatement: >-
-            SELECT identity_line_item_id, identity_time_interval, bill_bill_type,
-            bill_billing_entity, bill_billing_period_start_date, bill_billing_period_end_date,
-            bill_payer_account_id, bill_payer_account_name, line_item_usage_account_id,
-            line_item_usage_account_name, line_item_line_item_type, line_item_product_code,
-            line_item_usage_type, line_item_operation, line_item_resource_id,
-            line_item_availability_zone, line_item_usage_start_date, line_item_usage_end_date,
-            line_item_usage_amount, line_item_unblended_rate, line_item_unblended_cost,
-            line_item_blended_cost, line_item_net_unblended_cost, line_item_currency_code,
-            line_item_line_item_description, pricing_public_on_demand_cost, pricing_unit,
-            product_region_code, product_instance_type, product_servicecode, product,
-            resource_tags, savings_plan_savings_plan_a_r_n,
-            savings_plan_savings_plan_effective_cost, reservation_reservation_a_r_n,
-            reservation_effective_cost FROM COST_AND_USAGE_REPORT
+          # One SELECT; the four split columns only with split cost allocation data (CUR 2.0
+          # data dictionary, split line item columns; founder Q5, ADR-023). With the
+          # parameter off this is exactly the 2.1.0 query.
+          QueryStatement: !Join
+            - ""
+            - - >-
+                SELECT identity_line_item_id, identity_time_interval, bill_bill_type,
+                bill_billing_entity, bill_billing_period_start_date, bill_billing_period_end_date,
+                bill_payer_account_id, bill_payer_account_name, line_item_usage_account_id,
+                line_item_usage_account_name, line_item_line_item_type, line_item_product_code,
+                line_item_usage_type, line_item_operation, line_item_resource_id,
+                line_item_availability_zone, line_item_usage_start_date, line_item_usage_end_date,
+                line_item_usage_amount, line_item_unblended_rate, line_item_unblended_cost,
+                line_item_blended_cost, line_item_net_unblended_cost, line_item_currency_code,
+                line_item_line_item_description, pricing_public_on_demand_cost, pricing_unit,
+                product_region_code, product_instance_type, product_servicecode, product,
+                resource_tags, savings_plan_savings_plan_a_r_n,
+                savings_plan_savings_plan_effective_cost, reservation_reservation_a_r_n,
+                reservation_effective_cost
+              - !If
+                - SplitData
+                - ", split_line_item_parent_resource_id, split_line_item_split_cost,
+                  split_line_item_unused_cost, split_line_item_split_usage"
+                - ""
+              - " FROM COST_AND_USAGE_REPORT"
           TableConfigurations:
             COST_AND_USAGE_REPORT:
               TIME_GRANULARITY: HOURLY
               INCLUDE_RESOURCES: "TRUE"
-              INCLUDE_SPLIT_COST_ALLOCATION_DATA: "FALSE"
+              INCLUDE_SPLIT_COST_ALLOCATION_DATA: !If [SplitData, "TRUE", "FALSE"]
               INCLUDE_MANUAL_DISCOUNT_COMPATIBILITY: "FALSE"
         DestinationConfigurations:
           S3Destination:
@@ -1011,7 +1031,7 @@ Resources:
       ServiceTimeout: "960"
       Action: setup
       # A new version number makes every update run the setup step (and the callback) again.
-      TemplateVersion: "2.1.0"
+      TemplateVersion: "2.2.0"
       StackName: !Ref AWS::StackName
       AccountId: !Ref AWS::AccountId
       ExternalId: !Ref ExternalId
@@ -1029,7 +1049,7 @@ Resources:
 
 Outputs:
   TemplateVersion:
-    Value: "2.1.0"
+    Value: "2.2.0"
   BillingRoleArn:
     Value: !GetAtt BillingRole.Arn
   ResourceRoleArn:

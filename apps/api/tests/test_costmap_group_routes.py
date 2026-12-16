@@ -811,6 +811,7 @@ async def test_sweep_requeues_a_settings_regroup_that_was_lost(
 
     monkeypatch.setattr(costmap_jobs, "defer_regroup", fake_regroup)
     monkeypatch.setattr(build, "defer_build", fake_build)
+    monkeypatch.setattr(costmap_jobs, "defer_cost", fake_build)  # stage 3 re-costs (others')
     monkeypatch.setattr(platform_jobs, "get_job_app", lambda: None)
     await costmap_jobs.build_sweep(0)
     assert (w.tenant, w.connection) in queued

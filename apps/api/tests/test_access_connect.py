@@ -11,6 +11,7 @@ from httpx import AsyncClient
 from test_connections import workspace
 
 from cloudoptics.connectors import aws
+from cloudoptics.platform.settings import get_settings
 
 
 def account() -> str:
@@ -174,6 +175,56 @@ async def test_an_existing_connection_moves_to_the_single_stack_and_keeps_its_id
 
     log = await client.get(f"/v1/tenants/{tenant}/audit-log", headers=headers)
     assert "connection.stack_changed" in [e["action"] for e in log.json()["entries"]]
+
+
+async def test_the_220_update_is_optional_for_a_210_stack(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, quick_create, fake_aws, owner_sql, monkeypatch
+) -> None:
+    """Founder (16 Dec 2026): 2.2.0 only adds AWS split cost data, so a 2.1.0 stack is told the
+    update is optional and what it is for; older stacks still need it.
+
+    Review of #148: until the split data offer is on (owner test T11, and the 2.2.0 template
+    published), a 2.1.0 stack is told nothing: the Update button would apply the hosted copy,
+    still 2.1.0, and the banner would never clear."""
+    acct = account()
+    tenant, headers = await workspace(client, login)
+    params = link_params((await new_link(client, tenant, headers))["quickCreateUrl"])
+    fake_aws.clients = healthy_clients(acct)
+    r = await client.post("/v1/cfn/callback", json=callback_body(params, acct))
+    connection_id = r.json()["connectionId"]
+
+    async def setup() -> dict[str, Any]:
+        got = await client.get(
+            f"/v1/tenants/{tenant}/connections/{connection_id}/setup", headers=headers
+        )
+        return got.json()  # type: ignore[no-any-return]
+
+    latest = await setup()
+    assert (latest["updateAvailable"], latest["updateOptional"], latest["updateNote"]) == (
+        False,
+        False,
+        None,
+    )
+    version = "UPDATE cloud_connection SET stack_version = %s WHERE id = %s"
+    owner_sql(version, "2.1.0", connection_id)
+    hidden = await setup()
+    assert (hidden["updateAvailable"], hidden["updateOptional"], hidden["updateNote"]) == (
+        False,
+        False,
+        None,
+    )
+    monkeypatch.setattr(get_settings(), "costmap_split_offer", True)
+    older = await setup()
+    assert older["updateAvailable"] is True and older["updateOptional"] is True
+    assert older["updateNote"] == aws.OPTIONAL_UPDATE_NOTE
+    assert "optional" in older["updateNote"] and "split cost data" in older["updateNote"]
+    owner_sql(version, "2.0.4", connection_id)
+    required = await setup()
+    assert required["updateAvailable"] is True and required["updateOptional"] is False
+    assert required["updateNote"] is None
+    monkeypatch.setattr(get_settings(), "costmap_split_offer", False)
+    still = await setup()  # a required update is shown whatever the offer
+    assert still["updateAvailable"] is True and still["updateOptional"] is False
 
 
 async def test_deleting_the_stack_disconnects_the_account(

@@ -412,8 +412,14 @@ async def test_sweep_rebuilds_unbuilt_newest_snapshot(
         regroups.append(connection_id)  # settings newer than a map (other tests' workspaces)
 
     monkeypatch.setattr(jobs, "defer_regroup", fake_regroup)
+    costs: list[str] = []
+
+    async def fake_cost(app: Any, tenant_id: str, connection_id: str) -> None:
+        costs.append(connection_id)  # stage 3: maps with newer bills (other tests' workspaces)
+
+    monkeypatch.setattr(jobs, "defer_cost", fake_cost)
     monkeypatch.setattr(platform_jobs, "get_job_app", lambda: None)
-    assert await jobs.build_sweep(0) == len(queued) + len(regroups)
+    assert await jobs.build_sweep(0) == len(queued) + len(regroups) + len(costs)
     assert (str(tenant), str(connection), str(unbuilt)) in queued
     assert not [q for q in queued if q[2] in (str(old), str(done))]
     # The queued build then builds it.
@@ -628,6 +634,7 @@ async def test_failed_build_is_counted_and_the_sweep_backs_off(
         regroups.append(connection_id)  # settings newer than a map (other tests' workspaces)
 
     monkeypatch.setattr(jobs, "defer_regroup", fake_regroup)
+    monkeypatch.setattr(jobs, "defer_cost", fake_regroup)  # stage 3 re-costs (others' maps)
     monkeypatch.setattr(platform_jobs, "get_job_app", lambda: None)
     await jobs.build_sweep(0)
     assert str(snap) not in queued  # given up on this graph version
@@ -716,6 +723,7 @@ async def test_sweep_skips_connections_with_the_map_off_or_unusable(
         regroups.append(connection_id)  # settings newer than a map (other tests' workspaces)
 
     monkeypatch.setattr(jobs, "defer_regroup", fake_regroup)
+    monkeypatch.setattr(jobs, "defer_cost", fake_regroup)  # stage 3 re-costs (others' maps)
     monkeypatch.setattr(platform_jobs, "get_job_app", lambda: None)
     await jobs.build_sweep(0)
     assert str(on_snap) in queued

@@ -51,6 +51,11 @@ TASK_TIMEOUTS: dict[str, int] = {
     "costmap:costmap.poll": 5 * 60,
     # Reads one snapshot from the database and writes its graph and groups: no AWS calls.
     "costmap:costmap.build": 10 * 60,
+    # Reads the period's bills and one snapshot from the database and writes its costs and
+    # shares: no AWS calls (S30: 5,000 nodes and 200,000 lines in seconds).
+    "costmap:costmap.cost": 10 * 60,
+    # At most a few GetMetricData calls per account and Region, then a cost run.
+    "costmap:costmap.alb_requests": 10 * 60,
     "costmap:costmap.build_sweep": 5 * 60,
     # Regroups one connection's newest built snapshot after the map settings changed.
     "costmap:costmap.regroup": 10 * 60,
