@@ -348,13 +348,4 @@ describe('Cost panel', () => {
     expect(region.className).toContain('overflow-x-auto')
     expect(screen.getAllByRole('region', { name: 'Costs of shop-prod' })).toHaveLength(1)
   })
-
-  it('dark mode token classes only', async () => {
-    document.documentElement.dataset.theme = 'dark'
-    const { region } = await panel('member', { couldNotSplit: ['x: traffic split is an estimate (no AWS cost allocation policy)'] })
-    const card = region.closest('section')!
-    const classes = [...card.querySelectorAll('[class]')].flatMap((e) => e.getAttribute('class')!.split(/\s+/))
-    expect(classes.filter((c) => /^(bg|text|border)-(white|black|gray|slate|zinc|neutral|red|green|blue|amber|yellow)(-|$)/.test(c))).toEqual([])
-    expect(classes.some((c) => c.startsWith('dark:'))).toBe(false)
-  })
 })

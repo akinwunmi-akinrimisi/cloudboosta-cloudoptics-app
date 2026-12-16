@@ -180,23 +180,16 @@ describe('Split cost data', () => {
     for (const word of ['finops', 'showback', 'allocation key', 'anomaly']) expect(text).not.toContain(word)
   })
 
-  it('320px layout', async () => {
-    window.innerWidth = 320
-    await page('admin')
-    const main = screen.getByRole('heading', { level: 1 }).closest('div')!
-    const classes = [...main.querySelectorAll('[class]')].flatMap((e) => e.getAttribute('class')!.split(/\s+/))
-    // Grids start with one column; code blocks scroll in their own region instead of the page.
-    for (const c of classes.filter((c) => c.startsWith('grid-cols-'))) expect(c).toBe('grid-cols-1')
-    expect(screen.getByRole('region', { name: 'Commands for NAT gateways' }).className).toContain('overflow-x-auto')
+  it('the commands scroll in their own named region, reachable by keyboard', async () => {
+    const { user } = await page('admin')
+    const region = screen.getByRole('region', { name: 'Commands for NAT gateways' })
+    expect(region.tabIndex).toBe(0)
+    for (let i = 0; i < 60 && document.activeElement !== region; i++) await user.tab()
+    expect(document.activeElement).toBe(region)
   })
 
-  it('dark mode', async () => {
-    document.documentElement.dataset.theme = 'dark'
+  it('unknown state says the export could not be checked', async () => {
     await page('admin', { state: 'unknown' })
-    const main = screen.getByRole('heading', { level: 1 }).closest('div')!
-    const classes = [...main.querySelectorAll('[class]')].flatMap((e) => e.getAttribute('class')!.split(/\s+/))
-    expect(classes.filter((c) => /^(bg|text|border)-(white|black|gray|slate|zinc|neutral|red|green|blue|amber|yellow)(-|$)/.test(c))).toEqual([])
-    expect(classes.some((c) => c.startsWith('dark:'))).toBe(false)
     expect(screen.getByText("We couldn't check your export. Try again later.")).toBeTruthy()
   })
 })

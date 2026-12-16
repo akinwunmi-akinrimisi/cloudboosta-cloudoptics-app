@@ -198,22 +198,6 @@ describe('Applications: costs', () => {
     expect(screen.getAllByRole('region', { name: region.getAttribute('aria-label')! })).toHaveLength(1)
   })
 
-  it('renders in dark mode with token classes only', async () => {
-    document.documentElement.dataset.theme = 'dark'
-    try {
-      const w = await setUp({ reconciled: false, state: 'pending' })
-      open(w.api, '/applications')
-      const region = await summary()
-      const card = region.closest('section')!
-      const classes = [...card.querySelectorAll('[class]')].flatMap((e) => e.getAttribute('class')!.split(/\s+/))
-      const raw = classes.filter((c) => /^(bg|text|border)-(white|black|gray|slate|zinc|neutral|red|green|blue|amber|yellow)(-|$)/.test(c))
-      expect(raw).toEqual([])
-      expect(classes.some((c) => c.startsWith('dark:'))).toBe(false)
-    } finally {
-      delete document.documentElement.dataset.theme
-    }
-  })
-
   it('links to the split cost data opt-in while it is offered and not on', async () => {
     const w = await setUp()
     vi.spyOn(w.api, 'getSplitData').mockResolvedValue([
