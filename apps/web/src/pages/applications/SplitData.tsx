@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowLeft, Check, Copy, Download, ExternalLink } from 'lucide-react'
+import { ArrowLeft, Check, Copy, ExternalLink, FileText } from 'lucide-react'
 import { useState } from 'react'
 
 import { isAwsConsoleUrl, type SplitData as SplitStatus } from '../../api/costmap'
@@ -271,8 +271,10 @@ function Steps({
             access. Create a stack from it in CloudFormation and enter the NAT gateway ID.
           </p>
           <p>
-            <a href={s.natTemplateUrl} download className="inline-flex items-center gap-1 text-link underline">
-              <Download size={14} aria-hidden="true" /> Download the template (nat-cost-allocation.yaml)
+            {/* The template is served from another origin, where browsers ignore `download`: the link
+                opens it, and says so. */}
+            <a href={s.natTemplateUrl} className="inline-flex items-center gap-1 text-link underline">
+              <FileText size={14} aria-hidden="true" /> Open the NAT gateway template (YAML)
             </a>
           </p>
           <p className="text-secondary">

@@ -133,7 +133,7 @@ describe('Split cost data', () => {
     await user.click(within(nat).getByRole('button', { name: 'Copy the commands' }))
     expect(writeText).toHaveBeenCalledWith(`${CREATE_POLICY}\n\n${ASSOCIATE_POLICY}`)
     expect(await within(nat).findByText('Copied.')).toBeTruthy()
-    const template = screen.getByRole('link', { name: /Download the template/ })
+    const template = screen.getByRole('link', { name: 'Open the NAT gateway template (YAML)' })
     expect(template.getAttribute('href')).toBe('https://cloudoptics.example/cfn/nat-cost-allocation.yaml')
     expect(screen.getByText('Without this, NAT costs stay our estimate.')).toBeTruthy()
     expect(screen.getByText(/shared VPC/)).toBeTruthy()
