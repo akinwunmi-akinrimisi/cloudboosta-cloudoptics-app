@@ -170,12 +170,77 @@ describe('Cost panel', () => {
     expect(save.disabled).toBe(false)
     await user.clear(shop)
     await user.type(shop, '70')
-    expect(within(editor).getByText('Total: 120.00%')).toBeTruthy()
+    expect(within(editor).getByText('Total: 120.00%. Must add up to 100%; 20.00% too much.')).toBeTruthy()
     expect(save.disabled).toBe(true)
     await user.clear(batch)
     await user.type(batch, '30')
     expect(within(editor).getByText('Total: 100.00%')).toBeTruthy()
     expect(save.disabled).toBe(false)
+  })
+
+  it('a total off 100% is said in words, marks the inputs and points them at the total', async () => {
+    const { region, user } = await panel('member')
+    await user.click(within(rowOf(region, 'shop-alb')).getByRole('button', { name: 'Change split for shop-alb' }))
+    const editor = screen.getByRole('group', { name: 'Split shop-alb between applications' })
+    const shop = within(editor).getByRole('textbox', { name: 'shop-prod (%)' })
+    const batch = within(editor).getByRole('textbox', { name: 'Batch (%)' })
+    expect(shop.getAttribute('aria-invalid')).toBe('false')
+    await user.clear(shop)
+    await user.type(shop, '47')
+    const total = within(editor).getByText('Total: 97.00%. Must add up to 100%; 3.00% left.')
+    for (const input of [shop, batch]) {
+      expect(input.getAttribute('aria-invalid')).toBe('true')
+      expect(input.getAttribute('aria-describedby')?.split(' ')).toContain(total.id)
+    }
+  })
+
+  it('an empty part is not 0 and blocks saving', async () => {
+    const { region, user } = await panel('member')
+    await user.click(within(rowOf(region, 'shop-alb')).getByRole('button', { name: 'Change split for shop-alb' }))
+    const editor = screen.getByRole('group', { name: 'Split shop-alb between applications' })
+    const shop = within(editor).getByRole('textbox', { name: 'shop-prod (%)' })
+    const batch = within(editor).getByRole('textbox', { name: 'Batch (%)' })
+    await user.clear(shop)
+    await user.clear(batch)
+    await user.type(batch, '100')
+    expect(within(editor).getByText('Enter a percentage from 0 to 100.')).toBeTruthy()
+    expect(within(editor).getByText('Total: —. Fix the parts marked above.')).toBeTruthy()
+    expect(shop.getAttribute('aria-invalid')).toBe('true')
+    expect((within(editor).getByRole('button', { name: 'Save split' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('more than 2 decimal places is refused', async () => {
+    const { region, user } = await panel('member')
+    await user.click(within(rowOf(region, 'shop-alb')).getByRole('button', { name: 'Change split for shop-alb' }))
+    const editor = screen.getByRole('group', { name: 'Split shop-alb between applications' })
+    const shop = within(editor).getByRole('textbox', { name: 'shop-prod (%)' })
+    await user.clear(shop)
+    await user.type(shop, '50.001')
+    expect(within(editor).getByText('Use at most 2 decimal places.')).toBeTruthy()
+    expect((within(editor).getByRole('button', { name: 'Save split' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('a decimal comma is read like a decimal point', async () => {
+    const { api, tenantId, connectionId, region, user } = await panel('member')
+    const put = vi.spyOn(api, 'putSplit').mockResolvedValue({ nodeId: ALB, version: 1, mode: 'custom', shares: [] })
+    await user.click(within(rowOf(region, 'shop-alb')).getByRole('button', { name: 'Change split for shop-alb' }))
+    const editor = screen.getByRole('group', { name: 'Split shop-alb between applications' })
+    const shop = within(editor).getByRole('textbox', { name: 'shop-prod (%)' })
+    expect(shop.getAttribute('inputmode')).toBe('decimal')
+    await user.clear(shop)
+    await user.type(shop, '66,67')
+    await user.clear(within(editor).getByRole('textbox', { name: 'Batch (%)' }))
+    await user.type(within(editor).getByRole('textbox', { name: 'Batch (%)' }), '33,33')
+    expect(within(editor).getByText('Total: 100.00%')).toBeTruthy()
+    await user.click(within(editor).getByRole('button', { name: 'Save split' }))
+    expect(put).toHaveBeenCalledWith(tenantId, connectionId, ALB, {
+      version: 0,
+      mode: 'custom',
+      shares: [
+        { groupId: SHOP, share: '0.66670' },
+        { groupId: BATCH, share: '0.33330' },
+      ],
+    })
   })
 
   it('split editor sends version and five decimal shares', async () => {

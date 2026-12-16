@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 
 import type { CostLine, SplitInput } from '../../api/costmap'
 import { ApiError } from '../../api/types'
@@ -13,9 +13,27 @@ import { groupProblem } from './words'
 // screen was drawn from and each share as a decimal with 5 places; a 409 shows the server's
 // words with Reload and is never retried.
 
-/** Hundredths of a percent, so 100.00% is exactly 10,000 and shares are exact 5-place decimals. */
-const toHundredths = (percent: string) => Math.round(Number(percent) * 100)
+/** A part as typed: hundredths of a percent (100.00% is exactly 10,000), or why it can't be read. */
+export type Part = { hundredths: number } | { problem: string }
+
+/**
+ * Reads a percentage typed with a decimal point or a decimal comma ("33.33", "33,33"). Empty is
+ * not 0: it is a part still to fill in. More than 2 decimal places is refused rather than
+ * rounded, so what is saved is what the person sees.
+ */
+export function parsePercent(text: string): Part {
+  const t = text.trim()
+  const m = /^(\d{1,3})(?:[.,](\d*))?$/.exec(t)
+  if (!m) return { problem: 'Enter a percentage from 0 to 100.' }
+  const decimals = m[2] ?? ''
+  if (decimals.length > 2) return { problem: 'Use at most 2 decimal places.' }
+  const hundredths = Number(m[1]) * 100 + Number(decimals.padEnd(2, '0'))
+  if (hundredths > 10_000) return { problem: 'Enter a percentage from 0 to 100.' }
+  return { hundredths }
+}
+
 const fromShare = (share: string | null) => (Number(share ?? 0) * 100).toFixed(2)
+const pct = (hundredths: number) => (hundredths / 100).toFixed(2)
 
 export function SplitEditor({
   tenantId,
@@ -40,9 +58,18 @@ export function SplitEditor({
     Object.fromEntries(line.users.map((u) => [u.groupId, fromShare(u.share)])),
   )
   const [error, setError] = useState<{ text: string; reload: boolean } | null>(null)
-  const parts = line.users.map((u) => toHundredths(values[u.groupId] ?? '0'))
-  const valid = parts.every((p) => Number.isFinite(p) && p >= 0 && p <= 10_000)
+  const id = useId()
+  const totalId = `${id}-total`
+  const read = line.users.map((u) => parsePercent(values[u.groupId] ?? ''))
+  const parts = read.map((r) => ('hundredths' in r ? r.hundredths : NaN))
+  const valid = read.every((r) => 'hundredths' in r)
   const total = valid ? parts.reduce((a, b) => a + b, 0) : NaN
+  const off = valid && total !== 10_000
+  const totalText = !valid
+    ? 'Total: —. Fix the parts marked above.'
+    : total === 10_000
+      ? `Total: ${pct(total)}%`
+      : `Total: ${pct(total)}%. Must add up to 100%; ${pct(Math.abs(10_000 - total))}% ${total < 10_000 ? 'left' : 'too much'}.`
   const reload = () => {
     void qc.invalidateQueries({ queryKey: appCostsKey(tenantId, groupId) })
     void qc.invalidateQueries({ queryKey: costsKey(tenantId) })
@@ -83,24 +110,40 @@ export function SplitEditor({
         </Alert>
       )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        {line.users.map((u) => (
-          <label key={u.groupId} className="flex flex-col gap-1">
-            <span className="font-medium">{name(u.groupId)} (%)</span>
-            <input
-              type="number"
-              inputMode="decimal"
-              min={0}
-              max={100}
-              step={0.01}
-              value={values[u.groupId] ?? ''}
-              onChange={(e) => setValues((v) => ({ ...v, [u.groupId]: e.target.value }))}
-              className="h-9 rounded-sm border border-border-strong bg-surface-1 px-3 text-sm text-primary"
-            />
-          </label>
-        ))}
+        {line.users.map((u, i) => {
+          const r = read[i]!
+          const problemId = `${id}-problem-${i}`
+          const problem = 'problem' in r ? r.problem : null
+          return (
+            <div key={u.groupId} className="flex flex-col gap-1">
+              <label htmlFor={`${id}-part-${i}`} className="font-medium">
+                {name(u.groupId)} (%)
+              </label>
+              {/* Text, not number: a number input drops a decimal comma and can't say why. */}
+              <input
+                id={`${id}-part-${i}`}
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                value={values[u.groupId] ?? ''}
+                aria-invalid={problem !== null || off}
+                aria-describedby={problem ? `${problemId} ${totalId}` : totalId}
+                onChange={(e) => setValues((v) => ({ ...v, [u.groupId]: e.target.value }))}
+                className={`h-9 rounded-sm border bg-surface-1 px-3 text-sm text-primary ${
+                  problem ? 'border-critical-ink' : 'border-border-strong'
+                }`}
+              />
+              {problem && (
+                <span id={problemId} className="text-sm text-critical-ink">
+                  {problem}
+                </span>
+              )}
+            </div>
+          )
+        })}
       </div>
-      <p aria-live="polite" className={total === 10_000 ? 'text-secondary' : 'text-warning-ink'}>
-        Total: {Number.isFinite(total) ? (total / 100).toFixed(2) : '—'}%
+      <p id={totalId} aria-live="polite" className={total === 10_000 ? 'text-secondary' : 'text-warning-ink'}>
+        {totalText}
       </p>
       <div className="flex flex-wrap gap-2">
         <Button
