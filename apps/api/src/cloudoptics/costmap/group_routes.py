@@ -78,6 +78,8 @@ NOT_IN_MAP = "Some of these resources are not in the latest map. Reload and choo
 MERGE_STATUS = "Only suggested and confirmed groups can be merged."
 MERGE_SELF = "Choose other groups to merge with this one."
 MERGE_TOO_WIDE = "These groups have too many rules to merge. Merge fewer at a time."
+UNREADABLE = "This group's rules could not be read, so it cannot be changed here. Contact support."
+TOO_MANY = f"A group can have at most {MAX_NODES} resources added or taken out by hand."
 SUBNETS_UNKNOWN = CouldntSee(
     item="Subnet types",
     detail="Couldn't check, because we could not read your route tables.",
@@ -680,13 +682,17 @@ async def _member_ids(session: AsyncSession, snapshot_id: uuid.UUID, group_id: A
     return [r.node_id for r in (await session.execute(GROUP_MEMBER_IDS, params)).all()]
 
 
-async def _check_nodes(session: AsyncSession, snapshot_id: uuid.UUID, ids: Sequence[str]) -> None:
+async def _in_map(session: AsyncSession, snapshot_id: uuid.UUID, ids: Sequence[str]) -> set[str]:
+    """Which of ``ids`` are resources a person may add in this snapshot (this connection's)."""
     wanted = sorted(set(ids))
     if not wanted:
-        return
+        return set()
     params = {"s": snapshot_id, "ids": wanted, "k": ADDABLE_KINDS}
-    found = {r.node_id for r in (await session.execute(NODES_IN, params)).all()}
-    if found != set(wanted):
+    return {r.node_id for r in (await session.execute(NODES_IN, params)).all()}
+
+
+async def _check_nodes(session: AsyncSession, snapshot_id: uuid.UUID, ids: Sequence[str]) -> None:
+    if await _in_map(session, snapshot_id, ids) != set(ids):
         raise _conflict(NOT_IN_MAP)
 
 
@@ -817,13 +823,23 @@ async def edit_application(
         raise _conflict(RESTORE_FIRST)
     if body.acknowledge and row.status != "confirmed":
         raise _conflict(NOT_CONFIRMED)
-    rules = _rules(row) or GroupRules.model_validate({"match": {}})
+    rules = _rules(row)
+    if rules is None:  # never replaced by an empty match: the criterion would be lost
+        raise _conflict(UNREADABLE)
     include, exclude = set(rules.include), set(rules.exclude)
     added, removed = set(body.include or ()), set(body.exclude or ())
-    await _check_nodes(session, snapshot_id, sorted(added | removed))
-    include = (include | added) - removed
-    exclude = (exclude | removed) - added
-    new_rules = rules.model_copy(update={"include": sorted(include), "exclude": sorted(exclude)})
+    present = await _in_map(session, snapshot_id, sorted(added | removed))
+    # An id no longer in the map (or never in this connection's) may only come off a list.
+    if (added | removed) - present - include - exclude:
+        raise _conflict(NOT_IN_MAP)
+    include = (include | (added & present)) - removed
+    exclude = (exclude | (removed & present)) - added
+    try:
+        new_rules = GroupRules.model_validate(
+            rules.dump() | {"include": sorted(include), "exclude": sorted(exclude)}
+        )
+    except ValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, TOO_MANY) from exc
     name = body.name if body.name is not None else row.name
     changed = name != row.name or new_rules != rules
     await session.execute(

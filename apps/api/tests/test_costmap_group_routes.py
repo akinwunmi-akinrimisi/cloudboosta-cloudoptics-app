@@ -377,6 +377,74 @@ async def test_acknowledge_is_not_an_edit(client: AsyncClient, login, owner_sql)
     assert r.status_code == 409
 
 
+async def test_patch_past_the_include_limit_is_422_and_keeps_the_rules(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Review finding 2: the new rules are validated as a whole (MAX_NODES), never saved past it."""
+    w = await built(client, login, owner_sql)
+    web = group(await listing(client, w), "web")
+    d = await detail(client, w, web["id"])
+    stale = [f"111122223333:{REGION}:i-gone{i:04d}" for i in range(499)]
+    rules = {"match": {"component_seed": messy("web-alb")}, "include": stale}
+    owner_sql("UPDATE map_group SET rules = %s::jsonb WHERE id = %s", json.dumps(rules), web["id"])
+    adds = [n["nodeId"] for n in d["addable"][:2]]
+    path = f"{w.base}/applications/{web['id']}"
+    body = {"version": web["version"], "include": adds}
+    r = await client.patch(path, headers=w.headers, json=body)
+    assert r.status_code == 422, r.text
+    [(kept,)] = owner_sql("SELECT rules FROM map_group WHERE id = %s", web["id"])
+    assert kept == rules
+
+
+async def test_patch_of_unreadable_rules_is_409_and_never_empties_them(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    w = await built(client, login, owner_sql)
+    web = group(await listing(client, w), "web")
+    broken = {"match": {"component_seed": messy("web-alb")}, "include": ["x"] * 501}
+    owner_sql("UPDATE map_group SET rules = %s::jsonb WHERE id = %s", json.dumps(broken), web["id"])
+    path = f"{w.base}/applications/{web['id']}"
+    r = await client.patch(path, headers=w.headers, json={"version": web["version"], "name": "N"})
+    assert r.status_code == 409, r.text
+    [(kept, name)] = owner_sql("SELECT rules, name FROM map_group WHERE id = %s", web["id"])
+    assert (kept, name) == (broken, "web")
+
+
+async def test_patch_cleans_stale_ids_but_never_adds_one(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """An id no longer in the map can be taken off the include or exclude list (and is not put on
+    the other); it cannot be added. Another connection's resource is not in this map either."""
+    w = await built(client, login, owner_sql)
+    web = group(await listing(client, w), "web")
+    gone_in, gone_out = f"111122223333:{REGION}:i-gonein", f"111122223333:{REGION}:i-goneout"
+    rules = {
+        "match": {"component_seed": messy("web-alb")},
+        "include": [gone_in],
+        "exclude": [gone_out],
+    }
+    owner_sql("UPDATE map_group SET rules = %s::jsonb WHERE id = %s", json.dumps(rules), web["id"])
+    path = f"{w.base}/applications/{web['id']}"
+    body = {"version": web["version"], "exclude": [gone_in], "include": [gone_out]}
+    r = await client.patch(path, headers=w.headers, json=body)
+    assert r.status_code == 200, r.text
+    assert (r.json()["include"], r.json()["exclude"]) == ([], [])
+    version = r.json()["version"]
+    elsewhere = next(
+        n.node_id
+        for n in account("serverless").nodes
+        if n.kind == "lambda" and n.node_id not in {m.node_id for m in account("messy").nodes}
+    )
+    for bad in (gone_in, elsewhere):
+        r = await client.patch(path, headers=w.headers, json={"version": version, "include": [bad]})
+        assert r.status_code == 409, bad
+        r = await client.patch(path, headers=w.headers, json={"version": version, "exclude": [bad]})
+        assert r.status_code == 409, bad
+    create = {"connectionId": w.connection, "name": "X", "nodeIds": [elsewhere]}
+    r = await client.post(f"{w.base}/applications", headers=w.headers, json=create)
+    assert r.status_code == 409
+
+
 async def test_patch_with_stale_version_is_409(client: AsyncClient, login, owner_sql) -> None:
     w = await built(client, login, owner_sql)
     web = group(await listing(client, w), "web")
