@@ -833,6 +833,9 @@ PURE = (
     "grouping.py",
     "rules.py",
     "graph.py",
+    "diagram.py",
+    "couldnt_see.py",
+    "diagram_routes.py",
 )
 
 

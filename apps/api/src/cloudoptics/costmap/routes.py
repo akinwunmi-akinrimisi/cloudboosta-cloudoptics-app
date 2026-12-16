@@ -14,7 +14,9 @@ from __future__ import annotations
 import re
 import uuid
 from collections import Counter
+from collections.abc import Mapping
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -98,15 +100,17 @@ SAFE_SERVICE = re.compile(r"^[a-z0-9-]{1,40}$")
 # line; any other type is counted under one generic line, whatever AWS called it (S13).
 OTHER_TYPES = "Other resource types"
 
-# What no connection can show, with how to see more (ADR-023 section 11).
-FIXED_LINES: tuple[tuple[str, str], ...] = (
-    ("Lambda VPC placement", "Not read, because these settings can hold secrets."),
+# What no connection can show, with how to see more (ADR-023 section 11): (key, item, detail).
+FIXED_LINES: tuple[tuple[str, str, str], ...] = (
+    ("lambda_vpc", "Lambda VPC placement", "Not read, because these settings can hold secrets."),
     (
+        "origins",
         "CloudFront origins and API Gateway integrations",
         "Not read, because these settings can hold secrets.",
     ),
-    ("SNS subscribers", "Not offered, because subscribers can be personal data."),
+    ("sns", "SNS subscribers", "Not offered, because subscribers can be personal data."),
     (
+        "traffic",
         "Actual traffic between resources",
         "Needs VPC Flow Logs, which Cloudoptics does not ask for yet.",
     ),
@@ -134,8 +138,15 @@ class MapRefresh(ApiModel):
 
 
 class CouldntSee(ApiModel):
+    """One line of "What we couldn't see". ``key`` names the line (``couldnt_see.KEYS``) and
+    never changes with its wording; ``cost_usd`` is an amount the line is about (shown in the
+    viewer's currency); ``link`` is where the customer can let us see more."""
+
+    key: str
     item: str
     detail: str
+    cost_usd: Decimal | None = None
+    link: Literal["map_role", "split_data", "refresh"] | None = None
 
 
 class LatestSnapshot(ApiModel):
@@ -204,6 +215,7 @@ def _call_lines(calls: dict[str, Any]) -> list[CouldntSee]:
             unchecked.add(service)
     lines = [
         CouldntSee(
+            key="denied",
             item=f"{_label(s)} (denied)",
             detail=(
                 "The map role allows these reads, but your account denied them (for example "
@@ -214,6 +226,7 @@ def _call_lines(calls: dict[str, Any]) -> list[CouldntSee]:
     ]
     lines += [
         CouldntSee(
+            key="unchecked",
             item=f"{_label(s)} (couldn't check)",
             detail="We could not finish these reads this time. Refresh to try again.",
         )
@@ -222,6 +235,7 @@ def _call_lines(calls: dict[str, Any]) -> list[CouldntSee]:
     if explorer_off:
         lines.append(
             CouldntSee(
+                key="explorer",
                 item="Resources we don't draw",
                 detail=(
                     "We could not count them: AWS Resource Explorer is not set up in this account."
@@ -238,16 +252,19 @@ def _account_lines(accounts: dict[str, Any]) -> list[CouldntSee]:
         n = verdicts["no_map_role"]
         lines.append(
             CouldntSee(
+                key="accounts_no_role",
                 item="Accounts without the map role",
                 detail=f"{_plural(n, 'account has', 'accounts have')} no map role yet. "
                 "Add the map role there: update the Cloudoptics stack in that account, or for "
                 "an AWS Organization, update the StackSet from the management account.",
+                link="map_role",
             )
         )
     if verdicts["error"]:
         n = verdicts["error"]
         lines.append(
             CouldntSee(
+                key="accounts_unreachable",
                 item="Accounts we couldn't reach",
                 detail=f"{_plural(n, 'account', 'accounts')} did not answer this time. "
                 "Refresh to try again.",
@@ -264,24 +281,32 @@ def _uncovered_lines(uncovered: dict[str, Any]) -> list[CouldntSee]:
         if kind == OTHER_REGION_BUCKETS:
             lines.append(
                 CouldntSee(
+                    key="s3_other_regions",
                     item="S3 buckets in other Regions",
                     detail=f"{n} S3 buckets in Regions we did not scan.",
                 )
             )
         elif kind in TYPE_NAMES:
             name = TYPE_NAMES[kind]
-            lines.append(CouldntSee(item=name, detail=f"{n} {name} we don't draw yet"))
+            lines.append(
+                CouldntSee(key="uncovered", item=name, detail=f"{n} {name} we don't draw yet")
+            )
         else:
             other += n
     if other:
         lines.append(
-            CouldntSee(item=OTHER_TYPES, detail=f"{other} other resources we don't draw yet")
+            CouldntSee(
+                key="uncovered",
+                item=OTHER_TYPES,
+                detail=f"{other} other resources we don't draw yet",
+            )
         )
     return lines
 
 
-def couldnt_see(coverage: dict[str, Any]) -> list[CouldntSee]:
-    """The ADR section 11 lines for one snapshot, from verdict codes and counts only."""
+def coverage_lines(coverage: Mapping[str, Any]) -> list[CouldntSee]:
+    """What one snapshot's calls, accounts and uncounted types could not show, from verdict
+    codes and counts only (no fixed lines)."""
     calls = coverage.get("calls")
     accounts = coverage.get("accounts")
     uncovered = coverage.get("uncovered")
@@ -289,8 +314,17 @@ def couldnt_see(coverage: dict[str, Any]) -> list[CouldntSee]:
         *_call_lines(calls if isinstance(calls, dict) else {}),
         *_account_lines(accounts if isinstance(accounts, dict) else {}),
         *_uncovered_lines(uncovered if isinstance(uncovered, dict) else {}),
-        *(CouldntSee(item=item, detail=detail) for item, detail in FIXED_LINES),
     ]
+
+
+def fixed_line(key: str) -> CouldntSee:
+    [(item, detail)] = [(i, d) for k, i, d in FIXED_LINES if k == key]
+    return CouldntSee(key=key, item=item, detail=detail)
+
+
+def couldnt_see(coverage: dict[str, Any]) -> list[CouldntSee]:
+    """The ADR section 11 lines for one snapshot (the connection's coverage card)."""
+    return [*coverage_lines(coverage), *(fixed_line(k) for k, _, _ in FIXED_LINES)]
 
 
 @router.post("/connections/{connection_id}/map/enable", response_model=MapUpdate)
@@ -395,7 +429,7 @@ async def map_coverage(access: ViewerAccess, session: Session) -> list[Connectio
 def _latest(row: Any, counts: dict[uuid.UUID, dict[str, int]], last: Any) -> LatestSnapshot:
     lines = couldnt_see(row.coverage if isinstance(row.coverage, dict) else {})
     if last is not None and last.id != row.id and last.status == "failed":
-        lines.insert(0, CouldntSee(item="Last check", detail=LAST_RUN_FAILED))
+        lines.insert(0, CouldntSee(key="last_check", item="Last check", detail=LAST_RUN_FAILED))
     return LatestSnapshot(
         snapshot_id=row.id,
         status=row.status,

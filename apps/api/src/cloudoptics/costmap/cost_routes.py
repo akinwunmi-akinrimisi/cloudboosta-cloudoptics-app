@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import date, datetime
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from typing import Annotated, Any, Literal
@@ -502,6 +503,14 @@ async def _split_state(session: AsyncSession, connection_id: uuid.UUID) -> split
     return await split_data.status(session, connection_id)
 
 
+def without_bills(newest: Any, costed: Any) -> bool:
+    """The newest good snapshot was costed and there were no bills for it (NEWEST_GOOD row,
+    COSTED row)."""
+    if newest is not None and newest.costed_at is None and newest.cost_version is not None:
+        return costed is None or newest.id != costed.id
+    return False
+
+
 async def _connection_costs(
     session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID, newest: Any
 ) -> ConnectionCosts:
@@ -512,10 +521,7 @@ async def _connection_costs(
         networking_since=split.networking_since,
     )
     row = await _costed(session, connection_id)
-    if newest is not None and newest.costed_at is None and newest.cost_version is not None:
-        no_bills = row is None or newest.id != row.id
-    else:
-        no_bills = False
+    no_bills = without_bills(newest, row)
     if row is None:
         state: Literal["ready", "pending", "no_bills", "none"] = (
             "no_bills" if no_bills else ("pending" if newest is not None else "none")
@@ -611,9 +617,11 @@ async def _split_users(
     return users, versions
 
 
-async def _lines(
+async def line_costs(
     session: AsyncSession, snapshot_id: uuid.UUID, group_id: uuid.UUID, connection_id: uuid.UUID
 ) -> tuple[list[Line], bool]:
+    """One costed snapshot's lines for one application (at most MAX_LINES), and whether more
+    were left out. The application screen and the diagram read the same lines."""
     rows = list(
         await session.execute(LINES, {"s": snapshot_id, "g": group_id, "limit": MAX_LINES + 1})
     )
@@ -664,13 +672,18 @@ async def _lines(
     return lines, truncated
 
 
+def nat_estimates(lines: Sequence[Line]) -> list[str]:
+    """Names of NAT gateways whose traffic split is our estimate (no AWS split data)."""
+    return [
+        line.name for line in lines if line.kind == "nat_gateway" and line.source != "aws_split"
+    ]
+
+
 def _could_not_split(lines: list[Line], split_state: str) -> list[str]:
     out: list[str] = []
     if split_state != "on" and any(line.kind in CONTAINER_KINDS for line in lines):
         out.append(COULD_NOT_SPLIT)
-    for line in lines:
-        if line.kind == "nat_gateway" and line.source != "aws_split":
-            out.append(NAT_ESTIMATE.format(name=line.name))
+    out += [NAT_ESTIMATE.format(name=name) for name in nat_estimates(lines)]
     return out
 
 
@@ -724,7 +737,7 @@ async def application_costs(
             overrides_out_of_date=[],
             truncated=False,
         )
-    lines, truncated = await _lines(session, row.id, group_id, group.connection_id)
+    lines, truncated = await line_costs(session, row.id, group_id, group.connection_id)
     split = await _split_state(session, group.connection_id)
     total = (await session.execute(GROUP_COST, {"s": row.id, "g": group_id})).scalar()
     member_ids = {line.node_id for line in lines}

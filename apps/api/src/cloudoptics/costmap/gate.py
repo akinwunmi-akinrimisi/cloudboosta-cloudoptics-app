@@ -38,14 +38,19 @@ class Gate:
         return self.confirmed_without_edit / self.decided if self.decided else None
 
 
+def is_decided(row: GateRow) -> bool:
+    """A suggestion someone confirmed (with or without edits) or rejected."""
+    if row.signal in NOT_SUGGESTIONS:
+        return False
+    if row.status == "rejected":
+        return True
+    return row.status == "confirmed" and row.confirmed_without_edit is not None
+
+
 def exit_gate(rows: Iterable[GateRow]) -> Gate:
     clean = decided = 0
     for row in rows:
-        if row.signal in NOT_SUGGESTIONS:
-            continue
-        if row.status == "rejected":
+        if is_decided(row):
             decided += 1
-        elif row.status == "confirmed" and row.confirmed_without_edit is not None:
-            decided += 1
-            clean += int(row.confirmed_without_edit)
+            clean += int(row.status == "confirmed" and bool(row.confirmed_without_edit))
     return Gate(confirmed_without_edit=clean, decided=decided)

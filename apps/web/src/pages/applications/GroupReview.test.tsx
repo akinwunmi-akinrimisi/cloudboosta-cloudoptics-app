@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ConnectionGroups, GroupDetail } from '../../api/costmap'
 import { ApiError } from '../../api/types'
-import { detailFor, listFor, open, suggestionFor, workspace } from './testing'
+import { costsFor, detailFor, listFor, open, suggestionFor, workspace } from './testing'
 
 // ADR-023 screen 3: review one group. Every write sends the version it was drawn from; a 409
 // shows the server's words with Reload and is never retried.
@@ -196,7 +196,48 @@ describe('Group review', () => {
     expect(screen.getAllByText(/probably uses .+ \(from security group rules\)/).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/possible\. Only a security group that allows itself links them\./).length).toBeGreaterThan(0)
     const unseen = screen.getByRole('list', { name: "What we couldn't see for this group" })
-    expect(within(unseen).getByText('Lambda VPC placement')).toBeTruthy()
+    expect(within(unseen).getByText('Actual traffic between resources')).toBeTruthy() // on every map (AC7)
+  })
+
+  it("shows couldn't-see amounts and links, one row per NAT gateway", async () => {
+    const errors = vi.spyOn(console, 'error')
+    const ws = await workspace('viewer')
+    const nat = 'NAT gateway traffic split is an estimate'
+    const g: GroupDetail = {
+      ...detailFor(ws.connectionId),
+      couldntSee: [
+        { key: 'traffic', item: 'Actual traffic between resources', detail: 'No flow logs.', costUsd: null, link: null },
+        {
+          key: 'data_transfer',
+          item: 'Data transfer not tied to a resource',
+          detail: 'Across this account, shown as a total, not shared out.',
+          costUsd: '4.000000',
+          link: null,
+        },
+        { key: 'nat_estimate', item: nat, detail: 'shop-nat-a: estimate.', costUsd: null, link: null },
+        { key: 'nat_estimate', item: nat, detail: 'shop-nat-b: estimate.', costUsd: null, link: null },
+        {
+          key: 'containers',
+          item: 'Container cost per service',
+          detail: "Couldn't split, because split cost data is off.",
+          costUsd: null,
+          link: 'split_data',
+        },
+      ],
+    }
+    vi.spyOn(ws.api, 'listApplications').mockResolvedValue(listFor(ws.connectionId))
+    vi.spyOn(ws.api, 'getApplication').mockResolvedValue(g)
+    vi.spyOn(ws.api, 'listMapCosts').mockResolvedValue(costsFor(ws.connectionId))
+    open(ws.api, `/applications/${g.id}`)
+    await screen.findByRole('heading', { level: 1, name: g.name })
+    const unseen = screen.getByRole('list', { name: "What we couldn't see for this group" })
+    expect(within(unseen).getAllByRole('listitem')).toHaveLength(5)
+    expect(within(unseen).getAllByText(nat)).toHaveLength(2)
+    expect(await within(unseen).findByText(/4\.00/)).toBeTruthy()
+    const link = within(unseen).getByRole('link', { name: 'Split cost data' })
+    expect(link.getAttribute('href')).toBe('/applications/split-data')
+    const dup = errors.mock.calls.filter((args) => args.map(String).join(' ').includes('same key'))
+    expect(dup).toEqual([])
   })
 
   it('members table region has a unique aria-label', async () => {

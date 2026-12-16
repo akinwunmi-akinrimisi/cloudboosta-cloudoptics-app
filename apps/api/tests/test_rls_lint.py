@@ -77,6 +77,7 @@ CROSS_TENANT_POLICIES: dict[tuple[str, str], str] = {
         "a new user writes their own sign-up row, which has no workspace (tenant_id NULL, 0038)"
     ),
     ("funnel_event", "analytics_read"): "staff funnel report, after admin+MFA checks (0038)",
+    ("map_group", "analytics_read"): "staff 5a exit-gate counts, after admin+MFA checks (0059)",
 }
 
 TENANT_QUAL = re.compile(r"^\(?(tenant_id|id) = app_current_tenant\(\)\)?$")

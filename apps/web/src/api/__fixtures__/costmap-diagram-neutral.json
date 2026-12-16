@@ -1,0 +1,318 @@
+{
+  "boxes": [
+    {
+      "boxId": "cloud",
+      "kind": "aws_cloud",
+      "label": "AWS Cloud",
+      "parent": null,
+      "subnetType": null
+    },
+    {
+      "boxId": "internet",
+      "kind": "internet",
+      "label": "Internet",
+      "parent": null,
+      "subnetType": null
+    },
+    {
+      "boxId": "region:111122223333:us-east-1",
+      "kind": "region",
+      "label": "us-east-1",
+      "parent": "cloud",
+      "subnetType": null
+    },
+    {
+      "boxId": "services:111122223333:us-east-1",
+      "kind": "region_services",
+      "label": "Region services",
+      "parent": "region:111122223333:us-east-1",
+      "subnetType": null
+    },
+    {
+      "boxId": "vpc:111122223333:us-east-1:vpc-0a3t00000000000001",
+      "kind": "vpc",
+      "label": "shop-prod-vpc",
+      "parent": "region:111122223333:us-east-1",
+      "subnetType": null
+    },
+    {
+      "boxId": "az:111122223333:us-east-1:vpc-0a3t00000000000001:us-east-1a",
+      "kind": "az",
+      "label": "us-east-1a",
+      "parent": "vpc:111122223333:us-east-1:vpc-0a3t00000000000001",
+      "subnetType": null
+    },
+    {
+      "boxId": "subnet:111122223333:us-east-1:subnet-0a3tprv000000000a",
+      "kind": "subnet",
+      "label": "Private subnet \u00b7 shop-private-a",
+      "parent": "az:111122223333:us-east-1:vpc-0a3t00000000000001:us-east-1a",
+      "subnetType": "private"
+    },
+    {
+      "boxId": "subnet:111122223333:us-east-1:subnet-0a3tpub000000000a",
+      "kind": "subnet",
+      "label": "Public subnet \u00b7 shop-public-a",
+      "parent": "az:111122223333:us-east-1:vpc-0a3t00000000000001:us-east-1a",
+      "subnetType": "public"
+    },
+    {
+      "boxId": "asg:111122223333:us-east-1:asg:shop-web-asg",
+      "kind": "asg",
+      "label": "Auto Scaling group \u00b7 shop-web-asg",
+      "parent": "subnet:111122223333:us-east-1:subnet-0a3tprv000000000a",
+      "subnetType": null
+    }
+  ],
+  "connectionId": "00000000-0000-4000-8000-000000000001",
+  "costState": "ready",
+  "couldntSee": [
+    {
+      "costUsd": null,
+      "detail": "Needs VPC Flow Logs, which Cloudoptics does not ask for yet.",
+      "item": "Actual traffic between resources",
+      "key": "traffic",
+      "link": null
+    },
+    {
+      "costUsd": "58.000000",
+      "detail": "1 resource in the last 29 days; usually a Region or service we don't scan. This is for the whole account, not only this application.",
+      "item": "Costed resources not found on the map",
+      "key": "costed_not_discovered",
+      "link": null
+    },
+    {
+      "costUsd": null,
+      "detail": "shop-nat-a: no AWS cost allocation policy, so its traffic is split by estimate.",
+      "item": "NAT gateway traffic split is an estimate",
+      "key": "nat_estimate",
+      "link": null
+    },
+    {
+      "costUsd": "11.600000",
+      "detail": "Across this account, shown as a total, not shared out.",
+      "item": "Data transfer not tied to a resource",
+      "key": "data_transfer",
+      "link": null
+    },
+    {
+      "costUsd": null,
+      "detail": "2 resources are not drawn (target groups, Auto Scaling groups, or too many to draw). Their cost is in \"Other resources in this application\".",
+      "item": "Resources not drawn",
+      "key": "not_drawn",
+      "link": null
+    }
+  ],
+  "diagramVersion": "d2",
+  "edges": [
+    {
+      "confidence": null,
+      "dst": "111122223333:us-east-1:i-0a3tweb00000000001",
+      "kind": "targets",
+      "provenance": "config",
+      "src": "111122223333:us-east-1:arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/shop-alb/50dc6c495c0c9188",
+      "via": [
+        "target_group"
+      ]
+    },
+    {
+      "confidence": "medium",
+      "dst": "111122223333:us-east-1:arn:aws:rds:us-east-1:111122223333:db:shop-db",
+      "kind": "uses",
+      "provenance": "inferred",
+      "src": "111122223333:us-east-1:i-0a3tweb00000000001",
+      "via": []
+    },
+    {
+      "confidence": null,
+      "dst": "111122223333:us-east-1:i-0a3tweb00000000001",
+      "kind": "attached",
+      "provenance": "config",
+      "src": "111122223333:us-east-1:vol-0a3tweb0000000001",
+      "via": []
+    },
+    {
+      "confidence": null,
+      "dst": "111122223333:us-east-1:arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/shop-alb/50dc6c495c0c9188",
+      "kind": "routes_to",
+      "provenance": "derived",
+      "src": "internet",
+      "via": []
+    },
+    {
+      "confidence": null,
+      "dst": "111122223333:us-east-1:nat-0a3t00000000000a",
+      "kind": "routes_to",
+      "provenance": "config",
+      "src": "subnet:111122223333:us-east-1:subnet-0a3tprv000000000a",
+      "via": [
+        "route_table"
+      ]
+    }
+  ],
+  "fx": {
+    "basis": "official",
+    "currency": "USD",
+    "estimated": false,
+    "rate": "1"
+  },
+  "fxMissing": false,
+  "groupId": "00000000-0000-4000-8000-000000000002",
+  "iconSet": "2026-07-31",
+  "icons": "neutral",
+  "name": "shop-prod",
+  "nodes": [
+    {
+      "allocatedUsd": "10.730000",
+      "asg": null,
+      "boxId": "vpc:111122223333:us-east-1:vpc-0a3t00000000000001",
+      "kind": "alb",
+      "label": "shop-alb",
+      "nodeCostUsd": "21.460000",
+      "nodeId": "111122223333:us-east-1:arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/shop-alb/50dc6c495c0c9188",
+      "note": "couldn't read request counts (no resource role)",
+      "possible": false,
+      "role": "shared_use",
+      "rule": "even_fallback",
+      "share": "0.50000",
+      "shared": true,
+      "shortId": "50dc6c495c0c9188",
+      "source": "bill",
+      "spansAzs": 2,
+      "standbyAz": null
+    },
+    {
+      "allocatedUsd": "23.200000",
+      "asg": null,
+      "boxId": "az:111122223333:us-east-1:vpc-0a3t00000000000001:us-east-1a",
+      "kind": "rds_instance",
+      "label": "shop-db",
+      "nodeCostUsd": "46.400000",
+      "nodeId": "111122223333:us-east-1:arn:aws:rds:us-east-1:111122223333:db:shop-db",
+      "note": "split evenly between 2 applications",
+      "possible": false,
+      "role": "shared_use",
+      "rule": "even",
+      "share": "0.50000",
+      "shared": true,
+      "shortId": "shop-db",
+      "source": "bill",
+      "spansAzs": 0,
+      "standbyAz": "us-east-1b"
+    },
+    {
+      "allocatedUsd": "0.000000",
+      "asg": null,
+      "boxId": "subnet:111122223333:us-east-1:subnet-0a3tpub000000000a",
+      "kind": "elastic_ip",
+      "label": "eipalloc-0a3tnata0000001",
+      "nodeCostUsd": "0.000000",
+      "nodeId": "111122223333:us-east-1:eipalloc-0a3tnata0000001",
+      "note": "only this application",
+      "possible": false,
+      "role": "member",
+      "rule": "own",
+      "share": "1.00000",
+      "shared": false,
+      "shortId": "eipalloc-0a3tnata0000001",
+      "source": "bill",
+      "spansAzs": 0,
+      "standbyAz": null
+    },
+    {
+      "allocatedUsd": "29.870000",
+      "asg": null,
+      "boxId": "asg:111122223333:us-east-1:asg:shop-web-asg",
+      "kind": "ec2_instance",
+      "label": "shop-web-1",
+      "nodeCostUsd": "29.870000",
+      "nodeId": "111122223333:us-east-1:i-0a3tweb00000000001",
+      "note": "only this application",
+      "possible": false,
+      "role": "member",
+      "rule": "own",
+      "share": "1.00000",
+      "shared": false,
+      "shortId": "i-0a3tweb00000000001",
+      "source": "bill",
+      "spansAzs": 0,
+      "standbyAz": null
+    },
+    {
+      "allocatedUsd": "45.820000",
+      "asg": null,
+      "boxId": "subnet:111122223333:us-east-1:subnet-0a3tpub000000000a",
+      "kind": "nat_gateway",
+      "label": "shop-nat-a",
+      "nodeCostUsd": "45.820000",
+      "nodeId": "111122223333:us-east-1:nat-0a3t00000000000a",
+      "note": "only this application",
+      "possible": false,
+      "role": "member",
+      "rule": "own",
+      "share": "1.00000",
+      "shared": false,
+      "shortId": "nat-0a3t00000000000a",
+      "source": "bill",
+      "spansAzs": 0,
+      "standbyAz": null
+    },
+    {
+      "allocatedUsd": "4.350000",
+      "asg": null,
+      "boxId": "services:111122223333:us-east-1",
+      "kind": "s3_bucket",
+      "label": "shop-prod-flowlogs",
+      "nodeCostUsd": "4.350000",
+      "nodeId": "111122223333:us-east-1:shop-prod-flowlogs",
+      "note": "only this application",
+      "possible": false,
+      "role": "member",
+      "rule": "own",
+      "share": "1.00000",
+      "shared": false,
+      "shortId": "shop-prod-flowlogs",
+      "source": "bill",
+      "spansAzs": 0,
+      "standbyAz": null
+    },
+    {
+      "allocatedUsd": "7.250000",
+      "asg": null,
+      "boxId": "asg:111122223333:us-east-1:asg:shop-web-asg",
+      "kind": "ebs_volume",
+      "label": "vol-0a3tweb0000000001",
+      "nodeCostUsd": "7.250000",
+      "nodeId": "111122223333:us-east-1:vol-0a3tweb0000000001",
+      "note": "only this application",
+      "possible": false,
+      "role": "member",
+      "rule": "own",
+      "share": "1.00000",
+      "shared": false,
+      "shortId": "vol-0a3tweb0000000001",
+      "source": "bill",
+      "spansAzs": 0,
+      "standbyAz": null
+    }
+  ],
+  "notDrawnUsd": "0.000000",
+  "notTiedBreakdown": [
+    {
+      "category": "Credit",
+      "costUsd": "-58.000000"
+    }
+  ],
+  "notTiedUsd": "11.600000",
+  "period": {
+    "days": 29,
+    "start": "2026-11-01",
+    "through": "2026-11-29"
+  },
+  "roundingUsd": "0.000000",
+  "snapshotAt": "2026-12-16T09:00:00Z",
+  "snapshotId": "00000000-0000-4000-8000-000000000003",
+  "status": "suggested",
+  "totalUsd": "121.220000",
+  "truncated": false
+}
