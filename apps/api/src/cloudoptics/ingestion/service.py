@@ -45,6 +45,16 @@ LOAD_ERRORS = (ClientError, BotoCoreError, ManifestError, OSError, pa.ArrowExcep
 
 SourceFactory = Callable[[Any, uuid.UUID], ExportSource]
 
+DELETE_SPLIT_DAILY = text(
+    "DELETE FROM cost_split_daily WHERE connection_id = :c AND billing_period = :p"
+)
+INSERT_SPLIT_DAILY = text(
+    "INSERT INTO cost_split_daily (tenant_id, connection_id, usage_date, billing_period, "
+    "provider_account_id, region_id, kind, parent_resource_id, resource_id, service_code, "
+    "usage_type, tag_set_hash, split_cost_usd, unused_cost_usd) VALUES (:t, :c, :d, :p, :acct, "
+    ":region, :kind, :parent, :resource, :svc, :usage_type, :tags, :split, :unused)"
+)
+
 
 def _s3_source(conn: Any, tenant_id: uuid.UUID) -> ExportSource:
     external_id = get_encryptor().decrypt(bytes(conn.external_id_enc), tenant_id)
@@ -302,6 +312,32 @@ async def _store(
                         "qty": r.usage_quantity,
                     }
                     for r in loaded.resource_rows
+                ],
+            )
+        # AWS split cost allocation lines (cost map stage 3): replaced with the period, in the
+        # same transaction, never part of the totals above.
+        await session.execute(DELETE_SPLIT_DAILY, {"c": conn.id, "p": period})
+        if loaded.split_rows:
+            await session.execute(
+                INSERT_SPLIT_DAILY,
+                [
+                    {
+                        "t": tenant_id,
+                        "c": conn.id,
+                        "d": r.usage_date,
+                        "p": period,
+                        "acct": r.account_id,
+                        "region": r.region_id,
+                        "kind": r.kind,
+                        "parent": r.parent_resource_id,
+                        "resource": r.resource_id,
+                        "svc": r.service_code,
+                        "usage_type": r.usage_type,
+                        "tags": r.tag_set_hash,
+                        "split": r.split_cost,
+                        "unused": r.unused_cost,
+                    }
+                    for r in loaded.split_rows
                 ],
             )
         if loaded.accounts:

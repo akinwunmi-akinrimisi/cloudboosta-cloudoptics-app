@@ -46,6 +46,7 @@ UNVERSIONED = {
     "map_cost",  # stage 3 (0056): per-node costs, read by the map's cost routes (not ETagged)
     "map_metric_sum",  # ALB request counts per target group, read only when costs are computed
     "map_split_override",  # a customer's split of a shared resource, read by the cost routes
+    "cost_split_daily",  # AWS split lines (0057): only the map's cost computation reads them
     "notification",
     "notification_preference",
     "resource_metric",

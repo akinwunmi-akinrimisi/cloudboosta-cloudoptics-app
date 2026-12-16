@@ -67,6 +67,13 @@ OPTIONAL_COLUMNS: tuple[str, ...] = (
     "savings_plan_used_commitment",
     "reservation_reservation_a_r_n",
     "reservation_effective_cost",
+    # Split cost allocation data (CUR 2.0 split line item dictionary, read 16 Dec 2026): only in
+    # exports with INCLUDE_SPLIT_COST_ALLOCATION_DATA. Split rows are extra rows; the shared
+    # resource's own row keeps its cost, so ``aggregate`` keeps them out of every total.
+    "split_line_item_parent_resource_id",
+    "split_line_item_split_cost",
+    "split_line_item_unused_cost",
+    "split_line_item_split_usage",
 )
 
 CHARGE_CATEGORY: Mapping[str, str] = {
@@ -171,6 +178,10 @@ _FOCUS_FIELDS: list[Any] = [
     pa.field("x_LineItemId", pa.string()),
     pa.field("x_TimeInterval", pa.string()),
     pa.field("x_CommitmentKind", pa.string()),
+    # Split cost allocation rows (null when the export has no split data).
+    pa.field("x_SplitParentResourceId", pa.string()),
+    pa.field("x_SplitCost", pa.float64()),
+    pa.field("x_SplitUnusedCost", pa.float64()),
 ]
 FOCUS_SCHEMA = pa.schema(_FOCUS_FIELDS)
 
@@ -324,5 +335,8 @@ def normalise(batch: pa.RecordBatch) -> pa.Table:
         "x_LineItemId": _col(batch, "identity_line_item_id", pa.string()),
         "x_TimeInterval": _col(batch, "identity_time_interval", pa.string()),
         "x_CommitmentKind": kind,
+        "x_SplitParentResourceId": _text(batch, "split_line_item_parent_resource_id"),
+        "x_SplitCost": _col(batch, "split_line_item_split_cost", f64),
+        "x_SplitUnusedCost": _col(batch, "split_line_item_unused_cost", f64),
     }
     return pa.Table.from_pydict(columns, schema=FOCUS_SCHEMA)

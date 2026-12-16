@@ -119,6 +119,8 @@ TABLES: dict[str, TenantTable] = {
     "billing_file": TenantTable("connection_id"),
     "cost_daily": TenantTable("connection_id"),
     "cost_resource_daily": TenantTable("connection_id"),
+    # AWS split cost allocation lines (migration 0057): go with their connection.
+    "cost_split_daily": TenantTable("connection_id"),
     "cost_snapshot_ce": TenantTable("connection_id"),
     "cost_reconciliation": TenantTable("connection_id"),
     "resource": TenantTable("connection_id"),

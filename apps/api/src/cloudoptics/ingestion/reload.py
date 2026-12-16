@@ -256,6 +256,10 @@ class _Figures:
     billed: Decimal
     resource_rows: int
     resource_effective: Decimal
+    # AWS split lines (stage 3): a period loaded before split support, or before the
+    # customer turned split data on, reloads even though its totals are the same.
+    split_rows: int = 0
+    split_cost: Decimal = Decimal(0)
 
     def same_as(self, other: _Figures) -> bool:
         return (
@@ -265,6 +269,8 @@ class _Figures:
             and abs(self.effective - other.effective) <= SAME
             and abs(self.billed - other.billed) <= SAME
             and abs(self.resource_effective - other.resource_effective) <= SAME
+            and self.split_rows == other.split_rows
+            and abs(self.split_cost - other.split_cost) <= SAME
         )
 
 
@@ -276,6 +282,8 @@ def _loaded_figures(loaded: LoadedExport) -> _Figures:
         billed=sum((r.billed_cost for r in loaded.rows), Decimal(0)),
         resource_rows=len(loaded.resource_rows),
         resource_effective=sum((r.effective_cost for r in loaded.resource_rows), Decimal(0)),
+        split_rows=len(loaded.split_rows),
+        split_cost=sum((r.split_cost + r.unused_cost for r in loaded.split_rows), Decimal(0)),
     )
 
 
@@ -287,12 +295,14 @@ async def _stored_figures(session: AsyncSession, conn_id: uuid.UUID, period: dat
                 "AND billing_period = :p AND status = 'succeeded' "
                 "ORDER BY created_at DESC LIMIT 1) AS version, "
                 "d.n AS rows, d.effective, d.billed, r.n AS resource_rows, "
-                "r.effective AS resource_effective FROM "
+                "r.effective AS resource_effective, s.n AS split_rows, s.cost AS split_cost FROM "
                 "(SELECT count(*) AS n, coalesce(sum(effective_cost_usd), 0) AS effective, "
                 "coalesce(sum(billed_cost_usd), 0) AS billed FROM cost_daily "
                 "WHERE connection_id = :c AND billing_period = :p) d, "
                 "(SELECT count(*) AS n, coalesce(sum(effective_cost_usd), 0) AS effective "
-                "FROM cost_resource_daily WHERE connection_id = :c AND billing_period = :p) r"
+                "FROM cost_resource_daily WHERE connection_id = :c AND billing_period = :p) r, "
+                "(SELECT count(*) AS n, coalesce(sum(split_cost_usd + unused_cost_usd), 0) AS cost "
+                "FROM cost_split_daily WHERE connection_id = :c AND billing_period = :p) s"
             ),
             {"c": conn_id, "p": period},
         )
@@ -304,6 +314,8 @@ async def _stored_figures(session: AsyncSession, conn_id: uuid.UUID, period: dat
         Decimal(row.billed),
         int(row.resource_rows),
         Decimal(row.resource_effective),
+        int(row.split_rows),
+        Decimal(row.split_cost),
     )
 
 

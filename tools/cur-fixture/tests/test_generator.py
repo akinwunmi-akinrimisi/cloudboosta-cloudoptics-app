@@ -122,3 +122,23 @@ def test_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["generate", "--out", str(tmp_path), "--period", "2026-02"]) == 0
     assert "version 1" in capsys.readouterr().out
     assert (tmp_path / "cloudoptics-cur2" / "data" / "BILLING_PERIOD=2026-02").is_dir()
+
+
+def test_split_adds_rows_and_keeps_the_ordinary_ones() -> None:
+    plain = generate(SEPT).table
+    split = generate(SEPT, split=True).table
+    parent = split["split_line_item_parent_resource_id"]
+    ordinary = split.filter(pc.equal(parent, ""))
+    extra = split.filter(pc.not_equal(parent, ""))
+    assert ordinary.select(plain.schema.names).equals(plain)
+    # Split rows carry no unblended cost: the parent keeps it (AWS networking example).
+    assert pc.sum(extra["line_item_unblended_cost"]).as_py() == 0
+    assert extra.num_rows > 0
+    late = generate(SEPT, split=True, split_from_day=16).table
+    days = {
+        d.day
+        for d in late.filter(pc.not_equal(late["split_line_item_parent_resource_id"], ""))[
+            "line_item_usage_start_date"
+        ].to_pylist()
+    }
+    assert min(days) == 16

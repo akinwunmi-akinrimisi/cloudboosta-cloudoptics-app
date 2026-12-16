@@ -5,6 +5,11 @@ are aggregated as they stream in and merged, so a period never has to fit in mem
 
 Usage cost per resource and day (``cost_resource_daily``) is kept alongside, for the
 before and after comparison of realised savings (PRD US-5.2).
+
+AWS split cost allocation rows (a non-empty ``split_line_item_parent_resource_id``) are extra
+rows: the shared resource's own row keeps its cost (split-cost-allocation-data.html, read
+16 Dec 2026). They are kept out of both aggregates above, so turning split data on changes no
+total, and are collected per day for ``cost_split_daily`` (``split_rows``).
 """
 
 from __future__ import annotations
@@ -16,7 +21,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 import pyarrow as pa
 import pyarrow.compute as pc
@@ -82,6 +87,56 @@ class ResourceDailyCost:
     usage_quantity: Decimal
 
 
+# Usage cost per split row and day: who used part of a shared resource (cost map stage 3).
+SPLIT_KEY_COLUMNS = (
+    "ChargeDate",
+    "SubAccountId",
+    "RegionId",
+    "x_SplitParentResourceId",
+    "ResourceId",
+    "x_ServiceCode",
+    "x_UsageType",
+    "_tag_hash",
+)
+SplitKind = Literal["container", "networking", "other"]
+
+
+@dataclass(frozen=True)
+class SplitDailyCost:
+    usage_date: date
+    account_id: str
+    region_id: str | None
+    kind: SplitKind
+    parent_resource_id: str
+    resource_id: str
+    service_code: str
+    usage_type: str
+    tag_set_hash: bytes | None
+    split_cost: Decimal
+    unused_cost: Decimal
+
+
+def split_kind(parent_resource_id: str, service_code: str, usage_type: str = "") -> SplitKind:
+    """Which AWS split a split row belongs to.
+
+    ``networking``: the parent is a NAT gateway ARN, or a peering connection or instance with
+    EC2/VPC data transfer or NAT gateway usage (networking flexible cost allocation).
+    ``container``: ECS tasks and EKS pods (the parent is the EC2 instance).
+    ``other``: anything else (S3 prefixes, PCS); stored, not used by the map yet.
+    """
+    if ":natgateway/" in parent_resource_id:
+        return "networking"
+    if (
+        parent_resource_id.startswith(("pcx-", "i-"))
+        and service_code in ("AmazonEC2", "AmazonVPC")
+        and ("DataTransfer" in usage_type or "NatGateway" in usage_type)
+    ):
+        return "networking"
+    if service_code in ("AmazonECS", "AmazonEKS"):
+        return "container"
+    return "other"
+
+
 @dataclass
 class _Sums:
     billed: float = 0.0
@@ -119,6 +174,7 @@ class DailyAggregator:
     accounts: dict[str, str | None] = field(default_factory=dict)
     _sums: dict[tuple[Any, ...], _Sums] = field(default_factory=dict)
     _resource_sums: dict[tuple[Any, ...], list[float]] = field(default_factory=dict)
+    _split_sums: dict[tuple[Any, ...], list[float]] = field(default_factory=dict)
 
     def update(self, focus: pa.Table) -> None:
         hashes: list[bytes | None] = []
@@ -128,6 +184,11 @@ class DailyAggregator:
                 self.tag_sets.setdefault(digest, pairs)
             hashes.append(digest)
         table = focus.append_column("_tag_hash", pa.array(hashes, pa.binary()))
+        parent: Any = table["x_SplitParentResourceId"]
+        is_split: Any = pc.fill_null(pc.not_equal(parent, pa.scalar("")), pa.scalar(False))
+        if pc.any(is_split).as_py():
+            self._update_splits(table.filter(is_split))
+            table = table.filter(pc.invert(is_split))
 
         for acct, name in zip(
             table["SubAccountId"].to_pylist(), table["SubAccountName"].to_pylist(), strict=True
@@ -180,6 +241,50 @@ class DailyAggregator:
             sums = self._resource_sums.setdefault(key, [0.0, 0.0])
             sums[0] += cost[i] or 0.0
             sums[1] += quantity[i] or 0.0
+
+    def _update_splits(self, rows: pa.Table) -> None:
+        if rows.num_rows == 0:
+            return
+        grouped = rows.group_by(list(SPLIT_KEY_COLUMNS), use_threads=False).aggregate(
+            [("x_SplitCost", "sum"), ("x_SplitUnusedCost", "sum")]
+        )
+        columns = [grouped[c].to_pylist() for c in SPLIT_KEY_COLUMNS]
+        split = grouped["x_SplitCost_sum"].to_pylist()
+        unused = grouped["x_SplitUnusedCost_sum"].to_pylist()
+        for i, key in enumerate(zip(*columns, strict=True)):
+            sums = self._split_sums.setdefault(key, [0.0, 0.0])
+            sums[0] += split[i] or 0.0
+            sums[1] += unused[i] or 0.0
+
+    def split_rows(self) -> list[SplitDailyCost]:
+        rows = [
+            SplitDailyCost(
+                usage_date=key[0],
+                account_id=key[1] or "",
+                region_id=key[2],
+                kind=split_kind(key[3], key[5] or "", key[6] or ""),
+                parent_resource_id=key[3],
+                resource_id=key[4] or "",
+                service_code=key[5] or "Unknown",
+                usage_type=key[6] or "",
+                tag_set_hash=key[7],
+                split_cost=_money(split),
+                unused_cost=_money(unused),
+            )
+            for key, (split, unused) in self._split_sums.items()
+            if key[1] and ACCOUNT_ID.fullmatch(key[1])
+        ]
+        rows.sort(
+            key=lambda r: (
+                r.usage_date,
+                r.account_id,
+                r.parent_resource_id,
+                r.resource_id,
+                r.usage_type,
+                r.tag_set_hash or b"",
+            )
+        )
+        return rows
 
     def resource_rows(self) -> list[ResourceDailyCost]:
         rows = [

@@ -10,7 +10,12 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from cloudoptics.ingestion.aggregate import DailyAggregator, DailyCost, ResourceDailyCost
+from cloudoptics.ingestion.aggregate import (
+    DailyAggregator,
+    DailyCost,
+    ResourceDailyCost,
+    SplitDailyCost,
+)
 from cloudoptics.ingestion.focus import (
     MAPPING_VERSION,
     OPTIONAL_COLUMNS,
@@ -44,6 +49,7 @@ class LoadedExport:
     checks: list[Check]
     rows: list[DailyCost] = field(default_factory=list)
     resource_rows: list[ResourceDailyCost] = field(default_factory=list)
+    split_rows: list[SplitDailyCost] = field(default_factory=list)
     tag_sets: dict[bytes, dict[str, str]] = field(default_factory=dict)
     accounts: dict[str, str | None] = field(default_factory=dict)
     mapping_version: str = MAPPING_VERSION
@@ -151,6 +157,7 @@ def load_export(
     if loaded.ok:
         loaded.rows = aggregator.finish()
         loaded.resource_rows = aggregator.resource_rows()
+        loaded.split_rows = aggregator.split_rows()
         loaded.tag_sets = aggregator.tag_sets
         loaded.accounts = aggregator.accounts
     return loaded

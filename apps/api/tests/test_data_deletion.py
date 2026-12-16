@@ -136,6 +136,17 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
             tag,
         ),
         (
+            # AWS split cost allocation lines (0057).
+            "INSERT INTO cost_split_daily (tenant_id, connection_id, usage_date, billing_period, "
+            "provider_account_id, kind, parent_resource_id, resource_id, service_code, "
+            "usage_type, split_cost_usd) VALUES (%s, %s, '2026-10-02', '2026-10-01', %s, "
+            "'container', 'i-1', 'arn:aws:ecs:us-east-1:111111111111:task/web/1', 'AmazonECS', "
+            "'ECS-EC2-vCPU-Hours', 1)",
+            tenant,
+            conn,
+            account,
+        ),
+        (
             "INSERT INTO cost_snapshot_ce (tenant_id, connection_id, period_start, through_date, "
             "effective_cost_usd, billed_cost_usd, credits_usd) "
             "VALUES (%s, %s, '2026-10-01', '2026-10-02', 1, 1, 0)",

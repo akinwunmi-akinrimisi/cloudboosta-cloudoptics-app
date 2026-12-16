@@ -20,7 +20,7 @@ from typing import Any
 
 import pyarrow as pa
 
-from cur_fixture.schema import CUR2_SCHEMA
+from cur_fixture.schema import CUR2_SCHEMA, CUR2_SPLIT_SCHEMA
 
 PAYER = ("111111111111", "cloudoptics-demo-payer")
 PROD = ("222222222222", "demo-prod")
@@ -323,6 +323,140 @@ def _resources(period: BillingPeriod) -> list[Resource]:
     ]
 
 
+@dataclass(frozen=True)
+class ContainerTask:
+    """An ECS task (or EKS pod) on an EC2 instance, for split cost allocation rows.
+
+    ``share`` is the part of the instance's daily cost the task reserved; AWS gives each task
+    that part as ``split_line_item_split_cost`` and spreads the instance's unused cost over the
+    tasks in proportion (``split_line_item_unused_cost``), so split + unused over the tasks is
+    the instance's cost (example-split-cost-allocation-data, read 16 Dec 2026).
+    """
+
+    parent: str  # the instance id (split_line_item_parent_resource_id)
+    cluster: str
+    task_id: str
+    share: float
+    service: str = ""  # aws:ecs:serviceName (only with enableECSManagedTags)
+    namespace: str = ""  # EKS pods: aws:eks:namespace
+    eks: bool = False
+
+
+@dataclass(frozen=True)
+class NatAllocation:
+    """One allocated row of a NAT gateway's traffic (networking flexible cost allocation).
+
+    ``resource_id`` is the instance or ENI that sent the traffic; an empty one is the
+    "(unattributed)" row (example-split-cost-allocation-data-networking, read 16 Dec 2026).
+    """
+
+    nat: str  # the NAT gateway id; the parent is its ARN, as on the example page
+    resource_id: str
+    share: float  # of the gateway's bytes cost that day
+
+
+DEFAULT_TASKS = (
+    ContainerTask("i-0devapi0000000001", "web", "0a1b2c3d4e5f60718293a4b5c6d7e8f9", 0.4, "api"),
+    ContainerTask("i-0devapi0000000001", "web", "1a1b2c3d4e5f60718293a4b5c6d7e8f9", 0.2, "worker"),
+)
+DEFAULT_NAT = (
+    NatAllocation("nat-0busy00000000001", "i-0prodweb000000001", 0.5),
+    NatAllocation("nat-0busy00000000001", "eni-0prodapp00000001", 0.3),
+    NatAllocation("nat-0busy00000000001", "", 0.2),
+)
+
+
+def _arn_nat(account: str, region: str, nat: str) -> str:
+    return f"arn:aws:ec2:{region}:{account}:natgateway/{nat}"
+
+
+def _split_rows(
+    row: dict[str, Any],
+    res: Resource,
+    cost: float,
+    tasks: tuple[ContainerTask, ...],
+    nats: tuple[NatAllocation, ...],
+    day_start: datetime,
+) -> list[dict[str, Any]]:
+    """Split rows for one parent line: extra rows, UnblendedCost 0, the parent keeps its cost
+    ("Adding them to the unblended cost total counts that cost twice")."""
+    out: list[dict[str, Any]] = []
+    blank = {
+        "line_item_unblended_cost": 0.0,
+        "line_item_blended_cost": 0.0,
+        "line_item_net_unblended_cost": 0.0,
+        "pricing_public_on_demand_cost": 0.0,
+        "savings_plan_savings_plan_a_r_n": "",
+        "savings_plan_savings_plan_effective_cost": 0.0,
+    }
+    on_parent = [t for t in tasks if t.parent == res.resource_id]
+    if on_parent and "BoxUsage" in res.usage_type:
+        used = sum(t.share for t in on_parent)
+        unused = max(cost * (1 - used), 0.0)
+        prefix = res.usage_type.split("-", 1)[0] + "-" if "-" in res.usage_type else ""
+        for t in on_parent:
+            split_cost = round(cost * t.share, 6)
+            task_unused = round(unused * t.share / used, 6) if used else 0.0
+            service = "AmazonEKS" if t.eks else "AmazonECS"
+            kind = "EKS" if t.eks else "ECS"
+            if t.eks:
+                arn = (
+                    f"arn:aws:eks:{res.region}:{res.account[0]}:pod/"
+                    f"{t.cluster}/{t.namespace}/{t.task_id}"
+                )
+                tags = [("aws_eks_cluster_name", t.cluster), ("aws_eks_namespace", t.namespace)]
+            else:
+                arn = f"arn:aws:ecs:{res.region}:{res.account[0]}:task/{t.cluster}/{t.task_id}"
+                tags = [("aws_ecs_cluster_name", t.cluster)]
+                if t.service:
+                    tags.append(("aws_ecs_service_name", t.service))
+            # vCPU and memory rows, weighted 9:1 as on the AWS example page.
+            for dim, weight in (("vCPU-Hours", 0.9), ("GB-Hours", 0.1)):
+                out.append(
+                    row
+                    | blank
+                    | {
+                        "identity_line_item_id": _line_id("split", t.task_id, dim, day_start),
+                        "line_item_product_code": service,
+                        "product_servicecode": service,
+                        "line_item_usage_type": f"{prefix}{kind}-EC2-{dim}",
+                        "line_item_operation": f"{kind}Task-EC2",
+                        "line_item_resource_id": arn,
+                        "line_item_line_item_description": f"{kind} task split",
+                        "resource_tags": sorted(tags),
+                        "split_line_item_parent_resource_id": res.resource_id,
+                        "split_line_item_split_cost": round(split_cost * weight, 6),
+                        "split_line_item_unused_cost": round(task_unused * weight, 6),
+                        "split_line_item_split_usage": round(24 * t.share * weight, 6),
+                    }
+                )
+    on_nat = [n for n in nats if n.nat == res.resource_id]
+    if on_nat and res.usage_type.endswith("NatGateway-Bytes"):
+        parent = _arn_nat(res.account[0], res.region, res.resource_id)
+        for n in on_nat:
+            tags = [
+                (
+                    "aws_networking_fca_allocated_account",
+                    res.account[0] if n.resource_id else "(unattributed)",
+                )
+            ]
+            out.append(
+                row
+                | blank
+                | {
+                    "identity_line_item_id": _line_id("nat-split", n.resource_id, day_start),
+                    "line_item_resource_id": n.resource_id or parent,
+                    "line_item_line_item_description": "NAT gateway traffic split",
+                    "resource_tags": tags,
+                    "split_line_item_parent_resource_id": parent,
+                    "split_line_item_split_cost": round(cost * n.share, 6),
+                    "split_line_item_unused_cost": 0.0,
+                    "split_line_item_split_usage": round(res.daily_amount * n.share, 6),
+                }
+            )
+    return out
+
+
 def _line_id(*parts: object) -> str:
     return hashlib.sha256("|".join(map(str, parts)).encode()).hexdigest()[:32]
 
@@ -361,14 +495,33 @@ class Fixture:
     expectations: list[dict[str, Any]]
 
 
-def generate(period: BillingPeriod, seed: int = 7, restate: bool = False) -> Fixture:
-    """Generate one billing period. ``restate=True`` produces version 2 with a refund added."""
+def generate(
+    period: BillingPeriod,
+    seed: int = 7,
+    restate: bool = False,
+    *,
+    split: bool = False,
+    resources: list[Resource] | None = None,
+    tasks: tuple[ContainerTask, ...] = DEFAULT_TASKS,
+    nats: tuple[NatAllocation, ...] = DEFAULT_NAT,
+    split_from_day: int = 1,
+) -> Fixture:
+    """Generate one billing period. ``restate=True`` produces version 2 with a refund added.
+
+    ``split=True``: the export includes split cost allocation data. Every row gets the
+    ``split_line_item_*`` columns (empty on ordinary rows) and the container and NAT split
+    rows are added from ``split_from_day`` on (AWS prepares them from the opt-in onward; it
+    never backfills). The ordinary rows are exactly those of ``split=False``.
+    ``resources``: bill these instead of the default scale-up's resources.
+    """
     rng = random.Random(seed)  # noqa: S311 - test data, not security
     rows: list[dict[str, Any]] = []
     sp_effective_by_day: dict[datetime, float] = {}
     usage_by_account: dict[str, float] = {}
 
-    for res in _resources(period):
+    resource_list = resources if resources is not None else _resources(period)
+    split_extra: list[dict[str, Any]] = []
+    for res in resource_list:
         for day_start, day_end in _days(period):
             amount = res.daily_amount
             if res.jitter:
@@ -422,6 +575,8 @@ def generate(period: BillingPeriod, seed: int = 7, restate: bool = False) -> Fix
                 continue
             usage_by_account[res.account[0]] = usage_by_account.get(res.account[0], 0.0) + cost
             rows.append(row)
+            if split and day_start.day >= split_from_day:
+                split_extra.extend(_split_rows(row, res, cost, tasks, nats, day_start))
 
     # Savings Plan recurring fee, owned by the payer: commitment = covered effective / utilisation.
     for day_start, day_end in _days(period):
@@ -534,7 +689,15 @@ def generate(period: BillingPeriod, seed: int = 7, restate: bool = False) -> Fix
             }
         )
 
-    table = pa.Table.from_pylist(rows, schema=CUR2_SCHEMA)
+    if split:
+        empty = {
+            "split_line_item_parent_resource_id": "",
+            "split_line_item_split_cost": None,
+            "split_line_item_unused_cost": None,
+            "split_line_item_split_usage": None,
+        }
+        rows = [empty | r for r in rows] + split_extra
+    table = pa.Table.from_pylist(rows, schema=CUR2_SPLIT_SCHEMA if split else CUR2_SCHEMA)
     expectations = [
         {
             "scenario": r.scenario,
@@ -544,6 +707,6 @@ def generate(period: BillingPeriod, seed: int = 7, restate: bool = False) -> Fix
             "expected_rules": list(r.expected_rules),
             "note": r.note,
         }
-        for r in _resources(period)
+        for r in resource_list
     ]
     return Fixture(period, 2 if restate else 1, table, expectations)
