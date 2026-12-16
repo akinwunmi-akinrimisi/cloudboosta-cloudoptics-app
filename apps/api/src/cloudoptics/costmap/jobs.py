@@ -19,7 +19,7 @@ import procrastinate
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cloudoptics.costmap import alb_metrics, costs
+from cloudoptics.costmap import alb_metrics, costs, split_data
 from cloudoptics.costmap import build as builds
 from cloudoptics.costmap.discovery import discover_connection
 from cloudoptics.costmap.graph import GRAPH_VERSION
@@ -211,6 +211,8 @@ async def read_requests(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
 
 @blueprint.task(name="costmap.cost", queue=QUEUE, retry=1)
 async def cost(tenant_id: str, connection_id: str) -> str:
+    # Once a day, while the split data offer is on: does the export carry split data (Q5)?
+    await split_data.daily_check(uuid.UUID(tenant_id), uuid.UUID(connection_id))
     return await costs.compute_costs(uuid.UUID(tenant_id), uuid.UUID(connection_id))
 
 

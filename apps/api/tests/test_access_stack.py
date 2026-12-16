@@ -389,7 +389,7 @@ def test_read_roles_can_list_route_tables_with_an_explicit_ec2_list() -> None:
     stackset = load("resource-stackset.yaml")["Resources"]["ResourceStackSet"]["Properties"]
     assert stackset["TemplateURL"] == {"Ref": "ResourceTemplateUrl"}
     assert load("resource-role.yaml")["Metadata"]["cloudoptics"]["templateVersion"] == "1.1.0"
-    assert aws.ACCESS_TEMPLATE_VERSION == "2.1.0"
+    assert aws.ACCESS_TEMPLATE_VERSION == "2.2.0"
 
 
 def test_a_failed_member_cleanup_on_delete_is_reported(setup_step: Any) -> None:

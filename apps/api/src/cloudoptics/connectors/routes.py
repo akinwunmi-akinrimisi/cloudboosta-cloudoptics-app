@@ -111,6 +111,10 @@ class ConnectionSetup(ApiModel):
     latest_stack_version: str = aws.ACCESS_TEMPLATE_VERSION
     # True when the stack is older than the latest version (or still the older stacks).
     update_available: bool
+    # True when the only update is one the stack does not need (aws.OPTIONAL_UPDATE_FROM), with
+    # the note that says what it adds.
+    update_optional: bool = False
+    update_note: str | None = None
     stack_console_url: str
     # AWS's Update stack page for this stack with the latest template already chosen.
     stack_update_url: str
@@ -170,6 +174,15 @@ def access_link(
 def _setup(row: Any, external_id: str) -> ConnectionSetup:
     settings = get_settings()
     on_access_stack = row.stack_name == aws.ACCESS_STACK_NAME
+    version = aws.version_tuple(row.stack_version)
+    update_available = not on_access_stack or version < aws.version_tuple(
+        aws.ACCESS_TEMPLATE_VERSION
+    )
+    update_optional = (
+        update_available
+        and on_access_stack
+        and version >= aws.version_tuple(aws.OPTIONAL_UPDATE_FROM)
+    )
     return ConnectionSetup(
         connection=_to_model(row),
         external_id=external_id,
@@ -216,8 +229,9 @@ def _setup(row: Any, external_id: str) -> ConnectionSetup:
         ),
         callback_url=f"{settings.public_api_url}/v1/cfn/callback",
         connection_ref=f"c:{row.id}",
-        update_available=not on_access_stack
-        or aws.version_tuple(row.stack_version) < aws.version_tuple(aws.ACCESS_TEMPLATE_VERSION),
+        update_available=update_available,
+        update_optional=update_optional,
+        update_note=aws.OPTIONAL_UPDATE_NOTE if update_optional else None,
         stack_console_url=aws.stack_console_url(row.stack_name),
         stack_update_url=aws.stack_update_url(settings.cfn_access_template_url),
     )

@@ -176,6 +176,42 @@ async def test_an_existing_connection_moves_to_the_single_stack_and_keeps_its_id
     assert "connection.stack_changed" in [e["action"] for e in log.json()["entries"]]
 
 
+async def test_the_220_update_is_optional_for_a_210_stack(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, quick_create, fake_aws, owner_sql
+) -> None:
+    """Founder (16 Dec 2026): 2.2.0 only adds AWS split cost data, so a 2.1.0 stack is told the
+    update is optional and what it is for; older stacks still need it."""
+    acct = account()
+    tenant, headers = await workspace(client, login)
+    params = link_params((await new_link(client, tenant, headers))["quickCreateUrl"])
+    fake_aws.clients = healthy_clients(acct)
+    r = await client.post("/v1/cfn/callback", json=callback_body(params, acct))
+    connection_id = r.json()["connectionId"]
+
+    async def setup() -> dict[str, Any]:
+        got = await client.get(
+            f"/v1/tenants/{tenant}/connections/{connection_id}/setup", headers=headers
+        )
+        return got.json()  # type: ignore[no-any-return]
+
+    latest = await setup()
+    assert (latest["updateAvailable"], latest["updateOptional"], latest["updateNote"]) == (
+        False,
+        False,
+        None,
+    )
+    version = "UPDATE cloud_connection SET stack_version = %s WHERE id = %s"
+    owner_sql(version, "2.1.0", connection_id)
+    older = await setup()
+    assert older["updateAvailable"] is True and older["updateOptional"] is True
+    assert older["updateNote"] == aws.OPTIONAL_UPDATE_NOTE
+    assert "optional" in older["updateNote"] and "split cost data" in older["updateNote"]
+    owner_sql(version, "2.0.4", connection_id)
+    required = await setup()
+    assert required["updateAvailable"] is True and required["updateOptional"] is False
+    assert required["updateNote"] is None
+
+
 async def test_deleting_the_stack_disconnects_the_account(
     client: AsyncClient, login, quick_create, fake_aws
 ) -> None:

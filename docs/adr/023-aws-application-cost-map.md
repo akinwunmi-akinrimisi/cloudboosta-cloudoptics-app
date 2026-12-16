@@ -749,7 +749,7 @@ Built from `map_snapshot.coverage` and the cost join, on every map and report:
 | SNS subscribers | Not offered (personal data) |
 | Actual traffic between resources and the NAT byte split | VPC Flow Logs; not requested in v2 |
 | Costed resources not discovered (with cost) | Usually a Region or service not scanned |
-| Container cost per service | Split cost allocation data, Q5 |
+| Container cost per service | Split cost allocation data (guided opt-in) |
 | Member accounts without the role | Existing rollout messages |
 | Data transfer not tied to a resource | None; shown as a total |
 
@@ -848,6 +848,14 @@ Built from `map_snapshot.coverage` and the cost join, on every map and report:
 - **Q3 (16 Dec 2026, founder): split shared costs by default** by the §4 rules; customer override per resource; rule shown on hover; rules versioned (`a1`). Low-confidence uses are left out. The part of a NAT gateway we can't tie to an application stays in its Shared group.
   - Rules `a1` (`costmap/allocation.py`): `own`, `alb_requests` (CloudWatch `RequestCount` per target group; `even_fallback` with the reason when it can't be read or is zero), `nat_enis` (running network interfaces in the subnets routed to the NAT gateway; always labelled an estimate), `aws_split` (traffic from AWS split cost data when present, hours by the estimate; before the first split day, by the estimate), `even` (every other shared kind, including NLB), `custom` (an override applies only while its applications equal the current users; otherwise it is reported as out of date), `excluded_low_confidence`, `unallocated` (the Shared group's remainder). Shares are rounded to 5 decimal places by largest remainder so each resource's shares sum to exactly 1.
   - Network interfaces keep `Status` from stage 3 (`COLLECTOR_VERSION` `s3.0`); maps collected earlier count every interface and say "older map; counted all".
+- **Q5 (16 Dec 2026, founder): offer split cost allocation data in S3** as a guided opt-in. These are the customer's own steps:
+  1. tick Split cost allocation data (ECS, EKS, Networking flexible cost allocation) in Cost Management preferences, in the management or standalone account (console only, no API, 24 h);
+  2. update the `cloudoptics-access` stack with `IncludeSplitCostAllocationData=true` (template 2.2.0);
+  3. optionally, attach an FCA policy to each NAT gateway (VPC console, CLI or `AWS::EC2::FcaPolicy`), because without it NAT traffic is not split by AWS.
+
+  Cloudoptics never changes the preference, the export or the policy. When split data is off, container cost per service shows 'could not split' and NAT uses the ENI estimate. AWS prepares data from the current month onward; earlier days keep our rule.
+  - Template 2.2.0 changes only the export (the `!If [SplitData, ...]` query with the four `split_line_item_*` columns and `INCLUDE_SPLIT_COST_ALLOCATION_DATA`); no IAM statement changes. For a stack on 2.1.0 the update is shown as optional, only needed for AWS split cost data (containers and NAT gateway traffic).
+  - Cloudoptics reads the export definition with the existing billing role (`bcm-data-exports:GetExport`, `costmap/split_data.py`) once a day from the cost job and on demand; the offer sits behind the server flag `costmap_split_offer`, off until owner test T11 passes on a real account.
 
 ## Open questions for the founder (as raised)
 
