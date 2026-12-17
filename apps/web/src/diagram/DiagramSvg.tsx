@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 
 import type { CurrencyMode, FxRate } from '../lib/currency'
 import { nodeBadge, nodeBadgeLines, type DiagramAmounts } from './amounts'
@@ -211,7 +211,9 @@ export function DiagramSvg(props: DiagramSvgProps) {
           'aria-label': label,
           tabIndex: i === active ? 0 : -1,
           onKeyDown: (e: KeyboardEvent) => onKey(e, i, n.nodeId),
-          onClick: () => {
+          onClick: (e: MouseEvent<SVGGElement>) => {
+            // Safari doesn't focus an SVG <g> on click: focus it, so closing the details returns here.
+            e.currentTarget.focus()
             setActive(i)
             onOpenNode?.(n.nodeId)
           },

@@ -259,6 +259,17 @@ describe('DiagramSvg', () => {
     expect(onOpenNode).toHaveBeenLastCalledWith(three.nodes.find((n) => n.label === 'shop-nat-a')!.nodeId)
   })
 
+  it('a mouse click focuses the resource first, so closing its details returns there', async () => {
+    // Safari does not focus an SVG <g> on click; the page records the opener as activeElement.
+    const { container, onOpenNode } = await draw()
+    const nat = nodeEl(container, 'shop-nat-a')
+    let focusedWhenOpened: Element | null = null
+    onOpenNode.mockImplementation(() => (focusedWhenOpened = document.activeElement))
+    expect(document.activeElement).not.toBe(nat)
+    fireEvent.click(nat)
+    expect(focusedWhenOpened).toBe(nat)
+  })
+
   it('pending shows no badges', async () => {
     const d: Diagram = {
       ...three,
