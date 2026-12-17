@@ -249,7 +249,7 @@ describe('Application diagram', () => {
     await within(region).findAllByRole('button')
     const hrefs = [...region.querySelectorAll('image')].map((i) => i.getAttribute('href'))
     expect(hrefs).toContain('/aws-icons/2026-07-31/AWS-Cloud_32_Dark.svg')
-    expect(region.querySelector('[data-box="cloud"] > rect')?.getAttribute('stroke')).toBe('var(--control-border)')
+    expect(region.querySelector('[data-box="cloud"] > rect')?.getAttribute('stroke')).toBe('var(--border-strong)')
   })
 
   it('copy has no FinOps or topology words', async () => {

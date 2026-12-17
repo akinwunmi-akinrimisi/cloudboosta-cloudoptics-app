@@ -1,5 +1,9 @@
+/// <reference types="node" />
 // The SVG renderer (ADR-023 §7, standard S34): AWS group conventions, costs on the drawing,
 // meaning never by colour alone, one tab stop with roving focus, and neutral glyphs (Q6).
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import ELK from 'elkjs/lib/elk.bundled.js'
 
@@ -49,6 +53,9 @@ const nodeEl = (container: HTMLElement, label: string) => {
   return container.querySelector(`[data-node="${CSS.escape(n.nodeId)}"]`) as SVGGElement
 }
 
+/** The text drawn under a resource (beside its button, hidden from assistive technology). */
+const shown = (node: SVGGElement) => node.nextElementSibling!.textContent
+
 afterEach(() => {
   cleanup()
   delete document.documentElement.dataset.theme
@@ -92,7 +99,7 @@ describe('DiagramSvg', () => {
     const { container } = await draw()
     const aws = new Set(Object.values(AWS_GROUP).map((g) => g.stroke.toLowerCase()))
     for (const t of container.querySelectorAll('[data-box] > text')) {
-      expect(t.getAttribute('fill')).toBe('var(--ink)')
+      expect(t.getAttribute('fill')).toBe('var(--text-primary)')
       expect(aws.has((t.getAttribute('fill') ?? '').toLowerCase())).toBe(false)
     }
     // The AWS colour is on the outline: Region dashed teal, VPC solid purple.
@@ -108,10 +115,23 @@ describe('DiagramSvg', () => {
     const { container } = await draw()
     const db = nodeEl(container, 'shop-db')
     expect(db.querySelector('[data-shared-outline]')?.getAttribute('stroke-dasharray')).toBeTruthy()
-    expect(db.textContent).toContain('shared: $23.20 of $46.40')
+    expect(shown(db)).toContain('shared: $23.20 of $46.40')
     const nat = nodeEl(container, 'shop-nat-a')
     expect(nat.querySelector('[data-shared-outline]')).toBeNull()
-    expect(nat.textContent).toContain('$45.82')
+    expect(shown(nat)).toContain('$45.82')
+  })
+
+  it('resource buttons carry no visible text that could differ from their name', async () => {
+    // WCAG 2.5.3 Label in Name: a wrapped or shortened label must not contradict the name.
+    const { container } = await draw()
+    for (const n of three.nodes) {
+      const el = nodeEl(container, n.label)
+      expect(el.querySelectorAll('text')).toHaveLength(0)
+      expect(el.getAttribute('aria-label')!.startsWith(`${n.label}, `)).toBe(true)
+      const sibling = el.nextElementSibling!
+      expect(sibling.getAttribute('aria-hidden')).toBe('true')
+      expect(sibling.querySelectorAll('text').length).toBeGreaterThan(0)
+    }
   })
 
   it('possible use shows the word and no money', async () => {
@@ -122,8 +142,8 @@ describe('DiagramSvg', () => {
     }
     const { container } = await draw(d)
     const db = nodeEl(container, 'shop-db')
-    expect(db.textContent).toContain('possible')
-    expect(db.textContent).not.toMatch(/\$/)
+    expect(shown(db)).toContain('possible')
+    expect(shown(db)).not.toMatch(/\$/)
     expect(db.getAttribute('aria-label')).toMatch(/possible use, not counted$/)
   })
 
@@ -225,13 +245,35 @@ describe('DiagramSvg', () => {
   it('dark theme uses tokens and dark icon variants', async () => {
     const { container } = await draw(three, { theme: 'dark' })
     const cloud = container.querySelector('[data-box="cloud"] > rect')!
-    expect(cloud.getAttribute('stroke')).toBe('var(--control-border)')
+    expect(cloud.getAttribute('stroke')).toBe('var(--border-strong)')
     const subnet = container.querySelector('[data-box="subnet:111122223333:us-east-1:subnet-0a3tpub000000000a"] > rect')!
     expect(subnet.getAttribute('fill')).toBe('none')
     const hrefs = [...container.querySelectorAll('image')].map((i) => i.getAttribute('href'))
     expect(hrefs).toContain('/aws-icons/2026-07-31/AWS-Cloud_32_Dark.svg')
     expect(hrefs).toContain('/aws-icons/2026-07-31/Res_Internet_48_Dark.svg')
     expect(hrefs).not.toContain('/aws-icons/2026-07-31/AWS-Cloud_32.svg')
-    expect(container.querySelector('svg[role="group"] > rect[data-canvas]')?.getAttribute('fill')).toBe('var(--card)')
+    expect(container.querySelector('svg[role="group"] > rect[data-canvas]')?.getAttribute('fill')).toBe('var(--surface-1)')
+  })
+
+  it('every colour token the drawing uses exists in the app tokens, light and dark', async () => {
+    // The app loads packages/design-tokens/tokens.css; a missing token paints black.
+    const css = readFileSync(join(import.meta.dirname, '..', '..', '..', '..', 'packages', 'design-tokens', 'tokens.css'), 'utf8')
+    const block = (re: RegExp) => re.exec(css)![1]!
+    const light = block(/:root\s*\{([^}]*)\}/)
+    const dark = block(/:root\[data-theme='dark'\]\s*\{([^}]*)\}/)
+    const { container } = await draw(three, { theme: 'dark' })
+    const used = new Set<string>()
+    for (const el of container.querySelectorAll('*')) {
+      for (const a of el.getAttributeNames()) for (const m of (el.getAttribute(a) ?? '').matchAll(/var\((--[\w-]+)\)/g)) used.add(m[1]!)
+    }
+    const { container: legend } = render(<Legend icons="aws" snapshotAt={null} />)
+    for (const el of legend.querySelectorAll('*')) {
+      for (const a of el.getAttributeNames()) for (const m of (el.getAttribute(a) ?? '').matchAll(/var\((--[\w-]+)\)/g)) used.add(m[1]!)
+    }
+    expect(used.size).toBeGreaterThan(3)
+    for (const name of used) {
+      expect(light, name).toMatch(new RegExp(`\\s${name}:`))
+      expect(dark, name).toMatch(new RegExp(`\\s${name}:`))
+    }
   })
 })

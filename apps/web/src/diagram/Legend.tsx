@@ -38,15 +38,15 @@ export function Legend({ icons, snapshotAt }: { icons: IconMode; snapshotAt: str
         {LINES.map((l) => (
           <li key={l.text} className="flex items-center gap-2">
             <svg width="40" height="10" aria-hidden="true" className="shrink-0">
-              <line x1="2" y1="5" x2="38" y2="5" stroke="var(--ink-2)" strokeWidth="2" strokeDasharray={l.dash ?? undefined} />
-              {l.dot && <circle cx="4" cy="5" r="3" fill="var(--ink-2)" />}
+              <line x1="2" y1="5" x2="38" y2="5" stroke="var(--text-secondary)" strokeWidth="2" strokeDasharray={l.dash ?? undefined} />
+              {l.dot && <circle cx="4" cy="5" r="3" fill="var(--text-secondary)" />}
             </svg>
             <span>{l.text}</span>
           </li>
         ))}
         <li className="flex items-center gap-2">
           <svg width="40" height="14" aria-hidden="true" className="shrink-0">
-            <rect x="2" y="2" width="36" height="10" fill="none" stroke="var(--ink-2)" strokeDasharray="4 3" />
+            <rect x="2" y="2" width="36" height="10" fill="none" stroke="var(--text-secondary)" strokeDasharray="4 3" />
           </svg>
           <span>{SHARED}</span>
         </li>

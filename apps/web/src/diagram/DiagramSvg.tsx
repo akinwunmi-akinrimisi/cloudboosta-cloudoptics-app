@@ -179,7 +179,7 @@ export function DiagramSvg(props: DiagramSvgProps) {
           {b.label}
         </text>
         {total && (
-          <text x={r.x + r.width - 8} y={r.y + 21} fill={p.ink} fontSize={12} textAnchor="end" style={{ fontVariantNumeric: 'tabular-nums' }}>
+          <text x={r.x + r.width - 8} y={r.y + 21} fill={p.ink} style={{ fontVariantNumeric: 'tabular-nums' }} fontSize={12} textAnchor="end">
             {total}
           </text>
         )}
@@ -223,43 +223,51 @@ export function DiagramSvg(props: DiagramSvgProps) {
           style: { cursor: 'pointer', outline: 'none' },
         }
       : {}
+    // The name and cost are drawn beside the button, not inside it: the button's name (which
+    // starts with the resource's full name) is then its only text, so a wrapped or shortened
+    // label never contradicts it (WCAG 2.5.3 Label in Name). They are hidden from assistive
+    // technology, which reads the button's name instead.
     return (
-      <g key={n.nodeId} {...(screen ? { 'data-node': n.nodeId } : {})} {...interactive}>
-        <title>{label}</title>
-        <rect x={r.x} y={r.y} width={r.width} height={r.height} fill={p.card} fillOpacity={0} />
-        {n.shared && (
-          <rect
-            data-shared-outline=""
-            x={r.x + 1}
-            y={r.y + 1}
-            width={r.width - 2}
-            height={r.height - 2}
-            rx={4}
-            fill="none"
-            stroke={p.ink2}
-            strokeDasharray="4 3"
-          />
-        )}
-        {d.icons === 'aws' ? (
-          icon(kindIconFile(n.kind, theme), cx - NODE.icon / 2, r.y + 6, NODE.icon)
-        ) : (
-          <g data-glyph="">
-            <Glyph x={cx - 16} y={r.y + 14} width={32} height={32} color={p.ink} strokeWidth={1.5} aria-hidden="true" />
-          </g>
-        )}
-        {lines.map((line, k) => (
-          <text key={k} x={cx} y={r.y + 68 + k * 13} fill={p.ink} fontSize={11} textAnchor="middle">
-            {line}
-          </text>
-        ))}
-        {badge && (
-          <text x={cx} y={r.y + 102} fill={p.ink} fontSize={badge.length > 20 ? 9 : 11} fontWeight={600} textAnchor="middle" style={{ fontVariantNumeric: 'tabular-nums' }}>
-            {badge}
-          </text>
-        )}
-        {screen && focused === n.nodeId && (
-          <rect x={r.x - 2} y={r.y - 2} width={r.width + 4} height={r.height + 4} rx={6} fill="none" stroke="var(--focus)" strokeWidth={2} />
-        )}
+      <g key={n.nodeId}>
+        <g {...(screen ? { 'data-node': n.nodeId } : {})} {...interactive}>
+          <title>{label}</title>
+          <rect x={r.x} y={r.y} width={r.width} height={r.height} fill={p.card} fillOpacity={0} />
+          {n.shared && (
+            <rect
+              data-shared-outline=""
+              x={r.x + 1}
+              y={r.y + 1}
+              width={r.width - 2}
+              height={r.height - 2}
+              rx={4}
+              fill="none"
+              stroke={p.ink2}
+              strokeDasharray="4 3"
+            />
+          )}
+          {d.icons === 'aws' ? (
+            icon(kindIconFile(n.kind, theme), cx - NODE.icon / 2, r.y + 6, NODE.icon)
+          ) : (
+            <g data-glyph="">
+              <Glyph x={cx - 16} y={r.y + 14} width={32} height={32} color={p.ink} strokeWidth={1.5} aria-hidden="true" />
+            </g>
+          )}
+          {screen && focused === n.nodeId && (
+            <rect x={r.x - 2} y={r.y - 2} width={r.width + 4} height={r.height + 4} rx={6} fill="none" stroke="var(--accent)" strokeWidth={2} />
+          )}
+        </g>
+        <g {...(screen ? { 'aria-hidden': true } : {})} pointerEvents="none">
+          {lines.map((line, k) => (
+            <text key={k} x={cx} y={r.y + 68 + k * 13} fill={p.ink} fontSize={11} textAnchor="middle">
+              {line}
+            </text>
+          ))}
+          {badge && (
+            <text x={cx} y={r.y + 102} fill={p.ink} style={{ fontVariantNumeric: 'tabular-nums' }} fontSize={badge.length > 20 ? 9 : 11} fontWeight={600} textAnchor="middle">
+              {badge}
+            </text>
+          )}
+        </g>
       </g>
     )
   }

@@ -13,14 +13,19 @@ export const EXPORT_THEME = {
 /** Web fonts don't load inside an SVG drawn as an image: exports use the system stack. */
 export const EXPORT_FONT = "'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif"
 
-/** On screen the same roles read the live tokens, so the drawing follows the theme. */
+/**
+ * On screen the same roles read the app's live tokens (packages/design-tokens/tokens.css, the
+ * file the app loads), so the drawing follows the theme. A test checks each exists, light and
+ * dark: an undefined variable paints black.
+ */
 export const SCREEN_THEME = {
-  card: 'var(--card)',
-  bg2: 'var(--bg-2)',
-  ink: 'var(--ink)',
-  ink2: 'var(--ink-2)',
-  bd2: 'var(--bd-2)',
-  controlBorder: 'var(--control-border)',
+  card: 'var(--surface-1)',
+  bg2: 'var(--surface-2)',
+  ink: 'var(--text-primary)',
+  ink2: 'var(--text-secondary)',
+  // Decorative box outlines: the app's hairline is too faint on a diagram, so the control border.
+  bd2: 'var(--border-strong)',
+  controlBorder: 'var(--border-strong)',
 } as const
 
 export type Palette = { [K in keyof typeof EXPORT_THEME]: string }
