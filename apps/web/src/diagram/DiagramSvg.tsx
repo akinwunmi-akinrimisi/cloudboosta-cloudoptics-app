@@ -1,7 +1,7 @@
 import { useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 
 import type { CurrencyMode, FxRate } from '../lib/currency'
-import { nodeBadge, type DiagramAmounts } from './amounts'
+import { nodeBadge, nodeBadgeLines, type DiagramAmounts } from './amounts'
 import { AWS_GROUP, UNKNOWN_SUBNET, type AwsGroupStyle } from './awsColours'
 import { BOX_ICON_SIZE, NODE, drawnEdges } from './elkGraph'
 import { EXPORT_FONT, EXPORT_THEME, SCREEN_THEME, type Palette } from './exportTheme'
@@ -193,7 +193,8 @@ export function DiagramSvg(props: DiagramSvgProps) {
     const r: Rect | undefined = layout.nodes.get(n.nodeId)
     if (!r) return null
     const i = order.indexOf(n)
-    const badge = nodeBadge(n, amounts, fx, view)
+    const badge = nodeBadge(n, amounts, fx, view) ?? (n.shared ? 'shared' : null)
+    const badgeLines = nodeBadgeLines(n, amounts)
     const lines = wrapLabel(n.label)
     const where = whereText(d, n)
     const label = [n.label, kindLabel(n.kind), where, n.possible ? 'possible use, not counted' : badge]
@@ -262,10 +263,14 @@ export function DiagramSvg(props: DiagramSvgProps) {
               {line}
             </text>
           ))}
-          {badge && (
-            <text x={cx} y={r.y + 102} fill={p.ink} style={{ fontVariantNumeric: 'tabular-nums' }} fontSize={badge.length > 20 ? 9 : 11} fontWeight={600} textAnchor="middle">
-              {badge}
-            </text>
+          {badgeLines.length > 0 && (
+            <g data-badge="">
+              {badgeLines.map((line, k) => (
+                <text key={k} x={cx} y={r.y + 100 + k * 13} fill={p.ink} style={{ fontVariantNumeric: 'tabular-nums' }} fontSize={11} fontWeight={600} textAnchor="middle">
+                  {line}
+                </text>
+              ))}
+            </g>
           )}
         </g>
       </g>

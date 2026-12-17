@@ -102,3 +102,16 @@ export function nodeBadge(n: DiagramNode, a: DiagramAmounts | null, fx: FxRate |
   if (n.shared && n.nodeCostUsd !== null) return `shared: ${x} of ${formatCostMoney(n.nodeCostUsd, fx, view)}`
   return x
 }
+
+/**
+ * The badge as drawn under a resource, one line each: "shared" (also before costing, so a
+ * shared resource is never told by its dashed outline alone), then each displayed currency's
+ * amount; or "possible". "of {y}" is left to the resource's name, the table and its details:
+ * in Both view it did not fit a 128 px resource.
+ */
+export function nodeBadgeLines(n: DiagramNode, a: DiagramAmounts | null): string[] {
+  if (n.possible) return ['possible']
+  const x = a?.node.get(n.nodeId)
+  const amounts = x == null ? [] : x.split(' · ')
+  return n.shared ? ['shared', ...amounts] : amounts
+}

@@ -8,7 +8,7 @@
 //     escapes it again. Markup in a name shows as text.
 //   - Neutral mode uses built-in shapes only: no mxgraph.aws4 anywhere.
 // Built with DOM methods and XMLSerializer, never by string concatenation.
-import { nodeBadge } from './amounts'
+import { nodeBadgeLines } from './amounts'
 import {
   DRAWIO_GROUP,
   DRAWIO_NEUTRAL,
@@ -172,9 +172,15 @@ export function exportDrawio(i: ExportInput): string {
         height: 72,
       })
     }
-    const badge = nodeBadge(n, i.amounts, i.fx, i.view)
-    if (badge) {
-      vertex(ids.badge.get(n.nodeId)!, parent, htmlEscape(badge), DRAWIO_NEUTRAL.badge, { x: r.x, y: r.y + 88, width: r.width, height: 20 })
+    // One line each, as on screen: "shared" (also before costing), then each currency's amount.
+    const badge = nodeBadgeLines(n, i.amounts)
+    if (badge.length > 0) {
+      vertex(ids.badge.get(n.nodeId)!, parent, badge.map(htmlEscape).join('<br>'), DRAWIO_NEUTRAL.badge, {
+        x: r.x,
+        y: r.y + 88,
+        width: r.width,
+        height: badge.length * 14,
+      })
     }
   }
 

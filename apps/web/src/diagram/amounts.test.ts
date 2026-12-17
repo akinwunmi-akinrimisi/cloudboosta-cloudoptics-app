@@ -4,7 +4,7 @@
 import capture from '../api/__fixtures__/costmap-diagram.json'
 import type { Diagram, DiagramBox, DiagramNode } from '../api/costmap'
 import type { CurrencyMode, FxRate } from '../lib/currency'
-import { diagramAmounts, nodeBadge, type DiagramAmounts } from './amounts'
+import { diagramAmounts, nodeBadge, nodeBadgeLines, type DiagramAmounts } from './amounts'
 
 const three = capture as Diagram
 const NGN: FxRate = { currency: 'NGN', rate: 1612.37 }
@@ -201,6 +201,21 @@ describe('diagramAmounts', () => {
     expect(nodeBadge(db, a, null, 'usd')).toBe('shared: $23.20 of $46.40')
     const nat = three.nodes.find((n) => n.label === 'shop-nat-a')!
     expect(nodeBadge(nat, a, null, 'usd')).toBe('$45.82')
+  })
+
+  it('badge lines on the drawing: one amount per line, "shared" on its own line, no "of y"', () => {
+    const db = three.nodes.find((n) => n.label === 'shop-db')!
+    const nat = three.nodes.find((n) => n.label === 'shop-nat-a')!
+    const usd = diagramAmounts(three, null, 'usd')!
+    expect(nodeBadgeLines(db, usd)).toEqual(['shared', '$23.20'])
+    expect(nodeBadgeLines(nat, usd)).toEqual(['$45.82'])
+    const both = diagramAmounts(three, NGN, 'both')!
+    expect(nodeBadgeLines(db, both)).toEqual(['shared', '$23.20', both.node.get(db.nodeId)!.split(' · ')[1]])
+    expect(nodeBadgeLines(nat, both)).toHaveLength(2)
+    expect(nodeBadgeLines({ ...db, possible: true }, usd)).toEqual(['possible'])
+    // Before costing a shared resource still says so in words, not only by its dashed outline.
+    expect(nodeBadgeLines(db, null)).toEqual(['shared'])
+    expect(nodeBadgeLines(nat, null)).toEqual([])
   })
 
   it('has no money before costing', () => {

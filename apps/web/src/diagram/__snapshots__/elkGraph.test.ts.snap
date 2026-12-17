@@ -10,7 +10,7 @@ exports[`toElkGraph > elk input snapshot for the three tier capture 1`] = `
             {
               "children": [
                 {
-                  "height": 112,
+                  "height": 132,
                   "id": "111122223333:us-east-1:shop-prod-flowlogs",
                   "width": 128,
                 },
@@ -31,12 +31,12 @@ exports[`toElkGraph > elk input snapshot for the three tier capture 1`] = `
                         {
                           "children": [
                             {
-                              "height": 112,
+                              "height": 132,
                               "id": "111122223333:us-east-1:i-0a3tweb00000000001",
                               "width": 128,
                             },
                             {
-                              "height": 112,
+                              "height": 132,
                               "id": "111122223333:us-east-1:vol-0a3tweb0000000001",
                               "width": 128,
                             },
@@ -59,12 +59,12 @@ exports[`toElkGraph > elk input snapshot for the three tier capture 1`] = `
                     {
                       "children": [
                         {
-                          "height": 112,
+                          "height": 132,
                           "id": "111122223333:us-east-1:eipalloc-0a3tnata0000001",
                           "width": 128,
                         },
                         {
-                          "height": 112,
+                          "height": 132,
                           "id": "111122223333:us-east-1:nat-0a3t00000000000a",
                           "width": 128,
                         },
@@ -77,7 +77,7 @@ exports[`toElkGraph > elk input snapshot for the three tier capture 1`] = `
                       },
                     },
                     {
-                      "height": 112,
+                      "height": 132,
                       "id": "111122223333:us-east-1:arn:aws:rds:us-east-1:111122223333:db:shop-db",
                       "width": 128,
                     },
@@ -90,7 +90,7 @@ exports[`toElkGraph > elk input snapshot for the three tier capture 1`] = `
                   },
                 },
                 {
-                  "height": 112,
+                  "height": 132,
                   "id": "111122223333:us-east-1:arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/shop-alb/50dc6c495c0c9188",
                   "width": 128,
                 },

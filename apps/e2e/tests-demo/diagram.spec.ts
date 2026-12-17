@@ -156,6 +156,36 @@ test.describe('application diagram (demo build)', () => {
     await expect(rows).toHaveCount(count)
   })
 
+  test('badges fit their resource and box totals never cover box names, in USD, Local and Both', async ({ page }) => {
+    // Real text measurement (getBBox): CI's Linux fonts render wider than Windows.
+    const region = await openDiagram(page)
+    for (const mode of ['USD', 'Local', 'Both']) {
+      await page.getByRole('button', { name: mode, exact: true }).click()
+      await expect(page.getByRole('button', { name: mode, exact: true })).toHaveAttribute('aria-pressed', 'true')
+      const bad = await region.evaluate((root) => {
+        const out: string[] = []
+        for (const node of root.querySelectorAll<SVGGElement>('[data-node]')) {
+          const r = node.querySelector('rect')!.getBBox()
+          for (const t of node.nextElementSibling!.querySelectorAll<SVGTextElement>('[data-badge] text')) {
+            const b = t.getBBox()
+            if (b.x < r.x - 0.5 || b.x + b.width > r.x + r.width + 0.5) out.push(`badge "${t.textContent}" is ${b.width.toFixed(1)}px wide`)
+          }
+        }
+        for (const box of root.querySelectorAll<SVGGElement>('[data-box]')) {
+          const texts = box.querySelectorAll<SVGTextElement>(':scope > text')
+          if (texts.length < 2) continue
+          const r = box.querySelector<SVGRectElement>(':scope > rect')!.getBBox()
+          const [name, total] = [texts[0]!.getBBox(), texts[1]!.getBBox()]
+          const apart = total.y >= name.y + name.height || total.x >= name.x + name.width || total.x + total.width <= name.x
+          if (!apart) out.push(`total "${texts[1]!.textContent}" covers "${texts[0]!.textContent}"`)
+          if (total.x + total.width > r.x + r.width + 0.5) out.push(`total "${texts[1]!.textContent}" leaves its box`)
+        }
+        return out
+      })
+      expect(bad, mode).toEqual([])
+    }
+  })
+
   test('no sideways scroll outside the diagram at 390', async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } })
     const page = await context.newPage()

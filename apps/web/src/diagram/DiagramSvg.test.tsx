@@ -13,6 +13,7 @@ import type { Diagram } from '../api/costmap'
 import { diagramAmounts } from './amounts'
 import { AWS_GROUP } from './awsColours'
 import { DiagramSvg } from './DiagramSvg'
+import { NODE } from './elkGraph'
 import { ATTRIBUTION } from './icons'
 import { Legend } from './Legend'
 import { layoutDiagram } from './layout'
@@ -115,10 +116,44 @@ describe('DiagramSvg', () => {
     const { container } = await draw()
     const db = nodeEl(container, 'shop-db')
     expect(db.querySelector('[data-shared-outline]')?.getAttribute('stroke-dasharray')).toBeTruthy()
-    expect(shown(db)).toContain('shared: $23.20 of $46.40')
+    // On the drawing: "shared" and the amount, each on its own line; "of $46.40" is in the
+    // resource's name, the table and its details (it did not fit a 128 px resource in Both view).
+    expect([...db.nextElementSibling!.querySelectorAll('[data-badge] text')].map((t) => t.textContent)).toEqual(['shared', '$23.20'])
+    expect(db.getAttribute('aria-label')).toContain('shared: $23.20 of $46.40')
     const nat = nodeEl(container, 'shop-nat-a')
     expect(nat.querySelector('[data-shared-outline]')).toBeNull()
     expect(shown(nat)).toContain('$45.82')
+  })
+
+  it('every badge line fits inside its resource, in USD, local and both', async () => {
+    // A generous measure: 11 px semibold digits and currency signs are at most 0.62 em wide.
+    const fx = { currency: 'NGN', rate: 1612.37, estimated: true }
+    for (const view of ['usd', 'local', 'both'] as const) {
+      const { container } = await draw(three, { amounts: diagramAmounts(three, fx, view), fx, view })
+      const texts = [...container.querySelectorAll('[data-badge] text')]
+      expect(texts.length).toBeGreaterThan(three.nodes.length)
+      for (const t of texts) {
+        expect(t.getAttribute('font-size')).toBe('11')
+        expect(t.textContent!.length * 11 * 0.62).toBeLessThanOrEqual(NODE.width - 8)
+      }
+      cleanup()
+    }
+  })
+
+  it('a shared resource says "shared" before costing, in its name and on the drawing', async () => {
+    const d: Diagram = {
+      ...three,
+      costState: 'pending',
+      totalUsd: null,
+      notDrawnUsd: null,
+      roundingUsd: null,
+      nodes: three.nodes.map((n) => ({ ...n, allocatedUsd: null, nodeCostUsd: null })),
+    }
+    const { container } = await draw(d, { amounts: null })
+    const db = nodeEl(container, 'shop-db')
+    expect(db.getAttribute('aria-label')).toMatch(/, shared$/)
+    expect(shown(db)).toContain('shared')
+    expect(nodeEl(container, 'shop-nat-a').getAttribute('aria-label')).not.toContain('shared')
   })
 
   it('resource buttons carry no visible text that could differ from their name', async () => {

@@ -4,7 +4,8 @@
 import type { Diagram, DiagramEdge } from './types'
 
 /** A resource: 48 px icon, a two-line label and a cost badge. */
-export const NODE = { width: 128, height: 112, icon: 48 } as const
+/** A resource: its 48 px icon, two label lines, then up to three badge lines ("shared", USD, local). */
+export const NODE = { width: 128, height: 132, icon: 48 } as const
 /** A box: a label row with its 32 px group icon on top. */
 export const BOX_PADDING = '[top=44,left=16,bottom=16,right=16]'
 export const BOX_ICON_SIZE = 32

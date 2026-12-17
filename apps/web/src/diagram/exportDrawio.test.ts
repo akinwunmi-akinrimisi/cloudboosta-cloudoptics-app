@@ -10,9 +10,10 @@ import type { Diagram } from '../api/costmap'
 import pinned from './__fixtures__/drawio-aws4-styles.json'
 import { DRAWIO_GROUP, DRAWIO_NEUTRAL, DRAWIO_RESOURCE, DRAWIO_LIBRARY_KEY } from './drawioStyles'
 import { drawioIds, exportDrawio } from './exportDrawio'
+import { NODE } from './elkGraph'
 import { exportTop } from './exportHeader'
 import { exportFileName } from './filename'
-import { nodeBadge } from './amounts'
+import { nodeBadgeLines } from './amounts'
 import { HOSTILE, exportInputFor, hostileNames, mockIconFetch, serverless, threeTier } from './testing'
 import type { Layout } from './types'
 
@@ -162,9 +163,10 @@ describe('draw.io export', () => {
     const all = cells(doc)
     let seen = 0
     for (const n of i.diagram.nodes) {
-      const badge = nodeBadge(n, i.amounts, i.fx, i.view)
+      const lines = nodeBadgeLines(n, i.amounts)
+      const badge = lines.length ? lines.map(htmlEscape).join('<br>') : null
       const c = cell(doc, ids.node.get(n.nodeId)!)
-      if (badge) expect(c.getAttribute('value')).not.toContain(badge)
+      if (badge) expect(c.getAttribute('value')).not.toContain(lines.at(-1))
       const text = all.find((x) => x.getAttribute('id') === ids.badge.get(n.nodeId))
       if (!badge) {
         expect(text).toBeUndefined()
@@ -173,12 +175,31 @@ describe('draw.io export', () => {
       seen += 1
       expect(text!.getAttribute('style')!.startsWith('text;')).toBe(true)
       expect(text!.getAttribute('vertex')).toBe('1')
-      expect(text!.getAttribute('value')).toBe(htmlEscape(badge))
+      expect(text!.getAttribute('value')).toBe(badge)
+      expect(geo(text!).height).toBe(lines.length * 14)
+      expect(geo(text!).y + geo(text!).height).toBeLessThanOrEqual(geo(c).y + NODE.height)
       expect(text!.getAttribute('parent')).toBe(c.getAttribute('parent'))
       // Under the resource.
       expect(geo(text!).y).toBeGreaterThan(geo(c).y)
     }
     expect(seen).toBeGreaterThan(0)
+  })
+
+  it('a shared resource is labelled "shared" before costing', async () => {
+    const d: Diagram = {
+      ...threeTier,
+      costState: 'pending',
+      totalUsd: null,
+      notDrawnUsd: null,
+      roundingUsd: null,
+      nodes: threeTier.nodes.map((n) => ({ ...n, allocatedUsd: null, nodeCostUsd: null })),
+    }
+    const { doc, ids } = await drawio(d)
+    for (const n of d.nodes) {
+      const badge = cells(doc).find((x) => x.getAttribute('id') === ids.badge.get(n.nodeId))
+      expect(badge?.getAttribute('value') ?? null).toBe(n.shared ? 'shared' : null)
+    }
+    expect(d.nodes.some((n) => n.shared)).toBe(true)
   })
 
   it('drawio escapes html labels so markup shows as text', async () => {
