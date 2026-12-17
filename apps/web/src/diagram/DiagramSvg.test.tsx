@@ -284,6 +284,25 @@ describe('DiagramSvg', () => {
     expect(hrefs).toContain('/aws-icons/2026-07-31/AWS-Cloud_32.svg')
   })
 
+  it('neutral mode names each box type in words, not only by its outline', async () => {
+    const { container } = await draw(neutral, { amounts: diagramAmounts(neutral, null, 'usd') })
+    const name = (kind: string) => {
+      const b = neutral.boxes.find((x) => x.kind === kind)!
+      const el = container.querySelector(`[data-box="${CSS.escape(b.boxId)}"]`)!
+      return [el.querySelector(':scope > text')!.textContent, el.getAttribute('aria-label')!.split(', ')[0]]
+    }
+    expect(name('region')).toEqual(['Region · us-east-1', 'Region · us-east-1'])
+    expect(name('vpc')).toEqual(['VPC · shop-prod-vpc', 'VPC · shop-prod-vpc'])
+    expect(name('az')).toEqual(['Availability Zone · us-east-1a', 'Availability Zone · us-east-1a'])
+    // Names that already say their type are left alone.
+    expect(name('asg')[0]).toBe('Auto Scaling group · shop-web-asg')
+    expect(name('region_services')[0]).toBe('Region services')
+    // With AWS icons the icon says the type; names are as given.
+    const aws = await draw()
+    const vpc = three.boxes.find((x) => x.kind === 'vpc')!
+    expect(aws.container.querySelector(`[data-box="${CSS.escape(vpc.boxId)}"] > text`)!.textContent).toBe('shop-prod-vpc')
+  })
+
   it('neutral mode references no aws icon', async () => {
     const { container } = await draw(neutral)
     expect(container.querySelectorAll('image')).toHaveLength(0)

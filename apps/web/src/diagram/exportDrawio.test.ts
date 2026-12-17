@@ -205,6 +205,17 @@ describe('draw.io export', () => {
     expect(seen).toBeGreaterThan(3)
   })
 
+  it('neutral mode names each box type in words', async () => {
+    const { doc, ids } = await drawio(neutral)
+    const value = (kind: string) => cell(doc, ids.box.get(neutral.boxes.find((b) => b.kind === kind)!.boxId)!).getAttribute('value')
+    expect(value('region')).toBe('Region · us-east-1')
+    expect(value('vpc')).toBe('VPC · shop-prod-vpc')
+    expect(value('az')).toBe('Availability Zone · us-east-1a')
+    expect(value('subnet')).toMatch(/^(Public|Private) subnet · /)
+    const aws = await drawio()
+    expect(cell(aws.doc, aws.ids.box.get(threeTier.boxes.find((b) => b.kind === 'vpc')!.boxId)!).getAttribute('value')).toBe('shop-prod-vpc')
+  })
+
   it('a shared resource is labelled "shared" before costing', async () => {
     const d: Diagram = {
       ...threeTier,

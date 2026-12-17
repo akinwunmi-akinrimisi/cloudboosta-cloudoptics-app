@@ -15,7 +15,7 @@ import {
   type Theme,
 } from './icons'
 import { EDGE_DASH } from './Legend'
-import { kindLabel, tableOrder, whereText } from './model'
+import { boxTitle, kindLabel, tableOrder, whereText } from './model'
 import type { Diagram, DiagramBox, DiagramNode, Layout, Rect } from './types'
 
 // The diagram as SVG (ADR-023 §7): AWS group conventions (colour on outlines and group icons,
@@ -157,9 +157,11 @@ export function DiagramSvg(props: DiagramSvgProps) {
     const Glyph = NEUTRAL_BOX_ICON[b.kind]
     const total = amounts?.box.get(b.boxId)
     const hasIcon = d.icons === 'neutral' || file !== null
+    // In neutral mode the name says the box type ("VPC · …"), not only its outline style.
+    const title = boxTitle(d, b)
     return (
       // Exports carry no ids (S36: no ARNs or account ids leave in a file) and no roles.
-      <g key={b.boxId} {...(screen ? { 'data-box': b.boxId, role: 'group', 'aria-label': total ? `${b.label}, ${total}` : b.label } : {})}>
+      <g key={b.boxId} {...(screen ? { 'data-box': b.boxId, role: 'group', 'aria-label': total ? `${title}, ${total}` : title } : {})}>
         <rect
           x={r.x}
           y={r.y}
@@ -176,7 +178,7 @@ export function DiagramSvg(props: DiagramSvgProps) {
               <Glyph x={r.x + 6} y={r.y + 6} width={20} height={20} color={p.ink2} strokeWidth={1.75} aria-hidden="true" />
             </g>}
         <text x={r.x + (hasIcon ? BOX_ICON_SIZE + 8 : 8)} y={r.y + 21} fill={p.ink} fontSize={12} fontWeight={600}>
-          {b.label}
+          {title}
         </text>
         {total && (
           // On its own row under the name, so a long name or a Both-view total can't overlap.

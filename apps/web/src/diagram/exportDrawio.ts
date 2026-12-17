@@ -19,7 +19,7 @@ import {
 } from './drawioStyles'
 import { NODE, drawnEdges } from './elkGraph'
 import { LINE_HEIGHT, exportLines, exportSize, exportTop, type ExportInput } from './exportHeader'
-import { kindLabel, tableOrder } from './model'
+import { boxTitle, kindLabel, tableOrder } from './model'
 import type { Diagram, DiagramBox, Rect } from './types'
 
 export const DRAWIO_MIME = 'application/vnd.jgraph.mxfile'
@@ -138,7 +138,7 @@ export function exportDrawio(i: ExportInput): string {
     const r = place(rel, parent)
     // The Internet, region and global services boxes and a subnet of unknown type use the
     // library's generic group.
-    vertex(ids.box.get(b.boxId)!, parent, htmlEscape(b.label), aws ? DRAWIO_GROUP[groupOf(b)] : DRAWIO_NEUTRAL.box, r)
+    vertex(ids.box.get(b.boxId)!, parent, htmlEscape(boxTitle(d, b)), aws ? DRAWIO_GROUP[groupOf(b)] : DRAWIO_NEUTRAL.box, r)
     const total = i.amounts?.box.get(b.boxId)
     if (total) {
       vertex(ids.total.get(b.boxId)!, ids.box.get(b.boxId)!, htmlEscape(total), DRAWIO_NEUTRAL.total, {
