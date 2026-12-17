@@ -567,7 +567,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "boto3-stubs", extras = ["bcm-data-exports", "ce", "ec2", "organizations", "s3", "sts"], specifier = ">=1.44.9" },
+    { name = "boto3-stubs", extras = ["bcm-data-exports", "ce", "ec2", "organizations", "s3", "sts"], specifier = ">=1.44.23" },
     { name = "cfn-lint", specifier = ">=1.61.0" },
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "hypothesis", specifier = ">=6.170.27" },
