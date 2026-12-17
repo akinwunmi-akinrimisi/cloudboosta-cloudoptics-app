@@ -3,12 +3,14 @@
 import { cleanup, render, screen, within } from '@testing-library/react'
 
 import capture from '../api/__fixtures__/costmap-diagram.json'
+import neutralCapture from '../api/__fixtures__/costmap-diagram-neutral.json'
 import type { Diagram } from '../api/costmap'
 import { diagramAmounts } from './amounts'
 import { DiagramTable } from './DiagramTable'
 import { tableOrder } from './model'
 
 const three = capture as Diagram
+const neutral = neutralCapture as Diagram
 
 function table(d: Diagram = three) {
   return render(<DiagramTable diagram={d} amounts={diagramAmounts(d, null, 'usd')} fx={null} view="usd" />)
@@ -70,11 +72,83 @@ describe('DiagramTable', () => {
   it('table and diagram regions have unique labels', () => {
     table()
     const regions = screen.getAllByRole('region')
-    expect(regions.map((r) => r.getAttribute('aria-label'))).toEqual(['Resources in shop-prod', 'Links in shop-prod'])
+    expect(regions.map((r) => r.getAttribute('aria-label'))).toEqual([
+      'Resources in shop-prod',
+      'Totals by place in shop-prod',
+      'Links in shop-prod',
+    ])
     for (const r of regions) {
       expect(r.getAttribute('tabindex')).toBe('0')
       expect(r.className).toContain('overflow-x-auto')
     }
+  })
+
+  it('totals by place: every box total the drawing shows, with its type, in tree order', () => {
+    table()
+    const places = screen.getByRole('table', { name: 'Totals by place in shop-prod' })
+    const rows = within(places).getAllByRole('row').slice(1).map((r) => [...r.children].map((c) => c.textContent))
+    const a = diagramAmounts(three, null, 'usd')!
+    expect(rows.map((r) => r[0])).toEqual([
+      'AWS Cloud',
+      'us-east-1',
+      'us-east-1 › Region services',
+      'us-east-1 › shop-prod-vpc',
+      'us-east-1 › shop-prod-vpc › us-east-1a',
+      'us-east-1 › shop-prod-vpc › us-east-1a › Private subnet · shop-private-a',
+      'us-east-1 › shop-prod-vpc › us-east-1a › Private subnet · shop-private-a › Auto Scaling group · shop-web-asg',
+      'us-east-1 › shop-prod-vpc › us-east-1a › Public subnet · shop-public-a',
+    ])
+    expect(rows).toHaveLength(a.box.size)
+    expect(rows.find((r) => r[0] === 'us-east-1 › shop-prod-vpc › us-east-1a')).toEqual([
+      'us-east-1 › shop-prod-vpc › us-east-1a',
+      'Availability Zone',
+      '$106.14',
+    ])
+    expect(rows.find((r) => r[0] === 'us-east-1 › shop-prod-vpc')![1]).toBe('VPC')
+    expect(rows.find((r) => r[0]!.endsWith('Private subnet · shop-private-a'))![1]).toBe('Private subnet')
+    // Each row is a box total exactly as drawn (amounts.box), one row per box with a total.
+    expect(rows.map((r) => r[2]).sort()).toEqual([...a.box.values()].sort())
+  })
+
+  it('no totals-by-place table before costing', () => {
+    const d: Diagram = {
+      ...three,
+      costState: 'pending',
+      totalUsd: null,
+      notDrawnUsd: null,
+      roundingUsd: null,
+      nodes: three.nodes.map((n) => ({ ...n, allocatedUsd: null, nodeCostUsd: null })),
+    }
+    table(d)
+    expect(screen.queryByRole('table', { name: 'Totals by place in shop-prod' })).toBeNull()
+  })
+
+  it('says "Total" without a number of days when there is no period', () => {
+    table({ ...three, period: null })
+    const foot = screen.getAllByRole('row').filter((r) => r.closest('tfoot'))
+    expect(foot.map((r) => r.textContent)).toEqual(['Total$121.22'])
+  })
+
+  it('links tell same-name ends apart', () => {
+    const [a, b] = [three.nodes.find((n) => n.label === 'shop-web-1')!, three.nodes.find((n) => n.label === 'shop-db')!]
+    const d: Diagram = { ...three, nodes: three.nodes.map((n) => (n === b ? { ...n, label: 'shop-web-1' } : n)) }
+    table(d)
+    const links = screen.getByRole('table', { name: 'Links in shop-prod' })
+    const texts = within(links).getAllByRole('row').slice(1).map((r) => [...r.children].map((c) => c.textContent))
+    expect(texts).toContainEqual([`shop-web-1 (${a.shortId})`, `shop-web-1 (${b.shortId})`, 'Uses', 'Inferred (medium confidence)'])
+    // A unique name stays as it is.
+    expect(texts).toContainEqual(['Internet', 'shop-alb', 'Routes to', 'Worked out from your configuration'])
+  })
+
+  it('neutral mode: the Where column and places name the box type, not only its outline', () => {
+    render(<DiagramTable diagram={neutral} amounts={diagramAmounts(neutral, null, 'usd')} fx={null} view="usd" />)
+    const resources = screen.getByRole('table', { name: `Resources in ${neutral.name}` })
+    const web = within(resources).getAllByRole('row').find((r) => r.textContent?.startsWith('shop-web-1'))!
+    expect(within(web).getAllByRole('cell')[1]!.textContent).toBe(
+      'Region · us-east-1 › VPC · shop-prod-vpc › Availability Zone · us-east-1a › Private subnet · shop-private-a › Auto Scaling group · shop-web-asg',
+    )
+    const places = screen.getByRole('table', { name: `Totals by place in ${neutral.name}` })
+    expect(within(places).getByText('Region · us-east-1 › VPC · shop-prod-vpc')).toBeTruthy()
   })
 
   it('shows a rounding line only when it shows money', () => {

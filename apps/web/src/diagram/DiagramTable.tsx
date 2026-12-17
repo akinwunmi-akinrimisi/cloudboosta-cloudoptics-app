@@ -1,7 +1,7 @@
 import type { CurrencyMode, FxRate } from '../lib/currency'
 import { ruleText } from '../pages/applications/words'
 import { nodeBadge, type DiagramAmounts } from './amounts'
-import { endName, kindLabel, linkText, nodeNotes, provenanceText, tableLinks, tableOrder, whereText } from './model'
+import { endName, kindLabel, linkText, nodeNotes, placeTotals, provenanceText, tableLinks, tableOrder, whereText } from './model'
 import type { Diagram } from './types'
 
 // The diagram as tables (WCAG 1.1.1 long description; ADR-023 §9 "an accessible table of
@@ -23,7 +23,8 @@ export function DiagramTable({
 }) {
   const nodes = tableOrder(d)
   const links = tableLinks(d)
-  const days = d.period?.days ?? 0
+  const days = d.period?.days ?? null
+  const places = amounts ? placeTotals(d, amounts.box) : []
   return (
     <div className="flex flex-col gap-6">
       <div className="overflow-x-auto" role="region" aria-label={`Resources in ${d.name}`} tabIndex={0}>
@@ -75,7 +76,7 @@ export function DiagramTable({
               )}
               <tr className="border-t border-border-strong font-medium">
                 <th scope="row" colSpan={3} className="py-2 pr-3">
-                  Total for the last {days.toLocaleString()} complete {days === 1 ? 'day' : 'days'}
+                  {days === null ? 'Total' : `Total for the last ${days.toLocaleString()} complete ${days === 1 ? 'day' : 'days'}`}
                 </th>
                 <td colSpan={3} className="py-2 pr-3 tabular-nums">{amounts.total}</td>
               </tr>
@@ -83,6 +84,32 @@ export function DiagramTable({
           )}
         </table>
       </div>
+      {places.length > 0 && (
+        // The totals the drawing shows on each Region, VPC, Availability Zone and subnet box.
+        <div className="overflow-x-auto" role="region" aria-label={`Totals by place in ${d.name}`} tabIndex={0}>
+          <table className="w-full text-left text-sm">
+            <caption className="sr-only">Totals by place in {d.name}</caption>
+            <thead className="text-secondary">
+              <tr>
+                <th scope="col" className={th}>Place</th>
+                <th scope="col" className={th}>Type</th>
+                <th scope="col" className={th}>Cost for this application</th>
+              </tr>
+            </thead>
+            <tbody>
+              {places.map((p) => (
+                <tr key={p.boxId} className="border-t border-border align-top">
+                  <th scope="row" className="py-2 pr-3 font-medium break-words">
+                    {p.place}
+                  </th>
+                  <td className="py-2 pr-3">{p.type}</td>
+                  <td className="py-2 pr-3 tabular-nums">{p.total}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       <div className="overflow-x-auto" role="region" aria-label={`Links in ${d.name}`} tabIndex={0}>
         <table className="w-full text-left text-sm">
           <caption className="sr-only">Links in {d.name}</caption>

@@ -12,10 +12,63 @@ export function boxChain(d: Diagram, boxId: string): DiagramBox[] {
   return chain.filter((b) => b.kind !== 'aws_cloud')
 }
 
+const BOX_TYPE: Record<string, string> = {
+  internet: 'Internet',
+  aws_cloud: 'AWS Cloud',
+  account: 'AWS account',
+  region: 'Region',
+  region_services: 'Region services',
+  global_services: 'Global services',
+  vpc: 'VPC',
+  az: 'Availability Zone',
+  asg: 'Auto Scaling group',
+}
+const SUBNET_TYPE: Record<string, string> = { public: 'Public subnet', private: 'Private subnet', isolated: 'Isolated subnet' }
+
+/** A box's type in words: "VPC", "Availability Zone", "Public subnet". */
+export function boxTypeLabel(b: Pick<DiagramBox, 'kind' | 'subnetType'>): string {
+  if (b.kind === 'subnet') return SUBNET_TYPE[b.subnetType ?? ''] ?? 'Subnet'
+  return BOX_TYPE[b.kind] ?? 'Group'
+}
+
+/**
+ * A box's name as drawn and listed. With AWS icons the icon and outline say the type; in
+ * neutral mode the name says it too ("VPC · shop-prod-vpc"), unless it already does
+ * ("Public subnet · …", "Region services"), so the type is never told by outline style alone.
+ */
+export function boxTitle(d: Pick<Diagram, 'icons'>, b: Pick<DiagramBox, 'kind' | 'subnetType' | 'label'>): string {
+  // A subnet's name already starts with its type ("Public subnet · …", "Subnet (couldn't …").
+  if (d.icons !== 'neutral' || b.kind === 'subnet') return b.label
+  const type = boxTypeLabel(b)
+  return b.label.toLowerCase().startsWith(type.toLowerCase()) ? b.label : `${type} · ${b.label}`
+}
+
 /** "us-east-1 › shop-prod-vpc › us-east-1a › Public subnet · shop-public-a". */
 export function whereText(d: Diagram, n: Pick<DiagramNode, 'boxId'>): string {
   const chain = boxChain(d, n.boxId)
-  return chain.length ? chain.map((b) => b.label).join(' › ') : 'AWS Cloud'
+  return chain.length ? chain.map((b) => boxTitle(d, b)).join(' › ') : 'AWS Cloud'
+}
+
+export interface PlaceTotal {
+  boxId: string
+  place: string
+  type: string
+  total: string
+}
+
+/** Every box total the drawing shows, as rows: AWS Cloud first, then each place in tree order. */
+export function placeTotals(d: Diagram, box: ReadonlyMap<string, string>): PlaceTotal[] {
+  const rows = d.boxes
+    .filter((b) => box.has(b.boxId))
+    .map((b) => ({
+      boxId: b.boxId,
+      place: b.kind === 'aws_cloud' ? boxTitle(d, b) : boxChain(d, b.boxId).map((x) => boxTitle(d, x)).join(' › '),
+      type: boxTypeLabel(b),
+      total: box.get(b.boxId)!,
+      first: b.kind === 'aws_cloud' ? 0 : 1,
+    }))
+  rows.sort((a, b) => a.first - b.first || (a.place < b.place ? -1 : a.place > b.place ? 1 : 0))
+  return rows.map(({ first: _, ...r }) => r)
 }
 
 /** Resources in reading order: by place, then name. Arrow keys follow it too. */
@@ -28,9 +81,18 @@ export function tableOrder(d: Diagram): DiagramNode[] {
   })
 }
 
-/** A link end: a resource's label, or a box's (Internet, a subnet). */
+/**
+ * A link end: a resource's label, or a box's (Internet, a subnet). When another resource or box
+ * has the same name, a resource adds its short id and a box its type, so the ends are told apart.
+ */
 export function endName(d: Diagram, id: string): string {
-  return d.nodes.find((n) => n.nodeId === id)?.label ?? d.boxes.find((b) => b.boxId === id)?.label ?? id
+  const node = d.nodes.find((n) => n.nodeId === id)
+  const box = node ? undefined : d.boxes.find((b) => b.boxId === id)
+  const name = node?.label ?? (box ? boxTitle(d, box) : id)
+  const same = d.nodes.filter((n) => n.label === name).length + d.boxes.filter((b) => boxTitle(d, b) === name).length
+  if (same < 2) return name
+  if (node) return node.shortId !== name ? `${name} (${node.shortId})` : name
+  return box ? `${name} (${boxTypeLabel(box)})` : name
 }
 
 const LINK: Record<string, string> = {
