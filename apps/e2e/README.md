@@ -87,6 +87,25 @@ inside even when the browser would skip its links (it did not, before this suite
 | `mobile` | No sideways page scroll at 375, 390 and 768 px on the main pages and onboarding, and at 320-768 px on the staff console; the phone menu navigates and closes |
 | `performance` | Overview LCP at most 4 s with Chrome's "Fast 3G" (1.6 Mbit/s, 562.5 ms RTT) and the CPU 4x slower, cold cache, production build; writes `reports/performance/overview.json` |
 
+### Demo build (`tests-demo/`)
+
+The fake AWS has no application-map discovery, so the application diagram (cost map stage 4)
+is checked on the demo build instead, whose sample workspace has the three-tier application
+`shop-prod`. No API runs; `playwright.demo.config.ts` serves the build with `vite preview` on
+port 4174, on Chromium and WebKit.
+
+```sh
+VITE_API_MODE=demo VITE_BASE=/demo/ pnpm --filter @cloudoptics/web build
+pnpm --filter @cloudoptics/e2e test:demo
+```
+
+In Git Bash on Windows, prefix the build with `MSYS_NO_PATHCONV=1`, or `/demo/` becomes a
+Windows path.
+
+| Spec | Covers |
+|---|---|
+| `diagram` | axe in light and dark (the theme is checked applied, and the drawing's computed colours match it) at 1280 and 390 px, in the diagram, with a resource's detail open, and in the table (`reports/a11y-demo/<project>/diagram.md`); Tab into the drawing and ArrowRight through every resource (as many as the table's rows), Enter and Escape, zoom by keyboard; no sideways page scroll at 390 px; the SVG, PNG (with the draw.io file in a tEXt chunk) and .drawio downloads; icons and the layout worker load under `/demo/` with no failed request |
+
 Not covered yet: J6 (monthly report PDF), Firefox, a real iOS device (WebKit's iPhone is
 emulated), Slack.
 

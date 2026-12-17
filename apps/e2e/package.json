@@ -6,9 +6,10 @@
   "type": "module",
   "scripts": {
     "test": "playwright test",
+    "test:demo": "playwright test -c playwright.demo.config.ts",
     "report": "playwright show-report reports/html",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint --deny-warnings tests load playwright.config.ts"
+    "lint": "oxlint --deny-warnings tests tests-demo load playwright.config.ts playwright.demo.config.ts"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.1",

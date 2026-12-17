@@ -75,6 +75,13 @@ function MainNav({ onNavigate }: { onNavigate?: () => void }) {
         <Plus size={18} aria-hidden="true" />
         New workspace
       </Link>
+      {/* Licences of what the app ships: elkjs (EPL-2.0 §3.1 statement), AWS icons, lucide. */}
+      <a
+        href={`${import.meta.env.BASE_URL}THIRD-PARTY-NOTICES.txt`}
+        className="mt-2 px-3 py-2 text-xs text-sidebar-muted underline hover:text-sidebar-strong"
+      >
+        Third-party notices
+      </a>
     </nav>
   )
 }
@@ -272,17 +279,20 @@ function ThemeToggle() {
 
 /** The demo's sample-data notice (SITE-14), with the way to a real workspace. */
 function SampleDataBanner() {
+  // A named region, so all page content sits in a landmark (axe "region"; WCAG 1.3.1).
   return (
-    <div
-      role="note"
-      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border bg-brand-yellow-soft px-4 py-2 text-sm text-primary print:hidden"
-    >
-      <p className="min-w-0">
-        <strong>Sample data.</strong> This demo runs in your browser and never calls AWS.
-      </p>
-      <a href={SIGNUP_URL} className="font-semibold underline">
-        Start free
-      </a>
-    </div>
+    <section aria-label="About this demo" className="print:hidden">
+      <div
+        role="note"
+        className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border bg-brand-yellow-soft px-4 py-2 text-sm text-primary"
+      >
+        <p className="min-w-0">
+          <strong>Sample data.</strong> This demo runs in your browser and never calls AWS.
+        </p>
+        <a href={SIGNUP_URL} className="font-semibold underline">
+          Start free
+        </a>
+      </div>
+    </section>
   )
 }

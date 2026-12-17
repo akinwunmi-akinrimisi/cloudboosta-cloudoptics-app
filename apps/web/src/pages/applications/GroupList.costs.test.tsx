@@ -60,6 +60,7 @@ describe('Applications: costs', () => {
     const names = within(review)
       .getAllByRole('link')
       .map((a) => a.textContent)
+      .filter((t) => !t?.startsWith('Diagram'))
     expect(names).toEqual(['admin-alb', 'shop-dev', 'Database cluster reports-cluster', 'EKS cluster analytics'])
   })
 

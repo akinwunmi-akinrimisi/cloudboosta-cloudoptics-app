@@ -452,3 +452,99 @@ export function formatCostParts(
     total: `${usdText.total} · ${localText.total}`,
   }
 }
+
+// --- Diagram (stage 4; apps/api costmap/diagram_routes.py) ----------------------------------
+
+export type BoxKind =
+  | 'internet'
+  | 'aws_cloud'
+  | 'account'
+  | 'region'
+  | 'region_services'
+  | 'global_services'
+  | 'vpc'
+  | 'az'
+  | 'subnet'
+  | 'asg'
+
+/** One box of the containment tree: AWS Cloud > (Account) > Region > VPC > AZ > subnet > ASG. */
+export interface DiagramBox {
+  boxId: string
+  kind: BoxKind
+  /** Region code, VPC name, AZ name, or "Public subnet · name"; never an ARN. */
+  label: string
+  parent: string | null
+  subnetType: 'public' | 'private' | 'isolated' | null
+}
+
+export type Provenance = 'config' | 'derived' | 'inferred' | 'customer' | 'bill'
+
+/** One drawn resource, placed in exactly one box, with its cost for this application. */
+export interface DiagramNode {
+  nodeId: string
+  kind: string
+  /** The name, else the short id; never an ARN. */
+  label: string
+  shortId: string
+  boxId: string
+  role: 'member' | 'shared_use'
+  /** Used by more than one application: dashed outline and the word "shared". */
+  shared: boolean
+  /** A low-confidence use: the word "possible" and no money. */
+  possible: boolean
+  /** More than 1 when drawn at VPC level because it spans Availability Zones. */
+  spansAzs: number
+  /** The Auto Scaling group's name when its box is not drawn. */
+  asg: string | null
+  /** RDS Multi-AZ standby. */
+  standbyAz: string | null
+  nodeCostUsd: UsdText | null
+  /** null before costing, or for a possible use. */
+  allocatedUsd: UsdText | null
+  share: string | null
+  rule: SplitRule | null
+  note: string | null
+  source: 'bill' | 'aws_split' | null
+}
+
+/** A link between two resources, or from a box (Internet, a subnet) to a resource. */
+export interface DiagramEdge {
+  src: string
+  dst: string
+  kind: string
+  provenance: Provenance
+  confidence: Confidence | null
+  /** What the link was collapsed through (target_group, route_table). */
+  via: string[]
+}
+
+/** GET /v1/tenants/{t}/map/applications/{g}/diagram. */
+export interface Diagram {
+  groupId: string
+  connectionId: string
+  snapshotId: string | null
+  name: string
+  status: GroupStatus
+  diagramVersion: string
+  snapshotAt: string | null
+  costState: CostState
+  period: CostPeriod | null
+  fx: PeriodFx | null
+  fxMissing: boolean
+  /** The application's total: drawn + not drawn + rounding (exact). */
+  totalUsd: UsdText | null
+  /** Members not drawn (target groups, Auto Scaling groups, past the cap): their own lines. */
+  notDrawnUsd: UsdText | null
+  /** What per-line rounding leaves (micro-dollars): total - drawn - not drawn. */
+  roundingUsd: UsdText | null
+  /** Data transfer not tied to a resource, across the account: context, never in the total. */
+  notTiedUsd: UsdText | null
+  notTiedBreakdown: { category: string | null; costUsd: UsdText }[]
+  icons: 'aws' | 'neutral'
+  iconSet: string
+  boxes: DiagramBox[]
+  nodes: DiagramNode[]
+  edges: DiagramEdge[]
+  truncated: boolean
+  couldntSee: CouldntSee[]
+}

@@ -886,6 +886,32 @@ Built from `map_snapshot.coverage` and the cost join, on every map and report:
 - **Not tied (A5, coordinator decision 16 Dec 2026).** On the diagram, `notTiedUsd` is data transfer not tied to a resource only (`region_unattributed`), which is non-negative in normal bills. Credits, tax, support and other charges with no resource are listed in `notTiedBreakdown` with the costs route's `NOT_TIED` categories, so nothing is hidden and nothing is netted into one figure. Neither is added to the application's total.
 - **"What we couldn't see" (§11).** One builder, `costmap/couldnt_see.py`, for the review screen and every diagram; every line has a stable `key`, amounts travel in `costUsd` (shown in the viewer's currency, never inside the text), and "Actual traffic between resources" is always present. Fixed lines appear only for kinds the application has.
 
+### Stage 4 amendments (cost map S4 PR B, the diagram page)
+
+- **§7 Rendering approach.**
+  - Layout: ELK 0.12.2 (`layered`, `INCLUDE_CHILDREN`, orthogonal edges, left to right, `randomSeed` 1, so the same input always gives the same drawing). The worker is the unmodified `elkjs/lib/elk-worker.min.js`, emitted by Vite as its own hashed asset (`?url`), fetched only by the diagram page and stopped when the page closes. Above 300 resources, after 20 s, or on any layout error the page shows the table and says why.
+  - Budgets (`scripts/check-bundle-size.mjs`): the app stays at 300 KB gzipped without the worker; the worker has its own 480 KB budget (467.1 KB today) and must be byte-identical to the package file and absent from `index.html`.
+  - Exports are built in the browser, **including draw.io**, so §9's `GET …/export?format=drawio` is not built (A2). `map_layout` is deferred until drag adjustments or the S6 report need it (A2).
+  - SVG: the screen drawing rendered off-screen in export mode, serialised with `XMLSerializer`; icons inlined as `data:` URIs fetched from our own origin; no script, event attribute, link or external URL; no ids, ARNs or account ids in the file.
+  - PNG: the SVG drawn at 2× on white (at most 16,777,216 pixels and 32,767 px a side), with the draw.io file in a `tEXt` chunk `mxfile` before the first `IDAT`, saved as `<name>.drawio.png`, so diagrams.net opens it as an editable diagram.
+  - draw.io: an uncompressed `mxfile` built with DOM methods; boxes are container cells with geometry relative to their parent; costs are separate text cells (deletable); links are parented to the box ELK routed them in, with relative bends; ids are `b/n/c/t/e<index>`; `html=1` labels are HTML-escaped. Styles are the diagrams.net AWS 4 library strings verbatim, pinned in `apps/web/src/diagram/__fixtures__/drawio-aws4-styles.json` and compared by a test. CI validates the generated files against `mxfile-1.0.xsd` (SHA-256 pinned) with xmlschema 4.3.2.
+  - Every export carries a header: name, period, total and shared part, the not-drawn and rounding parts when they carry money, the currency and rate basis (CUR AC4), "Drawn from configuration on {date}. Advisory only.", the export date, the key in words and, in aws mode, the attribution.
+- **§7 AWS conventions.**
+  - Labels and totals are in ink. AWS group colours are only on outlines and group icons, because several fail text contrast on white (measured for the bundled set). Resource icons are the package's `_Light` variants on light and `_Dark` on dark; all bundled icons were measured at 3:1 or more against their card.
+  - Dark theme deviations: the AWS Cloud outline uses the control-border token, subnet fills are transparent, and `_Dark` icons are used. Exports are always light, whatever the viewer's theme.
+  - Account boxes only for multi-account applications; the Auto Scaling group box only when its drawn instances share a parent (otherwise a badge); multi-AZ resources at VPC level with "spans N Availability Zones" (PR A model).
+  - Isolated subnets use the private subnet style; a subnet of unknown type, and the Internet, Region services and Global services boxes, use a neutral dashed outline (in draw.io, the library's dashed "Generic group").
+  - The draw.io export copies the diagrams.net library styles, so its Account (`#CD2264`) and Auto Scaling group (`#D86613`) colours differ from the package (`#E7157B`, `#ED7100`) used on screen, SVG and PNG (A9). The library's Availability Zone and generic group get `container=1`; nothing else changes.
+  - The screen reads the app's tokens (`tokens.css`); a test checks every token the drawing uses exists in light and dark.
+- **§7 Cost overlay.** One share-out per diagram and currency view (USD and local separately): resources, not drawn and rounding are shared out to whole minor units of the total, so the displayed parts add up to the displayed total. Box totals and the shared figure are sums of displayed badges. A "possible" use shows the word and no money. "Data transfer not tied to a resource" is connection-level context, shown beside the total and never added (A5). Heat colouring is not built (A8). Meaning is never by colour alone: link provenance is a dash pattern, shared resources have a dashed outline and the word "shared", and the key says so in words.
+- **§9.** Route `GET /map/applications/{g}/diagram` (PR A); page `/applications/{g}/diagram` (`?view=table` for the table), linked from the review screen and the applications list; staff route `GET /v1/admin/analytics/map-gate` (migration 0059, PR A).
+- **§11.** The builder `costmap/couldnt_see.py` with stable line keys; one panel (`CouldntSeePanel`) on the review screen and on every diagram.
+- **§12.**
+  - Unit tests: layout determinism and fallbacks, the share-out (hand cases and a seeded property test), the table as a full equivalent, keyboard (one tab stop, roving focus, Enter/Escape), exports (structure, escaping, no requests other than same-origin icons, library styles), PNG chunks and CRC.
+  - Demo-build E2E (`apps/e2e/playwright.demo.config.ts`, Chromium and WebKit): axe at 1280 and 390 px in light and dark with the computed colours checked, keyboard through every resource, no sideways scroll at 390 px, the three downloads, and icons and worker under `/demo/`.
+  - Owner test **T13**: open the `.drawio` and `.drawio.png` exports in diagrams.net (web and desktop) and check native AWS shapes, nested groups, deletable costs, edges and the header; open the SVG in a browser; repeat once with `costmap_aws_icons` off.
+- **Accessibility found by the E2E.** Resource buttons hold no visible text: the wrapped label and the cost are drawn beside the button and hidden from assistive technology, and the button's name starts with the full label (WCAG 2.5.3 Label in Name).
+
 ## Open questions for the founder (as raised)
 
 - **Q1.** PRD AC1 says billing-only stays the default, but `cloudoptics-access` already creates the resource role for everyone. Make the resource role optional too, or accept it as the default?
@@ -994,6 +1020,28 @@ All accessed 15 Dec 2026.
 - The Data Exports pages disagree on whether table configurations can be changed after an export is created (one says no, the edit page and `UpdateExport` say yes); owner test T11 settles it for the in-place stack update.
 - The VPC guide says `--show-back-disabled`; the CLI reference gives `--show-back-enabled | --no-show-back-enabled`. We follow the CLI reference (and only use `--show-back-enabled`).
 - The Service Authorization Reference did not list the `ec2:*NetworkingFlexCostAllocation*` actions on 16 Dec 2026. The action names in our docs come from the CloudFormation resource schemas' handler permissions (`aws-ec2-fcapolicy.json`, `aws-ec2-fcapolicyassociation.json` in https://schema.cloudformation.us-east-1.amazonaws.com/CloudformationSchema.zip , read 16 Dec 2026) and the VPC guide's IAM examples; the two agree. The template needs the full create, read, update and delete set, not only create and associate (review of #149): see docs/aws-map-permissions.md, "Permissions for the NAT gateway template".
+
+**Stage 4: the diagram (all read 16 Dec 2026)**
+- AWS Architecture Icons, package `Icon-package_07312026` (SHA-256 `d2d166c4…dc6526`; "We allow customers and partners to use these toolkits and assets to create architecture diagrams"): https://aws.amazon.com/architecture/icons/
+- AWS Trademark Guidelines (updated 5 Nov 2026; §3(b) notice, §5 endorsement, §9 alteration, §15 third-party publications): https://aws.amazon.com/trademark-guidelines/
+- draw.io file format (cells 0 and 1, geometry, uncompressed XML, `html=1` labels, the PNG `tEXt` chunk `mxfile`): https://www.drawio.com/docs/reference/file-format/ ; save formats: https://www.drawio.com/doc/faq/save-file-formats
+- draw.io XML Schema `mxfile-1.0.xsd` (SHA-256 `905db85d4e8ebec0e91518cdd62982e0afb3f09ebdcaf9e6b1952957a606639a`): https://www.drawio.com/xsd/mxfile-1.0.xsd
+- diagrams.net AWS 4 library, `Sidebar-AWS4.js` at jgraph/drawio `dev` 2b09b3e (14 Dec 2026; file SHA-256 `f633e20b…0bc32`), Apache-2.0: https://github.com/jgraph/drawio/blob/dev/src/main/webapp/js/diagramly/sidebar/Sidebar-AWS4.js
+- elkjs 0.12.2 (licence "EPL-2.0 OR GPL-3.0-or-later", taken under EPL-2.0; Web Worker usage, `workerFactory`, `terminateWorker()`): https://registry.npmjs.org/elkjs , https://github.com/kieler/elkjs ; Eclipse Public License 2.0: https://www.eclipse.org/legal/epl-2.0/
+- ELK options `hierarchyHandling` and `randomSeed`; JSON graph format: https://eclipse.dev/elk/reference/options/org-eclipse-elk-hierarchyHandling.html , https://eclipse.dev/elk/reference/options/org-eclipse-elk-randomSeed.html , https://eclipse.dev/elk/documentation/tooldevelopers/graphdatastructure/jsonformat.html
+- Vite static assets (`?url`, hashed names, `public/`): https://vite.dev/guide/assets
+- lucide-react (ISC): https://lucide.dev/license
+- MDN, SVG as an image; `HTMLCanvasElement.toBlob()`; canvas size limits: https://developer.mozilla.org/en-US/docs/Web/SVG/Guides/SVG_as_an_image , https://developer.mozilla.org/en-US/docs/Web/API/HTMLCanvasElement/toBlob , https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/canvas
+- W3C PNG Specification, Third Edition (chunk layout, CRC-32, `tEXt`): https://www.w3.org/TR/png-3/
+- WCAG 2.2 (1.1.1, 1.4.1, 1.4.3, 1.4.10, 1.4.11, 2.1.1, 2.4.7, 2.4.11, 2.5.3, 2.5.7): https://www.w3.org/TR/WCAG22/ ; WAI complex images: https://www.w3.org/WAI/tutorials/images/complex/ ; APG keyboard interface (roving tabindex): https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/
+- xmlschema 4.3.2 (MIT; used only through `uvx` in CI): https://pypi.org/project/xmlschema/
+
+**Where the docs contradicted our assumptions (stage 4, 16 Dec 2026)**
+- The ELK worker alone (467 KB gzipped) is larger than the whole app's 300 KB budget; the founder accepted it as a separate download with its own budget (S4-F1).
+- draw.io publishes `mxfile-1.0.xsd` with no stated licence; we only download it in CI to validate our files and do not ship it.
+- The icons page grants use "to create architecture diagrams", while Trademark Guidelines §15 says AWS gives no authorization for AWS content in third-party publications. Counsel's reading (Q6) remains a launch blocker; `costmap_aws_icons` switches every icon to a neutral glyph.
+- The diagrams.net AWS 4 library colours differ from the icon package for the Account and Auto Scaling group (A9).
+- Several AWS group colours fail 4.5:1 as text on white, so group labels are in ink and colour stays on outlines and icons.
 
 **Where the docs contradicted our assumptions**
 - Resource Explorer is partly on by default now, through the AWS-owned index.

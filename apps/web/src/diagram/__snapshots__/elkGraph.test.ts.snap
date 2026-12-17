@@ -1,0 +1,191 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`toElkGraph > elk input snapshot for the three tier capture 1`] = `
+{
+  "children": [
+    {
+      "children": [
+        {
+          "children": [
+            {
+              "children": [
+                {
+                  "height": 112,
+                  "id": "111122223333:us-east-1:shop-prod-flowlogs",
+                  "width": 128,
+                },
+              ],
+              "id": "services:111122223333:us-east-1",
+              "layoutOptions": {
+                "elk.nodeSize.constraints": "[MINIMUM_SIZE]",
+                "elk.nodeSize.minimum": "(265, 80)",
+                "elk.padding": "[top=44,left=16,bottom=16,right=16]",
+              },
+            },
+            {
+              "children": [
+                {
+                  "children": [
+                    {
+                      "children": [
+                        {
+                          "children": [
+                            {
+                              "height": 112,
+                              "id": "111122223333:us-east-1:i-0a3tweb00000000001",
+                              "width": 128,
+                            },
+                            {
+                              "height": 112,
+                              "id": "111122223333:us-east-1:vol-0a3tweb0000000001",
+                              "width": 128,
+                            },
+                          ],
+                          "id": "asg:111122223333:us-east-1:asg:shop-web-asg",
+                          "layoutOptions": {
+                            "elk.nodeSize.constraints": "[MINIMUM_SIZE]",
+                            "elk.nodeSize.minimum": "(400, 80)",
+                            "elk.padding": "[top=44,left=16,bottom=16,right=16]",
+                          },
+                        },
+                      ],
+                      "id": "subnet:111122223333:us-east-1:subnet-0a3tprv000000000a",
+                      "layoutOptions": {
+                        "elk.nodeSize.constraints": "[MINIMUM_SIZE]",
+                        "elk.nodeSize.minimum": "(385, 80)",
+                        "elk.padding": "[top=44,left=16,bottom=16,right=16]",
+                      },
+                    },
+                    {
+                      "children": [
+                        {
+                          "height": 112,
+                          "id": "111122223333:us-east-1:eipalloc-0a3tnata0000001",
+                          "width": 128,
+                        },
+                        {
+                          "height": 112,
+                          "id": "111122223333:us-east-1:nat-0a3t00000000000a",
+                          "width": 128,
+                        },
+                      ],
+                      "id": "subnet:111122223333:us-east-1:subnet-0a3tpub000000000a",
+                      "layoutOptions": {
+                        "elk.nodeSize.constraints": "[MINIMUM_SIZE]",
+                        "elk.nodeSize.minimum": "(370, 80)",
+                        "elk.padding": "[top=44,left=16,bottom=16,right=16]",
+                      },
+                    },
+                    {
+                      "height": 112,
+                      "id": "111122223333:us-east-1:arn:aws:rds:us-east-1:111122223333:db:shop-db",
+                      "width": 128,
+                    },
+                  ],
+                  "id": "az:111122223333:us-east-1:vpc-0a3t00000000000001:us-east-1a",
+                  "layoutOptions": {
+                    "elk.nodeSize.constraints": "[MINIMUM_SIZE]",
+                    "elk.nodeSize.minimum": "(227, 80)",
+                    "elk.padding": "[top=44,left=16,bottom=16,right=16]",
+                  },
+                },
+                {
+                  "height": 112,
+                  "id": "111122223333:us-east-1:arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/shop-alb/50dc6c495c0c9188",
+                  "width": 128,
+                },
+              ],
+              "id": "vpc:111122223333:us-east-1:vpc-0a3t00000000000001",
+              "layoutOptions": {
+                "elk.nodeSize.constraints": "[MINIMUM_SIZE]",
+                "elk.nodeSize.minimum": "(250, 80)",
+                "elk.padding": "[top=44,left=16,bottom=16,right=16]",
+              },
+            },
+          ],
+          "id": "region:111122223333:us-east-1",
+          "layoutOptions": {
+            "elk.nodeSize.constraints": "[MINIMUM_SIZE]",
+            "elk.nodeSize.minimum": "(220, 80)",
+            "elk.padding": "[top=44,left=16,bottom=16,right=16]",
+          },
+        },
+      ],
+      "id": "cloud",
+      "layoutOptions": {
+        "elk.nodeSize.constraints": "[MINIMUM_SIZE]",
+        "elk.nodeSize.minimum": "(220, 80)",
+        "elk.padding": "[top=44,left=16,bottom=16,right=16]",
+      },
+    },
+    {
+      "children": [],
+      "height": 80,
+      "id": "internet",
+      "layoutOptions": {
+        "elk.nodeSize.constraints": "[MINIMUM_SIZE]",
+        "elk.nodeSize.minimum": "(212, 80)",
+        "elk.padding": "[top=44,left=16,bottom=16,right=16]",
+      },
+      "width": 128,
+    },
+  ],
+  "edges": [
+    {
+      "id": "e0",
+      "sources": [
+        "111122223333:us-east-1:arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/shop-alb/50dc6c495c0c9188",
+      ],
+      "targets": [
+        "111122223333:us-east-1:i-0a3tweb00000000001",
+      ],
+    },
+    {
+      "id": "e1",
+      "sources": [
+        "111122223333:us-east-1:i-0a3tweb00000000001",
+      ],
+      "targets": [
+        "111122223333:us-east-1:arn:aws:rds:us-east-1:111122223333:db:shop-db",
+      ],
+    },
+    {
+      "id": "e2",
+      "sources": [
+        "111122223333:us-east-1:vol-0a3tweb0000000001",
+      ],
+      "targets": [
+        "111122223333:us-east-1:i-0a3tweb00000000001",
+      ],
+    },
+    {
+      "id": "e3",
+      "sources": [
+        "internet",
+      ],
+      "targets": [
+        "111122223333:us-east-1:arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/shop-alb/50dc6c495c0c9188",
+      ],
+    },
+    {
+      "id": "e4",
+      "sources": [
+        "subnet:111122223333:us-east-1:subnet-0a3tprv000000000a",
+      ],
+      "targets": [
+        "111122223333:us-east-1:nat-0a3t00000000000a",
+      ],
+    },
+  ],
+  "id": "root",
+  "layoutOptions": {
+    "elk.algorithm": "layered",
+    "elk.direction": "RIGHT",
+    "elk.edgeRouting": "ORTHOGONAL",
+    "elk.hierarchyHandling": "INCLUDE_CHILDREN",
+    "elk.layered.spacing.nodeNodeBetweenLayers": "48",
+    "elk.randomSeed": "1",
+    "elk.spacing.nodeNode": "24",
+  },
+}
+`;

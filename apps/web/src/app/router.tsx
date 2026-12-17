@@ -36,6 +36,8 @@ const Commitments = lazyRouteComponent(() => import('../pages/Commitments'), 'Co
 const Applications = lazyRouteComponent(() => import('../pages/Applications'), 'Applications')
 const GroupReview = lazyRouteComponent(() => import('../pages/applications/GroupReview'), 'GroupReview')
 const SplitData = lazyRouteComponent(() => import('../pages/applications/SplitData'), 'SplitData')
+// The diagram page is its own chunk; the ELK worker it starts is fetched only from there.
+const ApplicationDiagram = lazyRouteComponent(() => import('../pages/applications/ApplicationDiagram'), 'ApplicationDiagram')
 
 /** For routes whose component wraps a lazy page: load the page's chunk with the route. */
 const preload = (page: { preload?: () => Promise<void> | undefined }) => async () => {
@@ -250,6 +252,18 @@ const applicationSplitData = createRoute({
   path: '/applications/split-data',
   component: SplitData,
 })
+// Before /applications/$groupId (as split-data): "/diagram" is a page of its own.
+const applicationDiagram = createRoute({
+  getParentRoute: () => app,
+  path: '/applications/$groupId/diagram',
+  validateSearch: (search: Record<string, unknown>): { view?: 'table' } => (search.view === 'table' ? { view: 'table' } : {}),
+  loader: preload(ApplicationDiagram),
+  component: function ApplicationDiagramRoute() {
+    const { groupId } = applicationDiagram.useParams()
+    const { view } = applicationDiagram.useSearch()
+    return <ApplicationDiagram groupId={groupId} view={view ?? 'diagram'} />
+  },
+})
 const applicationGroup = createRoute({
   getParentRoute: () => app,
   path: '/applications/$groupId',
@@ -301,6 +315,7 @@ const routeTree = root.addChildren([
     commitments,
     applications,
     applicationSplitData,
+    applicationDiagram,
     applicationGroup,
     reports,
     settings,

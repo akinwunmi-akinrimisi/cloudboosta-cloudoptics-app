@@ -10,6 +10,7 @@ import type {
   GroupDetail,
   GroupEdit,
   ApplicationCosts,
+  Diagram,
   MapAccess,
   MapCosts,
   MapCoverage,
@@ -1466,6 +1467,8 @@ export interface Api {
   listMapCosts(tenantId: string): Promise<MapCosts[]>
   /** Viewer and up: one application's cost, resource by resource, with how each is counted. */
   getApplicationCosts(tenantId: string, groupId: string): Promise<ApplicationCosts>
+  /** Viewer and up: one application as a diagram: boxes, placed resources, links and costs (stage 4). */
+  getApplicationDiagram(tenantId: string, groupId: string): Promise<Diagram>
   /** Member and up: a custom split of a shared resource, or back to the rule. 409 when `version` is stale. */
   putSplit(tenantId: string, connectionId: string, nodeId: string, body: SplitInput): Promise<SplitSaved>
   /** Viewer and up: AWS split cost data per connection (admins also get the stack fields). */
