@@ -142,10 +142,11 @@ export function exportDrawio(i: ExportInput): string {
     const total = i.amounts?.box.get(b.boxId)
     if (total) {
       vertex(ids.total.get(b.boxId)!, ids.box.get(b.boxId)!, htmlEscape(total), DRAWIO_NEUTRAL.total, {
-        x: Math.max(0, rel.width - 128),
-        y: 4,
-        width: 120,
-        height: 20,
+        // On its own row under the box's name (as on screen), so it can't cover the name.
+        x: 8,
+        y: 26,
+        width: Math.max(0, rel.width - 16),
+        height: 16,
       })
     }
   }

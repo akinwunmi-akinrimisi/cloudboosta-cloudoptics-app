@@ -170,8 +170,8 @@ export const DRAWIO_NEUTRAL = {
   node: 'rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#4b5876;fontColor=#0b1f4b;fontSize=11;',
   /** A resource's cost, under it: a separate cell, so the customer can delete the costs. */
   badge: 'text;html=1;align=center;verticalAlign=middle;whiteSpace=wrap;fontStyle=1;fontSize=11;fontColor=#0b1f4b;',
-  /** A box's total, at its top right. */
-  total: 'text;html=1;align=right;verticalAlign=middle;whiteSpace=wrap;fontSize=12;fontColor=#0b1f4b;',
+  /** A box's total, right-aligned on its own row under the box's name. */
+  total: 'text;html=1;align=right;verticalAlign=middle;whiteSpace=wrap;fontSize=11;fontColor=#0b1f4b;',
   /** The first header line: the application's name. */
   title: 'text;html=1;align=left;verticalAlign=top;whiteSpace=wrap;fontSize=16;fontStyle=1;fontColor=#0b1f4b;',
   /** Header, key and attribution lines. */

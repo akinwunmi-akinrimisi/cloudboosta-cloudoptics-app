@@ -96,6 +96,25 @@ describe('DiagramSvg', () => {
     expect(az.getAttribute('aria-label')).toBe('us-east-1a, $106.14')
   })
 
+  it('a box total sits on its own row under the box name, so it can never cover it', async () => {
+    const fx = { currency: 'NGN', rate: 1612.37 }
+    const { container } = await draw(three, { amounts: diagramAmounts(three, fx, 'both'), fx, view: 'both' })
+    let seen = 0
+    for (const box of container.querySelectorAll('[data-box]')) {
+      const [name, total] = [...box.querySelectorAll(':scope > text')]
+      if (!total) continue
+      seen += 1
+      const rect = box.querySelector(':scope > rect')!
+      const y = (e: Element, a: string) => Number(e.getAttribute(a))
+      // A row of its own (12 px name, 11 px total), and still inside the box's top padding (44).
+      expect(y(total, 'y') - y(name!, 'y')).toBeGreaterThanOrEqual(16)
+      expect(y(total, 'y') - y(rect, 'y')).toBeLessThanOrEqual(41)
+      expect(total.getAttribute('text-anchor')).toBe('end')
+      expect(y(total, 'x')).toBe(y(rect, 'x') + y(rect, 'width') - 8)
+    }
+    expect(seen).toBeGreaterThan(3)
+  })
+
   it('group labels use ink not aws colours', async () => {
     const { container } = await draw()
     const aws = new Set(Object.values(AWS_GROUP).map((g) => g.stroke.toLowerCase()))

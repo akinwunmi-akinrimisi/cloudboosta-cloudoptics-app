@@ -179,7 +179,8 @@ export function DiagramSvg(props: DiagramSvgProps) {
           {b.label}
         </text>
         {total && (
-          <text x={r.x + r.width - 8} y={r.y + 21} fill={p.ink} style={{ fontVariantNumeric: 'tabular-nums' }} fontSize={12} textAnchor="end">
+          // On its own row under the name, so a long name or a Both-view total can't overlap.
+          <text x={r.x + r.width - 8} y={r.y + 40} fill={p.ink} style={{ fontVariantNumeric: 'tabular-nums' }} fontSize={11} textAnchor="end">
             {total}
           </text>
         )}

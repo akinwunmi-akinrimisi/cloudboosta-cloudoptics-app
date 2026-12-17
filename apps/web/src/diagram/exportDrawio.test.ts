@@ -185,6 +185,26 @@ describe('draw.io export', () => {
     expect(seen).toBeGreaterThan(0)
   })
 
+  it('a box total is on its own row under the box name, inside the box', async () => {
+    const { doc, i, ids } = await drawio()
+    let seen = 0
+    for (const b of i.diagram.boxes) {
+      const total = cells(doc).find((x) => x.getAttribute('id') === ids.total.get(b.boxId))
+      if (!total) continue
+      seen += 1
+      const g = geo(total)
+      const box = geo(cell(doc, ids.box.get(b.boxId)!))
+      expect(total.getAttribute('parent')).toBe(ids.box.get(b.boxId))
+      // Below the name row (draw.io draws a group's name in its top 24 px), above its contents (44).
+      expect(g.y).toBeGreaterThanOrEqual(24)
+      expect(g.y + g.height).toBeLessThanOrEqual(44)
+      expect(g.x).toBeGreaterThanOrEqual(0)
+      expect(g.x + g.width).toBeLessThanOrEqual(box.width)
+      expect(total.getAttribute('style')).toContain('align=right')
+    }
+    expect(seen).toBeGreaterThan(3)
+  })
+
   it('a shared resource is labelled "shared" before costing', async () => {
     const d: Diagram = {
       ...threeTier,
