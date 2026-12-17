@@ -1,6 +1,6 @@
 # 15 — Product Requirements Document v2
 
-Status: **approved by the founder, 15 Dec 2026.** Replaces the scope sections (§2) of [06_mvp_prd.md](06_mvp_prd.md); PRD v1 stories, functional and non-functional requirements stay in force unless changed here. Review copy: https://claude.ai/artifact/AmfzP2D6hvB29h1LhLHX9c
+Status: **approved by the founder, 15 Dec 2026; amended 17 Dec 2026 (deployment-model and architecture-change recommendations, in full, for the client pilot: ARC).** Replaces the scope sections (§2) of [06_mvp_prd.md](06_mvp_prd.md); PRD v1 stories, functional and non-functional requirements stay in force unless changed here. Review copy: https://claude.ai/artifact/AmfzP2D6hvB29h1LhLHX9c
 
 ## 1. What changed from PRD v1
 
@@ -11,6 +11,7 @@ Status: **approved by the founder, 15 Dec 2026.** Replaces the scope sections (�
 - After the beta: the application cost map (scoped architecture idea).
 - Pricing: free under about $2,500 a month of cloud spend, then flat tiers; never a percentage of spend.
 - Partner (reseller) console removed; individual customers only.
+- Deployment-model and architecture-change recommendations (for example servers to containers or serverless), each with a plan and analysis, in full for the client pilot (stage 3d, ARC, all of ADR-024; added 17 Dec 2026).
 
 ## 2. Goals
 
@@ -144,6 +145,20 @@ Safe and useful enough to put in front of 8 to 12 design partners.
 
 **Exit gate:** At least 8 active partners; 60% connected within 15 minutes; answers to the six questions recorded.
 
+#### 3d · Deployment-model and architecture-change recommendations — To do
+
+Added 17 Dec 2026. All of ADR-024 (stages S5b.1 to S5b.10), live for any client in the pilot. Built alongside 3b; it needs the pieces of the application cost map it builds on (5a, and the move catalogue and report parts of 5b).
+
+- How each application runs today, from hourly and per-minute CloudWatch metrics and the bill
+- Tune what you have first: scaling settings, schedules, warm pools, Spot, Graviton, EKS extended support, Aurora storage type (M13 to M23)
+- Other ways to run it: servers to containers (ECS on Fargate or Express Mode), servers to serverless (Lambda), Lambda to containers or Lambda Managed Instances, Fargate to ECS Managed Instances, ECS on EC2 to Fargate, App Runner to ECS Express Mode, static content to S3 and CloudFront, DynamoDB capacity mode (M24 to M36)
+- Each with a plan and analysis: saving range (P10 to P90), effort, payback, break-even traffic, Well-Architected effects, checks before moving, rollback and migration steps with dated sources
+- Daily drift check when traffic changes enough to change the advice
+- Scaling-setting reads on the opt-in map role (template 2.3.0); the CloudWatch charge is shown before the first run
+- The client can ask Cloudboosta to build it (implementation, a separate paid service)
+
+**Exit gate:** ADR-024 judges (a), (a2) and (d) as written: (d) passes in CI; (a2) passes on staging; (a) is reported as "not yet passed" until 20 applications are judged, and until then Cloudboosta's technical lead reviews each re-platform recommendation before the client sees it.
+
 ### Phase 4: Paid launch (To do)
 
 Startups pay, in naira or by card, and get value every week.
@@ -197,6 +212,7 @@ Cost per application, with proven moves scored on every Well-Architected pillar.
 #### 5b · Proven moves — To do
 
 - Fixed catalogue of architecture moves with savings, pillar scores, steps or code
+- Deployment-model recommendations (ADR-024) are delivered earlier, in stage 3d
 - "What we couldn't see" on every map
 
 **Exit gate:** No move marked safe is reported as having caused an outage in the beta of this stage.
@@ -324,6 +340,21 @@ Deeper value once customers trust us.
 - **AC7.** Every map lists "what we couldn't see" and how to let us see more.
 - **AC8.** Never applies a change.
 
+### ARC — Deployment-model and architecture-change recommendations (stage 3d)
+
+*As a CTO, I want Cloudoptics to tell me when an application would cost less run another way, such as on containers or serverless, or with better scaling settings, with a plan I can follow, so that my team can make the change or ask Cloudboosta to make it.*
+
+- **AC1.** Recommends only from a fixed, reviewed, versioned catalogue of deployment options and moves (ADR-024 §3, M13 to M36), with dated official sources and prices from AWS at run time.
+- **AC2.** Each recommendation shows the saving as a range (P10 to P90), effort in engineer-days, payback, the traffic at which it stops paying, the effect on each Well-Architected pillar, confidence, checks before moving, rollback and migration steps.
+- **AC3.** Tuning what the application already uses is shown before re-platforming, and re-platform moves are compared with the tuned setup.
+- **AC4.** Recommends a re-platform move only if Cloudoptics prices today's setup within 5% of the bill for that application. Otherwise it says it couldn't check.
+- **AC5.** Never recommends a move that breaks a hard limit (for example the Lambda run-time limit) at today's traffic or at the break-even point. Re-platform moves need the four answers; some also need the two new ones (can any copy be replaced at any moment; can users wait about a second after a quiet spell).
+- **AC6.** A daily drift check updates the advice when traffic changes, without flapping.
+- **AC7.** During the pilot, a re-platform recommendation shows only after Cloudboosta's technical lead approves it, labelled as reviewed, until ADR-024 judge (a) passes.
+- **AC8.** The client can ask Cloudboosta to build it; the request is recorded and staff are told. Cloudoptics itself never applies a change (MAP AC8).
+- **AC9.** Every number, choice and ranking comes from fixed calculations. Claude writes the explanation from those results only; a checker rejects any text whose figures don't match exactly, with a template as fallback. Resource names are hidden from the model by default (an admin can allow them). Anthropic is listed as a sub-processor before the first pilot report.
+- **AC10.** Shows the customer's CloudWatch charge before the first run, keeps reads under a monthly limit an admin can raise, and lists what it couldn't see.
+
 ### LOC — Data-location map (stage 6a)
 
 *As a founder of a payments company, I want to see where our data is stored by country, so that we know where we stand with local rules.*
@@ -341,7 +372,7 @@ Deeper value once customers trust us.
 | Growth | Middle band (to be set) | Everything in Starter plus early spike warning, WhatsApp, Jira |
 | Scale | Top band (to be set) | Everything plus single sign-on, priority support, annual naira price lock |
 
-Rules: spend bands use the 3-month average in USD; flat price per band, never a percentage of spend or savings; Paystack (NGN) or Stripe (USD, GBP); naira prices fixed 12 months on annual plans; going over a band never cuts features mid-month; design partners free during beta plus a launch discount. Prices are set in stage 4a.
+Rules: spend bands use the 3-month average in USD; flat price per band, never a percentage of spend or savings; Paystack (NGN) or Stripe (USD, GBP); naira prices fixed 12 months on annual plans; going over a band never cuts features mid-month; design partners free during beta plus a launch discount. Prices are set in stage 4a. Implementation by Cloudboosta (architect and DevOps engineer building a recommended change) is a separate service, priced per project, not a plan feature (17 Dec 2026).
 
 ## 8. Quality bars
 
@@ -358,7 +389,7 @@ Rules: spend bands use the 3-month average in USD; flat price per band, never a 
 
 ## 9. Out of scope for v2
 
-Partner or reseller console; any change to customer resources before the Phase 6 opt-in write role; AI-written whole architectures and carrying out migrations; requiring traffic logs or tracing; native mobile apps; currencies beyond USD, NGN and GBP in the switch; Kubernetes cost allocation beyond basic EKS visibility.
+Partner or reseller console; any change to customer resources before the Phase 6 opt-in write role; AI-written whole architectures; carrying out migrations in the product (Cloudboosta's separate implementation service is done by people, with access the client grants for that project); requiring traffic logs or tracing; native mobile apps; currencies beyond USD, NGN and GBP in the switch; Kubernetes cost allocation beyond basic EKS visibility.
 
 ## 10. Risks and open questions
 
@@ -369,6 +400,9 @@ Partner or reseller console; any change to customer resources before the Phase 6
 | CBN payment-data rule unverified | Read the circular itself before building LOC | Founder |
 | Microsoft publisher verification needed for Azure sign-in | Partner Program enrolment in progress | Founder |
 | Wrong architecture moves could hurt reliability | Fixed reviewed catalogue, four questions, never apply changes, "advisory only" in terms | Product, legal |
+| Architecture-change advice is checked against too few applications in the pilot to prove its accuracy (ADR-024 judge (a) needs 20) | Technical lead reviews each re-platform recommendation before the client sees it; price-today's-setup check per application | Product, technical lead |
+| All of ADR-024 in the pilot is a large build with owner steps on the critical path (template 2.3.0, real-account tests, staging round trip) | Detailed plan with a critical path and dates; owner steps scheduled first | Founder, engineering |
+| Implementation work could break a client's production | Separate scoped project with written rollback and dual run; terms for the implementation service | Founder, project manager |
 | Which spend bands and prices? | Answer from design-partner question 6 in stage 3c | Founder |
 | Should KES, GHS or ZAR join the switch? | Revisit after Nigeria launch | Founder |
 
@@ -376,6 +410,9 @@ Partner or reseller console; any change to customer resources before the Phase 6
 
 | Date | Decision |
 |---|---|
+| 17 Dec 2026 | Report text is written by Claude from the calculated results (ADR-023 Q7 = A); names hidden from the model by default; a checker rejects any mismatched figure. AI naming of groups stays off (F1). |
+| 17 Dec 2026 | Two options per recommendation: advisory (client builds) or implementation (Cloudboosta builds, priced per project). |
+| 17 Dec 2026 | Deployment-model and architecture-change recommendations are needed for the client pilot, in full (all ten stages of ADR-024): new stage 3d. |
 | 15 Dec 2026 | Currency is a per-viewer choice of USD, NGN or GBP; USD is the default. |
 | 15 Dec 2026 | Beta adds exchange-rate truth, credits countdown and guardrail check. |
 | 15 Dec 2026 | Application cost map after the beta, scoped as in the review. |
