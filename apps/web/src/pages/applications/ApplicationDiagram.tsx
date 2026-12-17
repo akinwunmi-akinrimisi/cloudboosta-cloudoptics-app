@@ -222,6 +222,10 @@ function Page({ d, groupId, view }: { d: Diagram; groupId: string; view: Diagram
             Total {amounts.total}, of which shared {amounts.shared}
           </p>
         )}
+        {amounts?.notDrawn && (
+          <p className="text-sm text-secondary">Other resources in this application (not drawn): {amounts.notDrawn}</p>
+        )}
+        {amounts?.rounding && <p className="text-sm text-secondary">Rounding: {amounts.rounding}</p>}
         {amounts && d.notTiedUsd !== null && (
           <p className="text-sm text-secondary">
             Data transfer not tied to a resource across this account: {money(d.notTiedUsd)} (not in this total)

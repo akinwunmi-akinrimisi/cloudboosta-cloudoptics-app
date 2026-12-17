@@ -46,10 +46,9 @@ describe('DiagramTable', () => {
     expect(within(alb).getAllByRole('cell')[4]!.textContent).toBe(
       'Shared with other applications. Spans 2 Availability Zones.',
     )
-    // The footer: what is not drawn, and the total, adding up.
+    // The footer: the total (the not-drawn part shows no money here, so it is left out).
     const foot = within(resources).getAllByRole('row').filter((r) => r.closest('tfoot'))
     expect(foot.map((r) => r.textContent)).toEqual([
-      'Other resources in this application (not drawn)$0.00',
       'Total for the last 29 complete days$121.22',
     ])
 
@@ -83,7 +82,6 @@ describe('DiagramTable', () => {
     table(d)
     const foot = screen.getAllByRole('row').filter((r) => r.closest('tfoot'))
     expect(foot.map((r) => r.textContent)).toEqual([
-      'Other resources in this application (not drawn)$0.00',
       'Rounding$0.01',
       'Total for the last 29 complete days$121.23',
     ])

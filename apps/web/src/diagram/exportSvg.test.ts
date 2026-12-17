@@ -82,6 +82,10 @@ describe('svg export', () => {
     // S35: when parts beyond the drawing carry money they are stated, so the parts add up.
     const withParts = await exportInputFor({ ...threeTier, notDrawnUsd: '1.000000', totalUsd: '122.220000' })
     expect(exportHeader(withParts)).toContain('Other resources in this application (not drawn): $1.00')
+    // The same rule as the page and the table: a part that shows no money is left out.
+    expect(lines.some((l) => l.includes('not drawn'))).toBe(false)
+    const tiny = await exportInputFor({ ...threeTier, notDrawnUsd: '0.000400', totalUsd: '121.220400' })
+    expect(exportHeader(tiny).some((l) => l.includes('not drawn'))).toBe(false)
   })
 
   it('exports use light colours from dark mode', async () => {

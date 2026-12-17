@@ -83,7 +83,9 @@ export function diagramAmounts(d: Diagram, fx: FxRate | null, view: CurrencyMode
     node: new Map(d.nodes.map((n) => [n.nodeId, counted(n) ? text((u) => u.node.get(n.nodeId)!) : null])),
     box: new Map([...boxUnits].map(([id, units]) => [id, text((u) => units[shown.indexOf(u)]!)])),
     shared: text((u) => sharedIds.reduce((s, id) => s + u.node.get(id)!, 0)),
-    notDrawn: d.notDrawnUsd === null ? null : text((u) => u.notDrawn!),
+    // One rule for the page, the table and the export header: a part is shown only when it
+    // shows money in a displayed currency's minor units.
+    notDrawn: shown.some((u) => (u.notDrawn ?? 0) !== 0) ? text((u) => u.notDrawn ?? 0) : null,
     rounding: shown.some((u) => u.rounding !== 0) ? text((u) => u.rounding) : null,
     total: text((u) => u.total),
   }

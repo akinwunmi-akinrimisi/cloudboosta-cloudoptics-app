@@ -85,6 +85,44 @@ describe('Application diagram', () => {
     expect(screen.getByText(/AWS Architecture Icons ©/)).toBeTruthy()
   })
 
+  it('diagram view shows every part, so the parts on screen add up to the total', async () => {
+    // S35: badges + not drawn + rounding = the total, in the diagram view itself.
+    await viewing({ totalUsd: '130.230000', notDrawnUsd: '9.000000', roundingUsd: '0.010000' })
+    const region = await screen.findByRole('region', { name: 'Diagram of shop-prod' })
+    await within(region).findAllByRole('button', { name: /^shop-/ })
+    expect(screen.getByText('Total $130.23, of which shared $33.93')).toBeTruthy()
+    expect(screen.getByText('Other resources in this application (not drawn): $9.00')).toBeTruthy()
+    expect(screen.getByText('Rounding: $0.01')).toBeTruthy()
+    const cents = (t: string) => Math.round(Number(t.replace(/[^0-9.]/g, '')) * 100)
+    // Each resource's visible badge: its amount, or "shared: X of Y" where X is its part.
+    const badges = [...region.querySelectorAll('[data-node]')].map(
+      (n) => /\$[\d,.]+/.exec(n.nextElementSibling?.textContent ?? '')![0],
+    )
+    expect(badges.length).toBe(capture.nodes.length)
+    expect(badges.reduce((n, t) => n + cents(t), 0) + 900 + 1).toBe(13023)
+  })
+
+  it('a rounding part that shows only in naira is shown, and the naira parts add up', async () => {
+    // 0.0004 USD is $0.00 but about 64 kobo: the rounding line appears because the naira shows it.
+    const fx = { basis: 'official', currency: 'NGN', estimated: false, rate: '1612.37' } as Diagram['fx']
+    await viewing({ fx, totalUsd: '121.220400', roundingUsd: '0.000400' })
+    const region = await screen.findByRole('region', { name: 'Diagram of shop-prod' })
+    await within(region).findAllByRole('button', { name: /^shop-/ })
+    const rounding = screen.getByText(/^Rounding: /).textContent!
+    expect(rounding).toMatch(/^Rounding: \$0\.00 · ₦0\.6[45]$/)
+    const kobo = (t: string) => Math.round(Number(/₦([\d,.]+)/.exec(t)![1]!.replaceAll(',', '')) * 100)
+    const total = screen.getByText(/^Total /).textContent!
+    const badges = [...region.querySelectorAll('[data-node]')].map((n) => kobo(n.nextElementSibling!.textContent!))
+    expect(badges.reduce((n, k) => n + k, 0) + kobo(rounding)).toBe(kobo(total))
+  })
+
+  it('a part that shows no money is left out everywhere', async () => {
+    await viewing()
+    await screen.findAllByRole('button', { name: /^shop-/ })
+    expect(screen.queryByText(/^Other resources in this application \(not drawn\)/)).toBeNull()
+    expect(screen.queryByText(/^Rounding/)).toBeNull()
+  })
+
   it('switches to the table and keeps the choice in the address', async () => {
     const { user, router } = await viewing()
     await screen.findByRole('region', { name: 'Diagram of shop-prod' })

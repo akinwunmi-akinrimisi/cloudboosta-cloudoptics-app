@@ -34,7 +34,7 @@ export function exportHeader(i: ExportInput): string[] {
   if (a) {
     lines.push(`Total ${a.total}, of which shared ${a.shared}`)
     // S35: the parts not on the drawing are stated, so the displayed parts add up to the total.
-    if (a.notDrawn !== null && d.notDrawnUsd !== null && Number(d.notDrawnUsd) !== 0) {
+    if (a.notDrawn !== null) {
       lines.push(`Other resources in this application (not drawn): ${a.notDrawn}`)
     }
     if (a.rounding) lines.push(`Rounding: ${a.rounding}`)

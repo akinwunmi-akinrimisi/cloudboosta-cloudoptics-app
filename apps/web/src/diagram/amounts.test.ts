@@ -120,7 +120,8 @@ describe('diagramAmounts', () => {
     expect(a.box.get('az:111122223333:us-east-1:vpc-0a3t00000000000001:us-east-1a')).toBe('$106.14')
     expect(a.box.get('vpc:111122223333:us-east-1:vpc-0a3t00000000000001')).toBe('$116.87')
     expect(a.shared).toBe('$33.93')
-    expect(a.notDrawn).toBe('$0.00')
+    // One rule everywhere: a part is shown only when it shows money in a displayed currency.
+    expect(a.notDrawn).toBeNull()
     expect(a.rounding).toBeNull()
     assertAddsUp(three, a)
   })
@@ -162,6 +163,22 @@ describe('diagramAmounts', () => {
     const a = diagramAmounts(d, NGN, 'both')!
     expect(a.notDrawn).toBe('$9.00 · ₦14,511.33')
     assertAddsUp(d, a)
+  })
+
+  it('not drawn and rounding show only when they show money in a displayed currency', () => {
+    // 0.0004 USD is $0.00 but ₦0.64 at ₦1,612.37/$: hidden in USD, shown in naira and both.
+    const d: Diagram = { ...three, totalUsd: '121.220800', notDrawnUsd: '0.000400', roundingUsd: '0.000400' }
+    const usd = diagramAmounts(d, null, 'usd')!
+    expect([usd.notDrawn, usd.rounding]).toEqual([null, null])
+    assertAddsUp(d, usd)
+    const local = diagramAmounts(d, NGN, 'local')!
+    // Each is shared out with the badges (largest remainder), so one may get the extra kobo.
+    expect(local.notDrawn).toMatch(/^₦0\.6[45]$/)
+    expect(local.rounding).toMatch(/^₦0\.6[45]$/)
+    assertAddsUp(d, local)
+    const both = diagramAmounts(d, NGN, 'both')!
+    expect(both.notDrawn).toMatch(/^\$0\.00 · ₦0\.6[45]$/)
+    assertAddsUp(d, both)
   })
 
   it('possible use shows the word and no money', () => {
