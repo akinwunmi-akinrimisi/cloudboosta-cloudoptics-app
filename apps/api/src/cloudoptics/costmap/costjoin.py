@@ -311,6 +311,22 @@ def _add(a: Extra | None, b: Extra) -> Extra:
     return (_plus(a[0], b[0]), _plus(a[1], b[1]), _plus(a[2], b[2]))
 
 
+def _extra_of(lines: Sequence[BillLine]) -> Extra:
+    """The lines' summed (list, SP, RI) cost: one pass per amount, outside the per-line loop
+    (review M8)."""
+    out: list[Decimal | None] = []
+    for amounts in (
+        [x.list_usd for x in lines],
+        [x.sp_usd for x in lines],
+        [x.ri_usd for x in lines],
+    ):
+        try:
+            out.append(sum(amounts, ZERO))  # type: ignore[type-var]
+        except TypeError:  # a None among them (``None in`` compares each Decimal: slow)
+            out.append(None)
+    return (out[0], out[1], out[2])
+
+
 def _share_out(
     extra: dict[Key, Extra], own: list[Key], targets: list[Key], weights: list[Decimal]
 ) -> None:
@@ -338,8 +354,12 @@ def join(
     landed: dict[Key, Decimal] = defaultdict(Decimal)
     missed: dict[tuple[str, str | None, str, str, str | None], Decimal] = defaultdict(Decimal)
     # The same keys' list, Savings Plan and RI covered cost (ADR-024 A1, X9).
-    landed_extra: dict[Key, Extra] = {}
-    missed_extra: dict[tuple[str, str | None, str, str, str | None], Extra] = {}
+    # The bill lines behind each key, summed once after the loop (review M8: per-line tuple
+    # arithmetic doubled the join's time at 200,000 lines).
+    landed_lines: dict[Key, list[BillLine]] = defaultdict(list)
+    missed_lines: dict[tuple[str, str | None, str, str, str | None], list[BillLine]] = defaultdict(
+        list
+    )
 
     # No sort needed for bill lines: Decimal sums at these magnitudes (numeric(18,6)) are exact
     # in any order, a match depends on the line alone, and every output below is sorted.
@@ -368,15 +388,15 @@ def join(
             rid = override or line.resource_id
             miss = (line.account_id, line.region, line.service_code, rid, label)
             missed[miss] += line.cost_usd
-            missed_extra[miss] = _add(
-                missed_extra.get(miss), (line.list_usd, line.sp_usd, line.ri_usd)
-            )
+            missed_lines[miss].append(line)
             continue
         if group == "data_transfer":
             counts["dt"] += 1
         at: Key = (node.node_id, group, "bill", line.resource_id, None, None)
         landed[at] += line.cost_usd
-        landed_extra[at] = _add(landed_extra.get(at), (line.list_usd, line.sp_usd, line.ri_usd))
+        landed_lines[at].append(line)
+    landed_extra: dict[Key, Extra] = {k: _extra_of(v) for k, v in landed_lines.items()}
+    missed_extra = {k: _extra_of(v) for k, v in missed_lines.items()}
 
     networking: dict[str, list[SplitLine]] = defaultdict(list)
     moves: dict[str, list[tuple[tuple[str, str, str, str, str | None, date | None], Decimal]]] = (
