@@ -164,8 +164,10 @@ def test_capacity_has_a_ceiling() -> None:
     (asg,) = resources("asg-alb.yaml", "AWS::AutoScaling::AutoScalingGroup").values()
     assert int(asg["Properties"]["MaxSize"]) <= 4
     (lt,) = resources("asg-alb.yaml", "AWS::EC2::LaunchTemplate").values()
-    # T4g launch in Unlimited mode by default (surplus credits are billed); standard caps it.
-    assert lt["Properties"]["LaunchTemplateData"]["CreditSpecification"]["CpuCredits"] == "standard"
+    # Review I2: unlimited, so new instances aren't throttled; the surplus it can bill is bounded
+    # by the CPU the load needs (README), and capacity by MaxSize.
+    credits = lt["Properties"]["LaunchTemplateData"]["CreditSpecification"]["CpuCredits"]
+    assert credits == "unlimited"
     instance_type = load("asg-alb.yaml")["Parameters"]["InstanceType"]
     assert set(instance_type["AllowedValues"]) <= {"t4g.small", "t4g.medium"}
     (target,) = resources(
@@ -390,3 +392,31 @@ def test_budget_counts_spend_before_credits_and_refunds() -> None:
     cost_types = budget["Properties"]["Budget"]["CostTypes"]
     assert cost_types["IncludeCredit"] is False
     assert cost_types["IncludeRefund"] is False
+
+
+# --- Review I2 ---------------------------------------------------------------------------------
+
+
+def test_a_runs_one_service_process_per_vcpu() -> None:
+    (lt,) = resources("asg-alb.yaml", "AWS::EC2::LaunchTemplate").values()
+    parts = lt["Properties"]["LaunchTemplateData"]["UserData"]["Fn::Base64"]["Fn::Join"][1]
+    script = "".join(parts)
+    assert 'echo "PROCS=$(nproc)" > /etc/rt-service.env' in script
+    assert "EnvironmentFile=/etc/rt-service.env" in script
+
+
+def test_a_has_detailed_monitoring() -> None:
+    (lt,) = resources("asg-alb.yaml", "AWS::EC2::LaunchTemplate").values()
+    assert lt["Properties"]["LaunchTemplateData"]["Monitoring"] == {"Enabled": True}
+
+
+def test_fargate_tasks_have_half_a_vcpu() -> None:
+    (task,) = resources("fargate-alb.yaml", "AWS::ECS::TaskDefinition").values()
+    assert task["Properties"]["Cpu"] == "512"
+    assert task["Properties"]["Memory"] == "1024"
+
+
+def test_readme_has_the_calibration_step_and_no_false_scaling_claim() -> None:
+    readme = (ROUNDTRIP / "README.md").read_text("utf-8")
+    assert "Calibrate WorkN" in readme
+    assert "spikes that exercise target tracking on A and C" not in readme

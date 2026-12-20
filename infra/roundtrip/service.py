@@ -6,6 +6,9 @@ Edit here, then run: python infra/roundtrip/embed.py
 
 import hashlib
 import json
+import os
+import socket
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -29,7 +32,10 @@ def respond(path, query):
         n = int(query.get("n", "20000"))
     except ValueError:
         return 400, json.dumps({"error": "n must be a whole number"})
-    return 200, json.dumps({"digest": work(n)})
+    began = time.thread_time()
+    digest = work(n)
+    cpu_ms = round((time.thread_time() - began) * 1000, 3)  # for the WorkN calibration
+    return 200, json.dumps({"digest": digest, "cpu_ms": cpu_ms})
 
 
 def lambda_handler(event, context):
@@ -60,10 +66,26 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+class Server(ThreadingHTTPServer):
+    def server_bind(self):
+        # Several processes share the port; the kernel spreads connections across them.
+        if hasattr(socket, "SO_REUSEPORT"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        super().server_bind()
+
+
 def make_server(port):
     # All interfaces: the ALB reaches the instance or task on its VPC address.
-    return ThreadingHTTPServer(("0.0.0.0", port), Handler)  # noqa: S104
+    return Server(("0.0.0.0", port), Handler)  # noqa: S104
+
+
+def process_count(env):
+    """One process per vCPU (PROCS): one Python process uses at most one vCPU (the GIL)."""
+    return max(1, int(env.get("PROCS", "1")))
 
 
 if __name__ == "__main__":
+    for _ in range(process_count(os.environ) - 1):
+        if os.fork() == 0:
+            break
     make_server(8080).serve_forever()

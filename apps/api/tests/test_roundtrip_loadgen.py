@@ -78,7 +78,7 @@ def test_alb_lambda_response_matches_the_documented_contract(service: types.Modu
     assert response["statusCode"] == 200
     assert response["isBase64Encoded"] is False
     assert response["headers"]["Content-Type"] == "application/json"
-    assert json.loads(response["body"]) == {"digest": service.work(500)}
+    assert json.loads(response["body"])["digest"] == service.work(500)
 
 
 def test_bad_requests_are_refused_not_crashed(service: types.ModuleType) -> None:
@@ -104,7 +104,7 @@ def test_http_server_gives_the_same_answer_as_lambda(
     conn.request("GET", "/work?n=500&id=1-0")
     response = conn.getresponse()
     assert response.status == 200
-    assert json.loads(response.read()) == {"digest": service.work(500)}
+    assert json.loads(response.read())["digest"] == service.work(500)
     conn.close()
 
 
@@ -308,3 +308,32 @@ def test_unsent_is_zero_when_on_time(loadgen: types.ModuleType) -> None:
     _, send = _fake_send()
     summary = loadgen.handle({"scheduled": "2027-01-05T12:00:00Z"}, ENV, send, sleep=lambda s: None)
     assert summary["targets"]["asg"]["unsent"] == 0
+
+
+# --- Review I2: sizing -------------------------------------------------------------------------
+
+
+def test_work_reports_its_cpu_time(service: types.ModuleType) -> None:
+    """The 4 Jan calibration reads this to set WorkN (about 40 ms of CPU per request on A)."""
+    status, body = service.respond("/work", {"n": "2000"})
+    assert status == 200
+    cpu_ms = json.loads(body)["cpu_ms"]
+    assert isinstance(cpu_ms, float)
+    assert cpu_ms >= 0.0
+
+
+@pytest.mark.skipif(not hasattr(__import__("socket"), "SO_REUSEPORT"), reason="Linux only")
+def test_several_processes_can_share_the_port(service: types.ModuleType) -> None:
+    """One process per vCPU on A (Python's GIL limits one process to one vCPU): each process
+    binds the same port with SO_REUSEPORT and the kernel spreads connections across them."""
+    first = service.make_server(0)
+    second = service.make_server(first.server_address[1])
+    assert second.server_address[1] == first.server_address[1]
+    first.server_close()
+    second.server_close()
+
+
+def test_process_count_comes_from_the_environment(service: types.ModuleType) -> None:
+    assert service.process_count({}) == 1
+    assert service.process_count({"PROCS": "2"}) == 2
+    assert service.process_count({"PROCS": "0"}) == 1

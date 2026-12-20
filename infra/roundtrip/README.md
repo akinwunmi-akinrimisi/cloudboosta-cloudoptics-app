@@ -14,9 +14,9 @@ when the prediction is within ±15% and the billed figure lies inside the predic
 | Stack | Template | What it is |
 |---|---|---|
 | `cloudoptics-rt-base` | `base.yaml` | VPC, all IAM roles, the CloudFormation service role, the $70 budget alarm and the teardown timer. Deployed first and deleted last, by hand. |
-| `cloudoptics-rt-asg` | `asg-alb.yaml` | **A.** 2–4 `t4g.small` instances (Amazon Linux 2023, arm64) behind an internal ALB, target tracking at 50% CPU |
+| `cloudoptics-rt-asg` | `asg-alb.yaml` | **A.** 2–4 `t4g.small` instances (Amazon Linux 2023, arm64, unlimited credits, detailed monitoring) behind an internal ALB, target tracking at 50% CPU. One service process per vCPU. |
 | `cloudoptics-rt-lambda` | `lambda-alb.yaml` | **B.** The same code as an arm64 Lambda function behind its own internal ALB |
-| `cloudoptics-rt-fargate` | `fargate-alb.yaml` | **C.** The same code on Fargate ARM64 (0.25 vCPU, 0.5 GB, 2–4 tasks) behind its own internal ALB. Optional, but it fits the budget (below). |
+| `cloudoptics-rt-fargate` | `fargate-alb.yaml` | **C.** The same code on Fargate ARM64 (0.5 vCPU, 1 GB, 2–4 tasks) behind its own internal ALB. Optional, but it fits the budget (below). |
 | `cloudoptics-rt-loadgen` | `loadgen/loadgen.yaml` | The load generator: a Lambda function in the VPC that EventBridge Scheduler calls once a minute |
 
 The service code is `service.py`. It answers `GET /work?n=` with `n` rounds of SHA-256, a fixed
@@ -37,9 +37,18 @@ The load is set by the loadgen stack parameters, and the defaults are the test.
   minute. Every deployment gets the same requests, at the same moments.
 - **Warm-up.** The rate ramps up linearly over the first `RampMin` = 30 minutes. Leave the warm-up
   out of the analysis.
-- **Work per request.** `WorkN` = 20,000 SHA-256 rounds.
+- **Work per request.** `WorkN` SHA-256 rounds, default 20,000. Before the run it is set so a
+  request costs about **40 ms of CPU on A** (step 4b, "Calibrate WorkN").
+- **What scales.** At 40 ms a request, the evening spike (about 30–35 requests a second) needs
+  about 1.4 vCPU. On A that is about 35% of the two instances' 4 vCPUs, under the 50% target, so
+  **A normally stays at 2 instances**; its profile is still a valid present to price. On C it is
+  140% of the two tasks' 1 vCPU, so **C scales out during spikes** (to at most 4 tasks, 2 vCPU).
+  B scales by itself. A runs one service process per vCPU, so its CPU can reach 100%; one
+  Python process alone would stop at 50% on a 2-vCPU instance.
 - **Requests per deployment.** With the defaults, from 2027-01-04T10:00Z for 7 days: **3,630,767
-  requests** (pinned by `tests/test_roundtrip_loadgen.py`).
+  requests** (pinned by `tests/test_roundtrip_loadgen.py`). The total depends on `RunStart`
+  (the daily curve is fixed to UTC), so a different start gives a slightly different total; the
+  JSON log lines record the actual count per minute.
 - **Ends.** No request is sent before `RunStart` or from `RunEnd` on. The schedule has the same
   start and end dates. It never retries, because a retry would send a minute twice.
 - **Logs.** Each minute writes one JSON line to `/aws/lambda/cloudoptics-rt-loadgen`: `planned`,
@@ -57,21 +66,34 @@ ECS, Lambda) and 19 Dec 2026 (EC2), read 20 Dec 2026, for 168 hours. The bill de
 | 3 ALBs, hours | $11.34 | $13.34 | |
 | 3 ALBs, LCUs (≈0.3 LCU each on average) | $1.21 | $1.27 | 0.5 LCU: $2.02 / $2.12 |
 | EC2, 2 × t4g.small | $5.64 | $6.32 | 4 instances all week: $11.29 / $12.63 |
+| EC2 surplus CPU credits (unlimited mode) | ≈$0 | ≈$0 | every request's CPU billed as surplus at 100 ms: $5.04 |
+| EC2 detailed monitoring (≈7 metrics × $0.30/month, prorated) | $0.97 | $0.97 | 4 instances: $1.93 |
 | EBS, 2 × 8 GB gp3 | ≈$0.30 | ≈$0.30 | ≈$0.60 |
-| Lambda B: 3.63M requests, 50 ms at 1 GB | $3.15 | $3.15 | 200 ms each: $10.41 |
-| Fargate C, 2 tasks | $3.32 | $3.82 | 4 tasks all week: $6.64 / $7.63 |
+| Lambda B: 3.63M requests, 70 ms at 1 GB | $4.11 | $4.11 | 200 ms each: $10.41 |
+| Fargate C, 2 tasks × (0.5 vCPU, 1 GB) | $6.64 | $7.63 | 4 tasks all week: $13.27 / $15.26 |
 | Fargate public IPv4, 2 × $0.005/h | $1.68 | $1.68 | 4 tasks: $3.36 |
-| Load generator, 62 s × 512 MB each minute | $2.08 | $2.08 | |
-| Alarms, logs, scheduler (free tier) | ≈$0.20 | ≈$0.20 | ≈$0.30 |
-| **Total** | **≈$29** | **≈$32** | **≈$48 / ≈$53** |
+| Load generator, 62 s × 512 MB each minute | $4.17 | $4.17 | |
+| Alarms, logs, scheduler, SNS (free tier) | ≈$0.20 | ≈$0.20 | ≈$0.30 |
+| **Total** | **≈$36** | **≈$40** | **≈$64 / ≈$69** |
 
-The ceiling column assumes each deployment sits at its capacity limit for the whole week. Even
-then the total stays under the approved $70. Five guards keep it bounded:
+The ceiling column assumes each deployment sits at its capacity limit for the whole week, every
+Lambda request takes 200 ms, and every request's CPU on A is billed as surplus credit. Even then
+the total stays under the approved $70, though in eu-west-2 only just; prefer us-east-1 if both
+are possible, and don't start the run if step 4b measures more than 50 ms per request on A.
+
+**Why surplus credits are bounded.** Unlimited mode bills surplus credits only when an instance's
+24-hour average CPU is above its baseline, and the surplus can't exceed the CPU the load actually
+uses. The whole week's load is 3.63M requests × 40 ms ≈ 40 vCPU-hours; at 100 ms it would be
+≈101 vCPU-hours. We bound it at $0.05 per vCPU-hour, the rate in the AWS guide's T3 example; the
+T4g rate is on the EC2 On-Demand pricing page (check it on 4 Jan). At 40 ms the instances stay
+well under the baseline on average, so we expect no surplus charge.
+
+Five guards keep it bounded:
 
 1. **Capacity ceilings.** At most 4 instances and at most 4 Fargate tasks. The instances use
-   **standard** CPU credits: T4g starts in Unlimited mode by default, where surplus credits are
-   billed. The ALBs are **internal**, so they use no public IPv4 addresses, and there is no NAT
-   gateway.
+   **unlimited** CPU credits, so a new instance isn't throttled; the surplus they can bill is
+   bounded by the load's CPU (above). The ALBs are **internal**, so they use no public IPv4
+   addresses, and there is no NAT gateway.
 2. **Time ceiling for the load.** The schedule stops at `RunEnd` (11 Jan 08:00 UTC), and the
    function sends nothing outside the run window.
 3. **Teardown timer.** At `TeardownAt` (11 Jan 09:00 UTC), four one-time EventBridge Scheduler
@@ -142,10 +164,31 @@ host() { aws cloudformation describe-stacks --stack-name "$1" --query "Stacks[0]
 ASG=$(host cloudoptics-rt-asg); LAMBDA=$(host cloudoptics-rt-lambda); FARGATE=$(host cloudoptics-rt-fargate)
 ```
 
-**5. Start the load.** Set `RunStart` to a whole minute at least 10 minutes ahead. Write it down.
+**4b. Calibrate WorkN** (about 30 minutes; the load is tiny). The run's `WorkN` should make a
+request cost about 40 ms of CPU on A. Measure it with a short calibration run of the load
+generator, then read the timings.
 
 ```bash
-aws cloudformation deploy --stack-name cloudoptics-rt-loadgen --template-file infra/roundtrip/loadgen/loadgen.yaml --role-arn "$ROLE" --tags cloudoptics:roundtrip=t25 --parameter-overrides AsgHost=$ASG LambdaHost=$LAMBDA FargateHost=$FARGATE RunStart=2027-01-04T12:00:00Z
+CAL=$(date -u -d '+10 min' +%Y-%m-%dT%H:%M:00Z); CAL_END=$(date -u -d '+35 min' +%Y-%m-%dT%H:%M:00Z)
+aws cloudformation deploy --stack-name cloudoptics-rt-loadgen --template-file infra/roundtrip/loadgen/loadgen.yaml --role-arn "$ROLE" --tags cloudoptics:roundtrip=t25 cloudoptics:deployment=loadgen --parameter-overrides AsgHost=$ASG LambdaHost=$LAMBDA FargateHost=$FARGATE Seed=calibration RampMin=5 RunStart=$CAL RunEnd=$CAL_END
+aws lambda invoke --function-name cloudoptics-rt-target --cli-binary-format raw-in-base64-out --payload '{"path":"/work","queryStringParameters":{"n":"20000"}}' /dev/stdout
+```
+
+- The `aws lambda invoke` body shows `cpu_ms`, B's CPU time for one request.
+- After the calibration window ends, run `aws logs tail /aws/lambda/cloudoptics-rt-loadgen --since 40m`.
+  Take `p50_ms` for `asg` from the minutes after the ramp. At this low load it is A's CPU time
+  per request plus a millisecond or two.
+- If A's `p50_ms` is between 30 and 50, keep `WorkN=20000`. Otherwise set
+  `WorkN = round(20000 × 40 / p50_ms)` and note it. If A is above 50 ms even after that, stop and
+  ask: the ceiling in the estimate assumes no more.
+
+**5. Start the load.** Set `RunStart` to a whole minute at least 10 minutes ahead and `WORKN` to
+the value from step 4b. Write both down. Every parameter is passed again, so nothing is left from
+the calibration run.
+
+```bash
+WORKN=20000
+aws cloudformation deploy --stack-name cloudoptics-rt-loadgen --template-file infra/roundtrip/loadgen/loadgen.yaml --role-arn "$ROLE" --tags cloudoptics:roundtrip=t25 cloudoptics:deployment=loadgen --parameter-overrides AsgHost=$ASG LambdaHost=$LAMBDA FargateHost=$FARGATE Seed=t25-2027-01 RampMin=30 WorkN=$WORKN RunStart=2027-01-04T12:00:00Z RunEnd=2027-01-11T08:00:00Z
 ```
 
 **6. Check the first 40 minutes, and record the run.**
@@ -210,7 +253,7 @@ resource for a short while; check again later before deleting anything by hand).
 |---|---|
 | [Well-Architected COST04-BP04](https://docs.aws.amazon.com/wellarchitected/latest/cost-optimization-pillar/cost_decomissioning_resources_decomm_automated.html): "Use automation to reduce or remove the associated costs of the decommissioning process." | The teardown timer (guard 3) |
 | [Well-Architected COST03-BP02](https://docs.aws.amazon.com/wellarchitected/latest/cost-optimization-pillar/cost_monitor_usage_org_information.html): a tagging schema for cost allocation | `cloudoptics:roundtrip=t25` on every taggable resource, plus stack tags (a test checks this against cfn-lint's resource schemas) |
-| [Well-Architected REL07-BP04](https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_adapt_to_changes_load_tested_adapt.html): "Adopt a load testing methodology to measure if scaling activity meets workload requirements." | A seeded, recorded load with spikes that exercise target tracking on A and C |
+| [Well-Architected REL07-BP04](https://docs.aws.amazon.com/wellarchitected/latest/reliability-pillar/rel_adapt_to_changes_load_tested_adapt.html): "Adopt a load testing methodology to measure if scaling activity meets workload requirements." | A seeded, recorded load. Its spikes scale C out (target tracking at 50%); A, at about 35% CPU in a spike, normally stays at its minimum, which the README states rather than hides |
 | [Performance Testing on AWS, test types](https://docs.aws.amazon.com/solutions/latest/performance-testing/understanding-test-types.html) and [realistic scenarios](https://docs.aws.amazon.com/solutions/latest/performance-testing/designing-realistic-test-scenarios.html): "Include a ramp-up period and exclude warm-up data from analysis." | A 30-minute ramp, then 7 days of steady daily shape (well past the 15-minute minimum). Parameters are recorded in step 6. |
 | [CloudFormation best practices](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/best-practices.html): "To separate permissions between a user and the CloudFormation service, use a service role." | `cloudoptics-rt-cfn`. It can't create or change IAM: every role is in the base stack, deployed by the owner. |
 | Least privilege | The load generator has only `AWSLambdaVPCAccessExecutionRole`. Its schedule role can only invoke that one function, and the teardown role can only delete the four run stacks. **Deviation:** the service role uses service-wide actions (`elasticloadbalancing:*`, `autoscaling:*`, `ecs:*` and others) on `*`, marked `trivy:ignore:AVD-AWS-0057`. It is short-lived, in staging only, and only CloudFormation can assume it. An exact list would risk failing on 4 Jan for one missing action. |
