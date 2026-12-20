@@ -65,10 +65,10 @@ export function placeTotals(d: Diagram, box: ReadonlyMap<string, string>): Place
       place: b.kind === 'aws_cloud' ? boxTitle(d, b) : boxChain(d, b.boxId).map((x) => boxTitle(d, x)).join(' › '),
       type: boxTypeLabel(b),
       total: box.get(b.boxId)!,
-      first: b.kind === 'aws_cloud' ? 0 : 1,
     }))
-  rows.sort((a, b) => a.first - b.first || (a.place < b.place ? -1 : a.place > b.place ? 1 : 0))
-  return rows.map(({ first: _, ...r }) => r)
+  // The AWS Cloud first, then by place.
+  const first = (r: PlaceTotal) => (d.boxes.find((b) => b.boxId === r.boxId)!.kind === 'aws_cloud' ? 0 : 1)
+  return rows.sort((a, b) => first(a) - first(b) || (a.place < b.place ? -1 : a.place > b.place ? 1 : 0))
 }
 
 /** Resources in reading order: by place, then name. Arrow keys follow it too. */
