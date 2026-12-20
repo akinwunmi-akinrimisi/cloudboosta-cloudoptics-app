@@ -382,3 +382,11 @@ def test_loadgen_has_enough_cpu_to_time_requests() -> None:
 @pytest.mark.parametrize("source", ["service.py", "loadgen/handler.py"])
 def test_inline_code_fits_the_zipfile_limit(source: str) -> None:
     assert len((ROUNDTRIP / source).read_text("utf-8")) <= 4096
+
+
+def test_budget_counts_spend_before_credits_and_refunds() -> None:
+    """Review I1: credits (on by default) would hide the run's spend from the alarm."""
+    (budget,) = resources("base.yaml", "AWS::Budgets::Budget").values()
+    cost_types = budget["Properties"]["Budget"]["CostTypes"]
+    assert cost_types["IncludeCredit"] is False
+    assert cost_types["IncludeRefund"] is False

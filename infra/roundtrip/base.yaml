@@ -431,6 +431,8 @@ Resources:
   # Budget alarm: the whole staging account's monthly cost, so other staging spend makes it fire
   # earlier, never later. No tag filter: a tag filter needs the cost allocation tag activated a
   # day ahead and would read zero if that step were missed. Budgets without actions are free.
+  # Credits and refunds are left out (both count by default), so a credit can't hide spend.
+  # The ACTUAL alerts are the real guard: a forecast needs some spend history to be meaningful.
   Budget:
     Type: AWS::Budgets::Budget
     Properties:
@@ -438,6 +440,9 @@ Resources:
         BudgetName: cloudoptics-rt-t25
         BudgetType: COST
         TimeUnit: MONTHLY
+        CostTypes:
+          IncludeCredit: false
+          IncludeRefund: false
         BudgetLimit:
           Amount: !Ref BudgetLimitUsd
           Unit: USD

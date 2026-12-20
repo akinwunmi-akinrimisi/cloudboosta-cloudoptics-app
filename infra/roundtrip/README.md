@@ -82,7 +82,10 @@ then the total stays under the approved $70. Five guards keep it bounded:
 4. **Budget alarm.** The budget `cloudoptics-rt-t25` covers the whole staging account's monthly
    cost, with a $70 limit. It emails `AlertEmail` at 50% and 80% of actual spend and at 100% of
    forecast spend. It counts the account's other spend too, so it fires earlier, never later.
-   Budgets data refreshes up to three times a day, so this is the backstop, not the brake.
+   Credits and refunds are left out of the budget (AWS counts both by default), so a credit
+   can't hide the run's spend. The 50% and 80% **actual** alerts are the real ones: a forecast
+   needs some spend history before it means much. Budgets data refreshes up to three times a
+   day, so this is the backstop, not the brake.
 5. **The base stack costs nothing** after the teardown: VPC, internet gateway, roles, schedules
    and budget are free. Delete it anyway (step 7).
 
@@ -196,6 +199,7 @@ resource for a short while; check again later before deleting anything by hand).
 | Amazon Linux 2023 image and Python | [AL2023 on EC2](https://docs.aws.amazon.com/linux/al2023/ug/ec2.html), [Python in AL2023](https://docs.aws.amazon.com/linux/al2023/ug/python.html) | Parameter `/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64`. "AL2023 makes Python 3 available as `/usr/bin/python3`" (3.9; `service.py` stays 3.9-compatible) |
 | Cost allocation tag activation | [Activating tags](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/activating-tags.html) | "it can take up to 24 hours for the tag keys to appear on your cost allocation tags page for activation." |
 | Budgets are free without actions | [Budgets pricing](https://aws.amazon.com/aws-cost-management/aws-budgets/pricing/) | "You can monitor and receive notifications on your budgets free of charge." |
+| Budget counts credits unless told not to | [Budget CostTypes](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-budgets-budget-costtypes.html) | "Specifies whether a budget includes credits. The default value is `true`." (refunds: the same) |
 | Budgets refresh | [Managing costs with Budgets](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html) | "AWS Budgets information is updated up to three times a day." |
 | Public IPv4 price | [VPC pricing](https://aws.amazon.com/vpc/pricing/) | "Hourly charge for In-use Public IPv4 Address $0.005" |
 | Rates in the estimate | AWS Price List files (`AWSELB`, `AmazonECS`, `AWSLambda` published 10 Dec 2026; EC2 on-demand feed 19 Dec 2026) | ALB $0.0225/$0.02646 per hour and $0.008/$0.0084 per LCU-hour; t4g.small $0.0168/$0.0188; Fargate ARM $0.03238/$0.03725 per vCPU-hour and $0.00356/$0.00409 per GB-hour; Lambda arm64 $0.0000133334 per GB-s and $0.20 per 1M requests (us-east-1/eu-west-2) |
