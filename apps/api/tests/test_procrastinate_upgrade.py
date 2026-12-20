@@ -24,12 +24,7 @@ from psycopg import sql
 # Migrations up to this version are in the schema 0002 applied when staging was created.
 BASELINE = (3, 10, 0)
 # Migrations shipped after BASELINE that are applied by a revision (by file name), or waiting.
-WAITING_POST = {
-    # Post migrations run only once no 3.10 code is left (procrastinate's upgrade procedure):
-    # they follow in the revision after 0060 has been deployed.
-    "03.12.00_50_post_add_lock_mode.sql",
-    "03.12.00_51_post_drop_id_lock_index.sql",
-}
+WAITING_POST: set[str] = set()
 
 
 def _version_of(name: str) -> tuple[int, int, int]:
@@ -113,7 +108,7 @@ def _shape(conn: psycopg.Connection) -> dict[str, object]:
     }
 
 
-def test_down_to_0059_gives_the_310_schema_and_up_again_applies_the_pre_migrations(
+def test_down_to_0059_gives_the_310_schema_and_up_again_takes_the_staging_path(
     migrated: tuple[Config, psycopg.Connection],
 ) -> None:
     cfg, conn = migrated
@@ -130,8 +125,8 @@ def test_down_to_0059_gives_the_310_schema_and_up_again_applies_the_pre_migratio
         "fetch_skips_null_lock": False,
     }
 
-    # The staging path: a 3.10 schema, then 0060.
-    command.upgrade(cfg, "head")
+    # The staging path: a 3.10 schema, then 0060 (deployed), then 0061.
+    command.upgrade(cfg, "0060")
     assert _shape(conn) == {
         "lock_mode": 1,
         # The 3.10 functions stay until the post migrations, so old workers keep running.
@@ -149,6 +144,27 @@ def test_down_to_0059_gives_the_310_schema_and_up_again_applies_the_pre_migratio
         "invalid_indexes": 0,
         "fetch_skips_null_lock": True,
     }
+
+    command.upgrade(cfg, "head")
+    at_312 = {
+        "lock_mode": 1,
+        "functions": ["procrastinate_defer_jobs_v2", "procrastinate_defer_periodic_job_v3"],
+        "indexes": ["procrastinate_jobs_todo_doing_lock_idx_v1"],
+        "invalid_indexes": 0,
+        "fetch_skips_null_lock": True,
+    }
+    assert _shape(conn) == at_312
+
+    # 0061 down puts back what 3.10 code needs; up again gives the same 3.12 schema.
+    command.downgrade(cfg, "0060")
+    assert _shape(conn)["functions"] == [
+        "procrastinate_defer_jobs_v1",
+        "procrastinate_defer_jobs_v2",
+        "procrastinate_defer_periodic_job_v2",
+        "procrastinate_defer_periodic_job_v3",
+    ]
+    command.upgrade(cfg, "head")
+    assert _shape(conn) == at_312
 
 
 def test_the_app_role_can_run_the_new_functions(
