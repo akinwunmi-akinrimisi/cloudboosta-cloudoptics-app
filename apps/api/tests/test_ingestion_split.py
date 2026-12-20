@@ -16,6 +16,8 @@ from __future__ import annotations
 import hashlib
 import uuid
 from collections.abc import Callable
+from dataclasses import astuple, dataclass
+from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
@@ -35,6 +37,23 @@ from cur_fixture import BillingPeriod, generate
 
 Sql = Callable[..., list[tuple[Any, ...]]]
 SEPT = BillingPeriod(2026, 9)
+
+
+@dataclass(frozen=True)
+class ResourceDailyCost:
+    """``aggregate.ResourceDailyCost`` as it was at 882939b (its repr is in ``MAIN_DIGEST``)."""
+
+    usage_date: date
+    account_id: str
+    service_code: str
+    region_id: str | None
+    usage_type: str
+    resource_id: str
+    tag_set_hash: bytes | None
+    effective_cost: Decimal
+    usage_quantity: Decimal
+
+
 # finish() and resource_rows() of generate(SEPT) on main at 882939b, before split support:
 # a mapping change for exports without split columns would change this digest.
 MAIN_DIGEST = "c3143b3311f65b9ef3c674f2a51032d75c9ec0b5b041f72ea29e745b33d61182"
@@ -150,7 +169,10 @@ def test_export_without_split_columns_is_unchanged() -> None:
     for column in ("x_SplitParentResourceId", "x_SplitCost", "x_SplitUnusedCost"):
         assert focus[column].null_count == focus.num_rows
     agg = aggregate(table)
-    digest = hashlib.sha256(repr((agg.finish(), agg.resource_rows())).encode()).hexdigest()
+    # Migration 0060 added list and commitment cost to the resource rows (ADR-024 A1, X9): the
+    # digest covers the fields that existed at 882939b, in their repr of then.
+    then = [ResourceDailyCost(*astuple(r)[:9]) for r in agg.resource_rows()]
+    digest = hashlib.sha256(repr((agg.finish(), then)).encode()).hexdigest()
     assert digest == MAIN_DIGEST
     assert MAPPING_VERSION == "cur2-focus-1"
     # The totals are still the invoice: unblended cost of every row.

@@ -60,11 +60,18 @@ class Bill:
 
     def lines(self, start: date | None = None, through: date | None = None) -> list[BillLine]:
         sums: dict[tuple[Any, ...], Decimal] = defaultdict(Decimal)
+        # As SQL sum(): a list cost is None only when no row has one (ADR-024 A1, X9).
+        lists: dict[tuple[Any, ...], Decimal | None] = {}
+        commitments: dict[tuple[Any, ...], Decimal] = defaultdict(Decimal)
         for r in self.agg.resource_rows():
             if (start and r.usage_date < start) or (through and r.usage_date > through):
                 continue
             key = (r.account_id, r.region_id, r.service_code, r.usage_type, r.resource_id)
-            sums[(*key, r.tag_set_hash)] += r.effective_cost
+            full = (*key, r.tag_set_hash)
+            sums[full] += r.effective_cost
+            if r.list_cost is not None:
+                lists[full] = (lists.get(full) or Decimal(0)) + r.list_cost
+            commitments[full] += r.commitment_effective
         return [
             BillLine(
                 account_id=k[0],
@@ -74,6 +81,8 @@ class Bill:
                 resource_id=k[4],
                 cost_usd=v,
                 tags=dict(self.agg.tag_sets.get(k[5], {})) if k[5] else {},
+                list_usd=lists.get(k),
+                commitment_usd=commitments[k],
             )
             for k, v in sorted(sums.items(), key=lambda kv: repr(kv[0]))
         ]

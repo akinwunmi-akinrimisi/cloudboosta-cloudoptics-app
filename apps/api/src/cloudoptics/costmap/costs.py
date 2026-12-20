@@ -17,6 +17,10 @@ complete days of bills) it:
    $0.01, and stores the answer either way (S25): a total that does not add up is shown, never
    hidden.
 
+Node and ``costed_not_discovered`` rows also carry the bill lines' list cost and
+commitment-covered cost (ADR-024 A1, X9; null when the bill rows have none). The other parts
+are not bill lines and carry neither.
+
 USD is stored, as ``Decimal`` from the database on (S26). Reads the database only: no AWS call
 here (the ALB request counts are read by ``alb_metrics``, through a job).
 """
@@ -44,7 +48,7 @@ from cloudoptics.platform.db import get_sessionmaker, scope
 
 #: Bumped whenever the join, the usage groups (``u1``) or the split rules (``a1``) change: the
 #: hourly sweep then re-costs every visible snapshot.
-COST_VERSION = "c1"
+COST_VERSION = "c2"  # c2: list and commitment cost on map_cost (ADR-024 A1, X9)
 PERIOD_DAYS = 30
 CostResult = Literal["costed", "no_bills", "no_map", "gone"]
 USD = Decimal("0.000001")
@@ -67,7 +71,8 @@ USAGE_TYPES = text(
 # resource billed under many usage types is read once per group (S30).
 BILL_LINES = text(
     "SELECT r.provider_account_id AS account_id, r.region_id, r.service_code, g.grp, "
-    "r.resource_id, r.tag_set_hash, sum(r.effective_cost_usd) AS cost "
+    "r.resource_id, r.tag_set_hash, sum(r.effective_cost_usd) AS cost, "
+    "sum(r.list_cost_usd) AS list, sum(r.commitment_effective_usd) AS commitment "
     "FROM cost_resource_daily r JOIN unnest(CAST(:types AS text[]), CAST(:groups AS text[])) "
     "AS g(usage_type, grp) ON g.usage_type = r.usage_type WHERE r.connection_id = :c "
     "AND r.provider = 'aws' AND r.usage_date BETWEEN :start AND :through "
@@ -113,11 +118,13 @@ RESOURCE_BY_ACCOUNT = text(
 DELETE_COSTS = text("DELETE FROM map_cost WHERE snapshot_id = :s")
 INSERT_COSTS = text(
     "INSERT INTO map_cost (tenant_id, snapshot_id, bucket, node_id, resource_id, account_id, "
-    "region, service_code, detail, usage_type_group, source, first_split_day, cost_usd) "
+    "region, service_code, detail, usage_type_group, source, first_split_day, cost_usd, "
+    "list_cost_usd, commitment_effective_usd) "
     "SELECT :t, :s, * FROM unnest(CAST(:bucket AS text[]), CAST(:node AS text[]), "
     "CAST(:resource AS text[]), CAST(:account AS text[]), CAST(:region AS text[]), "
     "CAST(:service AS text[]), CAST(:detail AS text[]), CAST(:group AS text[]), "
-    "CAST(:source AS text[]), CAST(:first AS date[]), CAST(:cost AS numeric[]))"
+    "CAST(:source AS text[]), CAST(:first AS date[]), CAST(:cost AS numeric[]), "
+    "CAST(:list AS numeric[]), CAST(:commitment AS numeric[]))"
 )
 COST_COLUMNS = (
     "bucket",
@@ -131,6 +138,8 @@ COST_COLUMNS = (
     "source",
     "first",
     "cost",
+    "list",
+    "commitment",
 )
 MARK_COSTED = text(
     "UPDATE map_snapshot SET cost_version = :v, costed_at = now(), "
@@ -250,8 +259,10 @@ async def _bill_lines(
             cost,
             tags.get(bytes(h), none) if h else none,
             group,
+            list_usd,
+            commitment,
         )
-        for account, region, service, group, rid, h, cost in rows
+        for account, region, service, group, rid, h, cost, list_usd, commitment in rows
     ]
 
 
@@ -305,6 +316,8 @@ def _cost_rows(
             "detail": None,
             "source": "bill",
             "first": None,
+            "list": None,
+            "commitment": None,
         }
         base.update(values)
         return base
@@ -324,6 +337,8 @@ def _cost_rows(
                 source=c.source,
                 first=c.first_split_day,
                 cost=c.cost_usd,
+                list=c.list_usd,
+                commitment=c.commitment_usd,
             )
         )
     for u in joined.unmatched:
@@ -337,6 +352,8 @@ def _cost_rows(
                 detail=SERVICE_UNKNOWN if u.label else None,
                 group="other",
                 cost=u.cost_usd,
+                list=u.list_usd,
+                commitment=u.commitment_usd,
             )
         )
     # Data transfer the bill gives no resource id for, per (account, Region).
