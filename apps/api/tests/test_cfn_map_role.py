@@ -141,7 +141,10 @@ def test_map_policy_matches_everywhere() -> None:
     assert map_statements("resource-role.yaml") == access
     if SITE_COPY.exists():  # `pnpm --filter @cloudoptics/site build` writes the copies
         for name in BOTH:
-            assert (SITE_COPY / name).read_bytes() == (TEMPLATES / name).read_bytes()
+            # The site serves what customers can get: the published copy (review I3 of #164).
+            served = TEMPLATES / "published" / name
+            source = served if served.exists() else TEMPLATES / name
+            assert (SITE_COPY / name).read_bytes() == source.read_bytes()
 
 
 def test_allow_list_equals_permissions_module() -> None:

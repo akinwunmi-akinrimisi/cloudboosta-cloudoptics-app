@@ -60,7 +60,13 @@ def test_template_version_220_everywhere() -> None:
     assert aws.ACCESS_TEMPLATE_VERSION == "2.3.0"
     assert aws.SPLIT_TEMPLATE_VERSION == "2.2.0"
     if SITE.exists():  # generated for the site build and git-ignored
-        assert SITE.read_bytes() == (TEMPLATES / "cloudoptics-access.yaml").read_bytes()
+        # The site serves the published copy (review I3 of #164), 2.2.0 until owner action O1.
+        published = TEMPLATES / "published" / "cloudoptics-access.yaml"
+        assert SITE.read_bytes() == published.read_bytes()
+        assert (
+            load("published/cloudoptics-access.yaml")["Metadata"]["cloudoptics"]["templateVersion"]
+            == "2.2.0"
+        )
 
 
 def test_split_parameter_default_false() -> None:
