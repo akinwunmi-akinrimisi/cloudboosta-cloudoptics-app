@@ -1,0 +1,130 @@
+# Every fact name the option, veto and move catalogues may read (ADR-024 §2.4, §3.1; plan Task 9).
+#
+# A name is `<namespace>.<short>`; entries under `context` are bare (`k`, `variant`). The ADR's
+# bare names (latency_max_s) are written with their namespace (profile.latency_max_s).
+# type: number | bool | str. source: where the value comes from at run time. values: the only
+# strings a predicate may compare a str fact with (checked by tests/test_options_catalogue.py).
+#
+# Deliberately absent: profile.units_h. Observed capacity is used only to fit the calibration
+# (§2.5, S43), so no predicate or cost term can read it.
+facts:
+  profile:  # §2.4 derived features, from stored CloudWatch series (tiers H, F, D)
+    req_month: {type: number, source: "§2.4 Σ r over the last 30 complete days (H)"}
+    rate_p50_m: {type: number, source: "§2.4 per-minute rate p50 (F)"}
+    rate_p95_m: {type: number, source: "§2.4 per-minute rate p95 (F)"}
+    rate_p99_m: {type: number, source: "§2.4 per-minute rate p99 (F)"}
+    rate_max_m: {type: number, source: "§2.4 per-minute rate max (F)"}
+    rate_mean_h: {type: number, source: "§2.4 hourly mean (H, 28 d)"}
+    rate_p99_h: {type: number, source: "§2.4 hourly p99 (H, 28 d)"}
+    peak_to_mean_h: {type: number, source: "§2.4 rate_p99_h / rate_mean_h; None at zero traffic"}
+    peak_to_mean_m: {type: number, source: "§2.4 max minute rate / mean minute rate (F)"}
+    latency_avg_s: {type: number, source: "§2.4 TargetResponseTime, IntegrationLatency or Duration"}
+    latency_p95_s: {type: number, source: "§2.4 hourly percentiles combined by maximum"}
+    latency_p99_s: {type: number, source: "§2.4 hourly percentiles combined by maximum"}
+    latency_max_s: {type: number, source: "§2.4 hourly maximum (H, 28 d)"}
+    diurnal_amplitude: {type: number, source: "§2.4 from diurnal[24]"}
+    weekend_ratio: {type: number, source: "§2.4 from weekly[168]"}
+    shape_stable: {type: bool, source: "§5 M14: each of the last 4 weeks correlates ≥ 0.8 with their mean"}
+    zero_hour_share: {type: number, source: "§2.4 share of hours with r = 0"}
+    quiet_hour_share: {type: number, source: "§2.4 share of hours with r < 5% of mean"}
+    burst_cv_m: {type: number, source: "§2.4 coefficient of variation of the minute rate (F)"}
+    ramp_5m_p99: {type: number, source: "§2.4 p99 of 5-minute relative increase (F)"}
+    concurrency_mean: {type: number, source: "§2.4 Little's law per hour; Lambda ConcurrentExecutions"}
+    concurrency_p99: {type: number, source: "§2.4 Little's law per hour; Lambda ConcurrentExecutions"}
+    busy_share: {type: number, source: "§2.4 concurrency_mean / concurrency_p99; None at zero traffic"}
+    cpu_avg: {type: number, source: "§2.4 fleet CPU (H, 28 d)"}
+    cpu_p95: {type: number, source: "§2.4 fleet CPU (H, 28 d)"}
+    headroom_p95: {type: number, source: "§2.4 fleet CPU (H, 28 d)"}
+    floor_util: {type: number, source: "§2.4 simulated units at the 5th-percentile hour / configured minimum"}
+    queue_age_max_s: {type: number, source: "§2.4 SQS"}
+    queue_depth_p95: {type: number, source: "§2.4 SQS"}
+    bytes_per_req_avg: {type: number, source: "§2.4 ProcessedBytes / RequestCount"}
+    conn_lifetime_est_s: {type: number, source: "§2.4 concurrent / new connections per second (T16, DC14)"}
+    trend_month_pct: {type: number, source: "§2.4 slope of weekly totals over 12 weeks"}
+    history_days: {type: number, source: "§2.4 data present"}
+    coverage_share: {type: number, source: "§2.4 data present"}
+    pc_low_util_hour_share: {type: number, source: "§5 M21: share of hours with ProvisionedConcurrencyUtilization Maximum ≤ 0.5"}
+    ddb_steady_hour_share: {type: number, source: "§6.1 M35: share_of_hours(rate_p99_minute ≤ 2 × hourly_mean) on consumed units"}
+    ddb_throttled_hour_share: {type: number, source: "§6.1 M36: share_of_hours(throttled > 0)"}
+  calib:  # §2.5 calibration (OLS of vCPU-seconds on requests, 28 days of tier H)
+    a: {type: number, source: "§2.5 intercept"}
+    b: {type: number, source: "§2.5 vCPU-seconds per request"}
+    r2: {type: number, source: "§2.5 R²"}
+    se_b: {type: number, source: "§2.5 standard error of b"}
+  node:  # §2.4 static facts joined from the snapshot
+    vcpu: {type: number, source: "snapshot instance type"}
+    memory_gib: {type: number, source: "snapshot instance type"}
+    platform: {type: str, values: [linux, windows], source: "snapshot / bill usage type"}
+    arch: {type: str, values: [x86_64, arm64], source: "snapshot / bill usage type"}
+    gpu_family: {type: str, source: "instance family; empty string when the type has no GPU"}
+    nonroot_volumes: {type: number, source: "snapshot volumes other than the root volume"}
+    single_instance: {type: bool, source: "snapshot"}
+    in_asg: {type: bool, source: "snapshot"}
+    ami_owner: {type: str, values: [amazon, self, other], source: "ec2:DescribeImages"}
+    idle_timeout_s: {type: number, source: "ALB attribute"}
+    lb_scheme: {type: str, values: [internet-facing, internal], source: "snapshot load balancer"}
+    nlb_present: {type: bool, source: "snapshot"}
+    has_load_balancer: {type: bool, source: "snapshot"}
+    http_front_door: {type: bool, source: "snapshot: an ALB, API Gateway or function URL in front"}
+    apigw_websocket_on_bill: {type: bool, source: "bill usage type"}
+    region: {type: str, source: "snapshot"}
+    eks_version: {type: str, source: "eks:DescribeCluster"}
+    rds_proxy_attached: {type: bool, source: "snapshot"}
+    global_cluster: {type: bool, source: "rds:DescribeDBClusters"}
+    logical_replication: {type: bool, source: "couldn't check in S5b (parameter groups are not read)"}
+    provisioned_instance: {type: bool, source: "rds:DescribeDBClusters (a provisioned instance in the cluster)"}
+  workload:  # §2.1 workload unit, from the graph and the profile
+    kind: {type: str, values: [asg, ec2, ecs_service, lambda, apprunner_svc, eks_nodegroup, rds, aurora, dynamodb, static], source: "Task 4 workloads"}
+    unit_vcpu: {type: number, source: "instance type or task size"}
+    unit_memory_gib: {type: number, source: "instance type or task size"}
+    units_mean: {type: number, source: "simulated mean units"}
+    service_vcpu_mean: {type: number, source: "ECS service mean vCPU"}
+    cluster_cpu_p95: {type: number, source: "ECS cluster CPU p95"}
+    task_size_known: {type: bool, source: "Container Insights CpuReserved/MemoryReserved or Compute Optimizer (T21)"}
+    provisioned_util_mean: {type: number, source: "DynamoDB consumed / provisioned"}
+    mem_per_request_mb: {type: number, source: "§2.6 derived Lambda memory"}
+    invocation: {type: str, values: [sync, async, esm], source: "front door / event source mappings"}
+    provisioned_concurrency: {type: bool, source: "bill provisioned GB-s"}
+    singleton_task: {type: bool, source: "ECS desiredCount = 1"}
+    thread_safe_known: {type: bool, source: "never readable in S5b (runtime code is not read)"}
+    thread_safe: {type: bool, source: "never readable in S5b"}
+    db_connections_min_positive: {type: bool, source: "DatabaseConnections Minimum > 0 every hour"}
+    ddb_switched_recently: {type: bool, source: "DynamoDB table BillingModeSummary (DC19)"}
+  scaling:  # map_scaling_config (Task 2, map role, template 2.3.0)
+    has_target_tracking: {type: bool, source: "DescribePolicies"}
+    has_step_or_simple: {type: bool, source: "DescribePolicies"}
+    warmup_configured: {type: bool, source: "DescribeAutoScalingGroups DefaultInstanceWarmup"}
+    has_predictive: {type: bool, source: "DescribePolicies"}
+    has_schedule: {type: bool, source: "DescribeScheduledActions"}
+    has_warm_pool: {type: bool, source: "DescribeWarmPool"}
+    has_mixed_instances: {type: bool, source: "DescribeAutoScalingGroups MixedInstancesPolicy"}
+    has_scalable_target: {type: bool, source: "application-autoscaling DescribeScalableTargets"}
+    desired_fixed: {type: bool, source: "ECS service without a scalable target"}
+    min_capacity: {type: number, source: "MinSize / MinCapacity"}
+    instances: {type: number, source: "DescribeAutoScalingGroups"}
+    boot_time_s: {type: number, source: "§5 M16: DescribeScalingActivities, else DefaultInstanceWarmup, else unknown"}
+    min_above_m18_floor: {type: bool, source: "§5 M16, M20 (simulator)"}
+    ondemand_base: {type: number, source: "MixedInstancesPolicy OnDemandBaseCapacity"}
+    two_az_floor: {type: number, source: "two instances across two AZs (design parameter)"}
+  bill:  # bill usage types and costs (ADR-023 §5, Task 3)
+    bill_cost: {type: number, source: "the workload's cost on the bill, 30 days"}
+    s3_internet_egress_cost: {type: number, source: "bill usage type"}
+    amplify_data_served_cost: {type: number, source: "bill usage type"}
+    amplify_ssr_usage: {type: number, source: "bill usage type"}
+    cloudfront_in_app: {type: bool, source: "bill / graph"}
+    lambda_compute_cost_share: {type: number, source: "GB-s cost / function cost"}
+    io_share: {type: number, source: "Aurora I/O cost / Aurora spend, 30 days (DC30)"}
+    extended_support_hours: {type: number, source: "EKS extended-support usage type (T19)"}
+    provisioned_gb_s: {type: number, source: "Lambda provisioned concurrency GB-s"}
+  answers:  # ADR-023 §4 questions and ADR-024 §6.4
+    live: {type: str, values: [live, pre_launch, internal, not_used], source: "map_group_answer.live"}
+    downtime: {type: str, values: [minutes, hours, day, longer], source: "map_group_answer.downtime"}
+    sensitivity: {type: str, values: [public, internal, personal, payment_or_health], source: "map_group_answer.sensitivity"}
+    busiest: {type: str, values: [business_hours, evenings, around_the_clock, unknown], source: "map_group_answer.busiest"}
+    replaceable: {type: str, values: ["yes", "no", dont_know], source: "Q-A5 (A3, Task 22)"}
+    first_request_delay: {type: str, values: ["yes", "no", dont_know], source: "Q-A6 (A3, Task 22)"}
+  price:  # the rate card for this option in this Region (Task 11)
+    region_priced: {type: bool, source: "every price_ref of the option resolves in the Region (§3.2)"}
+  context:  # set per evaluation by the simulator
+    k: {type: number, source: "traffic multiple on the break-even grid (§4.5)"}
+    variant: {type: str, values: [x86_64, arm64, on_demand, spot, provisioned_concurrency, streaming, standard, io_optimized], source: "the option variant being evaluated"}

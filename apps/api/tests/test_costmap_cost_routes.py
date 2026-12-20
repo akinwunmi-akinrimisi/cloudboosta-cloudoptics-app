@@ -856,6 +856,10 @@ PURE = (
     "couldnt_see.py",
     "diagram_routes.py",
 )
+# S40: whole packages that are pure. They also import no sqlalchemy (they never touch the
+# database) and no anthropic (report/narrative.py is the one model caller, Task 26).
+PURE_DIRS = ("options", "moves")
+PURE_DIR_FORBIDDEN = ("boto3", "botocore", "sqlalchemy", "anthropic")
 
 
 def test_no_llm_or_write_calls_in_costmap() -> None:
@@ -874,6 +878,8 @@ def test_no_llm_or_write_calls_in_costmap() -> None:
             assert not name.startswith(LLM_MODULES), (path.name, name)
             if path.name in PURE:
                 assert not name.startswith(("boto3", "botocore")), (path.name, name)
+            if path.parent.name in PURE_DIRS:
+                assert not name.startswith(PURE_DIR_FORBIDDEN), (path, name)
         strings = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)]
         attrs = [n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)]
         for word in WRITE_CALLS:
