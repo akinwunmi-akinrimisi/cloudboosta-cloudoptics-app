@@ -12,6 +12,7 @@ import { CouldntSeePanel } from '../../diagram/CouldntSeePanel'
 import { CostPanel } from './CostPanel'
 import { useCostMoney, useMapCosts } from './CostSummary'
 import { FourQuestions } from './FourQuestions'
+import { HowItRuns } from './HowItRuns'
 import { applicationsKey, useApplications } from './GroupList'
 import { STATUS_LABEL, groupProblem, kindLabel, nodeName, plural, sourceLine, where } from './words'
 
@@ -47,13 +48,13 @@ export function GroupReview({ groupId }: { groupId: string }) {
       {detail.isLoading && <p className="text-sm text-secondary">Loading…</p>}
       {detail.error && <Alert tone="error">{groupProblem(detail.error)}</Alert>}
       {detail.data && (
-        <Review key={detail.data.id} tenantId={tenantId} group={detail.data} canWrite={canWrite} />
+        <Review key={detail.data.id} tenantId={tenantId} group={detail.data} canWrite={canWrite} role={role} />
       )}
     </div>
   )
 }
 
-function Review({ tenantId, group: g, canWrite }: { tenantId: string; group: GroupDetail; canWrite: boolean }) {
+function Review({ tenantId, group: g, canWrite, role }: { tenantId: string; group: GroupDetail; canWrite: boolean; role: string | undefined }) {
   const costs = useMapCosts(tenantId)
   const { money } = useCostMoney(costs.data?.find((c) => c.connectionId === g.connectionId)?.fx ?? null)
   const api = useApi()
@@ -443,6 +444,10 @@ function Review({ tenantId, group: g, canWrite }: { tenantId: string; group: Gro
       </Card>
 
       {g.status !== 'rejected' && <CostPanel tenantId={tenantId} group={g} canWrite={canWrite} />}
+
+      {g.status === 'confirmed' && !g.shared && (
+        <HowItRuns tenantId={tenantId} groupId={g.id} connectionId={g.connectionId} isAdmin={role === 'admin'} />
+      )}
 
       {g.status === 'confirmed' && !g.shared && (
         <Card>

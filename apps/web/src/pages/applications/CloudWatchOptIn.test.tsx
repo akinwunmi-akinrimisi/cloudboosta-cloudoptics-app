@@ -1,0 +1,131 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import fixture from '../../api/__fixtures__/deploy.cloudwatch.json' // replace with the PR 3 capture
+import { DemoApi } from '../../api/demo'
+import type { CloudWatchOptIn as OptIn } from '../../api/deploy'
+import { ApiError } from '../../api/types'
+import { ApiProvider } from '../../app/context'
+import { CloudWatchOptIn } from './CloudWatchOptIn'
+
+const CAPTURE = fixture as OptIn
+
+function mount(over: Partial<OptIn> = {}, isAdmin = true, unavailable = false) {
+  const api = new DemoApi(0)
+  const get = vi.spyOn(api, 'getCloudWatch')
+  if (unavailable) get.mockRejectedValue(new ApiError(404, 'Not available for this workspace.'))
+  else get.mockResolvedValue({ ...CAPTURE, ...over })
+  const accept = vi.spyOn(api, 'acceptCloudWatch').mockResolvedValue({ ...CAPTURE, ...over, accepted: true, acceptedAt: '2026-12-20T09:00:00Z' })
+  const raise = vi.spyOn(api, 'raiseCloudWatchLimit').mockResolvedValue({ ...CAPTURE, ...over, accepted: true, capMetrics: 5000 })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <ApiProvider api={api}>
+      <QueryClientProvider client={client}>
+        <button type="button">Before</button>
+        <CloudWatchOptIn tenantId="t1" connectionId="c1" isAdmin={isAdmin} />
+      </QueryClientProvider>
+    </ApiProvider>,
+  )
+  return { accept, raise, user: userEvent.setup() }
+}
+
+afterEach(cleanup)
+
+describe('CloudWatch opt-in', () => {
+  it('opt-in shows the exact figures and the price date', async () => {
+    const { user } = mount()
+    await user.click(await screen.findByRole('button', { name: 'Turn on traffic reading' }))
+    const dialog = screen.getByRole('dialog', { name: 'Let Cloudoptics read your traffic' })
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    expect(within(dialog).getByText('$0.028')).toBeTruthy()
+    expect(within(dialog).getByText('$0.0108')).toBeTruthy()
+    expect(within(dialog).getByText('11 Dec 2026')).toBeTruthy()
+    expect(within(dialog).getByText('3,240 reads')).toBeTruthy()
+    expect(within(dialog).getByText(/raise the limit here at any time/)).toBeTruthy()
+    // WCAG 2.5.3: the checkbox's name is its visible label.
+    expect(within(dialog).getByRole('checkbox', { name: 'I understand this adds about $0.0108 a month to our AWS bill' })).toBeTruthy()
+  })
+
+  it('accept needs the box ticked, then records and returns focus', async () => {
+    const { user, accept } = mount()
+    const entry = await screen.findByRole('button', { name: 'Turn on traffic reading' })
+    await user.click(entry)
+    const button = screen.getByRole('button', { name: 'Accept and turn on' }) as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+    expect(screen.getByText('Tick the box to turn this on')).toBeTruthy()
+    await user.click(screen.getByRole('checkbox'))
+    expect(button.disabled).toBe(false)
+    await user.click(button)
+    expect(accept).toHaveBeenCalledWith('t1', 'c1')
+    await screen.findByText(/Traffic reading is on/)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('accept disabled for non-admins with the reason', async () => {
+    const { user, accept } = mount({}, false)
+    await user.click(await screen.findByRole('button', { name: 'Turn on traffic reading' }))
+    expect((screen.getByRole('button', { name: 'Accept and turn on' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText('Only an admin can turn this on')).toBeTruthy()
+    // The figures are still there to read.
+    expect(screen.getByText('$0.0108')).toBeTruthy()
+    expect(accept).not.toHaveBeenCalled()
+  })
+
+  it("accept disabled when the price couldn't be read", async () => {
+    const { user } = mount({ couldntPrice: 'The AWS price list could not be read for this Region.', monthUsd: null, firstBuildUsd: null })
+    await user.click(await screen.findByRole('button', { name: 'Turn on traffic reading' }))
+    expect((screen.getByRole('button', { name: 'Accept and turn on' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText('The AWS price list could not be read for this Region.')).toBeTruthy()
+    expect(screen.queryByRole('checkbox')).toBeNull()
+  })
+
+  it('traps focus, closes on Escape and gives focus back', async () => {
+    const { user } = mount()
+    const entry = await screen.findByRole('button', { name: 'Turn on traffic reading' })
+    await user.click(entry)
+    const dialog = screen.getByRole('dialog')
+    expect(document.activeElement).toBe(dialog)
+    const inside = () => within(dialog).getAllByRole('button').concat(within(dialog).getAllByRole('checkbox'))
+    expect(inside().length).toBeGreaterThan(2)
+    // Tab around: focus never leaves the dialog.
+    for (let i = 0; i < 8; i++) {
+      await user.tab()
+      expect(dialog.contains(document.activeElement)).toBe(true)
+    }
+    await user.tab({ shift: true })
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    // The page behind is out of reach.
+    expect(screen.getByRole('button', { name: 'Before', hidden: true }).closest('[inert]')).not.toBeNull()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(entry)
+    expect(screen.getByRole('button', { name: 'Before' }).closest('[inert]')).toBeNull()
+  })
+
+  it('once on, an admin can raise the limit and never lower it', async () => {
+    const { user, raise } = mount({ accepted: true, acceptedAt: '2026-12-12T09:00:00Z' })
+    await user.click(await screen.findByRole('button', { name: 'Traffic reading is on' }))
+    const box = screen.getByLabelText('New monthly limit') as HTMLInputElement
+    const go = screen.getByRole('button', { name: 'Raise the limit' }) as HTMLButtonElement
+    await user.clear(box)
+    await user.type(box, '3000')
+    expect(go.disabled).toBe(true)
+    await user.clear(box)
+    await user.type(box, '5000')
+    expect(go.disabled).toBe(false)
+    await user.click(go)
+    expect(raise).toHaveBeenCalledWith('t1', 'c1', 5000)
+    await user.clear(box)
+    await user.type(box, '99999')
+    expect(go.disabled).toBe(true)
+    expect(screen.getByText(/ten times the planned monthly reads/)).toBeTruthy()
+  })
+
+  it('shows nothing when the workspace does not have deployment advice', async () => {
+    const { container } = (mount({}, true, true), { container: document.body })
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: /traffic reading/ })).toBeNull())
+    expect(container.textContent).not.toMatch(/traffic reading/i)
+  })
+})

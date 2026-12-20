@@ -313,7 +313,7 @@ export const OPT_IN = {
   checkbox: (monthUsd: string) => `I understand this adds about ${monthUsd} a month to our AWS bill`,
   accept: 'Accept and turn on',
   cancel: 'Cancel',
-  close: 'Close',
+  close: 'Done',
   adminOnly: 'Only an admin can turn this on',
   needCheckbox: 'Tick the box to turn this on',
   accepted: (when: string) => `On since ${when}.`,
