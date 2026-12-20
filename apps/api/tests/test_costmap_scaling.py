@@ -814,6 +814,42 @@ async def test_job_writes_allow_listed_rows(  # type: ignore[no-untyped-def]
     assert world.calls == []
 
 
+@pytest.mark.parametrize("rebuilt", [True, False])
+async def test_snapshot_rebuilt_while_reading_is_superseded(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    world: World,
+    monkeypatch,
+    rebuilt: bool,
+) -> None:
+    """Review M3 of #164: the nodes are read, AWS is called outside any transaction, then the
+    rows are written. A rebuild in between replaces the Auto Scaling group nodes; the job then
+    writes nothing (no error, no partial rows) and says ``superseded``. ``rebuilt=False``: the
+    node goes without a rebuild mark, and the foreign-key violation is handled the same way."""
+    tenant, connection, acct = await mapped(client, login, owner_sql)
+    snapshot = await snapshot_with_nodes(owner_sql, tenant, connection, acct)
+    full_world(world)
+    monkeypatch.setattr(get_settings(), "costmap_deploy", True)
+    monkeypatch.setattr(get_settings(), "costmap_deploy_workspaces", str(tenant))
+    module = scaling()
+    real = module.read_connection
+
+    async def rebuild_meanwhile(*args: Any, **kwargs: Any) -> Any:
+        out = await real(*args, **kwargs)
+        owner_sql("DELETE FROM map_node WHERE snapshot_id = %s AND kind = 'asg'", str(snapshot))
+        if rebuilt:
+            owner_sql(
+                "UPDATE map_snapshot SET built_at = now() + interval '1 second' WHERE id = %s",
+                str(snapshot),
+            )
+        return out
+
+    monkeypatch.setattr(module, "read_connection", rebuild_meanwhile)
+    assert await module.scale_snapshot(tenant, connection, snapshot) == "superseded"
+    assert stored(owner_sql, snapshot) == []
+
+
 async def test_scaling_update_offered_to_deploy_workspaces_with_the_map_on(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch
 ) -> None:

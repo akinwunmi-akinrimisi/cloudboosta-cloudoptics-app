@@ -61,6 +61,7 @@ from typing import Any, Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
 from cloudoptics.connectors import aws
@@ -751,7 +752,8 @@ async def read_connection(
 
 
 SNAPSHOT = text(
-    "SELECT connection_id, status, graph_version FROM map_snapshot WHERE id = :s FOR UPDATE"
+    "SELECT connection_id, status, graph_version, built_at FROM map_snapshot WHERE id = :s "
+    "FOR UPDATE"
 )
 SCALING_NODES = text(
     "SELECT node_id, kind, native_id, account_id, region, arn FROM map_node "
@@ -764,7 +766,8 @@ INSERT_ROW = text(
     ":reason, :at)"
 )
 GOOD = ("succeeded", "partial")
-ScaleResult = Literal["skipped", "gone", "succeeded", "partial"]
+ScaleResult = Literal["skipped", "gone", "superseded", "succeeded", "partial"]
+FOREIGN_KEY_VIOLATION = "23503"  # PostgreSQL SQLSTATE
 
 
 async def scale_snapshot(
@@ -775,7 +778,8 @@ async def scale_snapshot(
     A no-op (``skipped``) unless S5b is on for the workspace (``deploy_enabled``) and the
     connection is a usable AWS connection with the map on. ``partial``: some reads were denied
     or failed (a read skipped with a ``reason`` does not count). The snapshot's rows are
-    replaced in one transaction.
+    replaced in one transaction. ``superseded``: the snapshot was rebuilt while AWS was read,
+    so nothing is written (the rebuild starts its own read).
     """
     if not get_settings().deploy_enabled(tenant_id):
         return "skipped"
@@ -789,6 +793,7 @@ async def scale_snapshot(
             return "gone"
         if rows[0].status not in GOOD or rows[0].graph_version is None:
             return "skipped"
+        built_at = rows[0].built_at
         found = await session.execute(
             SCALING_NODES, {"s": snapshot_id, "kinds": sorted(SCALING_KINDS)}
         )
@@ -810,28 +815,41 @@ async def scale_snapshot(
     # stage (DC27): until then every function's lambda_scaling row is not_called, lmi_unknown.
     out = await read_connection(tenant_id, external_id, nodes, template_version=version)
     at = datetime.now(UTC)
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=tenant_id)
-        if not (await session.execute(SNAPSHOT.bindparams(s=snapshot_id))).first():
-            return "gone"  # retention removed it while we read
-        await session.execute(DELETE_ROWS, {"s": snapshot_id})
-        if out:
-            await session.execute(
-                INSERT_ROW,
-                [
-                    {
-                        "t": tenant_id,
-                        "s": snapshot_id,
-                        "node_id": r.node_id,
-                        "source": r.source,
-                        "config": json.dumps(r.config, sort_keys=True),
-                        "coverage": r.coverage,
-                        "reason": r.reason,
-                        "at": at,
-                    }
-                    for r in out
-                ],
-            )
+    try:
+        async with get_sessionmaker()() as session, session.begin():
+            await scope(session, tenant_id=tenant_id)
+            # The same row lock as the build: a rebuild either finished before this (built_at
+            # moved on, its own scaling job reads the new nodes) or waits for this write.
+            now_row = (await session.execute(SNAPSHOT.bindparams(s=snapshot_id))).first()
+            if not now_row:
+                return "gone"  # retention removed it while we read
+            if now_row.built_at != built_at:
+                return "superseded"
+            await session.execute(DELETE_ROWS, {"s": snapshot_id})
+            if out:
+                await session.execute(
+                    INSERT_ROW,
+                    [
+                        {
+                            "t": tenant_id,
+                            "s": snapshot_id,
+                            "node_id": r.node_id,
+                            "source": r.source,
+                            "config": json.dumps(r.config, sort_keys=True),
+                            "coverage": r.coverage,
+                            "reason": r.reason,
+                            "at": at,
+                        }
+                        for r in out
+                    ],
+                )
+    except IntegrityError as exc:
+        # A node read went away without a rebuild mark: the whole write is rolled back (no
+        # partial rows) and the next build's job reads the snapshot again.
+        if getattr(exc.orig, "sqlstate", None) != FOREIGN_KEY_VIOLATION:
+            raise
+        log.info("costmap scaling snapshot %s: superseded (node gone)", snapshot_id)
+        return "superseded"
     verdicts = {r.coverage for r in out}
     # A read not made on purpose (a reason given, e.g. lmi_unknown) is not a failure.
     failed = {r.coverage for r in out if r.reason is None} & {"denied", "not_called"}
