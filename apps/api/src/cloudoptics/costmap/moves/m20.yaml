@@ -1,0 +1,75 @@
+# Move M20 (ADR-024 §5). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+id: M20
+title: 'ECS service: right floor and target tracking'
+kind: tune
+detect: workload.kind == 'ecs_service' and (scaling.desired_fixed or scaling.min_above_m18_floor) and
+  profile.peak_to_mean_h >= 1.5
+requires:
+- template:2.2.0
+- answers.live
+- answers.downtime
+conflicts_with: []
+target_options: []
+saving: Simulated as M13 and M18 together.
+pillars:
+- pillar: operational_excellence
+  score: 1
+  reason: Task count managed by Application Auto Scaling.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 1
+  reason: Tasks follow load; scale-in pauses during deployments.
+- pillar: performance_efficiency
+  score: 1
+  reason: Capacity tracks the target metric.
+- pillar: cost_optimisation
+  score: 1
+  reason: Fewer idle tasks.
+- pillar: sustainability
+  score: 1
+  reason: Less idle capacity.
+wa_bp:
+- COST06-BP03
+- PERF02-BP04
+sources:
+- key: ecs_tt
+  url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html
+  retrieved: 2026-12-20
+  quote: Target tracking is the easiest mode to use.
+- key: ecs_min0
+  url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html
+  retrieved: 2026-12-20
+  quote: If you want your task count to scale to zero when there's no work to be done, set a minimum capacity
+    of 0.
+- key: ecs_deploy
+  url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html
+  retrieved: 2026-12-20
+  quote: Application Auto Scaling turns off scale-in processes while Amazon ECS deployments are in progress.
+confidence_rules:
+- cap: medium
+  when: not workload.task_size_known
+steps:
+- Register the service as a scalable target with the simulated minimum.
+- Add a target tracking policy on service average CPU.
+iac:
+- format: cloudformation
+  template: |
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    Properties:
+      ScalableDimension: ecs:service:DesiredCount
+      ServiceNamespace: ecs
+      MinCapacity: {scaling[two_az_floor]}
+rollback: Deregister the scalable target and restore the previous desiredCount.
+safe_without_answers: target_tracking_only
+effort_days:
+- 0.25
+- 0.5
+- 2
+dual_run_days:
+- 0
+- 0
+claims: []
+verified_at: 2026-12-20

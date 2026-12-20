@@ -1,0 +1,69 @@
+# Move M21 (ADR-024 §5). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+id: M21
+title: 'Lambda provisioned concurrency: right-size or schedule'
+kind: tune
+detect: workload.kind == 'lambda' and workload.provisioned_concurrency and (profile.pc_low_util_hour_share
+  >= 0.5 or profile.quiet_hour_share >= 0.3)
+requires:
+- answers.first_request_delay
+conflicts_with: []
+target_options: []
+saving: Provisioned GB-seconds removed times the provisioned rate, minus the on-demand GB-seconds added.
+pillars:
+- pillar: operational_excellence
+  score: 0
+  reason: No change for this pillar.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 0
+  reason: No change for this pillar.
+- pillar: performance_efficiency
+  score: -1
+  reason: Some requests may meet a cold start in quiet hours.
+- pillar: cost_optimisation
+  score: 2
+  reason: Less concurrency paid for while idle.
+- pillar: sustainability
+  score: 1
+  reason: Fewer warm environments held idle.
+wa_bp:
+- COST08-BP03
+- COST06-BP02
+sources:
+- key: lambda_pc
+  url: https://aws.amazon.com/lambda/pricing/
+  retrieved: 2026-12-20
+  quote: You pay for the amount of concurrency you configure, and for the period of time you configure
+    it.
+- key: lambda_pc_rounding
+  url: https://aws.amazon.com/lambda/pricing/
+  retrieved: 2026-12-20
+  quote: until it is disabled, rounded up to the nearest five minutes.
+confidence_rules:
+- cap: medium
+  when: 'True'
+steps:
+- If the answer to question 6 is no, schedule provisioned concurrency for busy hours only.
+- Otherwise lower it to the measured need with target tracking on utilisation.
+iac:
+- format: cloudformation
+  template: |
+    Type: AWS::ApplicationAutoScaling::ScheduledAction
+    Properties:
+      ScalableDimension: lambda:function:ProvisionedConcurrency
+      ServiceNamespace: lambda
+      Schedule: "cron(0 20 ? * MON-FRI *)"
+rollback: Restore the previous provisioned concurrency and delete the schedule.
+safe_without_answers: 'no'
+effort_days:
+- 0.25
+- 0.5
+- 2
+dual_run_days:
+- 0
+- 0
+claims: []
+verified_at: 2026-12-20

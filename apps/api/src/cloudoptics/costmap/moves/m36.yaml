@@ -1,0 +1,68 @@
+# Move M36 (ADR-024 §6.1). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+id: M36
+title: DynamoDB provisioned to on-demand
+kind: replatform
+detect: workload.kind == 'dynamodb' and workload.ddb_mode == 'provisioned' and (workload.provisioned_util_mean
+  <= 0.3 or profile.ddb_throttled_hour_share >= 0.05)
+requires:
+- V-DDB-SWITCH
+conflicts_with:
+- M35
+target_options:
+- dynamodb_on_demand
+saving: §4 price of provisioned capacity minus consumed request units at on-demand rates.
+pillars:
+- pillar: operational_excellence
+  score: 1
+  reason: No capacity to manage.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 1
+  reason: No throttling from under-provisioning.
+- pillar: performance_efficiency
+  score: 0
+  reason: No change for this pillar.
+- pillar: cost_optimisation
+  score: 1
+  reason: Pay for requests, not idle capacity.
+- pillar: sustainability
+  score: 1
+  reason: No idle provisioned capacity.
+wa_bp:
+- COST08-BP02
+- SUS02-BP01
+sources:
+- key: ddb_reads
+  url: https://aws.amazon.com/dynamodb/pricing/on-demand/
+  retrieved: 2026-12-20
+  quote: API calls to read data from your table are billed in read request units.
+- key: ddb_switch
+  url: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-switching-capacity-modes.html
+  retrieved: 2026-12-20
+  quote: You can switch tables from provisioned capacity mode to on-demand mode up to four times in a
+    24-hour rolling window.
+confidence_rules:
+- cap: medium
+  when: 'True'
+steps:
+- Switch the table to on-demand mode.
+iac:
+- format: cloudformation
+  template: |
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+rollback: Switch the table back to provisioned, within the switch limit.
+safe_without_answers: 'no'
+effort_days:
+- 0.25
+- 0.5
+- 1
+dual_run_days:
+- 0
+- 0
+claims: []
+verified_at: 2026-12-20

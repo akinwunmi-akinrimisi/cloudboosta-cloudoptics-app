@@ -1,0 +1,67 @@
+# Move M29 (ADR-024 §6.1). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+id: M29
+title: ECS on EC2 or Managed Instances to Fargate (low utilisation)
+kind: replatform
+detect: workload.kind == 'ecs_service' and workload.launch_type in ('ec2', 'managed_instances') and workload.cluster_cpu_p95
+  <= 30 and workload.task_size_known
+requires:
+- answers.live
+- answers.downtime
+- answers.sensitivity
+- answers.busiest
+conflicts_with:
+- M28
+target_options:
+- ecs_fargate
+saving: §4 price of the present cluster instances minus the tasks priced per second at their reserved
+  sizes.
+pillars:
+- pillar: operational_excellence
+  score: 1
+  reason: No cluster instances to patch or scale.
+- pillar: security
+  score: 1
+  reason: Task-level isolation.
+- pillar: reliability
+  score: 0
+  reason: No change for this pillar.
+- pillar: performance_efficiency
+  score: 0
+  reason: No change for this pillar.
+- pillar: cost_optimisation
+  score: 1
+  reason: Pay for reserved task sizes, not idle instances.
+- pillar: sustainability
+  score: 1
+  reason: No half-empty instances.
+wa_bp:
+- COST06-BP01
+- PERF02-BP01
+sources:
+- key: fargate_pricing
+  url: https://aws.amazon.com/fargate/pricing/
+  retrieved: 2026-12-20
+  quote: Pricing is calculated per second with a 1-minute minimum.
+- key: fargate_task_params
+  url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html
+  retrieved: 2026-12-20
+  quote: 'The following task definition parameters are not valid in Fargate tasks:'
+confidence_rules:
+- cap: medium
+  when: 'True'
+steps:
+- Check the task definition uses no parameters Fargate rejects.
+- Switch the service's capacity provider strategy to Fargate over the dual-run period.
+iac: []
+rollback: Switch the capacity provider strategy back.
+safe_without_answers: 'no'
+effort_days:
+- 1
+- 2
+- 5
+dual_run_days:
+- 1
+- 3
+claims: []
+verified_at: 2026-12-20

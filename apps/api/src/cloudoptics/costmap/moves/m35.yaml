@@ -1,0 +1,76 @@
+# Move M35 (ADR-024 §6.1). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+id: M35
+title: DynamoDB on-demand to provisioned with auto scaling
+kind: replatform
+detect: workload.kind == 'dynamodb' and workload.ddb_mode == 'on_demand' and profile.ddb_steady_hour_share
+  >= 0.9
+requires:
+- answers.live
+- answers.downtime
+- V-DDB-SWITCH
+conflicts_with:
+- M36
+target_options:
+- dynamodb_provisioned
+saving: §4 price of consumed request units minus provisioned capacity at the target utilisation from the
+  DynamoDB guide, hour by hour.
+pillars:
+- pillar: operational_excellence
+  score: -1
+  reason: Capacity settings and auto scaling to manage.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: -1
+  reason: Throttling if a burst outruns auto scaling.
+- pillar: performance_efficiency
+  score: 0
+  reason: No change for this pillar.
+- pillar: cost_optimisation
+  score: 2
+  reason: Steady traffic costs less provisioned.
+- pillar: sustainability
+  score: 0
+  reason: No change for this pillar.
+wa_bp:
+- COST07-BP01
+- COST08-BP02
+sources:
+- key: ddb_provisioned
+  url: https://aws.amazon.com/dynamodb/pricing/provisioned/
+  retrieved: 2026-12-20
+  quote: You’ll be charged based on the hourly read and write capacity provisioned, and not how much your
+    application has consumed.
+- key: ddb_target
+  url: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/provisioned-capacity-mode.html
+  retrieved: 2026-12-20
+  quote: We recommend setting target utilization to 70%.
+- key: ddb_switch
+  url: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-switching-capacity-modes.html
+  retrieved: 2026-12-20
+  quote: You can switch tables from provisioned capacity mode to on-demand mode up to four times in a
+    24-hour rolling window.
+confidence_rules:
+- cap: medium
+  when: 'True'
+steps:
+- Switch the table to provisioned mode with auto scaling at the recommended target utilisation.
+iac:
+- format: cloudformation
+  template: |
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PROVISIONED
+rollback: Switch the table back to on-demand, within the switch limit.
+safe_without_answers: 'no'
+effort_days:
+- 0.25
+- 0.5
+- 1
+dual_run_days:
+- 0
+- 0
+claims: []
+verified_at: 2026-12-20

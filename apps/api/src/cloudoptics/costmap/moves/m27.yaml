@@ -1,0 +1,75 @@
+# Move M27 (ADR-024 §6.1). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+id: M27
+title: Lambda to Lambda Managed Instances (steady, keep functions)
+kind: replatform
+detect: workload.kind == 'lambda' and profile.busy_share >= 0.5 and profile.zero_hour_share <= 0.05 and
+  profile.quiet_hour_share <= 0.1 and bill.lambda_compute_cost_share >= 0.5
+requires:
+- answers.live
+- answers.downtime
+- answers.sensitivity
+- answers.busiest
+- V-THREAD-SAFETY
+conflicts_with:
+- M26
+target_options:
+- lambda_managed_instances
+saving: §4 price of the present GB-seconds minus EC2 instance hours plus the management fee (the fee is
+  never discounted).
+pillars:
+- pillar: operational_excellence
+  score: -1
+  reason: Capacity providers and instance types to choose.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 0
+  reason: No change for this pillar.
+- pillar: performance_efficiency
+  score: 1
+  reason: Warm environments on steady load.
+- pillar: cost_optimisation
+  score: 1
+  reason: Steady compute priced as EC2 plus a fee.
+- pillar: sustainability
+  score: 1
+  reason: Higher utilisation of the instances held.
+wa_bp:
+- PERF02-BP01
+- SUS02-BP04
+- COST07-BP01
+sources:
+- key: lmi_steady
+  url: https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances.html
+  retrieved: 2026-12-20
+  quote: Ideal for steady-state workloads without unexpected traffic spikes.
+- key: lmi_fee_not_discounted
+  url: https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances.html
+  retrieved: 2026-12-20
+  quote: 'Important: EC2 pricing discounts only apply to the underlying EC2 compute, not to the management
+    fee.'
+- key: lmi_threads
+  url: https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances.html
+  retrieved: 2026-12-20
+  quote: thread safety, state management, and context isolation must be handled differently depending
+    on the runtime.
+confidence_rules:
+- cap: medium
+  when: 'True'
+steps:
+- Check the function is safe to run concurrently in one environment.
+- Create a capacity provider and publish a version on it; shift aliases over the dual-run period.
+iac: []
+rollback: Point the alias back at the on-demand version.
+safe_without_answers: 'no'
+effort_days:
+- 1
+- 2
+- 4
+dual_run_days:
+- 1
+- 3
+claims: []
+verified_at: 2026-12-20

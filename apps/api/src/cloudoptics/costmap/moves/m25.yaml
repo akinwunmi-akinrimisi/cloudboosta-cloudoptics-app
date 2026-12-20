@@ -1,0 +1,75 @@
+# Move M25 (ADR-024 §6.1). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+id: M25
+title: Auto Scaling group, EC2 or ECS to Lambda (spiky, low duty)
+kind: replatform
+detect: workload.kind in ('asg', 'ec2', 'ecs_service') and (profile.zero_hour_share >= 0.3 or profile.busy_share
+  <= 0.1) and profile.latency_max_s <= 1800 and node.platform == 'linux' and node.gpu_family == ''
+requires:
+- answers.live
+- answers.downtime
+- answers.sensitivity
+- answers.busiest
+- answers.replaceable
+- V-LOCAL-STATE
+- answers.first_request_delay
+conflicts_with:
+- M24
+target_options:
+- lambda_event
+saving: §4 price of the tuned present minus Lambda requests and GB-seconds plus the cheapest unblocked
+  front-door assembly (§6.2).
+pillars:
+- pillar: operational_excellence
+  score: 1
+  reason: No servers or containers to run.
+- pillar: security
+  score: 1
+  reason: Per-function permissions and no hosts.
+- pillar: reliability
+  score: 0
+  reason: No change for this pillar.
+- pillar: performance_efficiency
+  score: -1
+  reason: Cold starts add latency to some requests.
+- pillar: cost_optimisation
+  score: 2
+  reason: Nothing billed while idle.
+- pillar: sustainability
+  score: 2
+  reason: No capacity held for idle hours.
+wa_bp:
+- PERF02-BP01
+- COST05-BP03
+- SUS02-BP01
+sources:
+- key: lambda_low_traffic
+  url: https://docs.aws.amazon.com/decision-guides/latest/decision-guides/fargate-or-lambda.html
+  retrieved: 2026-12-20
+  quote: you typically pay less with Lambda at lower traffic volumes
+- key: cold_start
+  url: https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html
+  retrieved: 2026-12-20
+  quote: The duration of a cold start varies from under 100 ms to over 1 second.
+- key: lambda_timeout
+  url: https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html
+  retrieved: 2026-12-20
+  quote: 1,800 seconds (30 minutes).
+confidence_rules:
+- cap: medium
+  when: 'True'
+steps:
+- Split the handlers into functions behind the chosen front door.
+- Run both paths with weighted routing over the dual-run period.
+iac: []
+rollback: Keep the old deployment for the dual-run period and switch traffic back.
+safe_without_answers: 'no'
+effort_days:
+- 10
+- 15
+- 30
+dual_run_days:
+- 3
+- 14
+claims: []
+verified_at: 2026-12-20

@@ -1,0 +1,73 @@
+# Move M18 (ADR-024 §5). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+id: M18
+title: Right-size the minimum capacity
+kind: tune
+detect: workload.kind in ('asg', 'ecs_service') and profile.floor_util <= 0.5
+requires:
+- answers.live
+- answers.downtime
+conflicts_with: []
+target_options: []
+saving: Simulated with the lower minimum against the present, over the full tier-H history.
+pillars:
+- pillar: operational_excellence
+  score: 0
+  reason: No change for this pillar.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: -1
+  reason: Less spare capacity for a sudden peak.
+- pillar: performance_efficiency
+  score: 0
+  reason: No change for this pillar.
+- pillar: cost_optimisation
+  score: 2
+  reason: Fewer units held through quiet hours.
+- pillar: sustainability
+  score: 1
+  reason: Less idle capacity.
+wa_bp:
+- COST06-BP02
+- PERF02-BP03
+- SUS02-BP01
+sources:
+- key: min_capacity
+  url: https://docs.aws.amazon.com/autoscaling/ec2/userguide/asg-capacity-limits.html
+  retrieved: 2026-12-20
+  quote: When scaling policies are set, they cannot decrease the group's desired capacity lower than the
+    minimum capacity.
+- key: quiet_week
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/perf02-bp03.html
+  retrieved: 2026-12-20
+  quote: A recommendation drawn from a quiet week under-sizes a workload that spikes monthly.
+- key: ecs_min0
+  url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html
+  retrieved: 2026-12-20
+  quote: If you want your task count to scale to zero when there's no work to be done, set a minimum capacity
+    of 0.
+confidence_rules:
+- cap: medium
+  when: profile.history_days < 90
+- cap: low
+  when: profile.history_days < 28
+steps:
+- Lower the minimum to the simulated floor, never below the two-AZ floor.
+- Keep the maximum and the scaling policy unchanged.
+iac:
+- format: cloudformation
+  template: |
+    MinSize: {scaling[two_az_floor]}
+rollback: Restore the previous MinSize shown on the card.
+safe_without_answers: 'no'
+effort_days:
+- 0.25
+- 0.5
+- 2
+dual_run_days:
+- 0
+- 0
+claims: []
+verified_at: 2026-12-20
