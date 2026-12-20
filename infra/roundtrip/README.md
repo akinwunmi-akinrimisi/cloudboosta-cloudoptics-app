@@ -3,7 +3,8 @@
 This test checks how well Cloudoptics translates cost from one deployment model to another. The
 same synthetic load runs for 7 days on three deployments of one test service in the **staging
 account**. Cloudoptics profiles deployment A (servers) and predicts the cost of B (Lambda) and C
-(Fargate). PR 12b-2 compares those predictions with B's and C's billed list cost. The judge passes
+(Fargate). PR 12b-2 compares those predictions with B's and C's billed list cost for compute
+only (X16, below). The judge passes
 when the prediction is within ±15% and the billed figure lies inside the predicted P10–P90 range.
 
 - **Approved:** founder, 20 Dec 2026. Up to **US$70**, run 4–11 Jan 2027, staging account only.
@@ -56,6 +57,35 @@ The load is set by the loadgen stack parameters, and the defaults are the test.
   and `ok`, `err`, `unsent` and `p50_ms` per deployment. `unsent` counts requests that could not
   start within 5 seconds of their due time; each deployment has its own 32 workers, and a request
   times out after 5 seconds. Lambda async retries are off, so a minute is never replayed.
+
+## What the comparison measures (X16)
+
+Judge (a2) tests the **compute translation** only: the simulator's step from A's measured load to
+B's and C's compute. So PR 12b-2 compares, for each pair, **compute line items only**, on both
+sides. The prediction leaves out the same lines it compares against. A bill line counts when its
+`cloudoptics:roundtrip` tag is `t25`, its `cloudoptics:deployment` tag names the deployment, and
+its usage type is in that deployment's list. Usage types carry a Region prefix outside us-east-1
+(for example `EUW2-`), so PR 12b-2 matches on the part after the prefix.
+
+| Deployment | Tag | Included usage types (compute) |
+|---|---|---|
+| A, servers | `cloudoptics:deployment=asg` | `BoxUsage:t4g.small` (instance hours), `CPUCredits:t4g` (unlimited surplus credits), `EBS:VolumeUsage.gp3` (the instances' volumes) |
+| B, Lambda | `cloudoptics:deployment=lambda` | `Request-ARM`, `Lambda-GB-Second-ARM` |
+| C, Fargate | `cloudoptics:deployment=fargate` | `Fargate-ARM-vCPU-Hours:perCPU`, `Fargate-ARM-GB-Hours` |
+
+**Excluded from both sides:**
+- the load balancers (`LoadBalancerUsage`, `LCUUsage`);
+- public IPv4 (`PublicIPv4:InUseAddress`);
+- `DataTransfer` lines;
+- CloudWatch (logs, alarms and A's detailed monitoring);
+- EventBridge Scheduler, SNS and the budget;
+- everything tagged `cloudoptics:deployment=loadgen` or `base`.
+
+The front door is priced elsewhere in ADR-024 (§6.2 front-door assemblies), so it isn't part of
+this translation. The Lambda and Fargate usage types above are as the AWS Price List names them
+(files published 10 Dec 2026). The EC2 and EBS ones are the forms AWS bills use; PR 12b-2 checks
+all of them against the first settled CUR day before comparing, and stops if a line doesn't
+match.
 
 ## Cost: our estimate, and the guards
 

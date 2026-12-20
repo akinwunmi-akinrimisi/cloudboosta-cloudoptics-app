@@ -467,3 +467,26 @@ def test_readme_tags_each_stack_with_its_deployment_and_activates_both_keys() ->
         for line in lines:
             assert f"cloudoptics:deployment={DEPLOYMENT[name]}" in line, line
     assert "user-defined tags `cloudoptics:roundtrip` and `cloudoptics:deployment`" in readme
+
+
+# --- Review I4 (X16): the comparison is compute only -------------------------------------------
+
+
+def test_readme_states_which_bill_lines_the_comparison_uses() -> None:
+    readme = (ROUNDTRIP / "README.md").read_text("utf-8")
+    section = readme.split("## What the comparison measures (X16)", 1)[1].split("\n## ", 1)[0]
+    for included in (
+        "cloudoptics:deployment=asg",
+        "BoxUsage:t4g",
+        "CPUCredits:t4g",
+        "EBS:VolumeUsage.gp3",
+        "cloudoptics:deployment=lambda",
+        "Request-ARM",
+        "Lambda-GB-Second-ARM",
+        "cloudoptics:deployment=fargate",
+        "Fargate-ARM-vCPU-Hours:perCPU",
+        "Fargate-ARM-GB-Hours",
+    ):
+        assert included in section, included
+    for excluded in ("LoadBalancerUsage", "LCUUsage", "PublicIPv4", "DataTransfer", "CloudWatch"):
+        assert excluded in section, excluded
