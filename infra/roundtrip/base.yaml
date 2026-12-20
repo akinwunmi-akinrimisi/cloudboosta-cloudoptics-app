@@ -1,0 +1,496 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Cloudoptics T25 staging round trip (ADR-024 s8 judge (a2)), base stack: network, every IAM role
+  the run stacks use, the CloudFormation service role, a cost budget and the teardown timer that
+  deletes the run stacks at TeardownAt. Staging account only. Deploy first, delete last
+  (infra/roundtrip/README.md).
+
+Metadata:
+  cloudoptics:
+    templateVersion: "1"
+    plan: "Task 39 (PR 12b-1), T25"
+
+Parameters:
+  AvailabilityZones:
+    Type: List<AWS::EC2::AvailabilityZone::Name>
+    Description: >-
+      Two Availability Zones (an ALB needs two). In us-east-1 avoid the zone whose ID is
+      use1-az3: Fargate on ARM64 is not offered there.
+  AlertEmail:
+    Type: String
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+    Description: Who AWS Budgets emails when the round trip's spend nears the approved limit.
+  BudgetLimitUsd:
+    Type: Number
+    Default: 70
+    MinValue: 1
+    MaxValue: 70
+    Description: The founder-approved ceiling for T25 (20 Dec 2026), in US dollars per month.
+  TeardownAt:
+    Type: String
+    Default: "2027-01-11T09:00:00"
+    AllowedPattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}$"
+    Description: When the run stacks are deleted, in UTC (EventBridge Scheduler at() format).
+
+Resources:
+  # --- Network: private subnets for the ALBs, instances and load generator; public subnets only
+  # for the Fargate tasks, which need a route to the internet to pull their image.
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.77.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags:
+        - { Key: Name, Value: cloudoptics-rt }
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.77.0.0/24
+      AvailabilityZone: !Select [0, !Ref AvailabilityZones]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - { Key: Name, Value: cloudoptics-rt-private-a }
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.77.1.0/24
+      AvailabilityZone: !Select [1, !Ref AvailabilityZones]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - { Key: Name, Value: cloudoptics-rt-private-b }
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.77.10.0/24
+      AvailabilityZone: !Select [0, !Ref AvailabilityZones]
+      MapPublicIpOnLaunch: false # the Fargate service asks for a public IP per task
+      Tags:
+        - { Key: Name, Value: cloudoptics-rt-public-a }
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.77.11.0/24
+      AvailabilityZone: !Select [1, !Ref AvailabilityZones]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - { Key: Name, Value: cloudoptics-rt-public-b }
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnetBRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+  PrivateSubnetARoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnetBRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetB
+      RouteTableId: !Ref PrivateRouteTable
+
+  # --- Roles. Every role the run stacks use lives here, created by the owner's own identity, so
+  # the CloudFormation service role never needs to create or change IAM.
+
+  # The run stacks are deployed with this role (--role-arn). CloudFormation keeps using it for
+  # every later operation on those stacks, including the scheduled DeleteStack below, whoever
+  # calls it. Service-wide actions are limited to the services the run stacks use; IAM is limited
+  # to passing the round-trip roles. Wildcards by design: a short-lived role in the staging
+  # account that only CloudFormation can assume.
+  # trivy:ignore:AVD-AWS-0057
+  CfnServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cloudoptics-rt-cfn
+      Description: CloudFormation service role for the T25 round-trip run stacks (staging only).
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudformation.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: run-stacks
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: LoadBalancersScalingContainers
+                Effect: Allow
+                Action:
+                  - elasticloadbalancing:*
+                  - autoscaling:*
+                  - application-autoscaling:*
+                  - ecs:*
+                Resource: "*"
+              - Sid: Ec2
+                Effect: Allow
+                Action:
+                  - ec2:Describe*
+                  - ec2:CreateSecurityGroup
+                  - ec2:DeleteSecurityGroup
+                  - ec2:AuthorizeSecurityGroupIngress
+                  - ec2:AuthorizeSecurityGroupEgress
+                  - ec2:RevokeSecurityGroupIngress
+                  - ec2:RevokeSecurityGroupEgress
+                  - ec2:CreateLaunchTemplate
+                  - ec2:CreateLaunchTemplateVersion
+                  - ec2:ModifyLaunchTemplate
+                  - ec2:DeleteLaunchTemplate
+                  - ec2:DeleteLaunchTemplateVersions
+                  - ec2:RunInstances
+                  - ec2:CreateTags
+                  - ec2:DeleteTags
+                Resource: "*"
+              - Sid: ScalingAlarms
+                Effect: Allow
+                Action:
+                  - cloudwatch:PutMetricAlarm
+                  - cloudwatch:DeleteAlarms
+                  - cloudwatch:DescribeAlarms
+                Resource: "*"
+              - Sid: Functions
+                Effect: Allow
+                Action: lambda:*
+                Resource: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudoptics-rt-*
+              - Sid: FunctionReads
+                Effect: Allow
+                Action: [lambda:GetAccountSettings, lambda:ListFunctions]
+                Resource: "*"
+              - Sid: Logs
+                Effect: Allow
+                Action: logs:*
+                Resource:
+                  - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/cloudoptics-rt-*
+                  - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/ecs/cloudoptics-rt-*
+              - Sid: LogReads
+                Effect: Allow
+                Action: logs:DescribeLogGroups
+                Resource: "*"
+              - Sid: Schedules
+                Effect: Allow
+                Action: scheduler:*
+                Resource: !Sub arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/cloudoptics-rt-*
+              - Sid: AmazonLinuxImage
+                Effect: Allow
+                Action: ssm:GetParameters
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}::parameter/aws/service/ami-amazon-linux-latest/*
+              - Sid: PassOnlyRoundTripRoles
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/cloudoptics-rt-*
+              - Sid: ReadRoles
+                Effect: Allow
+                Action: iam:GetRole
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/*
+              - Sid: ServiceLinkedRoles
+                Effect: Allow
+                Action: iam:CreateServiceLinkedRole
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    iam:AWSServiceName:
+                      - autoscaling.amazonaws.com
+                      - elasticloadbalancing.amazonaws.com
+                      - ecs.amazonaws.com
+                      - ecs.application-autoscaling.amazonaws.com
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+  TargetFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cloudoptics-rt-target
+      Description: The T25 test service as a Lambda target; writes its own logs, nothing else.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+  # The load generator calls no AWS API. It needs its logs and the network interfaces Lambda
+  # creates in the VPC: the AWS managed policy the Lambda guide names for exactly that.
+  LoadgenFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cloudoptics-rt-loadgen
+      Description: The T25 load generator; logs and VPC network interfaces only.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+  LoadgenSchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cloudoptics-rt-loadgen-schedule
+      Description: Lets EventBridge Scheduler invoke the T25 load generator, and nothing else.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: invoke-loadgen
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudoptics-rt-loadgen
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+  EcsExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cloudoptics-rt-ecs-execution
+      Description: Lets ECS pull the T25 service image and write its logs.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+  # --- Cost guards.
+
+  # Teardown timer (Well-Architected COST04-BP04, decommission by automation). EventBridge
+  # Scheduler calls CloudFormation DeleteStack directly (a universal target, no function to run);
+  # CloudFormation deletes each run stack with the service role above. The role below can do
+  # nothing but delete the four run stacks.
+  TeardownSchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cloudoptics-rt-teardown
+      Description: Lets EventBridge Scheduler delete the four T25 run stacks, and nothing else.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: delete-run-stacks
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: cloudformation:DeleteStack
+                Resource:
+                  - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/cloudoptics-rt-loadgen/*
+                  - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/cloudoptics-rt-asg/*
+                  - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/cloudoptics-rt-lambda/*
+                  - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/cloudoptics-rt-fargate/*
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+  TeardownLoadgen:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: cloudoptics-rt-teardown-loadgen
+      Description: T25 teardown timer; deletes the load generator stack.
+      ScheduleExpression: !Sub at(${TeardownAt})
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow: { Mode: "OFF" }
+      State: ENABLED
+      Target:
+        Arn: arn:aws:scheduler:::aws-sdk:cloudformation:deleteStack
+        RoleArn: !GetAtt TeardownSchedulerRole.Arn
+        Input: '{"StackName": "cloudoptics-rt-loadgen"}'
+        RetryPolicy: { MaximumRetryAttempts: 5, MaximumEventAgeInSeconds: 3600 }
+
+  TeardownAsg:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: cloudoptics-rt-teardown-asg
+      Description: T25 teardown timer; deletes the ASG + ALB stack.
+      ScheduleExpression: !Sub at(${TeardownAt})
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow: { Mode: "OFF" }
+      State: ENABLED
+      Target:
+        Arn: arn:aws:scheduler:::aws-sdk:cloudformation:deleteStack
+        RoleArn: !GetAtt TeardownSchedulerRole.Arn
+        Input: '{"StackName": "cloudoptics-rt-asg"}'
+        RetryPolicy: { MaximumRetryAttempts: 5, MaximumEventAgeInSeconds: 3600 }
+
+  TeardownLambda:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: cloudoptics-rt-teardown-lambda
+      Description: T25 teardown timer; deletes the Lambda + ALB stack.
+      ScheduleExpression: !Sub at(${TeardownAt})
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow: { Mode: "OFF" }
+      State: ENABLED
+      Target:
+        Arn: arn:aws:scheduler:::aws-sdk:cloudformation:deleteStack
+        RoleArn: !GetAtt TeardownSchedulerRole.Arn
+        Input: '{"StackName": "cloudoptics-rt-lambda"}'
+        RetryPolicy: { MaximumRetryAttempts: 5, MaximumEventAgeInSeconds: 3600 }
+
+  TeardownFargate:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: cloudoptics-rt-teardown-fargate
+      Description: T25 teardown timer; deletes the Fargate + ALB stack (if deployed).
+      ScheduleExpression: !Sub at(${TeardownAt})
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow: { Mode: "OFF" }
+      State: ENABLED
+      Target:
+        Arn: arn:aws:scheduler:::aws-sdk:cloudformation:deleteStack
+        RoleArn: !GetAtt TeardownSchedulerRole.Arn
+        Input: '{"StackName": "cloudoptics-rt-fargate"}'
+        RetryPolicy: { MaximumRetryAttempts: 5, MaximumEventAgeInSeconds: 3600 }
+
+  # Budget alarm: the whole staging account's monthly cost, so other staging spend makes it fire
+  # earlier, never later. No tag filter: a tag filter needs the cost allocation tag activated a
+  # day ahead and would read zero if that step were missed. Budgets without actions are free.
+  Budget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: cloudoptics-rt-t25
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref BudgetLimitUsd
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 50
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - { SubscriptionType: EMAIL, Address: !Ref AlertEmail }
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - { SubscriptionType: EMAIL, Address: !Ref AlertEmail }
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - { SubscriptionType: EMAIL, Address: !Ref AlertEmail }
+      ResourceTags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+Outputs:
+  CfnServiceRoleArn:
+    Description: Pass to every run stack's deploy as --role-arn.
+    Value: !GetAtt CfnServiceRole.Arn
+  VpcId:
+    Value: !Ref Vpc
+    Export: { Name: cloudoptics-rt-base-VpcId }
+  VpcCidr:
+    Value: !GetAtt Vpc.CidrBlock
+    Export: { Name: cloudoptics-rt-base-VpcCidr }
+  PrivateSubnets:
+    Value: !Join [",", [!Ref PrivateSubnetA, !Ref PrivateSubnetB]]
+    Export: { Name: cloudoptics-rt-base-PrivateSubnets }
+  PublicSubnets:
+    Value: !Join [",", [!Ref PublicSubnetA, !Ref PublicSubnetB]]
+    Export: { Name: cloudoptics-rt-base-PublicSubnets }
+  TargetFunctionRoleArn:
+    Value: !GetAtt TargetFunctionRole.Arn
+    Export: { Name: cloudoptics-rt-base-TargetFunctionRoleArn }
+  LoadgenFunctionRoleArn:
+    Value: !GetAtt LoadgenFunctionRole.Arn
+    Export: { Name: cloudoptics-rt-base-LoadgenFunctionRoleArn }
+  LoadgenSchedulerRoleArn:
+    Value: !GetAtt LoadgenSchedulerRole.Arn
+    Export: { Name: cloudoptics-rt-base-LoadgenSchedulerRoleArn }
+  EcsExecutionRoleArn:
+    Value: !GetAtt EcsExecutionRole.Arn
+    Export: { Name: cloudoptics-rt-base-EcsExecutionRoleArn }

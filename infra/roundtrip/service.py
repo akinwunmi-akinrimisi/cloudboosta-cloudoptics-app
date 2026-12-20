@@ -1,4 +1,4 @@
-"""T25 test service (ADR-024 s8 judge (a2)). The same code runs on EC2 (python3 -m, AL2023's
+"""T25 test service (ADR-024 s8 judge (a2)). The same code runs on EC2 (AL2023 system
 Python 3.9), as a Lambda target of an ALB, and on Fargate. Keep it Python 3.9 compatible, standard
 library only, and under 4,096 characters (CloudFormation's inline ZipFile limit).
 Edit here, then run: python infra/roundtrip/embed.py

@@ -1,0 +1,192 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Cloudoptics T25 round trip, deployment B: infra/roundtrip/service.py as a Lambda function
+  behind its own internal ALB. Cloudoptics predicts this deployment's cost from deployment A's
+  profile; judge (a2) compares it with the bill. Stack name cloudoptics-rt-lambda; deploy with the
+  base stack's service role (infra/roundtrip/README.md).
+
+Metadata:
+  cloudoptics:
+    templateVersion: "1"
+    plan: "Task 39 (PR 12b-1), T25"
+
+Parameters:
+  MemorySize:
+    Type: Number
+    Default: 1024
+    AllowedValues: [512, 1024, 1769]
+    Description: Function memory in MB (1,769 MB is one vCPU's worth).
+
+Resources:
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: T25 Lambda ALB; HTTP from inside the round-trip VPC only.
+      VpcId: !ImportValue cloudoptics-rt-base-VpcId
+      SecurityGroupIngress:
+        - Description: HTTP from the load generator (inside the VPC)
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: !ImportValue cloudoptics-rt-base-VpcCidr
+      SecurityGroupEgress:
+        - Description: No outbound traffic; the ALB invokes Lambda through the service
+          IpProtocol: "-1"
+          CidrIp: 127.0.0.1/32
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+  # HTTP on an internal ALB in a private, synthetic-load-only VPC; no data, no internet path.
+  # trivy:ignore:AVD-AWS-0054
+  Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: cloudoptics-rt-lambda
+      Type: application
+      Scheme: internal
+      Subnets: !Split [",", !ImportValue cloudoptics-rt-base-PrivateSubnets]
+      SecurityGroups: [!Ref AlbSecurityGroup]
+      LoadBalancerAttributes:
+        - { Key: routing.http.drop_invalid_header_fields.enabled, Value: "true" }
+        - { Key: deletion_protection.enabled, Value: "false" }
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+  # The target group is named so the permission can name it before it exists (no cycle).
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    DependsOn: InvokePermission
+    Properties:
+      Name: cloudoptics-rt-lambda
+      TargetType: lambda
+      HealthCheckEnabled: false # a health check would be billed as invocations
+      Targets:
+        - Id: !GetAtt Function.Arn
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+  InvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt Function.Arn
+      Action: lambda:InvokeFunction
+      Principal: elasticloadbalancing.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:elasticloadbalancing:${AWS::Region}:${AWS::AccountId}:targetgroup/cloudoptics-rt-lambda/*
+
+  FunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/cloudoptics-rt-target
+      RetentionInDays: 14
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+  Function:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: cloudoptics-rt-target
+      Description: T25 test service (infra/roundtrip/service.py) as an ALB target.
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.lambda_handler
+      MemorySize: !Ref MemorySize
+      Timeout: 10
+      Role: !ImportValue cloudoptics-rt-base-TargetFunctionRoleArn
+      # JSON logs let the platform's per-invocation lines be dropped (WARN): a few million
+      # START/END/REPORT lines would only add log ingestion cost. Duration is in metrics.
+      LoggingConfig:
+        LogGroup: !Ref FunctionLogs
+        LogFormat: JSON
+        SystemLogLevel: WARN
+        ApplicationLogLevel: WARN
+      Code:
+        ZipFile: | # embed: service.py
+          """T25 test service (ADR-024 s8 judge (a2)). The same code runs on EC2 (AL2023 system
+          Python 3.9), as a Lambda target of an ALB, and on Fargate. Keep it Python 3.9 compatible, standard
+          library only, and under 4,096 characters (CloudFormation's inline ZipFile limit).
+          Edit here, then run: python infra/roundtrip/embed.py
+          """
+
+          import hashlib
+          import json
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          from urllib.parse import parse_qs, urlsplit
+
+          MAX_N = 200000  # caps the CPU one request can ask for
+
+
+          def work(n):
+              """n rounds of SHA-256: a fixed amount of CPU per request, the same on every platform."""
+              digest = b"t25"
+              for _ in range(max(0, min(n, MAX_N))):
+                  digest = hashlib.sha256(digest).digest()
+              return digest.hex()
+
+
+          def respond(path, query):
+              if path == "/health":
+                  return 200, json.dumps({"ok": True})
+              if path != "/work":
+                  return 404, json.dumps({"error": "not found"})
+              try:
+                  n = int(query.get("n", "20000"))
+              except ValueError:
+                  return 400, json.dumps({"error": "n must be a whole number"})
+              return 200, json.dumps({"digest": work(n)})
+
+
+          def lambda_handler(event, context):
+              """ALB Lambda target: the documented event in, the documented response out."""
+              status, body = respond(event.get("path", "/"), event.get("queryStringParameters") or {})
+              return {
+                  "statusCode": status,
+                  "statusDescription": str(status),
+                  "isBase64Encoded": False,
+                  "headers": {"Content-Type": "application/json"},
+                  "body": body,
+              }
+
+
+          class Handler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  url = urlsplit(self.path)
+                  query = {k: v[0] for k, v in parse_qs(url.query).items()}
+                  status, body = respond(url.path, query)
+                  data = body.encode()
+                  self.send_response(status)
+                  self.send_header("Content-Type", "application/json")
+                  self.send_header("Content-Length", str(len(data)))
+                  self.end_headers()
+                  self.wfile.write(data)
+
+              def log_message(self, format, *args):  # one line per request would cost log ingestion
+                  pass
+
+
+          def make_server(port):
+              # All interfaces: the ALB reaches the instance or task on its VPC address.
+              return ThreadingHTTPServer(("0.0.0.0", port), Handler)  # noqa: S104
+
+
+          if __name__ == "__main__":
+              make_server(8080).serve_forever()
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+
+Outputs:
+  AlbHost:
+    Description: The internal ALB's DNS name; pass to the load generator as LambdaHost.
+    Value: !GetAtt LoadBalancer.DNSName
