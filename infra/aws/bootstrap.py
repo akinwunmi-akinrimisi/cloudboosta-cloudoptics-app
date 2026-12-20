@@ -48,6 +48,9 @@ REGION = "eu-west-2"
 ROLE = "CloudopticsBroker"
 USER = "cloudoptics-staging-broker"
 TEMPLATES = Path(__file__).resolve().parents[1] / "cloudformation"
+# What customers can get today (infra/cloudformation/published/README.md): a template merged but
+# not yet published (owner action O1) is never uploaded, whatever this run is for.
+PUBLISHED = TEMPLATES / "published"
 TEMPLATE_PREFIX = "cfn/v1"
 CUSTOMER_ROLES = (
     "CloudopticsBillingReadOnly",
@@ -211,10 +214,11 @@ def upload_templates(s3: Any, bucket: str) -> dict[str, str]:
         "nat-cost-allocation.yaml",
     ):
         key = f"{TEMPLATE_PREFIX}/{name}"
+        source = PUBLISHED / name if (PUBLISHED / name).exists() else TEMPLATES / name
         s3.put_object(
             Bucket=bucket,
             Key=key,
-            Body=(TEMPLATES / name).read_bytes(),
+            Body=source.read_bytes(),
             ContentType="text/yaml",
             CacheControl="max-age=300",
         )
