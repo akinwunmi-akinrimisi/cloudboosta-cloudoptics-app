@@ -229,6 +229,7 @@ ALLOWED_FIELDS: Mapping[str, frozenset[str]] = {
     "asg_activities": frozenset({"StartTime", "EndTime", "StatusCode", "Description"}),
     "aas_targets": frozenset(
         {
+            "ResourceSuffix",  # added by the reader: index/<name> or a Lambda qualifier
             "ServiceNamespace",
             "ScalableDimension",
             "MinCapacity",
@@ -239,6 +240,7 @@ ALLOWED_FIELDS: Mapping[str, frozenset[str]] = {
     ),
     "aas_policies": frozenset(
         {
+            "ResourceSuffix",
             "PolicyType",
             "ScalableDimension",
             *_tracking("TargetTrackingScalingPolicyConfiguration", cooldowns=True),
@@ -252,6 +254,7 @@ ALLOWED_FIELDS: Mapping[str, frozenset[str]] = {
     ),
     "aas_scheduled": frozenset(
         {
+            "ResourceSuffix",
             "Schedule",
             "Timezone",
             "StartTime",
@@ -389,14 +392,21 @@ def to_rows(
     return rows
 
 
-def _aas_key(namespace: str, resource_id: str) -> str:
-    """``<namespace>:<resource id>`` with a DynamoDB index's target given to its table and a
-    Lambda alias's or version's to its function."""
+def _aas_split(namespace: str, resource_id: str) -> tuple[str, str | None]:
+    """``(<namespace>:<resource id>, suffix)``: a DynamoDB index's target goes to its table with
+    suffix ``index/<name>``, a Lambda alias's or version's to its function with the qualifier as
+    suffix (None for the parent itself)."""
+    suffix: str | None = None
     if namespace == "dynamodb" and "/index/" in resource_id:
-        resource_id = resource_id.split("/index/", 1)[0]
+        resource_id, name = resource_id.split("/index/", 1)
+        suffix = f"index/{name}"
     if namespace == "lambda" and resource_id.count(":") >= 2:
-        resource_id = resource_id.rsplit(":", 1)[0]
-    return f"{namespace}:{resource_id}"
+        resource_id, suffix = resource_id.rsplit(":", 1)
+    return f"{namespace}:{resource_id}", suffix
+
+
+def _aas_key(namespace: str, resource_id: str) -> str:
+    return _aas_split(namespace, resource_id)[0]
 
 
 def _node_key(node: MapNodeRecord) -> str | None:
@@ -548,8 +558,9 @@ def _application_auto_scaling(
             for item in paged(
                 c, ACTION[source], fn, field, "NextToken", "NextToken", ServiceNamespace=namespace
             ):
-                key = _aas_key(namespace, str(item.get("ResourceId")))
-                reads.answer(source, key, item)
+                key, suffix = _aas_split(namespace, str(item.get("ResourceId")))
+                # Several targets fold into one node: the suffix and ScalableDimension say which.
+                reads.answer(source, key, {**item, "ResourceSuffix": suffix} if suffix else item)
                 if source == "aas_policies" and item.get("PolicyType") == "PredictiveScaling":
                     predictive.append(item)
             reads.mark(source, mapped, c)

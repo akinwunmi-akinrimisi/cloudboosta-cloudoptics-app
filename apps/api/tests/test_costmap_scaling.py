@@ -523,6 +523,71 @@ async def test_policy_configurations_keep_numbers_and_enums_only(world: World) -
     assert "MARKER" not in json.dumps([r.config for r in rows.values()])
 
 
+async def test_index_and_qualifier_targets_stay_distinguishable(world: World) -> None:
+    """A table's index targets and a function's alias and version targets fold into the parent
+    node but keep which index or qualifier they are, so policies match targets (review I2)."""
+    api = fn("api")
+    resources = {
+        "dynamodb": [
+            ("table/orders", "dynamodb:table:ReadCapacityUnits", 5),
+            ("table/orders/index/by-date", "dynamodb:index:ReadCapacityUnits", 6),
+            ("table/orders/index/by-customer", "dynamodb:index:ReadCapacityUnits", 7),
+        ],
+        "lambda": [
+            ("function:api:live", "lambda:function:ProvisionedConcurrency", 8),
+            ("function:api:3", "lambda:function:ProvisionedConcurrency", 9),
+        ],
+    }
+
+    def targets(r: str, p: dict[str, Any]) -> dict[str, Any]:
+        ns = p["ServiceNamespace"]
+        return {
+            "ScalableTargets": [
+                {
+                    "ServiceNamespace": ns,
+                    "ResourceId": rid,
+                    "ScalableDimension": dim,
+                    "MinCapacity": low,
+                    "MaxCapacity": 100,
+                }
+                for rid, dim, low in resources.get(ns, [])
+            ]
+        }
+
+    def policies(r: str, p: dict[str, Any]) -> dict[str, Any]:
+        ns = p["ServiceNamespace"]
+        return {
+            "ScalingPolicies": [
+                {
+                    "ServiceNamespace": ns,
+                    "ResourceId": rid,
+                    "ScalableDimension": dim,
+                    "PolicyName": f"MARKER-{low}",
+                    "PolicyType": "TargetTrackingScaling",
+                    "TargetTrackingScalingPolicyConfiguration": {"TargetValue": float(low)},
+                }
+                for rid, dim, low in resources.get(ns, [])
+            ]
+        }
+
+    world.answers[("application-autoscaling", "DescribeScalableTargets")] = targets
+    world.answers[("application-autoscaling", "DescribeScalingPolicies")] = policies
+    rows = await read(world, [TABLE, api])
+    for node, expected in (
+        (TABLE, [(None, 5), ("index/by-date", 6), ("index/by-customer", 7)]),
+        (api, [("live", 8), ("3", 9)]),
+    ):
+        items = rows[(node.node_id, "aas_targets")].config["items"]
+        assert [(i.get("ResourceSuffix"), i["MinCapacity"]) for i in items] == expected
+        assert all("ScalableDimension" in i for i in items)
+        items = rows[(node.node_id, "aas_policies")].config["items"]
+        assert [
+            (i.get("ResourceSuffix"), i["TargetTrackingScalingPolicyConfiguration"]["TargetValue"])
+            for i in items
+        ] == [(suffix, float(low)) for suffix, low in expected]
+        assert all("ScalableDimension" in i for i in items)
+
+
 EXCLUDED: dict[str, tuple[str, ...]] = {
     "asg": (
         "AutoScalingGroupName",
