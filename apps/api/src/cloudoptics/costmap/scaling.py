@@ -294,6 +294,10 @@ DESCRIPTION_CHARS = 200  # asg_activities: the description is cut, never stored 
 NAME_CHUNK = 50  # Auto Scaling group names per DescribeAutoScalingGroups call
 ACTIVITIES = 100  # one page of the newest activities per group (S7: bounded work)
 FORECAST_HOURS = 48
+# "Predictive scaling is supported on Amazon ECS services" (Application Auto Scaling
+# PredictiveScalingPolicyConfiguration, read 20 Dec 2026): only ECS nodes get aas_forecast rows,
+# so no forecast is read for another namespace.
+FORECAST_NAMESPACES = frozenset({"ecs"})
 # GetFunctionScalingConfig's Qualifier pattern (API reference, read 20 Dec 2026).
 QUALIFIER = re.compile(r"\$LATEST\.PUBLISHED|[0-9]+")
 
@@ -563,7 +567,7 @@ def _application_auto_scaling(
         keys[namespace].append(key)
         for source in AAS_SOURCES:
             reads.target(source, key, node.node_id)
-        if namespace == "ecs":
+        if namespace in FORECAST_NAMESPACES:
             reads.target("aas_forecast", key, node.node_id)
     for namespace in sorted(keys):
         mapped = keys[namespace]
@@ -580,10 +584,14 @@ def _application_auto_scaling(
                 key, suffix = _aas_split(namespace, str(item.get("ResourceId")))
                 # Several targets fold into one node: the suffix and ScalableDimension say which.
                 reads.answer(source, key, {**item, "ResourceSuffix": suffix} if suffix else item)
-                if source == "aas_policies" and item.get("PolicyType") == "PredictiveScaling":
+                if (
+                    source == "aas_policies"
+                    and namespace in FORECAST_NAMESPACES
+                    and item.get("PolicyType") == "PredictiveScaling"
+                ):
                     predictive.append(item)
             reads.mark(source, mapped, c)
-            if source == "aas_policies" and namespace == "ecs":
+            if source == "aas_policies" and namespace in FORECAST_NAMESPACES:
                 # No policies read: no forecast either.
                 reads.mark("aas_forecast", mapped, c, ACTION["aas_policies"])
         for policy in predictive:

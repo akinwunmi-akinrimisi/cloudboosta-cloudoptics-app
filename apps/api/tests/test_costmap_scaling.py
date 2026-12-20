@@ -642,6 +642,31 @@ async def test_ecs_service_with_the_old_arn_format_says_why(world: World) -> Non
     assert rows[(ECS.node_id, "aas_targets")].coverage == "ok"
 
 
+async def test_forecasts_are_read_for_ecs_only(world: World) -> None:
+    """Review N5 of #164: only ECS services get an ``aas_forecast`` row, so a predictive policy
+    in another namespace makes no GetPredictiveScalingForecast call (its result would be
+    dropped)."""
+    policies = fixture("application_autoscaling_describe_scaling_policies")
+
+    def by_namespace(r: str, p: dict[str, Any]) -> dict[str, Any]:
+        ns = p["ServiceNamespace"]
+        if ns == "ecs":
+            return policies
+        resource = {"dynamodb": "table/orders", "lambda": "function:api:3"}[ns]
+        return {
+            "ScalingPolicies": [
+                {**item, "ServiceNamespace": ns, "ResourceId": resource}
+                for item in policies["ScalingPolicies"]
+            ]
+        }
+
+    full_world(world).answers[("application-autoscaling", "DescribeScalingPolicies")] = by_namespace
+    rows = await read(world, [ECS, TABLE, fn("api")])
+    forecasts = [p for _, _, op, p in world.calls if op == "GetPredictiveScalingForecast"]
+    assert [p["ServiceNamespace"] for p in forecasts] == ["ecs"]
+    assert rows[(ECS.node_id, "aas_forecast")].coverage == "ok"
+
+
 EXCLUDED: dict[str, tuple[str, ...]] = {
     "asg": (
         "AutoScalingGroupName",
