@@ -22,13 +22,20 @@ RESOURCE_STACK_NAME = "cloudoptics-resource-access"
 STACKSET_STACK_NAME = "cloudoptics-resource-stackset"
 # The single stack (infra/cloudformation/cloudoptics-access.yaml) that replaces the three above.
 ACCESS_STACK_NAME = "cloudoptics-access"
-ACCESS_TEMPLATE_VERSION = "2.2.0"
-# 2.2.0 only adds the optional split cost data parameter to the export (founder Q5, 16 Dec 2026):
-# a stack on 2.1.0 or later is told the update is optional, and what it is for.
+ACCESS_TEMPLATE_VERSION = "2.3.0"
+# 2.2.0 only adds the optional split cost data parameter to the export (founder Q5, 16 Dec 2026),
+# and 2.3.0 only adds scaling reads to the optional map role (ADR-024 section 1): a stack on 2.1.0
+# or later is told the update is optional, and what it is for.
 OPTIONAL_UPDATE_FROM = "2.1.0"
+SPLIT_TEMPLATE_VERSION = "2.2.0"
 OPTIONAL_UPDATE_NOTE = (
     "This update is optional. You only need it to add AWS split cost data (containers and NAT "
     "gateway traffic) to your bill export."
+)
+SCALING_UPDATE_NOTE = (
+    "This update is optional. It lets the application map read how your servers, containers "
+    "and functions scale, so Cloudoptics can suggest how to run them for less. It changes only "
+    "the application map role."
 )
 LEGACY_STACK_NAMES = (STACK_NAME, RESOURCE_STACK_NAME, STACKSET_STACK_NAME)
 # The single stack's roles have their own names: CloudFormation refuses to create a stack whose

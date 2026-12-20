@@ -1,4 +1,5 @@
-"""What the application map role may call (ADR-023 section 2, template 2.1.0).
+"""What the application map role may call (ADR-023 section 2, template 2.1.0; ADR-024 section 1,
+template 2.3.0).
 
 MAP_ACTIONS and MAP_DENIED mirror the `cloudoptics-map-read` policy in
 infra/cloudformation/cloudoptics-access.yaml; tests/test_cfn_map_role.py fails when they drift.
@@ -11,9 +12,52 @@ is OPERATION_ACTION. From stage 3 the map also reads ALB request counts with the
 existing resource role (``cloudwatch:GetMetricData``, already granted for usage metrics) and
 reads the export definition with the existing billing role (``bcm-data-exports:GetExport``,
 already granted for setup checks). No new permission is added to any role.
+
+Template 2.3.0 (ADR-024 section 1, amendment X1) adds SCALING_ACTIONS to the map role only, in
+one statement ``Sid: ScalingConfiguration``; the resource and billing roles are unchanged, so a
+billing-only connection sees no permission change. Because an explicit Deny beats any Allow, the
+map role's ``lambda:GetFunction*`` Deny would also block ``lambda:GetFunctionScalingConfig``: it
+is replaced by LAMBDA_DENIED_EXACT, the exact names (checked against the pinned Service
+Authorization Reference JSON in tests/data, 20 Dec 2026).
 """
 
 from typing import Literal
+
+# ADR-024 section 1.2: the scaling settings S5b reads, all on the map role. Every one is a List or
+# Read action with no resource type of its own except GetFunctionScalingConfig (function ARN),
+# so the statement's Resource is "*" (Service Authorization Reference JSON, 20 Dec 2026).
+SCALING_ACTIONS: frozenset[str] = frozenset(
+    {
+        "autoscaling:DescribeAutoScalingGroups",
+        "autoscaling:DescribePolicies",
+        "autoscaling:DescribeScheduledActions",
+        "autoscaling:DescribeWarmPool",
+        "autoscaling:DescribeScalingActivities",
+        "application-autoscaling:DescribeScalableTargets",
+        "application-autoscaling:DescribeScalingPolicies",
+        "application-autoscaling:DescribeScheduledActions",
+        "application-autoscaling:GetPredictiveScalingForecast",
+        "lambda:GetFunctionScalingConfig",
+    }
+)
+
+# ADR-024 section 1.3: Lambda reads the map role never makes, by exact name. The seven
+# GetFunction* actions other than GetFunctionScalingConfig (environment variables, a code download
+# link, or configuration S5b does not use), ListFunctions (environment variables), GetLayerVersion
+# (a 10-minute layer download link) and ListVersionsByFunction (each version's full configuration,
+# environment variables included; found in the 2.3.0 review, not in the ADR's table).
+LAMBDA_DENIED_EXACT: tuple[str, ...] = (
+    "lambda:GetFunction",
+    "lambda:GetFunctionCodeSigningConfig",
+    "lambda:GetFunctionConcurrency",
+    "lambda:GetFunctionConfiguration",
+    "lambda:GetFunctionEventInvokeConfig",
+    "lambda:GetFunctionRecursionConfig",
+    "lambda:GetFunctionUrlConfig",
+    "lambda:ListFunctions",
+    "lambda:GetLayerVersion",
+    "lambda:ListVersionsByFunction",
+)
 
 # Allowed: configuration reads only, no wildcard verbs. apigateway:GET is limited to the list paths
 # in the template.
@@ -79,6 +123,7 @@ MAP_ACTIONS: frozenset[str] = frozenset(
         "resource-explorer-2:Search",
         "resource-explorer-2:GetView",
         "resource-explorer-2:ListViews",
+        *SCALING_ACTIONS,
     }
 )
 
@@ -98,9 +143,10 @@ MAP_DENIED: frozenset[str] = frozenset(
         "secretsmanager:GetSecretValue",
         "ssm:GetParameter*",
         "kms:Decrypt",
-        "lambda:GetFunction*",
-        "lambda:ListFunctions",
+        *LAMBDA_DENIED_EXACT,
         "ecs:DescribeTaskDefinition",
+        "ecs:DescribeTasks",
+        "autoscaling:DescribeLaunchConfigurations",
         "ec2:DescribeInstanceAttribute",
         "ec2:DescribeLaunchTemplateVersions",
         "ec2:GetLaunchTemplateData",
@@ -117,6 +163,16 @@ MAP_DENIED: frozenset[str] = frozenset(
         "sqs:ReceiveMessage",
         "logs:GetLogEvents",
         "logs:FilterLogEvents",
+        # ADR-024 section 1.3 (template 2.3.0). The DC25 rows: each response carries a field
+        # that can hold secrets or user data (docs/aws-map-permissions.md quotes it).
+        "logs:StartQuery",
+        "logs:GetQueryResults",
+        "apprunner:DescribeService",
+        "amplify:GetApp",
+        "batch:DescribeJobDefinitions",
+        "elasticbeanstalk:DescribeConfigurationSettings",
+        "lightsail:GetContainerServiceDeployments",
+        "eks:AccessKubernetesApi",
     }
 )
 
@@ -183,6 +239,25 @@ OPERATION_ACTION: dict[tuple[str, str], str] = {
     ("apigateway", "GetRestApis"): "apigateway:GET",
     ("apigateway", "GetVpcLinks"): "apigateway:GET",
     ("apigatewayv2", "GetApis"): "apigateway:GET",
+    # ADR-024 section 1.2 (template 2.3.0): costmap.scaling only.
+    ("autoscaling", "DescribeAutoScalingGroups"): "autoscaling:DescribeAutoScalingGroups",
+    ("autoscaling", "DescribePolicies"): "autoscaling:DescribePolicies",
+    ("autoscaling", "DescribeScheduledActions"): "autoscaling:DescribeScheduledActions",
+    ("autoscaling", "DescribeWarmPool"): "autoscaling:DescribeWarmPool",
+    ("autoscaling", "DescribeScalingActivities"): "autoscaling:DescribeScalingActivities",
+    ("application-autoscaling", "DescribeScalableTargets"): (
+        "application-autoscaling:DescribeScalableTargets"
+    ),
+    ("application-autoscaling", "DescribeScalingPolicies"): (
+        "application-autoscaling:DescribeScalingPolicies"
+    ),
+    ("application-autoscaling", "DescribeScheduledActions"): (
+        "application-autoscaling:DescribeScheduledActions"
+    ),
+    ("application-autoscaling", "GetPredictiveScalingForecast"): (
+        "application-autoscaling:GetPredictiveScalingForecast"
+    ),
+    ("lambda", "GetFunctionScalingConfig"): "lambda:GetFunctionScalingConfig",
 }
 
 Role = Literal["map", "resource", "billing"]

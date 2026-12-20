@@ -1,6 +1,6 @@
 # Application map permissions
 
-What the optional `CloudopticsMapReader` role (CloudFormation template 2.1.0, parameter `EnableApplicationMap`) may call, and what it is explicitly refused. The role is created only when a customer sets `EnableApplicationMap` to `true`; setting it back to `false` deletes it. Source of truth: `infra/cloudformation/cloudoptics-access.yaml` (policy `cloudoptics-map-read`), mirrored in `resource-role.yaml` and in `apps/api/src/cloudoptics/costmap/permissions.py`. Design: ADR-023.
+What the optional `CloudopticsMapReader` role (CloudFormation template 2.1.0, scaling reads from 2.3.0; parameter `EnableApplicationMap`) may call, and what it is explicitly refused. The role is created only when a customer sets `EnableApplicationMap` to `true`; setting it back to `false` deletes it. Source of truth: `infra/cloudformation/cloudoptics-access.yaml` (policy `cloudoptics-map-read`), mirrored in `resource-role.yaml` and in `apps/api/src/cloudoptics/costmap/permissions.py`. Design: ADR-023; scaling reads ADR-024 §1.
 
 Every action is read-only configuration: no object, table, queue-message, log or secret data. Access levels are as the Service Authorization Reference classifies them, and each service links to its page there.
 
@@ -71,6 +71,23 @@ Every action is read-only configuration: no object, table, queue-message, log or
 
 `apigateway:GET` is limited to the list paths `/restapis`, `/apis` and `/vpclinks`.
 
+## Scaling settings (template 2.3.0)
+
+Template 2.3.0 adds one statement to the map role, `Sid: ScalingConfiguration` (ADR-024 §1.2). The resource and billing roles do not change, so a billing-only connection sees no permission change. Access levels and resource types are from the Service Authorization Reference JSON (read 20 Dec 2026): none of the nine Describe and forecast actions has a resource type, so `Resource` is `"*"`; `lambda:GetFunctionScalingConfig` takes a function ARN in your own account. Response fields are from each API reference page (read 20 Dec 2026, DC26 to DC28). Only the fields under "What we keep" are stored (`ALLOWED_FIELDS` in `apps/api/src/cloudoptics/costmap/scaling.py`; a test fails if any other field reaches the database).
+
+| Action | Access level | Service Authorization Reference | What we keep | Never stored |
+|---|---|---|---|---|
+| `autoscaling:DescribeAutoScalingGroups` | List | [autoscaling](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2autoscaling.html) | Min, max and desired size, default cooldown and instance warmup, subnets, each instance's ID, type, Availability Zone and lifecycle state, the launch template ID and version, the mixed instances policy, capacity rebalance and the warm pool configuration | Tags, group and launch configuration names, ARNs, load balancer and target group lists, and every other field. The response has no user data field (the launch template holds it, and the map role is denied every launch template and launch configuration read) |
+| `autoscaling:DescribePolicies` | List | [autoscaling](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2autoscaling.html) | Each policy's type, adjustment settings, step adjustments, cooldown, estimated warmup, target tracking and predictive scaling configuration, and whether it is enabled | Policy names and ARNs, alarm names and ARNs |
+| `autoscaling:DescribeScheduledActions` | List | [autoscaling](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2autoscaling.html) | Recurrence, time zone, start and end time, min, max and desired size | Action names and ARNs |
+| `autoscaling:DescribeWarmPool` | List | [autoscaling](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2autoscaling.html) | Warm pool min size, max prepared capacity, pool state, status and reuse policy; each warm instance's ID, type, Availability Zone and lifecycle state | Image IDs, launch configuration and template names, health and protection flags |
+| `autoscaling:DescribeScalingActivities` | List | [autoscaling](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2autoscaling.html) | Start and end time, status code, and the description cut to 200 characters (one page of at most 100 activities per group) | `Cause`, `Details`, `StatusMessage` (free text), activity IDs and ARNs |
+| `application-autoscaling:DescribeScalableTargets` | Read | [application-autoscaling](https://docs.aws.amazon.com/service-authorization/latest/reference/list_applicationautoscaling.html) | Service namespace, scalable dimension, min and max capacity, suspended state and predicted capacity, for ECS services, DynamoDB tables, Aurora replicas and Lambda provisioned concurrency | `RoleARN`, target ARNs, creation time; the resource ID is used to find the node, not stored |
+| `application-autoscaling:DescribeScalingPolicies` | Read | [application-autoscaling](https://docs.aws.amazon.com/service-authorization/latest/reference/list_applicationautoscaling.html) | Policy type, scalable dimension, and the target tracking, step and predictive scaling configuration | Policy names and ARNs, alarm names and ARNs, creation time |
+| `application-autoscaling:DescribeScheduledActions` | Read | [application-autoscaling](https://docs.aws.amazon.com/service-authorization/latest/reference/list_applicationautoscaling.html) | Schedule, time zone, start and end time, scalable dimension, min and max capacity | Action names and ARNs, creation time |
+| `application-autoscaling:GetPredictiveScalingForecast` | List | [application-autoscaling](https://docs.aws.amazon.com/service-authorization/latest/reference/list_applicationautoscaling.html) | The hourly load and capacity forecast (timestamps and values) and when it was made, for ECS services with a predictive scaling policy | The metric specification (metric names, dimensions, labels and expressions) |
+| `lambda:GetFunctionScalingConfig` | Read | [lambda](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html) | `MinExecutionEnvironments` and `MaxExecutionEnvironments`, applied and requested, for Lambda Managed Instances functions | The function ARN. No environment variables or code: those come only from the denied `GetFunction*` reads |
+
 ## Denied
 
 An explicit Deny wins over any Allow, including a broad policy such as `ViewOnlyAccess` attached later. Each pattern is refused because the documented response can carry secrets or personal data.
@@ -95,8 +112,21 @@ An explicit Deny wins over any Allow, including a broad policy such as `ViewOnly
 | `ec2:GetPasswordData` | Windows administrator passwords. |
 | `ecs:DescribeTaskDefinition` | Container `environment` values. |
 | `kms:Decrypt` | Decrypts customer data. |
-| `lambda:GetFunction*` | The response includes `Environment.Variables`. |
+| `lambda:GetFunction` | The response includes `Environment.Variables` and a code download link. |
+| `lambda:GetFunctionCodeSigningConfig`, `lambda:GetFunctionConcurrency`, `lambda:GetFunctionEventInvokeConfig`, `lambda:GetFunctionRecursionConfig`, `lambda:GetFunctionUrlConfig` | Function configuration the map does not use; denied so that no Lambda configuration is read (ADR-023 Q2). Listed by exact name, not `lambda:GetFunction*`, because that wildcard would also deny the allowed `lambda:GetFunctionScalingConfig`. |
+| `lambda:GetFunctionConfiguration` | The response includes `Environment.Variables`. |
 | `lambda:ListFunctions` | The response includes `Environment.Variables`. |
+| `lambda:ListVersionsByFunction` | Each version's full configuration, `Environment.Variables` included. |
+| `lambda:GetLayerVersion` | `Content.Location`: "A link to the layer archive in Amazon S3 that is valid for 10 minutes." ([LayerVersionContentOutput](https://docs.aws.amazon.com/lambda/latest/api/API_LayerVersionContentOutput.html), read 20 Dec 2026) |
+| `autoscaling:DescribeLaunchConfigurations` | `UserData`. |
+| `ecs:DescribeTasks` | `overrides.containerOverrides[].environment`: "The environment variables to send to the container." ([ContainerOverride](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_ContainerOverride.html), read 20 Dec 2026) |
+| `apprunner:DescribeService` | `RuntimeEnvironmentVariables`: "Environment variables that are available to your running App Runner service." ([ImageConfiguration](https://docs.aws.amazon.com/apprunner/latest/api/API_ImageConfiguration.html), read 20 Dec 2026) |
+| `amplify:GetApp` | `basicAuthCredentials`: "The basic authorization credentials for branches for the Amplify Hosting app." and `environmentVariables`. ([App](https://docs.aws.amazon.com/amplify/hosting/APIReference/API_App.html), read 20 Dec 2026) |
+| `batch:DescribeJobDefinitions` | `containerProperties.environment`: "The environment variables to pass to a container." ([ContainerProperties](https://docs.aws.amazon.com/batch/latest/APIReference/API_ContainerProperties.html), read 20 Dec 2026) |
+| `elasticbeanstalk:DescribeConfigurationSettings` | `OptionSettings[].Value`: "The current value for the configuration option." Environment properties are option settings. ([ConfigurationOptionSetting](https://docs.aws.amazon.com/elasticbeanstalk/latest/api/API_ConfigurationOptionSetting.html), read 20 Dec 2026) |
+| `lightsail:GetContainerServiceDeployments` | `containers.environment`: "The environment variables of the container." ([Container](https://docs.aws.amazon.com/lightsail/2016-11-28/api-reference/API_Container.html), read 20 Dec 2026) |
+| `logs:StartQuery`, `logs:GetQueryResults` | Log contents through CloudWatch Logs Insights. |
+| `eks:AccessKubernetesApi` | Kubernetes objects, Secrets included. |
 | `logs:FilterLogEvents` | Log contents. |
 | `logs:GetLogEvents` | Log contents. |
 | `route53:ListResourceRecordSets` | Record contents. |

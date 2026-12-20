@@ -99,7 +99,7 @@ async def test_enable_returns_update_url_for_admin(client: AsyncClient, login, o
     assert set(body) == {"updateUrl", "link", "parameter", "value"}
     assert body["link"] == "stack_update"
     assert (body["parameter"], body["value"]) == ("EnableApplicationMap", "true")
-    assert aws.ACCESS_TEMPLATE_VERSION == "2.2.0"  # 2.1.0 added the map role
+    assert aws.ACCESS_TEMPLATE_VERSION == "2.3.0"  # 2.1.0 added the map role
     expected = aws.stack_update_url(get_settings().cfn_access_template_url, aws.ACCESS_STACK_NAME)
     assert body["updateUrl"] == expected
     assert "cloudoptics-access.yaml" in body["updateUrl"]

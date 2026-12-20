@@ -185,8 +185,11 @@ def _setup(row: Any, external_id: str) -> ConnectionSetup:
     )
     # An update that only adds the optional split cost data is offered with that offer (owner
     # test T11, and the template published): before that the Update button would apply the
-    # hosted copy, still the older version, and the banner would never clear.
-    update_optional = only_optional and settings.costmap_split_offer
+    # hosted copy, still the older version, and the banner would never clear. A stack that
+    # already has it (2.2.0) is not asked to update for it: 2.3.0 only adds map-role scaling
+    # reads (ADR-024 section 1).
+    wants_split = version < aws.version_tuple(aws.SPLIT_TEMPLATE_VERSION)
+    update_optional = only_optional and wants_split and settings.costmap_split_offer
     if only_optional and not update_optional:
         update_available = False
     return ConnectionSetup(

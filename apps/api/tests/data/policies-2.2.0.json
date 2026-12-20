@@ -1,0 +1,285 @@
+{
+  "billing-role.yaml#BillingRole": [
+    {
+      "PolicyDocument": {
+        "Statement": [
+          {
+            "Action": [
+              "ce:Get*",
+              "ce:Describe*",
+              "ce:List*",
+              "savingsplans:Describe*",
+              "budgets:ViewBudget",
+              "pricing:GetProducts",
+              "pricing:DescribeServices"
+            ],
+            "Effect": "Allow",
+            "Resource": "*",
+            "Sid": "CostExplorerAndCommitments"
+          },
+          {
+            "Action": [
+              "bcm-data-exports:GetExport",
+              "bcm-data-exports:ListExports",
+              "bcm-data-exports:GetExecution",
+              "bcm-data-exports:ListExecutions",
+              "cur:DescribeReportDefinitions",
+              "organizations:DescribeOrganization",
+              "organizations:ListAccounts"
+            ],
+            "Effect": "Allow",
+            "Resource": "*",
+            "Sid": "ExportsAndOrganization"
+          },
+          {
+            "If": [
+              "HasAnyBucket",
+              {
+                "Action": [
+                  "s3:GetObject",
+                  "s3:ListBucket",
+                  "s3:GetBucketLocation"
+                ],
+                "Effect": "Allow",
+                "Resource": [
+                  {
+                    "If": [
+                      "CreateExport",
+                      {
+                        "GetAtt": "CurBucket.Arn"
+                      },
+                      {
+                        "Sub": "arn:aws:s3:::${ExistingCurBucketName}"
+                      }
+                    ]
+                  },
+                  {
+                    "If": [
+                      "CreateExport",
+                      {
+                        "Sub": "${CurBucket.Arn}/*"
+                      },
+                      {
+                        "Sub": "arn:aws:s3:::${ExistingCurBucketName}/*"
+                      }
+                    ]
+                  }
+                ],
+                "Sid": "ReadExportBucketOnly"
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          }
+        ],
+        "Version": "2012-10-17"
+      },
+      "PolicyName": "cloudoptics-billing-read"
+    }
+  ],
+  "cloudoptics-access.yaml#BillingRole": [
+    {
+      "PolicyDocument": {
+        "Statement": [
+          {
+            "Action": [
+              "ce:Get*",
+              "ce:Describe*",
+              "ce:List*",
+              "savingsplans:Describe*",
+              "budgets:ViewBudget",
+              "pricing:GetProducts",
+              "pricing:DescribeServices"
+            ],
+            "Effect": "Allow",
+            "Resource": "*",
+            "Sid": "CostExplorerAndCommitments"
+          },
+          {
+            "Action": [
+              "bcm-data-exports:GetExport",
+              "bcm-data-exports:ListExports",
+              "bcm-data-exports:GetExecution",
+              "bcm-data-exports:ListExecutions",
+              "cur:DescribeReportDefinitions",
+              "organizations:DescribeOrganization",
+              "organizations:ListAccounts"
+            ],
+            "Effect": "Allow",
+            "Resource": "*",
+            "Sid": "ExportsAndOrganization"
+          },
+          {
+            "Action": [
+              "cloudformation:DescribeStackSet",
+              "cloudformation:ListStackInstances",
+              "cloudformation:DescribeStackInstance"
+            ],
+            "Effect": "Allow",
+            "Resource": [
+              {
+                "Sub": "arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stackset/cloudoptics-resource-access:*"
+              },
+              {
+                "Sub": "arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stackset-target/cloudoptics-resource-access:*"
+              }
+            ],
+            "Sid": "ReadMemberRollout"
+          },
+          {
+            "Action": [
+              "s3:GetObject",
+              "s3:ListBucket",
+              "s3:GetBucketLocation"
+            ],
+            "Effect": "Allow",
+            "Resource": [
+              {
+                "Sub": "arn:${AWS::Partition}:s3:::cloudoptics-cur-${AWS::AccountId}"
+              },
+              {
+                "Sub": "arn:${AWS::Partition}:s3:::cloudoptics-cur-${AWS::AccountId}/*"
+              }
+            ],
+            "Sid": "ReadExportBucketOnly"
+          }
+        ],
+        "Version": "2012-10-17"
+      },
+      "PolicyName": "cloudoptics-billing-read"
+    }
+  ],
+  "cloudoptics-access.yaml#ResourceRole": [
+    {
+      "PolicyDocument": {
+        "Statement": [
+          {
+            "Action": [
+              "ec2:DescribeRegions",
+              "ec2:DescribeAvailabilityZones",
+              "ec2:DescribeInstances",
+              "ec2:DescribeInstanceStatus",
+              "ec2:DescribeInstanceTypes",
+              "ec2:DescribeVolumes",
+              "ec2:DescribeVolumeStatus",
+              "ec2:DescribeVolumesModifications",
+              "ec2:DescribeSnapshots",
+              "ec2:DescribeImages",
+              "ec2:DescribeAddresses",
+              "ec2:DescribeNatGateways",
+              "ec2:DescribeRouteTables",
+              "ec2:DescribeReservedInstances",
+              "ec2:DescribeTags",
+              "rds:Describe*",
+              "rds:ListTagsForResource",
+              "elasticloadbalancing:Describe*",
+              "eks:DescribeCluster",
+              "eks:ListClusters",
+              "logs:DescribeLogGroups",
+              "s3:ListAllMyBuckets",
+              "s3:GetBucketLocation",
+              "s3:GetBucketTagging",
+              "s3:GetLifecycleConfiguration",
+              "s3:GetIntelligentTieringConfiguration",
+              "tag:GetResources"
+            ],
+            "Effect": "Allow",
+            "Resource": "*",
+            "Sid": "Inventory"
+          },
+          {
+            "Action": [
+              "cloudwatch:GetMetricData",
+              "cloudwatch:ListMetrics"
+            ],
+            "Effect": "Allow",
+            "Resource": "*",
+            "Sid": "Metrics"
+          },
+          {
+            "Action": [
+              "compute-optimizer:Get*",
+              "compute-optimizer:Describe*",
+              "cost-optimization-hub:Get*",
+              "cost-optimization-hub:List*",
+              "ecs:ListClusters",
+              "ecs:ListServices"
+            ],
+            "Effect": "Allow",
+            "Resource": "*",
+            "Sid": "AwsNativeRecommendations"
+          }
+        ],
+        "Version": "2012-10-17"
+      },
+      "PolicyName": "cloudoptics-resource-read"
+    }
+  ],
+  "resource-role.yaml#ResourceRole": [
+    {
+      "PolicyDocument": {
+        "Statement": [
+          {
+            "Action": [
+              "ec2:DescribeRegions",
+              "ec2:DescribeAvailabilityZones",
+              "ec2:DescribeInstances",
+              "ec2:DescribeInstanceStatus",
+              "ec2:DescribeInstanceTypes",
+              "ec2:DescribeVolumes",
+              "ec2:DescribeVolumeStatus",
+              "ec2:DescribeVolumesModifications",
+              "ec2:DescribeSnapshots",
+              "ec2:DescribeImages",
+              "ec2:DescribeAddresses",
+              "ec2:DescribeNatGateways",
+              "ec2:DescribeRouteTables",
+              "ec2:DescribeReservedInstances",
+              "ec2:DescribeTags",
+              "rds:Describe*",
+              "rds:ListTagsForResource",
+              "elasticloadbalancing:Describe*",
+              "eks:DescribeCluster",
+              "eks:ListClusters",
+              "logs:DescribeLogGroups",
+              "s3:ListAllMyBuckets",
+              "s3:GetBucketLocation",
+              "s3:GetBucketTagging",
+              "s3:GetLifecycleConfiguration",
+              "s3:GetIntelligentTieringConfiguration",
+              "tag:GetResources"
+            ],
+            "Effect": "Allow",
+            "Resource": "*",
+            "Sid": "Inventory"
+          },
+          {
+            "Action": [
+              "cloudwatch:GetMetricData",
+              "cloudwatch:ListMetrics"
+            ],
+            "Effect": "Allow",
+            "Resource": "*",
+            "Sid": "Metrics"
+          },
+          {
+            "Action": [
+              "compute-optimizer:Get*",
+              "compute-optimizer:Describe*",
+              "cost-optimization-hub:Get*",
+              "cost-optimization-hub:List*",
+              "ecs:ListClusters",
+              "ecs:ListServices"
+            ],
+            "Effect": "Allow",
+            "Resource": "*",
+            "Sid": "AwsNativeRecommendations"
+          }
+        ],
+        "Version": "2012-10-17"
+      },
+      "PolicyName": "cloudoptics-resource-read"
+    }
+  ]
+}

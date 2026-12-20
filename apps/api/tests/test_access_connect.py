@@ -227,6 +227,33 @@ async def test_the_220_update_is_optional_for_a_210_stack(  # type: ignore[no-un
     assert still["updateAvailable"] is True and still["updateOptional"] is False
 
 
+async def test_the_230_update_is_not_offered_for_split_data(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, quick_create, fake_aws, owner_sql, monkeypatch
+) -> None:
+    """2.3.0 only adds scaling reads to the optional map role (ADR-024 section 1). A 2.2.0 stack
+    already has the split data switch, so the split data offer does not ask it to update: until
+    the template is published (owner action O1), Update would apply the hosted 2.2.0 copy and
+    the banner would never clear."""
+    acct = account()
+    tenant, headers = await workspace(client, login)
+    params = link_params((await new_link(client, tenant, headers))["quickCreateUrl"])
+    fake_aws.clients = healthy_clients(acct)
+    r = await client.post("/v1/cfn/callback", json=callback_body(params, acct))
+    connection_id = r.json()["connectionId"]
+    monkeypatch.setattr(get_settings(), "costmap_split_offer", True)
+    owner_sql("UPDATE cloud_connection SET stack_version = '2.2.0' WHERE id = %s", connection_id)
+    got = await client.get(
+        f"/v1/tenants/{tenant}/connections/{connection_id}/setup", headers=headers
+    )
+    body = got.json()
+    assert body["latestStackVersion"] == "2.3.0"
+    assert (body["updateAvailable"], body["updateOptional"], body["updateNote"]) == (
+        False,
+        False,
+        None,
+    )
+
+
 async def test_deleting_the_stack_disconnects_the_account(
     client: AsyncClient, login, quick_create, fake_aws
 ) -> None:

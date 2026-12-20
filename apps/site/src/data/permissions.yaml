@@ -171,6 +171,20 @@ roles:
           List which queues and streams trigger which functions. Not the functions themselves, so no code and no settings.
         usedFor: Drawing what feeds your functions.
       - actions:
+          - application-autoscaling:DescribeScalableTargets
+          - application-autoscaling:DescribeScalingPolicies
+          - application-autoscaling:DescribeScheduledActions
+          - application-autoscaling:GetPredictiveScalingForecast
+          - autoscaling:DescribeAutoScalingGroups
+          - autoscaling:DescribePolicies
+          - autoscaling:DescribeScalingActivities
+          - autoscaling:DescribeScheduledActions
+          - autoscaling:DescribeWarmPool
+          - lambda:GetFunctionScalingConfig
+        plain: >-
+          Read how your Auto Scaling groups, container services, tables and functions scale: their minimum and maximum size, scaling policies, schedules, warm pools, recent scaling history and forecasts. Not launch templates or user data, and no function code or settings beyond the scaling limits of Lambda Managed Instances.
+        usedFor: Suggesting how to tune scaling and which ways of running each workload would cost less.
+      - actions:
           - elasticache:DescribeCacheClusters
           - elasticache:DescribeCacheSubnetGroups
           - elasticache:DescribeReplicationGroups
