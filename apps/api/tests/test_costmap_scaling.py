@@ -611,6 +611,28 @@ async def test_index_and_qualifier_targets_stay_distinguishable(world: World) ->
         assert all("ScalableDimension" in i for i in items)
 
 
+async def test_ecs_service_with_the_old_arn_format_says_why(world: World) -> None:
+    """An ECS service with the old short ARN (``service/<name>``, no cluster) cannot be matched
+    to its Application Auto Scaling target (``service/<cluster>/<service>``): every read for it
+    is ``not_called`` with reason ``ecs_short_arn``, not silently left out (review M2)."""
+    arn = f"arn:aws:ecs:{US}:{ACCT}:service/sample-webapp"
+    short = MapNodeRecord(
+        node_id=f"{ACCT}:{US}:{arn}",
+        kind="ecs_service",
+        native_id=arn,
+        account_id=ACCT,
+        region=US,
+        arn=arn,
+    )
+    rows = await read(full_world(world), [short, ECS])
+    mine = {source: r for (node, source), r in rows.items() if node == short.node_id}
+    assert sorted(mine) == ["aas_forecast", "aas_policies", "aas_scheduled", "aas_targets"]
+    assert {(r.coverage, r.reason, json.dumps(r.config)) for r in mine.values()} == {
+        ("not_called", "ecs_short_arn", "{}")
+    }
+    assert rows[(ECS.node_id, "aas_targets")].coverage == "ok"
+
+
 EXCLUDED: dict[str, tuple[str, ...]] = {
     "asg": (
         "AutoScalingGroupName",

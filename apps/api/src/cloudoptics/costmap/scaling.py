@@ -420,7 +420,8 @@ def _aas_key(namespace: str, resource_id: str) -> str:
 
 def _node_key(node: MapNodeRecord) -> str | None:
     """The Application Auto Scaling key of a node, from its ARN (ECS services need the long
-    ARN format, ``service/<cluster>/<service>``)."""
+    ARN format, ``service/<cluster>/<service>``; None for the old short format, whose rows say
+    ``ecs_short_arn``)."""
     namespace = NAMESPACE.get(node.kind)
     arn = node.arn or node.native_id
     parts = arn.split(":", 5)
@@ -547,6 +548,15 @@ def _application_auto_scaling(
     for node in nodes:
         key = _node_key(node)
         if key is None:
+            # Not matchable to an Application Auto Scaling target: say so per read.
+            reason: ScalingReason = (
+                "ecs_short_arn" if node.kind == "ecs_service" else "arn_unreadable"
+            )
+            reads.skipped += [
+                ScalingRow(node.node_id, source, {}, "not_called", reason)
+                for source in _sources(node)
+                if source in (*AAS_SOURCES, "aas_forecast")
+            ]
             continue
         namespace = NAMESPACE[node.kind]
         keys[namespace].append(key)

@@ -37,7 +37,8 @@ CREATE TABLE map_scaling_config (
   coverage    text NOT NULL CHECK (coverage IN ('ok', 'denied', 'not_called',
                 'template_too_old')),
   -- Why a read was not made, where that is known ahead of the call (costmap/scaling.py).
-  reason      text CHECK (reason IN ('lmi_unknown', 'qualifier_invalid')),
+  reason      text CHECK (reason IN ('lmi_unknown', 'qualifier_invalid', 'ecs_short_arn',
+                'arn_unreadable')),
   fetched_at  timestamptz NOT NULL,
   PRIMARY KEY (tenant_id, snapshot_id, node_id, source),
   CHECK (coverage = 'ok' OR config = '{{}}'::jsonb),
