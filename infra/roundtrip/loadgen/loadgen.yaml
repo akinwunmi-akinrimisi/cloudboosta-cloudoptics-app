@@ -73,6 +73,7 @@ Resources:
           CidrIp: !ImportValue cloudoptics-rt-base-VpcCidr
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: loadgen }
 
   FunctionLogs:
     Type: AWS::Logs::LogGroup
@@ -81,6 +82,7 @@ Resources:
       RetentionInDays: 14
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: loadgen }
 
   Function:
     Type: AWS::Lambda::Function
@@ -227,6 +229,7 @@ Resources:
               return summary
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: loadgen }
 
   # EventBridge Scheduler invokes asynchronously. Lambda retries a failed or timed-out async
   # invocation twice by default, which Scheduler's own retry policy doesn't cover; a retry would

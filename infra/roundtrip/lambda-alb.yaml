@@ -35,6 +35,7 @@ Resources:
           CidrIp: 127.0.0.1/32
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: lambda }
 
   # HTTP on an internal ALB in a private, synthetic-load-only VPC; no data, no internet path.
   # trivy:ignore:AVD-AWS-0054
@@ -49,6 +50,7 @@ Resources:
           TargetGroupArn: !Ref TargetGroup
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: lambda }
 
   LoadBalancer:
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
@@ -63,6 +65,7 @@ Resources:
         - { Key: deletion_protection.enabled, Value: "false" }
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: lambda }
 
   # The target group is named so the permission can name it before it exists (no cycle).
   TargetGroup:
@@ -76,6 +79,7 @@ Resources:
         - Id: !GetAtt Function.Arn
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: lambda }
 
   InvokePermission:
     Type: AWS::Lambda::Permission
@@ -93,6 +97,7 @@ Resources:
       RetentionInDays: 14
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: lambda }
 
   Function:
     Type: AWS::Lambda::Function
@@ -207,6 +212,7 @@ Resources:
               make_server(8080).serve_forever()
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: lambda }
 
 Outputs:
   AlbHost:

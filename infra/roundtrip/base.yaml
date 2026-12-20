@@ -44,6 +44,7 @@ Resources:
       Tags:
         - { Key: Name, Value: cloudoptics-rt }
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
 
   PrivateSubnetA:
     Type: AWS::EC2::Subnet
@@ -55,6 +56,7 @@ Resources:
       Tags:
         - { Key: Name, Value: cloudoptics-rt-private-a }
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
 
   PrivateSubnetB:
     Type: AWS::EC2::Subnet
@@ -66,6 +68,7 @@ Resources:
       Tags:
         - { Key: Name, Value: cloudoptics-rt-private-b }
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
 
   PublicSubnetA:
     Type: AWS::EC2::Subnet
@@ -77,6 +80,7 @@ Resources:
       Tags:
         - { Key: Name, Value: cloudoptics-rt-public-a }
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
 
   PublicSubnetB:
     Type: AWS::EC2::Subnet
@@ -88,12 +92,14 @@ Resources:
       Tags:
         - { Key: Name, Value: cloudoptics-rt-public-b }
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
 
   InternetGateway:
     Type: AWS::EC2::InternetGateway
     Properties:
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
 
   GatewayAttachment:
     Type: AWS::EC2::VPCGatewayAttachment
@@ -107,6 +113,7 @@ Resources:
       VpcId: !Ref Vpc
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
 
   PublicDefaultRoute:
     Type: AWS::EC2::Route
@@ -134,6 +141,7 @@ Resources:
       VpcId: !Ref Vpc
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
 
   PrivateSubnetARoutes:
     Type: AWS::EC2::SubnetRouteTableAssociation
@@ -254,6 +262,7 @@ Resources:
                       - ecs.application-autoscaling.amazonaws.com
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
 
   TargetFunctionRole:
     Type: AWS::IAM::Role
@@ -270,6 +279,7 @@ Resources:
         - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
 
   # The load generator calls no AWS API. It needs its logs and the network interfaces Lambda
   # creates in the VPC: the AWS managed policy the Lambda guide names for exactly that.
@@ -288,6 +298,7 @@ Resources:
         - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
 
   LoadgenSchedulerRole:
     Type: AWS::IAM::Role
@@ -313,6 +324,7 @@ Resources:
                 Resource: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudoptics-rt-loadgen
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
 
   EcsExecutionRole:
     Type: AWS::IAM::Role
@@ -332,6 +344,7 @@ Resources:
         - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
 
   # --- Cost guards.
 
@@ -367,6 +380,7 @@ Resources:
                   - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/cloudoptics-rt-fargate/*
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
 
   TeardownLoadgen:
     Type: AWS::Scheduler::Schedule
@@ -470,6 +484,7 @@ Resources:
             - { SubscriptionType: EMAIL, Address: !Ref AlertEmail }
       ResourceTags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
 
 Outputs:
   CfnServiceRoleArn:

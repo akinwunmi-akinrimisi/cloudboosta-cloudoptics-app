@@ -420,3 +420,50 @@ def test_readme_has_the_calibration_step_and_no_false_scaling_claim() -> None:
     readme = (ROUNDTRIP / "README.md").read_text("utf-8")
     assert "Calibrate WorkN" in readme
     assert "spikes that exercise target tracking on A and C" not in readme
+
+
+# --- Review I3: which deployment a bill line belongs to ----------------------------------------
+
+DEPLOYMENT = {
+    "base.yaml": "base",
+    "asg-alb.yaml": "asg",
+    "lambda-alb.yaml": "lambda",
+    "fargate-alb.yaml": "fargate",
+    "loadgen/loadgen.yaml": "loadgen",
+}
+
+
+def _has(tags: Any, key: str, value: str) -> bool:
+    if isinstance(tags, dict):
+        return tags.get(key) == value
+    return any(t.get("Key") == key and t.get("Value") == value for t in tags or [])
+
+
+@pytest.mark.parametrize("name", TEMPLATES)
+def test_every_taggable_resource_names_its_deployment(name: str) -> None:
+    value = DEPLOYMENT[name]
+    for logical_id, resource in resources(name).items():
+        tagging = _schema(resource["Type"]).get("tagging", {})
+        if not tagging.get("taggable"):
+            continue
+        prop = tagging["tagProperty"].rsplit("/", 1)[-1]
+        tags = resource.get("Properties", {}).get(prop)
+        assert _has(tags, "cloudoptics:deployment", value), f"{name}: {logical_id}"
+
+
+def test_launched_instances_and_volumes_name_their_deployment() -> None:
+    (lt,) = resources("asg-alb.yaml", "AWS::EC2::LaunchTemplate").values()
+    for spec in lt["Properties"]["LaunchTemplateData"]["TagSpecifications"]:
+        assert _has(spec["Tags"], "cloudoptics:deployment", "asg"), spec["ResourceType"]
+    (asg,) = resources("asg-alb.yaml", "AWS::AutoScaling::AutoScalingGroup").values()
+    assert _has(asg["Properties"]["Tags"], "cloudoptics:deployment", "asg")
+
+
+def test_readme_tags_each_stack_with_its_deployment_and_activates_both_keys() -> None:
+    readme = (ROUNDTRIP / "README.md").read_text("utf-8")
+    for name, stack in {**RUN_STACKS, "base.yaml": "cloudoptics-rt-base"}.items():
+        lines = [x for x in readme.splitlines() if f"--stack-name {stack} " in x and "deploy" in x]
+        assert lines, stack
+        for line in lines:
+            assert f"cloudoptics:deployment={DEPLOYMENT[name]}" in line, line
+    assert "user-defined tags `cloudoptics:roundtrip` and `cloudoptics:deployment`" in readme

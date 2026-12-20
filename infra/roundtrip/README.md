@@ -8,8 +8,9 @@ when the prediction is within ±15% and the billed figure lies inside the predic
 
 - **Approved:** founder, 20 Dec 2026. Up to **US$70**, run 4–11 Jan 2027, staging account only.
 - **Who runs it:** the owner (O3). Nothing here is deployed by CI or by an implementer.
-- **Tag:** every resource carries `cloudoptics:roundtrip=t25`. The templates set it, and every
-  deploy command below adds it as a stack tag too.
+- **Tags:** every resource carries `cloudoptics:roundtrip=t25` and
+  `cloudoptics:deployment` = `asg`, `lambda`, `fargate`, `loadgen` or `base`. The templates set
+  both, and every deploy command below adds them as stack tags too.
 
 | Stack | Template | What it is |
 |---|---|---|
@@ -135,22 +136,24 @@ export ROLE=arn:aws:iam::202951752028:role/cloudoptics-rt-cfn
 **2. Deploy the base stack** with your own identity. It creates named IAM roles.
 
 ```bash
-aws cloudformation deploy --stack-name cloudoptics-rt-base --template-file infra/roundtrip/base.yaml --capabilities CAPABILITY_NAMED_IAM --tags cloudoptics:roundtrip=t25 --parameter-overrides AvailabilityZones=$AZS AlertEmail=$ALERT
+aws cloudformation deploy --stack-name cloudoptics-rt-base --template-file infra/roundtrip/base.yaml --capabilities CAPABILITY_NAMED_IAM --tags cloudoptics:roundtrip=t25 cloudoptics:deployment=base --parameter-overrides AvailabilityZones=$AZS AlertEmail=$ALERT
 ```
 
-Confirm the AWS Budgets subscription email if one arrives. Then **activate the cost allocation
-tag.** Open Billing and Cost Management, then Cost allocation tags, and activate the user-defined
-tag `cloudoptics:roundtrip`. The key can take up to 24 hours to appear after the first tagged
-resource exists, so deploying the base stack early helps. It costs nothing. PR 12b-2 finds the
-bill lines by this tag. If the first hours of the run aren't tagged, it falls back to resource IDs.
+Confirm the AWS Budgets and SNS subscription emails if they arrive. Then **activate the cost
+allocation tags.** Open Billing and Cost Management, then Cost allocation tags, and activate the
+user-defined tags `cloudoptics:roundtrip` and `cloudoptics:deployment`. A key can take up to 24
+hours to appear after the first tagged resource exists, so deploying the base stack early helps. It costs nothing. PR 12b-2 finds
+the bill lines by these tags: `cloudoptics:roundtrip=t25` for the run, and
+`cloudoptics:deployment` = `asg`, `lambda`, `fargate`, `loadgen` or `base` for the deployment a
+line belongs to. If the first hours of the run aren't tagged, it falls back to resource IDs.
 
 **3. Deploy the three deployments with the service role.** Every run stack must be deployed with
 `--role-arn`, or the teardown timer can't delete it.
 
 ```bash
-aws cloudformation deploy --stack-name cloudoptics-rt-asg --template-file infra/roundtrip/asg-alb.yaml --role-arn "$ROLE" --tags cloudoptics:roundtrip=t25
-aws cloudformation deploy --stack-name cloudoptics-rt-lambda --template-file infra/roundtrip/lambda-alb.yaml --role-arn "$ROLE" --tags cloudoptics:roundtrip=t25
-aws cloudformation deploy --stack-name cloudoptics-rt-fargate --template-file infra/roundtrip/fargate-alb.yaml --role-arn "$ROLE" --tags cloudoptics:roundtrip=t25
+aws cloudformation deploy --stack-name cloudoptics-rt-asg --template-file infra/roundtrip/asg-alb.yaml --role-arn "$ROLE" --tags cloudoptics:roundtrip=t25 cloudoptics:deployment=asg
+aws cloudformation deploy --stack-name cloudoptics-rt-lambda --template-file infra/roundtrip/lambda-alb.yaml --role-arn "$ROLE" --tags cloudoptics:roundtrip=t25 cloudoptics:deployment=lambda
+aws cloudformation deploy --stack-name cloudoptics-rt-fargate --template-file infra/roundtrip/fargate-alb.yaml --role-arn "$ROLE" --tags cloudoptics:roundtrip=t25 cloudoptics:deployment=fargate
 ```
 
 If a stack fails with `AccessDenied`, the event names the missing action. Add it to

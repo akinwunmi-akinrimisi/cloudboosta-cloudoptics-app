@@ -41,6 +41,7 @@ Resources:
           CidrIp: !ImportValue cloudoptics-rt-base-VpcCidr
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: asg }
 
   InstanceSecurityGroup:
     Type: AWS::EC2::SecurityGroup
@@ -59,6 +60,7 @@ Resources:
           CidrIp: 127.0.0.1/32
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: asg }
 
   # HTTP on an internal ALB in a private, synthetic-load-only VPC; no data, no internet path.
   # trivy:ignore:AVD-AWS-0054
@@ -73,6 +75,7 @@ Resources:
           TargetGroupArn: !Ref TargetGroup
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: asg }
 
   LoadBalancer:
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
@@ -87,6 +90,7 @@ Resources:
         - { Key: deletion_protection.enabled, Value: "false" }
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: asg }
 
   TargetGroup:
     Type: AWS::ElasticLoadBalancingV2::TargetGroup
@@ -102,6 +106,7 @@ Resources:
         - { Key: deregistration_delay.timeout_seconds, Value: "30" }
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: asg }
 
   LaunchTemplate:
     Type: AWS::EC2::LaunchTemplate
@@ -111,6 +116,7 @@ Resources:
         - ResourceType: launch-template
           Tags:
             - { Key: "cloudoptics:roundtrip", Value: t25 }
+            - { Key: "cloudoptics:deployment", Value: asg }
       LaunchTemplateData:
         ImageId: !Ref ImageId
         InstanceType: !Ref InstanceType
@@ -134,13 +140,16 @@ Resources:
           - ResourceType: instance
             Tags:
               - { Key: "cloudoptics:roundtrip", Value: t25 }
+              - { Key: "cloudoptics:deployment", Value: asg }
               - { Key: Name, Value: cloudoptics-rt-asg }
           - ResourceType: volume
             Tags:
               - { Key: "cloudoptics:roundtrip", Value: t25 }
+              - { Key: "cloudoptics:deployment", Value: asg }
           - ResourceType: network-interface
             Tags:
               - { Key: "cloudoptics:roundtrip", Value: t25 }
+              - { Key: "cloudoptics:deployment", Value: asg }
         UserData:
           Fn::Base64:
             Fn::Join:
@@ -279,6 +288,7 @@ Resources:
         - Granularity: 1Minute
       Tags:
         - { Key: "cloudoptics:roundtrip", Value: t25, PropagateAtLaunch: true }
+        - { Key: "cloudoptics:deployment", Value: asg, PropagateAtLaunch: true }
 
   CpuTargetTracking:
     Type: AWS::AutoScaling::ScalingPolicy
