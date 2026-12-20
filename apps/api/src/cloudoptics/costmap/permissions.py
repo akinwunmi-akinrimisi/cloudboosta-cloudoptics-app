@@ -57,12 +57,15 @@ LAMBDA_DENIED_EXACT: tuple[str, ...] = (
     "lambda:ListFunctions",
     "lambda:GetLayerVersion",
     "lambda:ListVersionsByFunction",
-    # Durable execution reads return run data: input payloads, results, errors and execution
-    # names (API reference pages, read 20 Dec 2026; review M1 of #164).
+    # Durable execution reads return run data: input payloads, results, errors, execution
+    # names, and stop jobs' free-text reasons (API reference pages, read 20 Dec 2026; review
+    # M1 and N3 of #164). tests/test_cfn_map_role.py derives the list from the reference JSON.
     "lambda:GetDurableExecution",
     "lambda:GetDurableExecutionHistory",
     "lambda:GetDurableExecutionState",
     "lambda:ListDurableExecutionsByFunction",
+    "lambda:GetDurableExecutionJob",
+    "lambda:ListDurableExecutionJobs",
 )
 
 # Allowed: configuration reads only, no wildcard verbs. apigateway:GET is limited to the list paths

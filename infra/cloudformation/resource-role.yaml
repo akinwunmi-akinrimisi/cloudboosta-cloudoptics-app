@@ -256,6 +256,8 @@ Resources:
                   - lambda:GetDurableExecutionHistory
                   - lambda:GetDurableExecutionState
                   - lambda:ListDurableExecutionsByFunction
+                  - lambda:GetDurableExecutionJob
+                  - lambda:ListDurableExecutionJobs
                   - ecs:DescribeTaskDefinition
                   - ecs:DescribeTasks
                   - autoscaling:DescribeLaunchConfigurations
