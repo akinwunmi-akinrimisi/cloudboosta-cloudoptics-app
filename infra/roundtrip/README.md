@@ -43,7 +43,9 @@ The load is set by the loadgen stack parameters, and the defaults are the test.
 - **Ends.** No request is sent before `RunStart` or from `RunEnd` on. The schedule has the same
   start and end dates. It never retries, because a retry would send a minute twice.
 - **Logs.** Each minute writes one JSON line to `/aws/lambda/cloudoptics-rt-loadgen`: `planned`,
-  and `ok`, `err` and `p50_ms` per deployment.
+  and `ok`, `err`, `unsent` and `p50_ms` per deployment. `unsent` counts requests that could not
+  start within 5 seconds of their due time; each deployment has its own 32 workers, and a request
+  times out after 5 seconds. Lambda async retries are off, so a minute is never replayed.
 
 ## Cost: our estimate, and the guards
 
@@ -59,7 +61,7 @@ ECS, Lambda) and 19 Dec 2026 (EC2), read 20 Dec 2026, for 168 hours. The bill de
 | Lambda B: 3.63M requests, 50 ms at 1 GB | $3.15 | $3.15 | 200 ms each: $10.41 |
 | Fargate C, 2 tasks | $3.32 | $3.82 | 4 tasks all week: $6.64 / $7.63 |
 | Fargate public IPv4, 2 × $0.005/h | $1.68 | $1.68 | 4 tasks: $3.36 |
-| Load generator, 62 s × 256 MB each minute | $2.08 | $2.08 | |
+| Load generator, 62 s × 512 MB each minute | $2.08 | $2.08 | |
 | Alarms, logs, scheduler (free tier) | ≈$0.20 | ≈$0.20 | ≈$0.30 |
 | **Total** | **≈$29** | **≈$32** | **≈$48 / ≈$53** |
 

@@ -235,3 +235,76 @@ def test_failures_are_counted_not_raised(loadgen: types.ModuleType) -> None:
     assert summary["targets"]["lambda"]["err"] == summary["planned"]
     assert summary["targets"]["asg"]["err"] == summary["planned"]
     assert summary["targets"]["asg"]["ok"] == 0
+
+
+# --- Review B1: no replayed minutes, no starved targets, bounded requests ----------------------
+
+
+def test_a_slow_deployment_cannot_starve_the_others(loadgen: types.ModuleType) -> None:
+    """Each target has its own worker pool: while every request to one deployment hangs, the
+    other deployment still gets all of its requests."""
+    released = threading.Event()
+    lambda_done: list[str] = []
+    planned: list[int] = []
+
+    def send(host: str, path: str) -> tuple[int, float]:
+        if host == "asg.internal":
+            released.wait(10)
+            return 200, 1.0
+        lambda_done.append(path)
+        if planned and len(lambda_done) == planned[0]:
+            released.set()
+        return 200, 1.0
+
+    minute = loadgen.to_minute("2027-01-05T12:00:00Z")
+    planned.append(
+        loadgen.planned(minute, ENV["SEED"], 3.0, 8.0, 4.0, loadgen.to_minute(ENV["RUN_START"]), 30)
+    )
+    assert planned[0] > loadgen.WORKERS  # more requests than one pool's workers
+    summary = loadgen.handle({"scheduled": "2027-01-05T12:00:00Z"}, ENV, send, sleep=lambda s: None)
+    assert released.is_set(), "the lambda target starved behind the hung asg target"
+    assert summary["targets"]["lambda"]["ok"] == planned[0]
+
+
+def test_requests_time_out_after_five_seconds(loadgen: types.ModuleType) -> None:
+    assert loadgen.TIMEOUT_S == 5
+
+
+def test_a_hung_server_counts_as_an_error(
+    loadgen: types.ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import socket
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()  # accepts the connection, never answers
+    monkeypatch.setattr(loadgen, "TIMEOUT_S", 0.2)
+    with pytest.raises(OSError):
+        loadgen.send("127.0.0.1", "/work?n=1", port=listener.getsockname()[1])
+    listener.close()
+
+
+def test_requests_past_the_minute_are_counted_unsent(loadgen: types.ModuleType) -> None:
+    """If a request can't start before the minute's deadline, it isn't sent late (that would
+    shift load into the next minute); it is counted as unsent for that deployment."""
+    sent, send = _fake_send()
+    now = [0.0]
+
+    def clock() -> float:
+        now[0] += 1.0  # every look at the clock costs a second: later requests miss the deadline
+        return now[0]
+
+    summary = loadgen.handle(
+        {"scheduled": "2027-01-05T12:00:00Z"}, ENV, send, sleep=lambda s: None, clock=clock
+    )
+    for name in ("asg", "lambda"):
+        row = summary["targets"][name]
+        assert row["unsent"] > 0
+        assert row["ok"] + row["err"] + row["unsent"] == summary["planned"]
+    assert len(sent) == summary["targets"]["asg"]["ok"] + summary["targets"]["lambda"]["ok"]
+
+
+def test_unsent_is_zero_when_on_time(loadgen: types.ModuleType) -> None:
+    _, send = _fake_send()
+    summary = loadgen.handle({"scheduled": "2027-01-05T12:00:00Z"}, ENV, send, sleep=lambda s: None)
+    assert summary["targets"]["asg"]["unsent"] == 0

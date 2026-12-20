@@ -358,3 +358,27 @@ def test_readme_runbook() -> None:
         )
         assert "--role-arn" in deploy, stack  # the teardown relies on the stack's service role
         assert name.split("/")[-1] in deploy
+
+
+# --- Review B1 ---------------------------------------------------------------------------------
+
+
+def test_lambda_never_retries_a_minute_on_its_own() -> None:
+    """Scheduler's retry policy doesn't cover Lambda's own async retries (two by default); a
+    retried minute would replay its load. The event invoke config turns them off."""
+    (config,) = resources("loadgen/loadgen.yaml", "AWS::Lambda::EventInvokeConfig").values()
+    props = config["Properties"]
+    assert props["FunctionName"] == {"Ref": "Function"}
+    assert props["Qualifier"] == "$LATEST"
+    assert props["MaximumRetryAttempts"] == 0
+    assert props["MaximumEventAgeInSeconds"] == 60
+
+
+def test_loadgen_has_enough_cpu_to_time_requests() -> None:
+    (fn,) = resources("loadgen/loadgen.yaml", "AWS::Lambda::Function").values()
+    assert 512 <= int(fn["Properties"]["MemorySize"]) <= 1024
+
+
+@pytest.mark.parametrize("source", ["service.py", "loadgen/handler.py"])
+def test_inline_code_fits_the_zipfile_limit(source: str) -> None:
+    assert len((ROUNDTRIP / source).read_text("utf-8")) <= 4096
