@@ -12,3 +12,39 @@ from alembic import op
 def run_sql(sql: str) -> None:
     driver_connection: Any = op.get_bind().connection.driver_connection
     driver_connection.execute(sql)
+
+
+def ensure_valid_index(name: str, create_sql: str, timeout: str = "10min") -> None:
+    """Make sure index ``name`` exists and is valid, building it with ``create_sql`` if not.
+
+    For CONCURRENTLY builds, which run outside the migration's transaction: a failed or
+    cancelled build leaves an INVALID index behind, and re-running the CREATE then does nothing
+    (IF NOT EXISTS) or fails. PostgreSQL's recovery is to drop it and build again. The timeout
+    stops a build that waits behind a long transaction from hanging the deploy for ever.
+    """
+    with op.get_context().autocommit_block():
+        bind = op.get_bind()
+        bind.exec_driver_sql(f"SET statement_timeout = '{timeout}'")
+        try:
+            valid = bind.exec_driver_sql(
+                "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+                "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                f"WHERE n.nspname = 'public' AND c.relname = '{name}'"
+            ).scalar()
+            if valid is False:
+                bind.exec_driver_sql(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
+            if valid is not True:
+                bind.exec_driver_sql(create_sql)
+        finally:
+            bind.exec_driver_sql("RESET statement_timeout")
+
+
+def drop_index_concurrently(name: str, timeout: str = "10min") -> None:
+    """DROP INDEX CONCURRENTLY outside the migration's transaction, with a timeout."""
+    with op.get_context().autocommit_block():
+        bind = op.get_bind()
+        bind.exec_driver_sql(f"SET statement_timeout = '{timeout}'")
+        try:
+            bind.exec_driver_sql(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
+        finally:
+            bind.exec_driver_sql("RESET statement_timeout")

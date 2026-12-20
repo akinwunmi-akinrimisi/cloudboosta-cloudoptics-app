@@ -7,6 +7,10 @@ runs procrastinate 3.12. These two drop what only 3.10 code used:
 - 03.12.00_50_post_add_lock_mode (the v1 defer function and type, defer_periodic_job_v2)
 - 03.12.00_51_post_drop_id_lock_index (DROP INDEX CONCURRENTLY, outside a transaction)
 
+A database still at 0059 or earlier (a new environment, or a restore of a pre-#162 backup) must
+not go straight to head while 3.10 code is serving: run `alembic upgrade 0060`, deploy, then
+`alembic upgrade head` (procrastinate: stop at every version that has migrations).
+
 Source (read 20 Dec 2026): https://procrastinate.readthedocs.io/en/stable/howto/production/migrations.html
 
 Revision ID: 0061
@@ -17,7 +21,7 @@ from importlib.resources import files
 
 from alembic import op
 
-from cloudoptics.platform.migration_sql import run_sql
+from cloudoptics.platform.migration_sql import drop_index_concurrently, ensure_valid_index, run_sql
 
 revision = "0061"
 down_revision = "0060"
@@ -26,6 +30,9 @@ depends_on = None
 
 POST_IN_TRANSACTION = "03.12.00_50_post_add_lock_mode.sql"
 POST_CONCURRENT = "03.12.00_51_post_drop_id_lock_index.sql"
+PRE_CONCURRENT = "03.12.00_03_pre_add_todo_doing_lock_index.sql"
+TODO_DOING_LOCK_INDEX = "procrastinate_jobs_todo_doing_lock_idx_v1"
+ID_LOCK_INDEX = "procrastinate_jobs_id_lock_idx_v1"
 
 # Same grants as 0002: the app role uses every procrastinate table, sequence and function.
 GRANTS = """
@@ -159,8 +166,8 @@ END;
 $$;
 """
 
-ID_LOCK_INDEX = (
-    "CREATE INDEX CONCURRENTLY IF NOT EXISTS procrastinate_jobs_id_lock_idx_v1 "
+ID_LOCK_INDEX_SQL = (
+    "CREATE INDEX CONCURRENTLY procrastinate_jobs_id_lock_idx_v1 "
     "ON procrastinate_jobs (id, lock) WHERE status = ANY "
     "(ARRAY['todo'::procrastinate_job_status, 'doing'::procrastinate_job_status])"
 )
@@ -172,13 +179,15 @@ def migration_sql(name: str) -> str:
 
 def upgrade() -> None:
     run_sql(migration_sql(POST_IN_TRANSACTION))
-    # DROP INDEX CONCURRENTLY cannot run inside a transaction block.
-    with op.get_context().autocommit_block():
-        op.get_bind().exec_driver_sql(migration_sql(POST_CONCURRENT))
+    # Never drop the old lock index unless its replacement is there and valid: a cancelled
+    # build in 0060 leaves the new one INVALID, and the planner cannot use an invalid index.
+    ensure_valid_index(TODO_DOING_LOCK_INDEX, migration_sql(PRE_CONCURRENT))
+    # 03.12.00_51 is a single DROP INDEX CONCURRENTLY; run with a timeout outside a transaction.
+    assert "DROP INDEX CONCURRENTLY IF EXISTS " + ID_LOCK_INDEX in migration_sql(POST_CONCURRENT)
+    drop_index_concurrently(ID_LOCK_INDEX)
 
 
 def downgrade() -> None:
     run_sql(RESTORE_PRE)
     run_sql(GRANTS)
-    with op.get_context().autocommit_block():
-        op.get_bind().exec_driver_sql(ID_LOCK_INDEX)
+    ensure_valid_index(ID_LOCK_INDEX, ID_LOCK_INDEX_SQL)

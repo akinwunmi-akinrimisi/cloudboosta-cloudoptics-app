@@ -29,7 +29,7 @@ from importlib.resources import files
 
 from alembic import op
 
-from cloudoptics.platform.migration_sql import run_sql
+from cloudoptics.platform.migration_sql import drop_index_concurrently, ensure_valid_index, run_sql
 
 revision = "0060"
 down_revision = "0059"
@@ -42,10 +42,13 @@ PRE_IN_TRANSACTION = (
     "03.12.00_02_pre_retry_job_fail_on_queueing_lock_conflict.sql",
 )
 PRE_CONCURRENT = "03.12.00_03_pre_add_todo_doing_lock_index.sql"
+TODO_DOING_LOCK_INDEX = "procrastinate_jobs_todo_doing_lock_idx_v1"
+ID_LOCK_INDEX = "procrastinate_jobs_id_lock_idx_v1"
 
 ALREADY_312 = """
 SELECT 1 FROM information_schema.columns
-WHERE table_name = 'procrastinate_jobs' AND column_name = 'lock_mode'
+WHERE table_schema = 'public' AND table_name = 'procrastinate_jobs'
+  AND column_name = 'lock_mode'
 """
 
 # Same grants as 0002: the app role uses every procrastinate table, sequence and function.
@@ -283,7 +286,7 @@ DROP TYPE IF EXISTS procrastinate_lock_mode;
 """
 
 ID_LOCK_INDEX_310 = (
-    "CREATE INDEX CONCURRENTLY IF NOT EXISTS procrastinate_jobs_id_lock_idx_v1 "
+    "CREATE INDEX CONCURRENTLY procrastinate_jobs_id_lock_idx_v1 "
     "ON procrastinate_jobs (id, lock) WHERE status = ANY "
     "(ARRAY['todo'::procrastinate_job_status, 'doing'::procrastinate_job_status])"
 )
@@ -294,21 +297,20 @@ def migration_sql(name: str) -> str:
 
 
 def upgrade() -> None:
+    # The three in-transaction files commit together, so the column says whether they ran.
     if op.get_bind().exec_driver_sql(ALREADY_312).first() is None:
         for name in PRE_IN_TRANSACTION:
             run_sql(migration_sql(name))
-        # CREATE INDEX CONCURRENTLY cannot run inside a transaction block.
-        with op.get_context().autocommit_block():
-            op.get_bind().exec_driver_sql(migration_sql(PRE_CONCURRENT))
+    # The index is checked on its own: a cancelled CONCURRENTLY build leaves it INVALID after the
+    # files above have committed, and a re-run must rebuild it (upstream's file header says so).
+    ensure_valid_index(TODO_DOING_LOCK_INDEX, migration_sql(PRE_CONCURRENT))
     run_sql(GRANTS)
 
 
 def downgrade() -> None:
+    # Any 'mutex' jobs become 'ordered' when lock_mode goes: 3.10 has only ordered locks.
     run_sql(RESTORE_310)
     run_sql(DROP_312)
     run_sql(GRANTS)
-    with op.get_context().autocommit_block():
-        op.get_bind().exec_driver_sql(
-            "DROP INDEX CONCURRENTLY IF EXISTS procrastinate_jobs_todo_doing_lock_idx_v1"
-        )
-        op.get_bind().exec_driver_sql(ID_LOCK_INDEX_310)
+    drop_index_concurrently(TODO_DOING_LOCK_INDEX)
+    ensure_valid_index(ID_LOCK_INDEX, ID_LOCK_INDEX_310)
