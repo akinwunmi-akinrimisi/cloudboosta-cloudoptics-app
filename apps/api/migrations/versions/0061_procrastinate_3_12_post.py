@@ -176,10 +176,11 @@ def migration_sql(name: str) -> str:
 
 
 def upgrade() -> None:
-    run_sql(migration_sql(POST_IN_TRANSACTION))
     # Never drop the old lock index unless its replacement is there and valid: a cancelled
     # build in 0060 leaves the new one INVALID, and the planner cannot use an invalid index.
+    # Done first, so a timeout here leaves the database exactly at the 0060 schema.
     ensure_valid_index(TODO_DOING_LOCK_INDEX, migration_sql(PRE_CONCURRENT))
+    run_sql(migration_sql(POST_IN_TRANSACTION))
     # 03.12.00_51 is a single DROP INDEX CONCURRENTLY; run with a timeout outside a transaction.
     assert "DROP INDEX CONCURRENTLY IF EXISTS " + ID_LOCK_INDEX in migration_sql(POST_CONCURRENT)
     drop_index_concurrently(ID_LOCK_INDEX)

@@ -21,7 +21,7 @@ def _check_identifier(name: str) -> None:
         raise ValueError(f"not a plain index name: {name!r}")
 
 
-def ensure_valid_index(name: str, create_sql: str, timeout: str = "10min") -> None:
+def ensure_valid_index(name: str, create_sql: str, timeout: str = "5min") -> None:
     """Make sure index ``name`` exists and is valid, building it with ``create_sql`` if not.
 
     For CONCURRENTLY builds, which run outside the migration's transaction: a failed or
@@ -32,6 +32,9 @@ def ensure_valid_index(name: str, create_sql: str, timeout: str = "10min") -> No
     _check_identifier(name)
     with op.get_context().autocommit_block():
         bind = op.get_bind()
+        # statement_timeout also bounds the build's waits on other transactions. No lock_timeout:
+        # a short one fails the deploy on any busy moment, one at or above this is pointless.
+        # 5 min per step keeps 0061's three steps inside the deploy workflow's 20-min poll.
         bind.exec_driver_sql(f"SET statement_timeout = '{timeout}'")
         try:
             valid = bind.exec_driver_sql(
@@ -39,20 +42,20 @@ def ensure_valid_index(name: str, create_sql: str, timeout: str = "10min") -> No
                 {"qualified": f"public.{name}"},
             ).scalar()
             if valid is False:
-                bind.exec_driver_sql(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
+                bind.exec_driver_sql(f"DROP INDEX CONCURRENTLY IF EXISTS public.{name}")
             if valid is not True:
                 bind.exec_driver_sql(create_sql)
         finally:
             bind.exec_driver_sql("RESET statement_timeout")
 
 
-def drop_index_concurrently(name: str, timeout: str = "10min") -> None:
+def drop_index_concurrently(name: str, timeout: str = "5min") -> None:
     """DROP INDEX CONCURRENTLY outside the migration's transaction, with a timeout."""
     _check_identifier(name)
     with op.get_context().autocommit_block():
         bind = op.get_bind()
         bind.exec_driver_sql(f"SET statement_timeout = '{timeout}'")
         try:
-            bind.exec_driver_sql(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
+            bind.exec_driver_sql(f"DROP INDEX CONCURRENTLY IF EXISTS public.{name}")
         finally:
             bind.exec_driver_sql("RESET statement_timeout")
