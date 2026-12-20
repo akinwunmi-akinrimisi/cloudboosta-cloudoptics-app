@@ -159,6 +159,9 @@ export function DiagramSvg(props: DiagramSvgProps) {
     const hasIcon = d.icons === 'neutral' || file !== null
     // In neutral mode the name says the box type ("VPC · …"), not only its outline style.
     const title = boxTitle(d, b)
+    // The Internet's icon is a resource icon (Res_Internet_48): drawn at its package size, centred,
+    // its name under it, as a resource is.
+    const internet = d.icons === 'aws' && b.kind === 'internet' && file !== null
     return (
       // Exports carry no ids (S36: no ARNs or account ids leave in a file) and no roles.
       <g key={b.boxId} {...(screen ? { 'data-box': b.boxId, role: 'group', 'aria-label': total ? `${title}, ${total}` : title } : {})}>
@@ -172,12 +175,21 @@ export function DiagramSvg(props: DiagramSvgProps) {
           strokeWidth={b.kind === 'aws_cloud' ? 2 : 1.5}
           strokeDasharray={dashed ? '6 4' : undefined}
         />
-        {d.icons === 'aws'
+        {internet
+          ? icon(file, r.x + r.width / 2 - NODE.icon / 2, r.y + 6, NODE.icon)
+          : d.icons === 'aws'
           ? file && icon(file, r.x, r.y, BOX_ICON_SIZE)
           : <g data-glyph="">
               <Glyph x={r.x + 6} y={r.y + 6} width={20} height={20} color={p.ink2} strokeWidth={1.75} aria-hidden="true" />
             </g>}
-        <text x={r.x + (hasIcon ? BOX_ICON_SIZE + 8 : 8)} y={r.y + 21} fill={p.ink} fontSize={12} fontWeight={600}>
+        <text
+          x={internet ? r.x + r.width / 2 : r.x + (hasIcon ? BOX_ICON_SIZE + 8 : 8)}
+          y={internet ? r.y + 6 + NODE.icon + 16 : r.y + 21}
+          fill={p.ink}
+          fontSize={12}
+          fontWeight={600}
+          textAnchor={internet ? 'middle' : undefined}
+        >
           {title}
         </text>
         {total && (

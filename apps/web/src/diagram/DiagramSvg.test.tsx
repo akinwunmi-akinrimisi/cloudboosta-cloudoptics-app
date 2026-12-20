@@ -295,6 +295,21 @@ describe('DiagramSvg', () => {
     expect(hrefs).toContain('/aws-icons/2026-07-31/AWS-Cloud_32.svg')
   })
 
+  it('the Internet is drawn with its 48 px resource icon, at the package size, name under it', async () => {
+    const { container, layout } = await draw()
+    const box = container.querySelector('[data-box="internet"]')!
+    const img = box.querySelector(':scope > image')!
+    expect(img.getAttribute('href')).toContain('Res_Internet_48_Light.svg')
+    expect([img.getAttribute('width'), img.getAttribute('height')]).toEqual(['48', '48'])
+    const r = layout.boxes.get('internet')!
+    expect(Number(img.getAttribute('x'))).toBe(r.x + r.width / 2 - 24)
+    const name = box.querySelector(':scope > text')!
+    expect(name.textContent).toBe('Internet')
+    expect(name.getAttribute('text-anchor')).toBe('middle')
+    expect(Number(name.getAttribute('y'))).toBeGreaterThan(Number(img.getAttribute('y')) + 48)
+    expect(Number(name.getAttribute('y'))).toBeLessThanOrEqual(r.y + r.height)
+  })
+
   it('neutral mode names each box type in words, not only by its outline', async () => {
     const { container } = await draw(neutral, { amounts: diagramAmounts(neutral, null, 'usd') })
     const name = (kind: string) => {
