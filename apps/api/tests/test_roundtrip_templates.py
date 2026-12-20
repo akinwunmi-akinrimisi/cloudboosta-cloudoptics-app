@@ -293,8 +293,10 @@ def test_service_role_cannot_write_iam() -> None:
             if service != "iam":
                 continue
             assert verb in {"PassRole", "GetRole", "CreateServiceLinkedRole"}, action
-            if verb == "PassRole":
-                assert "role/cloudoptics-rt-" in json.dumps(stmt["Resource"])
+            if verb == "PassRole":  # one of this stack's own cloudoptics-rt-* roles
+                logical = stmt["Resource"]["GetAtt"].split(".")[0]
+                role_name = resources("base.yaml")[logical]["Properties"]["RoleName"]
+                assert role_name.startswith("cloudoptics-rt-"), role_name
             if verb == "CreateServiceLinkedRole":
                 assert "iam:AWSServiceName" in stmt["Condition"]["StringEquals"]
     for name in RUN_STACKS:
@@ -520,3 +522,151 @@ def test_a_failed_delete_emails_the_owner() -> None:
 def test_runbook_checks_each_run_stack_uses_the_service_role() -> None:
     readme = (ROUNDTRIP / "README.md").read_text("utf-8")
     assert '--query "Stacks[0].RoleARN"' in readme
+
+
+# --- Review minor: the service role is the handlers' own list, minus what these stacks don't use --
+
+# Handler permissions (cfn-lint's copies of the CloudFormation resource schemas) that these stacks
+# never need, with the reason. Anything else a handler lists must be allowed, and nothing else is.
+NOT_NEEDED = {
+    "kms:": "no customer managed KMS keys",
+    "s3:": "function code is inline, no S3 objects",
+    "ecr:": "zip functions, no container images for Lambda",
+    "elasticfilesystem:": "no file systems",
+    "s3files:": "no file systems",
+    "cognito-idp:": "no Cognito listener actions",
+    "firehose:": "no log delivery to Firehose",
+    "managed-fleets:": "plain ASG",
+    "vpc-lattice:": "no VPC Lattice target groups",
+    "lambda:PutFunctionConcurrency": "no reserved concurrency",
+    "lambda:DeleteFunctionConcurrency": "no reserved concurrency",
+    "lambda:GetProvisionedConcurrencyConfig": "no provisioned concurrency",
+    "lambda:PutProvisionedConcurrencyConfig": "no provisioned concurrency",
+    "lambda:DeleteProvisionedConcurrencyConfig": "no provisioned concurrency",
+    "lambda:PutFunctionCodeSigningConfig": "no code signing",
+    "lambda:DeleteFunctionCodeSigningConfig": "no code signing",
+    "lambda:GetCodeSigningConfig": "no code signing",
+    "lambda:GetLayerVersion": "no layers",
+    "lambda:PublishVersion": "no versions",
+    "lambda:PassCapacityProvider": "no capacity provider",
+    "lambda:PutFunctionScalingConfig": "no capacity provider",
+    "lambda:AssociateRuntimeAlias": "no runtime alias",
+    "lambda:PutRuntimeManagementConfig": "default runtime updates",
+    "lambda:PutFunctionRecursionConfig": "default recursion setting",
+    "logs:AssociateKmsKey": "no KMS",
+    "logs:DisassociateKmsKey": "no KMS",
+    "logs:PutDataProtectionPolicy": "no data protection policy",
+    "logs:DeleteDataProtectionPolicy": "no data protection policy",
+    "logs:CreateLogDelivery": "no log delivery",
+    "logs:PutResourcePolicy": "no resource policy",
+    "logs:DeleteResourcePolicy": "no resource policy",
+    "logs:PutIndexPolicy": "no index policy",
+    "logs:DeleteIndexPolicy": "no index policy",
+    "logs:PutBearerTokenAuthentication": "no bearer tokens",
+    "logs:PutLogGroupDeletionProtection": "no deletion protection",
+    "ecs:PutAccountSetting": "account-wide settings stay as they are",
+    "ecs:PutAccountSettingDefault": "account-wide settings stay as they are",
+    "ecs:PutClusterCapacityProviders": "no capacity providers",
+    "ecs:StopServiceDeployment": "no deployment stops",
+    "autoscaling:PutNotificationConfiguration": "no ASG notifications",
+    "autoscaling:DeleteNotificationConfiguration": "no ASG notifications",
+    "autoscaling:PutLifecycleHook": "no lifecycle hooks",
+    "autoscaling:DeleteLifecycleHook": "no lifecycle hooks",
+    "autoscaling:StartInstanceRefresh": "no instance refresh",
+    "autoscaling:CancelInstanceRefresh": "no instance refresh",
+    "autoscaling:AttachLoadBalancers": "no Classic Load Balancers",
+    "autoscaling:DetachLoadBalancers": "no Classic Load Balancers",
+    "autoscaling:AttachTrafficSources": "target groups are attached directly",
+    "autoscaling:DetachTrafficSources": "target groups are attached directly",
+    "elasticloadbalancing:ModifyIpPools": "no IPAM pools",
+    "application-autoscaling:PutScheduledAction": "no scheduled actions",
+    "application-autoscaling:DeleteScheduledAction": "no scheduled actions",
+    "ssm:Get*": "replaced by ssm:GetParameters on the Amazon Linux path (EXTRA)",
+    # Listed by the security group handler but not actions in the Service Authorization
+    # Reference (cfn-lint W3037 rejects them).
+    "ec2:ModifySecurityGroupAttribute": "not an IAM action (W3037)",
+    "ec2:ResetSecurityGroupAttribute": "not an IAM action (W3037)",
+}
+# Allowed beyond the handlers' lists, with the reason.
+EXTRA = {
+    "ssm:GetParameters": "CloudFormation resolves the AWS::SSM::Parameter::Value ImageId",
+}
+
+
+def _run_stack_types() -> set[str]:
+    return {r["Type"] for name in RUN_STACKS for r in resources(name).values()}
+
+
+def _handler_permissions(kind: str) -> set[str]:
+    handlers = _schema(kind).get("handlers", {})
+    return {
+        p
+        for op in ("create", "read", "update", "delete")
+        for p in handlers.get(op, {}).get("permissions", [])
+    }
+
+
+def _not_needed(action: str) -> bool:
+    return any(action == k or (k.endswith(":") and action.startswith(k)) for k in NOT_NEEDED)
+
+
+def _service_role_actions() -> list[str]:
+    role = resources("base.yaml")["CfnServiceRole"]
+    return [a for s in _statements(role) for a in _as_list(s["Action"])]
+
+
+def test_service_role_is_exactly_what_the_handlers_need() -> None:
+    required = {
+        p for kind in _run_stack_types() for p in _handler_permissions(kind) if not _not_needed(p)
+    }
+    allowed = set(_service_role_actions())
+    assert sorted(required - allowed) == [], "handler permissions missing from the role"
+    assert sorted(allowed - required - set(EXTRA)) == [], "role allows more than the handlers need"
+
+
+def test_service_role_has_no_service_wide_wildcards() -> None:
+    for action in _service_role_actions():
+        assert not action.endswith(":*"), action
+
+
+def test_service_role_runs_only_the_allowed_instance_types() -> None:
+    role = resources("base.yaml")["CfnServiceRole"]
+    runs = [s for s in _statements(role) if "ec2:RunInstances" in _as_list(s["Action"])]
+    on_instances = [s for s in runs if "instance/*" in json.dumps(s["Resource"])]
+    (stmt,) = on_instances
+    assert stmt["Condition"]["StringEquals"]["ec2:InstanceType"] == ["t4g.small", "t4g.medium"]
+    for other in runs:
+        if other is not stmt:
+            assert "instance/*" not in json.dumps(other["Resource"])
+
+
+def test_service_role_passes_each_role_only_to_its_service() -> None:
+    role = resources("base.yaml")["CfnServiceRole"]
+    passes = [s for s in _statements(role) if "iam:PassRole" in _as_list(s["Action"])]
+    seen = {}
+    for stmt in passes:
+        (arn,) = _as_list(stmt["Resource"])
+        assert "*" not in json.dumps(arn), arn
+        seen[json.dumps(arn)] = stmt["Condition"]["StringEquals"]["iam:PassedToService"]
+    assert sorted(seen.values()) == sorted(
+        [
+            "ecs-tasks.amazonaws.com",
+            "lambda.amazonaws.com",
+            "lambda.amazonaws.com",
+            "scheduler.amazonaws.com",
+        ]
+    )
+    gets = [s for s in _statements(role) if "iam:GetRole" in _as_list(s["Action"])]
+    (get,) = gets
+    assert "role/cloudoptics-rt-*" in json.dumps(get["Resource"])
+
+
+def test_service_role_scopes_functions_logs_and_schedules_by_name() -> None:
+    role = resources("base.yaml")["CfnServiceRole"]
+    for stmt in _statements(role):
+        actions = _as_list(stmt["Action"])
+        resource = json.dumps(stmt["Resource"])
+        if all(a.startswith("lambda:") for a in actions) and "lambda:ListFunctions" not in actions:
+            assert "function:cloudoptics-rt-" in resource, actions
+        if all(a.startswith("scheduler:") for a in actions):
+            assert "schedule/default/cloudoptics-rt-" in resource, actions
