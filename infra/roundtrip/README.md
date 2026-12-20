@@ -238,8 +238,10 @@ for s in asg lambda fargate loadgen; do echo "$s $(aws cloudformation describe-s
 If a line prints `None`, delete that stack and deploy it again with `--role-arn "$ROLE"`.
 
 **6. Check the first 40 minutes, and record the run.**
-- Run `aws logs tail /aws/lambda/cloudoptics-rt-loadgen --since 10m`. Each line should show
-  `err: 0` for all three deployments, with `planned` rising during the warm-up.
+- Run `aws logs tail /aws/lambda/cloudoptics-rt-loadgen --since 10m`. The first line's
+  `"scheduled"` must be a real time such as `2027-01-04T12:00:00Z`, not the literal
+  `<aws.scheduler.scheduled-time>`; that shows Scheduler filled it in. Each line should show
+  `err: 0` and `unsent: 0` for all three deployments, with `planned` rising during the warm-up.
 - Run `aws elbv2 describe-target-health --target-group-arn <arn>` for `cloudoptics-rt-asg` and
   `cloudoptics-rt-fargate`. Each should show two healthy targets.
 - Record the Region, AZs, `RunStart`, `RunEnd`, `Seed`, the other loadgen parameters and the commit
@@ -254,7 +256,9 @@ release.
 
 ```bash
 for s in loadgen asg lambda fargate; do aws cloudformation describe-stacks --stack-name cloudoptics-rt-$s --query "Stacks[0].StackStatus" --output text 2>&1 | tail -1; done
+for s in loadgen asg lambda fargate; do aws cloudformation wait stack-delete-complete --stack-name cloudoptics-rt-$s; done
 aws cloudformation delete-stack --stack-name cloudoptics-rt-base
+aws cloudformation wait stack-delete-complete --stack-name cloudoptics-rt-base
 aws resourcegroupstaggingapi get-resources --tag-filters Key=cloudoptics:roundtrip,Values=t25 --query "ResourceTagMappingList[].ResourceARN"
 ```
 

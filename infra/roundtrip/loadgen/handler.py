@@ -13,10 +13,10 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-SPIKE_MIN = 20  # two spikes a day, near 09:00 and 19:00 UTC
+SPIKE_MIN = 20  # two a day, near 09:00 and 19:00 UTC
 WORKERS = 32  # per target, so a slow deployment can't starve the others
 TIMEOUT_S = 5
-LATE_S = 5  # a request this late is not sent (it would land in another minute)
+LATE_S = 5  # a request this late isn't sent
 
 
 def unit(seed, *parts):
@@ -95,7 +95,7 @@ def handle(event, env, send, sleep, clock=time.monotonic):
             pool.submit(one, name, host, i)
     for pool in pools:
         pool.shutdown(wait=True)
-    summary = {"minute": minute, "planned": n, "targets": {}}
+    summary = {"scheduled": event["scheduled"], "minute": minute, "planned": n, "targets": {}}
     for name, rows in results.items():
         done = [r for r in rows if r]
         ok = sorted(ms for status, ms in done if status == 200)

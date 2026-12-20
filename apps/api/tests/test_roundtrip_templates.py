@@ -670,3 +670,9 @@ def test_service_role_scopes_functions_logs_and_schedules_by_name() -> None:
             assert "function:cloudoptics-rt-" in resource, actions
         if all(a.startswith("scheduler:") for a in actions):
             assert "schedule/default/cloudoptics-rt-" in resource, actions
+
+
+def test_runbook_waits_for_deletes_and_checks_the_first_log_line() -> None:
+    readme = (ROUNDTRIP / "README.md").read_text("utf-8")
+    assert "aws cloudformation wait stack-delete-complete" in readme
+    assert '"scheduled"' in readme

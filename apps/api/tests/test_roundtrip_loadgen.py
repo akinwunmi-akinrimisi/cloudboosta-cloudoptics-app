@@ -337,3 +337,10 @@ def test_process_count_comes_from_the_environment(service: types.ModuleType) -> 
     assert service.process_count({}) == 1
     assert service.process_count({"PROCS": "2"}) == 2
     assert service.process_count({"PROCS": "0"}) == 1
+
+
+def test_log_line_echoes_the_scheduled_time(loadgen: types.ModuleType) -> None:
+    """Runbook step 6 checks the first line: Scheduler filled in <aws.scheduler.scheduled-time>."""
+    _, send = _fake_send()
+    summary = loadgen.handle({"scheduled": "2027-01-05T12:00:00Z"}, ENV, send, sleep=lambda s: None)
+    assert summary["scheduled"] == "2027-01-05T12:00:00Z"
