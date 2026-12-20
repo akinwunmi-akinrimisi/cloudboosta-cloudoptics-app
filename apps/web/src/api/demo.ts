@@ -3704,8 +3704,9 @@ export class DemoApi implements Api {
       updateOptional: conn.stackName === 'cloudoptics-access' && conn.stackVersion === '2.1.0',
       updateNote:
         conn.stackName === 'cloudoptics-access' && conn.stackVersion === '2.1.0'
-          ? 'This update is optional. You only need it to add AWS split cost data (containers and NAT gateway traffic) to your bill export.'
+          ? 'This update is optional. It lets you add AWS split cost data (containers and NAT gateway traffic) to your bill export.'
           : null,
+      updateAddsSplit: conn.stackName === 'cloudoptics-access' && conn.stackVersion === '2.1.0',
       stackConsoleUrl:
         'https://us-east-1.console.aws.amazon.com/cloudformation/home?region=us-east-1#/stacks/stackinfo?stackId=' +
         (conn.stackName ?? 'cloudoptics-billing-access'),

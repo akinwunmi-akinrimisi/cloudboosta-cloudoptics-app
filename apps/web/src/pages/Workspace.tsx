@@ -859,11 +859,17 @@ function StackUpdate({ connection: c, tenantId }: { connection: Connection; tena
           <p className="font-medium">Optional update to version {s.latestStackVersion}</p>
           {s.updateNote && <p className="text-secondary">{s.updateNote}</p>}
           <p className="text-secondary">
-            If you don&apos;t update, you lose nothing. To turn the split on, see{' '}
-            <Link to="/applications/split-data" className="text-link underline">
-              Container and NAT gateway costs from AWS
-            </Link>
-            .
+            If you don&apos;t update, you lose nothing.
+            {s.updateAddsSplit && (
+              <>
+                {' '}
+                To turn the split on, see{' '}
+                <Link to="/applications/split-data" className="text-link underline">
+                  Container and NAT gateway costs from AWS
+                </Link>
+                .
+              </>
+            )}
           </p>
         </div>
       ) : (

@@ -8,6 +8,10 @@
 # Reviewer: Tech Lead (accuracy) and the security owner. Keep sentences short and concrete.
 
 template: infra/cloudformation/cloudoptics-access.yaml
+# What customers can get today (infra/cloudformation/published/README.md). The pages, /cfn and
+# the app's panel describe this copy; a group with "since" newer than its version is left out
+# until the owner publishes that version (owner action O1 for 2.3.0).
+published: infra/cloudformation/published
 
 roles:
   - logicalId: BillingRole
@@ -170,7 +174,8 @@ roles:
         plain: >-
           List which queues and streams trigger which functions. Not the functions themselves, so no code and no settings.
         usedFor: Drawing what feeds your functions.
-      - actions:
+      - since: "2.3.0"
+        actions:
           - application-autoscaling:DescribeScalableTargets
           - application-autoscaling:DescribeScalingPolicies
           - application-autoscaling:DescribeScheduledActions

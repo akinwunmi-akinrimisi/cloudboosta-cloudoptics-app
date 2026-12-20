@@ -73,6 +73,8 @@ Every action is read-only configuration: no object, table, queue-message, log or
 
 ## Scaling settings (template 2.3.0)
 
+> **Not yet published (owner action O1).** Template 2.3.0 is merged but customers cannot get it yet: the site serves, and the security page and the app describe, the copies in `infra/cloudformation/published` (2.2.0), and the app shows 2.2.0 as the latest version until `CLOUDOPTICS_ACCESS_TEMPLATE_PUBLISHED` is set to 2.3.0. The steps for O1 are in `infra/cloudformation/published/README.md`.
+
 Template 2.3.0 adds one statement to the map role, `Sid: ScalingConfiguration` (ADR-024 §1.2). The resource and billing roles do not change, so a billing-only connection sees no permission change. Access levels and resource types are from the Service Authorization Reference JSON (read 20 Dec 2026): none of the nine Describe and forecast actions has a resource type, so `Resource` is `"*"`; `lambda:GetFunctionScalingConfig` takes a function ARN in your own account. Response fields are from each API reference page (read 20 Dec 2026, DC26 to DC28). Only the fields under "What we keep" are stored (`ALLOWED_FIELDS` in `apps/api/src/cloudoptics/costmap/scaling.py`; a test fails if any other field reaches the database).
 
 | Action | Access level | Service Authorization Reference | What we keep | Never stored |

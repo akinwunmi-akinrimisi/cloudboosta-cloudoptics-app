@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { REPO_ROOT, buildAppExport, buildExport, compare, loadData, loadTemplate, templateFacts, templateRoles } from '../scripts/permissions-lib.mjs'
+import { REPO_ROOT, buildAppExport, buildExport, compare, loadData, loadPublished, loadTemplate, publishedData, templateFacts, templateRoles } from '../scripts/permissions-lib.mjs'
 
 const data = loadData()
 const fresh = () => loadTemplate(data.template)
@@ -79,10 +79,26 @@ test('facts quoted on the pages come from the template', () => {
   for (const r of read) assert.equal(r.maxSessionSeconds, 3600)
 })
 
-test("the app's copy (apps/web/src/data/permissions.json) is up to date with the template", () => {
+test('the published template and the entries for its version agree', () => {
+  // Review I3 of #164: the site and the app describe the template customers can get today
+  // (infra/cloudformation/published), not one merged but not yet published (owner action O1).
+  const published = loadPublished(data)
+  const version = templateFacts(published.template).templateVersion
+  assert.equal(version, '2.2.0')
+  assert.deepEqual(compare(templateRoles(published.template), publishedData(data, version), published.extra), [])
+  const later = data.roles.flatMap((r) => r.groups.filter((g) => g.since).flatMap((g) => g.actions))
+  assert.ok(later.includes('lambda:GetFunctionScalingConfig'), 'the 2.3.0 scaling reads carry since: 2.3.0')
+  const shown = buildExport(published.template, publishedData(data, version))
+  assert.equal(shown.facts.templateVersion, '2.2.0')
+  for (const a of later) assert.ok(!shown.roles.some((r) => r.groups.some((g) => g.actions.includes(a))), a)
+})
+
+test("the app's copy (apps/web/src/data/permissions.json) is up to date with the published template", () => {
   const committed = JSON.parse(readFileSync(join(REPO_ROOT, 'apps/web/src/data/permissions.json'), 'utf8'))
-  assert.deepEqual(committed, buildAppExport(fresh(), data), 'Run: pnpm --filter @cloudoptics/site permissions, and commit apps/web/src/data/permissions.json')
-  const inTemplate = new Set(Object.values(templateRoles(fresh())).flatMap((r) => r.statements.flatMap((s) => s.actions)))
+  const published = loadPublished(data)
+  const version = templateFacts(published.template).templateVersion
+  assert.deepEqual(committed, buildAppExport(published.template, publishedData(data, version)), 'Run: pnpm --filter @cloudoptics/site permissions, and commit apps/web/src/data/permissions.json')
+  const inTemplate = new Set(Object.values(templateRoles(published.template)).flatMap((r) => r.statements.flatMap((s) => s.actions)))
   const inApp = new Set(committed.roles.flatMap((r) => r.groups.flatMap((g) => g.actions)))
   assert.deepEqual([...inApp].sort(), [...inTemplate].sort())
 })

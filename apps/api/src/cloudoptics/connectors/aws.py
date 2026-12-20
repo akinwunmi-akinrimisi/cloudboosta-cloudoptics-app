@@ -28,15 +28,23 @@ ACCESS_TEMPLATE_VERSION = "2.3.0"
 # or later is told the update is optional, and what it is for.
 OPTIONAL_UPDATE_FROM = "2.1.0"
 SPLIT_TEMPLATE_VERSION = "2.2.0"
+# What an optional update adds, said for the update the stack would actually get (review I3 of
+# #164: the split note must not say "only" when the same update also changes the map role).
 OPTIONAL_UPDATE_NOTE = (
-    "This update is optional. You only need it to add AWS split cost data (containers and NAT "
-    "gateway traffic) to your bill export."
+    "This update is optional. It lets you add AWS split cost data (containers and NAT gateway "
+    "traffic) to your bill export."
 )
 SCALING_UPDATE_NOTE = (
     "This update is optional. It lets the application map read how your servers, containers "
     "and functions scale, so Cloudoptics can suggest how to run them for less. It changes only "
     "the application map role."
 )
+SPLIT_AND_SCALING_UPDATE_NOTE = (
+    "This update is optional. It lets you add AWS split cost data (containers and NAT gateway "
+    "traffic) to your bill export, and lets the application map read how your servers, "
+    "containers and functions scale. Its only permission change is to the application map role."
+)
+SCALING_TEMPLATE_VERSION = "2.3.0"  # scaling reads on the map role (ADR-024 section 1)
 LEGACY_STACK_NAMES = (STACK_NAME, RESOURCE_STACK_NAME, STACKSET_STACK_NAME)
 # The single stack's roles have their own names: CloudFormation refuses to create a stack whose
 # named roles already exist, and the older stacks' roles are only removed once it is running.

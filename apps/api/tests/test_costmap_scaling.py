@@ -788,6 +788,9 @@ async def test_scaling_update_offered_to_deploy_workspaces_with_the_map_on(  # t
     )
     monkeypatch.setattr(get_settings(), "costmap_deploy", True)
     monkeypatch.setattr(get_settings(), "costmap_deploy_workspaces", str(tenant))
+    body = await setup()  # 2.3.0 not yet published (owner action O1): nothing to offer
+    assert (body["updateAvailable"], body["latestStackVersion"]) == (False, "2.2.0")
+    monkeypatch.setattr(get_settings(), "access_template_published", "2.3.0")
     body = await setup()
     assert (body["updateAvailable"], body["updateOptional"]) == (True, True)
     from cloudoptics.connectors import aws
