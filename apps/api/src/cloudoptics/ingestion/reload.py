@@ -260,10 +260,11 @@ class _Figures:
     # customer turned split data on, reloads even though its totals are the same.
     split_rows: int = 0
     split_cost: Decimal = Decimal(0)
-    # ADR-024 A1/X9 (migration 0060): a period loaded before has null list and commitment
+    # ADR-024 A1/X9 (migration 0060): a period loaded before has null list, SP and RI
     # cost on its resource rows, so it reloads even though its totals are the same (O12).
     resource_list: Decimal | None = None
-    resource_commitment: Decimal | None = None
+    resource_sp: Decimal | None = None
+    resource_ri: Decimal | None = None
 
     def same_as(self, other: _Figures) -> bool:
         return (
@@ -276,7 +277,8 @@ class _Figures:
             and self.split_rows == other.split_rows
             and abs(self.split_cost - other.split_cost) <= SAME
             and _same(self.resource_list, other.resource_list)
-            and _same(self.resource_commitment, other.resource_commitment)
+            and _same(self.resource_sp, other.resource_sp)
+            and _same(self.resource_ri, other.resource_ri)
         )
 
 
@@ -304,7 +306,8 @@ def _loaded_figures(loaded: LoadedExport) -> _Figures:
         split_rows=len(loaded.split_rows),
         split_cost=sum((r.split_cost + r.unused_cost for r in loaded.split_rows), Decimal(0)),
         resource_list=_sum_known([r.list_cost for r in loaded.resource_rows]),
-        resource_commitment=_sum_known([r.commitment_effective for r in loaded.resource_rows]),
+        resource_sp=_sum_known([r.sp_effective for r in loaded.resource_rows]),
+        resource_ri=_sum_known([r.ri_effective for r in loaded.resource_rows]),
     )
 
 
@@ -317,12 +320,13 @@ async def _stored_figures(session: AsyncSession, conn_id: uuid.UUID, period: dat
                 "ORDER BY created_at DESC LIMIT 1) AS version, "
                 "d.n AS rows, d.effective, d.billed, r.n AS resource_rows, "
                 "r.effective AS resource_effective, s.n AS split_rows, s.cost AS split_cost, "
-                "r.list AS resource_list, r.commitment AS resource_commitment FROM "
+                "r.list AS resource_list, r.sp AS resource_sp, r.ri AS resource_ri FROM "
                 "(SELECT count(*) AS n, coalesce(sum(effective_cost_usd), 0) AS effective, "
                 "coalesce(sum(billed_cost_usd), 0) AS billed FROM cost_daily "
                 "WHERE connection_id = :c AND billing_period = :p) d, "
                 "(SELECT count(*) AS n, coalesce(sum(effective_cost_usd), 0) AS effective, "
-                "sum(list_cost_usd) AS list, sum(commitment_effective_usd) AS commitment "
+                "sum(list_cost_usd) AS list, sum(sp_effective_usd) AS sp, "
+                "sum(ri_effective_usd) AS ri "
                 "FROM cost_resource_daily WHERE connection_id = :c AND billing_period = :p) r, "
                 "(SELECT count(*) AS n, coalesce(sum(split_cost_usd + unused_cost_usd), 0) AS cost "
                 "FROM cost_split_daily WHERE connection_id = :c AND billing_period = :p) s"
@@ -340,7 +344,8 @@ async def _stored_figures(session: AsyncSession, conn_id: uuid.UUID, period: dat
         int(row.split_rows),
         Decimal(row.split_cost),
         None if row.resource_list is None else Decimal(row.resource_list),
-        None if row.resource_commitment is None else Decimal(row.resource_commitment),
+        None if row.resource_sp is None else Decimal(row.resource_sp),
+        None if row.resource_ri is None else Decimal(row.resource_ri),
     )
 
 

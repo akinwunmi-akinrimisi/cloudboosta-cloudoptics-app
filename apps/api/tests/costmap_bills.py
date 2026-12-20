@@ -62,7 +62,8 @@ class Bill:
         sums: dict[tuple[Any, ...], Decimal] = defaultdict(Decimal)
         # As costs.BILL_LINES: a list cost is None unless every row has one (review I2).
         lists: dict[tuple[Any, ...], Decimal | None] = {}
-        commitments: dict[tuple[Any, ...], Decimal] = defaultdict(Decimal)
+        sps: dict[tuple[Any, ...], Decimal] = defaultdict(Decimal)
+        ris: dict[tuple[Any, ...], Decimal] = defaultdict(Decimal)
         for r in self.agg.resource_rows():
             if (start and r.usage_date < start) or (through and r.usage_date > through):
                 continue
@@ -71,7 +72,8 @@ class Bill:
             sums[full] += r.effective_cost
             known = lists.get(full, Decimal(0))
             lists[full] = None if known is None or r.list_cost is None else known + r.list_cost
-            commitments[full] += r.commitment_effective
+            sps[full] += r.sp_effective
+            ris[full] += r.ri_effective
         return [
             BillLine(
                 account_id=k[0],
@@ -82,7 +84,8 @@ class Bill:
                 cost_usd=v,
                 tags=dict(self.agg.tag_sets.get(k[5], {})) if k[5] else {},
                 list_usd=lists.get(k),
-                commitment_usd=commitments[k],
+                sp_usd=sps[k],
+                ri_usd=ris[k],
             )
             for k, v in sorted(sums.items(), key=lambda kv: repr(kv[0]))
         ]

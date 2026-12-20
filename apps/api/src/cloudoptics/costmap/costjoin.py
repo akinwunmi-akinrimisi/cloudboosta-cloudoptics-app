@@ -17,8 +17,8 @@ Each bill line (``cost_resource_daily`` summed over the cost period) lands on at
 AWS container split lines (ECS tasks and EKS pods on an EC2 instance) move cost from the
 instance to the service (or the EKS cluster, per namespace). The instance keeps the rest, the
 moved total never exceeds what the instance billed (``stats.clamped``), and the sum is exact.
-The instance's list cost and commitment-covered cost (ADR-024 A1, X9) move in the same
-proportion as its cost, scaled once (``_scale``) so the instance's totals stay exact too.
+The instance's list cost and Savings Plan and RI covered cost (ADR-024 A1, X9) move in the
+same proportion as its cost, scaled once (``_scale``) so the instance's totals stay exact too.
 Networking split lines are grouped per NAT gateway for ``allocation``.
 
 Tag keys are compared without case or punctuation, so the CUR 2.0 ``resource_tags`` key
@@ -69,10 +69,11 @@ class BillLine:
     # Set when the line already sums one usage group of the resource (``costs`` aggregates in
     # SQL by group: the join needs no finer grain); else derived from ``usage_type``.
     usage_group: str | None = None
-    # ADR-024 A1 and X9: None when the bill rows have none (loaded before migration 0060, or
-    # an export without list cost): "couldn't check", never zero.
+    # ADR-024 A1 and X9: None unless every bill row summed has it (a day loaded before
+    # migration 0060, a line without list cost): "couldn't check", never zero.
     list_usd: Decimal | None = None
-    commitment_usd: Decimal | None = None
+    sp_usd: Decimal | None = None  # effective cost a Savings Plan covered
+    ri_usd: Decimal | None = None  # effective cost an RI covered
 
     @property
     def group(self) -> str:
@@ -104,7 +105,8 @@ class NodeCost:
     detail: str | None = None
     first_split_day: date | None = None
     list_usd: Decimal | None = None
-    commitment_usd: Decimal | None = None
+    sp_usd: Decimal | None = None
+    ri_usd: Decimal | None = None
 
 
 @dataclass(frozen=True, order=True)
@@ -116,7 +118,8 @@ class Unmatched:
     cost_usd: Decimal
     label: str | None
     list_usd: Decimal | None = None
-    commitment_usd: Decimal | None = None
+    sp_usd: Decimal | None = None
+    ri_usd: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -293,23 +296,31 @@ def _plus(a: Decimal | None, b: Decimal | None) -> Decimal | None:
 
 
 Key = tuple[str, str, str, str, str | None, date | None]
+#: A row's (list cost, Savings Plan covered cost, RI covered cost); None is "couldn't check".
+Extra = tuple[Decimal | None, Decimal | None, Decimal | None]
+NO_EXTRA: Extra = (ZERO, ZERO, ZERO)
+
+
+def _add(a: Extra | None, b: Extra) -> Extra:
+    if a is None:
+        return b
+    return (_plus(a[0], b[0]), _plus(a[1], b[1]), _plus(a[2], b[2]))
 
 
 def _share_out(
-    landed: dict[Key, Decimal | None], own: list[Key], targets: list[Key], weights: list[Decimal]
+    extra: dict[Key, Extra], own: list[Key], targets: list[Key], weights: list[Decimal]
 ) -> None:
-    """Spread the own rows' total of one amount (list or commitment cost) over ``targets`` in
-    proportion to ``weights`` (their cost after the move), scaled once: the total is kept."""
-    total: Decimal | None = Decimal(0)
+    """Spread the own rows' extras over ``targets`` in proportion to ``weights`` (their cost
+    after the move), each amount scaled once: the totals are kept."""
+    total: Extra = NO_EXTRA
     for k in own:
-        total = _plus(total, landed.get(k))
-        landed[k] = Decimal(0)
-    if total is None:
-        for k in targets:
-            landed[k] = None
-        return
-    for k, part in zip(targets, _scale(weights, total), strict=True):
-        landed[k] = _plus(landed.get(k, Decimal(0)), part)
+        total = _add(total, extra.get(k, NO_EXTRA))
+        extra[k] = NO_EXTRA
+    parts = [
+        [None] * len(targets) if amount is None else _scale(weights, amount) for amount in total
+    ]
+    for i, k in enumerate(targets):
+        extra[k] = _add(extra.get(k), (parts[0][i], parts[1][i], parts[2][i]))
 
 
 def join(
@@ -322,11 +333,9 @@ def join(
     # (node_id, group, source, origin, detail, first_split_day) -> USD
     landed: dict[Key, Decimal] = defaultdict(Decimal)
     missed: dict[tuple[str, str | None, str, str, str | None], Decimal] = defaultdict(Decimal)
-    # The same keys' list cost and commitment-covered cost (ADR-024 A1, X9).
-    landed_list: dict[Key, Decimal | None] = {}
-    landed_commitment: dict[Key, Decimal | None] = {}
-    missed_list: dict[tuple[str, str | None, str, str, str | None], Decimal | None] = {}
-    missed_commitment: dict[tuple[str, str | None, str, str, str | None], Decimal | None] = {}
+    # The same keys' list, Savings Plan and RI covered cost (ADR-024 A1, X9).
+    landed_extra: dict[Key, Extra] = {}
+    missed_extra: dict[tuple[str, str | None, str, str, str | None], Extra] = {}
 
     # No sort needed for bill lines: Decimal sums at these magnitudes (numeric(18,6)) are exact
     # in any order, a match depends on the line alone, and every output below is sorted.
@@ -355,15 +364,15 @@ def join(
             rid = override or line.resource_id
             miss = (line.account_id, line.region, line.service_code, rid, label)
             missed[miss] += line.cost_usd
-            missed_list[miss] = _plus(missed_list.get(miss, ZERO), line.list_usd)
-            missed_commitment[miss] = _plus(missed_commitment.get(miss, ZERO), line.commitment_usd)
+            missed_extra[miss] = _add(
+                missed_extra.get(miss), (line.list_usd, line.sp_usd, line.ri_usd)
+            )
             continue
         if group == "data_transfer":
             counts["dt"] += 1
         at: Key = (node.node_id, group, "bill", line.resource_id, None, None)
         landed[at] += line.cost_usd
-        landed_list[at] = _plus(landed_list.get(at, ZERO), line.list_usd)
-        landed_commitment[at] = _plus(landed_commitment.get(at, ZERO), line.commitment_usd)
+        landed_extra[at] = _add(landed_extra.get(at), (line.list_usd, line.sp_usd, line.ri_usd))
 
     networking: dict[str, list[SplitLine]] = defaultdict(list)
     moves: dict[str, list[tuple[tuple[str, str, str, str, str | None, date | None], Decimal]]] = (
@@ -418,12 +427,10 @@ def join(
             remaining = _scale([landed[k] for k in own], billed - moved_total)
             for k, value in zip(own, remaining, strict=True):
                 landed[k] = value
-            # List and commitment cost follow the cost: in proportion to what each move and
-            # each own row now holds (their sum is ``billed``, so nothing is lost or made up).
+            # List, SP and RI cost follow the cost: in proportion to what each move and each
+            # own row now holds (their sum is ``billed``, so nothing is lost or made up).
             targets = [move_key for move_key, _ in moves[parent_id]] + own
-            weights = wanted + remaining
-            for amounts in (landed_list, landed_commitment):
-                _share_out(amounts, own, targets, weights)
+            _share_out(landed_extra, own, targets, wanted + remaining)
 
     node_costs = tuple(
         sorted(
@@ -435,13 +442,15 @@ def join(
                 cost_usd=v,
                 detail=k[4],
                 first_split_day=k[5],
-                list_usd=landed_list.get(k),
-                commitment_usd=landed_commitment.get(k),
+                list_usd=x[0],
+                sp_usd=x[1],
+                ri_usd=x[2],
             )
             for k, v in landed.items()
-            # A row is dropped only when its cost, list cost and commitment cost are all 0:
-            # free-tier usage costs 0 but keeps its list cost for the gate (review I1).
-            if v != 0 or landed_list.get(k) or landed_commitment.get(k)
+            for x in (landed_extra.get(k, NO_EXTRA),)
+            # A row is dropped only when its cost, list, SP and RI cost are all 0: free-tier
+            # usage costs 0 but keeps its list cost for the gate (review I1).
+            if v != 0 or any(x)
         )
     )
     unmatched = tuple(
@@ -453,10 +462,12 @@ def join(
                 resource_id=k[3],
                 cost_usd=v,
                 label=k[4],
-                list_usd=missed_list.get(k),
-                commitment_usd=missed_commitment.get(k),
+                list_usd=x[0],
+                sp_usd=x[1],
+                ri_usd=x[2],
             )
             for k, v in missed.items()
+            for x in (missed_extra.get(k, NO_EXTRA),)
         )
     )
     stats = JoinStats(

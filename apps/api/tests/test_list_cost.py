@@ -1,5 +1,5 @@
 # ruff: noqa: F811 - pytest fixtures imported from other test modules
-"""List cost and commitment-covered cost on the bill rows (ADR-024 A1, X9; S5b PR 2, Task 3).
+"""List cost and Savings Plan / RI covered cost on the bill rows (ADR-024 A1, X9; S5b PR 2).
 
 ``cost_resource_daily`` and ``map_cost`` keep, beside the effective cost:
 
@@ -7,7 +7,7 @@
   cost for the line item based on public On-Demand Instance rates", table-dictionary-cur2-
   pricing.html, read 20 Dec 2026). Null when no row of the group has it (the ``ListCost_count``
   rule ``cost_daily`` already follows);
-- ``commitment_effective_usd``: Σ ``EffectiveCost`` over the rows with a ``CommitmentDiscountId``
+- ``sp_effective_usd`` / ``ri_effective_usd``: Σ ``EffectiveCost`` by ``CommitmentDiscountType``
   (FOCUS 1.2: "MUST NOT be null when a charge is related to a commitment discount", read
   20 Dec 2026). ADR-024 §4.6's utilisation check reads it.
 
@@ -25,6 +25,7 @@ from typing import Any
 
 import costmap_accounts
 import pyarrow as pa
+import pyarrow.compute as pc
 from costmap_bills import ACCOUNT, bill, res, three_tier_resources
 from httpx import AsyncClient
 from test_costmap_costjoin import ADMIN_API, _container_bill
@@ -60,6 +61,7 @@ def _table(rows: list[dict[str, Any]]) -> pa.Table:
         "ConsumedQuantity": 1.0,
         "ListCost": None,
         "CommitmentDiscountId": None,
+        "CommitmentDiscountType": None,
     }
     full = [base | r for r in rows]
     schema = pa.schema(
@@ -76,6 +78,7 @@ def _table(rows: list[dict[str, Any]]) -> pa.Table:
             ("ConsumedQuantity", pa.float64()),
             ("ListCost", pa.float64()),
             ("CommitmentDiscountId", pa.string()),
+            ("CommitmentDiscountType", pa.string()),
         ]
     )
     return pa.Table.from_pylist(full, schema=schema)
@@ -88,7 +91,12 @@ def test_update_resources_sums_list_and_commitment() -> None:
     agg._update_resources(
         _table(
             [
-                {"EffectiveCost": 0.0691, "ListCost": 0.096, "CommitmentDiscountId": SP_ARN},
+                {
+                    "EffectiveCost": 0.0691,
+                    "ListCost": 0.096,
+                    "CommitmentDiscountId": SP_ARN,
+                    "CommitmentDiscountType": "Savings Plan",
+                },
                 {"EffectiveCost": 0.096, "ListCost": 0.096},
             ]
         )
@@ -96,7 +104,7 @@ def test_update_resources_sums_list_and_commitment() -> None:
     [row] = agg.resource_rows()
     assert row.effective_cost == Decimal("0.165100")
     assert row.list_cost == Decimal("0.192000")
-    assert row.commitment_effective == Decimal("0.069100")
+    assert row.sp_effective == Decimal("0.069100")
     assert row.usage_quantity == Decimal("2.000000")
 
 
@@ -130,13 +138,13 @@ def test_join_list_cost_null_when_any_line_lacks_it() -> None:
     """Review I2: two bill lines on one node row, one without list or commitment cost (a day
     loaded before 0060): the row's list and commitment cost are null, never the partial sum."""
     messy = costmap_accounts.load("messy")
-    paid = _free_tier_line(cost_usd=Decimal(2), list_usd=Decimal(3), commitment_usd=Decimal(1))
-    old = _free_tier_line(cost_usd=Decimal(2), list_usd=None, commitment_usd=None)
+    paid = _free_tier_line(cost_usd=Decimal(2), list_usd=Decimal(3), sp_usd=Decimal(1))
+    old = _free_tier_line(cost_usd=Decimal(2), list_usd=None, sp_usd=None)
     for lines in ([paid, old], [old, paid]):
         [row] = join(messy, lines, []).node_costs
-        assert (row.cost_usd, row.list_usd, row.commitment_usd) == (Decimal(4), None, None)
+        assert (row.cost_usd, row.list_usd, row.sp_usd) == (Decimal(4), None, None)
     [row] = join(messy, [paid, paid], []).node_costs
-    assert (row.list_usd, row.commitment_usd) == (Decimal(6), Decimal(2))
+    assert (row.list_usd, row.sp_usd) == (Decimal(6), Decimal(2))
 
 
 async def test_map_cost_list_null_when_a_day_lacks_it(
@@ -148,14 +156,15 @@ async def test_map_cost_list_null_when_a_day_lacks_it(
         client, login, owner_sql, "three_tier", bill(three_tier_resources())
     )
     owner_sql(
-        "UPDATE cost_resource_daily SET list_cost_usd = NULL, commitment_effective_usd = NULL "
+        "UPDATE cost_resource_daily SET list_cost_usd = NULL, sp_effective_usd = NULL, "
+        "ri_effective_usd = NULL "
         "WHERE connection_id = %s AND resource_id = 'i-0a3tweb00000000001' "
         "AND usage_date = '2026-11-05'",
         str(connection),
     )
     assert await costs.compute_costs(tenant, connection) == "costed"
     rows = owner_sql(
-        "SELECT usage_type_group, list_cost_usd, commitment_effective_usd FROM map_cost "
+        "SELECT usage_type_group, list_cost_usd, sp_effective_usd FROM map_cost "
         "WHERE snapshot_id = %s AND node_id = %s ORDER BY 1",
         str(snap),
         WEB1,
@@ -169,7 +178,7 @@ async def test_map_cost_list_null_when_a_day_lacks_it(
     assert vol == [(Decimal("0.25") * 29,)]
 
 
-def test_commitment_effective_only_covered_rows() -> None:
+def test_sp_effective_only_covered_rows() -> None:
     """One Savings Plan covered row and one on-demand row of the same resource and day: only
     the covered row's effective cost is commitment cost. Through ``normalise`` the fixture's
     covered usage is 72% of on demand and its negation row carries the ARN with cost 0."""
@@ -177,13 +186,18 @@ def test_commitment_effective_only_covered_rows() -> None:
     agg._update_resources(
         _table(
             [
-                {"EffectiveCost": 0.5, "ListCost": 0.7, "CommitmentDiscountId": SP_ARN},
+                {
+                    "EffectiveCost": 0.5,
+                    "ListCost": 0.7,
+                    "CommitmentDiscountId": SP_ARN,
+                    "CommitmentDiscountType": "Savings Plan",
+                },
                 {"EffectiveCost": 0.7, "ListCost": 0.7},
             ]
         )
     )
     [row] = agg.resource_rows()
-    assert row.commitment_effective == Decimal("0.500000")
+    assert row.sp_effective == Decimal("0.500000")
 
     covered = dataclasses.replace(
         res("web-1", "AmazonEC2", "USE1-BoxUsage:t3.medium", "i-0a3tweb00000000001", 1.0),
@@ -191,9 +205,9 @@ def test_commitment_effective_only_covered_rows() -> None:
     )
     plain = res("web-2", "AmazonEC2", "USE1-BoxUsage:t3.medium", "i-0a3tweb00000000002", 1.0)
     rows = {r.resource_id: r for r in bill([covered, plain]).agg.resource_rows()}
-    assert rows["i-0a3tweb00000000001"].commitment_effective == Decimal("0.720000")
+    assert rows["i-0a3tweb00000000001"].sp_effective == Decimal("0.720000")
     assert rows["i-0a3tweb00000000001"].list_cost == Decimal("1.000000")
-    assert rows["i-0a3tweb00000000002"].commitment_effective == Decimal(0)
+    assert rows["i-0a3tweb00000000002"].sp_effective == Decimal(0)
     assert rows["i-0a3tweb00000000002"].list_cost == Decimal("1.000000")
 
 
@@ -210,7 +224,7 @@ async def test_list_cost_summed_per_resource_day(client: AsyncClient, login, own
     b = bill([covered, dt])
     await store_bill(uuid.UUID(tenant), uuid.UUID(conn), b)
     rows = owner_sql(
-        "SELECT usage_type, effective_cost_usd, list_cost_usd, commitment_effective_usd "
+        "SELECT usage_type, effective_cost_usd, list_cost_usd, sp_effective_usd "
         "FROM cost_resource_daily WHERE connection_id = %s AND usage_date = '2026-11-03' "
         "ORDER BY usage_type",
         conn,
@@ -231,7 +245,7 @@ async def test_map_cost_carries_list_and_commitment(client: AsyncClient, login, 
     ]
     _, _, snap = await costed(client, login, owner_sql, "three_tier", bill(resources))
     rows = owner_sql(
-        "SELECT usage_type_group, cost_usd, list_cost_usd, commitment_effective_usd "
+        "SELECT usage_type_group, cost_usd, list_cost_usd, sp_effective_usd "
         "FROM map_cost WHERE snapshot_id = %s AND node_id = %s",
         str(snap),
         WEB1,
@@ -240,7 +254,7 @@ async def test_map_cost_carries_list_and_commitment(client: AsyncClient, login, 
     assert rows == [("compute", Decimal("0.72") * days, days, Decimal("0.72") * days)]
     # Bill lines for a resource the map does not hold carry theirs too.
     [gone] = owner_sql(
-        "SELECT cost_usd, list_cost_usd, commitment_effective_usd FROM map_cost "
+        "SELECT cost_usd, list_cost_usd, sp_effective_usd FROM map_cost "
         "WHERE snapshot_id = %s AND bucket = 'costed_not_discovered' AND resource_id = %s",
         str(snap),
         "i-0gone000000000001",
@@ -249,7 +263,7 @@ async def test_map_cost_carries_list_and_commitment(client: AsyncClient, login, 
     # Rows that are not bill lines (data transfer with no resource id, costs with no
     # resource) have neither: null, never a guess.
     assert owner_sql(
-        "SELECT DISTINCT list_cost_usd, commitment_effective_usd FROM map_cost "
+        "SELECT DISTINCT list_cost_usd, sp_effective_usd FROM map_cost "
         "WHERE snapshot_id = %s AND bucket IN ('region_unattributed', 'no_resource')",
         str(snap),
     ) == [(None, None)]
@@ -272,7 +286,7 @@ def test_container_split_moves_list_and_commitment_with_the_cost() -> None:
             Decimal(0),
         )
 
-    for field in ("cost_usd", "list_usd", "commitment_usd"):
+    for field in ("cost_usd", "list_usd", "sp_usd"):
         assert total(after, web, field) + total(after, ADMIN_API, field) == total(
             before, web, field
         ), field
@@ -293,15 +307,16 @@ async def test_reload_of_pre_change_month_is_reloaded(
     write_export(generate(SEPT), bucket / "cloudoptics")
     await ingest(client, tenant, conn, headers)
     owner_sql(
-        "UPDATE cost_resource_daily SET list_cost_usd = NULL, commitment_effective_usd = NULL "
+        "UPDATE cost_resource_daily SET list_cost_usd = NULL, sp_effective_usd = NULL, "
+        "ri_effective_usd = NULL "
         "WHERE connection_id = %s",
         conn,
     )
     body = await reload_bills(client, tenant, conn, headers, "2026-09")
     assert [p["outcome"] for p in body["periods"]] == ["reloaded"]
     [(missing, filled)] = owner_sql(
-        "SELECT count(*) FILTER (WHERE list_cost_usd IS NULL OR commitment_effective_usd "
-        "IS NULL), count(*) FROM cost_resource_daily WHERE connection_id = %s",
+        "SELECT count(*) FILTER (WHERE list_cost_usd IS NULL OR sp_effective_usd IS NULL "
+        "OR ri_effective_usd IS NULL), count(*) FROM cost_resource_daily WHERE connection_id = %s",
         conn,
     )
     assert missing == 0 and filled > 0
@@ -351,7 +366,7 @@ def _free_tier_line(**changes: Any) -> BillLine:
         cost_usd=Decimal(0),
         tags={},
         list_usd=Decimal("7.3"),
-        commitment_usd=Decimal(0),
+        sp_usd=Decimal(0),
     )
     return dataclasses.replace(line, **changes)
 
@@ -380,3 +395,62 @@ def test_free_tier_row_keeps_its_list_cost_with_container_splits() -> None:
     assert listed == Decimal("7.3")
     assert [c.node_id for c in result.node_costs if c.list_usd] == [web]
     assert all(c.cost_usd == 0 for c in result.node_costs)
+
+
+RI_ARN = "arn:aws:ec2:us-east-1:111122223333:reserved-instances/0a1b2c3d-ri"
+
+
+def test_savings_plan_and_ri_cost_kept_apart() -> None:
+    """Review I3: ADR-024 §4.6 carries a Savings Plan and an RI to different targets (Task 17's
+    portability table), so their covered cost is kept apart, never mixed."""
+    agg = DailyAggregator()
+    agg._update_resources(
+        _table(
+            [
+                {
+                    "EffectiveCost": 0.5,
+                    "ListCost": 0.7,
+                    "CommitmentDiscountId": SP_ARN,
+                    "CommitmentDiscountType": "Savings Plan",
+                },
+                {
+                    "EffectiveCost": 0.4,
+                    "ListCost": 0.7,
+                    "CommitmentDiscountId": RI_ARN,
+                    "CommitmentDiscountType": "Reservation",
+                },
+                {"EffectiveCost": 0.7, "ListCost": 0.7},
+            ]
+        )
+    )
+    [row] = agg.resource_rows()
+    assert (row.sp_effective, row.ri_effective) == (Decimal("0.500000"), Decimal("0.400000"))
+    assert row.effective_cost == Decimal("1.600000")
+
+
+def test_ri_covered_cur_line_is_ri_cost() -> None:
+    """Through ``normalise``: a CUR 2.0 DiscountedUsage line with a reservation ARN carries its
+    ``reservation_effective_cost`` as RI cost (table-dictionary-cur2-reservation.html)."""
+    table = generate(
+        SEPT,
+        resources=[res("ri", "AmazonEC2", "USE1-BoxUsage:m5.large", "i-0ri0000000000001", 2.0)],
+        tasks=(),
+        nats=(),
+    ).table
+    usage = pc.equal(table["line_item_line_item_type"], "Usage")
+    n = table.num_rows
+    table = table.set_column(
+        table.schema.get_field_index("line_item_line_item_type"),
+        "line_item_line_item_type",
+        pc.if_else(usage, pa.scalar("DiscountedUsage"), table["line_item_line_item_type"]),
+    )
+    table = table.append_column(
+        "reservation_reservation_a_r_n",
+        pc.if_else(usage, pa.scalar(RI_ARN), pa.scalar("")),
+    ).append_column("reservation_effective_cost", pa.array([1.25] * n, pa.float64()))
+    rows = [r for r in aggregate(table).resource_rows() if r.resource_id == "i-0ri0000000000001"]
+    assert rows and all(
+        (r.effective_cost, r.ri_effective, r.sp_effective, r.list_cost)
+        == (Decimal("1.250000"), Decimal("1.250000"), Decimal(0), Decimal("2.000000"))
+        for r in rows
+    )

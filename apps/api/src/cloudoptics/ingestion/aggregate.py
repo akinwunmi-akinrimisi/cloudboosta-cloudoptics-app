@@ -6,9 +6,10 @@ are aggregated as they stream in and merged, so a period never has to fit in mem
 Usage cost per resource and day (``cost_resource_daily``) is kept alongside, for the
 before and after comparison of realised savings (PRD US-5.2). Each row also keeps its list
 cost (Σ ``ListCost``, null unless every line has one: a partial sum would pass for the
-whole) and the part of its effective cost covered by a commitment (Σ ``EffectiveCost`` over
-lines with a ``CommitmentDiscountId``): ADR-024 A1 and X9, for the price check, the gate and
-the commitment utilisation check.
+whole) and the parts of its effective cost a Savings Plan and an RI covered (Σ
+``EffectiveCost`` by ``CommitmentDiscountType``, kept apart because they carry over to
+different targets): ADR-024 A1 and X9, for the price check, the gate and the commitment
+utilisation check.
 
 AWS split cost allocation rows (a non-empty ``split_line_item_parent_resource_id``) are extra
 rows: the shared resource's own row keeps its cost (split-cost-allocation-data.html, read
@@ -92,8 +93,10 @@ class ResourceDailyCost:
     # ADR-024 A1: Σ ListCost (CUR 2.0 pricing_public_on_demand_cost); None unless every line
     # of the group has one (review I2).
     list_cost: Decimal | None = None
-    # ADR-024 X9: Σ EffectiveCost of the lines a Savings Plan or RI covered.
-    commitment_effective: Decimal = Decimal(0)
+    # ADR-024 X9: Σ EffectiveCost of the lines a Savings Plan covered, and of those an RI
+    # covered (CommitmentDiscountType "Savings Plan" / "Reservation").
+    sp_effective: Decimal = Decimal(0)
+    ri_effective: Decimal = Decimal(0)
 
 
 # Usage cost per split row and day: who used part of a shared resource (cost map stage 3).
@@ -189,7 +192,7 @@ class DailyAggregator:
     tag_sets: dict[bytes, dict[str, str]] = field(default_factory=dict)
     accounts: dict[str, str | None] = field(default_factory=dict)
     _sums: dict[tuple[Any, ...], _Sums] = field(default_factory=dict)
-    # [effective, quantity, list, list line count, commitment-covered effective, line count]
+    # [effective, quantity, list, list line count, SP-covered, RI-covered, line count]
     _resource_sums: dict[tuple[Any, ...], list[float]] = field(default_factory=dict)
     _split_sums: dict[tuple[Any, ...], list[float]] = field(default_factory=dict)
 
@@ -253,17 +256,18 @@ class DailyAggregator:
         if rows.num_rows == 0:
             return
         effective: Any = pc.fill_null(rows["EffectiveCost"], pa.scalar(0.0))
-        covered: Any = pc.is_valid(rows["CommitmentDiscountId"])
-        rows = rows.append_column(
-            "x_CommitmentEffective", pc.if_else(covered, effective, pa.scalar(0.0))
-        )
+        kind: Any = rows["CommitmentDiscountType"]
+        for name, value in (("x_SpEffective", "Savings Plan"), ("x_RiEffective", "Reservation")):
+            covered: Any = pc.fill_null(pc.equal(kind, pa.scalar(value)), pa.scalar(False))
+            rows = rows.append_column(name, pc.if_else(covered, effective, pa.scalar(0.0)))
         grouped = rows.group_by(list(RESOURCE_KEY_COLUMNS), use_threads=False).aggregate(
             [
                 ("EffectiveCost", "sum"),
                 ("ConsumedQuantity", "sum"),
                 ("ListCost", "sum"),
                 ("ListCost", "count"),
-                ("x_CommitmentEffective", "sum"),
+                ("x_SpEffective", "sum"),
+                ("x_RiEffective", "sum"),
                 ("ChargeCategory", "count"),  # every line: the filter above made it "Usage"
             ]
         )
@@ -272,16 +276,18 @@ class DailyAggregator:
         quantity = grouped["ConsumedQuantity_sum"].to_pylist()
         list_cost = grouped["ListCost_sum"].to_pylist()
         list_n = grouped["ListCost_count"].to_pylist()
-        commitment = grouped["x_CommitmentEffective_sum"].to_pylist()
+        sp = grouped["x_SpEffective_sum"].to_pylist()
+        ri = grouped["x_RiEffective_sum"].to_pylist()
         lines = grouped["ChargeCategory_count"].to_pylist()
         for i, key in enumerate(zip(*columns, strict=True)):
-            sums = self._resource_sums.setdefault(key, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+            sums = self._resource_sums.setdefault(key, [0.0] * 7)
             sums[0] += cost[i] or 0.0
             sums[1] += quantity[i] or 0.0
             sums[2] += list_cost[i] or 0.0
             sums[3] += list_n[i] or 0
-            sums[4] += commitment[i] or 0.0
-            sums[5] += lines[i] or 0
+            sums[4] += sp[i] or 0.0
+            sums[5] += ri[i] or 0.0
+            sums[6] += lines[i] or 0
 
     def _update_splits(self, rows: pa.Table) -> None:
         if rows.num_rows == 0:
@@ -340,9 +346,10 @@ class DailyAggregator:
                 effective_cost=_money(cost),
                 usage_quantity=_money(quantity),
                 list_cost=_money(list_cost) if list_n == lines else None,
-                commitment_effective=_money(commitment),
+                sp_effective=_money(sp),
+                ri_effective=_money(ri),
             )
-            for key, (cost, quantity, list_cost, list_n, commitment, lines) in (
+            for key, (cost, quantity, list_cost, list_n, sp, ri, lines) in (
                 self._resource_sums.items()
             )
         ]

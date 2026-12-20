@@ -1,12 +1,13 @@
-"""List cost and commitment-covered cost on the bill rows (ADR-024 A1 and X9; S5b PR 2).
+"""List cost and Savings Plan / RI covered cost on the bill rows (ADR-024 A1 and X9; S5b PR 2).
 
 ``cost_resource_daily`` and ``map_cost`` gain:
 
 - ``list_cost_usd``: Σ FOCUS ``ListCost`` (CUR 2.0 ``pricing_public_on_demand_cost``) over the
   row's bill lines. ADR-024's price check and gate compare list with list (A1).
-- ``commitment_effective_usd``: Σ ``EffectiveCost`` over the row's bill lines that carry a
-  ``CommitmentDiscountId`` (a Savings Plan or RI ARN). ADR-024 §4.6's utilisation check needs
-  the commitment spend on each line (X9).
+- ``sp_effective_usd`` and ``ri_effective_usd``: Σ ``EffectiveCost`` over the row's bill lines
+  whose ``CommitmentDiscountType`` is "Savings Plan", and "Reservation". ADR-024 §4.6's
+  utilisation check needs the commitment spend on each line (X9), apart, because a Savings
+  Plan and an RI carry over to different targets (plan Task 17's portability table).
 
 Both are nullable with no default: PostgreSQL adds them without rewriting the table ("If no
 DEFAULT is specified, NULL is used. In neither case is a rewrite of the table required.",
@@ -33,19 +34,23 @@ UPGRADE = """
 SET LOCAL lock_timeout = '10s';
 ALTER TABLE cost_resource_daily
   ADD COLUMN list_cost_usd numeric(18, 6),
-  ADD COLUMN commitment_effective_usd numeric(18, 6);
+  ADD COLUMN sp_effective_usd numeric(18, 6),
+  ADD COLUMN ri_effective_usd numeric(18, 6);
 ALTER TABLE map_cost
   ADD COLUMN list_cost_usd numeric(18, 6),
-  ADD COLUMN commitment_effective_usd numeric(18, 6);
+  ADD COLUMN sp_effective_usd numeric(18, 6),
+  ADD COLUMN ri_effective_usd numeric(18, 6);
 """
 
 DOWNGRADE = """
 SET LOCAL lock_timeout = '10s';
 ALTER TABLE map_cost
-  DROP COLUMN IF EXISTS commitment_effective_usd,
+  DROP COLUMN IF EXISTS ri_effective_usd,
+  DROP COLUMN IF EXISTS sp_effective_usd,
   DROP COLUMN IF EXISTS list_cost_usd;
 ALTER TABLE cost_resource_daily
-  DROP COLUMN IF EXISTS commitment_effective_usd,
+  DROP COLUMN IF EXISTS ri_effective_usd,
+  DROP COLUMN IF EXISTS sp_effective_usd,
   DROP COLUMN IF EXISTS list_cost_usd;
 """
 
