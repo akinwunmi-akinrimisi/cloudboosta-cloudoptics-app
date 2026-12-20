@@ -32,20 +32,42 @@ def _version_of(name: str) -> tuple[int, int, int]:
     return int(major), int(minor), int(patch)
 
 
-def test_every_procrastinate_migration_after_the_baseline_is_applied_by_a_revision() -> None:
-    shipped = sorted(
+def _applied_by_revision() -> dict[str, str]:
+    """Procrastinate migration files each revision names as a quoted constant."""
+    applied: dict[str, str] = {}
+    for path in sorted((API_DIR / "migrations" / "versions").glob("*.py")):
+        text = path.read_text("utf-8")
+        for name in re.findall(r'"(\d\d\.\d\d\.\d\d_\d\d_[a-z0-9_]+\.sql)"', text):
+            applied.setdefault(name, path.name)
+    return applied
+
+
+def _shipped_after_baseline() -> list[str]:
+    return sorted(
         p.name
         for p in files("procrastinate.sql.migrations").iterdir()
         if p.name.endswith(".sql") and _version_of(p.name) > BASELINE
     )
-    revisions = "\n".join(
-        p.read_text(encoding="utf-8") for p in (API_DIR / "migrations" / "versions").glob("*.py")
-    )
-    missing = [n for n in shipped if n not in revisions and n not in WAITING_POST]
+
+
+def test_every_procrastinate_migration_after_the_baseline_is_applied_by_a_revision() -> None:
+    applied = _applied_by_revision()
+    missing = [n for n in _shipped_after_baseline() if n not in applied and n not in WAITING_POST]
     assert missing == [], (
         f"procrastinate {version('procrastinate')} ships schema migrations no revision applies: "
         f"{missing}. Add a revision that applies them (pre first, post in a later deploy)."
     )
+
+
+def test_pre_and_post_migrations_of_one_version_are_in_different_revisions() -> None:
+    # Procrastinate's zero-downtime rule: deploy the new code between pre and post.
+    applied = _applied_by_revision()
+    for post in (n for n in _shipped_after_baseline() if "_post_" in n and n in applied):
+        same_version_pre = [
+            n for n in applied if "_pre_" in n and _version_of(n) == _version_of(post)
+        ]
+        clash = [n for n in same_version_pre if applied[n] == applied[post]]
+        assert clash == [], f"{post} is applied in the same revision as {clash}"
 
 
 @pytest.fixture(scope="module")
@@ -167,13 +189,54 @@ def test_down_to_0059_gives_the_310_schema_and_up_again_takes_the_staging_path(
     assert _shape(conn) == at_312
 
 
-def test_the_app_role_can_run_the_new_functions(
+def _invalidate(conn: psycopg.Connection, index: str) -> None:
+    """What a cancelled CREATE INDEX CONCURRENTLY leaves behind (needs a superuser)."""
+    conn.execute("UPDATE pg_index SET indisvalid = false WHERE indexrelid = %s::regclass", (index,))
+
+
+def test_a_rerun_of_0060_rebuilds_an_invalid_lock_index(
     migrated: tuple[Config, psycopg.Connection],
 ) -> None:
+    cfg, conn = migrated
+    command.downgrade(cfg, "0059")
+    command.upgrade(cfg, "0060")
+    # The CONCURRENTLY build was cancelled after the in-transaction files committed, and the
+    # revision was not stamped: the deploy runs 0060 again.
+    _invalidate(conn, "procrastinate_jobs_todo_doing_lock_idx_v1")
+    command.stamp(cfg, "0059")
+    command.upgrade(cfg, "0060")
+    shape = _shape(conn)
+    assert shape["invalid_indexes"] == 0
+    assert shape["indexes"] == [
+        "procrastinate_jobs_id_lock_idx_v1",
+        "procrastinate_jobs_todo_doing_lock_idx_v1",
+    ]
+    command.upgrade(cfg, "head")
+
+
+def test_0061_never_drops_the_old_lock_index_while_the_new_one_is_invalid(
+    migrated: tuple[Config, psycopg.Connection],
+) -> None:
+    cfg, conn = migrated
+    command.downgrade(cfg, "0060")
+    _invalidate(conn, "procrastinate_jobs_todo_doing_lock_idx_v1")
+    command.upgrade(cfg, "head")
+    shape = _shape(conn)
+    assert shape["invalid_indexes"] == 0
+    assert shape["indexes"] == ["procrastinate_jobs_todo_doing_lock_idx_v1"]
+
+
+def test_the_app_role_holds_an_explicit_execute_grant_on_every_procrastinate_function(
+    migrated: tuple[Config, psycopg.Connection],
+) -> None:
+    # PUBLIC has EXECUTE by default, so has_function_privilege() would pass without our grant;
+    # look for the role's own entry in each function's ACL instead.
     _, conn = migrated
-    denied = conn.execute(
+    missing = conn.execute(
         "SELECT p.oid::regprocedure::text FROM pg_proc p "
-        "WHERE p.proname LIKE 'procrastinate\\_%' "
-        "AND NOT has_function_privilege('cloudoptics_app', p.oid, 'EXECUTE')"
+        "JOIN pg_namespace n ON n.oid = p.pronamespace "
+        "WHERE n.nspname = 'public' AND p.proname LIKE 'procrastinate\\_%' "
+        "AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a "
+        "  WHERE a.grantee = 'cloudoptics_app'::regrole AND a.privilege_type = 'EXECUTE')"
     ).fetchall()
-    assert denied == []
+    assert missing == []

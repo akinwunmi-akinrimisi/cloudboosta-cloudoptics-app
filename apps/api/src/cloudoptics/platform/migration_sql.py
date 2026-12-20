@@ -4,6 +4,7 @@ Uses the raw psycopg connection with no parameters, so ``%`` in DO blocks and fu
 not read as a placeholder.
 """
 
+import re
 from typing import Any
 
 from alembic import op
@@ -14,6 +15,12 @@ def run_sql(sql: str) -> None:
     driver_connection.execute(sql)
 
 
+def _check_identifier(name: str) -> None:
+    # Index names are constants in the revisions; refuse anything that is not a plain identifier.
+    if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", name):
+        raise ValueError(f"not a plain index name: {name!r}")
+
+
 def ensure_valid_index(name: str, create_sql: str, timeout: str = "10min") -> None:
     """Make sure index ``name`` exists and is valid, building it with ``create_sql`` if not.
 
@@ -22,14 +29,14 @@ def ensure_valid_index(name: str, create_sql: str, timeout: str = "10min") -> No
     (IF NOT EXISTS) or fails. PostgreSQL's recovery is to drop it and build again. The timeout
     stops a build that waits behind a long transaction from hanging the deploy for ever.
     """
+    _check_identifier(name)
     with op.get_context().autocommit_block():
         bind = op.get_bind()
         bind.exec_driver_sql(f"SET statement_timeout = '{timeout}'")
         try:
             valid = bind.exec_driver_sql(
-                "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
-                "JOIN pg_namespace n ON n.oid = c.relnamespace "
-                f"WHERE n.nspname = 'public' AND c.relname = '{name}'"
+                "SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%(qualified)s)",
+                {"qualified": f"public.{name}"},
             ).scalar()
             if valid is False:
                 bind.exec_driver_sql(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
@@ -41,6 +48,7 @@ def ensure_valid_index(name: str, create_sql: str, timeout: str = "10min") -> No
 
 def drop_index_concurrently(name: str, timeout: str = "10min") -> None:
     """DROP INDEX CONCURRENTLY outside the migration's transaction, with a timeout."""
+    _check_identifier(name)
     with op.get_context().autocommit_block():
         bind = op.get_bind()
         bind.exec_driver_sql(f"SET statement_timeout = '{timeout}'")

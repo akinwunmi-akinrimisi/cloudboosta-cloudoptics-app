@@ -19,8 +19,6 @@ Revises: 0060
 
 from importlib.resources import files
 
-from alembic import op
-
 from cloudoptics.platform.migration_sql import drop_index_concurrently, ensure_valid_index, run_sql
 
 revision = "0061"
