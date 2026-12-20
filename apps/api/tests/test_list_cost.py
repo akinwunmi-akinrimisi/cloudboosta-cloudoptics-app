@@ -476,3 +476,96 @@ def test_scale_is_largest_remainder_apportionment() -> None:
         2 * micro,
     ]
     assert _scale([Decimal(0), Decimal(0)], Decimal(5)) == [Decimal(0), Decimal(0)]
+
+
+WEB_C = f"{A}:us-east-1:i-0c0mweb0000000001"
+
+
+def _parent(cost: str, list_usd: str | None, sp: str, ri: str = "0") -> BillLine:
+    return _free_tier_line(
+        cost_usd=Decimal(cost),
+        list_usd=None if list_usd is None else Decimal(list_usd),
+        sp_usd=Decimal(sp),
+        ri_usd=Decimal(ri),
+    )
+
+
+def _rows(result: Any) -> dict[tuple[str, Any], Any]:
+    return {
+        (c.node_id, c.first_split_day): (c.cost_usd, c.list_usd, c.sp_usd, c.ri_usd)
+        for c in result.node_costs
+    }
+
+
+def _conserved(result: Any, parent: BillLine) -> None:
+    for i, want in enumerate((parent.cost_usd, parent.list_usd, parent.sp_usd, parent.ri_usd)):
+        got = [v[i] for v in _rows(result).values()]
+        if want is None:
+            assert all(v is None for v in got), i
+        else:
+            assert sum(got, Decimal(0)) == want, i
+
+
+def test_split_partial_move_of_sp_covered_parent_with_list_above_cost() -> None:
+    """Review M1: list ≠ cost, a Savings Plan covered parent; the 72 moved of 144 take half of
+    the list and SP cost."""
+    messy = costmap_accounts.load("messy")
+    parent = _parent("144", "200", "100", "4")
+    result = join(messy, [parent], _container_bill().splits())
+    rows = _rows(result)
+    nov1 = date(2026, 11, 1)
+    assert rows[(ADMIN_API, nov1)] == (Decimal(72), Decimal(100), Decimal(50), Decimal(2))
+    assert rows[(WEB_C, None)] == (Decimal(72), Decimal(100), Decimal(50), Decimal(2))
+    _conserved(result, parent)
+
+
+def test_split_whole_parent_moves_and_clamped_move() -> None:
+    """Review M1: the splits want the whole instance (0.5 + 0.25 + unused), and more than it
+    billed (shares 0.9 and 0.4, clamped): every figure moves, the instance row goes."""
+    messy = costmap_accounts.load("messy")
+    parent = _parent("72", "90", "50")
+    for shares, clamped in (((0.5, 0.25), 0), ((0.9, 0.4), 1)):
+        result = join(messy, [parent], _container_bill(shares=shares).splits())
+        assert result.stats.clamped == clamped
+        rows = _rows(result)
+        assert (WEB_C, None) not in rows
+        assert rows[(ADMIN_API, date(2026, 11, 1))] == (
+            Decimal(72),
+            Decimal(90),
+            Decimal(50),
+            Decimal(0),
+        )
+        _conserved(result, parent)
+
+
+def test_split_three_targets_share_a_micro_dollar_remainder() -> None:
+    """Review M1: three equal moves share 2 µ$ of list cost: 1, 1 and 0 µ$ (by position), the
+    total exact."""
+    messy = costmap_accounts.load("messy")
+    [split] = [s for s in _container_bill().splits() if s.kind == "container"][:1]
+    splits = [
+        dataclasses.replace(split, cost_usd=Decimal(1), first_day=date(2026, 11, d))
+        for d in (1, 2, 3)
+    ]
+    parent = _parent("3", "0.000002", "3")
+    result = join(messy, [parent], splits)
+    rows = _rows(result)
+    micro = Decimal("0.000001")
+    assert [rows[(ADMIN_API, date(2026, 11, d))][1] for d in (1, 2, 3)] == [
+        micro,
+        micro,
+        Decimal(0),
+    ]
+    assert [rows[(ADMIN_API, date(2026, 11, d))][2] for d in (1, 2, 3)] == [Decimal(1)] * 3
+    _conserved(result, parent)
+
+
+def test_split_parent_without_list_cost_passes_none_on() -> None:
+    """Review M1: a parent whose list cost couldn't be checked: its moves can't be either."""
+    messy = costmap_accounts.load("messy")
+    parent = _parent("144", None, "100")
+    result = join(messy, [parent], _container_bill().splits())
+    rows = _rows(result)
+    assert rows[(ADMIN_API, date(2026, 11, 1))] == (Decimal(72), None, Decimal(50), Decimal(0))
+    assert rows[(WEB_C, None)] == (Decimal(72), None, Decimal(50), Decimal(0))
+    _conserved(result, parent)
