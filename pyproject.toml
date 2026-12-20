@@ -60,6 +60,8 @@ ignore_missing_imports = true
 testpaths = ["apps/api/tests", "tools/cur-fixture/tests"]
 addopts = "-q --strict-markers --import-mode=importlib"
 asyncio_mode = "auto"
+# A test still running after 5 min dumps every thread's stack (a hung CI run once went 6 h silent).
+faulthandler_timeout = 300
 pythonpath = ["apps/api/tests"]
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
