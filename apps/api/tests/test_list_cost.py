@@ -569,3 +569,70 @@ def test_split_parent_without_list_cost_passes_none_on() -> None:
     assert rows[(ADMIN_API, date(2026, 11, 1))] == (Decimal(72), None, Decimal(50), Decimal(0))
     assert rows[(WEB_C, None)] == (Decimal(72), None, Decimal(50), Decimal(0))
     _conserved(result, parent)
+
+
+async def test_inline_reload_recosts_a_mapped_connection(
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """Review M4: after the O12 reload the map is costed again at once, so map_cost gets the
+    list, SP and RI cost without waiting for the hourly sweep. Map off: no cost run."""
+    from test_costmap_discovery import mapped
+
+    import cloudoptics.analysis.engine as engine
+    import cloudoptics.providers as providers
+    from cloudoptics.ingestion import reload as reload_module
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    calls: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+    async def compute(tenant_id: uuid.UUID, connection_id: uuid.UUID, **_: Any) -> str:
+        calls.append((tenant_id, connection_id))
+        return "costed"
+
+    monkeypatch.setattr(providers, "capability_for", nothing)
+    monkeypatch.setattr(engine, "run_analysis", nothing)
+    monkeypatch.setattr(costs, "compute_costs", compute)
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    off, off_connection, _ = await mapped(client, login, owner_sql)
+    owner_sql("UPDATE cloud_connection SET map_access = 'off' WHERE id = %s", str(off_connection))
+    for t, c in ((tenant, connection), (off, off_connection)):
+        await reload_module.after_reload_inline(t, c, [date(2026, 11, 1)])
+    assert calls == [(tenant, connection)]
+
+
+async def test_queued_reload_defers_a_cost_run(
+    app, client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """Review M4, queue mode: a reload that stored a month queues costmap.cost (through
+    ``_after_new_bills``) for a mapped connection."""
+    from test_costmap_discovery import mapped, registered
+
+    from cloudoptics.costmap import jobs as costmap_jobs
+    from cloudoptics.ingestion import jobs as ingestion_jobs
+    from cloudoptics.ingestion.reload import PeriodResult, ReloadResult
+
+    class Source:
+        async def reload(self, *_: Any) -> ReloadResult:
+            return ReloadResult(
+                "succeeded", periods=[PeriodResult(date(2026, 11, 1), "reloaded", "v2")]
+            )
+
+    async def source(*_: Any) -> Source:
+        return Source()
+
+    monkeypatch.setattr(costmap_jobs, "COST_TASK", registered(costmap_jobs.COST_TASK).name)
+    monkeypatch.setattr(ingestion_jobs, "capability_for", source)
+    tenant, connection, _ = await mapped(client, login, owner_sql)
+    try:
+        assert await ingestion_jobs.reload(str(tenant), str(connection), "2026-11") == "succeeded"
+        rows = owner_sql(
+            "SELECT args->>'connection_id' FROM procrastinate_jobs "
+            "WHERE task_name LIKE %s AND args->>'tenant_id' = %s",
+            "%costmap.cost",
+            str(tenant),
+        )
+        assert rows == [(str(connection),)]
+    finally:
+        owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'tenant_id' = %s", str(tenant))

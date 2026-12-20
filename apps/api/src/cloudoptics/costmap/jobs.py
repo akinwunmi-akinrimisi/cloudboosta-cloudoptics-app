@@ -221,18 +221,28 @@ async def alb_requests(tenant_id: str, connection_id: str) -> str:
     return await read_requests(uuid.UUID(tenant_id), uuid.UUID(connection_id))
 
 
+async def _map_on(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> bool:
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant_id)
+        return bool((await session.execute(MAP_ON, {"c": connection_id})).scalar_one_or_none())
+
+
 async def defer_cost_after_new_bills(tenant_id: str, connection_id: str) -> None:
     """New bills (ingestion): queue a cost run when the connection's map is on."""
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=uuid.UUID(tenant_id))
-        mapped = (
-            await session.execute(MAP_ON, {"c": uuid.UUID(connection_id)})
-        ).scalar_one_or_none()
-    if not mapped:
+    if not await _map_on(uuid.UUID(tenant_id), uuid.UUID(connection_id)):
         return
     from cloudoptics.platform.jobs import get_job_app
 
     await defer_cost(get_job_app(), tenant_id, connection_id)
+
+
+async def cost_after_reload_inline(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
+    """Reloaded bills (inline jobs): cost the map now when it is on, so ``map_cost`` gets the
+    reloaded months' list, SP and RI cost (owner action O12; PR 2 review M4). Queued reloads
+    reach ``defer_cost_after_new_bills`` through ``ingestion.jobs._after_new_bills``."""
+    if not await _map_on(tenant_id, connection_id):
+        return "none"
+    return await costs.compute_costs(tenant_id, connection_id)
 
 
 @blueprint.task(name="costmap.regroup", queue=QUEUE, retry=1)

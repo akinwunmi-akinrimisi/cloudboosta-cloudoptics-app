@@ -449,7 +449,8 @@ async def after_reload_inline(
     tenant_id: uuid.UUID, connection_id: uuid.UUID, periods: list[date]
 ) -> None:
     """What follows new bills, run now (inline jobs): reconciliation of each period, budgets,
-    anomalies, then the analysis (which ends with verification). Each in its own
+    anomalies, the cost map's costs (map on only), then the analysis (which ends with
+    verification). Each in its own
     transactions, so the caller must not hold the tenant's audit-chain lock."""
     from cloudoptics.analysis.engine import run_analysis
     from cloudoptics.anomalies.service import detect_and_alert
@@ -467,4 +468,7 @@ async def after_reload_inline(
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=tenant_id)
         await detect_and_alert(session, tenant_id, today)
+    from cloudoptics.costmap.jobs import cost_after_reload_inline
+
+    await cost_after_reload_inline(tenant_id, connection_id)
     await run_analysis(tenant_id)
