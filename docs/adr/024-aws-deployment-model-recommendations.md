@@ -1369,7 +1369,7 @@ The cost map S3 split-data opt-in shipped template 2.2.0 (ADR-023 "Stage 3 amend
 
 ADR-023 §10.4 turned "Redact names sent to AI" on by default only for workspaces with a sensitive answer. Q7 = A came with the condition that names are hidden by default. So the setting becomes `narrative_real_names`, **off by default for every workspace**: the pack carries generic labels ("web service", "worker 2", "database 1", "load balancer") instead of names, ARNs, ids, tags or account ids. Labels are mapped back to real names only after validation, and only when an admin turns real names on. Otherwise the customer sees the labels next to a legend that links each label to its resource, and we render that legend, not the model. A second setting, `narrative_enabled` (default on), turns the wording off entirely and gives template text (ADR-023 §10.4). A9 applies in full. Any `stop_reason` other than `end_turn` (including a refusal or running out of tokens), an API error or the 60-second time-box gives template text. Re-rendering never calls the model. The pilot uses `claude-opus-5-5`, one setting (`CLOUDOPTICS_NARRATIVE_MODEL`). The choice of model (FQ2) and whether to enable the server-side refusal fallback (FQ10) are **pending founder approval**. Before the first pilot report with wording, Anthropic goes on the sub-processor list and into the privacy notice (owner action O11). Until then every report uses template text through the same, tested code path.
 
-### X3. Price List calls from our identity need one IAM change — PROPOSED — pending founder approval (FQ9)
+### X3. Price List calls from our identity need one IAM change — ACCEPTED 20 Dec 2026 (FQ9 = a)
 
 §3.2 and ADR-023 §10.1 say the Price List is read "from **our** account". The worker's only AWS identity of our own is the IAM Roles Anywhere broker role, which allows `sts:AssumeRole` only. The plan adds `pricing:GetProducts`, `pricing:DescribeServices`, `pricing:GetAttributeValues` and `ec2:DescribeSpotPriceHistory` to the broker, applied by a Staging setup run (owner action O2). No customer role gains anything for pricing. The customer billing role's existing `pricing:GetProducts` is not used, because ADR-023 §2 says the customer's role needs no pricing permission. FQ9 asks whether to keep that (recommended) or use the customer's billing role.
 
@@ -1436,11 +1436,11 @@ The plan confirms §4.5: break-even is each sign change of P50(C_P) − P50(C_A)
 | FQ2 | Narrative model (X2) | (a) `claude-opus-5-5`, about $0.15–0.35 per report (our estimate; thinking tokens are billed as output); (b) is `claude-sonnet-5-5` at about half | Tue 12 Jan 2027 |
 | FQ3 | How staff hear about build requests (X6) | (a) Link-only email plus the staff list | Tue 12 Jan 2027 |
 | FQ4 | Pilot day 1 | (a) Week 1 on Mon 11 Jan 2027 as tabled above; (b) is week 1 on Mon 25 Jan 2027 | Tue 12 Jan 2027 |
-| FQ5 | T25 round-trip budget (X14) | Approve about US$45–70 (our estimate), run 4–11 Jan 2027 | Wed 23 Dec 2026 |
-| FQ6 | Per-connection limits (§2.3) | (a) 50 workloads; monthly read cap = planned count × 1.25, rounded up to the next 1,000 metrics | Wed 23 Dec 2026 |
+| FQ5 | T25 round-trip budget (X14) | **Decided 20 Dec 2026:** approved up to US$70, run 4–11 Jan 2027 | Answered |
+| FQ6 | Per-connection limits (§2.3) | **Decided 20 Dec 2026:** (a) 50 workloads; monthly read cap = planned count × 1.25, rounded up to the next 1,000 metrics | Answered |
 | FQ7 | Pilot accounts for T14, T16, T18–T21, T23 | Which clients volunteer; T23 needs an account that already has App Runner, else M31 stays "couldn't check" | Fri 8 Jan 2027 |
-| FQ8 | `costmap` worker memory | 1 GB for the pilot | Wed 23 Dec 2026 |
-| FQ9 | Where Price List calls come from (X3) | (a) Our identity, one IAM change | Wed 23 Dec 2026 |
+| FQ8 | `costmap` worker memory | **Decided 20 Dec 2026:** 1 GB for the pilot (owner action O10) | Answered |
+| FQ9 | Where Price List calls come from (X3) | **Decided 20 Dec 2026:** (a) our identity, one IAM change | Answered |
 | FQ10 | Server-side refusal fallback for the wording (X2) | (a) Enable it and store the model that served | Tue 12 Jan 2027 |
 | FQ11 | Design parameters (X13, X14, X15) | (a) Accept 25% or $50, medium cap until T25 passes, top three for break-even | Tue 12 Jan 2027 |
 
