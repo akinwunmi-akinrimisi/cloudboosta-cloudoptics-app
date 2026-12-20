@@ -1,0 +1,368 @@
+"""Public AWS prices read from **our** account and cached (ADR-024 §3.2, plan Task 11; FQ9 = a, X3).
+
+**Identity.** Every call here uses the broker's own session (``SessionFactory.broker_session``):
+never a customer role, so a customer's account sees no Price List calls and pays nothing. The
+broker policy allows exactly ``costmap.permissions.OURS_OPERATIONS`` (``infra/aws/bootstrap.py``
+``PriceListReads``).
+
+**Price List.** ``GetProducts`` ("Returns a list of all products that match the filter criteria.",
+https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_GetProducts.html,
+read 20 Dec 2026): ``MaxResults`` 1-100, ``FormatVersion`` ``aws_v1``, paged with ``NextToken``;
+the endpoint is in us-east-1. Filters are ``TERM_MATCH`` for ``attr: value`` and ``CONTAINS`` for
+``attr__contains: value`` (Filter types ``TERM_MATCH | EQUALS | CONTAINS | ANY_OF | NONE_OF``,
+https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_Filter.html,
+read 20 Dec 2026), plus ``regionCode``. Placeholder filters (``$variant`` …) are left out of the
+call, so one fetch caches every variant and the rate card picks one.
+
+**Pacing.** "Some Price List Query API and Price List Bulk API operations are throttled by using a
+token bucket scheme to maintain service availability." GetProducts: bucket 10, refill 5 a second,
+per account and Region (https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/billing-limits.html,
+read 20 Dec 2026). ``TokenBucket`` keeps us under it.
+
+**All or nothing.** ``refresh_prices`` fetches every ref of one (service, Region) before writing
+any of it, then writes the group in one transaction. A failed call, or a fetch that mixes Price
+List versions, writes nothing: the last good version stays and keeps its own dates, so the rate
+card never mixes versions (§3.2). A row seen again only moves ``fetched_at``.
+
+**Spot.** ``DescribeSpotPriceHistory`` ("Describes the Spot price history. ... you can view the
+price history for up to the past 90 days",
+https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeSpotPriceHistory.html, read
+20 Dec 2026), keyed by ``AvailabilityZoneId`` (API_SpotPrice.html). A point without an AZ ID is
+skipped, never mapped from the AZ name (names differ between accounts).
+
+SQL here is literal (no string building); this module and ``costmap/deploy_jobs.py`` are the only
+writers of the three price tables (``test_only_worker_modules_write_price_tables``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from collections import defaultdict
+from collections.abc import Awaitable, Callable, Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+from botocore.exceptions import BotoCoreError, ClientError
+from sqlalchemy import bindparam, text
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from cloudoptics.costmap.options.rates import (
+    SPOT_SERVICE,
+    RateCard,
+    RateRow,
+    SpotPoint,
+    rows_from_price_list,
+)
+from cloudoptics.costmap.options.schema import PLACEHOLDERS, PriceRef
+
+#: The Price List Query API endpoint Region.
+PRICING_REGION = "us-east-1"
+GET_PRODUCTS_RATE = 5.0
+GET_PRODUCTS_BURST = 10
+PAGE_SIZE = 100
+#: How far back the first Spot fetch for a Region reads: the 30-day window plus the point in force
+#: at its start.
+SPOT_FIRST_DAYS = 35
+SPOT_PAGE_SIZE = 1000
+SPOT_PRODUCT = "Linux/UNIX"
+#: Spot points older than this are not loaded into a rate card.
+SPOT_LOAD_DAYS = 90
+
+Fetch = Callable[[PriceRef, str], Awaitable[list[str]]]
+
+
+class TokenBucket:
+    """A client-side token bucket: ``burst`` calls at once, then ``rate`` a second."""
+
+    def __init__(
+        self,
+        rate: float = GET_PRODUCTS_RATE,
+        burst: int = GET_PRODUCTS_BURST,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self.rate = rate
+        self.burst = burst
+        self._clock = clock
+        self._sleep = sleep
+        self._tokens = float(burst)
+        self._at = clock()
+
+    def _refill(self) -> None:
+        now = self._clock()
+        self._tokens = min(float(self.burst), self._tokens + (now - self._at) * self.rate)
+        self._at = now
+
+    async def take(self) -> None:
+        self._refill()
+        if self._tokens < 1:
+            await self._sleep((1 - self._tokens) / self.rate)
+            self._refill()
+        self._tokens -= 1
+
+
+def ours_session() -> Any:
+    """The broker's own boto3 session (our account; FQ9 = a). Never a customer role."""
+    from cloudoptics.connectors.service import get_session_factory
+
+    return get_session_factory().broker_session()
+
+
+def api_filters(ref: PriceRef, region: str) -> list[dict[str, str]]:
+    """The ``GetProducts`` filters of a ref in a Region; placeholder filters are left out."""
+    filters: list[dict[str, str]] = []
+    for key, value in sorted(ref.filters.items()):
+        if value in PLACEHOLDERS:
+            continue
+        if key.endswith("__contains"):
+            filters.append(
+                {"Type": "CONTAINS", "Field": key.removesuffix("__contains"), "Value": value}
+            )
+        else:
+            filters.append({"Type": "TERM_MATCH", "Field": key, "Value": value})
+    filters.append({"Type": "TERM_MATCH", "Field": "regionCode", "Value": region})
+    return filters
+
+
+async def get_products(client: Any, ref: PriceRef, region: str, bucket: TokenBucket) -> list[str]:
+    """Every ``PriceList`` string for a ref in a Region, page by page (paced by ``bucket``)."""
+    docs: list[str] = []
+    token: str | None = None
+    while True:
+        params: dict[str, Any] = {
+            "ServiceCode": ref.service,
+            "Filters": api_filters(ref, region),
+            "FormatVersion": "aws_v1",
+            "MaxResults": PAGE_SIZE,
+        }
+        if token:
+            params["NextToken"] = token
+        await bucket.take()
+        page = await asyncio.to_thread(client.get_products, **params)
+        docs += [str(d) for d in page.get("PriceList", [])]
+        token = page.get("NextToken")
+        if not token:
+            return docs
+
+
+def default_fetch() -> Fetch:
+    """``get_products`` with our session and one shared bucket."""
+    client = ours_session().client("pricing", region_name=PRICING_REGION)
+    bucket = TokenBucket()
+
+    async def fetch(ref: PriceRef, region: str) -> list[str]:
+        return await get_products(client, ref, region, bucket)
+
+    return fetch
+
+
+def ref_key(ref: PriceRef, region: str) -> tuple[str, str, str]:
+    return (ref.service, region, json.dumps(ref.filters, sort_keys=True))
+
+
+@dataclass
+class RefreshResult:
+    ok: list[tuple[str, str]] = field(default_factory=list)
+    #: (service, Region, error code): nothing written for the group.
+    failed: list[tuple[str, str, str]] = field(default_factory=list)
+    #: Refs whose fetch succeeded but found no product (``ref_key``).
+    empty: set[tuple[str, str, str]] = field(default_factory=set)
+
+
+INSERT_RATE = text(
+    "INSERT INTO aws_price_rate (service, region, sku, term, unit, usd, attrs, version,"
+    " publication_date, effective_date, fetched_at)"
+    " VALUES (:service, :region, :sku, :term, :unit, :usd, :attrs, :version,"
+    " :publication_date, :effective_date, :fetched_at)"
+    " ON CONFLICT (service, region, sku, term, version)"
+    " DO UPDATE SET fetched_at = EXCLUDED.fetched_at"
+).bindparams(bindparam("attrs", type_=JSONB))
+
+
+def _error_code(exc: Exception) -> str:
+    if isinstance(exc, ClientError):
+        return str(exc.response.get("Error", {}).get("Code", "ClientError"))
+    return type(exc).__name__
+
+
+async def refresh_prices(
+    db: AsyncSession,
+    refs: Iterable[tuple[PriceRef, str]],
+    *,
+    fetch: Fetch | None = None,
+    now: datetime | None = None,
+) -> RefreshResult:
+    """Fetch and cache the refs, all or nothing per (service, Region). ``db`` must not be in a
+    transaction: each group commits on its own."""
+    fetch = fetch or default_fetch()
+    fetched_at = now or datetime.now(UTC)
+    groups: dict[tuple[str, str], dict[tuple[str, str, str], PriceRef]] = defaultdict(dict)
+    for ref, region in refs:
+        if ref.service == SPOT_SERVICE:
+            continue  # not in the Price List (refresh_spot)
+        groups[(ref.service, region)][ref_key(ref, region)] = ref
+    result = RefreshResult()
+    for (service, region), members in sorted(groups.items()):
+        rows: dict[tuple[str, str, str], RateRow] = {}
+        empty: set[tuple[str, str, str]] = set()
+        try:
+            for key, ref in sorted(members.items()):
+                docs = await fetch(ref, region)
+                if not docs:
+                    empty.add(key)
+                for row in rows_from_price_list(service, region, docs, fetched_at):
+                    rows[(row.sku, row.term, row.version)] = row
+        except (ClientError, BotoCoreError, ValueError, KeyError) as exc:
+            result.failed.append((service, region, _error_code(exc)))
+            continue
+        if len({r.version for r in rows.values()}) > 1:
+            result.failed.append((service, region, "mixed_versions"))
+            continue
+        async with db.begin():
+            for row in rows.values():
+                await db.execute(
+                    INSERT_RATE,
+                    {
+                        "service": row.service,
+                        "region": row.region,
+                        "sku": row.sku,
+                        "term": row.term,
+                        "unit": row.unit,
+                        "usd": row.usd,
+                        "attrs": dict(row.attrs),
+                        "version": row.version,
+                        "publication_date": row.publication_date,
+                        "effective_date": row.effective_date,
+                        "fetched_at": row.fetched_at,
+                    },
+                )
+        result.ok.append((service, region))
+        result.empty |= empty
+    return result
+
+
+INSERT_SPOT = text(
+    "INSERT INTO aws_spot_price (region, az_id, instance_type, product_description, at, usd)"
+    " VALUES (:region, :az_id, :instance_type, :product_description, :at, :usd)"
+    " ON CONFLICT DO NOTHING"
+)
+LAST_SPOT = text("SELECT max(at) FROM aws_spot_price WHERE region = :region")
+
+
+async def refresh_spot(
+    db: AsyncSession,
+    regions: Sequence[str],
+    *,
+    client_for: Callable[[str], Any] | None = None,
+    now: datetime | None = None,
+    instance_types: Sequence[str] | None = None,
+) -> dict[str, int]:
+    """Read new Spot price changes per Region and cache them; returns rows written per Region.
+    ``instance_types`` narrows the call (``None``: every type)."""
+    end = now or datetime.now(UTC)
+    if client_for is None:
+        session = ours_session()
+
+        def client_for(region: str) -> Any:
+            return session.client("ec2", region_name=region)
+
+    written: dict[str, int] = {}
+    for region in regions:
+        client = client_for(region)
+        async with db.begin():
+            last = (await db.execute(LAST_SPOT, {"region": region})).scalar_one_or_none()
+        start = last or end - timedelta(days=SPOT_FIRST_DAYS)
+        params: dict[str, Any] = {
+            "StartTime": start,
+            "EndTime": end,
+            "ProductDescriptions": [SPOT_PRODUCT],
+            "MaxResults": SPOT_PAGE_SIZE,
+        }
+        if instance_types:
+            params["InstanceTypes"] = sorted(instance_types)
+        points: list[dict[str, Any]] = []
+        while True:
+            page = await asyncio.to_thread(client.describe_spot_price_history, **params)
+            for p in page.get("SpotPriceHistory", []):
+                if not p.get("AvailabilityZoneId"):
+                    continue  # never mapped from the AZ name
+                points.append(
+                    {
+                        "region": region,
+                        "az_id": p["AvailabilityZoneId"],
+                        "instance_type": p["InstanceType"],
+                        "product_description": p["ProductDescription"],
+                        "at": p["Timestamp"],
+                        "usd": Decimal(str(p["SpotPrice"])),
+                    }
+                )
+            token = page.get("NextToken")
+            if not token:
+                break
+            params["NextToken"] = token
+        count = 0
+        async with db.begin():
+            for point in points:
+                count += (await db.execute(INSERT_SPOT, point)).rowcount or 0  # type: ignore[attr-defined]
+        written[region] = count
+    return written
+
+
+CURRENT_RATES = text(
+    "WITH cur AS ("
+    " SELECT DISTINCT ON (service, region) service, region, version FROM aws_price_rate"
+    " WHERE region = ANY(:regions)"
+    " ORDER BY service, region, fetched_at DESC, publication_date DESC, version DESC)"
+    " SELECT r.service, r.region, r.sku, r.term, r.unit, r.usd, r.attrs, r.version,"
+    " r.publication_date, r.effective_date, r.fetched_at"
+    " FROM aws_price_rate r JOIN cur USING (service, region, version)"
+)
+RECENT_SPOT = text(
+    "SELECT region, az_id, instance_type, product_description, at, usd FROM aws_spot_price"
+    " WHERE region = ANY(:regions) AND at >= :since"
+)
+PRICED_REGIONS = text("SELECT DISTINCT region FROM aws_price_rate ORDER BY region")
+
+
+async def load_rate_card(db: AsyncSession, regions: Sequence[str], today: date) -> RateCard:
+    """The current version of every cached (service, Region) in ``regions``, and recent Spot
+    points. Read in the caller's transaction."""
+    rows = [
+        RateRow(
+            service=r.service,
+            region=r.region,
+            sku=r.sku,
+            term=r.term,
+            unit=r.unit,
+            usd=Decimal(r.usd),
+            attrs={str(k): str(v) for k, v in (r.attrs or {}).items()},
+            version=r.version,
+            publication_date=r.publication_date,
+            effective_date=r.effective_date,
+            fetched_at=r.fetched_at,
+        )
+        for r in (await db.execute(CURRENT_RATES, {"regions": list(regions)})).all()
+    ]
+    since = datetime.combine(today, datetime.min.time(), UTC) - timedelta(days=SPOT_LOAD_DAYS)
+    spot = [
+        SpotPoint(
+            region=p.region,
+            az_id=p.az_id,
+            instance_type=p.instance_type,
+            product_description=p.product_description,
+            at=p.at,
+            usd=Decimal(p.usd),
+        )
+        for p in (await db.execute(RECENT_SPOT, {"regions": list(regions), "since": since})).all()
+    ]
+    return RateCard(rows=rows, spot=spot, today=today)
+
+
+async def priced_regions(db: AsyncSession) -> list[str]:
+    return [str(r) for r in (await db.execute(PRICED_REGIONS)).scalars().all()]

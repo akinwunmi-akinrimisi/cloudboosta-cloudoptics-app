@@ -1,0 +1,440 @@
+"""Prices from our own identity: Price List and Spot history reads, the price cache and the
+weekly check (ADR-024 §3.2, §3.6; plan Task 11, X3, X7, FQ9 = a).
+
+AWS calls go through botocore ``Stubber`` with the ``"ours"`` role guard of ``costmap_stub``, so
+only the four broker actions can run and request parameters are validated against the service
+model. Database tests use the migrated test database (``app`` fixture).
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib.util
+import json
+import re
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+from botocore.exceptions import ClientError
+from costmap_stub import stubbed
+
+from cloudoptics.costmap import deploy_jobs, price_source
+from cloudoptics.costmap.options.rates import CouldntPrice, Rate
+from cloudoptics.costmap.options.schema import PriceRef
+from cloudoptics.costmap.permissions import OURS_OPERATIONS, ROLE_OPERATIONS
+from cloudoptics.notifications.email import Email, set_mailer
+
+REPO = Path(__file__).resolve().parents[3]
+SRC = REPO / "apps" / "api" / "src" / "cloudoptics"
+FIXTURES = Path(__file__).parent / "fixtures" / "pricing"
+NOW = datetime(2026, 12, 21, 5, 10, tzinfo=UTC)
+
+
+def products(name: str) -> list[str]:
+    docs: list[dict[str, Any]] = json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+    return [json.dumps(d) for d in docs]
+
+
+EC2_LINUX = PriceRef(
+    service="AmazonEC2",
+    filters={"instanceType": "m7g.large", "operatingSystem": "Linux", "tenancy": "Shared"},
+)
+LAMBDA_ARM = PriceRef(
+    service="AWSLambda",
+    filters={"group": "AWS-Lambda-Duration", "usagetype__contains": "GB-Second-ARM"},
+)
+
+
+# --- the "ours" role and the broker policy ------------------------------------------------
+
+
+def test_ours_role_only() -> None:
+    assert set(ROLE_OPERATIONS["ours"]) == {
+        ("pricing", "GetProducts"),
+        ("pricing", "DescribeServices"),
+        ("pricing", "GetAttributeValues"),
+        ("ec2", "DescribeSpotPriceHistory"),
+    }
+    client, stub = stubbed("pricing", role="ours")
+    stub.add_response("describe_services", {"Services": []}, {})
+    with stub:
+        client.describe_services()
+    # Nothing a customer role does is allowed, and no AssumeRole (never a customer session).
+    cw, _ = stubbed("cloudwatch", role="ours")
+    with pytest.raises(AssertionError, match="not a ours operation"):
+        cw.get_metric_data(MetricDataQueries=[], StartTime=NOW, EndTime=NOW)
+    sts, _ = stubbed("sts", role="ours")
+    with pytest.raises(AssertionError):
+        sts.assume_role(RoleArn="arn:aws:iam::111122223333:role/x", RoleSessionName="x")
+    ec2, _ = stubbed("ec2", role="ours")
+    with pytest.raises(AssertionError):
+        ec2.describe_instances()
+    # price_source never assumes a role: it only uses our broker session.
+    source = (SRC / "costmap" / "price_source.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    called = {
+        n.func.attr
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+    }
+    assert "assume" not in called and "assume_role" not in called
+    assert "role_arn" not in source
+
+
+def _bootstrap() -> Any:
+    path = REPO / "infra" / "aws" / "bootstrap.py"
+    spec = importlib.util.spec_from_file_location("bootstrap_for_prices", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_broker_policy_has_price_reads_only() -> None:
+    bootstrap = _bootstrap()
+    statements = {s["Sid"]: s for s in bootstrap.broker_permissions()["Statement"]}
+    assert set(statements) == {"AssumeCustomerReadOnlyRolesOnly", "PriceListReads"}
+    prices = statements["PriceListReads"]
+    assert prices["Effect"] == "Allow" and prices["Resource"] == "*"
+    assert set(prices["Action"]) == set(OURS_OPERATIONS.values())
+    assert len(prices["Action"]) == 4
+    assume = statements["AssumeCustomerReadOnlyRolesOnly"]
+    assert assume["Action"] == "sts:AssumeRole"
+    assert assume["Resource"] == [f"arn:aws:iam::*:role/{r}" for r in bootstrap.CUSTOMER_ROLES]
+
+
+# --- GetProducts paging, filters and pacing ------------------------------------------------------
+
+
+def _get_products_params(ref: PriceRef, region: str, token: str | None = None) -> dict[str, Any]:
+    params: dict[str, Any] = {
+        "ServiceCode": ref.service,
+        "Filters": price_source.api_filters(ref, region),
+        "FormatVersion": "aws_v1",
+        "MaxResults": 100,
+    }
+    if token:
+        params["NextToken"] = token
+    return params
+
+
+def test_api_filters_follow_the_filter_types() -> None:
+    filters = price_source.api_filters(LAMBDA_ARM, "eu-west-2")
+    assert {"Type": "TERM_MATCH", "Field": "group", "Value": "AWS-Lambda-Duration"} in filters
+    assert {"Type": "CONTAINS", "Field": "usagetype", "Value": "GB-Second-ARM"} in filters
+    assert {"Type": "TERM_MATCH", "Field": "regionCode", "Value": "eu-west-2"} in filters
+
+
+async def test_get_products_pages_at_most_100() -> None:
+    client, stub = stubbed("pricing", role="ours")
+    docs = products("ec2_products.json")
+    stub.add_response(
+        "get_products",
+        {"FormatVersion": "aws_v1", "PriceList": docs[:1], "NextToken": "page2"},
+        _get_products_params(EC2_LINUX, "us-east-1"),
+    )
+    stub.add_response(
+        "get_products",
+        {"FormatVersion": "aws_v1", "PriceList": docs[1:]},
+        _get_products_params(EC2_LINUX, "us-east-1", "page2"),
+    )
+    with stub:
+        got = await price_source.get_products(client, EC2_LINUX, "us-east-1", FreeBucket())
+    assert got == docs
+    stub.assert_no_pending_responses()
+
+
+class FreeBucket(price_source.TokenBucket):
+    def __init__(self) -> None:
+        super().__init__(rate=1000.0, burst=1000)
+
+
+async def test_token_bucket_paces_five_per_second_burst_ten() -> None:
+    clock = [0.0]
+    slept: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        clock[0] += seconds
+
+    bucket = price_source.TokenBucket(rate=5.0, burst=10, clock=lambda: clock[0], sleep=sleep)
+    for _ in range(10):
+        await bucket.take()
+    assert slept == []  # the burst
+    for _ in range(5):
+        await bucket.take()
+    assert sum(slept) == pytest.approx(1.0)  # then five a second
+    assert price_source.GET_PRODUCTS_RATE == 5.0 and price_source.GET_PRODUCTS_BURST == 10
+
+
+# --- the cache: complete versions or nothing ------------------------------------------------------
+
+
+def _owner_reset(owner_sql: Any) -> None:
+    owner_sql("TRUNCATE aws_price_rate, aws_spot_price, catalogue_price_check")
+
+
+async def _refresh(refs: list[tuple[PriceRef, str]], fetch: Any) -> price_source.RefreshResult:
+    from cloudoptics.platform.db import get_sessionmaker
+
+    async with get_sessionmaker()() as db:
+        return await price_source.refresh_prices(db, refs, fetch=fetch, now=NOW)
+
+
+async def _card(regions: list[str], today: date) -> Any:
+    from cloudoptics.platform.db import get_sessionmaker
+
+    async with get_sessionmaker()() as db, db.begin():
+        return await price_source.load_rate_card(db, regions, today)
+
+
+async def test_refresh_writes_a_version_the_card_reads(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    _owner_reset(owner_sql)
+
+    async def fetch(ref: PriceRef, region: str) -> list[str]:
+        return products("ec2_products.json") if ref.service == "AmazonEC2" else []
+
+    result = await _refresh([(EC2_LINUX, "us-east-1")], fetch)
+    assert result.ok == [("AmazonEC2", "us-east-1")] and result.failed == []
+    card = await _card(["us-east-1"], NOW.date())
+    rate = card.resolve(EC2_LINUX, "us-east-1", None)
+    assert isinstance(rate, Rate) and rate.usd == Decimal("0.1000000000")
+    assert card.versions() == {"AmazonEC2": {"us-east-1": "20261211000000"}}
+    # A second refresh of the same version only moves fetched_at.
+    later = NOW + timedelta(days=7)
+
+    async def again(ref: PriceRef, region: str) -> list[str]:
+        return products("ec2_products.json")
+
+    from cloudoptics.platform.db import get_sessionmaker
+
+    async with get_sessionmaker()() as db:
+        await price_source.refresh_prices(db, [(EC2_LINUX, "us-east-1")], fetch=again, now=later)
+    rows = owner_sql("SELECT count(*), max(fetched_at) FROM aws_price_rate")
+    assert rows[0][0] == 2 and rows[0][1] == later
+
+
+async def test_failed_refresh_keeps_last_good_and_dates_it(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    _owner_reset(owner_sql)
+
+    async def good(ref: PriceRef, region: str) -> list[str]:
+        return products("ec2_products.json")
+
+    await _refresh([(EC2_LINUX, "us-east-1")], good)
+    before = owner_sql("SELECT sku, version, fetched_at FROM aws_price_rate ORDER BY sku")
+
+    calls = {"n": 0}
+    newer = [d.replace("20261211000000", "20261218000000") for d in products("ec2_products.json")]
+
+    async def throttled(ref: PriceRef, region: str) -> list[str]:
+        calls["n"] += 1
+        if calls["n"] == 2:  # the second call of the run is throttled
+            raise ClientError(
+                {"Error": {"Code": "ThrottlingException", "Message": "Rate exceeded"}},
+                "GetProducts",
+            )
+        return newer
+
+    second = PriceRef(
+        service="AmazonEC2", filters={"instanceType": "m7g.large", "tenancy": "Shared"}
+    )
+    from cloudoptics.platform.db import get_sessionmaker
+
+    week = NOW + timedelta(days=7)
+    async with get_sessionmaker()() as db:
+        result = await price_source.refresh_prices(
+            db, [(EC2_LINUX, "us-east-1"), (second, "us-east-1")], fetch=throttled, now=week
+        )
+    assert result.ok == [] and result.failed == [("AmazonEC2", "us-east-1", "ThrottlingException")]
+    # No partial version: the table is exactly as before.
+    assert owner_sql("SELECT sku, version, fetched_at FROM aws_price_rate ORDER BY sku") == before
+    card = await _card(["us-east-1"], week.date())
+    rate = card.resolve(EC2_LINUX, "us-east-1", None)
+    assert isinstance(rate, Rate)
+    assert rate.version == "20261211000000"
+    assert rate.publication_date == datetime(2026, 12, 11, tzinfo=UTC)
+
+
+async def test_stale_cache_couldnt_price_through_the_loader(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    _owner_reset(owner_sql)
+
+    async def good(ref: PriceRef, region: str) -> list[str]:
+        return products("ec2_products.json")
+
+    await _refresh([(EC2_LINUX, "us-east-1")], good)
+    card = await _card(["us-east-1"], NOW.date() + timedelta(days=36))
+    result = card.resolve(EC2_LINUX, "us-east-1", None)
+    assert isinstance(result, CouldntPrice) and result.reason == "stale"
+
+
+# --- Spot history ---------------------------------------------------------------------------------
+
+
+async def test_refresh_spot_keys_by_az_id(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    _owner_reset(owner_sql)
+    client, stub = stubbed("ec2", role="ours")
+    start = NOW - timedelta(days=price_source.SPOT_FIRST_DAYS)
+    stub.add_response(
+        "describe_spot_price_history",
+        {
+            "SpotPriceHistory": [
+                {
+                    "AvailabilityZone": "us-east-1a",
+                    "AvailabilityZoneId": "use1-az4",
+                    "InstanceType": "m7g.large",
+                    "ProductDescription": "Linux/UNIX",
+                    "SpotPrice": "0.031200",
+                    "Timestamp": NOW - timedelta(days=3),
+                },
+                {
+                    # No AZ id in the response: skipped, never mapped by name.
+                    "AvailabilityZone": "us-east-1b",
+                    "InstanceType": "m7g.large",
+                    "ProductDescription": "Linux/UNIX",
+                    "SpotPrice": "0.029900",
+                    "Timestamp": NOW - timedelta(days=2),
+                },
+            ],
+        },
+        {
+            "StartTime": start,
+            "EndTime": NOW,
+            "ProductDescriptions": ["Linux/UNIX"],
+            "MaxResults": 1000,
+        },
+    )
+    from cloudoptics.platform.db import get_sessionmaker
+
+    with stub:
+        async with get_sessionmaker()() as db:
+            written = await price_source.refresh_spot(
+                db, ["us-east-1"], client_for=lambda region: client, now=NOW
+            )
+    assert written == {"us-east-1": 1}
+    rows = owner_sql("SELECT region, az_id, instance_type, usd FROM aws_spot_price")
+    assert rows == [("us-east-1", "use1-az4", "m7g.large", Decimal("0.0312000000"))]
+    card = await _card(["us-east-1"], NOW.date())
+    assert card.spot_p50("us-east-1", ["use1-az4"], "m7g.large") == Decimal("0.0312000000")
+
+
+# --- the weekly check (X7) and the daily freshness check -----------------------------------------
+
+
+class FakeMailer:
+    def __init__(self) -> None:
+        self.sent: list[Email] = []
+
+    async def send(self, email: Email) -> None:
+        self.sent.append(email)
+
+
+async def test_verify_prices_marks_option_couldnt_price_and_emails_staff(
+    app,  # type: ignore[no-untyped-def]
+    owner_sql,
+    monkeypatch,
+) -> None:
+    _owner_reset(owner_sql)
+    mailer = FakeMailer()
+    set_mailer(mailer)
+    monkeypatch.setattr(deploy_jobs, "_deploy_on", lambda: True)
+    monkeypatch.setenv("CLOUDOPTICS_PLATFORM_ADMIN_EMAILS", "staff@example.com")
+    from cloudoptics.platform.settings import get_settings
+
+    get_settings.cache_clear()
+    lambda_docs = products("lambda_duration_tiered.json")
+
+    async def fetch(ref: PriceRef, region: str) -> list[str]:
+        # Only Lambda duration (Arm) resolves; every other ref finds no SKU.
+        if ref.service == "AWSLambda" and ref.filters.get("group") == "AWS-Lambda-Duration":
+            return lambda_docs
+        return []
+
+    try:
+        summary = await deploy_jobs.verify_prices_run(fetch=fetch, now=NOW)
+    finally:
+        set_mailer(None)
+        get_settings.cache_clear()
+    assert summary["failed"] > 0
+    rows = owner_sql(
+        "SELECT option_id, region, ok, reason FROM catalogue_price_check WHERE run_at = %s", NOW
+    )
+    by_option = {(r[0], r[1]): (r[2], r[3]) for r in rows}
+    assert by_option[("ecs_fargate", "us-east-1")][0] is False
+    assert "no_sku" in by_option[("ecs_fargate", "us-east-1")][1]
+    # One email to the platform admins, naming option ids only; no GitHub call (X7).
+    assert len(mailer.sent) == 1
+    email = mailer.sent[0]
+    assert email.to == ["staff@example.com"]
+    assert "ecs_fargate" in email.text
+    assert "github" not in (email.text + email.html).lower()
+    jobs_source = (SRC / "costmap" / "deploy_jobs.py").read_text(encoding="utf-8")
+    assert "github" not in jobs_source.lower()
+
+
+async def test_verify_prices_is_a_no_op_while_s5b_is_off(app, owner_sql, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    _owner_reset(owner_sql)
+    monkeypatch.setattr(deploy_jobs, "_deploy_on", lambda: False)
+
+    async def fetch(ref: PriceRef, region: str) -> list[str]:
+        raise AssertionError("no call while S5b is off")
+
+    assert await deploy_jobs.verify_prices_run(fetch=fetch, now=NOW) == {"skipped": 1}
+    assert owner_sql("SELECT count(*) FROM catalogue_price_check") == [(0,)]
+
+
+async def test_freshness_emails_staff_naming_stale_entries(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    mailer = FakeMailer()
+    set_mailer(mailer)
+    monkeypatch.setattr(deploy_jobs, "_deploy_on", lambda: True)
+    monkeypatch.setattr(deploy_jobs, "_admins", lambda: ["staff@example.com"])
+    try:
+        assert await deploy_jobs.freshness_run(date(2026, 12, 21)) == []
+        assert mailer.sent == []
+        stale = await deploy_jobs.freshness_run(date(2027, 6, 1))
+    finally:
+        set_mailer(None)
+    assert "ecs_fargate" in stale and len(mailer.sent) == 1
+    assert "ecs_fargate" in mailer.sent[0].text
+
+
+def test_pricing_jobs_registered(app) -> None:  # type: ignore[no-untyped-def]
+    from cloudoptics.platform import jobs
+
+    tasks = jobs.get_job_app().tasks
+    periodic = jobs.get_job_app().periodic_registry.periodic_tasks.values()
+    crons = {p.task.name: p.cron for p in periodic}
+    expected = {
+        "catalogue.verify_prices": "10 5 * * 1",
+        "catalogue.freshness": "20 5 * * *",
+        "pricing.spot_history": "30 5 * * *",
+    }
+    for name, cron in expected.items():
+        [(full, task)] = [(n, t) for n, t in tasks.items() if n.endswith(name)]
+        assert task.queue == "costmap"
+        assert crons[full] == cron
+        assert full in jobs.TASK_TIMEOUTS
+
+
+# --- only the worker writes the price tables ----------------------------------------------------
+
+WRITE = re.compile(
+    r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE)\s+(aws_price_rate|aws_spot_price|catalogue_price_check)\b",
+    re.IGNORECASE,
+)
+
+
+def test_only_worker_modules_write_price_tables() -> None:
+    writers = set()
+    for path in sorted(SRC.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and WRITE.search(node.value)
+            ):
+                writers.add(path.relative_to(SRC).as_posix())
+    assert writers == {"costmap/price_source.py", "costmap/deploy_jobs.py"}

@@ -1384,6 +1384,10 @@ These pages back catalogue entries, vetoes and the price cache built in PR 4 (pl
 - Lambda execution environment (cold start range): https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html
 - DynamoDB capacity-mode switching and provisioned mode: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-switching-capacity-modes.html ; https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/provisioned-capacity-mode.html
 - Price List Query API: https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/using-price-list-query-api.html
+- GetProducts (MaxResults 1-100, FormatVersion aws_v1, NextToken): https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_GetProducts.html
+- Price List filter types (TERM_MATCH, EQUALS, CONTAINS, ANY_OF, NONE_OF): https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_Filter.html
+- Price List throttling (GetProducts token bucket 10, refill 5 a second): https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/billing-limits.html
+- EC2 Spot price history (up to 90 days; AvailabilityZoneId): https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeSpotPriceHistory.html ; https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_SpotPrice.html
 
 **Standards followed by the build**
 - `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.

@@ -1,0 +1,247 @@
+"""The rate card (ADR-024 §3.2, plan Task 11): pure resolution of catalogue price refs against
+cached Price List rows and Spot history. No AWS call and no database here."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from cloudoptics.costmap.options.rates import (
+    STALE_AFTER_DAYS,
+    STALE_MESSAGE,
+    CouldntPrice,
+    Rate,
+    RateCard,
+    RateRow,
+    SpotPoint,
+    rows_from_price_list,
+)
+from cloudoptics.costmap.options.schema import PriceRef
+
+FIXTURES = Path(__file__).parent / "fixtures" / "pricing"
+TODAY = date(2026, 12, 20)
+FETCHED = datetime(2026, 12, 14, 5, 10, tzinfo=UTC)
+
+
+def price_list(name: str) -> list[str]:
+    docs: list[dict[str, Any]] = json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+    return [json.dumps(d) for d in docs]
+
+
+def ec2_rows(fetched: datetime = FETCHED, region: str = "us-east-1") -> list[RateRow]:
+    return rows_from_price_list("AmazonEC2", region, price_list("ec2_products.json"), fetched)
+
+
+EC2_REF = PriceRef(
+    service="AmazonEC2",
+    filters={
+        "instanceType": "$instance_type",
+        "operatingSystem": "$operating_system",
+        "tenancy": "Shared",
+        "preInstalledSw": "NA",
+        "capacitystatus": "Used",
+    },
+)
+CTX = {"$instance_type": "m7g.large", "$operating_system": "Linux"}
+
+
+def test_rows_follow_the_documented_shape() -> None:
+    rows = ec2_rows()
+    assert {r.sku for r in rows} == {"FAKESKUEC2LINUX", "FAKESKUEC2WIN"}
+    linux = next(r for r in rows if r.sku == "FAKESKUEC2LINUX")
+    assert linux.usd == Decimal("0.1000000000") and linux.unit == "Hrs"
+    assert linux.version == "20261211000000"
+    assert linux.publication_date == datetime(2026, 12, 11, tzinfo=UTC)
+    assert linux.effective_date == datetime(2026, 12, 1, tzinfo=UTC)
+    assert linux.attrs["instanceType"] == "m7g.large"
+    assert linux.attrs["begin_range"] == "0" and linux.attrs["end_range"] == "Inf"
+    assert linux.term.startswith("OnDemand/")
+
+
+def test_resolver_one_sku() -> None:
+    card = RateCard(ec2_rows(), [], TODAY)
+    rate = card.resolve(EC2_REF, "us-east-1", None, CTX)
+    assert isinstance(rate, Rate)
+    assert rate.sku == "FAKESKUEC2LINUX"
+    assert rate.usd == Decimal("0.1000000000")
+    assert rate.version == "20261211000000"
+    assert rate.publication_date == datetime(2026, 12, 11, tzinfo=UTC)
+    # Matching is case-insensitive (the Filter docs: TERM_MATCH is not case sensitive).
+    lower = card.resolve(EC2_REF, "us-east-1", None, {**CTX, "$operating_system": "linux"})
+    assert isinstance(lower, Rate) and lower.sku == "FAKESKUEC2LINUX"
+    # unit_convert: an hourly rate per second.
+    per_second = PriceRef(
+        service="AmazonEC2", filters=EC2_REF.filters, unit_convert="per_hour_to_per_second"
+    )
+    converted = card.resolve(per_second, "us-east-1", None, CTX)
+    assert isinstance(converted, Rate)
+    assert converted.usd == Decimal("0.1000000000") / 3600
+
+
+def test_zero_or_many_skus_couldnt_price() -> None:
+    card = RateCard(ec2_rows(), [], TODAY)
+    none = card.resolve(EC2_REF, "us-east-1", None, {**CTX, "$instance_type": "m9z.huge"})
+    assert isinstance(none, CouldntPrice) and none.reason == "no_sku"
+    many_ref = PriceRef(service="AmazonEC2", filters={"instanceType": "m7g.large"})
+    many = card.resolve(many_ref, "us-east-1", None, {})
+    assert isinstance(many, CouldntPrice) and many.reason == "many_skus"
+    assert "2" in many.detail
+    # A placeholder the caller did not fill is not guessed.
+    missing = card.resolve(EC2_REF, "us-east-1", None, {"$instance_type": "m7g.large"})
+    assert isinstance(missing, CouldntPrice) and missing.reason == "no_sku"
+    assert "$operating_system" in missing.detail
+
+
+def test_region_missing_couldnt_price() -> None:
+    card = RateCard(ec2_rows(), [], TODAY)
+    result = card.resolve(EC2_REF, "us-gov-west-1", None, CTX)
+    assert isinstance(result, CouldntPrice) and result.reason == "region_missing"
+    failed = RateCard(ec2_rows(), [], TODAY, failed={("AmazonEC2", "eu-west-2")})
+    result = failed.resolve(EC2_REF, "eu-west-2", None, CTX)
+    assert isinstance(result, CouldntPrice) and result.reason == "refresh_failed"
+
+
+def test_stale_rates_block_pricing() -> None:
+    old = datetime.combine(TODAY - timedelta(days=STALE_AFTER_DAYS + 1), datetime.min.time(), UTC)
+    card = RateCard(ec2_rows(old), [], TODAY)
+    result = card.resolve(EC2_REF, "us-east-1", None, CTX)
+    assert isinstance(result, CouldntPrice) and result.reason == "stale"
+    assert result.detail == STALE_MESSAGE == "prices are out of date; we'll try again"
+    edge = datetime.combine(TODAY - timedelta(days=STALE_AFTER_DAYS), datetime.min.time(), UTC)
+    assert isinstance(
+        RateCard(ec2_rows(edge), [], TODAY).resolve(EC2_REF, "us-east-1", None, CTX), Rate
+    )
+
+
+def _with_version(rows: list[RateRow], version: str, usd: str, fetched: datetime) -> list[RateRow]:
+    from dataclasses import replace
+
+    return [replace(r, version=version, usd=Decimal(usd), fetched_at=fetched) for r in rows]
+
+
+def test_versions_never_mixed_in_one_card() -> None:
+    older = _with_version(ec2_rows(), "20261101000000", "0.0900000000", FETCHED - timedelta(7))
+    newer = ec2_rows()
+    # The newer fetch lacks the Windows SKU: the card still never borrows it from the older one.
+    newer = [r for r in newer if r.sku != "FAKESKUEC2WIN"]
+    card = RateCard(older + newer, [], TODAY)
+    assert card.versions() == {"AmazonEC2": {"us-east-1": "20261211000000"}}
+    linux = card.resolve(EC2_REF, "us-east-1", None, CTX)
+    assert isinstance(linux, Rate) and linux.version == "20261211000000"
+    windows = card.resolve(EC2_REF, "us-east-1", None, {**CTX, "$operating_system": "Windows"})
+    assert isinstance(windows, CouldntPrice) and windows.reason == "no_sku"
+    # Input order does not matter (S49).
+    assert RateCard(newer + older, [], TODAY).versions() == card.versions()
+
+
+LAMBDA_REF = PriceRef(
+    service="AWSLambda", filters={"group": "AWS-Lambda-Duration", "cpuArchitecture": "$variant"}
+)
+
+
+def test_tiers_applied_at_monthly_position() -> None:
+    rows = rows_from_price_list(
+        "AWSLambda", "us-east-1", price_list("lambda_duration_tiered.json"), FETCHED
+    )
+    card = RateCard(rows, [], TODAY)
+    t1, t2, t3 = Decimal("0.00003"), Decimal("0.00002"), Decimal("0.00001")
+    # Entirely inside tier 1.
+    assert card.tiered(LAMBDA_REF, "us-east-1", Decimal(1000), Decimal(0), "arm64") == 1000 * t1
+    # Straddles tiers 1 and 2: the account has already used 5.9 billion GB-s this month.
+    got = card.tiered(LAMBDA_REF, "us-east-1", Decimal(2 * 10**8), Decimal("5.9e9"), "arm64")
+    assert got == Decimal(10**8) * t1 + Decimal(10**8) * t2
+    # From inside tier 2 into the open-ended tier 3.
+    got = card.tiered(LAMBDA_REF, "us-east-1", Decimal(2 * 10**9), Decimal("14e9"), "arm64")
+    assert got == Decimal(10**9) * t2 + Decimal(10**9) * t3
+    assert card.tiered(LAMBDA_REF, "us-east-1", Decimal(0), Decimal(0), "arm64") == 0
+    x86 = card.tiered(LAMBDA_REF, "us-east-1", Decimal(1), Decimal(0), "x86_64")
+    assert isinstance(x86, CouldntPrice) and x86.reason == "no_sku"
+    # resolve() on a tiered SKU gives the first tier (the price at position zero).
+    first = card.resolve(LAMBDA_REF, "us-east-1", "arm64")
+    assert isinstance(first, Rate) and first.usd == t1
+
+
+def _spot(az: str, at: datetime, usd: str, itype: str = "m7g.large") -> SpotPoint:
+    return SpotPoint("us-east-1", az, itype, "Linux/UNIX", at, Decimal(usd))
+
+
+def _day(n: int) -> datetime:
+    return datetime.combine(TODAY, datetime.min.time(), UTC) - timedelta(days=n)
+
+
+def test_spot_by_az_id() -> None:
+    points = [
+        _spot("use1-az1", _day(40), "0.0100"),
+        _spot("use1-az2", _day(40), "0.0300"),
+        _spot("use1-az4", _day(40), "0.0900"),
+    ]
+    card = RateCard([], points, TODAY)
+    assert card.spot_p50("us-east-1", ["use1-az1"], "m7g.large") == Decimal("0.0100")
+    assert card.spot_p50("us-east-1", ["use1-az4"], "m7g.large") == Decimal("0.0900")
+    # The customer's AZ ids, never names: an id we have no history for couldn't be priced.
+    missing = card.spot_p50("us-east-1", ["use1-az9"], "m7g.large")
+    assert isinstance(missing, CouldntPrice) and missing.reason == "no_sku"
+    other = card.spot_p50("us-east-1", ["use1-az1"], "c7g.large")
+    assert isinstance(other, CouldntPrice)
+
+
+def test_spot_p50_30_days() -> None:
+    # 0.01 holds from before the window until day 10, then 0.05 for the last 10 days: the
+    # time-weighted median over the 30-day window is 0.01 (20 of 30 days).
+    points = [
+        _spot("use1-az1", _day(45), "0.0100"),
+        _spot("use1-az1", _day(10), "0.0500"),
+        # Outside the window and superseded: ignored.
+        _spot("use1-az1", _day(60), "0.9000"),
+    ]
+    card = RateCard([], points, TODAY)
+    assert card.spot_p50("us-east-1", ["use1-az1"], "m7g.large") == Decimal("0.0100")
+    flipped = [
+        _spot("use1-az1", _day(45), "0.0100"),
+        _spot("use1-az1", _day(20), "0.0500"),
+    ]
+    assert RateCard([], flipped, TODAY).spot_p50("us-east-1", ["use1-az1"], "m7g.large") == (
+        Decimal("0.0500")
+    )
+    # Two AZs weigh equally.
+    two = [_spot("use1-az1", _day(40), "0.0100"), _spot("use1-az2", _day(40), "0.0300")]
+    p50 = RateCard([], two, TODAY).spot_p50("us-east-1", ["use1-az1", "use1-az2"], "m7g.large")
+    assert p50 in (Decimal("0.0100"), Decimal("0.0300"))
+
+
+def test_spot_ref_routes_to_history() -> None:
+    card = RateCard([], [_spot("use1-az1", _day(40), "0.0100")], TODAY)
+    ref = PriceRef(
+        service="EC2SpotHistory",
+        filters={"instanceType": "$instance_type", "productDescription": "$operating_system"},
+    )
+    rate = card.resolve(
+        ref,
+        "us-east-1",
+        "spot",
+        {"$instance_type": "m7g.large", "$operating_system": "Linux/UNIX", "az_ids": "use1-az1"},
+    )
+    assert isinstance(rate, Rate) and rate.usd == Decimal("0.0100") and rate.unit == "Hrs"
+
+
+def test_every_catalogue_ref_is_resolvable_shape() -> None:
+    """Each catalogue price_ref names a service and filters the card can match locally."""
+    from cloudoptics.costmap.options.catalogue import load_catalogue
+    from cloudoptics.costmap.options.rates import concrete
+
+    for option in load_catalogue().options.values():
+        for term in option.cost:
+            if term.price_ref is None:
+                continue
+            for variant in option.variants or [None]:
+                ref = concrete(
+                    term.price_ref,
+                    variant,
+                    {"$instance_type": "m7g.large", "$operating_system": "Linux",
+                     "$db_class": "db.r7g.large"},
+                )  # fmt: skip
+                assert isinstance(ref, PriceRef), (option.id, term.driver)
+                assert not any(v.startswith("$") for v in ref.filters.values())

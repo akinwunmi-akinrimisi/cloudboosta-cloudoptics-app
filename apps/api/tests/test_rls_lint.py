@@ -38,6 +38,9 @@ SHARED_TABLES: dict[str, str] = {
         "anonymous public-site page views (0038): no tenant, user or IP; RLS lets the app "
         "insert, and only the staff analytics route read and expire"
     ),
+    "aws_price_rate": "public AWS Price List data, no workspace data (0064, ADR-024 §3.2)",
+    "aws_spot_price": "public AWS Price List data, no workspace data (0064, EC2 Spot history)",
+    "catalogue_price_check": "public AWS Price List data, no workspace data (0064, weekly check)",
     "procrastinate_jobs": "job queue: arguments carry IDs only; each job sets its tenant scope",
     "procrastinate_events": "job queue bookkeeping",
     "procrastinate_periodic_defers": "job queue bookkeeping",
