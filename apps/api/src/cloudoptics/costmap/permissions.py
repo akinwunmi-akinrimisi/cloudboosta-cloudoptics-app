@@ -57,6 +57,12 @@ LAMBDA_DENIED_EXACT: tuple[str, ...] = (
     "lambda:ListFunctions",
     "lambda:GetLayerVersion",
     "lambda:ListVersionsByFunction",
+    # Durable execution reads return run data: input payloads, results, errors and execution
+    # names (API reference pages, read 20 Dec 2026; review M1 of #164).
+    "lambda:GetDurableExecution",
+    "lambda:GetDurableExecutionHistory",
+    "lambda:GetDurableExecutionState",
+    "lambda:ListDurableExecutionsByFunction",
 )
 
 # Allowed: configuration reads only, no wildcard verbs. apigateway:GET is limited to the list paths

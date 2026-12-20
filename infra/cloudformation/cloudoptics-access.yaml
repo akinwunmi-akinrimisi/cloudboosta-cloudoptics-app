@@ -1023,6 +1023,10 @@ Resources:
                   - lambda:ListFunctions
                   - lambda:GetLayerVersion
                   - lambda:ListVersionsByFunction
+                  - lambda:GetDurableExecution
+                  - lambda:GetDurableExecutionHistory
+                  - lambda:GetDurableExecutionState
+                  - lambda:ListDurableExecutionsByFunction
                   - ecs:DescribeTaskDefinition
                   - ecs:DescribeTasks
                   - autoscaling:DescribeLaunchConfigurations

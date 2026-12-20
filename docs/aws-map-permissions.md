@@ -119,6 +119,10 @@ An explicit Deny wins over any Allow, including a broad policy such as `ViewOnly
 | `lambda:GetFunctionConfiguration` | The response includes `Environment.Variables`. |
 | `lambda:ListFunctions` | The response includes `Environment.Variables`. |
 | `lambda:ListVersionsByFunction` | Each version's full configuration, `Environment.Variables` included. |
+| `lambda:GetDurableExecution` | "Retrieves detailed information about a specific durable execution, including its current status, input payload, result or error information" ([API reference](https://docs.aws.amazon.com/lambda/latest/api/API_GetDurableExecution.html), read 20 Dec 2026) |
+| `lambda:GetDurableExecutionHistory` | Events with "execution data such as step results and callback payloads" ([API reference](https://docs.aws.amazon.com/lambda/latest/api/API_GetDurableExecutionHistory.html), read 20 Dec 2026) |
+| `lambda:GetDurableExecutionState` | Operations with `InputPayload`, `Result` and `Error` ([API reference](https://docs.aws.amazon.com/lambda/latest/api/API_GetDurableExecutionState.html), read 20 Dec 2026) |
+| `lambda:ListDurableExecutionsByFunction` | Execution names you choose, with status and times; not needed for the map ([API reference](https://docs.aws.amazon.com/lambda/latest/api/API_ListDurableExecutionsByFunction.html), read 20 Dec 2026) |
 | `lambda:GetLayerVersion` | `Content.Location`: "A link to the layer archive in Amazon S3 that is valid for 10 minutes." ([LayerVersionContentOutput](https://docs.aws.amazon.com/lambda/latest/api/API_LayerVersionContentOutput.html), read 20 Dec 2026) |
 | `autoscaling:DescribeLaunchConfigurations` | `UserData`. |
 | `ecs:DescribeTasks` | `overrides.containerOverrides[].environment`: "The environment variables to send to the container." ([ContainerOverride](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_ContainerOverride.html), read 20 Dec 2026) |

@@ -232,6 +232,30 @@ def test_lambda_getfunction_denied_by_exact_name(name: str) -> None:
     assert set(LAMBDA_DENIED_EXACT) <= set(deny)
 
 
+# Lambda reads whose responses carry run data (review M1 of #164; API reference pages read
+# 20 Dec 2026): GetDurableExecution returns "input payload, result or error information";
+# GetDurableExecutionHistory "execution data such as step results and callback payloads";
+# GetDurableExecutionState operations with InputPayload, Result and Error; and
+# ListDurableExecutionsByFunction the execution names customers choose.
+LAMBDA_RUN_DATA = (
+    "lambda:GetDurableExecution",
+    "lambda:GetDurableExecutionHistory",
+    "lambda:GetDurableExecutionState",
+    "lambda:ListDurableExecutionsByFunction",
+)
+
+
+@pytest.mark.parametrize("name", BOTH)
+def test_lambda_run_data_reads_denied(name: str) -> None:
+    deny = denied(map_statements(name))
+    known = {f"lambda:{a}" for a in _lambda_reference()}
+    assert set(LAMBDA_RUN_DATA) <= known  # real actions in the pinned reference
+    assert [a for a in LAMBDA_RUN_DATA if a not in deny] == []
+    assert set(LAMBDA_RUN_DATA) <= set(LAMBDA_DENIED_EXACT) <= MAP_DENIED
+    text = DOC.read_text(encoding="utf-8")
+    assert [a for a in LAMBDA_RUN_DATA if f"`{a}`" not in text] == []
+
+
 @pytest.mark.parametrize("name", BOTH)
 def test_section_1_3_actions_denied(name: str) -> None:
     deny = denied(map_statements(name))
