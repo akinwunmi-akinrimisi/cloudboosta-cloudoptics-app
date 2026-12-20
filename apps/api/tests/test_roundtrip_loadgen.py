@@ -1,0 +1,237 @@
+"""T25 staging round trip (ADR-024 s8 judge (a2), plan Task 39 PR 12b-1): the test service that
+runs unchanged on EC2, Lambda and Fargate, and the seeded load generator that sends the same
+requests to each deployment."""
+
+from __future__ import annotations
+
+import http.client
+import importlib.util
+import itertools
+import json
+import threading
+import types
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ROUNDTRIP = Path(__file__).resolve().parents[3] / "infra" / "roundtrip"
+# 2027-01-04T10:00:00Z (the planned start of the run), in minutes since 1970-01-01 UTC.
+START = 29_984_280
+DAY = 1440
+WEEK = 7 * DAY
+
+
+def _module(path: Path, name: str) -> types.ModuleType:
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def service() -> types.ModuleType:
+    return _module(ROUNDTRIP / "service.py", "roundtrip_service")
+
+
+@pytest.fixture(scope="module")
+def loadgen() -> types.ModuleType:
+    return _module(ROUNDTRIP / "loadgen" / "handler.py", "roundtrip_loadgen")
+
+
+# The default shape, as the loadgen stack passes it (loadgen.yaml parameter defaults).
+SHAPE: dict[str, Any] = {
+    "seed": "t25-2027-01",
+    "base_rps": 3.0,
+    "peak_rps": 8.0,
+    "spike_x": 4.0,
+    "start": START,
+    "ramp_min": 30,
+}
+
+
+# --- The test service --------------------------------------------------------------------------
+
+
+def test_work_is_deterministic_and_capped(service: types.ModuleType) -> None:
+    assert service.work(1000) == service.work(1000)
+    assert service.work(1000) != service.work(1001)
+    # A request can't ask for unbounded CPU: above the cap it does the capped amount of work.
+    assert service.work(service.MAX_N + 50) == service.work(service.MAX_N)
+
+
+def test_alb_lambda_response_matches_the_documented_contract(service: types.ModuleType) -> None:
+    # ELB User Guide, "Lambda functions as targets" (read 20 Dec 2026): the response must
+    # include the Base64 encoding status, status code and headers.
+    event = {
+        "requestContext": {"elb": {"targetGroupArn": "arn:aws:elasticloadbalancing:x"}},
+        "httpMethod": "GET",
+        "path": "/work",
+        "queryStringParameters": {"n": "500", "id": "1-0"},
+        "headers": {},
+        "isBase64Encoded": False,
+        "body": "",
+    }
+    response = service.lambda_handler(event, None)
+    assert response["statusCode"] == 200
+    assert response["isBase64Encoded"] is False
+    assert response["headers"]["Content-Type"] == "application/json"
+    assert json.loads(response["body"]) == {"digest": service.work(500)}
+
+
+def test_bad_requests_are_refused_not_crashed(service: types.ModuleType) -> None:
+    assert service.respond("/work", {"n": "lots"})[0] == 400
+    assert service.respond("/nope", {})[0] == 404
+    assert service.respond("/health", {}) == (200, '{"ok": true}')
+
+
+@pytest.fixture
+def server(service: types.ModuleType) -> Iterator[int]:
+    httpd = service.make_server(0)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    yield httpd.server_address[1]
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_http_server_gives_the_same_answer_as_lambda(
+    service: types.ModuleType, server: int
+) -> None:
+    conn = http.client.HTTPConnection("127.0.0.1", server, timeout=5)
+    conn.request("GET", "/work?n=500&id=1-0")
+    response = conn.getresponse()
+    assert response.status == 200
+    assert json.loads(response.read()) == {"digest": service.work(500)}
+    conn.close()
+
+
+# --- The load shape ----------------------------------------------------------------------------
+
+
+def test_shape_is_reproducible_from_the_seed(loadgen: types.ModuleType) -> None:
+    minutes = range(START, START + DAY)
+    first = [loadgen.planned(m, **SHAPE) for m in minutes]
+    again = [loadgen.planned(m, **SHAPE) for m in minutes]
+    other = [loadgen.planned(m, **{**SHAPE, "seed": "other"}) for m in minutes]
+    assert first == again
+    assert first != other
+
+
+def test_two_spikes_a_day(loadgen: types.ModuleType) -> None:
+    for day in range(1, 7):  # day 0 starts at 10:00, after its morning spike
+        midnight = START - 600 + day * DAY  # START is 10:00 UTC
+        spiking = [
+            m
+            for m in range(midnight, midnight + DAY)
+            if m >= START + SHAPE["ramp_min"] and loadgen.in_spike(m, SHAPE["seed"])
+        ]
+        # Two separate runs of SPIKE_MIN minutes each.
+        runs = 1 + sum(1 for a, b in itertools.pairwise(spiking) if b != a + 1)
+        assert runs == 2, day
+        assert len(spiking) == 2 * loadgen.SPIKE_MIN, day
+
+
+def test_spike_multiplies_the_rate(loadgen: types.ModuleType) -> None:
+    seed = SHAPE["seed"]
+    minute = next(m for m in range(START + DAY, START + 2 * DAY) if loadgen.in_spike(m, seed))
+    calm = {k: v for k, v in SHAPE.items() if k != "spike_x"}
+    spiked = loadgen.rate(minute, spike_x=4.0, **calm)
+    flat = loadgen.rate(minute, spike_x=1.0, **calm)
+    assert spiked == pytest.approx(4.0 * flat)
+
+
+def test_warm_up_ramps_from_the_start(loadgen: types.ModuleType) -> None:
+    counts = [loadgen.planned(START + i, **SHAPE) for i in range(SHAPE["ramp_min"] + 1)]
+    assert counts[0] < counts[SHAPE["ramp_min"] // 2] < counts[SHAPE["ramp_min"]]
+    assert loadgen.planned(START - 1, **SHAPE) == 0
+
+
+def test_daily_shape_has_a_night_trough_and_an_afternoon_peak(loadgen: types.ModuleType) -> None:
+    flat = {**SHAPE, "spike_x": 1.0}
+    day2 = START - 600 + DAY
+    assert loadgen.rate(day2 + 4 * 60, **flat) < loadgen.rate(day2 + 16 * 60, **flat)
+    assert loadgen.rate(day2 + 4 * 60, **flat) == pytest.approx(SHAPE["base_rps"], rel=0.11)
+    assert loadgen.rate(day2 + 16 * 60, **flat) == pytest.approx(SHAPE["peak_rps"], rel=0.11)
+
+
+def test_planned_week_total_is_pinned(loadgen: types.ModuleType) -> None:
+    """The README's request count per deployment comes from this number (our estimate)."""
+    total = sum(loadgen.planned(m, **SHAPE) for m in range(START, START + WEEK))
+    assert total == PLANNED_WEEK_TOTAL
+
+
+# Requests each deployment gets from 2027-01-04T10:00Z for 7 days with the default shape.
+PLANNED_WEEK_TOTAL = 3_630_767
+
+
+# --- The handler -------------------------------------------------------------------------------
+
+ENV = {
+    "TARGETS": "asg=asg.internal,lambda=lambda.internal,fargate=",
+    "SEED": "t25-2027-01",
+    "BASE_RPS": "3",
+    "PEAK_RPS": "8",
+    "SPIKE_X": "4",
+    "RAMP_MIN": "30",
+    "RUN_START": "2027-01-04T10:00:00Z",
+    "RUN_END": "2027-01-11T08:00:00Z",
+    "WORK_N": "20000",
+}
+
+
+def _fake_send() -> tuple[list[tuple[str, str]], Any]:
+    sent: list[tuple[str, str]] = []
+    lock = threading.Lock()
+
+    def send(host: str, path: str) -> tuple[int, float]:
+        with lock:
+            sent.append((host, path))
+        return 200, 1.0
+
+    return sent, send
+
+
+def test_every_target_gets_the_same_requests(loadgen: types.ModuleType) -> None:
+    sent, send = _fake_send()
+    summary = loadgen.handle({"scheduled": "2027-01-05T12:00:00Z"}, ENV, send, sleep=lambda s: None)
+    by_host: dict[str, list[str]] = {}
+    for host, path in sent:
+        by_host.setdefault(host, []).append(path)
+    # An empty target (Fargate not deployed) is skipped.
+    assert set(by_host) == {"asg.internal", "lambda.internal"}
+    assert sorted(by_host["asg.internal"]) == sorted(by_host["lambda.internal"])
+    assert len(by_host["asg.internal"]) == summary["planned"] > 0
+    assert all(p.startswith("/work?n=20000&id=") for p in by_host["asg.internal"])
+    assert summary["targets"]["asg"]["ok"] == summary["planned"]
+
+
+def test_scheduled_time_decides_the_minute_not_the_clock(loadgen: types.ModuleType) -> None:
+    one, send_one = _fake_send()
+    two, send_two = _fake_send()
+    event = {"scheduled": "2027-01-05T12:00:00Z"}
+    loadgen.handle(event, ENV, send_one, sleep=lambda s: None)
+    loadgen.handle(event, ENV, send_two, sleep=lambda s: None)
+    assert sorted(one) == sorted(two)
+
+
+@pytest.mark.parametrize("when", ["2027-01-04T09:59:00Z", "2027-01-11T08:00:00Z"])
+def test_nothing_is_sent_outside_the_run_window(loadgen: types.ModuleType, when: str) -> None:
+    sent, send = _fake_send()
+    summary = loadgen.handle({"scheduled": when}, ENV, send, sleep=lambda s: None)
+    assert sent == []
+    assert summary["planned"] == 0
+
+
+def test_failures_are_counted_not_raised(loadgen: types.ModuleType) -> None:
+    def send(host: str, path: str) -> tuple[int, float]:
+        if host == "lambda.internal":
+            raise OSError("connection refused")
+        return 502, 3.0
+
+    summary = loadgen.handle({"scheduled": "2027-01-05T12:00:00Z"}, ENV, send, sleep=lambda s: None)
+    assert summary["targets"]["lambda"]["err"] == summary["planned"]
+    assert summary["targets"]["asg"]["err"] == summary["planned"]
+    assert summary["targets"]["asg"]["ok"] == 0
