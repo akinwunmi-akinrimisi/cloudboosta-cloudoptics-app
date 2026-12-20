@@ -48,6 +48,7 @@ from cloudoptics.costmap.model import (
 from cloudoptics.costmap.usage_groups import usage_group
 
 MICRO = Decimal("0.000001")
+ZERO = Decimal(0)
 DETAIL_MAX = 64
 
 _ECS_TASK = re.compile(r"^arn:(?P<p>[^:]+):ecs:(?P<r>[^:]*):(?P<a>[0-9]{12}):task/(?P<c>[^/]+)/")
@@ -286,10 +287,9 @@ def _scale(amounts: list[Decimal], total: Decimal) -> list[Decimal]:
 
 
 def _plus(a: Decimal | None, b: Decimal | None) -> Decimal | None:
-    """SQL ``sum``: None only when both are None."""
-    if a is None:
-        return b
-    return a if b is None else a + b
+    """None when either is None: one line without the amount makes the sum "couldn't
+    check", never a partial sum that passes for the whole (review I2)."""
+    return None if a is None or b is None else a + b
 
 
 Key = tuple[str, str, str, str, str | None, date | None]
@@ -300,14 +300,16 @@ def _share_out(
 ) -> None:
     """Spread the own rows' total of one amount (list or commitment cost) over ``targets`` in
     proportion to ``weights`` (their cost after the move), scaled once: the total is kept."""
-    total: Decimal | None = None
+    total: Decimal | None = Decimal(0)
     for k in own:
         total = _plus(total, landed.get(k))
-        landed[k] = None
+        landed[k] = Decimal(0)
     if total is None:
+        for k in targets:
+            landed[k] = None
         return
     for k, part in zip(targets, _scale(weights, total), strict=True):
-        landed[k] = _plus(landed.get(k), part)
+        landed[k] = _plus(landed.get(k, Decimal(0)), part)
 
 
 def join(
@@ -353,15 +355,15 @@ def join(
             rid = override or line.resource_id
             miss = (line.account_id, line.region, line.service_code, rid, label)
             missed[miss] += line.cost_usd
-            missed_list[miss] = _plus(missed_list.get(miss), line.list_usd)
-            missed_commitment[miss] = _plus(missed_commitment.get(miss), line.commitment_usd)
+            missed_list[miss] = _plus(missed_list.get(miss, ZERO), line.list_usd)
+            missed_commitment[miss] = _plus(missed_commitment.get(miss, ZERO), line.commitment_usd)
             continue
         if group == "data_transfer":
             counts["dt"] += 1
         at: Key = (node.node_id, group, "bill", line.resource_id, None, None)
         landed[at] += line.cost_usd
-        landed_list[at] = _plus(landed_list.get(at), line.list_usd)
-        landed_commitment[at] = _plus(landed_commitment.get(at), line.commitment_usd)
+        landed_list[at] = _plus(landed_list.get(at, ZERO), line.list_usd)
+        landed_commitment[at] = _plus(landed_commitment.get(at, ZERO), line.commitment_usd)
 
     networking: dict[str, list[SplitLine]] = defaultdict(list)
     moves: dict[str, list[tuple[tuple[str, str, str, str, str | None, date | None], Decimal]]] = (

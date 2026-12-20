@@ -18,7 +18,8 @@ complete days of bills) it:
    hidden.
 
 Node and ``costed_not_discovered`` rows also carry the bill lines' list cost and
-commitment-covered cost (ADR-024 A1, X9; null when the bill rows have none). The other parts
+commitment-covered cost (ADR-024 A1, X9; null unless every bill row summed has it: a day
+loaded before migration 0060 makes the period's figure "couldn't check", review I2). The other parts
 are not bill lines and carry neither.
 
 USD is stored, as ``Decimal`` from the database on (S26). Reads the database only: no AWS call
@@ -72,7 +73,9 @@ USAGE_TYPES = text(
 BILL_LINES = text(
     "SELECT r.provider_account_id AS account_id, r.region_id, r.service_code, g.grp, "
     "r.resource_id, r.tag_set_hash, sum(r.effective_cost_usd) AS cost, "
-    "sum(r.list_cost_usd) AS list, sum(r.commitment_effective_usd) AS commitment "
+    "CASE WHEN count(r.list_cost_usd) = count(*) THEN sum(r.list_cost_usd) END AS list, "
+    "CASE WHEN count(r.commitment_effective_usd) = count(*) "
+    "THEN sum(r.commitment_effective_usd) END AS commitment "
     "FROM cost_resource_daily r JOIN unnest(CAST(:types AS text[]), CAST(:groups AS text[])) "
     "AS g(usage_type, grp) ON g.usage_type = r.usage_type WHERE r.connection_id = :c "
     "AND r.provider = 'aws' AND r.usage_date BETWEEN :start AND :through "

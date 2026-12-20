@@ -60,7 +60,7 @@ class Bill:
 
     def lines(self, start: date | None = None, through: date | None = None) -> list[BillLine]:
         sums: dict[tuple[Any, ...], Decimal] = defaultdict(Decimal)
-        # As SQL sum(): a list cost is None only when no row has one (ADR-024 A1, X9).
+        # As costs.BILL_LINES: a list cost is None unless every row has one (review I2).
         lists: dict[tuple[Any, ...], Decimal | None] = {}
         commitments: dict[tuple[Any, ...], Decimal] = defaultdict(Decimal)
         for r in self.agg.resource_rows():
@@ -69,8 +69,8 @@ class Bill:
             key = (r.account_id, r.region_id, r.service_code, r.usage_type, r.resource_id)
             full = (*key, r.tag_set_hash)
             sums[full] += r.effective_cost
-            if r.list_cost is not None:
-                lists[full] = (lists.get(full) or Decimal(0)) + r.list_cost
+            known = lists.get(full, Decimal(0))
+            lists[full] = None if known is None or r.list_cost is None else known + r.list_cost
             commitments[full] += r.commitment_effective
         return [
             BillLine(

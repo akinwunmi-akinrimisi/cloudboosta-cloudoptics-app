@@ -35,6 +35,7 @@ from test_ingestion_split import aggregate
 from test_reconcile import FakeCostExplorer, aws  # noqa: F401 - fixture
 from test_reload import allow_again, reload_bills
 
+from cloudoptics.costmap import costs
 from cloudoptics.costmap.costjoin import BillLine, join
 from cloudoptics.ingestion.aggregate import DailyAggregator
 from cur_fixture import generate, write_export
@@ -105,10 +106,67 @@ def test_list_cost_null_when_no_row_has_it() -> None:
     [row] = agg.resource_rows()
     assert row.list_cost is None
     assert row.effective_cost == Decimal("3.000000")
-    # One row with a list cost is enough: the rest add nothing (cost_daily's rule).
+    # Review I2: a partial sum would pass for the whole. A row with a list cost added later
+    # (another batch) leaves the resource-day null: couldn't check, not 1.5.
     agg._update_resources(_table([{"EffectiveCost": 1.0, "ListCost": 1.5}]))
     [row] = agg.resource_rows()
-    assert row.list_cost == Decimal("1.500000")
+    assert row.list_cost is None
+
+
+def test_mixed_lines_in_one_resource_day_have_no_list_cost() -> None:
+    """Review I2: one batch, one resource-day, one line with a list cost and one without."""
+    agg = DailyAggregator()
+    agg._update_resources(_table([{"EffectiveCost": 1.0, "ListCost": 1.5}, {"EffectiveCost": 2.0}]))
+    [row] = agg.resource_rows()
+    assert row.list_cost is None
+    assert row.effective_cost == Decimal("3.000000")
+    complete = DailyAggregator()
+    complete._update_resources(_table([{"ListCost": 1.5}]))
+    complete._update_resources(_table([{"ListCost": 0.5}]))
+    assert complete.resource_rows()[0].list_cost == Decimal("2.000000")
+
+
+def test_join_list_cost_null_when_any_line_lacks_it() -> None:
+    """Review I2: two bill lines on one node row, one without list or commitment cost (a day
+    loaded before 0060): the row's list and commitment cost are null, never the partial sum."""
+    messy = costmap_accounts.load("messy")
+    paid = _free_tier_line(cost_usd=Decimal(2), list_usd=Decimal(3), commitment_usd=Decimal(1))
+    old = _free_tier_line(cost_usd=Decimal(2), list_usd=None, commitment_usd=None)
+    for lines in ([paid, old], [old, paid]):
+        [row] = join(messy, lines, []).node_costs
+        assert (row.cost_usd, row.list_usd, row.commitment_usd) == (Decimal(4), None, None)
+    [row] = join(messy, [paid, paid], []).node_costs
+    assert (row.list_usd, row.commitment_usd) == (Decimal(6), Decimal(2))
+
+
+async def test_map_cost_list_null_when_a_day_lacks_it(
+    client: AsyncClient, login, owner_sql
+) -> None:  # type: ignore[no-untyped-def]
+    """Review I2: over the cost period, one day of a resource has no list cost (loaded before
+    0060): the map row's list and commitment cost are null."""
+    tenant, connection, snap = await costed(
+        client, login, owner_sql, "three_tier", bill(three_tier_resources())
+    )
+    owner_sql(
+        "UPDATE cost_resource_daily SET list_cost_usd = NULL, commitment_effective_usd = NULL "
+        "WHERE connection_id = %s AND resource_id = 'i-0a3tweb00000000001' "
+        "AND usage_date = '2026-11-05'",
+        str(connection),
+    )
+    assert await costs.compute_costs(tenant, connection) == "costed"
+    rows = owner_sql(
+        "SELECT usage_type_group, list_cost_usd, commitment_effective_usd FROM map_cost "
+        "WHERE snapshot_id = %s AND node_id = %s ORDER BY 1",
+        str(snap),
+        WEB1,
+    )
+    assert rows == [("compute", None, None), ("data_transfer", None, None)]
+    vol = owner_sql(
+        "SELECT list_cost_usd FROM map_cost WHERE snapshot_id = %s AND node_id = %s",
+        str(snap),
+        WEB1.replace("i-0a3tweb00000000001", "vol-0a3tweb0000000001"),
+    )
+    assert vol == [(Decimal("0.25") * 29,)]
 
 
 def test_commitment_effective_only_covered_rows() -> None:
