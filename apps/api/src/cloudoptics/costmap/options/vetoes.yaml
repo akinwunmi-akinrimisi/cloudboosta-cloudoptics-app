@@ -1,0 +1,192 @@
+# Vetoes (ADR-024 §6.3). `when` is evaluated with Kleene logic at every break-even k: true
+# blocks the option; unknown follows on_unknown (block: "couldn't check"; caveat: allowed,
+# confidence capped at medium, listed under "before you move"). An option's limits row may
+# narrow `when` for that option (V-PAYLOAD and V-APIGW-TIMEOUT differ per front door); the
+# on_unknown is always this file's.
+#
+# Lambda timeouts follow the quotas page (1,800 s; 5,400 s for Managed Instances async and
+# event source mappings), never the stale decision guide (judge row 47). A test pins them.
+vetoes:
+  - id: V-LAMBDA-TIMEOUT
+    applies_to: [lambda_event]
+    when: "profile.latency_max_s > 1800"
+    on_unknown: block
+    reason: "Some requests take longer than Lambda's 1,800-second limit."
+    before_you_move: null
+    sources:
+      - {key: lambda_timeout, url: "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html", retrieved: 2026-12-20, quote: "1,800 seconds (30 minutes)."}
+  - id: V-LAMBDA-TIMEOUT-LMI
+    applies_to: [lambda_managed_instances]
+    when: "(workload.invocation == 'sync' and profile.latency_max_s > 1800) or profile.latency_max_s > 5400"
+    on_unknown: block
+    reason: "Some requests take longer than Lambda Managed Instances allow (1,800 seconds when called directly, 5,400 seconds from a queue or async)."
+    before_you_move: null
+    sources:
+      - {key: lambda_timeout, url: "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html", retrieved: 2026-12-20, quote: "1,800 seconds (30 minutes)."}
+      - {key: lmi_timeout, url: "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html", retrieved: 2026-12-20, quote: "support a maximum allowed value of 5,400 seconds (90 minutes)"}
+  - id: V-LAMBDA-CONCURRENCY
+    applies_to: [lambda_event]
+    when: "k * profile.concurrency_p99 > 1000 or k * profile.rate_max_m / 60 > 10 * 1000"
+    on_unknown: block
+    reason: "At this traffic it needs more than the default 1,000 concurrent Lambda executions: it needs a Lambda quota increase first."
+    before_you_move: "Ask AWS for a Lambda concurrency increase in this Region."
+    sources:
+      - {key: lambda_rps, url: "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html", retrieved: 2026-12-20, quote: "Across all Event Functions in your account, Lambda enforces a requests per second limit that's equal to 10 times your account concurrency."}
+  - id: V-APIGW-TIMEOUT
+    applies_to: [apigw_http, apigw_rest]
+    when: "profile.latency_max_s > 30"
+    on_unknown: block
+    reason: "Some requests take longer than API Gateway waits (30 seconds for HTTP APIs, 29 for REST APIs unless your limit was raised)."
+    before_you_move: null
+    sources:
+      - {key: http_timeout, url: "https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-quotas.html", retrieved: 2026-12-20, quote: "Maximum integration timeout | 30 seconds | No"}
+      - {key: rest_timeout, url: "https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html", retrieved: 2026-12-20, quote: "You can raise the integration timeout to greater than 29 seconds, but this might require a reduction in your Region-level throttle quota for your account."}
+  - id: V-PAYLOAD
+    applies_to: [lambda_event, alb, apigw_http, apigw_rest]
+    when: "profile.bytes_per_req_avg > 6 * 1024 * 1024"
+    on_unknown: caveat
+    reason: "Requests are larger on average than this front door accepts (6 MB for Lambda, 1 MB through a load balancer to Lambda, 10 MB for API Gateway)."
+    before_you_move: "Check your largest requests and responses: we could only see the average size."
+    sources:
+      - {key: lambda_payload, url: "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html", retrieved: 2026-12-20, quote: "6 MB each for request and response (synchronous)"}
+      - {key: alb_lambda_body, url: "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/lambda-functions.html", retrieved: 2026-12-20, quote: "The maximum size of the request body that you can send to a Lambda function is 1 MB."}
+      - {key: http_payload, url: "https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-quotas.html", retrieved: 2026-12-20, quote: "Payload size | 10 MB | No"}
+  - id: V-LONG-CONN
+    applies_to: [lambda_event, alb, apigw_http, apigw_rest]
+    when: "node.nlb_present or node.apigw_websocket_on_bill or profile.conn_lifetime_est_s > 60 or node.idle_timeout_s > 60"
+    on_unknown: caveat
+    reason: "The app seems to keep connections open (WebSockets or long-lived connections), which this front door does not support for Lambda."
+    before_you_move: "Check whether any client keeps a connection open for more than a minute."
+    sources:
+      - {key: alb_lambda_ws, url: "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/lambda-functions.html", retrieved: 2026-12-20, quote: "WebSockets are not supported. Upgrade requests are rejected with an HTTP 400 code."}
+  - id: V-GPU
+    applies_to: [ecs_fargate, ecs_express_mode, lambda_event]
+    when: "node.gpu_family"
+    on_unknown: block
+    reason: "The app runs on GPU servers, which this option does not offer."
+    before_you_move: null
+    sources:
+      - {key: fargate_task_params, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html", retrieved: 2026-12-20, quote: "The following task definition parameters are not valid in Fargate tasks:"}
+  - id: V-WINDOWS
+    applies_to: [lambda_event, ecs_managed_instances]
+    when: "node.platform == 'windows'"
+    on_unknown: block
+    reason: "The app runs on Windows, which this option does not run."
+    before_you_move: null
+    sources:
+      - {key: mi_linux, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ManagedInstances.html", retrieved: 2026-12-20, quote: "Amazon ECS Managed Instances support Linux containers with platform-specific optimizations and security configurations."}
+  - id: V-WINDOWS-ARM
+    applies_to: [ecs_fargate, ecs_express_mode]
+    when: "node.platform == 'windows' and variant == 'arm64'"
+    on_unknown: block
+    reason: "Windows containers on Fargate run on x86 only."
+    before_you_move: null
+    sources:
+      - {key: fargate_windows, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html", retrieved: 2026-12-20, quote: "When you run Windows containers on AWS Fargate, you must have the X86_64 CPU architecture."}
+  - id: V-FARGATE-SIZE
+    applies_to: [ecs_fargate, ecs_express_mode]
+    when: "workload.unit_vcpu > 32 or workload.unit_memory_gib > 244"
+    on_unknown: caveat
+    reason: "One copy of the app needs more than Fargate's largest task (32 vCPU, 244 GB)."
+    before_you_move: "Check the size one copy of the app really needs."
+    sources:
+      - {key: fargate_sizes, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html", retrieved: 2026-12-20, quote: "60 GB, 120 GB, 244 GB"}
+  - id: V-LAMBDA-MEM
+    applies_to: [lambda_event]
+    when: "workload.mem_per_request_mb > 10240"
+    on_unknown: caveat
+    reason: "It seems to need more memory than Lambda's 10,240 MB maximum."
+    before_you_move: "Check how much memory one request needs."
+    sources:
+      - {key: lambda_memory, url: "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html", retrieved: 2026-12-20, quote: "128 MB to 10,240 MB, in 1-MB increments."}
+  - id: V-REGION
+    applies_to: [ec2_on_demand, ecs_ec2, ecs_fargate, ecs_express_mode, ecs_managed_instances, lambda_event, lambda_managed_instances, alb, apigw_http, lambda_function_url, cloudfront_payg, s3_cloudfront, aurora_provisioned, aurora_serverless, dynamodb_on_demand, dynamodb_provisioned]
+    when: "not price.region_priced"
+    on_unknown: block
+    reason: "We couldn't find this option's prices for your Region."
+    before_you_move: null
+    sources:
+      - {key: price_list_api, url: "https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/using-price-list-query-api.html", retrieved: 2026-12-20, quote: "To get information about products, use the GetProducts API operation."}
+  - id: V-PRIVATE
+    applies_to: [lambda_function_url]
+    when: "node.lb_scheme == 'internal'"
+    on_unknown: block
+    reason: "The app is private (internal only); a function URL is reachable from the public internet only."
+    before_you_move: null
+    sources:
+      - {key: furl_public, url: "https://docs.aws.amazon.com/lambda/latest/dg/urls-configuration.html", retrieved: 2026-12-20, quote: "You can access your function URL through the public Internet only."}
+  - id: V-LOCAL-STATE
+    applies_to: [ec2_on_demand, ecs_fargate, ecs_express_mode, lambda_event]
+    # Move-level (M17 Spot, M24, M25): the moves list it in `requires`, so M26/M29 to Fargate are
+    # not blocked by it. Q-A5 unanswered makes it unknown, which blocks ("answer question 5").
+    when: "answers.replaceable != 'yes' or node.nonroot_volumes > 0 or (node.single_instance and not node.in_asg)"
+    on_unknown: block
+    reason: "A running copy may keep data on its own disk or memory, so replacing it at any moment could lose data."
+    before_you_move: null
+    sources:
+      - {key: spot_fit, url: "https://aws.amazon.com/ec2/spot/", retrieved: 2026-12-20, quote: "You can use Spot Instances for various stateless, fault-tolerant, or flexible applications"}
+  - id: V-COLD-START
+    applies_to: [lambda_event]
+    when: "answers.live == 'live' and answers.first_request_delay == 'no' and not workload.provisioned_concurrency"
+    on_unknown: caveat
+    reason: "Users can't wait about a second on the first request after a quiet spell; provisioned concurrency is priced in to avoid it."
+    before_you_move: "Decide how much provisioned concurrency to keep warm."
+    sources:
+      - {key: cold_start, url: "https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html", retrieved: 2026-12-20, quote: "The duration of a cold start varies from under 100 ms to over 1 second."}
+  - id: V-SPOT
+    applies_to: [ec2_on_demand]
+    when: "variant == 'spot' and answers.live == 'live' and answers.downtime == 'minutes' and scaling.ondemand_base < scaling.two_az_floor"
+    on_unknown: block
+    reason: "The app is live and can only be down for minutes, and too little On-Demand capacity would remain if Spot servers were taken back."
+    before_you_move: null
+    sources:
+      - {key: spot_notice, url: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-instance-termination-notices.html", retrieved: 2026-12-20, quote: "A Spot Instance interruption notice is a warning that is issued two minutes before Amazon EC2 stops or terminates your Spot Instance."}
+  - id: V-MI-14D
+    applies_to: [ecs_managed_instances]
+    when: "workload.singleton_task and not node.has_load_balancer and answers.live == 'live' and answers.downtime == 'minutes'"
+    on_unknown: block
+    reason: "A single live copy with no load balancer would stop when its instance is drained (at least every 14 days)."
+    before_you_move: null
+    sources:
+      - {key: mi_drain, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ManagedInstances.html", retrieved: 2026-12-20, quote: "ECS Managed Instances initiates instance draining after 14 days and automatically replaces service-based tasks to new instances."}
+  - id: V-CUSTOM-AMI
+    applies_to: [ecs_managed_instances]
+    when: "node.ami_owner != 'amazon'"
+    on_unknown: caveat
+    reason: "The servers use a custom image; Managed Instances use AWS-managed images only."
+    before_you_move: "Check that nothing depends on your custom image."
+    sources:
+      - {key: mi_ami, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ManagedInstances.html", retrieved: 2026-12-20, quote: "Custom AMIs are not supported - Amazon ECS Managed Instances use AWS-managed, security-optimized AMIs."}
+  - id: V-NON-HTTP
+    applies_to: [ecs_express_mode]
+    when: "not node.http_front_door"
+    on_unknown: block
+    reason: "Express Mode is for web applications and APIs; this app has no web front door."
+    before_you_move: null
+    sources:
+      - {key: express_web, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/express-service-overview.html", retrieved: 2026-12-20, quote: "Web applications and APIs - Stateless containerized applications that serve HTTP requests"}
+  - id: V-THREAD-SAFETY
+    applies_to: [lambda_managed_instances]
+    # We never read code, so this is always unknown: always a caveat.
+    when: "workload.thread_safe_known and not workload.thread_safe"
+    on_unknown: caveat
+    reason: "One environment handles several requests at once, and we couldn't check whether the code is safe for that."
+    before_you_move: "Check that the function's code is safe to run several requests at once."
+    sources:
+      - {key: lmi_threads, url: "https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances.html", retrieved: 2026-12-20, quote: "thread safety, state management, and context isolation must be handled differently depending on the runtime."}
+  - id: V-AURORA-PAUSE
+    applies_to: [aurora_serverless]
+    when: "node.rds_proxy_attached or node.global_cluster or node.logical_replication or node.provisioned_instance or workload.db_connections_min_positive or (answers.live == 'live' and answers.downtime in ('minutes', 'hours'))"
+    on_unknown: block
+    reason: "The database could not pause (or resuming would be too slow), so scaling to zero is not offered."
+    before_you_move: null
+    sources:
+      - {key: proxy_pause, url: "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2-auto-pause.html", retrieved: 2026-12-20, quote: "If your Aurora cluster has an associated RDS Proxy, the proxy maintains an open connection to each DB instance in the cluster."}
+  - id: V-DDB-SWITCH
+    applies_to: [dynamodb_on_demand, dynamodb_provisioned]
+    when: "workload.ddb_switched_recently"
+    on_unknown: caveat
+    reason: "The table's capacity mode was switched recently; AWS limits how often it can switch."
+    before_you_move: "Check when the table last switched capacity mode."
+    sources:
+      - {key: ddb_switch, url: "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-switching-capacity-modes.html", retrieved: 2026-12-20, quote: "You can switch tables from provisioned capacity mode to on-demand mode up to four times in a 24-hour rolling window."}

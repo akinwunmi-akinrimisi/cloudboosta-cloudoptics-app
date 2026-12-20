@@ -1,0 +1,27 @@
+# DC18 (read 20 Dec 2026): the pricing page shows 512 KB metering only in a worked example
+# ("4.5 MB/512 KB/request = 9,720,000 requests per month"). Confirmed by the example: the
+# simulator counts ceil(bytes / 512 KB) requests per request.
+id: apigw_http
+title: Amazon API Gateway HTTP API
+family: front_door
+status: open
+role: [present, target]
+drivers:
+  - {name: metered_requests, unit: requests (512 KB increments)}
+cost:
+  - driver: metered_requests
+    price_ref: {service: AmazonApiGateway, filters: {usagetype__contains: "ApiGatewayHttpRequest"}}  # T17
+billing_rules:
+  - {rule: metered_in_512_kb_increments, source: http_metering}
+  - {rule: requests_tiered_monthly, source: http_tiers}
+idle_cost: {kind: zero, note: "$0 with no requests"}
+limits:
+  - {veto: V-APIGW-TIMEOUT, when: "profile.latency_max_s > 30", on_unknown: block}
+  - {veto: V-PAYLOAD, when: "profile.bytes_per_req_avg > 10 * 1024 * 1024", on_unknown: caveat}
+  - {veto: V-LONG-CONN, when: "node.apigw_websocket_on_bill or profile.conn_lifetime_est_s > 60", on_unknown: caveat}
+regions: {rule: price_list_presence}
+sources:
+  - {key: http_metering, url: "https://aws.amazon.com/api-gateway/pricing/", retrieved: 2026-12-20, quote: "4.5 MB/512 KB/request = 9,720,000 requests per month"}
+  - {key: http_tiers, url: "https://aws.amazon.com/api-gateway/pricing/", retrieved: 2026-12-20, quote: "300 million * $1.00/million = $300"}
+  - {key: http_timeout, url: "https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-quotas.html", retrieved: 2026-12-20, quote: "Maximum integration timeout | 30 seconds | No"}
+verified_at: 2026-12-20

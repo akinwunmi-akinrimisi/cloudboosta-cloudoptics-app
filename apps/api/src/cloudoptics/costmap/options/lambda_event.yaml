@@ -1,0 +1,68 @@
+# DC5 (read 20 Dec 2026): duration tiers are counted per architecture, per Region, within the
+# account; the tier boundaries and the Arm rate are read from the Price List tiers at run time
+# (RateCard.tiered at the account's monthly position, §3.2). Confirmed.
+# DC32 (read 20 Dec 2026): "At 1,769 MB, a function has the equivalent of one vCPU." Confirmed.
+# Response streaming is not priced separately in S5b: no move needs it.
+id: lambda_event
+title: AWS Lambda (event functions)
+family: compute
+status: open
+role: [present, target]
+variants: [x86_64, arm64]
+drivers:
+  - {name: requests, unit: requests}
+  - {name: gb_seconds, unit: GB-s}
+  - {name: provisioned_gb_seconds, unit: GB-s}
+  - {name: provisioned_duration_gb_seconds, unit: GB-s}
+cost:
+  - driver: requests
+    price_ref: {service: AWSLambda, filters: {group: AWS-Lambda-Requests, usagetype__contains: "Request"}}  # T17
+  - driver: gb_seconds
+    price_ref: {service: AWSLambda, filters: {group: AWS-Lambda-Duration, cpuArchitecture: $variant}}  # T17
+  - driver: provisioned_gb_seconds
+    price_ref: {service: AWSLambda, filters: {group: AWS-Lambda-Provisioned-Concurrency, cpuArchitecture: $variant}}  # T17
+  - driver: provisioned_duration_gb_seconds
+    price_ref: {service: AWSLambda, filters: {group: AWS-Lambda-Duration-Provisioned, cpuArchitecture: $variant}}  # T17
+billing_rules:
+  - {rule: duration_tiers_per_architecture, source: lambda_tiers_arch}
+  - {rule: duration_tiers_per_region_and_account, source: lambda_tiers_scope}
+  - {rule: provisioned_concurrency_billed_while_configured, source: lambda_pc}
+  - {rule: provisioned_concurrency_rounded_up_to_five_minutes, source: lambda_pc_rounding}
+  - {rule: vcpu_scales_with_memory, source: lambda_vcpu}
+idle_cost: {kind: zero, note: "$0 without provisioned concurrency; provisioned concurrency is billed while configured"}
+discounts: {commitment_portability: [compute_savings_plan]}
+limits:
+  - {veto: V-LAMBDA-TIMEOUT, when: "profile.latency_max_s > 1800", on_unknown: block}
+  - {veto: V-LAMBDA-CONCURRENCY, when: "k * profile.concurrency_p99 > 1000 or k * profile.rate_max_m / 60 > 10 * 1000", on_unknown: block}
+  - {veto: V-PAYLOAD, when: "profile.bytes_per_req_avg > 6 * 1024 * 1024", on_unknown: caveat}
+  - {veto: V-LONG-CONN, when: "node.nlb_present or node.apigw_websocket_on_bill or profile.conn_lifetime_est_s > 60 or node.idle_timeout_s > 60", on_unknown: caveat}
+  - {veto: V-GPU, when: "node.gpu_family", on_unknown: block}
+  - {veto: V-WINDOWS, when: "node.platform == 'windows'", on_unknown: block}
+  - {veto: V-LAMBDA-MEM, when: "workload.mem_per_request_mb > 10240", on_unknown: caveat}
+  - {veto: V-COLD-START, when: "answers.live == 'live' and answers.first_request_delay == 'no' and not workload.provisioned_concurrency", on_unknown: caveat}
+fits:
+  - {text: "Usually cheaper than Fargate at lower traffic volumes.", source: lambda_low_traffic}
+not_fits:
+  - {text: "Requests that run longer than 1,800 seconds.", source: lambda_timeout}
+  - {text: "Cold starts from under 100 ms to over a second after a quiet spell.", source: cold_start}
+ops_burden: {level: low, reason: "No servers; AWS scales per request"}
+migration:
+  - {from: asg, effort_days: [10, 15, 30], dual_run_days: [3, 14], basis: estimate}
+  - {from: ec2, effort_days: [10, 15, 30], dual_run_days: [3, 14], basis: estimate}
+  - {from: ecs_service, effort_days: [10, 15, 30], dual_run_days: [3, 14], basis: estimate}
+required_facts: [profile.req_month, profile.latency_avg_s, profile.latency_max_s, profile.concurrency_p99, calib.b]
+confidence_rules:
+  - {cap: low, when: "calib.r2 < 0.5"}
+  # §2.6: memory derived from the bill until T14 checks it, so a Lambda present caps at medium.
+  - {cap: medium, when: "workload.kind == 'lambda'"}
+regions: {rule: price_list_presence}
+sources:
+  - {key: lambda_tiers_arch, url: "https://aws.amazon.com/lambda/pricing/", retrieved: 2026-12-20, quote: "Lambda on-demand duration pricing tiers are applied to aggregate monthly duration of your functions running on the same architecture"}
+  - {key: lambda_tiers_scope, url: "https://aws.amazon.com/lambda/pricing/", retrieved: 2026-12-20, quote: "in the same region, within the account"}
+  - {key: lambda_pc, url: "https://aws.amazon.com/lambda/pricing/", retrieved: 2026-12-20, quote: "You pay for the amount of concurrency you configure, and for the period of time you configure it."}
+  - {key: lambda_pc_rounding, url: "https://aws.amazon.com/lambda/pricing/", retrieved: 2026-12-20, quote: "until it is disabled, rounded up to the nearest five minutes."}
+  - {key: lambda_timeout, url: "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html", retrieved: 2026-12-20, quote: "1,800 seconds (30 minutes)."}
+  - {key: lambda_vcpu, url: "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html", retrieved: 2026-12-20, quote: "At 1,769 MB, a function has the equivalent of one vCPU."}
+  - {key: lambda_low_traffic, url: "https://docs.aws.amazon.com/decision-guides/latest/decision-guides/fargate-or-lambda.html", retrieved: 2026-12-20, quote: "you typically pay less with Lambda at lower traffic volumes"}
+  - {key: cold_start, url: "https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html", retrieved: 2026-12-20, quote: "The duration of a cold start varies from under 100 ms to over 1 second."}
+verified_at: 2026-12-20

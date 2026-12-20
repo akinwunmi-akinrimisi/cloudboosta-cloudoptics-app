@@ -1377,6 +1377,14 @@ All accessed 15 Dec 2026 unless stated. Research files: `cloudoptics-reports/cos
 - https://aws.amazon.com/dynamodb/pricing/on-demand/ ; https://aws.amazon.com/dynamodb/pricing/provisioned/ ; https://aws.amazon.com/elasticache/pricing/ ; https://aws.amazon.com/memorydb/pricing/ ; https://aws.amazon.com/sqs/pricing/
 - https://aws.amazon.com/vpc/pricing/ ; https://aws.amazon.com/privatelink/pricing/
 
+**Added by S5b PR 4 (catalogues and prices; read 20 Dec 2026)**
+
+These pages back catalogue entries, vetoes and the price cache built in PR 4 (plan Tasks 10-12). They were in the plan's Sources or read for a DC; Task 40 keeps them here.
+- ECS service quotas (DC10, no Express Mode quota found): https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-quotas.html
+- Lambda execution environment (cold start range): https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html
+- DynamoDB capacity-mode switching and provisioned mode: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-switching-capacity-modes.html ; https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/provisioned-capacity-mode.html
+- Price List Query API: https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/using-price-list-query-api.html
+
 **Standards followed by the build**
 - `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.
 

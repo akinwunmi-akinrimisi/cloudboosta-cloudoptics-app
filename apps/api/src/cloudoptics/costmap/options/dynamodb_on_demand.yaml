@@ -1,0 +1,29 @@
+id: dynamodb_on_demand
+title: Amazon DynamoDB on-demand
+family: data
+status: open
+role: [present, target]
+drivers:
+  - {name: read_request_units, unit: RRU}
+  - {name: write_request_units, unit: WRU}
+  - {name: storage_gb_months, unit: GB-month}
+cost:
+  - driver: read_request_units
+    price_ref: {service: AmazonDynamoDB, filters: {group: DDB-ReadUnits, usagetype__contains: "ReadRequestUnits"}}  # T17
+  - driver: write_request_units
+    price_ref: {service: AmazonDynamoDB, filters: {group: DDB-WriteUnits, usagetype__contains: "WriteRequestUnits"}}  # T17
+  - driver: storage_gb_months
+    price_ref: {service: AmazonDynamoDB, filters: {usagetype__contains: "TimedStorage-ByteHrs"}}  # T17
+billing_rules:
+  - {rule: reads_in_read_request_units, source: ddb_reads}
+  - {rule: writes_in_write_request_units, source: ddb_writes}
+idle_cost: {kind: computed, note: "storage only"}
+limits:
+  - {veto: V-DDB-SWITCH, when: "workload.ddb_switched_recently", on_unknown: caveat}
+migration:
+  - {from: dynamodb, effort_days: [0.25, 0.5, 1], dual_run_days: [0, 0], basis: estimate}
+regions: {rule: price_list_presence}
+sources:
+  - {key: ddb_reads, url: "https://aws.amazon.com/dynamodb/pricing/on-demand/", retrieved: 2026-12-20, quote: "API calls to read data from your table are billed in read request units."}
+  - {key: ddb_writes, url: "https://aws.amazon.com/dynamodb/pricing/on-demand/", retrieved: 2026-12-20, quote: "API calls to write data to your table are billed in write request units."}
+verified_at: 2026-12-20

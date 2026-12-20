@@ -127,4 +127,4 @@ facts:
     region_priced: {type: bool, source: "every price_ref of the option resolves in the Region (§3.2)"}
   context:  # set per evaluation by the simulator
     k: {type: number, source: "traffic multiple on the break-even grid (§4.5)"}
-    variant: {type: str, values: [x86_64, arm64, on_demand, spot, provisioned_concurrency, streaming, standard, io_optimized], source: "the option variant being evaluated"}
+    variant: {type: str, values: [x86_64, arm64, on_demand, spot, standard, extended, io_optimized, cpu, gpu_g, ip_target, lambda_target], source: "the option variant being evaluated"}

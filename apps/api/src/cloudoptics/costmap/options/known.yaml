@@ -1,0 +1,90 @@
+# Known, not assessed in S5b (ADR-024 §3.4). Listed so the report can answer "what about X?";
+# never priced or recommended, and no freshness check. Moving one into §3.3 needs a catalogue PR
+# with full fields. The DC3, DC4, DC6, DC8, DC15, DC16 and DC20 reads (20 Dec 2026) only keep
+# each why_not true; no price is entered.
+known:
+  - id: lambda_web_functions
+    title: Lambda Web Functions
+    status: open
+    source: {key: web_functions, url: "https://aws.amazon.com/about-aws/whats-new/2026/10/aws-lambda-web-functions/", retrieved: 2026-12-20, quote: "Today, Lambda Web Functions supports the Node.js runtime."}
+    why_not: "Node.js only, and we can't check a function's runtime; how idle time is billed is unconfirmed (DC6)."
+  - id: lambda_microvms
+    title: Lambda MicroVMs
+    status: open
+    source: {key: microvms, url: "https://aws.amazon.com/about-aws/whats-new/2026/06/aws-lambda-microvms/", retrieved: 2026-12-20, quote: "a new serverless compute primitive that provides VM-level isolation"}
+    why_not: "Built for isolated sandboxes that run user or generated code, not for ordinary web or worker apps."
+  - id: cloudfront_flat_rate
+    title: CloudFront flat-rate plans
+    status: open
+    source: {key: cf_flat, url: "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/flat-rate-pricing-plan.html", retrieved: 2026-12-20, quote: "Premium (default) | 50 TB | 500 M | $1,000"}
+    why_not: "Pro and Business plan prices are not confirmed (DC3), and we don't read distribution settings to check unsupported features."
+  - id: fargate_spot
+    title: Fargate Spot
+    status: open
+    source: {key: fargate_spot, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html", retrieved: 2026-12-20, quote: "When AWS needs the capacity back, your tasks will be interrupted with a two-minute warning."}
+    why_not: "Its price appears only in a table on the Fargate pricing page, with no Price List source we have confirmed (DC15)."
+  - id: ec2_burstable_t
+    title: EC2 burstable (T family)
+    status: open
+    source: {key: burstable, url: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances.html", retrieved: 2026-12-20, quote: "The T instance family provides a baseline CPU performance with the ability to burst above the baseline"}
+    why_not: "No move targets it, and modelling CPU credits per workload is not built (DC16)."
+  - id: eks_fargate
+    title: EKS on Fargate
+    status: open
+    source: {key: eks_fargate, url: "https://docs.aws.amazon.com/eks/latest/userguide/fargate.html", retrieved: 2026-12-20, quote: "Daemonsets aren’t supported on Fargate."}
+    why_not: "Needs pod facts such as DaemonSets that we can't read without access inside the cluster."
+  - id: eks_auto_mode
+    title: EKS Auto Mode
+    status: open
+    source: {key: automode, url: "https://docs.aws.amazon.com/eks/latest/userguide/automode.html", retrieved: 2026-12-20, quote: "EKS Auto Mode dynamically adds or removes nodes in your EKS cluster based on the demands of your Kubernetes applications."}
+    why_not: "Needs facts from inside the cluster; beyond the basic EKS visibility S5b offers."
+  - id: aurora_dsql
+    title: Aurora DSQL
+    status: open
+    source: {key: dsql, url: "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/billing-metering.html", retrieved: 2026-12-20, quote: "For current pricing by Region, see the Aurora DSQL pricing page."}
+    why_not: "Prices and idle cost are not confirmed (DC4): the billing page gives units and formulas, not rates."
+  - id: aurora_provisioned_to_serverless
+    title: Aurora provisioned to Serverless v2 (move M33)
+    status: open
+    source: {key: aurora_pause, url: "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2-auto-pause.html", retrieved: 2026-12-20, quote: "You do so by specifying a minimum ACU value of zero for your DB cluster."}
+    why_not: "Sizing capacity units from an instance needs more than memory: an ACU's CPU equivalent is not stated (DC8)."
+  - id: aurora_serverless_to_provisioned
+    title: Aurora Serverless v2 to provisioned (move M34)
+    status: open
+    source: {key: aurora_acu_memory, url: "https://aws.amazon.com/rds/aurora/pricing/", retrieved: 2026-12-20, quote: "1 ACU has approximately 2 GiB of memory"}
+    why_not: "Choosing an instance size from capacity units needs a CPU equivalence AWS doesn't state (DC8)."
+  - id: elasticache_memorydb
+    title: ElastiCache (serverless and nodes) and MemoryDB
+    status: open
+    source: {key: elasticache, url: "https://aws.amazon.com/elasticache/pricing/", retrieved: 2026-12-20, quote: "You pay for ElastiCache Serverless requests in ElastiCache Processing Units (ECPUs), a unit that includes both vCPU time and data transferred."}
+    why_not: "No metric source for serverless ECPU demand, so the alternative can't be sized (DC20)."
+  - id: apigw_websocket
+    title: API Gateway WebSocket APIs
+    status: open
+    source: {key: ws_metering, url: "https://aws.amazon.com/api-gateway/pricing/", retrieved: 2026-12-20, quote: "Messages are metered in 32KB increments, so a 33KB message is metered as two messages."}
+    why_not: "Idle and maximum connection durations are unconfirmed (DC11), so connection minutes can't be modelled."
+  - id: amplify_hosting
+    title: Amplify Hosting
+    status: open
+    source: {key: amplify, url: "https://aws.amazon.com/amplify/pricing/", retrieved: 2026-12-20, quote: "Data transfer and requests never add charges."}
+    why_not: "AWS's pricing pages disagree (judge contradiction 8); a present Amplify cost comes from the bill for M32."
+  - id: lightsail
+    title: Lightsail instances, containers, object storage and CDN
+    status: open
+    source: {key: lightsail, url: "https://aws.amazon.com/lightsail/pricing/", retrieved: 2026-12-20, quote: "With Amazon Lightsail, you pay a low, predictable price."}
+    why_not: "Fixed monthly bundles, no move targets them, and their Price List presence is unconfirmed."
+  - id: batch_beanstalk
+    title: AWS Batch and Elastic Beanstalk
+    status: open
+    source: {key: batch, url: "https://aws.amazon.com/batch/pricing/", retrieved: 2026-12-20, quote: "There is no additional charge for AWS Batch."}
+    why_not: "No charge of their own: they are priced as the compute they run on."
+  - id: step_functions
+    title: AWS Step Functions
+    status: open
+    source: {key: step_functions, url: "https://aws.amazon.com/step-functions/pricing/", retrieved: 2026-12-20, quote: "You are charged based on the number of state transitions required to execute your application."}
+    why_not: "It orchestrates work rather than hosting an application, so it is not a place to run one."
+  - id: sqs_sns_eventbridge
+    title: SQS, SNS and EventBridge
+    status: open
+    source: {key: sqs, url: "https://aws.amazon.com/sqs/pricing/", retrieved: 2026-12-20, quote: "Every Amazon SQS action counts as a request."}
+    why_not: "Used as signals of demand (queue depth, messages sent), not as places to run an application."

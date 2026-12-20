@@ -1,0 +1,34 @@
+id: s3_cloudfront
+title: Static site on Amazon S3 behind CloudFront
+family: static
+status: open
+role: [target]
+drivers:
+  - {name: s3_gb_months, unit: GB-month}
+  - {name: s3_get_requests, unit: requests}
+  - {name: cf_gb_out, unit: GB}
+  - {name: cf_requests, unit: requests}
+cost:
+  - driver: s3_gb_months
+    price_ref: {service: AmazonS3, filters: {storageClass: General Purpose, volumeType: Standard}}  # T17
+  - driver: s3_get_requests
+    price_ref: {service: AmazonS3, filters: {group: S3-API-Tier2}}  # T17
+  - driver: cf_gb_out
+    price_ref: {service: AmazonCloudFront, filters: {transferType: CloudFront Outbound}}  # T17
+  - driver: cf_requests
+    price_ref: {service: AmazonCloudFront, filters: {usagetype__contains: "Requests-Tier1"}}  # T17
+billing_rules:
+  - {rule: s3_storage_billed, source: s3_storage}
+  - {rule: s3_requests_billed, source: s3_requests}
+  - {rule: origin_fetch_from_s3_free, source: cf_origin}
+idle_cost: {kind: computed, note: "storage only"}
+fits:
+  - {text: "Static content: CloudFront fetches from an S3 origin at no transfer charge.", source: cf_origin}
+migration:
+  - {from: static, effort_days: [0.5, 1, 3], dual_run_days: [1, 3], basis: estimate}
+regions: {rule: price_list_presence}
+sources:
+  - {key: s3_storage, url: "https://aws.amazon.com/s3/pricing/", retrieved: 2026-12-20, quote: "You pay for storing objects in your S3 buckets."}
+  - {key: s3_requests, url: "https://aws.amazon.com/s3/pricing/", retrieved: 2026-12-20, quote: "You pay for requests made against your S3 buckets and objects."}
+  - {key: cf_origin, url: "https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/", retrieved: 2026-12-20, quote: "Free for origin fetches from any AWS origin such as Amazon Simple Storage Service (S3)"}
+verified_at: 2026-12-20

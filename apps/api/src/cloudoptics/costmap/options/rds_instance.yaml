@@ -1,0 +1,24 @@
+id: rds_instance
+title: Amazon RDS DB instance
+family: data
+status: open
+role: [present]
+drivers:
+  - {name: instance_hours, unit: instance-hours}
+  - {name: storage_gb_months, unit: GB-month}
+  - {name: provisioned_iops_months, unit: IOPS-month}
+cost:
+  - driver: instance_hours
+    price_ref: {service: AmazonRDS, filters: {instanceType: $db_class, deploymentOption: Single-AZ}}  # T17
+  - driver: storage_gb_months
+    price_ref: {service: AmazonRDS, filters: {productFamily: Database Storage, volumeType: General Purpose-GP3}}  # T17
+  - driver: provisioned_iops_months
+    price_ref: {service: AmazonRDS, filters: {productFamily: Provisioned IOPS}}  # T17
+billing_rules:
+  - {rule: instance_hours_by_class, source: rds_hours}
+idle_cost: {kind: computed, note: "24 × 7"}
+discounts: {commitment_portability: [rds_ri]}
+regions: {rule: price_list_presence}
+sources:
+  - {key: rds_hours, url: "https://aws.amazon.com/rds/pricing/", retrieved: 2026-12-20, quote: "DB instance hours – Based on the type (e.g. db.t3.micro, db.m4.large) of the DB instance consumed."}
+verified_at: 2026-12-20

@@ -1,0 +1,42 @@
+id: ec2_on_demand
+title: Amazon EC2 On-Demand (with a Spot purchase variant)
+family: compute
+status: open
+role: [present, target]
+variants: [on_demand, spot]
+drivers:
+  - {name: instance_hours, unit: instance-hours}
+  - {name: spot_instance_hours, unit: instance-hours}
+  - {name: ebs_gb_months, unit: GB-month}
+  - {name: public_ipv4_hours, unit: address-hours}
+cost:
+  - driver: instance_hours
+    price_ref: {service: AmazonEC2, filters: {instanceType: $instance_type, operatingSystem: $operating_system, tenancy: Shared, preInstalledSw: NA, capacitystatus: Used}}  # T17
+  - driver: spot_instance_hours
+    # Spot prices are not in the Price List: the rate card reads the 30-day median of our
+    # DescribeSpotPriceHistory cache by Availability Zone ID (§3.2, T24, RateCard.spot_p50).
+    price_ref: {service: EC2SpotHistory, filters: {instanceType: $instance_type, productDescription: $operating_system}}  # T17
+  - driver: ebs_gb_months
+    price_ref: {service: AmazonEC2, filters: {productFamily: Storage, volumeApiName: gp3}}  # T17
+  - driver: public_ipv4_hours
+    price_ref: {service: AmazonVPC, filters: {usagetype__contains: "PublicIPv4:InUseAddress"}}  # T17
+billing_rules:
+  - {rule: per_second_min_60s, source: ec2_on_demand}
+  - {rule: spot_two_minute_notice, source: spot_notice}
+idle_cost: {kind: computed, note: "floor × hours"}
+discounts: {commitment_portability: [compute_savings_plan, ec2_instance_savings_plan, ec2_ri]}
+limits:
+  - {veto: V-SPOT, when: "variant == 'spot' and answers.live == 'live' and answers.downtime == 'minutes' and scaling.ondemand_base < scaling.two_az_floor", on_unknown: block}
+fits:
+  - {text: "Spot suits stateless, fault-tolerant or flexible applications.", source: spot_fit}
+not_fits:
+  - {text: "Spot capacity can be taken back with two minutes' notice.", source: spot_notice}
+ops_burden: {level: medium, reason: "Instances in an Auto Scaling group: patching and AMIs stay with you"}
+required_facts: [node.vcpu, node.memory_gib, node.platform]
+regions: {rule: price_list_presence}
+sources:
+  - {key: ec2_on_demand, url: "https://aws.amazon.com/ec2/pricing/on-demand/", retrieved: 2026-12-20, quote: "On-Demand Instances let you pay for compute capacity by the hour or second (minimum of 60 seconds) with no long-term commitments."}
+  - {key: spot_notice, url: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-instance-termination-notices.html", retrieved: 2026-12-20, quote: "A Spot Instance interruption notice is a warning that is issued two minutes before Amazon EC2 stops or terminates your Spot Instance."}
+  - {key: spot_fit, url: "https://aws.amazon.com/ec2/spot/", retrieved: 2026-12-20, quote: "You can use Spot Instances for various stateless, fault-tolerant, or flexible applications"}
+  - {key: public_ipv4, url: "https://aws.amazon.com/vpc/pricing/", retrieved: 2026-12-20, quote: "Hourly charge for In-use Public IPv4 Address $0.005"}
+verified_at: 2026-12-20

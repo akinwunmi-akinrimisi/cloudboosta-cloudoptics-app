@@ -1,0 +1,26 @@
+id: ecs_ec2
+title: Amazon ECS on self-managed EC2
+family: compute
+status: open
+role: [present, target]
+variants: [on_demand]
+drivers:
+  - {name: instance_hours, unit: instance-hours}
+  - {name: ebs_gb_months, unit: GB-month}
+cost:
+  - driver: instance_hours
+    price_ref: {service: AmazonEC2, filters: {instanceType: $instance_type, operatingSystem: $operating_system, tenancy: Shared, preInstalledSw: NA, capacitystatus: Used}}  # T17
+  - driver: ebs_gb_months
+    price_ref: {service: AmazonEC2, filters: {productFamily: Storage, volumeApiName: gp3}}  # T17
+billing_rules:
+  - {rule: no_orchestration_charge, source: ecs_pricing}
+  - {rule: per_second_min_60s, source: ec2_on_demand}
+idle_cost: {kind: computed, note: "EC2 floor × hours"}
+discounts: {commitment_portability: [compute_savings_plan, ec2_instance_savings_plan, ec2_ri]}
+ops_burden: {level: high, reason: "You run, patch and scale the container instances yourself"}
+required_facts: [node.vcpu, node.memory_gib]
+regions: {rule: price_list_presence}
+sources:
+  - {key: ecs_pricing, url: "https://aws.amazon.com/ecs/pricing/", retrieved: 2026-12-20, quote: "There is no additional charge for Amazon ECS orchestration."}
+  - {key: ec2_on_demand, url: "https://aws.amazon.com/ec2/pricing/on-demand/", retrieved: 2026-12-20, quote: "On-Demand Instances let you pay for compute capacity by the hour or second (minimum of 60 seconds) with no long-term commitments."}
+verified_at: 2026-12-20

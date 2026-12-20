@@ -1,0 +1,29 @@
+id: dynamodb_provisioned
+title: Amazon DynamoDB provisioned capacity (with auto scaling)
+family: data
+status: open
+role: [present, target]
+drivers:
+  - {name: rcu_hours, unit: RCU-hours}
+  - {name: wcu_hours, unit: WCU-hours}
+  - {name: storage_gb_months, unit: GB-month}
+cost:
+  - driver: rcu_hours
+    price_ref: {service: AmazonDynamoDB, filters: {group: DDB-ReadUnits, usagetype__contains: "ReadCapacityUnit-Hrs"}}  # T17
+  - driver: wcu_hours
+    price_ref: {service: AmazonDynamoDB, filters: {group: DDB-WriteUnits, usagetype__contains: "WriteCapacityUnit-Hrs"}}  # T17
+  - driver: storage_gb_months
+    price_ref: {service: AmazonDynamoDB, filters: {usagetype__contains: "TimedStorage-ByteHrs"}}  # T17
+billing_rules:
+  - {rule: billed_on_provisioned_not_consumed, source: ddb_provisioned}
+  - {rule: autoscaling_target_70_percent, source: ddb_target}
+idle_cost: {kind: computed, note: "the provisioned floor × hours"}
+limits:
+  - {veto: V-DDB-SWITCH, when: "workload.ddb_switched_recently", on_unknown: caveat}
+migration:
+  - {from: dynamodb, effort_days: [0.25, 0.5, 1], dual_run_days: [0, 0], basis: estimate}
+regions: {rule: price_list_presence}
+sources:
+  - {key: ddb_provisioned, url: "https://aws.amazon.com/dynamodb/pricing/provisioned/", retrieved: 2026-12-20, quote: "You’ll be charged based on the hourly read and write capacity provisioned, and not how much your application has consumed."}
+  - {key: ddb_target, url: "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/provisioned-capacity-mode.html", retrieved: 2026-12-20, quote: "We recommend setting target utilization to 70%."}
+verified_at: 2026-12-20
