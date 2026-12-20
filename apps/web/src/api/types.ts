@@ -22,6 +22,7 @@ import type {
   SplitInput,
   SplitSaved,
 } from './costmap'
+import type { DayRate, DeployApi } from './deploy'
 
 export type Role = 'admin' | 'member' | 'viewer'
 
@@ -88,6 +89,12 @@ export interface Tenant {
   status: string
   createdAt: string
   role: Role
+  /**
+   * The team day rate (plan Task 20); both null when none is set, and there is no default. Left
+   * out by an API that does not have it yet, so the screen shows nothing of it.
+   */
+  engineerDayCost?: DayRate['engineerDayCost']
+  engineerDayCurrency?: DayRate['engineerDayCurrency']
 }
 
 export type CheckStatus = 'ok' | 'warning' | 'error' | 'skipped'
@@ -1136,6 +1143,9 @@ export interface TenantChange {
   name?: string
   displayCurrency?: string
   timeZone?: string
+  /** Set both, or send null for both to clear (admin; used only to show payback). */
+  engineerDayCost?: DayRate['engineerDayCost']
+  engineerDayCurrency?: DayRate['engineerDayCurrency']
 }
 
 export type DeletionStatus = 'scheduled' | 'cancelled' | 'completed' | 'failed'
@@ -1377,7 +1387,7 @@ export interface ExportJob {
   downloadUrl: string | null
 }
 
-export interface Api {
+export interface Api extends DeployApi {
   readonly mode: 'http' | 'demo'
   authConfig(): Promise<AuthConfig>
   isSignedIn(): boolean

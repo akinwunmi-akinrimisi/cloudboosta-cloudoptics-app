@@ -8,6 +8,8 @@
 //   `?url` import, ≤ 480 KB gzipped. It must not be referenced by index.html (fetched only on the
 //   diagram page) and must be byte-identical to node_modules/elkjs/lib/elk-worker.min.js
 //   (shipped unmodified, EPL-2.0 §3.3).
+// - Customer words (standard S45, S5b): the built app JS holds none of the words in BANNED. The ELK
+//   worker is third-party code and is not scanned.
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -24,6 +26,25 @@ export function classify(file) {
   return 'other'
 }
 
+/**
+ * Words that never reach a customer screen (S45). Matched case-insensitively and across spaces,
+ * except P50, which is the name of a statistic: only the capital form is customer text, since
+ * code is full of `.p50` property names.
+ */
+export const BANNED = [
+  { name: 'FinOps', pattern: /finops/i },
+  { name: 'topology', pattern: /topology/i },
+  { name: 'allocation key', pattern: /allocation\s+key/i },
+  { name: 'showback', pattern: /showback/i },
+  { name: 'Monte Carlo', pattern: /monte\s+carlo/i },
+  { name: 'P50', pattern: /\bP50\b/ },
+]
+
+/** The banned words found in some text. */
+export function bannedIn(text) {
+  return BANNED.filter((b) => b.pattern.test(text))
+}
+
 const sha256 = (b) => createHash('sha256').update(b).digest('hex')
 
 export function measure(dist, workerSource = WORKER_SOURCE) {
@@ -38,6 +59,10 @@ export function measure(dist, workerSource = WORKER_SOURCE) {
   const appKb = app.reduce((sum, f) => sum + gz(f), 0)
   const initialKb = initial.filter((f) => classify(f) === 'app').reduce((sum, f) => sum + gz(f), 0)
   if (initial.length === 0) errors.push('No script found in dist/index.html')
+  for (const f of app) {
+    const found = bannedIn(readFileSync(join(dir, f), 'utf8')).map((b) => b.name)
+    if (found.length) errors.push(`Banned customer word in ${f}: ${found.join(', ')}`)
+  }
   if (appKb > APP_BUDGET_KB) errors.push(`App JS budget exceeded: ${appKb.toFixed(1)} KB > ${APP_BUDGET_KB} KB`)
   if (workers.length !== 1) errors.push(`expected one ELK worker, found ${workers.length}`)
   let workerKb = 0
