@@ -6,7 +6,7 @@ dependencies = ["cloudoptics-api", "cur-fixture"]
 
 [dependency-groups]
 dev = [
-    "boto3-stubs[bcm-data-exports,ce,ec2,organizations,s3,sts]>=1.44.9",
+    "boto3-stubs[bcm-data-exports,ce,ec2,organizations,s3,sts]>=1.44.23",
     "cfn-lint>=1.61.0",
     "httpx>=0.29.0",
     "hypothesis>=6.170.27",
