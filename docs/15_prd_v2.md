@@ -1,6 +1,6 @@
 # 15 — Product Requirements Document v2
 
-Status: **approved by the founder, 15 Dec 2026; amended 17 Dec 2026 (deployment-model and architecture-change recommendations, in full, for the client pilot: ARC).** Replaces the scope sections (§2) of [06_mvp_prd.md](06_mvp_prd.md); PRD v1 stories, functional and non-functional requirements stay in force unless changed here. Review copy: https://claude.ai/artifact/AmfzP2D6hvB29h1LhLHX9c
+Status: **approved by the founder, 15 Dec 2026; amended 17 Dec 2026 (deployment-model and architecture-change recommendations, in full, for the client pilot: ARC); stage 3d and ARC aligned on 20 Dec 2026 with the S5b implementation plan (pilot timing, Cloudboosta review gate, report wording), whose changes to ADR-024 are proposed in ADR-024 "Amendments (proposed, 20 Dec 2026)".** Replaces the scope sections (§2) of [06_mvp_prd.md](06_mvp_prd.md); PRD v1 stories, functional and non-functional requirements stay in force unless changed here. Review copy: https://claude.ai/artifact/AmfzP2D6hvB29h1LhLHX9c
 
 ## 1. What changed from PRD v1
 
@@ -147,17 +147,35 @@ Safe and useful enough to put in front of 8 to 12 design partners.
 
 #### 3d · Deployment-model and architecture-change recommendations — To do
 
-Added 17 Dec 2026. All of ADR-024 (stages S5b.1 to S5b.10), live for any client in the pilot. Built alongside 3b; it needs the pieces of the application cost map it builds on (5a, and the move catalogue and report parts of 5b).
+Added 17 Dec 2026. All of ADR-024 (stages S5b.1 to S5b.10), live for any client in the 8-week client pilot that starts in January 2027. Built alongside 3b. It sits on the application cost map stages already built (ADR-023 S1 to S4). It also builds, in their smallest form, the parts of 5b it needs (ADR-023 S5 and S6): the move-catalogue schema, the planner, report storage and the report page. The moves M1 to M12 and the report's current and optimised diagrams stay in 5b (ADR-024 proposed amendment X4).
 
-- How each application runs today, from hourly and per-minute CloudWatch metrics and the bill
+- How each application runs today, from hourly and per-minute CloudWatch metrics and the bill ("How it runs")
 - Tune what you have first: scaling settings, schedules, warm pools, Spot, Graviton, EKS extended support, Aurora storage type (M13 to M23)
 - Other ways to run it: servers to containers (ECS on Fargate or Express Mode), servers to serverless (Lambda), Lambda to containers or Lambda Managed Instances, Fargate to ECS Managed Instances, ECS on EC2 to Fargate, App Runner to ECS Express Mode, static content to S3 and CloudFront, DynamoDB capacity mode (M24 to M36)
 - Each with a plan and analysis: saving range (P10 to P90), effort, payback, break-even traffic, Well-Architected effects, checks before moving, rollback and migration steps with dated sources
+- Two paths for every recommendation: advisory (the client's team builds it from our plan) or implementation ("Ask Cloudboosta to build this", a separate paid project)
+- Cloudboosta review gate: every re-platform recommendation waits for approval by Cloudboosta's technical lead before the client sees its numbers ("Being checked by Cloudboosta", then "Reviewed by Cloudboosta")
+- A report page with a print layout; Claude writes its summary and "why" paragraphs from our calculated results only, names hidden by default, with template text as the fallback (ADR-023 Q7 = A)
+- "What we couldn't see" rows for deployment advice (ADR-024 §11)
 - Daily drift check when traffic changes enough to change the advice
 - Scaling-setting reads on the opt-in map role (template 2.3.0); the CloudWatch charge is shown before the first run
-- The client can ask Cloudboosta to build it (implementation, a separate paid service)
 
-**Exit gate:** ADR-024 judges (a), (a2) and (d) as written: (d) passes in CI; (a2) passes on staging; (a) is reported as "not yet passed" until 20 applications are judged, and until then Cloudboosta's technical lead reviews each re-platform recommendation before the client sees it.
+**When pilot clients see it** (from the S5b plan of 20 Dec 2026: build starts Mon 21 Dec 2026, assuming pilot week 1 starts Mon 11 Jan 2027; every date moves with that start):
+
+| From | What the client sees |
+|---|---|
+| Before week 1 | Template 2.3.0 published; the opt-in dialog with the exact CloudWatch charge; first profiles (up to 365 days of hourly history read at once) |
+| Mon 11 Jan (week 1) | "How it runs"; the team day rate |
+| Tue 12 Jan | The two new application questions (can any copy be replaced at any moment; can users wait about a second after a quiet spell) |
+| Mon 18 Jan (week 2) | "Tune what you have" with saving ranges; the report page; "What we couldn't see"; "Ask Cloudboosta to build this" |
+| Tue 19 Jan | "Other ways to run it": re-platform recommendations, each shown only after Cloudboosta's review |
+| Wed 20 Jan | Drift starts counting; the first "traffic has changed" notice is possible a week later (week 3) |
+| Weeks 2 to 3 | First readings of judges (a2), (b) and (c); until (a2) passes, servers-to-Lambda and servers-to-Fargate moves are at most medium confidence |
+| Weeks 3 to 8 | Weekly refresh and drift; effort reports from clients who build a move; judge (a) counts grow |
+
+The plan's critical path ends Tue 19 Jan 2027, every part is merged by Thu 21 Jan, and three working days of buffer run to Tue 26 Jan. If the founder prefers everything on day 1, drift included, week 1 moves to Mon 25 Jan 2027 (open question in §10).
+
+**Exit gate:** ADR-024 judges (a), (a2) and (d) as written: (d) passes in CI; (a2) passes on staging; (a) is reported as "not yet passed" until 20 applications are judged. With 3 to 5 pilot clients, (a) will most likely still read "not yet passed" at week 8, so the review gate stays on for the whole pilot.
 
 ### Phase 4: Paid launch (To do)
 
@@ -212,7 +230,7 @@ Cost per application, with proven moves scored on every Well-Architected pillar.
 #### 5b · Proven moves — To do
 
 - Fixed catalogue of architecture moves with savings, pillar scores, steps or code
-- Deployment-model recommendations (ADR-024) are delivered earlier, in stage 3d
+- Deployment-model recommendations (ADR-024) are delivered earlier, in stage 3d, with the catalogue schema, planner and report page they need; the moves M1 to M12 and the report diagrams stay here
 - "What we couldn't see" on every map
 
 **Exit gate:** No move marked safe is reported as having caused an outage in the beta of this stage.
@@ -332,7 +350,7 @@ Deeper value once customers trust us.
 *As a CTO, I want to see each of our applications with what it costs and proven ways to run it cheaper, so that we cut cost without hurting reliability or security.*
 
 - **AC1.** Opt-in second role that reads settings (metadata) only, never data in storage or databases. Billing-only stays the default.
-- **AC2.** Groups resources by tags, deployment stacks, projects and network placement. AI may suggest names and merges; the customer confirms every group.
+- **AC2.** Groups resources by tags, deployment stacks, projects and network placement. The customer confirms every group. AI does not name or merge groups (founder decision F1, 16 Dec 2026, ADR-023 §10.4).
 - **AC3.** Four questions per application: is it live, how long can it be down, how sensitive is its data, when is it busiest.
 - **AC4.** Shows cost per application in the viewer's currency and a diagram with costs on it, exportable as PNG and draw.io.
 - **AC5.** Suggests only moves from a fixed, reviewed catalogue. Each shows the saving, the effect on each of the six Well-Architected pillars, assumptions, confidence and steps or code.
@@ -345,15 +363,15 @@ Deeper value once customers trust us.
 *As a CTO, I want Cloudoptics to tell me when an application would cost less run another way, such as on containers or serverless, or with better scaling settings, with a plan I can follow, so that my team can make the change or ask Cloudboosta to make it.*
 
 - **AC1.** Recommends only from a fixed, reviewed, versioned catalogue of deployment options and moves (ADR-024 §3, M13 to M36), with dated official sources and prices from AWS at run time.
-- **AC2.** Each recommendation shows the saving as a range (P10 to P90), effort in engineer-days, payback, the traffic at which it stops paying, the effect on each Well-Architected pillar, confidence, checks before moving, rollback and migration steps.
+- **AC2.** Each recommendation shows the saving as a range (P10 to P90), effort in engineer-days (our estimate), payback, the traffic at which it stops paying, the effect on each Well-Architected pillar, confidence, checks before moving, rollback and migration steps. Payback appears only once the team's day rate is entered; there is no default rate (ADR-024 Q11).
 - **AC3.** Tuning what the application already uses is shown before re-platforming, and re-platform moves are compared with the tuned setup.
 - **AC4.** Recommends a re-platform move only if Cloudoptics prices today's setup within 5% of the bill for that application. Otherwise it says it couldn't check.
 - **AC5.** Never recommends a move that breaks a hard limit (for example the Lambda run-time limit) at today's traffic or at the break-even point. Re-platform moves need the four answers; some also need the two new ones (can any copy be replaced at any moment; can users wait about a second after a quiet spell).
 - **AC6.** A daily drift check updates the advice when traffic changes, without flapping.
-- **AC7.** During the pilot, a re-platform recommendation shows only after Cloudboosta's technical lead approves it, labelled as reviewed, until ADR-024 judge (a) passes.
-- **AC8.** The client can ask Cloudboosta to build it; the request is recorded and staff are told. Cloudoptics itself never applies a change (MAP AC8).
-- **AC9.** Every number, choice and ranking comes from fixed calculations. Claude writes the explanation from those results only; a checker rejects any text whose figures don't match exactly, with a template as fallback. Resource names are hidden from the model by default (an admin can allow them). Anthropic is listed as a sub-processor before the first pilot report.
-- **AC10.** Shows the customer's CloudWatch charge before the first run, keeps reads under a monthly limit an admin can raise, and lists what it couldn't see.
+- **AC7.** During the pilot, a re-platform recommendation shows its numbers, plan, chart and wording only after Cloudboosta's technical lead approves it on a staff screen. Until then the client sees "Being checked by Cloudboosta", and after approval "Reviewed by Cloudboosta". The gate stays on until ADR-024 judges (a) and (a2) both pass. An approval holds through daily and weekly data refreshes. It needs renewing when the decision changes: a different option, a changed answer, a new catalogue version, a change of status, or a likely monthly saving that moves by more than 25% or $50 (whichever is larger), or whose low estimate crosses zero. Tune moves (M13 to M23) are not gated. Staff views are written to the workspace's audit log, and pilot agreements say that Cloudboosta staff see these figures. (Proposed: ADR-024 amendments X5 and X13, pending the founder's answer.)
+- **AC8.** The client can ask Cloudboosta to build it ("Ask Cloudboosta to build this"). The request is recorded and listed for staff, and staff get an email that carries only a request number and a link, with no workspace, application, resource name or amount. If the recommendation changes after the request, the request stays and is marked as changed. Cloudoptics itself never applies a change (MAP AC8).
+- **AC9.** Every number, choice and ranking comes from fixed calculations. Claude writes only the report's summary and "why" paragraphs, from the calculated results only (ADR-023 Q7 = A, 17 Dec 2026). A checker rejects any text whose figures, ids or names don't match those results exactly, and that section falls back to template text built from the same results. The same happens when the model refuses, runs out of room or times out. Resource names are replaced by generic labels such as "web service" or "database 1" before anything is sent, unless a workspace admin turns real names on (off by default). A workspace can also turn the written explanation off and get template text only. A recommendation still being checked by Cloudboosta is never described with numbers. The model that wrote each report is stored with it, and re-showing a report never calls the model again. Anthropic is on the sub-processor list and in the privacy notice before the first pilot report with this wording.
+- **AC10.** Shows the customer's CloudWatch charge before the first run, keeps reads under a monthly limit an admin can raise, and lists what it couldn't see for deployment advice. Each row says how to let us see more, on "How it runs" and in the report, beside the map's own rows (MAP AC7). The rows: scaling settings, ECS schedules, Lambda Managed Instances limits and server start-up time (each needs template 2.3.0 with the map on); profiles paused for the month (raise the limit); parts of the application beyond the 50 we profile; Lambda memory, runtime and timeout (worked out from the bill); Kubernetes autoscaling; server memory use and ECS task sizes (CloudWatch agent or Container Insights, at extra AWS cost); largest request size and connection lifetimes (checked before moving); and the AWS Compute Optimizer second opinion (the customer turns it on).
 
 ### LOC — Data-location map (stage 6a)
 
@@ -400,8 +418,11 @@ Partner or reseller console; any change to customer resources before the Phase 6
 | CBN payment-data rule unverified | Read the circular itself before building LOC | Founder |
 | Microsoft publisher verification needed for Azure sign-in | Partner Program enrolment in progress | Founder |
 | Wrong architecture moves could hurt reliability | Fixed reviewed catalogue, four questions, never apply changes, "advisory only" in terms | Product, legal |
-| Architecture-change advice is checked against too few applications in the pilot to prove its accuracy (ADR-024 judge (a) needs 20) | Technical lead reviews each re-platform recommendation before the client sees it; price-today's-setup check per application | Product, technical lead |
-| All of ADR-024 in the pilot is a large build with owner steps on the critical path (template 2.3.0, real-account tests, staging round trip) | Detailed plan with a critical path and dates; owner steps scheduled first | Founder, engineering |
+| Architecture-change advice is checked against too few applications in the pilot to prove its accuracy (ADR-024 judge (a) needs 20) | Technical lead reviews each re-platform recommendation before the client sees it; price-today's-setup check per application; servers-to-Lambda and servers-to-Fargate moves capped at medium confidence until the staging round trip passes | Product, technical lead |
+| All of ADR-024 in the pilot is a large build with owner steps on the critical path (template 2.3.0, real-account tests, staging round trip) | S5b plan with a critical path (ends Tue 19 Jan 2027), all parts merged by Thu 21 Jan, buffer to Tue 26 Jan; owner steps dated, the first by Wed 23 Dec 2026 | Founder, engineering |
+| Report wording goes to a US sub-processor (Anthropic) | Only our calculated results are sent, names replaced by labels unless an admin opts in; Anthropic on the sub-processor list and in the privacy notice, retention terms recorded, a dedicated key with a monthly spend limit, before the first pilot report; until then every report uses template text | Project manager, founder |
+| Pilot week 1 may start before "Tune what you have", re-platform advice and drift are ready | Start on Mon 11 Jan 2027 with "How it runs" and the rest from week 2, or move week 1 to Mon 25 Jan 2027 so everything is there on day 1 | Founder |
+| Founder answers to the S5b questions: review gate scope, narrative model, how staff hear about build requests, pilot day 1, staging round-trip budget, profiling limits, worker size, where price lookups come from, pilot accounts for real-account tests, refusal fallback, re-approval thresholds | Listed with recommendations in the S5b plan; the ADR changes that depend on them are marked proposed in ADR-024. Some are needed by Wed 23 Dec 2026, the rest by Tue 12 Jan 2027 | Founder |
 | Implementation work could break a client's production | Separate scoped project with written rollback and dual run; terms for the implementation service | Founder, project manager |
 | Which spend bands and prices? | Answer from design-partner question 6 in stage 3c | Founder |
 | Should KES, GHS or ZAR join the switch? | Revisit after Nigeria launch | Founder |

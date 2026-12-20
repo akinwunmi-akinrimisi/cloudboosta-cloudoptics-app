@@ -1,6 +1,6 @@
 # ADR-024: Deployment-model recommendations on AWS: workload profile, deployment-option catalogue, cost models and break-even
 
-**Status:** Accepted 15 Dec 2026 (proposed and revised after independent review the same day; founder answers under "Decisions (15 Dec 2026)"). Parent: ADR-023 (application cost map on AWS, accepted 15 Dec 2026).
+**Status:** Accepted 15 Dec 2026 (proposed and revised after independent review the same day; founder answers under "Decisions (15 Dec 2026)"). Parent: ADR-023 (application cost map on AWS, accepted 15 Dec 2026). **Amendments X1–X15 proposed 20 Dec 2026** with the S5b implementation plan, which moves all of S5b into the January 2027 client pilot (PRD v2 stage 3d). They are under "Amendments (proposed, 20 Dec 2026)". Until the founder accepts them, the sections above them stand as written.
 
 This ADR specifies a new cost-map stage **S5b**. It runs after ADR-023's S5 (moves); its output is consumed by S6 (architecture report). ADR-023's stages S1 to S5 keep their scope. The ADR-023 data, permissions and report pieces that S5b changes are listed in one place, "Amendments to ADR-023", with the reason for each.
 
@@ -1323,6 +1323,137 @@ The founder's answers to the questions raised in review. The design above alread
 - **Q15. Where the scaling-setting reads live:** the opt-in map role. All six D2 reads plus the Q8, Q9 and Q16 actions go on the map role in 2.2.0; the resource role gets nothing new.
 - **Q16. Auto Scaling activity history:** yes. `autoscaling:DescribeScalingActivities` on the map role.
 - **Q17. Plan:** S5b is included from the **Starter** plan. **This differs from the recommendation (Growth).** The design copes with the higher volume through a per-connection monthly read limit and workload ceiling (§2.3), staggered jobs and a concurrency cap on the `costmap` queue (§10), and the exact CloudWatch figure in the opt-in dialog plus the month's actual figure on "How it runs". Because S5b needs the application map, the map itself must be in Starter too; PRD v2 §7 lists "application cost map" under Growth and ADR-023 Q4 notes the same, so the PRD needs a separate amendment (A2b).
+
+## Amendments (proposed, 20 Dec 2026)
+
+**Status: PROPOSED.** These come from the S5b implementation plan (written 17 Dec 2026, revised after independent review 20 Dec 2026; kept with the research files in `cloudoptics-reports/costmap-s5b-sdd/`). That plan builds the whole of this ADR in 41 tasks and 17 PRs. Nothing below changes the sections above until the founder accepts it. On acceptance, the plan's records task (Task 40, the last PR) folds each one into the section it names, adds the founder's answers with dates, and fills in the DC and T results.
+
+Each amendment carries one of three labels:
+
+- **PROPOSED — correction.** The ADR text is stale or contradicts itself, and the plan raises no founder question. It takes effect when the founder accepts the amendment set.
+- **PROPOSED — follows a founder decision.** The amendment records a decision already taken.
+- **PROPOSED — pending founder approval.** The plan asks the founder (owner action O4: "approves X9–X15", and the founder questions FQ1–FQ11 named on each item).
+
+### Pilot scope and timing
+
+- **Scope (founder, 17 Dec 2026).** All ten stages S5b.1 to S5b.10, live for any client in the 8-week client pilot that starts in January 2027 (PRD v2 stage 3d, feature ARC). The coordinator's earlier pilot-slice decisions are withdrawn. This replaces the opening line "It runs after ADR-023's S5; its output is consumed by S6": S5b is built before ADR-023 S5 and S6, and builds the parts of them it needs (X4).
+- **Two paths per recommendation (founder, 17 Dec 2026).** Advisory: the client's team builds it from our plan and analysis. Implementation: "Ask Cloudboosta to build this", a separate paid project done by Cloudboosta's cloud architect and DevOps engineer with access the client grants for that project. Cloudoptics stays read-only (MAP AC8, §10 "records only").
+- **Schedule (plan, rebased 20 Dec 2026).** Build day 1 is Mon 21 Dec 2026, with three implementer lanes. The critical path (PR 4 → PR 3 → PR 5 → PR 6 → PR 8 → PR 9 → PR 10b) ends **Tue 19 Jan 2027**. Every PR has merged by **Thu 21 Jan 2027**, and three working days of buffer run to **Tue 26 Jan 2027**. Migrations 0060 to 0068 are numbered in planned merge order.
+- **What clients see when**, if pilot week 1 starts Mon 11 Jan 2027 (founder question FQ4; the alternative is to start week 1 on Mon 25 Jan 2027 with everything on day 1):
+
+  | From | Customer-visible |
+  |---|---|
+  | Before week 1 | Template 2.3.0, the opt-in dialog with the CloudWatch charge (Q14), first profiles (tier H reads up to 365 days at once) |
+  | Mon 11 Jan (week 1) | "How it runs"; team day rate |
+  | Tue 12 Jan | Q-A5 and Q-A6 |
+  | Mon 18 Jan (week 2) | "Tune what you have" with ranges; the report page; "What we couldn't see" (§11); "Ask Cloudboosta to build this" |
+  | Tue 19 Jan | "Other ways to run it", re-platform recommendations behind the review gate |
+  | Wed 20 Jan | Drift starts counting; the first "crossed" state is possible 7 days later (week 3) |
+  | Weeks 2–3 | Judge (a2) reads T25 (load 4–11 Jan, bills about 13 Jan plus the CUR lag); judges (b) and (c) first monthly run |
+  | Weeks 3–8 | Weekly tier F and drift; C1 effort reports; judge (a) counts grow |
+
+- **What §8's pass means in the pilot.** Pass for S5b stays (a), (a2) and (d). With 3 to 5 pilot clients, (a) will most likely still read "not yet passed" at week 8 (it needs 20 judged applications). So S5b runs the whole pilot unpassed on (a), behind the review gate below, and the PRD 3d exit gate says so.
+
+### Pilot review gate (X5) and report wording (X2)
+
+The two pilot safety nets, summarised here and detailed in X2, X5, X6 and X13:
+
+- **Review gate.** Every re-platform recommendation (M24–M29, M31, M32, M35, M36 with status `recommended`) is shown to customers only after Cloudboosta's technical lead approves it on a staff screen. Until then the customer sees "Being checked by Cloudboosta" with no number, plan, chart or wording, and after approval "Reviewed by Cloudboosta". Flag `costmap_deploy_review`, default on. Staff reads are written to the tenant's audit log.
+- **Report wording by Claude (ADR-023 Q7 = A, 17 Dec 2026).** Claude writes only the summary and the "why" paragraphs, from the frozen customer evidence pack, through the official `anthropic` Python SDK in one module (`costmap/report/narrative.py`). Names are replaced by generic labels by default. The validator and the template fallback work as in ADR-023 §10.4 with A9. The model that served is stored per report.
+
+### X1. Template 2.3.0, not 2.2.0 — PROPOSED — correction
+
+The cost map S3 split-data opt-in shipped template 2.2.0 (ADR-023 "Stage 3 amendments"; `test_version_is_2_2_0`) before S5b started. Every "2.2.0" in this ADR (§1, §7, §10 jobs, §11, §12, T11, A2) therefore becomes **2.3.0**, which includes 2.2.0, and `resource-role.yaml` becomes **1.2.0**. §1.3's sentence "The map role is defined on the S1 branch and is not in this branch's template" is also stale: `MapRole` is in `cloudoptics-access.yaml` and, conditionally, in `resource-role.yaml`, so the CI wildcard check runs against the real map role.
+
+### X2. Report wording with names redacted by default — PROPOSED — follows a founder decision (Q7 = A, 17 Dec 2026)
+
+ADR-023 §10.4 turned "Redact names sent to AI" on by default only for workspaces with a sensitive answer. Q7 = A came with the condition that names are hidden by default. So the setting becomes `narrative_real_names`, **off by default for every workspace**: the pack carries generic labels ("web service", "worker 2", "database 1", "load balancer") instead of names, ARNs, ids, tags or account ids. Labels are mapped back to real names only after validation, and only when an admin turns real names on. Otherwise the customer sees the labels next to a legend that links each label to its resource, and we render that legend, not the model. A second setting, `narrative_enabled` (default on), turns the wording off entirely and gives template text (ADR-023 §10.4). A9 applies in full. Any `stop_reason` other than `end_turn` (including a refusal or running out of tokens), an API error or the 60-second time-box gives template text. Re-rendering never calls the model. The pilot uses `claude-opus-5-5`, one setting (`CLOUDOPTICS_NARRATIVE_MODEL`). The choice of model (FQ2) and whether to enable the server-side refusal fallback (FQ10) are **pending founder approval**. Before the first pilot report with wording, Anthropic goes on the sub-processor list and into the privacy notice (owner action O11). Until then every report uses template text through the same, tested code path.
+
+### X3. Price List calls from our identity need one IAM change — PROPOSED — pending founder approval (FQ9)
+
+§3.2 and ADR-023 §10.1 say the Price List is read "from **our** account". The worker's only AWS identity of our own is the IAM Roles Anywhere broker role, which allows `sts:AssumeRole` only. The plan adds `pricing:GetProducts`, `pricing:DescribeServices`, `pricing:GetAttributeValues` and `ec2:DescribeSpotPriceHistory` to the broker, applied by a Staging setup run (owner action O2). No customer role gains anything for pricing. The customer billing role's existing `pricing:GetProducts` is not used, because ADR-023 §2 says the customer's role needs no pricing permission. FQ9 asks whether to keep that (recommended) or use the customer's billing role.
+
+### X4. ADR-023 S5 and S6 prerequisites built here, minimally — PROPOSED — correction
+
+S5b needs pieces that ADR-023 places in S5 and S6, and those stages are not built yet. S5b builds them in their smallest form:
+
+- the move-catalogue schema, loader and `wa_ids.yaml` (ADR-023 §6, §10.2), **without** the M1–M12 entries, which stay in ADR-023 S5;
+- the planner (§10.3), with ADR-023's conflict order as a fixed list that stays empty until S5;
+- `map_report` (ADR-023 §8, §10.5) with the A4 columns;
+- the report page with ADR-023 §10.6 sections 1 (summary), 4a–4c, 5 (couldn't see) and 6 (appendix), with a print layout.
+
+The current and optimised **diagrams** in the report (ADR-023 §10.6 items 2 and 3) stay in S6. With them goes §10's "A recommended re-platform move is drawn in the optimised diagram as a graph transform". Until S6, the report links to the S4 diagram page instead.
+
+### X5. Pilot review gate — PROPOSED — pending founder approval (FQ1)
+
+Judge (a) needs at least 20 judged applications, so with 3 to 5 pilot clients it will read "not yet passed". To make up for that, every re-platform recommendation is shown to customers only after a staff approval. The approval is tied to the recommendation's `decision_key` (X13). The flag `costmap_deploy_review` is on by default. A pending recommendation's numbers, plan, chart and wording are null in every customer route, its break-even and detail routes answer 404, and the customer evidence pack carries only its status, so the summary cannot mention its saving. The staff review screen (platform admin with MFA) shows the workspace and application names, workloads and numbers. Every staff read and decision is written to the tenant's audit log, as support access is, and pilot agreements must say that Cloudboosta staff see these (owner action O8). Tune moves M13–M23 are not gated. FQ1 offers (a) re-platform only, on until judges (a) and (a2) both pass (recommended), (b) also the Spot move M17, or (c) no gate. If the answer is (c), the flag defaults to off and nothing else changes.
+
+### X6. Implementation requests — PROPOSED — pending founder approval (FQ3)
+
+"Ask Cloudboosta to build this" adds a table `map_build_request`, a member and admin route, a staff list, and, when the setting is on, an email to staff through the existing mailer. The email's subject is "New build request". Its body holds only the request id and a staff link: no workspace, application or resource name and no amount (tests assert this). A request records interest and changes nothing in AWS. If a later report withdraws the recommendation or changes its `decision_key`, the request stays and is marked "changed", and the customer reads "This recommendation changed after you asked. Cloudboosta will contact you". FQ3 asks whether staff also get the email (recommended) or use only the staff page.
+
+### X7. Weekly price-check failure emails staff — PROPOSED — correction
+
+§3.6 says a failed weekly `catalogue.verify_prices` "opens an issue labelled `catalogue`". The worker holds no GitHub credentials, and giving it some would widen what a compromised worker could do. Instead, a failure emails staff and shows a red row on the staff acceptance page. The option is still marked couldn't price until fixed.
+
+### X8. Drift runs 20 minutes after the profile slot — PROPOSED — correction
+
+§7 gives the drift job the fixed time `53 4 * * *`. §10, written later for Q17, gives "20 minutes after that connection's profile slot", with profile slots spread across 04:00–08:00 UTC. The later decision wins: drift runs at each connection's profile slot plus 20 minutes. Otherwise drift would read data that the day's profile had not yet written.
+
+### X9. Commitment-covered cost on bill rows — PROPOSED — pending founder approval (O4)
+
+§4.6's utilisation check needs "the bill's Savings Plan effective cost on each line", which `cost_resource_daily` does not keep. Migration 0060 adds `commitment_effective_usd` beside A1's `list_cost_usd`: the sum of `EffectiveCost` over the FOCUS rows in the same group key that carry a `CommitmentDiscountId`. The grouping key does not change, so no row count changes. Both columns are forward-only (A1b). Pilot workspaces reload their December 2026 bills through the existing reload path (owner action O12), so the price check and the ±5% gate read "judged" rather than "not judged".
+
+### X10. Seeds in two streams — PROPOSED — pending founder approval (O4)
+
+§4.5 and §4.7 ask for common random numbers across all options of a workload, and also for a seed per (workload, option). Taken literally, the two cannot both hold. The plan resolves this with two streams. Shared draws, seeded by the workload alone, cover the traffic month, `b` and ε, and every option of the workload uses them. Option draws, seeded by `(workload, option)` with the §4.7 `SeedSequence`, cover only the unknowns specific to that option (Lambda memory, cache-hit share, LMI concurrency, effort, dual run). So the comparison between options is not noise, and each option stays reproducible on its own.
+
+### X11. The day rate on the existing workspace route — PROPOSED — pending founder approval (O4)
+
+§10 lists `PATCH /v1/tenants/{t}/settings` (`engineer_day_cost`). The workspace already has an admin-only, audited `PATCH /v1/tenants/{t}`, so the day rate goes there as `engineerDayCost` and `engineerDayCurrency`, stored on `tenant` (migration 0065), and clearing sends `null` for both. This avoids a second route that would update the same row. Q11 (no default rate) is unchanged.
+
+### X12. New global price tables — PROPOSED — pending founder approval (O4)
+
+§3.2 and ADR-023 §10.1 say prices are cached in "the existing `price_catalog`". Its rows are static items loaded by migration and carry no Price List version, so it cannot hold `version`, `publicationDate` and `effectiveDate` per rate. Migration 0062 adds two global reference tables, `aws_price_rate` and `aws_spot_price`. They hold only public AWS prices, have no `tenant_id`, and are allow-listed in the RLS lint with that reason. A failed refresh keeps the last good rows with their date, and a report never prices with rates older than 35 days. **Accepted risk (proposed).** The API and the worker share one database role, so "only the worker writes the price tables" is enforced by code and a scan, not by the database. Mitigations: the tables hold public data only, every report records the Price List version it used, and the weekly check compares against the live Price List. Revisit before general availability.
+
+### X13. Approvals keyed on the decision, not on `facts_hash` — PROPOSED — pending founder approval (O4, FQ11)
+
+`facts_hash` (A8) covers daily tier D profiles and weekly prices, so it changes with almost every report. An approval keyed on it would expire every day. Instead, an approval is keyed on a `decision_key`: a SHA-256 over the workload, option, variant, move, status, the application's six answers, and the options, vetoes and moves catalogue versions. The approval reopens (old row `superseded`, new row `pending`) when that key changes, when the P50 monthly saving moves by more than 25% or $50 from the approved figure (whichever is larger), or when P10 changes sign. Daily profile and weekly price refreshes alone do not reopen it. The customer evidence pack and summary carry no numbers of a pending item. Approving a recommendation re-runs the report job, which costs one more model call. `facts_hash` still identifies each report's exact inputs for reproducibility. The 25% and $50 thresholds are design parameters in FQ11.
+
+### X14. Medium-confidence cap until the round trip passes — PROPOSED — pending founder approval (O4, FQ11)
+
+§8 says only that a failing (a2) pair caps that translation's moves at low. Until T25 has a result, nothing in §8 limits them. The plan adds a cap: until judge (a2) passes for a translation, its moves (ASG → Lambda M25, ASG → Fargate M24) are capped at **medium** confidence, so they can be recommended in pilot weeks 1–2 but never as "high". A failed pair still caps them at low, which is never a recommendation. The round trip runs in the staging account from 4 to 11 Jan 2027, within a budget the founder approves (FQ5, our estimate US$45–70, approval by Wed 23 Dec 2026).
+
+### X15. Break-even on the P50 curves, with a time-box fallback — PROPOSED — pending founder approval (O4, FQ11)
+
+The plan confirms §4.5: break-even is each sign change of P50(C_P) − P50(C_A) on the grid, bisected. It adds one bound. When a report would pass half its 120-second time-box, break-even is worked out only for the three options with the largest P50 saving (`BREAKEVEN_TOP_N = 3`, design parameter). The others show their comparison without a break-even point, and the report says so. This keeps a large application's report from timing out with no result.
+
+### Founder questions raised by the plan
+
+| # | Question | Recommended | Needed by |
+|---|---|---|---|
+| FQ1 | Review gate for re-platform advice (X5) | (a) Re-platform only, on until (a) and (a2) pass | Tue 12 Jan 2027 |
+| FQ2 | Narrative model (X2) | (a) `claude-opus-5-5`, about $0.15–0.35 per report (our estimate; thinking tokens are billed as output); (b) is `claude-sonnet-5-5` at about half | Tue 12 Jan 2027 |
+| FQ3 | How staff hear about build requests (X6) | (a) Link-only email plus the staff list | Tue 12 Jan 2027 |
+| FQ4 | Pilot day 1 | (a) Week 1 on Mon 11 Jan 2027 as tabled above; (b) is week 1 on Mon 25 Jan 2027 | Tue 12 Jan 2027 |
+| FQ5 | T25 round-trip budget (X14) | Approve about US$45–70 (our estimate), run 4–11 Jan 2027 | Wed 23 Dec 2026 |
+| FQ6 | Per-connection limits (§2.3) | (a) 50 workloads; monthly read cap = planned count × 1.25, rounded up to the next 1,000 metrics | Wed 23 Dec 2026 |
+| FQ7 | Pilot accounts for T14, T16, T18–T21, T23 | Which clients volunteer; T23 needs an account that already has App Runner, else M31 stays "couldn't check" | Fri 8 Jan 2027 |
+| FQ8 | `costmap` worker memory | 1 GB for the pilot | Wed 23 Dec 2026 |
+| FQ9 | Where Price List calls come from (X3) | (a) Our identity, one IAM change | Wed 23 Dec 2026 |
+| FQ10 | Server-side refusal fallback for the wording (X2) | (a) Enable it and store the model that served | Tue 12 Jan 2027 |
+| FQ11 | Design parameters (X13, X14, X15) | (a) Accept 25% or $50, medium cap until T25 passes, top three for break-even | Tue 12 Jan 2027 |
+
+### Routes added by the plan (to fold into §10 on acceptance)
+
+Besides the §10 table, all behind the S5b flags (`costmap_deploy` and a per-workspace list; any other workspace gets 404 "Not available for this workspace."):
+
+- the CloudWatch opt-in (Q14): `GET /v1/tenants/{t}/connections/{c}/map/cloudwatch` (the charge from the connection's actual plan) and `POST …/map/cloudwatch/accept` (admins, audited);
+- `GET …/map/applications/{g}/moves`, `…/options/{workload}/{option}` (option detail: pillars, WA ids, steps, rollback, sources with dates, before you move), `…/report` and `POST …/report/run`;
+- `POST` and `GET …/map/applications/{g}/build-requests` (X6);
+- staff routes under `/v1/admin/costmap/`: the review queue and decisions (X5) and the build-request list (X6), all for platform admins with MFA and audited in the tenant's log.
+
+The final route list, as built, goes into §10 with Task 40.
 
 ## Sources
 
