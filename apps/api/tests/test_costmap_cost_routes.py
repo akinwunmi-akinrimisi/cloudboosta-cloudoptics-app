@@ -417,6 +417,25 @@ async def test_application_costs_lines_shares_rules_and_ebs_children(  # type: i
     assert "arn:" not in text_, text_[text_.find("arn:") - 300 : text_.find("arn:") + 80]
 
 
+async def test_a_zero_cost_usage_group_shows_no_line(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """#159 keeps free-tier rows (cost 0, list cost > 0) in map_cost for the price check;
+    the application screen still shows only spend, as before #159."""
+    w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
+    gid = member_group(owner_sql, w, WEB1)
+    owner_sql(
+        "UPDATE map_cost SET cost_usd = 0, list_cost_usd = 7.3 WHERE snapshot_id = %s "
+        "AND node_id = %s AND usage_type_group = 'data_transfer'",
+        w.snapshot,
+        WEB1,
+    )
+    got = await app_costs(client, w, gid)
+    [web] = [line for line in got["lines"] if line["nodeId"] == WEB1]
+    assert "data_transfer" not in web["byGroup"]
+    assert Decimal(web["nodeCostUsd"]) == sum(Decimal(v) for v in web["byGroup"].values())
+
+
 async def test_could_not_split_lines_when_split_off(client: AsyncClient, login, owner_sql) -> None:  # type: ignore[no-untyped-def]
     w = await workspace(client, login, owner_sql, "messy", messy_bill())
     ecs = next(n for n in account("messy").nodes if n.kind == "ecs_service").node_id

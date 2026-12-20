@@ -242,7 +242,13 @@ async def cost_after_reload_inline(tenant_id: uuid.UUID, connection_id: uuid.UUI
     reach ``defer_cost_after_new_bills`` through ``ingestion.jobs._after_new_bills``."""
     if not await _map_on(tenant_id, connection_id):
         return "none"
-    return await costs.compute_costs(tenant_id, connection_id)
+    try:
+        return await costs.compute_costs(tenant_id, connection_id)
+    except Exception as exc:  # the reload's analysis must still run; the sweep re-costs later
+        log.warning(
+            "costmap cost after reload of %s failed (%s)", connection_id, type(exc).__name__
+        )
+        return "failed"
 
 
 @blueprint.task(name="costmap.regroup", queue=QUEUE, retry=1)

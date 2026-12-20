@@ -280,10 +280,21 @@ def _scale(amounts: list[Decimal], total: Decimal) -> list[Decimal]:
     remainder (Hamilton) apportionment: each part is its exact share rounded down to the
     micro-dollar, and the micro-dollars left go one each to the parts with the largest
     fractional remainders, first by position on a tie (review M2). Every part is then within
-    1 µ$ of its exact share."""
+    1 µ$ of its exact share.
+
+    When the weights sum to 0 (a net-refund line, or +x and -x parts) the total is spread
+    evenly by the same rule rather than lost; with no part at all to hold a non-zero total,
+    it raises (#159 re-review)."""
+    if not amounts:
+        if total != 0:
+            raise ValueError("no part to hold a non-zero total")
+        return []
     current = sum(amounts, Decimal(0))
     if current == 0:
-        return [Decimal(0) for _ in amounts]
+        if total == 0:
+            return [Decimal(0) for _ in amounts]
+        amounts = [Decimal(1)] * len(amounts)
+        current = Decimal(len(amounts))
     exact = [a * total / current for a in amounts]
     scaled = [e.quantize(MICRO, rounding=ROUND_FLOOR) for e in exact]
     left = int((total - sum(scaled, Decimal(0))) / MICRO)

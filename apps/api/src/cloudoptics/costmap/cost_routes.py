@@ -137,7 +137,10 @@ LINES = text(
 LINE_COSTS = text(
     "SELECT node_id, usage_type_group, sum(cost_usd) AS cost, "
     "bool_or(source = 'aws_split') AS aws_split FROM map_cost WHERE snapshot_id = :s "
-    "AND bucket = 'node' AND node_id = ANY(:ids) GROUP BY node_id, usage_type_group"
+    "AND bucket = 'node' AND node_id = ANY(:ids) GROUP BY node_id, usage_type_group "
+    # Free-tier rows (cost 0, list cost > 0) are kept for the price check (#159); the screen
+    # shows spend only, as before.
+    "HAVING sum(cost_usd) <> 0"
 )
 CHILDREN = text(
     "SELECT e.dst AS parent, n.node_id, n.kind, n.name, n.native_id, "
