@@ -41,7 +41,6 @@ Resources:
 
   # Fargate pulls the image and sends logs over the internet (no NAT gateway or interface
   # endpoints: they would cost more than the tasks). HTTPS out only; nothing comes in from it.
-  # trivy:ignore:AVD-AWS-0104
   TaskSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -54,6 +53,7 @@ Resources:
           ToPort: 8080
           SourceSecurityGroupId: !Ref AlbSecurityGroup
       SecurityGroupEgress:
+        # trivy:ignore:AVD-AWS-0104
         - Description: HTTPS to Amazon ECR Public and CloudWatch Logs
           IpProtocol: tcp
           FromPort: 443
