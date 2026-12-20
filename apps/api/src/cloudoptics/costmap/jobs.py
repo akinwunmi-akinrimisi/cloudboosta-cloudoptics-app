@@ -187,12 +187,13 @@ async def start_cost(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
 async def defer_scaling(
     app: procrastinate.App, tenant_id: str, connection_id: str, snapshot_id: str
 ) -> None:
-    """Queue one scaling read per connection (queued twice: once), under the discovery's run
-    lock: one writer of a connection's map at a time."""
+    """Queue one scaling read per snapshot (queued twice: once; a newer snapshot is never
+    dropped while an older one waits), under the discovery's run lock: one writer of a
+    connection's map at a time."""
     await defer_once(
         app,
         SCALING_TASK,
-        f"costmap-scaling:{connection_id}",
+        f"costmap-scaling:{connection_id}:{snapshot_id}",
         run_lock=f"costmap:{connection_id}",
         tenant_id=tenant_id,
         connection_id=connection_id,

@@ -17,7 +17,16 @@ import pytest
 from costmap_stub import load, stubbed
 from fake_aws import client_error
 from httpx import AsyncClient
-from test_costmap_discovery import EU, MEMBER, US, MapFactory, MapSession, World, mapped
+from test_costmap_discovery import (
+    EU,
+    MEMBER,
+    US,
+    MapFactory,
+    MapSession,
+    World,
+    mapped,
+    registered,
+)
 from test_ingestion import connected
 
 from cloudoptics.connectors import service as connectors
@@ -888,3 +897,30 @@ async def test_scaling_update_offered_to_deploy_workspaces_with_the_map_on(  # t
     owner_sql("UPDATE cloud_connection SET map_access = 'off' WHERE id = %s", str(connection))
     body = await setup()
     assert (body["updateAvailable"], body["updateOptional"]) == (False, False)
+
+
+async def test_each_snapshot_gets_its_own_queued_read(app, owner_sql, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """Review N4 of #164: the scaling job is per snapshot. A queueing lock per connection would
+    drop a newer snapshot's read while an older one waits; the lock is per connection and
+    snapshot, and the run lock stays the connection's (one map writer at a time)."""
+    from cloudoptics.costmap import jobs
+    from cloudoptics.platform.jobs import get_job_app
+
+    monkeypatch.setattr(jobs, "SCALING_TASK", registered(jobs.SCALING_TASK).name)
+    tenant, connection = str(uuid.uuid4()), str(uuid.uuid4())
+    older, newer = str(uuid.uuid4()), str(uuid.uuid4())
+    try:
+        await jobs.defer_scaling(get_job_app(), tenant, connection, older)
+        await jobs.defer_scaling(get_job_app(), tenant, connection, older)  # queued once
+        await jobs.defer_scaling(get_job_app(), tenant, connection, newer)
+        rows = owner_sql(
+            "SELECT args->>'snapshot_id', queueing_lock, lock FROM procrastinate_jobs "
+            "WHERE args->>'tenant_id' = %s ORDER BY id",
+            tenant,
+        )
+        assert rows == [
+            (older, f"costmap-scaling:{connection}:{older}", f"costmap:{connection}"),
+            (newer, f"costmap-scaling:{connection}:{newer}", f"costmap:{connection}"),
+        ]
+    finally:
+        owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'tenant_id' = %s", tenant)
