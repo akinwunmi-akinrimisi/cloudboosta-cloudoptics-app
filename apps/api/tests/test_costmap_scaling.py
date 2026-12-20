@@ -350,6 +350,179 @@ async def test_same_names_in_two_regions_stay_apart(world: World) -> None:
         assert [i["ScalingAdjustment"] for i in policies] == [mins[region]]
 
 
+CUSTOM_METRIC = {
+    "MetricName": "MARKER-metric-name",
+    "Namespace": "MARKER-namespace",
+    "Dimensions": [{"Name": "MARKER-dim", "Value": "MARKER-dim-value"}],
+    "Statistic": "Average",
+    "Unit": "Percent",
+    "Metrics": [
+        {"Id": "m1", "Label": "MARKER-label", "Expression": "MARKER-expression", "ReturnData": True}
+    ],
+}
+PREDICTIVE = {
+    "MetricSpecifications": [
+        {
+            "TargetValue": 40.0,
+            "PredefinedMetricPairSpecification": {
+                "PredefinedMetricType": "ALBRequestCount",
+                "ResourceLabel": "app/MARKER-alb/778d41231b141a0f/targetgroup/MARKER-tg/943f017f",
+            },
+            "CustomizedLoadMetricSpecification": {
+                "MetricDataQueries": [
+                    {"Id": "load", "Expression": "MARKER-load-expr", "Label": "MARKER-load"}
+                ]
+            },
+        }
+    ],
+    "Mode": "ForecastAndScale",
+    "SchedulingBufferTime": 600,
+    "MaxCapacityBreachBehavior": "IncreaseMaxCapacity",
+    "MaxCapacityBuffer": 10,
+}
+KEPT_PREDICTIVE = {
+    "MetricSpecifications": [
+        {
+            "TargetValue": 40.0,
+            "PredefinedMetricPairSpecification": {"PredefinedMetricType": "ALBRequestCount"},
+        }
+    ],
+    "Mode": "ForecastAndScale",
+    "SchedulingBufferTime": 600,
+    "MaxCapacityBreachBehavior": "IncreaseMaxCapacity",
+    "MaxCapacityBuffer": 10,
+}
+STEPS = [
+    {"MetricIntervalLowerBound": 0.0, "MetricIntervalUpperBound": 10.0, "ScalingAdjustment": 1}
+]
+
+
+async def test_policy_configurations_keep_numbers_and_enums_only(world: World) -> None:
+    """Customized metrics (names, dimension values, labels, math expressions) and ResourceLabel
+    (load balancer and target group names) are customer text: never stored (review I1)."""
+    tracking = {
+        "TargetValue": 50.0,
+        "DisableScaleIn": True,
+        "PredefinedMetricSpecification": {
+            "PredefinedMetricType": "ALBRequestCountPerTarget",
+            "ResourceLabel": "app/MARKER-alb/778d41231b141a0f/targetgroup/MARKER-tg/943f017f",
+        },
+    }
+    world.answers[("autoscaling", "DescribePolicies")] = {
+        "ScalingPolicies": [
+            {
+                "AutoScalingGroupName": "web-asg",
+                "PolicyType": "TargetTrackingScaling",
+                "TargetTrackingConfiguration": tracking,
+            },
+            {
+                "AutoScalingGroupName": "web-asg",
+                "PolicyType": "TargetTrackingScaling",
+                "TargetTrackingConfiguration": {
+                    "TargetValue": 7.0,
+                    "CustomizedMetricSpecification": CUSTOM_METRIC,
+                },
+            },
+            {
+                "AutoScalingGroupName": "web-asg",
+                "PolicyType": "PredictiveScaling",
+                "PredictiveScalingConfiguration": PREDICTIVE,
+            },
+            {
+                "AutoScalingGroupName": "web-asg",
+                "PolicyType": "StepScaling",
+                "StepAdjustments": STEPS,
+                "MetricAggregationType": "Average",
+            },
+        ]
+    }
+    world.answers[("application-autoscaling", "DescribeScalingPolicies")] = lambda r, p: (
+        {
+            "ScalingPolicies": [
+                {
+                    "ResourceId": "service/default/sample-webapp",
+                    "PolicyName": "a",
+                    "ScalableDimension": "ecs:service:DesiredCount",
+                    "PolicyType": "TargetTrackingScaling",
+                    "TargetTrackingScalingPolicyConfiguration": {
+                        "TargetValue": 75.0,
+                        "ScaleOutCooldown": 60,
+                        "ScaleInCooldown": 300,
+                        "CustomizedMetricSpecification": CUSTOM_METRIC,
+                    },
+                },
+                {
+                    "ResourceId": "service/default/sample-webapp",
+                    "PolicyName": "b",
+                    "ScalableDimension": "ecs:service:DesiredCount",
+                    "PolicyType": "StepScaling",
+                    "StepScalingPolicyConfiguration": {
+                        "AdjustmentType": "ChangeInCapacity",
+                        "Cooldown": 60,
+                        "MetricAggregationType": "Maximum",
+                        "MinAdjustmentMagnitude": 2,
+                        "StepAdjustments": STEPS,
+                    },
+                },
+                {
+                    "ResourceId": "service/default/sample-webapp",
+                    "PolicyName": "c",
+                    "ScalableDimension": "ecs:service:DesiredCount",
+                    "PolicyType": "PredictiveScaling",
+                    "PredictiveScalingPolicyConfiguration": PREDICTIVE,
+                },
+            ]
+        }
+        if p["ServiceNamespace"] == "ecs"
+        else {}
+    )
+    rows = await read(world, [ASG, ECS])
+    asg = rows[(ASG.node_id, "asg_policies")].config["items"]
+    assert asg == [
+        {
+            "PolicyType": "TargetTrackingScaling",
+            "TargetTrackingConfiguration": {
+                "TargetValue": 50.0,
+                "DisableScaleIn": True,
+                "PredefinedMetricSpecification": {
+                    "PredefinedMetricType": "ALBRequestCountPerTarget"
+                },
+            },
+        },
+        {
+            "PolicyType": "TargetTrackingScaling",
+            "TargetTrackingConfiguration": {
+                "TargetValue": 7.0,
+                "CustomizedMetricSpecification": {"Statistic": "Average", "Unit": "Percent"},
+            },
+        },
+        {"PolicyType": "PredictiveScaling", "PredictiveScalingConfiguration": KEPT_PREDICTIVE},
+        {"PolicyType": "StepScaling", "StepAdjustments": STEPS, "MetricAggregationType": "Average"},
+    ]
+    aas = rows[(ECS.node_id, "aas_policies")].config["items"]
+    assert [{k: v for k, v in i.items() if k.endswith("Configuration")} for i in aas] == [
+        {
+            "TargetTrackingScalingPolicyConfiguration": {
+                "TargetValue": 75.0,
+                "ScaleOutCooldown": 60,
+                "ScaleInCooldown": 300,
+                "CustomizedMetricSpecification": {"Statistic": "Average", "Unit": "Percent"},
+            }
+        },
+        {
+            "StepScalingPolicyConfiguration": {
+                "AdjustmentType": "ChangeInCapacity",
+                "Cooldown": 60,
+                "MetricAggregationType": "Maximum",
+                "MinAdjustmentMagnitude": 2,
+                "StepAdjustments": STEPS,
+            }
+        },
+        {"PredictiveScalingPolicyConfiguration": KEPT_PREDICTIVE},
+    ]
+    assert "MARKER" not in json.dumps([r.config for r in rows.values()])
+
+
 EXCLUDED: dict[str, tuple[str, ...]] = {
     "asg": (
         "AutoScalingGroupName",

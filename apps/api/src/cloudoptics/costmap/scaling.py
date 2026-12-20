@@ -4,7 +4,8 @@ Cost map stage S5b.1. For a built snapshot, the map role (template 2.3.0,
 ``Sid: ScalingConfiguration``) reads how each Auto Scaling group, ECS service, DynamoDB table,
 Aurora cluster and Lambda function on the map scales. Only the fields in ``ALLOWED_FIELDS`` are
 kept (data minimisation: GDPR art. 5(1)(c), "limited to what is necessary"); names, ARNs, tags,
-alarms and free text other than a cut activity description never reach the database.
+alarms, customized metric definitions and free text other than a cut activity description
+never reach the database.
 
 A failed read is recorded, never raised, per node and read (``ScalingCoverage``): ``denied``
 when the account's map role predates 2.3.0 (a StackSet member not yet updated), ``not_called``
@@ -115,9 +116,55 @@ NAMESPACE: dict[str, str] = {
 }
 SCALING_KINDS: frozenset[str] = frozenset({"asg", *NAMESPACE})
 
+# Policy configurations, leaf by leaf: numbers and enums only (API reference pages for EC2 Auto
+# Scaling TargetTrackingConfiguration and PredictiveScalingConfiguration, and Application Auto
+# Scaling TargetTracking/StepScaling/PredictiveScalingPolicyConfiguration, read 20 Dec 2026).
+# Not kept: CustomizedMetricSpecification names, namespaces, dimension values, metric-math
+# labels and expressions, and ResourceLabel, which "appending the final portion of the load
+# balancer ARN and the final portion of the target group ARN" makes customer-named text.
+_STEPS = (
+    "StepAdjustments[].MetricIntervalLowerBound",
+    "StepAdjustments[].MetricIntervalUpperBound",
+    "StepAdjustments[].ScalingAdjustment",
+)
+
+
+def _tracking(prefix: str, cooldowns: bool) -> set[str]:
+    out = {
+        f"{prefix}.TargetValue",
+        f"{prefix}.DisableScaleIn",
+        f"{prefix}.PredefinedMetricSpecification.PredefinedMetricType",
+        f"{prefix}.CustomizedMetricSpecification.Statistic",
+        f"{prefix}.CustomizedMetricSpecification.Unit",
+    }
+    if cooldowns:
+        out |= {f"{prefix}.ScaleInCooldown", f"{prefix}.ScaleOutCooldown"}
+    return out
+
+
+def _predictive(prefix: str) -> set[str]:
+    spec = f"{prefix}.MetricSpecifications[]"
+    return {
+        f"{spec}.TargetValue",
+        *(
+            f"{spec}.{kind}.PredefinedMetricType"
+            for kind in (
+                "PredefinedMetricPairSpecification",
+                "PredefinedScalingMetricSpecification",
+                "PredefinedLoadMetricSpecification",
+            )
+        ),
+        f"{prefix}.Mode",
+        f"{prefix}.SchedulingBufferTime",
+        f"{prefix}.MaxCapacityBreachBehavior",
+        f"{prefix}.MaxCapacityBuffer",
+    }
+
+
 # Per source, the response fields kept: dotted paths, ``[]`` marking a list of objects. A path
-# that ends on an object keeps that object whole (scaling policy configurations, which hold
-# metric settings and no free text or secrets per their API reference pages).
+# that ends on an object keeps it whole only where its API reference page documents numbers,
+# booleans and enums alone (InstancesDistribution, InstanceRequirements, InstanceReusePolicy,
+# SuspendedState); nothing that holds customer text is kept whole.
 ALLOWED_FIELDS: Mapping[str, frozenset[str]] = {
     "asg": frozenset(
         {
@@ -155,12 +202,12 @@ ALLOWED_FIELDS: Mapping[str, frozenset[str]] = {
             "MinAdjustmentMagnitude",
             "ScalingAdjustment",
             "Cooldown",
-            "StepAdjustments",
+            *_STEPS,
             "MetricAggregationType",
             "EstimatedInstanceWarmup",
             "Enabled",
-            "TargetTrackingConfiguration",
-            "PredictiveScalingConfiguration",
+            *_tracking("TargetTrackingConfiguration", cooldowns=False),
+            *_predictive("PredictiveScalingConfiguration"),
         }
     ),
     "asg_scheduled": frozenset(
@@ -194,9 +241,13 @@ ALLOWED_FIELDS: Mapping[str, frozenset[str]] = {
         {
             "PolicyType",
             "ScalableDimension",
-            "TargetTrackingScalingPolicyConfiguration",
-            "StepScalingPolicyConfiguration",
-            "PredictiveScalingPolicyConfiguration",
+            *_tracking("TargetTrackingScalingPolicyConfiguration", cooldowns=True),
+            "StepScalingPolicyConfiguration.AdjustmentType",
+            "StepScalingPolicyConfiguration.Cooldown",
+            "StepScalingPolicyConfiguration.MetricAggregationType",
+            "StepScalingPolicyConfiguration.MinAdjustmentMagnitude",
+            *(f"StepScalingPolicyConfiguration.{step}" for step in _STEPS),
+            *_predictive("PredictiveScalingPolicyConfiguration"),
         }
     ),
     "aas_scheduled": frozenset(
@@ -206,7 +257,8 @@ ALLOWED_FIELDS: Mapping[str, frozenset[str]] = {
             "StartTime",
             "EndTime",
             "ScalableDimension",
-            "ScalableTargetAction",
+            "ScalableTargetAction.MinCapacity",
+            "ScalableTargetAction.MaxCapacity",
         }
     ),
     "aas_forecast": frozenset(
@@ -214,11 +266,18 @@ ALLOWED_FIELDS: Mapping[str, frozenset[str]] = {
             "ScalableDimension",
             "LoadForecast[].Timestamps",
             "LoadForecast[].Values",
-            "CapacityForecast",
+            "CapacityForecast.Timestamps",
+            "CapacityForecast.Values",
             "UpdateTime",
         }
     ),
-    "lambda_scaling": frozenset({"AppliedFunctionScalingConfig", "RequestedFunctionScalingConfig"}),
+    "lambda_scaling": frozenset(
+        {
+            f"{config}.{bound}"
+            for config in ("AppliedFunctionScalingConfig", "RequestedFunctionScalingConfig")
+            for bound in ("MinExecutionEnvironments", "MaxExecutionEnvironments")
+        }
+    ),
 }
 DESCRIPTION_CHARS = 200  # asg_activities: the description is cut, never stored whole
 NAME_CHUNK = 50  # Auto Scaling group names per DescribeAutoScalingGroups call
