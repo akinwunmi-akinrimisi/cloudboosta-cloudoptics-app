@@ -70,7 +70,7 @@ class BillLine:
     # SQL by group: the join needs no finer grain); else derived from ``usage_type``.
     usage_group: str | None = None
     # ADR-024 A1 and X9: None unless every bill row summed has it (a day loaded before
-    # migration 0060, a line without list cost): "couldn't check", never zero.
+    # migration 0062, a line without list cost): "couldn't check", never zero.
     list_usd: Decimal | None = None
     sp_usd: Decimal | None = None  # effective cost a Savings Plan covered
     ri_usd: Decimal | None = None  # effective cost an RI covered

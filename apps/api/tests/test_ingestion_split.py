@@ -169,7 +169,7 @@ def test_export_without_split_columns_is_unchanged() -> None:
     for column in ("x_SplitParentResourceId", "x_SplitCost", "x_SplitUnusedCost"):
         assert focus[column].null_count == focus.num_rows
     agg = aggregate(table)
-    # Migration 0060 added list and commitment cost to the resource rows (ADR-024 A1, X9): the
+    # Migration 0062 added list and commitment cost to the resource rows (ADR-024 A1, X9): the
     # digest covers the fields that existed at 882939b, in their repr of then.
     then = [ResourceDailyCost(*astuple(r)[:9]) for r in agg.resource_rows()]
     digest = hashlib.sha256(repr((agg.finish(), then)).encode()).hexdigest()

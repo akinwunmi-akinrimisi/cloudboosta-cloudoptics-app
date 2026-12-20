@@ -19,7 +19,7 @@ complete days of bills) it:
 
 Node and ``costed_not_discovered`` rows also carry the bill lines' list cost and the cost a
 Savings Plan and an RI covered (ADR-024 A1, X9). Each is null unless every bill row summed has
-it: a day loaded before migration 0060 makes the period's figure "couldn't check" (review I2).
+it: a day loaded before migration 0062 makes the period's figure "couldn't check" (review I2).
 The other parts are not bill lines and carry none of them.
 
 USD is stored, as ``Decimal`` from the database on (S26). Reads the database only: no AWS call

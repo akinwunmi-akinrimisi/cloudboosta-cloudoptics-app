@@ -260,7 +260,7 @@ class _Figures:
     # customer turned split data on, reloads even though its totals are the same.
     split_rows: int = 0
     split_cost: Decimal = Decimal(0)
-    # ADR-024 A1/X9 (migration 0060): a period loaded before has null list, SP and RI
+    # ADR-024 A1/X9 (migration 0062): a period loaded before has null list, SP and RI
     # cost on its resource rows, so it reloads even though its totals are the same (O12).
     resource_list: Decimal | None = None
     resource_sp: Decimal | None = None

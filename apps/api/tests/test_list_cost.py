@@ -136,7 +136,7 @@ def test_mixed_lines_in_one_resource_day_have_no_list_cost() -> None:
 
 def test_join_list_cost_null_when_any_line_lacks_it() -> None:
     """Review I2: two bill lines on one node row, one without list or commitment cost (a day
-    loaded before 0060): the row's list and commitment cost are null, never the partial sum."""
+    loaded before 0062): the row's list and commitment cost are null, never the partial sum."""
     messy = costmap_accounts.load("messy")
     paid = _free_tier_line(cost_usd=Decimal(2), list_usd=Decimal(3), sp_usd=Decimal(1))
     old = _free_tier_line(cost_usd=Decimal(2), list_usd=None, sp_usd=None)
@@ -151,7 +151,7 @@ async def test_map_cost_list_null_when_a_day_lacks_it(
     client: AsyncClient, login, owner_sql
 ) -> None:  # type: ignore[no-untyped-def]
     """Review I2: over the cost period, one day of a resource has no list cost (loaded before
-    0060): the map row's list and commitment cost are null."""
+    0062): the map row's list and commitment cost are null."""
     tenant, connection, snap = await costed(
         client, login, owner_sql, "three_tier", bill(three_tier_resources())
     )
@@ -300,7 +300,7 @@ def test_container_split_moves_list_and_commitment_with_the_cost() -> None:
 async def test_reload_of_pre_change_month_is_reloaded(
     client: AsyncClient, login, owner_sql, bucket, aws
 ) -> None:  # type: ignore[no-untyped-def]
-    """A month loaded before 0060 has null list and commitment cost on every resource row: a
+    """A month loaded before 0062 has null list and commitment cost on every resource row: a
     reload stores it again (``reloaded``, not ``unchanged``), so owner action O12 fills it."""
     aws.clients["ce"] = FakeCostExplorer({})
     tenant, conn, headers = await connected(client, login, owner_sql)
@@ -327,7 +327,7 @@ async def test_reload_of_pre_change_month_is_reloaded(
 
 
 # The fixture bills' resource and daily rows, projected on the fields that existed before
-# 0060, on main at bf8c8d0 (before this change): no row and no effective cost may move.
+# 0062, on main at bf8c8d0 (before this change): no row and no effective cost may move.
 BEFORE_DIGEST = "66198a33c3a834b4f1e28a0add5bf781321cf4837b7733456d9be212935a6dd9"
 
 

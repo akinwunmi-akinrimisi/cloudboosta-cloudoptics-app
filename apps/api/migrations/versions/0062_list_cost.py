@@ -26,14 +26,14 @@ serving: the App Platform ``migrate`` PRE_DEPLOY job does not retry (docs/11g §
 deploy"). Re-run the migration: run the **Deploy staging** workflow again (or
 ``alembic -c apps/api/alembic.ini upgrade head`` as ``doadmin``), ideally between ingests.
 
-Revision ID: 0060
-Revises: 0059
+Revision ID: 0062
+Revises: 0061
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
-revision = "0060"
-down_revision = "0059"
+revision = "0062"
+down_revision = "0061"
 branch_labels = None
 depends_on = None
 
