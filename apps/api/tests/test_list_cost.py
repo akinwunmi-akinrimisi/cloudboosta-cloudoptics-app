@@ -37,7 +37,7 @@ from test_reconcile import FakeCostExplorer, aws  # noqa: F401 - fixture
 from test_reload import allow_again, reload_bills
 
 from cloudoptics.costmap import costs
-from cloudoptics.costmap.costjoin import BillLine, join
+from cloudoptics.costmap.costjoin import BillLine, _scale, join
 from cloudoptics.ingestion.aggregate import DailyAggregator
 from cur_fixture import generate, write_export
 
@@ -454,3 +454,25 @@ def test_ri_covered_cur_line_is_ri_cost() -> None:
         == (Decimal("1.250000"), Decimal("1.250000"), Decimal(0), Decimal("2.000000"))
         for r in rows
     )
+
+
+def test_scale_is_largest_remainder_apportionment() -> None:
+    """Review M2: Hamilton apportionment. Each part is its exact share rounded down to the
+    micro-dollar, and the micro-dollars left go one each to the largest fractional remainders
+    (first by position on a tie): every part is within 1 µ$ of its exact share, none goes
+    negative, and the parts add up to the total exactly."""
+    micro = Decimal("0.000001")
+    # Ten equal parts of 15 µ$: 1.5 µ$ each. Rounding each half-even to 2 µ$ and putting the
+    # -5 µ$ remainder on one part made it -3 µ$.
+    parts = _scale([Decimal(1)] * 10, Decimal("0.000015"))
+    assert sum(parts, Decimal(0)) == Decimal("0.000015")
+    assert parts == [2 * micro] * 5 + [micro] * 5
+    # Three equal parts of 2 µ$: the first two by position.
+    assert _scale([Decimal(1)] * 3, 2 * micro) == [micro, micro, Decimal(0)]
+    # Largest fractional remainder first: 7/12, 3/12, 2/12 of 10 µ$ = 5.83, 2.5, 1.67.
+    assert _scale([Decimal(7), Decimal(3), Decimal(2)], 10 * micro) == [
+        6 * micro,
+        2 * micro,
+        2 * micro,
+    ]
+    assert _scale([Decimal(0), Decimal(0)], Decimal(5)) == [Decimal(0), Decimal(0)]

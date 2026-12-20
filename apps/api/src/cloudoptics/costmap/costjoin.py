@@ -35,7 +35,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
-from decimal import ROUND_HALF_EVEN, Decimal
+from decimal import ROUND_FLOOR, Decimal
 from typing import Any, Literal
 
 from cloudoptics.costmap.model import (
@@ -276,16 +276,20 @@ def _match(
 
 
 def _scale(amounts: list[Decimal], total: Decimal) -> list[Decimal]:
-    """Scale ``amounts`` (all >= 0) to sum to ``total`` exactly, at 6 decimal places; the
-    rounding remainder goes to the largest amount (first by position on a tie)."""
+    """Scale ``amounts`` (all >= 0) to sum to ``total`` (6 decimal places) exactly, by largest
+    remainder (Hamilton) apportionment: each part is its exact share rounded down to the
+    micro-dollar, and the micro-dollars left go one each to the parts with the largest
+    fractional remainders, first by position on a tie (review M2). Every part is then within
+    1 µ$ of its exact share."""
     current = sum(amounts, Decimal(0))
     if current == 0:
         return [Decimal(0) for _ in amounts]
-    scaled = [(a * total / current).quantize(MICRO, rounding=ROUND_HALF_EVEN) for a in amounts]
-    remainder = total - sum(scaled, Decimal(0))
-    if remainder:
-        largest = max(range(len(amounts)), key=lambda i: (amounts[i], -i))
-        scaled[largest] += remainder
+    exact = [a * total / current for a in amounts]
+    scaled = [e.quantize(MICRO, rounding=ROUND_FLOOR) for e in exact]
+    left = int((total - sum(scaled, Decimal(0))) / MICRO)
+    order = sorted(range(len(amounts)), key=lambda i: (-(exact[i] - scaled[i]), i))
+    for i in order[:left]:
+        scaled[i] += MICRO
     return scaled
 
 
