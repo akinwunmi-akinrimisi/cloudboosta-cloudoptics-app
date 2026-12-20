@@ -1,4 +1,4 @@
-"""Scaling settings read with the map role into ``map_scaling_config`` (ADR-024 sections 1 and 9).
+r"""Scaling settings read with the map role into ``map_scaling_config`` (ADR-024 sections 1 and 9).
 
 Cost map stage S5b.1. For a built snapshot, the map role (template 2.3.0,
 ``Sid: ScalingConfiguration``) reads how each Auto Scaling group, ECS service, DynamoDB table,
@@ -26,12 +26,17 @@ Response fields, from each API reference page (read 20 Dec 2026; DC26 to DC28):
 - DC27, Lambda ``GetFunctionScalingConfig``: "Retrieves the scaling configuration for a Lambda
   Managed Instances function." Returns FunctionArn, AppliedFunctionScalingConfig and
   RequestedFunctionScalingConfig, each {MinExecutionEnvironments, MaxExecutionEnvironments}.
-  Changed from the ADR: ``Qualifier`` is required ("Specify a version or alias ... Required:
-  Yes"), and the map role may not list versions or aliases (``ListVersionsByFunction`` is denied:
-  it returns each version's environment variables). So a function is read only when the caller
-  passes its qualifier (``lambda_qualifiers``); until a later stage supplies Lambda Managed
-  Instances functions with a qualifier, there is no ``lambda_scaling`` row and those settings
-  are "couldn't check".
+  ``Qualifier`` is required, pattern ``(\$LATEST\.PUBLISHED|[0-9]+)``: a version number or
+  ``$LATEST.PUBLISHED``, not an alias (the page's text says "version or alias"; the pattern
+  rules). Its errors are InvalidParameterValueException, ResourceNotFoundException,
+  ServiceException and TooManyRequestsException; none is documented for a function that is
+  not a Managed Instances one, so an error cannot be read as "not applicable". The map role
+  cannot tell which functions are Managed Instances ones (GetFunctionConfiguration and
+  ListFunctions are denied: they return environment variables). Decision (review I4, 20 Dec
+  2026): no call is made on a guess. Every Lambda node gets a ``lambda_scaling`` row:
+  ``not_called`` with reason ``lmi_unknown`` unless the caller passes a qualifier
+  (``lambda_qualifiers``, from a later stage), ``qualifier_invalid`` when that qualifier does
+  not match the pattern. Moves that need these settings say "couldn't check".
 - DC28, EC2 Auto Scaling ``DescribeScalingActivities`` (Activity): ActivityId,
   AutoScalingGroupName, Cause ("The reason the activity began."), StartTime, StatusCode,
   AutoScalingGroupARN, AutoScalingGroupState, Description ("A friendly, more verbose
@@ -47,6 +52,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -64,6 +70,7 @@ from cloudoptics.costmap.model import (
     Collected,
     MapNodeRecord,
     ScalingCoverage,
+    ScalingReason,
     ScalingRow,
     paged,
     single,
@@ -286,6 +293,8 @@ DESCRIPTION_CHARS = 200  # asg_activities: the description is cut, never stored 
 NAME_CHUNK = 50  # Auto Scaling group names per DescribeAutoScalingGroups call
 ACTIVITIES = 100  # one page of the newest activities per group (S7: bounded work)
 FORECAST_HOURS = 48
+# GetFunctionScalingConfig's Qualifier pattern (API reference, read 20 Dec 2026).
+QUALIFIER = re.compile(r"\$LATEST\.PUBLISHED|[0-9]+")
 
 ACTION: dict[str, str] = {
     "asg": "autoscaling:DescribeAutoScalingGroups",
@@ -428,7 +437,7 @@ def _node_key(node: MapNodeRecord) -> str | None:
     return _aas_key(namespace, resource)
 
 
-def _sources(node: MapNodeRecord, qualifiers: Mapping[str, str]) -> list[str]:
+def _sources(node: MapNodeRecord) -> list[str]:
     if node.kind == "asg":
         return list(ASG_SOURCES)
     if node.kind not in NAMESPACE:
@@ -436,18 +445,16 @@ def _sources(node: MapNodeRecord, qualifiers: Mapping[str, str]) -> list[str]:
     out = list(AAS_SOURCES)
     if node.kind == "ecs_service":
         out.append("aas_forecast")
-    if node.kind == "lambda" and node.node_id in qualifiers:
+    if node.kind == "lambda":
         out.append("lambda_scaling")
     return out
 
 
-def _all(
-    nodes: Iterable[MapNodeRecord], qualifiers: Mapping[str, str], verdict: ScalingCoverage
-) -> list[ScalingRow]:
+def _all(nodes: Iterable[MapNodeRecord], verdict: ScalingCoverage) -> list[ScalingRow]:
     return [
         ScalingRow(n.node_id, source, {}, verdict)
         for n in sorted(nodes, key=lambda n: n.node_id)
-        for source in _sources(n, qualifiers)
+        for source in _sources(n)
     ]
 
 
@@ -456,6 +463,7 @@ class _Reads:
         self.responses: dict[str, list[tuple[str, Mapping[str, Any]]]] = defaultdict(list)
         self.targets: dict[str, dict[str, str]] = defaultdict(dict)
         self.coverage: dict[str, dict[str, ScalingCoverage]] = defaultdict(dict)
+        self.skipped: list[ScalingRow] = []  # reads not made, with the reason
 
     def target(self, source: str, key: str, node_id: str) -> None:
         self.targets[source][key] = node_id
@@ -478,7 +486,7 @@ class _Reads:
                 self.coverage[source][key] = verdict
 
     def rows(self) -> list[ScalingRow]:
-        return to_rows(self.responses, self.targets, self.coverage)
+        return to_rows(self.responses, self.targets, self.coverage) + self.skipped
 
 
 def _chunks(items: Sequence[str], size: int) -> list[Sequence[str]]:
@@ -594,7 +602,11 @@ def _lambda(
 ) -> None:
     for node in functions:
         qualifier = qualifiers.get(node.node_id)
-        if not qualifier:
+        if not qualifier or not QUALIFIER.fullmatch(qualifier):
+            reason: ScalingReason = "qualifier_invalid" if qualifier else "lmi_unknown"
+            reads.skipped.append(
+                ScalingRow(node.node_id, "lambda_scaling", {}, "not_called", reason)
+            )
             continue
         reads.target("lambda_scaling", node.node_id, node.node_id)
         c = Collected()
@@ -628,14 +640,16 @@ def _read(
         here = [n for n in nodes if n.region == region]
         groups = [n for n in here if n.kind == "asg"]
         targets = [n for n in here if n.kind in NAMESPACE]
-        functions = [n for n in here if n.kind == "lambda" and n.node_id in qualifiers]
+        functions = [n for n in here if n.kind == "lambda"]
         if groups:
             _auto_scaling(session.client("autoscaling", region), groups, reads)
         if targets:
             client = session.client("application-autoscaling", region)
             _application_auto_scaling(client, targets, reads, now)
         if functions:
-            _lambda(session.client("lambda", region), functions, qualifiers, reads)
+            callable_ = any(QUALIFIER.fullmatch(qualifiers.get(n.node_id, "")) for n in functions)
+            client = session.client("lambda", region) if callable_ else None
+            _lambda(client, functions, qualifiers, reads)
         rows += reads.rows()
     return rows
 
@@ -657,21 +671,22 @@ async def read_scaling(
 
     ``template_version``: what the connection's stack callback reported (None for the older
     stacks); below 2.3.0 every row is ``template_too_old`` and nothing is called.
-    ``lambda_qualifiers``: node id -> version or alias of the Lambda Managed Instances functions
-    to read (``GetFunctionScalingConfig`` requires one). Nodes outside ``regions`` are
+    ``lambda_qualifiers``: node id -> version number or ``$LATEST.PUBLISHED`` of the Lambda
+    Managed Instances functions to read (``GetFunctionScalingConfig`` requires one; any other
+    function's row is ``not_called`` with a reason). Nodes outside ``regions`` are
     ``not_called``.
     """
     qualifiers = dict(lambda_qualifiers or {})
     relevant = [n for n in nodes if n.kind in SCALING_KINDS]
     if _too_old(template_version):
-        return _all(relevant, qualifiers, "template_too_old")
+        return _all(relevant, "template_too_old")
     inside = [n for n in relevant if n.region in regions]
     outside = [n for n in relevant if n.region not in regions]
     used = sorted({str(n.region) for n in inside})
     rows = await run_in_threadpool(
         _read, session, used, inside, qualifiers, now or datetime.now(UTC)
     )
-    return rows + _all(outside, qualifiers, "not_called")
+    return rows + _all(outside, "not_called")
 
 
 async def read_connection(
@@ -693,7 +708,7 @@ async def read_connection(
         if node.kind in SCALING_KINDS:
             by_account[node.account_id].append(node)
     if _too_old(template_version):
-        return _all([n for ns in by_account.values() for n in ns], qualifiers, "template_too_old")
+        return _all([n for ns in by_account.values() for n in ns], "template_too_old")
     factory = get_session_factory()
     rows: list[ScalingRow] = []
     for account_id in sorted(by_account):
@@ -712,7 +727,7 @@ async def read_connection(
                 else type(exc).__name__
             )
             log.warning("costmap scaling account %s: assume failed (%s)", account_id, code)
-            rows += _all(mine, qualifiers, "not_called")
+            rows += _all(mine, "not_called")
             continue
         regions = sorted({str(n.region) for n in mine if n.region})
         rows += await read_scaling(
@@ -735,7 +750,8 @@ SCALING_NODES = text(
 DELETE_ROWS = text("DELETE FROM map_scaling_config WHERE snapshot_id = :s")
 INSERT_ROW = text(
     "INSERT INTO map_scaling_config (tenant_id, snapshot_id, node_id, source, config, coverage, "
-    "fetched_at) VALUES (:t, :s, :node_id, :source, CAST(:config AS jsonb), :coverage, :at)"
+    "reason, fetched_at) VALUES (:t, :s, :node_id, :source, CAST(:config AS jsonb), :coverage, "
+    ":reason, :at)"
 )
 GOOD = ("succeeded", "partial")
 ScaleResult = Literal["skipped", "gone", "succeeded", "partial"]
@@ -748,7 +764,8 @@ async def scale_snapshot(
 
     A no-op (``skipped``) unless S5b is on for the workspace (``deploy_enabled``) and the
     connection is a usable AWS connection with the map on. ``partial``: some reads were denied
-    or could not be made. The snapshot's rows are replaced in one transaction.
+    or failed (a read skipped with a ``reason`` does not count). The snapshot's rows are
+    replaced in one transaction.
     """
     if not get_settings().deploy_enabled(tenant_id):
         return "skipped"
@@ -779,7 +796,8 @@ async def scale_snapshot(
     on_access = conn.stack_name == aws.ACCESS_STACK_NAME
     version = conn.stack_version if on_access else None
     external_id = get_encryptor().decrypt(bytes(conn.external_id_enc), tenant_id)
-    # Lambda Managed Instances functions and their qualifiers come from a later stage (DC27).
+    # Which functions are Lambda Managed Instances ones, and their qualifiers, come from a later
+    # stage (DC27): until then every function's lambda_scaling row is not_called, lmi_unknown.
     out = await read_connection(tenant_id, external_id, nodes, template_version=version)
     at = datetime.now(UTC)
     async with get_sessionmaker()() as session, session.begin():
@@ -798,16 +816,19 @@ async def scale_snapshot(
                         "source": r.source,
                         "config": json.dumps(r.config, sort_keys=True),
                         "coverage": r.coverage,
+                        "reason": r.reason,
                         "at": at,
                     }
                     for r in out
                 ],
             )
     verdicts = {r.coverage for r in out}
+    # A read not made on purpose (a reason given, e.g. lmi_unknown) is not a failure.
+    failed = {r.coverage for r in out if r.reason is None} & {"denied", "not_called"}
     log.info(
         "costmap scaling snapshot %s: %d rows (%s)",
         snapshot_id,
         len(out),
         ",".join(sorted(verdicts)) or "none",
     )
-    return "partial" if verdicts & {"denied", "not_called"} else "succeeded"
+    return "partial" if failed else "succeeded"

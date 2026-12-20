@@ -24,6 +24,10 @@ Coverage = Literal["ok", "denied", "throttled", "error", "not_called", "not_avai
 # ``not_called``: no answer (the role could not be assumed, or the call failed or was
 # throttled: couldn't check); ``template_too_old``: the stack is below 2.3.0, nothing was called.
 ScalingCoverage = Literal["ok", "denied", "not_called", "template_too_old"]
+# Why a ``not_called`` read was not made, when that is known before calling: ``lmi_unknown``,
+# the map role cannot tell whether a function is a Lambda Managed Instances one;
+# ``qualifier_invalid``, the qualifier is not one GetFunctionScalingConfig accepts.
+ScalingReason = Literal["lmi_unknown", "qualifier_invalid"]
 
 
 @dataclass(frozen=True)
@@ -34,6 +38,7 @@ class ScalingRow:
     source: str
     config: dict[str, Any]
     coverage: ScalingCoverage
+    reason: ScalingReason | None = None
 
 
 # Stop following tokens after this many pages in one call, so a service that never ends cannot

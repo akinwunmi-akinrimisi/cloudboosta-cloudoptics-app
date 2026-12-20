@@ -245,9 +245,9 @@ async def test_aas_targets_map_to_ecs_and_ddb_nodes(world: World) -> None:
 
 async def test_lambda_scaling_config_only_for_lmi_functions(world: World) -> None:
     lmi, classic = fn("orders-lmi"), fn("thumbnails")
-    rows = await read(full_world(world), [lmi, classic], lambda_qualifiers={lmi.node_id: "live"})
+    rows = await read(full_world(world), [lmi, classic], lambda_qualifiers={lmi.node_id: "7"})
     calls = [p for _, _, op, p in world.calls if op == "GetFunctionScalingConfig"]
-    assert calls == [{"FunctionName": lmi.arn, "Qualifier": "live"}]
+    assert calls == [{"FunctionName": lmi.arn, "Qualifier": "7"}]
     assert rows[(lmi.node_id, "lambda_scaling")].config == {
         "AppliedFunctionScalingConfig": {
             "MinExecutionEnvironments": 3,
@@ -258,9 +258,32 @@ async def test_lambda_scaling_config_only_for_lmi_functions(world: World) -> Non
             "MaxExecutionEnvironments": 30,
         },
     }
-    assert (classic.node_id, "lambda_scaling") not in rows
     # Both still get the Application Auto Scaling reads (provisioned concurrency, M21).
     assert rows[(classic.node_id, "aas_targets")].coverage == "ok"
+
+
+async def test_every_function_gets_a_lambda_scaling_row_with_a_reason(world: World) -> None:
+    """Review I4 of #164 (DC27). The map role cannot tell a Lambda Managed Instances function
+    from another (GetFunctionConfiguration and ListFunctions are denied), so without a qualifier
+    nothing is called and the row says why. ``Qualifier`` must match
+    ``(\\$LATEST\\.PUBLISHED|[0-9]+)``: an alias is not called either."""
+    plain, aliased, published = fn("thumbnails"), fn("orders"), fn("billing")
+    rows = await read(
+        full_world(world),
+        [plain, aliased, published],
+        lambda_qualifiers={aliased.node_id: "live", published.node_id: "$LATEST.PUBLISHED"},
+    )
+    calls = [p for _, _, op, p in world.calls if op == "GetFunctionScalingConfig"]
+    assert calls == [{"FunctionName": published.arn, "Qualifier": "$LATEST.PUBLISHED"}]
+    row = rows[(plain.node_id, "lambda_scaling")]
+    assert (row.coverage, row.reason, row.config) == ("not_called", "lmi_unknown", {})
+    row = rows[(aliased.node_id, "lambda_scaling")]
+    assert (row.coverage, row.reason, row.config) == ("not_called", "qualifier_invalid", {})
+    row = rows[(published.node_id, "lambda_scaling")]
+    assert (row.coverage, row.reason) == ("ok", None)
+    # An older template: the row is there too, saying so.
+    rows = await read(world, [plain], template_version="2.2.0")
+    assert rows[(plain.node_id, "lambda_scaling")].coverage == "template_too_old"
 
 
 def in_region(node: MapNodeRecord, region: str) -> MapNodeRecord:
@@ -614,7 +637,7 @@ EXCLUDED: dict[str, tuple[str, ...]] = {
 @pytest.mark.parametrize("source", sorted(EXCLUDED))
 async def test_fields_outside_allow_list_never_stored(world: World, source: str) -> None:
     lmi = fn("MARKER-lambda-name")
-    rows = await read(full_world(world), [ASG, ECS, lmi], lambda_qualifiers={lmi.node_id: "live"})
+    rows = await read(full_world(world), [ASG, ECS, lmi], lambda_qualifiers={lmi.node_id: "1"})
     found = [r for r in rows.values() if r.source == source]
     assert found and all(r.coverage == "ok" for r in found)
     for row in found:
@@ -749,6 +772,14 @@ async def test_job_writes_allow_listed_rows(  # type: ignore[no-untyped-def]
     asg = ASG.node_id.replace(ACCT, acct)
     assert by[(asg, "asg")][0] == "ok" and by[(asg, "asg")][1]["MaxSize"] == 10
     assert all(fetched for _, _, fetched in by.values())
+    api = fn("api").node_id.replace(ACCT, acct)
+    assert by[(api, "lambda_scaling")][:2] == ("not_called", {})
+    reasons = owner_sql(
+        "SELECT node_id, source, reason FROM map_scaling_config WHERE snapshot_id = %s "
+        "AND reason IS NOT NULL",
+        str(snapshot),
+    )
+    assert reasons == [(api, "lambda_scaling", "lmi_unknown")]
     assert "MARKER" not in json.dumps([cfg for _, cfg, _ in by.values()])
     # Run again: the snapshot's rows are replaced, not duplicated.
     assert await scaling().scale_snapshot(tenant, connection, snapshot) == "succeeded"

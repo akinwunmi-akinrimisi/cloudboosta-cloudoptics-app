@@ -2,8 +2,9 @@
 
 - ``map_scaling_config``: one row per node of a snapshot and scaling read (``source``), with
   only the allow-listed response fields (``costmap/scaling.py`` ``ALLOWED_FIELDS``) and how the
-  read went (``coverage``). Deleted with its snapshot, and with its node when a rebuild
-  replaces the synthetic Auto Scaling group nodes (the job reads them again after the build).
+  read went (``coverage``, and ``reason`` for a read not made on purpose). Deleted with its
+  snapshot, and with its node when a rebuild replaces the synthetic Auto Scaling group nodes
+  (the job reads them again after the build).
 
 The primary key leads with ``tenant_id`` and the snapshot reference is composite
 ``(tenant_id, snapshot_id)``: foreign-key checks bypass RLS, so a plain reference would let a
@@ -35,9 +36,12 @@ CREATE TABLE map_scaling_config (
   config      jsonb NOT NULL DEFAULT '{{}}'::jsonb CHECK (jsonb_typeof(config) = 'object'),
   coverage    text NOT NULL CHECK (coverage IN ('ok', 'denied', 'not_called',
                 'template_too_old')),
+  -- Why a read was not made, where that is known ahead of the call (costmap/scaling.py).
+  reason      text CHECK (reason IN ('lmi_unknown', 'qualifier_invalid')),
   fetched_at  timestamptz NOT NULL,
   PRIMARY KEY (tenant_id, snapshot_id, node_id, source),
   CHECK (coverage = 'ok' OR config = '{{}}'::jsonb),
+  CHECK (reason IS NULL OR coverage = 'not_called'),
   FOREIGN KEY (tenant_id, snapshot_id) REFERENCES map_snapshot (tenant_id, id) ON DELETE CASCADE,
   FOREIGN KEY (snapshot_id, node_id) REFERENCES map_node (snapshot_id, node_id) ON DELETE CASCADE
 );
