@@ -1,0 +1,19 @@
+{
+  "ScalableTargets": [
+    {
+      "ServiceNamespace": "ecs",
+      "ResourceId": "service/default/sample-webapp",
+      "ScalableDimension": "ecs:service:DesiredCount",
+      "MinCapacity": 1,
+      "MaxCapacity": 10,
+      "RoleARN": "arn:aws:iam::111122223333:role/MARKER-aas-role",
+      "CreationTime": "2026-11-02T10:15:00Z",
+      "SuspendedState": {
+        "DynamicScalingInSuspended": false,
+        "DynamicScalingOutSuspended": false,
+        "ScheduledScalingSuspended": false
+      },
+      "ScalableTargetARN": "arn:aws:application-autoscaling:us-east-1:111122223333:scalable-target/MARKER0123456789"
+    }
+  ]
+}

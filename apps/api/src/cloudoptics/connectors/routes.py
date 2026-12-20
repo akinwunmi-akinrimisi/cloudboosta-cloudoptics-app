@@ -189,7 +189,11 @@ def _setup(row: Any, external_id: str) -> ConnectionSetup:
     # already has it (2.2.0) is not asked to update for it: 2.3.0 only adds map-role scaling
     # reads (ADR-024 section 1).
     wants_split = version < aws.version_tuple(aws.SPLIT_TEMPLATE_VERSION)
-    update_optional = only_optional and wants_split and settings.costmap_split_offer
+    split_offer = wants_split and settings.costmap_split_offer
+    # 2.3.0's scaling reads matter only where deployment advice is on (owner action O9, after
+    # O1 publishes 2.3.0) and the map role exists.
+    scaling_offer = row.map_access == "on" and settings.deploy_enabled(row.tenant_id)
+    update_optional = only_optional and (split_offer or scaling_offer)
     if only_optional and not update_optional:
         update_available = False
     return ConnectionSetup(
@@ -240,7 +244,11 @@ def _setup(row: Any, external_id: str) -> ConnectionSetup:
         connection_ref=f"c:{row.id}",
         update_available=update_available,
         update_optional=update_optional,
-        update_note=aws.OPTIONAL_UPDATE_NOTE if update_optional else None,
+        update_note=None
+        if not update_optional
+        else aws.OPTIONAL_UPDATE_NOTE
+        if split_offer
+        else aws.SCALING_UPDATE_NOTE,
         stack_console_url=aws.stack_console_url(row.stack_name),
         stack_update_url=aws.stack_update_url(settings.cfn_access_template_url),
     )

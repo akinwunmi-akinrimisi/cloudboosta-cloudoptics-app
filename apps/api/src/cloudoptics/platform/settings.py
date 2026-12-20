@@ -6,7 +6,7 @@ from functools import lru_cache
 from typing import Literal, Self
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEV_AUTH_SECRET = "dev-only-secret-change-me-0123456789abcdef"  # noqa: S105 - refused outside dev
@@ -196,6 +196,12 @@ class Settings(BaseSettings):
     # these: Cloudoptics' own and test workspaces (founder S4-F2, 16 Dec 2026). Comma-separated
     # workspace ids, kept by staff. Env CLOUDOPTICS_MAP_GATE_EXCLUDED_WORKSPACES.
     map_gate_excluded_workspaces: str = ""
+    # Cost map stage S5b, deployment advice (ADR-024): off everywhere until the owner turns it on
+    # (owner action O9) for the listed workspaces only (comma-separated workspace ids; empty
+    # means none). Elsewhere every S5b job is a no-op. Env CLOUDOPTICS_COSTMAP_DEPLOY and
+    # CLOUDOPTICS_COSTMAP_DEPLOY_WORKSPACES.
+    costmap_deploy: bool = False
+    costmap_deploy_workspaces: str = ""
 
     # Email through Postmark (docs/11a). Without a server token, emails are logged and not
     # sent. The sender's address or domain must be verified in Postmark.
@@ -275,16 +281,18 @@ class Settings(BaseSettings):
     def map_gate_excluded(self) -> tuple[uuid.UUID, ...]:
         return _workspace_ids(self.map_gate_excluded_workspaces)
 
-    @field_validator("map_gate_excluded_workspaces")
+    @field_validator("map_gate_excluded_workspaces", "costmap_deploy_workspaces")
     @classmethod
-    def _gate_ids(cls, value: str) -> str:
+    def _gate_ids(cls, value: str, info: ValidationInfo) -> str:
         try:
             _workspace_ids(value)
         except ValueError as exc:
-            raise ValueError(
-                "map_gate_excluded_workspaces must be comma-separated workspace ids"
-            ) from exc
+            raise ValueError(f"{info.field_name} must be comma-separated workspace ids") from exc
         return value
+
+    def deploy_enabled(self, tenant_id: uuid.UUID) -> bool:
+        """S5b deployment advice is on for this workspace: the flag is on and it is listed."""
+        return self.costmap_deploy and tenant_id in _workspace_ids(self.costmap_deploy_workspaces)
 
     @field_validator("database_url", "app_database_url")
     @classmethod

@@ -1,0 +1,25 @@
+{
+  "WarmPoolConfiguration": {
+    "MinSize": 1,
+    "MaxGroupPreparedCapacity": 3,
+    "PoolState": "Stopped",
+    "InstanceReusePolicy": {
+      "ReuseOnScaleIn": true
+    }
+  },
+  "Instances": [
+    {
+      "InstanceId": "i-0f1e2d3c4bEXAMPLE",
+      "InstanceType": "t3.large",
+      "AvailabilityZone": "us-east-1b",
+      "LifecycleState": "Warmed:Stopped",
+      "HealthStatus": "Healthy",
+      "ImageId": "ami-MARKERwarmpool0",
+      "LaunchTemplate": {
+        "LaunchTemplateId": "lt-0123456789EXAMPLE",
+        "LaunchTemplateName": "MARKER-warm-template-name",
+        "Version": "3"
+      }
+    }
+  ]
+}

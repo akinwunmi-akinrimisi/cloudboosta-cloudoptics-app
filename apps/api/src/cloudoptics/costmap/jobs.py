@@ -1,6 +1,7 @@
 """Background jobs for the application map (ADR-023): one discovery per connection, daily,
-then one build of the snapshot it stored (stage 2), then its costs (stage 3), and an hourly
-re-check of unbuilt and out-of-date snapshots.
+then one build of the snapshot it stored (stage 2), then its costs (stage 3) and, where S5b
+deployment advice is on, its scaling settings (ADR-024 S5b.1), and an hourly re-check of
+unbuilt and out-of-date snapshots.
 
 Both tasks run on the ``costmap`` queue, which the worker serves (``cloudoptics.worker``). A
 deferred job on a queue nobody serves would wait forever holding its ``costmap:<connection>``
@@ -19,7 +20,7 @@ import procrastinate
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cloudoptics.costmap import alb_metrics, costs, split_data
+from cloudoptics.costmap import alb_metrics, costs, scaling, split_data
 from cloudoptics.costmap import build as builds
 from cloudoptics.costmap.discovery import discover_connection
 from cloudoptics.costmap.graph import GRAPH_VERSION
@@ -35,6 +36,7 @@ DISCOVER_TASK = "costmap:costmap.discover"
 REGROUP_TASK = "costmap:costmap.regroup"
 COST_TASK = "costmap:costmap.cost"
 ALB_TASK = "costmap:costmap.alb_requests"
+SCALING_TASK = "costmap:costmap.scaling"
 QUEUE = "costmap"
 MAPPED_CONNECTIONS = text(
     "SELECT tenant_id, id FROM cloud_connection WHERE provider = 'aws' "
@@ -180,6 +182,44 @@ async def start_cost(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
 
     await defer_cost(get_job_app(), str(tenant_id), str(connection_id))
     return "queued"
+
+
+async def defer_scaling(
+    app: procrastinate.App, tenant_id: str, connection_id: str, snapshot_id: str
+) -> None:
+    """Queue one scaling read per connection (queued twice: once), under the discovery's run
+    lock: one writer of a connection's map at a time."""
+    await defer_once(
+        app,
+        SCALING_TASK,
+        f"costmap-scaling:{connection_id}",
+        run_lock=f"costmap:{connection_id}",
+        tenant_id=tenant_id,
+        connection_id=connection_id,
+        snapshot_id=snapshot_id,
+    )
+
+
+async def start_scaling(
+    tenant_id: uuid.UUID, connection_id: uuid.UUID, snapshot_id: uuid.UUID
+) -> str:
+    """Read a newly built snapshot's scaling settings now (inline jobs) or queue it. Nothing is
+    queued where deployment advice is off for the workspace (the job would be a no-op)."""
+    if not get_settings().deploy_enabled(tenant_id):
+        return "skipped"
+    if get_settings().jobs_mode == "inline":
+        return await scaling.scale_snapshot(tenant_id, connection_id, snapshot_id)
+    from cloudoptics.platform.jobs import get_job_app
+
+    await defer_scaling(get_job_app(), str(tenant_id), str(connection_id), str(snapshot_id))
+    return "queued"
+
+
+@blueprint.task(name="costmap.scaling", queue=QUEUE, retry=1)
+async def scaling_settings(tenant_id: str, connection_id: str, snapshot_id: str) -> str:
+    return await scaling.scale_snapshot(
+        uuid.UUID(tenant_id), uuid.UUID(connection_id), uuid.UUID(snapshot_id)
+    )
 
 
 async def start_alb_requests(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:

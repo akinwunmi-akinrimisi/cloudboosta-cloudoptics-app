@@ -1,0 +1,32 @@
+{
+  "LoadForecast": [
+    {
+      "Timestamps": [
+        "2026-12-20T00:00:00Z",
+        "2026-12-20T01:00:00Z"
+      ],
+      "Values": [
+        41.5,
+        38.2
+      ],
+      "MetricSpecification": {
+        "TargetValue": 40.0,
+        "PredefinedMetricPairSpecification": {
+          "PredefinedMetricType": "ECSServiceCPUUtilization",
+          "ResourceLabel": "MARKER-forecast-label"
+        }
+      }
+    }
+  ],
+  "CapacityForecast": {
+    "Timestamps": [
+      "2026-12-20T00:00:00Z",
+      "2026-12-20T01:00:00Z"
+    ],
+    "Values": [
+      3.0,
+      3.0
+    ]
+  },
+  "UpdateTime": "2026-12-19T23:05:00Z"
+}
