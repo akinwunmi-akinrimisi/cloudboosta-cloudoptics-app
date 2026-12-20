@@ -67,10 +67,23 @@ jobs:
         env:
           E2E_SKIP_WEB_BUILD: "1"
           E2E_A11Y_STRICT: "1"
+      - name: Demo build (sample data, no API), served under /demo/
+        if: always()
+        run: pnpm --filter @cloudoptics/web build
+        env:
+          VITE_API_MODE: demo
+          VITE_BASE: /demo/
+      - name: Playwright on the demo build (application diagram)
+        # The fake AWS has no map discovery: the diagram's axe, keyboard and exports run on the
+        # demo's sample workspace (apps/e2e/playwright.demo.config.ts).
+        if: always()
+        run: pnpm --filter @cloudoptics/e2e test:demo
+        env:
+          E2E_A11Y_STRICT: "1"
       - name: Accessibility and performance summary
         if: always()
         run: |
-          for f in apps/e2e/reports/a11y/*/*.md; do cat "$f" >> "$GITHUB_STEP_SUMMARY" || true; done
+          for f in apps/e2e/reports/a11y/*/*.md apps/e2e/reports/a11y-demo/*/*.md; do cat "$f" >> "$GITHUB_STEP_SUMMARY" || true; done
           { echo; echo '## Overview load (Fast 3G, CPU 4x)'; echo; echo '```json'; cat apps/e2e/reports/performance/overview.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

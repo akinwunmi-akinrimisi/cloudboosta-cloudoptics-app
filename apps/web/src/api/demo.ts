@@ -3,6 +3,7 @@ import { read, write } from '../lib/storage'
 import type {
   AnswersInput,
   ApplicationCosts,
+  Diagram,
   ConnectionGroups,
   GroupAction,
   GroupAnswers,
@@ -20,6 +21,7 @@ import type {
   SplitSaved,
 } from './costmap'
 import { demoApplicationCosts, demoMapCosts, demoPutSplit, demoSplitData } from './demoCosts'
+import { demoDiagram } from './demoDiagram'
 import {
   DEMO_MAP_SETTINGS,
   DEMO_MAP_UPDATE,
@@ -1603,6 +1605,15 @@ export class DemoApi implements Api {
   async getApplicationCosts(tenantId: string, groupId: string): Promise<ApplicationCosts> {
     await this.tick()
     return structuredClone(demoApplicationCosts(this.estateOf(tenantId, groupId), groupId))
+  }
+
+  async getApplicationDiagram(tenantId: string, groupId: string): Promise<Diagram> {
+    await this.tick()
+    const currency = this.tenant(tenantId).displayCurrency
+    const rate = currency === 'USD' ? 1 : DEMO_RATES[currency]
+    const estate = this.estateOf(tenantId, groupId)
+    const connectionId = this.mapped(tenantId).find(([, e]) => e === estate)![0].id
+    return structuredClone(demoDiagram(connectionId, estate, groupId, currency, rate))
   }
 
   async putSplit(tenantId: string, connectionId: string, nodeId: string, body: SplitInput): Promise<SplitSaved> {

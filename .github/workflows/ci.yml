@@ -58,6 +58,15 @@ jobs:
       - run: pnpm --filter @cloudoptics/web lint
       - run: pnpm --filter @cloudoptics/web typecheck
       - run: pnpm --filter @cloudoptics/web test
+      # The diagram tests write .drawio files to apps/web/test-output; check them against
+      # draw.io's published schema, pinned by hash (cost map S4, ADR-023 §7).
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Validate draw.io exports against mxfile-1.0.xsd
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/mxfile.xsd" https://www.drawio.com/xsd/mxfile-1.0.xsd
+          echo "905db85d4e8ebec0e91518cdd62982e0afb3f09ebdcaf9e6b1952957a606639a  $RUNNER_TEMP/mxfile.xsd" | sha256sum -c -
+          ls apps/web/test-output/*.drawio
+          uvx --from xmlschema==4.3.2 xmlschema-validate --schema "$RUNNER_TEMP/mxfile.xsd" apps/web/test-output/*.drawio
       - run: pnpm --filter @cloudoptics/web build
       - run: pnpm --filter @cloudoptics/web size
       - run: pnpm audit --prod

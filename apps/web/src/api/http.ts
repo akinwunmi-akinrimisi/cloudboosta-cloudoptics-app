@@ -4,6 +4,7 @@ import { read, write } from '../lib/storage'
 import type {
   AnswersInput,
   ApplicationCosts,
+  Diagram,
   ConnectionGroups,
   GroupAction,
   GroupAnswers,
@@ -414,6 +415,10 @@ export class HttpApi implements Api {
 
   getApplicationCosts(tenantId: string, groupId: string): Promise<ApplicationCosts> {
     return this.request('GET', `/v1/tenants/${tenantId}/map/applications/${groupId}/costs`)
+  }
+
+  getApplicationDiagram(tenantId: string, groupId: string): Promise<Diagram> {
+    return this.request('GET', `/v1/tenants/${tenantId}/map/applications/${groupId}/diagram`)
   }
 
   putSplit(tenantId: string, connectionId: string, nodeId: string, body: SplitInput): Promise<SplitSaved> {

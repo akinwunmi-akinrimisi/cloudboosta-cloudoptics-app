@@ -72,6 +72,15 @@ function Row({ group, cost, children }: { group: GroupSummary; cost?: RowCost; c
   )
 }
 
+/** The application drawn as an AWS diagram with its costs (stage 4). */
+function DiagramLink({ group }: { group: GroupSummary }) {
+  return (
+    <Link to="/applications/$groupId/diagram" params={{ groupId: group.id }} className="text-link underline">
+      Diagram<span className="sr-only"> of {group.name}</span>
+    </Link>
+  )
+}
+
 function Section({ title, count, children }: { title: string; count?: number; children: React.ReactNode }) {
   return (
     <section className="flex flex-col gap-1">
@@ -196,6 +205,7 @@ export function GroupList({
             {review.map((g) => (
               <Row key={g.id} group={g} cost={cost(g)}>
                 {g.edited && <span className="text-secondary">Changed by you</span>}
+                <DiagramLink group={g} />
               </Row>
             ))}
           </ul>
@@ -223,6 +233,7 @@ export function GroupList({
                     Answer the four questions<span className="sr-only"> for {g.name}</span>
                   </Link>
                 )}
+                <DiagramLink group={g} />
               </Row>
             ))}
           </ul>

@@ -8,6 +8,7 @@ import { ApiError } from '../../api/types'
 import { useApi } from '../../app/context'
 import { Alert, Button, Card, Field, cx } from '../../components/ui'
 import { useWorkspace } from '../Workspace'
+import { CouldntSeePanel } from '../../diagram/CouldntSeePanel'
 import { CostPanel } from './CostPanel'
 import { useCostMoney, useMapCosts } from './CostSummary'
 import { FourQuestions } from './FourQuestions'
@@ -50,12 +51,6 @@ export function GroupReview({ groupId }: { groupId: string }) {
       )}
     </div>
   )
-}
-
-// Where a couldn't-see line's link goes ("refresh" has no page of its own).
-const LINKS: Partial<Record<string, { to: '/applications' | '/applications/split-data'; label: string }>> = {
-  map_role: { to: '/applications', label: 'Set up the map role' },
-  split_data: { to: '/applications/split-data', label: 'Split cost data' },
 }
 
 function Review({ tenantId, group: g, canWrite }: { tenantId: string; group: GroupDetail; canWrite: boolean }) {
@@ -159,6 +154,13 @@ function Review({ tenantId, group: g, canWrite }: { tenantId: string; group: Gro
           </span>
         </div>
         <p className="text-sm text-secondary">{sourceLine(g)}</p>
+        {g.status !== 'rejected' && (
+          <p className="text-sm">
+            <Link to="/applications/$groupId/diagram" params={{ groupId: g.id }} className="text-link underline">
+              View diagram
+            </Link>
+          </p>
+        )}
         {g.linked.length > 0 && (
           <p className="text-sm">
             Also:{' '}
@@ -470,29 +472,7 @@ function Review({ tenantId, group: g, canWrite }: { tenantId: string; group: Gro
         </Card>
       )}
 
-      <section className="text-sm">
-        <h2 className="font-medium">What we couldn&apos;t see</h2>
-        <ul aria-label="What we couldn't see for this group" className="mt-1 flex flex-col gap-1">
-          {g.couldntSee.map((l, i) => (
-            // Keys can repeat (one NAT estimate line per gateway), so the position makes it unique.
-            <li key={`${l.key ?? l.item}:${i}`}>
-              <span className="font-medium">{l.item}</span>
-              {l.costUsd != null && <span className="ml-2 tabular-nums">{money(l.costUsd)}</span>}
-              <span className="block text-secondary">
-                {l.detail}
-                {l.link && LINKS[l.link] && (
-                  <>
-                    {' '}
-                    <Link to={LINKS[l.link]!.to} className="text-link underline">
-                      {LINKS[l.link]!.label}
-                    </Link>
-                  </>
-                )}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </section>
+      <CouldntSeePanel lines={g.couldntSee} label={g.name} money={money} />
     </>
   )
 }

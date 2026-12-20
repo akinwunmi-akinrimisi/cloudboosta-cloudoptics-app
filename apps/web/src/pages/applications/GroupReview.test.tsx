@@ -186,7 +186,7 @@ describe('Group review', () => {
   })
 
   it('shows inferred links, possible shared uses and what we couldn\'t see', async () => {
-    await reviewing('viewer', (c) => {
+    const { g } = await reviewing('viewer', (c) => {
       const d = detailFor(c)
       return {
         ...d,
@@ -195,7 +195,7 @@ describe('Group review', () => {
     })
     expect(screen.getAllByText(/probably uses .+ \(from security group rules\)/).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/possible\. Only a security group that allows itself links them\./).length).toBeGreaterThan(0)
-    const unseen = screen.getByRole('list', { name: "What we couldn't see for this group" })
+    const unseen = screen.getByRole('list', { name: `What we couldn't see for ${g.name}` })
     expect(within(unseen).getByText('Actual traffic between resources')).toBeTruthy() // on every map (AC7)
   })
 
@@ -230,7 +230,7 @@ describe('Group review', () => {
     vi.spyOn(ws.api, 'listMapCosts').mockResolvedValue(costsFor(ws.connectionId))
     open(ws.api, `/applications/${g.id}`)
     await screen.findByRole('heading', { level: 1, name: g.name })
-    const unseen = screen.getByRole('list', { name: "What we couldn't see for this group" })
+    const unseen = screen.getByRole('list', { name: `What we couldn't see for ${g.name}` })
     expect(within(unseen).getAllByRole('listitem')).toHaveLength(5)
     expect(within(unseen).getAllByText(nat)).toHaveLength(2)
     expect(await within(unseen).findByText(/4\.00/)).toBeTruthy()

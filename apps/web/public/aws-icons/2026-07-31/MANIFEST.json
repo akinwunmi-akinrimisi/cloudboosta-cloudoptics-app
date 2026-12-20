@@ -1,0 +1,187 @@
+{
+  "package": "Icon-package_07312026",
+  "zipSha256": "d2d166c453526471749d520e0db022c459abef759d2946cf2dd1d1c992dc6526",
+  "iconSet": "2026-07-31",
+  "files": [
+    {
+      "file": "Arch_Amazon-API-Gateway_48.svg",
+      "zipPath": "Architecture-Service-Icons_07312026/Arch_Networking-Content-Delivery/48/Arch_Amazon-API-Gateway_48.svg",
+      "sha256": "08f0cb8f93f8d390425d3925054004c17422cabb7eee14edbabe238e678278af"
+    },
+    {
+      "file": "Arch_Amazon-CloudFront_48.svg",
+      "zipPath": "Architecture-Service-Icons_07312026/Arch_Networking-Content-Delivery/48/Arch_Amazon-CloudFront_48.svg",
+      "sha256": "bdea6b292bb1b482f96b788d955adc2d84ce987ad1c2b7d6c719ae31ca7dbb94"
+    },
+    {
+      "file": "Arch_Amazon-Elastic-Kubernetes-Service_48.svg",
+      "zipPath": "Architecture-Service-Icons_07312026/Arch_Containers/48/Arch_Amazon-Elastic-Kubernetes-Service_48.svg",
+      "sha256": "83125d0b8a7920b7a13381a8645aacb4efa5ea7a0af3049949e4530491b46ca8"
+    },
+    {
+      "file": "Arch_Amazon-RDS_48.svg",
+      "zipPath": "Architecture-Service-Icons_07312026/Arch_Databases/48/Arch_Amazon-RDS_48.svg",
+      "sha256": "5ef651fae418df2ceade6bf9cbf779d8c8f2ec35c6ff47b23934b10722b6790e"
+    },
+    {
+      "file": "Auto-Scaling-group_32.svg",
+      "zipPath": "Architecture-Group-Icons_07312026/Auto-Scaling-group_32.svg",
+      "sha256": "e5e6b44e61a3768c8c8b5c92affc8cdf1588b0ae09472d948f81d66b5efb8be5"
+    },
+    {
+      "file": "AWS-Account_32.svg",
+      "zipPath": "Architecture-Group-Icons_07312026/AWS-Account_32.svg",
+      "sha256": "f39e6364a75803321948bf0fa87edfc7a1413996b3a38eb64c9ca9f0e81a2b38"
+    },
+    {
+      "file": "AWS-Cloud_32_Dark.svg",
+      "zipPath": "Architecture-Group-Icons_07312026/AWS-Cloud_32_Dark.svg",
+      "sha256": "2611cef04cb7bb13156f116658a8d016f6fa907ace918d48aa1bc19cf019da37"
+    },
+    {
+      "file": "AWS-Cloud_32.svg",
+      "zipPath": "Architecture-Group-Icons_07312026/AWS-Cloud_32.svg",
+      "sha256": "8caea10d6cd7e8f2047b061874ef8f014e74717b2897ccbc23b305e3fa083ed7"
+    },
+    {
+      "file": "Private-subnet_32.svg",
+      "zipPath": "Architecture-Group-Icons_07312026/Private-subnet_32.svg",
+      "sha256": "0666b2c8784d303a850c7cd1b40236f3d6d97012b4f4d2bad65a28c6ec614ba4"
+    },
+    {
+      "file": "Public-subnet_32.svg",
+      "zipPath": "Architecture-Group-Icons_07312026/Public-subnet_32.svg",
+      "sha256": "009342df9afcc20b8c6f0d82ded7620105aaa7e53eb253d74f80a9e7d3beee58"
+    },
+    {
+      "file": "Region_32.svg",
+      "zipPath": "Architecture-Group-Icons_07312026/Region_32.svg",
+      "sha256": "848203d40c55e213c84c1b8a3e14c2fa92aaa793b31a5c17a5fd1737ef58b8ca"
+    },
+    {
+      "file": "Res_Amazon-Aurora_Amazon-RDS-Instance_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Databases/Res_Amazon-Aurora_Amazon-RDS-Instance_48.svg",
+      "sha256": "41dd6e6253d8f7f9d58ae9b08eaf10b0bf35c50ae65c10b59c73c057184a5dee"
+    },
+    {
+      "file": "Res_Amazon-DynamoDB_Table_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Databases/Res_Amazon-DynamoDB_Table_48.svg",
+      "sha256": "201cc55e7a235d6f935f73a64540769f65b0d425d52ce4dd692fb92ab3e0941c"
+    },
+    {
+      "file": "Res_Amazon-EC2_Elastic-IP-Address_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Compute/Res_Amazon-EC2_Elastic-IP-Address_48.svg",
+      "sha256": "5e98002a762dd75a349e96e540ab725f26d1b0ab2267b8eb94e7aee9a984a78f"
+    },
+    {
+      "file": "Res_Amazon-EC2_Instance_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Compute/Res_Amazon-EC2_Instance_48.svg",
+      "sha256": "d79a847f8d026f6852a6cc90f060488099362110d72f7876517d9094fae31c2c"
+    },
+    {
+      "file": "Res_Amazon-EC2_Instances_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Compute/Res_Amazon-EC2_Instances_48.svg",
+      "sha256": "5132baedeb04b2d7291cf0ee44927b9090531c572034b6a3080222d72a1f0130"
+    },
+    {
+      "file": "Res_Amazon-Elastic-Block-Store_Volume_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Storage/Res_Amazon-Elastic-Block-Store_Volume_48.svg",
+      "sha256": "2afa9d43af2b4cf2c71ebf64c71c7dba5710206ab4c13fc346c2a98e123b6248"
+    },
+    {
+      "file": "Res_Amazon-Elastic-Container-Service_Service_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Containers/Res_Amazon-Elastic-Container-Service_Service_48.svg",
+      "sha256": "1c126898214b87568a5c50cd23025d92be86de3712d68716feb4a167ab1bbb98"
+    },
+    {
+      "file": "Res_Amazon-ElastiCache_Cache-Node_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Databases/Res_Amazon-ElastiCache_Cache-Node_48.svg",
+      "sha256": "9c087e029358bd94fe4779d1e6dd3c4b5888121ba2f43945421f113347c4b663"
+    },
+    {
+      "file": "Res_Amazon-Route-53-Hosted-Zone_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Networking-Content-Delivery/Res_Amazon-Route-53-Hosted-Zone_48.svg",
+      "sha256": "a0f92a509d14b9eb35d4c4fba6907f59e98e067f1a2685032141277dc077d39f"
+    },
+    {
+      "file": "Res_Amazon-Simple-Notification-Service_Topic_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Application-Integration/Res_Amazon-Simple-Notification-Service_Topic_48.svg",
+      "sha256": "1e3d19286abcc04364d5a2e8f83faa1dddf1657d68a1d9e9c6bfe351f0c5e242"
+    },
+    {
+      "file": "Res_Amazon-Simple-Queue-Service_Queue_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Application-Integration/Res_Amazon-Simple-Queue-Service_Queue_48.svg",
+      "sha256": "39915b6e2eb2d77286a905bb0ca94912bca36605d518433db3b3f0d113e5d07d"
+    },
+    {
+      "file": "Res_Amazon-Simple-Storage-Service_Bucket_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Storage/Res_Amazon-Simple-Storage-Service_Bucket_48.svg",
+      "sha256": "ac5ba6de5ce1e914c9b9606cad1800692fe52ca308ef5bf3556bbebe062f7d9e"
+    },
+    {
+      "file": "Res_Amazon-VPC_Endpoints_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Networking-Content-Delivery/Res_Amazon-VPC_Endpoints_48.svg",
+      "sha256": "08ca5b0393a5df5a5342d0d9612ff27df86b413087ed15222530c3add811fbf6"
+    },
+    {
+      "file": "Res_Amazon-VPC_Internet-Gateway_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Networking-Content-Delivery/Res_Amazon-VPC_Internet-Gateway_48.svg",
+      "sha256": "d31cd837a33508372a7d43a556daa0138b6e2004c94a76e2f7f8b977409659aa"
+    },
+    {
+      "file": "Res_Amazon-VPC_NAT-Gateway_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Networking-Content-Delivery/Res_Amazon-VPC_NAT-Gateway_48.svg",
+      "sha256": "dcb6c564523dd54b0a7475e99f926d92001b7295413b598f766922efc07bd768"
+    },
+    {
+      "file": "Res_Amazon-VPC_Peering-Connection_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Networking-Content-Delivery/Res_Amazon-VPC_Peering-Connection_48.svg",
+      "sha256": "7cd53c33f368f5d2152bcfcca6066a4d97137c2b68c04d52ed2521299aaa29c1"
+    },
+    {
+      "file": "Res_AWS-Lambda_Lambda-Function_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Compute/Res_AWS-Lambda_Lambda-Function_48.svg",
+      "sha256": "fedc74964e42037598104090d2c9641c702c5d862461010e54d173c555f6a274"
+    },
+    {
+      "file": "Res_AWS-Transit-Gateway_Attachment_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Networking-Content-Delivery/Res_AWS-Transit-Gateway_Attachment_48.svg",
+      "sha256": "530d547ffe1d5ad2f9d733b0ab6d8601dad2e7cb067185eb54ad2ca58debfad5"
+    },
+    {
+      "file": "Res_Elastic-Load-Balancing_Application-Load-Balancer_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Networking-Content-Delivery/Res_Elastic-Load-Balancing_Application-Load-Balancer_48.svg",
+      "sha256": "27bea44fffd83cc42ce68411e659761a114d41d6b89efc556afef969f96414aa"
+    },
+    {
+      "file": "Res_Elastic-Load-Balancing_Network-Load-Balancer_48.svg",
+      "zipPath": "Resource-Icons_07312026/Res_Networking-Content-Delivery/Res_Elastic-Load-Balancing_Network-Load-Balancer_48.svg",
+      "sha256": "f7a5062131e9764ddc98c571cbffa5670c56d3020024408707614ce15f2cfcef"
+    },
+    {
+      "file": "Res_Generic-Application_48_Dark.svg",
+      "zipPath": "Resource-Icons_07312026/Res_General-Icons/Res_48_Dark/Res_Generic-Application_48_Dark.svg",
+      "sha256": "b55fd8fba7d4fa5780e58a37178ea90d6b9bcc5e9bcc3f19298f068d6e61bc6b"
+    },
+    {
+      "file": "Res_Generic-Application_48_Light.svg",
+      "zipPath": "Resource-Icons_07312026/Res_General-Icons/Res_48_Light/Res_Generic-Application_48_Light.svg",
+      "sha256": "adbea176db7aa41aeee5fc2faddb0adef71bd9be8b6dbeb7a199170051838da7"
+    },
+    {
+      "file": "Res_Internet_48_Dark.svg",
+      "zipPath": "Resource-Icons_07312026/Res_General-Icons/Res_48_Dark/Res_Internet_48_Dark.svg",
+      "sha256": "4a3205bfd2932d9a769ed6287b3d661f38e9474b352f9cffd149b32c8389db20"
+    },
+    {
+      "file": "Res_Internet_48_Light.svg",
+      "zipPath": "Resource-Icons_07312026/Res_General-Icons/Res_48_Light/Res_Internet_48_Light.svg",
+      "sha256": "37ca1da361e1eecc1d28ff5476e973023f1111fb7132094428ec3d0e4136b7bf"
+    },
+    {
+      "file": "Virtual-private-cloud-VPC_32.svg",
+      "zipPath": "Architecture-Group-Icons_07312026/Virtual-private-cloud-VPC_32.svg",
+      "sha256": "a225286901ea59f74d52c37ccaa2660f9e2728a76cd4ee0892c29c7a386ef98c"
+    }
+  ]
+}
