@@ -548,9 +548,13 @@ def _read(
     now: datetime,
 ) -> list[ScalingRow]:
     """Blocking (called through run_in_threadpool): every client is built and used in this one
-    thread, one per service and Region, and dropped at the end (S6)."""
-    reads = _Reads()
+    thread, one per service and Region, and dropped at the end (S6).
+
+    One ``_Reads`` per Region: the keys (a group name, ``dynamodb:table/Orders``) carry no
+    Region, and a global table or a reused name is a different resource in each Region."""
+    rows: list[ScalingRow] = []
     for region in regions:
+        reads = _Reads()
         here = [n for n in nodes if n.region == region]
         groups = [n for n in here if n.kind == "asg"]
         targets = [n for n in here if n.kind in NAMESPACE]
@@ -562,7 +566,8 @@ def _read(
             _application_auto_scaling(client, targets, reads, now)
         if functions:
             _lambda(session.client("lambda", region), functions, qualifiers, reads)
-    return reads.rows()
+        rows += reads.rows()
+    return rows
 
 
 def _too_old(template_version: str | None) -> bool:

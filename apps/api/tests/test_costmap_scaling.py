@@ -17,7 +17,7 @@ import pytest
 from costmap_stub import load, stubbed
 from fake_aws import client_error
 from httpx import AsyncClient
-from test_costmap_discovery import MEMBER, US, MapFactory, MapSession, World, mapped
+from test_costmap_discovery import EU, MEMBER, US, MapFactory, MapSession, World, mapped
 from test_ingestion import connected
 
 from cloudoptics.connectors import service as connectors
@@ -261,6 +261,93 @@ async def test_lambda_scaling_config_only_for_lmi_functions(world: World) -> Non
     assert (classic.node_id, "lambda_scaling") not in rows
     # Both still get the Application Auto Scaling reads (provisioned concurrency, M21).
     assert rows[(classic.node_id, "aas_targets")].coverage == "ok"
+
+
+def in_region(node: MapNodeRecord, region: str) -> MapNodeRecord:
+    return MapNodeRecord(
+        node_id=node.node_id.replace(US, region),
+        kind=node.kind,
+        native_id=node.native_id.replace(US, region),
+        account_id=node.account_id,
+        region=region,
+        arn=node.arn.replace(US, region) if node.arn else None,
+        name=node.name,
+    )
+
+
+async def test_same_names_in_two_regions_stay_apart(world: World) -> None:
+    """A DynamoDB global table, an Auto Scaling group and an ECS service with the same name in
+    two Regions: each node gets its own Region's settings, none another's (review B1)."""
+    mins = {US: 5, EU: 50}
+    world.answers[("autoscaling", "DescribeAutoScalingGroups")] = lambda r, p: {
+        "AutoScalingGroups": [
+            {
+                "AutoScalingGroupName": "web-asg",
+                "MinSize": mins[r],
+                "MaxSize": 99,
+                "DesiredCapacity": mins[r],
+                "DefaultCooldown": 300,
+                "AvailabilityZones": [],
+                "HealthCheckType": "EC2",
+                "CreatedTime": "2026-11-02T10:15:00Z",
+            }
+        ]
+    }
+    world.answers[("autoscaling", "DescribePolicies")] = lambda r, p: {
+        "ScalingPolicies": [
+            {
+                "AutoScalingGroupName": "web-asg",
+                "PolicyType": "SimpleScaling",
+                "ScalingAdjustment": mins[r],
+            }
+        ]
+    }
+
+    def targets(r: str, p: dict[str, Any]) -> dict[str, Any]:
+        resource = {"dynamodb": "table/Orders", "ecs": "service/default/sample-webapp"}
+        ns = p["ServiceNamespace"]
+        if ns not in resource:
+            return {}
+        return {
+            "ScalableTargets": [
+                {
+                    "ServiceNamespace": ns,
+                    "ResourceId": resource[ns],
+                    "ScalableDimension": f"{ns}:x",
+                    "MinCapacity": mins[r],
+                    "MaxCapacity": 500,
+                    "RoleARN": "arn:aws:iam::111122223333:role/r",
+                    "CreationTime": "2026-11-02T10:15:00Z",
+                }
+            ]
+        }
+
+    world.answers[("application-autoscaling", "DescribeScalableTargets")] = targets
+    table = MapNodeRecord(
+        node_id=f"{ACCT}:{US}:arn:aws:dynamodb:{US}:{ACCT}:table/Orders",
+        kind="dynamodb_table",
+        native_id=f"arn:aws:dynamodb:{US}:{ACCT}:table/Orders",
+        account_id=ACCT,
+        region=US,
+        arn=f"arn:aws:dynamodb:{US}:{ACCT}:table/Orders",
+    )
+    nodes = [n for base in (ASG, ECS, table) for n in (base, in_region(base, EU))]
+    rows = await scaling().read_scaling(
+        MapSession(world), [US, EU], nodes, template_version="2.3.0"
+    )
+    by = {(r.node_id, r.source): r for r in rows}
+    assert len(by) == len(rows)
+    for base in (ECS, table):
+        for region in (US, EU):
+            node = in_region(base, region)
+            row = by[(node.node_id, "aas_targets")]
+            assert row.coverage == "ok", (node.node_id, region)
+            assert [i["MinCapacity"] for i in row.config["items"]] == [mins[region]], node.node_id
+    for region in (US, EU):
+        node = in_region(ASG, region)
+        assert by[(node.node_id, "asg")].config["MinSize"] == mins[region]
+        policies = by[(node.node_id, "asg_policies")].config["items"]
+        assert [i["ScalingAdjustment"] for i in policies] == [mins[region]]
 
 
 EXCLUDED: dict[str, tuple[str, ...]] = {
