@@ -35,7 +35,7 @@ from test_ingestion_split import aggregate
 from test_reconcile import FakeCostExplorer, aws  # noqa: F401 - fixture
 from test_reload import allow_again, reload_bills
 
-from cloudoptics.costmap.costjoin import join
+from cloudoptics.costmap.costjoin import BillLine, join
 from cloudoptics.ingestion.aggregate import DailyAggregator
 from cur_fixture import generate, write_export
 
@@ -281,3 +281,44 @@ def test_existing_totals_unchanged() -> None:
     ]
     digest = hashlib.sha256(repr([proj(a) for a in aggs]).encode()).hexdigest()
     assert digest == BEFORE_DIGEST
+
+
+def _free_tier_line(**changes: Any) -> BillLine:
+    line = BillLine(
+        account_id=A,
+        region="us-east-1",
+        service_code="AmazonEC2",
+        usage_type="USE1-BoxUsage:m5.large",
+        resource_id="i-0c0mweb0000000001",
+        cost_usd=Decimal(0),
+        tags={},
+        list_usd=Decimal("7.3"),
+        commitment_usd=Decimal(0),
+    )
+    return dataclasses.replace(line, **changes)
+
+
+def test_free_tier_row_keeps_its_list_cost() -> None:
+    """Review I1: free-tier usage costs 0 but has a list cost (CUR 2.0 shows the highest
+    tier's equivalent in pricing_public_on_demand_cost). The row stays so the gate's list
+    total holds it; a row with neither cost, list nor commitment is still dropped."""
+    messy = costmap_accounts.load("messy")
+    web = f"{A}:us-east-1:i-0c0mweb0000000001"
+    result = join(messy, [_free_tier_line()], [])
+    [row] = result.node_costs
+    assert (row.node_id, row.cost_usd, row.list_usd) == (web, Decimal(0), Decimal("7.3"))
+    empty = _free_tier_line(list_usd=Decimal(0))
+    assert join(messy, [empty], []).node_costs == ()
+
+
+def test_free_tier_row_keeps_its_list_cost_with_container_splits() -> None:
+    """With splits on a parent that billed 0, the moves clamp to 0 and are dropped; the list
+    cost stays on the instance instead of vanishing."""
+    messy = costmap_accounts.load("messy")
+    web = f"{A}:us-east-1:i-0c0mweb0000000001"
+    result = join(messy, [_free_tier_line()], _container_bill().splits())
+    assert result.stats.clamped == 1
+    listed = sum((c.list_usd or Decimal(0) for c in result.node_costs), Decimal(0))
+    assert listed == Decimal("7.3")
+    assert [c.node_id for c in result.node_costs if c.list_usd] == [web]
+    assert all(c.cost_usd == 0 for c in result.node_costs)

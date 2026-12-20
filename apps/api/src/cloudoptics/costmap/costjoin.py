@@ -437,7 +437,9 @@ def join(
                 commitment_usd=landed_commitment.get(k),
             )
             for k, v in landed.items()
-            if v != 0
+            # A row is dropped only when its cost, list cost and commitment cost are all 0:
+            # free-tier usage costs 0 but keeps its list cost for the gate (review I1).
+            if v != 0 or landed_list.get(k) or landed_commitment.get(k)
         )
     )
     unmatched = tuple(
