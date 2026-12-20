@@ -340,3 +340,21 @@ def test_templates_embed_the_same_code(name: str, source: str, count: int) -> No
 def test_fargate_image_is_pinned_by_digest() -> None:
     image = load("fargate-alb.yaml")["Parameters"]["ContainerImage"]["Default"]
     assert image.startswith("public.ecr.aws/docker/library/python:3.13-slim@sha256:")
+
+
+# --- The owner's runbook -----------------------------------------------------------------------
+
+
+def test_readme_runbook() -> None:
+    readme = (ROUNDTRIP / "README.md").read_text("utf-8")
+    assert f"{TAG_KEY}={TAG_VALUE}" in readme
+    assert "our estimate" in readme
+    assert "3,630,767" in readme  # tests/test_roundtrip_loadgen.py PLANNED_WEEK_TOTAL
+    for name, stack in RUN_STACKS.items():
+        deploy = next(
+            line
+            for line in readme.splitlines()
+            if f"--stack-name {stack} " in line and "deploy" in line
+        )
+        assert "--role-arn" in deploy, stack  # the teardown relies on the stack's service role
+        assert name.split("/")[-1] in deploy
