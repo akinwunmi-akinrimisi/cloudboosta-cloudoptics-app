@@ -490,3 +490,33 @@ def test_readme_states_which_bill_lines_the_comparison_uses() -> None:
         assert included in section, included
     for excluded in ("LoadBalancerUsage", "LCUUsage", "PublicIPv4", "DataTransfer", "CloudWatch"):
         assert excluded in section, excluded
+
+
+# --- Review I5: a failed teardown is reported -------------------------------------------------
+
+
+def test_a_failed_delete_emails_the_owner() -> None:
+    base = resources("base.yaml")
+    (rule,) = resources("base.yaml", "AWS::Events::Rule").values()
+    pattern = rule["Properties"]["EventPattern"]
+    assert pattern["source"] == ["aws.cloudformation"]
+    assert pattern["detail-type"] == ["CloudFormation Stack Status Change"]
+    assert "DELETE_FAILED" in pattern["detail"]["status-details"]["status"]
+    (prefix,) = pattern["detail"]["stack-id"]
+    assert "stack/cloudoptics-rt-" in json.dumps(prefix["prefix"])
+    (target,) = rule["Properties"]["Targets"]
+    assert target["Arn"] == {"Ref": "AlertTopic"}
+    topic = base["AlertTopic"]
+    assert topic["Type"] == "AWS::SNS::Topic"
+    (sub,) = topic["Properties"]["Subscription"]
+    assert sub == {"Protocol": "email", "Endpoint": {"Ref": "AlertEmail"}}
+    (policy,) = resources("base.yaml", "AWS::SNS::TopicPolicy").values()
+    (stmt,) = policy["Properties"]["PolicyDocument"]["Statement"]
+    assert stmt["Principal"] == {"Service": "events.amazonaws.com"}
+    assert stmt["Action"] == "sns:Publish"
+    assert stmt["Condition"]["ArnEquals"]["aws:SourceArn"] == {"GetAtt": "DeleteFailedRule.Arn"}
+
+
+def test_runbook_checks_each_run_stack_uses_the_service_role() -> None:
+    readme = (ROUNDTRIP / "README.md").read_text("utf-8")
+    assert '--query "Stacks[0].RoleARN"' in readme

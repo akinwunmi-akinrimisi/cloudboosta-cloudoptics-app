@@ -119,7 +119,7 @@ uses. The whole week's load is 3.63M requests × 40 ms ≈ 40 vCPU-hours; at 100
 T4g rate is on the EC2 On-Demand pricing page (check it on 4 Jan). At 40 ms the instances stay
 well under the baseline on average, so we expect no surplus charge.
 
-Five guards keep it bounded:
+Six guards keep it bounded:
 
 1. **Capacity ceilings.** At most 4 instances and at most 4 Fargate tasks. The instances use
    **unlimited** CPU credits, so a new instance isn't throttled; the surplus they can bill is
@@ -132,14 +132,18 @@ Five guards keep it bounded:
    CloudFormation deletes them with the stack's service role, so the scheduler's own role needs
    nothing but `cloudformation:DeleteStack` on those four stacks. No template sets a
    `DeletionPolicy`, so nothing is retained.
-4. **Budget alarm.** The budget `cloudoptics-rt-t25` covers the whole staging account's monthly
+4. **Failed-delete alarm.** An EventBridge rule in the base stack emails `AlertEmail` (through
+   the SNS topic `cloudoptics-rt-alerts`) as soon as any `cloudoptics-rt-*` stack reaches
+   `DELETE_FAILED`, `ROLLBACK_FAILED` or `UPDATE_ROLLBACK_FAILED`, so a stuck teardown is known
+   within minutes, not when the budget catches up.
+5. **Budget alarm.** The budget `cloudoptics-rt-t25` covers the whole staging account's monthly
    cost, with a $70 limit. It emails `AlertEmail` at 50% and 80% of actual spend and at 100% of
    forecast spend. It counts the account's other spend too, so it fires earlier, never later.
    Credits and refunds are left out of the budget (AWS counts both by default), so a credit
    can't hide the run's spend. The 50% and 80% **actual** alerts are the real ones: a forecast
    needs some spend history before it means much. Budgets data refreshes up to three times a
    day, so this is the backstop, not the brake.
-5. **The base stack costs nothing** after the teardown: VPC, internet gateway, roles, schedules
+6. **The base stack costs nothing** after the teardown: VPC, internet gateway, roles, schedules
    and budget are free. Delete it anyway (step 7).
 
 ## Runbook for Mon 4 Jan 2027
@@ -224,6 +228,15 @@ WORKN=20000
 aws cloudformation deploy --stack-name cloudoptics-rt-loadgen --template-file infra/roundtrip/loadgen/loadgen.yaml --role-arn "$ROLE" --tags cloudoptics:roundtrip=t25 cloudoptics:deployment=loadgen --parameter-overrides AsgHost=$ASG LambdaHost=$LAMBDA FargateHost=$FARGATE Seed=t25-2027-01 RampMin=30 WorkN=$WORKN RunStart=2027-01-04T12:00:00Z RunEnd=2027-01-11T08:00:00Z
 ```
 
+**5b. Check that every run stack uses the service role.** The teardown timer only works for a
+stack that CloudFormation can delete with `cloudoptics-rt-cfn`. Each line must print `$ROLE`:
+
+```bash
+for s in asg lambda fargate loadgen; do echo "$s $(aws cloudformation describe-stacks --stack-name cloudoptics-rt-$s --query "Stacks[0].RoleARN" --output text)"; done
+```
+
+If a line prints `None`, delete that stack and deploy it again with `--role-arn "$ROLE"`.
+
 **6. Check the first 40 minutes, and record the run.**
 - Run `aws logs tail /aws/lambda/cloudoptics-rt-loadgen --since 10m`. Each line should show
   `err: 0` for all three deployments, with `planned` rising during the warm-up.
@@ -276,6 +289,7 @@ resource for a short while; check again later before deleting anything by hand).
 | Cost allocation tag activation | [Activating tags](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/activating-tags.html) | "it can take up to 24 hours for the tag keys to appear on your cost allocation tags page for activation." |
 | Budgets are free without actions | [Budgets pricing](https://aws.amazon.com/aws-cost-management/aws-budgets/pricing/) | "You can monitor and receive notifications on your budgets free of charge." |
 | Budget counts credits unless told not to | [Budget CostTypes](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-budgets-budget-costtypes.html) | "Specifies whether a budget includes credits. The default value is `true`." (refunds: the same) |
+| Failed deletes are reported | [CloudFormation events in EventBridge](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/eventbridge-integration.html), [Stack Status Change detail](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/event-detail-stack-status-change.html) | "These events are guaranteed to be delivered, and they might be delivered out of order." Detail type `CloudFormation Stack Status Change`, field `status-details.status`. |
 | Budgets refresh | [Managing costs with Budgets](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html) | "AWS Budgets information is updated up to three times a day." |
 | Public IPv4 price | [VPC pricing](https://aws.amazon.com/vpc/pricing/) | "Hourly charge for In-use Public IPv4 Address $0.005" |
 | Rates in the estimate | AWS Price List files (`AWSELB`, `AmazonECS`, `AWSLambda` published 10 Dec 2026; EC2 on-demand feed 19 Dec 2026) | ALB $0.0225/$0.02646 per hour and $0.008/$0.0084 per LCU-hour; t4g.small $0.0168/$0.0188; Fargate ARM $0.03238/$0.03725 per vCPU-hour and $0.00356/$0.00409 per GB-hour; Lambda arm64 $0.0000133334 per GB-s and $0.20 per 1M requests (us-east-1/eu-west-2) |

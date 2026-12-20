@@ -442,6 +442,58 @@ Resources:
         Input: '{"StackName": "cloudoptics-rt-fargate"}'
         RetryPolicy: { MaximumRetryAttempts: 5, MaximumEventAgeInSeconds: 3600 }
 
+  # A failed teardown is reported at once (CloudFormation's stack status events are "guaranteed
+  # to be delivered"), instead of waiting for the budget. The message holds the stack ID and
+  # status only, so the topic uses no customer managed key: EventBridge can't publish to a topic
+  # encrypted with the AWS managed SNS key, and a CMK would cost more than the run's alerts.
+  # trivy:ignore:AVD-AWS-0095
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: cloudoptics-rt-alerts
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
+
+  AlertTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref AlertTopic]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: events.amazonaws.com }
+            Action: sns:Publish
+            Resource: !Ref AlertTopic
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt DeleteFailedRule.Arn
+
+  DeleteFailedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: cloudoptics-rt-delete-failed
+      Description: Emails AlertEmail when a T25 stack fails to delete or roll back.
+      State: ENABLED
+      EventPattern:
+        source: [aws.cloudformation]
+        detail-type: [CloudFormation Stack Status Change]
+        detail:
+          stack-id:
+            - prefix: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/cloudoptics-rt-
+          status-details:
+            status: [DELETE_FAILED, ROLLBACK_FAILED, UPDATE_ROLLBACK_FAILED]
+      Targets:
+        - Id: alert-email
+          Arn: !Ref AlertTopic
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
+
   # Budget alarm: the whole staging account's monthly cost, so other staging spend makes it fire
   # earlier, never later. No tag filter: a tag filter needs the cost allocation tag activated a
   # day ahead and would read zero if that step were missed. Budgets without actions are free.
