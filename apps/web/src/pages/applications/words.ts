@@ -392,7 +392,7 @@ export function paybackText(p: PaybackRange): string {
 export function effortText(days: [number, number, number]): string {
   const [lo, likely, hi] = days
   const n = (x: number) => String(Number(x.toFixed(1)))
-  return `${n(likely)} engineer-days (between ${n(lo)} and ${n(hi)}), our estimate`
+  return `${n(likely)} engineer-${n(likely) === '1' ? 'day' : 'days'} (between ${n(lo)} and ${n(hi)}), our estimate`
 }
 
 /**

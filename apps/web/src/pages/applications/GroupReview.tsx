@@ -13,6 +13,7 @@ import { CostPanel } from './CostPanel'
 import { useCostMoney, useMapCosts } from './CostSummary'
 import { FourQuestions } from './FourQuestions'
 import { HowItRuns } from './HowItRuns'
+import { TuneMoves } from './TuneMoves'
 import { applicationsKey, useApplications } from './GroupList'
 import { STATUS_LABEL, groupProblem, kindLabel, nodeName, plural, sourceLine, where } from './words'
 
@@ -55,6 +56,7 @@ export function GroupReview({ groupId }: { groupId: string }) {
 }
 
 function Review({ tenantId, group: g, canWrite, role }: { tenantId: string; group: GroupDetail; canWrite: boolean; role: string | undefined }) {
+  const { tenant } = useWorkspace()
   const costs = useMapCosts(tenantId)
   const { money } = useCostMoney(costs.data?.find((c) => c.connectionId === g.connectionId)?.fx ?? null)
   const api = useApi()
@@ -447,6 +449,16 @@ function Review({ tenantId, group: g, canWrite, role }: { tenantId: string; grou
 
       {g.status === 'confirmed' && !g.shared && (
         <HowItRuns tenantId={tenantId} groupId={g.id} connectionId={g.connectionId} isAdmin={role === 'admin'} />
+      )}
+
+      {g.status === 'confirmed' && !g.shared && (
+        <TuneMoves
+          tenantId={tenantId}
+          groupId={g.id}
+          connectionId={g.connectionId}
+          canWrite={canWrite}
+          hasDayRate={tenant.data?.engineerDayCost != null}
+        />
       )}
 
       {g.status === 'confirmed' && !g.shared && (
