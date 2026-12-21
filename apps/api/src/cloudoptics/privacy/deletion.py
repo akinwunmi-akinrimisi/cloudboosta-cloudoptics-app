@@ -117,6 +117,13 @@ TABLES: dict[str, TenantTable] = {
     # Stage S5b (migration 0063, ADR-024): scaling settings go with their snapshot (ON DELETE
     # CASCADE).
     "map_scaling_config": TenantTable("map_snapshot"),
+    # Stage S5b.2 (migration 0065, ADR-024 section 9): workloads go with their snapshot (and
+    # application); CloudWatch series, profiles and the monthly read limit with their
+    # connection (ON DELETE CASCADE).
+    "map_workload": TenantTable("map_snapshot"),
+    "map_metric_series": TenantTable("connection_id"),
+    "map_profile": TenantTable("connection_id"),
+    "map_cw_budget": TenantTable("connection_id"),
     "sync_run": TenantTable("connection_id"),
     "ingest_batch": TenantTable("connection_id"),
     "billing_file": TenantTable("connection_id"),

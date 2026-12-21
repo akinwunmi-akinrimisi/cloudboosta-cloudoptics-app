@@ -329,8 +329,9 @@ export const OPT_IN = {
   title: 'Let Cloudoptics read your traffic',
   intro:
     "To show how each application runs, Cloudoptics reads traffic and CPU numbers from CloudWatch in your account. AWS charges for these reads, and the charge appears on your AWS bill, not ours.",
-  firstBuild: 'First build (once)',
-  month: 'Each month after that',
+  // The estimate is an upper bound (review M2): "at most", never "about".
+  firstBuild: 'First build (once), at most',
+  month: 'Each month after that, at most',
   priceDate: 'Price read on',
   limit: 'Monthly read limit',
   limitHow:
@@ -338,7 +339,7 @@ export const OPT_IN = {
   raiseLabel: 'New monthly limit',
   raiseButton: 'Raise the limit',
   raiseNote: 'You can raise the limit, never lower it. The most is ten times the planned monthly reads.',
-  checkbox: (monthUsd: string) => `I understand this adds about ${monthUsd} a month to our AWS bill`,
+  checkbox: (monthUsd: string) => `I understand this adds at most ${monthUsd} a month to our AWS bill`,
   accept: 'Accept and turn on',
   cancel: 'Cancel',
   close: 'Done',

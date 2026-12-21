@@ -278,6 +278,37 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
             '{"MinSize": 1}',
         ),
         (
+            # ADR-024 S5b.2 (0065): a workload of the snapshot's application, a CloudWatch
+            # series, a profile and the month's read limit of the connection.
+            "INSERT INTO map_workload (tenant_id, snapshot_id, workload_id, group_id, kind, "
+            "primary_node, region, node_ids, month_cost_usd) VALUES (%s, %s, "
+            "'w-0123456789abcdef', %s, 'ec2_set', 'ec2:i-1', 'us-east-1', '{ec2:i-1}', 1)",
+            tenant,
+            snapshot,
+            group,
+        ),
+        (
+            "INSERT INTO map_metric_series (tenant_id, connection_id, metric_key, period_s, "
+            "start_at, values, fetched_at) VALUES (%s, %s, 'k', 3600, now(), '{1,NULL}', now())",
+            tenant,
+            conn,
+        ),
+        (
+            "INSERT INTO map_profile (id, tenant_id, connection_id, workload_id, snapshot_id, "
+            "computed_at, features, coverage, metrics_requested, facts_hash) VALUES (%s, %s, %s, "
+            "'w-0123456789abcdef', %s, now(), '{}', '{}', 0, '\\x00')",
+            uuid.uuid4(),
+            tenant,
+            conn,
+            snapshot,
+        ),
+        (
+            "INSERT INTO map_cw_budget (tenant_id, connection_id, month, cap_metrics) "
+            "VALUES (%s, %s, date_trunc('month', now())::date, 1000)",
+            tenant,
+            conn,
+        ),
+        (
             "INSERT INTO map_metric_sum (tenant_id, connection_id, target_group_arn, period, "
             "request_count, status) VALUES (%s, %s, 'arn:aws:elasticloadbalancing:us-east-1:"
             "111111111111:targetgroup/web/1', '[2026-10-01,2026-10-30]', 10, 'ok')",

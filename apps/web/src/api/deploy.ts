@@ -417,7 +417,10 @@ export function isCost(range: DisplayRange): boolean {
   return range.minor.every((m) => m.p50 < 0)
 }
 
-/** An exact USD amount for the CloudWatch charge: at least cents, up to four decimals ("$0.0113"). */
+/**
+ * An exact USD amount for the CloudWatch charge (Q14): at least cents, and every decimal the API
+ * sends, up to its six ("$0.0113", "$0.00028"). Four decimals rounded a small first build to "$0.0003".
+ */
 export function exactUsd(amount: Decimal | number): string {
   const n = Number(amount)
   const text = new Intl.NumberFormat('en', {
@@ -425,7 +428,7 @@ export function exactUsd(amount: Decimal | number): string {
     currency: 'USD',
     currencyDisplay: 'narrowSymbol',
     minimumFractionDigits: 2,
-    maximumFractionDigits: 4,
+    maximumFractionDigits: 6,
   }).format(n)
   return text
 }

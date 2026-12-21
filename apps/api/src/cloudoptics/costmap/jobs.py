@@ -1,7 +1,8 @@
 """Background jobs for the application map (ADR-023): one discovery per connection, daily,
 then one build of the snapshot it stored (stage 2), then its costs (stage 3) and, where S5b
-deployment advice is on, its scaling settings (ADR-024 S5b.1), and an hourly re-check of
-unbuilt and out-of-date snapshots.
+deployment advice is on, its scaling settings (ADR-024 S5b.1) and, once an admin accepted the
+CloudWatch charge, its daily workload profile (S5b.2, ``costmap/profile_jobs.py``), and an hourly
+re-check of unbuilt and out-of-date snapshots.
 
 Both tasks run on the ``costmap`` queue, which the worker serves (``cloudoptics.worker``). A
 deferred job on a queue nobody serves would wait forever holding its ``costmap:<connection>``
@@ -15,16 +16,18 @@ import logging
 import os
 import uuid
 from collections.abc import Callable, Coroutine
+from datetime import UTC, datetime
 from typing import Any
 
 import procrastinate
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cloudoptics.costmap import alb_metrics, costs, scaling, split_data
+from cloudoptics.costmap import alb_metrics, costs, profile_jobs, scaling, split_data
 from cloudoptics.costmap import build as builds
 from cloudoptics.costmap.discovery import discover_connection
 from cloudoptics.costmap.graph import GRAPH_VERSION
+from cloudoptics.costmap.profile import plan
 from cloudoptics.inventory.scanner import USABLE
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.jobs import defer_once
@@ -38,6 +41,7 @@ REGROUP_TASK = "costmap:costmap.regroup"
 COST_TASK = "costmap:costmap.cost"
 ALB_TASK = "costmap:costmap.alb_requests"
 SCALING_TASK = "costmap:costmap.scaling"
+PROFILE_TASK = "costmap:costmap.profile"
 QUEUE = "costmap"
 MAPPED_CONNECTIONS = text(
     "SELECT tenant_id, id FROM cloud_connection WHERE provider = 'aws' "
@@ -94,6 +98,12 @@ NEWER_BILLS = text(
     "SELECT EXISTS (SELECT 1 FROM cost_daily WHERE connection_id = :c "
     "AND billing_period >= date_trunc('month', CAST(:after AS date))::date "
     "AND usage_date > :after)"
+)
+# Connections whose profile may run: AWS, usable, map on, CloudWatch accepted (Q14). Listed
+# through cloud_connection's scheduler_read policy; each job then works in its tenant's scope.
+PROFILED_CONNECTIONS = text(
+    "SELECT tenant_id, id FROM cloud_connection WHERE provider = 'aws' "
+    "AND status = ANY(:ok) AND map_access = 'on' AND cw_accepted_at IS NOT NULL"
 )
 MAP_ON = text("SELECT provider = 'aws' AND map_access = 'on' FROM cloud_connection WHERE id = :c")
 ANY_BILLS = text("SELECT EXISTS (SELECT 1 FROM cost_daily WHERE connection_id = :c)")
@@ -215,6 +225,66 @@ async def start_scaling(
 
     await defer_scaling(get_job_app(), str(tenant_id), str(connection_id), str(snapshot_id))
     return "queued"
+
+
+async def defer_profile(app: procrastinate.App, tenant_id: str, connection_id: str) -> None:
+    """Queue one profile run per connection (queued twice: once)."""
+    await defer_once(
+        app,
+        PROFILE_TASK,
+        f"costmap-profile:{connection_id}",
+        tenant_id=tenant_id,
+        connection_id=connection_id,
+    )
+
+
+def profile_after_commit(
+    session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID
+) -> None:
+    """Queue the first profile build once the acceptance commits (queued jobs only: with
+    inline jobs the daily tick runs it, so a request never waits on CloudWatch)."""
+    if get_settings().jobs_mode != "queue":
+        return
+
+    async def queue() -> None:
+        from cloudoptics.platform.jobs import get_job_app
+
+        try:
+            await defer_profile(get_job_app(), str(tenant_id), str(connection_id))
+        except Exception:
+            log.exception("costmap profile: could not queue connection %s", connection_id)
+
+    _after_commit_run(session, queue)
+
+
+@blueprint.task(name="costmap.profile", queue=QUEUE, retry=1)
+async def profile(tenant_id: str, connection_id: str) -> str:
+    return await profile_jobs.profile_connection(uuid.UUID(tenant_id), uuid.UUID(connection_id))
+
+
+def due_now(connection_id: uuid.UUID, now: datetime) -> bool:
+    """The tick (every 10 minutes, 04:00-07:59 UTC) whose 10 minutes hold the connection's slot."""
+    minute = (now.hour - plan.SLOT_START_HOUR) * 60 + now.minute
+    return 0 <= minute < plan.SLOT_MINUTES and minute // 10 == plan.slot_minute(connection_id) // 10
+
+
+@blueprint.periodic(cron="*/10 4-7 * * *")
+@blueprint.task(name="costmap.profile_tick", queue=QUEUE, queueing_lock="costmap.profile_tick")
+async def profile_tick(timestamp: int) -> int:
+    """Queue the profile of every connection whose slot falls in these ten minutes."""
+    now = datetime.fromtimestamp(timestamp, UTC)
+    async with get_sessionmaker()() as session, session.begin():
+        await scheduler_scope(session)
+        rows = (await session.execute(PROFILED_CONNECTIONS, {"ok": list(USABLE)})).all()
+    due = [(t, c) for t, c in rows if get_settings().deploy_enabled(t) and due_now(c, now)]
+    if not due:
+        return 0
+    from cloudoptics.platform.jobs import get_job_app
+
+    app = get_job_app()
+    for tenant_id, connection_id in due:
+        await defer_profile(app, str(tenant_id), str(connection_id))
+    return len(due)
 
 
 @blueprint.task(name="costmap.scaling", queue=QUEUE, retry=1)

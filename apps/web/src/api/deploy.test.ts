@@ -1,5 +1,5 @@
-// Plan Task 29. The captures below are HAND-MADE from the Task 8 Interfaces block: PR 3 has not
-// produced the real ones yet. // replace with the PR 3 capture
+// Plan Task 29. The captures below are the real Task 8 responses, written by PR 3's
+// apps/api/tests/test_deploy_routes_profile.py::test_response_captures_written:
 //   - src/api/__fixtures__/deploy.profile.json
 //   - src/api/__fixtures__/deploy.cloudwatch.json
 import { beforeEach, describe, expect, it, vi } from 'vitest'

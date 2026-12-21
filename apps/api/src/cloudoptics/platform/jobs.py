@@ -62,6 +62,11 @@ TASK_TIMEOUTS: dict[str, int] = {
     # S5b: the map role's scaling reads for one snapshot, a few calls per Auto Scaling group,
     # container service and Region (ADR-024 section 1.2), then one write.
     "costmap:costmap.scaling": 10 * 60,
+    # S5b: one connection's CloudWatch reads (at most 3 calls a second per account and Region,
+    # each reserved first), then the profiles of at most 50 workloads.
+    "costmap:costmap.profile": 20 * 60,
+    # Lists the accepted connections and queues the ones whose slot is due: no AWS calls.
+    "costmap:costmap.profile_tick": 5 * 60,
     # S5b: paced Price List reads from our account (5 a second) for every catalogue ref and
     # cached Region, then one check row per option and Region.
     "costmap:catalogue.verify_prices": 30 * 60,

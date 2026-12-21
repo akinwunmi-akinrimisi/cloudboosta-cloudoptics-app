@@ -18,6 +18,7 @@ from cloudoptics.connectors import access as connector_access
 from cloudoptics.connectors import handoff as connector_handoff
 from cloudoptics.connectors import routes as connector_routes
 from cloudoptics.costmap import cost_routes as costmap_cost_routes
+from cloudoptics.costmap import deploy_routes as costmap_deploy_routes
 from cloudoptics.costmap import diagram_routes as costmap_diagram_routes
 from cloudoptics.costmap import group_routes as costmap_group_routes
 from cloudoptics.costmap import routes as costmap_routes
@@ -82,6 +83,10 @@ def create_app() -> FastAPI:
     async def not_modified(request: Request, exc: NotModified) -> Response:
         return Response(status_code=304, headers=exc.headers)
 
+    @app.exception_handler(costmap_deploy_routes.DeployNotAvailableError)
+    async def deploy_not_available(request: Request, exc: Exception) -> JSONResponse:
+        return costmap_deploy_routes.not_available()
+
     @app.exception_handler(StarletteHTTPException)
     async def http_problem(request: Request, exc: StarletteHTTPException) -> JSONResponse:
         extra = {"code": exc.code} if isinstance(exc, ApiProblem) else {}
@@ -131,6 +136,7 @@ def create_app() -> FastAPI:
     app.include_router(costmap_group_routes.router)
     app.include_router(costmap_cost_routes.router)
     app.include_router(costmap_diagram_routes.router)
+    app.include_router(costmap_deploy_routes.router)
     app.include_router(ingestion_routes.router)
     app.include_router(fx_routes.router)
     app.include_router(inventory_routes.router)
