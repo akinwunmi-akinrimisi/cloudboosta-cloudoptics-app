@@ -6,7 +6,7 @@ import { rangeTable, type DisplayRange, type MoveCard } from '../../api/deploy'
 import { useApi } from '../../app/context'
 import { Alert, Button, Card, cx } from '../../components/ui'
 import { FixLink } from './FixLink'
-import { movesKey, useMoves } from './useDeploy'
+import { failed, movesKey, useMoves } from './useDeploy'
 import { useDeployMoney } from './useDeployMoney'
 import {
   CONFIDENCE_TEXT,
@@ -43,6 +43,13 @@ export function TuneMoves({
   const moves = useMoves(tenantId, groupId)
   const titleId = useId()
   const { view, fx } = useDeployMoney(tenantId, connectionId)
+  if (failed(moves)) {
+    return (
+      <Card>
+        <Alert tone="error">{deployProblem(moves.error)}</Alert>
+      </Card>
+    )
+  }
   if (!moves.data) return null
   const data = moves.data
   const all = data.workloads.flatMap((w) => w.moves.map((m) => ({ w, m })))

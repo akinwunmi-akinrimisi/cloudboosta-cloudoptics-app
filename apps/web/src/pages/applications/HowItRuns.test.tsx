@@ -21,8 +21,10 @@ function profile(over: Partial<ProfileView['workloads'][number]> = {}, cloudwatc
   }
 }
 
-async function mount(view: ProfileView | ApiError, role: 'admin' | 'member' | 'viewer' = 'member') {
+async function mount(view: ProfileView | ApiError, role: 'admin' | 'member' | 'viewer' = 'member', advice = true) {
   const ws = await workspace(role)
+  const t = await ws.api.getTenant(ws.tenantId)
+  vi.spyOn(ws.api, 'getTenant').mockResolvedValue({ ...t, deployAdvice: advice })
   const g = detailFor(ws.connectionId)
   vi.spyOn(ws.api, 'listApplications').mockResolvedValue([])
   vi.spyOn(ws.api, 'getApplication').mockResolvedValue(g)
@@ -114,5 +116,19 @@ describe('How it runs', () => {
     })
     await mount(profile(), 'admin')
     expect(await within(await panel()).findByRole('button', { name: 'Turn on traffic reading' })).toBeTruthy()
+  })
+
+  it('is not asked, and shows nothing, when the workspace has no deployment advice (deployAdvice off)', async () => {
+    const ws = await mount(profile(), 'admin', false)
+    await screen.findByRole('heading', { level: 1 })
+    await vi.waitFor(() => expect(screen.queryByText('Loading…')).toBeNull())
+    expect(screen.queryByRole('region', { name: 'How it runs' })).toBeNull()
+    expect(ws.api.getProfile).not.toHaveBeenCalled()
+  })
+
+  it('a server error is an error, not "off"', async () => {
+    await mount(new ApiError(500, 'Request failed (500)'))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('Something went wrong. Try again.')
   })
 })

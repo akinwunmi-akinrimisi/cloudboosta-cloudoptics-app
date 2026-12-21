@@ -17,7 +17,6 @@ import { ApiError } from '../api/types'
 import { Alert, Button, Card, Field } from '../components/ui'
 import { DAY_RATE_CURRENCIES, type DayRateCurrency } from '../api/deploy'
 import { DEPLOY } from './applications/words'
-import { useDeployEnabled } from './applications/useDeployEnabled'
 import { formatMoney } from '../lib/currency'
 import { PROVIDER_LABEL, accountLabel, asProvider } from '../lib/providers'
 import { RULES } from '../lib/rules'
@@ -770,7 +769,6 @@ export function Settings({ section }: { section?: SettingsSection } = {}) {
   const { me, tenantId, tenant } = useWorkspace()
   const role = me?.memberships.find((m) => m.tenantId === tenantId)?.role
   const isAdmin = role === 'admin'
-  const deploy = useDeployEnabled()
   // A section link scrolls to its part of the page (jsdom has no scrollIntoView).
   useEffect(() => {
     if (section) document.getElementById(`settings-${section}`)?.scrollIntoView?.({ behavior: 'smooth' })
@@ -790,7 +788,7 @@ export function Settings({ section }: { section?: SettingsSection } = {}) {
             <NotificationsCard tenantId={tenantId} role={role} />
             <SectionHeading id="preferences">{LABEL.preferences}</SectionHeading>
             {isAdmin && tenant.data && <WorkspaceSettings tenant={tenant.data} />}
-            {deploy && tenant.data && tenant.data.engineerDayCost !== undefined && <DayRateCard tenant={tenant.data} isAdmin={isAdmin} />}
+            {tenant.data?.deployAdvice === true && tenant.data.engineerDayCost !== undefined && <DayRateCard tenant={tenant.data} isAdmin={isAdmin} />}
             <RuleSettingsCard tenantId={tenantId} canEdit={isAdmin} />
           </>
         )}

@@ -6,7 +6,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DemoApi } from '../api/demo'
 import { demoCloudWatch } from '../api/demoDeploy'
-import { ApiError } from '../api/types'
 import { ApiProvider } from '../app/context'
 import { createAppRouter } from '../app/router'
 
@@ -147,10 +146,10 @@ describe('Settings: team day rate', () => {
     if (rate) await api.updateTenant(tenant.id, { engineerDayCost: rate[0], engineerDayCurrency: rate[1] })
     const conns = await api.listConnections(tenant.id)
     vi.spyOn(api, 'listConnections').mockResolvedValue(conns.map((c) => ({ ...c, mapAccess: 'on' as const })))
-    vi.spyOn(api, 'getCloudWatch').mockImplementation(async () => {
-      if (!available) throw new ApiError(404, 'Not available for this workspace.')
-      return demoCloudWatch(undefined)
-    })
+    // The CloudWatch route answers either way: only the workspace's own flag decides.
+    vi.spyOn(api, 'getCloudWatch').mockImplementation(async () => demoCloudWatch(undefined))
+    const tenantNow = api.getTenant.bind(api)
+    vi.spyOn(api, 'getTenant').mockImplementation(async (t) => ({ ...(await tenantNow(t)), deployAdvice: available }))
     const me = await api.me()
     vi.spyOn(api, 'me').mockResolvedValue({ ...me, memberships: me.memberships.map((m) => ({ ...m, role })) })
     const update = vi.spyOn(api, 'updateTenant')

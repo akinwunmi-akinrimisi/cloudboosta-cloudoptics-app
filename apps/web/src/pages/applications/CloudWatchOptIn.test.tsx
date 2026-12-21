@@ -12,8 +12,9 @@ import { CloudWatchOptIn } from './CloudWatchOptIn'
 
 const CAPTURE = fixture as OptIn
 
-function mount(over: Partial<OptIn> = {}, isAdmin = true, unavailable = false) {
+function mount(over: Partial<OptIn> = {}, isAdmin = true, unavailable = false, advice = true) {
   const api = new DemoApi(0)
+  vi.spyOn(api, 'getTenant').mockResolvedValue({ id: 't1', name: 'x', countryCode: 'NG', displayCurrency: 'NGN', timeZone: 'UTC', mfaRequired: false, status: 'active', createdAt: '', role: 'admin', deployAdvice: advice })
   const get = vi.spyOn(api, 'getCloudWatch')
   if (unavailable) get.mockRejectedValue(new ApiError(404, 'Not available for this workspace.'))
   else get.mockResolvedValue({ ...CAPTURE, ...over })
@@ -28,7 +29,7 @@ function mount(over: Partial<OptIn> = {}, isAdmin = true, unavailable = false) {
       </QueryClientProvider>
     </ApiProvider>,
   )
-  return { accept, raise, user: userEvent.setup() }
+  return { api, get, accept, raise, user: userEvent.setup() }
 }
 
 afterEach(cleanup)
@@ -127,5 +128,28 @@ describe('CloudWatch opt-in', () => {
     const { container } = (mount({}, true, true), { container: document.body })
     await vi.waitFor(() => expect(screen.queryByRole('button', { name: /traffic reading/ })).toBeNull())
     expect(container.textContent).not.toMatch(/traffic reading/i)
+  })
+
+  it('is not asked when deployAdvice is off', async () => {
+    const { get } = mount({}, true, false, false)
+    await vi.waitFor(() => expect(get).not.toHaveBeenCalled())
+    await new Promise((r) => setTimeout(r, 50))
+    expect(get).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: /traffic reading/ })).toBeNull()
+  })
+
+  it('a server error is an error line, not "off"', async () => {
+    const api = new DemoApi(0)
+    vi.spyOn(api, 'getTenant').mockResolvedValue({ id: 't1', name: 'x', countryCode: 'NG', displayCurrency: 'NGN', timeZone: 'UTC', mfaRequired: false, status: 'active', createdAt: '', role: 'admin', deployAdvice: true })
+    vi.spyOn(api, 'getCloudWatch').mockRejectedValue(new ApiError(500, 'Request failed (500)'))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <ApiProvider api={api}>
+        <QueryClientProvider client={client}>
+          <CloudWatchOptIn tenantId="t1" connectionId="c1" isAdmin />
+        </QueryClientProvider>
+      </ApiProvider>,
+    )
+    expect((await screen.findByRole('alert')).textContent).toContain('Something went wrong. Try again.')
   })
 })

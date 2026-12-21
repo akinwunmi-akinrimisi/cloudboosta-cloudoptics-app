@@ -5,8 +5,8 @@ import { exactUsd } from '../../api/deploy'
 import { Alert, Card } from '../../components/ui'
 import { CloudWatchOptIn } from './CloudWatchOptIn'
 import { FixLink } from './FixLink'
-import { useProfile } from './useDeploy'
-import { DAYS, DEPLOY, HOW, busyWords, hourLabel, perMinute, historyShort, shortDay, tierLabel, weeklyDescription } from './words'
+import { failed, useProfile } from './useDeploy'
+import { DAYS, DEPLOY, deployProblem, HOW, busyWords, hourLabel, perMinute, historyShort, shortDay, tierLabel, weeklyDescription } from './words'
 
 // ADR-024 §10, screen 1: how an application runs today. A weekly-shape heat grid (with its table),
 // how busy it gets, the scaling settings we read, what we couldn't check, and the CloudWatch charge.
@@ -25,6 +25,13 @@ export function HowItRuns({
 }) {
   const profile = useProfile(tenantId, groupId)
   const titleId = useId()
+  if (failed(profile)) {
+    return (
+      <Card>
+        <Alert tone="error">{deployProblem(profile.error)}</Alert>
+      </Card>
+    )
+  }
   if (!profile.data) return null
   const { workloads, cloudwatch } = profile.data
   return (

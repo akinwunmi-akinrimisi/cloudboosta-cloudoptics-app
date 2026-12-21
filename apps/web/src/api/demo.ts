@@ -1159,6 +1159,7 @@ export class DemoApi implements Api {
       status: 'active',
       createdAt: new Date().toISOString(),
       role: 'admin',
+      deployAdvice: true,
       engineerDayCost: null,
       engineerDayCurrency: null,
     }
@@ -1174,7 +1175,7 @@ export class DemoApi implements Api {
 
   async getTenant(tenantId: string): Promise<Tenant> {
     await this.tick()
-    return structuredClone({ engineerDayCost: null, engineerDayCurrency: null, ...this.tenant(tenantId) })
+    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, ...this.tenant(tenantId) })
   }
 
   async updateTenant(tenantId: string, change: TenantChange): Promise<Tenant> {
@@ -1193,7 +1194,7 @@ export class DemoApi implements Api {
     }
     Object.assign(tenant, change)
     this.save()
-    return structuredClone({ engineerDayCost: null, engineerDayCurrency: null, ...tenant })
+    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, ...tenant })
   }
 
   async listMembers(tenantId: string): Promise<Member[]> {

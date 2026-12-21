@@ -11,7 +11,7 @@ import { detailFor, open, workspace } from './testing'
 
 const SHOP = (): MovesView => demoMoves('shop', () => false, () => false)
 
-async function mount(view: MovesView | ApiError, role: 'admin' | 'member' | 'viewer' = 'member', dayRate = false) {
+async function mount(view: MovesView | ApiError, role: 'admin' | 'member' | 'viewer' = 'member', dayRate = false, advice = true) {
   const ws = await workspace(role)
   const g = detailFor(ws.connectionId)
   vi.spyOn(ws.api, 'listApplications').mockResolvedValue([])
@@ -19,10 +19,12 @@ async function mount(view: MovesView | ApiError, role: 'admin' | 'member' | 'vie
   vi.spyOn(ws.api, 'getProfile').mockRejectedValue(new ApiError(404, 'Not available'))
   if (view instanceof ApiError) vi.spyOn(ws.api, 'getMoves').mockRejectedValue(view)
   else vi.spyOn(ws.api, 'getMoves').mockResolvedValue(view)
-  if (dayRate) {
-    const t = await ws.api.getTenant(ws.tenantId)
-    vi.spyOn(ws.api, 'getTenant').mockResolvedValue({ ...t, engineerDayCost: '400', engineerDayCurrency: 'USD' })
-  }
+  const t = await ws.api.getTenant(ws.tenantId)
+  vi.spyOn(ws.api, 'getTenant').mockResolvedValue({
+    ...t,
+    deployAdvice: advice,
+    ...(dayRate ? { engineerDayCost: '400', engineerDayCurrency: 'USD' as const } : {}),
+  })
   const done = vi.spyOn(ws.api, 'markDone').mockResolvedValue(undefined)
   const o = open(ws.api, `/applications/${g.id}`)
   return { ...ws, ...o, done }
@@ -177,5 +179,18 @@ describe('Tune what you have', () => {
     empty.totals = null
     await mount(empty)
     expect(within(await panel()).getByText('No tune moves to show for this application yet.')).toBeTruthy()
+  })
+
+  it('is not asked, and shows nothing, when deployAdvice is off', async () => {
+    const m = await mount(SHOP(), 'member', false, false)
+    await screen.findByRole('heading', { level: 1 })
+    await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull())
+    expect(screen.queryByRole('region', { name: 'Tune what you have' })).toBeNull()
+    expect(m.api.getMoves).not.toHaveBeenCalled()
+  })
+
+  it('a server error is an error, not "off"', async () => {
+    await mount(new ApiError(500, 'Request failed (500)'))
+    expect((await screen.findByRole('alert')).textContent).toContain('Something went wrong. Try again.')
   })
 })

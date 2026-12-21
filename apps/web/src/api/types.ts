@@ -89,6 +89,8 @@ export interface Tenant {
   status: string
   createdAt: string
   role: Role
+  /** S5b deployment advice is on for this workspace; every S5b screen needs it (plan PR 10a review I3). */
+  deployAdvice?: boolean
   /**
    * The team day rate (plan Task 20); both null when none is set, and there is no default. Left
    * out by an API that does not have it yet, so the screen shows nothing of it.

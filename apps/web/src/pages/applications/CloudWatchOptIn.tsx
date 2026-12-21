@@ -5,7 +5,7 @@ import { exactUsd, type CloudWatchOptIn as OptIn } from '../../api/deploy'
 import { useApi } from '../../app/context'
 import { Dialog } from '../../components/overlay'
 import { Alert, Button, cx } from '../../components/ui'
-import { cloudWatchKey, useCloudWatch } from './useDeploy'
+import { cloudWatchKey, failed, useCloudWatch } from './useDeploy'
 import { OPT_IN, deployProblem, shortDay } from './words'
 
 // ADR-024 §2.3 and Q14: the CloudWatch opt-in. Cloudoptics reads nothing until an admin accepts the
@@ -30,6 +30,7 @@ export function CloudWatchOptIn({
   const trigger = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
   const [said, setSaid] = useState('')
+  if (failed(query)) return <Alert tone="error">{deployProblem(query.error)}</Alert>
   if (!query.data) return null
   const info = query.data
   return (

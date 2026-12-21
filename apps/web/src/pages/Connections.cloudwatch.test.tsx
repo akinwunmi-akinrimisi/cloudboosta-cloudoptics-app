@@ -11,9 +11,11 @@ import { createAppRouter } from '../app/router'
 // The CloudWatch opt-in is on each AWS connection with the map on (plan Task 30): the same
 // component as on the application page.
 
-function mount(available: boolean) {
+function mount(available: boolean, advice = true) {
   const api = new DemoApi(0)
   api.openSample()
+  const get = api.getTenant.bind(api)
+  vi.spyOn(api, 'getTenant').mockImplementation(async (t) => ({ ...(await get(t)), deployAdvice: advice }))
   if (!available) vi.spyOn(api, 'getCloudWatch').mockRejectedValue(new ApiError(404, 'Not available for this workspace.'))
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const router = createAppRouter({ api, queryClient }, createMemoryHistory({ initialEntries: ['/settings/connections'] }))
@@ -43,5 +45,14 @@ describe('Connections: CloudWatch opt-in', () => {
     await screen.findByRole('heading', { name: 'Connections' })
     await vi.waitFor(() => expect(screen.queryByText('Loading…')).toBeNull())
     expect(screen.queryByRole('button', { name: /traffic reading/ })).toBeNull()
+  })
+
+  it('is not asked when deployAdvice is off', async () => {
+    const spy = vi.spyOn(DemoApi.prototype, 'getCloudWatch')
+    mount(true, false)
+    await screen.findByRole('heading', { name: 'Connections' })
+    await new Promise((r) => setTimeout(r, 100))
+    expect(screen.queryByRole('button', { name: /traffic reading/ })).toBeNull()
+    expect(spy).not.toHaveBeenCalled()
   })
 })
