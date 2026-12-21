@@ -649,3 +649,30 @@ async def test_group_gone_mid_job_is_left_out(  # type: ignore[no-untyped-def]
         assert spent == (RATE * used).quantize(Decimal("0.000001"))  # the reads are still paid
     finally:
         clear(owner_sql, w)
+
+
+async def test_retention_keeps_three_unpinned_besides_a_recent_pin(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """Review M4: a pinned profile does not take one of the three places of the newest."""
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    accept(owner_sql, w)
+    try:
+        for i in range(4):
+            assert await run(w, DAY1 + timedelta(days=i)) in ("built", "refreshed")
+        owner_sql(
+            "UPDATE map_profile SET pinned = true WHERE connection_id = %s AND computed_at = %s",
+            w.connection,
+            DAY1 + timedelta(days=3),
+        )
+        for i in (4, 5):
+            assert await run(w, DAY1 + timedelta(days=i)) == "refreshed"
+        by: dict[str, list[tuple[Any, ...]]] = {}
+        for r in profiles(owner_sql, w):
+            by.setdefault(r[0], []).append(r)
+        for kept in by.values():
+            unpinned = [r[1] for r in kept if not r[5]]
+            assert unpinned == [DAY1 + timedelta(days=i) for i in (2, 4, 5)]
+            assert [r[1] for r in kept if r[5]] == [DAY1 + timedelta(days=3)]
+    finally:
+        clear(owner_sql, w)

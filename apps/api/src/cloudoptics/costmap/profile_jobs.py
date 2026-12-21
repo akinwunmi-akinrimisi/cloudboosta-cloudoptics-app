@@ -22,7 +22,7 @@ usable and an admin accepted the CloudWatch charge (``cw_accepted_at``, Q14).
   leaves the charge unknown (``unpriced_metrics``), never zero.
 - **Failure.** Profiles are written in one transaction at the end, so a run that fails leaves
   the previous profile readable (S16, S50); series already read stay stored.
-- **Retention.** The last 3 profiles per workload, plus any a report pinned.
+- **Retention.** The last 3 unpinned profiles per workload, plus every one a report pinned.
 
 The estimate shown before the opt-in (``estimate``) is computed from the same plan for the
 connection's current workloads. ``ListMetrics`` is a read, so it is not called before the
@@ -142,11 +142,13 @@ INSERT_PROFILE = text(
     "tstzrange(:hs, :he), tstzrange(:fs, :fe), CAST(:features AS jsonb), "
     "CAST(:calibration AS jsonb), CAST(:coverage AS jsonb), :metrics, :usd, :version, :hash)"
 )
-# The newest KEEP_PROFILES per workload stay, and every pinned one (a report uses it).
+# The newest KEEP_PROFILES unpinned per workload stay, and every pinned one (a report uses it);
+# a pin does not take one of the newest places (review M4).
 TRIM_PROFILES = text(
     "DELETE FROM map_profile p USING (SELECT id, row_number() OVER (PARTITION BY workload_id "
-    "ORDER BY computed_at DESC, id DESC) AS n FROM map_profile WHERE connection_id = :c) r "
-    "WHERE p.id = r.id AND p.connection_id = :c AND r.n > :keep AND NOT p.pinned"
+    "ORDER BY computed_at DESC, id DESC) AS n FROM map_profile "
+    "WHERE connection_id = :c AND NOT pinned) r "
+    "WHERE p.id = r.id AND p.connection_id = :c AND r.n > :keep"
 )
 ANSWER_ZONES = text("SELECT group_id, busiest_tz FROM map_group_answer WHERE group_id = ANY(:g)")
 TIER_DATES = text(
