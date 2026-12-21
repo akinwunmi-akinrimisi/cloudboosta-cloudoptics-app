@@ -122,6 +122,9 @@ class Tenant(ApiModel):
     status: str
     created_at: datetime
     role: Role
+    # S5b deployment advice is on for this workspace (the flag is on and it is listed). The web
+    # shows nothing of S5b without it.
+    deploy_advice: bool = False
 
 
 class Member(ApiModel):
@@ -280,13 +283,15 @@ async def create_tenant(
         target_id=str(tenant_id),
         after={"name": row.name, "countryCode": row.country_code, "currency": row.display_currency},
     )
-    return Tenant(**row._mapping, role="admin")
+    return Tenant(**row._mapping, role="admin", deploy_advice=get_settings().deploy_enabled(row.id))
 
 
 @router.get("/tenants/{tenant_id}", response_model=Tenant, response_model_by_alias=True)
 async def get_tenant(access: ViewerAccess, session: Session) -> Tenant:
     row = (await session.execute(SELECT_TENANT, {"t": access.tenant_id})).one()
-    return Tenant(**row._mapping, role=access.role)
+    return Tenant(
+        **row._mapping, role=access.role, deploy_advice=get_settings().deploy_enabled(row.id)
+    )
 
 
 @router.patch("/tenants/{tenant_id}", response_model=Tenant, response_model_by_alias=True)
