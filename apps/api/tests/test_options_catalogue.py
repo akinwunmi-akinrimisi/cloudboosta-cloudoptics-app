@@ -427,3 +427,38 @@ def test_veto_result_must_be_bool_or_unknown() -> None:
     with pytest.raises(CatalogueError, match="true, false or unknown"):
         evaluate_veto(bad, {"profile.latency_max_s": 3})
     assert evaluate_veto(gpu, {"node.gpu_family": "g5"}) == "blocked"
+
+
+# --- review #168 I3: one threshold per option, held in vetoes.yaml -----------------------------
+
+
+def test_option_veto_rule_matches_the_shared_list() -> None:
+    cat = load_catalogue()
+    timeout = cat.vetoes["V-APIGW-TIMEOUT"]
+    assert timeout.rule_for("apigw_rest") == "profile.latency_max_s > 29"
+    assert timeout.rule_for("apigw_http") == "profile.latency_max_s > 30"
+    # Every option row is a checked copy of its rule in vetoes.yaml.
+    for option in cat.options.values():
+        for limit in option.limits:
+            assert limit.when == cat.vetoes[limit.veto].rule_for(option.id), (option.id, limit.veto)
+    # A REST API whose slowest request takes 29.5 s is vetoed; an HTTP API is not.
+    slow = {"profile.latency_max_s": 29.5}
+    assert evaluate_veto(timeout, slow, option_id="apigw_rest") == "blocked"
+    assert evaluate_veto(timeout, slow, option_id="apigw_http") == "clear"
+    rest = {s.key: s for s in timeout.sources}["rest_timeout_range"]
+    assert "29 seconds" in rest.quote and rest.retrieved >= date(2026, 12, 21)
+    # The loader rejects an option row that disagrees with vetoes.yaml.
+    with pytest.raises(CatalogueError, match=r"differs from vetoes\.yaml"):
+        _load_modified(
+            "apigw_rest.yaml",
+            lambda d: [x for x in d["limits"] if x["veto"] == "V-APIGW-TIMEOUT"][0].__setitem__(
+                "when", "profile.latency_max_s > 30"
+            ),
+        )
+    with pytest.raises(CatalogueError, match="not in applies_to"):
+        _load_modified(
+            "vetoes.yaml",
+            lambda d: [v for v in d["vetoes"] if v["id"] == "V-APIGW-TIMEOUT"][0][
+                "when_by_option"
+            ].__setitem__("alb", "profile.latency_max_s > 1"),
+        )

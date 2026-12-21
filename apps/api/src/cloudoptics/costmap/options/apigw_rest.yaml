@@ -23,5 +23,5 @@ regions: {rule: price_list_presence}
 sources:
   - {key: apigw_pricing, url: "https://aws.amazon.com/api-gateway/pricing/", retrieved: 2026-12-20, quote: "300 million * $1.00/million = $300"}
   - {key: apigw_cache, url: "https://aws.amazon.com/api-gateway/pricing/", retrieved: 2026-12-20, quote: "API Gateway also provides optional data caching charged at an hourly rate that varies based on the cache size you select."}
-  - {key: rest_timeout, url: "https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html", retrieved: 2026-12-20, quote: "You can raise the integration timeout to greater than 29 seconds, but this might require a reduction in your Region-level throttle quota for your account."}
+  - {key: rest_timeout, url: "https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html", retrieved: 2026-12-21, quote: "You can raise the integration timeout to greater than 29 seconds, but this might require a reduction in your Region-level throttle quota for your account."}
 verified_at: 2026-12-20

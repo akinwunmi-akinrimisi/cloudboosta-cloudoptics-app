@@ -230,6 +230,8 @@ def load_catalogue(root: Path = OPTIONS_DIR) -> Catalogue:
         if veto.id in vetoes:
             raise CatalogueError(f"{VETOES_FILE}: veto {veto.id} defined twice")
         checker.predicate(veto.when, f"{VETOES_FILE} {veto.id}")
+        for option_id, rule in veto.when_by_option.items():
+            checker.predicate(rule, f"{VETOES_FILE} {veto.id} for {option_id}")
         for option_id in veto.applies_to:
             if option_id not in options:
                 raise CatalogueError(f"{VETOES_FILE} {veto.id}: unknown option {option_id}")
@@ -253,6 +255,11 @@ def load_catalogue(root: Path = OPTIONS_DIR) -> Catalogue:
             if option.id not in veto_def.applies_to:
                 raise CatalogueError(f"{where}: {limit.veto} does not apply to this option")
             checker.predicate(limit.when, f"{where} limit {limit.veto}")
+            if limit.when != veto_def.rule_for(option.id):
+                raise CatalogueError(
+                    f"{where}: {limit.veto} when {limit.when!r} differs from vetoes.yaml "
+                    f"({veto_def.rule_for(option.id)!r})"
+                )
         for rule in option.confidence_rules:
             checker.predicate(rule.when, f"{where} confidence rule")
         _check_claim_quotes(option)
@@ -282,11 +289,16 @@ def stale_entries(cat: Catalogue, today: date) -> list[str]:
     return sorted(o.id for o in cat.options.values() if o.verified_at < oldest)
 
 
-def evaluate_veto(v: Veto, facts: Mapping[str, object]) -> VetoOutcome:
-    """§6.3: true blocks; unknown follows ``on_unknown`` (block → ``unknown_block``)."""
-    result = compile_expr(v.when, frozenset(fact_specs())).eval(facts)
+def evaluate_veto(
+    v: Veto, facts: Mapping[str, object], option_id: str | None = None
+) -> VetoOutcome:
+    """§6.3: true blocks; unknown follows ``on_unknown`` (block → ``unknown_block``). With
+    ``option_id``, that option's own rule (``Veto.rule_for``) is evaluated."""
+    result = compile_expr(v.rule_for(option_id), frozenset(fact_specs())).eval(facts)
     if result is not UNKNOWN and not isinstance(result, bool):
-        raise CatalogueError(f"{v.id}: when gave {result!r}; it must be true, false or unknown")
+        raise CatalogueError(
+            f"{v.id}: when gave {result!r}; it must be true, false or unknown"
+        )
     if result is UNKNOWN:
         return "unknown_block" if v.on_unknown == "block" else "caveat"
     return "blocked" if result else "clear"

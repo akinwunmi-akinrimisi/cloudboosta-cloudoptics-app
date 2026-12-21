@@ -212,13 +212,31 @@ class Option(_Model):
 
 
 class Veto(_Model):
+    """One veto. ``when`` is the rule for every option in ``applies_to`` except those listed in
+    ``when_by_option``, whose own threshold differs (a front door's payload or timeout limit).
+    Every threshold lives here, next to its sources; an option's ``limits`` row must repeat its
+    rule exactly (``load_catalogue`` checks it; review #168 I3)."""
+
     id: str
     applies_to: list[str] = Field(min_length=1)
     when: str
+    when_by_option: dict[str, str] = Field(default_factory=dict)
     on_unknown: OnUnknown
     reason: str
     before_you_move: str | None = None
     sources: list[Source]
+
+    @model_validator(mode="after")
+    def _per_option(self) -> Veto:
+        extra = sorted(set(self.when_by_option) - set(self.applies_to))
+        if extra:
+            raise ValueError(f"{self.id}: when_by_option names {extra}, not in applies_to")
+        return self
+
+    def rule_for(self, option_id: str | None) -> str:
+        if option_id is None:
+            return self.when
+        return self.when_by_option.get(option_id, self.when)
 
 
 class KnownOption(_Model):
