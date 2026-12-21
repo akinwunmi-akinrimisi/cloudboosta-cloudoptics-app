@@ -164,6 +164,36 @@ describe('Tune what you have', () => {
     expect(await within(card).findByText('Copied')).toBeTruthy()
   })
 
+  it("a clipboard that refuses shows \"Couldn't copy\" and no false 'Copied' (M6)", async () => {
+    const m = await mount(SHOP())
+    const card = (await within(await panel()).findAllByRole('article'))[0]!
+    await m.user.click(within(card).getByText('Show the details'))
+    vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValue(new Error('denied'))
+    await m.user.click(within(card).getByRole('button', { name: 'Copy the template for Scheduled scaling for the daily and weekly shape' }))
+    expect(await within(card).findByText("Couldn't copy. Select the text and copy it by hand.")).toBeTruthy()
+    expect(within(card).queryByText('Copied')).toBeNull()
+  })
+
+  it('the "Copied" timer is cleared when the card goes away (M6)', async () => {
+    const m = await mount(SHOP())
+    const card = (await within(await panel()).findAllByRole('article'))[0]!
+    await m.user.click(within(card).getByText('Show the details'))
+    // Remember the id of the 4-second "Copied" timer.
+    const ids: unknown[] = []
+    const real = globalThis.setTimeout
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...a: unknown[]) => {
+      const id = real(fn, ms, ...a)
+      if (ms === 4000) ids.push(id)
+      return id
+    }) as typeof setTimeout)
+    await m.user.click(within(card).getByRole('button', { name: 'Copy the template for Scheduled scaling for the daily and weekly shape' }))
+    await within(card).findByText('Copied')
+    const timerId = ids[ids.length - 1]
+    const clear = vi.spyOn(globalThis, 'clearTimeout')
+    cleanup()
+    expect(clear).toHaveBeenCalledWith(timerId)
+  })
+
   it('details: six pillars with reasons, WA ids, steps, rollback and sources with dates', async () => {
     const m = await mount(SHOP())
     const card = (await within(await panel()).findAllByRole('article'))[0]!

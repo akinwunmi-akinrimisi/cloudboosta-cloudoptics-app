@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 
 import { rangeTable, type DisplayRange, type MoveCard } from '../../api/deploy'
 import { useApi } from '../../app/context'
@@ -176,7 +176,9 @@ function Move({
   const api = useApi()
   const qc = useQueryClient()
   const whyId = useId()
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useState<'yes' | 'failed' | null>(null)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(timer.current), [])
   const mark = useMutation({
     mutationFn: (done: boolean) => api.markDone(tenantId, groupId, m.moveId, workloadId, done),
     onSuccess: () => qc.invalidateQueries({ queryKey: movesKey(tenantId, groupId) }),
@@ -185,9 +187,14 @@ function Move({
   const hasDetails = m.pillars.length > 0 || m.steps.length > 0 || m.iac !== null || m.rollback.length > 0 || m.sources.length > 0
   const copy = async () => {
     if (m.iac === null) return
-    await navigator.clipboard.writeText(m.iac)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 4000)
+    clearTimeout(timer.current)
+    try {
+      await navigator.clipboard.writeText(m.iac)
+      setCopied('yes')
+    } catch {
+      setCopied('failed')
+    }
+    timer.current = setTimeout(() => setCopied(null), 4000)
   }
   return (
     <article className="min-w-0 rounded-sm border border-border p-4 text-sm" aria-labelledby={`${whyId}-t`}>
@@ -296,7 +303,7 @@ function Move({
                   {m.iac}
                 </pre>
                 <p aria-live="polite" className="min-h-5 text-secondary">
-                  {copied ? TUNE.copied : ''}
+                  {copied === 'yes' ? TUNE.copied : copied === 'failed' ? TUNE.copyFailed : ''}
                 </p>
               </div>
             )}

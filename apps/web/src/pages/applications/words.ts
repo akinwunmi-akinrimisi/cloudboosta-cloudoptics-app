@@ -364,6 +364,7 @@ export const TUNE = {
   iacTitle: 'Template',
   copy: 'Copy',
   copied: 'Copied',
+  copyFailed: "Couldn't copy. Select the text and copy it by hand.",
   rollbackTitle: 'How to go back',
   sourcesTitle: 'Where this comes from',
   waTitle: 'Well-Architected guidance',
