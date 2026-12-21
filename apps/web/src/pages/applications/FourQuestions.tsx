@@ -239,7 +239,7 @@ export function FourQuestions({
       {deploy && (
         <div className="flex flex-col gap-2">
           <div data-testid="extra-questions-grid" className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {EXTRA_QUESTIONS.map((q) => (
+            {EXTRA_QUESTIONS.map((q, qi) => (
               <fieldset key={q.key} data-question={q.key} className="flex min-w-0 flex-col gap-1 rounded-sm border border-border p-3">
                 <legend className="px-1 font-medium">{q.legend}</legend>
                 <p className="text-xs text-secondary">{q.why}</p>
@@ -255,6 +255,21 @@ export function FourQuestions({
                     {text}
                   </label>
                 ))}
+                {extra[q.key] !== null && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    className="mt-1 h-8 self-start"
+                    aria-label={DEPLOY.clearAnswerFor(qi + 5)}
+                    onClick={(e) => {
+                      const first = e.currentTarget.closest('fieldset')?.querySelector<HTMLInputElement>('input[type="radio"]')
+                      setExtra((v) => ({ ...v, [q.key]: null }))
+                      first?.focus()
+                    }}
+                  >
+                    {DEPLOY.clearAnswer}
+                  </Button>
+                )}
               </fieldset>
             ))}
           </div>

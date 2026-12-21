@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { GroupAnswers } from '../../api/costmap'
+import type { GroupAnswersDeploy } from '../../api/deploy'
 import { DemoApi } from '../../api/demo'
 import { ApiError } from '../../api/types'
 import { ApiProvider } from '../../app/context'
@@ -188,6 +189,22 @@ describe('Four questions', () => {
     await user.click(screen.getByRole('button', { name: 'Save answers' }))
     expect(save.mock.calls[1]![2]).toMatchObject({ replaceable: 'yes', firstRequestDelay: 'dont_know' })
     expect(await screen.findAllByText('Saved')).toBeTruthy()
+  })
+
+  it('an answered question 5 or 6 can be cleared back to unanswered (M7)', async () => {
+    const { save, user } = mount({ answers: { ...STORED, replaceable: 'yes', firstRequestDelay: 'no' } as GroupAnswersDeploy, canWrite: true, deploy: true })
+    const q5 = screen.getByRole('group', { name: 'Can any running copy of this app be replaced at any moment without losing data?' })
+    const q6 = screen.getByRole('group', { name: 'Can users wait about a second on the first request after a quiet spell?' })
+    expect((within(q5).getByRole('radio', { name: 'Yes' }) as HTMLInputElement).checked).toBe(true)
+    // WCAG 2.5.3: the name starts with the visible text.
+    await user.click(within(q5).getByRole('button', { name: 'Clear answer to question 5' }))
+    expect((within(q5).getByRole('radio', { name: 'Yes' }) as HTMLInputElement).checked).toBe(false)
+    expect(document.activeElement).toBe(within(q5).getByRole('radio', { name: 'Yes' }))
+    // Nothing to clear once it is clear.
+    expect(within(q5).queryByRole('button', { name: /Clear answer/ })).toBeNull()
+    expect(within(q6).getByRole('button', { name: 'Clear answer to question 6' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Save answers' }))
+    expect(save.mock.calls[0]![2]).toMatchObject({ replaceable: null, firstRequestDelay: 'no' })
   })
 
   it('without deployment advice the two questions are not there and are never sent', async () => {

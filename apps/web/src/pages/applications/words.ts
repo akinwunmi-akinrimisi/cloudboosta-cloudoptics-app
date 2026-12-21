@@ -215,6 +215,8 @@ export const DEPLOY = {
   tuneTitle: 'Tune what you have',
   tuneIntro:
     "Changes to how you run it today. Each card is our estimate. Nothing here changes anything in your account.",
+  clearAnswer: 'Clear answer',
+  clearAnswerFor: (n: number) => `Clear answer to question ${n}`,
   moreQuestions: 'Moves that replace servers need question 5.',
 
   // Day rate (Settings)
