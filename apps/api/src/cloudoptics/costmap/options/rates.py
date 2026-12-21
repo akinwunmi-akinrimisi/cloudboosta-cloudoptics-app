@@ -33,7 +33,9 @@ lookup is ``CouldntPrice("stale", STALE_MESSAGE)``: a report never prices with o
 **Spot.** EC2 Spot prices are not in the Price List; ``spot_p50`` is the time-weighted median over
 the last 30 days of our ``DescribeSpotPriceHistory`` points for the customer's Availability Zone
 **IDs** (names differ between accounts; §3.2, T24). A ref with service ``EC2SpotHistory`` routes
-there.
+there. Spot follows the same 35-day rule: if the last successful fetch for the Region
+(``spot_fetched``) is older, the answer is ``CouldntPrice("stale")``, however recent the points
+look (review #168 I2).
 """
 
 from __future__ import annotations
@@ -215,6 +217,9 @@ class RateCard:
     today: date
     #: (service, Region) pairs whose latest refresh failed and that have no cached rows.
     failed: frozenset[tuple[str, str]] | set[tuple[str, str]] = frozenset()
+    #: Region -> the last successful Spot history fetch (``aws_spot_fetch``). A Region with no
+    #: entry has never been fetched; one older than ``STALE_AFTER_DAYS`` is stale.
+    spot_fetched: Mapping[str, datetime] = field(default_factory=dict)
     _current: dict[tuple[str, str], list[RateRow]] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -331,6 +336,11 @@ class RateCard:
         instance_type: str,
         product_description: str = "Linux/UNIX",
     ) -> Decimal | CouldntPrice:
+        fetched = self.spot_fetched.get(region)
+        if fetched is None:
+            return CouldntPrice("region_missing", f"no Spot history fetched for {region}")
+        if fetched.date() < self.today - timedelta(days=STALE_AFTER_DAYS):
+            return CouldntPrice("stale", STALE_MESSAGE)
         end = datetime.combine(self.today, datetime.min.time(), UTC)
         start = end - timedelta(days=SPOT_WINDOW_DAYS)
         segments: list[tuple[Decimal, float]] = []

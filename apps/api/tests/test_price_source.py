@@ -174,7 +174,7 @@ async def test_token_bucket_paces_five_per_second_burst_ten() -> None:
 
 
 def _owner_reset(owner_sql: Any) -> None:
-    owner_sql("TRUNCATE aws_price_rate, aws_spot_price, catalogue_price_check")
+    owner_sql("TRUNCATE aws_price_rate, aws_spot_price, aws_spot_fetch, catalogue_price_check")
 
 
 async def _refresh(refs: list[tuple[PriceRef, str]], fetch: Any) -> price_source.RefreshResult:
@@ -316,8 +316,25 @@ async def test_refresh_spot_keys_by_az_id(app, owner_sql) -> None:  # type: igno
     assert written == {"us-east-1": 1}
     rows = owner_sql("SELECT region, az_id, instance_type, usd FROM aws_spot_price")
     assert rows == [("us-east-1", "use1-az4", "m7g.large", Decimal("0.0312000000"))]
+    assert owner_sql("SELECT region, fetched_at FROM aws_spot_fetch") == [("us-east-1", NOW)]
     card = await _card(["us-east-1"], NOW.date())
     assert card.spot_p50("us-east-1", ["use1-az4"], "m7g.large") == Decimal("0.0312000000")
+
+
+async def test_spot_stale_when_the_job_last_ran_60_days_ago(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    """Review #168 I2: the last successful Spot fetch for the Region is 60 days old, so the
+    loader's card says stale rather than a confident p50 from old points."""
+    _owner_reset(owner_sql)
+    ran = NOW - timedelta(days=60)
+    owner_sql(
+        "INSERT INTO aws_spot_price (region, az_id, instance_type, product_description, at, usd)"
+        " VALUES ('us-east-1', 'use1-az4', 'm7g.large', 'Linux/UNIX', %s, 0.0312)",
+        ran - timedelta(days=1),
+    )
+    owner_sql("INSERT INTO aws_spot_fetch (region, fetched_at) VALUES ('us-east-1', %s)", ran)
+    card = await _card(["us-east-1"], NOW.date())
+    got = card.spot_p50("us-east-1", ["use1-az4"], "m7g.large")
+    assert isinstance(got, CouldntPrice) and got.reason == "stale"
 
 
 # --- the weekly check (X7) and the daily freshness check -----------------------------------------
@@ -424,7 +441,7 @@ def test_pricing_jobs_registered(app) -> None:  # type: ignore[no-untyped-def]
 # --- only the worker writes the price tables ----------------------------------------------------
 
 WRITE = re.compile(
-    r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE)\s+(aws_price_rate|aws_spot_price|catalogue_price_check)\b",
+    r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE)\s+(aws_price_rate|aws_spot_price|aws_spot_fetch|catalogue_price_check)\b",
     re.IGNORECASE,
 )
 

@@ -28,10 +28,11 @@ card never mixes versions (§3.2). A row seen again only moves ``fetched_at``.
 price history for up to the past 90 days",
 https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeSpotPriceHistory.html, read
 20 Dec 2026), keyed by ``AvailabilityZoneId`` (API_SpotPrice.html). A point without an AZ ID is
-skipped, never mapped from the AZ name (names differ between accounts).
+skipped, never mapped from the AZ name (names differ between accounts). Each successful Region
+fetch records its time in ``aws_spot_fetch``; the rate card calls Spot stale 35 days after it.
 
 SQL here is literal (no string building); this module and ``costmap/deploy_jobs.py`` are the only
-writers of the three price tables (``test_only_worker_modules_write_price_tables``).
+writers of the four price tables (``test_only_worker_modules_write_price_tables``).
 """
 
 from __future__ import annotations
@@ -253,6 +254,10 @@ INSERT_SPOT = text(
     " ON CONFLICT DO NOTHING"
 )
 LAST_SPOT = text("SELECT max(at) FROM aws_spot_price WHERE region = :region")
+MARK_SPOT_FETCH = text(
+    "INSERT INTO aws_spot_fetch (region, fetched_at) VALUES (:region, :fetched_at)"
+    " ON CONFLICT (region) DO UPDATE SET fetched_at = EXCLUDED.fetched_at"
+)
 
 
 async def refresh_spot(
@@ -310,6 +315,8 @@ async def refresh_spot(
         async with db.begin():
             for point in points:
                 count += (await db.execute(INSERT_SPOT, point)).rowcount or 0  # type: ignore[attr-defined]
+            # Same transaction: the fetch counts as done only if its points are stored.
+            await db.execute(MARK_SPOT_FETCH, {"region": region, "fetched_at": end})
         written[region] = count
     return written
 
@@ -327,6 +334,7 @@ RECENT_SPOT = text(
     "SELECT region, az_id, instance_type, product_description, at, usd FROM aws_spot_price"
     " WHERE region = ANY(:regions) AND at >= :since"
 )
+SPOT_FETCHED = text("SELECT region, fetched_at FROM aws_spot_fetch WHERE region = ANY(:regions)")
 PRICED_REGIONS = text("SELECT DISTINCT region FROM aws_price_rate ORDER BY region")
 
 
@@ -361,7 +369,11 @@ async def load_rate_card(db: AsyncSession, regions: Sequence[str], today: date) 
         )
         for p in (await db.execute(RECENT_SPOT, {"regions": list(regions), "since": since})).all()
     ]
-    return RateCard(rows=rows, spot=spot, today=today)
+    fetched = {
+        str(r.region): r.fetched_at
+        for r in (await db.execute(SPOT_FETCHED, {"regions": list(regions)})).all()
+    }
+    return RateCard(rows=rows, spot=spot, today=today, spot_fetched=fetched)
 
 
 async def priced_regions(db: AsyncSession) -> list[str]:

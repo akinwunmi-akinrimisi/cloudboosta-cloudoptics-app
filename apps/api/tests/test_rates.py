@@ -196,13 +196,33 @@ def _day(n: int) -> datetime:
     return datetime.combine(TODAY, datetime.min.time(), UTC) - timedelta(days=n)
 
 
+#: The Spot job last ran for us-east-1 yesterday.
+SPOT_OK = {"us-east-1": datetime.combine(TODAY, datetime.min.time(), UTC) - timedelta(days=1)}
+
+
+def test_spot_stale_when_the_job_has_not_run_for_35_days() -> None:
+    """Review #168 I2: the Spot price in force 60 days ago is still the latest point, but the job
+    has not confirmed it since: stale, the same 35-day rule as Price List rates."""
+    points = [_spot("use1-az1", _day(70), "0.0100")]
+    ran = datetime.combine(TODAY, datetime.min.time(), UTC)
+    old = RateCard([], points, TODAY, spot_fetched={"us-east-1": ran - timedelta(days=60)})
+    got = old.spot_p50("us-east-1", ["use1-az1"], "m7g.large")
+    assert got == CouldntPrice("stale", STALE_MESSAGE)
+    edge = ran - timedelta(days=STALE_AFTER_DAYS)
+    fresh = RateCard([], points, TODAY, spot_fetched={"us-east-1": edge})
+    assert fresh.spot_p50("us-east-1", ["use1-az1"], "m7g.large") == Decimal("0.0100")
+    never = RateCard([], points, TODAY)
+    missing = never.spot_p50("us-east-1", ["use1-az1"], "m7g.large")
+    assert isinstance(missing, CouldntPrice) and missing.reason == "region_missing"
+
+
 def test_spot_by_az_id() -> None:
     points = [
         _spot("use1-az1", _day(40), "0.0100"),
         _spot("use1-az2", _day(40), "0.0300"),
         _spot("use1-az4", _day(40), "0.0900"),
     ]
-    card = RateCard([], points, TODAY)
+    card = RateCard([], points, TODAY, spot_fetched=SPOT_OK)
     assert card.spot_p50("us-east-1", ["use1-az1"], "m7g.large") == Decimal("0.0100")
     assert card.spot_p50("us-east-1", ["use1-az4"], "m7g.large") == Decimal("0.0900")
     # The customer's AZ ids, never names: an id we have no history for couldn't be priced.
@@ -221,23 +241,23 @@ def test_spot_p50_30_days() -> None:
         # Outside the window and superseded: ignored.
         _spot("use1-az1", _day(60), "0.9000"),
     ]
-    card = RateCard([], points, TODAY)
+    card = RateCard([], points, TODAY, spot_fetched=SPOT_OK)
     assert card.spot_p50("us-east-1", ["use1-az1"], "m7g.large") == Decimal("0.0100")
     flipped = [
         _spot("use1-az1", _day(45), "0.0100"),
         _spot("use1-az1", _day(20), "0.0500"),
     ]
-    assert RateCard([], flipped, TODAY).spot_p50("us-east-1", ["use1-az1"], "m7g.large") == (
-        Decimal("0.0500")
-    )
+    flipped_card = RateCard([], flipped, TODAY, spot_fetched=SPOT_OK)
+    assert flipped_card.spot_p50("us-east-1", ["use1-az1"], "m7g.large") == Decimal("0.0500")
     # Two AZs weigh equally.
     two = [_spot("use1-az1", _day(40), "0.0100"), _spot("use1-az2", _day(40), "0.0300")]
-    p50 = RateCard([], two, TODAY).spot_p50("us-east-1", ["use1-az1", "use1-az2"], "m7g.large")
+    two_card = RateCard([], two, TODAY, spot_fetched=SPOT_OK)
+    p50 = two_card.spot_p50("us-east-1", ["use1-az1", "use1-az2"], "m7g.large")
     assert p50 in (Decimal("0.0100"), Decimal("0.0300"))
 
 
 def test_spot_ref_routes_to_history() -> None:
-    card = RateCard([], [_spot("use1-az1", _day(40), "0.0100")], TODAY)
+    card = RateCard([], [_spot("use1-az1", _day(40), "0.0100")], TODAY, spot_fetched=SPOT_OK)
     ref = PriceRef(
         service="EC2SpotHistory",
         filters={"instanceType": "$instance_type", "productDescription": "$operating_system"},

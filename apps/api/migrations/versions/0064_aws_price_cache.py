@@ -1,6 +1,6 @@
 """Cost map S5b: public AWS prices cached from our own account (ADR-024 §3.2, Task 11, X3, X12).
 
-Three global tables. They hold public AWS Price List and Spot price data only, the same for every
+Four global tables. They hold public AWS Price List and Spot price data only, the same for every
 workspace, so they have no ``tenant_id`` and no row-level security; ``tests/test_rls_lint.py``
 lists them in ``SHARED_TABLES`` with the reason "public AWS Price List data, no workspace data".
 
@@ -11,10 +11,14 @@ lists them in ``SHARED_TABLES`` with the reason "public AWS Price List data, no 
   confirmed this rate lately", not "AWS has not changed it".
 - ``aws_spot_price``: EC2 Spot price changes from ``DescribeSpotPriceHistory``, keyed by
   Availability Zone **ID** (names differ between accounts).
+- ``aws_spot_fetch``: per Region, the last successful ``DescribeSpotPriceHistory`` fetch. The
+  rate card calls Spot prices stale 35 days after it, the same rule as Price List rates (review
+  #168 I2): a Spot point can stay the latest one for months, so its own date says nothing.
 - ``catalogue_price_check``: the weekly ``catalogue.verify_prices`` result per option and Region.
 
 Grants: the API and the worker share one database role, so the app role may SELECT and INSERT,
-and UPDATE ``aws_price_rate.fetched_at`` only. That only the worker writes is enforced in code
+and UPDATE ``fetched_at`` only (on ``aws_price_rate`` and ``aws_spot_fetch``). That only the
+worker writes is enforced in code
 (``tests/test_price_source.py::test_only_worker_modules_write_price_tables``), not by the
 database: the accepted risk recorded for Task 40 (plan Task 11). No DELETE is granted.
 
@@ -59,6 +63,11 @@ CREATE TABLE aws_spot_price (
 );
 CREATE INDEX aws_spot_price_recent_idx ON aws_spot_price (region, at DESC);
 
+CREATE TABLE aws_spot_fetch (
+  region     text PRIMARY KEY,
+  fetched_at timestamptz NOT NULL
+);
+
 CREATE TABLE catalogue_price_check (
   run_at    timestamptz NOT NULL,
   option_id text NOT NULL,
@@ -71,11 +80,14 @@ CREATE TABLE catalogue_price_check (
 GRANT SELECT, INSERT ON aws_price_rate TO {APP_ROLE};
 GRANT UPDATE (fetched_at) ON aws_price_rate TO {APP_ROLE};
 GRANT SELECT, INSERT ON aws_spot_price TO {APP_ROLE};
+GRANT SELECT, INSERT ON aws_spot_fetch TO {APP_ROLE};
+GRANT UPDATE (fetched_at) ON aws_spot_fetch TO {APP_ROLE};
 GRANT SELECT, INSERT ON catalogue_price_check TO {APP_ROLE};
 """
 
 DOWNGRADE = """
 DROP TABLE IF EXISTS catalogue_price_check;
+DROP TABLE IF EXISTS aws_spot_fetch;
 DROP TABLE IF EXISTS aws_spot_price;
 DROP TABLE IF EXISTS aws_price_rate;
 """
