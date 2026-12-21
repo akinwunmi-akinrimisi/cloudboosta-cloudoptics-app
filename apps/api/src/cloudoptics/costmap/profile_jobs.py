@@ -5,9 +5,11 @@ workloads, stores the series and writes one profile per workload. It does nothin
 deployment advice is on for the workspace (``deploy_enabled``), the map is on, the connection is
 usable and an admin accepted the CloudWatch charge (``cw_accepted_at``, Q14).
 
-- **First build** (no profile yet): tier H in full and tier F. **Then daily**: tier D (the last
-  48 hours of every tier-H query), and tier F on the weekday ``slot_minute % 7``. The scheduler
-  tick (``costmap/jobs.py``) queues it at 04:00 UTC plus the connection's slot.
+- **Tiers, per workload** (review I1). A workload with an hourly series never stored (the
+  first build, an application confirmed later, or a first build cut short): tier H in full and
+  tier F. **Then daily**: tier D (the last 48 hours of every tier-H query), and tier F on the
+  weekday ``slot_minute % 7``. The scheduler tick (``costmap/jobs.py``) queues it at 04:00 UTC
+  plus the connection's slot.
 - **Budget.** Every call is reserved first (``cw_reader``). When the month's limit refuses one,
   the month is paused (``paused_at``): no more tier D or F reads this month, and the last
   profiles stay readable. A refused daily budget only stops today's run.
@@ -114,6 +116,11 @@ PAUSE = text(
 SPEND = text(
     "UPDATE map_cw_budget SET spent_usd = spent_usd + :usd, "
     "unpriced_metrics = unpriced_metrics + :unpriced WHERE connection_id = :c AND month = :m"
+)
+# Which of a workload's hourly series are stored: one missing means its year was never read.
+STORED_HOURLY = text(
+    "SELECT metric_key FROM map_metric_series "
+    "WHERE connection_id = :c AND period_s = 3600 AND metric_key = ANY(:keys)"
 )
 STORED_SERIES = text(
     "SELECT metric_key, period_s, start_at, values FROM map_metric_series "
@@ -330,13 +337,49 @@ async def estimate(
     )
 
 
-def _tiers(last: datetime | None, today: date, connection_id: uuid.UUID) -> frozenset[str]:
-    if last is None:
-        return frozenset({"H", "F"})
+FIRST_BUILD = frozenset({"H", "F"})
+
+
+def _refresh_tiers(today: date, connection_id: uuid.UUID) -> frozenset[str]:
+    """A profiled workload's daily tiers: D, and F on the connection's weekday."""
     tiers = {"D"}
     if today.weekday() == plan.slot_minute(connection_id) % 7:
         tiers.add("F")
     return frozenset(tiers)
+
+
+def _hourly_keys(w: Workload, nodes: Mapping[str, MapNodeRecord], at: datetime) -> set[str]:
+    """The workload's hourly series that do not depend on optional metrics (agent, insights)."""
+    return {
+        q.metric_key
+        for q in plan_queries(
+            [w],
+            nodes,
+            now=at,
+            tiers=frozenset({"H"}),
+            cwagent=frozenset(),
+            container_insights=frozenset(),
+        )
+    }
+
+
+async def _workload_tiers(
+    db: AsyncSession,
+    connection_id: uuid.UUID,
+    profiled: Sequence[Workload],
+    nodes: Mapping[str, MapNodeRecord],
+    at: datetime,
+) -> dict[str, frozenset[str]]:
+    """Review I1: the tiers per workload. One with an hourly series never stored (a new
+    application, or a first build cut short) gets the first build (H and F); the others the
+    daily refresh. Both go through the same budget and packer."""
+    keys = {w.workload_id: _hourly_keys(w, nodes, at) for w in profiled}
+    wanted = sorted(set().union(*keys.values())) if keys else []
+    stored = {
+        r.metric_key for r in await db.execute(STORED_HOURLY, {"c": connection_id, "keys": wanted})
+    }
+    refresh = _refresh_tiers(at.date(), connection_id)
+    return {wid: refresh if k <= stored else FIRST_BUILD for wid, k in keys.items()}
 
 
 def _features_json(f: Features) -> dict[str, Any]:
@@ -432,15 +475,13 @@ async def profile_connection(
                 return "skipped"
             if last.at is not None and last.at.astimezone(UTC).date() == today:
                 return "done_today"
-            tiers = _tiers(last.at, today, connection_id)
+            profiled, over = apply_ceiling(workloads)
+            tiers = await _workload_tiers(db, connection_id, profiled, nodes, at)
             budget = (await db.execute(BUDGET, {"c": connection_id, "m": month})).first()
             if budget is None:
                 cap = (await db.execute(LATEST_CAP, {"c": connection_id})).scalar_one_or_none()
                 if cap is None:
-                    profiled_, _ = apply_ceiling(workloads)
-                    count = plan.counts(
-                        plan_queries(profiled_, nodes, now=at, tiers=frozenset({"H", "F"}))
-                    )
+                    count = plan.counts(plan_queries(profiled, nodes, now=at, tiers=FIRST_BUILD))
                     cap = max(plan.cap_for(plan.monthly_metrics(count["H"], count["F"])), MIN_CAP)
                 await db.execute(
                     ENSURE_BUDGET, {"t": tenant_id, "c": connection_id, "m": month, "cap": cap}
@@ -452,10 +493,10 @@ async def profile_connection(
             }
             external_id = get_encryptor().decrypt(bytes(conn.external_id_enc), tenant_id)
             stack = conn.stack_name
-        profiled, over = apply_ceiling(workloads)
         read_by_region: dict[str, int] = defaultdict(int)
         read_by_workload: dict[str, int] = defaultdict(int)
-        status: Status = "built" if "H" in tiers else "refreshed"
+        first = all(t == FIRST_BUILD for t in tiers.values())
+        status: Status = "built" if first else "refreshed"
         if budget is not None and budget.paused_at is not None:
             status = "paused"  # this month's limit is reached: no reads, the last profile stays
         else:
@@ -500,7 +541,8 @@ class Reading:
     external_id: str
     stack: str | None
     at: datetime
-    tiers: frozenset[str]
+    #: Workload id -> the tiers read for it this run (review I1).
+    tiers: Mapping[str, frozenset[str]]
 
 
 async def _read(
@@ -514,7 +556,7 @@ async def _read(
     status: Status,
 ) -> Status:
     """Read and store every call of the plan, account by account. Returns the run's status."""
-    tenant_id, connection_id, at, tiers = run.tenant_id, run.connection_id, run.at, run.tiers
+    tenant_id, connection_id, at = run.tenant_id, run.connection_id, run.at
     factory = get_session_factory()
     by_account: dict[str, list[Workload]] = defaultdict(list)
     for w in profiled:
@@ -542,15 +584,7 @@ async def _read(
                 _code(exc),
             )
             continue
-        qs = plan_queries(
-            ws,
-            nodes,
-            now=at,
-            tiers=tiers,
-            cwagent=frozenset(agent),
-            container_insights=frozenset(insights),
-        )
-        owner = _owners(ws, nodes, at, tiers, frozenset(agent), frozenset(insights))
+        qs, owner = _account_plan(ws, nodes, run, frozenset(agent), frozenset(insights))
         for call in plan.pack(qs):
             try:
                 got = await cw_reader.run_calls(
@@ -577,23 +611,34 @@ async def _read(
     return status
 
 
-def _owners(
+def _account_plan(
     ws: Sequence[Workload],
     nodes: Mapping[str, MapNodeRecord],
-    at: datetime,
-    tiers: frozenset[str],
+    run: Reading,
     agent: frozenset[str],
     insights: frozenset[str],
-) -> dict[tuple[str, str], list[str]]:
-    """(metric_key, tier) -> the workloads whose plan holds that query (a shared load balancer's
-    query belongs to each workload behind it; its metrics are counted once per workload)."""
-    out: dict[tuple[str, str], list[str]] = defaultdict(list)
+) -> tuple[list[plan.MetricQuery], dict[tuple[str, str], list[str]]]:
+    """The account's queries, each workload with its own tiers, and (metric_key, tier) -> the
+    workloads whose plan holds that query (a shared load balancer's query belongs to each
+    workload behind it; its metrics are counted once per workload). A query two workloads
+    share is read once, over the wider window."""
+    queries: dict[tuple[str, str], plan.MetricQuery] = {}
+    owner: dict[tuple[str, str], list[str]] = defaultdict(list)
     for w in ws:
         for q in plan_queries(
-            [w], nodes, now=at, tiers=tiers, cwagent=agent, container_insights=insights
+            [w],
+            nodes,
+            now=run.at,
+            tiers=run.tiers.get(w.workload_id, frozenset()),
+            cwagent=agent,
+            container_insights=insights,
         ):
-            out[(q.metric_key, q.tier)].append(w.workload_id)
-    return out
+            key = (q.metric_key, q.tier)
+            held = queries.get(key)
+            if held is None or q.start < held.start:
+                queries[key] = q
+            owner[key].append(w.workload_id)
+    return sorted(queries.values()), owner
 
 
 async def _write(
@@ -608,7 +653,7 @@ async def _write(
     *,
     write_profiles: bool,
 ) -> None:
-    tenant_id, connection_id, at, tiers = run.tenant_id, run.connection_id, run.at, run.tiers
+    tenant_id, connection_id, at = run.tenant_id, run.connection_id, run.at
     await db.execute(DELETE_WORKLOADS, {"s": snapshot})
     rows = [
         {
@@ -662,6 +707,7 @@ async def _write(
         features = compute(w, series, static, now=at, tz=zones.get(w.group_id, "UTC"))
         calibration: Calibration | None = calibration_for(w, series, static, now=at)
         read_dates = dict(previous.get(w.workload_id, {}))
+        tiers = run.tiers.get(w.workload_id, frozenset())
         for tier in sorted(tiers):
             read_dates[tier] = at.date().isoformat()
         if "H" in tiers:

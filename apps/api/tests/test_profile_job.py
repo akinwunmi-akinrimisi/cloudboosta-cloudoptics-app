@@ -225,6 +225,30 @@ def next_day(after: datetime, f_day: int, *, weekly: bool) -> datetime:
     )
 
 
+def split_db(owner_sql, w: W) -> str:  # type: ignore[no-untyped-def]
+    """Moves the database into a second application, suggested (not yet confirmed)."""
+    group = str(uuid.uuid4())
+    owner_sql(
+        "INSERT INTO map_group (id, tenant_id, connection_id, seed_key, name, signal, rules, "
+        "status) VALUES (%s, %s, %s, 'tag:app=shop-db', 'shop-db', 'tag', %s, 'suggested')",
+        group,
+        w.tenant,
+        w.connection,
+        '{"schema": 1, "match": {"tag": {"app_key": "app", "app": "shop-db"}}}',
+    )
+    owner_sql(
+        "UPDATE map_membership SET group_id = %s WHERE snapshot_id = %s AND node_id LIKE %s",
+        group,
+        str(w.snapshot),
+        "%:db:shop-db",
+    )
+    return group
+
+
+def namespaces(call: dict[str, Any]) -> set[str]:
+    return {q["MetricStat"]["Metric"]["Namespace"] for q in call["MetricDataQueries"]}
+
+
 def test_lambda_memory_from_bill() -> None:
     assert lambda_memory_gb(Decimal(1000), 2_000_000) == 0.5  # 1,000 GB-s over 2,000 s
     assert lambda_memory_gb(Decimal(1000), 0) is None
@@ -509,3 +533,37 @@ async def test_tick_queues_due_accepted_connections(  # type: ignore[no-untyped-
     queued.clear()
     await costmap_jobs.profile_tick(later)
     assert (w.tenant, w.connection) not in queued
+
+
+async def test_new_application_gets_tier_h_for_its_workloads_only(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """Review I1: the tier is chosen per workload; one with no stored series gets the year."""
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    second = split_db(owner_sql, w)
+    accept(owner_sql, w)
+    try:
+        assert await run(w, DAY1) == "built"
+        assert all("AWS/RDS" not in namespaces(c) for c in cw.calls)
+        owner_sql(
+            "UPDATE map_group SET status = 'confirmed', confirmed_at = now() WHERE id = %s", second
+        )
+        f_day = plan.slot_minute(uuid.UUID(w.connection)) % 7
+        day = next_day(DAY1, f_day, weekly=False)
+        cw.calls.clear()
+        assert await run(w, day) == "refreshed"
+        hourly = [c for c in cw.calls if periods([c]) == {3600}]
+        long = [c for c in hourly if c["EndTime"] - c["StartTime"] > timedelta(hours=48)]
+        assert long and all(namespaces(c) == {"AWS/RDS"} for c in long)  # tier H: the db only
+        short = [c for c in hourly if c not in long]
+        assert short and all("AWS/RDS" not in namespaces(c) for c in short)  # tier D: the rest
+        dates = {
+            p[0]: p[6]["read_dates"] for p in profiles(owner_sql, w) if p[1] == day.replace(hour=5)
+        }
+        [db_workload] = owner_sql(
+            "SELECT workload_id FROM map_workload WHERE group_id = %s", second
+        )
+        assert dates[db_workload[0]]["H"] == day.date().isoformat()
+        assert all(d["H"] == "2026-12-21" for k, d in dates.items() if k != db_workload[0])
+    finally:
+        clear(owner_sql, w)
