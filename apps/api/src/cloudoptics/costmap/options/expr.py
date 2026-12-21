@@ -151,6 +151,11 @@ class _Compiler:
                     raise ExprError(f"Compare {type(o).__name__} is not allowed")
                 ops.append(name)
             operands = [n.left, *n.comparators]
+            for op, right in zip(ops, n.comparators, strict=True):
+                # Membership is against a literal tuple or list only: ``x in some_str`` would be
+                # a substring test that reads like membership (review #168 M4).
+                if op in ("in", "not in") and not isinstance(right, ast.Tuple | ast.List):
+                    raise ExprError(f"'{op}' needs a tuple or list literal on the right")
             for left, right in itertools.pairwise(operands):
                 self._record_literal(left, right)
                 self._record_literal(right, left)
@@ -305,11 +310,9 @@ def _compare(op: str, a: object, b: object) -> Tri:
     y: Any = b
     try:
         if op in ("in", "not in"):
-            if not isinstance(y, tuple | list | str):
+            if not isinstance(y, tuple | list):
                 return UNKNOWN
-            if isinstance(y, str) and not isinstance(x, str):
-                return UNKNOWN
-            found = any(_equal(x, item) for item in y) if not isinstance(y, str) else x in y
+            found = any(_equal(x, item) for item in y)
             return found if op == "in" else not found
         if op == "==":
             return _equal(x, y)

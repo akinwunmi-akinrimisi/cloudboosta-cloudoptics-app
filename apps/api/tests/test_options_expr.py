@@ -171,7 +171,7 @@ def test_type_mismatch_is_unknown_not_an_error() -> None:
     assert run("a + 1", a="text") is UNKNOWN
     assert run("a < 1", a="text") is UNKNOWN
     assert run("a + 1", a=True) is UNKNOWN  # a bool is not a number here
-    assert run("a in b", a=1, b=3) is UNKNOWN
+    assert run("a in (1, 2)", a="text") is False  # a str is never equal to a number
 
 
 # --- totality and determinism (Hypothesis) -----------------------------------------------------
@@ -336,3 +336,17 @@ def test_non_finite_numbers_are_unknown() -> None:
     # Unknown stays harmless inside Kleene logic: a false conjunct still decides.
     assert run("profile.x > 1 and a", **{"profile.x": nan}, a=False) is False
     assert run("profile.x > 1 or a", **{"profile.x": nan}, a=True) is True
+
+
+# --- review #168 M4: membership needs a literal sequence on the right -------------------------
+
+
+def test_membership_needs_a_literal_sequence() -> None:
+    assert run("node.platform in ('linux', 'windows')", **{"node.platform": "linux"}) is True
+    assert run("node.platform not in ['linux']", **{"node.platform": "windows"}) is True
+    # A substring test against a str fact or constant reads like membership but is not one.
+    for src in ("'lin' in node.platform", "node.platform in 'linux-arm'", "a in b", "a in (b)"):
+        with pytest.raises(ExprError, match="tuple or list"):
+            compile_expr(src, DECLARED)
+    # In a chain, only the `in` link needs the sequence.
+    assert run("a < 3 in (1, 3)", a=1) is True
