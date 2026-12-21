@@ -22,7 +22,7 @@ const STORED: GroupAnswers = {
   answeredAt: '2026-12-16T09:00:00Z',
 }
 
-function mount(props: { answers: GroupAnswers | null; canWrite: boolean; onReload?: () => void }) {
+function mount(props: { answers: GroupAnswers | null; canWrite: boolean; onReload?: () => void; deploy?: boolean }) {
   const api = new DemoApi(0)
   const save = vi.spyOn(api, 'saveAnswers').mockImplementation(async (_t, _g, body) => ({
     live: body.live ?? null,
@@ -32,6 +32,9 @@ function mount(props: { answers: GroupAnswers | null; canWrite: boolean; onReloa
     busiestTz: body.busiestTz ?? null,
     complete: true,
     answeredAt: '2026-12-16T10:00:00Z',
+    ...(body.replaceable !== undefined || body.firstRequestDelay !== undefined
+      ? { replaceable: body.replaceable ?? null, firstRequestDelay: body.firstRequestDelay ?? null }
+      : {}),
   }))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const { container } = render(
@@ -167,5 +170,74 @@ describe('Four questions', () => {
     const section = await screen.findByRole('region', { name: 'The four questions' })
     expect(section.id).toBe('four-questions')
     expect((within(section).getByRole('radio', { name: 'Live' }) as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('questions 5 and 6 are optional and save', async () => {
+    const { save, user } = mount({ answers: STORED, canWrite: true, deploy: true })
+    const q5 = screen.getByRole('group', { name: 'Can any running copy of this app be replaced at any moment without losing data?' })
+    const q6 = screen.getByRole('group', { name: 'Can users wait about a second on the first request after a quiet spell?' })
+    expect(within(q5).getByText(/^Why we ask: Whether a server keeps data on its own disk or in memory/)).toBeTruthy()
+    expect(within(q6).getByText(/^Why we ask: Some ways of running an app take up to a second/)).toBeTruthy()
+    expect(within(q5).getAllByRole('radio').map((r) => r.closest('label')!.textContent)).toEqual(['Yes', 'No', "Don't know"])
+    expect(screen.getByText('Moves that replace servers need question 5.')).toBeTruthy()
+    // Optional: saving with neither answered sends nulls and the four answers keep working.
+    await user.click(screen.getByRole('button', { name: 'Save answers' }))
+    expect(save.mock.calls[0]![2]).toMatchObject({ replaceable: null, firstRequestDelay: null, live: 'internal' })
+    await user.click(within(q5).getByRole('radio', { name: 'Yes' }))
+    await user.click(within(q6).getByRole('radio', { name: "Don't know" }))
+    await user.click(screen.getByRole('button', { name: 'Save answers' }))
+    expect(save.mock.calls[1]![2]).toMatchObject({ replaceable: 'yes', firstRequestDelay: 'dont_know' })
+    expect(await screen.findAllByText('Saved')).toBeTruthy()
+  })
+
+  it('without deployment advice the two questions are not there and are never sent', async () => {
+    const { save, user } = mount({ answers: STORED, canWrite: true })
+    expect(screen.getAllByRole('group')).toHaveLength(4)
+    expect(screen.queryByText('Moves that replace servers need question 5.')).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Save answers' }))
+    expect('replaceable' in save.mock.calls[0]![2]).toBe(false)
+    expect('firstRequestDelay' in save.mock.calls[0]![2]).toBe(false)
+  })
+
+  it('409 shows the someone-saved-since message', async () => {
+    const onReload = vi.fn()
+    const { save, user } = mount({ answers: STORED, canWrite: true, deploy: true, onReload })
+    save.mockRejectedValueOnce(new ApiError(409, 'These answers changed. Reload to see the latest.'))
+    await user.click(within(screen.getByRole('group', { name: /replaced at any moment/ })).getByRole('radio', { name: 'Yes' }))
+    await user.click(screen.getByRole('button', { name: 'Save answers' }))
+    expect(await screen.findByText('These answers changed. Reload to see the latest.')).toBeTruthy()
+    expect(save.mock.calls[0]![2].answeredAt).toBe(STORED.answeredAt)
+    await user.click(screen.getByRole('button', { name: 'Reload' }))
+    expect(onReload).toHaveBeenCalledOnce()
+  })
+
+  it('viewers read the two answers, in words', () => {
+    mount({ answers: { ...STORED, replaceable: 'no', firstRequestDelay: null } as GroupAnswers, canWrite: false, deploy: true })
+    const list = screen.getByRole('list', { name: 'The four questions' })
+    expect(within(list).getByText('Can any running copy of this app be replaced at any moment without losing data?')).toBeTruthy()
+    expect(within(list).getByText('No')).toBeTruthy()
+    expect(within(list).getAllByText('Not answered yet').length).toBeGreaterThan(0)
+  })
+
+  it('on the review screen, questions 5 and 6 appear only where deployment advice is on', async () => {
+    localStorage.clear()
+    const ws = await workspace('member')
+    const g = detailFor(ws.connectionId)
+    vi.spyOn(ws.api, 'listApplications').mockResolvedValue([])
+    vi.spyOn(ws.api, 'getApplication').mockResolvedValue(g)
+    vi.spyOn(ws.api, 'getProfile').mockRejectedValue(new ApiError(404, 'Not available for this workspace.'))
+    open(ws.api, `/applications/${g.id}`)
+    const section = await screen.findByRole('region', { name: 'The four questions' })
+    expect(within(section).queryByText('Moves that replace servers need question 5.')).toBeNull()
+    cleanup()
+    localStorage.clear()
+    const on = await workspace('member')
+    const g2 = detailFor(on.connectionId)
+    vi.spyOn(on.api, 'listApplications').mockResolvedValue([])
+    vi.spyOn(on.api, 'getApplication').mockResolvedValue(g2)
+    vi.spyOn(on.api, 'getProfile').mockResolvedValue({ workloads: [], cloudwatch: { monthUsd: null, metricsThisMonth: 0, capMetrics: 0, paused: false } })
+    open(on.api, `/applications/${g2.id}`)
+    const section2 = await screen.findByRole('region', { name: 'The four questions' })
+    expect(await within(section2).findByText('Moves that replace servers need question 5.')).toBeTruthy()
   })
 })

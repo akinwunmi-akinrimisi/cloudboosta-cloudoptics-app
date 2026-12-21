@@ -18,9 +18,14 @@ export function useProfile(tenantId: string, groupId: string) {
   return useQuery({ queryKey: profileKey(tenantId, groupId), queryFn: () => api.getProfile(tenantId, groupId), ...QUIET })
 }
 
-export function useCloudWatch(tenantId: string, connectionId: string) {
+export function useCloudWatch(tenantId: string, connectionId: string, enabled = true) {
   const api = useApi()
-  return useQuery({ queryKey: cloudWatchKey(tenantId, connectionId), queryFn: () => api.getCloudWatch(tenantId, connectionId), ...QUIET })
+  return useQuery({
+    queryKey: cloudWatchKey(tenantId, connectionId),
+    queryFn: () => api.getCloudWatch(tenantId, connectionId),
+    enabled: enabled && connectionId !== '',
+    ...QUIET,
+  })
 }
 
 export function useMoves(tenantId: string, groupId: string) {

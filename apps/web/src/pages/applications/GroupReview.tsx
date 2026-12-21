@@ -14,6 +14,7 @@ import { useCostMoney, useMapCosts } from './CostSummary'
 import { FourQuestions } from './FourQuestions'
 import { HowItRuns } from './HowItRuns'
 import { TuneMoves } from './TuneMoves'
+import { useProfile } from './useDeploy'
 import { applicationsKey, useApplications } from './GroupList'
 import { STATUS_LABEL, groupProblem, kindLabel, nodeName, plural, sourceLine, where } from './words'
 
@@ -57,6 +58,8 @@ export function GroupReview({ groupId }: { groupId: string }) {
 
 function Review({ tenantId, group: g, canWrite, role }: { tenantId: string; group: GroupDetail; canWrite: boolean; role: string | undefined }) {
   const { tenant } = useWorkspace()
+  // Questions 5 and 6 are asked only where the API has deployment advice for this workspace.
+  const deploy = useProfile(tenantId, g.id).data !== undefined
   const costs = useMapCosts(tenantId)
   const { money } = useCostMoney(costs.data?.find((c) => c.connectionId === g.connectionId)?.fx ?? null)
   const api = useApi()
@@ -479,6 +482,7 @@ function Review({ tenantId, group: g, canWrite, role }: { tenantId: string; grou
               groupId={g.id}
               answers={g.answers}
               canWrite={canWrite}
+              deploy={deploy}
               onSaved={(answers) => {
                 qc.setQueryData(groupKey(tenantId, g.id), { ...g, answers, answered: answers.complete })
                 void qc.invalidateQueries({ queryKey: applicationsKey(tenantId) })

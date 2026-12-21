@@ -14,7 +14,11 @@ import type {
   Tenant,
 } from '../api/types'
 import { ApiError } from '../api/types'
-import { Alert, Button, Card } from '../components/ui'
+import { Alert, Button, Card, Field } from '../components/ui'
+import { DAY_RATE_CURRENCIES, type DayRateCurrency } from '../api/deploy'
+import { DEPLOY } from './applications/words'
+import { useDeployEnabled } from './applications/useDeployEnabled'
+import { formatMoney } from '../lib/currency'
 import { PROVIDER_LABEL, accountLabel, asProvider } from '../lib/providers'
 import { RULES } from '../lib/rules'
 import { DangerZone, DeletionHistory } from './DataDeletion'
@@ -98,6 +102,102 @@ function WorkspaceSettings({ tenant }: { tenant: Tenant }) {
       </div>
       {save.error && <Alert tone="error">Could not save. Try again.</Alert>}
       {saved && !save.isPending && !save.error && <p className="text-xs text-good-ink">Saved.</p>}
+    </Card>
+  )
+}
+
+/**
+ * The team day rate (plan Task 20, Q11): what one engineer-day costs, so payback can be shown. There
+ * is no default and nothing else uses it. Admins change it; everyone else reads it.
+ */
+function DayRateCard({ tenant, isAdmin }: { tenant: Tenant; isAdmin: boolean }) {
+  const api = useApi()
+  const qc = useQueryClient()
+  const [amount, setAmount] = useState(tenant.engineerDayCost ?? '')
+  const [currency, setCurrency] = useState<DayRateCurrency>(tenant.engineerDayCurrency ?? 'USD')
+  const [saved, setSaved] = useState('')
+  const set = tenant.engineerDayCost != null && tenant.engineerDayCurrency != null
+  const save = useMutation({
+    mutationFn: (change: { engineerDayCost: string | null; engineerDayCurrency: DayRateCurrency | null }) => api.updateTenant(tenant.id, change),
+    onSuccess: (updated) => {
+      qc.setQueryData(['tenant', tenant.id], updated)
+      void qc.invalidateQueries({ queryKey: ['audit-log', tenant.id] })
+      setAmount(updated.engineerDayCost ?? '')
+      setCurrency(updated.engineerDayCurrency ?? 'USD')
+      setSaved(updated.engineerDayCost == null ? 'Cleared.' : 'Saved.')
+    },
+  })
+  const valid = Number(amount) > 0
+  return (
+    <Card className="flex flex-col gap-4">
+      <section aria-labelledby="day-rate-title" className="flex flex-col gap-4">
+        <div>
+          <h2 id="day-rate-title" className="text-base font-semibold">
+            {DEPLOY.dayRateTitle}
+          </h2>
+          <p className="mt-1 text-sm text-secondary">{DEPLOY.dayRateNote}</p>
+        </div>
+        {isAdmin ? (
+          <form
+            className="flex flex-col gap-3"
+            onSubmit={(e) => {
+              e.preventDefault()
+              setSaved('')
+              save.mutate({ engineerDayCost: amount.trim(), engineerDayCurrency: currency })
+            }}
+          >
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field
+                label={DEPLOY.dayRateAmount}
+                type="number"
+                inputMode="decimal"
+                min="0"
+                step="any"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                hint={set ? undefined : DEPLOY.dayRateNone}
+              />
+              <label className="flex flex-col gap-1 text-sm">
+                <span className="font-medium">{DEPLOY.dayRateCurrency}</span>
+                <select className={selectClass} value={currency} onChange={(e) => setCurrency(e.target.value as DayRateCurrency)}>
+                  {DAY_RATE_CURRENCIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="submit" disabled={!valid || save.isPending}>
+                {DEPLOY.dayRateSave}
+              </Button>
+              <Button
+                variant="secondary"
+                disabled={!set || save.isPending}
+                onClick={() => {
+                  setSaved('')
+                  save.mutate({ engineerDayCost: null, engineerDayCurrency: null })
+                }}
+              >
+                {DEPLOY.dayRateClear}
+              </Button>
+              <span aria-live="polite" className="text-xs text-good-ink">
+                {saved}
+              </span>
+            </div>
+            {!valid && amount !== '' && <p className="text-xs text-critical-ink">Enter an amount above zero.</p>}
+            {save.error && <Alert tone="error">{save.error instanceof ApiError ? save.error.message : 'Could not save. Try again.'}</Alert>}
+          </form>
+        ) : (
+          <div className="text-sm">
+            <p className="font-medium">
+              {set ? formatMoney(Number(tenant.engineerDayCost), tenant.engineerDayCurrency!) : DEPLOY.dayRateNone}
+            </p>
+            <p className="text-secondary">{DEPLOY.adminOnlyDayRate}</p>
+          </div>
+        )}
+      </section>
     </Card>
   )
 }
@@ -670,6 +770,7 @@ export function Settings({ section }: { section?: SettingsSection } = {}) {
   const { me, tenantId, tenant } = useWorkspace()
   const role = me?.memberships.find((m) => m.tenantId === tenantId)?.role
   const isAdmin = role === 'admin'
+  const deploy = useDeployEnabled()
   // A section link scrolls to its part of the page (jsdom has no scrollIntoView).
   useEffect(() => {
     if (section) document.getElementById(`settings-${section}`)?.scrollIntoView?.({ behavior: 'smooth' })
@@ -689,6 +790,7 @@ export function Settings({ section }: { section?: SettingsSection } = {}) {
             <NotificationsCard tenantId={tenantId} role={role} />
             <SectionHeading id="preferences">{LABEL.preferences}</SectionHeading>
             {isAdmin && tenant.data && <WorkspaceSettings tenant={tenant.data} />}
+            {deploy && tenant.data && tenant.data.engineerDayCost !== undefined && <DayRateCard tenant={tenant.data} isAdmin={isAdmin} />}
             <RuleSettingsCard tenantId={tenantId} canEdit={isAdmin} />
           </>
         )}

@@ -6,7 +6,6 @@
 // Interfaces blocks, and apps/web/src/api/demoDeploy.ts is the data the screens are built on.
 
 import { shareOut } from './costmap'
-import type { GroupAnswers } from './costmap'
 import { formatMoney, type CurrencyMode, type FxRate } from '../lib/currency'
 import { ApiError } from './types'
 
@@ -268,15 +267,16 @@ export interface DriftView {
 
 // --- Questions 5 and 6 (Task 22) --------------------------------------------------------------
 
-export type YesNo = 'yes' | 'no' | 'dont_know'
+import type { GroupAnswers, YesNo } from './costmap'
+export type { YesNo }
 
-/** The two extra answers; both sent only for a workspace that has deployment advice. */
-export interface DeployAnswers {
+/** The answers as the API sends them once it has questions 5 and 6 (Task 22); the two are left out before. */
+export type GroupAnswersDeploy = GroupAnswers & {
+  /** Q-A5: can any running copy be replaced at any moment without losing data? */
   replaceable?: YesNo | null
+  /** Q-A6: can users wait about a second on the first request after a quiet spell? */
   firstRequestDelay?: YesNo | null
 }
-
-export type AnswersWithDeploy = GroupAnswers & DeployAnswers
 
 // --- Team day rate (Task 20) ------------------------------------------------------------------
 

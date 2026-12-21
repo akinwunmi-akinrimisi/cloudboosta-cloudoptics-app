@@ -2,9 +2,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DemoApi } from '../api/demo'
+import { demoCloudWatch } from '../api/demoDeploy'
+import { ApiError } from '../api/types'
 import { ApiProvider } from '../app/context'
 import { createAppRouter } from '../app/router'
 
@@ -129,5 +131,79 @@ describe('Settings', () => {
     expect((await api.getTenant(tenant.id)).status).toBe('active')
     expect((await api.getTenantDeletion(tenant.id)).deletion).toBeNull()
     expect(await screen.findByText(/Cancelled the workspace deletion/)).toBeTruthy()
+  })
+})
+
+// Plan Task 32: the team day rate. Used only to show payback; there is no default.
+describe('Settings: team day rate', () => {
+  beforeEach(() => localStorage.clear())
+
+  async function mount(role: 'admin' | 'member', available = true, rate?: [string, 'USD' | 'NGN' | 'GBP']) {
+    const api = new DemoApi(0)
+    await api.signIn('grace@example.com')
+    const tenant = await api.createTenant({ name: 'Kampala Kloud', countryCode: 'UG' })
+    const setup = await api.createConnection(tenant.id, { awsAccountId: ACCOUNT, accountType: 'standalone', createCurExport: true })
+    await api.validateConnection(tenant.id, setup.connection.id)
+    if (rate) await api.updateTenant(tenant.id, { engineerDayCost: rate[0], engineerDayCurrency: rate[1] })
+    const conns = await api.listConnections(tenant.id)
+    vi.spyOn(api, 'listConnections').mockResolvedValue(conns.map((c) => ({ ...c, mapAccess: 'on' as const })))
+    vi.spyOn(api, 'getCloudWatch').mockImplementation(async () => {
+      if (!available) throw new ApiError(404, 'Not available for this workspace.')
+      return demoCloudWatch(undefined)
+    })
+    const me = await api.me()
+    vi.spyOn(api, 'me').mockResolvedValue({ ...me, memberships: me.memberships.map((m) => ({ ...m, role })) })
+    const update = vi.spyOn(api, 'updateTenant')
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const router = createAppRouter({ api, queryClient }, createMemoryHistory({ initialEntries: ['/settings?section=preferences'] }))
+    render(
+      <ApiProvider api={api}>
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>
+      </ApiProvider>,
+    )
+    await screen.findByRole('heading', { name: 'Settings' })
+    return { api, tenant, update, user: userEvent.setup() }
+  }
+
+  it('day rate admin only, clearable, no default', async () => {
+    const { user, update, api, tenant } = await mount('admin')
+    const card = (await screen.findByRole('heading', { name: 'Team day rate' })).closest('section')!
+    // No default: nothing is filled in.
+    expect((within(card).getByLabelText('Cost of one engineer-day') as HTMLInputElement).value).toBe('')
+    expect(within(card).getByText('Not set')).toBeTruthy()
+    expect(within(card).getByText('We use this only to show payback. There is no default.')).toBeTruthy()
+    expect((within(card).getByRole('button', { name: 'Clear' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(within(card).getAllByRole('option').map((o) => o.textContent)).toEqual(['USD', 'NGN', 'GBP'])
+    // An amount is needed, and it must be above zero.
+    expect((within(card).getByRole('button', { name: 'Save day rate' }) as HTMLButtonElement).disabled).toBe(true)
+    await user.type(within(card).getByLabelText('Cost of one engineer-day'), '600000')
+    await user.selectOptions(within(card).getByLabelText('Currency'), 'NGN')
+    await user.click(within(card).getByRole('button', { name: 'Save day rate' }))
+    expect(update).toHaveBeenCalledWith(tenant.id, { engineerDayCost: '600000', engineerDayCurrency: 'NGN' })
+    expect(await within(card).findByText('Saved.')).toBeTruthy()
+    expect((await api.getTenant(tenant.id)).engineerDayCurrency).toBe('NGN')
+    await user.click(within(card).getByRole('button', { name: 'Clear' }))
+    expect(update).toHaveBeenLastCalledWith(tenant.id, { engineerDayCost: null, engineerDayCurrency: null })
+    await waitFor(async () => expect((await api.getTenant(tenant.id)).engineerDayCost).toBeNull())
+    expect((within(card).getByLabelText('Cost of one engineer-day') as HTMLInputElement).value).toBe('')
+  })
+
+  it('members see the day rate read-only, with why', async () => {
+    await mount('member', true, ['400', 'USD'])
+    const card = (await screen.findByRole('heading', { name: 'Team day rate' })).closest('section')!
+    expect(within(card).getByText('$400.00')).toBeTruthy()
+    expect(within(card).queryByRole('textbox')).toBeNull()
+    expect(within(card).queryByRole('spinbutton')).toBeNull()
+    expect(within(card).queryByRole('button')).toBeNull()
+    expect(within(card).getByText('Only an admin can change the team day rate.')).toBeTruthy()
+    expect(within(card).getByText('We use this only to show payback. There is no default.')).toBeTruthy()
+  })
+
+  it('shows nothing when the workspace has no deployment advice', async () => {
+    await mount('admin', false)
+    await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull())
+    expect(screen.queryByRole('heading', { name: 'Team day rate' })).toBeNull()
   })
 })

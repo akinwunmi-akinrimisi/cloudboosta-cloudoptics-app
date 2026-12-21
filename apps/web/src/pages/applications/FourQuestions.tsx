@@ -1,11 +1,12 @@
 import { useMutation } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 
-import type { AnswersInput, Busiest, Downtime, GroupAnswers, Live, Sensitivity } from '../../api/costmap'
+import type { AnswersInput, Busiest, Downtime, GroupAnswers, Live, Sensitivity, YesNo } from '../../api/costmap'
 import { ApiError } from '../../api/types'
 import { useApi } from '../../app/context'
 import { Alert, Button } from '../../components/ui'
-import { groupProblem } from './words'
+import type { GroupAnswersDeploy } from '../../api/deploy'
+import { EXTRA_QUESTIONS, DEPLOY, YES_NO_OPTIONS, groupProblem } from './words'
 
 // ADR-023 screen 4: the four questions per confirmed application (section 4). Each can be left
 // unanswered; until all four are given, later stages only suggest changes that are safe without
@@ -69,6 +70,15 @@ const QUESTIONS: [Question<Live>, Question<Downtime>, Question<Sensitivity>, Que
 ]
 
 type Values = Record<Key, string | null>
+type Extra = 'replaceable' | 'firstRequestDelay'
+type ExtraValues = Record<Extra, YesNo | null>
+
+const extraOf = (answers: GroupAnswersDeploy | null): ExtraValues => ({
+  replaceable: answers?.replaceable ?? null,
+  firstRequestDelay: answers?.firstRequestDelay ?? null,
+})
+
+const extraLabel = (value: YesNo | null | undefined) => YES_NO_OPTIONS.find(([v]) => v === value)?.[1] ?? 'Not answered yet'
 
 const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 
@@ -94,19 +104,23 @@ export function FourQuestions({
   groupId,
   answers,
   canWrite,
+  deploy = false,
   onSaved,
   onReload,
 }: {
   tenantId: string
   groupId: string
-  answers: GroupAnswers | null
+  answers: GroupAnswersDeploy | null
   canWrite: boolean
+  /** The workspace has deployment advice: questions 5 and 6 are asked (and sent). */
+  deploy?: boolean
   onSaved?: (answers: GroupAnswers) => void
   /** Load the group again (after a 409: someone else saved first). */
   onReload?: () => void
 }) {
   const api = useApi()
   const [values, setValues] = useState<Values>(() => valuesOf(answers))
+  const [extra, setExtra] = useState<ExtraValues>(() => extraOf(answers))
   const [zone, setZone] = useState(answers?.busiestTz ?? browserZone())
   // The answers this form replaces: what it loaded, then what it saved.
   const [at, setAt] = useState<string | null>(answers?.answeredAt ?? null)
@@ -119,6 +133,7 @@ export function FourQuestions({
     if (loadedAt !== at) {
       setAt(loadedAt)
       setValues(valuesOf(answers))
+      setExtra(extraOf(answers))
       setZone(answers?.busiestTz ?? browserZone())
     }
   }
@@ -134,6 +149,10 @@ export function FourQuestions({
         answeredAt: at,
       }
       if (values.busiest === 'business_hours') body.busiestTz = zone
+      if (deploy) {
+        body.replaceable = extra.replaceable
+        body.firstRequestDelay = extra.firstRequestDelay
+      }
       return api.saveAnswers(tenantId, groupId, body)
     },
     onMutate: () => setMessage(''),
@@ -163,6 +182,13 @@ export function FourQuestions({
             </span>
           </li>
         ))}
+        {deploy &&
+          EXTRA_QUESTIONS.map((q) => (
+            <li key={q.key}>
+              <span className="font-medium">{q.legend}</span>
+              <span className="block">{extraLabel(answers?.[q.key])}</span>
+            </li>
+          ))}
       </ul>
     )
   }
@@ -210,6 +236,31 @@ export function FourQuestions({
           </fieldset>
         ))}
       </div>
+      {deploy && (
+        <div className="flex flex-col gap-2">
+          <div data-testid="extra-questions-grid" className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            {EXTRA_QUESTIONS.map((q) => (
+              <fieldset key={q.key} className="flex min-w-0 flex-col gap-1 rounded-sm border border-border p-3">
+                <legend className="px-1 font-medium">{q.legend}</legend>
+                <p className="text-xs text-secondary">{q.why}</p>
+                {YES_NO_OPTIONS.map(([value, text]) => (
+                  <label key={value} className="inline-flex items-center gap-2">
+                    <input
+                      type="radio"
+                      name={`${groupId}-${q.key}`}
+                      value={value}
+                      checked={extra[q.key] === value}
+                      onChange={() => setExtra((v) => ({ ...v, [q.key]: value }))}
+                    />
+                    {text}
+                  </label>
+                ))}
+              </fieldset>
+            ))}
+          </div>
+          <p className="text-xs text-secondary">{DEPLOY.moreQuestions}</p>
+        </div>
+      )}
       {save.error && (
         <Alert tone="error">
           <span>{groupProblem(save.error)}</span>

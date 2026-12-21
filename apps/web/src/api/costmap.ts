@@ -167,6 +167,9 @@ export type Sensitivity = 'public' | 'internal' | 'personal' | 'payment_or_healt
 export type Busiest = 'business_hours' | 'evenings' | 'around_the_clock' | 'unknown'
 
 /** The four questions (ADR-023 section 4). null: not answered yet. */
+/** Questions 5 and 6 (ADR-024): yes, no or don't know; left out by an API without deployment advice. */
+export type YesNo = 'yes' | 'no' | 'dont_know'
+
 export interface GroupAnswers {
   live: Live | null
   downtime: Downtime | null
@@ -184,6 +187,9 @@ export interface AnswersInput {
   sensitivity?: Sensitivity | null
   busiest?: Busiest | null
   busiestTz?: string | null
+  /** Optional; sent only for a workspace that has deployment advice. */
+  replaceable?: YesNo | null
+  firstRequestDelay?: YesNo | null
   /** The `answeredAt` the form was loaded with (null before the first answers): 409 if it moved. */
   answeredAt: string | null
 }
