@@ -279,6 +279,47 @@ async def test_accept_refused_without_a_price(  # type: ignore[no-untyped-def]
     nothing_recorded()
 
 
+async def test_two_admins_accepting_at_once_audit_once(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """Review M3: the second of two accepts that both saw "not accepted" changes nothing and
+    audits nothing; only the accept whose UPDATE took the row is recorded."""
+    from cloudoptics.costmap import deploy_routes
+
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    p = paths(w, group_of(owner_sql, w))
+    rate_row(owner_sql)
+    real = deploy_routes._opt_in
+    seen = {"n": 0}
+
+    async def raced(*args: Any, **kwargs: Any) -> Any:
+        shown = await real(*args, **kwargs)
+        seen["n"] += 1
+        if seen["n"] == 1:  # another admin's accept commits between our read and our write
+            owner_sql(
+                "UPDATE cloud_connection SET cw_accepted_at = now() WHERE id = %s", w.connection
+            )
+        return shown
+
+    monkeypatch.setattr(deploy_routes, "_opt_in", raced)
+    try:
+        r = await client.post(p["accept"], headers=w.headers)
+        assert r.status_code == 200, r.text
+        assert r.json()["accepted"] is True
+        audits = owner_sql(
+            "SELECT 1 FROM audit_log WHERE tenant_id = %s "
+            "AND action = 'costmap.cloudwatch_accepted'",
+            w.tenant,
+        )
+        assert audits == []
+        [(by,)] = owner_sql(
+            "SELECT cw_accepted_by FROM cloud_connection WHERE id = %s", w.connection
+        )
+        assert by is None  # the other accept's row, untouched
+    finally:
+        clear(owner_sql, w)
+
+
 async def test_cross_tenant_routes_404(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch
 ) -> None:

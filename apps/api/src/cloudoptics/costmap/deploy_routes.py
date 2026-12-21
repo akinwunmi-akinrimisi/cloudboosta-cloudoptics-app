@@ -341,7 +341,10 @@ async def accept_cloudwatch(
         # Review I5: accepting is consent to the charge shown (Q14); with none shown, no consent.
         why = NO_PRICE if shown.couldnt_price is None else f"{NO_PRICE[:-1]}: {shown.couldnt_price}"
         raise HTTPException(status.HTTP_409_CONFLICT, why)
-    await session.execute(ACCEPT, {"c": connection_id, "u": access.user.id})
+    took = (await session.execute(ACCEPT, {"c": connection_id, "u": access.user.id})).first()
+    if took is None:
+        # Review M3: another admin's accept committed after our read; theirs is the one recorded.
+        return await _opt_in(session, connection_id)
     month = profile_jobs.month_of(profile_jobs.today())
     await session.execute(
         profile_jobs.ENSURE_BUDGET,
