@@ -45,6 +45,7 @@ NOT_AVAILABLE = "Not available for this workspace."
 RAISE_ONLY = "The limit can only be raised."
 TOO_HIGH = "The limit can be at most ten times the planned monthly reads ({limit:,})."
 NOT_ACCEPTED = "Turn on traffic reading first."
+NO_PRICE = "The CloudWatch price could not be read, so this can't be turned on yet."
 LIMIT_FACTOR = 10
 MICRO = Decimal("0.000001")
 PER_1000_STEP = Decimal("0.0001")
@@ -336,6 +337,10 @@ async def accept_cloudwatch(
     shown = await _opt_in(session, connection_id)
     if shown.accepted:
         return shown  # accepted already: nothing changes, nothing is audited twice
+    if shown.couldnt_price is not None or shown.month_usd is None or shown.first_build_usd is None:
+        # Review I5: accepting is consent to the charge shown (Q14); with none shown, no consent.
+        why = NO_PRICE if shown.couldnt_price is None else f"{NO_PRICE[:-1]}: {shown.couldnt_price}"
+        raise HTTPException(status.HTTP_409_CONFLICT, why)
     await session.execute(ACCEPT, {"c": connection_id, "u": access.user.id})
     month = profile_jobs.month_of(profile_jobs.today())
     await session.execute(

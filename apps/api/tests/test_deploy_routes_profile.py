@@ -188,7 +188,11 @@ async def test_limit_only_raises(  # type: ignore[no-untyped-def]
     p = paths(w, group_of(owner_sql, w))
     r = await client.put(p["limit"], headers=w.headers, json={"capMetrics": 5000})
     assert r.status_code == 409  # not accepted yet
-    assert (await client.post(p["accept"], headers=w.headers)).status_code == 200
+    rate_row(owner_sql)
+    try:
+        assert (await client.post(p["accept"], headers=w.headers)).status_code == 200
+    finally:
+        clear(owner_sql, w)
     cap = (await client.get(p["cloudwatch"], headers=w.headers)).json()
     current, monthly = cap["capMetrics"], cap["monthlyMetrics"]
     headers = await as_role(client, login, owner_sql, w.tenant, "member")
@@ -216,6 +220,63 @@ async def test_limit_only_raises(  # type: ignore[no-untyped-def]
         w.tenant,
     )
     assert before == {"capMetrics": current} and after["capMetrics"] == top
+
+
+async def test_accept_refused_without_a_price(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """Review I5: the opt-in is consent to a shown charge (Q14), so with no charge to show it
+    cannot be accepted: 409, nothing recorded."""
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    p = paths(w, group_of(owner_sql, w))
+    owner_sql("DELETE FROM aws_price_rate WHERE service = 'AmazonCloudWatch'")
+
+    def nothing_recorded() -> None:
+        [(accepted_at,)] = owner_sql(
+            "SELECT cw_accepted_at FROM cloud_connection WHERE id = %s", w.connection
+        )
+        assert accepted_at is None
+        assert owner_sql("SELECT 1 FROM map_cw_budget WHERE connection_id = %s", w.connection) == []
+        assert (
+            owner_sql(
+                "SELECT 1 FROM audit_log WHERE tenant_id = %s "
+                "AND action = 'costmap.cloudwatch_accepted'",
+                w.tenant,
+            )
+            == []
+        )
+
+    r = await client.post(p["accept"], headers=w.headers)  # the rate card has no price
+    assert r.status_code == 409
+    assert r.json()["title"] == (
+        "The CloudWatch price could not be read, so this can't be turned on yet: "
+        "no AmazonCloudWatch prices for us-east-1"
+    )
+    nothing_recorded()
+    # A reason-less estimate with no monthly charge is refused the same way.
+    real = profile_jobs.estimate
+
+    async def unpriced(*args: Any, **kwargs: Any) -> profile_jobs.Estimate:
+        e = await real(*args, **kwargs)
+        return profile_jobs.Estimate(
+            first_build_metrics=e.first_build_metrics,
+            monthly_metrics=e.monthly_metrics,
+            cap_metrics=e.cap_metrics,
+            rate_per_1000_usd=Decimal("0.01"),
+            first_build_usd=Decimal("0.01"),
+            month_usd=None,
+            price_date=None,
+            couldnt_price=None,
+        )
+
+    monkeypatch.setattr(profile_jobs, "estimate", unpriced)
+    r = await client.post(p["accept"], headers=w.headers)
+    assert r.status_code == 409
+    assert (
+        r.json()["title"]
+        == "The CloudWatch price could not be read, so this can't be turned on yet."
+    )
+    nothing_recorded()
 
 
 async def test_cross_tenant_routes_404(  # type: ignore[no-untyped-def]
