@@ -5,7 +5,6 @@
 // Until PR 3, 7, 8 and 9 merge there is no capture to copy: the types follow the plan's
 // Interfaces blocks, and apps/web/src/api/demoDeploy.ts is the data the screens are built on.
 
-import { shareOut } from './costmap'
 import { formatMoney, type CurrencyMode, type FxRate } from '../lib/currency'
 import { ApiError } from './types'
 
@@ -360,13 +359,8 @@ export interface DisplayRange {
 
 export interface DisplayTable {
   rows: DisplayRange[]
+  /** The API's total range for these rows, rounded once. Shown on its own line, never as a column total. */
   total: DisplayRange | null
-  /**
-   * False when the displayed likely amounts of the rows do not add up to the displayed total in
-   * some currency. The total is worked out over every draw together (its likely amount is not
-   * the sum of the rows' likely amounts), so a small gap is honest: the screen says so.
-   */
-  foots: boolean
 }
 
 const roundHalfAway = (x: number) => Math.sign(x) * Math.round(Math.abs(x))
@@ -384,47 +378,28 @@ function currencies(mode: CurrencyMode, fx: FxRate | null): { currency: string; 
 }
 
 /**
- * Rounds a table of ranges for display (S44, review I13).
+ * Rounds ranges for display (S44, amendment X17, review I13).
  *
- * - The likely (P50) column is shared out to whole minor units with `shareOut` against the
- *   total's likely amount, so the rows add up to the total where the figures allow.
- * - Each row's low (P10) and high (P90) are rounded on their own, then held to the row's
- *   displayed likely amount, so low ≤ likely ≤ high after rounding.
- * - The total's low and high are the API's total range (worked out over every draw together),
- *   rounded once and held the same way. Nothing here adds a P10 or a P90.
+ * - Each row's low (P10), likely (P50) and high (P90) are rounded on their own, then low and high
+ *   are held to the row's displayed likely amount, so low ≤ likely ≤ high after rounding.
+ * - Nothing is shared out against a total and no column is added up: the median of the per-draw
+ *   sums is not the sum of the medians, so a "total" row would be wrong or misleading.
+ * - The total, when given, is the API's total range (worked out over every draw together), rounded
+ *   once and held the same way. The screen shows it as its own line.
  *
  * `fx` is the rate the figures are shown at (units of local currency per US dollar); without it
  * every mode shows USD. Each displayed currency is rounded on its own.
  */
 export function rangeTable(rows: Range[], total: Range | null, mode: CurrencyMode, fx: FxRate | null = null): DisplayTable {
   const shown = currencies(mode, fx)
-  const out: DisplayRange[] = rows.map(() => ({ minor: [] }))
-  let totalOut: DisplayRange | null = total ? { minor: [] } : null
-  let foots = true
-  for (const c of shown) {
-    const scale = c.rate * 100
-    const likely = rows.map((r) => Number(r.p50) * scale)
-    let p50s: number[]
-    let totalP50: number | null = null
-    if (total) {
-      const shared = shareOut(likely, Number(total.p50) * scale)
-      p50s = shared.parts
-      totalP50 = shared.total
-      if (p50s.reduce((n, x) => n + x, 0) !== totalP50) foots = false
-    } else {
-      p50s = likely.map(roundHalfAway)
-    }
-    rows.forEach((r, i) => {
-      const [p10, p50, p90] = clamp(Number(r.p10) * scale, p50s[i]!, Number(r.p90) * scale)
-      out[i]!.minor.push({ currency: c.currency, approx: c.approx, p10, p50, p90 })
-    })
-    if (total && totalOut && totalP50 !== null) {
-      const [p10, p50, p90] = clamp(Number(total.p10) * scale, totalP50, Number(total.p90) * scale)
-      totalOut.minor.push({ currency: c.currency, approx: c.approx, p10, p50, p90 })
-    }
-  }
-  if (!total) totalOut = null
-  return { rows: out, total: totalOut, foots }
+  const one = (r: Range): DisplayRange => ({
+    minor: shown.map((c) => {
+      const scale = c.rate * 100
+      const [p10, p50, p90] = clamp(Number(r.p10) * scale, roundHalfAway(Number(r.p50) * scale), Number(r.p90) * scale)
+      return { currency: c.currency, approx: c.approx, p10, p50, p90 }
+    }),
+  })
+  return { rows: rows.map(one), total: total ? one(total) : null }
 }
 
 /** One amount in whole minor units as text: "$70.00", "≈₦112,917.50", or both joined by " · ". */

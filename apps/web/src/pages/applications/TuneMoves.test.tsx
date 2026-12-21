@@ -49,25 +49,42 @@ describe('Tune what you have', () => {
       'Mixed instances with Spot above an On-Demand base',
     ])
     expect(within(cards[0]!).getByText(/likely .*70\.00.*between .*40\.00 and .*95\.00 a month/)).toBeTruthy()
-    // The table: low <= likely <= high on every row, and the total is the API's.
+    // The table: low <= likely <= high on every row, and no total row (X17).
     const table = within(region).getByRole('table', { name: /Saving by move/ })
     const rows = within(table).getAllByRole('row').slice(1)
-    expect(rows).toHaveLength(3) // M14, M18, total (M17 has no saving)
+    expect(rows).toHaveLength(2) // M14 and M18; M17 has no saving
     const nums = (row: HTMLElement) =>
       within(row)
         .getAllByRole('cell')
         .map((c) => Number(c.textContent!.replace(/[^0-9.]/g, '').split('·')[0]))
-    for (const row of rows.slice(0, 2)) {
+    for (const row of rows) {
       const [lo, mid, hi] = nums(row)
       expect(lo!).toBeLessThanOrEqual(mid!)
       expect(mid!).toBeLessThanOrEqual(hi!)
     }
-    const total = rows[2]!
-    expect(within(total).getByRole('rowheader').textContent).toBe('All tune moves together')
-    expect(total.textContent).toContain('50.00')
-    expect(total.textContent).toContain('130.00')
-    // The total's low (50) is not the sum of the rows' lows (40 + 12 = 52).
-    expect(total.textContent).not.toContain('52.00')
+    expect(within(table).queryByText('All tune moves together')).toBeNull()
+    // The total is its own line from the API's total, not a column total.
+    const line = within(region).getByTestId('tune-total')
+    expect(line.closest('table')).toBeNull()
+    expect(line.textContent).toMatch(/All tune moves together: likely \$95\.00, between \$50\.00 and \$130\.00 a month/)
+    // Not the sum of the rows' lows (40 + 12 = 52) or highs (95 + 38 = 133).
+    expect(line.textContent).not.toContain('52.00')
+    expect(line.textContent).not.toContain('133.00')
+    expect(region.textContent).not.toMatch(/add up|differ a little/)
+  })
+
+  it('moves that are listed or blocked say they are not in "All tune moves together"', async () => {
+    const view = SHOP()
+    const extra = { ...view.workloads[0]!.moves[1]!, moveId: 'M19', title: 'Graviton for the group', status: 'listed' as const }
+    view.workloads[0]!.moves.push(extra)
+    await mount(view)
+    const region = await panel()
+    const cards = within(region).getAllByRole('article')
+    const listed = cards.find((c) => within(c).queryByRole('heading', { name: 'Graviton for the group' }))!
+    expect(within(listed).getByText('Not included in "All tune moves together".')).toBeTruthy()
+    expect(within(cards[0]!).queryByText(/Not included in/)).toBeNull()
+    const table = within(region).getByRole('table', { name: /Saving by move/ })
+    expect(within(table).getByRole('rowheader', { name: /Graviton for the group/ }).textContent).toContain('not in the total')
   })
 
   it('both currencies do not overflow: the table scrolls and the text wraps', async () => {

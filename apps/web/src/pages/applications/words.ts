@@ -178,9 +178,10 @@ export const DEPLOY = {
   estimateDays: 'our estimate, engineer-days',
   couldntCheck: "couldn't check",
   noPayback: "doesn't pay back",
-  allTuneMoves: 'All tune moves together',
-  totalNote:
-    'The total is worked out over every possible outcome together, so its likely amount can differ a little from the rows added up.',
+  /** "All tune moves together: likely $95.00, between $50.00 and $130.00 a month". */
+  totalLine: (saving: string) => `All tune moves together: ${saving}`,
+  notInTotal: 'Not included in "All tune moves together".',
+  notInTotalShort: 'not in the total',
 
   // Review gate (S47)
   beingChecked: 'Being checked by Cloudboosta',

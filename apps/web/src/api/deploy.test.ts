@@ -100,7 +100,7 @@ const NGN = { currency: 'NGN', rate: 1612.37 }
 const ordered = (r: DisplayRange) => r.minor.every((m) => m.p10 <= m.p50 && m.p50 <= m.p90)
 
 describe('rangeTable', () => {
-  it('rangeTable keeps order after shareOut in NGN', () => {
+  it('rangeTable keeps order after rounding in NGN', () => {
     // P10 and P50 are under one naira apart before rounding.
     const rows: Range[] = [
       { p10: '10.0031', p50: '10.0034', p90: '10.0040' },
@@ -110,12 +110,9 @@ describe('rangeTable', () => {
     const total: Range = { p10: '22.4990', p50: '22.5038', p90: '22.5047' }
     const t = rangeTable(rows, total, 'local', NGN)
     for (const r of [...t.rows, t.total!]) expect(ordered(r)).toBe(true)
-    const likely = t.rows.reduce((n, r) => n + r.minor[0]!.p50, 0)
-    expect(likely).toBe(t.total!.minor[0]!.p50)
-    expect(t.foots).toBe(true)
   })
 
-  it('fuzz: 1,000 random row sets keep order and add up, in every currency mode', () => {
+  it('fuzz: 1,000 random row sets keep order in every currency mode, with realistic totals (X17)', () => {
     let seed = 12345
     const rnd = () => ((seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296)
     for (let n = 0; n < 1000; n++) {
@@ -129,40 +126,34 @@ describe('rangeTable', () => {
         const f = (x: number) => (mid + (x - mid) * tight).toFixed(6)
         return { p10: f(lo), p50: mid.toFixed(6), p90: f(hi) }
       })
+      // The median of per-draw sums is not the sum of the medians, and its spread is narrower.
       const sum = rows.reduce((s, r) => s + Number(r.p50), 0)
-      const total: Range = { p10: (sum - 90).toFixed(6), p50: sum.toFixed(6), p90: (sum + 90).toFixed(6) }
+      const skew = (rnd() - 0.5) * 40
+      const total: Range = { p10: (sum + skew - 60 * rnd()).toFixed(6), p50: (sum + skew).toFixed(6), p90: (sum + skew + 60 * rnd()).toFixed(6) }
       for (const mode of ['usd', 'local', 'both'] as const) {
         const t = rangeTable(rows, total, mode, NGN)
         for (const r of [...t.rows, t.total!]) expect(ordered(r)).toBe(true)
-        expect(t.foots).toBe(true)
-        t.total!.minor.forEach((m, c) => {
-          expect(t.rows.reduce((s, r) => s + r.minor[c]!.p50, 0)).toBe(m.p50)
+        // Each row is its own rounding: no share-out against the total moves a row.
+        t.rows.forEach((row, i) => {
+          expect(row.minor[0]!.p50).toBe(Math.sign(Number(rows[i]!.p50)) * Math.round(Math.abs(Number(rows[i]!.p50) * (mode === 'local' ? NGN.rate : 1) * 100)))
         })
       }
     }
   })
 
-  it('never adds a P10 or a P90: the total range is the API total, rounded once', () => {
+  it('the total is the API total, rounded once; nothing is added up', () => {
     const rows: Range[] = [
       { p10: '40', p50: '70', p90: '95' },
       { p10: '12', p50: '25', p90: '38' },
     ]
-    // Per-draw sums: the total's low is above the rows' lows added (52) and its high below 133.
-    const total: Range = { p10: '60.5', p50: '95', p90: '120.25' }
+    // Per-draw sums: the total's likely amount (91) is not the sum of the rows' (95).
+    const total: Range = { p10: '60.5', p50: '91', p90: '120.25' }
     const t = rangeTable(rows, total, 'usd')
     expect(minorText(t.total!, 'p10')).toBe('$60.50')
+    expect(minorText(t.total!, 'p50')).toBe('$91.00')
     expect(minorText(t.total!, 'p90')).toBe('$120.25')
-    expect(minorText(t.total!, 'p50')).toBe('$95.00')
-  })
-
-  it('says so when the likely column cannot add up to the total', () => {
-    const rows: Range[] = [
-      { p10: '1', p50: '10', p90: '20' },
-      { p10: '1', p50: '10', p90: '20' },
-    ]
-    const t = rangeTable(rows, { p10: '5', p50: '23', p90: '40' }, 'usd')
-    expect(t.foots).toBe(false)
-    for (const r of [...t.rows, t.total!]) expect(ordered(r)).toBe(true)
+    expect(minorText(t.rows[0]!, 'p50')).toBe('$70.00')
+    expect('foots' in t).toBe(false)
   })
 
   it('both mode shows the two currencies; no rate means USD', () => {

@@ -75,9 +75,12 @@ export function TuneMoves({
         {all.length === 0 && <p className="text-sm text-secondary">{TUNE.empty}</p>}
         {withSaving.length > 0 && (
           <SavingTable
-            rows={withSaving.map((x) => ({ label: multiple ? `${x.m.title} (${x.w.label})` : x.m.title, range: table.rows[withSaving.indexOf(x)]! }))}
+            rows={withSaving.map((x, i) => ({
+              label: multiple ? `${x.m.title} (${x.w.label})` : x.m.title,
+              range: table.rows[i]!,
+              counted: x.m.status === 'recommended',
+            }))}
             total={table.total}
-            foots={table.foots}
           />
         )}
         {data.workloads.map((w) => (
@@ -102,7 +105,7 @@ export function TuneMoves({
   )
 }
 
-function SavingTable({ rows, total, foots }: { rows: { label: string; range: DisplayRange }[]; total: DisplayRange | null; foots: boolean }) {
+function SavingTable({ rows, total }: { rows: { label: string; range: DisplayRange; counted: boolean }[]; total: DisplayRange | null }) {
   const id = useId()
   return (
     <div>
@@ -122,20 +125,22 @@ function SavingTable({ rows, total, foots }: { rows: { label: string; range: Dis
           <tbody>
             {rows.map((r) => (
               <tr key={r.label} className="border-t border-border align-top">
-                <th scope="row" className="py-2 pr-3 font-normal break-words">{r.label}</th>
+                <th scope="row" className="py-2 pr-3 font-normal break-words">
+                  {r.label}
+                  {!r.counted && <span className="block text-xs text-secondary">({DEPLOY.notInTotalShort})</span>}
+                </th>
                 <Cells range={r.range} />
               </tr>
             ))}
-            {total && (
-              <tr className="border-t border-border-strong align-top font-medium">
-                <th scope="row" className="py-2 pr-3 break-words">{DEPLOY.allTuneMoves}</th>
-                <Cells range={total} />
-              </tr>
-            )}
           </tbody>
         </table>
       </div>
-      {total && !foots && <p className="mt-1 text-xs text-secondary">{DEPLOY.totalNote}</p>}
+      {total && (
+        // Its own line, from the API's total over every draw: not a column total (S44, X17).
+        <p data-testid="tune-total" className="mt-3 rounded-sm bg-surface-2 p-3 font-medium break-words">
+          {DEPLOY.totalLine(savingText(total))}
+        </p>
+      )}
     </div>
   )
 }
@@ -203,6 +208,7 @@ function Move({
         </p>
       )}
       {!checked && range && <p className="mt-2 break-words">Saving: {savingText(range)}.</p>}
+      {!checked && range && m.status !== 'recommended' && <p className="mt-1 text-secondary">{DEPLOY.notInTotal}</p>}
       {!checked && m.effortDays && <p className="mt-1 break-words">{effortText(m.effortDays)}</p>}
       {!checked && m.saving && (
         <p className="mt-1 break-words">
