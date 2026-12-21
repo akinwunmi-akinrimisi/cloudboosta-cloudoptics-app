@@ -157,11 +157,10 @@ def kms_key_policy(account: str, broker_role_arn: str) -> dict[str, Any]:
 # Public prices read from our own account (ADR-024 §3.2, plan X3, founder FQ9 = a): the Price
 # List Query API and EC2 Spot price history. None of these actions supports resource-level
 # permissions, so the resource is "*". apps/api/src/cloudoptics/costmap/permissions.py
-# (OURS_OPERATIONS) lists the same four; a test keeps them equal.
+# (OURS_OPERATIONS) lists the same two; a test keeps them equal. DescribeServices and
+# GetAttributeValues are left out: nothing calls them (review #168 M6).
 PRICE_LIST_READS = (
     "pricing:GetProducts",
-    "pricing:DescribeServices",
-    "pricing:GetAttributeValues",
     "ec2:DescribeSpotPriceHistory",
 )
 

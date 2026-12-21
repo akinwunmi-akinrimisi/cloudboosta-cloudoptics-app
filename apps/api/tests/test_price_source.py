@@ -54,14 +54,15 @@ LAMBDA_ARM = PriceRef(
 def test_ours_role_only() -> None:
     assert set(ROLE_OPERATIONS["ours"]) == {
         ("pricing", "GetProducts"),
-        ("pricing", "DescribeServices"),
-        ("pricing", "GetAttributeValues"),
         ("ec2", "DescribeSpotPriceHistory"),
     }
-    client, stub = stubbed("pricing", role="ours")
-    stub.add_response("describe_services", {"Services": []}, {})
-    with stub:
+    # Review #168 M6: nothing calls DescribeServices or GetAttributeValues, so they are not
+    # allowed (tighter than the plan's list).
+    client, _ = stubbed("pricing", role="ours")
+    with pytest.raises(AssertionError, match="not a ours operation"):
         client.describe_services()
+    with pytest.raises(AssertionError, match="not a ours operation"):
+        client.get_attribute_values(ServiceCode="AmazonEC2", AttributeName="instanceType")
     # Nothing a customer role does is allowed, and no AssumeRole (never a customer session).
     cw, _ = stubbed("cloudwatch", role="ours")
     with pytest.raises(AssertionError, match="not a ours operation"):
@@ -100,7 +101,7 @@ def test_broker_policy_has_price_reads_only() -> None:
     prices = statements["PriceListReads"]
     assert prices["Effect"] == "Allow" and prices["Resource"] == "*"
     assert set(prices["Action"]) == set(OURS_OPERATIONS.values())
-    assert len(prices["Action"]) == 4
+    assert sorted(prices["Action"]) == ["ec2:DescribeSpotPriceHistory", "pricing:GetProducts"]
     assume = statements["AssumeCustomerReadOnlyRolesOnly"]
     assert assume["Action"] == "sts:AssumeRole"
     assert assume["Resource"] == [f"arn:aws:iam::*:role/{r}" for r in bootstrap.CUSTOMER_ROLES]
