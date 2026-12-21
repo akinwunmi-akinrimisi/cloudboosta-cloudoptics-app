@@ -123,7 +123,7 @@ function DayRateCard({ tenant, isAdmin }: { tenant: Tenant; isAdmin: boolean }) 
       void qc.invalidateQueries({ queryKey: ['audit-log', tenant.id] })
       setAmount(updated.engineerDayCost ?? '')
       setCurrency(updated.engineerDayCurrency ?? 'USD')
-      setSaved(updated.engineerDayCost == null ? 'Cleared.' : 'Saved.')
+      setSaved(updated.engineerDayCost == null ? DEPLOY.dayRateCleared : DEPLOY.dayRateSaved)
     },
   })
   const valid = Number(amount) > 0
@@ -185,8 +185,8 @@ function DayRateCard({ tenant, isAdmin }: { tenant: Tenant; isAdmin: boolean }) 
                 {saved}
               </span>
             </div>
-            {!valid && amount !== '' && <p className="text-xs text-critical-ink">Enter an amount above zero.</p>}
-            {save.error && <Alert tone="error">{save.error instanceof ApiError ? save.error.message : 'Could not save. Try again.'}</Alert>}
+            {!valid && amount !== '' && <p className="text-xs text-critical-ink">{DEPLOY.dayRateNeedAmount}</p>}
+            {save.error && <Alert tone="error">{save.error instanceof ApiError ? save.error.message : DEPLOY.saveFailed}</Alert>}
           </form>
         ) : (
           <div className="text-sm">

@@ -109,17 +109,17 @@ function SavingTable({ rows, total }: { rows: { label: string; range: DisplayRan
   const id = useId()
   return (
     <div>
-      <div className="overflow-x-auto" role="region" aria-label="Saving by move, a month" tabIndex={0}>
+      <div className="overflow-x-auto" role="region" aria-label={DEPLOY.savingTableName} tabIndex={0}>
         <table aria-labelledby={id} className="w-full text-left text-sm">
           <caption id={id} className="sr-only">
-            Saving by move, a month: low, likely and high
+            {DEPLOY.savingTableCaption}
           </caption>
           <thead className="text-secondary">
             <tr>
-              <th scope="col" className="py-2 pr-3 font-medium">Move</th>
-              <th scope="col" className="py-2 pr-3 font-medium">Low</th>
-              <th scope="col" className="py-2 pr-3 font-medium">Likely</th>
-              <th scope="col" className="py-2 font-medium">High</th>
+              <th scope="col" className="py-2 pr-3 font-medium">{DEPLOY.colMove}</th>
+              <th scope="col" className="py-2 pr-3 font-medium">{DEPLOY.colLow}</th>
+              <th scope="col" className="py-2 pr-3 font-medium">{DEPLOY.colLikely}</th>
+              <th scope="col" className="py-2 font-medium">{DEPLOY.colHigh}</th>
             </tr>
           </thead>
           <tbody>
@@ -207,7 +207,7 @@ function Move({
           <FixLink fix={m.fix} />
         </p>
       )}
-      {!checked && range && <p className="mt-2 break-words">Saving: {savingText(range)}.</p>}
+      {!checked && range && <p className="mt-2 break-words">{TUNE.savingLine(savingText(range))}</p>}
       {!checked && range && m.status !== 'recommended' && <p className="mt-1 text-secondary">{DEPLOY.notInTotal}</p>}
       {!checked && m.effortDays && <p className="mt-1 break-words">{effortText(m.effortDays)}</p>}
       {!checked && m.saving && (
@@ -319,7 +319,7 @@ function Move({
                       <a href={s.url} className="text-link underline" target="_blank" rel="noreferrer">
                         {s.title}
                       </a>{' '}
-                      <span className="text-secondary">Read on {shortDay(s.readOn)}</span>
+                      <span className="text-secondary">{TUNE.readOn(shortDay(s.readOn))}</span>
                     </li>
                   ))}
                 </ul>

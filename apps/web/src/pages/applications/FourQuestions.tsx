@@ -78,7 +78,7 @@ const extraOf = (answers: GroupAnswersDeploy | null): ExtraValues => ({
   firstRequestDelay: answers?.firstRequestDelay ?? null,
 })
 
-const extraLabel = (value: YesNo | null | undefined) => YES_NO_OPTIONS.find(([v]) => v === value)?.[1] ?? 'Not answered yet'
+const extraLabel = (value: YesNo | null | undefined) => YES_NO_OPTIONS.find(([v]) => v === value)?.[1] ?? DEPLOY.notAnswered
 
 const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
 
@@ -96,7 +96,7 @@ const valuesOf = (answers: GroupAnswers | null): Values => ({
 
 function label(key: Key, value: string | null): string {
   const q = QUESTIONS.find((x) => x.key === key)!
-  return (q.options as [string, string][]).find(([v]) => v === value)?.[1] ?? 'Not answered yet'
+  return (q.options as [string, string][]).find(([v]) => v === value)?.[1] ?? DEPLOY.notAnswered
 }
 
 export function FourQuestions({

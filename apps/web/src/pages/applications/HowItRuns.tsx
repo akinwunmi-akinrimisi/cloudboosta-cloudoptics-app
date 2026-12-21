@@ -50,8 +50,7 @@ export function HowItRuns({
             <p className="text-secondary">{HOW.chargeNone}</p>
           ) : (
             <p>
-              This month: {exactUsd(cloudwatch.monthUsd)} for {cloudwatch.metricsThisMonth.toLocaleString()} reads, of a monthly limit of{' '}
-              {cloudwatch.capMetrics.toLocaleString()}. Our estimate, in US dollars, on your AWS bill.
+              {HOW.thisMonth(exactUsd(cloudwatch.monthUsd), cloudwatch.metricsThisMonth.toLocaleString(), cloudwatch.capMetrics.toLocaleString())}
             </p>
           )}
           <CloudWatchOptIn tenantId={tenantId} connectionId={connectionId} isAdmin={isAdmin} />
@@ -139,8 +138,8 @@ function Rates({ f }: { f: ProfileFeatures }) {
       </dl>
       <p className="mt-1 text-xs text-secondary">{HOW.rateUnit}</p>
       <p className="mt-2">
-        {f.busyShare === null ? `Busy share: ${DEPLOY.couldntCheck}.` : `It is ${busyWords(f.busyShare)}.`}
-        {f.quietHourShare !== null && ` ${HOW.quiet}: ${Math.round(f.quietHourShare * 100)}% of hours.`}
+        {f.busyShare === null ? HOW.busyShareUnknown(DEPLOY.couldntCheck) : HOW.busyShareKnown(busyWords(f.busyShare))}
+        {f.quietHourShare !== null && ` ${HOW.quietShare(Math.round(f.quietHourShare * 100))}`}
       </p>
     </div>
   )
