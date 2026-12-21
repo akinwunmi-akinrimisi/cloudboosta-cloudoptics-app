@@ -44,7 +44,7 @@ from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -219,7 +219,9 @@ async def refresh_prices(
                     empty.add(key)
                 for row in rows_from_price_list(service, region, docs, fetched_at):
                     rows[(row.sku, row.term, row.version)] = row
-        except (ClientError, BotoCoreError, ValueError, KeyError) as exc:
+        except (ClientError, BotoCoreError, ValueError, KeyError, InvalidOperation) as exc:
+            # One bad answer (a throttle, a malformed document, a price that is not a number)
+            # fails this (service, Region) only; the run goes on.
             result.failed.append((service, region, _error_code(exc)))
             continue
         if len({r.version for r in rows.values()}) > 1:

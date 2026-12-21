@@ -270,6 +270,24 @@ async def test_stale_cache_couldnt_price_through_the_loader(app, owner_sql) -> N
     assert isinstance(result, CouldntPrice) and result.reason == "stale"
 
 
+async def test_a_bad_price_fails_its_group_only(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    """Review #168 M1: a price that is not a number (Decimal raises InvalidOperation) fails that
+    (service, Region) and the run goes on to the next group."""
+    _owner_reset(owner_sql)
+    bad = [d.replace('"0.1000000000"', '"not-a-price"') for d in products("ec2_products.json")]
+
+    async def fetch(ref: PriceRef, region: str) -> list[str]:
+        if ref.service == "AmazonEC2":
+            return bad
+        return products("lambda_duration_tiered.json")
+
+    lambda_ref = PriceRef(service="AWSLambda", filters={"group": "AWS-Lambda-Duration"})
+    result = await _refresh([(EC2_LINUX, "us-east-1"), (lambda_ref, "us-east-1")], fetch)
+    assert result.failed == [("AmazonEC2", "us-east-1", "InvalidOperation")]
+    assert result.ok == [("AWSLambda", "us-east-1")]
+    assert owner_sql("SELECT DISTINCT service FROM aws_price_rate") == [("AWSLambda",)]
+
+
 # --- Spot history ---------------------------------------------------------------------------------
 
 
