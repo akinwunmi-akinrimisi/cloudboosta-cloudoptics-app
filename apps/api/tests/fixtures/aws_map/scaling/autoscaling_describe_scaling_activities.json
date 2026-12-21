@@ -1,0 +1,18 @@
+{
+  "Activities": [
+    {
+      "ActivityId": "f9f2d65b-f1f2-43e7-b46d-d86756459699",
+      "AutoScalingGroupName": "web-asg",
+      "Description": "Launching a new EC2 instance: i-0a1b2c3d4eEXAMPLE. xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx MARKER-activity-tail",
+      "Cause": "At 2026-12-19T08:00:05Z a monitor alarm MARKER-activity-cause in state ALARM triggered policy cpu50",
+      "StartTime": "2026-12-19T08:00:07Z",
+      "EndTime": "2026-12-19T08:01:12Z",
+      "StatusCode": "Successful",
+      "Progress": 100,
+      "Details": "{\"Subnet ID\":\"subnet-0bbb2222EXAMPLE\",\"MARKER-activity-details\":\"x\"}",
+      "StatusMessage": "MARKER-activity-status-message",
+      "AutoScalingGroupState": "InService",
+      "AutoScalingGroupARN": "arn:aws:autoscaling:us-east-1:111122223333:autoScalingGroup:930d940e-891e-4781-a11a-7b0acd480f03:autoScalingGroupName/web-asg"
+    }
+  ]
+}

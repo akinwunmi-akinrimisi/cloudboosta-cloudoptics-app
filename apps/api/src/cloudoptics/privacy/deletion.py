@@ -114,6 +114,9 @@ TABLES: dict[str, TenantTable] = {
     "map_cost": TenantTable("map_snapshot"),
     "map_metric_sum": TenantTable("connection_id"),
     "map_split_override": TenantTable("connection_id"),
+    # Stage S5b (migration 0063, ADR-024): scaling settings go with their snapshot (ON DELETE
+    # CASCADE).
+    "map_scaling_config": TenantTable("map_snapshot"),
     "sync_run": TenantTable("connection_id"),
     "ingest_batch": TenantTable("connection_id"),
     "billing_file": TenantTable("connection_id"),

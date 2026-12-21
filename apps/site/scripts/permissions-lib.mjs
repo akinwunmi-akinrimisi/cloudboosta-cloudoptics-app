@@ -1,7 +1,7 @@
 // Reads the customer-facing CloudFormation template and the plain-language permission entries
 // (src/data/permissions.yaml) and checks them against each other both ways (docs/14 §5.5, SITE-08).
 // Used by build-permissions.mjs (build and typecheck) and by tests/permissions.test.mjs.
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parse } from 'yaml'
 
@@ -28,6 +28,37 @@ export function loadTemplate(relPath) {
 
 export function loadData(path = join(import.meta.dirname, '..', 'src', 'data', 'permissions.yaml')) {
   return parse(readFileSync(path, 'utf8'))
+}
+
+/** The published copy of a template (data.published holds what customers can get today). */
+export function publishedPath(data, relPath) {
+  if (!data.published) return relPath
+  const copy = join(data.published, relPath.split('/').pop())
+  return existsSync(join(REPO_ROOT, copy)) ? copy : relPath
+}
+
+/** The published main template and the templates its roles are compared with (sameAs). */
+export function loadPublished(data) {
+  const template = loadTemplate(publishedPath(data, data.template))
+  const extra = Object.fromEntries(
+    (data.roles ?? []).filter((r) => r.sameAs).map((r) => [r.sameAs, loadTemplate(publishedPath(data, r.sameAs))]),
+  )
+  return { template, extra }
+}
+
+const versionParts = (v) => String(v).split('.').map((p) => Number(p) || 0)
+function versionLess(a, b) {
+  const [x, y] = [versionParts(a), versionParts(b)]
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0)
+  return false
+}
+
+/** The entries as of template ``version``: groups whose "since" is newer are left out. */
+export function publishedData(data, version) {
+  return {
+    ...data,
+    roles: (data.roles ?? []).map((r) => ({ ...r, groups: (r.groups ?? []).filter((g) => !g.since || !versionLess(version, g.since)) })),
+  }
 }
 
 const asList = (v) => (v === undefined ? [] : Array.isArray(v) ? v : [v])

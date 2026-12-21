@@ -1,0 +1,19 @@
+{
+  "ScheduledActions": [
+    {
+      "ScheduledActionName": "MARKER-aas-scheduled-name",
+      "ScheduledActionARN": "arn:aws:autoscaling:us-east-1:111122223333:scheduledAction:2d36aa3b-cdf9-4565-b290-81db519b227d:resource/ecs/service/default/sample-webapp:scheduledActionName/night",
+      "ServiceNamespace": "ecs",
+      "Schedule": "cron(0 22 * * ? *)",
+      "Timezone": "Africa/Lagos",
+      "ResourceId": "service/default/sample-webapp",
+      "ScalableDimension": "ecs:service:DesiredCount",
+      "StartTime": "2026-12-21T00:00:00Z",
+      "ScalableTargetAction": {
+        "MinCapacity": 1,
+        "MaxCapacity": 2
+      },
+      "CreationTime": "2026-11-02T10:15:00Z"
+    }
+  ]
+}

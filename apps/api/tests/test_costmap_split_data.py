@@ -52,13 +52,21 @@ def old() -> dict[str, Any]:
 
 
 def test_template_version_220_everywhere() -> None:
+    # 2.3.0 (ADR-024 scaling reads on the map role) includes 2.2.0's split cost data switch.
     template = load("cloudoptics-access.yaml")
-    assert template["Metadata"]["cloudoptics"]["templateVersion"] == "2.2.0"
-    assert template["Resources"]["Setup"]["Properties"]["TemplateVersion"] == "2.2.0"
-    assert template["Outputs"]["TemplateVersion"]["Value"] == "2.2.0"
-    assert aws.ACCESS_TEMPLATE_VERSION == "2.2.0"
+    assert template["Metadata"]["cloudoptics"]["templateVersion"] == "2.3.0"
+    assert template["Resources"]["Setup"]["Properties"]["TemplateVersion"] == "2.3.0"
+    assert template["Outputs"]["TemplateVersion"]["Value"] == "2.3.0"
+    assert aws.ACCESS_TEMPLATE_VERSION == "2.3.0"
+    assert aws.SPLIT_TEMPLATE_VERSION == "2.2.0"
     if SITE.exists():  # generated for the site build and git-ignored
-        assert SITE.read_bytes() == (TEMPLATES / "cloudoptics-access.yaml").read_bytes()
+        # The site serves the published copy (review I3 of #164), 2.2.0 until owner action O1.
+        published = TEMPLATES / "published" / "cloudoptics-access.yaml"
+        assert SITE.read_bytes() == published.read_bytes()
+        assert (
+            load("published/cloudoptics-access.yaml")["Metadata"]["cloudoptics"]["templateVersion"]
+            == "2.2.0"
+        )
 
 
 def test_split_parameter_default_false() -> None:
@@ -121,7 +129,9 @@ def test_template_fits_the_inline_template_body_limit() -> None:
     """CloudFormation quotas: a template body passed inline (TemplateBody) is at most
     51,200 bytes; quick-create links use a URL (1 MB), but the CLI and the console's
     "upload" path can send it inline."""
-    assert len((TEMPLATES / "cloudoptics-access.yaml").read_bytes()) <= 51_200
+    # As git stores it and CI checks it out (LF); a Windows checkout adds a CR per line.
+    body = (TEMPLATES / "cloudoptics-access.yaml").read_bytes().replace(b"\r\n", b"\n")
+    assert len(body) <= 51_200
 
 
 def test_export_name_and_cadence_unchanged() -> None:
@@ -141,15 +151,23 @@ def iam(template: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_no_iam_statement_changed() -> None:
-    assert iam(load("cloudoptics-access.yaml")) == iam(old())
-    # And nothing else but the export, the version and the new parameter changed.
-    new, before = load("cloudoptics-access.yaml"), old()
+    # Since 2.1.0 only the map role's policy changed (2.3.0, ADR-024 section 1: scaling reads,
+    # tests/test_cfn_map_role.py); the split data opt-in (2.2.0) changed no IAM statement.
+    now, before = iam(load("cloudoptics-access.yaml")), iam(old())
+    assert now.keys() == before.keys()
+    assert {k: v for k, v in now.items() if k != "MapRole"} == {
+        k: v for k, v in before.items() if k != "MapRole"
+    }
+    role = {k: v for k, v in now["MapRole"].items() if k != "Policies"}
+    assert role == {k: v for k, v in before["MapRole"].items() if k != "Policies"}
+    # And nothing else but the export, the version, the new parameter and the map role changed.
+    new, previous = load("cloudoptics-access.yaml"), old()
     changed = sorted(
         name
-        for name in set(new["Resources"]) | set(before["Resources"])
-        if new["Resources"].get(name) != before["Resources"].get(name)
+        for name in set(new["Resources"]) | set(previous["Resources"])
+        if new["Resources"].get(name) != previous["Resources"].get(name)
     )
-    assert changed == ["CurExport", "Setup"]
+    assert changed == ["CurExport", "MapRole", "Setup"]
 
 
 # The export check -----------------------------------------------------------------------------

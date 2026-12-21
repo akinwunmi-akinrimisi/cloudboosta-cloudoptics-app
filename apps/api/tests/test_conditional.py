@@ -47,6 +47,7 @@ UNVERSIONED = {
     "map_metric_sum",  # ALB request counts per target group, read only when costs are computed
     "map_split_override",  # a customer's split of a shared resource, read by the cost routes
     "cost_split_daily",  # AWS split lines (0057): only the map's cost computation reads them
+    "map_scaling_config",  # S5b (0063): scaling settings, read by the deployment advice jobs
     "notification",
     "notification_preference",
     "resource_metric",

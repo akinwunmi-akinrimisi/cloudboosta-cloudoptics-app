@@ -59,6 +59,9 @@ TASK_TIMEOUTS: dict[str, int] = {
     "costmap:costmap.build_sweep": 5 * 60,
     # Regroups one connection's newest built snapshot after the map settings changed.
     "costmap:costmap.regroup": 10 * 60,
+    # S5b: the map role's scaling reads for one snapshot, a few calls per Auto Scaling group,
+    # container service and Region (ADR-024 section 1.2), then one write.
+    "costmap:costmap.scaling": 10 * 60,
 }
 #: A worker with no heartbeat for this long is gone (it beats every 10 s).
 STALLED_AFTER_SECONDS = 120

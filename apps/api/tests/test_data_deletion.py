@@ -270,6 +270,14 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
             snapshot,
         ),
         (
+            # ADR-024 S5b (0063): the node's scaling settings read with the map role.
+            "INSERT INTO map_scaling_config (tenant_id, snapshot_id, node_id, source, config, "
+            "coverage, fetched_at) VALUES (%s, %s, 'ec2:i-1', 'asg', %s, 'ok', now())",
+            tenant,
+            snapshot,
+            '{"MinSize": 1}',
+        ),
+        (
             "INSERT INTO map_metric_sum (tenant_id, connection_id, target_group_arn, period, "
             "request_count, status) VALUES (%s, %s, 'arn:aws:elasticloadbalancing:us-east-1:"
             "111111111111:targetgroup/web/1', '[2026-10-01,2026-10-30]', 10, 'ok')",

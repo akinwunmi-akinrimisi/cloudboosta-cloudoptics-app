@@ -1,0 +1,47 @@
+{
+  "ScalingPolicies": [
+    {
+      "PolicyARN": "arn:aws:autoscaling:us-east-1:111122223333:scalingPolicy:6d8972f3-efc8-437c-92d1-6270f29a66e7:resource/ecs/service/default/sample-webapp:policyName/MARKER-aas-policy-name",
+      "PolicyName": "MARKER-aas-policy-name",
+      "ServiceNamespace": "ecs",
+      "ResourceId": "service/default/sample-webapp",
+      "ScalableDimension": "ecs:service:DesiredCount",
+      "PolicyType": "TargetTrackingScaling",
+      "TargetTrackingScalingPolicyConfiguration": {
+        "TargetValue": 75.0,
+        "PredefinedMetricSpecification": {
+          "PredefinedMetricType": "ECSServiceAverageCPUUtilization"
+        },
+        "ScaleOutCooldown": 60,
+        "ScaleInCooldown": 300
+      },
+      "Alarms": [
+        {
+          "AlarmName": "MARKER-aas-alarm",
+          "AlarmARN": "arn:aws:cloudwatch:us-east-1:111122223333:alarm:TargetTracking-service/default/sample-webapp-AlarmHigh"
+        }
+      ],
+      "CreationTime": "2026-11-02T10:15:00Z"
+    },
+    {
+      "PolicyARN": "arn:aws:autoscaling:us-east-1:111122223333:scalingPolicy:7d8972f3-efc8-437c-92d1-6270f29a66e8:resource/ecs/service/default/sample-webapp:policyName/predict",
+      "PolicyName": "predict",
+      "ServiceNamespace": "ecs",
+      "ResourceId": "service/default/sample-webapp",
+      "ScalableDimension": "ecs:service:DesiredCount",
+      "PolicyType": "PredictiveScaling",
+      "PredictiveScalingPolicyConfiguration": {
+        "MetricSpecifications": [
+          {
+            "TargetValue": 40.0,
+            "PredefinedMetricPairSpecification": {
+              "PredefinedMetricType": "ECSServiceCPUUtilization"
+            }
+          }
+        ],
+        "Mode": "ForecastOnly"
+      },
+      "CreationTime": "2026-11-02T10:15:00Z"
+    }
+  ]
+}

@@ -19,6 +19,31 @@ log = logging.getLogger(__name__)
 
 Coverage = Literal["ok", "denied", "throttled", "error", "not_called", "not_available"]
 
+# ADR-024 section 9: whether one scaling read (``map_scaling_config.source``) answered for a
+# node. ``denied``: the map role was refused (2.3.0 not rolled out to that account yet);
+# ``not_called``: no answer (the role could not be assumed, or the call failed or was
+# throttled: couldn't check); ``template_too_old``: the stack is below 2.3.0, nothing was called.
+ScalingCoverage = Literal["ok", "denied", "not_called", "template_too_old"]
+# Why a ``not_called`` read was not made, when that is known before calling: ``lmi_unknown``,
+# the map role cannot tell whether a function is a Lambda Managed Instances one;
+# ``qualifier_invalid``, the qualifier is not one GetFunctionScalingConfig accepts;
+# ``ecs_short_arn``, an ECS service with the old ARN format (no cluster), which cannot be matched
+# to its Application Auto Scaling target; ``arn_unreadable``, another node whose ARN gives no
+# target key.
+ScalingReason = Literal["lmi_unknown", "qualifier_invalid", "ecs_short_arn", "arn_unreadable"]
+
+
+@dataclass(frozen=True)
+class ScalingRow:
+    """One ``map_scaling_config`` row: a node's allow-listed scaling settings from one read."""
+
+    node_id: str
+    source: str
+    config: dict[str, Any]
+    coverage: ScalingCoverage
+    reason: ScalingReason | None = None
+
+
 # Stop following tokens after this many pages in one call, so a service that never ends cannot
 # hold a job (S7: bounded work per run).
 MAX_PAGES = 500

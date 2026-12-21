@@ -108,13 +108,16 @@ class ConnectionSetup(ApiModel):
     access_template_download_url: str
     callback_url: str
     connection_ref: str
-    latest_stack_version: str = aws.ACCESS_TEMPLATE_VERSION
+    # The newest version customers can get (Settings.access_template_published), never newer.
+    latest_stack_version: str
     # True when the stack is older than the latest version (or still the older stacks).
     update_available: bool
     # True when the only update is one the stack does not need (aws.OPTIONAL_UPDATE_FROM), with
     # the note that says what it adds.
     update_optional: bool = False
     update_note: str | None = None
+    # True when the optional update brings the split cost data switch (the page links to it).
+    update_adds_split: bool = False
     stack_console_url: str
     # AWS's Update stack page for this stack with the latest template already chosen.
     stack_update_url: str
@@ -175,9 +178,12 @@ def _setup(row: Any, external_id: str) -> ConnectionSetup:
     settings = get_settings()
     on_access_stack = row.stack_name == aws.ACCESS_STACK_NAME
     version = aws.version_tuple(row.stack_version)
-    update_available = not on_access_stack or version < aws.version_tuple(
-        aws.ACCESS_TEMPLATE_VERSION
+    # Only what is published (owner action O1 for 2.3.0) is shown or offered.
+    latest = min(
+        aws.version_tuple(aws.ACCESS_TEMPLATE_VERSION),
+        aws.version_tuple(settings.access_template_published),
     )
+    update_available = not on_access_stack or version < latest
     only_optional = (
         update_available
         and on_access_stack
@@ -185,8 +191,18 @@ def _setup(row: Any, external_id: str) -> ConnectionSetup:
     )
     # An update that only adds the optional split cost data is offered with that offer (owner
     # test T11, and the template published): before that the Update button would apply the
-    # hosted copy, still the older version, and the banner would never clear.
-    update_optional = only_optional and settings.costmap_split_offer
+    # hosted copy, still the older version, and the banner would never clear. A stack that
+    # already has it (2.2.0) is not asked to update for it: 2.3.0 only adds map-role scaling
+    # reads (ADR-024 section 1).
+    wants_split = version < aws.version_tuple(aws.SPLIT_TEMPLATE_VERSION)
+    split_offer = wants_split and settings.costmap_split_offer
+    # 2.3.0's scaling reads matter only where deployment advice is on (owner action O9, after
+    # O1 publishes 2.3.0) and the map role exists.
+    adds_scaling = row.map_access == "on" and latest >= aws.version_tuple(
+        aws.SCALING_TEMPLATE_VERSION
+    )
+    scaling_offer = adds_scaling and settings.deploy_enabled(row.tenant_id)
+    update_optional = only_optional and (split_offer or scaling_offer)
     if only_optional and not update_optional:
         update_available = False
     return ConnectionSetup(
@@ -237,7 +253,13 @@ def _setup(row: Any, external_id: str) -> ConnectionSetup:
         connection_ref=f"c:{row.id}",
         update_available=update_available,
         update_optional=update_optional,
-        update_note=aws.OPTIONAL_UPDATE_NOTE if update_optional else None,
+        update_note=None
+        if not update_optional
+        else (aws.SPLIT_AND_SCALING_UPDATE_NOTE if adds_scaling else aws.OPTIONAL_UPDATE_NOTE)
+        if split_offer
+        else aws.SCALING_UPDATE_NOTE,
+        update_adds_split=update_optional and split_offer,
+        latest_stack_version=".".join(str(part) for part in latest),
         stack_console_url=aws.stack_console_url(row.stack_name),
         stack_update_url=aws.stack_update_url(settings.cfn_access_template_url),
     )
