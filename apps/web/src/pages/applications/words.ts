@@ -332,6 +332,8 @@ export const OPT_IN = {
   cancel: 'Cancel',
   close: 'Done',
   adminOnly: 'Only an admin can turn this on',
+  couldntRead: "We couldn't read the price, so this can't be turned on yet.",
+  capInvalid: (above: string, most: string) => `Enter a whole number above ${above} and at most ${most}.`,
   needCheckbox: 'Tick the box to turn this on',
   accepted: (when: string) => `On since ${when}.`,
   reads: (n: number) => `${n.toLocaleString()} reads`,

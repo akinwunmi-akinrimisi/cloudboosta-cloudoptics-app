@@ -103,8 +103,13 @@ function OptInBody({
   const capNumber = Number(cap)
   const maxCap = info.monthlyMetrics * ten
   const capOk = Number.isInteger(capNumber) && capNumber > info.capMetrics && capNumber <= maxCap
+  const capTouched = cap !== String(info.capMetrics)
+  const capError = isAdmin && capTouched && !capOk ? OPT_IN.capInvalid(info.capMetrics.toLocaleString('en'), maxCap.toLocaleString('en')) : null
+  const noteId = `${capId}-note`
+  const errorId = `${capId}-error`
+  const raiseWhy = [noteId, capError ? errorId : null].filter(Boolean).join(' ')
   // Why Accept is off, in words next to it (a disabled control says why).
-  const reason = !isAdmin ? OPT_IN.adminOnly : !priced ? (info.couldntPrice ?? OPT_IN.adminOnly) : !understood ? OPT_IN.needCheckbox : null
+  const reason = !isAdmin ? OPT_IN.adminOnly : !priced ? (info.couldntPrice ?? OPT_IN.couldntRead) : !understood ? OPT_IN.needCheckbox : null
 
   return (
     <div className="mt-3 flex flex-col gap-4 text-sm">
@@ -142,17 +147,23 @@ function OptInBody({
               max={maxCap}
               value={cap}
               disabled={!isAdmin}
-              aria-describedby={`${capId}-note`}
+              aria-invalid={capError ? true : undefined}
+              aria-describedby={raiseWhy}
               className="h-9 w-36 max-w-full rounded-sm border border-border-strong bg-surface-1 px-2 text-primary"
               onChange={(e) => setCap(e.target.value)}
             />
-            <Button disabled={!isAdmin || !capOk || raise.isPending} onClick={() => raise.mutate(capNumber)}>
+            <Button disabled={!isAdmin || !capOk || raise.isPending} aria-describedby={raiseWhy} onClick={() => raise.mutate(capNumber)}>
               {OPT_IN.raiseButton}
             </Button>
           </div>
-          <p id={`${capId}-note`} className="text-secondary">
+          <p id={noteId} className="text-secondary">
             {OPT_IN.raiseNote} {!isAdmin && OPT_IN.adminOnly}
           </p>
+          {capError && (
+            <p id={errorId} className="text-critical-ink">
+              {capError}
+            </p>
+          )}
           {raise.error && <Alert tone="error">{deployProblem(raise.error)}</Alert>}
         </div>
       )}

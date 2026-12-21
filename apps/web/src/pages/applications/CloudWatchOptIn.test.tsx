@@ -82,6 +82,39 @@ describe('CloudWatch opt-in', () => {
     expect(screen.queryByRole('checkbox')).toBeNull()
   })
 
+  it("with no price and no reason from the API, says we couldn't read the price (M1)", async () => {
+    const { user } = mount({ couldntPrice: null, monthUsd: null, firstBuildUsd: null })
+    await user.click(await screen.findByRole('button', { name: 'Turn on traffic reading' }))
+    expect(screen.getByText("We couldn't read the price, so this can't be turned on yet.")).toBeTruthy()
+    expect(screen.queryByText('Only an admin can turn this on')).toBeNull()
+  })
+
+  it('a disabled "Raise the limit" says why, tied to the field (M2, WCAG 3.3.1)', async () => {
+    const { user } = mount({ accepted: true, acceptedAt: '2026-12-12T09:00:00Z' })
+    await user.click(await screen.findByRole('button', { name: 'Traffic reading is on' }))
+    const box = screen.getByLabelText('New monthly limit') as HTMLInputElement
+    const go = screen.getByRole('button', { name: 'Raise the limit' }) as HTMLButtonElement
+    // Untouched: nothing to complain about yet, the limit is simply unchanged.
+    await user.clear(box)
+    await user.type(box, '3000')
+    const reason = screen.getByText('Enter a whole number above 3,240 and at most 10,800.')
+    expect(box.getAttribute('aria-invalid')).toBe('true')
+    expect(box.getAttribute('aria-describedby')?.split(' ')).toContain(reason.id)
+    expect(go.getAttribute('aria-describedby')?.split(' ')).toContain(reason.id)
+    await user.clear(box)
+    await user.type(box, '5000')
+    expect(screen.queryByText('Enter a whole number above 3,240 and at most 10,800.')).toBeNull()
+    expect(box.getAttribute('aria-invalid')).not.toBe('true')
+  })
+
+  it('a non-admin sees why "Raise the limit" is off', async () => {
+    const { user } = mount({ accepted: true, acceptedAt: '2026-12-12T09:00:00Z' }, false)
+    await user.click(await screen.findByRole('button', { name: 'Traffic reading is on' }))
+    const go = screen.getByRole('button', { name: 'Raise the limit' })
+    expect(go.getAttribute('aria-describedby')).toBeTruthy()
+    expect(document.getElementById(go.getAttribute('aria-describedby')!.split(' ')[0]!)?.textContent).toContain('Only an admin')
+  })
+
   it('traps focus, closes on Escape and gives focus back', async () => {
     const { user } = mount()
     const entry = await screen.findByRole('button', { name: 'Turn on traffic reading' })
