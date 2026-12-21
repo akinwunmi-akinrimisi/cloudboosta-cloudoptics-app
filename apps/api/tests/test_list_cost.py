@@ -26,6 +26,7 @@ from typing import Any
 import costmap_accounts
 import pyarrow as pa
 import pyarrow.compute as pc
+import pytest
 from costmap_bills import ACCOUNT, bill, res, three_tier_resources
 from httpx import AsyncClient
 from test_costmap_costjoin import ADMIN_API, _container_bill
@@ -475,7 +476,22 @@ def test_scale_is_largest_remainder_apportionment() -> None:
         2 * micro,
         2 * micro,
     ]
-    assert _scale([Decimal(0), Decimal(0)], Decimal(5)) == [Decimal(0), Decimal(0)]
+    assert _scale([Decimal(0), Decimal(0)], Decimal(0)) == [Decimal(0), Decimal(0)]
+
+
+def test_scale_never_loses_money_when_the_weights_sum_to_zero() -> None:
+    """#159 re-review: weights summing to 0 with a non-zero total (a net-refund instance
+    line, or +x and -x parts) used to return all zeros and lose the total. It is now spread
+    evenly by the same rule; with no part to put it on, it fails loudly."""
+    micro = Decimal("0.000001")
+    assert _scale([Decimal(0), Decimal(0)], Decimal(5)) == [Decimal("2.5"), Decimal("2.5")]
+    parts = _scale([Decimal(0)] * 3, Decimal("-0.000010"))
+    assert sum(parts, Decimal(0)) == Decimal("-0.000010")
+    assert max(parts) - min(parts) <= micro
+    parts = _scale([Decimal(2), Decimal(-2)], Decimal("1.000001"))
+    assert sum(parts, Decimal(0)) == Decimal("1.000001")
+    with pytest.raises(ValueError, match="no part"):
+        _scale([], Decimal(1))
 
 
 WEB_C = f"{A}:us-east-1:i-0c0mweb0000000001"
@@ -636,3 +652,26 @@ async def test_queued_reload_defers_a_cost_run(
         assert rows == [(str(connection),)]
     finally:
         owner_sql("DELETE FROM procrastinate_jobs WHERE args->>'tenant_id' = %s", str(tenant))
+
+
+async def test_a_failed_cost_after_reload_does_not_stop_the_reload(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#159 re-review: the inline reload costs the map before run_analysis; a costing error
+    is logged with ids and the exception type only (S13) and the reload goes on."""
+    import uuid
+
+    from cloudoptics.costmap import jobs
+
+    async def on(*_: object) -> bool:
+        return True
+
+    async def boom(*_: object) -> str:
+        raise RuntimeError("secret-customer-detail")
+
+    monkeypatch.setattr(jobs, "_map_on", on)
+    monkeypatch.setattr(costs, "compute_costs", boom)
+    connection = uuid.uuid4()
+    assert await jobs.cost_after_reload_inline(uuid.uuid4(), connection) == "failed"
+    assert str(connection) in caplog.text and "RuntimeError" in caplog.text
+    assert "secret-customer-detail" not in caplog.text
