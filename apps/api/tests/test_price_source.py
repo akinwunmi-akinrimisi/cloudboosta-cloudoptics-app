@@ -403,9 +403,9 @@ async def test_freshness_emails_staff_naming_stale_entries(monkeypatch) -> None:
 def test_pricing_jobs_registered(app) -> None:  # type: ignore[no-untyped-def]
     from cloudoptics.platform import jobs
 
-    tasks = jobs.get_job_app().tasks
-    periodic = jobs.get_job_app().periodic_registry.periodic_tasks.values()
-    crons = {p.task.name: p.cron for p in periodic}
+    job_app = jobs.get_job_app()
+    tasks = job_app.tasks
+    crons = {p.task.name: p.cron for p in job_app.periodic_registry.periodic_tasks.values()}
     expected = {
         "catalogue.verify_prices": "10 5 * * 1",
         "catalogue.freshness": "20 5 * * *",
@@ -414,8 +414,11 @@ def test_pricing_jobs_registered(app) -> None:  # type: ignore[no-untyped-def]
     for name, cron in expected.items():
         [(full, task)] = [(n, t) for n, t in tasks.items() if n.endswith(name)]
         assert task.queue == "costmap"
-        assert crons[full] == cron
-        assert full in jobs.TASK_TIMEOUTS
+        assert [c for n, c in crons.items() if n.endswith(name)] == [cron], full
+        # get_job_app() re-prefixes blueprint task names on every call (procrastinate's
+        # add_tasks_from), so the full name depends on test order; the worker builds the app
+        # once, under the "costmap" namespace.
+        assert f"costmap:{name}" in jobs.TASK_TIMEOUTS
 
 
 # --- only the worker writes the price tables ----------------------------------------------------
