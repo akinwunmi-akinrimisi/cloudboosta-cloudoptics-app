@@ -14,7 +14,6 @@ import { useCostMoney, useMapCosts } from './CostSummary'
 import { FourQuestions } from './FourQuestions'
 import { HowItRuns } from './HowItRuns'
 import { TuneMoves } from './TuneMoves'
-import { useProfile } from './useDeploy'
 import { applicationsKey, useApplications } from './GroupList'
 import { STATUS_LABEL, groupProblem, kindLabel, nodeName, plural, sourceLine, where } from './words'
 
@@ -58,8 +57,13 @@ export function GroupReview({ groupId }: { groupId: string }) {
 
 function Review({ tenantId, group: g, canWrite, role }: { tenantId: string; group: GroupDetail; canWrite: boolean; role: string | undefined }) {
   const { tenant } = useWorkspace()
-  // Questions 5 and 6 are asked only where the API has deployment advice for this workspace.
-  const deploy = useProfile(tenantId, g.id).data !== undefined
+  // Questions 5 and 6 are asked, and sent back, only when the workspace has deployment advice AND
+  // the API's answers carry both fields (an API without them would refuse or forget them).
+  const deploy =
+    tenant.data?.deployAdvice === true &&
+    g.answers !== null &&
+    'replaceable' in g.answers &&
+    'firstRequestDelay' in g.answers
   const costs = useMapCosts(tenantId)
   const { money } = useCostMoney(costs.data?.find((c) => c.connectionId === g.connectionId)?.fx ?? null)
   const api = useApi()

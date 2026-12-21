@@ -219,25 +219,48 @@ describe('Four questions', () => {
     expect(within(list).getAllByText('Not answered yet').length).toBeGreaterThan(0)
   })
 
-  it('on the review screen, questions 5 and 6 appear only where deployment advice is on', async () => {
+  // The review screen decides: deployAdvice on AND the answers payload has both keys (review I1, I2).
+  async function review(opts: { advice: boolean; keys: boolean; profile: 'ok' | 'fails' | 'never' }) {
     localStorage.clear()
     const ws = await workspace('member')
+    const t = await ws.api.getTenant(ws.tenantId)
+    vi.spyOn(ws.api, 'getTenant').mockResolvedValue({ ...t, deployAdvice: opts.advice })
     const g = detailFor(ws.connectionId)
+    const answers = { ...g.answers!, ...(opts.keys ? { replaceable: 'yes', firstRequestDelay: null } : {}) }
     vi.spyOn(ws.api, 'listApplications').mockResolvedValue([])
-    vi.spyOn(ws.api, 'getApplication').mockResolvedValue(g)
-    vi.spyOn(ws.api, 'getProfile').mockRejectedValue(new ApiError(404, 'Not available for this workspace.'))
-    open(ws.api, `/applications/${g.id}`)
+    vi.spyOn(ws.api, 'getApplication').mockResolvedValue({ ...g, answers })
+    const profile = vi.spyOn(ws.api, 'getProfile')
+    if (opts.profile === 'fails') profile.mockRejectedValue(new ApiError(500, 'Request failed (500)'))
+    else if (opts.profile === 'never') profile.mockReturnValue(new Promise(() => {}))
+    else profile.mockResolvedValue({ workloads: [], cloudwatch: { monthUsd: null, metricsThisMonth: 0, capMetrics: 0, paused: false } })
+    const save = vi.spyOn(ws.api, 'saveAnswers').mockImplementation(async (_t, _g, body) => ({ ...answers, ...body, answeredAt: '2026-12-21T10:00:00Z' }) as GroupAnswers)
+    const o = open(ws.api, `/applications/${g.id}`)
     const section = await screen.findByRole('region', { name: 'The four questions' })
+    return { section, save, user: o.user }
+  }
+
+  it('(a) deployAdvice on but the API has no Q5/Q6 keys: not shown, not sent', async () => {
+    const { section, save, user } = await review({ advice: true, keys: false, profile: 'ok' })
     expect(within(section).queryByText('Moves that replace servers need question 5.')).toBeNull()
-    cleanup()
-    localStorage.clear()
-    const on = await workspace('member')
-    const g2 = detailFor(on.connectionId)
-    vi.spyOn(on.api, 'listApplications').mockResolvedValue([])
-    vi.spyOn(on.api, 'getApplication').mockResolvedValue(g2)
-    vi.spyOn(on.api, 'getProfile').mockResolvedValue({ workloads: [], cloudwatch: { monthUsd: null, metricsThisMonth: 0, capMetrics: 0, paused: false } })
-    open(on.api, `/applications/${g2.id}`)
-    const section2 = await screen.findByRole('region', { name: 'The four questions' })
-    expect(await within(section2).findByText('Moves that replace servers need question 5.')).toBeTruthy()
+    await user.click(within(section).getByRole('button', { name: 'Save answers' }))
+    expect('replaceable' in save.mock.calls[0]![2]).toBe(false)
+    expect('firstRequestDelay' in save.mock.calls[0]![2]).toBe(false)
+  })
+
+  it('(b) the profile loading or failing does not drop existing Q5/Q6 answers', async () => {
+    for (const profile of ['fails', 'never'] as const) {
+      cleanup()
+      const { section, save, user } = await review({ advice: true, keys: true, profile })
+      expect(await within(section).findByText('Moves that replace servers need question 5.')).toBeTruthy()
+      await user.click(within(section).getByRole('button', { name: 'Save answers' }))
+      expect(save.mock.calls[0]![2]).toMatchObject({ replaceable: 'yes', firstRequestDelay: null })
+    }
+  })
+
+  it('deployAdvice off: not shown and not sent, even if the keys are there', async () => {
+    const { section, save, user } = await review({ advice: false, keys: true, profile: 'ok' })
+    expect(within(section).queryByText('Moves that replace servers need question 5.')).toBeNull()
+    await user.click(within(section).getByRole('button', { name: 'Save answers' }))
+    expect('replaceable' in save.mock.calls[0]![2]).toBe(false)
   })
 })
