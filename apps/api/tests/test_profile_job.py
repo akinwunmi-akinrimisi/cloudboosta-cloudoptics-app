@@ -567,3 +567,40 @@ async def test_new_application_gets_tier_h_for_its_workloads_only(  # type: igno
         assert all(d["H"] == "2026-12-21" for k, d in dates.items() if k != db_workload[0])
     finally:
         clear(owner_sql, w)
+
+
+async def test_spend_counts_reserved_calls_that_fail(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """Review I2: a reserved call is billed by AWS whether or not the run completes, so the
+    month's spend is counted with the reservation, not after a successful read."""
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    accept(owner_sql, w)
+    rate_row(owner_sql)
+
+    def priced() -> tuple[int, Decimal, int]:
+        _cap, used, spent, unpriced, _ = budget(owner_sql, w)
+        return used, spent, unpriced
+
+    try:
+        assert await run(w, DAY1) == "built"
+        used, spent, _ = priced()
+        assert spent == (RATE * used).quantize(Decimal("0.000001"))
+        cw.error = "InternalServiceError"  # GetMetricData fails after the reservation
+        assert await run(w, DAY1 + timedelta(days=1)) == "failed"
+        used2, spent2, unpriced2 = priced()
+        assert used2 > used and unpriced2 == 0
+        assert spent2 == (RATE * used2).quantize(Decimal("0.000001"))
+        cw.error = None
+
+        async def broken(*args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("database went away")
+
+        monkeypatch.setattr(profile_jobs.cw_reader, "store_series", broken)
+        with pytest.raises(RuntimeError):
+            await run(w, DAY1 + timedelta(days=2))
+        used3, spent3, _ = priced()
+        assert used3 > used2
+        assert spent3 == (RATE * used3).quantize(Decimal("0.000001"))
+    finally:
+        clear(owner_sql, w)

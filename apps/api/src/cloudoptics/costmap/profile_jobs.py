@@ -15,9 +15,11 @@ usable and an admin accepted the CloudWatch charge (``cw_accepted_at``, Q14).
   profiles stay readable. A refused daily budget only stops today's run.
 - **Workloads.** At most 50 per connection, the costliest (FQ6); the rest are stored with
   ``over_limit`` and shown as "couldn't check: over the profiling limit".
-- **Charge.** Each run's metrics are priced at run time from the rate card (the
-  ``cloudwatch_getmetricdata`` catalogue entry's price ref, per Region); no rate is written in
-  code (DC2). A Region without a rate leaves the charge unknown, never zero.
+- **Charge.** Each call's metrics are priced from the rate card (the
+  ``cloudwatch_getmetricdata`` catalogue entry's price ref, per Region) and counted in the same
+  statement that reserves them (review I2), so a call that fails, or a run that dies after it,
+  is still in the month's spend; no rate is written in code (DC2). A Region without a rate
+  leaves the charge unknown (``unpriced_metrics``), never zero.
 - **Failure.** Profiles are written in one transaction at the end, so a run that fails leaves
   the previous profile readable (S16, S50); series already read stay stored.
 - **Retention.** The last 3 profiles per workload, plus any a report pinned.
@@ -112,10 +114,6 @@ ENSURE_BUDGET = text(
 PAUSE = text(
     "UPDATE map_cw_budget SET paused_at = coalesce(paused_at, now()) "
     "WHERE connection_id = :c AND month = :m"
-)
-SPEND = text(
-    "UPDATE map_cw_budget SET spent_usd = spent_usd + :usd, "
-    "unpriced_metrics = unpriced_metrics + :unpriced WHERE connection_id = :c AND month = :m"
 )
 # Which of a workload's hourly series are stored: one missing means its year was never read.
 STORED_HOURLY = text(
@@ -382,6 +380,22 @@ async def _workload_tiers(
     return {wid: refresh if k <= stored else FIRST_BUILD for wid, k in keys.items()}
 
 
+async def _rates(
+    db: AsyncSession, profiled: Sequence[Workload], at: datetime
+) -> dict[str, Decimal]:
+    """USD per GetMetricData metric in each Region the run may read (CloudFront's metrics are in
+    us-east-1); a Region the rate card cannot price is left out, so its reads count as unpriced."""
+    regions = sorted({w.region for w in profiled} | {plan.CLOUDFRONT_REGION})
+    card = await price_source.load_rate_card(db, regions, at.date())
+    ref = cw_ref()
+    out: dict[str, Decimal] = {}
+    for region in regions:
+        got = card.resolve(ref, region, None)
+        if not isinstance(got, CouldntPrice):
+            out[region] = got.usd
+    return out
+
+
 def _features_json(f: Features) -> dict[str, Any]:
     out = asdict(f)
     for name in ("history_days", "coverage_share", "couldnt_check", "tier_dates"):
@@ -493,6 +507,7 @@ async def profile_connection(
             }
             external_id = get_encryptor().decrypt(bytes(conn.external_id_enc), tenant_id)
             stack = conn.stack_name
+            rates = await _rates(db, profiled, at)
         read_by_region: dict[str, int] = defaultdict(int)
         read_by_workload: dict[str, int] = defaultdict(int)
         first = all(t == FIRST_BUILD for t in tiers.values())
@@ -502,7 +517,7 @@ async def profile_connection(
         else:
             status = await _read(
                 db,
-                Reading(tenant_id, connection_id, external_id, stack, at, tiers),
+                Reading(tenant_id, connection_id, external_id, stack, at, tiers, rates),
                 profiled,
                 nodes,
                 access,
@@ -516,7 +531,7 @@ async def profile_connection(
             await scope(db, tenant_id=tenant_id)
             await _write(
                 db,
-                Reading(tenant_id, connection_id, external_id, stack, at, tiers),
+                Reading(tenant_id, connection_id, external_id, stack, at, tiers, rates),
                 snapshot,
                 profiled,
                 over,
@@ -543,6 +558,8 @@ class Reading:
     at: datetime
     #: Workload id -> the tiers read for it this run (review I1).
     tiers: Mapping[str, frozenset[str]]
+    #: USD per metric by Region, counted with each reservation (review I2).
+    rates: Mapping[str, Decimal] = field(default_factory=dict)
 
 
 async def _read(
@@ -588,7 +605,7 @@ async def _read(
         for call in plan.pack(qs):
             try:
                 got = await cw_reader.run_calls(
-                    db, aws, connection_id, [call], tenant_id=tenant_id, now=at
+                    db, aws, connection_id, [call], tenant_id=tenant_id, now=at, rates=run.rates
                 )
             except cw_reader.BudgetExhausted as exc:
                 async with db.begin():
@@ -680,15 +697,6 @@ async def _write(
     card = await price_source.load_rate_card(db, regions, at.date())
     total_usd, rate, why = price(card, read_by_region)
     metrics = sum(read_by_region.values())
-    await db.execute(
-        SPEND,
-        {
-            "c": connection_id,
-            "m": month_of(at.date()),
-            "usd": (total_usd or Decimal(0)).quantize(MICRO),
-            "unpriced": 0 if why is None else metrics,
-        },
-    )
     if not write_profiles:
         return
     previous = {

@@ -42,6 +42,7 @@ import uuid
 import weakref
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Literal
 
 from sqlalchemy import text
@@ -70,6 +71,7 @@ LISTED: dict[str, tuple[str, tuple[str, ...]]] = {
 # go over, else add :n to both. The day's DO UPDATE re-checks the budget, so a day row another
 # connection created after it was read cannot go over: then the month is added but the day is
 # not, and ``reserve`` rolls the transaction back (both or neither).
+MICRO = Decimal("0.000001")
 RESERVE_CW_SQL = (
     "WITH b AS (SELECT used_metrics, cap_metrics, paused_at FROM map_cw_budget "
     "WHERE tenant_id = CAST(:t AS uuid) AND connection_id = CAST(:c AS uuid) "
@@ -80,7 +82,10 @@ RESERVE_CW_SQL = (
     "AND b.used_metrics + CAST(:n AS bigint) <= b.cap_metrics "
     "AND d.units + CAST(:n AS bigint) <= CAST(:budget AS bigint)), "
     "month_row AS (UPDATE map_cw_budget AS m "
-    "SET used_metrics = m.used_metrics + CAST(:n AS bigint) "
+    "SET used_metrics = m.used_metrics + CAST(:n AS bigint), "
+    "spent_usd = m.spent_usd + coalesce(CAST(:usd AS numeric), 0), "
+    "unpriced_metrics = m.unpriced_metrics "
+    "+ CASE WHEN CAST(:usd AS numeric) IS NULL THEN CAST(:n AS bigint) ELSE 0 END "
     "FROM ok WHERE m.tenant_id = CAST(:t AS uuid) AND m.connection_id = CAST(:c AS uuid) "
     "AND m.month = CAST(:m AS date) RETURNING m.used_metrics), "
     "day_row AS (INSERT INTO aws_api_usage AS u (tenant_id, day, api, units) "
@@ -153,9 +158,14 @@ async def reserve(
     n: int,
     *,
     now: datetime | None = None,
+    usd: Decimal | None = None,
 ) -> None:
     """Reserve ``n`` metrics against both budgets in its own committed transaction, or raise
-    ``BudgetExhausted`` with neither counter changed. ``db`` must have no transaction open."""
+    ``BudgetExhausted`` with neither counter changed. ``db`` must have no transaction open.
+
+    The month's charge is counted in the same statement (review I2): ``usd`` is what the ``n``
+    metrics cost, or ``None`` when the Region has no rate (then they count as unpriced). AWS
+    bills a request whether or not the run that made it completes."""
     today = (now or datetime.now(UTC)).date()
     async with db.begin():
         await scope(db, tenant_id=tenant_id)
@@ -169,6 +179,7 @@ async def reserve(
                     "d": today,
                     "api": BUDGET_API,
                     "n": n,
+                    "usd": usd,
                     "budget": get_settings().metrics_daily_budget,
                 },
             )
@@ -242,14 +253,19 @@ async def run_calls(
     *,
     tenant_id: uuid.UUID,
     now: datetime | None = None,
+    rates: Mapping[str, Decimal] | None = None,
 ) -> dict[SeriesKey, Series]:
-    """Each call: reserve its metrics (committed), wait for the Region's bucket, then call.
+    """Each call: reserve its metrics and their charge (committed; ``rates`` is USD per metric
+    by Region, a Region without one is unpriced), wait for the Region's bucket, then call.
 
     Raises ``BudgetExhausted`` before the first call the budgets refuse; the series already
     read are lost with it, so the caller stores per run, not per call."""
     out: dict[SeriesKey, Series] = {}
     for call in calls:
-        await reserve(db, tenant_id, connection_id, len(call.queries), now=now)
+        n = len(call.queries)
+        rate = (rates or {}).get(call.region)
+        usd = None if rate is None else (rate * n).quantize(MICRO)
+        await reserve(db, tenant_id, connection_id, n, now=now, usd=usd)
         await bucket(aws, call.region).take()
         client = aws.client("cloudwatch", call.region)
         out.update(await run_in_threadpool(read_call, client, call))
