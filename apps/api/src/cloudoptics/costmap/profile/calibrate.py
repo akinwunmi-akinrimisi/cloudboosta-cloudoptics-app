@@ -54,7 +54,8 @@ UNITS_METRIC = "GroupInServiceInstances"
 class Calibration:
     a: float
     b: float
-    r2: float
+    #: Share of the variance the line explains; None when CPU never moved (nothing to explain).
+    r2: float | None
     se_b: float
     n: int
 
@@ -91,7 +92,7 @@ def calibrate(
     a = my - b * mx
     sse = sum((y - a - b * x) ** 2 for x, y in zip(xs, ys, strict=True))
     syy = sum((y - my) ** 2 for y in ys)
-    r2 = 1 - sse / syy if syy else 1.0
+    r2 = 1 - sse / syy if syy else None  # review M5: no variance, the fit is unknown
     se_b = math.sqrt(sse / (n - 2) / sxx)
     return Calibration(a=a, b=b, r2=r2, se_b=se_b, n=n)
 

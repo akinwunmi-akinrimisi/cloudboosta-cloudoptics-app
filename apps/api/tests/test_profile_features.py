@@ -276,6 +276,13 @@ def test_calibration_none_below_min_points() -> None:
     assert full is not None and full.n == MIN_POINTS
 
 
+def test_calibration_fit_unknown_when_cpu_never_moves() -> None:
+    """Review M5: with no variance in CPU there is nothing for the fit to explain, so its R²
+    is unknown (None), not a perfect 1.0."""
+    flat = calibrate([50.0] * MIN_POINTS, [1.0] * MIN_POINTS, 2.0, [float(i) for i in range(72)])
+    assert flat is not None and flat.r2 is None
+
+
 def test_calibration_for_an_auto_scaling_group() -> None:
     req = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/a/1", "Sum")
     cpu = _key("AWS/EC2", "CPUUtilization", "AutoScalingGroupName=g", "Average")
