@@ -39,6 +39,7 @@ import {
 } from '../lib/providers'
 import { ReconnectDigitalOcean, ReplaceDigitalOceanToken } from './connect/DigitalOceanConnect'
 import { ProviderBadge } from '../components/providers'
+import { CloudWatchOptIn } from './applications/CloudWatchOptIn'
 
 // Fetched only when an admin opens Set up again on an Azure connection.
 const AzureSetupAgain = lazy(() => import('./AzureSetupAgain'))
@@ -444,6 +445,10 @@ export function Connections() {
             c.status !== 'disconnected' &&
             c.stackName !== ACCESS_STACK_NAME && (
             <MoveToSingleStack connection={c} />
+          )}
+          {tenantId !== null && providerOf(c.provider) === 'aws' && c.mapAccess === 'on' && c.status !== 'disconnected' && (
+            // Deployment advice (S5b): quiet unless the API has it for this workspace.
+            <CloudWatchOptIn tenantId={tenantId} connectionId={c.id} isAdmin={isAdmin} className="mt-4 rounded-sm bg-surface-2 p-3" />
           )}
           {isAdmin && tenantId !== null && c.stackName === ACCESS_STACK_NAME && c.status !== 'disconnected' && (
             <StackUpdate connection={c} tenantId={tenantId} />
