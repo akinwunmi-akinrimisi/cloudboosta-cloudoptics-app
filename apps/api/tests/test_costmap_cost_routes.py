@@ -901,7 +901,7 @@ def test_pure_dirs_cover_the_s5b_packages() -> None:
     """S40: the directory rule reaches every S5b package that exists, and only report/narrative.py
     may import anthropic."""
     assert LLM_ALLOWED == ("report/narrative.py",)
-    for package in ("deploy",):
+    for package in ("deploy", "profile"):
         files = sorted((COSTMAP / package).glob("*.py"))
         assert files, package
         for path in files:

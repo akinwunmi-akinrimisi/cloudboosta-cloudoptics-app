@@ -1,0 +1,490 @@
+"""The CloudWatch query plan and the packer (ADR-024 §2.2, §2.3; plan Task 5).
+
+``queries_for`` turns workloads into one ``MetricQuery`` per (metric, dimensions, statistic, tier):
+the §2.2 table, with the DC14 outcomes below. ``pack`` groups them by account, Region and tier,
+sorts by ``metric_key`` and packs them first-fit into ``Call``s with at most ``MAX_QUERIES``
+queries and ``MAX_DATAPOINTS`` datapoints each, so no ``GetMetricData`` call ever needs
+``NextToken`` (S41; a property test checks every generated plan).
+
+**Tiers.** H: 3,600 s over ``min(365 d, resource age)`` ending on the last whole hour; F: 60 s
+over 14 days; D: every tier-H query again over the last 48 hours, written into the tier-H series
+(the same ``metric_key``). Retention (GetMetricData API reference, read 21 Dec 2026,
+https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_GetMetricData.html):
+"Data points with a period of 60 seconds (1-minute) are available for 15 days" and "Data points
+with a period of 3600 seconds (1 hour) are available for 455 days (15 months)". No collector
+stores a creation time yet, so a resource without ``LaunchTime``/``InstanceCreateTime``/
+``CreatedTime``/``createdAt`` gets the full 365 days.
+
+**Limits** (same page): "as many as 500 different metrics in a single request, with a total of as
+many as 100,800 data points"; ``MaxDatapoints`` "If you omit this, the default of 100,800 is
+used."
+
+**Series key.** ``metric_key = "<account>|<region>|<namespace>|<metric>|<k=v;… sorted>|<stat>"``.
+The plan's key had no account or Region; a function or queue name can repeat across accounts and
+Regions of one connection, so both are in the key, and ``MetricQuery`` and ``Call`` carry them
+(a call is made with one account's role in one Region).
+
+**DC14** (read 21 Dec 2026):
+- ALB, https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-cloudwatch-metrics.html:
+  ``NewConnectionCount`` "The total number of new TCP connections established from clients to the
+  load balancer and from the load balancer to targets." Confirmed. ``LoadBalancer`` is
+  "app/load-balancer-name/1234567890123456 (the final portion of the load balancer ARN)".
+- Lambda, https://docs.aws.amazon.com/lambda/latest/dg/monitoring-metrics-view.html:
+  "By Function Name (FunctionName) - View aggregate metrics for all versions and aliases".
+  Confirmed. ``ConcurrentExecutions``: "view these metrics with the Maximum statistic"
+  (https://docs.aws.amazon.com/lambda/latest/dg/monitoring-metrics-types.html).
+- HTTP API, https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-metrics.html:
+  "ApiId | Filters API Gateway metrics for an API with the specified API ID." The namespace is the
+  service's ``AWS/ApiGateway`` ("Amazon API Gateway | AWS/ApiGateway",
+  https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/aws-services-cloudwatch-metrics.html).
+  The map does not keep stage names, so HTTP and REST queries use the ``ApiId`` / ``ApiName``
+  dimension alone (both documented alone), not with ``Stage``.
+- REST API ``Count``: "The SampleCount statistic represents this metric"
+  (https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-metrics-and-dimensions.html).
+  Changed: REST ``Count`` is read with ``SampleCount``, not ``Sum``.
+- DynamoDB, https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/metrics-dimensions.html:
+  namespace ``AWS/DynamoDB``; consumed units "Sum - The total read capacity units consumed. This
+  is the most useful statistic". Confirmed. Changed: ``ThrottledRequests`` has dimensions
+  "TableName, Operation" only, so with ``TableName`` alone it does not exist: dropped (throttling
+  is "couldn't check").
+
+Not read (couldn't check, no query): EKS node CPU (the node groups' Auto Scaling group names are
+not on the map) and per-target-group ``TargetResponseTime`` (the load balancer's is read).
+
+Pure (S40).
+"""
+
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from cloudoptics.costmap.deploy.workloads import Workload
+    from cloudoptics.costmap.model import MapNodeRecord
+
+Tier = Literal["H", "F", "D"]
+TIERS: tuple[Tier, ...] = ("H", "F", "D")
+PERIOD: dict[str, int] = {"H": 3600, "F": 60, "D": 3600}
+MAX_DATAPOINTS = 100_800
+MAX_QUERIES = 500
+H_DAYS = 365
+F_DAYS = 14
+D_HOURS = 48
+#: FQ6: the monthly read limit is the planned monthly count times this, rounded up to 1,000.
+CAP_MARGIN_NUM, CAP_MARGIN_DEN = 5, 4
+CAP_STEP = 1000
+CLOUDFRONT_REGION = "us-east-1"
+CREATED_ATTRS = ("LaunchTime", "InstanceCreateTime", "CreatedTime", "createdAt", "CreationDate")
+
+# Namespaces and the demand series tier F may hold (S41: tier F is demand only).
+ALB, NLB, APIGW = "AWS/ApplicationELB", "AWS/NetworkELB", "AWS/ApiGateway"  # gitleaks:allow
+CF, EC2, ASG, ECS = "AWS/CloudFront", "AWS/EC2", "AWS/AutoScaling", "AWS/ECS"
+ECS_CI, AGENT, LAMBDA = "ECS/ContainerInsights", "CWAgent", "AWS/Lambda"
+SQS, RDS, DDB = "AWS/SQS", "AWS/RDS", "AWS/DynamoDB"
+
+
+@dataclass(frozen=True, order=True)
+class MetricQuery:
+    metric_key: str
+    namespace: str
+    metric: str
+    dimensions: tuple[tuple[str, str], ...]
+    stat: str
+    tier: Tier
+    start: datetime
+    end: datetime
+    account_id: str = ""
+    region: str = ""
+
+    @property
+    def period_s(self) -> int:
+        return PERIOD[self.tier]
+
+    @property
+    def datapoints(self) -> int:
+        return math.ceil((self.end - self.start).total_seconds() / self.period_s)
+
+
+@dataclass(frozen=True)
+class Call:
+    tier: Tier
+    queries: tuple[MetricQuery, ...]
+    account_id: str = ""
+    region: str = ""
+
+    @property
+    def datapoints(self) -> int:
+        return sum(q.datapoints for q in self.queries)
+
+
+def series_key(
+    account_id: str,
+    region: str,
+    namespace: str,
+    metric: str,
+    dimensions: Mapping[str, str],
+    stat: str,
+) -> str:
+    dims = ";".join(f"{k}={v}" for k, v in sorted(dimensions.items()))
+    return f"{account_id}|{region}|{namespace}|{metric}|{dims}|{stat}"
+
+
+def _hour(now: datetime) -> datetime:
+    now = now.astimezone(UTC)
+    return now.replace(minute=0, second=0, microsecond=0)
+
+
+def _created(node: MapNodeRecord | None) -> datetime | None:
+    if node is None:
+        return None
+    for attr in CREATED_ATTRS:
+        value = node.attrs.get(attr)
+        if isinstance(value, datetime):
+            return value if value.tzinfo else value.replace(tzinfo=UTC)
+        if isinstance(value, str):
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    return None
+
+
+def _tail(value: str) -> str:
+    return value.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+
+
+def _lb_dimension(node: MapNodeRecord) -> str:
+    arn = node.arn or node.native_id
+    return arn.split(":loadbalancer/", 1)[1] if ":loadbalancer/" in arn else arn
+
+
+def _tg_dimension(node: MapNodeRecord) -> str:
+    arn = node.arn or node.native_id
+    return "targetgroup/" + arn.split(":targetgroup/", 1)[1] if ":targetgroup/" in arn else arn
+
+
+def _function_name(node: MapNodeRecord) -> str:
+    arn = node.arn or node.native_id
+    parts = arn.split(":")
+    if len(parts) >= 7 and parts[0] == "arn" and parts[5] == "function":
+        return parts[6]
+    return node.name or arn
+
+
+# One row per metric: (namespace, metric, stats for H, stats also read in F).
+_Spec = tuple[str, str, tuple[str, ...], tuple[str, ...]]
+
+
+class _Builder:
+    def __init__(
+        self,
+        nodes: Mapping[str, MapNodeRecord],
+        now: datetime,
+        tiers: frozenset[str],
+    ) -> None:
+        self.nodes = nodes
+        self.end = _hour(now)
+        self.tiers = tiers
+        self.out: dict[tuple[str, str], MetricQuery] = {}
+
+    def window(self, tier: Tier, created: datetime | None) -> tuple[datetime, datetime]:
+        if tier == "F":
+            return self.end - timedelta(days=F_DAYS), self.end
+        if tier == "D":
+            return self.end - timedelta(hours=D_HOURS), self.end
+        start = self.end - timedelta(days=H_DAYS)
+        if created is not None and created > start:
+            # Whole hours only, never after the window's end.
+            start = min(_hour(created + timedelta(minutes=59, seconds=59)), self.end)
+        return start, self.end
+
+    def add(
+        self,
+        anchor: MapNodeRecord,
+        dims: Mapping[str, str],
+        specs: Sequence[_Spec],
+        region: str | None = None,
+    ) -> None:
+        where = region or anchor.region or ""
+        created = _created(anchor)
+        for namespace, metric, stats, fine in specs:
+            for stat in stats:
+                key = series_key(anchor.account_id, where, namespace, metric, dims, stat)
+                tiers: list[Tier] = []
+                if "H" in self.tiers:
+                    tiers.append("H")
+                if "D" in self.tiers:
+                    tiers.append("D")
+                if "F" in self.tiers and stat in fine:
+                    tiers.append("F")
+                for tier in tiers:
+                    start, end = self.window(tier, created)
+                    if start >= end:
+                        continue
+                    self.out[(key, tier)] = MetricQuery(
+                        metric_key=key,
+                        namespace=namespace,
+                        metric=metric,
+                        dimensions=tuple(sorted(dims.items())),
+                        stat=stat,
+                        tier=tier,
+                        start=start,
+                        end=end,
+                        account_id=anchor.account_id,
+                        region=where,
+                    )
+
+
+S, AVG_MAX = ("Sum",), ("Average", "Maximum")
+
+
+def _alb(b: _Builder, lb: MapNodeRecord, groups: Sequence[MapNodeRecord]) -> None:
+    dims = {"LoadBalancer": _lb_dimension(lb)}
+    b.add(
+        lb,
+        dims,
+        [
+            (ALB, "RequestCount", S, S),
+            (ALB, "TargetResponseTime", ("Average", "p95", "p99", "Maximum"), ()),
+            (ALB, "ActiveConnectionCount", S, ()),
+            (ALB, "NewConnectionCount", S, ()),
+            (ALB, "ProcessedBytes", S, ()),
+            (ALB, "ConsumedLCUs", S, ()),
+        ],
+    )
+    for tg in groups:
+        tg_dims = {**dims, "TargetGroup": _tg_dimension(tg)}
+        b.add(
+            lb,
+            tg_dims,
+            [(ALB, "RequestCount", S, ()), (ALB, "HealthyHostCount", ("Average", "Minimum"), ())],
+        )
+
+
+def _nlb(b: _Builder, lb: MapNodeRecord) -> None:
+    b.add(
+        lb,
+        {"LoadBalancer": _lb_dimension(lb)},
+        [
+            (NLB, "ActiveFlowCount", AVG_MAX, ()),
+            (NLB, "NewFlowCount", S, ()),
+            (NLB, "ProcessedBytes", S, ()),
+        ],
+    )
+
+
+def _front_door(b: _Builder, w: Workload) -> None:
+    doors = [b.nodes[n] for n in w.front_door_ids if n in b.nodes]
+    groups = [n for n in doors if n.kind == "target_group"]
+    for door in doors:
+        if door.kind == "alb":
+            mine = [g for g in groups if (door.arn or door.native_id) in _lbs_of(g)]
+            _alb(b, door, mine)
+        elif door.kind == "nlb":
+            _nlb(b, door)
+        elif door.kind == "apigw_rest":
+            b.add(
+                door,
+                {"ApiName": door.name or door.native_id},
+                [
+                    (APIGW, "Count", ("SampleCount",), ("SampleCount",)),
+                    (APIGW, "IntegrationLatency", ("p99", "Maximum"), ()),
+                ],
+            )
+        elif door.kind == "apigw_http":
+            b.add(
+                door,
+                {"ApiId": door.native_id},
+                [(APIGW, "Count", S, S), (APIGW, "IntegrationLatency", ("p99", "Maximum"), ())],
+            )
+        elif door.kind == "cloudfront":
+            b.add(
+                door,
+                {"DistributionId": _tail(door.native_id), "Region": "Global"},
+                [(CF, "Requests", S, ()), (CF, "BytesDownloaded", S, ())],
+                region=CLOUDFRONT_REGION,
+            )
+        elif door.kind == "sqs_queue":
+            _sqs(b, door)
+
+
+def _lbs_of(group: MapNodeRecord) -> list[str]:
+    arns = group.attrs.get("LoadBalancerArns")
+    return [str(a) for a in arns] if isinstance(arns, list) else []
+
+
+def _sqs(b: _Builder, queue: MapNodeRecord) -> None:
+    b.add(
+        queue,
+        {"QueueName": queue.name or _tail(queue.native_id)},
+        [
+            (SQS, "NumberOfMessagesSent", S, S),
+            (SQS, "ApproximateNumberOfMessagesVisible", ("Maximum",), ()),
+            (SQS, "ApproximateAgeOfOldestMessage", ("Maximum",), ()),
+        ],
+    )
+
+
+def _ec2(
+    b: _Builder, anchor: MapNodeRecord, dims: Mapping[str, str], fine_cpu: bool, agent: bool
+) -> None:
+    specs: list[_Spec] = [
+        (EC2, "CPUUtilization", AVG_MAX, ("Average",) if fine_cpu else ()),
+        (EC2, "NetworkOut", S, ()),
+    ]
+    if agent:
+        specs.append((AGENT, "mem_used_percent", AVG_MAX, ()))
+    b.add(anchor, dims, specs)
+
+
+def _db(b: _Builder, w: Workload) -> None:
+    for node_id in w.node_ids:
+        node = b.nodes.get(node_id)
+        if node is None:
+            continue
+        if node.kind == "rds_instance":
+            b.add(
+                node,
+                {"DBInstanceIdentifier": node.name or _tail(node.native_id)},
+                [
+                    (RDS, "CPUUtilization", AVG_MAX, ()),
+                    (RDS, "DatabaseConnections", ("Minimum", "Maximum"), ()),
+                    (RDS, "FreeableMemory", ("Minimum",), ()),
+                    (RDS, "ReadIOPS", ("Average",), ()),
+                    (RDS, "WriteIOPS", ("Average",), ()),
+                ],
+            )
+        elif node.kind == "rds_cluster":
+            b.add(
+                node,
+                {"DBClusterIdentifier": node.name or _tail(node.native_id)},
+                [(RDS, "ServerlessDatabaseCapacity", AVG_MAX, ())],
+            )
+        elif node.kind == "dynamodb_table":
+            b.add(
+                node,
+                {"TableName": node.name or _tail(node.native_id)},
+                [
+                    (DDB, "ConsumedReadCapacityUnits", S, S),
+                    (DDB, "ConsumedWriteCapacityUnits", S, S),
+                    (DDB, "ProvisionedReadCapacityUnits", ("Average",), ()),
+                    (DDB, "ProvisionedWriteCapacityUnits", ("Average",), ()),
+                ],
+            )
+
+
+def queries_for(
+    ws: Sequence[Workload],
+    nodes: Mapping[str, MapNodeRecord],
+    *,
+    now: datetime,
+    tiers: frozenset[str],
+    cwagent: frozenset[str],
+    container_insights: frozenset[str],
+    predictive: frozenset[str],
+) -> list[MetricQuery]:
+    """Every query the workloads need for ``tiers``, sorted and without duplicates.
+
+    ``cwagent``: instance ids and Auto Scaling group names ``ListMetrics`` found ``CWAgent``
+    memory for; ``container_insights``: ``"<cluster>/<service>"`` with Container Insights;
+    ``predictive``: ``"<group name>|<policy name>"`` of predictive scaling policies."""
+    b = _Builder(nodes, now, tiers)
+    for w in sorted(ws):
+        primary = nodes.get(w.primary_node)
+        _front_door(b, w)
+        if w.kind == "asg" and primary is not None:
+            name = primary.native_id
+            dims = {"AutoScalingGroupName": name}
+            _ec2(b, primary, dims, fine_cpu=True, agent=name in cwagent)
+            b.add(primary, dims, [(ASG, "GroupInServiceInstances", AVG_MAX, ())])
+            for entry in sorted(predictive):
+                group, _, policy = entry.partition("|")
+                if group == name and policy:
+                    b.add(
+                        primary,
+                        {**dims, "PolicyName": policy, "PairIndex": "0"},
+                        [(ASG, "PredictiveScalingLoadForecast", ("Average",), ())],
+                    )
+        elif w.kind == "ec2_set":
+            for node_id in w.compute_ids:
+                inst = nodes.get(node_id)
+                if inst is not None and inst.kind == "ec2_instance":
+                    _ec2(b, inst, {"InstanceId": inst.native_id}, False, inst.native_id in cwagent)
+        elif w.kind == "ecs_service" and primary is not None:
+            cluster = _tail(str(primary.attrs.get("clusterArn") or ""))
+            service = primary.name or _tail(primary.native_id)
+            dims = {"ClusterName": cluster, "ServiceName": service}
+            specs: list[_Spec] = [
+                (ECS, "CPUUtilization", AVG_MAX, ()),
+                (ECS, "MemoryUtilization", AVG_MAX, ()),
+            ]
+            if f"{cluster}/{service}" in container_insights:
+                specs += [
+                    (ECS_CI, "RunningTaskCount", AVG_MAX, ()),
+                    (ECS_CI, "CpuReserved", AVG_MAX, ()),
+                    (ECS_CI, "MemoryReserved", AVG_MAX, ()),
+                ]
+            b.add(primary, dims, specs)
+        elif w.kind == "lambda_fn" and primary is not None:
+            b.add(
+                primary,
+                {"FunctionName": _function_name(primary)},
+                [
+                    (LAMBDA, "Invocations", S, S),
+                    (LAMBDA, "Duration", ("Average", "p99", "Maximum", "Sum"), ()),
+                    (LAMBDA, "ConcurrentExecutions", ("Maximum",), ("Maximum",)),
+                    (LAMBDA, "Throttles", S, ()),
+                    (LAMBDA, "ProvisionedConcurrencyUtilization", ("Maximum",), ()),
+                ],
+            )
+        elif w.kind == "db":
+            _db(b, w)
+    return sorted(b.out.values())
+
+
+def pack(qs: Sequence[MetricQuery]) -> list[Call]:
+    """First-fit by (account, Region, tier), queries sorted by ``metric_key``: every call holds at
+    most ``MAX_QUERIES`` queries and ``MAX_DATAPOINTS`` datapoints (S41)."""
+    groups: dict[tuple[str, str, str], list[MetricQuery]] = defaultdict(list)
+    for q in qs:
+        if q.datapoints > MAX_DATAPOINTS:
+            raise ValueError(f"one query is over {MAX_DATAPOINTS} datapoints: {q.metric_key}")
+        groups[(q.account_id, q.region, q.tier)].append(q)
+    calls: list[Call] = []
+    for (account, region, tier), items in sorted(groups.items()):
+        bins: list[list[MetricQuery]] = []
+        loads: list[int] = []
+        for q in sorted(items, key=lambda q: (q.metric_key, q.start)):
+            for i, held in enumerate(bins):
+                if len(held) < MAX_QUERIES and loads[i] + q.datapoints <= MAX_DATAPOINTS:
+                    held.append(q)
+                    loads[i] += q.datapoints
+                    break
+            else:
+                bins.append([q])
+                loads.append(q.datapoints)
+        calls += [Call(tier, tuple(held), account, region) for held in bins]  # type: ignore[arg-type]
+    return calls
+
+
+def monthly_metrics(qs_h: int, qs_f: int) -> int:
+    """Metrics requested in a month: tier D daily re-reads every tier-H query (30), tier F weekly
+    (4.35), and one first build of both."""
+    return math.ceil(qs_h * 30 + qs_f * 4.35 + qs_h + qs_f)
+
+
+def cap_for(monthly: int) -> int:
+    """The monthly read limit: ``monthly`` x 1.25, rounded up to the next 1,000 (FQ6)."""
+    return -(-monthly * CAP_MARGIN_NUM // (CAP_MARGIN_DEN * CAP_STEP)) * CAP_STEP
+
+
+def counts(qs: Sequence[MetricQuery]) -> dict[str, Any]:
+    """Queries per tier, for the opt-in estimate and the profile row."""
+    per = {t: sum(1 for q in qs if q.tier == t) for t in TIERS}
+    return {"H": per["H"], "F": per["F"], "D": per["D"]}

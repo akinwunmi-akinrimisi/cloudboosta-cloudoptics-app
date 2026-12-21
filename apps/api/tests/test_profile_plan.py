@@ -1,0 +1,299 @@
+"""The CloudWatch query plan and the packer (ADR-024 §2.2-2.3, plan Task 5, S41)."""
+
+from __future__ import annotations
+
+import random
+import uuid
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from cloudoptics.costmap.deploy.workloads import Workload, workload_id
+from cloudoptics.costmap.model import MapNodeRecord
+from cloudoptics.costmap.profile.plan import (
+    F_DAYS,
+    MAX_DATAPOINTS,
+    MAX_QUERIES,
+    MetricQuery,
+    cap_for,
+    monthly_metrics,
+    pack,
+    queries_for,
+)
+
+G = uuid.UUID("0190a000-0000-7000-8000-000000000001")
+A, R = "111122223333", "us-east-1"
+NOW = datetime(2026, 12, 21, 9, 37, 12, tzinfo=UTC)
+ALL = frozenset({"H", "F", "D"})
+NONE: frozenset[str] = frozenset()
+LB_ARN = f"arn:aws:elasticloadbalancing:{R}:{A}:loadbalancer/app/shop/50dc6c495c0c9188"
+
+
+def _node(kind: str, native: str, **kw: Any) -> MapNodeRecord:
+    return MapNodeRecord(
+        node_id=f"{A}:{R}:{native}", kind=kind, native_id=native, account_id=A, region=R, **kw
+    )
+
+
+def _w(kind: str, primary: MapNodeRecord, nodes=(), front=(), data=()) -> Workload:  # type: ignore[no-untyped-def]
+    return Workload(
+        workload_id=workload_id(kind, primary.node_id),
+        group_id=G,
+        kind=kind,  # type: ignore[arg-type]
+        primary_node=primary.node_id,
+        node_ids=tuple(sorted({primary.node_id, *(n.node_id for n in nodes)})),
+        front_door_ids=tuple(sorted(n.node_id for n in front)),
+        data_store_ids=tuple(sorted(n.node_id for n in data)),
+        region=R,
+        month_cost_usd=Decimal(1),
+        month_list_usd=None,
+    )
+
+
+def worked_example() -> tuple[list[Workload], dict[str, MapNodeRecord]]:
+    """ADR §2.3: one ALB with two target groups, one ASG, one RDS instance, one SQS queue and one
+    Lambda function."""
+    alb = _node("alb", LB_ARN, arn=LB_ARN, name="shop")
+    tgs = [
+        _node(
+            "target_group",
+            f"arn:aws:elasticloadbalancing:{R}:{A}:targetgroup/{n}/73e2d6bc24d8a06{i}",
+            arn=f"arn:aws:elasticloadbalancing:{R}:{A}:targetgroup/{n}/73e2d6bc24d8a06{i}",
+            attrs={"LoadBalancerArns": [LB_ARN]},
+        )
+        for i, n in enumerate(("web", "api"))
+    ]
+    asg = _node("asg", "shop-web-asg", name="shop-web-asg")
+    db = _node("rds_instance", f"arn:aws:rds:{R}:{A}:db:shop-db", name="shop-db")
+    queue = _node("sqs_queue", f"arn:aws:sqs:{R}:{A}:jobs", name="jobs")
+    fn_arn = f"arn:aws:lambda:{R}:{A}:function:worker"
+    fn = _node("lambda", fn_arn, arn=fn_arn, name="worker")
+    ws = [
+        _w("asg", asg, front=[alb, *tgs], data=[db]),
+        _w("db", db),
+        _w("lambda_fn", fn, front=[queue]),
+    ]
+    nodes = {n.node_id: n for n in (alb, *tgs, asg, db, queue, fn)}
+    return ws, nodes
+
+
+def _plan(tiers: frozenset[str] = ALL, **kw: frozenset[str]) -> list[MetricQuery]:
+    ws, nodes = worked_example()
+    args = {"cwagent": NONE, "container_insights": NONE, "predictive": NONE, **kw}
+    return queries_for(ws, nodes, now=NOW, tiers=tiers, **args)
+
+
+def test_worked_example_counts() -> None:
+    qs = _plan(frozenset({"H", "F"}))
+    h = [q for q in qs if q.tier == "H"]
+    f = [q for q in qs if q.tier == "F"]
+    # The ADR's "34" was an estimate; the §2.2 table as written gives 38 tier-H queries
+    # (ALB 15, ASG 5, RDS 7, SQS 3, Lambda 8). The call counts match the ADR.
+    assert (len(h), len(f)) == (38, 5)
+    assert len(pack(qs)) == 5  # first build: 4 tier-H calls (11 a call) and 1 tier-F call
+    assert len(pack(_plan(frozenset({"D"})))) == 1  # each day
+    assert len(pack(_plan(frozenset({"F"})))) == 1  # each week
+    assert abs(monthly_metrics(34, 5) - 1080) <= 10.8
+    assert monthly_metrics(38, 5) == 1205
+    assert cap_for(1080) == 2000 and cap_for(800) == 1000 and cap_for(1205) == 2000
+
+
+def test_tiers_inside_retention() -> None:
+    for q in _plan():
+        if q.tier in ("H", "D"):
+            assert q.start >= NOW - timedelta(days=455)
+            assert q.period_s == 3600 and q.end == datetime(2026, 12, 21, 9, tzinfo=UTC)
+        else:
+            assert q.start >= NOW - timedelta(days=15)
+            assert q.end - q.start == timedelta(days=F_DAYS) and q.period_s == 60
+    assert {q.datapoints for q in _plan() if q.tier == "D"} == {48}
+    assert {q.datapoints for q in _plan() if q.tier == "H"} == {8760}
+
+
+def test_tier_f_only_demand_series() -> None:
+    lambda_qs = [q for q in _plan() if q.tier == "F"]
+    allowed = {
+        ("AWS/ApplicationELB", "RequestCount"),
+        ("AWS/ApiGateway", "Count"),
+        ("AWS/Lambda", "Invocations"),
+        ("AWS/Lambda", "ConcurrentExecutions"),
+        ("AWS/SQS", "NumberOfMessagesSent"),
+        ("AWS/DynamoDB", "ConsumedReadCapacityUnits"),
+        ("AWS/DynamoDB", "ConsumedWriteCapacityUnits"),
+        ("AWS/EC2", "CPUUtilization"),
+    }
+    assert {(q.namespace, q.metric) for q in lambda_qs} <= allowed
+    for q in lambda_qs:
+        if q.namespace == "AWS/ApplicationELB":
+            assert [k for k, _ in q.dimensions] == ["LoadBalancer"]
+        if q.namespace == "AWS/EC2":
+            assert q.stat == "Average" and q.dimensions[0][0] == "AutoScalingGroupName"
+
+
+def test_cwagent_only_when_listed() -> None:
+    assert not [q for q in _plan() if q.namespace == "CWAgent"]
+    mem = [q for q in _plan(cwagent=frozenset({"shop-web-asg"})) if q.namespace == "CWAgent"]
+    assert {(q.metric, q.stat) for q in mem if q.tier == "H"} == {
+        ("mem_used_percent", "Average"),
+        ("mem_used_percent", "Maximum"),
+    }
+
+
+def test_container_insights_only_when_listed() -> None:
+    svc = _node(
+        "ecs_service",
+        f"arn:aws:ecs:{R}:{A}:service/jobs/api",
+        name="api",
+        attrs={"clusterArn": f"arn:aws:ecs:{R}:{A}:cluster/jobs"},
+    )
+    ws, nodes = [_w("ecs_service", svc)], {svc.node_id: svc}
+
+    def run(ci: frozenset[str]) -> set[str]:
+        qs = queries_for(
+            ws, nodes, now=NOW, tiers=ALL, cwagent=NONE, container_insights=ci, predictive=NONE
+        )
+        return {q.namespace for q in qs}
+
+    assert run(NONE) == {"AWS/ECS"}
+    assert run(frozenset({"jobs/api"})) == {"AWS/ECS", "ECS/ContainerInsights"}
+
+
+def test_lambda_dimension_is_function_name() -> None:
+    fn = [q for q in _plan() if q.namespace == "AWS/Lambda"]
+    assert fn and all(q.dimensions == (("FunctionName", "worker"),) for q in fn)
+
+
+def test_predictive_forecast_only_for_listed_policy() -> None:
+    plain = [q for q in _plan() if q.metric == "PredictiveScalingLoadForecast"]
+    listed = _plan(predictive=frozenset({"shop-web-asg|cpu40"}))
+    forecast = [q for q in listed if q.metric == "PredictiveScalingLoadForecast"]
+    assert not plain and forecast
+    assert dict(forecast[0].dimensions)["PolicyName"] == "cpu40"
+
+
+def test_cloudfront_reads_us_east_1_global() -> None:
+    dist = _node("cloudfront", "arn:aws:cloudfront::111122223333:distribution/E2ABC")
+    bucket = _node("s3_bucket", "site-bucket")
+    ws = [_w("static_site", bucket, front=[dist])]
+    nodes = {n.node_id: n for n in (dist, bucket)}
+    qs = queries_for(
+        ws, nodes, now=NOW, tiers=ALL, cwagent=NONE, container_insights=NONE, predictive=NONE
+    )
+    assert qs and all(q.region == "us-east-1" for q in qs)
+    assert all(dict(q.dimensions) == {"DistributionId": "E2ABC", "Region": "Global"} for q in qs)
+
+
+def test_young_resource_reads_only_its_age() -> None:
+    ws, nodes = worked_example()
+    asg = next(n for n in nodes.values() if n.kind == "asg")
+    young = MapNodeRecord(**{**asg.__dict__, "attrs": {"LaunchTime": "2026-12-11T09:10:00Z"}})
+    nodes[asg.node_id] = young
+    qs = queries_for(
+        ws,
+        nodes,
+        now=NOW,
+        tiers=frozenset({"H"}),
+        cwagent=NONE,
+        container_insights=NONE,
+        predictive=NONE,
+    )
+    ec2 = [q for q in qs if q.namespace == "AWS/EC2"]
+    assert {q.start for q in ec2} == {datetime(2026, 12, 11, 10, tzinfo=UTC)}
+
+
+def test_plan_deterministic_under_shuffle() -> None:
+    ws, nodes = worked_example()
+    expected = pack(_plan())
+    rng = random.Random(5)  # noqa: S311 - a seeded test order
+    for _ in range(20):
+        order = list(ws)
+        rng.shuffle(order)
+        keys = list(nodes)
+        rng.shuffle(keys)
+        qs = queries_for(
+            order,
+            {k: nodes[k] for k in keys},
+            now=NOW,
+            tiers=ALL,
+            cwagent=NONE,
+            container_insights=NONE,
+            predictive=NONE,
+        )
+        shuffled = list(qs)
+        rng.shuffle(shuffled)
+        assert pack(shuffled) == expected
+
+
+KINDS = ("asg", "ec2_set", "lambda_fn", "ecs_service", "db_rds", "db_ddb", "queue_fn")
+
+
+@st.composite
+def mixes(draw: st.DrawFn) -> tuple[list[Workload], dict[str, MapNodeRecord], datetime]:
+    now = NOW - timedelta(minutes=draw(st.integers(0, 60 * 24 * 30)))
+    n = draw(st.integers(0, 120))
+    ws: list[Workload] = []
+    nodes: dict[str, MapNodeRecord] = {}
+    for i in range(n):
+        kind = draw(st.sampled_from(KINDS))
+        age_h = draw(st.one_of(st.none(), st.integers(0, 24 * 500)))
+        region = draw(st.sampled_from(("us-east-1", "eu-west-2")))
+        attrs: dict[str, object] = {}
+        if age_h is not None:
+            attrs["LaunchTime"] = (now - timedelta(hours=age_h)).isoformat()
+        node_kind = {
+            "asg": "asg",
+            "ec2_set": "ec2_instance",
+            "lambda_fn": "lambda",
+            "queue_fn": "lambda",
+            "ecs_service": "ecs_service",
+            "db_rds": "rds_instance",
+            "db_ddb": "dynamodb_table",
+        }[kind]
+        node = MapNodeRecord(
+            node_id=f"{A}:{region}:n{i}",
+            kind=node_kind,
+            native_id=f"n{i}",
+            account_id=A,
+            region=region,
+            name=f"n{i}",
+            attrs={**attrs, "clusterArn": "arn:aws:ecs:x:y:cluster/c"},
+        )
+        nodes[node.node_id] = node
+        front: list[MapNodeRecord] = []
+        if kind == "queue_fn":
+            q = MapNodeRecord(f"{A}:{region}:q{i}", "sqs_queue", f"q{i}", A, region, name=f"q{i}")
+            nodes[q.node_id] = q
+            front.append(q)
+        wkind = "db" if kind.startswith("db") else ("lambda_fn" if kind == "queue_fn" else kind)
+        ws.append(_w(wkind, node, front=front))
+    return ws, nodes, now
+
+
+@settings(max_examples=500, deadline=None)
+@given(mixes(), st.sets(st.sampled_from(("H", "F", "D")), min_size=1))
+def test_pack_never_exceeds_limits(
+    mix: tuple[list[Workload], dict[str, MapNodeRecord], datetime], tiers: set[str]
+) -> None:
+    ws, nodes, now = mix
+    qs = queries_for(
+        ws,
+        nodes,
+        now=now,
+        tiers=frozenset(tiers),
+        cwagent=NONE,
+        container_insights=NONE,
+        predictive=NONE,
+    )
+    calls = pack(qs)
+    assert sum(len(c.queries) for c in calls) == len(qs)
+    for call in calls:
+        assert 0 < len(call.queries) <= MAX_QUERIES
+        assert call.datapoints <= MAX_DATAPOINTS
+        assert {(q.tier, q.account_id, q.region) for q in call.queries} == {
+            (call.tier, call.account_id, call.region)
+        }
+        for q in call.queries:
+            assert q.start >= now - timedelta(days=455 if q.tier != "F" else 15)
