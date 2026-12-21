@@ -1,0 +1,511 @@
+"""The workload profile job (plan Task 8, ADR-024 §2, §7; S16, S41, S50).
+
+CloudWatch answers through real boto3 clients with a Stubber behind the ``costmap_stub`` guard
+(``role="resource"``), so every call is checked against botocore's model and the resource role's
+operations. GetMetricData answers every query with one point per period over the asked window,
+shaped like the API reference (MetricDataResults with Id, Label, Timestamps, Values,
+StatusCode); ListMetrics answers with no metrics. Prices come from a fake ``aws_price_rate``
+row deleted in ``finally``.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+import threading
+import uuid
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+from costmap_accounts import ACCOUNT, REGION
+from costmap_bills import bill, three_tier_resources
+from costmap_stub import stubbed
+from httpx import AsyncClient
+from test_costmap_cost_routes import W, workspace
+
+from cloudoptics.connectors import service as connectors
+from cloudoptics.costmap import jobs as costmap_jobs
+from cloudoptics.costmap import profile_jobs
+from cloudoptics.costmap.profile import plan
+from cloudoptics.costmap.profile.lambda_memory import lambda_memory_gb
+from cloudoptics.platform import jobs as platform_jobs
+from cloudoptics.platform.settings import get_settings
+
+COSTMAP = Path(__file__).parents[1] / "src" / "cloudoptics" / "costmap"
+# Monday 21 Dec 2026, inside the 04:00-08:00 window.
+DAY1 = datetime(2026, 12, 21, 5, 0, tzinfo=UTC)
+RATE = Decimal("0.0000100000")  # a made-up rate for the fake rate card
+VERSION = "test-cw-20261221"
+
+
+class CloudWatch:
+    """Answers GetMetricData with a busy-hours pattern and ListMetrics with nothing."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.listed: list[dict[str, Any]] = []
+        self.assumed: list[tuple[str, str]] = []
+        self.error: str | None = None
+        self.lock = threading.Lock()
+
+    @staticmethod
+    def value(metric: str, at: datetime) -> float:
+        busy = at.weekday() < 5 and 9 <= at.hour < 17
+        if metric == "CPUUtilization":
+            return 60.0 if busy else 20.0
+        if metric in ("TargetResponseTime",):
+            return 0.2
+        return 100.0 if busy else 10.0
+
+    def client(self, region: str) -> Any:
+        client, stub = stubbed("cloudwatch", region, role="resource")
+
+        def answer(params: dict[str, Any], model: Any, **_: Any) -> None:
+            if model.name == "ListMetrics":
+                with self.lock:
+                    self.listed.append(dict(params))
+                stub.add_response("list_metrics", {"Metrics": []})
+                return
+            with self.lock:
+                self.calls.append(dict(params))
+            if self.error:
+                stub.add_client_error("get_metric_data", self.error, self.error, 400)
+                return
+            start, end = params["StartTime"], params["EndTime"]
+            results = []
+            for q in params["MetricDataQueries"]:
+                period = q["MetricStat"]["Period"]
+                metric = q["MetricStat"]["Metric"]["MetricName"]
+                stamps = []
+                at = start
+                while at < end:
+                    stamps.append(at)
+                    at += timedelta(seconds=period)
+                results.append(
+                    {
+                        "Id": q["Id"],
+                        "Label": metric,
+                        "Timestamps": stamps,
+                        "Values": [self.value(metric, t) for t in stamps],
+                        "StatusCode": "Complete",
+                    }
+                )
+            stub.add_response("get_metric_data", {"MetricDataResults": results, "Messages": []})
+
+        client.meta.events.register_first("before-parameter-build.*.*", answer)
+        stub.activate()
+        return client
+
+
+class Session:
+    def __init__(self, cw: CloudWatch) -> None:
+        self.cw = cw
+
+    def client(self, service: str, region: str = REGION) -> Any:
+        assert service == "cloudwatch"
+        return self.cw.client(region)
+
+
+class Factory:
+    def __init__(self, cw: CloudWatch) -> None:
+        self.cw = cw
+
+    def assume(self, role_arn: str, external_id: str, name: str) -> Session:
+        self.cw.assumed.append((role_arn, name))
+        return Session(self.cw)
+
+
+@pytest.fixture
+def cw():  # type: ignore[no-untyped-def]
+    w = CloudWatch()
+    connectors.set_session_factory(Factory(w))
+    yield w
+    connectors.set_session_factory(None)
+
+
+def deploy_on(monkeypatch: Any, tenant: str) -> None:
+    monkeypatch.setattr(get_settings(), "costmap_deploy", True)
+    monkeypatch.setattr(get_settings(), "costmap_deploy_workspaces", str(tenant))
+
+
+async def profiled_workspace(client: AsyncClient, login, owner_sql, monkeypatch) -> W:  # type: ignore[no-untyped-def]
+    """The three-tier account, costed, its applications confirmed, the resource role on and
+    deployment advice on for the workspace (not yet accepted)."""
+    w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
+    owner_sql(
+        "UPDATE map_group SET status = 'confirmed', confirmed_at = now() "
+        "WHERE connection_id = %s AND signal NOT IN ('manual', 'shared')",
+        w.connection,
+    )
+    # The fixture's resources live in ACCOUNT, a member account with the resource role.
+    owner_sql(
+        "INSERT INTO cloud_account (id, tenant_id, connection_id, provider_account_id, "
+        "account_type, resource_access) VALUES (gen_random_uuid(), %s, %s, %s, 'member', true)",
+        w.tenant,
+        w.connection,
+        ACCOUNT,
+    )
+    deploy_on(monkeypatch, w.tenant)
+    return w
+
+
+def accept(owner_sql, w: W, cap: int = 100_000) -> None:  # type: ignore[no-untyped-def]
+    """Accepted, with December 2026's limit (the tests run the job in that month)."""
+    owner_sql("UPDATE cloud_connection SET cw_accepted_at = now() WHERE id = %s", w.connection)
+    owner_sql(
+        "INSERT INTO map_cw_budget (tenant_id, connection_id, month, cap_metrics) "
+        "VALUES (%s, %s, %s, %s)",
+        w.tenant,
+        w.connection,
+        date(2026, 12, 1),
+        cap,
+    )
+
+
+def rate_row(owner_sql, region: str = REGION) -> None:  # type: ignore[no-untyped-def]
+    owner_sql(
+        "INSERT INTO aws_price_rate (service, region, sku, term, unit, usd, attrs, version, "
+        "publication_date, effective_date, fetched_at) VALUES ('AmazonCloudWatch', %s, "
+        "'TESTSKU', 'OnDemand', 'Metrics', %s, %s, %s, '2026-12-17T17:17:58Z', "
+        "'2026-12-01T00:00:00Z', now())",
+        region,
+        RATE,
+        '{"usagetype": "CW:GMD-Metrics", "operation": "GetMetricData"}',
+        VERSION,
+    )
+
+
+def clear(owner_sql, w: W | None = None) -> None:  # type: ignore[no-untyped-def]
+    owner_sql("DELETE FROM aws_price_rate WHERE version = %s", VERSION)
+    if w is not None:
+        owner_sql("DELETE FROM aws_api_usage WHERE tenant_id = %s", w.tenant)
+
+
+def profiles(owner_sql, w: W) -> list[tuple[Any, ...]]:  # type: ignore[no-untyped-def]
+    return owner_sql(
+        "SELECT workload_id, computed_at, metrics_requested, cw_cost_usd, cw_price_version, "
+        "pinned, coverage FROM map_profile WHERE connection_id = %s "
+        "ORDER BY workload_id, computed_at",
+        w.connection,
+    )
+
+
+def budget(owner_sql, w: W) -> tuple[Any, ...]:  # type: ignore[no-untyped-def]
+    [row] = owner_sql(
+        "SELECT cap_metrics, used_metrics, spent_usd, unpriced_metrics, paused_at "
+        "FROM map_cw_budget WHERE connection_id = %s AND month = '2026-12-01'",
+        w.connection,
+    )
+    return tuple(row)
+
+
+async def run(w: W, at: datetime) -> str:
+    return await profile_jobs.profile_connection(
+        uuid.UUID(w.tenant), uuid.UUID(w.connection), now=at
+    )
+
+
+def periods(calls: list[dict[str, Any]]) -> set[int]:
+    return {q["MetricStat"]["Period"] for c in calls for q in c["MetricDataQueries"]}
+
+
+def windows(calls: list[dict[str, Any]]) -> set[timedelta]:
+    return {c["EndTime"] - c["StartTime"] for c in calls}
+
+
+def next_day(after: datetime, f_day: int, *, weekly: bool) -> datetime:
+    """The first day after ``after`` that is (or is not) the connection's tier-F weekday."""
+    return next(
+        after + timedelta(days=i)
+        for i in range(1, 15)
+        if ((after + timedelta(days=i)).weekday() == f_day) == weekly
+    )
+
+
+def test_lambda_memory_from_bill() -> None:
+    assert lambda_memory_gb(Decimal(1000), 2_000_000) == 0.5  # 1,000 GB-s over 2,000 s
+    assert lambda_memory_gb(Decimal(1000), 0) is None
+    assert lambda_memory_gb(Decimal(-1), 10) is None
+
+
+def test_slots_spread_over_window() -> None:
+    import random
+
+    rng = random.Random(7)  # noqa: S311 - seeded ids
+    counts = [0] * plan.SLOT_MINUTES
+    for _ in range(10_000):
+        slot = plan.slot_minute(uuid.UUID(int=rng.getrandbits(128)))
+        assert 0 <= slot < plan.SLOT_MINUTES
+        counts[slot] += 1
+    assert max(counts) <= 100  # none holds more than 1%
+    cid = uuid.UUID("0190a000-0000-7000-8000-000000000001")
+    slot = plan.slot_minute(cid)
+    due = DAY1.replace(hour=4, minute=0) + timedelta(minutes=slot)
+    assert costmap_jobs.due_now(cid, due)
+    assert not costmap_jobs.due_now(cid, due + timedelta(minutes=10))
+    assert not costmap_jobs.due_now(cid, due.replace(hour=9))
+
+
+def test_profile_job_registered_with_deadline() -> None:
+    assert platform_jobs.TASK_TIMEOUTS["costmap:costmap.profile"] == 20 * 60
+    assert platform_jobs.TASK_TIMEOUTS["costmap:costmap.profile_tick"] == 5 * 60
+
+
+async def test_nothing_read_before_accept(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    assert await run(w, DAY1) == "skipped"
+    assert cw.assumed == [] and cw.calls == [] and cw.listed == []
+    accept(owner_sql, w)
+    monkeypatch.setattr(get_settings(), "costmap_deploy_workspaces", str(uuid.uuid4()))
+    assert await run(w, DAY1) == "skipped"  # deployment advice off for this workspace
+    owner_sql("UPDATE cloud_connection SET map_access = 'off' WHERE id = %s", w.connection)
+    deploy_on(monkeypatch, w.tenant)
+    assert await run(w, DAY1) == "skipped"  # the map is off
+    assert cw.assumed == [] and cw.calls == []
+    assert profiles(owner_sql, w) == []
+
+
+async def test_first_build_then_daily_d_and_weekly_f(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    accept(owner_sql, w)
+    rate_row(owner_sql)
+    try:
+        assert await run(w, DAY1) == "built"
+        assert periods(cw.calls) == {3600, 60}
+        assert all(c["ScanBy"] == "TimestampAscending" for c in cw.calls)
+        assert cw.assumed and all(name.endswith("-map-profile") for _, name in cw.assumed)
+        assert all("ResourceRole" in arn or "resource" in arn.lower() for arn, _ in cw.assumed)
+        first = profiles(owner_sql, w)
+        assert first
+        workloads = owner_sql(
+            "SELECT workload_id, over_limit FROM map_workload WHERE snapshot_id = %s",
+            str(w.snapshot),
+        )
+        assert {r[0] for r in workloads} == {p[0] for p in first}
+        assert not any(r[1] for r in workloads)
+        dates = first[0][6]["read_dates"]
+        assert dates == {"H": "2026-12-21", "D": "2026-12-21", "F": "2026-12-21"}
+        # Same day again: nothing.
+        n = len(cw.calls)
+        assert await run(w, DAY1 + timedelta(hours=1)) == "done_today"
+        assert len(cw.calls) == n
+        # Each day: tier D only (48 hours of hourly points), on a day that is not the F day.
+        f_day = plan.slot_minute(uuid.UUID(w.connection)) % 7
+        day = next_day(DAY1, f_day, weekly=False)
+        cw.calls.clear()
+        assert await run(w, day) == "refreshed"
+        assert periods(cw.calls) == {3600}
+        assert windows(cw.calls) == {timedelta(hours=48)}
+        # The F weekday: D and F.
+        fday = next_day(day, f_day, weekly=True)
+        cw.calls.clear()
+        assert await run(w, fday) == "refreshed"
+        assert periods(cw.calls) == {3600, 60}
+        latest = {p[0]: p[6]["read_dates"] for p in profiles(owner_sql, w)}
+        assert all(d["F"] == fday.date().isoformat() for d in latest.values())
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_cap_reached_pauses_d_and_f_keeps_profile(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    accept(owner_sql, w)
+    try:
+        assert await run(w, DAY1) == "built"
+        before = profiles(owner_sql, w)
+        used = budget(owner_sql, w)[1]
+        owner_sql(
+            "UPDATE map_cw_budget SET cap_metrics = %s WHERE connection_id = %s",
+            used + 1,
+            w.connection,
+        )
+        cw.calls.clear()
+        assert await run(w, DAY1 + timedelta(days=1)) == "paused"
+        assert cw.calls == []  # the first call would go over: refused before it is made
+        _cap, used_after, _, _, paused_at = budget(owner_sql, w)
+        assert paused_at is not None and used_after == used
+        assert profiles(owner_sql, w) == before  # the last profile stays readable
+        # Paused for the rest of the month: no reads, even with room.
+        owner_sql(
+            "UPDATE map_cw_budget SET cap_metrics = 10000000 WHERE connection_id = %s", w.connection
+        )
+        assert await run(w, DAY1 + timedelta(days=2)) == "paused"
+        assert cw.calls == []
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_failure_keeps_previous_profile(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    accept(owner_sql, w)
+    try:
+        assert await run(w, DAY1) == "built"
+        before = profiles(owner_sql, w)
+        cw.error = "InternalServiceError"
+        assert await run(w, DAY1 + timedelta(days=1)) == "failed"
+        assert profiles(owner_sql, w) == before
+        cw.error = None
+        assert await run(w, DAY1 + timedelta(days=1)) == "refreshed"  # the retry runs
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_profile_retention_last_three_plus_used(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    accept(owner_sql, w)
+    try:
+        assert await run(w, DAY1) == "built"
+        owner_sql("UPDATE map_profile SET pinned = true WHERE connection_id = %s", w.connection)
+        for i in range(1, 6):
+            assert await run(w, DAY1 + timedelta(days=i)) == "refreshed"
+        rows = profiles(owner_sql, w)
+        by: dict[str, list[tuple[Any, ...]]] = {}
+        for r in rows:
+            by.setdefault(r[0], []).append(r)
+        for kept in by.values():
+            assert len(kept) == 4  # the last three, plus the one a report pinned
+            assert sum(1 for r in kept if r[5]) == 1
+            assert [r[1] for r in kept if not r[5]][-1] == DAY1 + timedelta(days=5)
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_cw_cost_from_rate_card(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    accept(owner_sql, w)
+    rate_row(owner_sql)
+    try:
+        assert await run(w, DAY1) == "built"
+        metrics = sum(len(c["MetricDataQueries"]) for c in cw.calls)
+        _cap, used, spent, unpriced, _ = budget(owner_sql, w)
+        assert used == metrics and unpriced == 0
+        assert spent == (RATE * metrics).quantize(Decimal("0.000001"))
+        for _, _, n, usd, version, _, _ in profiles(owner_sql, w):
+            assert version == VERSION
+            assert usd == (RATE * n).quantize(Decimal("0.000001"))
+        # Without a rate the charge is unknown, never zero.
+        clear(owner_sql)
+        assert await run(w, DAY1 + timedelta(days=1)) == "refreshed"
+        _cap, used2, spent2, unpriced2, _ = budget(owner_sql, w)
+        assert unpriced2 == used2 - used > 0 and spent2 == spent
+        latest = owner_sql(
+            "SELECT cw_cost_usd, cw_price_version FROM map_profile WHERE connection_id = %s "
+            "AND computed_at = %s",
+            w.connection,
+            DAY1 + timedelta(days=1),
+        )
+        assert latest and all(r == (None, None) for r in latest)
+    finally:
+        clear(owner_sql, w)
+
+
+DOLLARS = re.compile(r"\$\s?\d")
+SMALL = re.compile(r"\b0\.0{2,}\d+")
+
+
+def _money(value: str) -> bool:
+    """A dollar amount, or a per-unit price: a number under 0.01 that is not a power of ten
+    (``"0.000001"`` is a rounding step, ``"0.00001"`` would be... also a power of ten, so a
+    rate like the GetMetricData one is caught by its name below, not here)."""
+    if DOLLARS.search(value):
+        return True
+    return any(Decimal(m).normalize().as_tuple().digits != (1,) for m in SMALL.findall(value))
+
+
+PRICE_NAME = re.compile(r"(usd|price|rate|cost|charge)", re.IGNORECASE)
+
+
+def _money_literals(path: Path) -> list[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    docstrings = {
+        id(node.body[0].value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Module | ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+        and node.body
+        and isinstance(node.body[0], ast.Expr)
+        and isinstance(node.body[0].value, ast.Constant)
+    }
+    found = []
+    for node in ast.walk(tree):
+        text_ = isinstance(node, ast.Constant) and isinstance(node.value, str)
+        if text_ and id(node) not in docstrings and _money(node.value):  # type: ignore[attr-defined]
+            found.append(f"{path.name}:{node.lineno} {node.value!r}")
+        if isinstance(node, ast.Assign | ast.AnnAssign):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = [t.id for t in targets if isinstance(t, ast.Name)]
+            value = node.value
+            number = (
+                isinstance(value, ast.Constant)
+                and isinstance(value.value, int | float)
+                and value.value != 0
+            )
+            decimal = (
+                isinstance(value, ast.Call)
+                and getattr(value.func, "id", "") == "Decimal"
+                and bool(value.args)
+                and isinstance(value.args[0], ast.Constant)
+                and str(value.args[0].value) not in ("0", "0.0")
+            )
+            if (number or decimal) and any(PRICE_NAME.search(n) for n in names):
+                found.append(f"{path.name}:{node.lineno} {names}")
+    return found
+
+
+def test_no_price_literals() -> None:
+    """DC2: no money amount or rate is written in code; prices come from the rate card."""
+    paths = [
+        *sorted((COSTMAP / "profile").rglob("*.py")),
+        *sorted((COSTMAP / "deploy").rglob("*.py")),
+        *sorted((COSTMAP / "options").rglob("*.py")),
+        COSTMAP / "profile_jobs.py",
+        COSTMAP / "deploy_routes.py",
+        COSTMAP / "cw_reader.py",
+    ]
+    found = [hit for p in paths for hit in _money_literals(p)]
+    assert found == []
+    # The checker itself finds one.
+    probe = COSTMAP.parent.parent.parent / "tests" / "__money_probe__.py"
+    try:
+        probe.write_text('RATE_USD = Decimal("0.00001")\nLABEL = "$0.01 a metric"\n', "utf-8")
+        assert len(_money_literals(probe)) == 2
+    finally:
+        probe.unlink(missing_ok=True)
+
+
+async def test_tick_queues_due_accepted_connections(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    queued: list[tuple[str, str]] = []
+
+    async def fake_defer(app: Any, tenant_id: str, connection_id: str) -> None:
+        queued.append((tenant_id, connection_id))
+
+    monkeypatch.setattr(costmap_jobs, "defer_profile", fake_defer)
+    monkeypatch.setattr("cloudoptics.platform.jobs.get_job_app", lambda: object())
+    slot = plan.slot_minute(uuid.UUID(w.connection))
+    due = DAY1.replace(hour=4, minute=0) + timedelta(minutes=slot)
+    stamp = int(due.timestamp())
+    assert await costmap_jobs.profile_tick(stamp) == 0
+    accept(owner_sql, w)
+    assert await costmap_jobs.profile_tick(stamp) == 1
+    assert (w.tenant, w.connection) in queued
+    later = int((due + timedelta(minutes=10)).timestamp())
+    queued.clear()
+    await costmap_jobs.profile_tick(later)
+    assert (w.tenant, w.connection) not in queued

@@ -15,6 +15,9 @@ import { OPT_IN, deployProblem, num, shortDay } from './words'
 
 const ten = 10
 
+/** The smallest monthly read limit the API sets (profile_jobs.MIN_CAP). */
+const MIN_CAP = 1000
+
 export function CloudWatchOptIn({
   tenantId,
   connectionId,
@@ -101,7 +104,9 @@ function OptInBody({
 
   const priced = info.couldntPrice === null && info.monthUsd !== null && info.firstBuildUsd !== null
   const capNumber = Number(cap)
-  const maxCap = info.monthlyMetrics * ten
+  // As the API (deploy_routes.LIMIT_FACTOR, profile_jobs.MIN_CAP): ten times the planned monthly
+  // reads, counted as at least the 1,000 floor of the cap, so a tiny plan can still be raised.
+  const maxCap = Math.max(info.monthlyMetrics, MIN_CAP) * ten
   const capOk = Number.isInteger(capNumber) && capNumber > info.capMetrics && capNumber <= maxCap
   const capTouched = cap !== String(info.capMetrics)
   const capError = isAdmin && capTouched && !capOk ? OPT_IN.capInvalid(num(info.capMetrics), num(maxCap)) : null

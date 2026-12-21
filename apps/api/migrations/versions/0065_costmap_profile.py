@@ -14,7 +14,9 @@
   key: a profile outlives the snapshot it was computed from.
 - ``map_cw_budget``: the connection's monthly CloudWatch read limit (Q17, FQ6); ``used_metrics``
   is raised in the same statement as ``aws_api_usage`` (``costmap/cw_reader.py``
-  ``RESERVE_CW_SQL``).
+  ``RESERVE_CW_SQL``). ``spent_usd`` adds each run's charge priced at run time per Region;
+  ``unpriced_metrics`` counts metrics read while no rate was available, so the month's figure is
+  shown only when it is whole.
 - ``cloud_connection.cw_accepted_at`` / ``cw_accepted_by``: the admin's acceptance of the
   CloudWatch charge (Q14). Nothing is read for a connection until it is set.
 
@@ -105,6 +107,8 @@ CREATE TABLE map_cw_budget (
   month         date NOT NULL CHECK (month = date_trunc('month', month)::date),
   cap_metrics   integer NOT NULL CHECK (cap_metrics > 0),
   used_metrics  integer NOT NULL DEFAULT 0 CHECK (used_metrics >= 0),
+  spent_usd     numeric(12, 6) NOT NULL DEFAULT 0 CHECK (spent_usd >= 0),
+  unpriced_metrics integer NOT NULL DEFAULT 0 CHECK (unpriced_metrics >= 0),
   paused_at     timestamptz,
   PRIMARY KEY (tenant_id, connection_id, month),
   FOREIGN KEY (tenant_id, connection_id) REFERENCES cloud_connection (tenant_id, id)

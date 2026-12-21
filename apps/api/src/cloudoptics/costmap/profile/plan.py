@@ -57,12 +57,14 @@ Pure (S40).
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
+from uuid import UUID
 
 if TYPE_CHECKING:
     from cloudoptics.costmap.deploy.workloads import Workload
@@ -492,6 +494,18 @@ def pack(qs: Sequence[MetricQuery]) -> list[Call]:
                 spans.append((q.start, q.end))
         calls += [Call(tier, tuple(held), account, region) for held in bins]  # type: ignore[arg-type]
     return calls
+
+
+#: The profile runs daily from 04:00 UTC plus the connection's slot, inside 04:00-08:00 (§7).
+SLOT_START_HOUR = 4
+SLOT_MINUTES = 240
+
+
+def slot_minute(connection_id: UUID) -> int:
+    """Minutes after 04:00 UTC this connection's reads start, spread evenly over four hours so
+    connections do not all read at once; ``slot_minute % 7`` is its weekly tier-F weekday."""
+    digest = hashlib.sha256(connection_id.bytes).digest()
+    return int.from_bytes(digest[:4], "big") % SLOT_MINUTES
 
 
 def monthly_metrics(qs_h: int, qs_f: int) -> int:

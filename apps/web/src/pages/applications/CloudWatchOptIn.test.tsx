@@ -3,7 +3,7 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import fixture from '../../api/__fixtures__/deploy.cloudwatch.json' // replace with the PR 3 capture
+import fixture from '../../api/__fixtures__/deploy.cloudwatch.json'
 import { DemoApi } from '../../api/demo'
 import type { CloudWatchOptIn as OptIn } from '../../api/deploy'
 import { ApiError } from '../../api/types'
@@ -40,13 +40,13 @@ describe('CloudWatch opt-in', () => {
     await user.click(await screen.findByRole('button', { name: 'Turn on traffic reading' }))
     const dialog = screen.getByRole('dialog', { name: 'Let Cloudoptics read your traffic' })
     expect(dialog.getAttribute('aria-modal')).toBe('true')
-    expect(within(dialog).getByText('$0.028')).toBeTruthy()
-    expect(within(dialog).getByText('$0.0108')).toBeTruthy()
-    expect(within(dialog).getByText('11 Dec 2026')).toBeTruthy()
-    expect(within(dialog).getByText('3,240 reads')).toBeTruthy()
+    expect(within(dialog).getByText('$0.00028')).toBeTruthy()
+    expect(within(dialog).getByText('$0.00817')).toBeTruthy()
+    expect(within(dialog).getByText('17 Dec 2026')).toBeTruthy()
+    expect(within(dialog).getByText('2,000 reads')).toBeTruthy()
     expect(within(dialog).getByText(/raise the limit here at any time/)).toBeTruthy()
     // WCAG 2.5.3: the checkbox's name is its visible label.
-    expect(within(dialog).getByRole('checkbox', { name: 'I understand this adds about $0.0108 a month to our AWS bill' })).toBeTruthy()
+    expect(within(dialog).getByRole('checkbox', { name: 'I understand this adds about $0.00817 a month to our AWS bill' })).toBeTruthy()
   })
 
   it('accept needs the box ticked, then records and returns focus', async () => {
@@ -70,7 +70,7 @@ describe('CloudWatch opt-in', () => {
     expect((screen.getByRole('button', { name: 'Accept and turn on' }) as HTMLButtonElement).disabled).toBe(true)
     expect(screen.getByText('Only an admin can turn this on')).toBeTruthy()
     // The figures are still there to read.
-    expect(screen.getByText('$0.0108')).toBeTruthy()
+    expect(screen.getByText('$0.00817')).toBeTruthy()
     expect(accept).not.toHaveBeenCalled()
   })
 
@@ -96,14 +96,14 @@ describe('CloudWatch opt-in', () => {
     const go = screen.getByRole('button', { name: 'Raise the limit' }) as HTMLButtonElement
     // Untouched: nothing to complain about yet, the limit is simply unchanged.
     await user.clear(box)
-    await user.type(box, '3000')
-    const reason = screen.getByText('Enter a whole number above 3,240 and at most 10,800.')
+    await user.type(box, '1500')
+    const reason = screen.getByText('Enter a whole number above 2,000 and at most 10,000.')
     expect(box.getAttribute('aria-invalid')).toBe('true')
     expect(box.getAttribute('aria-describedby')?.split(' ')).toContain(reason.id)
     expect(go.getAttribute('aria-describedby')?.split(' ')).toContain(reason.id)
     await user.clear(box)
     await user.type(box, '5000')
-    expect(screen.queryByText('Enter a whole number above 3,240 and at most 10,800.')).toBeNull()
+    expect(screen.queryByText('Enter a whole number above 2,000 and at most 10,000.')).toBeNull()
     expect(box.getAttribute('aria-invalid')).not.toBe('true')
   })
 
@@ -144,7 +144,7 @@ describe('CloudWatch opt-in', () => {
     const box = screen.getByLabelText('New monthly limit') as HTMLInputElement
     const go = screen.getByRole('button', { name: 'Raise the limit' }) as HTMLButtonElement
     await user.clear(box)
-    await user.type(box, '3000')
+    await user.type(box, '1500')
     expect(go.disabled).toBe(true)
     await user.clear(box)
     await user.type(box, '5000')

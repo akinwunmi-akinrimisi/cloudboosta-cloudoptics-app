@@ -1,7 +1,7 @@
 import { cleanup, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import fixture from '../../api/__fixtures__/deploy.profile.json' // replace with the PR 3 capture
+import fixture from '../../api/__fixtures__/deploy.profile.json'
 import type { ProfileView } from '../../api/deploy'
 import { ApiError } from '../../api/types'
 import { detailFor, open, workspace } from './testing'
@@ -81,17 +81,23 @@ describe('How it runs', () => {
     await mount(profile())
     const region = await panel()
     expect(within(region).getByText(/busy about a third of the time/)).toBeTruthy()
-    expect(within(region).getByText('96.5')).toBeTruthy()
-    expect(within(region).getByText('1,320')).toBeTruthy()
+    // Typical and busiest minute, in the figures list (the heat table's hour headers also say 10).
+    expect(within(region).getAllByText('10').some((e) => e.tagName === 'DD')).toBe(true)
+    expect(within(region).getAllByText('100').some((e) => e.tagName === 'DD')).toBe(true)
     expect(within(region).getByText('4 / 12')).toBeTruthy()
-    expect(within(region).getAllByText(/19 Dec 2026/).length).toBe(2)
-    expect(within(region).getByText(/0\.0113/)).toBeTruthy()
+    expect(within(region).getAllByText(/21 Dec 2026/).length).toBe(3)
+    expect(within(region).getByText(/\$0\.00026/)).toBeTruthy()
   })
 
   it("couldn't-check lines and how to fix them", async () => {
-    await mount(profile())
+    // The capture's line (memory needs the CloudWatch agent) has no fix; the fix link below uses
+    // a hand-made line, as no Task 8 reason carries one.
+    const captured = CAPTURE.workloads[0]!.couldntCheck
+    const scaling = { key: 'scaling_template_too_old', item: 'Scaling settings', detail: 'Cloudoptics access is older than 2.3.0.', fix: 'update_access' as const }
+    await mount(profile({ couldntCheck: [...captured, scaling] }))
     const region = await panel()
     const list = within(region).getByRole('list', { name: "What we couldn't check" })
+    expect(within(list).getByText('Memory use')).toBeTruthy()
     expect(within(list).getByText('Scaling settings')).toBeTruthy()
     const fix = within(list).getByRole('link', { name: 'Update Cloudoptics access to 2.3.0' })
     expect(fix.getAttribute('href')).toBe('/settings/connections')

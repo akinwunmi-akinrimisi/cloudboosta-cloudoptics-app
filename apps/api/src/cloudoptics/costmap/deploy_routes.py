@@ -1,0 +1,403 @@
+"""Deployment advice routes (ADR-024 §10; plan Task 8): the workload profile and the CloudWatch
+opt-in.
+
+Every route here, and every later S5b route, depends on ``require_deploy``: while deployment
+advice is off for the workspace it answers 404 ``{"detail": "Not available for this
+workspace."}``, after the membership check, so a non-member learns nothing either way.
+
+- ``GET  /map/applications/{g}/profile`` (viewer): the application's workloads with their
+  allow-listed features, what we couldn't check and the month's CloudWatch reads.
+- ``GET  /connections/{c}/map/cloudwatch`` (viewer): the opt-in figures from the connection's own
+  plan (Q14): first build and monthly metrics, the monthly limit and their charge at the
+  run-time Price List rate, or why it could not be priced.
+- ``POST /connections/{c}/map/cloudwatch/accept`` (admin): records the acceptance, creates the
+  month's read limit (FQ6) and queues the first build. Audited.
+- ``PUT  /connections/{c}/map/cloudwatch-limit`` (admin): raises the month's limit, at most ten
+  times the planned monthly count. Audited.
+
+Response shapes are the web's (``apps/web/src/api/deploy.ts``); the captures in
+``apps/web/src/api/__fixtures__/deploy.*.json`` are written by the tests.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import JSONResponse
+from pydantic import ConfigDict, Field
+from pydantic.alias_generators import to_camel
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from cloudoptics.audit import log as audit
+from cloudoptics.costmap import jobs as costmap_jobs
+from cloudoptics.costmap import profile_jobs
+from cloudoptics.costmap.group_routes import CONNECTION, ONE_GROUP, short_id
+from cloudoptics.identity.deps import AdminAccess, Session, ViewerAccess
+from cloudoptics.platform.api import ApiModel, user_actor
+from cloudoptics.platform.settings import get_settings
+
+NOT_AVAILABLE = "Not available for this workspace."
+RAISE_ONLY = "The limit can only be raised."
+TOO_HIGH = "The limit can be at most ten times the planned monthly reads ({limit:,})."
+NOT_ACCEPTED = "Turn on traffic reading first."
+LIMIT_FACTOR = 10
+MICRO = Decimal("0.000001")
+PER_1000_STEP = Decimal("0.0001")
+
+
+class DeployNotAvailableError(Exception):
+    """S5b is off for this workspace: ``main`` answers 404 ``{"detail": NOT_AVAILABLE}``.
+
+    Not an ``HTTPException``: the house problem+json handler would reshape the body, and the plan
+    fixes it exactly so that an off workspace cannot be told from a route that does not exist yet.
+    """
+
+
+async def require_deploy(access: ViewerAccess) -> None:
+    """404 unless S5b deployment advice is on for this workspace (after the membership check)."""
+    if not get_settings().deploy_enabled(access.tenant_id):
+        raise DeployNotAvailableError
+
+
+def not_available() -> JSONResponse:
+    """The exact 404 body every S5b route gives when deployment advice is off."""
+    return JSONResponse({"detail": NOT_AVAILABLE}, status_code=status.HTTP_404_NOT_FOUND)
+
+
+router = APIRouter(
+    prefix="/v1/tenants/{tenant_id}", tags=["deploy"], dependencies=[Depends(require_deploy)]
+)
+
+GROUP_SNAPSHOT = text(
+    "SELECT w.snapshot_id FROM map_workload w JOIN map_snapshot s ON s.id = w.snapshot_id "
+    "WHERE w.group_id = :g ORDER BY s.started_at DESC, s.id DESC LIMIT 1"
+)
+GROUP_WORKLOADS = text(
+    "SELECT w.workload_id, w.kind, w.over_limit, w.month_cost_usd, n.name, n.native_id "
+    "FROM map_workload w LEFT JOIN map_node n "
+    "ON n.snapshot_id = w.snapshot_id AND n.node_id = w.primary_node "
+    "WHERE w.snapshot_id = :s AND w.group_id = :g "
+    "ORDER BY w.month_cost_usd DESC, w.workload_id"
+)
+LATEST_PROFILES = text(
+    "SELECT DISTINCT ON (workload_id) workload_id, features, coverage FROM map_profile "
+    "WHERE connection_id = :c AND workload_id = ANY(:w) "
+    "ORDER BY workload_id, computed_at DESC, id DESC"
+)
+ACCEPTED = text("SELECT cw_accepted_at FROM cloud_connection WHERE id = :c")
+ACCEPT = text(
+    "UPDATE cloud_connection SET cw_accepted_at = now(), cw_accepted_by = :u "
+    "WHERE id = :c AND cw_accepted_at IS NULL RETURNING cw_accepted_at"
+)
+SET_CAP = text(
+    "UPDATE map_cw_budget SET cap_metrics = :cap, "
+    "paused_at = CASE WHEN used_metrics < :cap THEN NULL ELSE paused_at END "
+    "WHERE connection_id = :c AND month = :m"
+)
+
+# The features the screens show (ADR-024 §2.4), by their API names.
+FEATURES: dict[str, str] = {
+    "req_month": "reqMonth",
+    "rate_p50_m": "rateP50M",
+    "rate_p95_m": "rateP95M",
+    "rate_max_m": "rateMaxM",
+    "busy_share": "busyShare",
+    "peak_to_mean_h": "peakToMeanH",
+    "zero_hour_share": "zeroHourShare",
+    "quiet_hour_share": "quietHourShare",
+    "weekly": "weekly",
+    "weekend_ratio": "weekendRatio",
+}
+
+# What we couldn't check, in the customer's words (key -> item, detail, where to fix it).
+COULDNT: dict[str, tuple[str, str, str | None]] = {
+    "history": (
+        "Traffic history",
+        "Less than 28 days of history, so the daily and weekly patterns may still change.",
+        None,
+    ),
+    "cpu": (
+        "Server load",
+        "CloudWatch had no CPU readings for these servers in the last 28 days.",
+        None,
+    ),
+    "memory": (
+        "Memory use",
+        "Memory use is in CloudWatch only with the CloudWatch agent installed. We never ask "
+        "you to install it: it adds to your AWS bill.",
+        None,
+    ),
+    "latency": (
+        "Response times",
+        "CloudWatch had no response times for this front door in the last 28 days.",
+        None,
+    ),
+    "minute_rates": (
+        "Minute-by-minute traffic",
+        "Not read yet: it is read once a week.",
+        None,
+    ),
+    "not_profiled": (
+        "Traffic",
+        "Not read yet: the first reading runs after traffic reading is turned on.",
+        None,
+    ),
+    "over_limit": (
+        "Over the profiling limit",
+        "Only the 50 costliest workloads of an account are read, to keep the CloudWatch charge "
+        "small.",
+        None,
+    ),
+}
+
+
+class DeployCouldntCheck(ApiModel):
+    key: str
+    item: str
+    detail: str
+    fix: Literal["update_access", "answer_q5", "answer_q6", "raise_limit", "day_rate"] | None
+
+
+class ProfileFeatures(ApiModel):
+    req_month: float | None = None
+    rate_p50_m: float | None = None
+    rate_p95_m: float | None = None
+    rate_max_m: float | None = None
+    busy_share: float | None = None
+    peak_to_mean_h: float | None = None
+    zero_hour_share: float | None = None
+    quiet_hour_share: float | None = None
+    weekly: list[float] | None = None
+    weekend_ratio: float | None = None
+
+
+class WorkloadProfile(ApiModel):
+    workload_id: str
+    kind: str
+    label: str
+    features: ProfileFeatures
+    couldnt_check: list[DeployCouldntCheck]
+    tier_dates: dict[str, str]
+    history_days: int
+    over_limit: bool
+
+
+class CloudWatchMonth(ApiModel):
+    month_usd: Decimal | None
+    metrics_this_month: int
+    cap_metrics: int
+    paused: bool
+
+
+class ProfileView(ApiModel):
+    workloads: list[WorkloadProfile]
+    cloudwatch: CloudWatchMonth
+
+
+class CloudWatchOptIn(ApiModel):
+    accepted: bool
+    accepted_at: datetime | None
+    first_build_metrics: int
+    monthly_metrics: int
+    cap_metrics: int
+    rate_per_1000_usd: Decimal | None
+    first_build_usd: Decimal | None
+    month_usd: Decimal | None
+    price_date: date | None
+    couldnt_price: str | None
+
+
+class LimitBody(ApiModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
+
+    cap_metrics: int = Field(gt=0, le=10_000_000)
+
+
+def _couldnt(key: str) -> DeployCouldntCheck:
+    item, detail, fix = COULDNT[key]
+    return DeployCouldntCheck(key=key, item=item, detail=detail, fix=fix)
+
+
+def _features(stored: dict[str, Any] | None) -> ProfileFeatures:
+    if not stored:
+        return ProfileFeatures()
+    out: dict[str, Any] = {name: stored.get(name) for name in FEATURES}
+    weekly = out.get("weekly")
+    if weekly is not None and (len(weekly) != 168 or any(v is None for v in weekly)):
+        out["weekly"] = None  # a partial week shape is not shown
+    return ProfileFeatures(**out)
+
+
+def _usd(value: Decimal | None, step: Decimal = MICRO) -> Decimal | None:
+    return None if value is None else value.quantize(step)
+
+
+async def _month(session: AsyncSession, connection_id: uuid.UUID) -> CloudWatchMonth:
+    month = profile_jobs.month_of(profile_jobs.today())
+    row = (await session.execute(profile_jobs.BUDGET, {"c": connection_id, "m": month})).first()
+    if row is None:
+        return CloudWatchMonth(month_usd=None, metrics_this_month=0, cap_metrics=0, paused=False)
+    return CloudWatchMonth(
+        month_usd=_usd(Decimal(str(row.spent_usd))) if row.unpriced_metrics == 0 else None,
+        metrics_this_month=int(row.used_metrics),
+        cap_metrics=int(row.cap_metrics),
+        paused=row.paused_at is not None,
+    )
+
+
+@router.get("/map/applications/{group_id}/profile", response_model=ProfileView)
+async def application_profile(
+    group_id: uuid.UUID, access: ViewerAccess, session: Session
+) -> ProfileView:
+    group = (await session.execute(ONE_GROUP, {"t": access.tenant_id, "g": group_id})).first()
+    if group is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found")
+    snapshot = (await session.execute(GROUP_SNAPSHOT, {"g": group_id})).scalar_one_or_none()
+    rows = (
+        []
+        if snapshot is None
+        else (await session.execute(GROUP_WORKLOADS, {"s": snapshot, "g": group_id})).all()
+    )
+    profiles = {
+        r.workload_id: r
+        for r in await session.execute(
+            LATEST_PROFILES,
+            {"c": group.connection_id, "w": [r.workload_id for r in rows]},
+        )
+    }
+    out: list[WorkloadProfile] = []
+    for r in rows:
+        p = profiles.get(r.workload_id)
+        coverage: dict[str, Any] = dict(p.coverage) if p is not None else {}
+        keys = ["over_limit"] if r.over_limit else list(coverage.get("couldnt_check", []))
+        if p is None and not r.over_limit:
+            keys = ["not_profiled"]
+        out.append(
+            WorkloadProfile(
+                workload_id=r.workload_id,
+                kind=r.kind,
+                label=r.name or short_id(r.native_id or r.workload_id),
+                features=_features(None if p is None else dict(p.features)),
+                couldnt_check=[_couldnt(k) for k in keys if k in COULDNT],
+                tier_dates={str(k): str(v) for k, v in coverage.get("read_dates", {}).items()},
+                history_days=int(coverage.get("history_days", 0)),
+                over_limit=bool(r.over_limit),
+            )
+        )
+    return ProfileView(workloads=out, cloudwatch=await _month(session, group.connection_id))
+
+
+async def _connection(
+    session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID
+) -> None:
+    found = (
+        await session.execute(CONNECTION, {"t": tenant_id, "c": connection_id})
+    ).scalar_one_or_none()
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Connection not found")
+
+
+async def _opt_in(session: AsyncSession, connection_id: uuid.UUID) -> CloudWatchOptIn:
+    accepted_at = (await session.execute(ACCEPTED, {"c": connection_id})).scalar_one_or_none()
+    e = await profile_jobs.estimate(session, connection_id)
+    return CloudWatchOptIn(
+        accepted=accepted_at is not None,
+        accepted_at=accepted_at,
+        first_build_metrics=e.first_build_metrics,
+        monthly_metrics=e.monthly_metrics,
+        cap_metrics=e.cap_metrics,
+        rate_per_1000_usd=_usd(e.rate_per_1000_usd, PER_1000_STEP),
+        first_build_usd=_usd(e.first_build_usd),
+        month_usd=_usd(e.month_usd),
+        price_date=e.price_date,
+        couldnt_price=e.couldnt_price,
+    )
+
+
+@router.get("/connections/{connection_id}/map/cloudwatch", response_model=CloudWatchOptIn)
+async def cloudwatch_opt_in(
+    connection_id: uuid.UUID, access: ViewerAccess, session: Session
+) -> CloudWatchOptIn:
+    await _connection(session, access.tenant_id, connection_id)
+    return await _opt_in(session, connection_id)
+
+
+@router.post("/connections/{connection_id}/map/cloudwatch/accept", response_model=CloudWatchOptIn)
+async def accept_cloudwatch(
+    connection_id: uuid.UUID, request: Request, access: AdminAccess, session: Session
+) -> CloudWatchOptIn:
+    t = access.tenant_id
+    await _connection(session, t, connection_id)
+    shown = await _opt_in(session, connection_id)
+    if shown.accepted:
+        return shown  # accepted already: nothing changes, nothing is audited twice
+    await session.execute(ACCEPT, {"c": connection_id, "u": access.user.id})
+    month = profile_jobs.month_of(profile_jobs.today())
+    await session.execute(
+        profile_jobs.ENSURE_BUDGET,
+        {"t": t, "c": connection_id, "m": month, "cap": shown.cap_metrics},
+    )
+    await audit.record(
+        session,
+        tenant_id=t,
+        actor=user_actor(request, access.user.id),
+        action="costmap.cloudwatch_accepted",
+        target_type="cloud_connection",
+        target_id=str(connection_id),
+        after={
+            "firstBuildMetrics": shown.first_build_metrics,
+            "monthlyMetrics": shown.monthly_metrics,
+            "capMetrics": shown.cap_metrics,
+            "firstBuildUsd": None if shown.first_build_usd is None else str(shown.first_build_usd),
+            "monthUsd": None if shown.month_usd is None else str(shown.month_usd),
+            "priceDate": None if shown.price_date is None else shown.price_date.isoformat(),
+        },
+    )
+    costmap_jobs.profile_after_commit(session, t, connection_id)
+    return await _opt_in(session, connection_id)
+
+
+@router.put("/connections/{connection_id}/map/cloudwatch-limit", response_model=CloudWatchOptIn)
+async def raise_cloudwatch_limit(
+    connection_id: uuid.UUID,
+    body: LimitBody,
+    request: Request,
+    access: AdminAccess,
+    session: Session,
+) -> CloudWatchOptIn:
+    t = access.tenant_id
+    await _connection(session, t, connection_id)
+    shown = await _opt_in(session, connection_id)
+    if not shown.accepted:
+        raise HTTPException(status.HTTP_409_CONFLICT, NOT_ACCEPTED)
+    month = profile_jobs.month_of(profile_jobs.today())
+    await session.execute(
+        profile_jobs.ENSURE_BUDGET,
+        {"t": t, "c": connection_id, "m": month, "cap": shown.cap_metrics},
+    )
+    current = (await session.execute(profile_jobs.BUDGET, {"c": connection_id, "m": month})).one()
+    if body.cap_metrics <= current.cap_metrics:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, RAISE_ONLY)
+    limit = LIMIT_FACTOR * max(shown.monthly_metrics, profile_jobs.MIN_CAP)
+    if body.cap_metrics > limit:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, TOO_HIGH.format(limit=limit))
+    await session.execute(SET_CAP, {"c": connection_id, "m": month, "cap": body.cap_metrics})
+    await audit.record(
+        session,
+        tenant_id=t,
+        actor=user_actor(request, access.user.id),
+        action="costmap.cloudwatch_limit_raised",
+        target_type="cloud_connection",
+        target_id=str(connection_id),
+        before={"capMetrics": int(current.cap_metrics)},
+        after={"capMetrics": body.cap_metrics, "month": month.isoformat()},
+    )
+    return await _opt_in(session, connection_id)
+
+
+__all__ = ["NOT_AVAILABLE", "require_deploy", "router"]
