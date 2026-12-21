@@ -46,7 +46,12 @@ describe('CloudWatch opt-in', () => {
     expect(within(dialog).getByText('2,000 reads')).toBeTruthy()
     expect(within(dialog).getByText(/raise the limit here at any time/)).toBeTruthy()
     // WCAG 2.5.3: the checkbox's name is its visible label.
-    expect(within(dialog).getByRole('checkbox', { name: 'I understand this adds about $0.00817 a month to our AWS bill' })).toBeTruthy()
+    // Review M2: the estimate is an upper bound (agent and Container Insights counted wherever
+    // they could exist), so the words say "at most", never "about".
+    expect(within(dialog).getByRole('checkbox', { name: 'I understand this adds at most $0.00817 a month to our AWS bill' })).toBeTruthy()
+    expect(within(dialog).getByText('Each month after that, at most')).toBeTruthy()
+    expect(within(dialog).getByText('First build (once), at most')).toBeTruthy()
+    expect(dialog.textContent).not.toMatch(/about \$/)
   })
 
   it('accept needs the box ticked, then records and returns focus', async () => {
