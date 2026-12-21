@@ -20,9 +20,11 @@ per account and Region (https://docs.aws.amazon.com/awsaccountbilling/latest/abo
 read 20 Dec 2026). ``TokenBucket`` keeps us under it.
 
 **All or nothing.** ``refresh_prices`` fetches every ref of one (service, Region) before writing
-any of it, then writes the group in one transaction. A failed call, or a fetch that mixes Price
-List versions, writes nothing: the last good version stays and keeps its own dates, so the rate
-card never mixes versions (§3.2). A row seen again only moves ``fetched_at``.
+any of it, then writes the group in one transaction. A fetch in a new Price List version is
+written only if it covers every SKU of the current version (else "partial_version"): a refresh
+of some refs never switches the version the card reads and drops the others. A failed call, or
+a fetch that mixes Price List versions, writes nothing: the last good version stays and keeps its
+own dates, so the rate card never mixes versions (§3.2). A row seen again only moves ``fetched_at``.
 
 **Spot.** ``DescribeSpotPriceHistory`` ("Describes the Spot price history. ... you can view the
 price history for up to the past 90 days",
@@ -186,6 +188,15 @@ INSERT_RATE = text(
 ).bindparams(bindparam("attrs", type_=JSONB))
 
 
+CURRENT_SKUS = text(
+    "WITH cur AS ("
+    " SELECT version FROM aws_price_rate WHERE service = :service AND region = :region"
+    " ORDER BY fetched_at DESC, publication_date DESC, version DESC LIMIT 1)"
+    " SELECT DISTINCT r.sku, r.version FROM aws_price_rate r JOIN cur USING (version)"
+    " WHERE r.service = :service AND r.region = :region"
+)
+
+
 def _error_code(exc: Exception) -> str:
     if isinstance(exc, ClientError):
         return str(exc.response.get("Error", {}).get("Code", "ClientError"))
@@ -227,7 +238,16 @@ async def refresh_prices(
         if len({r.version for r in rows.values()}) > 1:
             result.failed.append((service, region, "mixed_versions"))
             continue
+        new_version = next(iter({r.version for r in rows.values()}), None)
         async with db.begin():
+            current = (await db.execute(CURRENT_SKUS, {"service": service, "region": region})).all()
+            # The card reads one version per (service, Region): a new version becomes current
+            # only if this fetch covered every SKU of the current one (review #168 M5).
+            if new_version is not None and current and current[0].version != new_version:
+                fetched_skus = {r.sku for r in rows.values()}
+                if {c.sku for c in current} - fetched_skus:
+                    result.failed.append((service, region, "partial_version"))
+                    continue
             for row in rows.values():
                 await db.execute(
                     INSERT_RATE,

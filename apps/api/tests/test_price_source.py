@@ -305,6 +305,43 @@ def test_app_role_may_update_fetched_at_only(app, owner_sql) -> None:  # type: i
     assert table_grants == [(t, p) for t in sorted(tables) for p in ("INSERT", "SELECT")]
 
 
+async def test_a_partial_refresh_never_switches_the_version(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    """Review #168 M5: the card reads one version per (service, Region). A refresh that fetched
+    only some of the cached SKUs in a new version must not make that version current (it would
+    drop the others); a refresh that covers them all does."""
+    _owner_reset(owner_sql)
+    windows = PriceRef(
+        service="AmazonEC2",
+        filters={"instanceType": "m7g.large", "operatingSystem": "Windows", "tenancy": "Shared"},
+    )
+
+    def by_os(docs: list[str], ref: PriceRef) -> list[str]:
+        want = ref.filters["operatingSystem"]
+        attrs = (json.loads(d)["product"]["attributes"] for d in docs)
+        return [d for d, a in zip(docs, attrs, strict=True) if a["operatingSystem"] == want]
+
+    async def old(ref: PriceRef, region: str) -> list[str]:
+        return by_os(products("ec2_products.json"), ref)
+
+    both = [(EC2_LINUX, "us-east-1"), (windows, "us-east-1")]
+    assert (await _refresh(both, old)).ok == [("AmazonEC2", "us-east-1")]
+    newer = [d.replace("20261211000000", "20261218000000") for d in products("ec2_products.json")]
+
+    async def new(ref: PriceRef, region: str) -> list[str]:
+        return by_os(newer, ref)
+
+    partial = await _refresh([(EC2_LINUX, "us-east-1")], new)
+    assert partial.ok == [] and partial.failed == [("AmazonEC2", "us-east-1", "partial_version")]
+    card = await _card(["us-east-1"], NOW.date())
+    assert card.versions() == {"AmazonEC2": {"us-east-1": "20261211000000"}}
+    win = card.resolve(windows, "us-east-1", None)
+    assert isinstance(win, Rate) and win.version == "20261211000000"
+    full = await _refresh(both, new)
+    assert full.ok == [("AmazonEC2", "us-east-1")]
+    card = await _card(["us-east-1"], NOW.date())
+    assert card.versions() == {"AmazonEC2": {"us-east-1": "20261218000000"}}
+
+
 async def test_a_bad_price_fails_its_group_only(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
     """Review #168 M1: a price that is not a number (Decimal raises InvalidOperation) fails that
     (service, Region) and the run goes on to the next group."""
