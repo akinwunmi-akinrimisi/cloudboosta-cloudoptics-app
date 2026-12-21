@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import uuid
 from collections.abc import Callable, Coroutine
 from typing import Any
@@ -306,10 +307,29 @@ def _after_commit_run(session: AsyncSession, run: Callable[[], Coroutine[Any, An
     event.listen(session.sync_session, "after_commit", committed)
 
 
-async def settle() -> None:
-    """Wait for the discoveries ``discover_after_commit`` started (tests and shutdown)."""
+async def settle(timeout: float = 60) -> None:
+    """Wait for the runs ``_after_commit_run`` started (tests and shutdown), at most ``timeout``
+    seconds in all. A run still going then is cancelled and named with its stack in the
+    TimeoutError, so a hang fails fast and says where it waits (CI hung 6 h in #163)."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
     while _after_commit:
-        await asyncio.gather(*list(_after_commit), return_exceptions=True)
+        left = deadline - loop.time()
+        pending = list(_after_commit)
+        _, not_done = await asyncio.wait(pending, timeout=max(left, 0))
+        if not not_done:
+            continue
+        stacks = []
+        for task in not_done:
+            frames = task.get_stack()
+            where = " <- ".join(
+                f"{f.f_code.co_name} ({os.path.basename(f.f_code.co_filename)}:{f.f_lineno})"
+                for f in reversed(frames)
+            )
+            stacks.append(f"{task.get_coro()!r}: {where or 'no frames'}")
+            task.cancel()
+        await asyncio.gather(*not_done, return_exceptions=True)
+        raise TimeoutError(f"inline runs still going after {timeout} s: " + "; ".join(stacks))
 
 
 @blueprint.task(name="costmap.discover", queue=QUEUE, retry=1)
