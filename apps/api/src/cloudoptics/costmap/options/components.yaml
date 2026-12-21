@@ -83,7 +83,7 @@ entries:
         price_ref: {service: AWSDataTransfer, filters: {transferType: IntraRegion Inbound}}  # T17
     billing_rules:
       - {rule: charged_in_and_out, source: cross_az}
-    idle_cost: {kind: zero, note: "$0 with no traffic"}
+    idle_cost: {kind: zero, note: "Nothing is charged with no traffic"}
     confidence_rules:
       - {cap: medium, when: "True"}  # DC21 unsettled until T17 pins the usage type
     regions: {rule: price_list_presence}

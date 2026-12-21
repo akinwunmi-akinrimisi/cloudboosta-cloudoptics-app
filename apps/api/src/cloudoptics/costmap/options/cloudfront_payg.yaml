@@ -14,7 +14,7 @@ cost:
 billing_rules:
   - {rule: always_free_tier_excluded_both_sides, source: cf_free_gb}
   - {rule: origin_fetch_from_aws_free, source: cf_origin}
-idle_cost: {kind: zero, note: "$0 with no traffic"}
+idle_cost: {kind: zero, note: "Nothing is charged with no traffic"}
 regions: {rule: price_list_presence}
 sources:
   - {key: cf_free_gb, url: "https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/", retrieved: 2026-12-20, quote: "1 TB of data transfer out to the internet per month"}

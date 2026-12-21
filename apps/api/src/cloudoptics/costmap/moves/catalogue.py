@@ -32,6 +32,7 @@ from cloudoptics.costmap.options.catalogue import (
     _Checker,
     _read,
     _validate,
+    check_no_dollar_figures,
     check_no_price_keys,
     load_catalogue,
     version_of,
@@ -100,6 +101,7 @@ def load_moves(root: Path = MOVES_DIR, options_root: Path = OPTIONS_DIR) -> Move
         blobs.append(path.name.encode() + b"\0" + path.read_bytes())
         raw = _read(path)
         check_no_price_keys(raw, path.name)
+        check_no_dollar_figures(raw, path.name)
         _check_up_to(raw, path.name)
         move: Move = _validate(Move, raw, path.name)
         if path.stem != move.id.lower():

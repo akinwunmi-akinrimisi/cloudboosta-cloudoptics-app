@@ -14,7 +14,7 @@ cost:
 billing_rules:
   - {rule: metered_in_512_kb_increments, source: http_metering}
   - {rule: requests_tiered_monthly, source: http_tiers}
-idle_cost: {kind: zero, note: "$0 with no requests"}
+idle_cost: {kind: zero, note: "Nothing is charged with no requests"}
 limits:
   - {veto: V-APIGW-TIMEOUT, when: "profile.latency_max_s > 30", on_unknown: block}
   - {veto: V-PAYLOAD, when: "profile.bytes_per_req_avg > 10 * 1024 * 1024", on_unknown: caveat}

@@ -29,7 +29,7 @@ billing_rules:
   - {rule: provisioned_concurrency_billed_while_configured, source: lambda_pc}
   - {rule: provisioned_concurrency_rounded_up_to_five_minutes, source: lambda_pc_rounding}
   - {rule: vcpu_scales_with_memory, source: lambda_vcpu}
-idle_cost: {kind: zero, note: "$0 without provisioned concurrency; provisioned concurrency is billed while configured"}
+idle_cost: {kind: zero, note: "Nothing is charged without provisioned concurrency; provisioned concurrency is billed while configured"}
 discounts: {commitment_portability: [compute_savings_plan]}
 limits:
   - {veto: V-LAMBDA-TIMEOUT, when: "profile.latency_max_s > 1800", on_unknown: block}

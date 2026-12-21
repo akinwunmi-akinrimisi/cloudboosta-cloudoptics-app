@@ -14,7 +14,7 @@ cost:
 billing_rules:
   - {rule: requests_tiered_monthly, source: apigw_pricing}
   - {rule: cache_hourly_by_size, source: apigw_cache}
-idle_cost: {kind: computed, note: "$0 unless a cache is on"}
+idle_cost: {kind: computed, note: "Nothing is charged unless a cache is on"}
 limits:
   - {veto: V-APIGW-TIMEOUT, when: "profile.latency_max_s > 29", on_unknown: block}
   - {veto: V-PAYLOAD, when: "profile.bytes_per_req_avg > 10 * 1024 * 1024", on_unknown: caveat}

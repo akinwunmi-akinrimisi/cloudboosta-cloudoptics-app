@@ -105,6 +105,23 @@ def check_no_price_keys(node: Any, where: str, path: str = "") -> None:
             check_no_price_keys(value, where, f"{path}[{i}]")
 
 
+_DOLLAR = re.compile(r"\$\s?\d")
+
+
+def check_no_dollar_figures(node: Any, where: str, path: str = "") -> None:
+    """No "$<digits>" in our own free text (notes, reasons, claims, comments are not loaded).
+    Source quotes are exempt: they are AWS's dated words, shown as quotes (review #168 M8)."""
+    if isinstance(node, str):
+        if _DOLLAR.search(node) and not path.endswith(".quote"):
+            raise CatalogueError(f"{where}: dollar figure in our own text at {path}: {node!r}")
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            check_no_dollar_figures(value, where, f"{path}.{key}")
+    elif isinstance(node, list):
+        for i, value in enumerate(node):
+            check_no_dollar_figures(value, where, f"{path}[{i}]")
+
+
 def _check_up_to(node: Any, where: str, path: str = "") -> None:
     """Raw-file pass: no "up to X%" outside ``claims``. Source quotes are checked per option
     afterwards (``_check_claim_quotes``): a quote may hold one only if only claims cite it."""
@@ -202,6 +219,7 @@ def load_catalogue(root: Path = OPTIONS_DIR) -> Catalogue:
             vetoes_blob = blob
             raw_vetoes = _read(path)
             check_no_price_keys(raw_vetoes, path.name)
+            check_no_dollar_figures(raw_vetoes, path.name)
             _check_up_to(raw_vetoes, path.name)
             continue
         option_blobs.append(path.name.encode() + b"\0" + blob)
@@ -209,6 +227,7 @@ def load_catalogue(root: Path = OPTIONS_DIR) -> Catalogue:
             continue
         raw = _read(path)
         check_no_price_keys(raw, path.name)
+        check_no_dollar_figures(raw, path.name)
         _check_up_to(raw, path.name)
         if path.name == KNOWN_FILE:
             raw_known = raw

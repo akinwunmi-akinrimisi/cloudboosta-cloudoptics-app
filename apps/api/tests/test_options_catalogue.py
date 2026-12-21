@@ -462,3 +462,35 @@ def test_option_veto_rule_matches_the_shared_list() -> None:
                 "when_by_option"
             ].__setitem__("alb", "profile.latency_max_s > 1"),
         )
+
+
+# --- review #168 M8: no dollar figures in our own words ---------------------------------------
+
+DOLLAR = re.compile(r"\$\s?\d")
+
+
+def _texts(node: Any, path: str = "") -> list[tuple[str, str]]:
+    if isinstance(node, str):
+        return [(path, node)]
+    if isinstance(node, dict):
+        return [t for k, v in node.items() for t in _texts(v, f"{path}.{k}")]
+    if isinstance(node, list):
+        return [t for i, v in enumerate(node) for t in _texts(v, f"{path}[{i}]")]
+    return []
+
+
+def test_no_dollar_figures_outside_quotes() -> None:
+    """Notes, reasons, claims and every other free text are ours: no "$<digits>" in them, since
+    any figure we write goes stale and is not a rate-card price. Source quotes are exempt: they
+    are AWS's words, shown in quotation marks with their date, and factors are checked against
+    them (S42)."""
+    for path in sorted(OPTIONS_DIR.glob("*.yaml")):
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for where, text in _texts(raw):
+            if where.endswith(".quote"):
+                continue
+            assert not DOLLAR.search(text), (path.name, where, text)
+    with pytest.raises(CatalogueError, match="dollar figure"):
+        _load_modified(
+            "alb.yaml", lambda d: d["idle_cost"].__setitem__("note", "about $16 a month idle")
+        )

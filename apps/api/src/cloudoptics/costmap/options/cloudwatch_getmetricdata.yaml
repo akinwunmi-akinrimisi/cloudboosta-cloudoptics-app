@@ -13,7 +13,7 @@ cost:
     price_ref: {service: AmazonCloudWatch, filters: {usagetype__contains: "CW:GMD-Metrics"}}  # T17
 billing_rules:
   - {rule: per_metric_requested, source: cw_gmd}
-idle_cost: {kind: zero, note: "$0 when nothing is read"}
+idle_cost: {kind: zero, note: "Nothing is charged when nothing is read"}
 regions: {rule: price_list_presence}
 sources:
   - {key: cw_gmd, url: "https://aws.amazon.com/cloudwatch/pricing/", retrieved: 2026-12-20, quote: "GetMetricData requests allow you to retrieve statistics for your CloudWatch metrics efficiently."}
