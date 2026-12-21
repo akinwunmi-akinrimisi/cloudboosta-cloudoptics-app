@@ -51,8 +51,9 @@ SPOT_REGIONS = text("SELECT DISTINCT region FROM aws_spot_price ORDER BY region"
 
 
 def _deploy_on() -> bool:
-    # ``costmap_deploy`` is added by S5b PR 1 (settings); until it merges the jobs stay off.
-    return bool(getattr(get_settings(), "costmap_deploy", False))
+    # The global S5b flag (S5b PR 1). These jobs read public prices only, so the per-workspace
+    # list (``deploy_enabled``) does not apply to them.
+    return get_settings().costmap_deploy
 
 
 def _admins() -> list[str]:
