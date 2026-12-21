@@ -56,6 +56,17 @@ describe('How it runs', () => {
     expect(within(table).getByRole('rowheader', { name: 'Sunday' })).toBeTruthy()
   })
 
+  it('the visible drawing has day and hour axis labels (M5)', async () => {
+    await mount(profile())
+    const axes = within(await panel()).getByTestId('heat-axes')
+    for (const d of ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']) expect(within(axes).getByText(d)).toBeTruthy()
+    for (const h of ['00', '06', '12', '18']) expect(within(axes).getByText(h)).toBeTruthy()
+    expect(within(axes).getByText('Hour of the day')).toBeTruthy()
+    // The drawing itself keeps one description; the axes are not read twice.
+    expect(within(axes).getByRole('img').getAttribute('aria-label')).toMatch(/^Weekly shape/)
+    expect(axes.querySelector('[aria-hidden="true"]')).toBeTruthy()
+  })
+
   it('no colour-only meaning: every cell of the drawing is also text in the table', async () => {
     await mount(profile())
     const table = within(await panel()).getByRole('table')

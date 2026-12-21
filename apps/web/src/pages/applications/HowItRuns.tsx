@@ -6,7 +6,7 @@ import { Alert, Card } from '../../components/ui'
 import { CloudWatchOptIn } from './CloudWatchOptIn'
 import { FixLink } from './FixLink'
 import { failed, useProfile } from './useDeploy'
-import { DAYS, DEPLOY, deployProblem, HOW, busyWords, num, hourLabel, perMinute, historyShort, shortDay, tierLabel, weeklyDescription } from './words'
+import { AXIS_HOURS, DAYS, DAYS_SHORT, DEPLOY, deployProblem, HOW, busyWords, num, hourLabel, perMinute, historyShort, shortDay, tierLabel, weeklyDescription } from './words'
 
 // ADR-024 §10, screen 1: how an application runs today. A weekly-shape heat grid (with its table),
 // how busy it gets, the scaling settings we read, what we couldn't check, and the CloudWatch charge.
@@ -154,21 +154,42 @@ function WeeklyShape({ weekly }: { weekly: number[] }) {
     <div>
       <h4 className="font-medium">{HOW.weeklyShape}</h4>
       <p className="text-secondary">
-        {HOW.weeklyIntro} The busiest hour is {Math.round(max * 100)}% of the average.
+        {HOW.weeklyIntro} {HOW.busiestIs(Math.round(max * 100))}
       </p>
-      <div
-        role="img"
-        aria-label={weeklyDescription(weekly)}
-        className="mt-2 grid max-w-full gap-px border border-border-strong bg-border-strong"
-        style={{ gridTemplateColumns: 'repeat(24, minmax(0, 1fr))' }}
-      >
-        {weekly.map((v, i) => (
-          <div
-            key={i}
-            className="h-4"
-            style={{ background: `color-mix(in srgb, var(--accent) ${Math.round((v / max) * 100)}%, var(--surface-1))` }}
-          />
-        ))}
+      <div data-testid="heat-axes" className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 text-xs text-secondary">
+        <div aria-hidden="true" />
+        <div aria-hidden="true" className="grid" style={{ gridTemplateColumns: 'repeat(24, minmax(0, 1fr))' }}>
+          {Array.from({ length: 24 }, (_, h) => (
+            <span key={h} className="tabular-nums">
+              {(AXIS_HOURS as readonly number[]).includes(h) ? String(h).padStart(2, '0') : ''}
+            </span>
+          ))}
+        </div>
+        <div aria-hidden="true" className="grid" style={{ gridTemplateRows: 'repeat(7, 1rem)', gap: '1px' }}>
+          {DAYS_SHORT.map((d) => (
+            <span key={d} className="leading-4">
+              {d}
+            </span>
+          ))}
+        </div>
+        <div
+          role="img"
+          aria-label={weeklyDescription(weekly)}
+          className="grid max-w-full gap-px border border-border-strong bg-border-strong"
+          style={{ gridTemplateColumns: 'repeat(24, minmax(0, 1fr))' }}
+        >
+          {weekly.map((v, i) => (
+            <div
+              key={i}
+              className="h-4"
+              style={{ background: `color-mix(in srgb, var(--accent) ${Math.round((v / max) * 100)}%, var(--surface-1))` }}
+            />
+          ))}
+        </div>
+        <div aria-hidden="true" />
+        <p aria-hidden="true" className="text-center">
+          {HOW.axisHours}
+        </p>
       </div>
       <details className="mt-2">
         <summary className="cursor-pointer text-link underline">{HOW.tableToggle}</summary>

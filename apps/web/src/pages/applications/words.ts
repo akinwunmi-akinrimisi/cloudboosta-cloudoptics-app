@@ -245,6 +245,8 @@ export const HOW = {
   tableToggle: 'Show every hour as a table',
   tableCaption: 'Traffic by day and hour, as a share of its average',
   hourHeader: 'Hour',
+  axisHours: 'Hour of the day',
+  busiestIs: (pct: number) => `The busiest hour is ${pct}% of the average.`,
   rateTitle: 'How busy it gets',
   rateUnit: 'requests a minute',
   typical: 'Typical',
@@ -270,6 +272,10 @@ export const HOW = {
 
 export const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'] as const
 export const DAY_SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const
+
+/** Short day names for the drawing's axis. */
+export const DAYS_SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const
+export const AXIS_HOURS = [0, 6, 12, 18] as const
 
 export const hourLabel = (h: number) => `${String(h).padStart(2, '0')}:00`
 
