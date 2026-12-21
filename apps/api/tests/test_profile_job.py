@@ -306,7 +306,7 @@ async def test_first_build_then_daily_d_and_weekly_f(  # type: ignore[no-untyped
     rate_row(owner_sql)
     try:
         assert await run(w, DAY1) == "built"
-        assert periods(cw.calls) == {3600, 60}
+        assert periods(cw.calls) == {3600, 300, 60}
         assert all(c["ScanBy"] == "TimestampAscending" for c in cw.calls)
         assert cw.assumed and all(name.endswith("-map-profile") for _, name in cw.assumed)
         assert all("ResourceRole" in arn or "resource" in arn.lower() for arn, _ in cw.assumed)
@@ -335,7 +335,7 @@ async def test_first_build_then_daily_d_and_weekly_f(  # type: ignore[no-untyped
         fday = next_day(day, f_day, weekly=True)
         cw.calls.clear()
         assert await run(w, fday) == "refreshed"
-        assert periods(cw.calls) == {3600, 60}
+        assert periods(cw.calls) == {3600, 300, 60}
         latest = {p[0]: p[6]["read_dates"] for p in profiles(owner_sql, w)}
         assert all(d["F"] == fday.date().isoformat() for d in latest.values())
     finally:

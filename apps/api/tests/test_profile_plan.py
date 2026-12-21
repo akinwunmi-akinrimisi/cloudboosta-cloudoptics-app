@@ -95,9 +95,11 @@ def test_worked_example_counts() -> None:
     # The ADR's "34" was an estimate; the §2.2 table as written gives 38 tier-H queries
     # (ALB 15, ASG 5, RDS 7, SQS 3, Lambda 8). The call counts match the ADR.
     assert (len(h), len(f)) == (38, 5)
-    assert len(pack(qs)) == 5  # first build: 4 tier-H calls (11 a call) and 1 tier-F call
+    # First build: 4 tier-H calls (11 a call) and 2 tier-F calls, since the group's CPU is read
+    # at 300 s on basic monitoring (review M7; one Period per call). The ADR had one tier-F call.
+    assert len(pack(qs)) == 6
     assert len(pack(_plan(frozenset({"D"})))) == 1  # each day
-    assert len(pack(_plan(frozenset({"F"})))) == 1  # each week
+    assert len(pack(_plan(frozenset({"F"})))) == 2  # each week
     assert abs(monthly_metrics(34, 5) - 1080) <= 10.8
     assert monthly_metrics(38, 5) == 1205
     assert cap_for(1080) == 2000 and cap_for(800) == 1000 and cap_for(1205) == 2000
@@ -110,7 +112,8 @@ def test_tiers_inside_retention() -> None:
             assert q.period_s == 3600 and q.end == datetime(2026, 12, 21, 9, tzinfo=UTC)
         else:
             assert q.start >= NOW - timedelta(days=15)
-            assert q.end - q.start == timedelta(days=F_DAYS) and q.period_s == 60
+            assert q.end - q.start == timedelta(days=F_DAYS)
+            assert q.period_s == (300 if q.namespace == "AWS/EC2" else 60)
     assert {q.datapoints for q in _plan() if q.tier == "D"} == {48}
     assert {q.datapoints for q in _plan() if q.tier == "H"} == {8760}
 
@@ -295,7 +298,8 @@ def test_pack_never_exceeds_limits(
         assert 0 < len(call.queries) <= MAX_QUERIES
         assert call.datapoints <= MAX_DATAPOINTS
         span = (call.end - call.start).total_seconds()
-        assert len(call.queries) * math.ceil(span / PERIOD[call.tier]) <= MAX_DATAPOINTS
+        assert len(call.queries) * math.ceil(span / call.period_s) <= MAX_DATAPOINTS
+        assert call.period_s in (PERIOD[call.tier], 300)
         assert {(q.tier, q.account_id, q.region) for q in call.queries} == {
             (call.tier, call.account_id, call.region)
         }
@@ -327,3 +331,34 @@ def test_call_window_counts_every_query_over_it() -> None:
     calls = pack(qs)
     assert [len(c.queries) for c in calls] == [11, 1]
     assert calls[0].start == end - timedelta(days=365) and calls[1].start == end - timedelta(days=2)
+
+
+def test_asg_cpu_fine_tier_at_five_minutes_on_basic_monitoring() -> None:
+    """Review M7. EC2 basic monitoring ("By default, your instance is configured for basic
+    monitoring"; "All other default metrics are available in 5-minute periods", read 22 Dec
+    2026, https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/manage-detailed-monitoring.html):
+    a 60 s read of the group's CPU pays for five points and gets one. Tier F reads it at 300 s
+    unless detailed monitoring is known to be on."""
+    cpu = [q for q in _plan(frozenset({"F"})) if q.namespace == "AWS/EC2"]
+    assert [(q.metric, q.period_s, q.datapoints) for q in cpu] == [
+        ("CPUUtilization", 300, F_DAYS * 288)
+    ]
+    calls = pack(_plan(frozenset({"F"})))
+    assert sorted(c.period_s for c in calls) == [60, 300]  # one period per call
+    assert all({q.period_s for q in c.queries} == {c.period_s} for c in calls)
+    # Detailed monitoring known on (the launch configuration's InstanceMonitoring): 60 s.
+    ws, nodes = worked_example()
+    asg = next(n for n in nodes.values() if n.kind == "asg")
+    nodes[asg.node_id] = MapNodeRecord(
+        **{**asg.__dict__, "attrs": {"InstanceMonitoring": {"Enabled": True}}}
+    )
+    fine = queries_for(
+        ws,
+        nodes,
+        now=NOW,
+        tiers=frozenset({"F"}),
+        cwagent=NONE,
+        container_insights=NONE,
+        predictive=NONE,
+    )
+    assert {q.period_s for q in fine if q.namespace == "AWS/EC2"} == {60}

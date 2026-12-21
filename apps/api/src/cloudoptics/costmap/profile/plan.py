@@ -106,10 +106,12 @@ class MetricQuery:
     end: datetime
     account_id: str = ""
     region: str = ""
+    #: Seconds per point when not the tier's own (tier F of a basic-monitoring CPU: 300).
+    period: int = 0
 
     @property
     def period_s(self) -> int:
-        return PERIOD[self.tier]
+        return self.period or PERIOD[self.tier]
 
     @property
     def datapoints(self) -> int:
@@ -124,6 +126,11 @@ class Call:
     region: str = ""
 
     @property
+    def period_s(self) -> int:
+        """One ``Period`` for every query of a call (``pack`` groups by it)."""
+        return self.queries[0].period_s
+
+    @property
     def start(self) -> datetime:
         return min(q.start for q in self.queries)
 
@@ -136,7 +143,7 @@ class Call:
         """GetMetricData takes one ``StartTime``/``EndTime`` per call, so every query is counted
         over the call's whole window: a resource relaunched (a newer ``LaunchTime``) may still
         have points before its own start."""
-        return len(self.queries) * _points(self.start, self.end, PERIOD[self.tier])
+        return len(self.queries) * _points(self.start, self.end, self.period_s)
 
 
 def _points(start: datetime, end: datetime, period_s: int) -> int:
@@ -238,6 +245,7 @@ class _Builder:
         dims: Mapping[str, str],
         specs: Sequence[_Spec],
         region: str | None = None,
+        fine_period: int = 0,
     ) -> None:
         where = region or anchor.region or ""
         created = _created(anchor)
@@ -266,6 +274,7 @@ class _Builder:
                         end=end,
                         account_id=anchor.account_id,
                         region=where,
+                        period=fine_period if tier == "F" else 0,
                     )
 
 
@@ -359,6 +368,23 @@ def _sqs(b: _Builder, queue: MapNodeRecord) -> None:
     )
 
 
+def detailed_monitoring(node: MapNodeRecord) -> bool:
+    """Detailed monitoring known to be on: the launch configuration's ``InstanceMonitoring``
+    (``Enabled``) or an instance's ``Monitoring`` (``State`` "enabled": "Indicates whether
+    detailed monitoring is enabled. Otherwise, basic monitoring is enabled", EC2 API reference
+    ``Monitoring``, read 22 Dec 2026). Unknown is basic, the EC2 default."""
+    launch = node.attrs.get("InstanceMonitoring")
+    instance = node.attrs.get("Monitoring")
+    return (isinstance(launch, dict) and launch.get("Enabled") is True) or (
+        isinstance(instance, dict) and instance.get("State") == "enabled"
+    )
+
+
+#: Basic monitoring: "All other default metrics are available in 5-minute periods" (EC2 User
+#: Guide, "Manage detailed monitoring", read 22 Dec 2026). A 60 s read would pay for five.
+BASIC_PERIOD = 300
+
+
 def _ec2(
     b: _Builder, anchor: MapNodeRecord, dims: Mapping[str, str], fine_cpu: bool, agent: bool
 ) -> None:
@@ -368,7 +394,8 @@ def _ec2(
     ]
     if agent:
         specs.append((AGENT, "mem_used_percent", AVG_MAX, ()))
-    b.add(anchor, dims, specs)
+    # Review M7: tier F reads CPU at the period the group publishes it.
+    b.add(anchor, dims, specs, fine_period=0 if detailed_monitoring(anchor) else BASIC_PERIOD)
 
 
 def _db(b: _Builder, w: Workload) -> None:
@@ -480,18 +507,17 @@ def queries_for(
 
 
 def pack(qs: Sequence[MetricQuery]) -> list[Call]:
-    """First-fit by (account, Region, tier), queries sorted by ``metric_key``: every call holds at
-    most ``MAX_QUERIES`` queries and ``MAX_DATAPOINTS`` datapoints (S41)."""
-    groups: dict[tuple[str, str, str], list[MetricQuery]] = defaultdict(list)
+    """First-fit by (account, Region, tier, period), queries sorted by ``metric_key``: every call
+    holds at most ``MAX_QUERIES`` queries and ``MAX_DATAPOINTS`` datapoints (S41)."""
+    groups: dict[tuple[str, str, str, int], list[MetricQuery]] = defaultdict(list)
     for q in qs:
         if q.datapoints > MAX_DATAPOINTS:
             raise ValueError(f"one query is over {MAX_DATAPOINTS} datapoints: {q.metric_key}")
-        groups[(q.account_id, q.region, q.tier)].append(q)
+        groups[(q.account_id, q.region, q.tier, q.period_s)].append(q)
     calls: list[Call] = []
-    for (account, region, tier), items in sorted(groups.items()):
+    for (account, region, tier, period), items in sorted(groups.items()):
         bins: list[list[MetricQuery]] = []
         spans: list[tuple[datetime, datetime]] = []
-        period = PERIOD[tier]
         for q in sorted(items, key=lambda q: (q.metric_key, q.start)):
             for i, held in enumerate(bins):
                 lo, hi = min(spans[i][0], q.start), max(spans[i][1], q.end)

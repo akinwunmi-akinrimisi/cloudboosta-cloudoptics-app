@@ -51,7 +51,7 @@ from starlette.concurrency import run_in_threadpool
 
 from cloudoptics.connectors.aws import AssumedSession
 from cloudoptics.costmap import price_source
-from cloudoptics.costmap.profile.plan import PERIOD, Call
+from cloudoptics.costmap.profile.plan import BASIC_PERIOD, PERIOD, Call
 from cloudoptics.costmap.profile.series import Series, SeriesKey
 from cloudoptics.metrics.puller import BUDGET_API
 from cloudoptics.platform.db import scope
@@ -60,7 +60,11 @@ from cloudoptics.platform.settings import get_settings
 CALLS_PER_S = 3.0
 BURST = 3
 # What is kept per series: tier H (hourly) 400 days, tier F (minute) 15 days (ADR-024 §9).
-KEEP: dict[int, timedelta] = {PERIOD["H"]: timedelta(days=400), PERIOD["F"]: timedelta(days=15)}
+KEEP: dict[int, timedelta] = {
+    PERIOD["H"]: timedelta(days=400),
+    PERIOD["F"]: timedelta(days=15),
+    BASIC_PERIOD: timedelta(days=15),  # tier F of a basic-monitoring CPU (review M7)
+}
 # The dimension each ListMetrics namespace answers with, and the metric that proves it is on.
 LISTED: dict[str, tuple[str, tuple[str, ...]]] = {
     "CWAgent": ("mem_used_percent", ("InstanceId", "AutoScalingGroupName")),
@@ -217,7 +221,7 @@ def read_call(client: Any, call: Call) -> dict[SeriesKey, Series]:
     """One GetMetricData call (blocking; run it in a thread). Every query's points on the call's
     grid, ``None`` where CloudWatch has none: a missing point is not a zero."""
     start, end = call.start, call.end
-    period = PERIOD[call.tier]
+    period = call.period_s
     size = math.ceil((end - start).total_seconds() / period)
     page = client.get_metric_data(
         MetricDataQueries=metric_data_queries(call),

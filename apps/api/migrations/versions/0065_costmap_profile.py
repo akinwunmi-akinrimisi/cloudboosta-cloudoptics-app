@@ -6,12 +6,13 @@
   Deleted with its snapshot and with its application. Adds to ADR §9: ``primary_node``,
   ``region`` and ``month_list_usd``, so a stored workload can be read back whole.
 - ``map_metric_series``: one row per series (``metric_key``) and period of a connection: hourly
-  (tier H, kept 400 days) and minute (tier F, kept 15 days), trimmed in the writing statement.
+  (tier H, kept 400 days), minute (tier F, kept 15 days) and five-minute (tier F of a CPU on EC2
+  basic monitoring, kept 15 days), trimmed in the writing statement.
   ``values`` is ``double precision[]`` with NULL for a missing point, not ADR §9's ``real[]``:
   hourly request counts above 2^24 would lose digits in single precision.
-- ``map_profile``: one row per computed profile; the job keeps the last 3 per workload plus any a
-  report pins (``pinned``, set by the report job from PR 5). Not tied to a snapshot by a foreign
-  key: a profile outlives the snapshot it was computed from.
+- ``map_profile``: one row per computed profile; the job keeps the last 3 unpinned per workload,
+  plus any a report pins (``pinned``, set by the report job from PR 5). Not tied to a snapshot by
+  a foreign key: a profile outlives the snapshot it was computed from.
 - ``map_cw_budget``: the connection's monthly CloudWatch read limit (Q17, FQ6); ``used_metrics``
   is raised in the same statement as ``aws_api_usage`` (``costmap/cw_reader.py``
   ``RESERVE_CW_SQL``). ``spent_usd`` adds each run's charge priced at run time per Region;
@@ -68,12 +69,13 @@ CREATE TABLE map_metric_series (
   tenant_id     uuid NOT NULL REFERENCES tenant(id) ON DELETE CASCADE,
   connection_id uuid NOT NULL,
   metric_key    text NOT NULL CHECK (char_length(metric_key) <= 1024),
-  period_s      integer NOT NULL CHECK (period_s IN (60, 3600)),
+  period_s      integer NOT NULL CHECK (period_s IN (60, 300, 3600)),
   start_at      timestamptz NOT NULL,
   values        double precision[] NOT NULL,
   fetched_at    timestamptz NOT NULL,
   PRIMARY KEY (tenant_id, connection_id, metric_key, period_s),
-  CHECK (cardinality(values) <= CASE WHEN period_s = 60 THEN 21600 ELSE 9600 END),
+  CHECK (cardinality(values) <= CASE period_s WHEN 60 THEN 21600 WHEN 300 THEN 4320
+    ELSE 9600 END),
   FOREIGN KEY (tenant_id, connection_id) REFERENCES cloud_connection (tenant_id, id)
     ON DELETE CASCADE
 );
