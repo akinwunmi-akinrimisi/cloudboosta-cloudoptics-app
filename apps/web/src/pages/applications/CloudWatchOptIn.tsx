@@ -6,7 +6,7 @@ import { useApi } from '../../app/context'
 import { Dialog } from '../../components/overlay'
 import { Alert, Button, cx } from '../../components/ui'
 import { cloudWatchKey, failed, useCloudWatch } from './useDeploy'
-import { OPT_IN, deployProblem, shortDay } from './words'
+import { OPT_IN, deployProblem, num, shortDay } from './words'
 
 // ADR-024 §2.3 and Q14: the CloudWatch opt-in. Cloudoptics reads nothing until an admin accepts the
 // exact charge the connection's own query plan comes to, at the price read from AWS on the date
@@ -104,7 +104,7 @@ function OptInBody({
   const maxCap = info.monthlyMetrics * ten
   const capOk = Number.isInteger(capNumber) && capNumber > info.capMetrics && capNumber <= maxCap
   const capTouched = cap !== String(info.capMetrics)
-  const capError = isAdmin && capTouched && !capOk ? OPT_IN.capInvalid(info.capMetrics.toLocaleString('en'), maxCap.toLocaleString('en')) : null
+  const capError = isAdmin && capTouched && !capOk ? OPT_IN.capInvalid(num(info.capMetrics), num(maxCap)) : null
   const noteId = `${capId}-note`
   const errorId = `${capId}-error`
   const raiseWhy = [noteId, capError ? errorId : null].filter(Boolean).join(' ')

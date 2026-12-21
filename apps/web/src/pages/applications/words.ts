@@ -6,7 +6,10 @@ import type { Confidence, DisplayRange, MoveStatus, PaybackRange, PillarEffect }
 import { isCost, minorText } from '../../api/deploy'
 import { ApiError } from '../../api/types'
 
-export const plural = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`
+/** Counts use the same locale as the money formatter (lib/currency.ts), so 1,234 reads like $1,234. */
+export const num = (n: number) => n.toLocaleString('en')
+
+export const plural = (n: number, one: string, many: string) => `${num(n)} ${n === 1 ? one : many}`
 
 export function groupProblem(error: unknown): string {
   if (error instanceof ApiError) {
@@ -294,10 +297,10 @@ export function shortDay(iso: string): string {
   return new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
 }
 
-export const historyShort = (days: number) => `${days.toLocaleString()} ${days === 1 ? 'day' : 'days'} of history`
+export const historyShort = (days: number) => `${num(days)} ${days === 1 ? 'day' : 'days'} of history`
 
 export const perMinute = (n: number) =>
-  n >= 100 ? Math.round(n).toLocaleString() : n >= 1 ? n.toFixed(1).replace(/\.0$/, '') : n.toFixed(2)
+  n >= 100 ? num(Math.round(n)) : n >= 1 ? n.toFixed(1).replace(/\.0$/, '') : n.toFixed(2)
 
 export function weeklyDescription(weekly: number[]): string {
   let hi = 0
@@ -336,7 +339,7 @@ export const OPT_IN = {
   capInvalid: (above: string, most: string) => `Enter a whole number above ${above} and at most ${most}.`,
   needCheckbox: 'Tick the box to turn this on',
   accepted: (when: string) => `On since ${when}.`,
-  reads: (n: number) => `${n.toLocaleString()} reads`,
+  reads: (n: number) => `${num(n)} reads`,
   dollars: 'US dollars',
   failed: 'Cloudoptics could not save this. Try again.',
   saved: 'Saved.',

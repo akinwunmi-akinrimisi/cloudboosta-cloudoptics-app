@@ -6,7 +6,7 @@ import { Alert, Card } from '../../components/ui'
 import { CloudWatchOptIn } from './CloudWatchOptIn'
 import { FixLink } from './FixLink'
 import { failed, useProfile } from './useDeploy'
-import { DAYS, DEPLOY, deployProblem, HOW, busyWords, hourLabel, perMinute, historyShort, shortDay, tierLabel, weeklyDescription } from './words'
+import { DAYS, DEPLOY, deployProblem, HOW, busyWords, num, hourLabel, perMinute, historyShort, shortDay, tierLabel, weeklyDescription } from './words'
 
 // ADR-024 §10, screen 1: how an application runs today. A weekly-shape heat grid (with its table),
 // how busy it gets, the scaling settings we read, what we couldn't check, and the CloudWatch charge.
@@ -52,7 +52,7 @@ export function HowItRuns({
             <p className="text-secondary">{HOW.chargeNone}</p>
           ) : (
             <p>
-              {HOW.thisMonth(exactUsd(cloudwatch.monthUsd), cloudwatch.metricsThisMonth.toLocaleString(), cloudwatch.capMetrics.toLocaleString())}
+              {HOW.thisMonth(exactUsd(cloudwatch.monthUsd), num(cloudwatch.metricsThisMonth), num(cloudwatch.capMetrics))}
             </p>
           )}
           <CloudWatchOptIn tenantId={tenantId} connectionId={connectionId} isAdmin={isAdmin} />

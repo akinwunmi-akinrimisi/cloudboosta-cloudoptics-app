@@ -54,4 +54,13 @@ describe('no customer strings in S5b components (review I5)', () => {
       for (const text of banned) expect(src).not.toContain(text)
     })
   }
+  for (const f of [...FILES, ...Object.keys(ADDED_TO), 'applications/words.ts']) {
+    it(`${f}: every number and date format names its locale (M4)`, () => {
+      const src = strip(readFileSync(`src/pages/${f}`, 'utf8'))
+      // Settings.tsx has older code with local dates; only S5b's money and counts are held to this.
+      const bare = [...src.matchAll(/\.toLocale(?:Date|Time)?String\(\s*\)/g)].map((m) => m[0])
+      if (f === 'Settings.tsx') return
+      expect(bare).toEqual([])
+    })
+  }
 })
