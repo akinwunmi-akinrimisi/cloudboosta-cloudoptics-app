@@ -403,7 +403,7 @@ def _load_modified(file: str, change: Any) -> None:
 
 def _veto_with_when(name: str, when: str) -> Any:
     def change(d: Any) -> None:
-        [v for v in d["vetoes"] if v["id"] == name][0]["when"] = when
+        next(v for v in d["vetoes"] if v["id"] == name)["when"] = when
 
     return change
 
@@ -418,7 +418,7 @@ def test_veto_result_must_be_bool_or_unknown() -> None:
     with pytest.raises(CatalogueError, match="true, false or unknown"):
         _load_modified(
             "lambda_event.yaml",
-            lambda d: [x for x in d["limits"] if x["veto"] == "V-GPU"][0].__setitem__(
+            lambda d: next(x for x in d["limits"] if x["veto"] == "V-GPU").__setitem__(
                 "when", "node.gpu_family"
             ),
         )
@@ -451,14 +451,14 @@ def test_option_veto_rule_matches_the_shared_list() -> None:
     with pytest.raises(CatalogueError, match=r"differs from vetoes\.yaml"):
         _load_modified(
             "apigw_rest.yaml",
-            lambda d: [x for x in d["limits"] if x["veto"] == "V-APIGW-TIMEOUT"][0].__setitem__(
+            lambda d: next(x for x in d["limits"] if x["veto"] == "V-APIGW-TIMEOUT").__setitem__(
                 "when", "profile.latency_max_s > 30"
             ),
         )
     with pytest.raises(CatalogueError, match="not in applies_to"):
         _load_modified(
             "vetoes.yaml",
-            lambda d: [v for v in d["vetoes"] if v["id"] == "V-APIGW-TIMEOUT"][0][
+            lambda d: next(v for v in d["vetoes"] if v["id"] == "V-APIGW-TIMEOUT")[
                 "when_by_option"
             ].__setitem__("alb", "profile.latency_max_s > 1"),
         )
