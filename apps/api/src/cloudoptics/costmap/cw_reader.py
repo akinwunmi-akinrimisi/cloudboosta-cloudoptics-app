@@ -41,7 +41,6 @@ import math
 import uuid
 import weakref
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 
@@ -52,6 +51,7 @@ from starlette.concurrency import run_in_threadpool
 from cloudoptics.connectors.aws import AssumedSession
 from cloudoptics.costmap import price_source
 from cloudoptics.costmap.profile.plan import PERIOD, Call
+from cloudoptics.costmap.profile.series import Series, SeriesKey
 from cloudoptics.metrics.puller import BUDGET_API
 from cloudoptics.platform.db import scope
 from cloudoptics.platform.settings import get_settings
@@ -118,15 +118,7 @@ class PlanError(Exception):
     """A response the plan should have made impossible (a page, partial or missing data)."""
 
 
-#: (metric_key, period_s): tier H and tier F of one metric share a ``metric_key``.
-SeriesKey = tuple[str, int]
-
-
-@dataclass(frozen=True)
-class Series:
-    start: datetime
-    period_s: int
-    values: tuple[float | None, ...]
+__all__ = ["BudgetExhausted", "PlanError", "Series", "SeriesKey", "TokenBucket"]
 
 
 class TokenBucket(price_source.TokenBucket):
