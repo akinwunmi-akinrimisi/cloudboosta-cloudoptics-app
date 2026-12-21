@@ -14,4 +14,8 @@ Sources (read 20 Dec 2026):
 - https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_GetProducts.html
 - https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/using-price-list-query-api.html
 
+`data_transfer_free_tier.json` has a free first tier (`pricePerUnit.USD` "0.0000000000" from
+`beginRange` 0) followed by paid tiers: the shape that must never be priced at zero (review #168
+I1).
+
 Values are made up (`FAKESKU*`, round prices). They are not AWS prices and never enter code.

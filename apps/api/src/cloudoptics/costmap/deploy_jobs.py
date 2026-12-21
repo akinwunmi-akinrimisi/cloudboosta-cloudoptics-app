@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import Any
 
 import procrastinate
@@ -27,7 +28,7 @@ from sqlalchemy import text
 
 from cloudoptics.costmap import price_source
 from cloudoptics.costmap.options.catalogue import load_catalogue, stale_entries
-from cloudoptics.costmap.options.rates import SPOT_SERVICE, CouldntPrice, RateCard
+from cloudoptics.costmap.options.rates import SPOT_SERVICE, CouldntPrice, Rate, RateCard
 from cloudoptics.costmap.options.schema import PLACEHOLDERS, Option, PriceRef
 from cloudoptics.notifications.email import Email, get_mailer
 from cloudoptics.platform.db import get_sessionmaker
@@ -92,7 +93,10 @@ def _check_option(
         uses_variant = "$variant" in ref.filters.values()
         variants: list[str | None] = list(option.variants) if uses_variant else []
         for variant in variants or [None]:
-            got = card.resolve(ref, region, variant)
+            got: Rate | Decimal | CouldntPrice = card.resolve(ref, region, variant)
+            if isinstance(got, CouldntPrice) and got.reason == "tiered":
+                # Priceable only through its tiers: check one unit at the start of the month.
+                got = card.tiered(ref, region, Decimal(1), Decimal(0), variant)
             if isinstance(got, CouldntPrice):
                 problems.append(f"{ref.service} {variant or ''}: {got.reason} ({got.detail})")
     return problems

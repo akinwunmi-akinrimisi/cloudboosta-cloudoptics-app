@@ -315,9 +315,7 @@ def evaluate_veto(
     ``option_id``, that option's own rule (``Veto.rule_for``) is evaluated."""
     result = compile_expr(v.rule_for(option_id), frozenset(fact_specs())).eval(facts)
     if result is not UNKNOWN and not isinstance(result, bool):
-        raise CatalogueError(
-            f"{v.id}: when gave {result!r}; it must be true, false or unknown"
-        )
+        raise CatalogueError(f"{v.id}: when gave {result!r}; it must be true, false or unknown")
     if result is UNKNOWN:
         return "unknown_block" if v.on_unknown == "block" else "caveat"
     return "blocked" if result else "clear"

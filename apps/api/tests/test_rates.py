@@ -159,9 +159,33 @@ def test_tiers_applied_at_monthly_position() -> None:
     assert card.tiered(LAMBDA_REF, "us-east-1", Decimal(0), Decimal(0), "arm64") == 0
     x86 = card.tiered(LAMBDA_REF, "us-east-1", Decimal(1), Decimal(0), "x86_64")
     assert isinstance(x86, CouldntPrice) and x86.reason == "no_sku"
-    # resolve() on a tiered SKU gives the first tier (the price at position zero).
+    # resolve() never picks one tier: a SKU with several price dimensions goes through tiered().
     first = card.resolve(LAMBDA_REF, "us-east-1", "arm64")
-    assert isinstance(first, Rate) and first.usd == t1
+    assert isinstance(first, CouldntPrice) and first.reason == "tiered"
+
+
+DT_REF = PriceRef(
+    service="AWSDataTransfer",
+    filters={"transferType": "AWS Outbound", "fromRegionCode": "us-east-1"},
+)
+
+
+def test_free_first_tier_is_never_the_price() -> None:
+    """Review #168 I1: a SKU whose first tier is a free allowance ("0.0000000000" from
+    beginRange 0) must not resolve to $0; resolve() refuses and tiered() prices by position."""
+    rows = rows_from_price_list(
+        "AWSDataTransfer", "us-east-1", price_list("data_transfer_free_tier.json"), FETCHED
+    )
+    assert any(r.usd == 0 for r in rows)
+    card = RateCard(rows, [], TODAY)
+    got = card.resolve(DT_REF, "us-east-1", None)
+    assert isinstance(got, CouldntPrice) and got.reason == "tiered"
+    # Past the free allowance the paid tier applies; inside it nothing is charged.
+    assert card.tiered(DT_REF, "us-east-1", Decimal(50), Decimal(0)) == 0
+    assert card.tiered(DT_REF, "us-east-1", Decimal(100), Decimal(50)) == Decimal(50) * Decimal(
+        "0.1"
+    )
+    assert card.tiered(DT_REF, "us-east-1", Decimal(10), Decimal(20000)) == Decimal("0.5")
 
 
 def _spot(az: str, at: datetime, usd: str, itype: str = "m7g.large") -> SpotPoint:

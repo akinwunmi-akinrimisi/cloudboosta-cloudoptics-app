@@ -12,6 +12,10 @@ read 20 Dec 2026) into one row per on-demand price dimension:
 ``version`` and ``publicationDate`` come from the product document, ``effectiveDate`` from the
 term.
 
+**Tiers.** A SKU with several on-demand price dimensions (``beginRange``/``endRange``) is
+tiered; ``resolve`` refuses it with ``CouldntPrice("tiered")`` and ``tiered`` prices a quantity
+at the account's monthly position, so a free first tier never becomes the rate (review #168 I1).
+
 **Resolution.** A ref matches a row when every filter matches the row's product attributes:
 ``attr: value`` is an equality and ``attr__contains: value`` a substring, both case-insensitive
 (the Filter docs: "TERM_MATCH is equivalent to EQUALS", matching "not case sensitive",
@@ -51,7 +55,7 @@ SPOT_WINDOW_DAYS = 30
 #: Hours in a month for per_month_to_per_hour (AWS's 730-hour month on its pricing pages).
 HOURS_PER_MONTH = Decimal(730)
 
-Reason = Literal["no_sku", "many_skus", "stale", "region_missing", "refresh_failed"]
+Reason = Literal["no_sku", "many_skus", "tiered", "stale", "region_missing", "refresh_failed"]
 
 
 @dataclass(frozen=True)
@@ -272,13 +276,19 @@ class RateCard:
         variant: str | None,
         context: Mapping[str, str] | None = None,
     ) -> Rate | CouldntPrice:
-        """The unit rate of the one SKU the ref names. For a tiered SKU, the first tier (the
-        rate at position zero); use ``tiered`` to price a quantity across tiers."""
+        """The unit rate of the one SKU the ref names. A SKU with more than one price dimension
+        is tiered: ``CouldntPrice("tiered")``, and the caller prices it with ``tiered`` at the
+        account's monthly position. One tier is never the rate, least of all a free first tier
+        (``"0.0000000000"`` from ``beginRange`` 0), which would price usage at zero."""
         if ref.service == SPOT_SERVICE:
             return self._spot_rate(ref, region, variant, context)
         hits = self._one_sku(ref, region, variant, context)
         if isinstance(hits, CouldntPrice):
             return hits
+        if len(hits) > 1:
+            return CouldntPrice(
+                "tiered", f"{ref.service} {hits[0].sku} has {len(hits)} tiers; use tiered()"
+            )
         first = hits[0]
         return Rate(
             sku=first.sku,

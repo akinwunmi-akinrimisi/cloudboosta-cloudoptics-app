@@ -441,3 +441,18 @@ def test_only_worker_modules_write_price_tables() -> None:
             ):
                 writers.add(path.relative_to(SRC).as_posix())
     assert writers == {"costmap/price_source.py", "costmap/deploy_jobs.py"}
+
+
+def test_verify_checks_a_tiered_sku_through_its_tiers() -> None:
+    """Review #168 I1: resolve() refuses a tiered SKU, so verify_prices must check it with
+    tiered() rather than report it couldn't be priced (or, before the fix, pass it at tier 1)."""
+    from cloudoptics.costmap.options.catalogue import load_catalogue
+    from cloudoptics.costmap.options.rates import RateCard, rows_from_price_list
+
+    option = load_catalogue().options["lambda_event"]
+    rows = rows_from_price_list(
+        "AWSLambda", "us-east-1", products("lambda_duration_tiered.json"), NOW
+    )
+    card = RateCard(rows, [], NOW.date())
+    problems = deploy_jobs._check_option(option, "us-east-1", card, set(), set())
+    assert not [p for p in problems if "tiered" in p], problems
