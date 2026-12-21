@@ -676,3 +676,33 @@ async def test_retention_keeps_three_unpinned_besides_a_recent_pin(  # type: ign
             assert [r[1] for r in kept if r[5]] == [DAY1 + timedelta(days=3)]
     finally:
         clear(owner_sql, w)
+
+
+async def test_tier_d_reads_back_to_the_last_read(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """Review M1: after days without a read (paused, failed), tier D starts from the end of
+    what is stored, not 48 hours back, so no hole is left; at most 455 days (the retention of
+    hourly points)."""
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    accept(owner_sql, w)
+    try:
+        assert await run(w, DAY1) == "built"
+        f_day = plan.slot_minute(uuid.UUID(w.connection)) % 7
+        day = next_day(DAY1 + timedelta(days=4), f_day, weekly=False)
+        cw.calls.clear()
+        assert await run(w, day) == "refreshed"
+        assert periods(cw.calls) == {3600}
+        assert windows(cw.calls) == {day - DAY1}
+        # A store that ends long ago: D goes back 455 days, no further.
+        owner_sql(
+            "UPDATE map_metric_series SET start_at = start_at - interval '600 days' "
+            "WHERE connection_id = %s AND period_s = 3600",
+            w.connection,
+        )
+        later = next_day(day, f_day, weekly=False)
+        cw.calls.clear()
+        assert await run(w, later) == "refreshed"
+        assert windows(cw.calls) == {timedelta(days=455)}
+    finally:
+        clear(owner_sql, w)

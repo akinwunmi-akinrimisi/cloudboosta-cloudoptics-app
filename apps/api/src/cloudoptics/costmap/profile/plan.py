@@ -8,8 +8,9 @@ window), so no ``GetMetricData`` call ever needs ``NextToken`` (S41; a property 
 every generated plan).
 
 **Tiers.** H: 3,600 s over ``min(365 d, resource age)`` ending on the last whole hour; F: 60 s
-over 14 days; D: every tier-H query again over the last 48 hours, written into the tier-H series
-(the same ``metric_key``). Retention (GetMetricData API reference, read 21 Dec 2026,
+over 14 days; D: every tier-H query again over the last 48 hours, or from the end of the stored
+series when that is earlier (at most 455 days), written into the tier-H series (the same
+``metric_key``). Retention (GetMetricData API reference, read 21 Dec 2026,
 https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_GetMetricData.html):
 "Data points with a period of 60 seconds (1-minute) are available for 15 days" and "Data points
 with a period of 3600 seconds (1 hour) are available for 455 days (15 months)". No collector
@@ -78,6 +79,8 @@ MAX_QUERIES = 500
 H_DAYS = 365
 F_DAYS = 14
 D_HOURS = 48
+#: Hourly points are kept 455 days (the API reference above): tier D never asks further back.
+D_MAX_DAYS = 455
 #: FQ6: the monthly read limit is the planned monthly count times this, rounded up to 1,000.
 CAP_MARGIN_NUM, CAP_MARGIN_DEN = 5, 4
 CAP_STEP = 1000
@@ -205,17 +208,24 @@ class _Builder:
         nodes: Mapping[str, MapNodeRecord],
         now: datetime,
         tiers: frozenset[str],
+        d_since: datetime | None = None,
     ) -> None:
         self.nodes = nodes
         self.end = _hour(now)
         self.tiers = tiers
+        self.d_since = d_since
         self.out: dict[tuple[str, str], MetricQuery] = {}
 
     def window(self, tier: Tier, created: datetime | None) -> tuple[datetime, datetime]:
         if tier == "F":
             return self.end - timedelta(days=F_DAYS), self.end
         if tier == "D":
-            return self.end - timedelta(hours=D_HOURS), self.end
+            start = self.end - timedelta(hours=D_HOURS)
+            if self.d_since is not None and self.d_since < start:
+                # Review M1: back to the end of what is stored, so a paused or failed stretch
+                # leaves no hole; never past the retention of hourly points.
+                start = max(_hour(self.d_since), self.end - timedelta(days=D_MAX_DAYS))
+            return start, self.end
         start = self.end - timedelta(days=H_DAYS)
         if created is not None and created > start:
             # Whole hours only, never after the window's end.
@@ -406,13 +416,16 @@ def queries_for(
     cwagent: frozenset[str],
     container_insights: frozenset[str],
     predictive: frozenset[str],
+    d_since: datetime | None = None,
 ) -> list[MetricQuery]:
     """Every query the workloads need for ``tiers``, sorted and without duplicates.
 
     ``cwagent``: instance ids and Auto Scaling group names ``ListMetrics`` found ``CWAgent``
     memory for; ``container_insights``: ``"<cluster>/<service>"`` with Container Insights;
-    ``predictive``: ``"<group name>|<policy name>"`` of predictive scaling policies."""
-    b = _Builder(nodes, now, tiers)
+    ``predictive``: ``"<group name>|<policy name>"`` of predictive scaling policies;
+    ``d_since``: where the stored hourly series end, so tier D reads from there when that is
+    more than 48 hours back (at most ``D_MAX_DAYS``)."""
+    b = _Builder(nodes, now, tiers, d_since)
     for w in sorted(ws):
         primary = nodes.get(w.primary_node)
         _front_door(b, w)

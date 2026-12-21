@@ -115,9 +115,11 @@ PAUSE = text(
     "UPDATE map_cw_budget SET paused_at = coalesce(paused_at, now()) "
     "WHERE connection_id = :c AND month = :m"
 )
-# Which of a workload's hourly series are stored: one missing means its year was never read.
+# Where a workload's hourly series end: one missing means its year was never read (I1); the
+# earliest end is where tier D starts reading again (M1).
 STORED_HOURLY = text(
-    "SELECT metric_key FROM map_metric_series "
+    "SELECT metric_key, start_at + make_interval(secs => period_s * cardinality(values)) "
+    "AS end_at FROM map_metric_series "
     "WHERE connection_id = :c AND period_s = 3600 AND metric_key = ANY(:keys)"
 )
 STORED_SERIES = text(
@@ -238,6 +240,7 @@ def plan_queries(
     tiers: frozenset[str],
     cwagent: frozenset[str] = EVERYWHERE,
     container_insights: frozenset[str] = EVERYWHERE,
+    d_since: datetime | None = None,
 ) -> list[plan.MetricQuery]:
     """``EVERYWHERE`` counts the optional metrics for every instance, group and service (the
     estimate's upper bound)."""
@@ -264,6 +267,7 @@ def plan_queries(
         cwagent=cwagent,
         container_insights=container_insights,
         predictive=frozenset(),
+        d_since=d_since,
     )
 
 
@@ -373,17 +377,28 @@ async def _workload_tiers(
     profiled: Sequence[Workload],
     nodes: Mapping[str, MapNodeRecord],
     at: datetime,
-) -> dict[str, frozenset[str]]:
+) -> tuple[dict[str, frozenset[str]], dict[str, datetime]]:
     """Review I1: the tiers per workload. One with an hourly series never stored (a new
     application, or a first build cut short) gets the first build (H and F); the others the
-    daily refresh. Both go through the same budget and packer."""
+    daily refresh. Both go through the same budget and packer. Review M1: with them, where each
+    refreshed workload's stored hourly series end (the earliest), for tier D to start from."""
     keys = {w.workload_id: _hourly_keys(w, nodes, at) for w in profiled}
     wanted = sorted(set().union(*keys.values())) if keys else []
-    stored = {
-        r.metric_key for r in await db.execute(STORED_HOURLY, {"c": connection_id, "keys": wanted})
+    ends = {
+        r.metric_key: r.end_at
+        for r in await db.execute(STORED_HOURLY, {"c": connection_id, "keys": wanted})
     }
     refresh = _refresh_tiers(at.date(), connection_id)
-    return {wid: refresh if k <= stored else FIRST_BUILD for wid, k in keys.items()}
+    tiers: dict[str, frozenset[str]] = {}
+    since: dict[str, datetime] = {}
+    for wid, k in keys.items():
+        if k <= ends.keys():
+            tiers[wid] = refresh
+            if k:
+                since[wid] = min(ends[key] for key in k)
+        else:
+            tiers[wid] = FIRST_BUILD
+    return tiers, since
 
 
 async def _rates(
@@ -496,7 +511,7 @@ async def profile_connection(
             if last.at is not None and last.at.astimezone(UTC).date() == today:
                 return "done_today"
             profiled, over = apply_ceiling(workloads)
-            tiers = await _workload_tiers(db, connection_id, profiled, nodes, at)
+            tiers, since = await _workload_tiers(db, connection_id, profiled, nodes, at)
             budget = (await db.execute(BUDGET, {"c": connection_id, "m": month})).first()
             if budget is None:
                 cap = (await db.execute(LATEST_CAP, {"c": connection_id})).scalar_one_or_none()
@@ -523,7 +538,7 @@ async def profile_connection(
         else:
             status = await _read(
                 db,
-                Reading(tenant_id, connection_id, external_id, stack, at, tiers, rates),
+                Reading(tenant_id, connection_id, external_id, stack, at, tiers, rates, since),
                 profiled,
                 nodes,
                 access,
@@ -537,7 +552,7 @@ async def profile_connection(
             await scope(db, tenant_id=tenant_id)
             await _write(
                 db,
-                Reading(tenant_id, connection_id, external_id, stack, at, tiers, rates),
+                Reading(tenant_id, connection_id, external_id, stack, at, tiers, rates, since),
                 snapshot,
                 profiled,
                 over,
@@ -566,6 +581,8 @@ class Reading:
     tiers: Mapping[str, frozenset[str]]
     #: USD per metric by Region, counted with each reservation (review I2).
     rates: Mapping[str, Decimal] = field(default_factory=dict)
+    #: Workload id -> where its stored hourly series end; tier D starts there (review M1).
+    since: Mapping[str, datetime] = field(default_factory=dict)
 
 
 async def _read(
@@ -655,6 +672,7 @@ def _account_plan(
             tiers=run.tiers.get(w.workload_id, frozenset()),
             cwagent=agent,
             container_insights=insights,
+            d_since=run.since.get(w.workload_id),
         ):
             key = (q.metric_key, q.tier)
             held = queries.get(key)
