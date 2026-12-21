@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import random
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -17,6 +18,7 @@ from cloudoptics.costmap.profile.plan import (
     F_DAYS,
     MAX_DATAPOINTS,
     MAX_QUERIES,
+    PERIOD,
     MetricQuery,
     cap_for,
     monthly_metrics,
@@ -292,8 +294,36 @@ def test_pack_never_exceeds_limits(
     for call in calls:
         assert 0 < len(call.queries) <= MAX_QUERIES
         assert call.datapoints <= MAX_DATAPOINTS
+        span = (call.end - call.start).total_seconds()
+        assert len(call.queries) * math.ceil(span / PERIOD[call.tier]) <= MAX_DATAPOINTS
         assert {(q.tier, q.account_id, q.region) for q in call.queries} == {
             (call.tier, call.account_id, call.region)
         }
         for q in call.queries:
             assert q.start >= now - timedelta(days=455 if q.tier != "F" else 15)
+
+
+def test_call_window_counts_every_query_over_it() -> None:
+    """One StartTime/EndTime per GetMetricData call (Task 6): a young resource's query costs
+    the call's whole window, so 11 full-year queries and one young one need two calls."""
+    end = datetime(2026, 12, 21, 7, tzinfo=UTC)
+
+    def q(i: int, days: int) -> MetricQuery:
+        return MetricQuery(
+            metric_key=f"{A}|r|AWS/EC2|CPUUtilization|InstanceId=i-{i:02d}|Average",
+            namespace="AWS/EC2",
+            metric="CPUUtilization",
+            dimensions=(("InstanceId", f"i-{i:02d}"),),
+            stat="Average",
+            tier="H",
+            start=end - timedelta(days=days),
+            end=end,
+            account_id=A,
+            region="r",
+        )
+
+    qs = [q(i, 365) for i in range(11)] + [q(99, 2)]
+    assert sum(x.datapoints for x in qs) <= MAX_DATAPOINTS  # by their own windows: one call
+    calls = pack(qs)
+    assert [len(c.queries) for c in calls] == [11, 1]
+    assert calls[0].start == end - timedelta(days=365) and calls[1].start == end - timedelta(days=2)

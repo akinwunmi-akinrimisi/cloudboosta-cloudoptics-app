@@ -283,7 +283,13 @@ OURS_OPERATIONS: dict[tuple[str, str], str] = {
 
 ROLE_OPERATIONS: dict[Role, dict[tuple[str, str], str]] = {
     "map": OPERATION_ACTION,
-    "resource": {("cloudwatch", "GetMetricData"): "cloudwatch:GetMetricData"},
+    # ListMetrics (S5b profile, ADR-024 §2.2): which instances publish CWAgent memory and which
+    # services publish Container Insights, before asking for them. Already granted to the
+    # resource role (resource-role.yaml, cloudoptics-access.yaml); no template change.
+    "resource": {
+        ("cloudwatch", "GetMetricData"): "cloudwatch:GetMetricData",
+        ("cloudwatch", "ListMetrics"): "cloudwatch:ListMetrics",
+    },
     "billing": {("bcm-data-exports", "GetExport"): "bcm-data-exports:GetExport"},
     "ours": OURS_OPERATIONS,
 }

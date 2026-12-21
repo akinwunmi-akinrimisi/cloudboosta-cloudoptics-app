@@ -113,7 +113,7 @@ def test_nlb_not_queried() -> None:
 def test_role_operations_guard() -> None:
     client, _ = stubbed("cloudwatch", REGION, role="resource")
     with pytest.raises(AssertionError, match="not a resource operation"):
-        client.list_metrics()
+        client.describe_alarms()
     billing, _ = stubbed("bcm-data-exports", "us-east-1", role="billing")
     with pytest.raises(AssertionError, match="not a billing operation"):
         billing.update_export(

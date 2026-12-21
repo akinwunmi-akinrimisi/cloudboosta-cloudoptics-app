@@ -149,11 +149,12 @@ An explicit Deny wins over any Allow, including a broad policy such as `ViewOnly
 
 ## Calls the map makes with your other Cloudoptics roles
 
-From stage 3 (cost per application) the map makes two calls with roles you already have. Neither role gains a permission: both actions were already granted for other features. Source of truth: `ROLE_OPERATIONS` in `apps/api/src/cloudoptics/costmap/permissions.py`; tests check each action is in the role's policy.
+From stage 3 (cost per application) the map makes these calls with roles you already have. No role gains a permission: every action was already granted for other features. Source of truth: `ROLE_OPERATIONS` in `apps/api/src/cloudoptics/costmap/permissions.py`; tests check each action is in the role's policy.
 
 | Action | Role | Why | Access level | Service Authorization Reference |
 |---|---|---|---|---|
 | `cloudwatch:GetMetricData` | Resource role (`ResourceRole`) | ALB `RequestCount` per target group over the cost period, to split a shared load balancer by requests. Counted against the same daily metrics budget as usage metrics, and read once per period. | Read | [cloudwatch](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatch.html) |
+| `cloudwatch:ListMetrics` | Resource role (`ResourceRole`) | Deployment advice only, after you accept the CloudWatch charge: which instances publish CloudWatch agent memory metrics (`CWAgent`) and which ECS services publish Container Insights, so the profile asks only for metrics that exist. ListMetrics is billed as an ordinary API request, not per metric. | List | [cloudwatch](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatch.html) |
 | `bcm-data-exports:GetExport` | Billing role (`BillingRole`) | Whether your CUR 2.0 export includes split cost allocation data (`INCLUDE_SPLIT_COST_ALLOCATION_DATA`). | Read | [bcm-data-exports](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsbillingandcostmanagementdataexports.html) |
 
 ## What you change yourself (optional, never done by Cloudoptics)

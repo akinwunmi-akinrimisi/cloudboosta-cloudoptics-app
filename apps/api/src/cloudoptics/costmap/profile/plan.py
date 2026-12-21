@@ -3,8 +3,9 @@
 ``queries_for`` turns workloads into one ``MetricQuery`` per (metric, dimensions, statistic, tier):
 the §2.2 table, with the DC14 outcomes below. ``pack`` groups them by account, Region and tier,
 sorts by ``metric_key`` and packs them first-fit into ``Call``s with at most ``MAX_QUERIES``
-queries and ``MAX_DATAPOINTS`` datapoints each, so no ``GetMetricData`` call ever needs
-``NextToken`` (S41; a property test checks every generated plan).
+queries and ``MAX_DATAPOINTS`` datapoints each (every query counted over the call's one
+window), so no ``GetMetricData`` call ever needs ``NextToken`` (S41; a property test checks
+every generated plan).
 
 **Tiers.** H: 3,600 s over ``min(365 d, resource age)`` ending on the last whole hour; F: 60 s
 over 14 days; D: every tier-H query again over the last 48 hours, written into the tier-H series
@@ -118,8 +119,23 @@ class Call:
     region: str = ""
 
     @property
+    def start(self) -> datetime:
+        return min(q.start for q in self.queries)
+
+    @property
+    def end(self) -> datetime:
+        return max(q.end for q in self.queries)
+
+    @property
     def datapoints(self) -> int:
-        return sum(q.datapoints for q in self.queries)
+        """GetMetricData takes one ``StartTime``/``EndTime`` per call, so every query is counted
+        over the call's whole window: a resource relaunched (a newer ``LaunchTime``) may still
+        have points before its own start."""
+        return len(self.queries) * _points(self.start, self.end, PERIOD[self.tier])
+
+
+def _points(start: datetime, end: datetime, period_s: int) -> int:
+    return math.ceil((end - start).total_seconds() / period_s)
 
 
 def series_key(
@@ -459,16 +475,21 @@ def pack(qs: Sequence[MetricQuery]) -> list[Call]:
     calls: list[Call] = []
     for (account, region, tier), items in sorted(groups.items()):
         bins: list[list[MetricQuery]] = []
-        loads: list[int] = []
+        spans: list[tuple[datetime, datetime]] = []
+        period = PERIOD[tier]
         for q in sorted(items, key=lambda q: (q.metric_key, q.start)):
             for i, held in enumerate(bins):
-                if len(held) < MAX_QUERIES and loads[i] + q.datapoints <= MAX_DATAPOINTS:
+                lo, hi = min(spans[i][0], q.start), max(spans[i][1], q.end)
+                if (
+                    len(held) < MAX_QUERIES
+                    and (len(held) + 1) * _points(lo, hi, period) <= MAX_DATAPOINTS
+                ):
                     held.append(q)
-                    loads[i] += q.datapoints
+                    spans[i] = (lo, hi)
                     break
             else:
                 bins.append([q])
-                loads.append(q.datapoints)
+                spans.append((q.start, q.end))
         calls += [Call(tier, tuple(held), account, region) for held in bins]  # type: ignore[arg-type]
     return calls
 
