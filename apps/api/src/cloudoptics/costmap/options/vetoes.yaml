@@ -61,7 +61,7 @@ vetoes:
       - {key: alb_lambda_ws, url: "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/lambda-functions.html", retrieved: 2026-12-20, quote: "WebSockets are not supported. Upgrade requests are rejected with an HTTP 400 code."}
   - id: V-GPU
     applies_to: [ecs_fargate, ecs_express_mode, lambda_event]
-    when: "node.gpu_family"
+    when: "node.gpu_family != ''"
     on_unknown: block
     reason: "The app runs on GPU servers, which this option does not offer."
     before_you_move: null

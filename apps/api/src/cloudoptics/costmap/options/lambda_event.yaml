@@ -36,7 +36,7 @@ limits:
   - {veto: V-LAMBDA-CONCURRENCY, when: "k * profile.concurrency_p99 > 1000 or k * profile.rate_max_m / 60 > 10 * 1000", on_unknown: block}
   - {veto: V-PAYLOAD, when: "profile.bytes_per_req_avg > 6 * 1024 * 1024", on_unknown: caveat}
   - {veto: V-LONG-CONN, when: "node.nlb_present or node.apigw_websocket_on_bill or profile.conn_lifetime_est_s > 60 or node.idle_timeout_s > 60", on_unknown: caveat}
-  - {veto: V-GPU, when: "node.gpu_family", on_unknown: block}
+  - {veto: V-GPU, when: "node.gpu_family != ''", on_unknown: block}
   - {veto: V-WINDOWS, when: "node.platform == 'windows'", on_unknown: block}
   - {veto: V-LAMBDA-MEM, when: "workload.mem_per_request_mb > 10240", on_unknown: caveat}
   - {veto: V-COLD-START, when: "answers.live == 'live' and answers.first_request_delay == 'no' and not workload.provisioned_concurrency", on_unknown: caveat}

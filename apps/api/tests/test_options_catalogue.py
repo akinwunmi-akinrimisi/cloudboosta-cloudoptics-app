@@ -396,3 +396,34 @@ def _load_modified(file: str, change: Any) -> None:
             cat_mod.load_catalogue(root)
         finally:
             cat_mod.load_catalogue.cache_clear()
+
+
+# --- review #168 M3: a veto answers true, false or unknown, nothing else ------------------------
+
+
+def _veto_with_when(name: str, when: str) -> Any:
+    def change(d: Any) -> None:
+        [v for v in d["vetoes"] if v["id"] == name][0]["when"] = when
+
+    return change
+
+
+def test_veto_result_must_be_bool_or_unknown() -> None:
+    gpu = load_catalogue().vetoes["V-GPU"]
+    assert gpu.when == "node.gpu_family != ''"
+    # A str or number at the top level is a load error, not a truthiness guess.
+    for when in ("node.gpu_family", "profile.latency_max_s", "profile.latency_max_s + 1", "'x'"):
+        with pytest.raises(CatalogueError, match="true, false or unknown"):
+            _load_modified("vetoes.yaml", _veto_with_when("V-GPU", when))
+    with pytest.raises(CatalogueError, match="true, false or unknown"):
+        _load_modified(
+            "lambda_event.yaml",
+            lambda d: [x for x in d["limits"] if x["veto"] == "V-GPU"][0].__setitem__(
+                "when", "node.gpu_family"
+            ),
+        )
+    # And at run time, should a non-bool ever reach evaluate_veto.
+    bad = gpu.model_copy(update={"when": "profile.latency_max_s"})
+    with pytest.raises(CatalogueError, match="true, false or unknown"):
+        evaluate_veto(bad, {"profile.latency_max_s": 3})
+    assert evaluate_veto(gpu, {"node.gpu_family": "g5"}) == "blocked"

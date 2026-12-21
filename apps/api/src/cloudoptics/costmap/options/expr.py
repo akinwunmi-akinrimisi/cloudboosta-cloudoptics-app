@@ -222,6 +222,27 @@ class Expr:
     def eval(self, facts: Mapping[str, object]) -> object:
         return _eval(self._tree, facts)
 
+    def is_predicate(self, specs: Mapping[str, Mapping[str, Any]]) -> bool:
+        """True when the expression can only yield a bool or UNKNOWN: a comparison, a bool
+        constant or bool fact, or and/or/not over those. ``node.gpu_family`` (a str) is not a
+        predicate; ``node.gpu_family != ''`` is (review #168 M3)."""
+        return _boolean(self._tree, specs)
+
+
+def _boolean(node: Node, specs: Mapping[str, Mapping[str, Any]]) -> bool:
+    tag = node[0]
+    if tag == "cmp":
+        return True
+    if tag == "const":
+        return isinstance(node[1], bool)
+    if tag == "name":
+        return specs.get(node[1], {}).get("type") == "bool"
+    if tag in ("and", "or"):
+        return all(_boolean(c, specs) for c in node[1])
+    if tag == "not":
+        return _boolean(node[1], specs)
+    return False
+
 
 def compile_expr(src: str, declared: frozenset[str]) -> Expr:
     if not isinstance(src, str) or not src.strip():

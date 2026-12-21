@@ -27,7 +27,7 @@ billing_rules:
 idle_cost: {kind: computed, note: "Fargate floor plus the share of the load balancer"}
 discounts: {commitment_portability: [compute_savings_plan]}
 limits:
-  - {veto: V-GPU, when: "node.gpu_family", on_unknown: block}
+  - {veto: V-GPU, when: "node.gpu_family != ''", on_unknown: block}
   - {veto: V-FARGATE-SIZE, when: "workload.unit_vcpu > 32 or workload.unit_memory_gib > 244", on_unknown: caveat}
   - {veto: V-WINDOWS-ARM, when: "node.platform == 'windows' and variant == 'arm64'", on_unknown: block}
   - {veto: V-NON-HTTP, when: "not node.http_front_door", on_unknown: block}

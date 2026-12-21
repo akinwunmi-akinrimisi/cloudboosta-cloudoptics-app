@@ -172,6 +172,10 @@ class _Checker:
             expr = self.compiled.get(src) or compile_expr(src, self.facts)
         except ExprError as exc:
             raise CatalogueError(f"{where}: {exc} in {src!r}") from exc
+        if not expr.is_predicate(self.specs):
+            raise CatalogueError(
+                f"{where}: {src!r} must answer true, false or unknown (a comparison or a bool fact)"
+            )
         for name, literal in expr.literals:
             allowed = self.specs[name].get("values")
             if allowed is not None and literal not in allowed:
@@ -281,6 +285,8 @@ def stale_entries(cat: Catalogue, today: date) -> list[str]:
 def evaluate_veto(v: Veto, facts: Mapping[str, object]) -> VetoOutcome:
     """§6.3: true blocks; unknown follows ``on_unknown`` (block → ``unknown_block``)."""
     result = compile_expr(v.when, frozenset(fact_specs())).eval(facts)
+    if result is not UNKNOWN and not isinstance(result, bool):
+        raise CatalogueError(f"{v.id}: when gave {result!r}; it must be true, false or unknown")
     if result is UNKNOWN:
         return "unknown_block" if v.on_unknown == "block" else "caveat"
     return "blocked" if result else "clear"
