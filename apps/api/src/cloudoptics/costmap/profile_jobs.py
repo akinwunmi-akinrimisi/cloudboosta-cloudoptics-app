@@ -124,6 +124,10 @@ STORED_SERIES = text(
     "SELECT metric_key, period_s, start_at, values FROM map_metric_series "
     "WHERE connection_id = :c AND metric_key = ANY(:keys)"
 )
+LIVE_GROUPS = text(
+    "SELECT id FROM map_group WHERE connection_id = :c AND status = 'confirmed' "
+    "AND EXISTS (SELECT 1 FROM map_snapshot WHERE id = :s)"
+)
 DELETE_WORKLOADS = text("DELETE FROM map_workload WHERE snapshot_id = :s")
 INSERT_WORKLOAD = text(
     "INSERT INTO map_workload (tenant_id, snapshot_id, workload_id, group_id, kind, "
@@ -671,6 +675,15 @@ async def _write(
     write_profiles: bool,
 ) -> None:
     tenant_id, connection_id, at = run.tenant_id, run.connection_id, run.at
+    # Review I3: the lock order every map writer keeps (connection lock first), then the
+    # applications as they are now: one rejected, merged or deleted while the job read is left
+    # out (its rows would break the foreign key, or describe an application that is gone).
+    await build.lock_connection(db, connection_id)
+    live = {r.id for r in await db.execute(LIVE_GROUPS, {"c": connection_id, "s": snapshot})}
+    profiled = [w for w in profiled if w.group_id in live]
+    over = [w for w in over if w.group_id in live]
+    if not live:
+        return  # the snapshot or every application is gone; the spend is already counted
     await db.execute(DELETE_WORKLOADS, {"s": snapshot})
     rows = [
         {

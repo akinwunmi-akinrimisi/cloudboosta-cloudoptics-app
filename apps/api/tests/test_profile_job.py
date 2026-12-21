@@ -49,6 +49,7 @@ class CloudWatch:
         self.listed: list[dict[str, Any]] = []
         self.assumed: list[tuple[str, str]] = []
         self.error: str | None = None
+        self.on_call: Any = None  # run once, before the next GetMetricData answer
         self.lock = threading.Lock()
 
     @staticmethod
@@ -71,6 +72,9 @@ class CloudWatch:
                 return
             with self.lock:
                 self.calls.append(dict(params))
+                hook, self.on_call = self.on_call, None
+            if hook is not None:
+                hook()
             if self.error:
                 stub.add_client_error("get_metric_data", self.error, self.error, 400)
                 return
@@ -602,5 +606,46 @@ async def test_spend_counts_reserved_calls_that_fail(  # type: ignore[no-untyped
         used3, spent3, _ = priced()
         assert used3 > used2
         assert spent3 == (RATE * used3).quantize(Decimal("0.000001"))
+    finally:
+        clear(owner_sql, w)
+
+
+@pytest.mark.parametrize("change", ["rejected", "deleted"])
+async def test_group_gone_mid_job_is_left_out(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw, change: str
+) -> None:
+    """Review I3: the write takes the connection lock and re-reads the confirmed applications,
+    so one rejected or deleted while the job reads is left out, without a foreign key error."""
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    second = split_db(owner_sql, w)
+    owner_sql(
+        "UPDATE map_group SET status = 'confirmed', confirmed_at = now() WHERE id = %s", second
+    )
+    accept(owner_sql, w)
+    rate_row(owner_sql)
+
+    def gone() -> None:
+        if change == "rejected":
+            owner_sql(
+                "UPDATE map_group SET status = 'rejected', rejected_at = now() WHERE id = %s",
+                second,
+            )
+        else:
+            owner_sql("DELETE FROM map_group WHERE id = %s", second)
+
+    cw.on_call = gone
+    try:
+        assert await run(w, DAY1) == "built"
+        groups = {
+            str(r[0])
+            for r in owner_sql(
+                "SELECT group_id FROM map_workload WHERE snapshot_id = %s", str(w.snapshot)
+            )
+        }
+        assert groups and second not in groups
+        assert len(profiles(owner_sql, w)) == len(groups)  # one workload left, one profile
+        _cap, used, spent, _, _ = budget(owner_sql, w)
+        assert used == sum(len(c["MetricDataQueries"]) for c in cw.calls)
+        assert spent == (RATE * used).quantize(Decimal("0.000001"))  # the reads are still paid
     finally:
         clear(owner_sql, w)
