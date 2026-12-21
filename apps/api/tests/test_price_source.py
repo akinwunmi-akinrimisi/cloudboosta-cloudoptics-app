@@ -270,6 +270,41 @@ async def test_stale_cache_couldnt_price_through_the_loader(app, owner_sql) -> N
     assert isinstance(result, CouldntPrice) and result.reason == "stale"
 
 
+async def test_mixed_versions_in_one_group_write_nothing(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    """Review #168 M2: two refs of one (service, Region) that come back in different Price List
+    versions (a publication between the calls) fail the group; nothing is written."""
+    _owner_reset(owner_sql)
+    newer = [d.replace("20261211000000", "20261218000000") for d in products("ec2_products.json")]
+    second = PriceRef(service="AmazonEC2", filters={"instanceType": "m7g.large"})
+
+    async def fetch(ref: PriceRef, region: str) -> list[str]:
+        return newer if ref == second else products("ec2_products.json")
+
+    result = await _refresh([(EC2_LINUX, "us-east-1"), (second, "us-east-1")], fetch)
+    assert result.ok == [] and result.failed == [("AmazonEC2", "us-east-1", "mixed_versions")]
+    assert owner_sql("SELECT count(*) FROM aws_price_rate") == [(0,)]
+
+
+def test_app_role_may_update_fetched_at_only(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    """Review #168 M2: the app role's UPDATE on the price tables is the fetched_at column only
+    (a column grant), never the table, and it has no DELETE anywhere."""
+    tables = ("aws_price_rate", "aws_spot_price", "aws_spot_fetch", "catalogue_price_check")
+    columns = owner_sql(
+        "SELECT table_name, column_name FROM information_schema.column_privileges"
+        " WHERE grantee = 'cloudoptics_app' AND privilege_type = 'UPDATE'"
+        " AND table_name = ANY(%s) ORDER BY table_name, column_name",
+        list(tables),
+    )
+    assert columns == [("aws_price_rate", "fetched_at"), ("aws_spot_fetch", "fetched_at")]
+    table_grants = owner_sql(
+        "SELECT table_name, privilege_type FROM information_schema.table_privileges"
+        " WHERE grantee = 'cloudoptics_app' AND table_name = ANY(%s)"
+        " ORDER BY table_name, privilege_type",
+        list(tables),
+    )
+    assert table_grants == [(t, p) for t in sorted(tables) for p in ("INSERT", "SELECT")]
+
+
 async def test_a_bad_price_fails_its_group_only(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
     """Review #168 M1: a price that is not a number (Decimal raises InvalidOperation) fails that
     (service, Region) and the run goes on to the next group."""
