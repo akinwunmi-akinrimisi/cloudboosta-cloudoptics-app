@@ -240,7 +240,7 @@ export function FourQuestions({
         <div className="flex flex-col gap-2">
           <div data-testid="extra-questions-grid" className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             {EXTRA_QUESTIONS.map((q) => (
-              <fieldset key={q.key} className="flex min-w-0 flex-col gap-1 rounded-sm border border-border p-3">
+              <fieldset key={q.key} data-question={q.key} className="flex min-w-0 flex-col gap-1 rounded-sm border border-border p-3">
                 <legend className="px-1 font-medium">{q.legend}</legend>
                 <p className="text-xs text-secondary">{q.why}</p>
                 {YES_NO_OPTIONS.map(([value, text]) => (

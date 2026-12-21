@@ -391,6 +391,7 @@ export const FIX_TEXT = {
   answer_q5: 'Answer question 5',
   answer_q6: 'Answer question 6',
   raise_limit: 'Raise the monthly read limit',
+  askToAnswer: (n: 5 | 6) => `Ask a member or an admin to answer question ${n}.`,
   day_rate: "Add your team's day rate",
 } as const
 

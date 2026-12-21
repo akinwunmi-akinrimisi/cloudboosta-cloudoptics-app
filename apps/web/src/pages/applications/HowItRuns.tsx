@@ -17,11 +17,13 @@ export function HowItRuns({
   groupId,
   connectionId,
   isAdmin,
+  canWrite,
 }: {
   tenantId: string
   groupId: string
   connectionId: string
   isAdmin: boolean
+  canWrite: boolean
 }) {
   const profile = useProfile(tenantId, groupId)
   const titleId = useId()
@@ -41,7 +43,7 @@ export function HowItRuns({
           {DEPLOY.howItRunsTitle}
         </h2>
         {workloads.map((w) => (
-          <Workload key={w.workloadId} w={w} multiple={workloads.length > 1} />
+          <Workload key={w.workloadId} w={w} multiple={workloads.length > 1} canWrite={canWrite} />
         ))}
         <div className="flex flex-col gap-2 text-sm">
           <h3 className="font-medium">{HOW.chargeTitle}</h3>
@@ -60,7 +62,7 @@ export function HowItRuns({
   )
 }
 
-function Workload({ w, multiple }: { w: WorkloadProfile; multiple: boolean }) {
+function Workload({ w, multiple, canWrite }: { w: WorkloadProfile; multiple: boolean; canWrite: boolean }) {
   const f = w.features
   const headingId = useId()
   return (
@@ -98,7 +100,7 @@ function Workload({ w, multiple }: { w: WorkloadProfile; multiple: boolean }) {
               <li key={c.key}>
                 <span className="font-medium">{c.item}</span>
                 <span className="block text-secondary">{c.detail}</span>
-                <FixLink fix={c.fix} />
+                <FixLink fix={c.fix} canAnswer={canWrite} />
               </li>
             ))}
           </ul>

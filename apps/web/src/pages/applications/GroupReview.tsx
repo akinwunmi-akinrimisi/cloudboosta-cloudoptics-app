@@ -455,7 +455,7 @@ function Review({ tenantId, group: g, canWrite, role }: { tenantId: string; grou
       {g.status !== 'rejected' && <CostPanel tenantId={tenantId} group={g} canWrite={canWrite} />}
 
       {g.status === 'confirmed' && !g.shared && (
-        <HowItRuns tenantId={tenantId} groupId={g.id} connectionId={g.connectionId} isAdmin={role === 'admin'} />
+        <HowItRuns tenantId={tenantId} groupId={g.id} connectionId={g.connectionId} isAdmin={role === 'admin'} canWrite={canWrite} />
       )}
 
       {g.status === 'confirmed' && !g.shared && (

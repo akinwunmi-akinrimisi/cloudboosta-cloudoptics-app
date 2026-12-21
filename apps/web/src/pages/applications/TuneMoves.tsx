@@ -204,7 +204,7 @@ function Move({
       {m.reason && <p className="mt-1 break-words text-secondary">{m.reason}</p>}
       {checked && m.fix && (
         <p className="mt-1">
-          <FixLink fix={m.fix} />
+          <FixLink fix={m.fix} canAnswer={canWrite} />
         </p>
       )}
       {!checked && range && <p className="mt-2 break-words">{TUNE.savingLine(savingText(range))}</p>}
