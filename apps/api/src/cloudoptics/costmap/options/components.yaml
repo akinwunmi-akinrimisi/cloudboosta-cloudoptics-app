@@ -1,0 +1,92 @@
+# Components priced inside alternatives (ADR-024 §3.3): NAT, VPC endpoints, public IPv4 and
+# cross-AZ transfer. Each is an option of family "component" that only prices (role present).
+#
+# DC21 (read 20 Dec 2026), cross-AZ transfer: the EC2 On-Demand page's "Data Transfer within the
+# same AWS Region" section has no text in the fetched page; the RDS pricing page states that
+# cross-AZ traffic follows "the standard EC2 regional data transfer charges ($0.01 per GB
+# in/out)". Changed: cited from the RDS page; the rate itself comes from the Price List, charged
+# on both sides (two drivers). Until T17 pins the usage type, the term is capped at medium.
+entries:
+  - id: nat_gateway
+    title: NAT gateway
+    family: component
+    status: open
+    role: [present]
+    drivers:
+      - {name: nat_hours, unit: gateway-hours}
+      - {name: nat_gb_processed, unit: GB}
+    cost:
+      - driver: nat_hours
+        price_ref: {service: AmazonEC2, filters: {productFamily: NAT Gateway, usagetype__contains: "NatGateway-Hours"}}  # T17
+      - driver: nat_gb_processed
+        price_ref: {service: AmazonEC2, filters: {productFamily: NAT Gateway, usagetype__contains: "NatGateway-Bytes"}}  # T17
+    billing_rules:
+      - {rule: per_gateway_hour, source: nat_hourly}
+      - {rule: per_gb_processed, source: nat_gb}
+    idle_cost: {kind: computed, note: "gateway-hours"}
+    regions: {rule: price_list_presence}
+    sources:
+      - {key: nat_hourly, url: "https://aws.amazon.com/vpc/pricing/", retrieved: 2026-12-20, quote: "you are charged for each “NAT Gateway-hour\" that your gateway is provisioned and available."}
+      - {key: nat_gb, url: "https://aws.amazon.com/vpc/pricing/", retrieved: 2026-12-20, quote: "Data processing charges apply for each gigabyte processed through the NAT gateway"}
+    verified_at: 2026-12-20
+  - id: vpc_endpoint
+    title: VPC interface endpoint
+    family: component
+    status: open
+    role: [present]
+    drivers:
+      - {name: endpoint_az_hours, unit: endpoint-AZ-hours}
+      - {name: endpoint_gb_processed, unit: GB}
+    cost:
+      - driver: endpoint_az_hours
+        price_ref: {service: AmazonVPC, filters: {usagetype__contains: "VpcEndpoint-Hours"}}  # T17
+      - driver: endpoint_gb_processed
+        price_ref: {service: AmazonVPC, filters: {usagetype__contains: "VpcEndpoint-Bytes"}}  # T17
+    billing_rules:
+      - {rule: per_hour_per_az, source: endpoint_hourly}
+      - {rule: per_gb_processed, source: endpoint_gb}
+    idle_cost: {kind: computed, note: "endpoint-hours in each AZ"}
+    regions: {rule: price_list_presence}
+    sources:
+      - {key: endpoint_hourly, url: "https://aws.amazon.com/privatelink/pricing/", retrieved: 2026-12-20, quote: "You will be billed for each hour that your VPC endpoint remains provisioned in each Availability Zone"}
+      - {key: endpoint_gb, url: "https://aws.amazon.com/privatelink/pricing/", retrieved: 2026-12-20, quote: "Data processing charges apply for each Gigabyte processed through the VPC endpoint"}
+    verified_at: 2026-12-20
+  - id: public_ipv4
+    title: Public IPv4 address
+    family: component
+    status: open
+    role: [present]
+    drivers:
+      - {name: address_hours, unit: address-hours}
+    cost:
+      - driver: address_hours
+        price_ref: {service: AmazonVPC, filters: {usagetype__contains: "PublicIPv4:InUseAddress"}}  # T17
+    billing_rules:
+      - {rule: per_in_use_address_hour, source: ipv4}
+    idle_cost: {kind: computed, note: "address-hours; never zero while attached"}
+    regions: {rule: price_list_presence}
+    sources:
+      - {key: ipv4, url: "https://aws.amazon.com/vpc/pricing/", retrieved: 2026-12-20, quote: "Hourly charge for In-use Public IPv4 Address $0.005"}
+    verified_at: 2026-12-20
+  - id: cross_az_transfer
+    title: Data transfer between Availability Zones
+    family: component
+    status: open
+    role: [present]
+    drivers:
+      - {name: gb_out_of_az, unit: GB}
+      - {name: gb_into_az, unit: GB}
+    cost:
+      - driver: gb_out_of_az
+        price_ref: {service: AWSDataTransfer, filters: {transferType: IntraRegion Outbound}}  # T17
+      - driver: gb_into_az
+        price_ref: {service: AWSDataTransfer, filters: {transferType: IntraRegion Inbound}}  # T17
+    billing_rules:
+      - {rule: charged_in_and_out, source: cross_az}
+    idle_cost: {kind: zero, note: "Nothing is charged with no traffic"}
+    confidence_rules:
+      - {cap: medium, when: "True"}  # DC21 unsettled until T17 pins the usage type
+    regions: {rule: price_list_presence}
+    sources:
+      - {key: cross_az, url: "https://aws.amazon.com/rds/pricing/", retrieved: 2026-12-20, quote: "These data transfer charges follow the standard EC2 regional data transfer charges ($0.01 per GB in/out)"}
+    verified_at: 2026-12-20

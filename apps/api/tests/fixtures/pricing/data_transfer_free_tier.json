@@ -1,0 +1,56 @@
+[
+  {
+    "product": {
+      "productFamily": "Data Transfer",
+      "attributes": {
+        "transferType": "AWS Outbound",
+        "fromRegionCode": "us-east-1",
+        "usagetype": "USE1-DataTransfer-Out-Bytes",
+        "servicecode": "AWSDataTransfer"
+      },
+      "sku": "FAKESKUDTOUT"
+    },
+    "serviceCode": "AWSDataTransfer",
+    "terms": {
+      "OnDemand": {
+        "FAKESKUDTOUT.JRTCKXETXF": {
+          "priceDimensions": {
+            "FAKESKUDTOUT.JRTCKXETXF.FREE": {
+              "unit": "GB",
+              "endRange": "100",
+              "description": "Example free allowance",
+              "appliesTo": [],
+              "rateCode": "FAKESKUDTOUT.JRTCKXETXF.FREE",
+              "beginRange": "0",
+              "pricePerUnit": {"USD": "0.0000000000"}
+            },
+            "FAKESKUDTOUT.JRTCKXETXF.TIER1": {
+              "unit": "GB",
+              "endRange": "10240",
+              "description": "Example tier 1",
+              "appliesTo": [],
+              "rateCode": "FAKESKUDTOUT.JRTCKXETXF.TIER1",
+              "beginRange": "100",
+              "pricePerUnit": {"USD": "0.1000000000"}
+            },
+            "FAKESKUDTOUT.JRTCKXETXF.TIER2": {
+              "unit": "GB",
+              "endRange": "Inf",
+              "description": "Example tier 2",
+              "appliesTo": [],
+              "rateCode": "FAKESKUDTOUT.JRTCKXETXF.TIER2",
+              "beginRange": "10240",
+              "pricePerUnit": {"USD": "0.0500000000"}
+            }
+          },
+          "sku": "FAKESKUDTOUT",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210000000",
+    "publicationDate": "2026-12-10T00:00:00Z"
+  }
+]

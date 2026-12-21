@@ -62,6 +62,11 @@ TASK_TIMEOUTS: dict[str, int] = {
     # S5b: the map role's scaling reads for one snapshot, a few calls per Auto Scaling group,
     # container service and Region (ADR-024 section 1.2), then one write.
     "costmap:costmap.scaling": 10 * 60,
+    # S5b: paced Price List reads from our account (5 a second) for every catalogue ref and
+    # cached Region, then one check row per option and Region.
+    "costmap:catalogue.verify_prices": 30 * 60,
+    "costmap:catalogue.freshness": 5 * 60,
+    "costmap:pricing.spot_history": 15 * 60,
 }
 #: A worker with no heartbeat for this long is gone (it beats every 10 s).
 STALLED_AFTER_SECONDS = 120
@@ -131,6 +136,7 @@ def get_job_app() -> procrastinate.App:
     from cloudoptics.budgets.jobs import blueprint as budget_jobs
     from cloudoptics.commitments.jobs import blueprint as commitment_jobs
     from cloudoptics.connectors.jobs import blueprint as connector_jobs
+    from cloudoptics.costmap.deploy_jobs import blueprint as costmap_deploy_jobs
     from cloudoptics.costmap.jobs import blueprint as costmap_jobs
     from cloudoptics.exports.jobs import blueprint as export_jobs
     from cloudoptics.fx.feed import blueprint as fx_jobs
@@ -162,6 +168,7 @@ def get_job_app() -> procrastinate.App:
     app.add_tasks_from(privacy_jobs, namespace="privacy")
     app.add_tasks_from(export_jobs, namespace="exports")
     app.add_tasks_from(costmap_jobs, namespace="costmap")
+    app.add_tasks_from(costmap_deploy_jobs, namespace="costmap")
     app.add_tasks_from(blueprint, namespace="platform")
     return app
 

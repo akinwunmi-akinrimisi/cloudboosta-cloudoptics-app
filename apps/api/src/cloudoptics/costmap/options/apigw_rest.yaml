@@ -1,0 +1,27 @@
+id: apigw_rest
+title: Amazon API Gateway REST API
+family: front_door
+status: open
+role: [present]
+drivers:
+  - {name: requests, unit: requests}
+  - {name: cache_hours, unit: cache-hours}
+cost:
+  - driver: requests
+    price_ref: {service: AmazonApiGateway, filters: {usagetype__contains: "ApiGatewayRequest"}}  # T17
+  - driver: cache_hours
+    price_ref: {service: AmazonApiGateway, filters: {usagetype__contains: "ApiGatewayCacheUsage"}}  # T17
+billing_rules:
+  - {rule: requests_tiered_monthly, source: apigw_pricing}
+  - {rule: cache_hourly_by_size, source: apigw_cache}
+idle_cost: {kind: computed, note: "Nothing is charged unless a cache is on"}
+limits:
+  - {veto: V-APIGW-TIMEOUT, when: "profile.latency_max_s > 29", on_unknown: block}
+  - {veto: V-PAYLOAD, when: "profile.bytes_per_req_avg > 10 * 1024 * 1024", on_unknown: caveat}
+  - {veto: V-LONG-CONN, when: "node.apigw_websocket_on_bill or profile.conn_lifetime_est_s > 60", on_unknown: caveat}
+regions: {rule: price_list_presence}
+sources:
+  - {key: apigw_pricing, url: "https://aws.amazon.com/api-gateway/pricing/", retrieved: 2026-12-20, quote: "300 million * $1.00/million = $300"}
+  - {key: apigw_cache, url: "https://aws.amazon.com/api-gateway/pricing/", retrieved: 2026-12-20, quote: "API Gateway also provides optional data caching charged at an hourly rate that varies based on the cache size you select."}
+  - {key: rest_timeout, url: "https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html", retrieved: 2026-12-21, quote: "You can raise the integration timeout to greater than 29 seconds, but this might require a reduction in your Region-level throttle quota for your account."}
+verified_at: 2026-12-20

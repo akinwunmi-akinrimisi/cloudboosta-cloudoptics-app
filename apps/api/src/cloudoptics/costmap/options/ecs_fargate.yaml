@@ -1,0 +1,51 @@
+id: ecs_fargate
+title: Amazon ECS on AWS Fargate
+family: compute
+status: open
+role: [present, target]
+variants: [x86_64, arm64]
+drivers:
+  - {name: vcpu_seconds, unit: vCPU-s}
+  - {name: mem_gb_seconds, unit: GB-s}
+  - {name: eph_storage_gb_seconds_over_20, unit: GB-s}
+cost:
+  - driver: vcpu_seconds
+    price_ref: {service: AmazonECS, filters: {usagetype__contains: "Fargate-vCPU-Hours:perCPU", cpuArchitecture: $variant}, unit_convert: per_hour_to_per_second}  # T17
+  - driver: mem_gb_seconds
+    price_ref: {service: AmazonECS, filters: {usagetype__contains: "Fargate-GB-Hours", cpuArchitecture: $variant}, unit_convert: per_hour_to_per_second}  # T17
+  - driver: eph_storage_gb_seconds_over_20
+    price_ref: {service: AmazonECS, filters: {usagetype__contains: "Fargate-EphemeralStorage-GB-Hours"}, unit_convert: per_hour_to_per_second}  # T17
+billing_rules:
+  - {rule: per_second_min_60s, source: fargate_pricing}
+  - {rule: first_20_gb_ephemeral_included, source: fargate_storage}
+idle_cost: {kind: computed, note: "min tasks × task size × hours"}
+discounts: {commitment_portability: [compute_savings_plan]}
+limits:
+  - {veto: V-GPU, when: "node.gpu_family != ''", on_unknown: block}
+  - {veto: V-FARGATE-SIZE, when: "workload.unit_vcpu > 32 or workload.unit_memory_gib > 244", on_unknown: caveat}
+  - {veto: V-WINDOWS-ARM, when: "node.platform == 'windows' and variant == 'arm64'", on_unknown: block}
+fits:
+  - {text: "Fargate is ideal for long-running applications, microservices, or batch processing.", source: fargate_or_lambda}
+  - {text: "Per-second billing tends to be cheaper than Lambda for sustained, high-throughput work.", source: fargate_sustained}
+not_fits:
+  - {text: "GPU workloads: the gpu task parameter is not valid on Fargate.", source: fargate_task_params}
+  - {text: "Tasks larger than 32 vCPU or 244 GB.", source: fargate_sizes}
+ops_burden: {level: low, reason: "No instances to patch or scale"}
+migration:
+  - {from: asg, effort_days: [5, 10, 20], dual_run_days: [2, 7], basis: estimate}
+  - {from: ec2, effort_days: [5, 10, 20], dual_run_days: [2, 7], basis: estimate}
+  - {from: lambda, effort_days: [3, 5, 10], dual_run_days: [2, 7], basis: estimate}
+  - {from: ecs_ec2, effort_days: [1, 2, 5], dual_run_days: [1, 3], basis: estimate}
+  - {from: ecs_managed_instances, effort_days: [1, 2, 5], dual_run_days: [1, 3], basis: estimate}
+required_facts: [profile.rate_mean_h, calib.b, node.platform, node.gpu_family]
+confidence_rules:
+  - {cap: low, when: "calib.r2 < 0.5"}
+regions: {rule: price_list_presence}
+sources:
+  - {key: fargate_pricing, url: "https://aws.amazon.com/fargate/pricing/", retrieved: 2026-12-20, quote: "Pricing is calculated per second with a 1-minute minimum."}
+  - {key: fargate_storage, url: "https://aws.amazon.com/fargate/pricing/", retrieved: 2026-12-20, quote: "20 GB of ephemeral storage is available for all Fargate Tasks and Pods by default"}
+  - {key: fargate_sizes, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html", retrieved: 2026-12-20, quote: "60 GB, 120 GB, 244 GB"}
+  - {key: fargate_task_params, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html", retrieved: 2026-12-20, quote: "The following task definition parameters are not valid in Fargate tasks:"}
+  - {key: fargate_or_lambda, url: "https://docs.aws.amazon.com/decision-guides/latest/decision-guides/fargate-or-lambda.html", retrieved: 2026-12-20, quote: "Fargate is ideal for long-running applications, microservices, or batch processing."}
+  - {key: fargate_sustained, url: "https://docs.aws.amazon.com/decision-guides/latest/decision-guides/fargate-or-lambda.html", retrieved: 2026-12-20, quote: "the per-second resource billing of Fargate tends to be more economical for sustained, high-throughput workloads"}
+verified_at: 2026-12-20

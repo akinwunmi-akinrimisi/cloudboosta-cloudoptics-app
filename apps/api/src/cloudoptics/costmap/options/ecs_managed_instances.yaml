@@ -1,0 +1,41 @@
+id: ecs_managed_instances
+title: Amazon ECS Managed Instances
+family: compute
+status: open
+role: [present, target]
+variants: [on_demand]
+drivers:
+  - {name: instance_hours, unit: instance-hours}
+  - {name: management_fee_instance_hours, unit: instance-hours}
+cost:
+  - driver: instance_hours
+    price_ref: {service: AmazonEC2, filters: {instanceType: $instance_type, operatingSystem: Linux, tenancy: Shared, preInstalledSw: NA, capacitystatus: Used}}  # T17
+  - driver: management_fee_instance_hours
+    price_ref: {service: AmazonECS, filters: {usagetype__contains: "ManagedInstances", instanceType: $instance_type}}  # T17
+billing_rules:
+  - {rule: whole_instance_billed, source: mi_billed}
+  - {rule: fee_independent_of_purchase_option, source: mi_fee}
+idle_cost: {kind: computed, note: "floor instances × (instance + management fee) × hours"}
+discounts: {commitment_portability: [compute_savings_plan, ec2_instance_savings_plan, ec2_ri]}
+limits:
+  - {veto: V-WINDOWS, when: "node.platform == 'windows'", on_unknown: block}
+  - {veto: V-MI-14D, when: "workload.singleton_task and not node.has_load_balancer and answers.live == 'live' and answers.downtime == 'minutes'", on_unknown: block}
+  - {veto: V-CUSTOM-AMI, when: "node.ami_owner != 'amazon'", on_unknown: caveat}
+fits:
+  - {text: "Like moving to Fargate, but you keep EC2 capabilities.", source: mi_from_ec2}
+not_fits:
+  - {text: "Custom AMIs; instances are drained and replaced after 14 days.", source: mi_ami}
+ops_burden: {level: medium, reason: "AWS patches and replaces instances; you still choose instance types"}
+migration:
+  - {from: ecs_fargate, effort_days: [1, 2, 3], dual_run_days: [1, 2], basis: estimate}
+required_facts: [profile.busy_share, workload.service_vcpu_mean, node.platform]
+confidence_rules:
+  - {cap: low, when: "calib.r2 < 0.5"}
+regions: {rule: price_list_presence}
+sources:
+  - {key: mi_fee, url: "https://aws.amazon.com/ecs/pricing/", retrieved: 2026-12-20, quote: "a per-instance management fee that applies regardless of your EC2 purchase option"}
+  - {key: mi_billed, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ManagedInstances.html", retrieved: 2026-12-20, quote: "With Amazon ECS Managed Instances, you are billed for the entire Amazon EC2 instance that runs your tasks."}
+  - {key: mi_drain, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ManagedInstances.html", retrieved: 2026-12-20, quote: "ECS Managed Instances initiates instance draining after 14 days and automatically replaces service-based tasks to new instances."}
+  - {key: mi_ami, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ManagedInstances.html", retrieved: 2026-12-20, quote: "Custom AMIs are not supported - Amazon ECS Managed Instances use AWS-managed, security-optimized AMIs."}
+  - {key: mi_from_ec2, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ManagedInstances.html", retrieved: 2026-12-20, quote: "Similar to migrating to Fargate, but you retain access to Amazon EC2 capabilities"}
+verified_at: 2026-12-20

@@ -269,10 +269,21 @@ OPERATION_ACTION: dict[tuple[str, str], str] = {
     ("lambda", "GetFunctionScalingConfig"): "lambda:GetFunctionScalingConfig",
 }
 
-Role = Literal["map", "resource", "billing"]
+Role = Literal["map", "resource", "billing", "ours"]
+
+# "ours": Cloudoptics' own broker identity, never a customer role (ADR-024 §3.2, plan X3, founder
+# FQ9 = a). Public Price List reads and EC2 Spot price history only; infra/aws/bootstrap.py
+# grants exactly these two actions to the broker (Sid PriceListReads). costmap/price_source.py
+# is the only caller. The plan also listed pricing:DescribeServices and GetAttributeValues;
+# nothing calls them, so they are not granted (least privilege; review #168 M6).
+OURS_OPERATIONS: dict[tuple[str, str], str] = {
+    ("pricing", "GetProducts"): "pricing:GetProducts",
+    ("ec2", "DescribeSpotPriceHistory"): "ec2:DescribeSpotPriceHistory",
+}
 
 ROLE_OPERATIONS: dict[Role, dict[tuple[str, str], str]] = {
     "map": OPERATION_ACTION,
     "resource": {("cloudwatch", "GetMetricData"): "cloudwatch:GetMetricData"},
     "billing": {("bcm-data-exports", "GetExport"): "bcm-data-exports:GetExport"},
+    "ours": OURS_OPERATIONS,
 }

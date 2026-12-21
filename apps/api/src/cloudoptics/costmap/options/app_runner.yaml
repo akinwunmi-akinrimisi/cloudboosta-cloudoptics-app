@@ -1,0 +1,29 @@
+# DC1 (read 20 Dec 2026): the product page states the date ("will no longer accept new
+# customers starting on April 30, 2026"); the availability-change guide states the closure
+# without a date. Confirmed: the date may be shown, quoting the product page.
+id: app_runner
+title: AWS App Runner
+family: compute
+status: closed_to_new_customers
+existing_customers: "Existing customers can keep using App Runner as normal, including creating new services; AWS plans no new features."
+successor: ecs_express_mode
+role: [present]
+drivers:
+  - {name: bill_cost, unit: USD from the bill}
+cost:
+  - driver: bill_cost
+    unpriced: "Priced from the bill only: App Runner is closed to new customers and is never a target."
+billing_rules:
+  - {rule: present_from_bill_only, source: apprunner_closed}
+idle_cost: {kind: bill_only, note: "read from the bill"}
+claims:
+  - {text: "AWS keeps investing in security and availability but plans no new features.", source: apprunner_no_features}
+ops_burden: {level: low, reason: "Fully managed, but frozen"}
+regions: {rule: price_list_presence}
+sources:
+  - {key: apprunner_closed, url: "https://docs.aws.amazon.com/apprunner/latest/dg/apprunner-availability-change.html", retrieved: 2026-12-20, quote: "AWS App Runner is no longer open to new customers."}
+  - {key: apprunner_no_features, url: "https://docs.aws.amazon.com/apprunner/latest/dg/apprunner-availability-change.html", retrieved: 2026-12-20, quote: "AWS continues to invest in security and availability for AWS App Runner, but we do not plan to introduce new features."}
+  - {key: apprunner_existing, url: "https://docs.aws.amazon.com/apprunner/latest/dg/apprunner-availability-change.html", retrieved: 2026-12-20, quote: "Existing AWS App Runner customers can continue to use the service as normal"}
+  - {key: apprunner_validation, url: "https://docs.aws.amazon.com/apprunner/latest/dg/apprunner-availability-change.html", retrieved: 2026-12-20, quote: "Keep your App Runner service running for a validation period (such as 24–48 hours)"}
+  - {key: apprunner_date, url: "https://aws.amazon.com/apprunner/", retrieved: 2026-12-20, quote: "AWS App Runner will no longer accept new customers starting on April 30, 2026."}
+verified_at: 2026-12-20

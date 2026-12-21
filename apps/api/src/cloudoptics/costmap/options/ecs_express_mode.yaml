@@ -1,0 +1,56 @@
+# DC10 (read 20 Dec 2026): neither the Express Mode overview nor the ECS service quotas page
+# lists an Express Mode quota, so no quota can block and there is no limits row for one.
+id: ecs_express_mode
+title: Amazon ECS Express Mode
+family: compute
+status: open
+role: [target]
+variants: [x86_64, arm64]
+drivers:
+  - {name: vcpu_seconds, unit: vCPU-s}
+  - {name: mem_gb_seconds, unit: GB-s}
+  - {name: eph_storage_gb_seconds_over_20, unit: GB-s}
+  - {name: alb_share, unit: share of one ALB}
+cost:
+  - driver: vcpu_seconds
+    price_ref: {service: AmazonECS, filters: {usagetype__contains: "Fargate-vCPU-Hours:perCPU", cpuArchitecture: $variant}, unit_convert: per_hour_to_per_second}  # T17
+  - driver: mem_gb_seconds
+    price_ref: {service: AmazonECS, filters: {usagetype__contains: "Fargate-GB-Hours", cpuArchitecture: $variant}, unit_convert: per_hour_to_per_second}  # T17
+  - driver: eph_storage_gb_seconds_over_20
+    price_ref: {service: AmazonECS, filters: {usagetype__contains: "Fargate-EphemeralStorage-GB-Hours"}, unit_convert: per_hour_to_per_second}  # T17
+  - driver: alb_share
+    price_ref: {service: AWSELB, filters: {usagetype__contains: "LoadBalancerUsage", productFamily: "Load Balancer-Application"}}  # T17
+billing_rules:
+  - {rule: no_charge_of_its_own, source: express_no_charge}
+  - {rule: pays_for_underlying_resources, source: express_underlying}
+  - {rule: per_second_min_60s, source: fargate_pricing}
+idle_cost: {kind: computed, note: "Fargate floor plus the share of the load balancer"}
+discounts: {commitment_portability: [compute_savings_plan]}
+limits:
+  - {veto: V-GPU, when: "node.gpu_family != ''", on_unknown: block}
+  - {veto: V-FARGATE-SIZE, when: "workload.unit_vcpu > 32 or workload.unit_memory_gib > 244", on_unknown: caveat}
+  - {veto: V-WINDOWS-ARM, when: "node.platform == 'windows' and variant == 'arm64'", on_unknown: block}
+  - {veto: V-NON-HTTP, when: "not node.http_front_door", on_unknown: block}
+fits:
+  - {text: "Stateless containerised web applications and APIs that serve HTTP requests.", source: express_web}
+  - {text: "AWS's recommended path when moving off App Runner.", source: apprunner_successor}
+not_fits:
+  - {text: "Workloads with no HTTP(S) front door.", source: express_web}
+ops_burden: {level: low, reason: "Fargate tasks with the load balancer and scaling set up for you"}
+migration:
+  - {from: asg, effort_days: [5, 10, 20], dual_run_days: [2, 7], basis: estimate}
+  - {from: ec2, effort_days: [5, 10, 20], dual_run_days: [2, 7], basis: estimate}
+  - {from: lambda, effort_days: [3, 5, 10], dual_run_days: [2, 7], basis: estimate}
+  - {from: apprunner_svc, effort_days: [2, 3, 5], dual_run_days: [1, 2], basis: estimate}
+required_facts: [profile.rate_mean_h, calib.b, node.platform, node.gpu_family, node.http_front_door]
+confidence_rules:
+  - {cap: low, when: "calib.r2 < 0.5"}
+regions: {rule: price_list_presence}
+sources:
+  - {key: express_no_charge, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/express-service-overview.html", retrieved: 2026-12-20, quote: "There is no additional charge for using an Amazon ECS Express Mode service."}
+  - {key: express_underlying, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/express-service-overview.html", retrieved: 2026-12-20, quote: "You pay only for the underlying AWS resources that are created to run your application."}
+  - {key: express_web, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/express-service-overview.html", retrieved: 2026-12-20, quote: "Web applications and APIs - Stateless containerized applications that serve HTTP requests"}
+  - {key: fargate_pricing, url: "https://aws.amazon.com/fargate/pricing/", retrieved: 2026-12-20, quote: "Pricing is calculated per second with a 1-minute minimum."}
+  - {key: apprunner_successor, url: "https://docs.aws.amazon.com/apprunner/latest/dg/apprunner-availability-change.html", retrieved: 2026-12-20, quote: "We recommend that customers explore Amazon Elastic Container Service (Amazon ECS) Express Mode when migrating from AWS App Runner."}
+  - {key: ecs_quotas, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-quotas.html", retrieved: 2026-12-20, quote: "Amazon ECS Managed Instances follow the Amazon EC2 quotas."}
+verified_at: 2026-12-20

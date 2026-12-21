@@ -1,0 +1,57 @@
+# DC7 (read 20 Dec 2026): the scale-to-zero announcement says only "This improves cost
+# efficiency for workloads with periods of no traffic"; neither the pricing page nor the user
+# guide says what is billed at zero execution environments. Unsettled: idle_cost stays unknown
+# and a confidence cap applies when the profile has zero-traffic hours.
+id: lambda_managed_instances
+title: AWS Lambda Managed Instances
+family: compute
+status: open
+role: [present, target]
+variants: [cpu, gpu_g]
+drivers:
+  - {name: instance_hours, unit: instance-hours}
+  - {name: fee_cpu_instance_hours, unit: instance-hours}
+  - {name: fee_gpu_g_instance_hours, unit: instance-hours}
+  - {name: requests, unit: requests}
+cost:
+  - driver: instance_hours
+    price_ref: {service: AmazonEC2, filters: {instanceType: $instance_type, operatingSystem: Linux, tenancy: Shared, preInstalledSw: NA, capacitystatus: Used}}  # T17
+  # Management fee: 15% (CPU instance types) or 9.75% (GPU G-series) of the on-demand price.
+  - driver: fee_cpu_instance_hours
+    price_ref: {service: AmazonEC2, filters: {instanceType: $instance_type, operatingSystem: Linux, tenancy: Shared, preInstalledSw: NA, capacitystatus: Used}}  # T17
+    factor: 0.15
+  - driver: fee_gpu_g_instance_hours
+    price_ref: {service: AmazonEC2, filters: {instanceType: $instance_type, operatingSystem: Linux, tenancy: Shared, preInstalledSw: NA, capacitystatus: Used}}  # T17
+    factor: 0.0975
+  - driver: requests
+    price_ref: {service: AWSLambda, filters: {group: AWS-Lambda-Requests, usagetype__contains: "Request"}}  # T17
+billing_rules:
+  - {rule: ec2_price_plus_management_fee, source: lmi_fee_docs}
+  - {rule: fee_never_discounted, source: lmi_fee_not_discounted}
+idle_cost: {kind: unknown, note: "three instances by default; billing at zero execution environments unconfirmed (DC7)"}
+discounts: {commitment_portability: [compute_savings_plan, ec2_instance_savings_plan, ec2_ri]}
+limits:
+  - {veto: V-LAMBDA-TIMEOUT-LMI, when: "(workload.invocation == 'sync' and profile.latency_max_s > 1800) or profile.latency_max_s > 5400", on_unknown: block}
+  - {veto: V-THREAD-SAFETY, when: "workload.thread_safe_known and not workload.thread_safe", on_unknown: caveat}
+fits:
+  - {text: "Steady-state workloads without unexpected traffic spikes.", source: lmi_steady}
+not_fits:
+  - {text: "Code that is not safe to run several requests at once in one environment.", source: lmi_threads}
+ops_burden: {level: medium, reason: "AWS manages the instances; you choose capacity providers and keep code thread-safe"}
+migration:
+  - {from: lambda, effort_days: [1, 2, 4], dual_run_days: [1, 3], basis: estimate}
+required_facts: [profile.busy_share, profile.zero_hour_share, bill.lambda_compute_cost_share]
+confidence_rules:
+  - {cap: medium, when: "profile.zero_hour_share > 0"}
+  - {cap: low, when: "calib.r2 < 0.5"}
+regions: {rule: price_list_presence}
+sources:
+  - {key: lmi_fee, url: "https://aws.amazon.com/lambda/pricing/", retrieved: 2026-12-20, quote: "at 15% for CPU instance types and 9.75% for GPU G-series instance types."}
+  - {key: lmi_fee_docs, url: "https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances.html", retrieved: 2026-12-20, quote: "Lambda Managed Instances uses EC2-based pricing with a 15% management fee on top of the EC2 instance cost."}
+  - {key: lmi_fee_not_discounted, url: "https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances.html", retrieved: 2026-12-20, quote: "Important: EC2 pricing discounts only apply to the underlying EC2 compute, not to the management fee."}
+  - {key: lmi_steady, url: "https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances.html", retrieved: 2026-12-20, quote: "Ideal for steady-state workloads without unexpected traffic spikes."}
+  - {key: lmi_threads, url: "https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances.html", retrieved: 2026-12-20, quote: "thread safety, state management, and context isolation must be handled differently depending on the runtime."}
+  - {key: lmi_three, url: "https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances.html", retrieved: 2026-12-20, quote: "It launches three instances by default for AZ resiliency and starts three execution environments before marking your function version ACTIVE."}
+  - {key: lmi_timeout, url: "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html", retrieved: 2026-12-20, quote: "support a maximum allowed value of 5,400 seconds (90 minutes)"}
+  - {key: lmi_scale_to_zero, url: "https://aws.amazon.com/about-aws/whats-new/2026/11/aws-lambda-managed-instances-scale-to-zero/", retrieved: 2026-12-20, quote: "This improves cost efficiency for workloads with periods of no traffic."}
+verified_at: 2026-12-20

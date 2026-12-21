@@ -1,0 +1,23 @@
+id: nlb
+title: Network Load Balancer
+family: front_door
+status: open
+role: [present]
+drivers:
+  - {name: nlb_hours, unit: load-balancer-hours}
+  - {name: nlcu_hours, unit: NLCU-hours}
+  - {name: public_ipv4_hours, unit: address-hours}
+cost:
+  - driver: nlb_hours
+    price_ref: {service: AWSELB, filters: {productFamily: "Load Balancer-Network", usagetype__contains: "LoadBalancerUsage"}}  # T17
+  - driver: nlcu_hours
+    price_ref: {service: AWSELB, filters: {productFamily: "Load Balancer-Network", usagetype__contains: "LCUUsage"}}  # T17
+  - driver: public_ipv4_hours
+    price_ref: {service: AmazonVPC, filters: {usagetype__contains: "PublicIPv4:InUseAddress"}}  # T17
+billing_rules:
+  - {rule: nlcu_averaged_over_the_hour, source: nlcu}
+idle_cost: {kind: computed, note: "hourly charge plus public IPv4"}
+regions: {rule: price_list_presence}
+sources:
+  - {key: nlcu, url: "https://aws.amazon.com/elasticloadbalancing/pricing/", retrieved: 2026-12-20, quote: "An NLCU measures the dimensions on which the Network Load Balancer processes your traffic (averaged over an hour)."}
+verified_at: 2026-12-20

@@ -1377,6 +1377,21 @@ All accessed 15 Dec 2026 unless stated. Research files: `cloudoptics-reports/cos
 - https://aws.amazon.com/dynamodb/pricing/on-demand/ ; https://aws.amazon.com/dynamodb/pricing/provisioned/ ; https://aws.amazon.com/elasticache/pricing/ ; https://aws.amazon.com/memorydb/pricing/ ; https://aws.amazon.com/sqs/pricing/
 - https://aws.amazon.com/vpc/pricing/ ; https://aws.amazon.com/privatelink/pricing/
 
+**Added by S5b PR 4 (catalogues and prices; read 20 Dec 2026)**
+
+These pages back catalogue entries, vetoes and the price cache built in PR 4 (plan Tasks 10-12). They were in the plan's Sources or read for a DC; Task 40 keeps them here.
+- ECS service quotas (DC10, no Express Mode quota found): https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-quotas.html
+- Lambda execution environment (cold start range): https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html
+- DynamoDB capacity-mode switching and provisioned mode: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-switching-capacity-modes.html ; https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/provisioned-capacity-mode.html
+- Price List Query API: https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/using-price-list-query-api.html
+- GetProducts (MaxResults 1-100, FormatVersion aws_v1, NextToken): https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_GetProducts.html
+- Price List filter types (TERM_MATCH, EQUALS, CONTAINS, ANY_OF, NONE_OF): https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_Filter.html
+- Price List throttling (GetProducts token bucket 10, refill 5 a second): https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/billing-limits.html
+- EC2 Spot price history (up to 90 days; AvailabilityZoneId): https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeSpotPriceHistory.html ; https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_SpotPrice.html
+- Move sources (Task 12), EC2 Auto Scaling: https://docs.aws.amazon.com/autoscaling/ec2/userguide/predictive-scaling-policy-overview.html ; https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-default-instance-warmup.html ; https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scheduled-scaling.html ; https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html ; https://docs.aws.amazon.com/autoscaling/ec2/userguide/allocation-strategies.html ; https://docs.aws.amazon.com/autoscaling/ec2/userguide/asg-capacity-limits.html
+- Move sources (Task 12), Well-Architected PERF02-BP03 (M18 "quiet week" quote): https://docs.aws.amazon.com/wellarchitected/latest/framework/perf02-bp03.html . The best-practice pages the moves cite are listed with titles in `costmap/moves/wa_ids.yaml` (DC13: REL07 → REL07-BP01, COST05 → COST05-BP03, COST04 → COST04-BP03).
+- M13 wording: the "We strongly recommend that you use target tracking scaling policies" sentence (§5) is no longer on as-scaling-target-tracking.html (read 20 Dec 2026); M13 cites the predictive-scaling page's "we recommend using target tracking scaling policies" instead.
+
 **Standards followed by the build**
 - `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.
 

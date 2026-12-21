@@ -1,0 +1,56 @@
+# Move M32 (ADR-024 §6.1). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+id: M32
+title: Static content to S3 and CloudFront
+kind: replatform
+detect: (bill.s3_internet_egress_cost > 0 and not bill.cloudfront_in_app) or (bill.amplify_data_served_cost
+  > 0 and bill.amplify_ssr_usage == 0)
+requires: []
+conflicts_with: []
+target_options:
+- s3_cloudfront
+saving: §4 price of the present egress or Amplify data served minus CloudFront requests and data out (origin
+  fetches from S3 are free).
+pillars:
+- pillar: operational_excellence
+  score: 0
+  reason: No change for this pillar.
+- pillar: security
+  score: 1
+  reason: Origin access control keeps the bucket private.
+- pillar: reliability
+  score: 0
+  reason: No change for this pillar.
+- pillar: performance_efficiency
+  score: 1
+  reason: Content served from edge locations.
+- pillar: cost_optimisation
+  score: 1
+  reason: Edge delivery instead of S3 internet egress.
+- pillar: sustainability
+  score: 1
+  reason: Cached bytes travel less.
+wa_bp:
+- COST04-BP03
+- PERF02-BP01
+sources:
+- key: cf_origin
+  url: https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/
+  retrieved: 2026-12-20
+  quote: Free for origin fetches from any AWS origin such as Amazon Simple Storage Service (S3)
+confidence_rules: []
+steps:
+- Create a CloudFront distribution with the bucket as origin and origin access control.
+- Point the site's DNS at the distribution after a dual-run check.
+iac: []
+rollback: Point DNS back at the previous endpoint.
+safe_without_answers: 'no'
+effort_days:
+- 0.5
+- 1
+- 3
+dual_run_days:
+- 1
+- 3
+claims: []
+verified_at: 2026-12-20

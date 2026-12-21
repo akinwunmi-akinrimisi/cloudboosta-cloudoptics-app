@@ -1,0 +1,57 @@
+[
+  {
+    "product": {
+      "productFamily": "Serverless",
+      "attributes": {
+        "group": "AWS-Lambda-Duration",
+        "cpuArchitecture": "arm64",
+        "regionCode": "us-east-1",
+        "usagetype": "USE1-Lambda-GB-Second-ARM",
+        "servicecode": "AWSLambda"
+      },
+      "sku": "FAKESKULAMBDAARM"
+    },
+    "serviceCode": "AWSLambda",
+    "terms": {
+      "OnDemand": {
+        "FAKESKULAMBDAARM.JRTCKXETXF": {
+          "priceDimensions": {
+            "FAKESKULAMBDAARM.JRTCKXETXF.TIER1": {
+              "unit": "Lambda-GB-Second",
+              "endRange": "6000000000",
+              "description": "Example tier 1",
+              "appliesTo": [],
+              "rateCode": "FAKESKULAMBDAARM.JRTCKXETXF.TIER1",
+              "beginRange": "0",
+              "pricePerUnit": {"USD": "0.0000300000"}
+            },
+            "FAKESKULAMBDAARM.JRTCKXETXF.TIER2": {
+              "unit": "Lambda-GB-Second",
+              "endRange": "15000000000",
+              "description": "Example tier 2",
+              "appliesTo": [],
+              "rateCode": "FAKESKULAMBDAARM.JRTCKXETXF.TIER2",
+              "beginRange": "6000000000",
+              "pricePerUnit": {"USD": "0.0000200000"}
+            },
+            "FAKESKULAMBDAARM.JRTCKXETXF.TIER3": {
+              "unit": "Lambda-GB-Second",
+              "endRange": "Inf",
+              "description": "Example tier 3",
+              "appliesTo": [],
+              "rateCode": "FAKESKULAMBDAARM.JRTCKXETXF.TIER3",
+              "beginRange": "15000000000",
+              "pricePerUnit": {"USD": "0.0000100000"}
+            }
+          },
+          "sku": "FAKESKULAMBDAARM",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210000000",
+    "publicationDate": "2026-12-10T00:00:00Z"
+  }
+]
