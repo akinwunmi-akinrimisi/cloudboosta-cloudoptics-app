@@ -313,3 +313,26 @@ def test_kleene_matches_min_max_order() -> None:
     for x, y in itertools.product((T, F, U), repeat=2):
         assert order[AND[(x, y)]] == min(order[x], order[y])
         assert order[OR[(x, y)]] == max(order[x], order[y])
+
+
+# --- review #168 I4: non-finite numbers are not facts ------------------------------------------
+
+
+def test_non_finite_numbers_are_unknown() -> None:
+    from decimal import Decimal
+
+    nan, inf = float("nan"), float("inf")
+    # A NaN or infinite fact is a fact we couldn't read: never a confident answer.
+    for value in (nan, inf, -inf, Decimal("NaN"), Decimal("Infinity")):
+        assert run("profile.x > 1", **{"profile.x": value}) is UNKNOWN, value
+        assert run("profile.x <= 1", **{"profile.x": value}) is UNKNOWN, value
+        assert run("profile.x == profile.x", **{"profile.x": value}) is UNKNOWN, value
+    # Arithmetic that overflows or yields NaN is UNKNOWN too.
+    assert run("1e999 - 1e999 > 0") is UNKNOWN
+    assert run("1e999 - 1e999 <= 0") is UNKNOWN
+    assert run("a * b > 1", a=1e308, b=1e308) is UNKNOWN
+    assert run("-a < 0", a=inf) is UNKNOWN
+    assert run("max(a, 1) > 0", a=nan) is UNKNOWN
+    # Unknown stays harmless inside Kleene logic: a false conjunct still decides.
+    assert run("profile.x > 1 and a", **{"profile.x": nan}, a=False) is False
+    assert run("profile.x > 1 or a", **{"profile.x": nan}, a=True) is True

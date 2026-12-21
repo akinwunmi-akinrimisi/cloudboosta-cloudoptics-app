@@ -21,7 +21,8 @@ large/complex string due to stack depth limitations in Python's AST compiler"
 bracket depth are bounded *before* ``ast.parse`` runs, and the tree depth after.
 
 **Three-valued logic.** A missing or ``None`` fact is :data:`UNKNOWN`. Arithmetic, a comparison
-or a call with an ``UNKNOWN`` operand is ``UNKNOWN``; so is anything that would raise at run time
+or a call with an ``UNKNOWN`` operand is ``UNKNOWN``, and so is a NaN or infinite number (a fact
+or a result); so is anything that would raise at run time
 (a division by zero, a type mismatch, ``ceil`` of infinity), which makes evaluation total.
 ``and``/``or``/``not`` follow Kleene's strong logic K3: with F < U < T, ``and`` is the minimum
 and ``or`` the maximum ("true OR unknown equals true",
@@ -246,6 +247,15 @@ def _is_number(v: object) -> bool:
     return isinstance(v, int | float | Decimal) and not isinstance(v, bool)
 
 
+def _finite(v: object) -> object:
+    """A NaN or infinite number is not a fact anyone measured: it is UNKNOWN (review #168 I4)."""
+    if isinstance(v, float) and not math.isfinite(v):
+        return UNKNOWN
+    if isinstance(v, Decimal) and not v.is_finite():
+        return UNKNOWN
+    return v
+
+
 def _truth(v: object) -> Tri:
     if v is UNKNOWN:
         return UNKNOWN
@@ -278,12 +288,12 @@ def _binop(op: str, a: object, b: object) -> object:
     y: Any = b
     try:
         if op == "+":
-            return x + y
+            return _finite(x + y)
         if op == "-":
-            return x - y
+            return _finite(x - y)
         if op == "*":
-            return x * y
-        return x / y
+            return _finite(x * y)
+        return _finite(x / y)
     except _ERRORS:
         return UNKNOWN
 
@@ -334,7 +344,7 @@ def _call(func: str, args: list[object]) -> object:
     vals: list[Any] = args
     try:
         if func == "ceil":
-            return math.ceil(vals[0])
+            return math.ceil(vals[0])  # a non-finite argument is UNKNOWN before this
         if any(isinstance(v, float) and math.isnan(v) for v in vals):
             return UNKNOWN
         return min(vals) if func == "min" else max(vals)
@@ -345,10 +355,10 @@ def _call(func: str, args: list[object]) -> object:
 def _eval(node: Node, facts: Mapping[str, object]) -> object:
     tag = node[0]
     if tag == "const":
-        return node[1]
+        return _finite(node[1])
     if tag == "name":
         value = facts.get(node[1])
-        return UNKNOWN if value is None else value
+        return UNKNOWN if value is None else _finite(value)
     if tag == "and":
         return _and([_truth(_eval(c, facts)) for c in node[1]])
     if tag == "or":
@@ -358,7 +368,7 @@ def _eval(node: Node, facts: Mapping[str, object]) -> object:
         return UNKNOWN if v is UNKNOWN else not v
     if tag == "neg":
         operand: Any = _eval(node[1], facts)
-        return -operand if _is_number(operand) else UNKNOWN
+        return _finite(-operand) if _is_number(operand) else UNKNOWN
     if tag == "bin":
         return _binop(node[1], _eval(node[2], facts), _eval(node[3], facts))
     if tag == "cmp":
