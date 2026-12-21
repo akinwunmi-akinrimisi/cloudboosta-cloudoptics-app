@@ -147,6 +147,26 @@ async def test_get_products_pages_at_most_100() -> None:
     stub.assert_no_pending_responses()
 
 
+async def test_get_products_stops_at_the_page_cap(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """Review #168 M7: a NextToken that never ends raises PageCapError instead of looping."""
+    monkeypatch.setattr(price_source, "MAX_PAGES", 2)
+    client, stub = stubbed("pricing", role="ours")
+    docs = products("ec2_products.json")
+    stub.add_response(
+        "get_products",
+        {"FormatVersion": "aws_v1", "PriceList": docs[:1], "NextToken": "page2"},
+        _get_products_params(EC2_LINUX, "us-east-1"),
+    )
+    stub.add_response(
+        "get_products",
+        {"FormatVersion": "aws_v1", "PriceList": docs[1:], "NextToken": "page3"},
+        _get_products_params(EC2_LINUX, "us-east-1", "page2"),
+    )
+    with stub, pytest.raises(price_source.PageCapError):
+        await price_source.get_products(client, EC2_LINUX, "us-east-1", FreeBucket())
+    stub.assert_no_pending_responses()
+
+
 class FreeBucket(price_source.TokenBucket):
     def __init__(self) -> None:
         super().__init__(rate=1000.0, burst=1000)
@@ -400,10 +420,10 @@ async def test_refresh_spot_keys_by_az_id(app, owner_sql) -> None:  # type: igno
 
     with stub:
         async with get_sessionmaker()() as db:
-            written = await price_source.refresh_spot(
+            spot = await price_source.refresh_spot(
                 db, ["us-east-1"], client_for=lambda region: client, now=NOW
             )
-    assert written == {"us-east-1": 1}
+    assert spot.written == {"us-east-1": 1} and spot.failed == {}
     rows = owner_sql("SELECT region, az_id, instance_type, usd FROM aws_spot_price")
     assert rows == [("us-east-1", "use1-az4", "m7g.large", Decimal("0.0312000000"))]
     assert owner_sql("SELECT region, fetched_at FROM aws_spot_fetch") == [("us-east-1", NOW)]
@@ -425,6 +445,94 @@ async def test_spot_stale_when_the_job_last_ran_60_days_ago(app, owner_sql) -> N
     card = await _card(["us-east-1"], NOW.date())
     got = card.spot_p50("us-east-1", ["use1-az4"], "m7g.large")
     assert isinstance(got, CouldntPrice) and got.reason == "stale"
+
+
+def _spot_point(az_id: str = "use1-az4") -> dict[str, Any]:
+    return {
+        "AvailabilityZone": "us-east-1a",
+        "AvailabilityZoneId": az_id,
+        "InstanceType": "m7g.large",
+        "ProductDescription": "Linux/UNIX",
+        "SpotPrice": "0.031200",
+        "Timestamp": NOW - timedelta(days=3),
+    }
+
+
+def _spot_params(token: str | None = None) -> dict[str, Any]:
+    params: dict[str, Any] = {
+        "StartTime": NOW - timedelta(days=price_source.SPOT_FIRST_DAYS),
+        "EndTime": NOW,
+        "ProductDescriptions": ["Linux/UNIX"],
+        "MaxResults": 1000,
+    }
+    if token:
+        params["NextToken"] = token
+    return params
+
+
+async def test_spot_region_not_enabled_is_couldnt_price(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    """Review #168 M7: a Region our account has not enabled answers with an auth error. That
+    Region stores nothing and is reported failed; the other Regions are still refreshed."""
+    _owner_reset(owner_sql)
+    good, good_stub = stubbed("ec2", role="ours")
+    good_stub.add_response(
+        "describe_spot_price_history", {"SpotPriceHistory": [_spot_point()]}, _spot_params()
+    )
+    off, off_stub = stubbed("ec2", region="ap-east-2", role="ours")
+    off_stub.add_client_error(
+        "describe_spot_price_history",
+        service_error_code="AuthFailure",
+        service_message="AWS was not able to validate the provided access credentials",
+        http_status_code=401,
+        expected_params=_spot_params(),
+    )
+    clients = {"us-east-1": good, "ap-east-2": off}
+    from cloudoptics.platform.db import get_sessionmaker
+
+    with good_stub, off_stub:
+        async with get_sessionmaker()() as db:
+            spot = await price_source.refresh_spot(
+                db, ["ap-east-2", "us-east-1"], client_for=clients.__getitem__, now=NOW
+            )
+    assert spot.written == {"us-east-1": 1}
+    assert spot.failed == {"ap-east-2": "AuthFailure"}
+    assert owner_sql("SELECT DISTINCT region FROM aws_spot_price") == [("us-east-1",)]
+    assert owner_sql("SELECT region FROM aws_spot_fetch") == [("us-east-1",)]
+    card = await _card(["ap-east-2"], NOW.date())
+    got = card.spot_p50("ap-east-2", ["ape2-az1"], "m7g.large")
+    assert isinstance(got, CouldntPrice) and got.reason == "region_missing"
+
+
+async def test_spot_page_cap_stores_nothing_for_the_region(app, owner_sql, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """Review #168 M7: past SPOT_MAX_PAGES the Region fails with PageCapError, nothing kept."""
+    _owner_reset(owner_sql)
+    monkeypatch.setattr(price_source, "SPOT_MAX_PAGES", 1)
+    client, stub = stubbed("ec2", role="ours")
+    stub.add_response(
+        "describe_spot_price_history",
+        {"SpotPriceHistory": [_spot_point()], "NextToken": "more"},
+        _spot_params(),
+    )
+    from cloudoptics.platform.db import get_sessionmaker
+
+    with stub:
+        async with get_sessionmaker()() as db:
+            spot = await price_source.refresh_spot(
+                db, ["us-east-1"], client_for=lambda region: client, now=NOW
+            )
+    assert spot.written == {} and spot.failed == {"us-east-1": "PageCapError"}
+    assert owner_sql("SELECT count(*) FROM aws_spot_price") == [(0,)]
+    assert owner_sql("SELECT count(*) FROM aws_spot_fetch") == [(0,)]
+
+
+async def test_price_page_cap_fails_the_group(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    _owner_reset(owner_sql)
+
+    async def endless(ref: PriceRef, region: str) -> list[str]:
+        raise price_source.PageCapError("GetProducts: more than 200 pages")
+
+    result = await _refresh([(EC2_LINUX, "us-east-1")], endless)
+    assert result.failed == [("AmazonEC2", "us-east-1", "PageCapError")]
 
 
 # --- the weekly check (X7) and the daily freshness check -----------------------------------------

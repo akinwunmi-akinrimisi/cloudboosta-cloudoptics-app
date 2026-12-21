@@ -183,10 +183,10 @@ async def spot_history_run(*, client_for: Any = None, now: datetime | None = Non
                 types = (await db.execute(SPOT_TYPES, {"region": region})).scalars().all()
             if not types:
                 continue  # instance types arrive with the first report that needs them
-            written = await price_source.refresh_spot(
+            spot = await price_source.refresh_spot(
                 db, [region], client_for=client_for, now=now, instance_types=list(types)
             )
-            total += sum(written.values())
+            total += sum(spot.written.values())
     return total
 
 

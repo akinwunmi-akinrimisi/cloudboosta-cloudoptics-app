@@ -32,6 +32,10 @@ https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeSpotPriceHist
 20 Dec 2026), keyed by ``AvailabilityZoneId`` (API_SpotPrice.html). A point without an AZ ID is
 skipped, never mapped from the AZ name (names differ between accounts). Each successful Region
 fetch records its time in ``aws_spot_fetch``; the rate card calls Spot stale 35 days after it.
+A Region that answers with an error (``AuthFailure``: "The provided credentials could not be
+validated", or ``OptInRequired``, as for a Region our account has not enabled;
+https://docs.aws.amazon.com/AWSEC2/latest/APIReference/errors-overview.html, read 21 Dec 2026)
+stores nothing and is reported in ``SpotRefresh.failed``.
 
 SQL here is literal (no string building); this module and ``costmap/deploy_jobs.py`` are the only
 writers of the four price tables (``test_only_worker_modules_write_price_tables``).
@@ -49,6 +53,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+import structlog
 from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
@@ -75,8 +80,19 @@ SPOT_PAGE_SIZE = 1000
 SPOT_PRODUCT = "Linux/UNIX"
 #: Spot points older than this are not loaded into a rate card.
 SPOT_LOAD_DAYS = 90
+#: Page caps (review #168 M7): a ref that needs more pages than this, or a NextToken that never
+#: ends, fails its group or Region with PageCapError instead of looping. 200 pages of 100
+#: products, and 500 pages of 1,000 Spot points, are far beyond any catalogue ref or Region.
+MAX_PAGES = 200
+SPOT_MAX_PAGES = 500
 
 Fetch = Callable[[PriceRef, str], Awaitable[list[str]]]
+
+log = structlog.get_logger(__name__)
+
+
+class PageCapError(RuntimeError):
+    """More pages than ``MAX_PAGES`` / ``SPOT_MAX_PAGES``."""
 
 
 class TokenBucket:
@@ -137,6 +153,7 @@ async def get_products(client: Any, ref: PriceRef, region: str, bucket: TokenBuc
     """Every ``PriceList`` string for a ref in a Region, page by page (paced by ``bucket``)."""
     docs: list[str] = []
     token: str | None = None
+    pages = 0
     while True:
         params: dict[str, Any] = {
             "ServiceCode": ref.service,
@@ -148,10 +165,14 @@ async def get_products(client: Any, ref: PriceRef, region: str, bucket: TokenBuc
             params["NextToken"] = token
         await bucket.take()
         page = await asyncio.to_thread(client.get_products, **params)
+        pages += 1
         docs += [str(d) for d in page.get("PriceList", [])]
         token = page.get("NextToken")
         if not token:
             return docs
+        if pages >= MAX_PAGES:
+            log.warning("costmap.prices.page_cap", service=ref.service, region=region)
+            raise PageCapError(f"GetProducts {ref.service} {region}: more than {MAX_PAGES} pages")
 
 
 def default_fetch() -> Fetch:
@@ -230,7 +251,14 @@ async def refresh_prices(
                     empty.add(key)
                 for row in rows_from_price_list(service, region, docs, fetched_at):
                     rows[(row.sku, row.term, row.version)] = row
-        except (ClientError, BotoCoreError, ValueError, KeyError, InvalidOperation) as exc:
+        except (
+            ClientError,
+            BotoCoreError,
+            ValueError,
+            KeyError,
+            InvalidOperation,
+            PageCapError,
+        ) as exc:
             # One bad answer (a throttle, a malformed document, a price that is not a number)
             # fails this (service, Region) only; the run goes on.
             result.failed.append((service, region, _error_code(exc)))
@@ -282,6 +310,43 @@ MARK_SPOT_FETCH = text(
 )
 
 
+@dataclass
+class SpotRefresh:
+    #: Region -> Spot points stored.
+    written: dict[str, int] = field(default_factory=dict)
+    #: Region -> error code. Nothing stored and no fetch recorded, so the rate card answers
+    #: "region_missing" or "stale" for it (couldn't price).
+    failed: dict[str, str] = field(default_factory=dict)
+
+
+async def _spot_points(client: Any, region: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    points: list[dict[str, Any]] = []
+    pages = 0
+    while True:
+        page = await asyncio.to_thread(client.describe_spot_price_history, **params)
+        pages += 1
+        for p in page.get("SpotPriceHistory", []):
+            if not p.get("AvailabilityZoneId"):
+                continue  # never mapped from the AZ name
+            points.append(
+                {
+                    "region": region,
+                    "az_id": p["AvailabilityZoneId"],
+                    "instance_type": p["InstanceType"],
+                    "product_description": p["ProductDescription"],
+                    "at": p["Timestamp"],
+                    "usd": Decimal(str(p["SpotPrice"])),
+                }
+            )
+        token = page.get("NextToken")
+        if not token:
+            return points
+        if pages >= SPOT_MAX_PAGES:
+            log.warning("costmap.spot.page_cap", region=region)
+            raise PageCapError(f"DescribeSpotPriceHistory {region}: over {SPOT_MAX_PAGES} pages")
+        params = {**params, "NextToken": token}
+
+
 async def refresh_spot(
     db: AsyncSession,
     regions: Sequence[str],
@@ -289,9 +354,11 @@ async def refresh_spot(
     client_for: Callable[[str], Any] | None = None,
     now: datetime | None = None,
     instance_types: Sequence[str] | None = None,
-) -> dict[str, int]:
-    """Read new Spot price changes per Region and cache them; returns rows written per Region.
-    ``instance_types`` narrows the call (``None``: every type)."""
+) -> SpotRefresh:
+    """Read new Spot price changes per Region and cache them. ``instance_types`` narrows the
+    call (``None``: every type). A Region that fails (not enabled for our account, an auth
+    error, a throttle, the page cap) stores nothing and is listed in ``failed``; the other
+    Regions go on."""
     end = now or datetime.now(UTC)
     if client_for is None:
         session = ours_session()
@@ -299,7 +366,7 @@ async def refresh_spot(
         def client_for(region: str) -> Any:
             return session.client("ec2", region_name=region)
 
-    written: dict[str, int] = {}
+    result = SpotRefresh()
     for region in regions:
         client = client_for(region)
         async with db.begin():
@@ -313,34 +380,27 @@ async def refresh_spot(
         }
         if instance_types:
             params["InstanceTypes"] = sorted(instance_types)
-        points: list[dict[str, Any]] = []
-        while True:
-            page = await asyncio.to_thread(client.describe_spot_price_history, **params)
-            for p in page.get("SpotPriceHistory", []):
-                if not p.get("AvailabilityZoneId"):
-                    continue  # never mapped from the AZ name
-                points.append(
-                    {
-                        "region": region,
-                        "az_id": p["AvailabilityZoneId"],
-                        "instance_type": p["InstanceType"],
-                        "product_description": p["ProductDescription"],
-                        "at": p["Timestamp"],
-                        "usd": Decimal(str(p["SpotPrice"])),
-                    }
-                )
-            token = page.get("NextToken")
-            if not token:
-                break
-            params["NextToken"] = token
+        try:
+            points = await _spot_points(client, region, params)
+        except (
+            ClientError,
+            BotoCoreError,
+            KeyError,
+            InvalidOperation,
+            PageCapError,
+        ) as exc:
+            code = _error_code(exc)
+            log.warning("costmap.spot.region_failed", region=region, error=code)
+            result.failed[region] = code
+            continue
         count = 0
         async with db.begin():
             for point in points:
                 count += (await db.execute(INSERT_SPOT, point)).rowcount or 0  # type: ignore[attr-defined]
             # Same transaction: the fetch counts as done only if its points are stored.
             await db.execute(MARK_SPOT_FETCH, {"region": region, "fetched_at": end})
-        written[region] = count
-    return written
+        result.written[region] = count
+    return result
 
 
 CURRENT_RATES = text(
