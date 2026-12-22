@@ -35,6 +35,16 @@ REASON_TEXT: Mapping[str, str] = MappingProxyType(
             "Traffic hasn't been read for this since it changed, so step scaling can't be "
             "modelled yet. It is read again on the next daily run."
         ),
+        "profile_outdated": (
+            "This was measured before an update to how we work out the range, so the range "
+            "can't be shown yet. It is refreshed at the next daily usage check."
+        ),
+        "profile_outdated_stopped": (
+            "This was measured before an update to how we work out the range, and the daily "
+            "usage check isn't running for this account. To refresh it, reconnect the account "
+            "if it shows a connection problem, make sure its cost map is on, and turn traffic "
+            "reading on from the application page (Turn on traffic reading)."
+        ),
         "unmatched_lines": "part of this bill isn't modelled yet",
         "price_not_cached": "price not cached yet",
         "price_not_listed": "AWS lists no price for this",

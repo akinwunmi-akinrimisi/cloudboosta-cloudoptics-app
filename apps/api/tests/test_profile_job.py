@@ -342,6 +342,64 @@ async def test_first_build_then_daily_d_and_weekly_f(  # type: ignore[no-untyped
         clear(owner_sql, w)
 
 
+def test_outdated_workloads_lack_the_hac_field() -> None:
+    """#173 review I4: a stored calibration without ``se_b_hac`` (written before Task 16) is
+    outdated; one with the field (even null) or no calibration at all is not."""
+    rows = [
+        ("wl:a", {"a": 1.0, "b": 0.2, "se_b": 0.01, "n": 672, "r2": 0.9}),
+        ("wl:b", {"a": 1.0, "b": 0.2, "se_b": 0.01, "n": 672, "r2": 0.9, "se_b_hac": 0.02}),
+        ("wl:c", {"a": 1.0, "b": 0.2, "se_b": 0.01, "n": 672, "r2": 0.9, "se_b_hac": None}),
+        ("wl:d", None),
+    ]
+    assert profile_jobs.outdated_workloads(rows) == frozenset({"wl:a"})
+
+
+OLD_CALIBRATION = '{"a": 300.0, "b": 0.2, "se_b": 0.01, "n": 672, "r2": 0.9}'
+
+
+async def test_outdated_profile_recalibrated_same_day_and_when_paused(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """#173 review I4: a profile stored without the HAC error is written again from the stored
+    series, without a CloudWatch read, even when today's run is done or the month is paused."""
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    accept(owner_sql, w)
+    try:
+        assert await run(w, DAY1) == "built"
+        latest = "UPDATE map_profile SET calibration = CAST(%s AS jsonb) WHERE connection_id = %s"
+        owner_sql(latest, OLD_CALIBRATION, w.connection)
+        n = len(profiles(owner_sql, w))
+        cw.calls.clear()
+        assert await run(w, DAY1 + timedelta(hours=1)) == "recalibrated"
+        assert cw.calls == []
+        rows = owner_sql(
+            "SELECT DISTINCT ON (workload_id) workload_id, calibration FROM map_profile "
+            "WHERE connection_id = %s ORDER BY workload_id, computed_at DESC",
+            w.connection,
+        )
+        assert len(profiles(owner_sql, w)) > n
+        assert profile_jobs.outdated_workloads(rows) == frozenset()
+        # Done: the next run the same day does nothing.
+        assert await run(w, DAY1 + timedelta(hours=2)) == "done_today"
+
+        # A paused month still rewrites outdated profiles from what is stored.
+        owner_sql(latest, OLD_CALIBRATION, w.connection)
+        owner_sql(
+            "UPDATE map_cw_budget SET paused_at = now() WHERE connection_id = %s", w.connection
+        )
+        cw.calls.clear()
+        assert await run(w, DAY1 + timedelta(days=1)) == "paused"
+        assert cw.calls == []
+        rows = owner_sql(
+            "SELECT DISTINCT ON (workload_id) workload_id, calibration FROM map_profile "
+            "WHERE connection_id = %s ORDER BY workload_id, computed_at DESC",
+            w.connection,
+        )
+        assert profile_jobs.outdated_workloads(rows) == frozenset()
+    finally:
+        clear(owner_sql, w)
+
+
 async def test_cap_reached_pauses_d_and_f_keeps_profile(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch, cw
 ) -> None:

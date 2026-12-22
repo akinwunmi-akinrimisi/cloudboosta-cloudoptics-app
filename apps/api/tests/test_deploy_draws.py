@@ -18,8 +18,10 @@ import pytest
 from cloudoptics.costmap.deploy import draws as dr
 from cloudoptics.costmap.deploy.draws import (
     N_DRAWS,
+    PROFILE_OUTDATED_STOPPED,
     QUANTILE_METHOD,
     OptionDraws,
+    ProfileOutdatedError,
     SharedDraws,
     option_draws,
     shared_draws,
@@ -38,6 +40,7 @@ from cloudoptics.costmap.deploy.simulate import (
 )
 from cloudoptics.costmap.deploy.types import Range
 from cloudoptics.costmap.profile.calibrate import Calibration, calibrate
+from cloudoptics.costmap.report.copy import REASON_TEXT
 
 FIXTURES = Path(__file__).parent / "fixtures" / "deploy"
 WL = "wl:asg:web"
@@ -216,9 +219,17 @@ def test_b_truncated_at_zero() -> None:
 
 
 def test_calibration_without_hac_error_is_refused() -> None:
-    """Draws of b never fall back to the OLS se_b (PR 3 review note)."""
-    with pytest.raises(ValueError, match="HAC"):
+    """Draws of b never fall back to the OLS se_b (PR 3 review note). A profile stored before
+    the HAC error existed raises a typed error with a reason key the report shows (#173 review
+    I4); the text says when it is refreshed."""
+    with pytest.raises(ProfileOutdatedError, match="HAC") as raised:
         shared_draws(WL, diurnal(), calendar(), calib(se_hac=None), 0.0, n=10)
+    assert raised.value.reason_key == "profile_outdated"
+    assert isinstance(raised.value, ValueError)
+    assert "next daily usage check" in REASON_TEXT["profile_outdated"]
+    # When the daily check is not running for the account, the text says what to do instead.
+    stopped = REASON_TEXT[PROFILE_OUTDATED_STOPPED]
+    assert "reconnect" in stopped and "turn" in stopped
 
 
 def test_eps_uniform_within_bound() -> None:

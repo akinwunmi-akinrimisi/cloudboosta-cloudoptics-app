@@ -25,7 +25,12 @@ any data: drift moves only when the data moves (§4.7).
 - ``b`` ~ Normal(b̂, se) truncated at 0, by inverse CDF (truncation, not clipping: no mass piled
   at 0). ``se`` is the calibration's **Newey-West** error ``se_b_hac`` (PR 3 review note: the
   OLS ``se_b`` understates the spread of autocorrelated hourly fits). A calibration without
-  it is refused, never drawn from ``se_b``.
+  it is refused, never drawn from ``se_b``: ``ProfileOutdatedError`` (#173 review I4), whose
+  reason key the report shows. The profile job writes such a profile again from the stored
+  series at its next run, even the same day or in a paused month, so the reason says it is
+  refreshed at the next daily usage check; when the check is not running for the account at
+  all (connection unusable, map or deployment advice off, CloudWatch charge not accepted), the
+  report shows ``PROFILE_OUTDATED_STOPPED``, which says what to do.
 - ε ~ U[-|ε|, +|ε|], the present's price-check error, applied as (1 + ε) to every option's
   cost (``cost_vec``), so it scales a saving and never widens it on its own.
 - ``mem_gb`` uniform over {0.5, 1, 2}; cache hit U[0.5, 0.95]; LMI concurrency U[1, 4] per vCPU
@@ -58,8 +63,11 @@ if TYPE_CHECKING:
 
 __all__ = [
     "N_DRAWS",
+    "PROFILE_OUTDATED",
+    "PROFILE_OUTDATED_STOPPED",
     "QUANTILE_METHOD",
     "OptionDraws",
+    "ProfileOutdatedError",
     "SharedDraws",
     "method",
     "option_draws",
@@ -70,6 +78,9 @@ __all__ = [
 ]
 
 N_DRAWS = 2000
+#: Reason keys (``report/copy.py``) for a profile stored before the HAC error existed.
+PROFILE_OUTDATED: Final = "profile_outdated"
+PROFILE_OUTDATED_STOPPED: Final = "profile_outdated_stopped"
 QUANTILE_METHOD: Final = "linear"
 MONTH_DAYS = 30
 SOURCE_DAYS = 56
@@ -219,11 +230,24 @@ def shared_draws(
     if calib is None:
         b = np.zeros(n)
     else:
-        if calib.se_b_hac is None or not math.isfinite(calib.se_b_hac):
-            raise ValueError("calibration has no HAC standard error; b is never drawn from se_b")
+        if calib.se_b_hac is None:
+            raise ProfileOutdatedError()
+        if not math.isfinite(calib.se_b_hac):
+            raise ValueError("calibration has a non-finite HAC standard error")
         b = _truncated_normal(calib.b, calib.se_b_hac, u_b)
     eps = (2.0 * u_eps - 1.0) * abs(eps_abs)
     return SharedDraws(months=months, b=b, eps=eps, levels=levels, codes=codes)
+
+
+class ProfileOutdatedError(ValueError):
+    """The stored profile predates the HAC error (Task 16); its reason key is
+    ``PROFILE_OUTDATED``. Task 25 shows ``PROFILE_OUTDATED_STOPPED`` instead when the profile
+    job is not running for the connection."""
+
+    reason_key: str = PROFILE_OUTDATED
+
+    def __init__(self) -> None:
+        super().__init__("calibration has no HAC standard error; b is never drawn from se_b")
 
 
 def _triangular(low: float, mode: float, high: float, u: np.ndarray) -> np.ndarray:
