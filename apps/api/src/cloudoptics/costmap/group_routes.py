@@ -47,7 +47,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.audit import log as audit
-from cloudoptics.costmap import build, costs, couldnt_see
+from cloudoptics.costmap import build, costs, couldnt_see, deploy_jobs
+from cloudoptics.costmap.deploy_couldnt_see import DeployFacts
 from cloudoptics.costmap.graph import GRAPH_VERSION
 from cloudoptics.costmap.grouping import DEFAULT_SETTINGS
 from cloudoptics.costmap.jobs import regroup_after_commit
@@ -57,6 +58,7 @@ from cloudoptics.costmap.rules import MAX_NODES, GroupRules, NodeId, TagKeyText,
 from cloudoptics.identity.deps import AdminAccess, MemberAccess, Session, TenantAccess, ViewerAccess
 from cloudoptics.platform.api import ApiModel, user_actor
 from cloudoptics.platform.ids import uuid7
+from cloudoptics.platform.settings import get_settings
 
 router = APIRouter(prefix="/v1/tenants/{tenant_id}", tags=["map"])
 
@@ -648,6 +650,7 @@ async def _detail(session: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UU
         kinds={m.kind for m in out_members},
         subnets_unknown=any(m.subnet_type == "unknown" for m in out_members),
         possible_uses=sum(1 for m in out_members if m.confidence == "low"),
+        deploy=await deploy_facts_for(session, tenant_id, row.id, row.connection_id, snapshot_id),
     )
     rules = _rules(row)
     return GroupDetail(
@@ -677,9 +680,11 @@ async def application_lines(
     kinds: set[str],
     subnets_unknown: bool,
     possible_uses: int,
+    deploy: DeployFacts | None = None,
 ) -> list[CouldntSee]:
     """The review screen's "What we couldn't see": the drawn snapshot's coverage, and the
-    connection's costed snapshot's cost facts (the same snapshot the cost panel reads)."""
+    connection's costed snapshot's cost facts (the same snapshot the cost panel reads), then the
+    deployment advice lines when ``deploy`` is given."""
     coverage: Any = None
     if snapshot_id is not None:
         coverage = (await session.execute(SNAPSHOT_COVERAGE, {"s": snapshot_id})).scalar()
@@ -691,7 +696,22 @@ async def application_lines(
         possible_uses=possible_uses,
         not_drawn=0,
         costs=await couldnt_see.cost_facts(session, costed, connection_id, group_id),
+        deploy=deploy,
     )
+
+
+async def deploy_facts_for(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    group_id: uuid.UUID,
+    connection_id: uuid.UUID,
+    snapshot_id: uuid.UUID | None,
+) -> DeployFacts | None:
+    """The application's deployment advice facts (ADR-024 section 11) when deployment advice is
+    on for the workspace; None otherwise, which leaves "What we couldn't see" as it was."""
+    if not get_settings().deploy_enabled(tenant_id):
+        return None
+    return await deploy_jobs.deploy_facts(session, group_id, connection_id, snapshot_id=snapshot_id)
 
 
 async def _lock(session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> uuid.UUID:

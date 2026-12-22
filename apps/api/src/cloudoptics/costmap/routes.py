@@ -137,6 +137,11 @@ class MapRefresh(ApiModel):
     queued: int
 
 
+# Where a "What we couldn't see" line lets the customer see more. S5b (ADR-024 section 11) adds
+# ``cw_limit`` (the monthly CloudWatch read limit) and ``compute_optimizer`` (AWS's opt-in page).
+CouldntSeeLink = Literal["map_role", "split_data", "refresh", "cw_limit", "compute_optimizer"]
+
+
 class CouldntSee(ApiModel):
     """One line of "What we couldn't see". ``key`` names the line (``couldnt_see.KEYS``) and
     never changes with its wording; ``cost_usd`` is an amount the line is about (shown in the
@@ -146,7 +151,7 @@ class CouldntSee(ApiModel):
     item: str
     detail: str
     cost_usd: Decimal | None = None
-    link: Literal["map_role", "split_data", "refresh"] | None = None
+    link: CouldntSeeLink | None = None
 
 
 class LatestSnapshot(ApiModel):

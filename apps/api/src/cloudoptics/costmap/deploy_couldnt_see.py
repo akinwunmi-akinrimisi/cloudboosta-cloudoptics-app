@@ -1,0 +1,181 @@
+"""What we couldn't see for deployment advice (cost map S5b Task 41; ADR-024 section 11, AC10).
+
+``deploy_lines`` turns an application's ``DeployFacts`` into the ADR-024 section 11 rows that
+apply, in the ADR's order. Each line says what we couldn't check (``item``) and how to let us see
+more (``detail``), with the place to do it (``link``): ``map_role`` (update Cloudoptics access),
+``cw_limit`` (the monthly CloudWatch read limit) or ``compute_optimizer`` (AWS's own page on
+turning Compute Optimizer on). ``couldnt_see.for_application`` appends them after the S4 lines
+only when deployment advice is on for the workspace.
+
+``TEXT`` is the only place this wording lives (S45: plain words, "couldn't check", no banned
+words; the test scans it). Pure: no database, no AWS call. ``deploy_jobs.deploy_facts`` reads the
+facts.
+
+Two rows say something other than ADR-024's "update to 2.3.0" when an update would not help
+(checked against AWS's docs, 22 Dec 2026):
+
+- An ECS service with the older ARN format (no cluster name) cannot be matched to its
+  Application Auto Scaling target. The Amazon ECS Developer Guide, "Access Amazon ECS features
+  with account settings": "For Amazon ECS services and tasks to transition to the new ARN and
+  resource ID formats, you must recreate the service or task."
+- The map role cannot tell which Lambda functions are Lambda Managed Instances ones (PR 1, DC27),
+  so their limits are "not available yet" until a later stage supplies them.
+
+Compute Optimizer: "There is no additional charge for AWS Compute Optimizer"; enhanced
+infrastructure metrics are "a paid feature" (aws.amazon.com/compute-optimizer/pricing, read
+22 Dec 2026). Opt-in is per account (Compute Optimizer User Guide, "Getting started").
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from cloudoptics.costmap.model import ScalingCoverage
+from cloudoptics.costmap.routes import CouldntSee, CouldntSeeLink
+
+# The keys, in the ADR-024 section 11 order (``couldnt_see.KEYS`` holds them too).
+ORDER: tuple[str, ...] = (
+    "scaling_settings",
+    "profiles_paused",
+    "workloads_over_limit",
+    "ecs_schedules",
+    "lmi_limits",
+    "startup_time",
+    "lambda_config",
+    "k8s_autoscalers",
+    "memory_use",
+    "request_limits",
+    "compute_optimizer",
+)
+
+# Node kinds (ADR-023 section 3) the rows look for.
+ASG, ECS, LAMBDA, EC2 = "asg", "ecs_service", "lambda", "ec2_instance"
+
+UPDATE = "Update Cloudoptics access to 2.3.0 with the map on"
+
+# Customer wording, key -> (item, detail). "{n}" and "{parts}" are filled in for the count.
+TEXT: dict[str, tuple[str, str]] = {
+    "scaling_settings": ("Scaling settings", UPDATE),
+    "profiles_paused": (
+        "How your apps ran this month (paused)",
+        "An admin can raise the monthly CloudWatch read limit",
+    ),
+    "workloads_over_limit": (
+        "{n} more {parts} of this application",
+        "Not offered: we look at the most costly 50 first",
+    ),
+    "ecs_schedules": ("ECS schedules and forecasts", UPDATE),
+    "ecs_schedules_old_arn": (
+        "ECS schedules and forecasts",
+        "Couldn't check: these ECS services use the older ARN format, so we can't match them to "
+        "their scaling settings. AWS gives a service the newer format only when it is recreated",
+    ),
+    "lmi_limits": ("Lambda Managed Instances limits", UPDATE),
+    "lmi_limits_unknown": (
+        "Lambda Managed Instances limits",
+        "Not available yet: we can't yet tell which functions run on Lambda Managed Instances",
+    ),
+    "startup_time": ("How long your servers take to start", UPDATE),
+    "lambda_config": (
+        "Lambda memory, runtime and timeout",
+        "Not offered: we work out memory from your bill",
+    ),
+    "k8s_autoscalers": ("Kubernetes autoscaling", "Not available yet"),
+    "memory_use": (
+        "Server memory use and ECS task sizes",
+        "The CloudWatch agent or Container Insights shows this (your choice, extra AWS cost)",
+    ),
+    "request_limits": (
+        "Largest request size and how long connections stay open",
+        "Metrics don't show these: check them before you move (listed under each option)",
+    ),
+    "compute_optimizer": (
+        "A second opinion from AWS Compute Optimizer",
+        "Turn on Compute Optimizer in your AWS account (free; its enhanced metrics are paid)",
+    ),
+}
+
+SCALING_GAPS: frozenset[str] = frozenset({"template_too_old", "denied", "not_called"})
+
+
+@dataclass(frozen=True)
+class DeployFacts:
+    """What one application's deployment advice could and couldn't read.
+
+    ``kinds``: the node kinds in the application. ``scaling``: each ``map_scaling_config``
+    source to the worst coverage among the application's Auto Scaling group and ECS service
+    nodes (reads an access update would not fix, such as the older ECS ARN format, are left
+    out). ``over_limit``: the application's workloads beyond the profiling ceiling.
+    ``lmi_functions``: Lambda functions that may run on Managed Instances. ``co_enrolled``:
+    None until judge (c) has run for the connection.
+
+    Added to the plan's fields, defaulted: ``ecs_by_update`` / ``lmi_by_update`` (False when an
+    access update would not let us read them) and ``ecs_on_ec2`` (an ECS service not known to
+    run on Fargate, whose task memory we can't see).
+    """
+
+    kinds: frozenset[str]
+    scaling: Mapping[str, ScalingCoverage]
+    paused_this_month: bool
+    over_limit: int
+    ecs_scheduled_read: bool
+    lmi_functions: int
+    lmi_scaling_read: bool
+    startup_known: bool
+    eks_present: bool
+    memory_metrics: bool
+    any_replatform_listed: bool
+    co_enrolled: bool | None
+    ecs_by_update: bool = True
+    lmi_by_update: bool = True
+    ecs_on_ec2: bool = False
+
+
+def _line(
+    key: str, text: str | None = None, link: CouldntSeeLink | None = None, **fill: object
+) -> CouldntSee:
+    item, detail = TEXT[text or key]
+    return CouldntSee(
+        key=key,
+        item=item.format(**fill) if fill else item,
+        detail=detail,
+        link=link,
+    )
+
+
+def deploy_lines(f: DeployFacts) -> list[CouldntSee]:
+    """The ADR-024 section 11 rows that apply to ``f``, in the ADR's order."""
+    kinds = f.kinds
+    lines: list[CouldntSee] = []
+    if any(c in SCALING_GAPS for c in f.scaling.values()):
+        lines.append(_line("scaling_settings", link="map_role"))
+    if f.paused_this_month:
+        lines.append(_line("profiles_paused", link="cw_limit"))
+    if f.over_limit > 0:
+        parts = "part" if f.over_limit == 1 else "parts"
+        lines.append(_line("workloads_over_limit", n=f.over_limit, parts=parts))
+    if ECS in kinds and not f.ecs_scheduled_read:
+        if f.ecs_by_update:
+            lines.append(_line("ecs_schedules", link="map_role"))
+        else:
+            lines.append(_line("ecs_schedules", "ecs_schedules_old_arn"))
+    if f.lmi_functions > 0 and not f.lmi_scaling_read:
+        if f.lmi_by_update:
+            lines.append(_line("lmi_limits", link="map_role"))
+        else:
+            lines.append(_line("lmi_limits", "lmi_limits_unknown"))
+    if ASG in kinds and not f.startup_known:
+        lines.append(_line("startup_time", link="map_role"))
+    if LAMBDA in kinds:
+        lines.append(_line("lambda_config"))
+    if f.eks_present:
+        lines.append(_line("k8s_autoscalers"))
+    servers = bool({ASG, EC2} & kinds) or (ECS in kinds and f.ecs_on_ec2)
+    if servers and not f.memory_metrics:
+        lines.append(_line("memory_use"))
+    if f.any_replatform_listed:
+        lines.append(_line("request_limits"))
+    if f.co_enrolled is not True:
+        lines.append(_line("compute_optimizer", link="compute_optimizer"))
+    return lines

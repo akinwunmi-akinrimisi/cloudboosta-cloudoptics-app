@@ -21,6 +21,9 @@ data. While S5b is off (``costmap_deploy``) every job returns at once and calls 
   (``missing_prices``).
 - ``pricing.missing_refs`` (daily 05:40 UTC): fetches the refs recent reports recorded, from our
   account and at most ``MISSING_REFS_MAX`` a run, then queues those applications' reports again.
+
+``deploy_facts`` reads one application's facts for "What we couldn't see" (ADR-024 section 11,
+plan Task 41); ``deploy_couldnt_see.deploy_lines`` words them.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ import hashlib
 import json
 import uuid
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -44,6 +47,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.costmap import build, costs, price_source, profile_jobs
+from cloudoptics.costmap.cw_reader import month_of
 from cloudoptics.costmap.deploy.gate import (
     GateResult,
     PricedLine,
@@ -72,8 +76,14 @@ from cloudoptics.costmap.deploy.types import (
     OptionConfig,
     Range,
 )
+from cloudoptics.costmap.deploy_couldnt_see import (
+    ASG,
+    ECS,
+    LAMBDA,
+    DeployFacts,
+)
 from cloudoptics.costmap.deploy.workloads import Workload
-from cloudoptics.costmap.model import MapNodeRecord, ScalingRow
+from cloudoptics.costmap.model import MapNodeRecord, ScalingCoverage, ScalingRow
 from cloudoptics.costmap.moves.catalogue import MoveCatalogue, load_moves
 from cloudoptics.costmap.options.catalogue import Catalogue, load_catalogue, stale_entries
 from cloudoptics.costmap.options.rates import (
@@ -88,6 +98,7 @@ from cloudoptics.costmap.profile.calibrate import Calibration
 from cloudoptics.costmap.profile.features import Features, StaticFacts, demand, zone
 from cloudoptics.costmap.profile.lambda_memory import lambda_memory_gb
 from cloudoptics.costmap.profile.series import Series
+from cloudoptics.costmap.scaling import AAS_SOURCES, ASG_SOURCES
 from cloudoptics.notifications.email import Email, get_mailer
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.settings import get_settings
@@ -1410,4 +1421,148 @@ async def report(tenant_id: str, group_id: str, requested_by: str | None = None)
         uuid.UUID(tenant_id),
         uuid.UUID(group_id),
         uuid.UUID(requested_by) if requested_by else None,
+    )
+
+
+# --- What we couldn't see for deployment advice (ADR-024 section 11, plan Task 41) -------------
+
+# map_judge_run arrives with PR 5 (migration 0066). Until then nobody knows whether the
+# connection's accounts are enrolled in Compute Optimizer (``co_enrolled`` is None) and no report
+# lists a re-platform option. Set to True when PR 5 is on main.
+JUDGE_RUN_TABLE = False
+
+APP_NODES = text(
+    "SELECT DISTINCT n.node_id, n.kind, n.attrs ->> 'launchType' AS launch_type "
+    "FROM map_membership m JOIN map_node n ON n.snapshot_id = m.snapshot_id "
+    "AND n.node_id = m.node_id WHERE m.snapshot_id = :s AND m.group_id = :g ORDER BY n.node_id"
+)
+APP_SCALING = text(
+    "SELECT node_id, source, coverage, reason FROM map_scaling_config "
+    "WHERE snapshot_id = :s AND node_id = ANY(:ids) ORDER BY node_id, source"
+)
+MONTH_PAUSED = text(
+    "SELECT paused_at IS NOT NULL AS paused FROM map_cw_budget "
+    "WHERE connection_id = :c AND month = :m"
+)
+# The application's workloads in the newest snapshot the profile job wrote them for.
+APP_WORKLOADS = text(
+    "SELECT workload_id, kind, over_limit FROM map_workload WHERE group_id = :g "
+    "AND snapshot_id = (SELECT w.snapshot_id FROM map_workload w JOIN map_snapshot s "
+    "ON s.id = w.snapshot_id WHERE w.group_id = :g ORDER BY s.started_at DESC, s.id DESC "
+    "LIMIT 1) ORDER BY workload_id"
+)
+# Each workload's newest profile: did it find no CloudWatch agent memory metric?
+NO_MEMORY = text(
+    "SELECT DISTINCT ON (workload_id) workload_id, "
+    "COALESCE((coverage -> 'couldnt_check') @> CAST('[\"memory\"]' AS jsonb), false) AS gap "
+    "FROM map_profile WHERE connection_id = :c AND workload_id = ANY(:w) "
+    "ORDER BY workload_id, computed_at DESC, id DESC"
+)
+# The connection's newest Compute Optimizer run (judge (c), Task 38): its ``detail.enrolled``.
+CO_ENROLLED = text(
+    "SELECT (results -> 'detail' ->> 'enrolled')::boolean AS enrolled FROM map_judge_run "
+    "WHERE connection_id = :c AND kind = 'compute_optimizer' "
+    "ORDER BY run_at DESC, id DESC LIMIT 1"
+)
+
+_WORST: dict[str, int] = {"ok": 0, "template_too_old": 1, "not_called": 2, "denied": 3}
+SERVER_WORKLOADS = ("asg", "ec2_set")
+
+
+def _worst(a: ScalingCoverage | None, b: ScalingCoverage) -> ScalingCoverage:
+    return b if a is None or _WORST[b] > _WORST[a] else a
+
+
+async def co_enrolled(db: AsyncSession, connection_id: uuid.UUID) -> bool | None:
+    """Whether the newest Compute Optimizer run found the connection enrolled; None before any
+    run (and before PR 5's ``map_judge_run`` exists)."""
+    if not JUDGE_RUN_TABLE:
+        return None
+    found = (await db.execute(CO_ENROLLED, {"c": connection_id})).first()
+    return None if found is None else found.enrolled
+
+
+def _reads(
+    nodes: Iterable[str],
+    sources: Iterable[str],
+    rows: dict[tuple[str, str], tuple[ScalingCoverage, str | None]],
+) -> tuple[bool, bool, dict[str, ScalingCoverage]]:
+    """(all read, an access update would help, worst coverage per source over the reads an
+    update would help). A read with no row (the scaling job has not run) counts as not called."""
+    all_ok, by_update = True, False
+    worst: dict[str, ScalingCoverage] = {}
+    for node in nodes:
+        for source in sources:
+            coverage, reason = rows.get((node, source), ("not_called", None))
+            if coverage != "ok":
+                all_ok = False
+            if reason is None:
+                by_update = by_update or coverage != "ok"
+                worst[source] = _worst(worst.get(source), coverage)
+    return all_ok, by_update, worst
+
+
+async def deploy_facts(
+    db: AsyncSession,
+    group_id: uuid.UUID,
+    connection_id: uuid.UUID,
+    *,
+    snapshot_id: uuid.UUID | None,
+    now: datetime | None = None,
+) -> DeployFacts:
+    """One application's facts for "What we couldn't see" (ADR-024 section 11).
+
+    ``snapshot_id`` is the snapshot the screen draws (its members and scaling reads; None: no
+    snapshot yet). Reads ``map_scaling_config`` coverage, this month's ``map_cw_budget``, the
+    application's ``map_workload`` rows over the profiling ceiling, its server workloads' newest
+    ``map_profile`` and (once PR 5 is on main) the newest ``map_judge_run`` for Compute
+    Optimizer. RLS scopes every read to the caller's workspace.
+    """
+    nodes: list[Any] = []
+    rows: dict[tuple[str, str], tuple[ScalingCoverage, str | None]] = {}
+    if snapshot_id is not None:
+        nodes = list(await db.execute(APP_NODES, {"s": snapshot_id, "g": group_id}))
+        scaled = [n.node_id for n in nodes if n.kind in (ASG, ECS, LAMBDA)]
+        if scaled:
+            found = await db.execute(APP_SCALING, {"s": snapshot_id, "ids": scaled})
+            rows = {(r.node_id, r.source): (r.coverage, r.reason) for r in found}
+    kinds = frozenset(n.kind for n in nodes)
+    asgs = [n.node_id for n in nodes if n.kind == ASG]
+    ecs = [n.node_id for n in nodes if n.kind == ECS]
+    lambdas = [n.node_id for n in nodes if n.kind == LAMBDA]
+
+    _, _, asg_worst = _reads(asgs, ASG_SOURCES, rows)
+    _, _, ecs_worst = _reads(ecs, (*AAS_SOURCES, "aas_forecast"), rows)
+    scaling: dict[str, ScalingCoverage] = dict(asg_worst)
+    for source, coverage in ecs_worst.items():
+        scaling[source] = _worst(scaling.get(source), coverage)
+    ecs_read, ecs_by_update, _ = _reads(ecs, ("aas_scheduled", "aas_forecast"), rows)
+    lmi_read, lmi_by_update, _ = _reads(lambdas, ("lambda_scaling",), rows)
+    startup_known, _, _ = _reads(asgs, ("asg_activities",), rows)
+
+    month = month_of((now or datetime.now(UTC)).date())
+    paused = (await db.execute(MONTH_PAUSED, {"c": connection_id, "m": month})).scalar()
+    workloads = list(await db.execute(APP_WORKLOADS, {"g": group_id}))
+    servers = [w.workload_id for w in workloads if w.kind in SERVER_WORKLOADS and not w.over_limit]
+    no_memory = False
+    if servers:
+        found = await db.execute(NO_MEMORY, {"c": connection_id, "w": servers})
+        no_memory = any(r.gap for r in found)
+    ecs_on_ec2 = any(n.launch_type != "FARGATE" for n in nodes if n.kind == ECS)
+    return DeployFacts(
+        kinds=kinds,
+        scaling=scaling,
+        paused_this_month=bool(paused),
+        over_limit=sum(1 for w in workloads if w.over_limit),
+        ecs_scheduled_read=ecs_read,
+        lmi_functions=len(lambdas),
+        lmi_scaling_read=lmi_read,
+        startup_known=startup_known,
+        eks_present="eks_cluster" in kinds,
+        memory_metrics=not (no_memory or ecs_on_ec2),
+        any_replatform_listed=False,  # no report lists options before PR 5 and PR 9
+        co_enrolled=await co_enrolled(db, connection_id),
+        ecs_by_update=ecs_by_update or ecs_read,
+        lmi_by_update=lmi_by_update or lmi_read,
+        ecs_on_ec2=ecs_on_ec2,
     )

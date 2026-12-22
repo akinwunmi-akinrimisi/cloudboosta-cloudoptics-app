@@ -1,0 +1,416 @@
+"""What we couldn't see for deployment advice (cost map S5b Task 41; ADR-024 section 11, AC10).
+
+``deploy_lines`` is pure: one line per ADR section 11 row that applies, in the ADR's order, each
+saying what we couldn't check and how to let us see more. ``for_application`` appends them after
+the S4 lines only when deployment advice is on (``deploy`` given); with ``deploy=None`` the S4
+list is byte for byte what it was. ``deploy_facts`` reads the facts from the database.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import re
+import uuid
+from decimal import Decimal
+from typing import Any
+
+import pytest
+from httpx import AsyncClient
+from test_costmap_couldnt_see import FACTS
+from test_costmap_routes import COVERAGE
+from test_profile_job import profiled_workspace
+
+from cloudoptics.costmap import couldnt_see, deploy_couldnt_see, deploy_jobs
+from cloudoptics.costmap.couldnt_see import for_application
+from cloudoptics.costmap.deploy_couldnt_see import DeployFacts, deploy_lines
+from cloudoptics.costmap.routes import CouldntSee
+from cloudoptics.platform.db import get_sessionmaker, scope
+from cloudoptics.platform.settings import get_settings
+
+ADR_ORDER = [
+    "scaling_settings",
+    "profiles_paused",
+    "workloads_over_limit",
+    "ecs_schedules",
+    "lmi_limits",
+    "startup_time",
+    "lambda_config",
+    "k8s_autoscalers",
+    "memory_use",
+    "request_limits",
+    "compute_optimizer",
+]
+UPDATE = "Update Cloudoptics access to 2.3.0 with the map on"
+BANNED = ("finops", "topology", "allocation key", "showback", "monte carlo", "p50", "missing")
+
+# Everything seen: no line at all.
+CLEAR = DeployFacts(
+    kinds=frozenset(),
+    scaling={},
+    paused_this_month=False,
+    over_limit=0,
+    ecs_scheduled_read=True,
+    lmi_functions=0,
+    lmi_scaling_read=True,
+    startup_known=True,
+    eks_present=False,
+    memory_metrics=True,
+    any_replatform_listed=False,
+    co_enrolled=True,
+)
+# Everything we could miss: every row.
+ALL = DeployFacts(
+    kinds=frozenset({"asg", "ecs_service", "lambda", "eks_cluster", "ec2_instance"}),
+    scaling={"asg": "template_too_old", "aas_scheduled": "denied"},
+    paused_this_month=True,
+    over_limit=3,
+    ecs_scheduled_read=False,
+    lmi_functions=2,
+    lmi_scaling_read=False,
+    startup_known=False,
+    eks_present=True,
+    memory_metrics=False,
+    any_replatform_listed=True,
+    co_enrolled=None,
+)
+
+
+def keys(f: DeployFacts) -> list[str]:
+    return [line.key for line in deploy_lines(f)]
+
+
+def with_(f: DeployFacts, **kw: Any) -> DeployFacts:
+    return dataclasses.replace(f, **kw)
+
+
+# One case per key: facts that make the row apply, starting from CLEAR.
+APPLIES: dict[str, dict[str, Any]] = {
+    "scaling_settings": {"kinds": frozenset({"asg"}), "scaling": {"asg_policies": "denied"}},
+    "profiles_paused": {"paused_this_month": True},
+    "workloads_over_limit": {"over_limit": 1},
+    "ecs_schedules": {"kinds": frozenset({"ecs_service"}), "ecs_scheduled_read": False},
+    "lmi_limits": {"lmi_functions": 1, "lmi_scaling_read": False},
+    "startup_time": {"kinds": frozenset({"asg"}), "startup_known": False},
+    "lambda_config": {"kinds": frozenset({"lambda"})},
+    "k8s_autoscalers": {"eks_present": True},
+    "memory_use": {"kinds": frozenset({"ec2_instance"}), "memory_metrics": False},
+    "request_limits": {"any_replatform_listed": True},
+    "compute_optimizer": {"co_enrolled": False},
+}
+# The same facts with the one thing that keeps the row away.
+NOT_APPLIES: dict[str, dict[str, Any]] = {
+    "scaling_settings": {"kinds": frozenset({"asg"}), "scaling": {"asg_policies": "ok"}},
+    "profiles_paused": {"paused_this_month": False},
+    "workloads_over_limit": {"over_limit": 0},
+    "ecs_schedules": {"kinds": frozenset({"ecs_service"}), "ecs_scheduled_read": True},
+    "lmi_limits": {"lmi_functions": 0, "lmi_scaling_read": False},
+    "startup_time": {"kinds": frozenset({"asg"}), "startup_known": True},
+    "lambda_config": {"kinds": frozenset({"ec2_instance"})},
+    "k8s_autoscalers": {"eks_present": False},
+    "memory_use": {"kinds": frozenset({"ec2_instance"}), "memory_metrics": True},
+    "request_limits": {"any_replatform_listed": False},
+    "compute_optimizer": {"co_enrolled": True},
+}
+
+
+def test_nothing_to_say_when_everything_was_seen() -> None:
+    assert deploy_lines(CLEAR) == []
+
+
+@pytest.mark.parametrize("key", ADR_ORDER)
+def test_each_row_appears_only_when_it_applies(key: str) -> None:
+    assert keys(with_(CLEAR, **APPLIES[key])) == [key]
+    assert key not in keys(with_(CLEAR, **NOT_APPLIES[key]))
+
+
+def test_rows_in_adr_section_11_order() -> None:
+    assert keys(ALL) == ADR_ORDER
+    assert set(ADR_ORDER) <= couldnt_see.KEYS
+
+
+def test_template_too_old_gives_scaling_and_ecs_and_lmi_rows() -> None:
+    """Review Focus 1: a connection on a template below 2.3.0 reads no scaling setting, so every
+    row that needs them says so and points at the access update."""
+    old = with_(
+        CLEAR,
+        kinds=frozenset({"asg", "ecs_service", "lambda"}),
+        scaling={"asg": "template_too_old", "aas_scheduled": "template_too_old"},
+        ecs_scheduled_read=False,
+        lmi_functions=1,
+        lmi_scaling_read=False,
+        startup_known=False,
+    )
+    lines = {line.key: line for line in deploy_lines(old)}
+    for key in ("scaling_settings", "ecs_schedules", "lmi_limits", "startup_time"):
+        assert lines[key].detail == UPDATE, key
+        assert lines[key].link == "map_role", key
+    assert lines["scaling_settings"].item == "Scaling settings"
+    assert lines["ecs_schedules"].item == "ECS schedules and forecasts"
+    assert lines["lmi_limits"].item == "Lambda Managed Instances limits"
+    assert lines["startup_time"].item == "How long your servers take to start"
+
+
+def test_reads_an_update_cannot_fix_say_so() -> None:
+    """An ECS service on the older ARN format, or a function we cannot tell is a Managed
+    Instances one, is not fixed by an access update: the line says what is, with no link."""
+    f = with_(
+        CLEAR,
+        kinds=frozenset({"ecs_service", "lambda"}),
+        ecs_scheduled_read=False,
+        ecs_by_update=False,
+        lmi_functions=1,
+        lmi_scaling_read=False,
+        lmi_by_update=False,
+    )
+    lines = {line.key: line for line in deploy_lines(f)}
+    assert "older ARN format" in lines["ecs_schedules"].detail
+    assert "recreat" in lines["ecs_schedules"].detail
+    assert lines["ecs_schedules"].link is None
+    assert lines["lmi_limits"].detail.startswith("Not available yet")
+    assert lines["lmi_limits"].link is None
+    assert UPDATE not in {lines["ecs_schedules"].detail, lines["lmi_limits"].detail}
+
+
+def test_paused_row_links_to_limit_dialog() -> None:
+    [line] = deploy_lines(with_(CLEAR, paused_this_month=True))
+    assert line.item == "How your apps ran this month (paused)"
+    assert line.detail == "An admin can raise the monthly CloudWatch read limit"
+    assert line.link == "cw_limit"
+
+
+def test_over_limit_counts_workloads() -> None:
+    [three] = deploy_lines(with_(CLEAR, over_limit=3))
+    assert three.item == "3 more parts of this application"
+    assert three.detail == "Not offered: we look at the most costly 50 first"
+    assert three.link is None
+    [one] = deploy_lines(with_(CLEAR, over_limit=1))
+    assert one.item == "1 more part of this application"
+
+
+def test_compute_optimizer_row_until_enrolled() -> None:
+    for unknown in (None, False):
+        [line] = deploy_lines(with_(CLEAR, co_enrolled=unknown))
+        assert line.key == "compute_optimizer"
+        assert line.item == "A second opinion from AWS Compute Optimizer"
+        assert line.detail.startswith("Turn on Compute Optimizer in your AWS account")
+        assert line.link == "compute_optimizer"
+    assert deploy_lines(with_(CLEAR, co_enrolled=True)) == []
+
+
+def test_memory_row_for_servers_and_ecs_on_ec2_only() -> None:
+    lambda_only = with_(CLEAR, kinds=frozenset({"lambda"}), memory_metrics=False)
+    assert "memory_use" not in keys(lambda_only)
+    fargate = with_(CLEAR, kinds=frozenset({"ecs_service"}), memory_metrics=False)
+    assert "memory_use" not in keys(fargate)
+    on_ec2 = with_(fargate, ecs_on_ec2=True)
+    assert "memory_use" in keys(on_ec2)
+
+
+def test_every_line_says_how_to_see_more() -> None:
+    for line in deploy_lines(ALL):
+        assert line.item and line.detail
+        assert line.cost_usd is None
+    links = {line.key: line.link for line in deploy_lines(ALL)}
+    assert links == {
+        "scaling_settings": "map_role",
+        "profiles_paused": "cw_limit",
+        "workloads_over_limit": None,
+        "ecs_schedules": "map_role",
+        "lmi_limits": "map_role",
+        "startup_time": "map_role",
+        "lambda_config": None,
+        "k8s_autoscalers": None,
+        "memory_use": None,
+        "request_limits": None,
+        "compute_optimizer": "compute_optimizer",
+    }
+
+
+def _s4(**kw: Any) -> list[CouldntSee]:
+    return for_application(
+        COVERAGE,
+        kinds={"lambda", "cloudfront", "sns_topic", "ecs_service", "ec2_instance"},
+        subnets_unknown=True,
+        possible_uses=2,
+        not_drawn=4,
+        costs=FACTS,
+        **kw,
+    )
+
+
+def test_s4_lines_unchanged_when_deploy_off() -> None:
+    """``deploy=None`` (deployment advice off) gives exactly today's output; with facts, the
+    deployment lines come after the S4 lines, which stay as they were."""
+    before = [line.model_dump_json() for line in _s4()]
+    assert [line.model_dump_json() for line in _s4(deploy=None)] == before
+    on = _s4(deploy=ALL)
+    assert [line.model_dump_json() for line in on[: len(before)]] == before
+    assert [line.key for line in on[len(before) :]] == ADR_ORDER
+
+
+def test_no_banned_words_in_rows() -> None:
+    """S45 over every deployment line's wording, and the copy table itself."""
+    texts = [t for line in deploy_lines(ALL) for t in (line.item, line.detail)]
+    variants = [
+        with_(ALL, ecs_by_update=False, lmi_by_update=False),
+        with_(CLEAR, over_limit=1),
+    ]
+    texts += [t for f in variants for line in deploy_lines(f) for t in (line.item, line.detail)]
+    texts += [str(v) for v in deploy_couldnt_see.TEXT.values()]
+    for t in texts:
+        for word in BANNED:
+            assert not re.search(rf"\b{re.escape(word)}\b", t.lower()), (word, t)
+
+
+# --- deploy_facts (database) -------------------------------------------------------------------
+
+
+def _hex(i: int) -> str:
+    return f"w-{i:016x}"
+
+
+async def _facts(w: Any, group: str) -> DeployFacts:
+    async with get_sessionmaker()() as db, db.begin():
+        await scope(db, tenant_id=uuid.UUID(w.tenant))
+        return await deploy_jobs.deploy_facts(
+            db, uuid.UUID(group), uuid.UUID(w.connection), snapshot_id=uuid.UUID(str(w.snapshot))
+        )
+
+
+def _asg_group(owner_sql, w: Any) -> tuple[str, list[str]]:  # type: ignore[no-untyped-def]
+    """A confirmed application with an Auto Scaling group, and its ASG node ids."""
+    rows = owner_sql(
+        "SELECT m.group_id, n.node_id FROM map_membership m JOIN map_node n "
+        "ON n.snapshot_id = m.snapshot_id AND n.node_id = m.node_id "
+        "JOIN map_group g ON g.id = m.group_id "
+        "WHERE m.snapshot_id = %s AND n.kind = 'asg' AND g.status = 'confirmed' "
+        "ORDER BY m.group_id, n.node_id",
+        str(w.snapshot),
+    )
+    assert rows, "the three-tier fixture has an Auto Scaling group in a confirmed application"
+    group = str(rows[0][0])
+    return group, [r[1] for r in rows if str(r[0]) == group]
+
+
+async def test_deploy_facts_on_the_fixture_account(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """Coverage per source (worst among the application's nodes), this month's paused budget,
+    and the profiling ceiling: 53 workloads, the 3 cheapest over the limit."""
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    group, asgs = _asg_group(owner_sql, w)
+    for i, node in enumerate(asgs):
+        for source in ("asg", "asg_policies", "asg_scheduled", "asg_warm_pool"):
+            owner_sql(
+                "INSERT INTO map_scaling_config (tenant_id, snapshot_id, node_id, source, config, "
+                "coverage, fetched_at) VALUES (%s, %s, %s, %s, '{}', %s, now())",
+                w.tenant,
+                str(w.snapshot),
+                node,
+                source,
+                "denied" if (source == "asg_policies" and i == 0) else "ok",
+            )
+    owner_sql(
+        "INSERT INTO map_cw_budget (tenant_id, connection_id, month, cap_metrics, paused_at) "
+        "VALUES (%s, %s, date_trunc('month', now() AT TIME ZONE 'UTC')::date, 100, now())",
+        w.tenant,
+        w.connection,
+    )
+    for i in range(53):
+        owner_sql(
+            "INSERT INTO map_workload (tenant_id, snapshot_id, workload_id, group_id, kind, "
+            "primary_node, region, month_cost_usd, over_limit) "
+            "VALUES (%s, %s, %s, %s, 'asg', %s, 'eu-west-1', %s, %s)",
+            w.tenant,
+            str(w.snapshot),
+            _hex(i),
+            group,
+            asgs[0],
+            Decimal(1000 - i),
+            i >= 50,
+        )
+    f = await _facts(w, group)
+    assert "asg" in f.kinds
+    assert f.scaling["asg_policies"] == "denied"
+    assert f.scaling["asg"] == "ok"
+    # No asg_activities row was written: couldn't check how long the servers take to start.
+    assert f.scaling["asg_activities"] == "not_called"
+    assert f.startup_known is False
+    assert f.paused_this_month is True
+    assert f.over_limit == 3
+    assert f.co_enrolled is None  # until judge (c) has run (map_judge_run, PR 5)
+    got = keys(f)
+    assert got[:3] == ["scaling_settings", "profiles_paused", "workloads_over_limit"]
+    assert "startup_time" in got
+
+
+async def test_deploy_facts_last_month_pause_does_not_count(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    group, _ = _asg_group(owner_sql, w)
+    owner_sql(
+        "INSERT INTO map_cw_budget (tenant_id, connection_id, month, cap_metrics, paused_at) "
+        "VALUES (%s, %s, (date_trunc('month', now() AT TIME ZONE 'UTC') - interval '1 month')"
+        "::date, 100, now() - interval '35 days')",
+        w.tenant,
+        w.connection,
+    )
+    f = await _facts(w, group)
+    assert f.paused_this_month is False
+    assert f.over_limit == 0
+
+
+@pytest.mark.skipif(
+    not deploy_jobs.JUDGE_RUN_TABLE,
+    reason="map_judge_run arrives with PR 5 (migration 0066); enabled when PR 5 merges",
+)
+async def test_co_enrolled_from_latest_judge_run(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    group, _ = _asg_group(owner_sql, w)
+    assert (await _facts(w, group)).co_enrolled is None
+    for days, enrolled in ((3, True), (1, False)):
+        owner_sql(
+            "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at, results) "
+            "VALUES (gen_random_uuid(), %s, %s, 'compute_optimizer', "
+            "now() - make_interval(days => %s), "
+            "jsonb_build_object('detail', jsonb_build_object('enrolled', %s::boolean)))",
+            w.tenant,
+            w.connection,
+            days,
+            enrolled,
+        )
+    assert (await _facts(w, group)).co_enrolled is False  # the latest run wins
+
+
+async def test_review_screen_lists_deploy_rows_only_when_on(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """The review screen and the diagram append the deployment lines when deployment advice is
+    on for the workspace, and are unchanged when it is off."""
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    group, _ = _asg_group(owner_sql, w)
+    review = f"{w.base}/applications/{group}"
+    diagram = f"{w.base}/applications/{group}/diagram"
+    on = {}
+    for path in (review, diagram):
+        r = await client.get(path, headers=w.headers)
+        assert r.status_code == 200, r.text
+        on[path] = [c["key"] for c in r.json()["couldntSee"]]
+        assert "compute_optimizer" in on[path]
+        assert on[path][-1] == "compute_optimizer"
+    monkeypatch.setattr(get_settings(), "costmap_deploy", False)
+    for path in (review, diagram):
+        r = await client.get(path, headers=w.headers)
+        assert r.status_code == 200, r.text
+        off = [c["key"] for c in r.json()["couldntSee"]]
+        assert not set(off) & set(ADR_ORDER)
+        assert off == [k for k in on[path] if k not in ADR_ORDER]
+    # The S5b routes still answer 404 while it is off.
+    r = await client.get(
+        f"/v1/tenants/{w.tenant}/map/applications/{group}/profile", headers=w.headers
+    )
+    assert r.status_code == 404
+    assert r.json() == {"detail": "Not available for this workspace."}
