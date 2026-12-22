@@ -1329,6 +1329,20 @@ async def _assemble(
     return read, work_out(read, card, cat, moves, misses=misses, caps=caps)
 
 
+async def assemble(
+    db: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UUID, *, now: datetime
+) -> tuple[_Read, Assembled]:
+    """``_assemble`` for callers outside the report job: judge (a2)'s script
+    (``apps/api/scripts/roundtrip_judge.py``) profiles deployment A exactly as a report does.
+    ``tests/test_roundtrip.py`` runs the script through it (#179 review I4)."""
+    return await _assemble(db, tenant_id, group_id, now=now)
+
+
+def weekday_flags(begin: datetime, hours: int, tz: str) -> tuple[bool, ...]:
+    """Each hour's weekday flag in ``tz`` from ``begin`` (``_weekdays``; judge (a2)'s script)."""
+    return _weekdays(begin, hours, tz)
+
+
 async def build_contexts(
     db: AsyncSession, group_id: uuid.UUID, *, now: datetime, tenant_id: uuid.UUID
 ) -> tuple[list[DeployContext], GateResult]:

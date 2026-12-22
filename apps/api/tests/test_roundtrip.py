@@ -12,7 +12,7 @@ import importlib.util
 import json
 import sys
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
@@ -22,11 +22,14 @@ import numpy as np
 import pytest
 import yaml
 from test_cloudformation import CfnLoader
+from test_deploy_report_job import _no_aws
 
 from cloudoptics.costmap.deploy import roundtrip as rt
 from cloudoptics.costmap.deploy.simulate import PriceVector, simulate_vec
 from cloudoptics.costmap.deploy.types import Range
 from cloudoptics.costmap.profile.calibrate import Calibration
+
+__all__ = ["_no_aws"]  # the fixture, used by name
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "apps" / "api" / "scripts" / "roundtrip_judge.py"
@@ -722,3 +725,274 @@ async def test_script_reads_commitment_cover(client, login, owner_sql, monkeypat
     assert by_type["EUW2-Request-ARM"].sp_usd == Decimal("0.4")
     assert by_type["EUW2-Lambda-GB-Second-ARM"].sp_usd is None
     assert by_type["EUW2-Request-ARM"].ri_usd == 0
+
+
+# --- #179 review I4: surviving mutants, public seams, run() end to end ------------------------
+
+
+def test_newest_row_per_pair_wins() -> None:
+    """An older pass and a newer fail of the same pair: low (newest first)."""
+    caps = rt.translation_caps([_row("asg_to_fargate", False), _row("asg_to_fargate", True)])
+    assert caps[("M24", "ecs_fargate")] == "low"
+    caps = rt.translation_caps([_row("asg_to_fargate", True), _row("asg_to_fargate", False)])
+    assert caps[("M24", "ecs_fargate")] is None
+
+
+def test_judge_pair_checks_every_deployments_lines() -> None:
+    """An unknown line of A stops the Lambda pair too: no verdict on part of the run."""
+    pred = Range(Decimal(1), Decimal(1), Decimal(1))
+    with pytest.raises(rt.UnknownUsageTypeError):
+        rt.judge_pair(
+            rt.PAIRS["asg_to_lambda"],
+            pred,
+            [line("Request-ARM", "1"), line("EUW2-Mystery", "1", "asg")],
+        )
+
+
+def test_script_uses_public_deploy_jobs_seams() -> None:
+    """The script reads deploy_jobs through public names, so a refactor there fails here."""
+    from cloudoptics.costmap import deploy_jobs
+
+    src = SCRIPT.read_text("utf-8")
+    assert "deploy_jobs._" not in src
+    assert callable(deploy_jobs.assemble) and callable(deploy_jobs.weekday_flags)
+    assert deploy_jobs.weekday_flags(datetime(2027, 1, 9, tzinfo=UTC), 48, "UTC") == ((False,) * 48)
+
+
+RUN_FROM, RUN_TO = date(2026, 12, 1), date(2026, 12, 8)  # judged 2-7 Dec 2026
+R_H = 36_000.0
+T4G = Decimal("0.0168")
+REQ_RATE, GBS_RATE = Decimal("0.0000002"), Decimal("0.0000133334")
+RUN_VERSION = "roundtrip-run-test"
+
+
+async def _seeded_run(client, login, owner_sql, monkeypatch, *, a_billed: Decimal):  # type: ignore[no-untyped-def]
+    """A staging-like workspace: deployment A (2 x t4g.small, CPU tracking at 50%) profiled at
+    36,000 requests an hour, B billed exactly A's requests, C not deployed; Price List rows for
+    t4g.small and Lambda arm64. ``a_billed`` scales A's billed instance-hours."""
+    from costmap_bills import bill, three_tier_resources
+    from test_costmap_cost_routes import workspace
+    from test_deploy_report_e2e import ACCT, ALB, REGION, node
+    from test_profile_job import DAY1, deploy_on
+
+    from cloudoptics.costmap import build, profile_jobs
+    from cloudoptics.costmap.deploy.workloads import Workload, workload_id
+    from cloudoptics.platform.db import get_sessionmaker, scope
+
+    w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
+    deploy_on(monkeypatch, w.tenant)
+    snap = str(w.snapshot)
+    [(group,)] = owner_sql(
+        "SELECT id FROM map_group WHERE connection_id = %s ORDER BY id LIMIT 1", w.connection
+    )
+    owner_sql(
+        "UPDATE map_group SET status = 'confirmed', confirmed_at = now() WHERE id = %s", group
+    )
+    owner_sql("DELETE FROM map_workload WHERE snapshot_id = %s", snap)
+    asg = node("asg", "asg:cloudoptics-rt-asg", {"InstanceCount": 2})
+    inst = node("ec2_instance", "i-0rt0000000000001", {"InstanceType": "t4g.small"})
+    for n, node_tags in (
+        (asg, {}),
+        (inst, {"cloudoptics:roundtrip": "t25", "cloudoptics:deployment": "asg"}),
+    ):
+        owner_sql(
+            "INSERT INTO map_node (tenant_id, snapshot_id, node_id, kind, arn, native_id, "
+            "account_id, region, attrs, tags) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            w.tenant,
+            snap,
+            n["node_id"],
+            n["kind"],
+            n["arn"],
+            n["native"],
+            ACCT,
+            REGION,
+            json.dumps(n["attrs"]),
+            json.dumps(node_tags),
+        )
+    wa = Workload(
+        workload_id=workload_id("asg", asg["node_id"]),
+        group_id=uuid.UUID(str(group)),
+        kind="asg",
+        primary_node=asg["node_id"],
+        node_ids=(asg["node_id"], inst["node_id"]),
+        front_door_ids=(ALB,),
+        data_store_ids=(),
+        region=REGION,
+        month_cost_usd=Decimal(0),
+        month_list_usd=None,
+    )
+    owner_sql(
+        "INSERT INTO map_workload (tenant_id, snapshot_id, workload_id, group_id, kind, "
+        "primary_node, region, node_ids, front_door_ids, month_cost_usd, month_list_usd) "
+        "VALUES (%s, %s, %s, %s, 'asg', %s, %s, %s, %s, 1, 1)",
+        w.tenant,
+        snap,
+        wa.workload_id,
+        group,
+        wa.primary_node,
+        REGION,
+        list(wa.node_ids),
+        list(wa.front_door_ids),
+    )
+    group_cfg = {
+        "MinSize": 2,
+        "MaxSize": 4,
+        "DesiredCapacity": 2,
+        "Instances": [{"InstanceId": "i-x", "InstanceType": "t4g.small"}],
+    }
+    policies = {
+        "items": [
+            {
+                "PolicyType": "TargetTrackingScaling",
+                "Enabled": True,
+                "TargetTrackingConfiguration": {
+                    "TargetValue": 50.0,
+                    "PredefinedMetricSpecification": {
+                        "PredefinedMetricType": "ASGAverageCPUUtilization"
+                    },
+                },
+            }
+        ]
+    }
+    for source, cfg in (("asg", group_cfg), ("asg_policies", policies)):
+        owner_sql(
+            "INSERT INTO map_scaling_config (tenant_id, snapshot_id, node_id, source, config, "
+            "coverage, fetched_at) VALUES (%s, %s, %s, %s, %s, 'ok', now())",
+            w.tenant,
+            snap,
+            asg["node_id"],
+            source,
+            json.dumps(cfg),
+        )
+    calib = {"a": 360.0, "b": 0.04, "r2": 0.95, "se_b": 0.002, "se_b_hac": 0.004, "n": 672}
+    owner_sql(
+        "INSERT INTO map_profile (id, tenant_id, connection_id, workload_id, snapshot_id, "
+        "computed_at, window_h, features, calibration, coverage, metrics_requested, facts_hash) "
+        "VALUES (gen_random_uuid(), %s, %s, %s, %s, %s, tstzrange(%s, %s), '{}', %s, '{}', 0, "
+        "'\\x00')",
+        w.tenant,
+        w.connection,
+        wa.workload_id,
+        snap,
+        DAY1,
+        DAY1 - timedelta(days=365),
+        DAY1,
+        json.dumps(calib),
+    )
+    async with get_sessionmaker()() as db, db.begin():
+        await scope(db, tenant_id=uuid.UUID(w.tenant))
+        nodes = {
+            n.node_id: n
+            for n in (
+                build._record(r)
+                for r in await db.execute(build.SELECT_NODES, {"s": uuid.UUID(snap)})
+            )
+        }
+    series_start = datetime(2026, 10, 1, tzinfo=UTC)
+    n_hours = int((DAY1 - series_start).total_seconds() // 3600)
+    keys = {
+        q.metric_key
+        for q in profile_jobs.plan_queries([wa], nodes, now=DAY1, tiers=frozenset({"H"}))
+        if q.period_s == 3600 and "|RequestCount|" in q.metric_key and q.metric_key.endswith("|Sum")
+    }
+    assert keys
+    for key in sorted(keys):
+        owner_sql(
+            "INSERT INTO map_metric_series (tenant_id, connection_id, metric_key, period_s, "
+            "start_at, values, fetched_at) VALUES (%s, %s, %s, 3600, %s, %s, now())",
+            w.tenant,
+            w.connection,
+            key,
+            series_start,
+            [R_H] * n_hours,
+        )
+
+    def rate(service: str, sku: str, unit: str, usd: Decimal, attrs: dict[str, str]) -> None:
+        owner_sql(
+            "INSERT INTO aws_price_rate (service, region, sku, term, unit, usd, attrs, version, "
+            "publication_date, effective_date, fetched_at) VALUES (%s, %s, %s, 'OnDemand/T/R/0', "
+            "%s, %s, %s, %s, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', now())",
+            service,
+            REGION,
+            sku,
+            unit,
+            usd,
+            json.dumps({**attrs, "begin_range": "0", "end_range": "Inf"}),
+            RUN_VERSION,
+        )
+
+    rate(
+        "AmazonEC2",
+        "RT-T4GS",
+        "Hrs",
+        T4G,
+        {
+            "instanceType": "t4g.small",
+            "operatingSystem": "Linux",
+            "tenancy": "Shared",
+            "preInstalledSw": "NA",
+            "capacitystatus": "Used",
+            "usagetype": "BoxUsage:t4g.small",
+            "vcpu": "2",
+            "memory": "2 GiB",
+        },
+    )
+    rate("AWSLambda", "RT-REQ-ARM", "Requests", REQ_RATE, REQ_ARM)
+    rate("AWSLambda", "RT-GBS-ARM", "Lambda-GB-Second", GBS_RATE, GBS_ARM)
+
+    requests = Decimal(int(R_H * 24))
+    gb_s = requests * Decimal("0.04") * Decimal(1769) / Decimal(1024)
+    box = Decimal(48) * a_billed
+    for i in range(6):
+        day = (RUN_FROM + timedelta(days=1 + i)).isoformat()
+        for dep, usage, qty, unit_rate, service in (
+            ("asg", "BoxUsage:t4g.small", box, T4G, "AmazonEC2"),
+            ("lambda", "Request-ARM", requests, REQ_RATE, "AWSLambda"),
+            ("lambda", "Lambda-GB-Second-ARM", gb_s, GBS_RATE, "AWSLambda"),
+        ):
+            _bill_row(
+                owner_sql,
+                w,
+                day,
+                usage,
+                str(qty * unit_rate),
+                tags(dep),
+                qty=str(qty),
+                service=service,
+                region=REGION,
+            )
+    return w, DAY1
+
+
+async def test_run_writes_a_row_when_a_passes_its_check(
+    client, login, owner_sql, monkeypatch, _no_aws
+) -> None:  # type: ignore[no-untyped-def]
+    judge = script()
+    w, now = await _seeded_run(client, login, owner_sql, monkeypatch, a_billed=Decimal(1))
+    try:
+        rows = await judge.run(uuid.UUID(w.connection), RUN_FROM, RUN_TO, now=now)
+    finally:
+        owner_sql("DELETE FROM aws_price_rate WHERE version = %s", RUN_VERSION)
+    assert [r["pair"] for r in rows] == ["asg_to_lambda"]  # C not deployed: no row
+    stored = owner_sql(
+        "SELECT kind, results FROM map_judge_run WHERE connection_id = %s", w.connection
+    )
+    assert [(k, r["pair"]) for k, r in stored] == [("roundtrip", "asg_to_lambda")]
+    got = stored[0][1]
+    assert got["window"] == {"from": "2026-12-02", "through": "2026-12-07"}
+    assert got["eps"] == "0.000000"  # A's simulated present equals its bill
+    assert Decimal(got["billed_quantities"]["request-arm"]) == Decimal(int(R_H * 24)) * 6
+    assert isinstance(got["passed"], bool)
+
+
+async def test_run_stops_with_no_row_when_a_fails_its_check(
+    client, login, owner_sql, monkeypatch, _no_aws
+) -> None:  # type: ignore[no-untyped-def]
+    judge = script()
+    w, now = await _seeded_run(client, login, owner_sql, monkeypatch, a_billed=Decimal("1.1"))
+    try:
+        with pytest.raises(rt.CantJudgeError, match="A's own check"):
+            await judge.run(uuid.UUID(w.connection), RUN_FROM, RUN_TO, now=now)
+    finally:
+        owner_sql("DELETE FROM aws_price_rate WHERE version = %s", RUN_VERSION)
+    assert owner_sql("SELECT 1 FROM map_judge_run WHERE connection_id = %s", w.connection) == []

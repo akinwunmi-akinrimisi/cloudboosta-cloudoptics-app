@@ -628,8 +628,8 @@ def predict(
 
 
 def judge_pair(pair: Pair, predicted: Range, lines: Sequence[BillLine]) -> RoundTrip | None:
-    """One pair's verdict, or None when its deployment has no compute line (C is optional)."""
-    check_usage_types(lines)
+    """One pair's verdict, or None when its deployment has no compute line (C is optional).
+    ``billed_compute`` checks every line given, of every deployment (I1)."""
     check_commitments(lines)
     billed = billed_compute(lines, pair.deployment)
     if billed is None:

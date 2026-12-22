@@ -13,7 +13,7 @@ UTC days between them (``roundtrip.judged_days``). It:
    those days and stops on any usage type X16 neither counts nor excludes, and unless every judged
    day is billed for each deployment at or above its minimum (``roundtrip.check_coverage``);
 2. profiles deployment A (the Auto Scaling group tagged ``cloudoptics:deployment=asg``) exactly as
-   a report does (``deploy_jobs._assemble``: profile, calibration, present configuration, Price
+   a report does (``deploy_jobs.assemble``: profile, calibration, present configuration, Price
    List cache) and checks A's simulated present against A's billed compute over the same days
    (the ±5% gate, ``gate.judge_workload``); its ε widens the prediction as in a report. A that
    fails its own check stops the judge: a prediction from a present that doesn't match its bill
@@ -166,7 +166,7 @@ async def run(
                 " (pass --workload, and check the application is confirmed and costed)"
             )
         a_id, group_id = found[0].workload_id, found[0].group_id
-        read, got = await deploy_jobs._assemble(db, tenant_id, group_id, now=now)
+        read, got = await deploy_jobs.assemble(db, tenant_id, group_id, now=now)
     ctx = next(c for c in got.contexts if c.workload.workload_id == a_id)
     begin = datetime.combine(first, time(0), UTC)
     hours = ((last - first).days + 1) * DAY_H
@@ -202,13 +202,15 @@ async def run(
     shared = shared_draws(
         a_id,
         demand_h,
-        deploy_jobs._weekdays(begin, hours, "UTC"),
+        deploy_jobs.weekday_flags(begin, hours, "UTC"),
         ctx.calib,
         float(a_gate.eps),
         local_hour=[h % DAY_H for h in range(hours)],
     )
     results: list[dict[str, Any]] = []
     for pair in rt.PAIRS.values():
+        if rt.billed_compute(lines, pair.deployment) is None:
+            continue  # not deployed (C is optional): no row, the cap stays medium
         pv = price_vector(
             ctx.catalogue.options[pair.option],
             pair.variant,
@@ -223,8 +225,8 @@ async def run(
             cfg, pv, demand_h, ctx.calib, shared.b, shared.eps, start_how=start_how
         )
         verdict = rt.judge_pair(pair, predicted, lines)
-        if verdict is None:
-            continue  # not deployed (C is optional): no row, the cap stays medium
+        if verdict is None:  # pragma: no cover - billed_compute was checked above
+            continue
         # #179 review B2: the bill is priced as we price it, and B and C got A's load.
         rt.check_prices(pair, lines, ctx.catalogue.options[pair.option], ctx.region, ctx.rates)
         quantities = rt.billed_quantities(lines, pair.deployment)
