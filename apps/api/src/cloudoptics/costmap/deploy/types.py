@@ -198,11 +198,14 @@ class OptionConfig:
 
 @dataclass(frozen=True)
 class Stretch:
-    """A stretch of ``K_GRID`` where ``veto_id`` blocks an option (Task 21), inclusive."""
+    """A stretch of ``K_GRID`` where ``veto_id`` blocks an option (Task 21), inclusive; for
+    ``vetoes.caveat_stretches``, where it is a caveat, with the "before you move" line shown
+    there (a near caveat and an over-the-quota one are separate stretches)."""
 
     k_lo: float
     k_hi: float
     veto_id: str
+    before_you_move: str | None = None
 
 
 #: Demand-driven profile facts: multiplied by ``k`` in ``DeployContext.facts`` (§4.5).

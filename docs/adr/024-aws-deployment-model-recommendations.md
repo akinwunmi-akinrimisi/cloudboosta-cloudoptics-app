@@ -885,7 +885,7 @@ Each re-platform move:
 **Confidence** for these moves:
 
 - **High:** the gate passed; ≥ 56 days of tier H; tier F complete; R² ≥ 0.7; no caveat vetoes; all prices resolved; all required answers given.
-- **Medium:** any one of those is weaker (28–55 days, R² 0.5–0.7, one caveat), or Lambda memory is derived before T14, or commitment rates are estimated (DC24).
+- **Medium:** any one of those is weaker (28–55 days, R² 0.5–0.7, one caveat), or Lambda memory is derived before T14, or commitment rates are estimated (DC24). All adjustable-quota caveats (X20) together count as one caveat here, so they alone cap at medium and never compound to low; a quota caveat plus any other caveat is low (X20a, #174 review round 2, 22 Dec 2026; `vetoes.confidence_cap`).
 - **Low:** otherwise. Low is never a recommendation.
 
 ### 6.2 Front-door assemblies for M25
@@ -902,17 +902,19 @@ The ALB leaves the workload's cost only in assemblies 2 and 3, and only if the w
 
 **Semantics.**
 
-- `when` is evaluated with three-valued logic; vetoes are re-evaluated at every break-even k (§4.5).
-- `true` blocks the option.
-- `unknown` follows `on_unknown`: `block` ("couldn't check: …") or `caveat` (allowed, confidence capped at medium, listed in "before you move").
+- `when` is evaluated with three-valued logic; vetoes are re-evaluated at every break-even k (§4.5). Both kinds of stretch are kept: where a veto blocks and where it is a caveat (with its "before you move" line), so break-even and the report can say "at more than N× today's traffic, ask AWS to raise …". With no demand-driven hard veto left (X20), the caveat stretches carry the k-dependence (#174 review round 2, 22 Dec 2026).
+- `true` blocks the option, unless the veto is `adjustable` (X20: an AWS quota the customer can ask to raise), when it is a caveat whose "before you move" line says to ask AWS for the increase. All adjustable-quota caveats together count as one caveat for confidence (X20a).
+- `near` (M2): a veto that compares an average with a per-request or per-second limit has a second rule at half the threshold; between the two it is a caveat with its own words (we saw averages; check the peaks).
+- `unknown` follows `on_unknown`: `block` ("couldn't check: …") or `caveat` (allowed, confidence capped at medium, listed in "before you move"). A caveat on unread facts never states the rule's fact: it says what we couldn't see and what to check before you move (`unknown_reason`, `unknown_before_you_move`, required on every caveat veto; #174 review round 2, 22 Dec 2026).
 
 | Veto | Applies to | `when` (blocks) | on_unknown | Source |
 |---|---|---|---|---|
 | V-LAMBDA-TIMEOUT | `lambda_event` | `latency_max_s > 1800` | block | Quotas page 1,800 s (row 1); a test pins 1800, never 900 (row 47 stale guide) |
 | V-LAMBDA-TIMEOUT-LMI | `lambda_managed_instances` | sync `> 1800`; async/ESM `> 5400` | block | Row 1 |
-| V-LAMBDA-CONCURRENCY | `lambda_event` | `k × concurrency_p99 > 1000` or `k × rate_max_m / 60 > 10 × 1000` (the default 1,000 per account and Region, soft; synchronous RPS = 10 × concurrency) | block | Row 3. The account's actual quota couldn't be checked (no `lambda:GetAccountSettings`), so the default is used; the reason says "needs a Lambda quota increase first" |
-| V-APIGW-TIMEOUT | API Gateway | HTTP `latency_max_s > 30`; REST `> 29` | block | Rows 32, 33 |
-| V-PAYLOAD | Lambda sync (6 MB), ALB → Lambda (1 MB), API Gateway (10 MB) | `bytes_per_req_avg > limit` | caveat (only the average is visible) | Rows 2, 31, 32, 33 |
+| V-LAMBDA-CONCURRENCY | `lambda_event` | `k × concurrency_p99 > 1000` or `k × rate_max_m / 60 > 10 × 1000` (the default 1,000 per account and Region; synchronous RPS = 10 × concurrency); near at half of each | caveat, **adjustable** (X20; #174 review I1, M2, round 2) | Row 3; "Concurrent executions \| 1,000 \| Tens of thousands"; new accounts start lower. True is a caveat: "ask AWS to raise the Lambda concurrency quota … before you move". Its caveat stretch over k gives "at more than N× today's traffic". The account's own quota (`lambda:GetAccountSettings`) is a follow-up |
+| V-APIGW-TIMEOUT | `apigw_http`, `apigw_rest` | HTTP `latency_max_s > 30`; REST only when `apigw_endpoint_type == 'edge'` and `> 29` | block (an unread REST endpoint type fails closed: refresh the map) | Rows 32, 33: both "No" in "Can be increased". For an edge-optimized REST API the "before you move" line says AWS lets you switch it to Regional (apigateway-api-migration.html; #174 review round 2). With no REST API yet the endpoint type is `regional` |
+| V-APIGW-REST-TIMEOUT | `apigw_rest` | `apigw_endpoint_type in ('regional', 'private') and latency_max_s > 29` | caveat, **adjustable** (X20) | REST quota table: the 29 s can be raised for Regional and private APIs, "but this might require a reduction in your Region-level throttle quota"; the line says so |
+| V-PAYLOAD | Lambda sync (6 MB), ALB → Lambda (1 MB), API Gateway (10 MB) | `bytes_per_req_avg > limit`; near at half the limit | caveat (only the average is visible; unread says "we couldn't see how large requests are") | Rows 2, 31, 32, 33 |
 | V-LONG-CONN | Lambda, API Gateway assemblies | `nlb_present or apigw_websocket_on_bill or conn_lifetime_est_s > 60 or idle_timeout_s > 60` | caveat | Row 31; Lambda does not fit "persistent network connections" |
 | V-GPU | Fargate, Lambda | `gpu_family` | block | Row 12 |
 | V-WINDOWS | Lambda, ECS MI | `platform == 'windows'` | block | Row 16 |
@@ -921,14 +923,14 @@ The ALB leaves the workload's cost only in assemblies 2 and 3, and only if the w
 | V-LAMBDA-MEM | `lambda_event` | memory per request > 10,240 MB | caveat | Row 3 |
 | V-REGION | Any | not available in the Region | block | §3.2 |
 | V-PRIVATE | Function URL | `lb_scheme == 'internal'` | block | Row 43 |
-| V-LOCAL-STATE | M17 Spot, M24, M25 | `answers.replaceable == 'no' or nonroot_volumes > 0 or (single_instance and not in_asg)` | **block** | Spot fits "stateless, fault-tolerant, or flexible applications". With Q-A5 unanswered the predicate is unknown, so these moves are hidden and listed "answer question 5" |
+| V-LOCAL-STATE | `ec2_on_demand` (Spot variant only), `ecs_fargate`, `ecs_express_mode`, `lambda_event`: so M17 Spot, M24, M25 and M29 (#174 review I5) | source not exempt and (`answers.replaceable != 'yes'` or, for an ASG or EC2 set, `nonroot_volumes > 0 or (single_instance and not in_asg)`). Exempt: Lambda, App Runner and ECS on Fargate (its 20 to 200 GiB of ephemeral storage ends with the task); an ECS service's launch type comes from `launchType` or a FARGATE/FARGATE_SPOT-only capacity provider strategy | **block**, fails closed | Spot fits "stateless, fault-tolerant, or flexible applications"; ECS Docker volumes are EC2-only and bind mounts end with the container. Q-A5 unanswered: "answer question 5"; an ECS launch type we can't map: its own words (the move stays held; a refresh won't tell us). A test catches any future move from servers to a target not covered (e.g. `ecs_ec2`, `eks_ec2_nodes`, `ecs_managed_instances`). Instance-store volumes: follow-up (`DescribeInstanceTypes instanceStorageSupported`) |
 | V-COLD-START | `lambda_event` without provisioned concurrency | live and `first_request_delay == 'no'` | caveat (provisioned concurrency is priced in, which clears it) | "from under 100 milliseconds to over 1 second" |
 | V-SPOT | Spot | live, down-time = minutes, base < two-AZ floor | block | Two-minute notice; On-Demand for "applications that are fault intolerant" |
 | V-MI-14D | `ecs_managed_instances` | singleton task, no load balancer, live, down-time = minutes | block | Row 16 |
 | V-CUSTOM-AMI | ECS MI | `ami_owner != 'amazon'` (`ec2:DescribeImages`, already granted) | caveat | Bottlerocket only (row 16) |
 | V-NON-HTTP | `ecs_express_mode` | no HTTP(S) front door | block | Express Mode is for "Web applications and APIs" |
 | V-THREAD-SAFETY | `lambda_managed_instances` | always unknown | caveat | "thread safety is your responsibility" |
-| V-AURORA-PAUSE | any min-0 change (none proposed in S5b; kept for §3.4 re-entry) | Proxy attached, global cluster, logical replication, provisioned instance, `DatabaseConnections` Minimum > 0 every hour, or live with down-time minutes/hours | block | Row 34; judge §4 |
+| V-AURORA-PAUSE | any min-0 change (none proposed in S5b; kept for §3.4 re-entry) | Proxy attached, global cluster, logical replication (Aurora PostgreSQL), binlog replication (Aurora MySQL), a zero-ETL integration, Babelfish, provisioned instance, `DatabaseConnections` Minimum > 0 every hour, or live with down-time minutes/hours | block | Row 34; judge §4; every blocker on the auto-pause page (#174 review I4). The four settings are not read yet: the words say "We won't offer this until we read these settings. If you plan it yourself, first check: …" |
 | V-DDB-SWITCH | M35, M36 | switched mode within the AWS limit (DC19) | caveat | DC19 |
 
 **The judge's "dangerous to rely on" list, as rules.**
@@ -1391,6 +1393,17 @@ These pages back catalogue entries, vetoes and the price cache built in PR 4 (pl
 - Move sources (Task 12), EC2 Auto Scaling: https://docs.aws.amazon.com/autoscaling/ec2/userguide/predictive-scaling-policy-overview.html ; https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-default-instance-warmup.html ; https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scheduled-scaling.html ; https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html ; https://docs.aws.amazon.com/autoscaling/ec2/userguide/allocation-strategies.html ; https://docs.aws.amazon.com/autoscaling/ec2/userguide/asg-capacity-limits.html
 - Move sources (Task 12), Well-Architected PERF02-BP03 (M18 "quiet week" quote): https://docs.aws.amazon.com/wellarchitected/latest/framework/perf02-bp03.html . The best-practice pages the moves cite are listed with titles in `costmap/moves/wa_ids.yaml` (DC13: REL07 → REL07-BP01, COST05 → COST05-BP03, COST04 → COST04-BP03).
 - M13 wording: the "We strongly recommend that you use target tracking scaling policies" sentence (§5) is no longer on as-scaling-target-tracking.html (read 20 Dec 2026); M13 cites the predictive-scaling page's "we recommend using target tracking scaling policies" instead.
+
+**Added by S5b PR 8 (veto engine, #174 review; read 22 Dec 2026)**
+
+- EC2 Instance (BlockDeviceMapping, rootDeviceName; V-LOCAL-STATE counts disks other than the root disk): https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Instance.html
+- ECS Docker volumes and bind mounts (V-LOCAL-STATE holds ECS on EC2 or Managed Instances, not Fargate): https://docs.aws.amazon.com/AmazonECS/latest/developerguide/docker-volumes.html ; https://docs.aws.amazon.com/AmazonECS/latest/developerguide/bind-mounts.html
+- Lambda quotas (X20: concurrent executions 1,000, can be increased to tens of thousands; new accounts start lower), REST API quotas (X20: Regional and private integration timeout can be raised, edge-optimized can't): https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html ; https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html
+- Aurora auto-pause blockers (V-AURORA-PAUSE: logical and binlog replication, zero-ETL, Babelfish) and the parameters to check (rds.logical_replication, binlog_format): https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2-auto-pause.html ; https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/AuroraPostgreSQL.Replication.Logical.Configure.html ; https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/AuroraMySQL.Replication.MySQL.SettingUp.html
+- ECS Service and CapacityProviderStrategyItem (#174 review round 2: a service created with a capacity provider strategy has no launchType; a strategy whose placing providers are only FARGATE or FARGATE_SPOT is Fargate): https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_Service.html ; https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CapacityProviderStrategyItem.html
+- EC2 InstanceTypeInfo (#174 review round 2, follow-up: instance-store volumes are local state for V-LOCAL-STATE; `instanceStorageSupported` is the documented field, not read yet): https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_InstanceTypeInfo.html
+- API Gateway endpoint type changes (#174 review round 2: an edge-optimized REST API over 29 s is still blocked, and the "before you move" line says AWS supports switching it to Regional, whose timeout can be raised): https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-api-migration.html
+- Fargate task ephemeral storage (#174 review round 2: V-LOCAL-STATE exempts ECS on Fargate because its 20 to 200 GiB disk is disposable, not absent): https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-task-storage.html
 
 **Standards followed by the build**
 - `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.

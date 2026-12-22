@@ -203,7 +203,9 @@ def test_instance_keeps_type_arch_subnet_sgs_and_drops_everything_else() -> None
         "SubnetId",
         "VpcId",
         "SecurityGroupIds",
+        "NonRootVolumes",
     }
+    assert inst.attrs["NonRootVolumes"] == 0
     assert inst.attrs["SecurityGroupIds"] == ["sg-e4076980"]
     assert inst.arn == f"arn:aws:ec2:{REGION}:{ACCOUNT}:instance/i-1234567890abcdef0"
     assert inst.tags["aws:autoscaling:groupName"] == "web-asg" and inst.name == "web-1"
@@ -345,7 +347,7 @@ def queue_elb(stubber: Stubber) -> None:
     stubber.add_response("describe_tags", load("elbv2_describe_tags"), {"ResourceArns": [LB, TG]})
 
 
-def queue_ecs(stubber: Stubber) -> None:
+def queue_ecs(stubber: Stubber, services: dict[str, Any] | None = None) -> None:
     stubber.add_response("list_clusters", load("ecs_list_clusters"), {"maxResults": 100})
     stubber.add_response(
         "describe_clusters", load("ecs_describe_clusters"), {"clusters": [CLUSTER]}
@@ -355,7 +357,7 @@ def queue_ecs(stubber: Stubber) -> None:
     )
     stubber.add_response(
         "describe_services",
-        load("ecs_describe_services"),
+        services or load("ecs_describe_services"),
         {"cluster": CLUSTER, "services": [SERVICE], "include": ["TAGS"]},
     )
 
@@ -379,13 +381,13 @@ def queue_lambda(stubber: Stubber) -> None:
     )
 
 
-def run_compute(*, eks_denied: bool = False) -> Collected:
+def run_compute(*, eks_denied: bool = False, services: dict[str, Any] | None = None) -> Collected:
     elb, s_elb = stubbed("elbv2")
     ecs, s_ecs = stubbed("ecs")
     eks, s_eks = stubbed("eks")
     lam, s_lam = stubbed("lambda")
     queue_elb(s_elb)
-    queue_ecs(s_ecs)
+    queue_ecs(s_ecs, services)
     if eks_denied:
         s_eks.add_client_error(
             "list_clusters",
@@ -477,6 +479,29 @@ def test_ecs_service_keeps_load_balancers_and_network_config() -> None:
         },
     }
     assert "taskDefinition" not in svc.attrs
+
+
+def capacity_provider_services() -> dict[str, Any]:
+    """The fixture service as one created with a capacity provider strategy: DescribeServices
+    then omits launchType (ECS API Reference, Service, read 22 Dec 2026)."""
+    resp = load("ecs_describe_services")
+    [svc] = resp["services"]
+    del svc["launchType"]
+    svc["capacityProviderStrategy"] = [
+        {"capacityProvider": "FARGATE", "weight": 1, "base": 1},
+        {"capacityProvider": "FARGATE_SPOT", "weight": 3},
+    ]
+    return resp
+
+
+def test_ecs_service_keeps_its_capacity_provider_strategy() -> None:
+    """#174 review round 2, 2: the strategy says whether the tasks run on Fargate."""
+    svc = one(run_compute(services=capacity_provider_services()), SERVICE)
+    assert "launchType" not in svc.attrs
+    assert svc.attrs["capacityProviderStrategy"] == [
+        {"capacityProvider": "FARGATE", "weight": 1, "base": 1},
+        {"capacityProvider": "FARGATE_SPOT", "weight": 3},
+    ]
 
 
 def test_eks_cluster_and_nodegroup_kept_without_ssh_or_roles() -> None:
@@ -604,6 +629,7 @@ EXPECTED_ATTRS: dict[str, set[str]] = {
         "SubnetId",
         "VpcId",
         "SecurityGroupIds",
+        "NonRootVolumes",
     },
     "ebs_volume": {"VolumeType", "Size", "Iops", "Throughput", "State", "InstanceIds"},
     "elastic_ip": {"Domain", "InstanceId", "NetworkInterfaceId"},
@@ -616,6 +642,7 @@ EXPECTED_ATTRS: dict[str, set[str]] = {
         "desiredCount",
         "status",
         "schedulingStrategy",
+        "capacityProviderStrategy",
         "clusterArn",
         "loadBalancers",
         "networkConfiguration",
@@ -635,7 +662,11 @@ EXPECTED_ATTRS: dict[str, set[str]] = {
 
 
 def test_every_emitted_kind_keeps_exactly_its_allow_listed_attrs() -> None:
-    nodes = run_network().nodes + run_compute().nodes
+    nodes = (
+        run_network().nodes
+        + run_compute().nodes
+        + run_compute(services=capacity_provider_services()).nodes
+    )
     seen: dict[str, set[str]] = {}
     for n in nodes:
         seen.setdefault(n.kind, set()).update(n.attrs)

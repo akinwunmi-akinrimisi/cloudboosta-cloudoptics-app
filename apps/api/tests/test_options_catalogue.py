@@ -318,9 +318,17 @@ def test_evaluate_veto_three_valued() -> None:
     assert evaluate_veto(local, {"node.nonroot_volumes": 0, "node.single_instance": False}) == (
         "unknown_block"
     )
-    ok = {"answers.replaceable": "yes", "node.nonroot_volumes": 0, "node.single_instance": False}
+    ok = {
+        "workload.kind": "asg",
+        "answers.replaceable": "yes",
+        "node.nonroot_volumes": 0,
+        "node.single_instance": False,
+    }
     assert evaluate_veto(local, ok) == "clear"
     assert evaluate_veto(local, {**ok, "answers.replaceable": "dont_know"}) == "blocked"
+    # #174 review I5: an unread source kind is never exempt, so "don't know" still blocks.
+    unread = {k: v for k, v in ok.items() if k != "workload.kind"}
+    assert evaluate_veto(local, {**unread, "answers.replaceable": "dont_know"}) == "unknown_block"
     # V-THREAD-SAFETY is always unknown, so always a caveat.
     assert evaluate_veto(cat.vetoes["V-THREAD-SAFETY"], {}) == "caveat"
     # A veto built by hand follows the same rules.
@@ -332,6 +340,8 @@ def test_evaluate_veto_three_valued() -> None:
             "on_unknown": "caveat",
             "reason": "test",
             "before_you_move": None,
+            "unknown_reason": "We couldn't see k.",
+            "unknown_before_you_move": "Check k before you move.",
             "sources": [],
         }
     )
@@ -435,17 +445,24 @@ def test_veto_result_must_be_bool_or_unknown() -> None:
 def test_option_veto_rule_matches_the_shared_list() -> None:
     cat = load_catalogue()
     timeout = cat.vetoes["V-APIGW-TIMEOUT"]
-    assert timeout.rule_for("apigw_rest") == "profile.latency_max_s > 29"
+    # X20 (#174 review I1): only an edge-optimized REST API's 29 s is a hard limit.
+    assert timeout.rule_for("apigw_rest") == (
+        "node.apigw_endpoint_type == 'edge' and profile.latency_max_s > 29"
+    )
     assert timeout.rule_for("apigw_http") == "profile.latency_max_s > 30"
     # Every option row is a checked copy of its rule in vetoes.yaml.
     for option in cat.options.values():
         for limit in option.limits:
             assert limit.when == cat.vetoes[limit.veto].rule_for(option.id), (option.id, limit.veto)
     # A REST API whose slowest request takes 29.5 s is vetoed; an HTTP API is not.
-    slow = {"profile.latency_max_s": 29.5}
+    slow = {"profile.latency_max_s": 29.5, "node.apigw_endpoint_type": "edge"}
     assert evaluate_veto(timeout, slow, option_id="apigw_rest") == "blocked"
     assert evaluate_veto(timeout, slow, option_id="apigw_http") == "clear"
-    rest = {s.key: s for s in timeout.sources}["rest_timeout_range"]
+    raisable = cat.vetoes["V-APIGW-REST-TIMEOUT"]
+    regional = {**slow, "node.apigw_endpoint_type": "regional"}
+    assert evaluate_veto(timeout, regional, option_id="apigw_rest") == "clear"
+    assert evaluate_veto(raisable, regional, option_id="apigw_rest") == "caveat"
+    rest = {s.key: s for s in raisable.sources}["rest_timeout_range"]
     assert "29 seconds" in rest.quote and rest.retrieved >= date(2026, 12, 21)
     # The loader rejects an option row that disagrees with vetoes.yaml.
     with pytest.raises(CatalogueError, match=r"differs from vetoes\.yaml"):
@@ -494,3 +511,30 @@ def test_no_dollar_figures_outside_quotes() -> None:
         _load_modified(
             "alb.yaml", lambda d: d["idle_cost"].__setitem__("note", "about $16 a month idle")
         )
+
+
+def test_caveat_veto_needs_its_unknown_words() -> None:
+    """#174 review round 2, finding 1: a caveat on unread facts has its own words."""
+    for field in ("unknown_reason", "unknown_before_you_move"):
+        with pytest.raises(CatalogueError, match="unknown"):
+            _load_modified(
+                "vetoes.yaml",
+                lambda d, f=field: next(v for v in d["vetoes"] if v["id"] == "V-PAYLOAD").pop(f),
+            )
+
+
+def test_before_you_move_by_option_names_only_applicable_options() -> None:
+    """#174 review round 2, 7: a per-option "before you move" line must name an option the veto
+    applies to."""
+    v = load_catalogue().vetoes["V-APIGW-TIMEOUT"]
+    assert set(v.before_you_move_by_option) == {"apigw_rest"}
+    with pytest.raises(ValueError, match="before_you_move_by_option"):
+        v.model_validate({**v.model_dump(), "before_you_move_by_option": {"lambda_event": "x"}})
+
+
+def test_local_state_cites_fargate_ephemeral_storage() -> None:
+    """#174 review round 2, 10: Fargate tasks do have a disk (20 to 200 GiB of ephemeral
+    storage), exempt because it ends with the task, not because there is none."""
+    v = load_catalogue().vetoes["V-LOCAL-STATE"]
+    keys = {src.key for src in v.sources}
+    assert {"fargate_storage", "ecs_bind_mounts"} <= keys

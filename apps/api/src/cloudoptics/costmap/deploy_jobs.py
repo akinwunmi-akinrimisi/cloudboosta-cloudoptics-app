@@ -481,8 +481,8 @@ SCALING_ROWS = text(
     "WHERE snapshot_id = :s AND node_id = ANY(:n)"
 )
 GROUP_ANSWERS = text(
-    "SELECT live, downtime, sensitivity, busiest, busiest_tz FROM map_group_answer "
-    "WHERE group_id = :g"
+    "SELECT live, downtime, sensitivity, busiest, busiest_tz, replaceable, first_request_delay "
+    "FROM map_group_answer WHERE group_id = :g"
 )
 HELD_COMMITMENTS = text(
     "SELECT commitment_id, kind, plan_type, hourly_commitment_usd, ends_at, region_id, details, "
@@ -647,6 +647,8 @@ class _Read:
     regions: list[str]
     #: The snapshot's ``costs.COST_VERSION`` when costed (facts hash, M7).
     cost_version: str | None = None
+    #: This month's CloudWatch read limit is reached for the connection (#174 review I3).
+    paused: bool = False
 
 
 def _decimal(value: Any) -> Decimal | None:
@@ -710,12 +712,31 @@ def _instance_type(w: Workload, nodes: Mapping[str, MapNodeRecord]) -> str | Non
     return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
 
 
+def _nonroot_volumes(w: Workload, nodes: Mapping[str, MapNodeRecord]) -> int | None:
+    """The most disks other than the root disk on any of the workload's scanned instances (an
+    Auto Scaling group: the largest over its members). One instance with a data disk is enough
+    for a positive count; otherwise any instance whose disks weren't read, or no instance at all,
+    leaves it unknown (#174 review B1)."""
+    counts: list[int | None] = []
+    for node_id in w.compute_ids:
+        node = nodes.get(node_id)
+        if node is not None and node.kind == "ec2_instance":
+            value = node.attrs.get("NonRootVolumes")
+            counts.append(value if isinstance(value, int) and not isinstance(value, bool) else None)
+    known = [c for c in counts if c is not None]
+    if known and max(known) > 0:
+        return max(known)
+    if not counts or len(known) < len(counts):
+        return None
+    return 0
+
+
 def static_facts(
     w: Workload, nodes: Mapping[str, MapNodeRecord], card: RateCard
 ) -> tuple[StaticFacts, str | None]:
     """The profile job's static facts plus the instance size from the snapshot's instance type
     and the cached Price List attributes (vCPUs, memory), and the instances' architecture."""
-    base = profile_jobs._static(w, nodes)
+    base = replace(profile_jobs._static(w, nodes), nonroot_volumes=_nonroot_volumes(w, nodes))
     itype = _instance_type(w, nodes)
     if itype is None:
         return base, None
@@ -912,6 +933,11 @@ async def _read_application(
         series=series,
         regions=sorted({w.region for w in workloads} | {price_source.PRICING_REGION}),
         cost_version=period.cost_version,
+        paused=bool(
+            (
+                await db.execute(MONTH_PAUSED, {"c": connection_id, "m": month_of(now.date())})
+            ).scalar()
+        ),
     )
 
 
@@ -924,6 +950,8 @@ def _answers(row: Any) -> Answers:
         sensitivity=row.sensitivity,
         busiest=row.busiest,
         busiest_tz=row.busiest_tz,
+        replaceable=row.replaceable,
+        first_request_delay=row.first_request_delay,
     )
 
 
@@ -1009,6 +1037,83 @@ def _uncached_reason(
     return "price_not_cached"
 
 
+#: ECS ``launchType`` (DescribeServices) in facts.yaml's words. EXTERNAL and a missing value (a
+#: capacity-provider service has none) are unknown: never read as Fargate (#174 review I5).
+_LAUNCH_TYPES = {"FARGATE": "fargate", "EC2": "ec2", "MANAGED_INSTANCES": "managed_instances"}
+
+#: The Fargate capacity providers (ECS API Reference, CapacityProviderStrategyItem: "To use a
+#: AWS Fargate capacity provider, specify either the FARGATE or FARGATE_SPOT capacity
+#: providers"). Any other name is the customer's own: EC2 or Managed Instances, not told apart.
+_FARGATE_PROVIDERS = frozenset({"FARGATE", "FARGATE_SPOT"})
+
+
+def _launch_type(attrs: Mapping[str, Any]) -> str | None:
+    """An ECS service's launch type: its launchType, or else ``fargate`` when every capacity
+    provider that places tasks (weight or base above 0) is a Fargate one; unknown otherwise."""
+    launch = attrs.get("launchType")
+    if launch:
+        return _LAUNCH_TYPES.get(str(launch).upper())
+    placing = {
+        str(i.get("capacityProvider"))
+        for i in attrs.get("capacityProviderStrategy") or []
+        if (i.get("weight") or 0) > 0 or (i.get("base") or 0) > 0
+    }
+    return "fargate" if placing and placing <= _FARGATE_PROVIDERS else None
+
+
+#: REST API endpoint types (GetRestApis ``endpointConfiguration.types``), strictest first: an
+#: edge-optimized API's 29 s timeout can't be raised, a Regional or private one's can (X20).
+_ENDPOINT_TYPES = ("edge", "regional", "private")
+
+
+#: Front doors whose CloudWatch metrics carry response times (an NLB's don't).
+_LATENCY_DOORS = frozenset({"alb", "apigw_rest", "apigw_http"})
+
+
+def _endpoint_type(w: Workload, nodes: Mapping[str, MapNodeRecord]) -> str | None:
+    """The strictest endpoint type of the app's REST APIs. With none, a REST option means a
+    new API whose type the customer chooses: ``regional`` (#174 review round 2, 6). One API
+    whose types we couldn't read leaves it unknown: it may be edge-optimized."""
+    seen: set[str] = set()
+    rest = 0
+    for node_id in w.front_door_ids:
+        node = nodes.get(node_id)
+        if node is None or node.kind != "apigw_rest":
+            continue
+        rest += 1
+        types = {
+            str(t).lower()
+            for t in (node.attrs.get("endpointConfiguration") or {}).get("types") or []
+        }
+        if not types & set(_ENDPOINT_TYPES):
+            return None
+        seen |= types
+    if rest == 0:
+        return "regional"
+    return next((t for t in _ENDPOINT_TYPES if t in seen), None)
+
+
+def workload_facts(
+    w: Workload, primary_attrs: Mapping[str, Any], nodes: Mapping[str, MapNodeRecord]
+) -> dict[str, object]:
+    """The ``workload.*`` and ``node.*`` facts the snapshot gives beyond ``DeployContext``'s
+    fields: an ECS service's launch type, and the app's REST API endpoint type (X20)."""
+    doors = {nodes[n].kind for n in w.front_door_ids if n in nodes}
+    out: dict[str, object] = {
+        "node.apigw_endpoint_type": _endpoint_type(w, nodes),
+        # ALB TargetResponseTime, API Gateway IntegrationLatency, Lambda Duration (§2.4).
+        "node.latency_recorded": w.kind == "lambda_fn" or bool(doors & _LATENCY_DOORS),
+    }
+    if w.kind == "ecs_service":
+        out["workload.launch_type"] = _launch_type(primary_attrs)
+        # Whether the snapshot holds either setting: one taken before the collector kept the
+        # strategy holds neither, and a refresh reads it (#174 review round 2).
+        out["workload.launch_settings_read"] = bool(
+            primary_attrs.get("launchType") or primary_attrs.get("capacityProviderStrategy")
+        )
+    return out
+
+
 def work_out(
     read: _Read,
     card: RateCard,
@@ -1091,6 +1196,10 @@ def work_out(
                 demand_h=demand_h or (),
                 weekday_h=_weekdays(begin, hours, tz) if demand_h else (),
                 bill={},
+                extra_facts={
+                    **workload_facts(w, attrs, read.nodes),
+                    "profile.read_paused": read.paused,
+                },
             )
         )
     out.gate = gate(read.app_list, out.workload_gates)
@@ -1387,6 +1496,11 @@ async def defer_reports(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> int:
     return len(groups)
 
 
+async def defer_report(tenant_id: uuid.UUID, group_id: uuid.UUID) -> None:
+    """Queue one application's report (questions 5 and 6 changed; ``jobs.report_after_commit``)."""
+    await _defer_report(tenant_id, group_id)
+
+
 async def _defer_report(tenant_id: uuid.UUID, group_id: uuid.UUID) -> None:
     from cloudoptics.platform import jobs
 
@@ -1553,6 +1667,7 @@ async def deploy_facts(
     # Not checked until every profiled server workload has a profile (none: not checked yet).
     memory_checked = bool(servers) and profiled == len(servers)
     ecs_on_ec2 = on_ec2(n.launch_type for n in nodes if n.kind == ECS)
+    answer = (await db.execute(GROUP_ANSWERS, {"g": group_id})).first()
     return DeployFacts(
         kinds=kinds,
         scaling=scaling,
@@ -1570,4 +1685,5 @@ async def deploy_facts(
         ecs_old_arn=len(old_arn),
         ecs_on_ec2=ecs_on_ec2,
         memory_checked=memory_checked,
+        replaceable_answered=answer is not None and answer.replaceable is not None,
     )

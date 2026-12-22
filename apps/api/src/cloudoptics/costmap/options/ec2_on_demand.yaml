@@ -27,6 +27,7 @@ idle_cost: {kind: computed, note: "floor × hours"}
 discounts: {commitment_portability: [compute_savings_plan, ec2_instance_savings_plan, ec2_ri]}
 limits:
   - {veto: V-SPOT, when: "variant == 'spot' and answers.live == 'live' and answers.downtime == 'minutes' and scaling.ondemand_base < scaling.two_az_floor", on_unknown: block}
+  - {veto: V-LOCAL-STATE, when: "variant == 'spot' and (not (workload.kind in ('lambda', 'apprunner_svc') or (workload.kind == 'ecs_service' and workload.launch_type == 'fargate')) and (answers.replaceable != 'yes' or (workload.kind in ('asg', 'ec2') and (node.nonroot_volumes > 0 or (node.single_instance and not node.in_asg)))))", on_unknown: block}
 fits:
   - {text: "Spot suits stateless, fault-tolerant or flexible applications.", source: spot_fit}
 not_fits:

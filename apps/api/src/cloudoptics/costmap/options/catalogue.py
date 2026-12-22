@@ -251,6 +251,8 @@ def load_catalogue(root: Path = OPTIONS_DIR) -> Catalogue:
         checker.predicate(veto.when, f"{VETOES_FILE} {veto.id}")
         for option_id, rule in veto.when_by_option.items():
             checker.predicate(rule, f"{VETOES_FILE} {veto.id} for {option_id}")
+        for rule in veto.near.rules() if veto.near else ():
+            checker.predicate(rule, f"{VETOES_FILE} {veto.id} near")
         for option_id in veto.applies_to:
             if option_id not in options:
                 raise CatalogueError(f"{VETOES_FILE} {veto.id}: unknown option {option_id}")
@@ -311,11 +313,17 @@ def stale_entries(cat: Catalogue, today: date) -> list[str]:
 def evaluate_veto(
     v: Veto, facts: Mapping[str, object], option_id: str | None = None
 ) -> VetoOutcome:
-    """§6.3: true blocks; unknown follows ``on_unknown`` (block → ``unknown_block``). With
-    ``option_id``, that option's own rule (``Veto.rule_for``) is evaluated."""
+    """§6.3: true blocks (a quota AWS can raise, ``adjustable``: a caveat, X20); false is clear
+    unless the ``near`` rule holds (an average within twice the limit: a caveat, #174 M2);
+    unknown follows
+    ``on_unknown`` (block → ``unknown_block``). With ``option_id``, that option's own rule
+    (``Veto.rule_for``) is evaluated."""
     result = compile_expr(v.rule_for(option_id), frozenset(fact_specs())).eval(facts)
     if result is not UNKNOWN and not isinstance(result, bool):
         raise CatalogueError(f"{v.id}: when gave {result!r}; it must be true, false or unknown")
     if result is UNKNOWN:
         return "unknown_block" if v.on_unknown == "block" else "caveat"
-    return "blocked" if result else "clear"
+    if not result:
+        near = v.near and compile_expr(v.near.rule_for(option_id), frozenset(fact_specs()))
+        return "caveat" if near and near.eval(facts) is True else "clear"
+    return "caveat" if v.adjustable else "blocked"

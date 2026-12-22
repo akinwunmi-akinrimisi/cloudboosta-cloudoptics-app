@@ -10,6 +10,8 @@ requires:
 - answers.downtime
 - answers.sensitivity
 - answers.busiest
+- answers.replaceable
+- V-LOCAL-STATE
 conflicts_with:
 - M28
 target_options:

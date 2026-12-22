@@ -272,6 +272,13 @@ def _ecs(ecs: Any, out: Collected, account_id: str, region: str) -> None:
             for s in (resp or {}).get("services", []):
                 attrs = keep(s, ("launchType", "desiredCount", "status", "schedulingStrategy"))
                 attrs["clusterArn"] = cluster
+                # A service created with a capacity provider strategy has no launchType; the
+                # strategy says whether its tasks run on Fargate (#174 review round 2).
+                if s.get("capacityProviderStrategy"):
+                    attrs["capacityProviderStrategy"] = [
+                        keep(i, ("capacityProvider", "weight", "base"))
+                        for i in s["capacityProviderStrategy"]
+                    ]
                 attrs["loadBalancers"] = [
                     keep(lb, ("targetGroupArn", "loadBalancerName", "containerPort"))
                     for lb in s.get("loadBalancers", [])

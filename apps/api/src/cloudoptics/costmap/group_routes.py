@@ -51,7 +51,7 @@ from cloudoptics.costmap import build, costs, couldnt_see, deploy_jobs
 from cloudoptics.costmap.deploy_couldnt_see import DeployFacts
 from cloudoptics.costmap.graph import GRAPH_VERSION
 from cloudoptics.costmap.grouping import DEFAULT_SETTINGS
-from cloudoptics.costmap.jobs import regroup_after_commit
+from cloudoptics.costmap.jobs import regroup_after_commit, report_after_commit
 from cloudoptics.costmap.model import INFRA_KINDS, MEMBER_KINDS
 from cloudoptics.costmap.routes import CouldntSee
 from cloudoptics.costmap.rules import MAX_NODES, GroupRules, NodeId, TagKeyText, merge
@@ -106,7 +106,8 @@ LIST_GROUPS = text(
     "SELECT g.id, g.connection_id, g.name, g.suggested_name, g.signal, g.status, g.shared, "
     "g.edited, g.rules, g.confirmed_at, g.confirmed_without_edit, g.merged_into, g.baseline, "
     "g.last_seen_snapshot_id, g.version, a.live, a.downtime, a.sensitivity, a.busiest, "
-    "a.busiest_tz, a.answered_at, a.group_id IS NOT NULL AS has_answers "
+    "a.busiest_tz, a.replaceable, a.first_request_delay, a.answered_at, "
+    "a.group_id IS NOT NULL AS has_answers "
     "FROM map_group g LEFT JOIN map_group_answer a ON a.group_id = g.id "
     "WHERE g.tenant_id = :t AND g.connection_id = ANY(:c) ORDER BY g.connection_id, g.id"
 )
@@ -114,7 +115,8 @@ ONE_GROUP = text(
     "SELECT g.id, g.connection_id, g.name, g.suggested_name, g.signal, g.status, g.shared, "
     "g.edited, g.rules, g.confirmed_at, g.confirmed_without_edit, g.merged_into, g.baseline, "
     "g.last_seen_snapshot_id, g.version, a.live, a.downtime, a.sensitivity, a.busiest, "
-    "a.busiest_tz, a.answered_at, a.group_id IS NOT NULL AS has_answers "
+    "a.busiest_tz, a.replaceable, a.first_request_delay, a.answered_at, "
+    "a.group_id IS NOT NULL AS has_answers "
     "FROM map_group g JOIN cloud_connection c "
     "ON c.tenant_id = g.tenant_id AND c.id = g.connection_id "
     "LEFT JOIN map_group_answer a ON a.group_id = g.id "
@@ -209,14 +211,22 @@ CREATE = text(
     "edited, confirmed_by, confirmed_at, baseline) VALUES (:id, :t, :c, :seed, :name, 'manual', "
     "CAST(:rules AS jsonb), 'confirmed', true, :u, now(), CAST(:baseline AS text[]))"
 )
+# Questions 5 and 6 (Task 22): ``:set_r`` / ``:set_f`` false keeps the stored value (the key
+# was left out of the body); true writes the given value, null included.
 UPSERT_ANSWERS = text(
     "INSERT INTO map_group_answer (group_id, tenant_id, live, downtime, sensitivity, busiest, "
-    "busiest_tz, answered_by, answered_at) VALUES (:g, :t, :live, :downtime, :sensitivity, "
-    ":busiest, :tz, :u, now()) ON CONFLICT (group_id) DO UPDATE SET live = EXCLUDED.live, "
+    "busiest_tz, replaceable, first_request_delay, answered_by, answered_at) VALUES (:g, :t, "
+    ":live, :downtime, :sensitivity, :busiest, :tz, :replaceable, :first_request_delay, :u, "
+    "now()) ON CONFLICT (group_id) DO UPDATE SET live = EXCLUDED.live, "
     "downtime = EXCLUDED.downtime, sensitivity = EXCLUDED.sensitivity, "
     "busiest = EXCLUDED.busiest, busiest_tz = EXCLUDED.busiest_tz, "
+    "replaceable = CASE WHEN CAST(:set_r AS boolean) THEN EXCLUDED.replaceable "
+    "ELSE map_group_answer.replaceable END, "
+    "first_request_delay = CASE WHEN CAST(:set_f AS boolean) THEN EXCLUDED.first_request_delay "
+    "ELSE map_group_answer.first_request_delay END, "
     "answered_by = EXCLUDED.answered_by, answered_at = now() "
-    "RETURNING live, downtime, sensitivity, busiest, busiest_tz, answered_at, true AS has_answers"
+    "RETURNING live, downtime, sensitivity, busiest, busiest_tz, replaceable, "
+    "first_request_delay, answered_at, true AS has_answers"
 )
 SELECT_SETTINGS = text("SELECT app_tag_keys, env_tag_keys FROM map_setting WHERE tenant_id = :t")
 UPSERT_SETTINGS = text(
@@ -301,6 +311,8 @@ Live = Literal["live", "pre_launch", "internal", "not_used"]
 Downtime = Literal["minutes", "hours", "day", "longer"]
 Sensitivity = Literal["public", "internal", "personal", "payment_or_health"]
 Busiest = Literal["business_hours", "evenings", "around_the_clock", "unknown"]
+#: Questions 5 and 6 (ADR-024 §6.4, A3).
+YesNo = Literal["yes", "no", "dont_know"]
 NO_TZ = "Choose the time zone of your business hours."
 NOT_ANSWERABLE = "Only a confirmed application has the four questions. Confirm it first."
 ANSWERS_CHANGED = "These answers changed. Reload to see the latest."
@@ -323,6 +335,10 @@ class AnswersBody(_Body):
     sensitivity: Sensitivity | None = None
     busiest: Busiest | None = None
     busiest_tz: Annotated[str, StringConstraints(max_length=64)] | None = None
+    #: Questions 5 and 6, for a workspace with deployment advice (ignored otherwise). A key left
+    #: out keeps the stored answer; an explicit null clears it (PR 10a review I1, I2).
+    replaceable: YesNo | None = None
+    first_request_delay: YesNo | None = None
 
     @model_validator(mode="after")
     def _time_zone(self) -> AnswersBody:
@@ -344,19 +360,48 @@ class Answers(ApiModel):
     answered_at: datetime | None
 
 
-def answers_of(row: Any) -> Answers | None:
+class AnswersDeploy(Answers):
+    """The answers with questions 5 and 6, sent only to a workspace with deployment advice (the
+    web asks them only when both keys are present). ``complete`` stays the four questions'."""
+
+    replaceable: YesNo | None
+    first_request_delay: YesNo | None
+
+
+def answers_of(row: Any, *, deploy: bool = False) -> Answers | None:
+    """The stored answers. With ``deploy`` (deployment advice on for the workspace) questions 5
+    and 6 are included, and a confirmed, non-shared application with no answers yet gets all six
+    as null rather than none (decided 21 Dec 2026), so questions 5 and 6 are offered from the
+    start."""
     if not row.has_answers:
+        if deploy and row.status == "confirmed" and not row.shared:
+            return AnswersDeploy(
+                live=None,
+                downtime=None,
+                sensitivity=None,
+                busiest=None,
+                busiest_tz=None,
+                replaceable=None,
+                first_request_delay=None,
+                complete=False,
+                answered_at=None,
+            )
         return None
     given = (row.live, row.downtime, row.sensitivity, row.busiest)
-    return Answers(
-        live=row.live,
-        downtime=row.downtime,
-        sensitivity=row.sensitivity,
-        busiest=row.busiest,
-        busiest_tz=row.busiest_tz,
-        complete=all(v is not None for v in given),
-        answered_at=row.answered_at,
-    )
+    four: dict[str, Any] = {
+        "live": row.live,
+        "downtime": row.downtime,
+        "sensitivity": row.sensitivity,
+        "busiest": row.busiest,
+        "busiest_tz": row.busiest_tz,
+        "complete": all(v is not None for v in given),
+        "answered_at": row.answered_at,
+    }
+    if deploy:
+        return AnswersDeploy(
+            **four, replaceable=row.replaceable, first_request_delay=row.first_request_delay
+        )
+    return Answers(**four)
 
 
 # --- responses ----------------------------------------------------------------------------
@@ -459,7 +504,7 @@ class GroupDetail(GroupSummary):
     truncated: bool
     edges: list[MapEdgeOut]
     linked: list[Linked]
-    answers: Answers | None
+    answers: AnswersDeploy | Answers | None
     couldnt_see: list[CouldntSee]
     addable: list[Addable]
     addable_truncated: bool
@@ -664,7 +709,7 @@ async def _detail(session: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UU
         truncated=truncated,
         edges=edges,
         linked=await _linked(session, tenant_id, row),
-        answers=answers_of(row),
+        answers=answers_of(row, deploy=get_settings().deploy_enabled(tenant_id)),
         couldnt_see=lines,
         addable=addable[:MAX_ADDABLE],
         addable_truncated=len(addable) > MAX_ADDABLE,
@@ -1106,23 +1151,31 @@ async def put_map_settings(
 
 
 ENUMS = ("live", "downtime", "sensitivity", "busiest")
+#: Questions 5 and 6 (Task 22): audited when deployment advice is on.
+DEPLOY_ENUMS = ("replaceable", "first_request_delay")
 
 
-@router.put("/map/applications/{group_id}/answers", response_model=Answers)
+@router.put("/map/applications/{group_id}/answers", response_model=AnswersDeploy | Answers)
 async def put_answers(
     group_id: uuid.UUID, body: AnswersBody, request: Request, access: MemberAccess, session: Session
 ) -> Answers:
     """The four questions (ADR-023 section 4), stored and editable; until all four are given,
-    stage 5 shows only the moves that are safe without them. Confirmed, non-shared groups only."""
+    stage 5 shows only the moves that are safe without them. Confirmed, non-shared groups only.
+
+    With deployment advice on for the workspace, questions 5 and 6 too (Task 22): a key left out
+    keeps the stored answer, an explicit null clears it, and a change to either queues the
+    application's report once the save commits. Without it they are ignored (never stored)."""
     t = access.tenant_id
+    deploy = get_settings().deploy_enabled(t)
     await _group(session, t, group_id)
     await session.execute(LOCK_GROUP, {"g": group_id, "t": t})
     row = await _group(session, t, group_id)
     if row.status != "confirmed" or row.shared:
         raise _conflict(NOT_ANSWERABLE)
-    before = answers_of(row)
+    before = answers_of(row, deploy=deploy)
     if (before.answered_at if before is not None else None) != body.answered_at:
         raise _conflict(ANSWERS_CHANGED)
+    given = body.model_fields_set if deploy else set()
     stored = (
         await session.execute(
             UPSERT_ANSWERS,
@@ -1134,12 +1187,24 @@ async def put_answers(
                 "sensitivity": body.sensitivity,
                 "busiest": body.busiest,
                 "tz": body.busiest_tz,
+                "replaceable": body.replaceable if "replaceable" in given else None,
+                "first_request_delay": (
+                    body.first_request_delay if "first_request_delay" in given else None
+                ),
+                "set_r": "replaceable" in given,
+                "set_f": "first_request_delay" in given,
                 "u": access.user.id,
             },
         )
     ).one()
-    after = answers_of(stored)
+    after = answers_of(stored, deploy=deploy)
     assert after is not None  # the upsert returns the row it wrote
+    keys = ENUMS + DEPLOY_ENUMS if deploy else ENUMS
+    # Any answer change queues the report (#174 review M3): it reads all of them (vetoes,
+    # moves, the busiest-hours time zone). report_after_commit queues only when deployment
+    # advice is on and jobs run queued.
+    if deploy and any(getattr(before, k, None) != getattr(after, k) for k in (*keys, "busiest_tz")):
+        report_after_commit(session, t, group_id)
     await audit.record(
         session,
         tenant_id=t,
@@ -1147,7 +1212,7 @@ async def put_answers(
         action="map.answers_changed",
         target_type="map_group",
         target_id=str(group_id),
-        before={k: getattr(before, k) for k in ENUMS} if before is not None else None,
-        after={**{k: getattr(after, k) for k in ENUMS}, "complete": after.complete},
+        before={k: getattr(before, k) for k in keys} if row.has_answers else None,
+        after={**{k: getattr(after, k) for k in keys}, "complete": after.complete},
     )
     return after

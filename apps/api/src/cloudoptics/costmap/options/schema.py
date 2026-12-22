@@ -211,6 +211,26 @@ class Option(_Model):
         return self
 
 
+class NearRule(_Model):
+    """#174 review M2: the veto's facts are averages (hourly, per minute, per request) while
+    the limit counts every second or every request. Within twice the limit the busiest moment
+    may cross it, so this rule (half the threshold) gives a caveat: confidence capped at medium
+    and the line below."""
+
+    when: str
+    when_by_option: dict[str, str] = Field(default_factory=dict)
+    reason: str
+    before_you_move: str
+
+    def rule_for(self, option_id: str | None) -> str:
+        if option_id is None:
+            return self.when
+        return self.when_by_option.get(option_id, self.when)
+
+    def rules(self) -> list[str]:
+        return [self.when, *self.when_by_option.values()]
+
+
 class Veto(_Model):
     """One veto. ``when`` is the rule for every option in ``applies_to`` except those listed in
     ``when_by_option``, whose own threshold differs (a front door's payload or timeout limit).
@@ -224,13 +244,47 @@ class Veto(_Model):
     on_unknown: OnUnknown
     reason: str
     before_you_move: str | None = None
+    #: A different "before you move" line for some options (#174 review round 2, 7: an
+    #: edge-optimized REST API can be switched to Regional; an HTTP API can't).
+    before_you_move_by_option: dict[str, str] = Field(default_factory=dict)
     sources: list[Source]
+    #: X20 (#174 review I1, 22 Dec 2026): the veto rests on an AWS quota the customer can ask
+    #: AWS to raise. True is then a caveat (the option stays in, confidence capped at medium,
+    #: the "before you move" line says to ask for the increase), never a block.
+    adjustable: bool = False
+    near: NearRule | None = None
+    #: #174 review round 2 (22 Dec 2026): what a caveat says when the rule is unknown. It says
+    #: what we couldn't see and to check it before moving, never the limit as a fact. Required
+    #: when ``on_unknown`` is ``caveat`` (adjustable and near vetoes are all caveats).
+    unknown_reason: str | None = None
+    unknown_before_you_move: str | None = None
+
+    def before_you_move_for(self, option_id: str) -> str | None:
+        """The "before you move" line for ``option_id``."""
+        return self.before_you_move_by_option.get(option_id, self.before_you_move)
 
     @model_validator(mode="after")
     def _per_option(self) -> Veto:
         extra = sorted(set(self.when_by_option) - set(self.applies_to))
         if extra:
             raise ValueError(f"{self.id}: when_by_option names {extra}, not in applies_to")
+        if set(self.before_you_move_by_option) - set(self.applies_to):
+            raise ValueError(
+                f"{self.id}: before_you_move_by_option names an option not in applies_to"
+            )
+        if self.near is not None and set(self.near.when_by_option) - set(self.applies_to):
+            raise ValueError(f"{self.id}: near.when_by_option names an option not in applies_to")
+        if self.on_unknown == "caveat" and not (
+            self.unknown_reason and self.unknown_before_you_move
+        ):
+            raise ValueError(
+                f"{self.id}: a caveat on unknown facts needs unknown_reason and "
+                "unknown_before_you_move"
+            )
+        if self.adjustable and (self.on_unknown != "caveat" or not self.before_you_move):
+            raise ValueError(
+                f"{self.id}: an adjustable quota is a caveat with a before-you-move line"
+            )
         return self
 
     def rule_for(self, option_id: str | None) -> str:

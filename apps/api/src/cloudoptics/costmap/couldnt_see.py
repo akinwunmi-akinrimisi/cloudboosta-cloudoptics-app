@@ -60,6 +60,7 @@ Key = Literal[
     "memory_use",
     "request_limits",
     "compute_optimizer",
+    "replaceable",
 ]
 KEYS: frozenset[str] = frozenset(Key.__args__)  # type: ignore[attr-defined]
 

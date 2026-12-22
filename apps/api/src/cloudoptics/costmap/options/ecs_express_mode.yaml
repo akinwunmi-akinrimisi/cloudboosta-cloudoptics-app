@@ -31,6 +31,7 @@ limits:
   - {veto: V-FARGATE-SIZE, when: "workload.unit_vcpu > 32 or workload.unit_memory_gib > 244", on_unknown: caveat}
   - {veto: V-WINDOWS-ARM, when: "node.platform == 'windows' and variant == 'arm64'", on_unknown: block}
   - {veto: V-NON-HTTP, when: "not node.http_front_door", on_unknown: block}
+  - {veto: V-LOCAL-STATE, when: "not (workload.kind in ('lambda', 'apprunner_svc') or (workload.kind == 'ecs_service' and workload.launch_type == 'fargate')) and (answers.replaceable != 'yes' or (workload.kind in ('asg', 'ec2') and (node.nonroot_volumes > 0 or (node.single_instance and not node.in_asg))))", on_unknown: block}
 fits:
   - {text: "Stateless containerised web applications and APIs that serve HTTP requests.", source: express_web}
   - {text: "AWS's recommended path when moving off App Runner.", source: apprunner_successor}

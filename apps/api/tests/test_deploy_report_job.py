@@ -39,12 +39,13 @@ from test_profile_job import (
 from cloudoptics.costmap import deploy_jobs, price_source
 from cloudoptics.costmap.deploy.gate import GateStatus, PricedLine, WorkloadStatus
 from cloudoptics.costmap.deploy_jobs import _Read, demand_over, lambda_memory, work_out
-from cloudoptics.costmap.model import ScalingRow
+from cloudoptics.costmap.model import MapNodeRecord, ScalingRow
 from cloudoptics.costmap.moves.catalogue import load_moves
 from cloudoptics.costmap.options.catalogue import load_catalogue
 from cloudoptics.costmap.profile.features import Features
 from cloudoptics.costmap.profile.series import Series
 from cloudoptics.platform import jobs as platform_jobs
+from cloudoptics.platform.db import get_sessionmaker
 from cloudoptics.platform.settings import get_settings
 
 __all__ = ["cw"]  # the CloudWatch fixture, used by name
@@ -703,3 +704,138 @@ def test_facts_hash_covers_costs_demand_and_simulator(monkeypatch: Any) -> None:
     assert digest(replace(read, period=later)) != base
     monkeypatch.setattr(deploy_jobs, "SIMULATOR_VERSION", "sim-next")
     assert digest(read) != base
+
+
+ECS_NODE = "aws:111122223333:us-east-1:ecs_service:web"
+
+
+def _ecs_context(attrs: dict[str, Any]) -> Any:
+    read, rates = fixed_asg_read()
+    [w] = read.workloads
+    ecs = replace(w, kind="ecs_service", primary_node=ECS_NODE, node_ids=(ECS_NODE,))
+    node = MapNodeRecord(
+        node_id=ECS_NODE,
+        kind="ecs_service",
+        native_id="web",
+        account_id="111122223333",
+        attrs=attrs,
+    )
+    read = replace(read, workloads=[ecs], nodes={ECS_NODE: node}, scaling=[])
+    [ctx] = work_out(read, rates, load_catalogue(), load_moves()).contexts
+    return ctx
+
+
+def cp(*providers: str, weight: int = 1) -> list[dict[str, Any]]:
+    return [{"capacityProvider": p, "weight": weight} for p in providers]
+
+
+@pytest.mark.parametrize(
+    "strategy,want",
+    [
+        # Only the Fargate capacity providers: the tasks run on Fargate.
+        (cp("FARGATE"), "fargate"),
+        (cp("FARGATE", "FARGATE_SPOT"), "fargate"),
+        # A capacity provider of the customer's own (an Auto Scaling group or Managed
+        # Instances): servers of theirs, which we can't tell apart, so unknown.
+        (cp("FARGATE", "my-asg-provider"), None),
+        (cp("my-asg-provider"), None),
+        # A provider with weight 0 and no base places no task.
+        (cp("FARGATE") + cp("my-asg-provider", weight=0), "fargate"),
+        ([], None),
+    ],
+)
+def test_work_out_maps_a_fargate_only_capacity_provider_strategy(
+    strategy: list[dict[str, Any]], want: str | None
+) -> None:
+    """#174 review round 2, 2: a service created with a capacity provider strategy has no
+    launchType (ECS API Reference, Service); FARGATE and FARGATE_SPOT are the Fargate ones
+    (CapacityProviderStrategyItem, read 22 Dec 2026)."""
+    facts = _ecs_context({"capacityProviderStrategy": strategy}).facts()
+    assert facts["workload.launch_type"] == want
+    assert facts["workload.launch_settings_read"] is bool(strategy)
+
+
+def test_work_out_says_when_the_snapshot_holds_no_launch_settings() -> None:
+    # A snapshot taken before the collector kept the strategy: a refresh reads it.
+    assert _ecs_context({}).facts()["workload.launch_settings_read"] is False
+    assert _ecs_context({"launchType": "EC2"}).facts()["workload.launch_settings_read"] is True
+
+
+@pytest.mark.parametrize(
+    "launch,want",
+    [
+        ("FARGATE", "fargate"),
+        ("EC2", "ec2"),
+        ("MANAGED_INSTANCES", "managed_instances"),
+        ("EXTERNAL", None),
+        (None, None),
+    ],
+)
+def test_work_out_reads_the_ecs_launch_type(launch: str | None, want: str | None) -> None:
+    """#174 review I5: V-LOCAL-STATE exempts ECS on Fargate, so the context carries the
+    service's launch type from the snapshot (a capacity-provider service has none: unknown)."""
+    read, rates = fixed_asg_read()
+    [w] = read.workloads
+    ecs = replace(w, kind="ecs_service", primary_node=ECS_NODE, node_ids=(ECS_NODE,))
+    node = MapNodeRecord(
+        node_id=ECS_NODE,
+        kind="ecs_service",
+        native_id="web",
+        account_id="111122223333",
+        attrs={} if launch is None else {"launchType": launch},
+    )
+    read = replace(read, workloads=[ecs], nodes={ECS_NODE: node}, scaling=[])
+    [ctx] = work_out(read, rates, load_catalogue(), load_moves()).contexts
+    assert ctx.facts()["workload.launch_type"] == want
+    # An Auto Scaling group has no launch type.
+    [asg] = work_out(fixed_asg_read()[0], rates, load_catalogue(), load_moves()).contexts
+    assert asg.facts().get("workload.launch_type") is None
+
+
+def test_work_out_says_whether_response_times_are_recorded_and_reads_paused() -> None:
+    """#174 review I3: the contexts carry this month's read pause and whether anything in front
+    of the workload records response times (an ASG with no load balancer never does)."""
+    read, rates = fixed_asg_read()
+    [ctx] = work_out(read, rates, load_catalogue(), load_moves()).contexts
+    assert ctx.facts()["profile.read_paused"] is False
+    assert ctx.facts()["node.latency_recorded"] is False
+    paused = replace(read, paused=True)
+    [ctx] = work_out(paused, rates, load_catalogue(), load_moves()).contexts
+    assert ctx.facts()["profile.read_paused"] is True
+    [w] = read.workloads
+    alb = "aws:111122223333:us-east-1:alb:web"
+    fronted = replace(
+        read,
+        workloads=[replace(w, front_door_ids=(alb,))],
+        nodes={alb: MapNodeRecord(node_id=alb, kind="alb", native_id="web", account_id="1")},
+    )
+    [ctx] = work_out(fronted, rates, load_catalogue(), load_moves()).contexts
+    assert ctx.facts()["node.latency_recorded"] is True
+
+
+async def test_contexts_carry_this_months_read_pause(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    try:
+
+        async def paused() -> set[object]:
+            async with get_sessionmaker()() as db:
+                ctxs, _ = await deploy_jobs.build_contexts(
+                    db, uuid.UUID(group), now=DAY1, tenant_id=uuid.UUID(w.tenant)
+                )
+            assert ctxs
+            return {c.facts()["profile.read_paused"] for c in ctxs}
+
+        assert await paused() == {False}
+        owner_sql(
+            "INSERT INTO map_cw_budget (tenant_id, connection_id, month, cap_metrics, paused_at) "
+            "VALUES (%s, %s, %s, 100, now()) ON CONFLICT (tenant_id, connection_id, month) "
+            "DO UPDATE SET paused_at = now()",
+            w.tenant,
+            w.connection,
+            DAY1.date().replace(day=1),
+        )
+        assert await paused() == {True}
+    finally:
+        clear(owner_sql, w)

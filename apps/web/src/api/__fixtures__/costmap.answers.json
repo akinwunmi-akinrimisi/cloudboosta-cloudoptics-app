@@ -1,0 +1,11 @@
+{
+  "answeredAt": "2026-12-16T09:00:00Z",
+  "busiest": "business_hours",
+  "busiestTz": "Europe/London",
+  "complete": true,
+  "downtime": "hours",
+  "firstRequestDelay": "no",
+  "live": "live",
+  "replaceable": "yes",
+  "sensitivity": "personal"
+}

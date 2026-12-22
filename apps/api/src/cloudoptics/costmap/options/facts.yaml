@@ -42,6 +42,7 @@ facts:
     conn_lifetime_est_s: {type: number, source: "§2.4 concurrent / new connections per second (T16, DC14)"}
     trend_month_pct: {type: number, source: "§2.4 slope of weekly totals over 12 weeks"}
     history_days: {type: number, source: "§2.4 data present"}
+    read_paused: {type: bool, source: "map_cw_budget: this month's CloudWatch read limit is reached (#174 review I3)"}
     coverage_share: {type: number, source: "§2.4 data present"}
     pc_low_util_hour_share: {type: number, source: "§5 M21: share of hours with ProvisionedConcurrencyUtilization Maximum ≤ 0.5"}
     ddb_steady_hour_share: {type: number, source: "§6.1 M35: share_of_hours(rate_p99_minute ≤ 2 × hourly_mean) on consumed units"}
@@ -65,13 +66,18 @@ facts:
     lb_scheme: {type: str, values: [internet-facing, internal], source: "snapshot load balancer"}
     nlb_present: {type: bool, source: "snapshot"}
     has_load_balancer: {type: bool, source: "snapshot"}
+    latency_recorded: {type: bool, source: "snapshot: a Lambda function, or an ALB or API Gateway in front, so CloudWatch records response times (#174 review I3)"}
     http_front_door: {type: bool, source: "snapshot: an ALB, API Gateway or function URL in front"}
     apigw_websocket_on_bill: {type: bool, source: "bill usage type"}
+    apigw_endpoint_type: {type: str, values: [edge, regional, private], source: "apigateway:GetRestApis endpointConfiguration.types of the app's REST APIs (the strictest; X20)"}
     region: {type: str, source: "snapshot"}
     eks_version: {type: str, source: "eks:DescribeCluster"}
     rds_proxy_attached: {type: bool, source: "snapshot"}
     global_cluster: {type: bool, source: "rds:DescribeDBClusters"}
-    logical_replication: {type: bool, source: "couldn't check in S5b (parameter groups are not read)"}
+    logical_replication: {type: bool, source: "couldn't check in S5b (parameter groups are not read): rds.logical_replication = 1, Aurora PostgreSQL"}
+    binlog_replication: {type: bool, source: "couldn't check in S5b (parameter groups are not read): binlog_format not OFF, Aurora MySQL (#174 review I4)"}
+    zero_etl_integration: {type: bool, source: "couldn't check in S5b: a zero-ETL integration to Redshift (#174 review I4)"}
+    babelfish: {type: bool, source: "couldn't check in S5b: Babelfish on (T-SQL connections keep it awake; #174 review I4)"}
     provisioned_instance: {type: bool, source: "rds:DescribeDBClusters (a provisioned instance in the cluster)"}
   workload:  # §2.1 workload unit, from the graph and the profile
     kind: {type: str, values: [asg, ec2, ecs_service, lambda, apprunner_svc, eks_nodegroup, rds, aurora, dynamodb, static], source: "Task 4 workloads"}
@@ -91,6 +97,7 @@ facts:
     db_connections_min_positive: {type: bool, source: "DatabaseConnections Minimum > 0 every hour"}
     ddb_switched_recently: {type: bool, source: "DynamoDB table BillingModeSummary (DC19)"}
     launch_type: {type: str, values: [fargate, ec2, managed_instances], source: "ECS service launch type or capacity provider (moves M19, M28, M29)"}
+    launch_settings_read: {type: bool, source: "the snapshot holds the ECS service's launchType or capacityProviderStrategy (#174 review round 2)"}
     ddb_mode: {type: str, values: [on_demand, provisioned], source: "DynamoDB table BillingModeSummary (moves M35, M36)"}
   scaling:  # map_scaling_config (Task 2, map role, template 2.3.0)
     has_target_tracking: {type: bool, source: "DescribePolicies"}
