@@ -46,6 +46,7 @@ import structlog
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cloudoptics.connectors import aws
 from cloudoptics.costmap import build, costs, price_source, profile_jobs
 from cloudoptics.costmap.cw_reader import month_of
 from cloudoptics.costmap.deploy.gate import (
@@ -98,7 +99,7 @@ from cloudoptics.costmap.profile.calibrate import Calibration
 from cloudoptics.costmap.profile.features import Features, StaticFacts, demand, zone
 from cloudoptics.costmap.profile.lambda_memory import lambda_memory_gb
 from cloudoptics.costmap.profile.series import Series
-from cloudoptics.costmap.scaling import AAS_SOURCES, ASG_SOURCES
+from cloudoptics.costmap.scaling import AAS_SOURCES, ASG_SOURCES, MIN_TEMPLATE
 from cloudoptics.notifications.email import Email, get_mailer
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.settings import get_settings
@@ -1440,6 +1441,9 @@ APP_SCALING = text(
     "SELECT node_id, source, coverage, reason FROM map_scaling_config "
     "WHERE snapshot_id = :s AND node_id = ANY(:ids) ORDER BY node_id, source"
 )
+# The template version the connection's stack last reported (only the single access stack
+# reports one; the older stacks are below 2.3.0, as ``scaling.scale_snapshot`` treats them).
+STACK = text("SELECT stack_name, stack_version FROM cloud_connection WHERE id = :c")
 MONTH_PAUSED = text(
     "SELECT paused_at IS NOT NULL AS paused FROM map_cw_budget "
     "WHERE connection_id = :c AND month = :m"
@@ -1540,6 +1544,9 @@ async def deploy_facts(
     lmi_read, lmi_by_update, _ = _reads(lambdas, ("lambda_scaling",), rows)
     startup_known, _, _ = _reads(asgs, ("asg_activities",), rows)
 
+    stack = (await db.execute(STACK, {"c": connection_id})).first()
+    version = stack.stack_version if stack and stack.stack_name == aws.ACCESS_STACK_NAME else None
+    template_current = aws.version_tuple(version) >= aws.version_tuple(MIN_TEMPLATE)
     month = month_of((now or datetime.now(UTC)).date())
     paused = (await db.execute(MONTH_PAUSED, {"c": connection_id, "m": month})).scalar()
     workloads = list(await db.execute(APP_WORKLOADS, {"g": group_id}))
@@ -1562,6 +1569,7 @@ async def deploy_facts(
         memory_metrics=not (no_memory or ecs_on_ec2),
         any_replatform_listed=False,  # no report lists options before PR 5 and PR 9
         co_enrolled=await co_enrolled(db, connection_id),
+        template_current=template_current,
         ecs_by_update=ecs_by_update or ecs_read,
         lmi_by_update=lmi_by_update or lmi_read,
         ecs_on_ec2=ecs_on_ec2,

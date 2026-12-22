@@ -72,6 +72,7 @@ ALL = DeployFacts(
     memory_metrics=False,
     any_replatform_listed=True,
     co_enrolled=None,
+    template_current=False,
 )
 
 
@@ -139,6 +140,7 @@ def test_template_too_old_gives_scaling_and_ecs_and_lmi_rows() -> None:
         lmi_functions=1,
         lmi_scaling_read=False,
         startup_known=False,
+        template_current=False,
     )
     lines = {line.key: line for line in deploy_lines(old)}
     for key in ("scaling_settings", "ecs_schedules", "lmi_limits", "startup_time"):
@@ -148,6 +150,50 @@ def test_template_too_old_gives_scaling_and_ecs_and_lmi_rows() -> None:
     assert lines["ecs_schedules"].item == "ECS schedules and forecasts"
     assert lines["lmi_limits"].item == "Lambda Managed Instances limits"
     assert lines["startup_time"].item == "How long your servers take to start"
+
+
+def test_current_template_without_reads_says_not_yet_never_update() -> None:
+    """Finding 1 (PR 9b review): on a 2.3.0 stack, a read not made yet (the job has not run, was
+    superseded, throttled or failed once) is "couldn't check yet" until the next map refresh,
+    never "update to 2.3.0" (which the customer already has)."""
+    f = with_(
+        CLEAR,
+        kinds=frozenset({"asg", "ecs_service"}),
+        scaling={
+            "asg": "not_called",
+            "asg_activities": "not_called",
+            "aas_scheduled": "not_called",
+        },
+        ecs_scheduled_read=False,
+        startup_known=False,
+        template_current=True,
+    )
+    lines = deploy_lines(f)
+    assert [line.key for line in lines] == ["scaling_settings", "ecs_schedules", "startup_time"]
+    for line in lines:
+        assert "Update" not in line.item + line.detail, line
+        assert line.link == "refresh", line
+        assert "couldn't check yet" in line.item.lower(), line
+        assert line.detail == "We read these at the next map refresh"
+
+
+def test_update_only_for_old_template_or_denied() -> None:
+    base = with_(
+        CLEAR,
+        kinds=frozenset({"asg"}),
+        scaling={"asg": "not_called"},
+        template_current=True,
+    )
+    [yet] = deploy_lines(base)
+    assert yet.link == "refresh"
+    for f in (
+        with_(base, scaling={"asg": "denied"}),
+        with_(base, scaling={"asg": "template_too_old"}),
+        with_(base, template_current=False),
+    ):
+        [line] = deploy_lines(f)
+        assert line.link == "map_role", f
+        assert line.item == "Scaling settings"
 
 
 def test_reads_an_update_cannot_fix_say_so() -> None:
@@ -342,6 +388,32 @@ async def test_deploy_facts_on_the_fixture_account(  # type: ignore[no-untyped-d
     got = keys(f)
     assert got[:3] == ["scaling_settings", "profiles_paused", "workloads_over_limit"]
     assert "startup_time" in got
+
+
+async def test_current_stack_with_no_rows_never_says_update(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """A workspace on 2.3.0 whose scaling job has not written rows yet: "couldn't check yet",
+    no "Update Cloudoptics access" anywhere (the T11 loop the review found)."""
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    owner_sql(
+        "UPDATE cloud_connection SET stack_name = 'cloudoptics-access', stack_version = '2.3.0' "
+        "WHERE id = %s",
+        w.connection,
+    )
+    group, _ = _asg_group(owner_sql, w)
+    f = await _facts(w, group)
+    assert f.template_current is True
+    lines = deploy_lines(f)
+    assert "scaling_settings" in [line.key for line in lines]
+    assert not [line for line in lines if "Update" in line.item + line.detail]
+    assert {line.link for line in lines if line.key in ("scaling_settings", "startup_time")} == {
+        "refresh"
+    }
+    owner_sql("UPDATE cloud_connection SET stack_version = '2.2.0' WHERE id = %s", w.connection)
+    f = await _facts(w, group)
+    assert f.template_current is False
+    assert {line.link for line in deploy_lines(f) if line.key == "scaling_settings"} == {"map_role"}
 
 
 async def test_deploy_facts_last_month_pause_does_not_count(  # type: ignore[no-untyped-def]

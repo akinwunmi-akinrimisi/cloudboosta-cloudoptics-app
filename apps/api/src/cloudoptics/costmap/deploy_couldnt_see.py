@@ -53,10 +53,12 @@ ORDER: tuple[str, ...] = (
 ASG, ECS, LAMBDA, EC2 = "asg", "ecs_service", "lambda", "ec2_instance"
 
 UPDATE = "Update Cloudoptics access to 2.3.0 with the map on"
+NOT_YET = "We read these at the next map refresh"
 
 # Customer wording, key -> (item, detail). "{n}" and "{parts}" are filled in for the count.
 TEXT: dict[str, tuple[str, str]] = {
     "scaling_settings": ("Scaling settings", UPDATE),
+    "scaling_settings_yet": ("Scaling settings: couldn't check yet", NOT_YET),
     "profiles_paused": (
         "How your apps ran this month (paused)",
         "An admin can raise the monthly CloudWatch read limit",
@@ -66,6 +68,7 @@ TEXT: dict[str, tuple[str, str]] = {
         "Not offered: we look at the most costly 50 first",
     ),
     "ecs_schedules": ("ECS schedules and forecasts", UPDATE),
+    "ecs_schedules_yet": ("ECS schedules and forecasts: couldn't check yet", NOT_YET),
     "ecs_schedules_old_arn": (
         "ECS schedules and forecasts",
         "Couldn't check: these ECS services use the older ARN format, so we can't match them to "
@@ -77,6 +80,7 @@ TEXT: dict[str, tuple[str, str]] = {
         "Not available yet: we can't yet tell which functions run on Lambda Managed Instances",
     ),
     "startup_time": ("How long your servers take to start", UPDATE),
+    "startup_time_yet": ("How long your servers take to start: couldn't check yet", NOT_YET),
     "lambda_config": (
         "Lambda memory, runtime and timeout",
         "Not offered: we work out memory from your bill",
@@ -97,6 +101,9 @@ TEXT: dict[str, tuple[str, str]] = {
 }
 
 SCALING_GAPS: frozenset[str] = frozenset({"template_too_old", "denied", "not_called"})
+# Only these mean the access itself is what stops the read (review finding 1). ``not_called``
+# on a 2.3.0 stack is a read not made yet: the job has not run, was superseded or failed once.
+NEEDS_UPDATE: frozenset[str] = frozenset({"template_too_old", "denied"})
 
 
 @dataclass(frozen=True)
@@ -110,7 +117,8 @@ class DeployFacts:
     ``lmi_functions``: Lambda functions that may run on Managed Instances. ``co_enrolled``:
     None until judge (c) has run for the connection.
 
-    Added to the plan's fields, defaulted: ``ecs_by_update`` / ``lmi_by_update`` (False when an
+    Added to the plan's fields, defaulted: ``template_current`` (the connection's stack reports
+    2.3.0 or later; PR 9b review finding 1), ``ecs_by_update`` / ``lmi_by_update`` (False when an
     access update would not let us read them) and ``ecs_on_ec2`` (an ECS service not known to
     run on Fargate, whose task memory we can't see).
     """
@@ -127,6 +135,7 @@ class DeployFacts:
     memory_metrics: bool
     any_replatform_listed: bool
     co_enrolled: bool | None
+    template_current: bool = True
     ecs_by_update: bool = True
     lmi_by_update: bool = True
     ecs_on_ec2: bool = False
@@ -144,12 +153,24 @@ def _line(
     )
 
 
+def _scaling_line(f: DeployFacts, key: str, coverages: set[str]) -> CouldntSee:
+    """ "Update to 2.3.0" only when the template is older or a read was denied; otherwise the
+    read was not made yet and the next map refresh makes it."""
+    if not f.template_current or coverages & NEEDS_UPDATE:
+        return _line(key, link="map_role")
+    return _line(key, f"{key}_yet", link="refresh")
+
+
+def _coverages(f: DeployFacts, *sources: str) -> set[str]:
+    return {f.scaling[s] for s in sources if s in f.scaling}
+
+
 def deploy_lines(f: DeployFacts) -> list[CouldntSee]:
     """The ADR-024 section 11 rows that apply to ``f``, in the ADR's order."""
     kinds = f.kinds
     lines: list[CouldntSee] = []
     if any(c in SCALING_GAPS for c in f.scaling.values()):
-        lines.append(_line("scaling_settings", link="map_role"))
+        lines.append(_scaling_line(f, "scaling_settings", set(f.scaling.values())))
     if f.paused_this_month:
         lines.append(_line("profiles_paused", link="cw_limit"))
     if f.over_limit > 0:
@@ -157,7 +178,8 @@ def deploy_lines(f: DeployFacts) -> list[CouldntSee]:
         lines.append(_line("workloads_over_limit", n=f.over_limit, parts=parts))
     if ECS in kinds and not f.ecs_scheduled_read:
         if f.ecs_by_update:
-            lines.append(_line("ecs_schedules", link="map_role"))
+            ecs = _coverages(f, "aas_scheduled", "aas_forecast")
+            lines.append(_scaling_line(f, "ecs_schedules", ecs))
         else:
             lines.append(_line("ecs_schedules", "ecs_schedules_old_arn"))
     if f.lmi_functions > 0 and not f.lmi_scaling_read:
@@ -166,7 +188,7 @@ def deploy_lines(f: DeployFacts) -> list[CouldntSee]:
         else:
             lines.append(_line("lmi_limits", "lmi_limits_unknown"))
     if ASG in kinds and not f.startup_known:
-        lines.append(_line("startup_time", link="map_role"))
+        lines.append(_scaling_line(f, "startup_time", _coverages(f, "asg_activities")))
     if LAMBDA in kinds:
         lines.append(_line("lambda_config"))
     if f.eks_present:
