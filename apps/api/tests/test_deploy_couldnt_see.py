@@ -276,7 +276,8 @@ def test_paused_row_links_to_limit_dialog() -> None:
 def test_over_limit_counts_workloads() -> None:
     [three] = deploy_lines(with_(CLEAR, over_limit=3))
     assert three.item == "3 more parts of this application"
-    assert three.detail == "Not offered: we look at the most costly 50 first"
+    # Finding 9: the ceiling is per connection, so say where the 50 are counted.
+    assert three.detail == "Not offered: we look at the 50 most costly parts across your account"
     assert three.link is None
     [one] = deploy_lines(with_(CLEAR, over_limit=1))
     assert one.item == "1 more part of this application"
@@ -538,6 +539,36 @@ async def test_current_stack_with_no_rows_never_says_update(  # type: ignore[no-
     f = await _facts(w, group)
     assert f.template_current is False
     assert {line.link for line in deploy_lines(f) if line.key == "scaling_settings"} == {"map_role"}
+
+
+async def test_over_limit_counted_on_the_snapshot_the_screen_draws(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """Finding 9: a newer snapshot's workloads (a run in progress) do not change the count the
+    drawn map shows."""
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    group, asgs = _asg_group(owner_sql, w)
+    newer = uuid.uuid4()
+    owner_sql(
+        "INSERT INTO map_snapshot (id, tenant_id, connection_id, status, collector_version, "
+        "started_at) VALUES (%s, %s, %s, 'running', 'test', now() + interval '1 hour')",
+        newer,
+        w.tenant,
+        w.connection,
+    )
+    for snapshot, over in ((str(w.snapshot), 3), (str(newer), 7)):
+        for i in range(over):
+            owner_sql(
+                "INSERT INTO map_workload (tenant_id, snapshot_id, workload_id, group_id, kind, "
+                "primary_node, region, month_cost_usd, over_limit) "
+                "VALUES (%s, %s, %s, %s, 'asg', %s, 'eu-west-1', 1, true)",
+                w.tenant,
+                snapshot,
+                _hex(i),
+                group,
+                asgs[0],
+            )
+    assert (await _facts(w, group)).over_limit == 3
 
 
 async def test_deploy_facts_last_month_pause_does_not_count(  # type: ignore[no-untyped-def]

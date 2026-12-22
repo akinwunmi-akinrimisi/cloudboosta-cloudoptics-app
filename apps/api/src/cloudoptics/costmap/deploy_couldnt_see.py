@@ -67,7 +67,7 @@ TEXT: dict[str, tuple[str, str]] = {
     ),
     "workloads_over_limit": (
         "{n} more {parts} of this application",
-        "Not offered: we look at the most costly 50 first",
+        "Not offered: we look at the 50 most costly parts across your account",
     ),
     "ecs_schedules": ("ECS schedules and forecasts", UPDATE),
     "ecs_schedules_yet": ("ECS schedules and forecasts: couldn't check yet", NOT_YET),

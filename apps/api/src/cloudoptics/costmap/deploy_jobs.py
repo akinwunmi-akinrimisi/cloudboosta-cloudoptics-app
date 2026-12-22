@@ -1449,12 +1449,11 @@ MONTH_PAUSED = text(
     "SELECT paused_at IS NOT NULL AS paused FROM map_cw_budget "
     "WHERE connection_id = :c AND month = :m"
 )
-# The application's workloads in the newest snapshot the profile job wrote them for.
+# The application's workloads in the snapshot the screen draws (PR 9b review finding 9), not a
+# newer one a run is still writing.
 APP_WORKLOADS = text(
     "SELECT workload_id, kind, over_limit FROM map_workload WHERE group_id = :g "
-    "AND snapshot_id = (SELECT w.snapshot_id FROM map_workload w JOIN map_snapshot s "
-    "ON s.id = w.snapshot_id WHERE w.group_id = :g ORDER BY s.started_at DESC, s.id DESC "
-    "LIMIT 1) ORDER BY workload_id"
+    "AND snapshot_id = :s ORDER BY workload_id"
 )
 # Each workload's newest profile: did it find no CloudWatch agent memory metric?
 NO_MEMORY = text(
@@ -1560,7 +1559,9 @@ async def deploy_facts(
     template_current = aws.version_tuple(version) >= aws.version_tuple(MIN_TEMPLATE)
     month = month_of((now or datetime.now(UTC)).date())
     paused = (await db.execute(MONTH_PAUSED, {"c": connection_id, "m": month})).scalar()
-    workloads = list(await db.execute(APP_WORKLOADS, {"g": group_id}))
+    workloads: list[Any] = []
+    if snapshot_id is not None:
+        workloads = list(await db.execute(APP_WORKLOADS, {"g": group_id, "s": snapshot_id}))
     servers = [w.workload_id for w in workloads if w.kind in SERVER_WORKLOADS and not w.over_limit]
     no_memory, profiled = False, 0
     if servers:
