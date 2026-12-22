@@ -430,14 +430,23 @@ def unchecked(co: CoRecommendation, facts: CoFacts) -> tuple[str, ...]:
 
 
 def compare_co(
-    ours: Ours, co: CoRecommendation | None, facts: CoFacts | None = None
+    ours: Ours,
+    co: CoRecommendation | None,
+    facts: CoFacts | None = None,
+    *,
+    also: Sequence[Ours] = (),
 ) -> CoReason | None:
-    """None when we agree, else the reason (module docstring)."""
+    """None when we agree, else the reason (module docstring). ``ours`` is the recommended
+    item with the largest likely saving, ``also`` the workload's other recommended items
+    (#180 round 4 N3): when any item's capacity direction opposes its, that is the
+    disagreement (memory, sampling and lookback still run first, then ``unexplained``);
+    otherwise the top item is judged."""
     f = facts or CoFacts()
     if co is None or co.direction == "unavailable" or f.covered is False:
         return "co_excluded"
     mine = our_capacity(ours)
-    if _agrees(mine, co.direction):
+    opposed = any({our_capacity(o), co.direction} == {"down", "up"} for o in (ours, *also))
+    if not opposed and _agrees(mine, co.direction):
         return None
     move_id = getattr(ours, "move_id", None)
     if _memory_one_sided(co, f):
@@ -455,7 +464,7 @@ def compare_co(
         and (co.lookback_days or 14) < OUR_WINDOW_DAYS
     ):
         return "lookback"
-    if {mine, co.direction} == {"down", "up"}:
+    if opposed:
         return "unexplained"
     if mine is not None and mine != "none" and move_id in SCALING_MOVES:
         return "scaling_policy"

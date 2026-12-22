@@ -371,6 +371,65 @@ def test_co_capacity_direction_decides_disagreement(
     assert compare_co(ours, theirs, facts) == reason
 
 
+def test_co_judges_every_recommended_item_not_only_the_top() -> None:
+    """#180 round 4 N3: the top saving is Spot (M17, a price, direction none) but we also cut
+    the floor (M18, down) and Compute Optimizer says under-provisioned: that is a real
+    disagreement (unexplained once the checks have run), not "objective"."""
+    spot, floor = move("M17", saving="20"), move("M18", saving="5")
+    assert compare_co(spot, co("up"), CoFacts()) == "objective"  # the top item alone
+    assert compare_co(spot, co("up"), CoFacts(), also=(floor,)) == "unexplained"
+    # The checks still run first.
+    sampled = CoFacts(hourly_cpu_max=60.0)
+    assert compare_co(spot, co("up", cpu_max=97.0), sampled, also=(floor,)) == "sampling"
+    assert compare_co(spot, co("up"), CoFacts(window_change=1.3), also=(floor,)) == "lookback"
+    # No item opposes it: the top item is judged.
+    assert compare_co(spot, co("down"), CoFacts(), also=(floor,)) == "objective"
+    assert compare_co(floor, co("down"), CoFacts(), also=(spot,)) is None
+
+
+def test_co_targets_keep_every_recommended_item() -> None:
+    """Every recommended row of a workload is kept, the largest likely saving first."""
+    from types import SimpleNamespace
+
+    rows = [
+        SimpleNamespace(
+            workload_id="w-1",
+            move_id="M17",
+            option_id=None,
+            saving_p10="10",
+            saving_p50="20",
+            saving_p90="30",
+        ),
+        SimpleNamespace(
+            workload_id="w-1",
+            move_id="M18",
+            option_id=None,
+            saving_p10="1",
+            saving_p50="5",
+            saving_p90="9",
+        ),
+        SimpleNamespace(
+            workload_id="w-2",
+            move_id=None,
+            option_id="ecs_fargate",
+            saving_p10=None,
+            saving_p50="3",
+            saving_p90="4",
+        ),
+    ]
+    got = deploy_jobs.recommended_by_workload(rows)
+    assert [r.move_id for r in got["w-1"]] == ["M17", "M18"]
+    assert got["w-2"][0].option_id == "ecs_fargate" and got["w-2"][0].saving is None
+    resource = SimpleNamespace(
+        workload_id="w-1", arn="arn:x", account_id="111122223333 ", region=None
+    )
+    [target] = deploy_jobs.co_targets_of([resource], got, {"w-1": True})
+    assert (target.ours, target.also) == (got["w-1"][0], (got["w-1"][1],))
+    assert target.facts == CoFacts(memory_read=True) and target.account_id == "111122223333"
+    [bare] = deploy_jobs.co_targets_of([resource], {}, {})
+    assert (bare.ours, bare.also) == (None, ())
+
+
 def test_every_move_has_a_capacity_direction() -> None:
     """#180 re-review 4: each move of the catalogue says which way it moves capacity."""
     moves = set(load_moves().moves)
@@ -938,6 +997,50 @@ async def test_co_counts_per_account_and_reason() -> None:
     assert (got["compared"], got["agree"], got["by_reason"]) == (1, 0, {"memory_blind": 1})
     assert got["not_checkable"] == {}
     assert got["skipped_not_opted_in"] == 1
+
+
+async def test_co_job_passes_every_recommended_item(monkeypatch: Any) -> None:
+    """#180 round 4 N3: the job hands the comparison all of a workload's recommended items."""
+    ec2 = "arn:aws:ec2:us-east-1:111122223333:instance/i-0abcdef1234567890"
+    seen: list[Any] = []
+    real = deploy_jobs.compare_co
+
+    def spy(ours: Any, co: Any, facts: Any = None, *, also: Any = ()) -> Any:
+        seen.append((ours, tuple(also)))
+        return real(ours, co, facts, also=also)
+
+    monkeypatch.setattr(deploy_jobs, "compare_co", spy)
+    spot = deploy_jobs.Recommended("M17", "", SAVING)
+    floor = deploy_jobs.Recommended("M18", "", SAVING)
+
+    class One:
+        def assume(self, role_arn: str, external_id: str, name: str) -> Session:
+            return Session(
+                [
+                    ("get_enrollment_status", fixture("get_enrollment_status_active")),
+                    (
+                        "get_ec2_instance_recommendations",
+                        fixture("get_ec2_instance_recommendations"),
+                    ),
+                ]
+            )
+
+    connectors.set_session_factory(One())
+    try:
+        await deploy_jobs._compute_optimizer(
+            uuid.uuid4(),
+            "cloudoptics-access",
+            "external",
+            {"111122223333": True},
+            [
+                deploy_jobs.CoTarget(
+                    "w-1", ec2, "111122223333", "us-east-1", spot, CoFacts(), also=(floor,)
+                )
+            ],
+        )
+    finally:
+        connectors.set_session_factory(None)
+    assert seen == [(spot, (floor,))]
 
 
 # --- #180 review I1: judge (a) is never lost to (b) or (c) -----------------------------------

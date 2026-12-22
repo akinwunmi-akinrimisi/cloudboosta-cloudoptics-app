@@ -2042,6 +2042,8 @@ class CoTarget:
     region: str
     ours: Recommended | None
     facts: CoFacts
+    #: The workload's other recommended items (round 4 N3), after ``ours``.
+    also: tuple[Recommended, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2526,6 +2528,19 @@ async def _backtest_group(
     return done
 
 
+def recommended_by_workload(rows: Iterable[Any]) -> dict[str, list[Recommended]]:
+    """Every recommended row of each workload, in the query's order (the largest likely saving
+    first; #180 round 4 N3: judge (c) weighs them all, not only the top one)."""
+    out: dict[str, list[Recommended]] = defaultdict(list)
+    for r in rows:
+        try:
+            saving = Range(Decimal(r.saving_p10), Decimal(r.saving_p50), Decimal(r.saving_p90))
+        except (TypeError, ValueError, ArithmeticError):
+            saving = None
+        out[r.workload_id].append(Recommended(r.move_id, r.option_id or "", saving))
+    return dict(out)
+
+
 async def _co_targets(
     db: AsyncSession, connection_id: uuid.UUID, apps: Sequence[Any]
 ) -> list[CoTarget]:
@@ -2533,15 +2548,7 @@ async def _co_targets(
     for app in apps:
         if app.report_id is None:
             continue
-        ours: dict[str, Recommended] = {}
-        for r in await db.execute(REPORT_RECOMMENDED, {"r": app.report_id}):
-            if r.workload_id in ours:
-                continue  # the largest likely saving first
-            try:
-                saving = Range(Decimal(r.saving_p10), Decimal(r.saving_p50), Decimal(r.saving_p90))
-            except (TypeError, ValueError, ArithmeticError):
-                saving = None
-            ours[r.workload_id] = Recommended(r.move_id, r.option_id or "", saving)
+        ours = recommended_by_workload(await db.execute(REPORT_RECOMMENDED, {"r": app.report_id}))
         rows = list(await db.execute(CO_TARGETS, {"s": app.snapshot_id, "g": app.id}))
         if not rows:
             continue
@@ -2551,17 +2558,29 @@ async def _co_targets(
                 NO_MEMORY, {"c": connection_id, "w": sorted({r.workload_id for r in rows})}
             )
         }
-        for r in rows:
-            out.append(
-                CoTarget(
-                    workload_id=r.workload_id,
-                    arn=r.arn,
-                    account_id=str(r.account_id).strip(),
-                    region=r.region or HOME_REGION,
-                    ours=ours.get(r.workload_id),
-                    facts=CoFacts(memory_read=memory.get(r.workload_id)),
-                )
+        out.extend(co_targets_of(rows, ours, memory))
+    return out
+
+
+def co_targets_of(
+    rows: Iterable[Any], ours: Mapping[str, Sequence[Recommended]], memory: Mapping[str, bool]
+) -> list[CoTarget]:
+    """One target per resource row: the workload's top recommended item, and the others in
+    ``also`` (#180 round 4 N3)."""
+    out: list[CoTarget] = []
+    for r in rows:
+        items = list(ours.get(r.workload_id, ()))
+        out.append(
+            CoTarget(
+                workload_id=r.workload_id,
+                arn=r.arn,
+                account_id=str(r.account_id).strip(),
+                region=r.region or HOME_REGION,
+                ours=items[0] if items else None,
+                facts=CoFacts(memory_read=memory.get(r.workload_id)),
+                also=tuple(items[1:]),
             )
+        )
     return out
 
 
@@ -2680,7 +2699,7 @@ async def _compute_optimizer(
         compared += 1
         workloads.add(t.workload_id)
         rec = recs.get(t.arn)
-        reason = compare_co(t.ours, rec, t.facts)
+        reason = compare_co(t.ours, rec, t.facts, also=t.also)
         if reason is None:
             agree += 1
         else:
