@@ -41,6 +41,11 @@ REQUESTS = (
 )
 CPU = f"{ACCT}|{REGION}|AWS/EC2|CPUUtilization|AutoScalingGroupName=web|Average"
 UNITS = f"{ACCT}|{REGION}|AWS/AutoScaling|GroupInServiceInstances|AutoScalingGroupName=web|Average"
+#: Round 4 N4: the group's instances in any state, each hour's Maximum (and those in Standby).
+GROUP = f"{ACCT}|{REGION}|AWS/AutoScaling|{{}}|AutoScalingGroupName=web|{{}}"
+TOTAL = GROUP.format("GroupTotalInstances", "Maximum")
+STANDBY = GROUP.format("GroupStandbyInstances", "Maximum")
+WARM = GROUP.format("GroupAndWarmPoolTotalCapacity", "Maximum")
 A_S = 360.0  # vCPU-seconds an hour at no traffic
 DAY = 24
 
@@ -112,6 +117,8 @@ class Year:
             (REQUESTS, 3600): Series(self.start, 3600, tuple(self.requests)),
             (CPU, 3600): Series(self.start, 3600, tuple(self.cpu)),
             (UNITS, 3600): Series(self.start, 3600, tuple(self.units)),
+            (TOTAL, 3600): Series(self.start, 3600, tuple(self.units)),
+            (STANDBY, 3600): Series(self.start, 3600, (0.0,) * len(self.units)),
         }
 
     def hours(self, m: int) -> int:
@@ -164,6 +171,8 @@ def inputs(
     first: dict[str, date | None] | None = None,
     through: date | None = None,
     map_through: date | None = None,
+    stored: dict[Any, Series] | None = None,
+    warm_pool: bool = False,
 ) -> _BacktestInput:
     """``mapped``: the nodes the snapshot maps bill lines to, with their kinds. ``first``: an
     instance's first billed day of the year (default: the year's first day, so it was running
@@ -173,13 +182,14 @@ def inputs(
     since = {n: y.start.date() for n, k in kinds.items() if k == "ec2_instance"}
     return _BacktestInput(
         context(),
-        y.stored(),
+        y.stored() if stored is None else stored,
         got,
         mapped=kinds,
         unmapped=unmapped or {},
         first_billed={**since, **(first or {})},
         complete_through=through or (NOW - timedelta(days=1)).date(),
         map_through=map_through or (NOW - timedelta(days=1)).date(),
+        warm_pool=warm_pool,
     )
 
 
@@ -303,6 +313,75 @@ def test_backtest_asg_needs_every_in_service_instance_mapped() -> None:
     got = compute(inputs(hole), hole)
     assert got["months"] == {"10": "compared", "11": "not_comparable", "12": "compared"}
     assert got["month_reasons"] == {"11": "instances_unseen"}
+
+
+def test_backtest_asg_counts_instances_in_every_state() -> None:
+    """#180 round 4 N4: GroupInServiceInstances leaves out pending, terminating and Standby
+    instances, which are billed too. The group's instances are its hourly Maximum of
+    GroupTotalInstances (in service, pending, terminating) plus GroupStandbyInstances, or of
+    GroupAndWarmPoolTotalCapacity when it has a warm pool; without them the month can't be
+    shown and is not compared."""
+    y = year()
+    bounds = deploy_jobs.month_bounds(y.start, y.months)
+    lo = sum(y.months[:10])
+    # A fourth instance pending for one hour of month 11 (in service stays at 3).
+    stored = y.stored()
+    total = list(y.units)
+    total[lo + 7] = 4.0
+    stored[(TOTAL, 3600)] = Series(y.start, 3600, tuple(total))
+    got = compute(inputs(y, stored=stored), y)
+    assert got["month_reasons"] == {"11": "instances_unseen"}
+    # One in Standby for an hour of month 12.
+    stored = y.stored()
+    standby = [0.0] * len(y.units)
+    standby[sum(y.months[:11]) + 3] = 1.0
+    stored[(STANDBY, 3600)] = Series(y.start, 3600, tuple(standby))
+    got = compute(inputs(y, stored=stored), y)
+    assert got["month_reasons"] == {"12": "instances_unseen"}
+    # The Maximum statistic, explicitly: an Average series doesn't stand in for it.
+    stored = y.stored()
+    del stored[(TOTAL, 3600)]
+    stored[(GROUP.format("GroupTotalInstances", "Average"), 3600)] = y.stored()[(TOTAL, 3600)]
+    got = compute(inputs(y, stored=stored), y)
+    assert set(got["month_reasons"].values()) == {"instances_unseen"}
+    # Group metrics not collected: not comparable.
+    stored = {k: v for k, v in y.stored().items() if k[0] not in (TOTAL, STANDBY)}
+    got = compute(inputs(y, stored=stored), y)
+    assert got["status"] == "not_comparable" and got["reason_key"] == "instances_unseen"
+    # A warm pool: its combined capacity is the count; missing, not comparable.
+    got = compute(inputs(y, warm_pool=True), y)
+    assert got["status"] == "not_comparable"
+    stored = y.stored()
+    stored[(WARM, 3600)] = Series(y.start, 3600, tuple(y.units))
+    got = compute(inputs(y, stored=stored, warm_pool=True), y)
+    assert got["months_billed"] == 3
+    assert bounds[12] == datetime(2027, 1, 1, tzinfo=UTC)
+
+
+def test_backtest_reads_the_warm_pool_from_the_groups_scaling_row() -> None:
+    """The warm pool comes from the group's own ``asg`` scaling row (DescribeAutoScalingGroups'
+    ``WarmPoolConfiguration``), not another node's."""
+    w = context().workload
+    read = _Read(
+        connection_id=uuid.uuid4(),
+        snapshot_id=uuid.uuid4(),
+        period=(NOW.date(), NOW.date()),
+        workloads=[w],
+        app_list=None,
+        profiles={},
+        nodes={},
+        scaling=[ScalingRow(ASG, "asg", {"WarmPoolConfiguration": {"MinSize": 1}}, "ok")],
+        answer=None,
+        held=(),
+        lines={},
+        series={},
+        regions=[REGION],
+    )
+    assert deploy_jobs._warm_pool(read, w) is True
+    other = replace(read, scaling=[ScalingRow("x", "asg", {"WarmPoolConfiguration": {}}, "ok")])
+    assert deploy_jobs._warm_pool(other, w) is False
+    plain = replace(read, scaling=[ScalingRow(ASG, "asg", {"MinSize": 1}, "ok")])
+    assert deploy_jobs._warm_pool(plain, w) is False
 
 
 def test_backtest_lambda_billed_under_an_unmapped_id_is_not_comparable() -> None:

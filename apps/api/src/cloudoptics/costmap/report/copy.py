@@ -425,11 +425,12 @@ BACKTEST_MONTH_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
             "Nothing to change: the month leaves the back-test as new months come in.",
         ),
         "instances_unseen": (
-            "The Auto Scaling group had more instances in service that month than our map "
-            "knows today (or its in-service count wasn't stored), so some of that month's "
-            "instance lines can't be read.",
-            "Nothing to change: a month is compared when the group never ran more instances "
-            "than it has now. Keep group metrics on for the group.",
+            "The Auto Scaling group had more instances that month (in service, starting, "
+            "stopping, in Standby or in its warm pool) than our map knows today, or its group "
+            "metrics weren't stored, so some of that month's instance lines can't be read.",
+            "A month is compared when the group never ran more instances than it has now. "
+            "Turn on group metrics collection for the group (EC2 console, Auto Scaling "
+            "groups, Monitoring) so we can see it.",
         ),
         "instances_changed": (
             "An instance running now was first billed during or after that month (it was "

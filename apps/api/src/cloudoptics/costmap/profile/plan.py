@@ -278,7 +278,7 @@ class _Builder:
                     )
 
 
-S, AVG_MAX = ("Sum",), ("Average", "Maximum")
+S, AVG_MAX, MAX = ("Sum",), ("Average", "Maximum"), ("Maximum",)
 
 
 def _alb(b: _Builder, lb: MapNodeRecord, groups: Sequence[MapNodeRecord]) -> None:
@@ -461,6 +461,19 @@ def queries_for(
             dims = {"AutoScalingGroupName": name}
             _ec2(b, primary, dims, fine_cpu=True, agent=name in cwagent)
             b.add(primary, dims, [(ASG, "GroupInServiceInstances", AVG_MAX, ())])
+            # #180 round 4 N4: every billed instance of the group, for the back-test: in
+            # service, pending and terminating, in Standby, and with a warm pool the pool too
+            # (the hourly Maximum of the one-minute group metrics; reported only for a group
+            # with a warm pool, and only when group metrics are enabled).
+            b.add(
+                primary,
+                dims,
+                [
+                    (ASG, "GroupTotalInstances", MAX, ()),
+                    (ASG, "GroupStandbyInstances", MAX, ()),
+                    (ASG, "GroupAndWarmPoolTotalCapacity", MAX, ()),
+                ],
+            )
             for entry in sorted(predictive):
                 group, _, policy = entry.partition("|")
                 if group == name and policy:

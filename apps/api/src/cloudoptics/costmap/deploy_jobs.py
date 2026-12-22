@@ -1981,8 +1981,18 @@ UNGATED_KINDS = frozenset({"ebs_volume"})
 #: Why a mapped kind off the allow-list makes a month not comparable (copy.BACKTEST_MONTH_REASON).
 UNSTABLE_REASON: Mapping[str, str] = {"ecs_service": "ecs_tasks"}
 UNMAPPED_IDS = "ids_not_checked"
-#: The Auto Scaling group's in-service count (AWS/AutoScaling, a stored tier-H series).
-IN_SERVICE = "GroupInServiceInstances"
+# #180 round 4 N4: an Auto Scaling group's billed instances, from its stored hourly Maximum
+# of the one-minute group metrics. The EC2 Auto Scaling user guide (CloudWatch metrics for
+# Amazon EC2 Auto Scaling, https://docs.aws.amazon.com/autoscaling/ec2/userguide/
+# ec2-auto-scaling-metrics.html, read 22 Dec 2026): GroupInServiceInstances "does not include
+# instances that are pending or terminating"; GroupTotalInstances "identifies the number of
+# instances that are in service, pending, and terminating"; GroupStandbyInstances counts those
+# "in a Standby state ... still running but are not actively in service";
+# GroupAndWarmPoolTotalCapacity "includes instances that are running, stopped, pending,
+# terminating, or in service", reported for groups "that have a warm pool". All are "Reported
+# if metrics collection is enabled" (a read of the group, no new permission).
+GROUP_TOTAL = ("GroupTotalInstances", "GroupStandbyInstances")
+GROUP_AND_WARM_POOL = ("GroupAndWarmPoolTotalCapacity",)
 # The nodes of a workload the snapshot maps bill lines to, with their kinds.
 MAPPED_NODES = text(
     "SELECT DISTINCT c.node_id, n.kind FROM map_cost c JOIN map_node n "
@@ -2197,6 +2207,8 @@ class _BacktestInput:
     #: The last day of the report snapshot's cost period: the map the lines are read through
     #: knows nothing after it (round 4 N2). None: unknown.
     map_through: date | None = None
+    #: The Auto Scaling group has a warm pool (round 4 N4).
+    warm_pool: bool = False
 
 
 def month_bounds(start: datetime, months: Sequence[int]) -> list[datetime]:
@@ -2293,6 +2305,7 @@ async def _backtest_read(
         first_billed,
         complete_through=None if period is None else period.through,
         map_through=read.period[1],
+        warm_pool=_warm_pool(read, w),
     )
 
 
@@ -2306,25 +2319,51 @@ def _function_arn(node: MapNodeRecord | None) -> str | None:
     return None
 
 
-def _in_service_max(
-    stored: Mapping[SeriesKey, Series], start: datetime, end: datetime
+def _group_instances_max(
+    stored: Mapping[SeriesKey, Series], metrics: Sequence[str], start: datetime, end: datetime
 ) -> float | None:
-    """The most instances the Auto Scaling group had in service in any hour of
-    ``start``..``end``, from its stored series; None when an hour has no point."""
-    best: float | None = None
+    """The most instances the Auto Scaling group had in any hour of ``start``..``end``: the sum
+    of ``metrics``' hourly Maximum (round 4 N4); None when one of them has no point for an
+    hour (not collected)."""
+    total: list[float] | None = None
+    for metric in metrics:
+        hours = _hourly_maximum(stored, metric, start, end)
+        if hours is None:
+            return None
+        total = hours if total is None else [a + b for a, b in zip(total, hours, strict=True)]
+    return max(total) if total else None
+
+
+def _hourly_maximum(
+    stored: Mapping[SeriesKey, Series], metric: str, start: datetime, end: datetime
+) -> list[float] | None:
+    """``metric``'s stored hourly ``Maximum`` over ``start``..``end``, or None when it isn't
+    stored for every hour."""
     for (key, period), series in stored.items():
-        if period != HOUR_S or parse_key(key).metric != IN_SERVICE:
+        if period != HOUR_S:
+            continue
+        parsed_key = parse_key(key)
+        if parsed_key.metric != metric or parsed_key.stat != "Maximum":
             continue
         lo = int((start - series.start).total_seconds() // HOUR_S)
         hi = int((end - series.start).total_seconds() // HOUR_S)
-        if lo < 0 or hi > len(series.values):
+        if lo < 0 or hi > len(series.values) or hi <= lo:
             return None
         values = series.values[lo:hi]
-        if not values or any(v is None for v in values):
+        if any(v is None for v in values):
             return None
-        top = max(v for v in values if v is not None)
-        best = top if best is None else max(best, top)
-    return best
+        return [float(v) for v in values if v is not None]
+    return None
+
+
+def _warm_pool(read: _Read, w: Workload) -> bool:
+    """The Auto Scaling group has a warm pool (its ``asg`` scaling row)."""
+    return any(
+        r.node_id == w.primary_node
+        and r.source == "asg"
+        and bool((r.config or {}).get("WarmPoolConfiguration"))
+        for r in read.scaling
+    )
 
 
 def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime]) -> str | None:
@@ -2332,8 +2371,9 @@ def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime
 
     Every node the snapshot maps bill lines to must be on the allow-list (``STABLE_IDS``) or
     never gated (``UNGATED_KINDS``); a function must have no line under an id the snapshot
-    doesn't map; an Auto Scaling group's in-service count must never pass the instances
-    mapped (one that scaled in before the snapshot is invisible); and no instance may have
+    doesn't map; an Auto Scaling group's instances in any state (``GROUP_TOTAL``, or
+    ``GROUP_AND_WARM_POOL`` with a warm pool; round 4 N4) must never pass the instances mapped
+    (one that scaled in before the snapshot is invisible); and no instance may have
     been first billed during or after the month, or not since the year began (launched or
     replaced then; re-review 2, round 4 N1). An
     instance billed on only some days (a stop/start schedule) is the same instance.
@@ -2357,7 +2397,8 @@ def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime
         return "function_ids_changed"
     if inp.ctx.workload.kind == "asg":
         seen = sum(1 for k in inp.mapped.values() if k == "ec2_instance")
-        top = _in_service_max(inp.stored, bounds[m - 1], bounds[m])
+        metrics = GROUP_AND_WARM_POOL if inp.warm_pool else GROUP_TOTAL
+        top = _group_instances_max(inp.stored, metrics, bounds[m - 1], bounds[m])
         if top is None or top > seen:
             return "instances_unseen"
     month_start = bounds[m - 1].date()
