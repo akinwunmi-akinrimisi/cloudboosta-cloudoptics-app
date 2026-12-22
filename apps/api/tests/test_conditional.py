@@ -56,6 +56,7 @@ UNVERSIONED = {
     "map_option_eval",  # a report's options per workload; its routes (PR 9) are not ETagged
     "map_move_eval",  # a report's moves per workload, read with the report
     "map_judge_run",  # judge runs (ADR-024 §8), read by staff analytics only
+    "map_move_done",  # S5b (0068): moves marked done, read with the report (not ETagged)
     "notification",
     "notification_preference",
     "resource_metric",
