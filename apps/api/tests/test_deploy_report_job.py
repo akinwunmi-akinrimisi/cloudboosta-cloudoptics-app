@@ -2,14 +2,17 @@
 ADR-024 §4.1-§4.3, ADR-023 §8; S49, S50).
 
 The three-tier account is profiled first through the profile job's CloudWatch stub
-(``test_profile_job``), then ``report_run`` works out each confirmed application's report. Price
-List reads go to a fake ``fetch`` that answers nothing, so no AWS call is made: a present whose
-instance type is not cached reads as couldn't price, never as 0.
+(``test_profile_job``), then ``report_run`` works out each confirmed application's report. The
+report makes no AWS call (#172 review I3): ``price_source.default_fetch`` and ``ours_session``
+are replaced by functions that fail the test if called. A present whose price is not cached
+reads "couldn't price: price not cached yet", never 0, and the daily
+``pricing.missing_refs`` job fetches it (through a fake ``fetch``) and queues the report again.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -22,13 +25,12 @@ from httpx import AsyncClient
 from test_costmap_cost_routes import W
 from test_profile_job import DAY1, accept, clear, cw, deploy_on, profiled_workspace, rate_row, run
 
-from cloudoptics.costmap import deploy_jobs
+from cloudoptics.costmap import deploy_jobs, price_source
 from cloudoptics.costmap.deploy.gate import GateStatus, PricedLine, WorkloadStatus
 from cloudoptics.costmap.deploy_jobs import _Read, demand_over, lambda_memory, work_out
 from cloudoptics.costmap.model import ScalingRow
 from cloudoptics.costmap.moves.catalogue import load_moves
 from cloudoptics.costmap.options.catalogue import load_catalogue
-from cloudoptics.costmap.options.schema import PriceRef
 from cloudoptics.costmap.profile.features import Features
 from cloudoptics.costmap.profile.series import Series
 from cloudoptics.platform import jobs as platform_jobs
@@ -40,9 +42,14 @@ GATE_STATES = set(get_args(GateStatus))
 WORKLOAD_STATES = set(get_args(WorkloadStatus))
 
 
-async def no_prices(ref: PriceRef, region: str) -> list[str]:
-    """The Price List answers nothing (no AWS call in tests)."""
-    return []
+def no_aws(*args: Any, **kw: Any) -> Any:
+    raise AssertionError("the report job must make no AWS call (#172 review I3)")
+
+
+@pytest.fixture(autouse=True)
+def _no_aws(monkeypatch: Any) -> None:
+    monkeypatch.setattr(price_source, "default_fetch", no_aws)
+    monkeypatch.setattr(price_source, "ours_session", no_aws)
 
 
 def group_of(owner_sql, w: W) -> str:  # type: ignore[no-untyped-def]
@@ -56,9 +63,7 @@ def group_of(owner_sql, w: W) -> str:  # type: ignore[no-untyped-def]
 
 
 async def report(w: W, group: str, at: datetime = DAY1, **kw: Any) -> str:
-    return await deploy_jobs.report_run(
-        uuid.UUID(w.tenant), uuid.UUID(group), now=at, fetch=kw.pop("fetch", no_prices), **kw
-    )
+    return await deploy_jobs.report_run(uuid.UUID(w.tenant), uuid.UUID(group), now=at, **kw)
 
 
 def reports(owner_sql, group: str) -> list[tuple[Any, ...]]:  # type: ignore[no-untyped-def]
@@ -180,6 +185,22 @@ def test_work_out_coverage_is_the_gated_billed_cost() -> None:
     assert got.workload_gates[0].status == "modeled"
     assert (got.gate.status, got.gate.reason_key) == ("not_judged", "coverage")
     assert got.gate.coverage == Decimal("0.079872")
+
+
+def test_work_out_uncached_price_is_recorded_not_fetched() -> None:
+    """#172 review I3: the t3.large price isn't cached. The report fetches nothing: the
+    present reads couldn't price (price not cached yet) and the ref is recorded on the report
+    for the daily price job."""
+    read, rates = fixed_asg_read(priced=False)
+    got = work_out(read, rates, load_catalogue(), load_moves())
+    [present] = got.present_rows
+    assert (present.status, present.reason_key) == ("couldnt_price", "price_not_cached")
+    assert present.list_month_usd is None
+    instance = [m for m in got.missing_prices if m["filters"].get("instanceType") == "t3.large"]
+    assert [(m["service"], m["region"]) for m in instance] == [("AmazonEC2", "us-east-1")]
+    assert got.missing_prices == sorted(
+        got.missing_prices, key=lambda m: (m["service"], m["region"], str(m["filters"]))
+    )
 
 
 def test_work_out_missing_price_is_couldnt_price_never_zero() -> None:
@@ -367,4 +388,61 @@ async def test_report_retention(  # type: ignore[no-untyped-def]
         assert len(got) == 6
         assert got[-1][1] == "ready" and all(r[3] > start for r in got)
     finally:
+        clear(owner_sql, w)
+
+
+async def test_missing_refs_job_fetches_and_requeues(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """#172 review I3: a ready report recorded a ref the cache could not answer. The daily job
+    fetches it from our account (a fake ``fetch``), within its bound, and queues the report of
+    that application again; a failure to reach our account fails nothing."""
+    from test_price_source import products
+
+    from cloudoptics.platform import jobs as jobs_module
+
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    ref = {
+        "service": "AmazonEC2",
+        "region": "us-east-1",
+        "filters": {"instanceType": "m7g.large", "operatingSystem": "Linux", "tenancy": "Shared"},
+        "unit_convert": "none",
+    }
+    owner_sql(
+        "INSERT INTO map_report (id, tenant_id, group_id, snapshot_id, status, created_at, "
+        "missing_prices) VALUES (gen_random_uuid(), %s, %s, %s, 'ready', %s, %s)",
+        w.tenant,
+        group,
+        str(w.snapshot),
+        DAY1,
+        json.dumps([ref]),
+    )
+    asked: list[tuple[str, str]] = []
+    queued: list[tuple[str, str]] = []
+
+    async def fetch(r: Any, region: str) -> list[str]:
+        asked.append((r.service, region))
+        return products("ec2_products.json")
+
+    async def defer_once(app: Any, name: str, lock: str, **kw: str) -> None:
+        queued.append((name, lock))
+
+    monkeypatch.setattr(jobs_module, "defer_once", defer_once)
+    try:
+        # Our account can't be reached: nothing fails, nothing is queued.
+        assert await deploy_jobs.missing_refs_run(now=DAY1 + timedelta(hours=1)) == 0
+        assert queued == []
+        got = await deploy_jobs.missing_refs_run(fetch=fetch, now=DAY1 + timedelta(hours=1))
+        assert got == 1 and asked == [("AmazonEC2", "us-east-1")]
+        assert queued == [(deploy_jobs.REPORT_TASK, f"costmap-report:{group}")]
+        # Off for the workspace: fetched prices are public, but no report is queued.
+        queued.clear()
+        monkeypatch.setattr(get_settings(), "costmap_deploy_workspaces", str(uuid.uuid4()))
+        await deploy_jobs.missing_refs_run(fetch=fetch, now=DAY1 + timedelta(hours=2))
+        assert queued == []
+    finally:
+        owner_sql(
+            "DELETE FROM aws_price_rate WHERE service = 'AmazonEC2' "
+            "AND attrs->>'instanceType' = 'm7g.large'"
+        )
         clear(owner_sql, w)

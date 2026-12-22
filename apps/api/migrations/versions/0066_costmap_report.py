@@ -7,6 +7,9 @@ Task 15).
   jsonb (one value per section, X2) where ADR-023 had one text value. The report job keeps the
   last 6 per application; the build-request and review exceptions arrive with their tables
   (PR 9). The snapshot a report points to is kept by the map's snapshot retention.
+  ``missing_prices`` lists the Price List refs the report could not price from the cache (the
+  report makes no AWS call; #172 review I3). ``scheduler_read`` lets the daily
+  ``pricing.missing_refs`` job read them across workspaces (the 0003 pattern).
 - ``map_option_eval``: ADR-024 §9 plus ``review_needed`` and ``reason_key``. ``variant`` is ''
   for an option without variants (it is part of the key). Stored savings are ordered (S44).
 - ``map_move_eval``: one row per move per workload of a report (tune and re-platform moves).
@@ -53,6 +56,7 @@ CREATE TABLE map_report (
   model_id          text CHECK (char_length(model_id) <= 128),
   status            text NOT NULL CHECK (status IN ('running', 'ready', 'failed')),
   wording_note      text CHECK (char_length(wording_note) <= 500),
+  missing_prices    jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(missing_prices) = 'array'),
   created_at        timestamptz NOT NULL DEFAULT now(),
   created_by        uuid REFERENCES app_user(id) ON DELETE SET NULL,
   PRIMARY KEY (tenant_id, id),
@@ -131,6 +135,8 @@ CREATE POLICY tenant_isolation ON map_report
 
 ALTER TABLE map_option_eval ENABLE ROW LEVEL SECURITY;
 ALTER TABLE map_option_eval FORCE ROW LEVEL SECURITY;
+CREATE POLICY scheduler_read ON map_report FOR SELECT USING (app_scheduler());
+
 CREATE POLICY tenant_isolation ON map_option_eval
   USING (tenant_id = app_current_tenant())
   WITH CHECK (tenant_id = app_current_tenant());

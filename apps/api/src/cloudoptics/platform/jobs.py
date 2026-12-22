@@ -75,6 +75,8 @@ TASK_TIMEOUTS: dict[str, int] = {
     "costmap:catalogue.verify_prices": 30 * 60,
     "costmap:catalogue.freshness": 5 * 60,
     "costmap:pricing.spot_history": 15 * 60,
+    # S5b: at most 100 refs a run from our account (#172 review I3), then the re-queues.
+    "costmap:pricing.missing_refs": 15 * 60,
 }
 #: A worker with no heartbeat for this long is gone (it beats every 10 s).
 STALLED_AFTER_SECONDS = 120

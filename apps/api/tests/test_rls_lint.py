@@ -66,6 +66,7 @@ CROSS_TENANT_POLICIES: dict[tuple[str, str], str] = {
     ("membership", "membership_visible"): "a user sees their own memberships (workspace list)",
     ("invite", "addressed_to_me"): "a user sees invites addressed to their own email",
     ("cloud_connection", "scheduler_read"): "scheduled fan-out lists connections (0003)",
+    ("map_report", "scheduler_read"): "the daily price job reads reports' missing refs (0066)",
     ("data_deletion", "scheduler_read"): "the deletion job finds due workspaces",
     ("connect_invite", "scheduler_read"): "the sweep job finds connected or expired invites",
     ("map_snapshot", "scheduler_read"): "the build sweep finds unbuilt newest snapshots (0054)",

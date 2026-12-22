@@ -14,9 +14,13 @@ data. While S5b is off (``costmap_deploy``) every job returns at once and calls 
   last verified more than 120 days ago (``stale_entries``).
 - ``pricing.spot_history`` (daily 05:30 UTC): new Spot price points for the instance types already
   cached, per Region.
-- ``costmap.report`` (after each profile, plan Task 15): one report per confirmed application. It
-  reads workspace data, so it runs only where deployment advice is on for the workspace
-  (``deploy_enabled``); missing prices are fetched from our account.
+- ``costmap.report`` (after each profile and cost run, plan Task 15): one report per confirmed
+  application. It reads workspace data, so it runs only where deployment advice is on for the
+  workspace (``deploy_enabled``). It makes no AWS call (#172 review I3): a price the cache can't
+  answer reads "couldn't price: price not cached yet" and its ref is recorded on the report
+  (``missing_prices``).
+- ``pricing.missing_refs`` (daily 05:40 UTC): fetches the refs recent reports recorded, from our
+  account and at most ``MISSING_REFS_MAX`` a run, then queues those applications' reports again.
 """
 
 from __future__ import annotations
@@ -84,7 +88,7 @@ from cloudoptics.costmap.profile.features import Features, StaticFacts, demand, 
 from cloudoptics.costmap.profile.lambda_memory import lambda_memory_gb
 from cloudoptics.costmap.profile.series import Series
 from cloudoptics.notifications.email import Email, get_mailer
-from cloudoptics.platform.db import get_sessionmaker, scope
+from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.settings import get_settings
 
 log = structlog.get_logger()
@@ -320,6 +324,77 @@ async def spot_history(timestamp: int) -> int:
     return await spot_history_run()
 
 
+# --- Missing prices (#172 review I3) --------------------------------------------------------
+#
+# The report never calls AWS. It records the refs the cache could not answer
+# (``map_report.missing_prices``). Once a day this job reads them from the newest ready report of
+# each application that asked within ``MISSING_REFS_DAYS`` days (``scheduler_read`` on
+# ``map_report``, migration 0066). It fetches at most ``MISSING_REFS_MAX`` refs from our account,
+# then queues again the reports whose refs the cache now answers. Prices are public, so the
+# fetch needs no workspace to have deployment advice on; the re-queue does.
+
+MISSING_REFS_MAX = 100
+MISSING_REFS_DAYS = 7
+MISSING_REPORTS = text(
+    "SELECT DISTINCT ON (group_id) tenant_id, group_id, missing_prices FROM map_report "
+    "WHERE status = 'ready' AND created_at > :since "
+    "ORDER BY group_id, created_at DESC, id DESC"
+)
+
+
+async def missing_refs_run(
+    *, fetch: price_source.Fetch | None = None, now: datetime | None = None
+) -> int:
+    """Fetch the refs recent reports could not price, then queue those reports again. Returns
+    the number of reports queued. A failure to reach our account (``ours_session``) or the
+    Price List fails nothing: the refs are asked for again tomorrow."""
+    if not _deploy_on():
+        return 0
+    at = now or datetime.now(UTC)
+    async with get_sessionmaker()() as db:
+        async with db.begin():
+            await scheduler_scope(db)
+            rows = (
+                await db.execute(MISSING_REPORTS, {"since": at - timedelta(days=MISSING_REFS_DAYS)})
+            ).all()
+        wanted: dict[tuple[str, str, str], tuple[PriceRef, str]] = {}
+        by_group: list[tuple[uuid.UUID, uuid.UUID, list[tuple[PriceRef, str]]]] = []
+        for r in rows:
+            refs = [got for v in (r.missing_prices or []) if (got := ref_from_json(v)) is not None]
+            if not refs:
+                continue
+            by_group.append((r.tenant_id, r.group_id, refs))
+            for ref, region in refs:
+                wanted[price_source.ref_key(ref, region)] = (ref, region)
+        if not wanted:
+            return 0
+        batch = [wanted[k] for k in sorted(wanted)[:MISSING_REFS_MAX]]
+        try:
+            await price_source.refresh_prices(db, batch, fetch=fetch, now=at)
+        except Exception:  # ours_session or the fetch itself: try again tomorrow
+            log.exception("costmap.missing_refs.fetch_failed", refs=len(batch))
+            return 0
+        regions = sorted({region for _, region in batch} | {price_source.PRICING_REGION})
+        async with db.begin():
+            card = await price_source.load_rate_card(db, regions, at.date())
+    queued = 0
+    for tenant_id, group_id, refs in by_group:
+        if not get_settings().deploy_enabled(tenant_id):
+            continue
+        if any(isinstance(card.resolve(ref, region, None), CouldntPrice) for ref, region in refs):
+            continue
+        await _defer_report(tenant_id, group_id)
+        queued += 1
+    log.info("costmap.missing_refs", refs=len(batch), queued=queued)
+    return queued
+
+
+@blueprint.periodic(cron="40 5 * * *")
+@blueprint.task(name="pricing.missing_refs", queue=QUEUE, queueing_lock="pricing.missing_refs")
+async def missing_prices(timestamp: int) -> int:
+    return await missing_refs_run()
+
+
 # --- The report job (plan Task 15, ADR-024 §4.1-§4.3, ADR-023 §8 and §10.5) ----------------
 #
 # ``costmap.report`` prices each workload's present from its configured settings and gates the
@@ -385,7 +460,8 @@ FINISH_REPORT = text(
     "price_list = CAST(:price_list AS jsonb), metrics_window = tstzrange(:ws, :we), "
     "answers = CAST(:answers AS jsonb), profile_ids = CAST(:profiles AS uuid[]), "
     "facts_hash = :hash, gate = CAST(:gate AS jsonb), plan = CAST(:plan AS jsonb), "
-    "wording_note = :note WHERE id = :id AND status = 'running'"
+    "missing_prices = CAST(:missing AS jsonb), wording_note = :note "
+    "WHERE id = :id AND status = 'running'"
 )
 FAIL_REPORT = text(
     "UPDATE map_report SET status = 'failed', wording_note = :note "
@@ -480,6 +556,7 @@ class ReportRows:
     gate: Mapping[str, Any]
     plan: Mapping[str, Any]
     wording_note: str | None = None
+    missing_prices: Sequence[Mapping[str, Any]] = ()
     options: tuple[OptionEvalRow, ...] = ()
     moves: tuple[MoveEvalRow, ...] = ()
 
@@ -500,6 +577,9 @@ class Assembled:
     window: tuple[datetime | None, datetime | None] = (None, None)
     answers: dict[str, Any] = field(default_factory=dict)
     price_versions: dict[str, Any] = field(default_factory=dict)
+    #: Concrete refs the presents need that the cache can't answer (``ref_json``), for the daily
+    #: price job (#172 review I3).
+    missing_prices: list[dict[str, Any]] = field(default_factory=list)
 
 
 class ReportNotReadyError(Exception):
@@ -684,11 +764,15 @@ def _held(rows: Sequence[Any]) -> tuple[Held, ...]:
     return tuple(out)
 
 
+UNCACHED = frozenset({"no_sku", "region_missing"})
+
+
 def missing_refs(
     configs: Sequence[tuple[OptionConfig, Option, str]], card: RateCard
 ) -> list[tuple[PriceRef, str]]:
     """The concrete Price List refs the presents need that the cache cannot answer (an instance
-    type no report asked for before), to fetch once from our own account."""
+    type no report asked for before). The report records them; the daily price job fetches
+    them (#172 review I3)."""
     out: dict[tuple[str, str, str], tuple[PriceRef, str]] = {}
     for cfg, option, region in configs:
         for term in option.cost:
@@ -699,9 +783,30 @@ def missing_refs(
             if isinstance(filled, CouldntPrice):
                 continue
             got = card.resolve(filled, region, None)
-            if isinstance(got, CouldntPrice) and got.reason in ("no_sku", "region_missing"):
+            if isinstance(got, CouldntPrice) and got.reason in UNCACHED:
                 out[price_source.ref_key(filled, region)] = (filled, region)
     return [out[k] for k in sorted(out)]
+
+
+def ref_json(ref: PriceRef, region: str) -> dict[str, Any]:
+    return {
+        "service": ref.service,
+        "region": region,
+        "filters": dict(sorted(ref.filters.items())),
+        "unit_convert": ref.unit_convert,
+    }
+
+
+def ref_from_json(value: Mapping[str, Any]) -> tuple[PriceRef, str] | None:
+    try:
+        ref = PriceRef(
+            service=str(value["service"]),
+            filters={str(k): str(v) for k, v in dict(value["filters"]).items()},
+            unit_convert=value.get("unit_convert", "none"),
+        )
+        return ref, str(value["region"])
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def _hash(*parts: Any) -> bytes:
@@ -836,12 +941,14 @@ def present_row(
         )
     got = price(q, option, present.variant, w.region, card, context=present.context)
     if isinstance(got, CouldntPrice):
+        # Not in the cache: the daily price job fetches it (#172 review I3).
+        reason = "price_not_cached" if got.reason in UNCACHED else got.reason
         return OptionEvalRow(
             w.workload_id,
             present.option_id,
             present.variant,
             "couldnt_price",
-            reason_key=got.reason,
+            reason_key=reason,
         )
     return OptionEvalRow(
         w.workload_id, present.option_id, present.variant, "listed", list_month_usd=quantise(got)
@@ -928,51 +1035,36 @@ def work_out(read: _Read, card: RateCard, cat: Catalogue, moves: MoveCatalogue) 
     if windows:
         out.window = (min(s for s, _ in windows), max(e for _, e in windows))
     out.price_versions = card.versions()
+    configs = [
+        (c.present, cat.options[c.present.option_id], c.region)
+        for c in out.contexts
+        if isinstance(c.present, OptionConfig) and c.present.option_id in cat.options
+    ]
+    out.missing_prices = [ref_json(ref, region) for ref, region in missing_refs(configs, card)]
     return out
 
 
 async def _assemble(
-    db: AsyncSession,
-    tenant_id: uuid.UUID,
-    group_id: uuid.UUID,
-    *,
-    now: datetime,
-    fetch: price_source.Fetch | None,
+    db: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UUID, *, now: datetime
 ) -> tuple[_Read, Assembled]:
+    """The tenant rows and the rate card in one scoped transaction, then the pure work. No AWS
+    call (#172 review I3): a missing price is recorded, never fetched here."""
     cat = load_catalogue()
     moves = load_moves()
     async with db.begin():
         await scope(db, tenant_id=tenant_id)
         read = await _read_application(db, tenant_id, group_id, now)
         card = await price_source.load_rate_card(db, read.regions, now.date())
-    first = work_out(read, card, cat, moves)
-    configs = [
-        (c.present, cat.options[c.present.option_id], c.region)
-        for c in first.contexts
-        if isinstance(c.present, OptionConfig) and c.present.option_id in cat.options
-    ]
-    missing = missing_refs(configs, card)
-    if not missing or not get_settings().costmap_deploy:
-        return read, first
-    await price_source.refresh_prices(db, missing, fetch=fetch, now=now)
-    async with db.begin():
-        card = await price_source.load_rate_card(db, read.regions, now.date())
     return read, work_out(read, card, cat, moves)
 
 
 async def build_contexts(
-    db: AsyncSession,
-    group_id: uuid.UUID,
-    *,
-    now: datetime,
-    tenant_id: uuid.UUID,
-    fetch: price_source.Fetch | None = None,
+    db: AsyncSession, group_id: uuid.UUID, *, now: datetime, tenant_id: uuid.UUID
 ) -> tuple[list[DeployContext], GateResult]:
     """The application's decision contexts and gate from its newest built and costed snapshot
-    (plan Task 15). ``db`` must not be in a transaction: the tenant rows are read in one scoped
-    transaction, the presents' missing prices fetched from our account (each group commits on
-    its own), then the rate card read again."""
-    _, got = await _assemble(db, tenant_id, group_id, now=now, fetch=fetch)
+    (plan Task 15). ``db`` must not be in a transaction: the rows are read in one scoped
+    transaction."""
+    _, got = await _assemble(db, tenant_id, group_id, now=now)
     return got.contexts, got.gate
 
 
@@ -1010,6 +1102,7 @@ async def save_report(db: AsyncSession, report: ReportRows) -> uuid.UUID:
             "gate": _json(report.gate),
             "plan": _json(report.plan),
             "note": report.wording_note,
+            "missing": json.dumps(list(report.missing_prices), sort_keys=True),
         },
     )
     if getattr(done, "rowcount", 0) != 1:
@@ -1120,6 +1213,7 @@ def report_rows(
         gate=gate_json(got),
         plan={},
         options=tuple(got.present_rows),
+        missing_prices=tuple(got.missing_prices),
     )
 
 
@@ -1129,7 +1223,6 @@ async def report_run(
     requested_by: uuid.UUID | None = None,
     *,
     now: datetime | None = None,
-    fetch: price_source.Fetch | None = None,
     timeout_s: float = REPORT_TIMEOUT_S,
 ) -> str:
     """One report for one application: ``skipped`` (deployment advice off, or nothing to report
@@ -1169,7 +1262,7 @@ async def report_run(
         status, note = "ready", None
         try:
             async with asyncio.timeout(timeout_s):
-                read, got = await _assemble(db, tenant_id, group_id, now=at, fetch=fetch)
+                read, got = await _assemble(db, tenant_id, group_id, now=at)
                 rows = report_rows(read, got, report_id, tenant_id, group_id)
                 async with db.begin():
                     await scope(db, tenant_id=tenant_id)
@@ -1199,18 +1292,21 @@ async def defer_reports(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> int:
         groups = [r.id for r in await db.execute(CONFIRMED_GROUPS, {"c": connection_id})]
     if not groups:
         return 0
-    from cloudoptics.platform.jobs import defer_once, get_job_app
-
-    app = get_job_app()
     for group in groups:
-        await defer_once(
-            app,
-            REPORT_TASK,
-            f"costmap-report:{group}",
-            tenant_id=str(tenant_id),
-            group_id=str(group),
-        )
+        await _defer_report(tenant_id, group)
     return len(groups)
+
+
+async def _defer_report(tenant_id: uuid.UUID, group_id: uuid.UUID) -> None:
+    from cloudoptics.platform import jobs
+
+    await jobs.defer_once(
+        jobs.get_job_app(),
+        REPORT_TASK,
+        f"costmap-report:{group_id}",
+        tenant_id=str(tenant_id),
+        group_id=str(group_id),
+    )
 
 
 @blueprint.task(name="costmap.report", queue=QUEUE, retry=0)
