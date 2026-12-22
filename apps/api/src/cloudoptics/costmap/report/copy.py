@@ -184,6 +184,13 @@ REPLATFORM_COULDNT_CHECK: Mapping[str, str] = MappingProxyType(
     }
 )
 
+#: M25 keeps the load balancer's cost while we can't see whether anything else uses it
+#: (``node.alb_sole_user`` unknown; #177 review minor 1).
+ALB_MAY_GO = (
+    "We kept your load balancer's cost in this estimate because we couldn't see whether "
+    "anything else uses it. If nothing else does, you can remove it and save that too."
+)
+
 #: A caveat that starts above today's traffic (#174 review round 2, 4): ``k`` is the traffic
 #: multiple, ``line`` the caveat's "before you move" line.
 AT_MORE_TRAFFIC = "At more than {k} times today's traffic: {line}"

@@ -493,3 +493,19 @@ def test_fargate_32_vcpu_sizes_are_modelled() -> None:
     over = rp._task_alt(c, asg_config(unit=UnitSize(48.0, 384.0, "x")), "ecs_fargate", "x86_64")
     assert isinstance(over, rp.CouldntCheck) and over.reason_key == "task_too_large"
     assert "244 GB" in REPLATFORM_COULDNT_CHECK["task_too_large"]
+
+
+# --- minor 1: the ALB that may go away --------------------------------------------------------
+
+
+def test_kept_alb_says_its_cost_may_go_away() -> None:
+    """While we can't see whether anything else uses the load balancer, M25 keeps its cost and
+    says so before you move; when it is known (either way) the line isn't there."""
+    from cloudoptics.costmap.report.copy import ALB_MAY_GO
+
+    big = {"bytes_per_req_avg": 2 * 1024 * 1024}  # over 1 MB: the ALB-to-Lambda door is out
+    for sole, shown in ((None, True), (False, False)):
+        got = run(ctx(features=big, extra={"node.alb_sole_user": sole}))
+        m25 = next(e for e in got if e.move_id == "M25" and e.variant == "x86_64")
+        assert m25.front_door != "alb" and m25.saving is not None, m25
+        assert (ALB_MAY_GO in m25.before_you_move) is shown, (sole, m25.before_you_move)

@@ -132,6 +132,7 @@ from cloudoptics.costmap.moves.schema import Move
 from cloudoptics.costmap.options.expr import UNKNOWN, Expr, compile_expr, fact_specs
 from cloudoptics.costmap.options.rates import CouldntPrice
 from cloudoptics.costmap.report.copy import (
+    ALB_MAY_GO,
     AT_MORE_TRAFFIC,
     REPLATFORM_COULDNT_CHECK,
     VETO_FIX,
@@ -1072,6 +1073,10 @@ def _m25(job: _Job, variant: str) -> OptionEval:
             label,
             effort,
         )
+        kept_alb = tuned.front_door == "alb" and door_id != "alb"
+        if kept_alb and job.facts.get("node.alb_sole_user") is None:
+            # Minor 1 (#177 review): kept in the estimate, but it may go away.
+            got = replace(got, before_you_move=(*got.before_you_move, ALB_MAY_GO))
         options.append((got, cand))
     # The cheapest; a tie goes to the earlier assembly (the existing ALB first, §6.2).
     ready = [(i, e, c) for i, (e, c) in enumerate(options) if e.status == "listed"]
