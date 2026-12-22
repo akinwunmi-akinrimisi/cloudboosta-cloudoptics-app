@@ -75,7 +75,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Any, Final, Literal
 
@@ -771,17 +771,22 @@ def results_json(
 
 
 def _verdict(results: Any) -> tuple[str, bool | None] | None:
-    """(pair, passed) of a row; ``passed`` is None when it is not a JSON boolean."""
-    if not isinstance(results, Mapping) or results.get("pair") not in PAIRS:
+    """(pair, passed) of a row of this ``schema``; ``passed`` is None when it is not a JSON
+    boolean. A row of another schema, or naming no known pair, is no verdict."""
+    if not isinstance(results, Mapping) or results.get("schema") != RESULTS_VERSION:
+        return None
+    if results.get("pair") not in PAIRS:
         return None
     passed = results.get("passed")
     return str(results["pair"]), passed if isinstance(passed, bool) else None
 
 
-def translation_caps(newest_first: Iterable[Any]) -> dict[tuple[str, str], Cap | None]:
-    """The cap each (move, option) gets from the newest row per pair (rows newest first): no
-    row, or a newest row without a boolean ``passed``, ``medium``; passed ``None`` (lifted);
-    failed ``low``. A row naming no known pair is skipped."""
+def translation_caps(rows: Iterable[tuple[datetime, Any]]) -> dict[tuple[str, str], Cap | None]:
+    """The cap each (move, option) gets from the newest row per pair, given ``(run_at, results)``
+    rows in any order (sorted here, newest first; ties keep input order): no row, or a newest row
+    without a boolean ``passed``, ``medium``; passed ``None`` (lifted); failed ``low``. A row of
+    another ``schema`` or naming no known pair is skipped."""
+    newest_first = [r for _, r in sorted(rows, key=lambda row: row[0], reverse=True)]
     caps: dict[tuple[str, str], Cap | None] = dict.fromkeys(CAPPED, DEFAULT_CAP)
     seen: set[str] = set()
     for results in newest_first:

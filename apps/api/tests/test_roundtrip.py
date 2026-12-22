@@ -36,6 +36,7 @@ SCRIPT = ROOT / "apps" / "api" / "scripts" / "roundtrip_judge.py"
 STACKS = ROOT / "infra" / "roundtrip"
 
 RUN = {"user_cloudoptics_roundtrip": "t25"}
+AT = datetime(2027, 1, 15, 9, 0, tzinfo=UTC)  # a judge run's ``run_at``
 
 
 def tags(deployment: str | None, run: str | None = "t25") -> dict[str, str]:
@@ -127,7 +128,7 @@ def test_failing_pair_caps_translation() -> None:
     )
     assert json.loads(json.dumps(fargate)) == fargate  # plain JSON (Decimals as strings)
 
-    caps = rt.translation_caps(rows)
+    caps = rt.translation_caps([(AT, r) for r in rows])
     assert caps[("M24", "ecs_fargate")] == "low"  # a failed translation: never recommended
     assert caps[("M25", "lambda_event")] is None  # a passed one lifts its cap
     # Express Mode runs on Fargate: a failed Fargate run caps it too (#179 review I2).
@@ -136,7 +137,7 @@ def test_failing_pair_caps_translation() -> None:
     assert set(rt.translation_caps([]).values()) == {"medium"}
     # Malformed rows give no verdict (medium), never an error.
     for bad in ({"pair": "asg_to_fargate", "passed": "yes"}, [1], "x", {"passed": False}):
-        assert rt.translation_caps([bad])[("M24", "ecs_fargate")] == "medium"
+        assert rt.translation_caps([(AT, bad)])[("M24", "ecs_fargate")] == "medium"
 
 
 # --- which bill lines count (X16) ------------------------------------------------------------
@@ -420,7 +421,7 @@ async def test_script_writes_roundtrip_rows(client, login, owner_sql, monkeypatc
     tenant, kind, version, stored = rows[0]
     assert (tenant, kind, version) == (w.tenant, "roundtrip", "o1")
     assert stored == results
-    assert rt.translation_caps([stored])[("M24", "ecs_fargate")] == "low"
+    assert rt.translation_caps([(AT, stored)])[("M24", "ecs_fargate")] == "low"
 
 
 # --- #179 review B1: the bill covers every judged day ----------------------------------------
@@ -663,15 +664,15 @@ def _row(pair: str, passed: bool) -> dict[str, Any]:
 def test_failed_fargate_run_caps_express_mode_and_a_pass_lifts_fargate_only() -> None:
     """Express Mode runs on Fargate, so a failed Fargate translation caps it at low (X14: the
     move is capped on failure); a pass lifts only the option the stack ran."""
-    failed = rt.translation_caps([_row("asg_to_fargate", False)])
+    failed = rt.translation_caps([(AT, _row("asg_to_fargate", False))])
     assert failed[("M24", "ecs_fargate")] == "low"
     assert failed[("M24", "ecs_express_mode")] == "low"
     assert failed[("M25", "lambda_event")] == "medium"
-    passed = rt.translation_caps([_row("asg_to_fargate", True)])
+    passed = rt.translation_caps([(AT, _row("asg_to_fargate", True))])
     assert passed[("M24", "ecs_fargate")] is None
     assert passed[("M24", "ecs_express_mode")] == "medium"
     # A failed Lambda run touches only Lambda.
-    lam = rt.translation_caps([_row("asg_to_lambda", False)])
+    lam = rt.translation_caps([(AT, _row("asg_to_lambda", False))])
     assert lam[("M25", "lambda_event")] == "low"
     assert lam[("M24", "ecs_express_mode")] == "medium"
 
@@ -731,11 +732,28 @@ async def test_script_reads_commitment_cover(client, login, owner_sql, monkeypat
 
 
 def test_newest_row_per_pair_wins() -> None:
-    """An older pass and a newer fail of the same pair: low (newest first)."""
-    caps = rt.translation_caps([_row("asg_to_fargate", False), _row("asg_to_fargate", True)])
-    assert caps[("M24", "ecs_fargate")] == "low"
-    caps = rt.translation_caps([_row("asg_to_fargate", True), _row("asg_to_fargate", False)])
-    assert caps[("M24", "ecs_fargate")] is None
+    """An older pass and a newer fail of the same pair: low, whatever order the rows come in
+    (M5: ``translation_caps`` sorts by ``run_at`` itself)."""
+    older, newer = AT, AT + timedelta(days=1)
+    fail, ok = _row("asg_to_fargate", False), _row("asg_to_fargate", True)
+    assert rt.translation_caps([(newer, fail), (older, ok)])[("M24", "ecs_fargate")] == "low"
+    assert rt.translation_caps([(older, ok), (newer, fail)])[("M24", "ecs_fargate")] == "low"
+    assert rt.translation_caps([(older, fail), (newer, ok)])[("M24", "ecs_fargate")] is None
+
+
+def test_caps_read_only_rows_of_this_schema() -> None:
+    """M5: a row of another ``schema`` (an older or newer writer) is no verdict."""
+    old = {**_row("asg_to_fargate", False), "schema": "roundtrip-0"}
+    assert rt.translation_caps([(AT, old)])[("M24", "ecs_fargate")] == "medium"
+    bare = {k: v for k, v in _row("asg_to_fargate", False).items() if k != "schema"}
+    assert rt.translation_caps([(AT, bare)])[("M24", "ecs_fargate")] == "medium"
+    # A newer row of another schema doesn't hide an older verdict of this one.
+    assert (
+        rt.translation_caps([(AT + timedelta(days=1), old), (AT, _row("asg_to_fargate", True))])[
+            ("M24", "ecs_fargate")
+        ]
+        is None
+    )
 
 
 def test_judge_pair_checks_every_deployments_lines() -> None:
