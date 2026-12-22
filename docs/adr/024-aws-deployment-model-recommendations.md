@@ -1417,6 +1417,7 @@ These pages back catalogue entries, vetoes and the price cache built in PR 4 (pl
 - B1 (§4.6, M17): a held commitment still covers the usage a move leaves as it is (M17's On-Demand base), so the freed part is min(covered − kept, moved), at least 0; `bill.commitment_covered_usd` is a 730-hour month, and without it the commitments are taken to cover all they can.
 - B2 (M17): not offered on a group with a warm pool: "Warm pools don’t support Spot Instances within mixed instance groups." (https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html, read 22 Dec 2026). Unread, M17 is couldn't check "scaling".
 - I2 (M22): extended-support hours missing from the bill are none only when the bill was read (`bill.read`, set by Task 25); otherwise unknown, so M22 is couldn't check "bill". M22's detect now also requires an EKS cluster (`workload.kind == 'eks_nodegroup'`), so other workloads never show it.
+- I3: `node.az_ids` (M17), `node.ebs_gb_per_instance` (M16) and `node.db_class` (M23) are declared in facts.yaml and produced by Task 25 from the snapshot; until then a missing one is couldn't check `not_read_yet` ("We don't read this setting from your account yet…"), not "price not cached" or "refresh the map", which would not clear it. `scaling.default_warmup_s` is declared (DescribeAutoScalingGroups `DefaultInstanceWarmup`, from `tune.scaling_facts`).
 
 **Standards followed by the build**
 - `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.

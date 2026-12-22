@@ -193,6 +193,10 @@ TUNE_REASON: Mapping[str, str] = MappingProxyType(
             "Your group already scales on target tracking; adding a default instance warmup "
             "makes it react to real load. We don't put an amount on that."
         ),
+        "not_read_yet": (
+            "We don't read this setting from your account yet, so we can't work this change "
+            "out. There is nothing to change on your side."
+        ),
         "price_stale": "prices are out of date; we'll try again",
         "price_ambiguous": (
             "AWS lists more than one price for this; we'll show it once our price mapping is "

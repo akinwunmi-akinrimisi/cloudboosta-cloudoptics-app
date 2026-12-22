@@ -198,6 +198,9 @@ Status = Literal["recommended", "listed", "blocked", "couldnt_check", "couldnt_p
 Confidence = Literal["high", "medium", "low"]
 _ORDER: dict[str, int] = {"low": 0, "medium": 1, "high": 2}
 _MICRO = Decimal("0.000001")
+#: Facts nothing writes yet (Task 25 joins them from the snapshot): a missing one is
+#: ``not_read_yet``, never a fix the customer could make (#176 review I3).
+NOT_READ_YET = frozenset({"node.az_ids", "node.ebs_gb_per_instance", "node.db_class"})
 _FAMILY = re.compile(r"^([a-z]+?)(\d+)([a-z-]*)\.(\S+)$")
 _PROCESSOR = frozenset("aig")
 
@@ -670,7 +673,7 @@ def _m16(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
         return cur
     gb = f.get("node.ebs_gb_per_instance")
     if not isinstance(gb, int | float) or isinstance(gb, bool):
-        return _Stop("couldnt_check", "volumes")
+        return _Stop("couldnt_check", "not_read_yet")
     after = _with_floor(cur, run.two_az)
     got = _simulated(run, cur, after)
     if isinstance(got, _Stop):
@@ -705,13 +708,16 @@ def _m17(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
     hours = shared.months.shape[1]
     base = run.two_az
     spot_hours = np.maximum(q["instance_hours"] - base * hours, 0.0)
+    az_ids = f.get("node.az_ids")
+    if not isinstance(az_ids, str) or not az_ids:
+        return _Stop("couldnt_check", "not_read_yet")
     od_rate = run.rate("ec2_on_demand", "instance_hours", cur.variant, cur.context)
     os_name = cur.context.get("$operating_system", "Linux")
     spot_ctx = {
         **cur.context,
         # Spot history names the platform "Linux/UNIX" (DescribeSpotPriceHistory).
         "$operating_system": "Linux/UNIX" if os_name.lower() == "linux" else os_name,
-        "az_ids": str(f.get("node.az_ids") or ""),
+        "az_ids": az_ids,
     }
     spot_rate = run.rate("ec2_on_demand", "spot_instance_hours", "spot", spot_ctx)
     for r in (od_rate, spot_rate):
@@ -874,7 +880,7 @@ def _m23(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
         return q
     db_class = f.get("node.db_class")
     if not isinstance(db_class, str) or not db_class:
-        return _Stop("couldnt_check", "snapshot")
+        return _Stop("couldnt_check", "not_read_yet")
     option = run.ctx.catalogue.options["aurora_provisioned"]
     context = {"$db_class": db_class}
     qf = {k: float(v) for k, v in q.items()}
@@ -917,6 +923,8 @@ def _unknown_reason(move_id: str, expr: Expr, f: Mapping[str, object]) -> str:
     if move_id == "M16" and "scaling.boot_time_s" in names:
         return "boot_time"
     for name in names:
+        if name in NOT_READ_YET:
+            return "not_read_yet"
         if name.startswith("bill."):
             return "bill"
         try:

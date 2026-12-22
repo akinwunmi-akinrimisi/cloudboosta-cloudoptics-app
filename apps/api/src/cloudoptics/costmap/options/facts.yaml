@@ -79,6 +79,9 @@ facts:
     zero_etl_integration: {type: bool, source: "couldn't check in S5b: a zero-ETL integration to Redshift (#174 review I4)"}
     babelfish: {type: bool, source: "couldn't check in S5b: Babelfish on (T-SQL connections keep it awake; #174 review I4)"}
     provisioned_instance: {type: bool, source: "rds:DescribeDBClusters (a provisioned instance in the cluster)"}
+    az_ids: {type: str, source: "not read yet (#176 review I3): Task 25 joins it from the snapshot, the AvailabilityZoneId of the group's subnets, comma-separated (M17's Spot price history); until then M17 is couldn't check not_read_yet"}
+    ebs_gb_per_instance: {type: number, source: "not read yet (#176 review I3): Task 25 joins it from the snapshot, the root EBS volume size of the group's instances in GB (M16's stopped pool); until then M16 is couldn't check not_read_yet"}
+    db_class: {type: str, source: "not read yet (#176 review I3): Task 25 joins it from the snapshot, DBInstanceClass of the Aurora cluster's instances (collectors/data.py; M23); until then M23 is couldn't check not_read_yet"}
   workload:  # §2.1 workload unit, from the graph and the profile
     kind: {type: str, values: [asg, ec2, ecs_service, lambda, apprunner_svc, eks_nodegroup, rds, aurora, dynamodb, static], source: "Task 4 workloads"}
     unit_vcpu: {type: number, source: "instance type or task size"}
@@ -112,6 +115,7 @@ facts:
     min_capacity: {type: number, source: "MinSize / MinCapacity"}
     instances: {type: number, source: "DescribeAutoScalingGroups"}
     boot_time_s: {type: number, source: "§5 M16: DescribeScalingActivities, else DefaultInstanceWarmup, else unknown"}
+    default_warmup_s: {type: number, source: "DescribeAutoScalingGroups DefaultInstanceWarmup above 0 (tune.scaling_facts; Task 25 passes it); M16's start-time fallback"}
     min_above_m18_floor: {type: bool, source: "§5 M16, M20 (simulator)"}
     ondemand_base: {type: number, source: "MixedInstancesPolicy OnDemandBaseCapacity"}
     two_az_floor: {type: number, source: "two instances across two AZs (design parameter)"}

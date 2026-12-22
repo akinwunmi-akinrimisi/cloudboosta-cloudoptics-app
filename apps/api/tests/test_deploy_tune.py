@@ -658,3 +658,35 @@ def test_m22_unknown_until_the_bill_is_read() -> None:
     ].status == "recommended"
     # Only an EKS cluster can be on extended support: other workloads never show M22.
     assert "M22" not in run(build("m14", bill={}))
+
+
+def test_facts_nothing_writes_yet_are_not_read_yet() -> None:
+    """#176 review I3: the AZs, root-volume size and DB class are not read by anything yet (Task
+    25 produces them), so the reason says so; never "price not cached" or "refresh the map",
+    which would not clear them."""
+    extra = {k: v for k, v in fixture("m17")["extra"].items() if k != "node.az_ids"}
+    got = run(build("m17", extra_facts=extra), ("M17",))["M17"]
+    assert (got.status, got.reason_key) == ("couldnt_check", "not_read_yet")
+    extra = {k: v for k, v in fixture("m16")["extra"].items() if k != "node.ebs_gb_per_instance"}
+    got = run(build("m16", extra_facts=extra), ("M16",))["M16"]
+    assert (got.status, got.reason_key) == ("couldnt_check", "not_read_yet")
+    extra = {k: v for k, v in fixture("m23")["extra"].items() if k != "node.db_class"}
+    got = run(build("m23", extra_facts=extra), ("M23",))["M23"]
+    assert (got.status, got.reason_key) == ("couldnt_check", "not_read_yet")
+    text = reason_text("not_read_yet").lower()
+    assert "refresh" not in text and "price" not in text and "yet" in text
+
+
+def test_tune_facts_are_declared() -> None:
+    """#176 review I3: every fact the tune moves read is in facts.yaml with a source."""
+    from cloudoptics.costmap.options.expr import fact_specs
+
+    specs = fact_specs()
+    for name in (
+        "node.az_ids",
+        "node.ebs_gb_per_instance",
+        "node.db_class",
+        "scaling.default_warmup_s",
+        "bill.read",
+    ):
+        assert name in specs, name
