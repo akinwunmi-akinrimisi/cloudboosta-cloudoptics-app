@@ -1,0 +1,45 @@
+{
+  "ecsServiceRecommendations": [
+    {
+      "serviceArn": "arn:aws:ecs:us-east-1:111122223333:service/shop/api",
+      "accountId": "111122223333",
+      "currentServiceConfiguration": {
+        "memory": 2048,
+        "cpu": 1024,
+        "containerConfigurations": [
+          {"containerName": "api", "memorySizeConfiguration": {"memory": 2048}, "cpu": 1024}
+        ],
+        "autoScalingConfiguration": "TargetTrackingScalingCpu",
+        "taskDefinitionArn": "arn:aws:ecs:us-east-1:111122223333:task-definition/api:7"
+      },
+      "utilizationMetrics": [
+        {"name": "Cpu", "statistic": "Maximum", "value": 22.0},
+        {"name": "Memory", "statistic": "Maximum", "value": 18.0}
+      ],
+      "lookbackPeriodInDays": 14.0,
+      "launchType": "Fargate",
+      "finding": "Overprovisioned",
+      "findingReasonCodes": ["MemoryOverprovisioned"],
+      "serviceRecommendationOptions": [
+        {
+          "memory": 1024,
+          "cpu": 1024,
+          "savingsOpportunity": {
+            "savingsOpportunityPercentage": 10.5,
+            "estimatedMonthlySavings": {"currency": "USD", "value": 3.24}
+          },
+          "projectedUtilizationMetrics": [
+            {"name": "Memory", "statistic": "Maximum", "lowerBoundValue": 30.0, "upperBoundValue": 40.0}
+          ],
+          "containerRecommendations": [
+            {"containerName": "api", "memorySizeConfiguration": {"memory": 1024}, "cpu": 1024}
+          ]
+        }
+      ],
+      "currentPerformanceRisk": "Low",
+      "effectiveRecommendationPreferences": {"savingsEstimationMode": {"source": "PublicPricing"}},
+      "tags": []
+    }
+  ],
+  "errors": []
+}

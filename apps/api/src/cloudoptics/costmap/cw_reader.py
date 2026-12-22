@@ -33,6 +33,17 @@ below the documented quota.
 
 The rate per metric is not written here: the opt-in and the profile price it from the rate card
 (the ``cloudwatch_getmetricdata`` catalogue entry, DC2).
+
+**Compute Optimizer** (judge (c), plan Task 38, DC33 in ``deploy/judges.py``):
+``co_recommendations`` reads with the same resource role (``compute-optimizer:Get*`` is
+already in its ``AwsNativeRecommendations`` statement), through the same 3-a-second bucket. It asks
+``GetEnrollmentStatus`` first; an account that is not ``Active`` is skipped and counted, and
+nothing else is called for it. Then one Get*Recommendations call per resource kind with the
+resources' ARNs (``instanceArns``, ``autoScalingGroupArns``, ``serviceArns``, ``functionArns``),
+following ``nextToken`` (these calls are not billed). API reference pages read 22 Dec 2026:
+https://docs.aws.amazon.com/compute-optimizer/latest/APIReference/API_GetEnrollmentStatus.html and
+``API_GetEC2InstanceRecommendations.html``, ``API_GetAutoScalingGroupRecommendations.html``,
+``API_GetECSServiceRecommendations.html``, ``API_GetLambdaFunctionRecommendations.html``.
 """
 
 from __future__ import annotations
@@ -41,16 +52,19 @@ import math
 import uuid
 import weakref
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
+from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from cloudoptics.connectors.aws import AssumedSession
 from cloudoptics.costmap import price_source
+from cloudoptics.costmap.deploy.judges import CoDirection, CoKind, CoRecommendation
 from cloudoptics.costmap.profile.plan import BASIC_PERIOD, PERIOD, Call
 from cloudoptics.costmap.profile.series import Series, SeriesKey
 from cloudoptics.metrics.puller import BUDGET_API
@@ -372,3 +386,187 @@ async def store_series(
             }
         )
     await db.execute(text(UPSERT_SERIES_SQL), rows)
+
+
+# --- Compute Optimizer (judge (c), plan Task 38) ---------------------------------------------
+
+CO_SERVICE = "compute-optimizer"
+#: Get*Recommendations accepts up to 1,000 results a page (``maxResults``); the ARN list has no
+#: documented limit, so ARNs go in chunks of CO_ARNS_PER_CALL to keep each request small.
+CO_ARNS_PER_CALL = 100
+EnrolmentStatus = Literal["Active", "Inactive", "Pending", "Failed", "unknown"]
+ENROLMENT_VALUES: frozenset[str] = frozenset({"Active", "Inactive", "Pending", "Failed"})
+OPT_IN_REQUIRED = "OptInRequiredException"
+
+# kind -> (ARN service, boto3 method, request ARN parameter, response list, item ARN field)
+_CO_CALLS: dict[CoKind, tuple[str, str, str, str, str]] = {
+    "ec2": (
+        "ec2",
+        "get_ec2_instance_recommendations",
+        "instanceArns",
+        "instanceRecommendations",
+        "instanceArn",
+    ),
+    "asg": (
+        "autoscaling",
+        "get_auto_scaling_group_recommendations",
+        "autoScalingGroupArns",
+        "autoScalingGroupRecommendations",
+        "autoScalingGroupArn",
+    ),
+    "ecs": (
+        "ecs",
+        "get_ecs_service_recommendations",
+        "serviceArns",
+        "ecsServiceRecommendations",
+        "serviceArn",
+    ),
+    "lambda": (
+        "lambda",
+        "get_lambda_function_recommendations",
+        "functionArns",
+        "lambdaFunctionRecommendations",
+        "functionArn",
+    ),
+}
+
+
+@dataclass(frozen=True)
+class CoResult:
+    """One account and Region: its enrolment, what Compute Optimizer said, how many accounts
+    were skipped as not opted in (0 or 1), and the ARNs whose read failed (never compared)."""
+
+    enrolment: EnrolmentStatus
+    recommendations: tuple[CoRecommendation, ...] = ()
+    skipped_not_opted_in: int = 0
+    unread: tuple[str, ...] = ()
+
+
+def co_kind(arn: str) -> CoKind | None:
+    parts = arn.split(":", 5)
+    if len(parts) < 6 or parts[0] != "arn":
+        return None
+    service, resource = parts[2], parts[5]
+    if service == "ec2" and resource.startswith("instance/"):
+        return "ec2"
+    if service == "autoscaling" and resource.startswith("autoScalingGroup:"):
+        return "asg"
+    if service == "ecs" and resource.startswith("service/"):
+        return "ecs"
+    if service == "lambda" and resource.startswith("function:"):
+        return "lambda"
+    return None
+
+
+def _code(exc: Exception) -> str:
+    if isinstance(exc, ClientError):
+        return str(exc.response.get("Error", {}).get("Code", "ClientError"))
+    return type(exc).__name__
+
+
+def _metric(item: Mapping[str, Any], name: str, statistic: str) -> float | None:
+    for m in item.get("utilizationMetrics") or []:
+        if m.get("name") == name and m.get("statistic") == statistic and "value" in m:
+            return float(m["value"])
+    return None
+
+
+def _savings(item: Mapping[str, Any]) -> float:
+    options = (
+        item.get("recommendationOptions")
+        or item.get("serviceRecommendationOptions")
+        or item.get("memorySizeRecommendationOptions")
+        or []
+    )
+    best = 0.0
+    for o in options:
+        value = ((o.get("savingsOpportunity") or {}).get("estimatedMonthlySavings") or {}).get(
+            "value"
+        )
+        if value is not None:
+            best = max(best, float(value))
+    return best
+
+
+def co_direction(kind: CoKind, finding: str, reasons: Sequence[str], savings: float) -> CoDirection:
+    """``down`` over-provisioned, ``up`` under-provisioned, ``keep``, or ``unavailable``."""
+    if finding == "Unavailable":
+        return "unavailable"
+    if finding == "Overprovisioned":
+        return "down"
+    if finding == "Underprovisioned":
+        return "up"
+    if finding == "NotOptimized":
+        if any(r.endswith("Underprovisioned") for r in reasons):
+            return "up"
+        if any(r.endswith("Overprovisioned") for r in reasons) or savings > 0:
+            return "down"
+    return "keep"
+
+
+def co_item(kind: CoKind, arn_field: str, item: Mapping[str, Any]) -> CoRecommendation:
+    finding = str(item.get("finding") or "")
+    reasons = tuple(str(r) for r in item.get("findingReasonCodes") or [])
+    days = item.get("lookBackPeriodInDays", item.get("lookbackPeriodInDays"))
+    return CoRecommendation(
+        arn=str(item.get(arn_field) or ""),
+        kind=kind,
+        finding=finding,
+        reasons=reasons,
+        direction=co_direction(kind, finding, reasons, _savings(item)),
+        lookback_days=None if days is None else int(days),
+        cpu_max=_metric(item, "Cpu", "Maximum"),
+        memory_seen=any(m.get("name") == "Memory" for m in item.get("utilizationMetrics") or []),
+    )
+
+
+def _co_pages(client: Any, kind: CoKind, arns: Sequence[str]) -> list[CoRecommendation]:
+    _, method, param, key, arn_field = _CO_CALLS[kind]
+    out: list[CoRecommendation] = []
+    token: str | None = None
+    while True:
+        page = getattr(client, method)(
+            **{param: list(arns)}, **({"nextToken": token} if token else {})
+        )
+        out.extend(co_item(kind, arn_field, item) for item in page.get(key) or [])
+        token = page.get("nextToken")
+        if not token:
+            return out
+
+
+async def co_recommendations(aws: AssumedSession, region: str, arns: Sequence[str]) -> CoResult:
+    """Compute Optimizer's view of ``arns`` (one account, one Region), enrolment first."""
+    client = aws.client(CO_SERVICE, region)
+    await bucket(aws, region).take()
+    try:
+        status = await run_in_threadpool(client.get_enrollment_status)
+    except (ClientError, BotoCoreError):
+        return CoResult("unknown", unread=tuple(arns))
+    value = status.get("status")
+    enrolment: EnrolmentStatus = value if value in ENROLMENT_VALUES else "unknown"
+    if enrolment != "Active":
+        skipped = 1 if enrolment != "unknown" else 0
+        return CoResult(
+            enrolment, skipped_not_opted_in=skipped, unread=() if skipped else tuple(arns)
+        )
+    by_kind: dict[CoKind, list[str]] = {}
+    for arn in arns:
+        kind = co_kind(arn)
+        if kind is not None:
+            by_kind.setdefault(kind, []).append(arn)
+    found: list[CoRecommendation] = []
+    unread: list[str] = []
+    for kind in _CO_CALLS:
+        wanted = by_kind.get(kind, [])
+        for i in range(0, len(wanted), CO_ARNS_PER_CALL):
+            chunk = wanted[i : i + CO_ARNS_PER_CALL]
+            await bucket(aws, region).take()
+            try:
+                found.extend(await run_in_threadpool(_co_pages, client, kind, chunk))
+            except ClientError as exc:
+                if _code(exc) == OPT_IN_REQUIRED:
+                    return CoResult("Inactive", skipped_not_opted_in=1)
+                unread.extend(chunk)
+            except BotoCoreError:
+                unread.extend(chunk)
+    return CoResult("Active", tuple(found), 0, tuple(unread))

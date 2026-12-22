@@ -1,0 +1,677 @@
+"""Judges (a), (b) and (c), the staff acceptance API and C1 effort reports (ADR-024 §8; plan
+Task 38).
+
+- Judge (a) passes only at |ε| ≤ 5% for ≥ 90% of judged applications, with ≥ 70% of confirmed
+  applications judged and ≥ 20 judged; below 20 it is always "not yet passed".
+- The back-test (b) fits on months 1-9 and prices months 10-12; it is reported, never a gate.
+- Compute Optimizer (c): every disagreement gets one reason code.
+- ``costmap.judge`` writes one ``map_judge_run`` row per kind, only with ``costmap_deploy_judges``
+  on (off by default) and deployment advice on for the workspace.
+- ``GET /v1/admin/costmap/acceptance``: staff with MFA, counts only, no workspace named.
+- The done route records ``actualEngineerDays`` (0-365).
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import fields
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any, get_args
+
+import pytest
+from httpx import AsyncClient
+from test_analytics import staff_email  # noqa: F401 - pytest fixture
+from test_compute_optimizer import Session, fixture
+from test_costmap_routes import as_role
+from test_deploy_routes_done import MOVE, WORKLOAD, done_path, done_rows, ready_app
+from test_ingestion import connected
+
+from cloudoptics.connectors import service as connectors
+from cloudoptics.costmap import deploy_jobs
+from cloudoptics.costmap.deploy.gate import GateResult
+from cloudoptics.costmap.deploy.judges import (
+    BacktestResult,
+    BacktestStatus,
+    CoFacts,
+    CoRecommendation,
+    JudgeA,
+    backtest,
+    compare_co,
+    judge_a,
+    judge_a_counts,
+)
+from cloudoptics.costmap.deploy.tune import MoveEval
+from cloudoptics.costmap.deploy.types import Range
+from cloudoptics.platform.settings import get_settings
+
+PATH = "/v1/admin/costmap/acceptance"
+D = Decimal
+
+
+def gates(passed: int, failed: int = 0, not_judged: int = 0) -> list[GateResult]:
+    return (
+        [GateResult("pass", D("0.01"), D("0.9"), None)] * passed
+        + [GateResult("fail", D("0.12"), D("0.9"), "eps")] * failed
+        + [GateResult("not_judged", None, D("0.2"), "coverage")] * not_judged
+    )
+
+
+# --- Judge (a) -----------------------------------------------------------------------------
+
+
+def test_judge_a_not_yet_passed_below_twenty() -> None:
+    assert judge_a(gates(19)) == JudgeA(confirmed=19, judged=19, within=19, status="not_yet_passed")
+    # Even a run of failures below 20 is never "failed" yet.
+    assert judge_a(gates(0, failed=19)).status == "not_yet_passed"
+    assert judge_a([]).status == "not_yet_passed"
+    assert judge_a(gates(20)).status == "passed"
+
+
+def test_judge_a_needs_seventy_percent_judged() -> None:
+    # 20 of 29 judged (69%): not yet; 20 of 28 (71%): passed.
+    assert judge_a(gates(20, not_judged=9)) == JudgeA(29, 20, 20, "not_yet_passed")
+    assert judge_a(gates(20, not_judged=8)) == JudgeA(28, 20, 20, "passed")
+    assert judge_a_counts(confirmed=10, judged=7, within=7).status == "not_yet_passed"
+
+
+def test_judge_a_passes_at_ninety_percent_within() -> None:
+    assert judge_a(gates(18, failed=2)).status == "passed"  # 90%
+    assert judge_a(gates(17, failed=3)).status == "failed"  # 85%
+    assert judge_a(gates(26, failed=3)).status == "failed"  # 26/29 = 89.7%
+    # |ε| is what counts: a pass at exactly 5% is within, a "pass" without ε is not judged.
+    edge = [GateResult("pass", D("0.05"), D("0.9"), None)] * 20
+    assert judge_a(edge).within == 20
+    assert judge_a_counts(confirmed=40, judged=30, within=26).status == "failed"
+    assert judge_a_counts(confirmed=40, judged=30, within=27).status == "passed"
+
+
+# --- Judge (b): the back-test --------------------------------------------------------------
+
+
+SPREAD = Decimal("0.1")
+MONTHS = (744, 672, 744, 720, 744, 720, 744, 744, 720, 744, 720, 744)
+
+
+def year_series() -> list[float | None]:
+    out: list[float | None] = []
+    for m, hours in enumerate(MONTHS, start=1):
+        out += [float(m)] * hours
+    return out
+
+
+class Recorder:
+    def __init__(self, per_unit: Decimal, spread: Decimal = SPREAD) -> None:
+        self.per_unit = per_unit
+        self.spread = spread
+        self.seen: list[tuple[int, int, float | None]] = []
+
+    def __call__(self, month: int, demand: list[float | None]) -> Range:
+        self.seen.append((month, len(demand), demand[0]))
+        mid = self.per_unit * D(len(demand)) * D(str(demand[0]))
+        return Range(mid * (1 - self.spread), mid, mid * (1 + self.spread))
+
+
+def test_backtest_out_of_sample_split() -> None:
+    series = year_series()
+    present, option = Recorder(D("1")), Recorder(D("0.5"))
+    trained: list[int] = []
+
+    def fit(train: list[float | None]) -> tuple[Recorder, Recorder]:
+        trained.append(len(train))
+        assert train[-1] == 9.0 and 10.0 not in train  # months 1-9 only
+        return present, option
+
+    billed = [D(744 * 10), D(720 * 11) * D("1.2"), None]
+    got = backtest(series, month_hours=MONTHS, fit=fit, billed=billed)
+    assert trained == [sum(MONTHS[:9])]
+    # The models price months 7-9 (as the report would have at month 9) and 10-12, nothing
+    # from the fit months is priced as out-of-sample.
+    assert sorted({m for m, _, _ in present.seen}) == [7, 8, 9, 10, 11, 12]
+    assert all(first == float(m) for m, _, first in present.seen)
+    assert all(n == MONTHS[m - 1] for m, n, _ in present.seen)
+    # Out-of-sample error over the billed months only (10 and 11): predicted vs billed.
+    predicted = D(744 * 10) + D(720 * 11)
+    actual = sum(b for b in billed if b is not None)
+    assert got.present_error == ((predicted - actual) / actual).quantize(D("0.000001"))
+    assert (got.months_billed, got.months_in_band) == (2, 1)  # month 11 is 20% over: outside
+    assert got.band_coverage == D("0.5")
+    # The option was never billed: its drift is model on model, months 10-12 against 7-9.
+    before = D("0.5") * (744 * 7 + 744 * 8 + 720 * 9)
+    after = D("0.5") * (744 * 10 + 720 * 11 + 744 * 12)
+    assert got.option_drift == ((after - before) / before).quantize(D("0.000001"))
+    assert got.still_holds is True
+    assert got.status == "reported"
+
+
+def test_backtest_needs_twelve_months() -> None:
+    got = backtest(
+        year_series()[: sum(MONTHS[:11])],
+        month_hours=MONTHS[:11],
+        fit=lambda _: pytest.fail("no fit without 12 months"),
+        billed=[None, None, None],
+    )
+    assert got.status == "not_enough_history"
+    assert got.present_error is None and got.band_coverage is None
+
+
+def test_backtest_never_gates() -> None:
+    names = {f.name for f in fields(BacktestResult)}
+    assert not names & {"passed", "pass", "ok", "gate"}
+    assert set(get_args(BacktestStatus)) == {
+        "reported",
+        "not_enough_history",
+        "not_billed",
+        "couldnt_price",
+    }  # no status says it passed or failed
+
+    def fit(_: list[float | None]) -> tuple[Recorder, None]:
+        return Recorder(D("100")), None
+
+    # A 10,000% error is still only reported: no status says it failed.
+    got = backtest(year_series(), month_hours=MONTHS, fit=fit, billed=[D(1), D(1), D(1)])
+    assert got.status == "reported" and got.present_error is not None
+    assert got.present_error > 100
+    assert got.still_holds is None and got.option_drift is None
+
+
+# --- Judge (c): reason codes ---------------------------------------------------------------
+
+
+def co(direction: str, **kw: Any) -> CoRecommendation:
+    base: dict[str, Any] = {
+        "arn": "arn:aws:ec2:us-east-1:111122223333:instance/i-1",
+        "kind": "ec2",
+        "finding": {"down": "Overprovisioned", "up": "Underprovisioned"}.get(
+            direction, "Optimized"
+        ),
+        "reasons": (),
+        "direction": direction,
+        "lookback_days": 14,
+        "cpu_max": None,
+        "memory_seen": True,
+    }
+    return CoRecommendation(**{**base, **kw})
+
+
+def move(move_id: str, saving: str = "10") -> MoveEval:
+    s = D(saving)
+    return MoveEval(
+        move_id=move_id,
+        workload_id="w-0123456789abcdef",
+        status="recommended",
+        reason_key=None,
+        saving=Range(s, s, s),
+        one_off=None,
+        payback=None,
+        effort_days=None,
+        confidence="medium",
+        evidence=(),
+        config_after=None,
+        before_you_move=(),
+    )
+
+
+def test_co_agreement_is_no_reason() -> None:
+    assert compare_co(None, co("keep")) is None
+    assert compare_co(move("M19"), co("down")) is None
+
+
+@pytest.mark.parametrize(
+    ("ours", "theirs", "facts", "reason"),
+    [
+        # Outside Compute Optimizer's coverage: no answer, Unavailable, or our facts say so.
+        (None, None, CoFacts(), "co_excluded"),
+        (None, co("unavailable", finding="Unavailable"), CoFacts(), "co_excluded"),
+        (None, co("down"), CoFacts(covered=False), "co_excluded"),
+        # Our move changes the scaling policy (M13 target tracking).
+        (move("M13"), co("keep"), CoFacts(), "scaling_policy"),
+        # It sized on memory we couldn't read.
+        (
+            None,
+            co("down", reasons=("MemoryOverprovisioned",)),
+            CoFacts(memory_read=False),
+            "memory_blind",
+        ),
+        (None, co("down", memory_seen=False), CoFacts(), "memory_blind"),
+        # Its five-minute maximum sees a peak our hourly view smooths out.
+        (None, co("up", cpu_max=97.0), CoFacts(hourly_cpu_max=60.0), "sampling"),
+        # Traffic in its 14 days differs from our 28.
+        (None, co("up"), CoFacts(window_change=1.3), "lookback"),
+        # It sizes; we price (Graviton changes the price, not the size).
+        (move("M19"), co("keep"), CoFacts(), "objective"),
+        (None, co("down"), CoFacts(memory_read=True), "objective"),
+        # None of the above.
+        (None, co("up"), CoFacts(), "unexplained"),
+    ],
+)
+def test_co_reason_codes(ours: Any, theirs: Any, facts: CoFacts, reason: str) -> None:
+    assert compare_co(ours, theirs, facts) == reason
+
+
+# --- The job --------------------------------------------------------------------------------
+
+
+class Factory:
+    def __init__(self, status: str = "get_enrollment_status_active") -> None:
+        self.status = status
+        self.assumed: list[str] = []
+
+    def assume(self, role_arn: str, external_id: str, name: str) -> Session:
+        self.assumed.append(role_arn)
+        return Session([("get_enrollment_status", fixture(self.status))])
+
+
+@pytest.fixture
+def co_factory() -> Any:
+    factory = Factory()
+    connectors.set_session_factory(factory)
+    yield factory
+    connectors.set_session_factory(None)
+
+
+async def judged_workspace(
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> tuple[str, str, str]:  # type: ignore[no-untyped-def]
+    """Deployment advice on, one confirmed application with a passed gate, another confirmed
+    with no report, a move marked done with its actual days, and one account."""
+    tenant, group, _, conn = await ready_app(client, login, owner_sql, monkeypatch)
+    owner_sql(
+        "UPDATE map_report SET gate = %s::jsonb WHERE group_id = %s AND status = 'ready'",
+        json.dumps({"status": "pass", "eps": "0.010000", "coverage": "0.9"}),
+        group,
+    )
+    owner_sql(
+        "INSERT INTO map_group (id, tenant_id, connection_id, seed_key, name, signal, rules, "
+        "status, confirmed_at, confirmed_without_edit) VALUES (%s, %s, %s, 'stack:two', "
+        "'two', 'stack', '{}', 'confirmed', now(), true)",
+        uuid.uuid4(),
+        tenant,
+        conn,
+    )
+    owner_sql(
+        "INSERT INTO map_move_done (tenant_id, group_id, workload_id, move_id, done_at, "
+        "actual_engineer_days) VALUES (%s, %s, %s, 'M18', now(), 2.5)",
+        tenant,
+        group,
+        WORKLOAD,
+    )
+    owner_sql(
+        "INSERT INTO cloud_account (id, tenant_id, connection_id, provider_account_id, "
+        "account_type, resource_access) VALUES (gen_random_uuid(), %s, %s, '444455556666', "
+        "'member', true)",
+        tenant,
+        conn,
+    )
+    return tenant, group, conn
+
+
+def judge_rows(owner_sql, conn: str) -> dict[str, Any]:  # type: ignore[no-untyped-def]
+    return {
+        kind: results
+        for kind, results in owner_sql(
+            "SELECT kind, results FROM map_judge_run WHERE connection_id = %s ORDER BY kind",
+            conn,
+        )
+    }
+
+
+async def test_judge_job_off_by_default(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, co_factory
+) -> None:
+    tenant, _, conn = await judged_workspace(client, login, owner_sql, monkeypatch)
+    assert get_settings().costmap_deploy_judges is False
+    t, c = uuid.UUID(tenant), uuid.UUID(conn)
+    assert await deploy_jobs.judge_run(t, c) == "skipped"
+    assert judge_rows(owner_sql, conn) == {}
+    assert co_factory.assumed == []
+    # With judges on but deployment advice off for the workspace: still nothing.
+    monkeypatch.setattr(get_settings(), "costmap_deploy_judges", True)
+    monkeypatch.setattr(get_settings(), "costmap_deploy_workspaces", "")
+    assert await deploy_jobs.judge_run(t, c) == "skipped"
+    assert judge_rows(owner_sql, conn) == {}
+    # The periodic task is monthly, on the 1st at 06:00 UTC.
+    from cloudoptics.platform import jobs as platform_jobs
+
+    app = platform_jobs.get_job_app()
+    periodic = {p.task.name: p.cron for p in app.periodic_registry.periodic_tasks.values()}
+    # Names are re-prefixed per get_job_app() call (see test_price_source).
+    assert [c for n, c in periodic.items() if n.endswith("costmap.judge_month")] == ["0 6 1 * *"]
+    assert any(name.endswith("costmap.judge") for name in deploy_jobs.blueprint.tasks)
+    assert "costmap:costmap.judge" in platform_jobs.TASK_TIMEOUTS
+
+
+async def test_judge_job_writes_one_row_per_kind(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, co_factory
+) -> None:
+    tenant, _, conn = await judged_workspace(client, login, owner_sql, monkeypatch)
+    monkeypatch.setattr(get_settings(), "costmap_deploy_judges", True)
+    at = datetime(2027, 1, 1, 6, tzinfo=UTC)
+    assert await deploy_jobs.judge_run(uuid.UUID(tenant), uuid.UUID(conn), now=at) == "judged"
+    rows = judge_rows(owner_sql, conn)
+    assert sorted(rows) == ["backtest", "compute_optimizer", "present"]
+    present = rows["present"]
+    assert (present["confirmed"], present["judged"], present["within"]) == (2, 1, 1)
+    assert present["status"] == "not_yet_passed"
+    [effort] = present["effort"]
+    assert (effort["move_id"], effort["actual_days"]) == ("M18", "2.50")
+    # The pinned PR 9b shape: one entry per account, a GetEnrollmentStatus value.
+    assert rows["compute_optimizer"]["enrolment"] == {"444455556666": "Active"}
+    assert rows["compute_optimizer"]["skipped_not_opted_in"] == 0
+    assert rows["backtest"]["gates"] is False
+    # PR 9b's reader sees it.
+    from cloudoptics.platform.db import get_sessionmaker, scope
+
+    async with get_sessionmaker()() as db, db.begin():
+        await scope(db, tenant_id=uuid.UUID(tenant))
+        assert await deploy_jobs.co_enrolled(db, uuid.UUID(conn)) is True
+    # A not-opted-in account is recorded as such and counted.
+    co_factory.status = "get_enrollment_status_inactive"
+    later = datetime(2027, 2, 1, 6, tzinfo=UTC)
+    assert await deploy_jobs.judge_run(uuid.UUID(tenant), uuid.UUID(conn), now=later) == "judged"
+    [(newest,)] = owner_sql(
+        "SELECT results FROM map_judge_run WHERE connection_id = %s AND kind = "
+        "'compute_optimizer' ORDER BY run_at DESC LIMIT 1",
+        conn,
+    )
+    assert newest["enrolment"] == {"444455556666": "Inactive"}
+    assert newest["skipped_not_opted_in"] == 1
+
+
+async def test_judge_rows_older_than_400_days_go(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, co_factory
+) -> None:
+    tenant, _, conn = await judged_workspace(client, login, owner_sql, monkeypatch)
+    monkeypatch.setattr(get_settings(), "costmap_deploy_judges", True)
+    owner_sql(
+        "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at, results) "
+        "VALUES (gen_random_uuid(), %s, %s, 'present', %s, '{}')",
+        tenant,
+        conn,
+        datetime(2025, 11, 1, tzinfo=UTC),
+    )
+    at = datetime(2027, 1, 1, 6, tzinfo=UTC)
+    await deploy_jobs.judge_run(uuid.UUID(tenant), uuid.UUID(conn), now=at)
+    [(n,)] = owner_sql(
+        "SELECT count(*) FROM map_judge_run WHERE connection_id = %s AND run_at < %s",
+        conn,
+        datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    assert n == 0
+
+
+# --- C1: actual engineer-days on the done route ------------------------------------------------
+
+
+async def test_actual_days_recorded(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    tenant, group, admin, _ = await ready_app(client, login, owner_sql, monkeypatch)
+    member = await as_role(client, login, owner_sql, tenant, "member")
+    body = {"workloadId": WORKLOAD, "done": True, "actualEngineerDays": 2.5}
+    r = await client.post(done_path(tenant, group), headers=member, json=body)
+    assert r.status_code == 204, r.text
+    [(_, move_id, _, _, actual)] = done_rows(owner_sql, group)
+    assert (move_id, actual) == (MOVE, D("2.50"))
+    # Changing the days of a move already done records the new figure, audited.
+    r = await client.post(
+        done_path(tenant, group), headers=admin, json={**body, "actualEngineerDays": 4}
+    )
+    assert r.status_code == 204
+    assert done_rows(owner_sql, group)[0][4] == D("4.00")
+    [*_, (after,)] = owner_sql(
+        "SELECT after FROM audit_log WHERE tenant_id = %s AND action = 'costmap.move_done' "
+        "ORDER BY id",
+        tenant,
+    )
+    assert after == {
+        "workloadId": WORKLOAD,
+        "moveId": MOVE,
+        "done": True,
+        "actualEngineerDays": "4",
+    }
+    # Done again without days keeps the recorded days.
+    r = await client.post(
+        done_path(tenant, group), headers=admin, json={"workloadId": WORKLOAD, "done": True}
+    )
+    assert r.status_code == 204 and done_rows(owner_sql, group)[0][4] == D("4.00")
+    # 0 to 365, at most two decimals, and only with done = true.
+    for bad in (-1, 365.01, 400, 1.234, "x"):
+        r = await client.post(
+            done_path(tenant, group), headers=admin, json={**body, "actualEngineerDays": bad}
+        )
+        assert r.status_code == 422, bad
+    r = await client.post(
+        done_path(tenant, group),
+        headers=admin,
+        json={"workloadId": WORKLOAD, "done": False, "actualEngineerDays": 1},
+    )
+    assert r.status_code == 422
+    assert done_rows(owner_sql, group)[0][4] == D("4.00")
+
+
+# --- The acceptance API ----------------------------------------------------------------------
+
+
+KEYS = {
+    "judgeA",
+    "roundtrip",
+    "backtest",
+    "computeOptimizer",
+    "judgeD",
+    "priceChecks",
+    "effortReports",
+}
+FUTURE = datetime(2099, 3, 1, 5, 10, tzinfo=UTC)
+
+
+def add_run(
+    owner_sql, tenant: str, conn: str, kind: str, results: dict[str, Any], at: datetime
+) -> None:  # type: ignore[no-untyped-def]
+    owner_sql(
+        "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at, results) "
+        "VALUES (gen_random_uuid(), %s, %s, %s, %s, %s::jsonb)",
+        tenant,
+        conn,
+        kind,
+        at,
+        json.dumps(results),
+    )
+
+
+async def two_judged(client: AsyncClient, login, owner_sql) -> list[tuple[str, str]]:  # type: ignore[no-untyped-def]
+    out = []
+    for confirmed, judged, within, reason in ((3, 2, 2, "lookback"), (5, 4, 3, "objective")):
+        tenant, conn, _ = await connected(client, login, owner_sql)
+        add_run(
+            owner_sql,
+            tenant,
+            conn,
+            "present",
+            {
+                "schema": "judge-a-1",
+                "confirmed": confirmed,
+                "judged": judged,
+                "within": within,
+                "effort": [
+                    {"move_id": "M18", "actual_days": "3.00", "estimate": ["0.5", "1", "2"]}
+                ],
+            },
+            FUTURE,
+        )
+        # An older present row of the same connection never counts twice.
+        add_run(
+            owner_sql,
+            tenant,
+            conn,
+            "present",
+            {"confirmed": 99, "judged": 99, "within": 0},
+            datetime(2098, 1, 1, tzinfo=UTC),
+        )
+        add_run(
+            owner_sql,
+            tenant,
+            conn,
+            "compute_optimizer",
+            {
+                "schema": "co-1",
+                "enrolment": {"111122223333": "Active"},
+                "compared": 3,
+                "agree": 2,
+                "by_reason": {reason: 1},
+                "skipped_not_opted_in": 1,
+            },
+            FUTURE,
+        )
+        add_run(
+            owner_sql,
+            tenant,
+            conn,
+            "backtest",
+            {
+                "schema": "backtest-1",
+                "gates": False,
+                "workloads": [
+                    {
+                        "status": "reported",
+                        "present_error": "-0.04",
+                        "months_billed": 3,
+                        "months_in_band": 2,
+                        "still_holds": True,
+                    },
+                    {"status": "not_enough_history"},
+                ],
+            },
+            FUTURE,
+        )
+        out.append((tenant, conn))
+    return out
+
+
+async def test_acceptance_staff_only_counts_only(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    staff_email: str,  # noqa: F811
+) -> None:
+    monkeypatch.setattr(get_settings(), "costmap_deploy", True)
+    # Not staff: 403; staff without MFA: the MFA problem; nobody signed in: 401.
+    assert (await client.get(PATH, headers=await login(mfa=True))).status_code == 403
+    r = await client.get(PATH, headers=await login(staff_email))
+    assert r.status_code == 401 and r.json()["code"] == "mfa_required"
+    assert (await client.get(PATH)).status_code == 401
+    staff = await login(staff_email, mfa=True)
+    before = (await client.get(PATH, headers=staff)).json()
+    seeded = await two_judged(client, login, owner_sql)
+    owner_sql(
+        "INSERT INTO catalogue_price_check (run_at, option_id, region, ok, reason) VALUES "
+        "(%s, 'lambda_event', 'eu-west-2', false, 'no_sku'), "
+        "(%s, 'ecs_fargate', 'eu-west-2', true, '')",
+        FUTURE,
+        FUTURE,
+    )
+    try:
+        r = await client.get(PATH, headers=staff)
+    finally:
+        owner_sql("DELETE FROM catalogue_price_check WHERE run_at = %s", FUTURE)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert set(body) == KEYS
+    a, b = body["judgeA"], before["judgeA"]
+    assert (a["confirmed"] - b["confirmed"], a["judged"] - b["judged"]) == (8, 6)
+    assert a["within"] - b["within"] == 5
+    assert a["status"] in ("not_yet_passed", "passed", "failed")
+    c, cb = body["computeOptimizer"], before["computeOptimizer"]
+    assert (c["compared"] - cb["compared"], c["agree"] - cb["agree"]) == (6, 4)
+    assert c["skippedNotOptedIn"] - cb["skippedNotOptedIn"] == 2
+    assert c["byReason"]["lookback"] - cb["byReason"].get("lookback", 0) == 1
+    assert c["byReason"]["objective"] - cb["byReason"].get("objective", 0) == 1
+    bt, bb = body["backtest"], before["backtest"]
+    assert bt["reported"] - bb["reported"] == 2
+    assert bt["notEnoughHistory"] - bb["notEnoughHistory"] == 2
+    assert bt["monthsInBand"] - bb["monthsInBand"] == 4
+    assert body["judgeD"]["ciUrl"].startswith("https://github.com/")
+    assert body["priceChecks"] == [
+        {
+            "optionId": "lambda_event",
+            "region": "eu-west-2",
+            "runAt": FUTURE.isoformat().replace("+00:00", "Z"),
+            "reason": "no_sku",
+        }
+    ]
+    assert {
+        "moveId": "M18",
+        "estimate": {"low": "0.5", "likely": "1", "high": "2"},
+        "actualDays": "3.00",
+    } in body["effortReports"]
+    # Counts only: no workspace, connection or account is named anywhere in the answer.
+    text = r.text
+    for tenant, conn in seeded:
+        assert tenant not in text and conn not in text
+    assert "111122223333" not in text
+
+
+async def test_acceptance_not_available_while_deploy_is_off(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    staff_email: str,  # noqa: F811
+) -> None:
+    assert get_settings().costmap_deploy is False
+    r = await client.get(PATH, headers=await login(staff_email, mfa=True))
+    assert (r.status_code, r.json()) == (404, {"detail": "Not available for this workspace."})
+    # Still staff first: a non-staff user learns nothing either way.
+    assert (await client.get(PATH, headers=await login(mfa=True))).status_code == 403
+
+
+async def test_co_counts_per_account_and_reason() -> None:
+    """Resources of an opted-in account are compared; a not-opted-in account's are not, and
+    the account is counted once."""
+    ec2 = "arn:aws:ec2:us-east-1:111122223333:instance/i-0abcdef1234567890"
+    other = "arn:aws:ec2:us-east-1:444455556666:instance/i-0fedcba9876543210"
+
+    class Two:
+        def __init__(self) -> None:
+            self.assumed: list[str] = []
+
+        def assume(self, role_arn: str, external_id: str, name: str) -> Session:
+            self.assumed.append(role_arn)
+            if ":444455556666:" in role_arn:
+                return Session(
+                    [("get_enrollment_status", fixture("get_enrollment_status_inactive"))]
+                )
+            return Session(
+                [
+                    ("get_enrollment_status", fixture("get_enrollment_status_active")),
+                    (
+                        "get_ec2_instance_recommendations",
+                        fixture("get_ec2_instance_recommendations"),
+                    ),
+                ]
+            )
+
+    factory = Two()
+    connectors.set_session_factory(factory)
+    try:
+        got = await deploy_jobs._compute_optimizer(
+            uuid.uuid4(),
+            "cloudoptics-access",
+            "external",
+            {"111122223333": True, "444455556666": True, "777788889999": False},
+            [
+                deploy_jobs.CoTarget("w-1", ec2, "111122223333", "us-east-1", None, CoFacts()),
+                deploy_jobs.CoTarget("w-2", other, "444455556666", "us-east-1", None, CoFacts()),
+            ],
+        )
+    finally:
+        connectors.set_session_factory(None)
+    assert got["enrolment"] == {
+        "111122223333": "Active",
+        "444455556666": "Inactive",
+        "777788889999": "unknown",  # no resource role: never assumed
+    }
+    assert len(factory.assumed) == 2
+    # It downsized an instance without a memory metric; we keep it.
+    assert (got["compared"], got["agree"], got["by_reason"]) == (1, 0, {"memory_blind": 1})
+    assert got["skipped_not_opted_in"] == 1

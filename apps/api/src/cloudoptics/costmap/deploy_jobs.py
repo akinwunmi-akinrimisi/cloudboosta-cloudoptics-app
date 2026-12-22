@@ -38,17 +38,21 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from itertools import pairwise
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import procrastinate
 import structlog
+from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.connectors import aws
-from cloudoptics.costmap import build, costs, price_source, profile_jobs
+from cloudoptics.connectors.crypto import get_encryptor
+from cloudoptics.connectors.service import get_session_factory
+from cloudoptics.costmap import build, costs, cw_reader, price_source, profile_jobs
 from cloudoptics.costmap.cw_reader import month_of
 from cloudoptics.costmap.deploy.commitments import held_from_rows
 from cloudoptics.costmap.deploy.gate import (
@@ -58,6 +62,13 @@ from cloudoptics.costmap.deploy.gate import (
     bare_usage_type,
     gate,
     judge_workload,
+)
+from cloudoptics.costmap.deploy.judges import (
+    CoFacts,
+    CoRecommendation,
+    backtest,
+    compare_co,
+    judge_a,
 )
 from cloudoptics.costmap.deploy.simulate import (
     SIMULATOR_VERSION,
@@ -97,12 +108,22 @@ from cloudoptics.costmap.options.rates import (
     concrete,
 )
 from cloudoptics.costmap.options.schema import PLACEHOLDERS, Option, PriceRef
-from cloudoptics.costmap.profile.calibrate import Calibration
-from cloudoptics.costmap.profile.features import Features, StaticFacts, demand, zone
+from cloudoptics.costmap.profile.calibrate import Calibration, calibration_for
+from cloudoptics.costmap.profile.features import (
+    Features,
+    Frame,
+    StaticFacts,
+    demand,
+    demand_parts,
+    hourly,
+    parsed,
+    zone,
+)
 from cloudoptics.costmap.profile.lambda_memory import lambda_memory_gb
 from cloudoptics.costmap.profile.series import Series
 from cloudoptics.costmap.scaling import AAS_SOURCES, ASG_SOURCES, MIN_TEMPLATE
 from cloudoptics.fx import service as fx
+from cloudoptics.inventory.scanner import USABLE
 from cloudoptics.notifications.email import Email, get_mailer
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.settings import get_settings
@@ -1759,3 +1780,486 @@ async def deploy_facts(
         memory_checked=memory_checked,
         replaceable_answered=answer is not None and answer.replaceable is not None,
     )
+
+
+# --- The monthly judges (a), (b) and (c) and C1 effort (ADR-024 §8; plan Task 38) ----------
+#
+# ``costmap.judge(connection)`` runs only with ``costmap_deploy_judges`` on and deployment
+# advice on for the workspace. It writes one ``map_judge_run`` row per kind, under the
+# workspace's own tenant (the staff page reads them through 0066's ``analytics_read``):
+#
+# - ``present`` (judge (a)): the counts over the connection's confirmed applications, each read
+#   from its newest ready report's gate; and the C1 effort reports (``effort``: each move marked
+#   done with the team's actual engineer-days, beside the catalogue's estimate). The staff page
+#   can't read ``map_move_done`` across workspaces (no ``analytics_read`` there, and this task
+#   adds no migration), so the job copies them here.
+# - ``backtest`` (judge (b)): one entry per workload; ``gates`` is false (reported only).
+# - ``compute_optimizer`` (judge (c)): ``enrolment``, one entry per account of the connection, a
+#   GetEnrollmentStatus ``status`` or ``unknown`` (the shape pinned by the PR 9b review, read by
+#   ``co_enrolled``), and the comparison counts.
+#
+# Lock order (S49): the connection's group lock first, then the rows, as builds, regroups and the
+# report job take it. AWS calls happen outside any transaction. Rows older than 400 days of the
+# connection go at each run (the retention ADR-024 §9 gives ``map_judge_run``).
+
+JUDGE_TASK = "costmap:costmap.judge"
+JUDGE_KEEP = timedelta(days=400)
+SESSION_JUDGE = "map-judge"
+#: Each account and Region's Compute Optimizer reads are boxed (S50).
+CO_TIMEOUT_S = 120
+#: The P10-P90 band of the back-test: b̂ ± z·se (z of the 10th and 90th percentiles).
+Z_90 = 1.2816
+
+JUDGE_CONNECTIONS = text(
+    "SELECT tenant_id, id FROM cloud_connection WHERE provider = 'aws' "
+    "AND status = ANY(:ok) AND map_access = 'on'"
+)
+JUDGE_CONNECTION = text(
+    "SELECT stack_name, external_id_enc FROM cloud_connection WHERE id = :c AND provider = 'aws'"
+)
+# Each confirmed application with its newest ready report (none: NULL).
+APP_GATES = text(
+    "SELECT g.id, r.id AS report_id, r.snapshot_id, r.gate FROM map_group g LEFT JOIN LATERAL "
+    "(SELECT id, snapshot_id, gate FROM map_report WHERE group_id = g.id AND status = 'ready' "
+    "ORDER BY created_at DESC, id DESC LIMIT 1) r ON true "
+    "WHERE g.connection_id = :c AND g.status = 'confirmed' ORDER BY g.id"
+)
+DONE_EFFORT = text(
+    "SELECT d.move_id, d.actual_engineer_days FROM map_move_done d JOIN map_group g "
+    "ON g.id = d.group_id WHERE g.connection_id = :c AND d.actual_engineer_days IS NOT NULL "
+    "ORDER BY d.move_id, d.done_at, d.workload_id"
+)
+# The resources Compute Optimizer can speak about: a workload's primary node, and every
+# instance of an instance set.
+CO_TARGETS = text(
+    "SELECT w.workload_id, n.arn, n.account_id, n.region FROM map_workload w JOIN map_node n "
+    "ON n.snapshot_id = w.snapshot_id AND (n.node_id = w.primary_node "
+    "OR (w.kind = 'ec2_set' AND n.node_id = ANY(w.node_ids))) "
+    "WHERE w.snapshot_id = :s AND w.group_id = :g AND NOT w.over_limit "
+    "AND w.kind IN ('asg', 'ec2_set', 'ecs_service', 'lambda_fn') AND n.arn IS NOT NULL "
+    "ORDER BY w.workload_id, n.node_id"
+)
+# What the report recommends for each workload (moves and other options).
+REPORT_RECOMMENDED = text(
+    "SELECT workload_id, move_id, '' AS option_id, saving_p10, saving_p50, saving_p90 "
+    "FROM map_move_eval WHERE report_id = :r AND status = 'recommended' "
+    "AND saving_p50 IS NOT NULL UNION ALL "
+    "SELECT workload_id, NULL, option_id, saving_p10, saving_p50, saving_p90 "
+    "FROM map_option_eval WHERE report_id = :r AND status = 'recommended' "
+    "AND saving_p50 IS NOT NULL ORDER BY 1, 5 DESC, 2, 3"
+)
+INSERT_JUDGE = text(
+    "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at, options_version, "
+    "results) VALUES (:id, :t, :c, :kind, :at, :v, CAST(:results AS jsonb))"
+)
+TRIM_JUDGE = text("DELETE FROM map_judge_run WHERE connection_id = :c AND run_at < :before")
+
+_ENROLMENT_RANK = {"Active": 0, "Pending": 1, "Inactive": 2, "Failed": 3, "unknown": 4}
+
+
+@dataclass(frozen=True)
+class Recommended:
+    """A report row recommending a change (``judges.OptionEvalLike``; a move has ``move_id``)."""
+
+    move_id: str | None
+    option_id: str
+    saving: Range | None
+    status: str = "recommended"
+
+
+@dataclass(frozen=True)
+class CoTarget:
+    workload_id: str
+    arn: str
+    account_id: str
+    region: str
+    ours: Recommended | None
+    facts: CoFacts
+
+
+def gate_of(raw: Any) -> GateResult:
+    """A stored gate (``gate_json``); anything else is not judged (no report, or malformed)."""
+    none = GateResult("not_judged", None, Decimal(0), "no_report")
+    if not isinstance(raw, Mapping) or raw.get("status") not in ("pass", "fail", "not_judged"):
+        return none
+    try:
+        eps = None if raw.get("eps") is None else Decimal(str(raw["eps"]))
+        coverage = Decimal(str(raw.get("coverage") or 0))
+    except (ArithmeticError, ValueError):
+        return none
+    return GateResult(raw["status"], eps, coverage, raw.get("reason_key"))
+
+
+def effort_reports(rows: Iterable[Any], moves: MoveCatalogue) -> list[dict[str, Any]]:
+    out = []
+    for r in rows:
+        move = moves.moves.get(r.move_id)
+        estimate = None
+        if move is not None and move.effort_days is not None:
+            estimate = [str(x) for x in move.effort_days]
+        out.append(
+            {
+                "move_id": r.move_id,
+                "actual_days": str(Decimal(r.actual_engineer_days).quantize(Decimal("0.01"))),
+                "estimate": estimate,
+            }
+        )
+    return out
+
+
+def year_months(now: datetime) -> tuple[datetime, tuple[int, ...]]:
+    """The 12 whole UTC months before ``now``'s month: their start and hours each."""
+    first = datetime(now.year, now.month, 1, tzinfo=UTC)
+    starts = []
+    y, m = first.year, first.month
+    for _ in range(12 + 1):
+        starts.append(datetime(y, m, 1, tzinfo=UTC))
+        y, m = (y, m - 1) if m > 1 else (y - 1, 12)
+    starts.reverse()
+    hours = tuple(int((b - a).total_seconds() // HOUR_S) for a, b in pairwise(starts))
+    return starts[0], hours
+
+
+def year_demand(
+    stored: Mapping[Any, Series], start: datetime, hours: int
+) -> list[float | None] | None:
+    """The hourly demand over ``hours`` from ``start``, or None when the stored series don't
+    reach back to ``start`` and on to the end (missing history is never zero traffic)."""
+    parts = demand_parts(parsed(stored, HOUR_S))
+    if not parts:
+        return None
+    end = start + timedelta(hours=hours)
+    if min(p.series.start for p in parts) > start or max(p.series.end for p in parts) < end:
+        return None
+    first = min(p.series.start for p in parts)
+    return list(hourly(parts, Frame(start, end, first, ZoneInfo("UTC"))))
+
+
+def _band(calib: Calibration | None) -> tuple[Calibration | None, ...]:
+    if calib is None:
+        return (None,)
+    se = calib.se_b_hac if calib.se_b_hac is not None else calib.se_b
+    return (
+        replace(calib, b=max(calib.b - Z_90 * se, 0.0)),
+        calib,
+        replace(calib, b=calib.b + Z_90 * se),
+    )
+
+
+async def _backtest_workload(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    read: _Read,
+    ctx: DeployContext,
+    start: datetime,
+    months: Sequence[int],
+    now: datetime,
+) -> dict[str, Any]:
+    w, present = ctx.workload, ctx.present
+    head: dict[str, Any] = {"workload_id": w.workload_id}
+    if not isinstance(present, OptionConfig) or present.option_id not in ctx.catalogue.options:
+        return {**head, "status": "not_modelled"}
+    option = ctx.catalogue.options[present.option_id]
+    keys = [
+        q.metric_key
+        for q in profile_jobs.plan_queries([w], read.nodes, now=now, tiers=frozenset({"H"}))
+    ]
+    stored = await profile_jobs._stored(db, read.connection_id, keys)
+    series_h = year_demand(stored, start, sum(months))
+    if series_h is None:
+        return {**head, "status": "not_enough_history"}
+    bounds = [start]
+    for h in months:
+        bounds.append(bounds[-1] + timedelta(hours=h))
+    # The model is the present as the report would have seen it at the end of month 9: its
+    # calibration fitted from the stored series up to that hour only.
+    calib = (
+        calibration_for(w, stored, ctx.static, now=bounds[9])
+        if needs_calibration(present)
+        else None
+    )
+    lines: dict[int, list[PricedLine]] = {}
+    for m in range(7, 13):
+        lines[m] = await priced_lines(
+            db,
+            tenant_id=tenant_id,
+            connection_id=read.connection_id,
+            snapshot_id=read.snapshot_id,
+            nodes=w.node_ids,
+            start=bounds[m - 1].date(),
+            through=(bounds[m] - timedelta(days=1)).date(),
+        )
+
+    def judged(m: int, demand_h: Sequence[float | None], c: Calibration | None) -> WorkloadGate:
+        at = bounds[m - 1]
+        return judge_workload(
+            w.workload_id,
+            present,
+            lines[m],
+            option,
+            c,
+            demand_h,
+            w.region,
+            ctx.rates,
+            start_how=at.weekday() * DAY_H + at.hour,
+        )
+
+    def model(m: int, demand_h: list[float | None]) -> Range | None:
+        values = []
+        for c in _band(calib):
+            g = judged(m, demand_h, c)
+            if g.status != "modeled" or g.simulated_list_usd is None:
+                return None
+            values.append(quantise(g.simulated_list_usd))
+        lo, mid, hi = sorted(values) if len(values) == 3 else (values[0],) * 3
+        return Range(lo, mid, hi)
+
+    billed: list[Decimal | None] = []
+    for m in range(10, 13):
+        lo, hi = sum(months[: m - 1]), sum(months[:m])
+        g = judged(m, series_h[lo:hi], calib)
+        billed.append(
+            quantise(g.billed_list_usd)
+            if g.status == "modeled" and g.billed_list_usd is not None
+            else None
+        )
+    # The report's chosen option is priced once the plan holds one (Task 25); until then the
+    # option side is not reported.
+    got = backtest(series_h, month_hours=months, fit=lambda _: (model, None), billed=billed)
+    return {
+        **head,
+        "status": got.status,
+        "present_error": _text(got.present_error),
+        "option_drift": _text(got.option_drift),
+        "still_holds": got.still_holds,
+        "band_coverage": _text(got.band_coverage),
+        "months_billed": got.months_billed,
+        "months_in_band": got.months_in_band,
+    }
+
+
+async def _backtest_group(
+    db: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UUID, now: datetime
+) -> list[dict[str, Any]]:
+    try:
+        read, got = await _assemble(db, tenant_id, group_id, now=now)
+    except ReportNotReadyError:
+        return [{"status": "not_ready"}]
+    start, months = year_months(now)
+    out = []
+    async with db.begin():
+        await scope(db, tenant_id=tenant_id)
+        await build.lock_connection(db, read.connection_id)
+        for ctx in got.contexts:
+            out.append(await _backtest_workload(db, tenant_id, read, ctx, start, months, now))
+    return out
+
+
+async def _co_targets(
+    db: AsyncSession, connection_id: uuid.UUID, apps: Sequence[Any]
+) -> list[CoTarget]:
+    out: list[CoTarget] = []
+    for app in apps:
+        if app.report_id is None:
+            continue
+        ours: dict[str, Recommended] = {}
+        for r in await db.execute(REPORT_RECOMMENDED, {"r": app.report_id}):
+            if r.workload_id in ours:
+                continue  # the largest likely saving first
+            try:
+                saving = Range(Decimal(r.saving_p10), Decimal(r.saving_p50), Decimal(r.saving_p90))
+            except (TypeError, ValueError, ArithmeticError):
+                saving = None
+            ours[r.workload_id] = Recommended(r.move_id, r.option_id or "", saving)
+        rows = list(await db.execute(CO_TARGETS, {"s": app.snapshot_id, "g": app.id}))
+        if not rows:
+            continue
+        memory = {
+            r.workload_id: not r.gap
+            for r in await db.execute(
+                NO_MEMORY, {"c": connection_id, "w": sorted({r.workload_id for r in rows})}
+            )
+        }
+        for r in rows:
+            out.append(
+                CoTarget(
+                    workload_id=r.workload_id,
+                    arn=r.arn,
+                    account_id=str(r.account_id).strip(),
+                    region=r.region or HOME_REGION,
+                    ours=ours.get(r.workload_id),
+                    facts=CoFacts(memory_read=memory.get(r.workload_id)),
+                )
+            )
+    return out
+
+
+async def _compute_optimizer(
+    tenant_id: uuid.UUID,
+    stack: str | None,
+    external_id: str | None,
+    accounts: Mapping[str, bool],
+    targets: Sequence[CoTarget],
+) -> dict[str, Any]:
+    factory = get_session_factory()
+    by_account: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for t in targets:
+        by_account[t.account_id][t.region].append(t.arn)
+    enrolment: dict[str, str] = {}
+    recs: dict[str, CoRecommendation] = {}
+    unread: set[str] = set()
+    for account in sorted(accounts):
+        if not accounts[account] or external_id is None:
+            enrolment[account] = "unknown"  # no resource role in this account
+            continue
+        try:
+            session = factory.assume(
+                aws.resource_role_arn(account, stack),
+                external_id,
+                aws.session_name(tenant_id, SESSION_JUDGE),
+            )
+        except (ClientError, BotoCoreError) as exc:
+            log.warning("costmap.judge.assume_failed", code=cw_reader._code(exc))
+            enrolment[account] = "unknown"
+            continue
+        regions = by_account.get(account) or {HOME_REGION: []}
+        status = "Active"
+        for region, arns in sorted(regions.items()):
+            try:
+                async with asyncio.timeout(CO_TIMEOUT_S):
+                    got = await cw_reader.co_recommendations(session, region, arns)
+            except TimeoutError:
+                got = cw_reader.CoResult("unknown", unread=tuple(arns))
+            if _ENROLMENT_RANK[got.enrolment] > _ENROLMENT_RANK[status]:
+                status = got.enrolment
+            recs.update({r.arn: r for r in got.recommendations})
+            unread |= set(got.unread)
+        enrolment[account] = status
+    compared = agree = 0
+    by_reason: dict[str, int] = defaultdict(int)
+    for t in targets:
+        if t.arn in unread or enrolment.get(t.account_id) != "Active":
+            continue  # not opted in (counted by account) or not read: never compared
+        compared += 1
+        reason = compare_co(t.ours, recs.get(t.arn), t.facts)
+        if reason is None:
+            agree += 1
+        else:
+            by_reason[reason] += 1
+    return {
+        "schema": "co-1",
+        "enrolment": enrolment,
+        "compared": compared,
+        "agree": agree,
+        "by_reason": dict(sorted(by_reason.items())),
+        "skipped_not_opted_in": sum(
+            1 for s in enrolment.values() if s in ("Inactive", "Pending", "Failed")
+        ),
+        "unread": len(unread),
+    }
+
+
+async def judge_run(
+    tenant_id: uuid.UUID, connection_id: uuid.UUID, *, now: datetime | None = None
+) -> str:
+    """One connection's judges: ``skipped`` (off, or not an AWS connection) or ``judged``."""
+    settings = get_settings()
+    if not settings.costmap_deploy_judges or not settings.deploy_enabled(tenant_id):
+        return "skipped"
+    at = now or datetime.now(UTC)
+    moves = load_moves()
+    cat = load_catalogue()
+    async with get_sessionmaker()() as db:
+        async with db.begin():
+            await scope(db, tenant_id=tenant_id)
+            await build.lock_connection(db, connection_id)
+            conn = (await db.execute(JUDGE_CONNECTION, {"c": connection_id})).first()
+            if conn is None:
+                return "skipped"
+            apps = list(await db.execute(APP_GATES, {"c": connection_id}))
+            effort = effort_reports(await db.execute(DONE_EFFORT, {"c": connection_id}), moves)
+            targets = await _co_targets(db, connection_id, apps)
+            accounts = {
+                str(r.provider_account_id).strip(): bool(r.resource_access)
+                for r in await db.execute(profile_jobs.ACCESS, {"c": connection_id})
+            }
+        external_id = (
+            get_encryptor().decrypt(bytes(conn.external_id_enc), tenant_id)
+            if conn.external_id_enc is not None
+            else None
+        )
+        a = judge_a([gate_of(app.gate) for app in apps])
+        backtests: list[dict[str, Any]] = []
+        for app in apps:
+            if app.report_id is None:
+                backtests.append({"status": "not_ready"})
+                continue
+            try:
+                async with asyncio.timeout(REPORT_TIMEOUT_S):
+                    backtests.extend(await _backtest_group(db, tenant_id, app.id, at))
+            except TimeoutError:
+                if db.in_transaction():
+                    await db.rollback()
+                backtests.append({"status": "timeout"})
+        co = await _compute_optimizer(tenant_id, conn.stack_name, external_id, accounts, targets)
+        rows = {
+            "present": {
+                "schema": "judge-a-1",
+                "confirmed": a.confirmed,
+                "judged": a.judged,
+                "within": a.within,
+                "status": a.status,
+                "effort": effort,
+            },
+            "backtest": {"schema": "backtest-1", "gates": False, "workloads": backtests},
+            "compute_optimizer": co,
+        }
+        async with db.begin():
+            await scope(db, tenant_id=tenant_id)
+            for kind, results in rows.items():
+                await db.execute(
+                    INSERT_JUDGE,
+                    {
+                        "id": uuid.uuid4(),
+                        "t": tenant_id,
+                        "c": connection_id,
+                        "kind": kind,
+                        "at": at,
+                        "v": cat.options_version,
+                        "results": json.dumps(results, sort_keys=True),
+                    },
+                )
+            await db.execute(TRIM_JUDGE, {"c": connection_id, "before": at - JUDGE_KEEP})
+    log.info("costmap.judge", connection_id=str(connection_id), status=a.status)
+    return "judged"
+
+
+@blueprint.task(name="costmap.judge", queue=QUEUE, retry=0)
+async def judge(tenant_id: str, connection_id: str) -> str:
+    return await judge_run(uuid.UUID(tenant_id), uuid.UUID(connection_id))
+
+
+@blueprint.periodic(cron="0 6 1 * *")
+@blueprint.task(name="costmap.judge_month", queue=QUEUE, queueing_lock="costmap.judge_month")
+async def judge_month(timestamp: int) -> int:
+    """Monthly, the 1st at 06:00 UTC: queue the judges of every connection where they run."""
+    settings = get_settings()
+    if not settings.costmap_deploy_judges:
+        return 0
+    async with get_sessionmaker()() as db, db.begin():
+        await scheduler_scope(db)
+        rows = (await db.execute(JUDGE_CONNECTIONS, {"ok": list(USABLE)})).all()
+    due = [(t, c) for t, c in rows if settings.deploy_enabled(t)]
+    if not due:
+        return 0
+    from cloudoptics.platform import jobs
+
+    for tenant_id, connection_id in due:
+        await jobs.defer_once(
+            jobs.get_job_app(),
+            JUDGE_TASK,
+            f"costmap-judge:{connection_id}",
+            tenant_id=str(tenant_id),
+            connection_id=str(connection_id),
+        )
+    return len(due)

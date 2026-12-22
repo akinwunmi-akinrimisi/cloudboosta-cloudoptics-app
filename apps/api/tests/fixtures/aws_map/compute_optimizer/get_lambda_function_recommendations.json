@@ -1,0 +1,22 @@
+{
+  "lambdaFunctionRecommendations": [
+    {
+      "functionArn": "arn:aws:lambda:us-east-1:111122223333:function:resize",
+      "functionVersion": "$LATEST",
+      "accountId": "111122223333",
+      "currentMemorySize": 3008,
+      "numberOfInvocations": 120000,
+      "utilizationMetrics": [
+        {"name": "Duration", "statistic": "Average", "value": 410.0},
+        {"name": "Memory", "statistic": "Maximum", "value": 900.0}
+      ],
+      "lookbackPeriodInDays": 14.0,
+      "finding": "Unavailable",
+      "findingReasonCodes": ["Inconclusive"],
+      "memorySizeRecommendationOptions": [],
+      "currentPerformanceRisk": "VeryLow",
+      "effectiveRecommendationPreferences": {"savingsEstimationMode": {"source": "PublicPricing"}},
+      "tags": []
+    }
+  ]
+}

@@ -261,3 +261,65 @@ DAY_RATE_REASON: Mapping[str, str] = MappingProxyType(
         ),
     }
 )
+
+
+# --- Task 38: "Mark as done" with the team's actual engineer-days (C1) -----------------------
+
+ACTUAL_DAYS_ONLY_DONE = "Actual engineer-days can only be given when marking a move done."
+
+#: Why a workload has no back-test (judge (b), staff acceptance page), with what clears it.
+#: Every reason names a fix that actually clears it (or says that time does).
+BACKTEST_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
+    {
+        "not_enough_history": (
+            "Less than 12 whole months of hourly traffic is stored for this.",
+            "Nothing to change: it is back-tested once 12 whole months have been read. Keep "
+            "traffic reading on for the account.",
+        ),
+        "not_billed": (
+            "The bills of the last three months have no list prices to compare with.",
+            "Reload those months' bills (Settings, Connections, Reload bills). Months billed "
+            "from now on carry list prices and compare on their own.",
+        ),
+        "couldnt_price": (
+            "Our price for one of the months didn't match the bill or couldn't be worked out.",
+            "It clears when the month's price check passes; the report page names the reason.",
+        ),
+        "not_modelled": (
+            "This kind of workload isn't modelled yet.",
+            "Nothing on your side clears it yet; it is back-tested once it is modelled.",
+        ),
+        "not_ready": (
+            "This application has no report yet.",
+            "It is back-tested after its first report, which follows the daily usage check.",
+        ),
+        "timeout": (
+            "The back-test took too long this month.",
+            "It runs again on the 1st of next month.",
+        ),
+    }
+)
+
+#: Why Compute Optimizer could not be compared for an account (judge (c)), with the fix.
+CO_ACCOUNT_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
+    {
+        "Inactive": (
+            "This account hasn't opted in to AWS Compute Optimizer.",
+            "Opt the account in, in the Compute Optimizer console (free; its enhanced metrics "
+            "are paid). The next monthly check compares it.",
+        ),
+        "Pending": (
+            "AWS Compute Optimizer is still enrolling this account.",
+            "Nothing to change: the next monthly check compares it once enrolment finishes.",
+        ),
+        "Failed": (
+            "AWS Compute Optimizer couldn't enrol this account.",
+            "Opt the account in again in the Compute Optimizer console.",
+        ),
+        "unknown": (
+            "We couldn't ask Compute Optimizer about this account.",
+            "Give Cloudoptics resource access in this account: the single Cloudoptics stack adds "
+            "it (Settings, Connections). The next monthly check asks again.",
+        ),
+    }
+)
