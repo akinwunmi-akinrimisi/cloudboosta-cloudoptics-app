@@ -443,17 +443,24 @@ def test_veto_result_must_be_bool_or_unknown() -> None:
 def test_option_veto_rule_matches_the_shared_list() -> None:
     cat = load_catalogue()
     timeout = cat.vetoes["V-APIGW-TIMEOUT"]
-    assert timeout.rule_for("apigw_rest") == "profile.latency_max_s > 29"
+    # X20 (#174 review I1): only an edge-optimized REST API's 29 s is a hard limit.
+    assert timeout.rule_for("apigw_rest") == (
+        "node.apigw_endpoint_type == 'edge' and profile.latency_max_s > 29"
+    )
     assert timeout.rule_for("apigw_http") == "profile.latency_max_s > 30"
     # Every option row is a checked copy of its rule in vetoes.yaml.
     for option in cat.options.values():
         for limit in option.limits:
             assert limit.when == cat.vetoes[limit.veto].rule_for(option.id), (option.id, limit.veto)
     # A REST API whose slowest request takes 29.5 s is vetoed; an HTTP API is not.
-    slow = {"profile.latency_max_s": 29.5}
+    slow = {"profile.latency_max_s": 29.5, "node.apigw_endpoint_type": "edge"}
     assert evaluate_veto(timeout, slow, option_id="apigw_rest") == "blocked"
     assert evaluate_veto(timeout, slow, option_id="apigw_http") == "clear"
-    rest = {s.key: s for s in timeout.sources}["rest_timeout_range"]
+    raisable = cat.vetoes["V-APIGW-REST-TIMEOUT"]
+    regional = {**slow, "node.apigw_endpoint_type": "regional"}
+    assert evaluate_veto(timeout, regional, option_id="apigw_rest") == "clear"
+    assert evaluate_veto(raisable, regional, option_id="apigw_rest") == "caveat"
+    rest = {s.key: s for s in raisable.sources}["rest_timeout_range"]
     assert "29 seconds" in rest.quote and rest.retrieved >= date(2026, 12, 21)
     # The loader rejects an option row that disagrees with vetoes.yaml.
     with pytest.raises(CatalogueError, match=r"differs from vetoes\.yaml"):

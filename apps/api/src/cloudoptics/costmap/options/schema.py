@@ -225,12 +225,20 @@ class Veto(_Model):
     reason: str
     before_you_move: str | None = None
     sources: list[Source]
+    #: X20 (#174 review I1, 22 Dec 2026): the veto rests on an AWS quota the customer can ask
+    #: AWS to raise. True is then a caveat (the option stays in, confidence capped at medium,
+    #: the "before you move" line says to ask for the increase), never a block.
+    adjustable: bool = False
 
     @model_validator(mode="after")
     def _per_option(self) -> Veto:
         extra = sorted(set(self.when_by_option) - set(self.applies_to))
         if extra:
             raise ValueError(f"{self.id}: when_by_option names {extra}, not in applies_to")
+        if self.adjustable and (self.on_unknown != "caveat" or not self.before_you_move):
+            raise ValueError(
+                f"{self.id}: an adjustable quota is a caveat with a before-you-move line"
+            )
         return self
 
     def rule_for(self, option_id: str | None) -> str:

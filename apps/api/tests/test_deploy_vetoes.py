@@ -70,6 +70,7 @@ CLEAR: dict[str, object] = {
     "node.single_instance": False,
     "node.in_asg": True,
     "node.has_load_balancer": True,
+    "node.apigw_endpoint_type": "regional",
     "node.http_front_door": True,
     "node.ami_owner": "amazon",
     "node.rds_proxy_attached": False,
@@ -121,6 +122,12 @@ CASES: dict[str, tuple[str, str, dict[str, object], dict[str, object]]] = {
         "apigw_http",
         "x86_64",
         {"profile.latency_max_s": 30.5},
+        {"profile.latency_max_s": None},
+    ),
+    "V-APIGW-REST-TIMEOUT": (
+        "apigw_rest",
+        "x86_64",
+        {"profile.latency_max_s": 29.5},
         {"profile.latency_max_s": None},
     ),
     "V-PAYLOAD": (
@@ -266,12 +273,14 @@ def test_veto_false_is_clear(veto_id: str) -> None:
 
 @pytest.mark.parametrize("veto_id", sorted(CASES))
 def test_veto_true_blocks(veto_id: str) -> None:
+    # X20: a veto resting on a quota AWS can raise is a caveat when true, never a block.
     option, variant, true, _ = CASES[veto_id]
     hits = vetoes_at(option, variant, with_(CLEAR, true), CAT)
     got = hit(veto_id, hits)
-    assert got is not None and got.outcome == "blocked"
+    adjustable = CAT.vetoes[veto_id].adjustable
+    assert got is not None and got.outcome == ("caveat" if adjustable else "blocked")
     assert got.reason == CAT.vetoes[veto_id].reason
-    assert blocks(hits)
+    assert blocks(hits) is not adjustable
 
 
 @pytest.mark.parametrize("veto_id", sorted(CASES))
@@ -314,16 +323,96 @@ def test_lmi_async_5400() -> None:
 
 
 def test_apigw_rest_29_http_30() -> None:
-    f = facts(profile__latency_max_s=29.5)
+    f = facts(profile__latency_max_s=29.5, node__apigw_endpoint_type="edge")
     assert hit("V-APIGW-TIMEOUT", vetoes_at("apigw_rest", "x86_64", f, CAT)) is not None
     assert hit("V-APIGW-TIMEOUT", vetoes_at("apigw_http", "x86_64", f, CAT)) is None
+    over = vetoes_at("apigw_http", "x86_64", facts(profile__latency_max_s=30.5), CAT)
+    assert (h := hit("V-APIGW-TIMEOUT", over)) is not None and h.outcome == "blocked"
 
 
-def test_concurrency_reason_says_quota_increase() -> None:
+# --- #174 review I1 (X20): an adjustable AWS quota is never a hard veto -----------------------
+
+#: How a source quote shows that the quota it states can be raised (the quota tables' "Can be
+#: increased" column and the REST timeout footnote, read 22 Dec 2026).
+ADJUSTABLE_MARKERS = ("Tens of thousands", "You can raise", "| Yes")
+
+
+def test_every_veto_citing_an_adjustable_quota_is_a_caveat() -> None:
+    cited: set[str] = set()
+    for v in CAT.vetoes.values():
+        if any(m in s.quote for s in v.sources for m in ADJUSTABLE_MARKERS):
+            cited.add(v.id)
+            assert v.adjustable and v.on_unknown == "caveat" and v.before_you_move, v.id
+        else:
+            assert not v.adjustable, v.id
+    assert cited == {"V-LAMBDA-CONCURRENCY", "V-APIGW-REST-TIMEOUT"}
+
+
+def test_concurrency_over_the_quota_is_a_caveat_not_a_block() -> None:
     hits = vetoes_at("lambda_event", "x86_64", facts(profile__rate_max_m=60 * 10_001.0), CAT)
     got = hit("V-LAMBDA-CONCURRENCY", hits)
-    assert got is not None and got.outcome == "blocked"
-    assert "needs a Lambda quota increase first" in got.reason
+    assert got is not None and got.outcome == "caveat" and not blocks(hits)
+    assert confidence_cap(hits) == "medium"
+    line = got.before_you_move
+    assert line is not None and line in caveats(hits)
+    assert "raise" in line and "Lambda concurrency quota" in line and "new AWS accounts" in line
+    # The option stays in at every traffic level.
+    assert stretches("lambda_event", "x86_64", lambda_ctx(), CAT) == ()
+
+
+@pytest.mark.parametrize("endpoint", ["regional", "private"])
+def test_rest_regional_or_private_over_29_s_is_a_caveat(endpoint: str) -> None:
+    f = facts(profile__latency_max_s=45.0, node__apigw_endpoint_type=endpoint)
+    hits = vetoes_at("apigw_rest", "x86_64", f, CAT)
+    assert hit("V-APIGW-TIMEOUT", hits) is None and not blocks(hits)
+    got = hit("V-APIGW-REST-TIMEOUT", hits)
+    assert got is not None and got.outcome == "caveat"
+    assert got.before_you_move is not None and "request rate" in got.before_you_move
+
+
+def test_rest_edge_over_29_s_stays_a_hard_veto() -> None:
+    f = facts(profile__latency_max_s=29.5, node__apigw_endpoint_type="edge")
+    hits = vetoes_at("apigw_rest", "x86_64", f, CAT)
+    assert (h := hit("V-APIGW-TIMEOUT", hits)) is not None and h.outcome == "blocked"
+    assert hit("V-APIGW-REST-TIMEOUT", hits) is None
+
+
+def test_rest_unread_endpoint_type_fails_closed_with_a_fix() -> None:
+    f = facts(profile__latency_max_s=29.5, node__apigw_endpoint_type=None)
+    got = hit("V-APIGW-TIMEOUT", vetoes_at("apigw_rest", "x86_64", f, CAT))
+    assert got is not None and got.outcome == "unknown_block"
+    assert copy.VETO_FIX["snapshot"] in got.reason
+
+
+@pytest.mark.parametrize(
+    "types,want",
+    [
+        ([["REGIONAL"]], "regional"),
+        ([["PRIVATE"]], "private"),
+        ([["EDGE"]], "edge"),
+        ([["REGIONAL"], ["EDGE"]], "edge"),  # the strictest of the app's REST APIs
+        ([[]], None),
+        ([], None),
+    ],
+)
+def test_rest_endpoint_type_from_the_scanned_front_doors(
+    types: list[list[str]], want: str | None
+) -> None:
+    nodes = {
+        f"aws:111122223333:us-east-1:apigw_rest:api{n}": MapNodeRecord(
+            node_id=f"aws:111122223333:us-east-1:apigw_rest:api{n}",
+            kind="apigw_rest",
+            native_id=f"api{n}",
+            account_id="111122223333",
+            attrs={"endpointConfiguration": {"types": t}},
+        )
+        for n, t in enumerate(types)
+    }
+    w = workload(
+        kind="lambda_fn", primary="aws:111122223333:us-east-1:lambda_fn:f", front=tuple(nodes)
+    )
+    got = deploy_jobs.workload_facts(w, {}, nodes)
+    assert got.get("node.apigw_endpoint_type") == want
 
 
 def lambda_ctx(**feature_over: Any) -> DeployContext:
@@ -362,13 +451,26 @@ def lambda_ctx(**feature_over: Any) -> DeployContext:
     )
 
 
+#: The catalogue with V-LAMBDA-CONCURRENCY as a hard veto: X20 made the only demand veto a
+#: caveat, so the stretch machinery is tested on this stand-in.
+HARD = replace(
+    CAT,
+    vetoes={
+        **CAT.vetoes,
+        "V-LAMBDA-CONCURRENCY": CAT.vetoes["V-LAMBDA-CONCURRENCY"].model_copy(
+            update={"adjustable": False, "on_unknown": "block"}
+        ),
+    },
+)
+
+
 def test_concurrency_veto_appears_at_higher_k_only() -> None:
     ctx = lambda_ctx()
-    got = stretches("lambda_event", "x86_64", ctx, CAT)
+    got = stretches("lambda_event", "x86_64", ctx, HARD)
     # 350 x k > 1000 from k > 2.857: the first grid point above is K_GRID[28] (about 3.3).
     assert K_GRID[27] * 350 < 1000 < K_GRID[28] * 350
     assert got == (Stretch(K_GRID[28], K_GRID[-1], "V-LAMBDA-CONCURRENCY"),)
-    at = vetoed_at("lambda_event", "x86_64", ctx, CAT)
+    at = vetoed_at("lambda_event", "x86_64", ctx, HARD)
     assert at(1.0) == () and at(2.0) == ()  # k is applied once, never squared
     assert at(5.0) == ("V-LAMBDA-CONCURRENCY",)
 
@@ -376,14 +478,14 @@ def test_concurrency_veto_appears_at_higher_k_only() -> None:
 def test_rate_limit_scales_with_k() -> None:
     # 1,200 requests a second at the peak minute: over 10 x 1,000 from k > 8.33.
     ctx = lambda_ctx(concurrency_p99=1.0, rate_max_m=1200.0 * 60)
-    (s,) = stretches("lambda_event", "x86_64", ctx, CAT)
+    (s,) = stretches("lambda_event", "x86_64", ctx, HARD)
     assert s.veto_id == "V-LAMBDA-CONCURRENCY" and 8.33 < s.k_lo < 10 and s.k_hi == K_GRID[-1]
 
 
 def test_stretches_merge_runs_per_veto() -> None:
     # Unknown response time blocks at every k; the concurrency veto only from about 3.3.
     ctx = lambda_ctx(latency_max_s=None)
-    got = stretches("lambda_event", "x86_64", ctx, CAT)
+    got = stretches("lambda_event", "x86_64", ctx, HARD)
     assert got == (
         Stretch(K_GRID[0], K_GRID[-1], "V-LAMBDA-TIMEOUT"),
         Stretch(K_GRID[28], K_GRID[-1], "V-LAMBDA-CONCURRENCY"),
@@ -399,7 +501,7 @@ def test_stretch_with_a_gap_is_two_runs() -> None:
             out["profile.concurrency_p99"] = 2000.0 if k < 0.1 or k > 10 else 1.0
             return out
 
-    got = stretches("lambda_event", "x86_64", Bumpy(), CAT)  # type: ignore[arg-type]
+    got = stretches("lambda_event", "x86_64", Bumpy(), HARD)  # type: ignore[arg-type]
     assert [s.veto_id for s in got] == ["V-LAMBDA-CONCURRENCY"] * 2
     assert got[0].k_lo == K_GRID[0] and got[0].k_hi < 0.1
     assert got[1].k_lo > 10 and got[1].k_hi == K_GRID[-1]

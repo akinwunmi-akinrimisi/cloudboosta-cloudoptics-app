@@ -1035,12 +1035,32 @@ def _uncached_reason(
 _LAUNCH_TYPES = {"FARGATE": "fargate", "EC2": "ec2", "MANAGED_INSTANCES": "managed_instances"}
 
 
-def workload_facts(w: Workload, primary_attrs: Mapping[str, Any]) -> dict[str, object]:
-    """The ``workload.*`` facts the snapshot gives beyond ``DeployContext``'s fields."""
-    if w.kind != "ecs_service":
-        return {}
-    launch = primary_attrs.get("launchType")
-    return {"workload.launch_type": _LAUNCH_TYPES.get(str(launch).upper()) if launch else None}
+#: REST API endpoint types (GetRestApis ``endpointConfiguration.types``), strictest first: an
+#: edge-optimized API's 29 s timeout can't be raised, a Regional or private one's can (X20).
+_ENDPOINT_TYPES = ("edge", "regional", "private")
+
+
+def _endpoint_type(w: Workload, nodes: Mapping[str, MapNodeRecord]) -> str | None:
+    seen: set[str] = set()
+    for node_id in w.front_door_ids:
+        node = nodes.get(node_id)
+        if node is None or node.kind != "apigw_rest":
+            continue
+        types = (node.attrs.get("endpointConfiguration") or {}).get("types") or []
+        seen |= {str(t).lower() for t in types}
+    return next((t for t in _ENDPOINT_TYPES if t in seen), None)
+
+
+def workload_facts(
+    w: Workload, primary_attrs: Mapping[str, Any], nodes: Mapping[str, MapNodeRecord]
+) -> dict[str, object]:
+    """The ``workload.*`` and ``node.*`` facts the snapshot gives beyond ``DeployContext``'s
+    fields: an ECS service's launch type, and the app's REST API endpoint type (X20)."""
+    out: dict[str, object] = {"node.apigw_endpoint_type": _endpoint_type(w, nodes)}
+    if w.kind == "ecs_service":
+        launch = primary_attrs.get("launchType")
+        out["workload.launch_type"] = _LAUNCH_TYPES.get(str(launch).upper()) if launch else None
+    return out
 
 
 def work_out(
@@ -1125,7 +1145,7 @@ def work_out(
                 demand_h=demand_h or (),
                 weekday_h=_weekdays(begin, hours, tz) if demand_h else (),
                 bill={},
-                extra_facts=workload_facts(w, attrs),
+                extra_facts=workload_facts(w, attrs, read.nodes),
             )
         )
     out.gate = gate(read.app_list, out.workload_gates)

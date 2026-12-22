@@ -33,7 +33,7 @@ idle_cost: {kind: zero, note: "Nothing is charged without provisioned concurrenc
 discounts: {commitment_portability: [compute_savings_plan]}
 limits:
   - {veto: V-LAMBDA-TIMEOUT, when: "profile.latency_max_s > 1800", on_unknown: block}
-  - {veto: V-LAMBDA-CONCURRENCY, when: "profile.concurrency_p99 > 1000 or profile.rate_max_m / 60 > 10 * 1000", on_unknown: block}
+  - {veto: V-LAMBDA-CONCURRENCY, when: "profile.concurrency_p99 > 1000 or profile.rate_max_m / 60 > 10 * 1000", on_unknown: caveat}
   - {veto: V-PAYLOAD, when: "profile.bytes_per_req_avg > 6 * 1024 * 1024", on_unknown: caveat}
   - {veto: V-LONG-CONN, when: "node.nlb_present or node.apigw_websocket_on_bill or profile.conn_lifetime_est_s > 60 or node.idle_timeout_s > 60", on_unknown: caveat}
   - {veto: V-GPU, when: "node.gpu_family != ''", on_unknown: block}

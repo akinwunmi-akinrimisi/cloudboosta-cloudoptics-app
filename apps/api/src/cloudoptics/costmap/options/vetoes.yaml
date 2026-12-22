@@ -2,6 +2,7 @@
 # blocks the option; unknown follows on_unknown (block: "couldn't check"; caveat: allowed,
 # confidence capped at medium, listed under "before you move"). Where a front door has its own
 # limit (V-PAYLOAD, V-LONG-CONN, V-APIGW-TIMEOUT), `when_by_option` holds that option's rule.
+# `adjustable: true` (X20): the limit is a quota AWS can raise, so true is a caveat, not a block.
 # Every option's limits row must repeat its rule here exactly, and on_unknown is always this
 # file's (load_catalogue checks both; review #168 I3).
 #
@@ -29,23 +30,43 @@ vetoes:
     applies_to: [lambda_event]
     # No `k *` here: DeployContext.facts(k) already multiplies the demand facts by k (Task 21,
     # 22 Dec 2026; the ADR's "k × concurrency_p99" is that scaling).
+    # X20 (#174 review I1, 22 Dec 2026): the 1,000 default can be raised to tens of thousands,
+    # so going over it is a caveat (ask for the increase first), never a block. We don't read
+    # the account's own quota (GetAccountSettings): a follow-up.
     when: "profile.concurrency_p99 > 1000 or profile.rate_max_m / 60 > 10 * 1000"
-    on_unknown: block
-    reason: "At this traffic it needs more than the default 1,000 concurrent Lambda executions: it needs a Lambda quota increase first."
-    before_you_move: "Ask AWS for a Lambda concurrency increase in this Region."
+    on_unknown: caveat
+    adjustable: true
+    reason: "At this traffic it needs more than the default 1,000 concurrent Lambda executions in this Region."
+    before_you_move: "Ask AWS to raise the Lambda concurrency quota for this account in this Region before you move; new AWS accounts start with a lower quota."
     sources:
       - {key: lambda_rps, url: "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html", retrieved: 2026-12-20, quote: "Across all Event Functions in your account, Lambda enforces a requests per second limit that's equal to 10 times your account concurrency."}
+      - {key: lambda_concurrency_quota, url: "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html", retrieved: 2026-12-22, quote: "Concurrent executions | 1,000 | Tens of thousands"}
+      - {key: lambda_new_accounts, url: "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html", retrieved: 2026-12-22, quote: "New AWS accounts have reduced concurrency and memory quotas for Lambda Functions"}
   - id: V-APIGW-TIMEOUT
     applies_to: [apigw_http, apigw_rest]
+    # Hard (X20, #174 review I1, 22 Dec 2026): HTTP APIs wait at most 30 s ("No" in the quota
+    # table's "Can be increased" column) and edge-optimized REST APIs 29 s ("No"). A Regional or
+    # private REST API's 29 s can be raised: V-APIGW-REST-TIMEOUT, a caveat. An unread REST
+    # endpoint type fails closed here ("couldn't check", refresh the map).
     when: "profile.latency_max_s > 30"
     when_by_option:
-      # REST: "50 milliseconds - 29 seconds" (quotas table, read 21 Dec 2026); HTTP APIs: 30 s.
-      apigw_rest: "profile.latency_max_s > 29"
+      apigw_rest: "node.apigw_endpoint_type == 'edge' and profile.latency_max_s > 29"
     on_unknown: block
-    reason: "Some requests take longer than API Gateway waits (30 seconds for HTTP APIs, 29 for REST APIs unless your limit was raised)."
+    reason: "Some requests take longer than API Gateway can wait (30 seconds for HTTP APIs, 29 for edge-optimized REST APIs)."
     before_you_move: null
     sources:
       - {key: http_timeout, url: "https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-quotas.html", retrieved: 2026-12-21, quote: "Maximum integration timeout | 30 seconds | No"}
+      - {key: rest_edge_timeout, url: "https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html", retrieved: 2026-12-22, quote: "Integration timeout for edge-optimized APIs | 50 milliseconds - 29 seconds for all integration types"}
+  - id: V-APIGW-REST-TIMEOUT
+    applies_to: [apigw_rest]
+    # X20: Regional and private REST APIs: 29 s by default, "Yes *" in the "Can be increased"
+    # column; the footnote warns the Region's request rate quota may be lowered in exchange.
+    when: "node.apigw_endpoint_type in ('regional', 'private') and profile.latency_max_s > 29"
+    on_unknown: caveat
+    adjustable: true
+    reason: "Some requests take longer than 29 seconds, the default wait for Regional and private REST APIs."
+    before_you_move: "Ask AWS to raise the REST API integration timeout above 29 seconds before you move; raising it may lower your account's request rate quota in this Region."
+    sources:
       - {key: rest_timeout_range, url: "https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html", retrieved: 2026-12-21, quote: "50 milliseconds - 29 seconds for all integration types, including Lambda, Lambda proxy, HTTP, HTTP proxy, and AWS integrations."}
       - {key: rest_timeout, url: "https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html", retrieved: 2026-12-21, quote: "You can raise the integration timeout to greater than 29 seconds, but this might require a reduction in your Region-level throttle quota for your account."}
   - id: V-PAYLOAD

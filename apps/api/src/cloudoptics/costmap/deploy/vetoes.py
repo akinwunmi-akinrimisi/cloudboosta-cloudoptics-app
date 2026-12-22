@@ -3,7 +3,8 @@
 Reads only Task 10 (``Catalogue``, ``Veto``; the outcome rule of ``evaluate_veto``) and Task 13
 (``DeployContext.facts(k)``, ``K_GRID``, ``Stretch``). Nothing here waits for PR 6.
 
-**Three-valued.** A veto rule is evaluated with Kleene logic: true is ``blocked``; unknown follows
+**Three-valued.** A veto rule is evaluated with Kleene logic: true is ``blocked`` (a veto on a
+quota AWS can raise, ``adjustable``, is a ``caveat`` instead: X20, #174 review I1); unknown follows
 ``on_unknown`` (``block`` gives ``unknown_block``, "couldn't check"; ``caveat`` gives ``caveat``,
 allowed with confidence capped at medium and a "before you move" line); false is ``clear`` and is
 left out of the hits.
@@ -31,7 +32,10 @@ catalogue holds are in ``options/vetoes.yaml``):
   "By default, Lambda provides your account with a total concurrency limit of 1,000 concurrent
   executions across all Event Functions in an AWS Region." and "Lambda enforces a requests per
   second limit that's equal to 10 times your account concurrency." Confirmed: V-LAMBDA-CONCURRENCY
-  ``concurrency_p99 > 1000`` or ``rate_max_m / 60 > 10 * 1000``.
+  ``concurrency_p99 > 1000`` or ``rate_max_m / 60 > 10 * 1000``. The quotas page: "Concurrent
+  executions | 1,000 | Tens of thousands" and "New AWS accounts have reduced concurrency and
+  memory quotas for Lambda Functions": an adjustable quota, so a caveat (X20). The account's own
+  quota (GetAccountSettings) is not read in S5b: a follow-up.
 - Lambda payload and memory (same quotas page): "6 MB each for request and response
   (synchronous)"; "128 MB to 10,240 MB, in 1-MB increments." Confirmed: V-PAYLOAD, V-LAMBDA-MEM.
 - API Gateway HTTP APIs,
@@ -40,7 +44,11 @@ catalogue holds are in ``options/vetoes.yaml``):
 - API Gateway REST APIs,
   https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html:
   "50 milliseconds - 29 seconds for all integration types" and "Payload size | 10 MB | No".
-  Confirmed: V-APIGW-TIMEOUT 29 s for REST.
+  The integration timeout can be increased for Regional and private APIs ("Yes *"; "You can raise
+  the integration timeout to greater than 29 seconds, but this might require a reduction in your
+  Region-level throttle quota for your account.") but not for edge-optimized ones ("No"). So
+  V-APIGW-TIMEOUT holds HTTP APIs over 30 s and edge-optimized REST APIs over 29 s; Regional and
+  private REST APIs over 29 s get the caveat V-APIGW-REST-TIMEOUT (X20).
 
 **DC11** (read 22 Dec 2026):
 
@@ -120,7 +128,9 @@ def outcome(
         return "unknown_block" if veto.on_unknown == "block" else "caveat"
     if not isinstance(result, bool):
         raise CatalogueError(f"{veto.id}: when gave {result!r}; it must be true, false or unknown")
-    return "blocked" if result else "clear"
+    if not result:
+        return "clear"
+    return "caveat" if veto.adjustable else "blocked"
 
 
 def _is_unknown(value: object) -> bool:

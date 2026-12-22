@@ -311,11 +311,14 @@ def stale_entries(cat: Catalogue, today: date) -> list[str]:
 def evaluate_veto(
     v: Veto, facts: Mapping[str, object], option_id: str | None = None
 ) -> VetoOutcome:
-    """§6.3: true blocks; unknown follows ``on_unknown`` (block → ``unknown_block``). With
-    ``option_id``, that option's own rule (``Veto.rule_for``) is evaluated."""
+    """§6.3: true blocks (a quota AWS can raise, ``adjustable``: a caveat, X20); unknown follows
+    ``on_unknown`` (block → ``unknown_block``). With ``option_id``, that option's own rule
+    (``Veto.rule_for``) is evaluated."""
     result = compile_expr(v.rule_for(option_id), frozenset(fact_specs())).eval(facts)
     if result is not UNKNOWN and not isinstance(result, bool):
         raise CatalogueError(f"{v.id}: when gave {result!r}; it must be true, false or unknown")
     if result is UNKNOWN:
         return "unknown_block" if v.on_unknown == "block" else "caveat"
-    return "blocked" if result else "clear"
+    if not result:
+        return "clear"
+    return "caveat" if v.adjustable else "blocked"
