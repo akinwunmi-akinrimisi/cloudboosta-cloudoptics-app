@@ -22,9 +22,12 @@ UTC days between them (``roundtrip.judged_days``). It:
    with its billed compute list cost (``roundtrip.compare``), after checking that the billed
    quantities priced at our rates give the billed list cost within 1% and that B billed A's
    requests within 2% and C a vCPU-hour count its task bounds allow (``check_prices``,
-   ``check_quantities``); a failed check is no verdict;
+   ``check_quantities``); a failed check is no verdict for that pair only (#179 verify N3): the
+   other pair is still judged, and the reason is printed and recorded on the rows written
+   (``no_verdict``);
 4. writes one ``map_judge_run`` row per judged pair (``kind = 'roundtrip'``, under the staging
-   connection's workspace) unless ``--dry-run``.
+   connection's workspace) unless ``--dry-run``. Exit 0 when a row was judged; 2 when nothing
+   could be judged (a check of the whole run failed, or every deployed pair had no verdict).
 
 **Read-only towards AWS.** It makes no AWS call: every input is a table Cloudoptics already
 loaded (the bill, the map, the profile, the Price List cache). Its only write is the judge rows.
@@ -39,6 +42,7 @@ import json
 import sys
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
 from typing import Any
@@ -161,6 +165,14 @@ async def write_run(
     )
 
 
+@dataclass(frozen=True)
+class Judged:
+    """``run``'s outcome: the rows (one per judged pair) and pair -> why it has no verdict."""
+
+    rows: list[dict[str, Any]]
+    no_verdict: dict[str, str] = field(default_factory=dict)
+
+
 async def run(
     connection_id: uuid.UUID,
     run_from: date,
@@ -169,9 +181,11 @@ async def run(
     workload_id: str | None = None,
     write: bool = True,
     now: datetime | None = None,
-) -> list[dict[str, Any]]:
+) -> Judged:
     """Judge every deployed pair; returns the rows written (or that would be, with ``write``
-    False). Raises ``roundtrip.CantJudgeError`` with the reason when no verdict is possible."""
+    False) and each deployed pair's reason for no verdict. A pair's own check failing is that
+    pair's no verdict only (#179 verify N3); a check of the whole run failing (the bill, A)
+    raises ``roundtrip.CantJudgeError`` with the reason, and nothing is written."""
     now = now or datetime.now(UTC)
     first, last = rt.judged_days(run_from, run_to)
     async with get_sessionmaker()() as db:
@@ -251,38 +265,44 @@ async def run(
         local_hour=[h % DAY_H for h in range(hours)],
     )
     results: list[dict[str, Any]] = []
+    no_verdict: dict[str, str] = {}
     for pair in rt.PAIRS.values():
         if rt.billed_compute(lines, pair.deployment) is None:
             continue  # not deployed (C is optional): no row, the cap stays medium
-        pv = price_vector(
-            ctx.catalogue.options[pair.option],
-            pair.variant,
-            ctx.region,
-            ctx.rates,
-            drivers=rt.COMPUTE_DRIVERS[pair.option],
-        )
-        if isinstance(pv, CouldntPrice):
-            raise rt.CantJudgeError(f"{pair.name}: couldn't price ({pv.reason})")
-        option = ctx.catalogue.options[pair.option]
-        # #179 verify N1: a tiered SKU at the account's monthly position, on both sides.
-        tiered = rt.tiered_usage_types(pair, option, ctx.region, ctx.rates)
-        if tiered and (first.year, first.month) != (last.year, last.month):
-            raise rt.CantJudgeError(
-                f"{pair.name}: the judged days span two months; the tier position restarts"
+        # #179 verify N3: a pair's no verdict is that pair's alone; the other is still judged.
+        try:
+            pv = price_vector(
+                ctx.catalogue.options[pair.option],
+                pair.variant,
+                ctx.region,
+                ctx.rates,
+                drivers=rt.COMPUTE_DRIVERS[pair.option],
             )
-        positions = {u: month_so_far.get(u, Decimal(0)) for u in tiered}
-        pv = rt.with_rates(pv, rt.tier_rates(pair, option, ctx.region, ctx.rates, positions))
-        cfg = rt.target_config(pair, ctx.features.latency_avg_s)
-        predicted = rt.predict(
-            cfg, pv, demand_h, ctx.calib, shared.b, shared.eps, start_how=start_how
-        )
-        verdict = rt.judge_pair(pair, predicted, lines)
-        if verdict is None:  # pragma: no cover - billed_compute was checked above
+            if isinstance(pv, CouldntPrice):
+                raise rt.CantJudgeError(f"{pair.name}: couldn't price ({pv.reason})")
+            option = ctx.catalogue.options[pair.option]
+            # #179 verify N1: a tiered SKU at the account's monthly position, on both sides.
+            tiered = rt.tiered_usage_types(pair, option, ctx.region, ctx.rates)
+            if tiered and (first.year, first.month) != (last.year, last.month):
+                raise rt.CantJudgeError(
+                    f"{pair.name}: the judged days span two months; the tier position restarts"
+                )
+            positions = {u: month_so_far.get(u, Decimal(0)) for u in tiered}
+            pv = rt.with_rates(pv, rt.tier_rates(pair, option, ctx.region, ctx.rates, positions))
+            cfg = rt.target_config(pair, ctx.features.latency_avg_s)
+            predicted = rt.predict(
+                cfg, pv, demand_h, ctx.calib, shared.b, shared.eps, start_how=start_how
+            )
+            verdict = rt.judge_pair(pair, predicted, lines)
+            if verdict is None:  # pragma: no cover - billed_compute was checked above
+                continue
+            # #179 review B2: the bill is priced as we price it, and B and C got A's load.
+            rt.check_prices(pair, lines, option, ctx.region, ctx.rates, positions=positions)
+            quantities = rt.billed_quantities(lines, pair.deployment)
+            rt.check_quantities(pair, quantities, demand_h)
+        except rt.CantJudgeError as exc:
+            no_verdict[pair.name] = str(exc)
             continue
-        # #179 review B2: the bill is priced as we price it, and B and C got A's load.
-        rt.check_prices(pair, lines, option, ctx.region, ctx.rates, positions=positions)
-        quantities = rt.billed_quantities(lines, pair.deployment)
-        rt.check_quantities(pair, quantities, demand_h)
         results.append(
             rt.results_json(
                 verdict,
@@ -299,6 +319,8 @@ async def run(
                 },
             )
         )
+    for row in results:  # each row says which pair of the same run had no verdict, and why
+        row["no_verdict"] = dict(sorted(no_verdict.items()))
     if write and results:
         async with get_sessionmaker()() as db, db.begin():
             await scope(db, tenant_id=tenant_id)
@@ -306,7 +328,7 @@ async def run(
                 await write_run(
                     db, tenant_id, connection_id, row, ctx.catalogue.options_version, at=now
                 )
-    return results
+    return Judged(results, no_verdict)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -318,7 +340,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     try:
-        rows = asyncio.run(
+        got = asyncio.run(
             run(
                 args.connection,
                 args.run_from,
@@ -330,10 +352,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     except rt.CantJudgeError as exc:
         print(f"No verdict: {exc}", file=sys.stderr)
         return 2
-    for row in rows:
+    for row in got.rows:
         print(json.dumps(row, sort_keys=True))
-    if not rows:
-        print("No pair had billed compute lines: nothing written.", file=sys.stderr)
+    for name, reason in sorted(got.no_verdict.items()):
+        print(f"No verdict for {name}: {reason}", file=sys.stderr)
+    if not got.rows:
+        if not got.no_verdict:
+            print("No pair had billed compute lines: nothing written.", file=sys.stderr)
+        return 2 if got.no_verdict else 0
     return 0
 
 

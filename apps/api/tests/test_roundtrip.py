@@ -1104,7 +1104,7 @@ async def _seeded_run(  # type: ignore[no-untyped-def]
             *(
                 (
                     ("fargate", "Fargate-ARM-vCPU-Hours:perCPU", c_vcpu_h, VCPU_H_ARM, "AmazonECS"),
-                    ("fargate", "Fargate-ARM-GB-Hours", Decimal(48), GB_H_ARM, "AmazonECS"),
+                    ("fargate", "Fargate-ARM-GB-Hours", 2 * c_vcpu_h, GB_H_ARM, "AmazonECS"),
                 )
                 if fargate
                 else ()
@@ -1130,7 +1130,7 @@ async def test_run_writes_a_row_when_a_passes_its_check(
     judge = script()
     w, now = await _seeded_run(client, login, owner_sql, monkeypatch, a_billed=Decimal(1))
     try:
-        rows = await judge.run(uuid.UUID(w.connection), RUN_FROM, RUN_TO, now=now)
+        rows = (await judge.run(uuid.UUID(w.connection), RUN_FROM, RUN_TO, now=now)).rows
     finally:
         owner_sql("DELETE FROM aws_price_rate WHERE version = %s", RUN_VERSION)
     # Both pairs priced end to end on the real rows' shapes (#179 verify N2).
@@ -1167,13 +1167,35 @@ async def test_run_prices_b_at_the_accounts_tier_on_both_sides(
         client, login, owner_sql, monkeypatch, a_billed=Decimal(1), position=Decimal(8 * 10**9)
     )
     try:
-        rows = await judge.run(uuid.UUID(w.connection), RUN_FROM, RUN_TO, now=now, write=False)
+        got = await judge.run(uuid.UUID(w.connection), RUN_FROM, RUN_TO, now=now, write=False)
+        rows = got.rows
     finally:
         owner_sql("DELETE FROM aws_price_rate WHERE version = %s", RUN_VERSION)
     b = next(r for r in rows if r["pair"] == "asg_to_lambda")
     assert Decimal(b["tier_positions"]["lambda-gb-second-arm"]) == 8 * 10**9
     assert b["predicted_rates"]["gb_seconds"] == repr(float(GBS_RATE_2))
     assert b["predicted_rates"]["requests"] == repr(float(REQ_RATE))
+
+
+async def test_one_pairs_no_verdict_keeps_the_other_pairs_row(
+    client, login, owner_sql, monkeypatch, _no_aws
+) -> None:  # type: ignore[no-untyped-def]
+    """#179 verify N3: C billing more vCPU-hours than 4 tasks can (50 a day) is no verdict for C
+    alone; B's row is still written, and the run records why C has none."""
+    judge = script()
+    w, now = await _seeded_run(
+        client, login, owner_sql, monkeypatch, a_billed=Decimal(1), c_vcpu_h=Decimal(50)
+    )
+    try:
+        got = await judge.run(uuid.UUID(w.connection), RUN_FROM, RUN_TO, now=now)
+    finally:
+        owner_sql("DELETE FROM aws_price_rate WHERE version = %s", RUN_VERSION)
+    assert [r["pair"] for r in got.rows] == ["asg_to_lambda"]
+    assert set(got.no_verdict) == {"asg_to_fargate"}
+    assert "vCPU-hours" in got.no_verdict["asg_to_fargate"]
+    stored = owner_sql("SELECT results FROM map_judge_run WHERE connection_id = %s", w.connection)
+    assert [r["pair"] for (r,) in stored] == ["asg_to_lambda"]
+    assert set(stored[0][0]["no_verdict"]) == {"asg_to_fargate"}
 
 
 async def test_run_stops_with_no_row_when_a_fails_its_check(
