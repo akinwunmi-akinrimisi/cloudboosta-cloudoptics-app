@@ -137,7 +137,8 @@ async def test_lambda_probes_give_the_old_results(billed: dict[str, Any]) -> Non
     new_fn = await rows(deploy_jobs.LAMBDA_UNMAPPED, params, billed["tenant"])
     # The one difference: a line in another account is not the function's (the old query had
     # no account in its join).
-    assert old_fn == sorted([*new_fn, "n-only-elsewhere"])
+    # (Compared as sets: ORDER BY is in the database's collation, sorted() is not.)
+    assert set(old_fn) == {*new_fn, "n-only-elsewhere"} and len(old_fn) == len(new_fn) + 1
     assert set(new_fn) == set(new)
 
 
