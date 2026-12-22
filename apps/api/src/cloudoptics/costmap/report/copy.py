@@ -73,8 +73,11 @@ REASON_TEXT: Mapping[str, str] = MappingProxyType(
         "low_confidence": "We aren't sure enough of this estimate to recommend it.",
         "payback_too_long": "The one-off cost of moving takes more than 12 months to pay back.",
         "lower_ranked": "Another way of running this app saves more for the effort.",
+        # AWS: "we do not plan to introduce new features" to App Runner (fetched 22 Dec 2026,
+        # https://docs.aws.amazon.com/apprunner/latest/dg/apprunner-availability-change.html).
         "status_driven": (
-            "App Runner gets no new features, so this move is shown even though it costs more."
+            "AWS doesn't plan to add new features to App Runner, so this move is shown even "
+            "though it costs more."
         ),
     }
 )
@@ -199,8 +202,8 @@ AT_MORE_TRAFFIC = "At more than {k} times today's traffic: {line}"
 def status_driven_text(more_usd: str) -> str:
     """M31 when it costs more (ADR-024 §4.9): the difference stated, in dollars a month."""
     return (
-        f"This costs about ${more_usd} a month more than today. App Runner gets no new "
-        "features, so the move is shown anyway."
+        f"This costs about ${more_usd} a month more than today. AWS doesn't plan to add new "
+        "features to App Runner, so the move is shown anyway."
     )
 
 

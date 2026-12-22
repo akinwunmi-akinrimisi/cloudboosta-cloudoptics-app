@@ -107,6 +107,10 @@ def test_m31_shown_even_when_dearer() -> None:
     text = status_driven_text(f"{-got.saving.p50:.2f}")  # type: ignore[union-attr]
     assert "12.50 a month more" in text
     assert "App Runner" in REASON_TEXT["status_driven"]
+    # #177 review minor 10: say what AWS's page says, no more (apprunner-availability-change).
+    for said in (text, REASON_TEXT["status_driven"]):
+        assert "AWS doesn't plan to add new features to App Runner" in said
+        assert "gets no new features" not in said
     # The gate, veto and confidence conditions still apply to M31.
     (failed,) = recommend([dearer], FAIL, day_rate_set=True, review_on=False)
     assert failed.status == "listed" and failed.reason_key == "gate_failed"
