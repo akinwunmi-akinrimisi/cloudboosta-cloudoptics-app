@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+import itertools
 import json
+import math
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+import numpy as np
 from deploy_helpers import TODAY
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 from test_deploy_replatform import PASS, by, ctx, run
 
+from cloudoptics.costmap.deploy.breakeven import BreakEven, Crossing, break_even
 from cloudoptics.costmap.deploy.commitments import Day
 from cloudoptics.costmap.deploy.rank import recommend
-from cloudoptics.costmap.deploy.replatform import OptionEval, couldnt_check_text
-from cloudoptics.costmap.deploy.types import Held
+from cloudoptics.costmap.deploy.replatform import OptionEval, _agreeing, couldnt_check_text
+from cloudoptics.costmap.deploy.types import K_GRID, Held, Range
 from cloudoptics.costmap.deploy.vetoes import confidence_cap
 
 ENDS = datetime(2027, 12, 31, tzinfo=UTC)
@@ -109,22 +116,68 @@ def test_front_door_is_never_covered_by_a_carried_commitment() -> None:
 # --- I2: break-even on the effective basis, agreeing with the saving --------------------------
 
 
-def side_agrees(e: OptionEval) -> bool:
-    """Break-even's side at k = 1 matches the saving's sign: ``always_alt`` only with a
-    positive saving, ``always_present`` only with a negative one, and each reported crossing
-    puts the alternative on the cheaper side at k = 1 exactly when the saving is positive."""
-    be = e.break_even
-    if be is None or not be.computed or e.saving is None or e.saving.p50 == 0:
+def signs_of(be: BreakEven | None) -> tuple[int, ...]:
+    """The sign of d(k) = P50 present - P50 alternative at each ``K_GRID`` point of the
+    break-even's own curve (+1: the alternative is cheaper there)."""
+    if be is None:
+        return ()
+    return tuple((p.p50 > a.p50) - (p.p50 < a.p50) for _, p, a in be.curve)
+
+
+def honest(be: BreakEven | None, saving: Range | None, signs: Sequence[int]) -> bool:
+    """An oracle that shares no logic with ``_agreeing`` (#177 verify N2): it reads the curves
+    at the grid points on each side of every crossing, not the crossings' own flags.
+
+    1. Each reported crossing changes sign the way it says between the nearest non-zero grid
+       points below and above it.
+    2. Every sign change of the curves is reported, unless a veto stops the option there (a
+       crossing dropped for disagreeing at k = 1 is a lost crossing).
+    3. ``always_cheaper`` names the side the curves are on at every grid point.
+    4. When the break-even claims a side (crossings or ``always_cheaper``), its side at k = 1
+       is the saving's: ``always_cheaper``, and the curve at k = 1 (where the curves meet
+       exactly at k = 1, the side just below or just above it).
+
+    ``signs`` is ``signs_of`` the curve (empty: the curve wasn't kept; 1-3 are skipped)."""
+    if be is None or not be.computed or saving is None or saving.p50 == 0:
         return True
-    alt_cheaper = e.saving.p50 > 0
-    if be.always_cheaper is not None and (be.always_cheaper == "alt") != alt_cheaper:
+    alt = saving.p50 > 0
+    if be.always_cheaper is not None and (be.always_cheaper == "alt") != alt:
         return False
+    if not signs:
+        return True
+    grid = list(zip(K_GRID, signs, strict=True))
     for c in be.crossings:
-        if c.k > 1.0 and (not c.alt_cheaper_above) != alt_cheaper:
+        below = [s for k, s in grid if k < c.k and s]
+        above = [s for k, s in grid if k > c.k and s]
+        if not below or not above:
             return False
-        if c.k < 1.0 and c.alt_cheaper_above != alt_cheaper:
+        if (below[-1] > 0) == c.alt_cheaper_above or (above[0] > 0) != c.alt_cheaper_above:
             return False
-    return True
+    nonzero = [(k, s) for k, s in grid if s]
+    for (k0, s0), (k1, s1) in itertools.pairwise(nonzero):
+        if s0 == s1 or any(k0 <= c.k <= k1 for c in be.crossings):
+            continue
+        if not any(v.k_lo <= k1 and v.k_hi >= k0 for v in be.vetoed):
+            return False
+    if be.always_cheaper is not None:
+        want = 1 if be.always_cheaper == "alt" else -1
+        if any(s and s != want for s in signs):
+            return False
+    if not be.crossings and be.always_cheaper is None:
+        return True
+    one = K_GRID.index(1.0)
+    if signs[one]:
+        today = {signs[one] > 0}
+    else:  # the curves meet at k = 1: either neighbouring side
+        below = [s for s in signs[:one] if s]
+        above = [s for s in signs[one + 1 :] if s]
+        today = {s > 0 for s in (below[-1:] + above[:1])}
+    return not today or alt in today
+
+
+def side_agrees(e: OptionEval, signs: Sequence[int] | None = None) -> bool:
+    """``honest`` for an evaluation; ``signs`` default to its break-even's curve."""
+    return honest(e.break_even, e.saving, signs_of(e.break_even) if signs is None else signs)
 
 
 def _probe(discount: int) -> list[OptionEval]:
@@ -168,12 +221,9 @@ def test_alternative_curve_carries_its_commitment_change() -> None:
 
 
 def test_disagreeing_break_even_claims_nothing() -> None:
-    """The guard itself: an always_cheaper or a crossing on the wrong side of today's traffic
-    is not reported."""
-    from cloudoptics.costmap.deploy.breakeven import BreakEven, Crossing
-    from cloudoptics.costmap.deploy.replatform import _agreeing
-    from cloudoptics.costmap.deploy.types import Range
-
+    """The guard itself: an always_cheaper on the wrong side of today's traffic, or crossings
+    whose nearest ones put today's traffic on the wrong side, claim nothing (not worked
+    out, never ``computed`` with every crossing dropped)."""
     up, down = (
         Range(Decimal(1), Decimal(2), Decimal(3)),
         Range(Decimal(-3), Decimal(-2), Decimal(-1)),
@@ -181,10 +231,122 @@ def test_disagreeing_break_even_claims_nothing() -> None:
     always = BreakEven((), "alt", (), Decimal(0), (), True)
     assert _agreeing(always, up) == always
     assert _agreeing(always, down).state == "not_computed"
-    wrong, right = Crossing(3.0, True), Crossing(0.5, True)
-    both = BreakEven((wrong, right), None, (), Decimal(0), (), True, crossed=True)
-    assert _agreeing(both, up).crossings == (right,)
-    assert _agreeing(both, down).crossings == (wrong,)
+    # Not alternating (only a veto between them could do that): below 3 the alternative is
+    # dearer, above 0.5 cheaper; today's traffic can't be on both sides.
+    torn = BreakEven((Crossing(0.5, True), Crossing(3.0, True)), None, (), Decimal(0), (), True)
+    for saving in (up, down):
+        got = _agreeing(torn, saving)
+        assert got.state == "not_computed" and got.crossings == ()
+
+
+SAVING_UP = Range(Decimal(5), Decimal(10), Decimal(15))
+
+
+def test_agreeing_keeps_every_crossing_when_the_nearest_agree() -> None:
+    """#177 verify N2: crossings alternate, so only the nearest one on each side of k = 1
+    says which option is cheaper today. Saving +10, cheaper below 2 and above 5: both kept."""
+    be = BreakEven((Crossing(2.0, False), Crossing(5.0, True)), None, (), Decimal(1), (), True)
+    assert _agreeing(be, SAVING_UP) == be
+    # The converse: dearer today, cheaper from 2 to 5.
+    down = Range(Decimal(-15), Decimal(-10), Decimal(-5))
+    rev = BreakEven((Crossing(2.0, True), Crossing(5.0, False)), None, (), Decimal(-1), (), True)
+    assert _agreeing(rev, down) == rev
+    # Crossings on both sides of today's traffic: cheaper from 0.5 to 3.
+    around = BreakEven((Crossing(0.5, True), Crossing(3.0, False)), None, (), Decimal(1), (), True)
+    assert _agreeing(around, SAVING_UP) == around
+
+
+def test_agreeing_drops_a_genuinely_disagreeing_set() -> None:
+    """Dearer just above today's traffic (the nearest crossing, at 2, has the alternative
+    cheaper above it) while the saving says cheaper: not worked out, nothing claimed."""
+    be = BreakEven((Crossing(2.0, True), Crossing(5.0, False)), None, (), Decimal(0), (), True)
+    got = _agreeing(be, SAVING_UP)
+    assert got.state == "not_computed" and got.crossings == () and got.always_cheaper is None
+    # The break-even's own side at k = 1 (margin_k1) disagrees: the same.
+    off = replace(be, crossings=(Crossing(2.0, False),), margin_k1=Decimal("-0.01"))
+    assert _agreeing(off, SAVING_UP).state == "not_computed"
+
+
+def test_agreeing_reads_past_a_vetoed_stretch() -> None:
+    """A crossing a veto stops isn't reported, so the nearest reported one beyond a vetoed
+    stretch doesn't say the side today; the margin at k = 1 still does."""
+    from cloudoptics.costmap.deploy.types import Stretch
+
+    # True crossings 0.2 (up), 0.5 (down, vetoed), 3 (up): dearer today, cheaper above 3.
+    be = BreakEven(
+        (Crossing(0.2, True), Crossing(3.0, True)),
+        None,
+        (Stretch(0.45, 0.55, "V-X"),),
+        Decimal("-0.05"),
+        (),
+        True,
+        crossed=True,
+    )
+    down = Range(Decimal(-15), Decimal(-10), Decimal(-5))
+    assert _agreeing(be, down) == be
+    assert _agreeing(be, SAVING_UP).state == "not_computed"
+
+
+def _synthetic(roots: Sequence[float], lead: float, veto: tuple[int, int] | None) -> BreakEven:
+    """Break-even of a present whose cost minus the alternative's is ``lead`` x the product of
+    (log k - root) over the roots (sign changes exactly there), through ``break_even``."""
+
+    def d(k: float) -> float:
+        return lead * math.prod(math.log(k) - r for r in roots)
+
+    def cost_p(k: float) -> np.ndarray:
+        return np.full(4, 100.0 + 50.0 * math.tanh(d(k)))  # a cost is never negative
+
+    def cost_a(k: float) -> np.ndarray:
+        return np.full(4, 100.0)
+
+    def vetoed_at(k: float) -> tuple[str, ...]:
+        if veto is None:
+            return ()
+        lo, hi = K_GRID[veto[0]], K_GRID[min(veto[0] + veto[1], len(K_GRID) - 1)]
+        return ("V-X",) if lo <= k <= hi else ()
+
+    return break_even(cost_p, cost_a, vetoed_at)
+
+
+_LOGK = st.floats(min_value=math.log(0.06), max_value=math.log(18.0))
+_SEEN: dict[str, int] = {}
+
+
+@settings(max_examples=400, deadline=None, derandomize=True, database=None)
+@given(
+    roots=st.lists(_LOGK, max_size=4, unique=True),
+    lead=st.sampled_from([-1.0, 1.0]),
+    up=st.booleans(),
+    veto=st.none() | st.tuples(st.integers(0, 40), st.integers(0, 8)),
+)
+@example(roots=[math.log(2.0), math.log(5.0)], lead=1.0, up=True, veto=None)
+@example(roots=[math.log(2.0), math.log(5.0)], lead=-1.0, up=False, veto=None)
+@example(roots=[math.log(0.5), math.log(3.0)], lead=-1.0, up=True, veto=None)
+@example(roots=[math.log(0.3), math.log(1.5), math.log(6.0)], lead=1.0, up=False, veto=None)
+def test_agreeing_matches_the_curves(
+    roots: list[float], lead: float, up: bool, veto: tuple[int, int] | None
+) -> None:
+    """Property (#177 verify N2): on generated curves with up to four crossings, a vetoed
+    stretch and either sign of saving, ``_agreeing`` leaves an honest break-even as it is
+    (every crossing kept) unless the curves tie at k = 1, and what it returns is honest by
+    the curves."""
+    raw = _synthetic(roots, lead, veto)
+    saving = SAVING_UP if up else Range(Decimal(-15), Decimal(-10), Decimal(-5))
+    signs = signs_of(raw)
+    got = _agreeing(raw, saving)
+    assert honest(got, saving, signs), (raw.crossings, raw.vetoed, raw.margin_k1, up)
+    if honest(raw, saving, signs) and signs[K_GRID.index(1.0)]:  # at a tie it may drop it
+        assert got == raw, (raw.crossings, raw.vetoed, raw.margin_k1, up)
+    if got.computed and len(got.crossings) >= 2:
+        _SEEN["kept"] = _SEEN.get("kept", 0) + 1
+
+
+def test_property_keeps_multi_crossing_sets() -> None:
+    """The property is not vacuous: it keeps sets of two or more crossings."""
+    _SEEN.clear()
+    test_agreeing_matches_the_curves()
+    assert _SEEN.get("kept", 0) >= 10, _SEEN
 
 
 def test_break_even_agrees_with_saving_at_every_discount() -> None:
@@ -197,7 +359,6 @@ def test_disagreeing_break_even_is_filtered_in_the_report(monkeypatch) -> None: 
     """The wiring: whatever break-even comes back, the evaluation never carries a side that
     disagrees with its saving."""
     from cloudoptics.costmap.deploy import replatform as rp
-    from cloudoptics.costmap.deploy.breakeven import BreakEven
 
     def always_alt(present, p50, options, **_):  # type: ignore[no-untyped-def]
         return {o: BreakEven((), "alt", (), Decimal(0), (), True) for o in options}

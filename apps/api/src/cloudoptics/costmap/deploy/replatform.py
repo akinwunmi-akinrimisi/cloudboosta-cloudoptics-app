@@ -334,21 +334,41 @@ class _Shift:
 
 
 def _agreeing(be: BreakEven, saving: Range | None) -> BreakEven:
-    """Drop what disagrees with the saving's sign at k = 1 (#177 review I2): a crossing whose
-    side at today's traffic is the other one, and an ``always_cheaper`` for the other side
-    (then nothing is claimed: not worked out). The P50 of the difference and the difference of
-    the P50s can differ in sign only when both are near zero."""
+    """Keep the break-even only when its side at k = 1 is the saving's (#177 review I2,
+    verify N2). Crossings alternate, so only the nearest crossing on each side of k = 1 says
+    which option is cheaper today: the alternative is just above the nearest one below
+    (``alt_cheaper_above``) and just below the nearest one above (``not alt_cheaper_above``).
+    A vetoed crossing isn't reported, so a crossing with a vetoed stretch between it and
+    k = 1 says nothing; a crossing at k = 1 itself is on both sides. The curves' own side at
+    k = 1 (the sign of ``margin_k1``, when not zero) and ``always_cheaper`` say it too. When
+    every one of these agrees with the saving, all crossings are kept; when one doesn't, or
+    there are crossings and none can say, nothing is claimed (not worked out). The P50 of the
+    difference and the difference of the P50s can differ in sign only when both are near
+    zero."""
     if not be.computed or saving is None or saving.p50 == 0:
         return be
     alt = saving.p50 > 0
-    if be.always_cheaper is not None and (be.always_cheaper == "alt") != alt:
-        return replace(be, always_cheaper=None, computed=False)
-    kept = tuple(
-        c
-        for c in be.crossings
-        if c.k == 1.0 or (c.alt_cheaper_above if c.k < 1.0 else not c.alt_cheaper_above) == alt
-    )
-    return be if kept == be.crossings else replace(be, crossings=kept)
+    sides: list[bool] = []
+    if be.always_cheaper is not None:
+        sides.append(be.always_cheaper == "alt")
+    if be.crossings and be.margin_k1 != 0:
+        sides.append(be.margin_k1 > 0)
+
+    def clear(lo: float, hi: float) -> bool:
+        return not any(v.k_lo <= hi and v.k_hi >= lo for v in be.vetoed)
+
+    below = sorted((c for c in be.crossings if c.k < 1.0), key=lambda c: c.k)
+    above = sorted((c for c in be.crossings if c.k > 1.0), key=lambda c: c.k)
+    if len(below) + len(above) < len(be.crossings):
+        sides.append(alt)  # today's traffic is a crossing: either side is today's
+    else:
+        if below and clear(below[-1].k, 1.0):
+            sides.append(below[-1].alt_cheaper_above)
+        if above and clear(1.0, above[0].k):
+            sides.append(not above[0].alt_cheaper_above)
+    if (sides or not be.crossings) and all(side == alt for side in sides):
+        return be
+    return replace(be, crossings=(), always_cheaper=None, computed=False)
 
 
 def _curve(ctx: DeployContext, legs: Sequence[_Leg], shared: SharedDraws) -> CostAtK:

@@ -23,7 +23,7 @@ from typing import Any
 
 from hypothesis import HealthCheck, given, settings
 from strategies_deploy import CAT, MOVES, TODAY, VETO_KEYS, Case, cases
-from test_deploy_replatform_review import side_agrees
+from test_deploy_replatform_review import side_agrees, signs_of
 
 from cloudoptics.costmap.deploy import vetoes as engine
 from cloudoptics.costmap.deploy.rank import recommend
@@ -48,10 +48,11 @@ CI = os.environ.get("HYPOTHESIS_PROFILE") == "judge_d"
 _ORDER = {"low": 0, "medium": 1, "high": 2}
 _BLOCKING = ("blocked", "unknown_block")
 _PLANS: dict[tuple[Any, ...], list[OptionEval]] = {}
+_SIGNS: dict[tuple[Any, ...], list[tuple[int, ...]]] = {}
 
 
-def _fresh(case: Case) -> list[OptionEval]:
-    """The workload's re-platform options, ranked as the report ranks them."""
+def _full(case: Case) -> list[OptionEval]:
+    """The workload's re-platform options, ranked as the report ranks them, curves kept."""
     evals = evaluate_replatform(
         case.ctx,
         case.tuned,
@@ -62,17 +63,29 @@ def _fresh(case: Case) -> list[OptionEval]:
         days=case.days,
         observed_share=case.observed_share,
     )
-    got = recommend(evals, case.gate, case.ctx.day_rate_usd is not None, review_on=True)
+    return recommend(evals, case.gate, case.ctx.day_rate_usd is not None, review_on=True)
+
+
+def _dropped(evals: list[OptionEval]) -> list[OptionEval]:
     return [
         replace(e, break_even=replace(e.break_even, curve=())) if e.break_even is not None else e
-        for e in got
+        for e in evals
     ]
 
 
+def _fresh(case: Case) -> list[OptionEval]:
+    """``_full`` with the break-even curves dropped (what ``plan`` keeps)."""
+    return _dropped(_full(case))
+
+
 def plan(case: Case) -> list[OptionEval]:
+    """The plan, and in ``_SIGNS`` the sign of each option's curve difference on the grid
+    (small, unlike the curves; the break-even oracle reads it)."""
     got = _PLANS.get(case.key)
     if got is None:
-        got = _PLANS[case.key] = _fresh(case)
+        full = _full(case)
+        _SIGNS[case.key] = [signs_of(e.break_even) for e in full]
+        got = _PLANS[case.key] = _dropped(full)
     return got
 
 
@@ -167,10 +180,11 @@ def _caveat_cap(case: Case, evals: list[OptionEval]) -> None:
 
 
 def _break_even_side(case: Case, evals: list[OptionEval]) -> None:
-    """#177 review I2: break-even is on the effective basis, so no reported side disagrees with
-    the saving's sign at today's traffic."""
-    for e in evals:
-        assert side_agrees(e), (e.option_id, e.saving, e.break_even)
+    """#177 review I2, verify N2: break-even is on the effective basis, so no reported side
+    disagrees with the saving's sign at today's traffic, and by the curves' own signs every
+    crossing is where and which way it says and none is lost (``side_agrees``)."""
+    for e, signs in zip(evals, _SIGNS[case.key], strict=True):
+        assert side_agrees(e, signs), (e.option_id, e.saving, e.break_even, signs)
 
 
 test_no_recommended_option_has_a_blocking_veto = _property(_blocking_veto)
