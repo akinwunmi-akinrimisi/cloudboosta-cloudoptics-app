@@ -57,6 +57,7 @@ commitment-covered cost over its list cost), and ``rate_estimated`` caps confide
     freed_d     = commitment spend applied that day to the usage being moved
     absorb_d    = alternative eligible usage at the plan's rate (capped by alt_eligible_month)
     elsewhere_d = on-demand eligible usage elsewhere that the freed commitment would float to
+                  (one pool for the account, taken up once across commitments)
     lost_d      = max(0, freed_d - absorb_d - elsewhere_d)   (carried over)
     lost_d      = freed_d                                    (does not carry over: worst case)
 
@@ -319,17 +320,28 @@ def effective_cost(
     # The alternative's eligible usage, in commitment dollars a day, shared by the carried
     # commitments in id order: the discount never reaches beyond eligible usage.
     room = alt_eligible_month * share / DAYS_PER_MONTH if share else Decimal(0)
+    # Other eligible usage in the account is one pool, taken up once across the commitments in
+    # the same id order (#173 review I1). ``elsewhere_usd`` is the account's figure for the day,
+    # the same on every commitment's Day; the pool is its daily mean.
+    pool = max(
+        (_mean([d.elsewhere_usd for d in by_id[h.commitment_id]]) for h in live), default=Decimal(0)
+    )
     covered_month = lost_month = stranded = Decimal(0)
     for h in sorted(live, key=lambda x: x.commitment_id):
         ds = by_id[h.commitment_id]
         if h.commitment_id in carried:
             absorbs = [min(d.absorb_usd, d.freed_usd, room) for d in ds]
-            losses = [
-                max(Decimal(0), d.freed_usd - a - d.elsewhere_usd)
+            floats = [
+                min(max(Decimal(0), d.freed_usd - a), d.elsewhere_usd, pool)
                 for d, a in zip(ds, absorbs, strict=True)
+            ]
+            losses = [
+                max(Decimal(0), d.freed_usd - a - f)
+                for d, a, f in zip(ds, absorbs, floats, strict=True)
             ]
             covered = _mean(absorbs)
             room = max(Decimal(0), room - covered)
+            pool = max(Decimal(0), pool - _mean(floats))
         else:
             covered = Decimal(0)
             losses = [max(Decimal(0), d.freed_usd) for d in ds]

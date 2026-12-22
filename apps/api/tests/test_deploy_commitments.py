@@ -287,3 +287,18 @@ def test_no_up_to_figures() -> None:
         "stranded_usd",
         "rate_estimated",
     }
+
+
+def test_elsewhere_usage_shared_across_commitments() -> None:
+    """#173 review I1: other usage can take up the freed commitment once. Two Compute Savings
+    Plans each free $10 a day and the account has $10 a day of other eligible usage: $10 a day is
+    lost, not $0."""
+    a = Held("sp-a", "compute_sp", D("1"), ENDS, None, None)
+    b = Held("sp-b", "compute_sp", D("1"), ENDS, None, None)
+    days = [day("10", "0", "10", "sp-a")] * 30 + [day("10", "0", "10", "sp-b")] * 30
+    got = effective_cost(
+        D("100"), D("0"), D("0"), (a, b), days, TODAY, D("0.5"), carried=frozenset({"sp-a", "sp-b"})
+    )
+    dpm = D(730) / D(24)
+    assert got.lost_month_usd == (D("10") * dpm).quantize(D("0.000001"))
+    assert got.stranded_usd == D("300.000000")
