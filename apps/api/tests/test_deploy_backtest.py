@@ -119,6 +119,8 @@ class Year:
             (UNITS, 3600): Series(self.start, 3600, tuple(self.units)),
             (TOTAL, 3600): Series(self.start, 3600, tuple(self.units)),
             (STANDBY, 3600): Series(self.start, 3600, (0.0,) * len(self.units)),
+            # Read for every hour, no point: no warm pool (follow-up C).
+            (WARM, 3600): Series(self.start, 3600, (None,) * len(self.units)),
         }
 
     def hours(self, m: int) -> int:
@@ -172,7 +174,8 @@ def inputs(
     through: date | None = None,
     map_through: date | None = None,
     stored: dict[Any, Series] | None = None,
-    warm_pool: bool = False,
+    weighted: bool | None = False,
+    warm_pool: bool | None = False,
     no_arn: frozenset[str] = frozenset(),
     unmapped_billed: dict[int, frozenset[str]] | None = None,
 ) -> _BacktestInput:
@@ -191,6 +194,7 @@ def inputs(
         first_billed={**since, **(first or {})},
         complete_through=through or (NOW - timedelta(days=1)).date(),
         map_through=map_through or (NOW - timedelta(days=1)).date(),
+        weighted=weighted,
         warm_pool=warm_pool,
         no_arn=no_arn,
         unmapped_billed=unmapped_billed or {},
@@ -353,13 +357,15 @@ def test_backtest_asg_counts_instances_in_every_state() -> None:
     stored = {k: v for k, v in y.stored().items() if k[0] not in (TOTAL, STANDBY)}
     got = compute(inputs(y, stored=stored), y)
     assert got["status"] == "not_comparable" and got["reason_key"] == "instances_unseen"
-    # A warm pool: its combined capacity is the count; missing, not comparable.
-    got = compute(inputs(y, warm_pool=True), y)
-    assert got["status"] == "not_comparable"
+    # A warm pool: its combined capacity is the count.
     stored = y.stored()
     stored[(WARM, 3600)] = Series(y.start, 3600, tuple(y.units))
-    got = compute(inputs(y, stored=stored, warm_pool=True), y)
+    got = compute(inputs(y, stored=stored), y)
     assert got["months_billed"] == 3
+    # Never read (no warm pool series at all): whether there was a pool is unknown.
+    stored = {k: v for k, v in y.stored().items() if k[0] != WARM}
+    got = compute(inputs(y, stored=stored), y)
+    assert got["status"] == "not_comparable" and got["reason_key"] == "instances_unseen"
     assert bounds[12] == datetime(2027, 1, 1, tzinfo=UTC)
 
 
@@ -394,9 +400,78 @@ def test_backtest_lambda_without_an_arn_is_not_checked() -> None:
     assert functions == {"g": arn, "h": arn} and no_arn == frozenset({fn})
 
 
-def test_backtest_reads_the_warm_pool_from_the_groups_scaling_row() -> None:
-    """The warm pool comes from the group's own ``asg`` scaling row (DescribeAutoScalingGroups'
-    ``WarmPoolConfiguration``), not another node's."""
+def test_backtest_warm_pool_points_count_whatever_the_settings_say() -> None:
+    """Follow-up C: the warm pool is read from the stored series, not today's settings. A pool
+    that existed in month 11 and was removed since still counts there; months with no point
+    (read, none published: no pool) count the group's instances in every state. Each hour
+    takes the larger of the two."""
+    y = year()
+    lo, hi = sum(y.months[:10]), sum(y.months[:11])
+    stored = y.stored()
+    warm: list[float | None] = [None] * len(y.units)
+    for h in range(lo, hi):
+        warm[h] = 3.0  # the pool was empty but there (3 in the group)
+    warm[lo + 9] = 5.0  # two instances in the pool for an hour
+    stored[(WARM, 3600)] = Series(y.start, 3600, tuple(warm))
+    got = compute(inputs(y, stored=stored), y)
+    assert got["months"] == {"10": "compared", "11": "not_comparable", "12": "compared"}
+    assert got["month_reasons"] == {"11": "instances_unseen"}
+    # The larger of the two: the pool's capacity says 3, the group's counts 4.
+    warm[lo + 9] = 3.0
+    total = list(y.units)
+    total[lo + 9] = 4.0
+    stored[(WARM, 3600)] = Series(y.start, 3600, tuple(warm))
+    stored[(TOTAL, 3600)] = Series(y.start, 3600, tuple(total))
+    got = compute(inputs(y, stored=stored), y)
+    assert got["month_reasons"] == {"11": "instances_unseen"}
+
+
+def test_backtest_group_with_a_pool_now_needs_its_capacity_points() -> None:
+    """A group whose settings show a pool now (or weren't read) and whose pool capacity has no
+    point in a month: the metric may simply not be collected (metrics collection is enabled
+    metric by metric), so the month is not compared."""
+    y = year()
+    for pool in (True, None):
+        got = compute(inputs(y, warm_pool=pool), y)
+        assert got["status"] == "not_comparable" and got["reason_key"] == "instances_unseen"
+    stored = y.stored()
+    stored[(WARM, 3600)] = Series(y.start, 3600, tuple(y.units))
+    assert compute(inputs(y, stored=stored, warm_pool=True), y)["months_billed"] == 3
+
+
+def test_backtest_hours_the_warm_pool_was_not_read_are_unseen() -> None:
+    """Follow-up C, fail closed: an hour outside the stored warm pool series was never read, so
+    whether a pool held billed instances then is unknown."""
+    y = year()
+    end = sum(y.months[:11]) + 10  # the series stops 10 hours into month 12
+    stored = y.stored()
+    stored[(WARM, 3600)] = Series(y.start, 3600, (None,) * end)
+    got = compute(inputs(y, stored=stored), y)
+    assert got["month_reasons"] == {"12": "instances_unseen"}
+
+
+def test_backtest_weighted_group_with_warm_pool_capacity_is_unseen() -> None:
+    """GroupAndWarmPoolTotalCapacity is in capacity units: a weighted mixed-instances group's
+    month with a point of it is instances_unseen (units are not instances); so is one whose
+    settings weren't read. Without a point, the group counts instances and is compared."""
+    y = year()
+    lo, hi = sum(y.months[:10]), sum(y.months[:11])
+    stored = y.stored()
+    warm: list[float | None] = [None] * len(y.units)
+    for h in range(lo, hi):
+        warm[h] = 3.0
+    stored[(WARM, 3600)] = Series(y.start, 3600, tuple(warm))
+    for weighted in (True, None):
+        got = compute(inputs(y, stored=stored, weighted=weighted), y)
+        assert got["month_reasons"] == {"11": "instances_unseen"}, weighted
+    got = compute(inputs(y, weighted=True), y)
+    assert got["months_billed"] == 3
+
+
+def test_backtest_reads_pool_and_weights_from_the_groups_scaling_row() -> None:
+    """Weights come from the group's own ``asg`` scaling row (DescribeAutoScalingGroups'
+    ``MixedInstancesPolicy`` overrides); a weight of 1 everywhere is instances; no row read:
+    unknown."""
     w = context().workload
     read = _Read(
         connection_id=uuid.uuid4(),
@@ -406,18 +481,33 @@ def test_backtest_reads_the_warm_pool_from_the_groups_scaling_row() -> None:
         app_list=None,
         profiles={},
         nodes={},
-        scaling=[ScalingRow(ASG, "asg", {"WarmPoolConfiguration": {"MinSize": 1}}, "ok")],
+        scaling=[],
         answer=None,
         held=(),
         lines={},
         series={},
         regions=[REGION],
     )
-    assert deploy_jobs._warm_pool(read, w) is True
-    other = replace(read, scaling=[ScalingRow("x", "asg", {"WarmPoolConfiguration": {}}, "ok")])
-    assert deploy_jobs._warm_pool(other, w) is False
-    plain = replace(read, scaling=[ScalingRow(ASG, "asg", {"MinSize": 1}, "ok")])
-    assert deploy_jobs._warm_pool(plain, w) is False
+
+    def mixed(*weights: str | None) -> dict[str, Any]:
+        overrides = [{"InstanceType": "t3.large", "WeightedCapacity": x} for x in weights]
+        return {"MixedInstancesPolicy": {"LaunchTemplate": {"Overrides": overrides}}}
+
+    def rows(*r: ScalingRow) -> _Read:
+        return replace(read, scaling=list(r))
+
+    assert deploy_jobs._weighted(rows(ScalingRow(ASG, "asg", mixed("1", "2"), "ok")), w) is True
+    assert deploy_jobs._weighted(rows(ScalingRow(ASG, "asg", mixed("1", "1"), "ok")), w) is False
+    assert deploy_jobs._weighted(rows(ScalingRow(ASG, "asg", mixed(None), "ok")), w) is False
+    assert deploy_jobs._weighted(rows(ScalingRow(ASG, "asg", {"MinSize": 1}, "ok")), w) is False
+    assert deploy_jobs._weighted(rows(ScalingRow(ASG, "asg", {}, "denied")), w) is None
+    assert deploy_jobs._weighted(rows(ScalingRow("x", "asg", mixed("2"), "ok")), w) is None
+    assert deploy_jobs._weighted(read, w) is None
+    pool = {"WarmPoolConfiguration": {"MinSize": 1}}
+    assert deploy_jobs._warm_pool(rows(ScalingRow(ASG, "asg", pool, "ok")), w) is True
+    assert deploy_jobs._warm_pool(rows(ScalingRow(ASG, "asg", {"MinSize": 1}, "ok")), w) is False
+    assert deploy_jobs._warm_pool(rows(ScalingRow("x", "asg", pool, "ok")), w) is None
+    assert deploy_jobs._warm_pool(rows(ScalingRow(ASG, "asg", pool, "denied")), w) is None
 
 
 def test_backtest_lambda_billed_under_an_unmapped_id_is_not_comparable() -> None:

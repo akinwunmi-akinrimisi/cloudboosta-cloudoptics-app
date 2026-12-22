@@ -1992,8 +1992,14 @@ UNMAPPED_IDS = "ids_not_checked"
 # GroupAndWarmPoolTotalCapacity "includes instances that are running, stopped, pending,
 # terminating, or in service", reported for groups "that have a warm pool". All are "Reported
 # if metrics collection is enabled" (a read of the group, no new permission).
+# Judges follow-up C: each hour takes the warm pool's capacity when its series has a point
+# (whatever the group's settings say now: a pool removed since still counts), the larger of
+# it and the group's own counts; an hour the warm pool series doesn't cover was never read,
+# so the month is not comparable. The capacity is in capacity units (the user guide: "The
+# total capacity of the Auto Scaling group and warm pool combined"), so a weighted
+# mixed-instances group's month with a point of it is not comparable either.
 GROUP_TOTAL = ("GroupTotalInstances", "GroupStandbyInstances")
-GROUP_AND_WARM_POOL = ("GroupAndWarmPoolTotalCapacity",)
+WARM_POOL_CAPACITY = "GroupAndWarmPoolTotalCapacity"
 # The nodes of a workload the snapshot maps bill lines to, with their kinds.
 MAPPED_NODES = text(
     "SELECT DISTINCT c.node_id, n.kind FROM map_cost c JOIN map_node n "
@@ -2242,8 +2248,12 @@ class _BacktestInput:
     #: The last day of the report snapshot's cost period: the map the lines are read through
     #: knows nothing after it (round 4 N2). None: unknown.
     map_through: date | None = None
-    #: The Auto Scaling group has a warm pool (round 4 N4).
-    warm_pool: bool = False
+    #: The Auto Scaling group's settings show a warm pool now; None: they weren't read (round 4
+    #: N4, follow-up C).
+    warm_pool: bool | None = False
+    #: The Auto Scaling group's instance types carry weights other than 1 (capacity units are
+    #: not instances); None: its settings weren't read (follow-up C).
+    weighted: bool | None = False
     #: Mapped functions the map has no ARN for: they can't be checked (round 4 N7).
     no_arn: frozenset[str] = frozenset()
     #: Months 10-12: the workload's instances and functions with no mapped bill line whose own
@@ -2375,6 +2385,7 @@ async def _backtest_read(
         complete_through=None if period is None else period.through,
         map_through=read.period[1],
         warm_pool=_warm_pool(read, w),
+        weighted=_weighted(read, w),
         no_arn=no_arn,
         unmapped_billed=unmapped_billed,
     )
@@ -2409,25 +2420,44 @@ def _function_arn(node: MapNodeRecord | None) -> str | None:
 
 
 def _group_instances_max(
-    stored: Mapping[SeriesKey, Series], metrics: Sequence[str], start: datetime, end: datetime
+    stored: Mapping[SeriesKey, Series],
+    start: datetime,
+    end: datetime,
+    weighted: bool | None,
+    warm_pool: bool | None = False,
 ) -> float | None:
-    """The most instances the Auto Scaling group had in any hour of ``start``..``end``: the sum
-    of ``metrics``' hourly Maximum (round 4 N4); None when one of them has no point for an
-    hour (not collected)."""
-    total: list[float] | None = None
-    for metric in metrics:
-        hours = _hourly_maximum(stored, metric, start, end)
-        if hours is None:
+    """The most instances the Auto Scaling group had in any hour of ``start``..``end`` (round 4
+    N4, follow-up C), or None when that can't be known: per hour the warm pool's capacity when
+    it has a point (with the group's own counts, the larger), else GroupTotalInstances plus
+    GroupStandbyInstances; an hour with neither, or outside the stored warm pool series (never
+    read), is unknown, and so is a weighted (or unread) group with any warm pool point. A group
+    whose settings show a pool now (or weren't read) with no warm pool point in the span is
+    unknown too: its pool may be there with that metric not collected (metrics collection can
+    be enabled metric by metric)."""
+    warm = _hourly_points(stored, WARM_POOL_CAPACITY, start, end)
+    if warm is None:
+        return None
+    if warm_pool is not False and all(v is None for v in warm):
+        return None
+    if weighted is not False and any(v is not None for v in warm):
+        return None
+    counts = [_hourly_points(stored, metric, start, end) for metric in GROUP_TOTAL]
+    top: float | None = None
+    for h, pool in enumerate(warm):
+        own = [c[h] if c is not None else None for c in counts]
+        group = None if any(v is None for v in own) else sum(v for v in own if v is not None)
+        if pool is None and group is None:
             return None
-        total = hours if total is None else [a + b for a, b in zip(total, hours, strict=True)]
-    return max(total) if total else None
+        hour = max(v for v in (pool, group) if v is not None)
+        top = hour if top is None else max(top, hour)
+    return top
 
 
-def _hourly_maximum(
+def _hourly_points(
     stored: Mapping[SeriesKey, Series], metric: str, start: datetime, end: datetime
-) -> list[float] | None:
-    """``metric``'s stored hourly ``Maximum`` over ``start``..``end``, or None when it isn't
-    stored for every hour."""
+) -> list[float | None] | None:
+    """``metric``'s stored hourly ``Maximum`` over ``start``..``end`` (None where CloudWatch had
+    no point), or None when its series doesn't cover every hour (they weren't read)."""
     for (key, period), series in stored.items():
         if period != HOUR_S:
             continue
@@ -2438,21 +2468,33 @@ def _hourly_maximum(
         hi = int((end - series.start).total_seconds() // HOUR_S)
         if lo < 0 or hi > len(series.values) or hi <= lo:
             return None
-        values = series.values[lo:hi]
-        if any(v is None for v in values):
-            return None
-        return [float(v) for v in values if v is not None]
+        return [None if v is None else float(v) for v in series.values[lo:hi]]
     return None
 
 
-def _warm_pool(read: _Read, w: Workload) -> bool:
-    """The Auto Scaling group has a warm pool (its ``asg`` scaling row)."""
-    return any(
-        r.node_id == w.primary_node
-        and r.source == "asg"
-        and bool((r.config or {}).get("WarmPoolConfiguration"))
-        for r in read.scaling
-    )
+def _warm_pool(read: _Read, w: Workload) -> bool | None:
+    """The group's settings show a warm pool now (its ``asg`` scaling row's
+    ``WarmPoolConfiguration``); None when that row wasn't read."""
+    for r in read.scaling:
+        if r.node_id == w.primary_node and r.source == "asg" and r.coverage == "ok":
+            return bool((r.config or {}).get("WarmPoolConfiguration"))
+    return None
+
+
+def _weighted(read: _Read, w: Workload) -> bool | None:
+    """The group's instance types carry a ``WeightedCapacity`` other than 1 (its ``asg`` scaling
+    row's ``MixedInstancesPolicy``); None when that row wasn't read."""
+    for r in read.scaling:
+        if r.node_id != w.primary_node or r.source != "asg" or r.coverage != "ok":
+            continue
+        policy = (r.config or {}).get("MixedInstancesPolicy") or {}
+        overrides = (policy.get("LaunchTemplate") or {}).get("Overrides") or []
+        return any(
+            o.get("WeightedCapacity") not in (None, "1", 1)
+            for o in overrides
+            if isinstance(o, dict)
+        )
+    return None
 
 
 def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime]) -> str | None:
@@ -2460,8 +2502,9 @@ def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime
 
     Every node the snapshot maps bill lines to must be on the allow-list (``STABLE_IDS``) or
     never gated (``UNGATED_KINDS``); a function must have no line under an id the snapshot
-    doesn't map; an Auto Scaling group's instances in any state (``GROUP_TOTAL``, or
-    ``GROUP_AND_WARM_POOL`` with a warm pool; round 4 N4) must never pass the instances mapped
+    doesn't map; an Auto Scaling group's instances in any state (``GROUP_TOTAL``, and the
+    warm pool's capacity where it has a point; round 4 N4, follow-up C) must never pass the
+    instances mapped
     (one that scaled in before the snapshot is invisible); and no instance may have
     been first billed during or after the month, or not since the year began (launched or
     replaced then; re-review 2, round 4 N1). An
@@ -2494,8 +2537,9 @@ def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime
         return "function_ids_changed"
     if inp.ctx.workload.kind == "asg":
         seen = sum(1 for k in inp.mapped.values() if k == "ec2_instance")
-        metrics = GROUP_AND_WARM_POOL if inp.warm_pool else GROUP_TOTAL
-        top = _group_instances_max(inp.stored, metrics, bounds[m - 1], bounds[m])
+        top = _group_instances_max(
+            inp.stored, bounds[m - 1], bounds[m], inp.weighted, inp.warm_pool
+        )
         if top is None or top > seen:
             return "instances_unseen"
     month_start = bounds[m - 1].date()
