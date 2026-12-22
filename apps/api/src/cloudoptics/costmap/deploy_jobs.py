@@ -2587,6 +2587,12 @@ async def _compute_optimizer(
             unknown_reason[account] = "assume_failed"
             unread |= {arn for arns in by_account.get(account, {}).values() for arn in arns}
             continue
+        except Exception as exc:  # #180 re-review 5: one account never costs the row
+            log.warning("costmap.judge.co_failed", error=type(exc).__name__)
+            enrolment[account] = "unknown"
+            unknown_reason[account] = "read_failed"
+            unread |= {arn for arns in by_account.get(account, {}).values() for arn in arns}
+            continue
         regions = by_account.get(account) or {HOME_REGION: []}
         answered: list[str] = []
         failed: dict[str, str] = {}
@@ -2601,6 +2607,12 @@ async def _compute_optimizer(
             except TimeoutError:
                 failed[region] = "timeout"
                 timed_out |= set(arns)
+                continue
+            except Exception as exc:  # #180 re-review 5: one Region never costs the row
+                # The class name only: a message can carry response text (public CI logs).
+                log.warning("costmap.judge.co_failed", error=type(exc).__name__)
+                failed[region] = "read_failed"
+                unread |= set(arns)
                 continue
             if got.enrolment == "unknown":
                 failed[region] = got.failure or "read_failed"

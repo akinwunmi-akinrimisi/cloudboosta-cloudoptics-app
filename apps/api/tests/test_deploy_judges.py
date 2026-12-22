@@ -1163,6 +1163,69 @@ async def test_co_counts_what_was_not_read_and_why() -> None:
 # --- #180 review I4: why an account or a back-test could not be read ---------------------------
 
 
+async def test_co_unexpected_error_is_read_failed_for_that_region_only(  # type: ignore[no-untyped-def]
+    monkeypatch, capsys, caplog
+) -> None:
+    """#180 re-review 5: an exception other than an AWS error or a timeout from one Region's
+    read (or one account's sign-in) is that Region's (or account's) ``read_failed``; the other
+    Regions and accounts are still read and the row is still written. Logged by class name."""
+    ok, broken = "111122223333", "222233334444"
+
+    def ec2(account: str, region: str = "us-east-1") -> str:
+        return f"arn:aws:ec2:{region}:{account}:instance/i-0abcdef1234567890"
+
+    class Two:
+        def assume(self, role_arn: str, external_id: str, name: str) -> Any:
+            if f":{broken}:" in role_arn:
+                raise ValueError("SECRET-assume-1234")
+            return Sessions(
+                {
+                    "us-east-1": [
+                        ("get_enrollment_status", fixture("get_enrollment_status_active")),
+                        (
+                            "get_ec2_instance_recommendations",
+                            fixture("get_ec2_instance_recommendations"),
+                        ),
+                    ],
+                    "eu-west-1": [],
+                }
+            )
+
+    real = deploy_jobs.cw_reader.co_recommendations
+
+    async def flaky(session: Any, region: str, arns: Any) -> Any:
+        if region == "eu-west-1":
+            raise KeyError("SECRET-region-1234")
+        return await real(session, region, arns)
+
+    monkeypatch.setattr(deploy_jobs.cw_reader, "co_recommendations", flaky)
+
+    def target(account: str, region: str = "us-east-1") -> Any:
+        return deploy_jobs.CoTarget(
+            "w-" + account, ec2(account, region), account, region, None, CoFacts(memory_read=True)
+        )
+
+    connectors.set_session_factory(Two())
+    try:
+        got = await deploy_jobs._compute_optimizer(
+            uuid.uuid4(),
+            "cloudoptics-access",
+            "external",
+            {ok: True, broken: True},
+            [target(ok), target(ok, "eu-west-1"), target(broken)],
+        )
+    finally:
+        connectors.set_session_factory(None)
+    assert got["enrolment"] == {ok: "Active", broken: "unknown"}
+    assert got["regions_unread"] == {ok: {"eu-west-1": "read_failed"}}
+    assert got["unknown_reason"] == {broken: "read_failed"}
+    assert got["compared"] == 1
+    assert got["unread_by_reason"]["read_failed"] == 2
+    out = capsys.readouterr()
+    logged = out.out + out.err + caplog.text
+    assert "SECRET" not in logged and "KeyError" in logged and "ValueError" in logged
+
+
 async def test_co_says_why_an_account_was_not_read() -> None:
     """Each account whose enrolment is ``unknown`` gets a reason the fix text keys on; a Region
     that failed while another answered leaves the account's enrolment to the Regions that
