@@ -127,11 +127,14 @@ def savings_plans(client: Any, account_id: str) -> list[Commitment]:
 
 
 def _hourly_recurring(ri: dict[str, Any]) -> float:
-    return sum(
-        float(c.get("Amount") or 0)
-        for c in ri.get("RecurringCharges") or []
-        if c.get("Frequency") == "Hourly"
-    )
+    """Hourly recurring charges. EC2 names the members ``Amount`` / ``Frequency``; RDS names
+    them ``RecurringChargeAmount`` / ``RecurringChargeFrequency`` (API_RecurringCharge)."""
+    total = 0.0
+    for c in ri.get("RecurringCharges") or []:
+        frequency = c.get("Frequency", c.get("RecurringChargeFrequency"))
+        if frequency == "Hourly":
+            total += float(c.get("Amount", c.get("RecurringChargeAmount")) or 0)
+    return total
 
 
 def ec2_reservations(ec2: Any, account_id: str, region: str) -> list[Commitment]:
