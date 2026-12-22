@@ -134,11 +134,15 @@ vetoes:
     applies_to: [ec2_on_demand, ecs_fargate, ecs_express_mode, lambda_event]
     # Move-level (M17 Spot, M24, M25): the moves list it in `requires`, so M26/M29 to Fargate are
     # not blocked by it. Q-A5 unanswered makes it unknown, which blocks ("answer question 5").
-    when: "answers.replaceable != 'yes' or node.nonroot_volumes > 0 or (node.single_instance and not node.in_asg)"
+    # The disk and single-instance terms are about servers only (#174 review B1, 22 Dec 2026):
+    # node.nonroot_volumes is the largest count of disks other than the root disk over the
+    # workload's scanned instances (DescribeInstances BlockDeviceMappings vs RootDeviceName).
+    when: "answers.replaceable != 'yes' or (workload.kind in ('asg', 'ec2') and (node.nonroot_volumes > 0 or (node.single_instance and not node.in_asg)))"
     on_unknown: block
     reason: "A running copy may keep data on its own disk or memory, so replacing it at any moment could lose data."
     before_you_move: null
     sources:
+      - {key: ec2_bdm, url: "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Instance.html", retrieved: 2026-12-22, quote: "Any block device mapping entries for the instance."}
       - {key: spot_fit, url: "https://aws.amazon.com/ec2/spot/", retrieved: 2026-12-20, quote: "You can use Spot Instances for various stateless, fault-tolerant, or flexible applications"}
   - id: V-COLD-START
     applies_to: [lambda_event]

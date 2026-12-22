@@ -710,12 +710,31 @@ def _instance_type(w: Workload, nodes: Mapping[str, MapNodeRecord]) -> str | Non
     return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
 
 
+def _nonroot_volumes(w: Workload, nodes: Mapping[str, MapNodeRecord]) -> int | None:
+    """The most disks other than the root disk on any of the workload's scanned instances (an
+    Auto Scaling group: the largest over its members). One instance with a data disk is enough
+    for a positive count; otherwise any instance whose disks weren't read, or no instance at all,
+    leaves it unknown (#174 review B1)."""
+    counts: list[int | None] = []
+    for node_id in w.compute_ids:
+        node = nodes.get(node_id)
+        if node is not None and node.kind == "ec2_instance":
+            value = node.attrs.get("NonRootVolumes")
+            counts.append(value if isinstance(value, int) and not isinstance(value, bool) else None)
+    known = [c for c in counts if c is not None]
+    if known and max(known) > 0:
+        return max(known)
+    if not counts or len(known) < len(counts):
+        return None
+    return 0
+
+
 def static_facts(
     w: Workload, nodes: Mapping[str, MapNodeRecord], card: RateCard
 ) -> tuple[StaticFacts, str | None]:
     """The profile job's static facts plus the instance size from the snapshot's instance type
     and the cached Price List attributes (vCPUs, memory), and the instances' architecture."""
-    base = profile_jobs._static(w, nodes)
+    base = replace(profile_jobs._static(w, nodes), nonroot_volumes=_nonroot_volumes(w, nodes))
     itype = _instance_type(w, nodes)
     if itype is None:
         return base, None

@@ -1392,6 +1392,10 @@ These pages back catalogue entries, vetoes and the price cache built in PR 4 (pl
 - Move sources (Task 12), Well-Architected PERF02-BP03 (M18 "quiet week" quote): https://docs.aws.amazon.com/wellarchitected/latest/framework/perf02-bp03.html . The best-practice pages the moves cite are listed with titles in `costmap/moves/wa_ids.yaml` (DC13: REL07 → REL07-BP01, COST05 → COST05-BP03, COST04 → COST04-BP03).
 - M13 wording: the "We strongly recommend that you use target tracking scaling policies" sentence (§5) is no longer on as-scaling-target-tracking.html (read 20 Dec 2026); M13 cites the predictive-scaling page's "we recommend using target tracking scaling policies" instead.
 
+**Added by S5b PR 8 (veto engine, #174 review; read 22 Dec 2026)**
+
+- EC2 Instance (BlockDeviceMapping, rootDeviceName; V-LOCAL-STATE counts disks other than the root disk): https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Instance.html
+
 **Standards followed by the build**
 - `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.
 

@@ -9,11 +9,15 @@ from __future__ import annotations
 import random
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 import pytest
+from costmap_stub import load
 from deploy_helpers import card, static, workload
 
+from cloudoptics.costmap import deploy_jobs
+from cloudoptics.costmap.collectors import network
 from cloudoptics.costmap.deploy import vetoes as engine
 from cloudoptics.costmap.deploy.types import (
     DEMAND_FACTS,
@@ -32,6 +36,7 @@ from cloudoptics.costmap.deploy.vetoes import (
     vetoed_at,
     vetoes_at,
 )
+from cloudoptics.costmap.model import MapNodeRecord
 from cloudoptics.costmap.moves.catalogue import load_moves
 from cloudoptics.costmap.options.catalogue import evaluate_veto, load_catalogue
 from cloudoptics.costmap.options.expr import compile_expr, fact_specs
@@ -47,6 +52,7 @@ BANNED = ("finops", "topology", "allocation key", "showback", "monte carlo", "p5
 #: answers all given, small requests, short responses).
 CLEAR: dict[str, object] = {
     "k": 1.0,
+    "workload.kind": "asg",
     "profile.latency_max_s": 2.0,
     "profile.concurrency_p99": 10.0,
     "profile.rate_max_m": 600.0,
@@ -564,3 +570,103 @@ def test_money_never_in_hits() -> None:
     hits = vetoes_at("lambda_event", "x86_64", facts(profile__latency_max_s=None), CAT)
     for h in hits:
         assert not re.search(r"\$\s?\d", h.reason)
+
+
+# --- #174 review B1: V-LOCAL-STATE reads the disks the scan already saw ------------------------
+
+ASG = "aws:111122223333:us-east-1:asg:web"
+
+
+def scanned(n: int, *data_disks: str, root: bool = True) -> MapNodeRecord:
+    """The recorded DescribeInstances instance (EC2 API Reference shape), kept by the
+    collector's own allow-list, with extra disks attached."""
+    inst = load("ec2_describe_instances")["Reservations"][0]["Instances"][0]
+    inst["InstanceId"] = f"i-{n:017x}"
+    for dev in data_disks:
+        inst["BlockDeviceMappings"].append(
+            {"DeviceName": dev, "Ebs": {"VolumeId": f"vol-{n:017x}", "Status": "attached"}}
+        )
+    if not root:
+        inst.pop("RootDeviceName")
+    return MapNodeRecord(
+        node_id=f"aws:111122223333:us-east-1:ec2_instance:{inst['InstanceId']}",
+        kind="ec2_instance",
+        native_id=inst["InstanceId"],
+        account_id="111122223333",
+        region="us-east-1",
+        attrs=network.instance_attrs(inst),
+    )
+
+
+def asg_ctx(*instances: MapNodeRecord) -> DeployContext:
+    """An Auto Scaling group of the given scanned instances, its static facts built by the
+    deployment job's own ``static_facts``."""
+    nodes = {i.node_id: i for i in instances}
+    w = workload(kind="asg", primary=ASG, nodes=(ASG, *nodes))
+    st, _ = deploy_jobs.static_facts(w, nodes, card())
+    return replace(lambda_ctx(), workload=w, static=st)
+
+
+def test_collector_counts_disks_other_than_the_root_disk() -> None:
+    assert scanned(1).attrs["NonRootVolumes"] == 0
+    assert scanned(1, "/dev/sdf", "/dev/sdg").attrs["NonRootVolumes"] == 2
+    # Without the root device name we can't tell the root disk apart: not counted, not 0.
+    assert "NonRootVolumes" not in scanned(1, "/dev/sdf", root=False).attrs
+
+
+def test_q5_yes_clears_local_state_on_a_scanned_asg() -> None:
+    ctx = asg_ctx(scanned(1), scanned(2))
+    facts_ = ctx.facts()
+    assert facts_["node.nonroot_volumes"] == 0 and facts_["workload.kind"] == "asg"
+    requires = MOVES.moves["M24"].requires
+    assert (
+        hit("V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", facts_, CAT, requires=requires))
+        is None
+    )
+
+
+def test_a_data_disk_keeps_local_state_blocked_after_q5_yes() -> None:
+    # The largest count over the group's instances: one instance with a data disk is enough.
+    ctx = asg_ctx(scanned(1), scanned(2, "/dev/sdf"))
+    assert ctx.facts()["node.nonroot_volumes"] == 1
+    requires = MOVES.moves["M24"].requires
+    got = hit(
+        "V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", ctx.facts(), CAT, requires=requires)
+    )
+    assert got is not None and got.outcome == "blocked"
+
+
+@pytest.mark.parametrize("instances", [(), ("no_root",)])
+def test_unread_disks_stay_unknown_with_a_fix_that_reads_them(instances: tuple[str, ...]) -> None:
+    # No running instance at scan time, or an instance without a root device name.
+    ctx = asg_ctx(*(scanned(1, root=False) for _ in instances))
+    assert ctx.facts()["node.nonroot_volumes"] is None
+    requires = MOVES.moves["M24"].requires
+    got = hit(
+        "V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", ctx.facts(), CAT, requires=requires)
+    )
+    assert got is not None and got.outcome == "unknown_block"
+    assert "node.nonroot_volumes" in got.unknown
+    assert copy.VETO_FIX["volumes"] in got.reason
+
+
+def test_local_state_disk_terms_only_for_servers() -> None:
+    # A Lambda function has no instance: its unread disks and "single instance" don't count.
+    lam = facts(
+        workload__kind="lambda",
+        node__nonroot_volumes=None,
+        node__single_instance=True,
+        node__in_asg=False,
+    )
+    assert (
+        hit(
+            "V-LOCAL-STATE",
+            vetoes_at("ecs_fargate", "x86_64", lam, CAT, requires=("V-LOCAL-STATE",)),
+        )
+        is None
+    )
+    ec2 = with_(lam, {"workload.kind": "ec2"})
+    got = hit(
+        "V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", ec2, CAT, requires=("V-LOCAL-STATE",))
+    )
+    assert got is not None and got.outcome == "blocked"

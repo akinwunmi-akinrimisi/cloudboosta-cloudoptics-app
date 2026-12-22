@@ -136,6 +136,8 @@ def fix_key(name: str, facts: Mapping[str, object]) -> str:
         return "answer_q5"
     if name == "answers.first_request_delay":
         return "answer_q6"
+    if name == "node.nonroot_volumes":
+        return "volumes"
     namespace = name.split(".", 1)[0]
     if namespace == "answers":
         return "answer_four"

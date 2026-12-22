@@ -86,6 +86,10 @@ VETO_FIX: Mapping[str, str] = MappingProxyType(
         "snapshot": (
             "Refresh the map from the Map page so we read this part of the app's settings again."
         ),
+        "volumes": (
+            "Refresh the map from the Map page while this app's servers are running, so we see "
+            "which disks are attached to them."
+        ),
         "scaling": (
             "Update Cloudoptics access to version 2.3.0 or later on the Connections page; "
             "scaling settings are read at the next map refresh."

@@ -203,7 +203,9 @@ def test_instance_keeps_type_arch_subnet_sgs_and_drops_everything_else() -> None
         "SubnetId",
         "VpcId",
         "SecurityGroupIds",
+        "NonRootVolumes",
     }
+    assert inst.attrs["NonRootVolumes"] == 0
     assert inst.attrs["SecurityGroupIds"] == ["sg-e4076980"]
     assert inst.arn == f"arn:aws:ec2:{REGION}:{ACCOUNT}:instance/i-1234567890abcdef0"
     assert inst.tags["aws:autoscaling:groupName"] == "web-asg" and inst.name == "web-1"
@@ -604,6 +606,7 @@ EXPECTED_ATTRS: dict[str, set[str]] = {
         "SubnetId",
         "VpcId",
         "SecurityGroupIds",
+        "NonRootVolumes",
     },
     "ebs_volume": {"VolumeType", "Size", "Iops", "Throughput", "State", "InstanceIds"},
     "elastic_ip": {"Domain", "InstanceId", "NetworkInterfaceId"},
