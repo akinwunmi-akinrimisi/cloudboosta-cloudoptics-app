@@ -289,6 +289,17 @@ ROLE_OPERATIONS: dict[Role, dict[tuple[str, str], str]] = {
     "resource": {
         ("cloudwatch", "GetMetricData"): "cloudwatch:GetMetricData",
         ("cloudwatch", "ListMetrics"): "cloudwatch:ListMetrics",
+        # Judge (c) (ADR-024 §8, plan Task 38): already allowed by ``compute-optimizer:Get*``
+        # in the resource role's AwsNativeRecommendations statement (2.0.4 onwards, and the
+        # access stack's resource role); no template change. Only the kinds whose dependent
+        # actions the role also has (cw_reader.CO_READABLE): no Auto Scaling or Lambda calls.
+        ("compute-optimizer", "GetEnrollmentStatus"): "compute-optimizer:GetEnrollmentStatus",
+        ("compute-optimizer", "GetEC2InstanceRecommendations"): (
+            "compute-optimizer:GetEC2InstanceRecommendations"
+        ),
+        ("compute-optimizer", "GetECSServiceRecommendations"): (
+            "compute-optimizer:GetECSServiceRecommendations"
+        ),
     },
     "billing": {("bcm-data-exports", "GetExport"): "bcm-data-exports:GetExport"},
     "ours": OURS_OPERATIONS,

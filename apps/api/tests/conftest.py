@@ -141,3 +141,36 @@ def quick_create():  # type: ignore[no-untyped-def]
     settings.cfn_quick_create_enabled = True
     yield
     settings.cfn_quick_create_enabled = False
+
+
+# --- #180 round 4 N6: an internal error in judge (c) fails the test unless it is expected ---
+
+
+@pytest.fixture
+def expect_co_internal_error() -> list[dict[str, str]]:
+    """Request this in a test that provokes ``costmap.judge.co_failed`` on purpose; it gets
+    the logged fields (class name and raising frame) of each one."""
+    return []
+
+
+@pytest.fixture(autouse=True)
+def _no_unexpected_co_internal_error(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    from cloudoptics.costmap import deploy_jobs
+
+    expected = "expect_co_internal_error" in request.fixturenames
+    seen: list[dict[str, str]] = (
+        request.getfixturevalue("expect_co_internal_error") if expected else []
+    )
+    real = deploy_jobs._co_internal_error
+
+    def record(exc: BaseException) -> str:
+        fields = {"error": type(exc).__name__, "where": deploy_jobs._raised_at(exc)}
+        seen.append(fields)
+        return real(exc)
+
+    monkeypatch.setattr(deploy_jobs, "_co_internal_error", record)
+    yield
+    if seen and not expected:
+        pytest.fail(f"unexpected costmap.judge.co_failed: {seen}")

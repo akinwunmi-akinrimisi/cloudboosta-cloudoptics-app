@@ -1,0 +1,561 @@
+"""Judge (b), the back-test, through the job's own code (#180 review I2, I5, M4).
+
+``harness`` builds a real decision context through ``work_out``: an Auto Scaling group of
+t3.large behind an ALB, CPU target tracking at 50%. Its stored series cover the 12 whole months
+before the run, and its bill lines are given per month, so ``deploy_jobs._backtest_compute``
+runs exactly as in the job (the database reads are ``_backtest_read``'s, tested in
+``test_deploy_judge_job``).
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+from deploy_helpers import card, ec2_rows, workload
+
+from cloudoptics.costmap import deploy_jobs
+from cloudoptics.costmap.deploy.gate import PricedLine
+from cloudoptics.costmap.deploy.types import DeployContext
+from cloudoptics.costmap.deploy_jobs import _BacktestInput, _Read, work_out
+from cloudoptics.costmap.model import MapNodeRecord, ScalingRow
+from cloudoptics.costmap.moves.catalogue import load_moves
+from cloudoptics.costmap.options.catalogue import load_catalogue
+from cloudoptics.costmap.profile.series import Series
+
+D = Decimal
+ACCT, REGION = "111122223333", "us-east-1"
+ASG = f"aws:{ACCT}:{REGION}:asg:web"
+INST = f"aws:{ACCT}:{REGION}:i-1"
+RATE = D("0.0832")  # t3.large in deploy_helpers.ec2_rows
+BOX = "USE1-BoxUsage:t3.large"
+NOW = datetime(2027, 1, 1, 6, tzinfo=UTC)
+#: The keys the profile plan stores for the group (account|Region|namespace|metric|dims|stat).
+REQUESTS = (
+    f"{ACCT}|{REGION}|AWS/ApplicationELB|RequestCount|"
+    "LoadBalancer=app/web/1;TargetGroup=targetgroup/web/1|Sum"
+)
+CPU = f"{ACCT}|{REGION}|AWS/EC2|CPUUtilization|AutoScalingGroupName=web|Average"
+UNITS = f"{ACCT}|{REGION}|AWS/AutoScaling|GroupInServiceInstances|AutoScalingGroupName=web|Average"
+#: Round 4 N4: the group's instances in any state, each hour's Maximum (and those in Standby).
+GROUP = f"{ACCT}|{REGION}|AWS/AutoScaling|{{}}|AutoScalingGroupName=web|{{}}"
+TOTAL = GROUP.format("GroupTotalInstances", "Maximum")
+STANDBY = GROUP.format("GroupStandbyInstances", "Maximum")
+WARM = GROUP.format("GroupAndWarmPoolTotalCapacity", "Maximum")
+A_S = 360.0  # vCPU-seconds an hour at no traffic
+DAY = 24
+
+
+def context() -> DeployContext:
+    w = workload(primary=ASG, nodes=(ASG, INST))
+    nodes = {
+        INST: MapNodeRecord(
+            INST, "ec2_instance", "i-1", ACCT, REGION, attrs={"InstanceType": "t3.large"}
+        )
+    }
+    group = {
+        "MinSize": 1,
+        "MaxSize": 20,
+        "DesiredCapacity": 2,
+        "Instances": [{"InstanceId": "i-1", "InstanceType": "t3.large"}],
+    }
+    tracking = {
+        "items": [
+            {
+                "PolicyType": "TargetTrackingScaling",
+                "Enabled": True,
+                "TargetTrackingConfiguration": {
+                    "TargetValue": 50.0,
+                    "PredefinedMetricSpecification": {
+                        "PredefinedMetricType": "ASGAverageCPUUtilization"
+                    },
+                },
+            }
+        ]
+    }
+    begin = datetime(2026, 11, 1, tzinfo=UTC)
+    qty = D(96)
+    read = _Read(
+        connection_id=uuid.uuid4(),
+        snapshot_id=uuid.uuid4(),
+        period=(begin.date(), (begin + timedelta(days=1)).date()),
+        workloads=[w],
+        app_list=qty * RATE,
+        profiles={},
+        nodes=nodes,
+        scaling=[
+            ScalingRow(ASG, "asg", group, "ok"),
+            ScalingRow(ASG, "asg_policies", tracking, "ok"),
+        ],
+        answer=None,
+        held=(),
+        lines={w.workload_id: [PricedLine(INST, BOX, qty, qty * RATE, True, "AmazonEC2")]},
+        series={w.workload_id: Series(begin, 3600, (36000.0,) * 48)},
+        regions=[REGION],
+    )
+    [ctx] = work_out(read, card(*ec2_rows()), load_catalogue(), load_moves()).contexts
+    assert deploy_jobs.needs_calibration(ctx.present)  # type: ignore[arg-type]
+    return ctx
+
+
+@dataclass
+class Year:
+    """A seeded year: hourly requests, CPU and units, and the cost of b per month."""
+
+    start: datetime
+    months: tuple[int, ...]
+    requests: list[float]
+    cpu: list[float]
+    units: list[float | None]
+
+    def stored(self) -> dict[Any, Series]:
+        return {
+            (REQUESTS, 3600): Series(self.start, 3600, tuple(self.requests)),
+            (CPU, 3600): Series(self.start, 3600, tuple(self.cpu)),
+            (UNITS, 3600): Series(self.start, 3600, tuple(self.units)),
+            (TOTAL, 3600): Series(self.start, 3600, tuple(self.units)),
+            (STANDBY, 3600): Series(self.start, 3600, (0.0,) * len(self.units)),
+        }
+
+    def hours(self, m: int) -> int:
+        return self.months[m - 1]
+
+    def days(self, m: int) -> int:
+        return self.months[m - 1] // 24
+
+
+def year(
+    b_of: Callable[[int], float] = lambda m: 0.2,
+    r_of: Callable[[int, int], float] = lambda m, h: 34000.0 if h % 2 else 40000.0,
+    noise: float = 0.0,
+) -> Year:
+    """CPU that follows ``a + b x requests`` exactly (plus a small alternating ``noise`` in
+    percentage points, so the slope has a standard error)."""
+    start, months = deploy_jobs.year_months(NOW)
+    requests: list[float] = []
+    cpu: list[float] = []
+    units: list[float | None] = []
+    for m, hours in enumerate(months, start=1):
+        for h in range(hours):
+            r, u = r_of(m, h), 3.0
+            requests.append(r)
+            units.append(u)
+            # With the request swing, its sign flipping day by day: the slope stays b, and its
+            # Newey-West standard error (over daily sums) is not zero.
+            wobble = noise if (h % 2) == (h // DAY) % 2 else -noise
+            cpu.append((A_S + b_of(m) * r) / (u * 2 * 3600) * 100 + wobble)
+    return Year(start, months, requests, cpu, units)
+
+
+def lines_of(y: Year, qty: Callable[[int], Decimal]) -> dict[int, list[PricedLine]]:
+    return {
+        m: [PricedLine(INST, BOX, qty(m), qty(m) * RATE, True, "AmazonEC2")] for m in range(7, 13)
+    }
+
+
+#: The group's three instances (``year`` seeds 3 in service): the nodes the snapshot maps the
+#: bill to. The lines are all on the first; only their sum is priced.
+INSTANCES = {INST: "ec2_instance", f"{INST}2": "ec2_instance", f"{INST}3": "ec2_instance"}
+
+
+def inputs(
+    y: Year,
+    qty: Callable[[int], Decimal] = lambda m: D(4 * 744),
+    lines: dict[int, list[PricedLine]] | None = None,
+    mapped: dict[str, str] | None = None,
+    unmapped: dict[int, frozenset[str]] | None = None,
+    first: dict[str, date | None] | None = None,
+    through: date | None = None,
+    map_through: date | None = None,
+    stored: dict[Any, Series] | None = None,
+    warm_pool: bool = False,
+    no_arn: frozenset[str] = frozenset(),
+    unmapped_billed: dict[int, frozenset[str]] | None = None,
+) -> _BacktestInput:
+    """``mapped``: the nodes the snapshot maps bill lines to, with their kinds. ``first``: an
+    instance's first billed day of the year (default: the year's first day, so it was running
+    before every month compared)."""
+    got = lines if lines is not None else lines_of(y, qty)
+    kinds = INSTANCES if mapped is None else mapped
+    since = {n: y.start.date() for n, k in kinds.items() if k == "ec2_instance"}
+    return _BacktestInput(
+        context(),
+        y.stored() if stored is None else stored,
+        got,
+        mapped=kinds,
+        unmapped=unmapped or {},
+        first_billed={**since, **(first or {})},
+        complete_through=through or (NOW - timedelta(days=1)).date(),
+        map_through=map_through or (NOW - timedelta(days=1)).date(),
+        warm_pool=warm_pool,
+        no_arn=no_arn,
+        unmapped_billed=unmapped_billed or {},
+    )
+
+
+def compute(inp: _BacktestInput, y: Year) -> dict[str, Any]:
+    return deploy_jobs._backtest_compute(inp, y.start, y.months)
+
+
+# --- I2: the billed side --------------------------------------------------------------------
+
+
+def test_backtest_month_an_instance_arrived_in_is_not_comparable() -> None:
+    """#180 re-review 2: replacement, not absence. The lines are mapped through today's
+    snapshot; an instance first billed during or after a month was launched or replaced then,
+    and the lines of the one before it are invisible: that month and those before it are not
+    compared (never a bogus error)."""
+    y = year()
+    full = compute(inputs(y), y)
+    assert full["status"] == "reported" and full["months_billed"] == 3
+    # One instance first billed on the 20th of month 11: months 10 and 11 left out, 12 compared.
+    bounds = deploy_jobs.month_bounds(y.start, y.months)
+    arrived = (bounds[10] + timedelta(days=19)).date()
+    got = compute(inputs(y, first={f"{INST}2": arrived}), y)
+    assert got["status"] == "reported" and got["months_billed"] == 1
+    assert got["months"] == {"10": "not_comparable", "11": "not_comparable", "12": "compared"}
+    assert got["month_reasons"] == {"10": "instances_changed", "11": "instances_changed"}
+    # Launched on the 1st of month 12: nothing compared.
+    got = compute(inputs(y, first={INST: bounds[11].date()}), y)
+    assert got["status"] == "not_comparable" and got["reason_key"] == "instances_changed"
+    assert got["months_billed"] == 0 and got["present_error"] is None
+
+
+def test_backtest_stop_start_schedule_stays_comparable() -> None:
+    """An office-hours instance (stopped nights and weekends) is billed on only some days of
+    each month, but it is the same instance: absence is not replacement, so every month is
+    compared."""
+    y = year()
+    bounds = deploy_jobs.month_bounds(y.start, y.months)
+    # The year starts on a Thursday; first billed the next Monday, running ever since.
+    monday = (bounds[0] + timedelta(days=4)).date()
+    assert monday.weekday() == 0
+    got = compute(inputs(y, first={n: monday for n in INSTANCES}), y)
+    assert got["months"] == dict.fromkeys(("10", "11", "12"), "compared")
+    # #180 round 4 N1: a mapped instance has bill rows in the snapshot's period, so one with
+    # no bill from the year's start on was first billed after it: a replacement, not a stop.
+    got = compute(inputs(y, first={f"{INST}3": None}), y)
+    assert got["months"] == dict.fromkeys(("10", "11", "12"), "not_comparable")
+    assert set(got["month_reasons"].values()) == {"instances_changed"}
+
+
+def test_backtest_scores_only_months_whose_bill_is_complete() -> None:
+    """#180 re-review 3: the newest bill day is still filling (``costs.cost_period``). A month
+    is compared only when its last day is on or before the last complete day; the others are
+    not comparable (``bill_incomplete``) and the error is over the complete months only."""
+    y = year()
+    bounds = deploy_jobs.month_bounds(y.start, y.months)
+    # On the 1st at 06:00 the bill reaches the 30th of month 12 at best.
+    got = compute(inputs(y, through=(bounds[12] - timedelta(days=2)).date()), y)
+    assert got["months"] == {"10": "compared", "11": "compared", "12": "not_comparable"}
+    assert got["month_reasons"] == {"12": "bill_incomplete"}
+    assert got["months_billed"] == 2
+    # Complete through month 12's last day: all three.
+    got = compute(inputs(y, through=(bounds[12] - timedelta(days=1)).date()), y)
+    assert got["months_billed"] == 3
+    # No complete day known: nothing compared.
+    nothing = deploy_jobs._backtest_compute(
+        replace(inputs(y), complete_through=None), y.start, y.months
+    )
+    assert nothing["status"] == "not_comparable"
+    # Round 4 N9: no complete bill day at all has its own reason.
+    assert nothing["reason_key"] == "no_complete_bill"
+
+
+def test_backtest_skips_months_newer_than_the_map() -> None:
+    """#180 round 4 N2: the lines are read through the report's snapshot, which may be old; a
+    replacement after its cost period is invisible to it. A month is compared only when the
+    snapshot's cost period ends on or after the month's last day (``map_older`` otherwise)."""
+    y = year()
+    bounds = deploy_jobs.month_bounds(y.start, y.months)
+    got = compute(inputs(y, map_through=(bounds[10] - timedelta(days=1)).date()), y)
+    assert got["months"] == {"10": "compared", "11": "not_comparable", "12": "not_comparable"}
+    assert got["month_reasons"] == {"11": "map_older", "12": "map_older"}
+    got = compute(inputs(y, map_through=(bounds[12] - timedelta(days=1)).date()), y)
+    assert got["months_billed"] == 3
+
+
+def test_backtest_only_compares_resources_whose_bill_ids_are_stable() -> None:
+    """#180 re-review 1 (allow-list, ADR-024 §8): an ECS service is billed under task ARNs
+    (costjoin rule 4) that change with every deployment and scale-out, and the snapshot maps
+    only today's, so months 10-12 of its bill are mostly invisible. Its months are not
+    comparable, with the reason, never "not billed" and never a large error."""
+    y = year()
+    svc = f"aws:{ACCT}:{REGION}:ecs:svc"
+    got = compute(inputs(y, mapped={**INSTANCES, svc: "ecs_service"}), y)
+    assert got["status"] == "not_comparable"
+    assert got["months"] == dict.fromkeys(("10", "11", "12"), "not_comparable")
+    assert got["month_reasons"] == dict.fromkeys(("10", "11", "12"), "ecs_tasks")
+    assert got["reason_key"] == "ecs_tasks"
+    assert got["present_error"] is None
+    # A kind nobody has checked the bill's ids for (an RDS instance: blue/green swaps it).
+    db = f"aws:{ACCT}:{REGION}:rds:db"
+    got = compute(inputs(y, mapped={**INSTANCES, db: "rds_instance"}), y)
+    assert (got["status"], got["reason_key"]) == ("not_comparable", "ids_not_checked")
+    # EBS volume lines are never gated (gate.py): a volume doesn't stop the comparison.
+    vol = f"aws:{ACCT}:{REGION}:vol-1"
+    got = compute(inputs(y, mapped={**INSTANCES, vol: "ebs_volume"}), y)
+    assert got["status"] == "reported" and got["months_billed"] == 3
+
+
+def test_backtest_asg_needs_every_in_service_instance_mapped() -> None:
+    """An Auto Scaling group's instances come and go; one that scaled in before the snapshot
+    is not on it, yet its lines were billed. A month is compared only when the group's stored
+    in-service count never passed the instances the snapshot maps."""
+    y = year()
+    two = {INST: "ec2_instance", f"{INST}2": "ec2_instance"}
+    got = compute(inputs(y, mapped=two), y)
+    assert got["status"] == "not_comparable"
+    assert set(got["month_reasons"].values()) == {"instances_unseen"}
+    # No stored in-service count for month 11: it can't be shown, so it isn't compared.
+    hole = year()
+    lo = sum(hole.months[:10])
+    hole.units[lo + 5] = None
+    got = compute(inputs(hole), hole)
+    assert got["months"] == {"10": "compared", "11": "not_comparable", "12": "compared"}
+    assert got["month_reasons"] == {"11": "instances_unseen"}
+
+
+def test_backtest_asg_counts_instances_in_every_state() -> None:
+    """#180 round 4 N4: GroupInServiceInstances leaves out pending, terminating and Standby
+    instances, which are billed too. The group's instances are its hourly Maximum of
+    GroupTotalInstances (in service, pending, terminating) plus GroupStandbyInstances, or of
+    GroupAndWarmPoolTotalCapacity when it has a warm pool; without them the month can't be
+    shown and is not compared."""
+    y = year()
+    bounds = deploy_jobs.month_bounds(y.start, y.months)
+    lo = sum(y.months[:10])
+    # A fourth instance pending for one hour of month 11 (in service stays at 3).
+    stored = y.stored()
+    total = list(y.units)
+    total[lo + 7] = 4.0
+    stored[(TOTAL, 3600)] = Series(y.start, 3600, tuple(total))
+    got = compute(inputs(y, stored=stored), y)
+    assert got["month_reasons"] == {"11": "instances_unseen"}
+    # One in Standby for an hour of month 12.
+    stored = y.stored()
+    standby = [0.0] * len(y.units)
+    standby[sum(y.months[:11]) + 3] = 1.0
+    stored[(STANDBY, 3600)] = Series(y.start, 3600, tuple(standby))
+    got = compute(inputs(y, stored=stored), y)
+    assert got["month_reasons"] == {"12": "instances_unseen"}
+    # The Maximum statistic, explicitly: an Average series doesn't stand in for it.
+    stored = y.stored()
+    del stored[(TOTAL, 3600)]
+    stored[(GROUP.format("GroupTotalInstances", "Average"), 3600)] = y.stored()[(TOTAL, 3600)]
+    got = compute(inputs(y, stored=stored), y)
+    assert set(got["month_reasons"].values()) == {"instances_unseen"}
+    # Group metrics not collected: not comparable.
+    stored = {k: v for k, v in y.stored().items() if k[0] not in (TOTAL, STANDBY)}
+    got = compute(inputs(y, stored=stored), y)
+    assert got["status"] == "not_comparable" and got["reason_key"] == "instances_unseen"
+    # A warm pool: its combined capacity is the count; missing, not comparable.
+    got = compute(inputs(y, warm_pool=True), y)
+    assert got["status"] == "not_comparable"
+    stored = y.stored()
+    stored[(WARM, 3600)] = Series(y.start, 3600, tuple(y.units))
+    got = compute(inputs(y, stored=stored, warm_pool=True), y)
+    assert got["months_billed"] == 3
+    assert bounds[12] == datetime(2027, 1, 1, tzinfo=UTC)
+
+
+def test_backtest_workload_node_billed_but_not_mapped_is_not_comparable() -> None:
+    """#180 round 4 N8: an instance of the workload the snapshot maps no bill line to, whose
+    own id has lines that month, is billed outside the lines read, while the present model
+    prices the whole group (its capacity, not its mapped lines): that month is not compared."""
+    y = year()
+    extra = f"{INST}4"
+    got = compute(inputs(y, unmapped_billed={11: frozenset({extra})}), y)
+    assert got["months"] == {"10": "compared", "11": "not_comparable", "12": "compared"}
+    assert got["month_reasons"] == {"11": "lines_not_mapped"}
+
+
+def test_backtest_lambda_without_an_arn_is_not_checked() -> None:
+    """#180 round 4 N7: a mapped function the map has no ARN for can't be checked for lines
+    under other ids of it: its months are not comparable (``ids_not_checked``), never
+    silently compared."""
+    y = year()
+    fn = f"aws:{ACCT}:{REGION}:lambda:fn"
+    got = compute(inputs(y, mapped={**INSTANCES, fn: "lambda"}, no_arn=frozenset({fn})), y)
+    assert got["status"] == "not_comparable" and got["reason_key"] == "ids_not_checked"
+    arn = f"arn:aws:lambda:{REGION}:{ACCT}:function:fn"
+    nodes = {
+        fn: MapNodeRecord(fn, "lambda", "fn", ACCT, REGION),
+        "g": MapNodeRecord("g", "lambda", arn, ACCT, REGION),
+        "h": MapNodeRecord("h", "lambda", "h", ACCT, REGION, arn=f"{arn}:7"),
+    }
+    functions, no_arn = deploy_jobs._functions(
+        {fn: "lambda", "g": "lambda", "h": "lambda", INST: "ec2_instance"}, nodes
+    )
+    assert functions == {"g": arn, "h": arn} and no_arn == frozenset({fn})
+
+
+def test_backtest_reads_the_warm_pool_from_the_groups_scaling_row() -> None:
+    """The warm pool comes from the group's own ``asg`` scaling row (DescribeAutoScalingGroups'
+    ``WarmPoolConfiguration``), not another node's."""
+    w = context().workload
+    read = _Read(
+        connection_id=uuid.uuid4(),
+        snapshot_id=uuid.uuid4(),
+        period=(NOW.date(), NOW.date()),
+        workloads=[w],
+        app_list=None,
+        profiles={},
+        nodes={},
+        scaling=[ScalingRow(ASG, "asg", {"WarmPoolConfiguration": {"MinSize": 1}}, "ok")],
+        answer=None,
+        held=(),
+        lines={},
+        series={},
+        regions=[REGION],
+    )
+    assert deploy_jobs._warm_pool(read, w) is True
+    other = replace(read, scaling=[ScalingRow("x", "asg", {"WarmPoolConfiguration": {}}, "ok")])
+    assert deploy_jobs._warm_pool(other, w) is False
+    plain = replace(read, scaling=[ScalingRow(ASG, "asg", {"MinSize": 1}, "ok")])
+    assert deploy_jobs._warm_pool(plain, w) is False
+
+
+def test_backtest_lambda_billed_under_an_unmapped_id_is_not_comparable() -> None:
+    """A function billed in a month under an id the snapshot doesn't map (a version or alias
+    ARN, costjoin rule 1) has lines the back-test can't read: that month isn't compared."""
+    y = year()
+    fn = f"aws:{ACCT}:{REGION}:lambda:fn"
+    got = compute(inputs(y, mapped={**INSTANCES, fn: "lambda"}, unmapped={11: frozenset({fn})}), y)
+    assert got["months"] == {"10": "compared", "11": "not_comparable", "12": "compared"}
+    assert got["month_reasons"] == {"11": "function_ids_changed"}
+
+
+def test_backtest_not_billed_is_reachable() -> None:
+    """No bill line for the gated drivers in months 10-12 (an instance never charged for
+    compute): not billed, not "couldn't price"."""
+    y = year()
+    eb_only = {
+        m: [PricedLine(INST, "USE1-EBS:VolumeUsage.gp3", D(100), D(8), True, "AmazonEC2")]
+        for m in range(7, 13)
+    }
+    got = compute(inputs(y, lines=eb_only), y)
+    assert got["status"] == "not_billed"
+    assert got["months"] == {"10": "not_billed", "11": "not_billed", "12": "not_billed"}
+
+
+def test_backtest_price_mismatch_is_couldnt_price() -> None:
+    y = year()
+    wrong = {
+        m: [PricedLine(INST, BOX, D(100), D(100) * RATE * D(2), True, "AmazonEC2")]
+        for m in range(7, 13)
+    }
+    got = compute(inputs(y, lines=wrong), y)
+    # #180 review I4: the failing month and its reason are kept, for the fix text.
+    assert (got["status"], got["month"], got["reason_key"]) == (
+        "couldnt_price",
+        10,
+        "price_mapping",
+    )
+
+
+# --- M4: the P10-P90 band -------------------------------------------------------------------
+
+
+def test_backtest_band_from_the_calibrations_standard_error() -> None:
+    """With a calibration that has a standard error the band has width and coverage is reported;
+    an exact fit (se 0) is a zero-width band: no coverage."""
+    y = year(noise=2.0)
+    got = compute(inputs(y), y)
+    assert got["status"] == "reported" and got["band_coverage"] is not None
+    assert got["months_banded"] == 3
+    exact = year()
+    got = compute(inputs(exact), exact)
+    assert got["status"] == "reported"
+    assert (got["band_coverage"], got["months_banded"], got["months_in_band"]) == (None, 0, 0)
+
+
+def test_backtest_band_edge_that_fails_keeps_the_month(monkeypatch: Any) -> None:
+    """Only the middle (P50) must price; a band edge that can't be modelled leaves the month
+    without a band, counted in the error and not in the coverage."""
+    y = year(noise=2.0)
+    real = deploy_jobs.judge_workload
+    mids: set[float] = set()
+
+    def edges_fail(*args: Any, **kw: Any) -> Any:
+        got = real(*args, **kw)
+        calib = args[4]
+        if calib is not None and mids and calib.b not in mids:
+            return replace(got, status="couldnt_check", simulated_list_usd=None)
+        return got
+
+    real_for = deploy_jobs.calibration_for
+
+    def remember(*args: Any, **kw: Any) -> Any:
+        got = real_for(*args, **kw)
+        mids.add(got.b)
+        return got
+
+    monkeypatch.setattr(deploy_jobs, "calibration_for", remember)
+    monkeypatch.setattr(deploy_jobs, "judge_workload", edges_fail)
+    got = compute(inputs(y), y)
+    assert got["status"] == "reported" and got["months_billed"] == 3
+    assert got["present_error"] is not None
+    assert (got["band_coverage"], got["months_banded"]) == (None, 0)
+
+
+# --- I5: the year through the job: month bounds, lines per month, the calibration cut-off -----
+
+
+def test_backtest_job_fits_on_months_1_to_9_and_scores_10_to_12(monkeypatch: Any) -> None:
+    """A step in month 10: traffic doubles and CPU per request doubles (b 0.2 -> 0.4). The
+    calibration is fitted on the series up to the end of month 9 only, so it keeps b = 0.2;
+    months 10-12 are each priced on their own hours of demand, against their own month's bill
+    lines, and the error is over those three months only."""
+    y = year(
+        b_of=lambda m: 0.2 if m <= 9 else 0.4,
+        r_of=lambda m, h: (34000.0 if h % 2 else 40000.0) * (2 if m >= 10 else 1),
+    )
+    calls: list[dict[str, Any]] = []
+    real = deploy_jobs.judge_workload
+
+    def spy(*args: Any, **kw: Any) -> Any:
+        got = real(*args, **kw)
+        lines, calib, demand = args[2], args[4], args[5]
+        calls.append(
+            {
+                "qty": lines[0].usage_quantity if lines else None,
+                "b": None if calib is None else calib.b,
+                "hours": len(demand),
+                "first": demand[0],
+                "start_how": kw["start_how"],
+                "gate": got,
+            }
+        )
+        return got
+
+    monkeypatch.setattr(deploy_jobs, "judge_workload", spy)
+    # Each month's bill has its own quantity, so a line read from the wrong month shows.
+    qty = {m: D(1000 + m) for m in range(7, 13)}
+    inp = inputs(y, qty=lambda m: qty[m])
+    calls.clear()  # work_out's own gate (building the context) is not the back-test's
+    got = compute(inp, y)
+    assert got["status"] == "reported" and got["months_billed"] == 3
+    bounds = deploy_jobs.month_bounds(y.start, y.months)
+    assert bounds[0] == datetime(2026, 1, 1, tzinfo=UTC) and bounds[12] == datetime(
+        2027, 1, 1, tzinfo=UTC
+    )
+    by_month = {m: [c for c in calls if c["qty"] == qty[m]] for m in range(7, 13)}
+    assert all(not by_month[m] for m in (7, 8, 9))  # no option yet: months 7-9 are not priced
+    for m in (10, 11, 12):
+        assert by_month[m], m
+        for c in by_month[m]:
+            assert c["hours"] == y.hours(m)
+            assert c["first"] == 80000.0  # month m's own demand, after the step
+            at = bounds[m - 1]
+            assert c["start_how"] == at.weekday() * 24 + at.hour
+    # The calibration ignores the step: every call prices with the months 1-9 fit.
+    assert {round(c["b"], 9) for c in calls} == {0.2}
+    # The error is the middle model of months 10-12 against their bills, and nothing else.
+    sim = sum((by_month[m][0]["gate"].simulated_list_usd for m in (10, 11, 12)), D(0))
+    billed = sum((qty[m] * RATE for m in (10, 11, 12)), D(0))
+    assert D(got["present_error"]) == ((sim - billed) / billed).quantize(D("0.000001"))

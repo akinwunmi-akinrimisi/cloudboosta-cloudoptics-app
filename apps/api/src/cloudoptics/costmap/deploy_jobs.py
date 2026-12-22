@@ -32,23 +32,29 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
+import time
 import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from itertools import pairwise
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import procrastinate
 import structlog
+from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.connectors import aws
-from cloudoptics.costmap import build, costs, price_source, profile_jobs
+from cloudoptics.connectors.crypto import get_encryptor
+from cloudoptics.connectors.service import get_session_factory
+from cloudoptics.costmap import build, costs, cw_reader, price_source, profile_jobs
 from cloudoptics.costmap.cw_reader import month_of
 from cloudoptics.costmap.deploy import roundtrip
 from cloudoptics.costmap.deploy.commitments import held_from_rows
@@ -59,6 +65,16 @@ from cloudoptics.costmap.deploy.gate import (
     bare_usage_type,
     gate,
     judge_workload,
+)
+from cloudoptics.costmap.deploy.judges import (
+    OUR_WINDOW_DAYS,
+    CoFacts,
+    CoRecommendation,
+    Priced,
+    backtest,
+    compare_co,
+    judge_a,
+    unchecked,
 )
 from cloudoptics.costmap.deploy.simulate import (
     SIMULATOR_VERSION,
@@ -88,7 +104,7 @@ from cloudoptics.costmap.deploy_couldnt_see import (
     DeployFacts,
     enrolment_state,
 )
-from cloudoptics.costmap.model import MapNodeRecord, ScalingCoverage, ScalingRow
+from cloudoptics.costmap.model import MapNodeRecord, ScalingCoverage, ScalingRow, function_arn
 from cloudoptics.costmap.moves.catalogue import MoveCatalogue, load_moves
 from cloudoptics.costmap.options.catalogue import Catalogue, load_catalogue, stale_entries
 from cloudoptics.costmap.options.rates import (
@@ -99,12 +115,23 @@ from cloudoptics.costmap.options.rates import (
     concrete,
 )
 from cloudoptics.costmap.options.schema import PLACEHOLDERS, Option, PriceRef
-from cloudoptics.costmap.profile.calibrate import Calibration
-from cloudoptics.costmap.profile.features import Features, StaticFacts, demand, zone
+from cloudoptics.costmap.profile.calibrate import Calibration, calibration_for
+from cloudoptics.costmap.profile.features import (
+    Features,
+    Frame,
+    StaticFacts,
+    cpu_parts,
+    demand,
+    demand_parts,
+    hourly,
+    parsed,
+    zone,
+)
 from cloudoptics.costmap.profile.lambda_memory import lambda_memory_gb
-from cloudoptics.costmap.profile.series import Series
+from cloudoptics.costmap.profile.series import Series, SeriesKey, parse_key
 from cloudoptics.costmap.scaling import AAS_SOURCES, ASG_SOURCES, MIN_TEMPLATE
 from cloudoptics.fx import service as fx
+from cloudoptics.inventory.scanner import USABLE
 from cloudoptics.notifications.email import Email, get_mailer
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.settings import get_settings
@@ -1825,3 +1852,1181 @@ async def deploy_facts(
         memory_checked=memory_checked,
         replaceable_answered=answer is not None and answer.replaceable is not None,
     )
+
+
+# --- The monthly judges (a), (b) and (c) and C1 effort (ADR-024 §8; plan Task 38) ----------
+#
+# ``costmap.judge(connection)`` runs only with ``costmap_deploy_judges`` on and deployment
+# advice on for the workspace. It writes one ``map_judge_run`` row per kind, under the
+# workspace's own tenant (the staff page reads them through 0066's ``analytics_read``):
+#
+# - ``present`` (judge (a)): the counts over the connection's confirmed applications, each read
+#   from its newest ready report's gate; and the C1 effort reports (``effort``: each move marked
+#   done with the team's actual engineer-days, beside the catalogue's estimate). The staff page
+#   can't read ``map_move_done`` across workspaces (no ``analytics_read`` there, and this task
+#   adds no migration), so the job copies them here.
+# - ``backtest`` (judge (b)): one entry per workload; ``gates`` is false (reported only).
+# - ``compute_optimizer`` (judge (c)): ``enrolment``, one entry per account of the connection, a
+#   GetEnrollmentStatus ``status`` or ``unknown`` (the shape pinned by the PR 9b review, read by
+#   ``co_enrolled``), and the comparison counts.
+#
+# Lock order (S49): the connection's group lock first, then the rows, as builds, regroups and the
+# report job take it. AWS calls happen outside any transaction. Rows of the three kinds older than
+# 400 days go at each run of the connection and, for every workspace, at each monthly tick
+# (``trim_judges``: also connections no longer judged); ``roundtrip`` rows are Task 39's (the
+# retention ADR-024 §9 gives ``map_judge_run``; #180 review M2).
+#
+# Each row commits on its own (#180 review I1): ``present`` first, then ``backtest``, then
+# ``compute_optimizer``, so a slow or failing (b) or (c) never loses (a). One job-wide deadline
+# (``JUDGE_DEADLINE_S``) is checked before each application and each account and Region.
+
+JUDGE_TASK = "costmap:costmap.judge"
+JUDGE_KEEP = timedelta(days=400)
+SESSION_JUDGE = "map-judge"
+#: Each account and Region's Compute Optimizer reads are boxed (S50).
+CO_TIMEOUT_S = 120
+#: One deadline for the whole job (#180 review I1), well inside its 20-minute task timeout
+#: (``platform.jobs.TASK_TIMEOUTS``). It is checked before each application's back-test and each
+#: account and Region of Compute Optimizer; what is left past it is recorded as ``timeout``.
+#: ``asyncio.timeout`` can't stop the simulator (synchronous CPU work), a clock check can.
+JUDGE_DEADLINE_S = 15 * 60
+#: The back-test stops this long before the deadline, so (c) still gets its turn.
+CO_RESERVE_S = 4 * 60
+
+
+def _clock() -> float:
+    """The job deadline's clock (seconds, monotonic)."""
+    return time.monotonic()
+
+
+#: The P10-P90 band of the back-test: b̂ ± z·se (z of the 10th and 90th percentiles).
+Z_90 = 1.2816
+
+JUDGE_CONNECTIONS = text(
+    "SELECT tenant_id, id FROM cloud_connection WHERE provider = 'aws' "
+    "AND status = ANY(:ok) AND map_access = 'on'"
+)
+JUDGE_CONNECTION = text(
+    "SELECT stack_name, external_id_enc FROM cloud_connection WHERE id = :c AND provider = 'aws'"
+)
+# Each confirmed application with its newest ready report (none: NULL).
+APP_GATES = text(
+    "SELECT g.id, r.id AS report_id, r.snapshot_id, r.gate FROM map_group g LEFT JOIN LATERAL "
+    "(SELECT id, snapshot_id, gate FROM map_report WHERE group_id = g.id AND status = 'ready' "
+    "ORDER BY created_at DESC, id DESC LIMIT 1) r ON true "
+    "WHERE g.connection_id = :c AND g.status = 'confirmed' ORDER BY g.id"
+)
+DONE_EFFORT = text(
+    "SELECT d.move_id, d.actual_engineer_days FROM map_move_done d JOIN map_group g "
+    "ON g.id = d.group_id WHERE g.connection_id = :c AND d.actual_engineer_days IS NOT NULL "
+    "ORDER BY d.move_id, d.done_at, d.workload_id"
+)
+# The resources Compute Optimizer can speak about: a workload's primary node, and every
+# instance of an instance set.
+CO_TARGETS = text(
+    "SELECT w.workload_id, n.arn, n.account_id, n.region FROM map_workload w JOIN map_node n "
+    "ON n.snapshot_id = w.snapshot_id AND (n.node_id = w.primary_node "
+    "OR (w.kind = 'ec2_set' AND n.node_id = ANY(w.node_ids))) "
+    "WHERE w.snapshot_id = :s AND w.group_id = :g AND NOT w.over_limit "
+    "AND w.kind IN ('asg', 'ec2_set', 'ecs_service', 'lambda_fn') AND n.arn IS NOT NULL "
+    "ORDER BY w.workload_id, n.node_id"
+)
+# What the report recommends for each workload (moves and other options).
+REPORT_RECOMMENDED = text(
+    "SELECT workload_id, move_id, '' AS option_id, saving_p10, saving_p50, saving_p90 "
+    "FROM map_move_eval WHERE report_id = :r AND status = 'recommended' "
+    "AND saving_p50 IS NOT NULL UNION ALL "
+    "SELECT workload_id, NULL, option_id, saving_p10, saving_p50, saving_p90 "
+    "FROM map_option_eval WHERE report_id = :r AND status = 'recommended' "
+    "AND saving_p50 IS NOT NULL ORDER BY 1, 5 DESC, 2, 3"
+)
+INSERT_JUDGE = text(
+    "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at, options_version, "
+    "results) VALUES (:id, :t, :c, :kind, :at, :v, CAST(:results AS jsonb))"
+)
+# #180 re-review 2: replacement, not absence. For each instance node, the latest first billed
+# day since the year's start among the resources the snapshot maps to it (the PRICE_CHECK_SQL
+# join): an instance first billed during or after a month was launched or replaced then.
+# Round 4 N1: no upper limit, as a mapped resource has bill rows in the snapshot's period; one
+# first billed after the year (the judge ran late and it replaced another since) is a
+# replacement, and NULL (no row since the year's start, for any of the node's resources) is
+# one too, never "stopped".
+FIRST_BILLED = text(
+    "SELECT c.node_id, CASE WHEN count(f.first) = count(*) THEN max(f.first) END AS first "
+    "FROM (SELECT DISTINCT node_id, resource_id, "
+    "account_id FROM map_cost WHERE snapshot_id = :snapshot AND bucket = 'node' "
+    "AND source = 'bill' AND resource_id IS NOT NULL AND node_id = ANY(:nodes)) c "
+    "LEFT JOIN LATERAL (SELECT min(d.usage_date) AS first FROM cost_resource_daily d "
+    "WHERE d.resource_id = c.resource_id AND d.provider_account_id = c.account_id "
+    "AND d.tenant_id = :tenant AND d.connection_id = :connection "
+    "AND d.usage_date >= :start) f ON true "
+    "GROUP BY c.node_id ORDER BY c.node_id"
+)
+#: Node kinds whose resources come and go under a workload (an Auto Scaling group's or an
+#: instance set's instances): replaced, not just stopped.
+REPLACED = frozenset({"ec2_instance"})
+# #180 re-review 1 (decided 22 Dec 2026, ADR-024 §8): an allow-list. The billed side reads
+# months 10-12 through today's snapshot's (node, resource id) mapping, so a month is compared
+# only when every node the snapshot maps bill lines to is of a kind whose bill id is stable
+# and passes its kind's check. The AWS CUR data dictionary names "an Amazon EC2 compute
+# instance" as a ``line_item_resource_id`` (https://docs.aws.amazon.com/cur/latest/userguide/
+# table-dictionary-cur2-line-item.html, read 22 Dec 2026). A Lambda function's lines carry its
+# ARN, qualified or not (costjoin rule 1), so its check is that no line of the month is under
+# an id of the function the snapshot doesn't map. RDS is left out (blue/green swaps the
+# instance); ECS services are billed under task ARNs (costjoin rule 4) that change with every
+# deployment and scale-out.
+STABLE_IDS = frozenset({"ec2_instance", "lambda"})
+#: Mapped kinds whose lines the gate never compares (gate.py: "EBS volumes of any type, IOPS
+#: and throughput ... never counts"): they can't change the billed side.
+UNGATED_KINDS = frozenset({"ebs_volume"})
+#: Why a mapped kind off the allow-list makes a month not comparable (copy.BACKTEST_MONTH_REASON).
+UNSTABLE_REASON: Mapping[str, str] = {"ecs_service": "ecs_tasks"}
+UNMAPPED_IDS = "ids_not_checked"
+# #180 round 4 N4: an Auto Scaling group's billed instances, from its stored hourly Maximum
+# of the one-minute group metrics. The EC2 Auto Scaling user guide (CloudWatch metrics for
+# Amazon EC2 Auto Scaling, https://docs.aws.amazon.com/autoscaling/ec2/userguide/
+# ec2-auto-scaling-metrics.html, read 22 Dec 2026): GroupInServiceInstances "does not include
+# instances that are pending or terminating"; GroupTotalInstances "identifies the number of
+# instances that are in service, pending, and terminating"; GroupStandbyInstances counts those
+# "in a Standby state ... still running but are not actively in service";
+# GroupAndWarmPoolTotalCapacity "includes instances that are running, stopped, pending,
+# terminating, or in service", reported for groups "that have a warm pool". All are "Reported
+# if metrics collection is enabled" (a read of the group, no new permission).
+GROUP_TOTAL = ("GroupTotalInstances", "GroupStandbyInstances")
+GROUP_AND_WARM_POOL = ("GroupAndWarmPoolTotalCapacity",)
+# The nodes of a workload the snapshot maps bill lines to, with their kinds.
+MAPPED_NODES = text(
+    "SELECT DISTINCT c.node_id, n.kind FROM map_cost c JOIN map_node n "
+    "ON n.snapshot_id = c.snapshot_id AND n.node_id = c.node_id WHERE c.snapshot_id = :snapshot "
+    "AND c.bucket = 'node' AND c.source = 'bill' AND c.resource_id IS NOT NULL "
+    "AND c.node_id = ANY(:nodes) ORDER BY c.node_id"
+)
+# Round 4 N8: the workload's instances and functions the snapshot maps no bill line to, whose
+# own id (or a qualified function ARN) has lines in the month: billed outside the lines read.
+BILLED_UNMAPPED = text(
+    "SELECT DISTINCT f.node_id FROM unnest(CAST(:nodes AS text[]), CAST(:ids AS text[]), "
+    "CAST(:accounts AS text[])) AS f(node_id, rid, account) JOIN cost_resource_daily d "
+    "ON d.tenant_id = :tenant AND d.connection_id = :connection "
+    "AND d.usage_date BETWEEN :start AND :through AND d.provider_account_id = f.account "
+    "AND (d.resource_id = f.rid OR starts_with(d.resource_id, f.rid || ':')) "
+    "ORDER BY f.node_id"
+)
+# The functions billed in a month under an id (the ARN or a qualified ARN, costjoin rule 1)
+# that the snapshot maps to no node: those lines are not in the month's priced lines.
+LAMBDA_UNMAPPED = text(
+    "SELECT DISTINCT f.node_id FROM unnest(CAST(:nodes AS text[]), CAST(:arns AS text[])) "
+    "AS f(node_id, arn) JOIN cost_resource_daily d ON d.tenant_id = :tenant "
+    "AND d.connection_id = :connection AND d.usage_date BETWEEN :start AND :through "
+    "AND (d.resource_id = f.arn OR starts_with(d.resource_id, f.arn || ':')) "
+    "WHERE NOT EXISTS (SELECT 1 FROM map_cost c WHERE c.snapshot_id = :snapshot "
+    "AND c.bucket = 'node' AND c.source = 'bill' AND c.resource_id = d.resource_id "
+    "AND c.account_id = d.provider_account_id) ORDER BY f.node_id"
+)
+#: A month without a bill line for the gated drivers is not billed, not "couldn't price".
+NOT_BILLED = frozenset({"no_bill_lines", "no_priced_lines"})
+# The application is still confirmed and its report's snapshot still there (review M1).
+GROUP_LIVE = text(
+    "SELECT 1 FROM map_group g JOIN map_snapshot s ON s.id = :s AND s.connection_id = "
+    "g.connection_id WHERE g.id = :g AND g.status = 'confirmed'"
+)
+# #180 review M2: only the kinds this job writes; ``roundtrip`` rows are Task 39's.
+TRIM_JUDGE = text(
+    "DELETE FROM map_judge_run WHERE connection_id = :c AND run_at < :before "
+    "AND kind IN ('present', 'backtest', 'compute_optimizer')"
+)
+# The workspace's rows of every connection, judged or not any more (the monthly tick).
+TRIM_JUDGE_TENANT = text(
+    "DELETE FROM map_judge_run WHERE tenant_id = :t AND run_at < :before "
+    "AND kind IN ('present', 'backtest', 'compute_optimizer')"
+)
+JUDGE_TENANTS = text("SELECT DISTINCT tenant_id FROM cloud_connection ORDER BY tenant_id")
+
+_ENROLMENT_RANK = {"Active": 0, "Pending": 1, "Inactive": 2, "Failed": 3, "unknown": 4}
+NOT_OPTED_IN = frozenset({"Inactive", "Pending", "Failed"})
+
+
+@dataclass(frozen=True)
+class Recommended:
+    """A report row recommending a change (``judges.OptionEvalLike``; a move has ``move_id``)."""
+
+    move_id: str | None
+    option_id: str
+    saving: Range | None
+    status: str = "recommended"
+
+
+@dataclass(frozen=True)
+class CoTarget:
+    workload_id: str
+    arn: str
+    account_id: str
+    region: str
+    ours: Recommended | None
+    facts: CoFacts
+    #: The workload's other recommended items (round 4 N3), after ``ours``.
+    also: tuple[Recommended, ...] = ()
+
+
+@dataclass(frozen=True)
+class SeriesFacts:
+    """Judge (c)'s facts from a workload's stored hourly series (#180 review I3)."""
+
+    #: The highest hourly mean CPU (%) over our 28 days, by ``InstanceId`` ("" for a series of
+    #: the whole workload: an Auto Scaling group's or an ECS service's).
+    cpu_max: dict[str, float]
+    #: Mean demand of the last 14 days over the mean of our 28 (None: too little demand data).
+    window_change: float | None
+
+
+#: Each half of the window must have at least this share of its hours to compare means.
+WINDOW_MIN_SHARE = 0.5
+
+
+def series_facts(stored: Mapping[SeriesKey, Series], now: datetime) -> SeriesFacts:
+    """Our side of the ``sampling`` and ``lookback`` checks, over the 28 days before ``now``'s
+    hour (``judges.OUR_WINDOW_DAYS``; Compute Optimizer's default window is the last 14)."""
+    end = datetime.fromtimestamp(int(now.timestamp()) // HOUR_S * HOUR_S, UTC)
+    lo = end - timedelta(days=OUR_WINDOW_DAYS)
+    frame = Frame(lo, end, lo, ZoneInfo("UTC"))
+    items = parsed(stored, HOUR_S)
+    cpu: dict[str, float] = {}
+    for p in cpu_parts(items):
+        values = [v for v in hourly([p], frame, how=max) if v is not None]
+        if values:
+            key = p.key.dimensions.get("InstanceId", "")
+            cpu[key] = max(cpu.get(key, values[0]), max(values))
+    change = None
+    parts = demand_parts(items)
+    if parts:
+        r = hourly(parts, frame)
+        half = len(r) // 2
+        whole = [v for v in r if v is not None]
+        recent = [v for v in r[half:] if v is not None]
+        enough = len(whole) >= WINDOW_MIN_SHARE * len(r) and len(recent) >= WINDOW_MIN_SHARE * (
+            len(r) - half
+        )
+        if enough and sum(whole) > 0:
+            change = (sum(recent) / len(recent)) / (sum(whole) / len(whole))
+    return SeriesFacts(cpu, change)
+
+
+def with_facts(targets: Sequence[CoTarget], facts: Mapping[str, SeriesFacts]) -> list[CoTarget]:
+    """The targets with our hourly CPU maximum (the instance's own series, else the
+    workload's) and window change filled in; a workload without facts keeps None (unchecked)."""
+    out = []
+    for t in targets:
+        got = facts.get(t.workload_id)
+        if got is None:
+            out.append(t)
+            continue
+        instance = t.arn.rsplit("instance/", 1)[1] if ":instance/" in t.arn else None
+        cpu = got.cpu_max.get(instance) if instance else None
+        if cpu is None:
+            cpu = got.cpu_max.get("")
+        out.append(
+            replace(t, facts=replace(t.facts, hourly_cpu_max=cpu, window_change=got.window_change))
+        )
+    return out
+
+
+def gate_of(raw: Any) -> GateResult:
+    """A stored gate (``gate_json``); anything else is not judged (no report, or malformed)."""
+    none = GateResult("not_judged", None, Decimal(0), "no_report")
+    if not isinstance(raw, Mapping) or raw.get("status") not in ("pass", "fail", "not_judged"):
+        return none
+    try:
+        eps = None if raw.get("eps") is None else Decimal(str(raw["eps"]))
+        coverage = Decimal(str(raw.get("coverage") or 0))
+    except (ArithmeticError, ValueError):
+        return none
+    return GateResult(raw["status"], eps, coverage, raw.get("reason_key"))
+
+
+def effort_reports(rows: Iterable[Any], moves: MoveCatalogue) -> list[dict[str, Any]]:
+    out = []
+    for r in rows:
+        move = moves.moves.get(r.move_id)
+        estimate = None
+        if move is not None and move.effort_days is not None:
+            estimate = [str(x) for x in move.effort_days]
+        out.append(
+            {
+                "move_id": r.move_id,
+                "actual_days": str(Decimal(r.actual_engineer_days).quantize(Decimal("0.01"))),
+                "estimate": estimate,
+            }
+        )
+    return out
+
+
+def year_months(now: datetime) -> tuple[datetime, tuple[int, ...]]:
+    """The 12 whole UTC months before ``now``'s month: their start and hours each."""
+    first = datetime(now.year, now.month, 1, tzinfo=UTC)
+    starts = []
+    y, m = first.year, first.month
+    for _ in range(12 + 1):
+        starts.append(datetime(y, m, 1, tzinfo=UTC))
+        y, m = (y, m - 1) if m > 1 else (y - 1, 12)
+    starts.reverse()
+    hours = tuple(int((b - a).total_seconds() // HOUR_S) for a, b in pairwise(starts))
+    return starts[0], hours
+
+
+def year_demand(
+    stored: Mapping[Any, Series], start: datetime, hours: int
+) -> list[float | None] | None:
+    """The hourly demand over ``hours`` from ``start``, or None when the stored series don't
+    reach back to ``start`` and on to the end (missing history is never zero traffic)."""
+    parts = demand_parts(parsed(stored, HOUR_S))
+    if not parts:
+        return None
+    end = start + timedelta(hours=hours)
+    if min(p.series.start for p in parts) > start or max(p.series.end for p in parts) < end:
+        return None
+    first = min(p.series.start for p in parts)
+    return list(hourly(parts, Frame(start, end, first, ZoneInfo("UTC"))))
+
+
+def _band(calib: Calibration | None) -> tuple[Calibration | None, ...]:
+    if calib is None:
+        return (None,)
+    se = calib.se_b_hac if calib.se_b_hac is not None else calib.se_b
+    return (
+        replace(calib, b=max(calib.b - Z_90 * se, 0.0)),
+        calib,
+        replace(calib, b=calib.b + Z_90 * se),
+    )
+
+
+@dataclass(frozen=True)
+class _BacktestInput:
+    """What one workload's back-test reads under the group lock (review M1): nothing after it."""
+
+    ctx: DeployContext
+    stored: dict[SeriesKey, Series]
+    #: The bill lines of months 7-12, by month number.
+    lines: dict[int, list[PricedLine]]
+    #: The nodes the snapshot maps bill lines to, with their kinds (#180 re-review 1).
+    mapped: dict[str, str] = field(default_factory=dict)
+    #: Months 10-12: the functions billed that month under an id the snapshot doesn't map.
+    unmapped: dict[int, frozenset[str]] = field(default_factory=dict)
+    #: Each mapped instance's first billed day since the year's start (re-review 2). None: no
+    #: bill since then although the snapshot maps it, so it arrived after (round 4 N1).
+    first_billed: dict[str, date | None] = field(default_factory=dict)
+    #: The last day the bill is complete (``costs.cost_period``; re-review 3). None: unknown.
+    complete_through: date | None = None
+    #: The last day of the report snapshot's cost period: the map the lines are read through
+    #: knows nothing after it (round 4 N2). None: unknown.
+    map_through: date | None = None
+    #: The Auto Scaling group has a warm pool (round 4 N4).
+    warm_pool: bool = False
+    #: Mapped functions the map has no ARN for: they can't be checked (round 4 N7).
+    no_arn: frozenset[str] = frozenset()
+    #: Months 10-12: the workload's instances and functions with no mapped bill line whose own
+    #: id was billed that month (round 4 N8).
+    unmapped_billed: dict[int, frozenset[str]] = field(default_factory=dict)
+
+
+def month_bounds(start: datetime, months: Sequence[int]) -> list[datetime]:
+    """The 13 month starts of the back-test year (the last is the end of month 12)."""
+    bounds = [start]
+    for h in months:
+        bounds.append(bounds[-1] + timedelta(hours=h))
+    return bounds
+
+
+def _modelled(ctx: DeployContext) -> bool:
+    present = ctx.present
+    return isinstance(present, OptionConfig) and present.option_id in ctx.catalogue.options
+
+
+async def _backtest_read(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    read: _Read,
+    ctx: DeployContext,
+    bounds: Sequence[datetime],
+    now: datetime,
+) -> _BacktestInput:
+    """The workload's stored series and its bill lines of months 7-12, in the caller's scoped
+    transaction (which holds the group lock)."""
+    w = ctx.workload
+    keys = [
+        q.metric_key
+        for q in profile_jobs.plan_queries([w], read.nodes, now=now, tiers=frozenset({"H"}))
+    ]
+    # Every workload's series are read: judge (c)'s facts come from them too (#180 review I3).
+    stored = await profile_jobs._stored(db, read.connection_id, keys)
+    if not _modelled(ctx):
+        return _BacktestInput(ctx, stored, {})
+    mapped = {
+        r.node_id: r.kind
+        for r in await db.execute(
+            MAPPED_NODES, {"snapshot": read.snapshot_id, "nodes": list(w.node_ids)}
+        )
+    }
+    functions, no_arn = _functions(mapped, read.nodes)
+    # Round 4 N8: the workload's own instances and functions the snapshot maps nothing to.
+    outside = {
+        n: (rid, node.account_id)
+        for n in w.node_ids
+        if n not in mapped
+        and (node := read.nodes.get(n)) is not None
+        and node.kind in STABLE_IDS
+        and (rid := _function_arn(node) if node.kind == "lambda" else node.native_id)
+    }
+    unmapped_billed: dict[int, frozenset[str]] = {}
+    lines: dict[int, list[PricedLine]] = {}
+    unmapped: dict[int, frozenset[str]] = {}
+    first_billed: dict[str, date | None] = {}
+    replaceable = [n for n, kind in mapped.items() if kind in REPLACED]
+    if replaceable:
+        got = await db.execute(
+            FIRST_BILLED,
+            {
+                "snapshot": read.snapshot_id,
+                "nodes": replaceable,
+                "tenant": tenant_id,
+                "connection": read.connection_id,
+                "start": bounds[0].date(),
+            },
+        )
+        first_billed = {r.node_id: r.first for r in got}
+    for m in range(7, 13):
+        span = {"start": bounds[m - 1].date(), "through": (bounds[m] - timedelta(days=1)).date()}
+        lines[m] = await priced_lines(
+            db,
+            tenant_id=tenant_id,
+            connection_id=read.connection_id,
+            snapshot_id=read.snapshot_id,
+            nodes=w.node_ids,
+            **span,
+        )
+        if outside and m >= 10:
+            got = await db.execute(
+                BILLED_UNMAPPED,
+                {
+                    "nodes": list(outside),
+                    "ids": [rid for rid, _ in outside.values()],
+                    "accounts": [str(a).strip() for _, a in outside.values()],
+                    "tenant": tenant_id,
+                    "connection": read.connection_id,
+                    **span,
+                },
+            )
+            unmapped_billed[m] = frozenset(r.node_id for r in got)
+        if functions and m >= 10:
+            got = await db.execute(
+                LAMBDA_UNMAPPED,
+                {
+                    "nodes": list(functions),
+                    "arns": list(functions.values()),
+                    "snapshot": read.snapshot_id,
+                    "tenant": tenant_id,
+                    "connection": read.connection_id,
+                    **span,
+                },
+            )
+            unmapped[m] = frozenset(r.node_id for r in got)
+    # #180 re-review 3: the newest bill day is still filling; the report's cost period ends
+    # the day before it.
+    period = await costs.cost_period(db, read.connection_id)
+    return _BacktestInput(
+        ctx,
+        stored,
+        lines,
+        mapped,
+        unmapped,
+        first_billed,
+        complete_through=None if period is None else period.through,
+        map_through=read.period[1],
+        warm_pool=_warm_pool(read, w),
+        no_arn=no_arn,
+        unmapped_billed=unmapped_billed,
+    )
+
+
+def _functions(
+    mapped: Mapping[str, str], nodes: Mapping[str, MapNodeRecord]
+) -> tuple[dict[str, str], frozenset[str]]:
+    """The mapped functions' unqualified ARNs, and the mapped functions without one (round 4
+    N7: those can't be checked, so their months are not compared)."""
+    found: dict[str, str] = {}
+    missing: set[str] = set()
+    for n, kind in mapped.items():
+        if kind != "lambda":
+            continue
+        arn = _function_arn(nodes.get(n))
+        if arn is None:
+            missing.add(n)
+        else:
+            found[n] = arn
+    return found, frozenset(missing)
+
+
+def _function_arn(node: MapNodeRecord | None) -> str | None:
+    """A Lambda node's unqualified function ARN, or None when the map has none."""
+    if node is None:
+        return None
+    for arn in (node.arn, node.native_id):
+        if arn and arn.startswith("arn:") and ":function:" in arn:
+            return function_arn(arn)
+    return None
+
+
+def _group_instances_max(
+    stored: Mapping[SeriesKey, Series], metrics: Sequence[str], start: datetime, end: datetime
+) -> float | None:
+    """The most instances the Auto Scaling group had in any hour of ``start``..``end``: the sum
+    of ``metrics``' hourly Maximum (round 4 N4); None when one of them has no point for an
+    hour (not collected)."""
+    total: list[float] | None = None
+    for metric in metrics:
+        hours = _hourly_maximum(stored, metric, start, end)
+        if hours is None:
+            return None
+        total = hours if total is None else [a + b for a, b in zip(total, hours, strict=True)]
+    return max(total) if total else None
+
+
+def _hourly_maximum(
+    stored: Mapping[SeriesKey, Series], metric: str, start: datetime, end: datetime
+) -> list[float] | None:
+    """``metric``'s stored hourly ``Maximum`` over ``start``..``end``, or None when it isn't
+    stored for every hour."""
+    for (key, period), series in stored.items():
+        if period != HOUR_S:
+            continue
+        parsed_key = parse_key(key)
+        if parsed_key.metric != metric or parsed_key.stat != "Maximum":
+            continue
+        lo = int((start - series.start).total_seconds() // HOUR_S)
+        hi = int((end - series.start).total_seconds() // HOUR_S)
+        if lo < 0 or hi > len(series.values) or hi <= lo:
+            return None
+        values = series.values[lo:hi]
+        if any(v is None for v in values):
+            return None
+        return [float(v) for v in values if v is not None]
+    return None
+
+
+def _warm_pool(read: _Read, w: Workload) -> bool:
+    """The Auto Scaling group has a warm pool (its ``asg`` scaling row)."""
+    return any(
+        r.node_id == w.primary_node
+        and r.source == "asg"
+        and bool((r.config or {}).get("WarmPoolConfiguration"))
+        for r in read.scaling
+    )
+
+
+def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime]) -> str | None:
+    """Why month ``m``'s bill can't be compared with the model (#180 re-review 1), or None.
+
+    Every node the snapshot maps bill lines to must be on the allow-list (``STABLE_IDS``) or
+    never gated (``UNGATED_KINDS``); a function must have no line under an id the snapshot
+    doesn't map; an Auto Scaling group's instances in any state (``GROUP_TOTAL``, or
+    ``GROUP_AND_WARM_POOL`` with a warm pool; round 4 N4) must never pass the instances mapped
+    (one that scaled in before the snapshot is invisible); and no instance may have
+    been first billed during or after the month, or not since the year began (launched or
+    replaced then; re-review 2, round 4 N1). An
+    instance billed on only some days (a stop/start schedule) is the same instance.
+
+    First of all, the month's bill must be complete (re-review 3): its last day on or before
+    the last complete bill day (``costs.cost_period``: the newest day is still filling). The
+    job runs on the 1st at 06:00, so month 12 is usually left out and the error is scored on
+    months 10 and 11. Then the map must be as new as the month: the snapshot's cost period
+    ends on or after its last day (round 4 N2)."""
+    last_day = (bounds[m] - timedelta(days=1)).date()
+    if inp.complete_through is None:
+        return "no_complete_bill"  # round 4 N9: no bill at all, not a month still filling
+    if last_day > inp.complete_through:
+        return "bill_incomplete"
+    # Round 4 N2: a snapshot older than the month can't see a replacement made after its cost
+    # period (the newest costed snapshot has no age limit).
+    if inp.map_through is None or inp.map_through < last_day:
+        return "map_older"
+    for kind in (k for _, k in sorted(inp.mapped.items())):
+        if kind not in STABLE_IDS and kind not in UNGATED_KINDS:
+            return UNSTABLE_REASON.get(kind, UNMAPPED_IDS)
+    if inp.unmapped_billed.get(m):
+        # Round 4 N8: billed outside the lines read, while the present model prices the
+        # whole workload (its capacity, not its mapped lines).
+        return "lines_not_mapped"
+    if inp.no_arn & inp.mapped.keys():
+        return UNMAPPED_IDS  # round 4 N7: a function we can't check
+    if inp.unmapped.get(m, frozenset()) & inp.mapped.keys():
+        return "function_ids_changed"
+    if inp.ctx.workload.kind == "asg":
+        seen = sum(1 for k in inp.mapped.values() if k == "ec2_instance")
+        metrics = GROUP_AND_WARM_POOL if inp.warm_pool else GROUP_TOTAL
+        top = _group_instances_max(inp.stored, metrics, bounds[m - 1], bounds[m])
+        if top is None or top > seen:
+            return "instances_unseen"
+    month_start = bounds[m - 1].date()
+    arrived = any(first is None or first >= month_start for first in inp.first_billed.values())
+    return "instances_changed" if arrived else None
+
+
+def _backtest_compute(
+    inp: _BacktestInput, start: datetime, months: Sequence[int]
+) -> dict[str, Any]:
+    """One workload's back-test from what was read (pure CPU work, no database)."""
+    ctx = inp.ctx
+    w, present = ctx.workload, ctx.present
+    head: dict[str, Any] = {"workload_id": w.workload_id}
+    if not _modelled(ctx):
+        return {**head, "status": "not_modelled"}
+    assert isinstance(present, OptionConfig)  # _modelled
+    option = ctx.catalogue.options[present.option_id]
+    series_h = year_demand(inp.stored, start, sum(months))
+    if series_h is None:
+        return {**head, "status": "not_enough_history"}
+    bounds = month_bounds(start, months)
+    # The model is the present as the report would have seen it at the end of month 9: its
+    # calibration fitted from the stored series up to that hour only.
+    calib = (
+        calibration_for(w, inp.stored, ctx.static, now=bounds[9])
+        if needs_calibration(present)
+        else None
+    )
+    lines = inp.lines
+
+    def judged(m: int, demand_h: Sequence[float | None], c: Calibration | None) -> WorkloadGate:
+        at = bounds[m - 1]
+        return judge_workload(
+            w.workload_id,
+            present,
+            lines[m],
+            option,
+            c,
+            demand_h,
+            w.region,
+            ctx.rates,
+            start_how=at.weekday() * DAY_H + at.hour,
+        )
+
+    def model(m: int, demand_h: list[float | None]) -> Priced | None:
+        # #180 review M4: the middle must price; an edge that can't leaves the month unbanded.
+        values: list[Decimal | None] = []
+        for c in _band(calib):
+            g = judged(m, demand_h, c)
+            sim = g.simulated_list_usd if g.status == "modeled" else None
+            values.append(None if sim is None else quantise(sim))
+        mid = values[len(values) // 2]
+        if mid is None:
+            return None
+        edges = [v for i, v in enumerate(values) if i != len(values) // 2]
+        if len(edges) != 2 or edges[0] is None or edges[1] is None:
+            return Priced(mid, None)
+        lo, hi = sorted((edges[0], edges[1]))
+        return Priced(mid, None if lo == hi else (min(lo, mid), max(hi, mid)))
+
+    billed: list[Decimal | None] = []
+    comparable: list[bool] = []
+    month_status: dict[str, str] = {}
+    month_reasons: dict[str, str] = {}
+    for m in range(10, 13):
+        # #180 review I2 and re-review 1: the lines are mapped to nodes through today's
+        # snapshot, so a month whose bill the snapshot can't fully see is not compared.
+        why = _month_not_comparable(inp, m, bounds)
+        comparable.append(why is None)
+        if why is not None:
+            billed.append(None)
+            month_status[str(m)] = "not_comparable"
+            month_reasons[str(m)] = why
+            continue
+        lo, hi = sum(months[: m - 1]), sum(months[:m])
+        g = judged(m, series_h[lo:hi], calib)
+        if g.status == "modeled" and g.billed_list_usd is not None:
+            billed.append(quantise(g.billed_list_usd))
+            month_status[str(m)] = "compared"
+        elif g.reason_key in NOT_BILLED:
+            billed.append(None)
+            month_status[str(m)] = "not_billed"
+        else:
+            # #180 review I4: the month and its reason, for text that says what clears it.
+            month_status[str(m)] = "couldnt_price"
+            return {
+                **head,
+                "status": "couldnt_price",
+                "month": m,
+                "reason_key": g.reason_key,
+                "months": month_status,
+                "month_reasons": month_reasons,
+            }
+    # The report's chosen option is priced once the plan holds one (Task 25); until then the
+    # option side is not reported.
+    got = backtest(
+        series_h,
+        month_hours=months,
+        fit=lambda _: (model, None),
+        billed=billed,
+        comparable=comparable,
+    )
+    out: dict[str, Any] = {
+        **head,
+        "status": got.status,
+        "months": month_status,
+        "month_reasons": month_reasons,
+        "present_error": _text(got.present_error),
+        "option_drift": _text(got.option_drift),
+        "still_holds": got.still_holds,
+        "band_coverage": _text(got.band_coverage),
+        "months_billed": got.months_billed,
+        "months_in_band": got.months_in_band,
+        "months_banded": got.months_banded,
+    }
+    if got.status == "not_comparable":
+        # The first month's reason, for text that says why (copy.BACKTEST_MONTH_REASON).
+        out["reason_key"] = month_reasons[min(month_reasons)]
+    return out
+
+
+async def _backtest_group(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    group_id: uuid.UUID,
+    now: datetime,
+    *,
+    deadline: float | None = None,
+    out: list[dict[str, Any]] | None = None,
+    facts: dict[str, SeriesFacts] | None = None,
+) -> list[dict[str, Any]]:
+    """Review M1: the report's rows are read first (no lock), then, under the connection's group
+    lock, the application and its snapshot are checked again and the series and bill lines are
+    read in one short transaction; the lock goes with it, and the CPU work runs after.
+
+    Every entry carries ``group_id`` (and ``workload_id``, #180 review M5). Results go into
+    ``out`` as they are computed, so a deadline or a failure keeps what was done; workloads left
+    at the deadline are ``timeout``. ``facts`` gets each workload's ``series_facts`` (judge (c))."""
+    done: list[dict[str, Any]] = [] if out is None else out
+    head = {"group_id": str(group_id)}
+    try:
+        read, got = await _assemble(db, tenant_id, group_id, now=now)
+    except ReportNotReadyError:
+        done.append({**head, "status": "not_ready"})
+        return done
+    start, months = year_months(now)
+    bounds = month_bounds(start, months)
+    async with db.begin():
+        await scope(db, tenant_id=tenant_id)
+        await build.lock_connection(db, read.connection_id)
+        live = await db.execute(GROUP_LIVE, {"g": group_id, "s": read.snapshot_id})
+        if live.first() is None:
+            done.append({**head, "status": "not_ready"})
+            return done
+        inputs = [
+            await _backtest_read(db, tenant_id, read, ctx, bounds, now) for ctx in got.contexts
+        ]
+    for i in inputs:
+        if facts is not None:
+            facts[i.ctx.workload.workload_id] = series_facts(i.stored, now)
+    for i in inputs:
+        if deadline is not None and _clock() >= deadline:
+            wid = i.ctx.workload.workload_id
+            done.append({**head, "workload_id": wid, "status": "timeout"})
+            continue
+        done.append({**head, **_backtest_compute(i, start, months)})
+    return done
+
+
+def recommended_by_workload(rows: Iterable[Any]) -> dict[str, list[Recommended]]:
+    """Every recommended row of each workload, in the query's order (the largest likely saving
+    first; #180 round 4 N3: judge (c) weighs them all, not only the top one)."""
+    out: dict[str, list[Recommended]] = defaultdict(list)
+    for r in rows:
+        try:
+            saving = Range(Decimal(r.saving_p10), Decimal(r.saving_p50), Decimal(r.saving_p90))
+        except (TypeError, ValueError, ArithmeticError):
+            saving = None
+        out[r.workload_id].append(Recommended(r.move_id, r.option_id or "", saving))
+    return dict(out)
+
+
+async def _co_targets(
+    db: AsyncSession, connection_id: uuid.UUID, apps: Sequence[Any]
+) -> list[CoTarget]:
+    out: list[CoTarget] = []
+    for app in apps:
+        if app.report_id is None:
+            continue
+        ours = recommended_by_workload(await db.execute(REPORT_RECOMMENDED, {"r": app.report_id}))
+        rows = list(await db.execute(CO_TARGETS, {"s": app.snapshot_id, "g": app.id}))
+        if not rows:
+            continue
+        memory = {
+            r.workload_id: not r.gap
+            for r in await db.execute(
+                NO_MEMORY, {"c": connection_id, "w": sorted({r.workload_id for r in rows})}
+            )
+        }
+        out.extend(co_targets_of(rows, ours, memory))
+    return out
+
+
+def co_targets_of(
+    rows: Iterable[Any], ours: Mapping[str, Sequence[Recommended]], memory: Mapping[str, bool]
+) -> list[CoTarget]:
+    """One target per resource row: the workload's top recommended item, and the others in
+    ``also`` (#180 round 4 N3)."""
+    out: list[CoTarget] = []
+    for r in rows:
+        items = list(ours.get(r.workload_id, ()))
+        out.append(
+            CoTarget(
+                workload_id=r.workload_id,
+                arn=r.arn,
+                account_id=str(r.account_id).strip(),
+                region=r.region or HOME_REGION,
+                ours=items[0] if items else None,
+                facts=CoFacts(memory_read=memory.get(r.workload_id)),
+                also=tuple(items[1:]),
+            )
+        )
+    return out
+
+
+def _raised_at(exc: BaseException) -> str:
+    """The frame that raised ``exc``: its file name (no path) and line, never the message."""
+    tb = exc.__traceback__
+    if tb is None:
+        return "unknown"
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    return f"{os.path.basename(tb.tb_frame.f_code.co_filename)}:{tb.tb_lineno}"
+
+
+def _co_internal_error(exc: BaseException) -> str:
+    """Round 4 N6: an exception that is neither an AWS error nor a timeout is a bug of ours.
+    Logged at error level with its class name and the raising frame (a message can carry
+    response text, and the logs reach a public CI); returns the reason key."""
+    log.error("costmap.judge.co_failed", error=type(exc).__name__, where=_raised_at(exc))
+    return "internal_error"
+
+
+async def _compute_optimizer(
+    tenant_id: uuid.UUID,
+    stack: str | None,
+    external_id: str | None,
+    accounts: Mapping[str, bool],
+    targets: Sequence[CoTarget],
+    *,
+    deadline: float | None = None,
+) -> dict[str, Any]:
+    factory = get_session_factory()
+    by_account: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for t in targets:
+        if cw_reader.co_kind(t.arn) in cw_reader.CO_READABLE:
+            by_account[t.account_id][t.region].append(t.arn)
+    enrolment: dict[str, str] = {}
+    #: #180 review I4: why each ``unknown`` account (and each Region that failed while another
+    #: answered) could not be read, the keys of ``report.copy.CO_ACCOUNT_REASON``.
+    unknown_reason: dict[str, str] = {}
+    regions_unread: dict[str, dict[str, str]] = defaultdict(dict)
+    recs: dict[str, CoRecommendation] = {}
+    unread: set[str] = set()
+    timed_out: set[str] = set()
+    #: Round 4 N6: resources a bug of ours stopped us reading (not Compute Optimizer's answer).
+    internal: set[str] = set()
+
+    def late() -> bool:
+        return deadline is not None and _clock() >= deadline
+
+    for account in sorted(accounts):
+        if not accounts[account] or external_id is None:
+            enrolment[account] = "unknown"  # no resource role in this account
+            unknown_reason[account] = "no_resource_access"
+            continue
+        if late():
+            enrolment[account] = "unknown"
+            unknown_reason[account] = "timeout"
+            timed_out |= {arn for arns in by_account.get(account, {}).values() for arn in arns}
+            continue
+        try:
+            session = factory.assume(
+                aws.resource_role_arn(account, stack),
+                external_id,
+                aws.session_name(tenant_id, SESSION_JUDGE),
+            )
+        except (ClientError, BotoCoreError) as exc:
+            log.warning("costmap.judge.assume_failed", code=cw_reader._code(exc))
+            enrolment[account] = "unknown"
+            unknown_reason[account] = "assume_failed"
+            unread |= {arn for arns in by_account.get(account, {}).values() for arn in arns}
+            continue
+        except Exception as exc:  # #180 re-review 5: one account never costs the row
+            enrolment[account] = "unknown"
+            unknown_reason[account] = _co_internal_error(exc)
+            internal |= {arn for arns in by_account.get(account, {}).values() for arn in arns}
+            continue
+        regions = by_account.get(account) or {HOME_REGION: []}
+        answered: list[str] = []
+        failed: dict[str, str] = {}
+        for region, arns in sorted(regions.items()):
+            if late():
+                failed[region] = "timeout"
+                timed_out |= set(arns)
+                continue
+            try:
+                async with asyncio.timeout(CO_TIMEOUT_S):
+                    got = await cw_reader.co_recommendations(session, region, arns)
+            except TimeoutError:
+                failed[region] = "timeout"
+                timed_out |= set(arns)
+                continue
+            except Exception as exc:  # #180 re-review 5: one Region never costs the row
+                failed[region] = _co_internal_error(exc)
+                internal |= set(arns)
+                continue
+            if got.enrolment == "unknown":
+                failed[region] = got.failure or "read_failed"
+                unread |= set(arns)
+                continue
+            answered.append(got.enrolment)
+            recs.update({r.arn: r for r in got.recommendations})
+            unread |= set(got.unread)
+        # Enrolment is the account's: the Regions that answered say it, a Region that failed
+        # is listed apart. None answered: unknown, with the first failure's reason.
+        if answered:
+            enrolment[account] = max(answered, key=lambda e: _ENROLMENT_RANK[e])
+            if failed:
+                regions_unread[account] = failed
+        else:
+            enrolment[account] = "unknown"
+            unknown_reason[account] = failed[min(failed)]
+    compared = agree = 0
+    by_reason: dict[str, int] = defaultdict(int)
+    not_checkable: dict[str, int] = defaultdict(int)
+    unread_by: dict[str, int] = defaultdict(int)
+    workloads: set[str] = set()
+    for t in targets:
+        # #180 review M3: everything not compared is counted, once, with why.
+        if not accounts.get(t.account_id) or external_id is None:
+            unread_by["no_access"] += 1  # no resource role there (or not a connection account)
+            continue
+        if cw_reader.co_kind(t.arn) not in cw_reader.CO_READABLE:
+            unread_by["kind_not_read"] += 1  # Auto Scaling, Lambda (ADR-024 §8) or not covered
+            continue
+        if enrolment.get(t.account_id) in NOT_OPTED_IN:
+            continue  # counted by account (skipped_not_opted_in)
+        if t.arn in timed_out:
+            unread_by["timeout"] += 1
+            continue
+        if t.arn in internal:
+            unread_by["internal_error"] += 1
+            continue
+        if t.arn in unread or enrolment.get(t.account_id) != "Active":
+            unread_by["read_failed"] += 1
+            continue
+        compared += 1
+        workloads.add(t.workload_id)
+        rec = recs.get(t.arn)
+        reason = compare_co(t.ours, rec, t.facts, also=t.also)
+        if reason is None:
+            agree += 1
+        else:
+            by_reason[reason] += 1
+            # #180 review I3: a check that couldn't run is counted apart, never folded in.
+            if rec is not None and reason in ("objective", "no_claim", "unexplained"):
+                for check in unchecked(rec, t.facts):
+                    not_checkable[check] += 1
+    return {
+        "schema": "co-1",
+        "enrolment": enrolment,
+        "compared": compared,
+        "agree": agree,
+        "by_reason": dict(sorted(by_reason.items())),
+        "not_checkable": dict(sorted(not_checkable.items())),
+        "skipped_not_opted_in": sum(1 for s in enrolment.values() if s in NOT_OPTED_IN),
+        # Counted per resource: each instance of an instance set is one (Compute Optimizer
+        # answers per instance); the workloads they belong to are counted apart.
+        "compared_workloads": len(workloads),
+        "unread": sum(unread_by.values()),
+        "unread_by_reason": dict(sorted(unread_by.items())),
+        "unknown_reason": dict(sorted(unknown_reason.items())),
+        "regions_unread": {a: dict(sorted(r.items())) for a, r in sorted(regions_unread.items())},
+    }
+
+
+async def _save_judge(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    connection_id: uuid.UUID,
+    kind: str,
+    results: Mapping[str, Any],
+    at: datetime,
+    cat: Catalogue,
+) -> None:
+    """One judge row in its own committed transaction; with ``present``, the trim."""
+    async with db.begin():
+        await scope(db, tenant_id=tenant_id)
+        await db.execute(
+            INSERT_JUDGE,
+            {
+                "id": uuid.uuid4(),
+                "t": tenant_id,
+                "c": connection_id,
+                "kind": kind,
+                "at": at,
+                "v": cat.options_version,
+                "results": json.dumps(results, sort_keys=True),
+            },
+        )
+        if kind == "present":
+            await db.execute(TRIM_JUDGE, {"c": connection_id, "before": at - JUDGE_KEEP})
+
+
+async def _backtests(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    apps: Sequence[Any],
+    at: datetime,
+    deadline: float,
+    facts: dict[str, SeriesFacts] | None = None,
+) -> list[dict[str, Any]]:
+    """Each application's back-test until the deadline (#180 review I1). One application that
+    fails is ``failed``, never the run: no exception text is stored or logged (the CI logs are
+    public), and the applications already done are kept."""
+    out: list[dict[str, Any]] = []
+    for app in apps:
+        head = {"group_id": str(app.id)}
+        if app.report_id is None:
+            out.append({**head, "status": "not_ready"})
+            continue
+        if _clock() >= deadline:
+            out.append({**head, "status": "timeout"})
+            continue
+        try:
+            await _backtest_group(
+                db, tenant_id, app.id, at, deadline=deadline, out=out, facts=facts
+            )
+        except Exception as exc:  # one application never costs the others
+            if db.in_transaction():
+                await db.rollback()
+            # The class name only: messages can carry app output and the logs reach a public
+            # CI (#180 re-review 5).
+            log.warning("costmap.judge.backtest_failed", error=type(exc).__name__)
+            out.append({**head, "status": "failed"})
+    return out
+
+
+async def judge_run(
+    tenant_id: uuid.UUID, connection_id: uuid.UUID, *, now: datetime | None = None
+) -> str:
+    """One connection's judges: ``skipped`` (off, or not an AWS connection) or ``judged``."""
+    settings = get_settings()
+    if not settings.costmap_deploy_judges or not settings.deploy_enabled(tenant_id):
+        return "skipped"
+    at = now or datetime.now(UTC)
+    deadline = _clock() + JUDGE_DEADLINE_S
+    moves = load_moves()
+    cat = load_catalogue()
+    async with get_sessionmaker()() as db:
+        async with db.begin():
+            await scope(db, tenant_id=tenant_id)
+            await build.lock_connection(db, connection_id)
+            conn = (await db.execute(JUDGE_CONNECTION, {"c": connection_id})).first()
+            if conn is None:
+                return "skipped"
+            apps = list(await db.execute(APP_GATES, {"c": connection_id}))
+            effort = effort_reports(await db.execute(DONE_EFFORT, {"c": connection_id}), moves)
+            targets = await _co_targets(db, connection_id, apps)
+            accounts = {
+                str(r.provider_account_id).strip(): bool(r.resource_access)
+                for r in await db.execute(profile_jobs.ACCESS, {"c": connection_id})
+            }
+        external_id = (
+            get_encryptor().decrypt(bytes(conn.external_id_enc), tenant_id)
+            if conn.external_id_enc is not None
+            else None
+        )
+        a = judge_a([gate_of(app.gate) for app in apps])
+        present = {
+            "schema": "judge-a-1",
+            "confirmed": a.confirmed,
+            "judged": a.judged,
+            "within": a.within,
+            "status": a.status,
+            "effort": effort,
+        }
+        # Judge (a) first, in its own transaction: nothing (b) or (c) does can lose it.
+        await _save_judge(db, tenant_id, connection_id, "present", present, at, cat)
+        facts: dict[str, SeriesFacts] = {}
+        backtests = await _backtests(db, tenant_id, apps, at, deadline - CO_RESERVE_S, facts)
+        backtest_row = {"schema": "backtest-1", "gates": False, "workloads": backtests}
+        await _save_judge(db, tenant_id, connection_id, "backtest", backtest_row, at, cat)
+        co = await _compute_optimizer(
+            tenant_id,
+            conn.stack_name,
+            external_id,
+            accounts,
+            with_facts(targets, facts),
+            deadline=deadline,
+        )
+        await _save_judge(db, tenant_id, connection_id, "compute_optimizer", co, at, cat)
+    log.info("costmap.judge", connection_id=str(connection_id), status=a.status)
+    return "judged"
+
+
+@blueprint.task(name="costmap.judge", queue=QUEUE, retry=0)
+async def judge(tenant_id: str, connection_id: str) -> str:
+    return await judge_run(uuid.UUID(tenant_id), uuid.UUID(connection_id))
+
+
+async def trim_judges(now: datetime) -> int:
+    """#180 review M2: rows of the monthly judge older than 400 days go in every workspace with
+    a connection, including connections no longer judged (map access off, judges off for the
+    workspace, or the connection gone), one scoped transaction per workspace. A workspace whose
+    trim fails is logged (class name only) and the others are still trimmed (re-review 5).
+    Returns the workspaces trimmed."""
+    done = 0
+    async with get_sessionmaker()() as db:
+        async with db.begin():
+            await scheduler_scope(db)
+            tenants = [r.tenant_id for r in await db.execute(JUDGE_TENANTS)]
+        for tenant_id in tenants:
+            try:
+                async with db.begin():
+                    await scope(db, tenant_id=tenant_id)
+                    await db.execute(
+                        TRIM_JUDGE_TENANT, {"t": tenant_id, "before": now - JUDGE_KEEP}
+                    )
+                done += 1
+            except Exception as exc:  # one workspace never costs the others
+                if db.in_transaction():
+                    await db.rollback()
+                log.warning("costmap.judge.trim_failed", error=type(exc).__name__)
+    return done
+
+
+@blueprint.periodic(cron="0 6 1 * *")
+@blueprint.task(name="costmap.judge_month", queue=QUEUE, queueing_lock="costmap.judge_month")
+async def judge_month(timestamp: int) -> int:
+    """Monthly, the 1st at 06:00 UTC: queue the judges of every connection where they run, then
+    trim old judge rows everywhere. The trim runs last and its failure is only logged, so it
+    never stops the judges (#180 re-review 5)."""
+    settings = get_settings()
+    due: list[Any] = []
+    if settings.costmap_deploy_judges:
+        async with get_sessionmaker()() as db, db.begin():
+            await scheduler_scope(db)
+            rows = (await db.execute(JUDGE_CONNECTIONS, {"ok": list(USABLE)})).all()
+        due = [(t, c) for t, c in rows if settings.deploy_enabled(t)]
+    if due:
+        from cloudoptics.platform import jobs
+
+        for tenant_id, connection_id in due:
+            await jobs.defer_once(
+                jobs.get_job_app(),
+                JUDGE_TASK,
+                f"costmap-judge:{connection_id}",
+                tenant_id=str(tenant_id),
+                connection_id=str(connection_id),
+            )
+    try:
+        await trim_judges(datetime.fromtimestamp(timestamp, UTC))
+    except Exception as exc:  # the trim never costs the judges
+        log.warning("costmap.judge.trim_failed", error=type(exc).__name__)
+    return len(due)

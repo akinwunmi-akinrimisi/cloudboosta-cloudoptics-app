@@ -92,9 +92,16 @@ def test_worked_example_counts() -> None:
     qs = _plan(frozenset({"H", "F"}))
     h = [q for q in qs if q.tier == "H"]
     f = [q for q in qs if q.tier == "F"]
-    # The ADR's "34" was an estimate; the §2.2 table as written gives 38 tier-H queries
-    # (ALB 15, ASG 5, RDS 7, SQS 3, Lambda 8). The call counts match the ADR.
-    assert (len(h), len(f)) == (38, 5)
+    # The ADR's "34" was an estimate; the §2.2 table as written gives 41 tier-H queries
+    # (ALB 15, ASG 8, RDS 7, SQS 3, Lambda 8; the ASG's three group counts are #180 round 4
+    # N4's). The call counts match the ADR.
+    assert (len(h), len(f)) == (41, 5)
+    group = {(q.metric, q.stat) for q in h if q.namespace == "AWS/AutoScaling"}
+    assert {
+        ("GroupTotalInstances", "Maximum"),
+        ("GroupStandbyInstances", "Maximum"),
+        ("GroupAndWarmPoolTotalCapacity", "Maximum"),
+    } <= group
     # First build: 4 tier-H calls (11 a call) and 2 tier-F calls, since the group's CPU is read
     # at 300 s on basic monitoring (review M7; one Period per call). The ADR had one tier-F call.
     assert len(pack(qs)) == 6

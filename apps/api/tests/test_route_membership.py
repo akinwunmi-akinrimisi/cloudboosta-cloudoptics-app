@@ -132,3 +132,25 @@ async def test_non_members_get_404_on_every_workspace_route(
     members = await client.get(f"/v1/tenants/{tenant}/members", headers=owner)
     assert len(members.json()) == 1
     assert (await client.get(f"/v1/tenants/{tenant}", headers=owner)).json()["name"] == "Private"
+
+
+def test_staff_costmap_routes_need_staff_with_mfa(app) -> None:  # type: ignore[no-untyped-def]
+    """The deployment-advice staff routes (/v1/admin/costmap, plan Task 38) carry no
+    {tenant_id}: each depends on the staff check (platform admin with MFA) that opens the
+    analytics read scope, as the stage 5a exit gate does."""
+    found = [
+        (method, route.path, route.dependant)
+        for route in iter_route_contexts(app.routes)
+        if (route.path or "").startswith("/v1/admin/costmap/")
+        for method in sorted(route.methods or ())
+        if method != "HEAD"
+    ]
+    assert ("GET", "/v1/admin/costmap/acceptance") in {(m, p) for m, p, _ in found}
+    missing = [
+        f"{m} {p}"
+        for m, p, dependant in found
+        if not any(
+            getattr(call, "__qualname__", "") == "analytics_staff" for call in _calls(dependant)
+        )
+    ]
+    assert missing == []

@@ -16,7 +16,8 @@ workspace."}``, after the membership check, so a non-member learns nothing eithe
   times the planned monthly count. Audited.
 - ``POST /map/applications/{g}/moves/{move}/done`` (member): marks a move of the application's
   latest ready report as done for one workload, or not done; it records only and changes
-  nothing in AWS (AC8; plan Task 20). Audited when it changes something.
+  nothing in AWS (AC8; plan Task 20). Audited when it changes something. With done, an optional
+  ``actualEngineerDays`` (0-365, two decimals) records what the move took (C1, plan Task 38).
 
 Response shapes are the web's (``apps/web/src/api/deploy.ts``); the captures in
 ``apps/web/src/api/__fixtures__/deploy.*.json`` are written by the tests.
@@ -31,7 +32,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, model_validator
 from pydantic.alias_generators import to_camel
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,7 +41,7 @@ from cloudoptics.audit import log as audit
 from cloudoptics.costmap import build, profile_jobs
 from cloudoptics.costmap import jobs as costmap_jobs
 from cloudoptics.costmap.group_routes import CONNECTION, ONE_GROUP, short_id
-from cloudoptics.costmap.report.copy import REASON_TEXT
+from cloudoptics.costmap.report.copy import ACTUAL_DAYS_ONLY_DONE, REASON_TEXT
 from cloudoptics.identity.deps import AdminAccess, MemberAccess, Session, ViewerAccess
 from cloudoptics.platform.api import ApiModel, user_actor
 from cloudoptics.platform.settings import get_settings
@@ -106,10 +107,16 @@ MOVE_IN_LATEST_REPORT = text(
     "WHERE r.group_id = :g AND r.status = 'ready' ORDER BY r.created_at DESC, r.id DESC "
     "LIMIT 1) AND e.workload_id = :w AND e.move_id = :m"
 )
+# Done again with new actual engineer-days (C1, plan Task 38) records them; done again without
+# them, or with the same figure, changes nothing (and nothing is returned, so nothing audited).
 MARK_DONE = text(
-    "INSERT INTO map_move_done (tenant_id, group_id, workload_id, move_id, done_by, done_at) "
-    "VALUES (:t, :g, :w, :m, :u, now()) "
-    "ON CONFLICT (tenant_id, group_id, workload_id, move_id) DO NOTHING RETURNING done_at"
+    "INSERT INTO map_move_done (tenant_id, group_id, workload_id, move_id, done_by, done_at, "
+    "actual_engineer_days) VALUES (:t, :g, :w, :m, :u, now(), :days) "
+    "ON CONFLICT (tenant_id, group_id, workload_id, move_id) DO UPDATE "
+    "SET actual_engineer_days = EXCLUDED.actual_engineer_days "
+    "WHERE EXCLUDED.actual_engineer_days IS NOT NULL "
+    "AND map_move_done.actual_engineer_days IS DISTINCT FROM EXCLUDED.actual_engineer_days "
+    "RETURNING done_at"
 )
 MARK_NOT_DONE = text(
     "DELETE FROM map_move_done WHERE tenant_id = :t AND group_id = :g AND workload_id = :w "
@@ -243,6 +250,14 @@ class DoneBody(ApiModel):
 
     workload_id: str = Field(pattern=r"^w-[0-9a-f]{16}$")
     done: bool
+    #: C1 (plan Task 38): what the move took the team, in engineer-days; only with done.
+    actual_engineer_days: Decimal | None = Field(None, ge=0, le=365, decimal_places=2)
+
+    @model_validator(mode="after")
+    def _days_only_when_done(self) -> DoneBody:
+        if self.actual_engineer_days is not None and not self.done:
+            raise ValueError(ACTUAL_DAYS_ONLY_DONE)
+        return self
 
 
 class LimitBody(ApiModel):
@@ -471,7 +486,9 @@ async def mark_move_done(
         raise HTTPException(status.HTTP_404_NOT_FOUND, MOVE_NOT_FOUND)
     keys = {"g": group_id, "w": body.workload_id, "m": move_id}
     if body.done:
-        changed = await session.execute(MARK_DONE, {**keys, "t": t, "u": access.user.id})
+        changed = await session.execute(
+            MARK_DONE, {**keys, "t": t, "u": access.user.id, "days": body.actual_engineer_days}
+        )
     else:
         changed = await session.execute(MARK_NOT_DONE, {**keys, "t": t})
     if changed.first() is not None:  # done twice, or undone twice: nothing to record
@@ -482,7 +499,16 @@ async def mark_move_done(
             action="costmap.move_done",
             target_type="map_group",
             target_id=str(group_id),
-            after={"workloadId": body.workload_id, "moveId": move_id, "done": body.done},
+            after={
+                "workloadId": body.workload_id,
+                "moveId": move_id,
+                "done": body.done,
+                **(
+                    {"actualEngineerDays": str(body.actual_engineer_days)}
+                    if body.actual_engineer_days is not None
+                    else {}
+                ),
+            },
         )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

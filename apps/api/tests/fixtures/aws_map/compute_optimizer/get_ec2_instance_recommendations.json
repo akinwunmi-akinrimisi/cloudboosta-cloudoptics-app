@@ -1,0 +1,42 @@
+{
+  "instanceRecommendations": [
+    {
+      "instanceArn": "arn:aws:ec2:us-east-1:111122223333:instance/i-0abcdef1234567890",
+      "accountId": "111122223333",
+      "instanceName": "web-1",
+      "currentInstanceType": "m5.xlarge",
+      "finding": "Overprovisioned",
+      "findingReasonCodes": ["CPUOverprovisioned"],
+      "utilizationMetrics": [
+        {"name": "Cpu", "statistic": "Maximum", "value": 31.5},
+        {"name": "Cpu", "statistic": "Average", "value": 12.0}
+      ],
+      "lookBackPeriodInDays": 14.0,
+      "recommendationOptions": [
+        {
+          "instanceType": "m5.large",
+          "projectedUtilizationMetrics": [{"name": "Cpu", "statistic": "Maximum", "value": 63.0}],
+          "platformDifferences": [],
+          "performanceRisk": 1.0,
+          "rank": 1,
+          "savingsOpportunity": {
+            "savingsOpportunityPercentage": 50.0,
+            "estimatedMonthlySavings": {"currency": "USD", "value": 70.08}
+          },
+          "migrationEffort": "VeryLow"
+        }
+      ],
+      "currentPerformanceRisk": "VeryLow",
+      "effectiveRecommendationPreferences": {
+        "cpuVendorArchitectures": ["CURRENT"],
+        "enhancedInfrastructureMetrics": "Inactive",
+        "inferredWorkloadTypes": "Inactive",
+        "lookBackPeriod": "DAYS_14"
+      },
+      "instanceState": "running",
+      "tags": [{"key": "Name", "value": "web-1"}],
+      "idle": "False"
+    }
+  ],
+  "errors": []
+}

@@ -108,3 +108,19 @@ inner objects are the documented shape. A missing file, or a value with no entry
 | `cloudformation_list_stacks.json`, `cloudformation_list_stack_resources.json` | https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_StackSummary.html, https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_ListStackResources.html, https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-nested-stacks.html, https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-resource-tags.html |
 | `resourcegroupstaggingapi_get_resources.json` | https://docs.aws.amazon.com/resourcegroupstagging/latest/APIReference/API_GetResources.html |
 | `servicecatalog-appregistry_list_applications.json`, `servicecatalog-appregistry_get_application.json` | https://docs.aws.amazon.com/servicecatalog/latest/dg/API_app-registry_GetApplication.html (`applicationTag`); the `awsApplication` tag: https://docs.aws.amazon.com/servicecatalog/latest/arguide/ar-user-tags.html |
+
+## Compute Optimizer (S5b judge (c), plan Task 38)
+
+`compute_optimizer/` holds the documented response shapes of the five calls judge (c) makes with
+the resource role (`tests/test_compute_optimizer.py`, through `Stubber`, which validates them
+against botocore 1.45.3 `compute-optimizer/2019-11-01`). Values are made up (account
+111122223333); timestamps are left out (optional in the model). API Reference pages read
+22 Dec 2026:
+
+| Files | API Reference |
+|---|---|
+| `get_enrollment_status_active.json`, `get_enrollment_status_inactive.json` | https://docs.aws.amazon.com/compute-optimizer/latest/APIReference/API_GetEnrollmentStatus.html (`status`: "Active \| Inactive \| Pending \| Failed") |
+| `get_ec2_instance_recommendations.json` | https://docs.aws.amazon.com/compute-optimizer/latest/APIReference/API_GetEC2InstanceRecommendations.html |
+| `get_auto_scaling_group_recommendations.json` | https://docs.aws.amazon.com/compute-optimizer/latest/APIReference/API_GetAutoScalingGroupRecommendations.html |
+| `get_ecs_service_recommendations.json` | https://docs.aws.amazon.com/compute-optimizer/latest/APIReference/API_GetECSServiceRecommendations.html |
+| `get_lambda_function_recommendations.json` (a 3,008 MB function: `Unavailable`, `Inconclusive`) | https://docs.aws.amazon.com/compute-optimizer/latest/APIReference/API_GetLambdaFunctionRecommendations.html; https://docs.aws.amazon.com/compute-optimizer/latest/ug/requirements.html |

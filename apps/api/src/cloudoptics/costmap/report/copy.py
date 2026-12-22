@@ -344,3 +344,224 @@ DAY_RATE_REASON: Mapping[str, str] = MappingProxyType(
         ),
     }
 )
+
+
+# --- Task 38: "Mark as done" with the team's actual engineer-days (C1) -----------------------
+
+ACTUAL_DAYS_ONLY_DONE = "Actual engineer-days can only be given when marking a move done."
+
+#: Why a workload has no back-test (judge (b), staff acceptance page), with what clears it.
+#: Every reason names a fix that actually clears it (or says that time does).
+BACKTEST_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
+    {
+        "not_enough_history": (
+            "Less than 12 whole months of hourly traffic is stored for this.",
+            "Nothing to change: it is back-tested once 12 whole months have been read. Keep "
+            "traffic reading on for the account.",
+        ),
+        "not_billed": (
+            "We found no compute line for this workload's resources in the last three "
+            "months' bills.",
+            "Nothing to change: it is compared once those months' bills show its compute.",
+        ),
+        "not_comparable": (
+            "None of the last three months' bills could be compared with our model of today's "
+            "setup.",
+            "Each month's own reason below says why, and what clears it.",
+        ),
+        "couldnt_price": (
+            "One of the last three months couldn't be priced.",
+            "That month's own reason below says what clears it.",
+        ),
+        "not_modelled": (
+            "This kind of workload isn't modelled yet.",
+            "Nothing on your side clears it yet; it is back-tested once it is modelled.",
+        ),
+        "not_ready": (
+            "This application has no report yet.",
+            "It is back-tested after its first report, which follows the daily usage check.",
+        ),
+        "timeout": (
+            "The back-test took too long this month.",
+            "It runs again on the 1st of next month.",
+        ),
+        "failed": (
+            "The back-test of this application stopped on an error this month.",
+            "Nothing to change on your side: we look into it, and it runs again on the 1st "
+            "of next month.",
+        ),
+    }
+)
+
+#: Why a month of the back-test was not compared (its ``month_reasons`` entry, #180 re-review
+#: 1): its bill lines are read through today's map, so a month is compared only when the map
+#: can see all of them. None of these says the workload wasn't running: we can't know that.
+BACKTEST_MONTH_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
+    {
+        "no_complete_bill": (
+            "We have no complete day of this account's bill yet, so no month can be compared.",
+            "Nothing to change: it is compared once the bill export has delivered its first "
+            "complete day.",
+        ),
+        "bill_incomplete": (
+            "That month's bill wasn't complete yet when the back-test ran: AWS was still "
+            "adding its last days.",
+            "Nothing to change: the month is compared next month, once its bill is complete.",
+        ),
+        "map_older": (
+            "Our map of this application is older than that month, so it can't see instances "
+            "replaced since it was drawn.",
+            "Nothing to change: the month is compared once the map is refreshed.",
+        ),
+        "lines_not_mapped": (
+            "Part of this workload was billed that month under an id our map doesn't connect "
+            "to it, so that month's bill for it can't be read in full.",
+            "Nothing to change on your side: the month is compared once the map connects "
+            "those bill lines to the workload.",
+        ),
+        "ecs_tasks": (
+            "An ECS service is billed per task, under task ids that change with every "
+            "deployment and scale-out; our map only knows today's tasks, so most of that "
+            "month's bill can't be read for it.",
+            "Nothing to change on your side: ECS services aren't back-tested yet.",
+        ),
+        "ids_not_checked": (
+            "We haven't confirmed that the bill names this kind of resource the same way "
+            "over the months, so that month's bill can't be read for it reliably.",
+            "Nothing to change on your side: it is back-tested once we have.",
+        ),
+        "function_ids_changed": (
+            "That month the function was billed under a version or alias our map doesn't "
+            "know, so part of that month's bill can't be read for it.",
+            "Nothing to change: the month leaves the back-test as new months come in.",
+        ),
+        "instances_unseen": (
+            "The Auto Scaling group had more instances that month (in service, starting, "
+            "stopping, in Standby or in its warm pool) than our map knows today, or its group "
+            "metrics weren't stored, so some of that month's instance lines can't be read.",
+            "A month is compared when the group never ran more instances than it has now. "
+            "Turn on group metrics collection for the group (EC2 console, Auto Scaling "
+            "groups, Monitoring) so we can see it.",
+        ),
+        "instances_changed": (
+            "An instance running now was first billed during or after that month (it was "
+            "launched or replaced then), so the bill of what ran before it can't be read.",
+            "Nothing to change: a month is compared when the instances running now were "
+            "already running when it began. Stopping and starting them doesn't matter.",
+        ),
+    }
+)
+
+#: Why a month of the back-test couldn't be priced (its ``reason_key``, #180 review I4), with
+#: what clears it. ``backtest_price_reason`` maps the price lookup reasons to one entry.
+BACKTEST_PRICE_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
+    {
+        "calibration": (
+            "There wasn't enough CPU and traffic history before that month to fit how much "
+            "CPU a request uses.",
+            "Nothing to change: it is back-tested once four weeks of both are stored before "
+            "the months compared.",
+        ),
+        "price_mapping": (
+            "That month's bill didn't match today's list prices: AWS may have changed the "
+            "price since then.",
+            "If this application's report passes its own price check, it clears as that month "
+            "leaves the back-test; otherwise it clears when the report's price check passes.",
+        ),
+        "list_cost_missing": (
+            "That month's bill has no list prices to compare with.",
+            "Reload that month's bill (Settings, Connections, Reload bills).",
+        ),
+        "unmapped_driver": (
+            "Our model charges for something that month's bill doesn't show.",
+            "Nothing to change on your side: it clears when we map that charge.",
+        ),
+        "unmatched_lines": (
+            "That month's bill has lines for this workload we don't model yet.",
+            "Nothing to change on your side: it clears when we model those lines.",
+        ),
+        "price_lookup": (
+            "We couldn't look up a list price that month needs.",
+            "Nothing to change on your side: it clears after the weekly price refresh.",
+        ),
+        "not_modelled": (
+            "Our model couldn't simulate that month's traffic for this setup.",
+            "Nothing to change on your side: it clears when the model covers it.",
+        ),
+        "other": (
+            "That month couldn't be priced.",
+            "Nothing to change on your side: we look into it, and it runs again next month.",
+        ),
+    }
+)
+#: The price lookup reasons (``options.rates.CouldntPrice``) and the simulated price that
+#: couldn't be worked out.
+PRICE_LOOKUP_KEYS = frozenset(
+    {"no_sku", "many_skus", "region_missing", "stale", "refresh_failed", "tiered", "couldnt_price"}
+)
+
+
+def backtest_price_reason(key: str | None) -> tuple[str, str]:
+    """The text and fix for a back-test month's ``reason_key``."""
+    if key in PRICE_LOOKUP_KEYS:
+        return BACKTEST_PRICE_REASON["price_lookup"]
+    return BACKTEST_PRICE_REASON.get(key or "other", BACKTEST_PRICE_REASON["other"])
+
+
+#: Why Compute Optimizer could not be compared for an account (judge (c)), with the fix.
+CO_ACCOUNT_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
+    {
+        "Inactive": (
+            "This account hasn't opted in to AWS Compute Optimizer.",
+            "Opt the account in, in the Compute Optimizer console (free; its enhanced metrics "
+            "are paid). The next monthly check compares it.",
+        ),
+        "Pending": (
+            "AWS Compute Optimizer is still enrolling this account.",
+            "Nothing to change: the next monthly check compares it once enrolment finishes.",
+        ),
+        "Failed": (
+            "AWS Compute Optimizer couldn't enrol this account.",
+            "Opt the account in again in the Compute Optimizer console.",
+        ),
+        # ``unknown`` enrolment, split by cause (#180 review I4: ``unknown_reason``; the same
+        # keys say why a single Region of an account wasn't read, ``regions_unread``).
+        "no_resource_access": (
+            "We couldn't ask Compute Optimizer about this account: Cloudoptics has no resource "
+            "access there.",
+            "Give Cloudoptics resource access in this account: the single Cloudoptics stack adds "
+            "it (Settings, Connections). The next monthly check asks again.",
+        ),
+        "assume_failed": (
+            "We couldn't sign in to the Cloudoptics resource role in this account.",
+            "Check the Cloudoptics stack is still deployed in this account and its status is "
+            "healthy (Settings, Connections). The next monthly check asks again.",
+        ),
+        "access_denied": (
+            "The Cloudoptics resource role in this account wasn't allowed to ask Compute "
+            "Optimizer. Its stack may be older than version 2.0.4, or a service control policy "
+            "or the role's permissions boundary may deny it.",
+            "Update the Cloudoptics stack in this account to the current version (Settings, "
+            "Connections). If it is current, check that no service control policy or "
+            "permissions boundary denies compute-optimizer:Get* to the role. The next monthly "
+            "check asks again.",
+        ),
+        "throttled": (
+            "AWS asked us to slow down while we read Compute Optimizer.",
+            "Nothing to change: we try again next month.",
+        ),
+        "timeout": (
+            "Reading Compute Optimizer took too long this month.",
+            "Nothing to change: we try again next month.",
+        ),
+        "read_failed": (
+            "Compute Optimizer didn't answer for this account this month.",
+            "Nothing to change: we try again next month.",
+        ),
+        "internal_error": (
+            "Our own check stopped on an error while reading Compute Optimizer for this "
+            "account this month.",
+            "Nothing to change on your side: we look into it, and it runs again next month.",
+        ),
+    }
+)
