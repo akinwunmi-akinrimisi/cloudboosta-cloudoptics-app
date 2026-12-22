@@ -607,3 +607,22 @@ def test_results_store_billed_quantities_and_band_width() -> None:
         "request-arm": Decimal(3),
         "lambda-gb-second-arm": Decimal("2.5"),
     }
+
+
+# --- #179 review I1: a run line with an unrecognised deployment tag stops ---------------------
+
+
+def test_unrecognised_deployment_tag_stops_the_comparison() -> None:
+    """Exact, case-sensitive match against asg, lambda, fargate, loadgen and base: a typo or a
+    capital letter would otherwise drop the line silently."""
+    good = [line("Request-ARM", "1"), line("Lambda-GB-Second-ARM", "2", "loadgen")]
+    assert rt.billed_compute([*good, line("LoadBalancerUsage", "1", "base")], "lambda") == 1
+    for bad in ("Lambda", "lamda", "LAMBDA", " lambda", None):
+        lines = [*good, line("Request-ARM", "5", tag_map=tags(bad))]
+        with pytest.raises(rt.CantJudgeError, match="deployment tag"):
+            rt.check_usage_types(lines)
+        with pytest.raises(rt.CantJudgeError, match="deployment tag"):
+            rt.billed_compute(lines, "lambda")
+    # Lines of another run, or no run at all, are not this run's: never stop on them.
+    rt.check_usage_types([*good, line("Request-ARM", "5", tag_map=tags("x", run="t26"))])
+    rt.check_usage_types([*good, line("Request-ARM", "5", tag_map={"user_team": "x"})])

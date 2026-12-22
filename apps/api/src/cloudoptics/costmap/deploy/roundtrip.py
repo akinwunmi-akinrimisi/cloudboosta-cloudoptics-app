@@ -135,6 +135,10 @@ ROUNDTRIP_TOLERANCE: Final = Decimal("0.15")
 RUN_TAG: Final = ("cloudoptics:roundtrip", "t25")
 DEPLOYMENT_TAG: Final = "cloudoptics:deployment"
 DEPLOYMENTS: Final = ("asg", "lambda", "fargate")
+#: Every deployment tag value the stacks set (``infra/roundtrip/README.md``). A run line with any
+#: other value, or none, stops the comparison (#179 review I1): matched exactly and
+#: case-sensitively, as CUR keeps tag values unchanged (only keys are normalised).
+KNOWN_DEPLOYMENTS: Final = (*DEPLOYMENTS, "loadgen", "base")
 #: The row's ``results`` schema; bump when its keys change (``translation_caps`` reads it).
 RESULTS_VERSION: Final = "roundtrip-1"
 _MICRO = Decimal("0.000001")
@@ -337,7 +341,21 @@ def is_compute(usage_type: str, deployment: str) -> bool:
 
 
 def check_usage_types(lines: Iterable[BillLine]) -> None:
-    """Stop on any tagged line of A, B or C that X16 neither counts nor excludes."""
+    """Stop on any run line whose deployment tag isn't one the stacks set (#179 review I1), and
+    on any tagged line of A, B or C that X16 neither counts nor excludes."""
+    lines = list(lines)
+    strays = sorted(
+        {
+            repr(_tag(ln.tags, DEPLOYMENT_TAG))
+            for ln in lines
+            if _tag(ln.tags, RUN_TAG[0]) == RUN_TAG[1]
+            and _tag(ln.tags, DEPLOYMENT_TAG) not in KNOWN_DEPLOYMENTS
+        }
+    )
+    if strays:
+        raise CantJudgeError(
+            "run lines with a deployment tag the stacks don't set: " + ", ".join(strays)
+        )
     unknown = [
         (d, ln.usage_type)
         for ln in lines
@@ -351,8 +369,9 @@ def check_usage_types(lines: Iterable[BillLine]) -> None:
 def billed_compute(lines: Iterable[BillLine], deployment: str) -> Decimal | None:
     """The deployment's billed compute list cost over the lines, or None when it has no compute
     line at all (not deployed, or not tagged)."""
+    lines = list(lines)
+    check_usage_types(lines)  # every line given, so a stray run line is never skipped
     mine = [ln for ln in lines if deployment_of(ln.tags) == deployment]
-    check_usage_types(mine)
     compute = [ln for ln in mine if _kind(bare_usage_type(ln.usage_type), deployment) == "compute"]
     if not compute:
         return None
