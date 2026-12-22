@@ -242,6 +242,23 @@ def test_fargate_one_minute_minimum() -> None:
     assert q == {"mem_gb_seconds": 2 * 1.0 * 3600 * 3, "vcpu_seconds": 2 * 0.5 * 3600 * 3}
 
 
+def test_one_vcpu_is_1769_mb_in_lambda_gb() -> None:
+    """Lambda's GB is 1,024 MB (a 1,024 MB function bills 1 GB-s a second), so one vCPU's
+    1,769 MB is 1,769 / 1,024 GB (#172 review I6)."""
+    assert GB_S_PER_VCPU_S == 1769 / 1024 == 1.7275390625
+    fn = cfg(
+        "lambda_event",
+        variant="x86_64",
+        unit=None,
+        rule=ScalingRule("fixed", None, 0),
+        floor_how=(0,) * 168,
+        min_units=0,
+        latency_avg_s=0.0,
+    )
+    got = simulate(fn, [1000.0], None, replace(ONE, b=1.0, mem_gb=0.5))
+    assert got["gb_seconds"] == pytest.approx(1000 * 1.7275390625)
+
+
 def test_lambda_target_gb_seconds_formula() -> None:
     fn = cfg(
         "lambda_event",
@@ -252,11 +269,11 @@ def test_lambda_target_gb_seconds_formula() -> None:
         min_units=0,
         latency_avg_s=0.1,
     )
-    # CPU bound: b x 1.769 = 0.05 x 1.769 = 0.08845 > 0.1 s x 0.5 GB = 0.05.
+    # CPU bound: b x 1769/1024 = 0.05 x 1.7275 = 0.0864 > 0.1 s x 0.5 GB = 0.05.
     cpu = simulate(fn, [1000.0, 2000.0], None, replace(ONE, b=0.05, mem_gb=0.5))
     assert cpu["requests"] == 3000.0
     assert cpu["gb_seconds"] == pytest.approx(3000 * 0.05 * GB_S_PER_VCPU_S)
-    # Duration bound: 0.1 s x 2 GB = 0.2 > 0.01 x 1.769.
+    # Duration bound: 0.1 s x 2 GB = 0.2 > 0.01 x 1.7275.
     dur = simulate(fn, [1000.0, 2000.0], None, replace(ONE, b=0.01, mem_gb=2.0))
     assert dur["gb_seconds"] == pytest.approx(3000 * 0.2)
 

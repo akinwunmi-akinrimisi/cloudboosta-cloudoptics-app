@@ -43,8 +43,11 @@ DDB_TARGET)`` units each hour (DC19); static sites serve ``1 - cache_hit`` of re
 **Constants and their sources** (each re-read live on 22 Dec 2026; values consumed from Task 10's
 catalogue entries, DC17, DC18 and DC32 confirmed):
 
-- ``GB_S_PER_VCPU_S = 1.769`` (DC32): "At 1,769 MB, a function has the equivalent of one vCPU."
-  (https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html, read 22 Dec 2026).
+- ``GB_S_PER_VCPU_S = 1769 / 1024`` (DC32): "At 1,769 MB, a function has the equivalent of one
+  vCPU (one vCPU-second of credits per second)."
+  (https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html, read 22 Dec 2026).
+  Lambda's memory is set in MB and billed in GB of 1,024 MB, so one vCPU is 1.7275390625 GB
+  (#172 review I6; 1.769 was the MB figure read as GB).
 - ``ALB_NEW_CONN_PER_S = 25``, ``ALB_GB_PER_H = 1``, ``ALB_GB_PER_H_LAMBDA = 0.4`` (DC17): "25 new
   connections per second.", "1 GB per hour for Amazon Elastic Compute Cloud (EC2) instances,
   containers, and IP addresses as targets, and 0.4 GB per hour for Lambda functions as targets",
@@ -133,7 +136,7 @@ __all__ = [
 ]
 
 TARGET_UTIL_DEFAULT = 0.5
-GB_S_PER_VCPU_S = 1.769  # DC32
+GB_S_PER_VCPU_S = 1769 / 1024  # DC32: 1,769 MB in GB of 1,024 MB
 DDB_TARGET = 0.7  # DC19
 LMI_FLOOR = 3
 FARGATE_MIN_S = 60
