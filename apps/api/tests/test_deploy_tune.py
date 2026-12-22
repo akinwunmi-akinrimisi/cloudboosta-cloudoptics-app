@@ -73,6 +73,44 @@ def fixture(name: str) -> dict[str, Any]:
     return data
 
 
+#: (type, $/h, vCPU, GiB) of the M19 twin tests (#176 review I4): x86 types and Graviton
+#: candidates. Sizes and memory follow the instance types; the rates are made up, and two
+#: are set to catch a rule that slips: m6g.metal is cheaper than m6g.16xlarge (same vCPUs and
+#: memory, another size) and r6g.large than r6gd.large (another options letter).
+GRAVITON = (
+    ("m4.large", "0.1", 2, 8),
+    ("m5.large", "0.096", 2, 8),
+    ("m7i.large", "0.1008", 2, 8),
+    ("r5d.large", "0.144", 2, 16),
+    ("c5n.large", "0.108", 2, 5.25),
+    ("m5.16xlarge", "3.072", 64, 256),
+    ("t2.large", "0.0928", 2, 8),
+    ("m6g.large", "0.077", 2, 8),
+    ("m7g.large", "0.0816", 2, 8),
+    ("m8g.large", "0.0898", 2, 8),
+    ("r6g.large", "0.1008", 2, 16),
+    ("r6gd.large", "0.1152", 2, 16),
+    ("c6gn.large", "0.0864", 2, 4),
+    ("t4g.micro", "0.0084", 2, 1),
+    ("m6g.16xlarge", "2.464", 64, 256),
+    ("m6g.metal", "2.4", 64, 256),
+)
+
+
+def graviton_rows() -> list[Any]:
+    out = []
+    for name, usd, vcpu, mem in GRAVITON:
+        attrs = {
+            **EC2_T3_LARGE,
+            "instanceType": name,
+            "usagetype": f"BoxUsage:{name}",
+            "vcpu": str(vcpu),
+            "memory": f"{mem:g} GiB",
+        }
+        out.append(row("AmazonEC2", f"SKU-{name}", usd, attrs))
+    return out
+
+
 def rates() -> RateCard:
     t4g = {**EC2_T3_LARGE, "instanceType": "t4g.large", "usagetype": "BoxUsage:t4g.large"}
     m5 = {**EC2_T3_LARGE, "instanceType": "t4g.medium", "usagetype": "BoxUsage:t4g.medium"}
@@ -96,6 +134,7 @@ def rates() -> RateCard:
         *ec2_rows(),
         row("AmazonEC2", "SKU-T4GL", "0.0672", t4g),
         row("AmazonEC2", "SKU-T4GM", "0.0336", m5),
+        *graviton_rows(),
         fargate("vCPU", "x86_64", "0.04"),
         fargate("GB", "x86_64", "0.004"),
         fargate("vCPU", "arm64", "0.032"),
@@ -653,9 +692,10 @@ def test_m22_unknown_until_the_bill_is_read() -> None:
     got = run(build("m22", bill={}), ("M22",))["M22"]
     assert got.status == "couldnt_check" and got.reason_key == "bill"
     assert "M22" not in run(build("m22", bill={"read": True}), ("M22",))
-    assert run(build("m22", bill={"read": True, "extended_support_hours": Decimal(720)}))[
-        "M22"
-    ].status == "recommended"
+    assert (
+        run(build("m22", bill={"read": True, "extended_support_hours": Decimal(720)}))["M22"].status
+        == "recommended"
+    )
     # Only an EKS cluster can be on extended support: other workloads never show M22.
     assert "M22" not in run(build("m14", bill={}))
 
@@ -690,3 +730,54 @@ def test_tune_facts_are_declared() -> None:
         "bill.read",
     ):
         assert name in specs, name
+
+
+def _on(itype: str) -> OptionConfig:
+    vcpu, mem = next(((v, m) for n, _, v, m in GRAVITON if n == itype), (2, 8))  # t3.large
+    present = present_of(fixture("m19")["present"])
+    assert isinstance(present, OptionConfig)
+    context = (("$instance_type", itype), ("$operating_system", "Linux"))
+    return replace(present, unit=UnitSize(float(vcpu), float(mem), itype), price_context=context)
+
+
+def _twin(itype: str) -> str | None:
+    got = run(build("m19", present=_on(itype)), ("M19",), gate=FAIL).get("M19")
+    if got is None:
+        return None
+    assert got.config_after is not None, got
+    return got.config_after.context["$instance_type"]
+
+
+@pytest.mark.parametrize(
+    ("x86", "arm"),
+    [
+        ("m5.large", "m6g.large"),  # the cheapest of m6g, m7g and m8g
+        ("m4.large", "m6g.large"),  # never the cheaper t4g.large: another series
+        ("m7i.large", "m7g.large"),  # the same generation or newer first: not m6g
+        ("r5d.large", "r6gd.large"),  # the same options (d), not the cheaper r6g
+        ("m5.16xlarge", "m6g.16xlarge"),  # the same size, not the cheaper metal
+        ("c5n.large", None),  # c6gn.large has 4 GiB, not 5.25: no twin, M19 not shown
+        ("t3.large", "t4g.large"),
+    ],
+)
+def test_m19_graviton_twin(x86: str, arm: str | None) -> None:
+    """#176 review I4: the twin is the same series, size and options with "g" and the same vCPUs
+    and memory, the same Graviton generation or newer when there is one, the cheapest wins."""
+    assert _twin(x86) == arm
+
+
+def test_m19_detect_reads_its_own_twin_fact() -> None:
+    """``price.arm_twin``, not ``price.region_priced`` (a veto's fact)."""
+    src = MOVES.moves["M19"].detect
+    assert "price.arm_twin" in src and "region_priced" not in src
+
+
+def test_m19_from_t2_warns_about_unlimited_credits() -> None:
+    """T4g launches as unlimited by default, so the switch from t2 can bring surplus-credit
+    charges (burstable-performance-instances-unlimited-mode.html, read 22 Dec 2026)."""
+    got = run(build("m19", present=_on("t2.large")), ("M19",), gate=FAIL)["M19"]
+    assert got.config_after is not None
+    assert got.config_after.context["$instance_type"] == "t4g.large"
+    assert any("unlimited" in line for line in got.before_you_move)
+    other = run(build("m19", present=_on("m5.large")), ("M19",), gate=FAIL)["M19"]
+    assert not any("unlimited" in line for line in other.before_you_move)

@@ -140,6 +140,7 @@ facts:
     first_request_delay: {type: str, values: ["yes", "no", dont_know], source: "Q-A6 (A3, Task 22)"}
   price:  # the rate card for this option in this Region (Task 11)
     region_priced: {type: bool, source: "every price_ref of the option resolves in the Region (§3.2)"}
+    arm_twin: {type: bool, source: "tune.py: an Arm (Graviton) twin of the present's instance type is priced in the Region, or Fargate arm64 is (move M19; #176 review I4)"}
   context:  # set per evaluation by the simulator
     k: {type: number, source: "traffic multiple on the break-even grid (§4.5)"}
     variant: {type: str, values: [x86_64, arm64, on_demand, spot, standard, extended, io_optimized, cpu, gpu_g, ip_target, lambda_target], source: "the option variant being evaluated"}

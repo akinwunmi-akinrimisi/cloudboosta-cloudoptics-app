@@ -66,7 +66,13 @@ produced (A7: a saving is never counted twice); ``tuned_present`` is the present
 processors" (https://docs.aws.amazon.com/ec2/latest/instancetypes/instance-type-names.html, read
 22 Dec 2026). So the Arm counterpart of ``m5.large`` is an ``m<generation>g.large`` with the same
 other options (the processor letters a, i and g aside), the same vCPUs and memory in the cached
-Price List, priced in the Region; the cheapest wins. Fargate on Arm needs Linux: "The
+Price List, priced in the Region; the same generation or newer wins over an older one when
+there is one (``m7i`` to ``m7g``, not ``m6g``), then the cheapest (#176 review I4). The detect
+reads ``price.arm_twin`` (a twin exists). From ``t2``: "T9g, T8i, T4g, T3a, and T3 instances
+launch as ``unlimited`` by default"; "If the average CPU usage over a 24-hour period exceeds the
+baseline, you incur charges for surplus credits." (https://docs.aws.amazon.com/AWSEC2/latest/
+UserGuide/burstable-performance-instances-unlimited-mode.html, read 22 Dec 2026), so the card
+says so before the move. Fargate on Arm needs Linux: "The
 applications can only use the Linux operating system."
 (https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ecs-arm64.html, read 22 Dec 2026).
 
@@ -411,6 +417,7 @@ class _Run:
         self.kept: set[str] = set()
         self.n = shared.months.shape[0] if isinstance(shared, SharedDraws) else N_DRAWS
         self.two_az = floor_for(ctx.answers)
+        self._twins: dict[OptionConfig, OptionConfig | None] = {}
 
     # facts ---------------------------------------------------------------------------------
 
@@ -430,8 +437,8 @@ class _Run:
         cur = self.current
         if isinstance(cur, OptionConfig) and f.get("scaling.min_above_m18_floor") is None:
             f["scaling.min_above_m18_floor"] = cur.min_units > self.two_az
-        if f.get("price.region_priced") is None:
-            f["price.region_priced"] = self._arm() is not None
+        cfg = self.current
+        f["price.arm_twin"] = isinstance(cfg, OptionConfig) and self._arm(cfg) is not None
         return f
 
     # pricing -------------------------------------------------------------------------------
@@ -476,10 +483,15 @@ class _Run:
 
     # Graviton --------------------------------------------------------------------------------
 
-    def _arm(self) -> OptionConfig | None:
-        """The current configuration on Arm (module docstring), or ``None``."""
-        cur = self.current
-        if not isinstance(cur, OptionConfig) or cur.unit is None:
+    def _arm(self, cur: OptionConfig) -> OptionConfig | None:
+        """``cur`` on Arm (module docstring), or ``None``; worked out once per configuration
+        (``facts`` asks for it before every move)."""
+        if cur not in self._twins:
+            self._twins[cur] = self._find_arm(cur)
+        return self._twins[cur]
+
+    def _find_arm(self, cur: OptionConfig) -> OptionConfig | None:
+        if cur.unit is None:
             return None
         if cur.option_id == "ecs_fargate":
             if cur.variant != "x86_64":
@@ -495,11 +507,13 @@ class _Run:
         m = _FAMILY.match(itype.lower())
         if m is None or "g" in m[3]:
             return None
-        series, rest, size = m[1], set(m[3]) - _PROCESSOR, m[4]
+        series, generation, rest, size = m[1], int(m[2]), set(m[3]) - _PROCESSOR, m[4]
         rows = self.ctx.rates.service_rows("AmazonEC2", self.ctx.region)
         if isinstance(rows, CouldntPrice):
             return None
-        best: tuple[Decimal, str] | None = None
+        # (older generation, $/h, name): the same Graviton generation or newer wins over an
+        # older one (m7i maps to m7g, not m6g), then the cheapest (#176 review I4).
+        best: tuple[bool, Decimal, str] | None = None
         for name in sorted({r.attrs.get("instanceType", "") for r in rows}):
             c = _FAMILY.match(name.lower())
             if c is None or c[1] != series or c[4] != size or "g" not in c[3]:
@@ -517,12 +531,14 @@ class _Run:
             )
             if isinstance(usd, CouldntPrice):
                 continue
-            if best is None or (usd, name) < best:
-                best = (usd, name)
+            key = (int(c[2]) < generation, usd, name)
+            if best is None or key < best:
+                best = key
         if best is None:
             return None
-        context = tuple((k, best[1] if k == "$instance_type" else v) for k, v in cur.price_context)
-        unit = replace(cur.unit, label=best[1])
+        twin = best[2]
+        context = tuple((k, twin if k == "$instance_type" else v) for k, v in cur.price_context)
+        unit = replace(cur.unit, label=twin)
         return replace(cur, price_context=context, unit=unit)
 
     # commitments -----------------------------------------------------------------------------
@@ -758,11 +774,14 @@ def _m19(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
         return _Stop(
             "couldnt_check", "scaling" if cur.reason_key == "scaling_settings" else cur.reason_key
         )
-    arm = run._arm()
+    arm = run._arm(cur)
     if arm is None:
         return _Stop("couldnt_price", "price_not_cached")
     family = arm.context.get("$instance_type")
     lines = [TUNE_BEFORE["graviton_test"]]
+    before_type = (cur.context.get("$instance_type") or "").lower()
+    if before_type.startswith("t2.") and (family or "").lower().startswith("t4g."):
+        lines.append(TUNE_BEFORE["t4g_unlimited"])
     if run.gate.status == "pass" and isinstance(run.shared, SharedDraws):
         got = _simulated(run, cur, arm)
         if isinstance(got, _Stop):

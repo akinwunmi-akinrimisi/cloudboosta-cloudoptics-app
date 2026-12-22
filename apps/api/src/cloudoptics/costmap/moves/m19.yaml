@@ -4,7 +4,7 @@ id: M19
 title: Graviton for Auto Scaling groups and Fargate
 kind: tune
 detect: (workload.kind == 'asg' or (workload.kind == 'ecs_service' and workload.launch_type == 'fargate'))
-  and node.arch == 'x86_64' and node.platform == 'linux' and price.region_priced
+  and node.arch == 'x86_64' and node.platform == 'linux' and price.arm_twin
 requires:
 - answers.live
 - answers.downtime
@@ -36,6 +36,11 @@ wa_bp:
 - COST06-BP02
 - SUS03-BP04
 sources:
+- key: t4g_unlimited
+  url: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-unlimited-mode.html
+  retrieved: 2026-12-22
+  quote: If the average CPU usage over a 24-hour period exceeds the baseline, you incur charges for surplus
+    credits.
 - key: graviton_option
   url: https://docs.aws.amazon.com/ec2/latest/instancetypes/instance-type-names.html
   retrieved: 2026-12-22
