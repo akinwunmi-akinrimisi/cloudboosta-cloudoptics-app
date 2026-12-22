@@ -229,9 +229,10 @@ async def test_lambda_probes_use_the_pattern_index(billed: dict[str, Any], owner
               "snapshot": uuid.uuid4()}  # fmt: skip
     for stmt in (deploy_jobs.BILLED_UNMAPPED_LAMBDA, deploy_jobs.LAMBDA_UNMAPPED):
         plan = await plan_of(stmt, params, billed["tenant"])
-        assert "Index Cond: ((tenant_id = " in plan, plan
-        assert "resource_id ~>=~" in plan and "resource_id ~<~" in plan, plan
-        assert INDEX in plan, plan
+        # The range is in an index condition, not only a filter.
+        conds = [line for line in plan.splitlines() if "Index Cond:" in line]
+        assert any("resource_id ~>=~" in c and "resource_id ~<~" in c for c in conds), plan
+        assert f"Index Scan using {INDEX}" in plan, plan
         assert "Seq Scan on cost_resource_daily" not in plan, plan
 
 
@@ -242,7 +243,8 @@ async def test_instance_probe_uses_the_resource_index(
     params = {**span(billed), "nodes": ["a"], "ids": ["i-0aaa"],
               "accounts": [billed["account"]]}  # fmt: skip
     plan = await plan_of(deploy_jobs.BILLED_UNMAPPED_EC2, params, billed["tenant"])
-    assert "(resource_id = f.rid)" in plan, plan
+    conds = [line for line in plan.splitlines() if "Index Cond:" in line]
+    assert any("(resource_id = f.rid)" in c for c in conds), plan
     assert "Seq Scan on cost_resource_daily" not in plan, plan
 
 
