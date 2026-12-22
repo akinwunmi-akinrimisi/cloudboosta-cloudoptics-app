@@ -25,6 +25,7 @@ from hypothesis import HealthCheck, given, settings
 from strategies_deploy import CAT, MOVES, TODAY, VETO_KEYS, Case, cases
 from test_deploy_replatform_review import side_agrees
 
+from cloudoptics.costmap.deploy import vetoes as engine
 from cloudoptics.costmap.deploy.rank import recommend
 from cloudoptics.costmap.deploy.replatform import (
     REPLATFORM_MOVES,
@@ -263,3 +264,23 @@ def test_plans_do_not_depend_on_the_hash_seed() -> None:
         got.add(out.stdout.strip().splitlines()[-1])
     assert len(got) == 1 and len(next(iter(got))) == 64
     assert next(iter(got)) == digest(25)
+
+
+@settings(max_examples=60, deadline=None, derandomize=True, database=None)
+@given(cases())
+def test_memoised_hits_match_the_plain_path(case: Case) -> None:
+    """#177 review minor 11: on generated cases, every option and variant gives the same
+    answers through one shared ``hits_at`` memo (asked out of order, as replatform does) as
+    through the plain path that works the facts out afresh at each k."""
+    ctx = case.ctx
+    for option_id in sorted(CAT.options):
+        for variant in list(CAT.options[option_id].variants) or [""]:
+            memo = engine.hits_at(option_id, variant, ctx, CAT)
+            for k in reversed(K_GRID):
+                assert tuple(memo(k)) == vetoes_at(option_id, variant, ctx.facts(k), CAT)
+            args = (option_id, variant, ctx, CAT)
+            assert engine.stretches(*args, hits=memo) == engine.stretches(*args)
+            assert engine.caveat_stretches(*args, hits=memo) == engine.caveat_stretches(*args)
+            with_memo = engine.vetoed_at(*args, hits=memo)
+            plain = engine.vetoed_at(*args)
+            assert [with_memo(k) for k in K_GRID] == [plain(k) for k in K_GRID]
