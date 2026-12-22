@@ -1,0 +1,401 @@
+"""Judge (a2): the staging round trip comparison (ADR-024 §8, plan Task 39 PR 12b-2, X16, T25).
+
+Deployment A (servers) is profiled; the simulator predicts B (Lambda) and C (Fargate) over the
+same complete days; each prediction is compared with the deployment's billed **compute** list
+cost (X16). A pair passes when |P50 - billed| / billed <= 15% and the billed figure lies inside
+P10-P90. ``map_judge_run`` rows (kind ``roundtrip``) carry the verdict per (move, target option).
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+import uuid
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import numpy as np
+import pytest
+import yaml
+from test_cloudformation import CfnLoader
+
+from cloudoptics.costmap.deploy import roundtrip as rt
+from cloudoptics.costmap.deploy.simulate import PriceVector, simulate_vec
+from cloudoptics.costmap.deploy.types import Range
+from cloudoptics.costmap.profile.calibrate import Calibration
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPT = ROOT / "apps" / "api" / "scripts" / "roundtrip_judge.py"
+STACKS = ROOT / "infra" / "roundtrip"
+
+RUN = {"user_cloudoptics_roundtrip": "t25"}
+
+
+def tags(deployment: str | None, run: str | None = "t25") -> dict[str, str]:
+    """Tags as CUR 2.0 ``resource_tags`` keys them (normalised: ``user_`` prefix, ':' -> '_')."""
+    out: dict[str, str] = {}
+    if run is not None:
+        out["user_cloudoptics_roundtrip"] = run
+    if deployment is not None:
+        out["user_cloudoptics_deployment"] = deployment
+    return out
+
+
+def line(
+    usage_type: str, cost: str | None, deployment: str | None = "lambda", **kw: Any
+) -> rt.BillLine:
+    return rt.BillLine(
+        usage_type=usage_type,
+        usage_quantity=Decimal(1),
+        list_cost_usd=None if cost is None else Decimal(cost),
+        tags=kw.pop("tag_map", tags(deployment)),
+        service_code=kw.pop("service_code", ""),
+    )
+
+
+def script() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("roundtrip_judge", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["roundtrip_judge"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# --- compare: the acceptance rule ------------------------------------------------------------
+
+
+def test_pass_within_fifteen_percent_and_band() -> None:
+    got = rt.compare(Range(Decimal(90), Decimal(100), Decimal(120)), Decimal(105), "asg_to_lambda")
+    assert got == rt.RoundTrip(
+        pair="asg_to_lambda",
+        predicted=Range(Decimal(90), Decimal(100), Decimal(120)),
+        billed_list_usd=Decimal(105),
+        error_share=Decimal("0.047619"),
+        inside_band=True,
+        passed=True,
+    )
+    # Exactly 15% off, and inside the band: passes (the rule is <=).
+    edge = rt.compare(
+        Range(Decimal(100), Decimal(115), Decimal(130)), Decimal(100), "asg_to_lambda"
+    )
+    assert edge.error_share == Decimal("0.15") and edge.passed
+    # Just over 15% fails even inside the band.
+    over = rt.compare(Range(Decimal(90), Decimal("115.01"), Decimal(130)), Decimal(100), "x")
+    assert over.inside_band and not over.passed
+    assert Decimal("0.15") == rt.ROUNDTRIP_TOLERANCE
+
+
+def test_fail_outside_band_even_within_fifteen() -> None:
+    got = rt.compare(Range(Decimal(95), Decimal(100), Decimal(105)), Decimal(110), "asg_to_fargate")
+    assert got.error_share == Decimal("0.090909")  # within 15%
+    assert got.inside_band is False
+    assert got.passed is False
+    below = rt.compare(Range(Decimal(95), Decimal(100), Decimal(105)), Decimal(94), "x")
+    assert not below.inside_band and not below.passed
+    with pytest.raises(rt.CantJudgeError):  # nothing billed: no verdict, never a pass
+        rt.compare(Range(Decimal(0), Decimal(0), Decimal(0)), Decimal(0), "x")
+
+
+# --- the row and the caps it gives -----------------------------------------------------------
+
+
+def test_failing_pair_caps_translation() -> None:
+    failed = rt.compare(
+        Range(Decimal(95), Decimal(100), Decimal(105)), Decimal(130), "asg_to_fargate"
+    )
+    passed = rt.compare(
+        Range(Decimal(90), Decimal(100), Decimal(110)), Decimal(101), "asg_to_lambda"
+    )
+    rows = [
+        rt.results_json(failed, eps=Decimal("0.01"), window=(date(2027, 1, 5), date(2027, 1, 10))),
+        rt.results_json(passed, eps=Decimal("0.01"), window=(date(2027, 1, 5), date(2027, 1, 10))),
+    ]
+    fargate = rows[0]
+    assert fargate["pair"] == "asg_to_fargate" and fargate["passed"] is False
+    assert (fargate["move"], fargate["option"], fargate["variant"]) == (
+        "M24",
+        "ecs_fargate",
+        "arm64",
+    )
+    assert json.loads(json.dumps(fargate)) == fargate  # plain JSON (Decimals as strings)
+
+    caps = rt.translation_caps(rows)
+    assert caps[("M24", "ecs_fargate")] == "low"  # a failed translation: never recommended
+    assert caps[("M25", "lambda_event")] is None  # a passed one lifts its cap
+    # Only the option the stacks tested: Express Mode stays at the default, either way.
+    assert caps[("M24", "ecs_express_mode")] == "medium"
+    # No run yet: every translation is capped at medium (review I11).
+    assert set(rt.translation_caps([]).values()) == {"medium"}
+    # Malformed rows give no verdict (medium), never an error.
+    for bad in ({"pair": "asg_to_fargate", "passed": "yes"}, [1], "x", {"passed": False}):
+        assert rt.translation_caps([bad])[("M24", "ecs_fargate")] == "medium"
+
+
+# --- which bill lines count (X16) ------------------------------------------------------------
+
+
+def test_script_reads_only_compute_usage_types() -> None:
+    """X16: an ALB, LCU, public IPv4, data transfer or CloudWatch line with the right tags is
+    ignored, with or without a Region prefix."""
+    ignored = [
+        "LoadBalancerUsage",
+        "EUW2-LoadBalancerUsage",
+        "EUW2-LCUUsage",
+        "PublicIPv4:InUseAddress",
+        "EUW2-PublicIPv4:InUseAddress",
+        "DataTransfer-Regional-Bytes",
+        "EUW2-DataTransfer-Out-Bytes",
+        "USE1-EUW2-AWS-Out-Bytes",
+        "CW:MetricMonitorUsage",
+        "EUW2-CW:AlarmMonitorUsage",
+        "EUW2-DataProcessing-Bytes",
+        "EUW2-TimedStorage-ByteHrs",
+    ]
+    for deployment, counted in (
+        ("lambda", ["EUW2-Request-ARM", "EUW2-Lambda-GB-Second-ARM"]),
+        ("fargate", ["EUW2-Fargate-ARM-vCPU-Hours:perCPU", "EUW2-Fargate-ARM-GB-Hours"]),
+        ("asg", ["EUW2-BoxUsage:t4g.small", "EUW2-CPUCredits:t4g", "EUW2-EBS:VolumeUsage.gp3"]),
+        ("lambda", ["Request-ARM", "Lambda-GB-Second-ARM"]),  # us-east-1: no prefix
+    ):
+        lines = [line(u, "1000", deployment) for u in ignored]
+        lines += [line(u, "1.5", deployment) for u in counted]
+        assert rt.billed_compute(lines, deployment) == Decimal("1.5") * len(counted)
+    # A compute usage type of another deployment's list is not compute for this one: it stops.
+    with pytest.raises(rt.UnknownUsageTypeError):
+        rt.billed_compute([line("Request-ARM", "3", "fargate")], "fargate")
+    # Only excluded lines: the deployment has no compute line (not deployed), no verdict.
+    assert rt.billed_compute([line("LoadBalancerUsage", "3", "fargate")], "fargate") is None
+
+
+def test_unknown_usage_type_stops_the_comparison() -> None:
+    lines = [
+        line("EUW2-Request-ARM", "1"),
+        line("EUW2-Lambda-Provisioned-GB-Second-ARM", "2"),  # neither compute nor excluded
+    ]
+    with pytest.raises(rt.UnknownUsageTypeError) as raised:
+        rt.billed_compute(lines, "lambda")
+    assert raised.value.found == (("lambda", "EUW2-Lambda-Provisioned-GB-Second-ARM"),)
+    # Every deployment's lines are checked before any comparison, so a judged pair can't hide
+    # an unknown line of another deployment.
+    with pytest.raises(rt.UnknownUsageTypeError):
+        rt.check_usage_types([line("EUW2-Request-ARM", "1"), line("EUW2-Mystery", "1", "asg")])
+    # x86 instead of the stacks' ARM is unknown too: the stacks run arm64 only.
+    with pytest.raises(rt.UnknownUsageTypeError):
+        rt.billed_compute([line("Request", "1")], "lambda")
+    # A missing list cost stops the comparison too (A1b: never read as 0).
+    with pytest.raises(rt.CantJudgeError):
+        rt.billed_compute([line("Request-ARM", None)], "lambda")
+
+
+def test_tags_select_the_run_and_the_deployment() -> None:
+    # CUR 2.0 normalises tag keys; the raw form and the bare key are read the same way.
+    assert rt.deployment_of(tags("lambda")) == "lambda"
+    assert (
+        rt.deployment_of(
+            {"user:cloudoptics:roundtrip": "t25", "user:cloudoptics:deployment": "asg"}
+        )
+        == "asg"
+    )
+    assert (
+        rt.deployment_of({"cloudoptics:roundtrip": "t25", "cloudoptics:deployment": "fargate"})
+        == "fargate"
+    )
+    assert rt.deployment_of(tags("lambda", run=None)) is None  # not the run
+    assert rt.deployment_of(tags("lambda", run="t26")) is None  # another run
+    assert rt.deployment_of(tags(None)) is None  # the run, but no deployment
+    lines = [
+        line("Request-ARM", "1"),
+        line("Request-ARM", "5", tag_map={}),  # untagged
+        line("Lambda-GB-Second-ARM", "7", "loadgen"),  # the load generator: never counted
+        line("Lambda-GB-Second-ARM", "9", tag_map=tags("lambda", run="t26")),
+        line("Lambda-GB-Second-ARM", "11", "base"),
+    ]
+    assert rt.billed_compute(lines, "lambda") == Decimal(1)
+
+
+# --- the prediction (X16: compute only) ------------------------------------------------------
+
+CALIB = Calibration(a=360.0, b=0.04, r2=0.9, se_b=0.002, n=500, se_b_hac=0.004)
+HOURS = 144
+
+
+def _demand() -> list[float]:
+    return [float(10_000 + 15_000 * ((h % 24) / 23)) for h in range(HOURS)]
+
+
+def _draws(n: int = 400) -> tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(7)
+    return np.maximum(rng.normal(0.04, 0.004, n), 0.0), rng.uniform(-0.02, 0.02, n)
+
+
+def test_prediction_is_compute_only() -> None:
+    """X16: the prediction leaves out the front door (ALB hours, LCUs), public IPv4, data
+    transfer and CloudWatch, as the bill side does."""
+    b, eps = _draws()
+    for pair in rt.PAIRS.values():
+        cfg = rt.target_config(pair, latency_avg_s=0.045)
+        assert (
+            cfg.front_door == "none"
+            and cfg.fixed_monthly == ()
+            and cfg.provisioned_concurrency == 0
+        )
+        assert (cfg.option_id, cfg.variant) == (pair.option, pair.variant)
+        months = np.tile(np.asarray(_demand()), (len(b), 1))
+        q = simulate_vec(cfg, months, CALIB, b, 1.0, rt.fixed_draws(cfg, len(b)))
+        assert set(q) == set(rt.COMPUTE_DRIVERS[pair.option])
+        terms = tuple((d, 0.001) for d in rt.COMPUTE_DRIVERS[pair.option])
+        plain = rt.predict(cfg, PriceVector(terms), _demand(), CALIB, b, eps)
+        # Front-door or network terms in the price vector change nothing.
+        extra = (("alb_hours", 5.0), ("lcu_hours", 5.0), ("public_ipv4_hours", 5.0))
+        assert rt.predict(cfg, PriceVector(terms + extra), _demand(), CALIB, b, eps) == plain
+        assert plain.p10 <= plain.p50 <= plain.p90 and plain.p50 > 0
+        # Deterministic: the same inputs give the same range (S49).
+        assert rt.predict(cfg, PriceVector(terms), _demand(), CALIB, b, eps) == plain
+
+
+def test_target_configs_match_the_stacks() -> None:
+    """The prediction prices what the PR 12b-1 stacks deploy (infra/roundtrip)."""
+    lam = yaml.load((STACKS / "lambda-alb.yaml").read_text("utf-8"), Loader=CfnLoader)  # noqa: S506
+    far = yaml.load((STACKS / "fargate-alb.yaml").read_text("utf-8"), Loader=CfnLoader)  # noqa: S506
+    fn = next(r for r in lam["Resources"].values() if r["Type"] == "AWS::Lambda::Function")
+    assert fn["Properties"]["Architectures"] == ["arm64"]
+    assert lam["Parameters"]["MemorySize"]["Default"] / 1024 == rt.LAMBDA_MEMORY_GB
+    task = next(r for r in far["Resources"].values() if r["Type"] == "AWS::ECS::TaskDefinition")
+    props = task["Properties"]
+    assert props["RuntimePlatform"]["CpuArchitecture"] == "ARM64"
+    assert int(props["Cpu"]) / 1024 == rt.FARGATE_TASK.vcpu
+    assert int(props["Memory"]) / 1024 == rt.FARGATE_TASK.memory_gib
+    target = next(
+        r
+        for r in far["Resources"].values()
+        if r["Type"] == "AWS::ApplicationAutoScaling::ScalableTarget"
+    )
+    assert (target["Properties"]["MinCapacity"], target["Properties"]["MaxCapacity"]) == (
+        rt.FARGATE_MIN,
+        rt.FARGATE_MAX,
+    )
+    policy = next(
+        r
+        for r in far["Resources"].values()
+        if r["Type"] == "AWS::ApplicationAutoScaling::ScalingPolicy"
+    )
+    tracking = policy["Properties"]["TargetTrackingScalingPolicyConfiguration"]
+    assert tracking["TargetValue"] / 100 == rt.FARGATE_TARGET
+    assert (
+        tracking["PredefinedMetricSpecification"]["PredefinedMetricType"]
+        == "ECSServiceAverageCPUUtilization"
+    )
+
+
+def test_judged_days_are_the_whole_days_inside_the_run() -> None:
+    """The deploy day and the teardown day are partial (and hold the warm-up): both sides
+    compare the whole UTC days between them."""
+    assert rt.judged_days(date(2027, 1, 4), date(2027, 1, 11)) == (
+        date(2027, 1, 5),
+        date(2027, 1, 10),
+    )
+    with pytest.raises(rt.CantJudgeError):
+        rt.judged_days(date(2027, 1, 4), date(2027, 1, 5))
+
+
+def test_judge_pair_end_to_end() -> None:
+    b, eps = _draws()
+    pair = rt.PAIRS["asg_to_lambda"]
+    cfg = rt.target_config(pair, latency_avg_s=0.045)
+    pv = PriceVector((("requests", 2e-7), ("gb_seconds", 1.33334e-5)))
+    predicted = rt.predict(cfg, pv, _demand(), CALIB, b, eps)
+    lines = [
+        line("EUW2-Request-ARM", "0.5"),
+        line("EUW2-Lambda-GB-Second-ARM", str(predicted.p50 - Decimal("0.5"))),
+        line("EUW2-LoadBalancerUsage", "100"),
+    ]
+    got = rt.judge_pair(pair, predicted, lines)
+    assert got.passed and got.billed_list_usd == predicted.p50
+    assert rt.judge_pair(rt.PAIRS["asg_to_fargate"], predicted, lines) is None  # C not deployed
+
+
+# --- the script (database) -------------------------------------------------------------------
+
+
+def _bill_row(owner_sql, w, day: str, usage_type: str, cost: str, tag_map: dict[str, str] | None):  # type: ignore[no-untyped-def]
+    digest = None
+    if tag_map is not None:
+        digest = uuid.uuid4().bytes
+        owner_sql(
+            "INSERT INTO tag_set (tenant_id, hash, tags) VALUES (%s, %s, %s::jsonb)",
+            w.tenant,
+            digest,
+            json.dumps(tag_map),
+        )
+    owner_sql(
+        "INSERT INTO cost_resource_daily (tenant_id, connection_id, provider, usage_date, "
+        "billing_period, provider_account_id, service_code, region_id, usage_type, resource_id, "
+        "tag_set_hash, effective_cost_usd, list_cost_usd, usage_quantity) VALUES (%s, %s, 'aws', "
+        "%s, '2027-01-01', '202951752028', 'AWSLambda', 'eu-west-2', %s, 'fn', %s, %s, %s, 1)",
+        w.tenant,
+        w.connection,
+        day,
+        usage_type,
+        digest,
+        cost,
+        cost,
+    )
+
+
+async def test_script_reads_only_tagged_lines(client, login, owner_sql, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from test_profile_job import profiled_workspace
+
+    from cloudoptics.platform.db import get_sessionmaker, scope
+
+    judge = script()
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    _bill_row(owner_sql, w, "2027-01-06", "EUW2-Request-ARM", "1", tags("lambda"))
+    _bill_row(owner_sql, w, "2027-01-07", "EUW2-Lambda-GB-Second-ARM", "2", tags("lambda"))
+    _bill_row(owner_sql, w, "2027-01-06", "EUW2-Request-ARM", "5", None)  # untagged
+    _bill_row(owner_sql, w, "2027-01-06", "EUW2-Lambda-GB-Second-ARM", "7", tags("loadgen"))
+    _bill_row(owner_sql, w, "2027-01-06", "EUW2-Request-ARM", "9", tags("lambda", run="t26"))
+    _bill_row(owner_sql, w, "2027-01-04", "EUW2-Request-ARM", "11", tags("lambda"))  # deploy day
+    _bill_row(owner_sql, w, "2027-01-11", "EUW2-Request-ARM", "13", tags("lambda"))  # teardown
+    _bill_row(owner_sql, w, "2027-01-08", "EUW2-LoadBalancerUsage", "17", tags("lambda"))
+    async with get_sessionmaker()() as db, db.begin():
+        await scope(db, tenant_id=uuid.UUID(w.tenant))
+        lines = await judge.read_bill_lines(
+            db, uuid.UUID(w.connection), (date(2027, 1, 5), date(2027, 1, 10))
+        )
+    assert rt.billed_compute(lines, "lambda") == Decimal(3)
+    assert {ln.usage_type for ln in lines} == {
+        "EUW2-Request-ARM",
+        "EUW2-Lambda-GB-Second-ARM",
+        "EUW2-LoadBalancerUsage",
+    }
+
+
+async def test_script_writes_roundtrip_rows(client, login, owner_sql, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from test_profile_job import profiled_workspace
+
+    from cloudoptics.platform.db import get_sessionmaker, scope
+
+    judge = script()
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    failed = rt.compare(
+        Range(Decimal(95), Decimal(100), Decimal(105)), Decimal(130), "asg_to_fargate"
+    )
+    results = rt.results_json(failed, eps=Decimal(0), window=(date(2027, 1, 5), date(2027, 1, 10)))
+    async with get_sessionmaker()() as db, db.begin():
+        await scope(db, tenant_id=uuid.UUID(w.tenant))
+        await judge.write_run(db, uuid.UUID(w.tenant), uuid.UUID(w.connection), results, "o1")
+    rows = owner_sql(
+        "SELECT tenant_id::text, kind, options_version, results FROM map_judge_run "
+        "WHERE connection_id = %s",
+        w.connection,
+    )
+    assert len(rows) == 1
+    tenant, kind, version, stored = rows[0]
+    assert (tenant, kind, version) == (w.tenant, "roundtrip", "o1")
+    assert stored == results
+    assert rt.translation_caps([stored])[("M24", "ecs_fargate")] == "low"

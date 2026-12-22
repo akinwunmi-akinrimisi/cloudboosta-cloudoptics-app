@@ -1,0 +1,477 @@
+"""Judge (a2): the staging round trip comparison (ADR-024 §8; plan Task 39 PR 12b-2, X16, T25).
+
+Three deployments of one test service ran the same seeded load in the staging account (PR 12b-1,
+``infra/roundtrip``): A on servers (an Auto Scaling group), B on Lambda, C on Fargate. Cloudoptics
+profiles A and predicts B's and C's compute cost with the simulator; this module compares each
+prediction with that deployment's billed compute list cost and records the verdict per
+translation.
+
+**The rule** (``compare``): a pair passes when |P50 - billed| / billed <= ``ROUNDTRIP_TOLERANCE``
+(15%, a design parameter of the plan) **and** the billed figure lies inside the predicted
+P10-P90. Nothing billed is no verdict (``CantJudgeError``), never a pass.
+
+**Compute only, on both sides (X16, decided 20 Dec 2026, PR 12b-1 review I4).** A bill line
+counts for a deployment when it carries ``cloudoptics:roundtrip=t25`` **and**
+``cloudoptics:deployment`` = ``asg`` / ``lambda`` / ``fargate``, and its usage type, after any
+Region prefix, is in that deployment's list (``COMPUTE_USAGE_TYPES``):
+
+- A (servers): ``BoxUsage:t4g.*``, ``CPUCredits:t4g``, ``EBS:VolumeUsage.gp3``;
+- B (Lambda): ``Request-ARM``, ``Lambda-GB-Second-ARM``;
+- C (Fargate): ``Fargate-ARM-vCPU-Hours:perCPU``, ``Fargate-ARM-GB-Hours``.
+
+ALB hours and LCUs, public IPv4, data transfer and CloudWatch (logs, alarms, detailed monitoring)
+are excluded (``EXCLUDED_USAGE_TYPES``); the prediction leaves out the same components (the
+target configurations have no front door and only the compute drivers are priced,
+``COMPUTE_DRIVERS``). The load generator (``loadgen``) and the base stack (``base``) are never
+counted. A tagged line of A, B or C whose usage type is in neither list stops the comparison
+(``UnknownUsageTypeError``): ``infra/roundtrip/README.md`` says PR 12b-2 checks the usage types
+against the settled bill and stops if a line doesn't match, rather than guess.
+
+**Tags as the bill holds them.** CUR 2.0's ``resource_tags`` map holds a tag key "only ... if
+they've been enabled as cost allocation tags in the Billing console"
+(https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-cur2-resource-tags.html, read
+22 Dec 2026), and "Resource tags and Cost category names are normalized to remove special
+characters and spaces" (https://docs.aws.amazon.com/cur/latest/userguide/dataexports-migrate.html,
+read 22 Dec 2026), by the rules on
+https://docs.aws.amazon.com/cur/latest/userguide/cur-ate-run.html#column-transformations (read 22
+Dec 2026): "Any non-alphanumeric characters are replaced with an underscore". So
+``user:cloudoptics:roundtrip`` arrives as ``user_cloudoptics_roundtrip`` (``user_`` as in
+``analysis/billing.bill_tags``). ``deployment_of`` applies the same rules to both sides, so the raw
+key, the normalised one and the bare key all match. Values are not normalised.
+
+**Usage types.** ``line_item_usage_type``: "For example, USW2-BoxUsage:m2.2xlarge describes an M2
+High Memory Double Extra Large instance in the US West (Oregon) Region."
+(https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-cur2-line-item.html, read 22
+Dec 2026): the Region prefix is dropped (``gate.bare_usage_type``) before matching.
+
+**List cost.** Both sides are list cost (A1): ``list_cost_usd`` is CUR 2.0
+``pricing_public_on_demand_cost``, "The total cost for the line item based on public On-Demand
+Instance rates." (https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-cur2-pricing.html,
+read 22 Dec 2026). A line without one stops the comparison (A1b: never read as 0).
+
+**Which days.** ``line_item_usage_start_date`` is "The start date and time for the line item in
+UTC, inclusive." (CUR 2.0 line item columns, as above), so bill days are UTC days. The deploy day
+and the teardown day are partial and hold the warm-up the README says to leave out of the
+analysis; both sides compare the whole UTC days between them (``judged_days``).
+
+**The prediction** (``predict``): A's hourly demand over the judged days, A's calibration with the
+slope ``b`` and ε drawn per draw as a report draws them (``draws.shared_draws``: same workload
+seed, S49), the deployed configuration of B or C (``target_config``, checked against the stack
+templates by a test), priced on the compute drivers only. Traffic is not resampled: the judged
+days are the days that were billed.
+
+**The row** (``results_json``) is ``map_judge_run.results`` for ``kind = 'roundtrip'``, one row per
+pair: ``pair``, ``move``, ``option``, ``variant``, ``passed`` (JSON boolean) and the figures.
+``translation_caps`` reads the newest row per pair into the confidence cap of each (move, target
+option): no row is ``medium``, ``passed`` lifts it (``None``), a failed run is ``low`` (never
+recommended) (review I11, X14). Only the option the stacks tested is keyed: a Fargate run says
+nothing about Express Mode.
+
+Pure (S40): numpy and Decimal, no I/O. Bounded (S50): N draws x the judged hours.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import ROUND_HALF_EVEN, Decimal
+from typing import Any, Final, Literal
+
+import numpy as np
+
+from cloudoptics.costmap.deploy.draws import method, to_range
+from cloudoptics.costmap.deploy.gate import bare_usage_type
+from cloudoptics.costmap.deploy.simulate import (
+    SIMULATOR_VERSION,
+    PriceVector,
+    cost_vec,
+    simulate_vec,
+)
+from cloudoptics.costmap.deploy.types import (
+    HOURS_PER_WEEK,
+    OptionConfig,
+    Range,
+    ScalingRule,
+    UnitSize,
+)
+from cloudoptics.costmap.profile.calibrate import Calibration
+
+__all__ = [
+    "COMPUTE_DRIVERS",
+    "COMPUTE_USAGE_TYPES",
+    "EXCLUDED_USAGE_TYPES",
+    "PAIRS",
+    "ROUNDTRIP_TOLERANCE",
+    "BillLine",
+    "CantJudgeError",
+    "Pair",
+    "RoundTrip",
+    "UnknownUsageTypeError",
+    "billed_compute",
+    "check_usage_types",
+    "compare",
+    "deployment_of",
+    "is_compute",
+    "judge_pair",
+    "judged_days",
+    "predict",
+    "results_json",
+    "target_config",
+    "translation_caps",
+]
+
+#: Design parameter (plan Task 39): the largest |P50 - billed| / billed that passes.
+ROUNDTRIP_TOLERANCE: Final = Decimal("0.15")
+#: The run's tags (PR 12b-1, ``infra/roundtrip/README.md``).
+RUN_TAG: Final = ("cloudoptics:roundtrip", "t25")
+DEPLOYMENT_TAG: Final = "cloudoptics:deployment"
+DEPLOYMENTS: Final = ("asg", "lambda", "fargate")
+#: The row's ``results`` schema; bump when its keys change (``translation_caps`` reads it).
+RESULTS_VERSION: Final = "roundtrip-1"
+_MICRO = Decimal("0.000001")
+
+Cap = Literal["medium", "low"]
+
+
+@dataclass(frozen=True)
+class Pair:
+    """One translation the stacks test: A's servers to ``deployment``, judged for ``move``'s
+    target ``option`` in ``variant`` (ADR-024 §6.1: M24 is ASG or EC2 to ECS on Fargate or
+    Express Mode, M25 is ASG, EC2 or ECS to Lambda)."""
+
+    name: str
+    deployment: str
+    move: str
+    option: str
+    variant: str
+
+
+PAIRS: Final[Mapping[str, Pair]] = {
+    "asg_to_lambda": Pair("asg_to_lambda", "lambda", "M25", "lambda_event", "arm64"),
+    "asg_to_fargate": Pair("asg_to_fargate", "fargate", "M24", "ecs_fargate", "arm64"),
+}
+#: Every (move, option) a translation's verdict could touch; a key not in ``PAIRS`` stays at
+#: the default (Express Mode is not what the Fargate stack runs).
+CAPPED: Final[tuple[tuple[str, str], ...]] = (
+    ("M24", "ecs_fargate"),
+    ("M24", "ecs_express_mode"),
+    ("M25", "lambda_event"),
+)
+DEFAULT_CAP: Final[Cap] = "medium"
+
+#: X16's compute usage types per deployment, on the bare (prefix-free, lower-case) usage type.
+COMPUTE_USAGE_TYPES: Final[Mapping[str, tuple[re.Pattern[str], ...]]] = {
+    "asg": (
+        re.compile(r"^boxusage:t4g\.[a-z0-9]+$"),
+        re.compile(r"^cpucredits:t4g$"),
+        re.compile(r"^ebs:volumeusage\.gp3$"),
+    ),
+    "lambda": (re.compile(r"^request-arm$"), re.compile(r"^lambda-gb-second-arm$")),
+    "fargate": (
+        re.compile(r"^fargate-arm-vcpu-hours:percpu$"),
+        re.compile(r"^fargate-arm-gb-hours$"),
+    ),
+}
+#: X16's exclusions, on the bare usage type: the load balancers, public IPv4, data transfer
+#: (``DataTransfer-*`` and the ``*-Bytes`` transfer and processing types) and CloudWatch
+#: (metrics and alarms ``CW:*``, log storage ``TimedStorage-ByteHrs``).
+EXCLUDED_USAGE_TYPES: Final[tuple[re.Pattern[str], ...]] = (
+    re.compile(r"^loadbalancerusage$"),
+    re.compile(r"^lcuusage$"),
+    re.compile(r"^publicipv4:"),
+    re.compile(r"^datatransfer-"),
+    re.compile(r"-bytes$"),
+    re.compile(r"^cw:"),
+    re.compile(r"^timedstorage-bytehrs$"),
+)
+
+#: The deployed B and C (``infra/roundtrip``; ``test_target_configs_match_the_stacks``).
+LAMBDA_MEMORY_GB: Final = 1.0
+FARGATE_TASK: Final = UnitSize(0.5, 1.0, "0.5 vCPU, 1 GB")
+FARGATE_MIN: Final = 2
+FARGATE_MAX: Final = 4
+FARGATE_TARGET: Final = 0.5
+#: The drivers each target is priced on (X16: compute only).
+COMPUTE_DRIVERS: Final[Mapping[str, tuple[str, ...]]] = {
+    "lambda_event": ("gb_seconds", "requests"),
+    "ecs_fargate": ("mem_gb_seconds", "vcpu_seconds"),
+}
+
+
+class CantJudgeError(ValueError):
+    """The comparison can't give a verdict (nothing billed, a missing list cost, too few days)."""
+
+
+class UnknownUsageTypeError(CantJudgeError):
+    """A tagged line of A, B or C whose usage type is neither compute nor excluded (X16)."""
+
+    def __init__(self, found: Sequence[tuple[str, str]]) -> None:
+        self.found = tuple(sorted(set(found)))
+        super().__init__(
+            "usage types neither counted nor excluded by X16: "
+            + ", ".join(f"{d} {u}" for d, u in self.found)
+        )
+
+
+@dataclass(frozen=True)
+class BillLine:
+    """Bill lines of one usage type and tag set over the judged days (summed)."""
+
+    usage_type: str
+    usage_quantity: Decimal
+    #: None when any summed row had no list cost (A1b).
+    list_cost_usd: Decimal | None
+    tags: Mapping[str, str]
+    service_code: str = ""
+
+
+@dataclass(frozen=True)
+class RoundTrip:
+    pair: str
+    predicted: Range
+    billed_list_usd: Decimal
+    error_share: Decimal
+    inside_band: bool
+    passed: bool
+
+
+# --- the rule -------------------------------------------------------------------------------
+
+
+def compare(predicted: Range, billed_list_usd: Decimal, pair: str) -> RoundTrip:
+    """Passes when |P50 - billed| / billed <= 15% **and** billed is inside P10-P90."""
+    if billed_list_usd <= 0:
+        raise CantJudgeError(f"{pair}: nothing billed to compare with")
+    error = (abs(predicted.p50 - billed_list_usd) / billed_list_usd).quantize(
+        _MICRO, rounding=ROUND_HALF_EVEN
+    )
+    inside = predicted.p10 <= billed_list_usd <= predicted.p90
+    return RoundTrip(
+        pair=pair,
+        predicted=predicted,
+        billed_list_usd=billed_list_usd,
+        error_share=error,
+        inside_band=inside,
+        passed=inside and error <= ROUNDTRIP_TOLERANCE,
+    )
+
+
+def judged_days(run_from: date, run_to: date) -> tuple[date, date]:
+    """The whole UTC days strictly between the deploy day and the teardown day."""
+    first, last = run_from + timedelta(days=1), run_to - timedelta(days=1)
+    if last < first:
+        raise CantJudgeError("the run has no whole day between its deploy and teardown days")
+    return first, last
+
+
+# --- the bill side --------------------------------------------------------------------------
+
+
+def _key(key: str) -> str:
+    """CUR's normalisation of a tag key (cur-ate-run.html#column-transformations)."""
+    out = re.sub(r"([A-Z])", r"_\1", key).lower()
+    out = re.sub(r"[^a-z0-9]", "_", out)
+    return re.sub(r"_+", "_", out).strip("_")
+
+
+def _tag(tags: Mapping[str, str], key: str) -> str | None:
+    wanted = {_key(f"user:{key}"), _key(key)}
+    for k, v in sorted(tags.items()):
+        if _key(k) in wanted:
+            return v
+    return None
+
+
+def deployment_of(tags: Mapping[str, str]) -> str | None:
+    """The line's deployment when it belongs to the run (``cloudoptics:roundtrip=t25``)."""
+    if _tag(tags, RUN_TAG[0]) != RUN_TAG[1]:
+        return None
+    return _tag(tags, DEPLOYMENT_TAG)
+
+
+def _kind(bare: str, deployment: str) -> Literal["compute", "excluded", "unknown"]:
+    if any(p.search(bare) for p in COMPUTE_USAGE_TYPES[deployment]):
+        return "compute"
+    if any(p.search(bare) for p in EXCLUDED_USAGE_TYPES):
+        return "excluded"
+    return "unknown"
+
+
+def is_compute(usage_type: str, deployment: str) -> bool:
+    """Whether X16 counts ``usage_type`` as the deployment's compute."""
+    return _kind(bare_usage_type(usage_type), deployment) == "compute"
+
+
+def check_usage_types(lines: Iterable[BillLine]) -> None:
+    """Stop on any tagged line of A, B or C that X16 neither counts nor excludes."""
+    unknown = [
+        (d, ln.usage_type)
+        for ln in lines
+        if (d := deployment_of(ln.tags)) in DEPLOYMENTS
+        and _kind(bare_usage_type(ln.usage_type), d) == "unknown"
+    ]
+    if unknown:
+        raise UnknownUsageTypeError(unknown)
+
+
+def billed_compute(lines: Iterable[BillLine], deployment: str) -> Decimal | None:
+    """The deployment's billed compute list cost over the lines, or None when it has no compute
+    line at all (not deployed, or not tagged)."""
+    mine = [ln for ln in lines if deployment_of(ln.tags) == deployment]
+    check_usage_types(mine)
+    compute = [ln for ln in mine if _kind(bare_usage_type(ln.usage_type), deployment) == "compute"]
+    if not compute:
+        return None
+    if any(ln.list_cost_usd is None for ln in compute):
+        raise CantJudgeError(f"{deployment}: a compute line has no list cost (reload the month)")
+    return sum((ln.list_cost_usd or Decimal(0) for ln in compute), Decimal(0))
+
+
+# --- the prediction side --------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Fixed:
+    mem_gb: np.ndarray
+    cache_hit: np.ndarray
+    lmi_conc: np.ndarray
+
+
+def fixed_draws(cfg: OptionConfig, n: int) -> _Fixed:
+    """The deployed configuration leaves nothing option-specific to draw: memory is set."""
+    mem = cfg.mem_gb if cfg.mem_gb is not None else LAMBDA_MEMORY_GB
+    return _Fixed(np.full(n, mem), np.zeros(n), np.ones(n))
+
+
+def target_config(pair: Pair, latency_avg_s: float | None) -> OptionConfig:
+    """B or C as the stacks deploy them, with no front door (X16)."""
+    if pair.option == "lambda_event":
+        return OptionConfig(
+            option_id="lambda_event",
+            variant=pair.variant,
+            unit=None,
+            floor_how=(0,) * HOURS_PER_WEEK,
+            ceiling=0,
+            rule=ScalingRule("fixed", None, 0),
+            min_units=0,
+            mem_gb=LAMBDA_MEMORY_GB,
+            provisioned_concurrency=0,
+            front_door="none",
+            latency_avg_s=latency_avg_s,
+        )
+    if pair.option == "ecs_fargate":
+        return OptionConfig(
+            option_id="ecs_fargate",
+            variant=pair.variant,
+            unit=FARGATE_TASK,
+            floor_how=(FARGATE_MIN,) * HOURS_PER_WEEK,
+            ceiling=FARGATE_MAX,
+            rule=ScalingRule("target_tracking", FARGATE_TARGET, None),
+            min_units=FARGATE_MIN,
+            mem_gb=None,
+            provisioned_concurrency=0,
+            front_door="none",
+            platform="linux",
+        )
+    raise ValueError(f"no stack for {pair.option}")
+
+
+def predict(
+    cfg: OptionConfig,
+    pv: PriceVector,
+    demand_h: Sequence[float | None],
+    calib: Calibration | None,
+    b: np.ndarray,
+    eps: np.ndarray,
+    *,
+    start_how: int = 0,
+) -> Range:
+    """P10/P50/P90 of the target's compute list cost over ``demand_h`` (the judged hours), one
+    value per draw of ``b`` and ε. Only ``COMPUTE_DRIVERS`` are priced."""
+    drivers = COMPUTE_DRIVERS[cfg.option_id]
+    b = np.asarray(b, dtype=np.float64)
+    hours = np.asarray([0.0 if v is None else float(v) for v in demand_h], dtype=np.float64)
+    months = np.tile(hours, (len(b), 1))
+    q = simulate_vec(cfg, months, calib, b, 1.0, fixed_draws(cfg, len(b)), start_how=start_how)
+    extra = set(q) - set(drivers)
+    if extra:
+        raise ValueError(f"{cfg.option_id}: non-compute drivers {sorted(extra)} (X16)")
+    priced = PriceVector(tuple((d, r) for d, r in pv.terms if d in drivers))
+    return to_range(cost_vec(q, priced, eps))
+
+
+def judge_pair(pair: Pair, predicted: Range, lines: Sequence[BillLine]) -> RoundTrip | None:
+    """One pair's verdict, or None when its deployment has no compute line (C is optional)."""
+    check_usage_types(lines)
+    billed = billed_compute(lines, pair.deployment)
+    if billed is None:
+        return None
+    return compare(predicted, billed, pair.name)
+
+
+# --- the row --------------------------------------------------------------------------------
+
+
+def _s(x: Decimal) -> str:
+    return str(x)
+
+
+def results_json(
+    got: RoundTrip,
+    *,
+    eps: Decimal,
+    window: tuple[date, date],
+    extra: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """``map_judge_run.results`` for one pair (``kind = 'roundtrip'``): plain JSON."""
+    pair = PAIRS[got.pair]
+    return {
+        "schema": RESULTS_VERSION,
+        "pair": pair.name,
+        "move": pair.move,
+        "option": pair.option,
+        "variant": pair.variant,
+        "passed": got.passed,
+        "inside_band": got.inside_band,
+        "error_share": _s(got.error_share),
+        "tolerance": _s(ROUNDTRIP_TOLERANCE),
+        "predicted": {
+            "p10": _s(got.predicted.p10),
+            "p50": _s(got.predicted.p50),
+            "p90": _s(got.predicted.p90),
+        },
+        "billed_list_usd": _s(got.billed_list_usd),
+        "eps": _s(eps),
+        "window": {"from": window[0].isoformat(), "through": window[1].isoformat()},
+        "simulator_version": SIMULATOR_VERSION,
+        "method": method(),
+        **dict(extra or {}),
+    }
+
+
+def _verdict(results: Any) -> tuple[str, bool | None] | None:
+    """(pair, passed) of a row; ``passed`` is None when it is not a JSON boolean."""
+    if not isinstance(results, Mapping) or results.get("pair") not in PAIRS:
+        return None
+    passed = results.get("passed")
+    return str(results["pair"]), passed if isinstance(passed, bool) else None
+
+
+def translation_caps(newest_first: Iterable[Any]) -> dict[tuple[str, str], Cap | None]:
+    """The cap each (move, option) gets from the newest row per pair (rows newest first): no
+    row, or a newest row without a boolean ``passed``, ``medium``; passed ``None`` (lifted);
+    failed ``low``. A row naming no known pair is skipped."""
+    caps: dict[tuple[str, str], Cap | None] = dict.fromkeys(CAPPED, DEFAULT_CAP)
+    seen: set[str] = set()
+    for results in newest_first:
+        verdict = _verdict(results)
+        if verdict is None or verdict[0] in seen:
+            continue
+        name, passed = verdict
+        seen.add(name)
+        if passed is not None:
+            pair = PAIRS[name]
+            caps[(pair.move, pair.option)] = None if passed else "low"
+    return caps
