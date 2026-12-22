@@ -2173,6 +2173,8 @@ class _BacktestInput:
     unmapped: dict[int, frozenset[str]] = field(default_factory=dict)
     #: Each mapped instance's first billed day of the year (None: not billed; re-review 2).
     first_billed: dict[str, date | None] = field(default_factory=dict)
+    #: The last day the bill is complete (``costs.cost_period``; re-review 3). None: unknown.
+    complete_through: date | None = None
 
 
 def month_bounds(start: datetime, months: Sequence[int]) -> list[datetime]:
@@ -2258,7 +2260,18 @@ async def _backtest_read(
                 },
             )
             unmapped[m] = frozenset(r.node_id for r in got)
-    return _BacktestInput(ctx, stored, lines, mapped, unmapped, first_billed)
+    # #180 re-review 3: the newest bill day is still filling; the report's cost period ends
+    # the day before it.
+    period = await costs.cost_period(db, read.connection_id)
+    return _BacktestInput(
+        ctx,
+        stored,
+        lines,
+        mapped,
+        unmapped,
+        first_billed,
+        complete_through=None if period is None else period.through,
+    )
 
 
 def _function_arn(node: MapNodeRecord | None) -> str | None:
@@ -2300,7 +2313,15 @@ def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime
     doesn't map; an Auto Scaling group's in-service count must never pass the instances
     mapped (one that scaled in before the snapshot is invisible); and no instance may have
     been first billed during or after the month (launched or replaced then; re-review 2). An
-    instance billed on only some days (a stop/start schedule) is the same instance."""
+    instance billed on only some days (a stop/start schedule) is the same instance.
+
+    First of all, the month's bill must be complete (re-review 3): its last day on or before
+    the last complete bill day (``costs.cost_period``: the newest day is still filling). The
+    job runs on the 1st at 06:00, so month 12 is usually left out and the error is scored on
+    months 10 and 11."""
+    last_day = (bounds[m] - timedelta(days=1)).date()
+    if inp.complete_through is None or last_day > inp.complete_through:
+        return "bill_incomplete"
     for kind in (k for _, k in sorted(inp.mapped.items())):
         if kind not in STABLE_IDS and kind not in UNGATED_KINDS:
             return UNSTABLE_REASON.get(kind, UNMAPPED_IDS)

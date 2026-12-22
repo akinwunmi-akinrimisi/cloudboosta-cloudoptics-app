@@ -162,6 +162,7 @@ def inputs(
     mapped: dict[str, str] | None = None,
     unmapped: dict[int, frozenset[str]] | None = None,
     first: dict[str, date | None] | None = None,
+    through: date | None = None,
 ) -> _BacktestInput:
     """``mapped``: the nodes the snapshot maps bill lines to, with their kinds. ``first``: an
     instance's first billed day of the year (default: the year's first day, so it was running
@@ -176,6 +177,7 @@ def inputs(
         mapped=kinds,
         unmapped=unmapped or {},
         first_billed={**since, **(first or {})},
+        complete_through=through or (NOW - timedelta(days=1)).date(),
     )
 
 
@@ -220,6 +222,28 @@ def test_backtest_stop_start_schedule_stays_comparable() -> None:
     assert got["months"] == dict.fromkeys(("10", "11", "12"), "compared")
     got = compute(inputs(y, first={f"{INST}3": None}), y)
     assert got["months"] == dict.fromkeys(("10", "11", "12"), "compared")
+
+
+def test_backtest_scores_only_months_whose_bill_is_complete() -> None:
+    """#180 re-review 3: the newest bill day is still filling (``costs.cost_period``). A month
+    is compared only when its last day is on or before the last complete day; the others are
+    not comparable (``bill_incomplete``) and the error is over the complete months only."""
+    y = year()
+    bounds = deploy_jobs.month_bounds(y.start, y.months)
+    # On the 1st at 06:00 the bill reaches the 30th of month 12 at best.
+    got = compute(inputs(y, through=(bounds[12] - timedelta(days=2)).date()), y)
+    assert got["months"] == {"10": "compared", "11": "compared", "12": "not_comparable"}
+    assert got["month_reasons"] == {"12": "bill_incomplete"}
+    assert got["months_billed"] == 2
+    # Complete through month 12's last day: all three.
+    got = compute(inputs(y, through=(bounds[12] - timedelta(days=1)).date()), y)
+    assert got["months_billed"] == 3
+    # No complete day known: nothing compared.
+    nothing = deploy_jobs._backtest_compute(
+        replace(inputs(y), complete_through=None), y.start, y.months
+    )
+    assert nothing["status"] == "not_comparable"
+    assert nothing["reason_key"] == "bill_incomplete"
 
 
 def test_backtest_only_compares_resources_whose_bill_ids_are_stable() -> None:

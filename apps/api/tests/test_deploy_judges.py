@@ -1167,6 +1167,7 @@ def test_backtest_month_reasons_have_honest_text() -> None:
         "function_ids_changed",
         "instances_unseen",
         "instances_changed",
+        "bill_incomplete",
     }
     assert reasons <= set(BACKTEST_MONTH_REASON)
     for text, fix in [*BACKTEST_MONTH_REASON.values(), BACKTEST_REASON["not_billed"]]:

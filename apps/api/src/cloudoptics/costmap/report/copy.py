@@ -398,6 +398,11 @@ BACKTEST_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
 #: can see all of them. None of these says the workload wasn't running: we can't know that.
 BACKTEST_MONTH_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
     {
+        "bill_incomplete": (
+            "That month's bill wasn't complete yet when the back-test ran: AWS was still "
+            "adding its last days.",
+            "Nothing to change: the month is compared next month, once its bill is complete.",
+        ),
         "ecs_tasks": (
             "An ECS service is billed per task, under task ids that change with every "
             "deployment and scale-out; our map only knows today's tasks, so most of that "

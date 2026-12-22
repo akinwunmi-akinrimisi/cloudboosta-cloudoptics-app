@@ -18,7 +18,7 @@ from test_deploy_report_job import _no_aws, profiled
 from test_deploy_report_locks import holding
 from test_profile_job import DAY1, clear, cw
 
-from cloudoptics.costmap import deploy_jobs
+from cloudoptics.costmap import costs, deploy_jobs
 from cloudoptics.platform.db import get_sessionmaker
 from cloudoptics.platform.settings import get_settings
 
@@ -181,6 +181,11 @@ async def test_backtest_reads_lines_and_first_billed_days(  # type: ignore[no-un
         again = await deploy_jobs._backtest_read(db, t, read, modelled, bounds, DAY1)
     assert again.first_billed[node].isoformat() == "2026-11-20"  # type: ignore[union-attr]
     assert inp.lines[11] == [] and inp.lines[12]
+    # #180 re-review 3: the last complete bill day, as the report's cost period sees it.
+    async with get_sessionmaker()() as db, db.begin():
+        await scope(db, tenant_id=t)
+        period = await costs.cost_period(db, read.connection_id)
+    assert period is not None and inp.complete_through == period.through
     assert {line.node_id for line in inp.lines[12]} >= set(instances)
     # #180 re-review 1: the nodes the snapshot maps bill lines to, with their kinds.
     assert {n: k for n, k in inp.mapped.items() if k == "ec2_instance"} == dict.fromkeys(
