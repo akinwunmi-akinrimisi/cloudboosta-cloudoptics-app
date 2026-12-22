@@ -96,6 +96,7 @@ import numpy as np
 
 from cloudoptics.costmap.deploy.types import (
     HOURS_PER_WEEK,
+    K_GRID,
     Answers,
     CouldntCheck,
     Coverage,
@@ -571,8 +572,9 @@ def simulate_curve(
       sum is ``Σ_g (n_g x floor_g + Σ_{u > floor_g} #{hours of g with demand above t_u / k})``,
       a search of the thresholds in ``levels`` instead of 1.44M hour evaluations. A point that
       would need more unit levels than hours (thousands of small tasks) is simulated directly,
-      so memory stays O(N x hours) (#173 review B1). The counts take N x (levels + 1) whole
-      numbers per distinct floor; when floors x (levels + 1) exceeds
+      so memory stays O(N x hours) (#173 review B1); a curve that reaches such points on
+      ``K_GRID`` is not the fast kind (``fast`` False; round 3 B2). The counts take
+      N x (levels + 1) whole numbers per distinct floor; when floors x (levels + 1) exceeds
       ``GROUP_CELLS_PER_HOUR`` x hours (about 46 MB at N = 2,000) the whole curve is simulated
       directly instead (``fast`` False; #173 review round 3 B1).
     - Options linear in demand (``LINEAR_IN_K``; Lambda without provisioned concurrency):
@@ -595,7 +597,7 @@ def simulate_curve(
         n_levels = len(levels) if levels is not None else len(np.unique(m))
         n_groups = len(np.unique(_floors(cfg, m.shape[1], start_how)))
         if n_groups * (n_levels + 1) <= GROUP_CELLS_PER_HOUR * m.shape[1]:
-            return Curve(_instance_curve(cfg, m, calib, bb, od, start_how, levels, codes), True)
+            return _instance_curve(cfg, m, calib, bb, od, start_how, levels, codes)
         # Many distinct floors (scheduled actions) times many demand levels: the count arrays
         # (N x levels per floor) would outgrow the month (round 3 B1), so simulate directly.
     if cfg.option_id == "dynamodb_provisioned":
@@ -713,7 +715,7 @@ def _instance_curve(
     start_how: int,
     levels: np.ndarray | None,
     codes: np.ndarray | None,
-) -> CurveFn:
+) -> Curve:
     n, hours = m.shape
     if levels is None or codes is None:
         levels, inverse = np.unique(m, return_inverse=True)
@@ -741,6 +743,10 @@ def _instance_curve(
     raw_at(np.zeros((n, 1)))  # the same errors as simulate_vec (no calibration, no unit, ...)
     floors = _floors(cfg, hours, start_how)
     ceiling = float(cfg.ceiling)
+    # Grid points with more unit levels than hours are simulated directly (below), so a curve
+    # that reaches them at the top of the grid is not the fast kind (#173 review round 3 B2).
+    u_grid_top = min(ceiling, float(np.max(raw_at(np.full((n, 1), levels[-1] * K_GRID[-1])))))
+    fast = u_grid_top <= hours
     rows = np.arange(n)[:, None]
     offsets = (np.arange(n, dtype=np.int64) * n_levels)[:, None]
     groups: list[tuple[float, int, np.ndarray]] = []
@@ -859,7 +865,7 @@ def _instance_curve(
             out[driver] = out.get(driver, np.zeros(n)) + monthly * hours / HOURS_PER_MONTH
         return {key: np.asarray(out[key], dtype=np.float64) for key in sorted(out)}
 
-    return at
+    return Curve(at, fast)
 
 
 def drivers_for(cfg: OptionConfig) -> tuple[str, ...]:

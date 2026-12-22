@@ -20,16 +20,18 @@ more, so the alternative is cheaper.
   (the report's reason key of the same name says so). ``curve`` keeps (k, present range,
   alternative range) at each grid point for the chart, and ``vetoed`` the stretches of the grid
   each veto blocks.
-- **Time box (review I9, S50; #173 review B2).** ``break_even_options`` computes the present's
-  curve once per workload (memoised) and works through the options by P50 saving at k = 1
-  inside a report-wide ``deadline`` the caller sets (Task 25: ``BREAKEVEN_BUDGET_S`` = 60 s of
-  the 120 s report box). It re-measures each kind of curve as it goes, checks before every curve
-  and every evaluation (a hard stop), and tries options beyond the top ``BREAKEVEN_TOP_N`` only
-  when all of them are projected to fit. A curve not worked out has ``computed = False`` ("Break-
+- **Time box (review I9, S50; #173 review B2, round 3 B2).** ``break_even_options`` ranks the
+  options by P50 saving at k = 1 from the k = 1 costs the report already has, then builds each
+  curve lazily (the present's once per workload, memoised) inside a report-wide ``deadline``
+  (Task 25: deadline = report start + ``BREAKEVEN_BUDGET_S`` on ``time.monotonic``; curve
+  building and ranking must fit inside it). It re-measures builds and each kind of curve as it
+  goes, checks before every build, curve and evaluation (a hard stop), builds nothing once the
+  deadline has passed, and tries options beyond the top ``BREAKEVEN_TOP_N`` only when all of
+  them are projected to fit. A curve not worked out has ``computed = False`` ("Break-
   even not worked out for this option in this report"), the top three included once the
   deadline has passed.
 
-Pure (S40): numpy and Decimal, no I/O. The clock is injected (``time.perf_counter`` by default).
+Pure (S40): numpy and Decimal, no I/O. The clock is injected (``time.monotonic`` by default).
 """
 
 from __future__ import annotations
@@ -57,6 +59,7 @@ __all__ = [
     "K_GRID",
     "BreakEven",
     "BreakEvenState",
+    "Candidate",
     "CostAtK",
     "Crossing",
     "PriceVector",
@@ -315,47 +318,83 @@ def _kind(cost: CostAtK) -> str:
     return "fast" if fast is True else "slow" if fast is False else "unknown"
 
 
+@dataclass(frozen=True)
+class Candidate:
+    """An option for ``break_even_options``: how to build its cost curve (not built until the
+    time box allows it), its vetoes, and the P50 cost at k = 1 the report already has (#173
+    review round 3 B2)."""
+
+    build: Callable[[], CostAtK]
+    vetoed_at: VetoedAt
+    p50_k1: float
+
+
 def break_even_options(
-    present: CostAtK,
-    options: Mapping[str, tuple[CostAtK, VetoedAt]],
+    present: Callable[[], CostAtK],
+    present_p50_k1: float,
+    options: Mapping[str, Candidate],
     *,
     deadline: float,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, BreakEven]:
     """Break-even for each option against the present, in order of P50 saving at k = 1
-    (largest first, then id), inside the report's break-even ``deadline`` (#173 review B2).
+    (largest first, then id), inside the report's break-even ``deadline`` (#173 review B2,
+    round 3 B2).
 
-    ``deadline`` is a ``clock`` time the caller sets for the whole report (Task 25: the 120 s
-    report box minus the time already spent, with ``BREAKEVEN_BUDGET_S`` reserved for
-    break-even), so earlier workloads' curves count. Before each curve the time now plus that
-    kind of curve's last measured time (fast or slow; the slowest measured when the kind has no
-    measurement yet) must fit, and every evaluation inside a curve is checked again (a hard
-    stop). Once the top ``BREAKEVEN_TOP_N`` are tried, the rest are tried only if all of them
-    are projected to fit. A curve not worked out has ``computed = False``; its ``margin_k1`` is
-    still given."""
-    shared_present = _memo(present)
-    p1 = _p50(shared_present(1.0))
-    saving = {o: p1 - _p50(cost(1.0)) for o, (cost, _) in options.items()}
+    ``deadline`` is a ``clock`` time the caller sets for the whole report (Task 25: deadline =
+    report start + ``BREAKEVEN_BUDGET_S`` on ``time.monotonic``; curve building and ranking must
+    fit inside it), so earlier workloads' curves count. Ranking uses the k = 1 P50 costs the
+    caller passes in (``present_p50_k1``, ``Candidate.p50_k1``) and evaluates nothing. Curves
+    are built lazily, the present's on first need and once: before building, the time now plus
+    the slowest build measured so far plus the quickest curve measured so far must fit; after
+    building, the time now plus that kind of curve's measured time (fast or slow; the slowest
+    measured when the kind has none yet) must fit, and every evaluation inside a curve is
+    checked again (a hard stop). Past the deadline nothing is built or evaluated. Once the top
+    ``BREAKEVEN_TOP_N`` are tried, the rest are tried only if all of them are projected to fit.
+    A curve not worked out has ``computed = False``; its ``margin_k1`` is still given."""
+    saving = {o: present_p50_k1 - c.p50_k1 for o, c in options.items()}
     order = sorted(options, key=lambda o: (-saving[o], o))
-    pace: dict[str, float] = {}
+    pace: dict[str, float] = {}  # one whole curve's evaluations, by kind
+    build_pace = 0.0  # the slowest build measured
+    built_present: list[CostAtK] = []
 
-    def guess(option: str) -> float:
-        kind = _kind(options[option][0])
+    def guess(kind: str | None) -> float:
+        if kind is None:  # not built yet: the quickest curve measured
+            return build_pace + min(pace.values(), default=0.0)
         return pace.get(kind, max(pace.values(), default=0.0))
+
+    def build(make: Callable[[], CostAtK]) -> CostAtK | None:
+        nonlocal build_pace
+        started = clock()
+        if started + guess(None) > deadline:
+            return None
+        cost = make()
+        build_pace = max(build_pace, clock() - started)
+        return cost
 
     out: dict[str, BreakEven] = {}
     limited = False
     for index, option in enumerate(order):
-        cost, vetoed_at = options[option]
-        margin = _ratio(saving[option], p1)
-        now = clock()
+        cand = options[option]
+        margin = _ratio(saving[option], present_p50_k1)
+        out[option] = _skipped(margin)
         if index == BREAKEVEN_TOP_N:
-            limited = now + sum(guess(o) for o in order[index:]) > deadline
-        if limited or now + guess(option) > deadline:
-            out[option] = _skipped(margin)
+            limited = clock() + sum(guess(None) for _ in order[index:]) > deadline
+        if limited:
             continue
-        got = break_even(shared_present, cost, vetoed_at, deadline=deadline, clock=clock)
+        if not built_present:
+            made = build(present)
+            if made is None:
+                continue
+            built_present.append(_memo(made))
+        cost = build(cand.build)
+        if cost is None:
+            continue
+        now = clock()
+        if now + guess(_kind(cost)) > deadline:
+            continue
+        got = break_even(built_present[0], cost, cand.vetoed_at, deadline=deadline, clock=clock)
         if got.computed:
             pace[_kind(cost)] = clock() - now
-        out[option] = got if got.computed else _skipped(margin)
+            out[option] = got
     return {o: out[o] for o in sorted(out)}
