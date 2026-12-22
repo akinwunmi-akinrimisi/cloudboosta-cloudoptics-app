@@ -1,0 +1,387 @@
+"""Seeded Monte Carlo draws with common random numbers (plan Task 16, ADR-024 §4.7; S44, S49, S50).
+
+Every rate here is made up for the test; none is an AWS price. ``golden_mc.json`` is a
+regression pin only; ``test_analytic_percentiles`` is the correctness check."""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import replace
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from cloudoptics.costmap.deploy import draws as dr
+from cloudoptics.costmap.deploy.draws import (
+    N_DRAWS,
+    QUANTILE_METHOD,
+    OptionDraws,
+    SharedDraws,
+    option_draws,
+    shared_draws,
+    stable_u32,
+    stable_u128,
+    to_range,
+)
+from cloudoptics.costmap.deploy.simulate import (
+    GB_S_PER_VCPU_S,
+    OptionConfig,
+    PriceVector,
+    ScalingRule,
+    UnitSize,
+    cost_vec,
+    simulate_vec,
+)
+from cloudoptics.costmap.deploy.types import Range
+from cloudoptics.costmap.profile.calibrate import Calibration, calibrate
+
+FIXTURES = Path(__file__).parent / "fixtures" / "deploy"
+WL = "wl:asg:web"
+DAYS = 56
+
+
+def calendar(days: int = DAYS, first_weekday: int = 0) -> list[bool]:
+    """Per hour: True on Monday-Friday; day 0 is ``first_weekday`` (0 = Monday)."""
+    return [((first_weekday + h // 24) % 7) < 5 for h in range(days * 24)]
+
+
+def diurnal(days: int = DAYS, scale: float = 1.0, weekend: float = 0.4) -> list[float]:
+    week = calendar(days)
+    return [
+        scale
+        * (1000.0 + 800.0 * math.sin(2 * math.pi * ((h % 24) - 6) / 24))
+        * (1.0 if week[h] else weekend)
+        for h in range(days * 24)
+    ]
+
+
+def calib(b: float = 0.2, se_hac: float | None = 0.02, se_ols: float = 0.005) -> Calibration:
+    return Calibration(a=360.0, b=b, r2=0.9, se_b=se_ols, n=672, se_b_hac=se_hac)
+
+
+def lam(**over: object) -> OptionConfig:
+    base: dict[str, object] = {
+        "option_id": "lambda_event",
+        "variant": "x86_64",
+        "unit": None,
+        "floor_how": (0,) * 168,
+        "ceiling": 0,
+        "rule": ScalingRule("fixed", None, 0),
+        "min_units": 0,
+        "mem_gb": None,
+        "provisioned_concurrency": 0,
+        "front_door": "none",
+        "latency_avg_s": 0.0,
+    }
+    base.update(over)
+    return OptionConfig(**base)  # type: ignore[arg-type]
+
+
+def asg(**over: object) -> OptionConfig:
+    base: dict[str, object] = {
+        "option_id": "ec2_on_demand",
+        "variant": "on_demand",
+        "unit": UnitSize(2.0, 8.0, "t3.large"),
+        "floor_how": (2,) * 168,
+        "ceiling": 40,
+        "rule": ScalingRule("target_tracking", 0.5, None),
+        "min_units": 2,
+        "mem_gb": None,
+        "provisioned_concurrency": 0,
+        "front_door": "none",
+    }
+    base.update(over)
+    return OptionConfig(**base)  # type: ignore[arg-type]
+
+
+# Made-up test rates (USD per driver unit); not AWS prices.
+PV_ASG = PriceVector((("instance_hours", 0.08),))
+PV_LAMBDA = PriceVector((("gb_seconds", 0.0000166667), ("requests", 0.0000002)))
+
+
+def saving(
+    shared: SharedDraws, od: OptionDraws, present: OptionConfig, alt: OptionConfig, c: Calibration
+) -> np.ndarray:
+    cp = cost_vec(simulate_vec(present, shared.months, c, shared.b, 1.0, od), PV_ASG, shared.eps)
+    ca = cost_vec(simulate_vec(alt, shared.months, c, shared.b, 1.0, od), PV_LAMBDA, shared.eps)
+    out: np.ndarray = cp - ca
+    return out
+
+
+# --- seeds -------------------------------------------------------------------------------
+
+
+def test_stable_ids_are_sha256_prefixes() -> None:
+    import hashlib
+
+    digest = hashlib.sha256(b"wl:asg:web").digest()
+    assert stable_u128("wl:asg:web") == int.from_bytes(digest[:16], "big")
+    assert stable_u32("wl:asg:web") == int.from_bytes(digest[:4], "big")
+    assert stable_u128("a") != stable_u128("b")
+
+
+def test_seed_independent_of_data() -> None:
+    week = calendar()
+    a = shared_draws(WL, diurnal(), week, calib(), 0.03, n=200)
+    b = shared_draws(WL, diurnal(scale=3.0), week, calib(b=0.2), 0.03, n=200)
+    # Same ids, different demand: the random stream is in the same state, so b and ε (drawn
+    # after the traffic months) are identical, and the months differ only by the demand.
+    assert np.array_equal(a.b, b.b)
+    assert np.array_equal(a.eps, b.eps)
+    assert np.allclose(a.months * 3.0, b.months)
+    # A different workload id gives a different stream.
+    c = shared_draws("wl:asg:other", diurnal(), week, calib(), 0.03, n=200)
+    assert not np.array_equal(a.eps, c.eps)
+    # The option stream does not read data either.
+    o1 = option_draws(WL, "lambda_event", (2.0, 4.0, 8.0), (1.0, 3.0), n=200)
+    o2 = option_draws(WL, "lambda_event", (5.0, 9.0, 20.0), (2.0, 6.0), n=200)
+    assert np.array_equal(o1.mem_gb, o2.mem_gb)
+    assert np.array_equal(o1.cache_hit, o2.cache_hit)
+
+
+def test_shared_draws_identical_across_options() -> None:
+    week = calendar()
+    a = shared_draws(WL, diurnal(), week, calib(), 0.03)
+    b = shared_draws(WL, diurnal(), week, calib(), 0.03)
+    assert a.months.shape == (N_DRAWS, 720)
+    assert np.array_equal(a.months, b.months)
+    assert np.array_equal(a.b, b.b)
+    assert np.array_equal(a.eps, b.eps)
+
+
+def test_option_draws_differ_by_option() -> None:
+    a = option_draws(WL, "lambda_event", (2.0, 4.0, 8.0), (1.0, 3.0))
+    b = option_draws(WL, "ecs_fargate", (2.0, 4.0, 8.0), (1.0, 3.0))
+    again = option_draws(WL, "lambda_event", (2.0, 4.0, 8.0), (1.0, 3.0))
+    assert not np.array_equal(a.cache_hit, b.cache_hit)
+    assert np.array_equal(a.cache_hit, again.cache_hit)
+    assert set(np.unique(a.mem_gb)) == {0.5, 1.0, 2.0}
+    assert a.cache_hit.min() >= 0.5 and a.cache_hit.max() <= 0.95
+    assert a.lmi_conc.min() >= 1.0 and a.lmi_conc.max() <= 4.0
+    assert a.effort_days.min() >= 2.0 and a.effort_days.max() <= 8.0
+    # Triangular with mode 4 on [2, 8]: mean (2 + 4 + 8) / 3.
+    assert float(a.effort_days.mean()) == pytest.approx(14 / 3, rel=0.03)
+    assert a.dual_run_days.min() >= 1.0 and a.dual_run_days.max() <= 3.0
+    # A degenerate range is a constant, not an error.
+    flat = option_draws(WL, "lambda_event", (3.0, 3.0, 3.0), (2.0, 2.0), n=10)
+    assert np.all(flat.effort_days == 3.0) and np.all(flat.dual_run_days == 2.0)
+    with pytest.raises(ValueError):
+        option_draws(WL, "lambda_event", (4.0, 2.0, 8.0), (1.0, 3.0))
+
+
+def test_bootstrap_keeps_weekday_and_weekend_apart() -> None:
+    # Weekday hours carry 1, weekend hours 1000: any mixing shows at once.
+    week = calendar(first_weekday=2)  # the series starts on a Wednesday
+    demand = [1.0 if w else 1000.0 for w in week]
+    got = shared_draws(WL, demand, week, None, 0.0, n=300)
+    month_week = np.array(week[-720:])
+    assert np.all(got.months[:, month_week] == 1.0)
+    assert np.all(got.months[:, ~month_week] == 1000.0)
+    # The days are whole: each drawn day is one source day (24 hours in order).
+    hours = np.arange(56 * 24, dtype=float)
+    got = shared_draws(WL, list(hours), week, None, 0.0, n=50)
+    days = got.months.reshape(50, 30, 24)
+    assert np.all(np.diff(days, axis=2) == 1.0)
+    assert np.all(days[:, :, 0] % 24 == 0)
+    # More than one source day is used per stratum (a bootstrap, not a copy).
+    assert len(np.unique(days[:, :, 0])) > 30
+
+
+def test_missing_hours_are_zero_and_partial_day_dropped() -> None:
+    week = calendar(days=57)[5:]  # a partial first day of 19 hours
+    demand: list[float | None] = [5.0] * len(week)
+    demand[100] = None
+    got = shared_draws(WL, demand, week, None, 0.0, n=20)
+    assert got.months.shape == (20, 720)
+    assert set(np.unique(got.months)) <= {0.0, 5.0}
+
+
+def test_b_truncated_at_zero() -> None:
+    got = shared_draws(WL, diurnal(), calendar(), calib(b=0.01, se_hac=0.05), 0.0)
+    assert got.b.min() > 0.0  # truncated, not clipped: no mass piled at 0
+    assert float((got.b == 0.0).mean()) == 0.0
+    # The truncated normal's mean is above b̂ (mass moved up from below 0).
+    assert float(got.b.mean()) > 0.01
+    # Far from 0 it is the plain normal with the HAC standard error, not the OLS one.
+    far = shared_draws(WL, diurnal(), calendar(), calib(b=1.0, se_hac=0.05, se_ols=0.001), 0.0)
+    assert float(far.b.mean()) == pytest.approx(1.0, abs=0.005)
+    assert float(far.b.std()) == pytest.approx(0.05, rel=0.06)
+    # No calibration (Lambda, data stores): b is not used and stays 0.
+    none = shared_draws(WL, diurnal(), calendar(), None, 0.0, n=10)
+    assert np.all(none.b == 0.0)
+
+
+def test_calibration_without_hac_error_is_refused() -> None:
+    """Draws of b never fall back to the OLS se_b (PR 3 review note)."""
+    with pytest.raises(ValueError, match="HAC"):
+        shared_draws(WL, diurnal(), calendar(), calib(se_hac=None), 0.0, n=10)
+
+
+def test_eps_uniform_within_bound() -> None:
+    got = shared_draws(WL, diurnal(), calendar(), None, -0.04)
+    assert got.eps.min() >= -0.04 and got.eps.max() <= 0.04
+    assert float(got.eps.std()) == pytest.approx(0.08 / math.sqrt(12), rel=0.05)
+
+
+# --- HAC standard error of the slope (PR 3 review note) ------------------------------------
+
+
+def test_hac_standard_error_matches_known_ar1_slope_variance() -> None:
+    """y = a + b x + u with x and u both AR(1), rho = 0.8: the OLS slope's true variance is
+    var_u (1 + rho_x rho_u) / (n var_x (1 - rho_x rho_u)), about 4.6 times the OLS formula's.
+    The HAC error must track the true spread; the OLS one is too narrow by about half."""
+    rho, n, reps = 0.8, 672, 300
+    rng = np.random.default_rng(20261222)
+
+    def ar1(size: tuple[int, int]) -> np.ndarray:
+        e = rng.standard_normal(size)
+        out = np.empty(size)
+        out[:, 0] = e[:, 0] / math.sqrt(1 - rho**2)
+        for t in range(1, size[1]):
+            out[:, t] = rho * out[:, t - 1] + e[:, t]
+        return out
+
+    x = 1000.0 + 50.0 * ar1((reps, n))
+    u = 30.0 * ar1((reps, n))
+    y = 360.0 + 0.2 * x + u
+    var_x = 50.0**2 / (1 - rho**2)
+    var_u = 30.0**2 / (1 - rho**2)
+    true_sd = math.sqrt(var_u / (n * var_x) * (1 + rho * rho) / (1 - rho * rho))
+    slopes, hac, ols = [], [], []
+    for i in range(reps):
+        # calibrate() reads vCPU-seconds = cpu / 100 x units x vcpu x 3600; units = vcpu = 1.
+        cal = calibrate(list(y[i] / 36.0), [1.0] * n, 1.0, list(x[i]))
+        assert cal is not None and cal.se_b_hac is not None
+        slopes.append(cal.b)
+        hac.append(cal.se_b_hac)
+        ols.append(cal.se_b)
+    # The analytic variance is right for this design (so the check below is against the truth).
+    assert float(np.std(slopes)) == pytest.approx(true_sd, rel=0.12)
+    assert float(np.mean(hac)) / true_sd == pytest.approx(1.0, abs=0.15)
+    assert float(np.mean(ols)) / true_sd < 0.6
+
+
+def test_hac_equals_ols_order_for_white_noise() -> None:
+    rng = np.random.default_rng(7)
+    n = 672
+    x = 1000.0 + 50.0 * rng.standard_normal(n)
+    y = 360.0 + 0.2 * x + 30.0 * rng.standard_normal(n)
+    cal = calibrate(list(y / 36.0), [1.0] * n, 1.0, list(x))
+    assert cal is not None and cal.se_b_hac is not None
+    assert cal.se_b_hac / cal.se_b == pytest.approx(1.0, abs=0.3)
+
+
+# --- percentiles -----------------------------------------------------------------------------
+
+
+def test_analytic_percentiles() -> None:
+    """Flat demand and a linear cost (cost = rate x b x GB_S_PER_VCPU_S x Σ r_h, no floors):
+    with b ~ Normal(mu, sigma) far from 0 the percentiles are mu ± 1.2816 sigma (x rate x Σ r). Each
+    Monte Carlo percentile is within 3 standard errors of the closed form."""
+    mu, sigma, r, rate = 0.2, 0.01, 1000.0, 0.0000166667
+    flat = [r] * (DAYS * 24)
+    shared = shared_draws(WL, flat, calendar(), calib(b=mu, se_hac=sigma), 0.0)
+    od = option_draws(WL, "lambda_event", (1.0, 1.0, 1.0), (0.0, 0.0))
+    pv = PriceVector((("gb_seconds", rate),))
+    cost = cost_vec(simulate_vec(lam(), shared.months, None, shared.b, 1.0, od), pv, shared.eps)
+    scale = rate * GB_S_PER_VCPU_S * r * 720
+    z = 1.2815515655446004
+    phi = math.exp(-z * z / 2) / math.sqrt(2 * math.pi)
+    se_tail = math.sqrt(0.1 * 0.9 / N_DRAWS) / (phi / sigma) * scale
+    se_mid = math.sqrt(0.25 / N_DRAWS) / (1 / (sigma * math.sqrt(2 * math.pi))) * scale
+    got = to_range(cost)
+    assert abs(float(got.p10) - (mu - z * sigma) * scale) < 3 * se_tail
+    assert abs(float(got.p50) - mu * scale) < 3 * se_mid
+    assert abs(float(got.p90) - (mu + z * sigma) * scale) < 3 * se_tail
+
+    # ε alone: b fixed, cost x (1 + ε), ε ~ U[-0.05, 0.05] -> P10/P90 = cost x (1 -/+ 0.04).
+    shared = shared_draws(WL, flat, calendar(), calib(b=mu, se_hac=0.0), 0.05)
+    cost = cost_vec(simulate_vec(lam(), shared.months, None, shared.b, 1.0, od), pv, shared.eps)
+    base = mu * scale
+    se_u = math.sqrt(0.1 * 0.9 / N_DRAWS) * 0.1 * base  # density of ε is 1 / 0.1
+    got = to_range(cost)
+    assert abs(float(got.p10) - base * 0.96) < 3 * se_u
+    assert abs(float(got.p90) - base * 1.04) < 3 * se_u
+
+
+def test_eps_cancels_in_saving_so_spread_comes_from_option_draws() -> None:
+    """ε is shared, so it scales the saving by (1 + ε) and never widens it on its own; the
+    saving's P10 moves with the option draws (mem_gb), not with |ε|."""
+    present = asg()
+    alt = lam(latency_avg_s=0.12)
+    c = calib(se_hac=0.0)
+    od = option_draws(WL, "lambda_event", (1.0, 2.0, 3.0), (1.0, 2.0))
+
+    def p10_p50(eps_abs: float, mem: tuple[float, ...] = (0.5, 1.0, 2.0)) -> tuple[float, float]:
+        shared = shared_draws(WL, diurnal(), calendar(), c, eps_abs)
+        o = option_draws(WL, "lambda_event", (1.0, 2.0, 3.0), (1.0, 2.0), mem_choices=mem)
+        got = to_range(saving(shared, o, present, alt, c))
+        return float(got.p10), float(got.p50)
+
+    narrow_p10, p50 = p10_p50(0.01)
+    wide_p10, _ = p10_p50(0.05)
+    assert abs(wide_p10 - narrow_p10) < 0.05 * abs(p50)
+    mem_p10, _ = p10_p50(0.01, mem=(0.5, 1.0, 2.0, 4.0, 8.0))
+    assert abs(mem_p10 - narrow_p10) > abs(wide_p10 - narrow_p10)
+    assert od.mem_gb.shape == (N_DRAWS,)
+
+
+def test_range_ordered_after_quantising() -> None:
+    rng = np.random.default_rng(3)
+    for _ in range(200):
+        values = rng.normal(0, 1e-7, size=rng.integers(1, 50))
+        got = to_range(values)
+        assert got.p10 <= got.p50 <= got.p90
+        assert got.p50.as_tuple().exponent == -6
+    same = to_range(np.full(10, 1.0000005))
+    assert same == Range(Decimal("1.000000"), Decimal("1.000000"), Decimal("1.000000"))
+    with pytest.raises(ValueError):
+        to_range(np.array([1.0, float("nan")]))
+    with pytest.raises(ValueError):
+        to_range(np.array([]))
+
+
+def test_range_forced_into_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(np, "quantile", lambda *a, **k: np.array([2.0, 1.0, 0.5]))
+    got = to_range(np.array([1.0]))
+    assert got.p10 <= got.p50 <= got.p90
+
+
+def golden_inputs() -> tuple[SharedDraws, OptionDraws, OptionConfig, OptionConfig, Calibration]:
+    c = calib(b=0.2, se_hac=0.02)
+    shared = shared_draws("golden:asg:web", diurnal(), calendar(), c, 0.03)
+    od = option_draws("golden:asg:web", "lambda_event", (3.0, 5.0, 10.0), (2.0, 5.0))
+    return shared, od, asg(), lam(latency_avg_s=0.12), c
+
+
+def test_golden_percentiles_to_the_cent() -> None:
+    """Regression pin (S49): proves the numbers don't move, not that they are right."""
+    golden: dict[str, Any] = json.loads((FIXTURES / "golden_mc.json").read_text(encoding="utf-8"))
+    assert np.__version__ == golden["numpy"], "numpy moved: regenerate golden_mc.json on purpose"
+    assert golden["quantile_method"] == QUANTILE_METHOD and golden["n"] == N_DRAWS
+    shared, od, present, alt, c = golden_inputs()
+    got = to_range(saving(shared, od, present, alt, c))
+    for key in ("p10", "p50", "p90"):
+        assert abs(getattr(got, key) - Decimal(golden["saving"][key])) < Decimal("0.01"), key
+
+
+def test_method_recorded() -> None:
+    m = dr.method()
+    assert m == {
+        "n_draws": N_DRAWS,
+        "quantile_method": "linear",
+        "numpy": np.__version__,
+        "bit_generator": "PCG64",
+        "b_error": "newey_west",
+    }
+
+
+def test_shapes_and_frozen() -> None:
+    shared = shared_draws(WL, diurnal(), calendar(), calib(), 0.03, n=5)
+    with pytest.raises(AttributeError):
+        shared.b = np.zeros(5)  # type: ignore[misc]
+    assert replace(shared, eps=np.zeros(5)).eps.sum() == 0

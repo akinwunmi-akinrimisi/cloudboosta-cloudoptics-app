@@ -693,6 +693,9 @@ def calibration_of(raw: Mapping[str, Any] | None) -> Calibration | None:
             r2=None if raw.get("r2") is None else float(raw["r2"]),
             se_b=float(raw["se_b"]),
             n=int(raw["n"]),
+            # Profiles stored before Task 16 have no HAC error; the draws refuse them (they
+            # never fall back to se_b) until the next daily profile writes one.
+            se_b_hac=None if raw.get("se_b_hac") is None else float(raw["se_b_hac"]),
         )
     except (KeyError, TypeError, ValueError):
         return None

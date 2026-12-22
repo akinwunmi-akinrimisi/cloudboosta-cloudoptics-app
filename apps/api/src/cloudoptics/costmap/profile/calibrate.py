@@ -16,6 +16,22 @@ Small samples are not fitted: fewer than ``MIN_POINTS`` complete hours, no varia
 or an unknown vCPU size give ``None`` (S49). ``r2`` and ``se_b`` are stored so the report can say
 how well the line fits (R² below 0.5 caps re-platform moves at low confidence, ADR-024 §2.5).
 
+**The slope's uncertainty for the Monte Carlo draws** (PR 3 review note, plan Task 16). Hourly
+points are autocorrelated (traffic and CPU move together over hours), so the OLS ``se_b``
+understates how uncertain ``b`` is, and P10-P90 ranges drawn from it come out too narrow.
+``se_b_hac`` is the Newey-West (HAC) standard error with a Bartlett kernel::
+
+    s_t     = (x_t - x̄) u_t                       (u_t the OLS residual)
+    S       = Σ s_t² + 2 Σ_{l=1..L} (1 - l/(L+1)) Σ_t s_t s_{t-l}
+    se_hac  = sqrt(S / Sxx² x n / (n - 2))
+
+The lag ``L`` is Andrews' (1991) AR(1) plug-in for the Bartlett kernel on ``s_t``,
+``1.1447 (alpha n)^(1/3)`` with ``alpha = 4 rho² / ((1 - rho)² (1 + rho)²)``, never below one
+day (``HAC_MIN_LAG``, 24 hours: hourly residuals share the day's pattern) and never above
+``n / 4``. The kept hours are
+treated as consecutive (a skipped hour shortens a lag by one; the effect is small at 28 days).
+Task 16 draws ``b`` from ``se_b_hac`` only, never from ``se_b``.
+
 Pure (S40).
 """
 
@@ -26,6 +42,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
+
+import numpy as np
 
 from cloudoptics.costmap.profile.features import (
     ECS_CI,
@@ -48,6 +66,10 @@ if TYPE_CHECKING:
 MIN_POINTS = 72
 WINDOW_H = RECENT_DAYS * 24
 UNITS_METRIC = "GroupInServiceInstances"
+#: The HAC lag is at least one day of hours (design parameter, see the module docstring).
+HAC_MIN_LAG = 24
+_ANDREWS_BARTLETT = 1.1447
+_RHO_CAP = 0.97
 
 
 @dataclass(frozen=True)
@@ -58,6 +80,9 @@ class Calibration:
     r2: float | None
     se_b: float
     n: int
+    #: Newey-West (HAC) standard error of ``b``: the one Monte Carlo draws use (Task 16).
+    #: ``None`` only on a calibration stored before it existed.
+    se_b_hac: float | None = None
 
 
 def calibrate(
@@ -94,7 +119,38 @@ def calibrate(
     syy = sum((y - my) ** 2 for y in ys)
     r2 = 1 - sse / syy if syy else None  # review M5: no variance, the fit is unknown
     se_b = math.sqrt(sse / (n - 2) / sxx)
-    return Calibration(a=a, b=b, r2=r2, se_b=se_b, n=n)
+    se_hac = newey_west_se(xs, ys, a, b)
+    return Calibration(a=a, b=b, r2=r2, se_b=se_b, n=n, se_b_hac=se_hac)
+
+
+def hac_lag(scores: np.ndarray) -> int:
+    """Andrews' AR(1) plug-in lag for the Bartlett kernel, at least ``HAC_MIN_LAG``, at most
+    ``n / 4``."""
+    n = len(scores)
+    head, tail = scores[:-1], scores[1:]
+    den = float(head @ head)
+    rho = float(head @ tail) / den if den > 0 else 0.0
+    rho = min(max(rho, -_RHO_CAP), _RHO_CAP)
+    alpha = 4 * rho * rho / ((1 - rho) ** 2 * (1 + rho) ** 2)
+    lag = math.ceil(_ANDREWS_BARTLETT * (alpha * n) ** (1 / 3)) if alpha > 0 else 0
+    return max(1, min(max(lag, HAC_MIN_LAG), n // 4))
+
+
+def newey_west_se(xs: Sequence[float], ys: Sequence[float], a: float, b: float) -> float:
+    """The Newey-West (Bartlett kernel) standard error of the OLS slope ``b`` of ``ys`` on
+    ``xs`` (module docstring)."""
+    x = np.asarray(xs, dtype=np.float64)
+    y = np.asarray(ys, dtype=np.float64)
+    n = len(x)
+    xc = x - x.mean()
+    sxx = float(xc @ xc)
+    s = xc * (y - a - b * x)
+    lag = hac_lag(s)
+    long_run = float(s @ s)
+    for j in range(1, lag + 1):
+        long_run += 2 * (1 - j / (lag + 1)) * float(s[j:] @ s[:-j])
+    # Bartlett weights keep the estimate non-negative; max() guards rounding only.
+    return math.sqrt(max(long_run, 0.0) / (sxx * sxx) * n / (n - 2))
 
 
 def capacity_weighted_cpu(
