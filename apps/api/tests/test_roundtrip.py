@@ -1037,3 +1037,12 @@ async def test_script_reads_the_region(client, login, owner_sql, monkeypatch) ->
         ("EUW2-Request-ARM", "eu-west-2"),
         ("Request-ARM", "us-east-1"),
     ]
+
+
+def test_results_say_the_currency_is_assumed_usd() -> None:
+    """M3: the bill's ``*_usd`` columns are read as USD; another billing currency isn't
+    converted (a limitation the row states)."""
+    got = rt.compare(Range(Decimal(90), Decimal(100), Decimal(120)), Decimal(105), "asg_to_lambda")
+    row = rt.results_json(got, eps=Decimal(0), window=DAYS)
+    assert row["currency"] == "USD"
+    assert "assumed" in row["currency_note"]

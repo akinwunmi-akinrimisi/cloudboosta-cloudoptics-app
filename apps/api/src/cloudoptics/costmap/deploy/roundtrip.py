@@ -700,6 +700,12 @@ def results_json(
             else None
         ),
         "eps": _s(eps),
+        # #179 review M3: a pre-existing limitation, stated on the row.
+        "currency": "USD",
+        "currency_note": (
+            "assumed: the bill's list cost columns are read as USD; a bill in another currency "
+            "is not converted"
+        ),
         "window": {"from": window[0].isoformat(), "through": window[1].isoformat()},
         "simulator_version": SIMULATOR_VERSION,
         "method": method(),
