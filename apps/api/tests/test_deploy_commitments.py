@@ -1,0 +1,289 @@
+"""Held commitments with the utilisation check (plan Task 17, ADR-024 §4.6; S40, S44, "no up to").
+
+Every amount here is made up for the test; none is an AWS price."""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from cloudoptics.costmap.deploy import commitments as cm
+from cloudoptics.costmap.deploy.commitments import (
+    Day,
+    Effective,
+    carries_over,
+    confidence_cap,
+    effective_cost,
+    held_from_rows,
+    lost,
+    present_effective,
+)
+from cloudoptics.costmap.deploy.types import Held
+
+TODAY = date(2026, 12, 22)
+ENDS = datetime(2027, 1, 21, tzinfo=UTC)  # 30 days after TODAY
+D = Decimal
+
+
+@dataclass
+class Row:
+    kind: str
+    commitment_id: str
+    plan_type: str | None = None
+    hourly_commitment_usd: Decimal | None = Decimal(1)
+    ends_at: datetime | None = ENDS
+    region_id: str | None = "us-east-1"
+    details: dict[str, Any] = field(default_factory=dict)
+    description: str = ""
+    upfront_usd: Decimal | None = None
+    term_months: int | None = 12
+
+
+def held(kind: str, family: str | None = None, region: str | None = "us-east-1") -> Held:
+    return Held("c1", kind, D("1"), ENDS, family, region)  # type: ignore[arg-type]
+
+
+# --- rows -> Held ------------------------------------------------------------------------------
+
+
+def test_held_from_rows_kinds_and_families() -> None:
+    rows = [
+        Row("savings_plan", "sp-c", "Compute", region_id=None, description="Compute Savings Plan"),
+        Row(
+            "savings_plan",
+            "sp-e",
+            "EC2Instance",
+            description="EC2Instance Savings Plan m5 us-east-1",
+        ),
+        Row(
+            "ec2_reserved",
+            "ri-1",
+            "standard",
+            D("0.05"),
+            details={"instanceType": "m5.large", "scope": "Region"},
+            description="2 x m5.large Linux/UNIX",
+            upfront_usd=D("876"),
+        ),
+        Row(
+            "ec2_reserved",
+            "ri-z",
+            "standard",
+            details={"instanceType": "c4.xlarge", "scope": "Availability Zone"},
+            description="1 x c4.xlarge Linux/UNIX",
+        ),
+        Row(
+            "ec2_reserved",
+            "ri-w",
+            "standard",
+            details={"instanceType": "m5.large", "scope": "Region"},
+            description="1 x m5.large Windows",
+        ),
+        Row(
+            "rds_reserved",
+            "rds-1",
+            details={"instanceClass": "db.r6g.large"},
+            description="1 x db.r6g.large postgresql",
+        ),
+        Row("savings_plan", "sp-x", "SageMaker"),  # not a compute commitment
+        Row("ec2_reserved", "ri-old", ends_at=None),
+    ]
+    got = {h.commitment_id: h for h in held_from_rows(rows)}
+    assert set(got) == {"sp-c", "sp-e", "ri-1", "ri-z", "ri-w", "rds-1"}
+    assert got["sp-c"].kind == "compute_sp" and got["sp-c"].family is None
+    assert got["sp-e"].kind == "ec2_instance_sp" and got["sp-e"].family == "m5"
+    # A regional Linux RI is size-flexible: its family; zonal and Windows RIs are not: the type.
+    assert got["ri-1"].kind == "ec2_ri" and got["ri-1"].family == "m5"
+    assert got["ri-z"].family == "c4.xlarge"
+    assert got["ri-w"].family == "m5.large"
+    assert got["rds-1"].kind == "rds_ri" and got["rds-1"].family == "db.r6g"
+    # An RI's hourly cost includes its upfront fee spread over the term (a Savings Plan's
+    # commitment already is the whole hourly amount): 0.05 + 876 / (12 x 730) = 0.15.
+    assert got["ri-1"].hourly_usd == D("0.150000")
+    assert got["sp-c"].hourly_usd == D("1")
+
+
+def test_portability_table() -> None:
+    """Every row of §4.6, both ways."""
+    csp = held("compute_sp", region=None)
+    for option in (
+        "ec2_on_demand",
+        "ecs_ec2",
+        "eks_ec2_nodes",
+        "ecs_fargate",
+        "ecs_express_mode",
+        "lambda_event",
+        "lambda_function_url",
+        "ecs_managed_instances",
+        "lambda_managed_instances",
+    ):
+        assert carries_over(csp, option, "on_demand", "m5.large", "eu-west-1"), option
+    for option in ("app_runner", "rds_instance", "aurora_serverless", "dynamodb_on_demand"):
+        assert not carries_over(csp, option, "on_demand", None, "us-east-1"), option
+    assert not carries_over(csp, "ec2_on_demand", "spot", "m5.large", "us-east-1")
+
+    esp = held("ec2_instance_sp", family="m5")
+    assert carries_over(esp, "ec2_on_demand", "on_demand", "m5.2xlarge", "us-east-1")
+    assert carries_over(esp, "ecs_ec2", "on_demand", "m5.large", "us-east-1")
+    assert not carries_over(esp, "ec2_on_demand", "on_demand", "m6g.large", "us-east-1")
+    assert not carries_over(esp, "ec2_on_demand", "on_demand", "m5.large", "eu-west-1")
+    for option in ("ecs_fargate", "lambda_event", "ecs_managed_instances"):
+        assert not carries_over(esp, option, "on_demand", "m5.large", "us-east-1"), option
+
+    ri = held("ec2_ri", family="m5")
+    assert carries_over(ri, "ec2_on_demand", "on_demand", "m5.xlarge", "us-east-1")  # DC22
+    assert not carries_over(ri, "ec2_on_demand", "on_demand", "m5a.xlarge", "us-east-1")
+    assert not carries_over(ri, "ecs_fargate", "on_demand", None, "us-east-1")
+    exact = held("ec2_ri", family="c4.xlarge")  # zonal or not size-flexible
+    assert carries_over(exact, "ec2_on_demand", "on_demand", "c4.xlarge", "us-east-1")
+    assert not carries_over(exact, "ec2_on_demand", "on_demand", "c4.large", "us-east-1")
+
+    rds = held("rds_ri", family="db.r6g")
+    assert carries_over(rds, "rds_instance", "on_demand", "db.r6g.xlarge", "us-east-1")
+    assert not carries_over(rds, "rds_instance", "on_demand", "db.r7g.large", "us-east-1")
+    assert not carries_over(rds, "aurora_serverless", "on_demand", None, "us-east-1")  # DC22
+    assert not carries_over(rds, "ec2_on_demand", "on_demand", "r6g.large", "us-east-1")
+
+
+# --- the utilisation check ----------------------------------------------------------------------
+
+
+def day(freed: str, absorb: str = "0", elsewhere: str = "0", cid: str = "c1") -> Day:
+    return Day(D(freed), D(absorb), D(elsewhere), cid)
+
+
+def test_lost_is_never_negative() -> None:
+    assert lost(day("24", "10", "4")) == D("10")
+    assert lost(day("24", "30", "0")) == D("0")
+
+
+def test_unused_savings_plan_share_counted() -> None:
+    """A cheaper alternative leaves part of a $1/h plan unused with no other usage: lost > 0."""
+    h = (held("compute_sp", region=None),)
+    days = [day("24", "10", "0")] * 30
+    got = effective_cost(
+        D("1000"), D("900"), D("0"), h, days, TODAY, D("0.5"), carried=frozenset({"c1"})
+    )
+    assert got.lost_month_usd > 0
+    dpm = D(730) / D(24)
+    assert got.lost_month_usd == (D("14") * dpm).quantize(D("0.000001"))
+    # Covered: 10 commitment dollars a day of eligible usage at the plan's rate (20 at list).
+    covered = D("10") * dpm
+    want = D("1000") - covered / D("0.5") + covered + D("14") * dpm
+    assert got.month_usd == want.quantize(D("0.000001"))
+    # Stranded: the lost share each day until the plan ends (30 days).
+    assert got.stranded_usd == D("420.000000")
+    assert not got.rate_estimated
+
+
+def test_elsewhere_usage_absorbs_freed_commitment() -> None:
+    h = (held("compute_sp", region=None),)
+    days = [day("24", "10", "14")] * 30
+    got = effective_cost(
+        D("1000"), D("900"), D("0"), h, days, TODAY, D("0.5"), carried=frozenset({"c1"})
+    )
+    assert got.lost_month_usd == 0 and got.stranded_usd == 0
+
+
+def test_discount_never_applied_to_all_alt_usage() -> None:
+    """Only eligible usage up to what the freed commitment covers gets the plan's rate."""
+    h = (held("compute_sp", region=None),)
+    # The caller claims the alternative absorbs more than its eligible usage allows.
+    days = [day("100", "100", "0")] * 30
+    got = effective_cost(
+        D("500"), D("60"), D("0"), h, days, TODAY, D("0.5"), carried=frozenset({"c1"})
+    )
+    # At most 60 of list usage is covered, at 30 commitment dollars: 500 - 60 + 30, plus the
+    # freed commitment the alternative could not take up, which is lost.
+    assert got.month_usd - got.lost_month_usd == D("470.000000")
+    assert got.lost_month_usd == D("3011.666667")  # (100 - 30 / (730 / 24)) a day
+
+
+def test_fees_never_discounted() -> None:
+    """LMI and ECS Managed Instances fees are outside eligible usage; a call that puts them
+    inside is refused."""
+    h = (held("compute_sp", region=None),)
+    days = [day("50", "50", "0")] * 30
+    got = effective_cost(
+        D("300"), D("200"), D("100"), h, days, TODAY, D("0.5"), carried=frozenset({"c1"})
+    )
+    # 200 eligible covered at half: 300 - 200 + 100 = 200; the 100 fee stays at list.
+    assert got.month_usd - got.lost_month_usd == D("200.000000")
+    with pytest.raises(ValueError, match="fee"):
+        effective_cost(
+            D("300"), D("250"), D("100"), h, days, TODAY, D("0.5"), carried=frozenset({"c1"})
+        )
+
+
+def test_non_portable_commitment_stranded_in_full() -> None:
+    h = (held("rds_ri", family="db.r6g"),)
+    days = [day("24", "24", "24")] * 30  # absorption and other usage are ignored (worst case)
+    got = effective_cost(D("500"), D("0"), D("0"), h, days, TODAY, D("0.5"), carried=frozenset())
+    dpm = D(730) / D(24)
+    assert got.lost_month_usd == (D("24") * dpm).quantize(D("0.000001"))
+    assert got.stranded_usd == D("720.000000")
+    assert got.month_usd == (D("500") + D("24") * dpm).quantize(D("0.000001"))
+
+
+def test_commitment_already_ended_strands_nothing() -> None:
+    gone = Held("c1", "compute_sp", D("1"), datetime(2026, 12, 1, tzinfo=UTC), None, None)
+    got = effective_cost(
+        D("500"), D("0"), D("0"), (gone,), [day("24")] * 30, TODAY, D("0.5"), carried=frozenset()
+    )
+    assert got.stranded_usd == 0 and got.lost_month_usd == 0 and got.month_usd == D("500.000000")
+
+
+def test_rate_estimated_caps_confidence() -> None:
+    h = (held("compute_sp", region=None),)
+    days = [day("24", "10", "0")] * 30
+    est = effective_cost(
+        D("1000"),
+        D("900"),
+        D("0"),
+        h,
+        days,
+        TODAY,
+        None,
+        carried=frozenset({"c1"}),
+        observed_share=D("0.6"),
+    )
+    assert est.rate_estimated and confidence_cap(est) == "medium"
+    known = effective_cost(
+        D("1000"), D("900"), D("0"), h, days, TODAY, D("0.6"), carried=frozenset({"c1"})
+    )
+    assert not known.rate_estimated and confidence_cap(known) is None
+    assert est.month_usd == known.month_usd
+    with pytest.raises(ValueError):  # no rate at all is refused, never a made-up discount
+        effective_cost(D("500"), D("400"), D("0"), h, days, TODAY, None, carried=frozenset({"c1"}))
+    # Nothing held: nothing estimated.
+    none = effective_cost(D("500"), D("400"), D("0"), (), [], TODAY, None, carried=frozenset())
+    assert none == Effective(D("500.000000"), D("0"), D("0"), False)
+
+
+def test_present_effective_is_the_bill() -> None:
+    assert present_effective(D("123.4567891")) == D("123.456789")
+
+
+def test_no_up_to_figures() -> None:
+    """No percentage constant in the module, and nothing it returns is a percentage."""
+    source = Path(cm.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, str):
+                assert "%" not in node.value and "up to" not in node.value.lower()
+            elif isinstance(node.value, int | float) and not isinstance(node.value, bool):
+                assert not 0 < node.value < 1, node.value
+                assert node.value not in (100, 72), node.value
+    assert 'Decimal("0.' not in source
+    assert {f for f in Effective.__dataclass_fields__} == {
+        "month_usd",
+        "lost_month_usd",
+        "stranded_usd",
+        "rate_estimated",
+    }
