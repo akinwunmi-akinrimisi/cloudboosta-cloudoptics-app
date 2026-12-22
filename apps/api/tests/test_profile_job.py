@@ -839,3 +839,111 @@ async def test_tier_d_reads_back_to_the_last_read(  # type: ignore[no-untyped-de
         assert windows(cw.calls) == {timedelta(days=455)}
     finally:
         clear(owner_sql, w)
+
+
+# --- Judges follow-up A: the accepted cap and the back-test's group counts ------------------
+
+GROUP_COUNTS = {"GroupTotalInstances", "GroupStandbyInstances", "GroupAndWarmPoolTotalCapacity"}
+WARM_POOL = "GroupAndWarmPoolTotalCapacity"
+
+
+def metric_names(calls: list[dict[str, Any]]) -> set[str]:
+    return {q["MetricStat"]["Metric"]["MetricName"] for c in calls for q in c["MetricDataQueries"]}
+
+
+async def needed_cap(w: W) -> int:
+    """The cap the connection's plan needs, as the opt-in shows it."""
+    from cloudoptics.platform.db import get_sessionmaker, scope
+
+    async with get_sessionmaker()() as db, db.begin():
+        await scope(db, tenant_id=uuid.UUID(w.tenant))
+        e = await profile_jobs.estimate(db, uuid.UUID(w.connection), now=DAY1)
+    return max(plan.cap_for(e.monthly_metrics), profile_jobs.MIN_CAP)
+
+
+async def test_over_the_accepted_cap_the_group_counts_go_first(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """Follow-up A: a carried cap below what the plan needs is never raised by the job. The
+    back-test's group counts are left out first, so the month is not paused and every profile
+    keeps its reads; once an admin raises the cap, they are read again."""
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    needed = await needed_cap(w)
+    accept(owner_sql, w, cap=needed - 1)
+    try:
+        assert await run(w, DAY1) == "built"
+        assert metric_names(cw.calls)  # it read
+        assert not metric_names(cw.calls) & GROUP_COUNTS
+        cap, _used, _, _, paused_at = budget(owner_sql, w)
+        assert (cap, paused_at) == (needed - 1, None)  # never raised, never paused
+        # The next day: still refreshed, still without them (not built again for them).
+        f_day = plan.slot_minute(uuid.UUID(w.connection)) % 7
+        day = next_day(DAY1, f_day, weekly=False)
+        cw.calls.clear()
+        assert await run(w, day) == "refreshed"
+        assert periods(cw.calls) == {3600}
+        assert not metric_names(cw.calls) & GROUP_COUNTS
+        # An admin raises the cap (the opt-in panel's "raise the limit"): read again.
+        owner_sql(
+            "UPDATE map_cw_budget SET cap_metrics = %s WHERE connection_id = %s",
+            needed,
+            w.connection,
+        )
+        cw.calls.clear()
+        assert await run(w, next_day(day, f_day, weekly=False)) in ("built", "refreshed")
+        assert {"GroupTotalInstances", "GroupStandbyInstances"} <= metric_names(cw.calls)
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_with_room_under_the_cap_the_group_counts_are_read(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    accept(owner_sql, w, cap=await needed_cap(w))
+    try:
+        assert await run(w, DAY1) == "built"
+        assert metric_names(cw.calls) >= GROUP_COUNTS
+    finally:
+        clear(owner_sql, w)
+
+
+def no_warm_pool(owner_sql, w: W) -> None:  # type: ignore[no-untyped-def]
+    """The snapshot's settings of the account's Auto Scaling group: read, no warm pool."""
+    [(node,)] = owner_sql(
+        "SELECT node_id FROM map_node WHERE snapshot_id = %s AND kind = 'asg'", str(w.snapshot)
+    )
+    owner_sql(
+        "INSERT INTO map_scaling_config (tenant_id, snapshot_id, node_id, source, config, "
+        "coverage, fetched_at) VALUES (%s, %s, %s, 'asg', '{\"MinSize\": 2}', 'ok', now())",
+        w.tenant,
+        str(w.snapshot),
+        node,
+    )
+
+
+async def test_warm_pool_capacity_read_weekly_for_a_group_without_a_pool(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """Follow-up A(1) and C: a group whose settings show no warm pool has its pool capacity read
+    in the first build (a year back), then on the tier-F day only, from where its series ends,
+    so the stored series has no hole: a pool added and removed between snapshots is seen."""
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    no_warm_pool(owner_sql, w)
+    accept(owner_sql, w)
+    try:
+        assert await run(w, DAY1) == "built"
+        assert WARM_POOL in metric_names(cw.calls)
+        f_day = plan.slot_minute(uuid.UUID(w.connection)) % 7
+        day = next_day(DAY1, f_day, weekly=False)
+        cw.calls.clear()
+        assert await run(w, day) == "refreshed"
+        assert "GroupTotalInstances" in metric_names(cw.calls)
+        assert WARM_POOL not in metric_names(cw.calls)
+        fday = next_day(day, f_day, weekly=True)
+        cw.calls.clear()
+        assert await run(w, fday) == "refreshed"
+        [warm] = [c for c in cw.calls if WARM_POOL in metric_names([c])]
+        assert warm["StartTime"] <= DAY1  # back to the end of the first build's read
+    finally:
+        clear(owner_sql, w)

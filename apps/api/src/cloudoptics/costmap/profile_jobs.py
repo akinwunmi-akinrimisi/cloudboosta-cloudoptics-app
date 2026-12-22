@@ -125,6 +125,12 @@ ENSURE_BUDGET = text(
     "INSERT INTO map_cw_budget (tenant_id, connection_id, month, cap_metrics) "
     "VALUES (:t, :c, :m, :cap) ON CONFLICT (tenant_id, connection_id, month) DO NOTHING"
 )
+# Each Auto Scaling group's stored settings (the snapshot's ``asg`` scaling row): whether it
+# has a warm pool now (judges follow-up A).
+ASG_SETTINGS = text(
+    "SELECT node_id, config, coverage FROM map_scaling_config "
+    "WHERE snapshot_id = :s AND source = 'asg' AND node_id = ANY(:n)"
+)
 PAUSE = text(
     "UPDATE map_cw_budget SET paused_at = coalesce(paused_at, now()) "
     "WHERE connection_id = :c AND month = :m"
@@ -267,9 +273,11 @@ def plan_queries(
     cwagent: frozenset[str] = EVERYWHERE,
     container_insights: frozenset[str] = EVERYWHERE,
     d_since: datetime | None = None,
+    warm_pools: frozenset[str] | None = None,
+    backtest_counts: bool = True,
 ) -> list[plan.MetricQuery]:
     """``EVERYWHERE`` counts the optional metrics for every instance, group and service (the
-    estimate's upper bound)."""
+    estimate's upper bound); ``warm_pools`` and ``backtest_counts`` as ``plan.queries_for``."""
     if cwagent is EVERYWHERE:
         cwagent = frozenset(
             name
@@ -294,11 +302,42 @@ def plan_queries(
         container_insights=container_insights,
         predictive=frozenset(),
         d_since=d_since,
+        warm_pools=warm_pools,
+        backtest_counts=backtest_counts,
     )
 
 
 def _tail(value: str) -> str:
     return value.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+
+
+async def warm_pools(
+    session: AsyncSession,
+    snapshot: uuid.UUID | None,
+    profiled: Sequence[Workload],
+    nodes: Mapping[str, MapNodeRecord],
+) -> frozenset[str]:
+    """The profiled Auto Scaling groups (by name) whose stored settings show a warm pool, or
+    whose settings weren't read: their pool capacity is read daily (judges follow-up A)."""
+    groups = {
+        w.primary_node: node.native_id
+        for w in profiled
+        if w.kind == "asg" and (node := nodes.get(w.primary_node)) is not None
+    }
+    if not groups or snapshot is None:
+        return frozenset(groups.values())
+    no_pool = {
+        r.node_id
+        for r in await session.execute(ASG_SETTINGS, {"s": snapshot, "n": sorted(groups)})
+        if r.coverage == "ok" and not (r.config or {}).get("WarmPoolConfiguration")
+    }
+    return frozenset(name for node, name in groups.items() if node not in no_pool)
+
+
+def monthly_of(qs: Sequence[plan.MetricQuery], warm: frozenset[str] | None) -> int:
+    """The metrics a month of this first-build plan's reads requests (``plan.monthly_metrics``)."""
+    count = plan.counts(qs, warm)
+    return plan.monthly_metrics(count["H"], count["F"], count["W"])
 
 
 def cw_ref() -> PriceRef:
@@ -338,11 +377,12 @@ async def estimate(
 ) -> Estimate:
     """The opt-in figures from the connection's own plan (Q14), in the caller's transaction."""
     at = now or datetime.now(UTC)
-    _, workloads, nodes = await load_workloads(session, connection_id)
+    snapshot, workloads, nodes = await load_workloads(session, connection_id)
     profiled, _ = apply_ceiling(workloads)
-    first = plan_queries(profiled, nodes, now=at, tiers=frozenset({"H", "F"}))
-    count = plan.counts(first)
-    monthly = plan.monthly_metrics(count["H"], count["F"])
+    warm = await warm_pools(session, snapshot, profiled, nodes)
+    first = plan_queries(profiled, nodes, now=at, tiers=frozenset({"H", "F"}), warm_pools=warm)
+    count = plan.counts(first, warm)
+    monthly = monthly_of(first, warm)
     cap = (await session.execute(BUDGET, {"c": connection_id, "m": month_of(at.date())})).first()
     cap_metrics = int(cap.cap_metrics) if cap is not None else max(plan.cap_for(monthly), MIN_CAP)
     regions = _by_region(first)
@@ -382,8 +422,15 @@ def _refresh_tiers(today: date, connection_id: uuid.UUID) -> frozenset[str]:
     return frozenset(tiers)
 
 
-def _hourly_keys(w: Workload, nodes: Mapping[str, MapNodeRecord], at: datetime) -> set[str]:
-    """The workload's hourly series that do not depend on optional metrics (agent, insights)."""
+def _hourly_keys(
+    w: Workload,
+    nodes: Mapping[str, MapNodeRecord],
+    at: datetime,
+    backtest_counts: bool = True,
+) -> set[str]:
+    """The workload's hourly series that do not depend on optional metrics (agent, insights);
+    without the back-test's group counts when they are left out (judges follow-up A), so a
+    workload is not built again for series it doesn't read."""
     return {
         q.metric_key
         for q in plan_queries(
@@ -393,6 +440,7 @@ def _hourly_keys(w: Workload, nodes: Mapping[str, MapNodeRecord], at: datetime) 
             tiers=frozenset({"H"}),
             cwagent=frozenset(),
             container_insights=frozenset(),
+            backtest_counts=backtest_counts,
         )
     }
 
@@ -403,12 +451,14 @@ async def _workload_tiers(
     profiled: Sequence[Workload],
     nodes: Mapping[str, MapNodeRecord],
     at: datetime,
+    backtest_counts: bool = True,
 ) -> tuple[dict[str, frozenset[str]], dict[str, datetime]]:
     """Review I1: the tiers per workload. One with an hourly series never stored (a new
     application, or a first build cut short) gets the first build (H and F); the others the
     daily refresh. Both go through the same budget and packer. Review M1: with them, where each
-    refreshed workload's stored hourly series end (the earliest), for tier D to start from."""
-    keys = {w.workload_id: _hourly_keys(w, nodes, at) for w in profiled}
+    refreshed workload's stored hourly series end (the earliest), for tier D to start from: a
+    weekly-read warm pool series included, so its weekly read leaves no hole (follow-up C)."""
+    keys = {w.workload_id: _hourly_keys(w, nodes, at, backtest_counts) for w in profiled}
     wanted = sorted(set().union(*keys.values())) if keys else []
     ends = {
         r.metric_key: r.end_at
@@ -549,17 +599,44 @@ async def profile_connection(
             }
             if done and not outdated_as_of:
                 return "done_today"
-            tiers, since = await _workload_tiers(db, connection_id, profiled, nodes, at)
+            warm = await warm_pools(db, snapshot, profiled, nodes)
+            # The cap the plan needs, counted as the opt-in estimate counts it (its upper bound).
+            needed = max(
+                plan.cap_for(
+                    monthly_of(
+                        plan_queries(profiled, nodes, now=at, tiers=FIRST_BUILD, warm_pools=warm),
+                        warm,
+                    )
+                ),
+                MIN_CAP,
+            )
             budget = (await db.execute(BUDGET, {"c": connection_id, "m": month})).first()
             if budget is None:
                 cap = (await db.execute(LATEST_CAP, {"c": connection_id})).scalar_one_or_none()
-                if cap is None:
-                    count = plan.counts(plan_queries(profiled, nodes, now=at, tiers=FIRST_BUILD))
-                    cap = max(plan.cap_for(plan.monthly_metrics(count["H"], count["F"])), MIN_CAP)
                 await db.execute(
-                    ENSURE_BUDGET, {"t": tenant_id, "c": connection_id, "m": month, "cap": cap}
+                    ENSURE_BUDGET,
+                    {
+                        "t": tenant_id,
+                        "c": connection_id,
+                        "m": month,
+                        "cap": needed if cap is None else cap,
+                    },
                 )
                 budget = (await db.execute(BUDGET, {"c": connection_id, "m": month})).first()
+            # Judges follow-up A: an accepted cap is the admin's accepted CloudWatch spend and is
+            # never raised here. When the plan needs more (applications confirmed since, or
+            # #180's group counts), the back-test's group counts are left out first: those
+            # months are then not comparable (fail closed) and the profiles keep their reads.
+            counts_on = budget is None or needed <= int(budget.cap_metrics)
+            if budget is not None and not counts_on:
+                log.info(
+                    "costmap profile: connection %s back-test group counts left out (the plan "
+                    "needs a cap of %d, the accepted cap is %d)",
+                    connection_id,
+                    needed,
+                    int(budget.cap_metrics),
+                )
+            tiers, since = await _workload_tiers(db, connection_id, profiled, nodes, at, counts_on)
             access = {
                 str(r.provider_account_id).strip(): bool(r.resource_access)
                 for r in await db.execute(ACCESS, {"c": connection_id})
@@ -578,7 +655,18 @@ async def profile_connection(
         else:
             status = await _read(
                 db,
-                Reading(tenant_id, connection_id, external_id, stack, at, tiers, rates, since),
+                Reading(
+                    tenant_id,
+                    connection_id,
+                    external_id,
+                    stack,
+                    at,
+                    tiers,
+                    rates,
+                    since,
+                    warm_pools=warm,
+                    backtest_counts=counts_on,
+                ),
                 profiled,
                 nodes,
                 access,
@@ -636,6 +724,10 @@ class Reading:
     rates: Mapping[str, Decimal] = field(default_factory=dict)
     #: Workload id -> where its stored hourly series end; tier D starts there (review M1).
     since: Mapping[str, datetime] = field(default_factory=dict)
+    #: Auto Scaling groups read daily for warm pool capacity (judges follow-up A).
+    warm_pools: frozenset[str] | None = None
+    #: The back-test's group counts are read (follow-up A: left out first over the cap).
+    backtest_counts: bool = True
 
 
 async def _read(
@@ -726,6 +818,8 @@ def _account_plan(
             cwagent=agent,
             container_insights=insights,
             d_since=run.since.get(w.workload_id),
+            warm_pools=run.warm_pools,
+            backtest_counts=run.backtest_counts,
         ):
             key = (q.metric_key, q.tier)
             held = queries.get(key)
