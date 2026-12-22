@@ -616,15 +616,45 @@ def test_outcomes_match_evaluate_veto() -> None:
                 assert got == want, (veto.id, option_id)
 
 
-def test_no_catalogue_rule_multiplies_demand_by_k() -> None:
-    """``DeployContext.facts(k)`` already scales demand facts by k: a rule that multiplies them
-    by ``k`` again would square it (found while building Task 21)."""
+def catalogue_rules() -> list[str]:
+    """Every predicate the deployment job evaluates on ``DeployContext.facts(k)``."""
     rules = [r for v in CAT.vetoes.values() for r in (v.when, *v.when_by_option.values())]
     rules += [lim.when for o in CAT.options.values() for lim in o.limits]
-    for rule in rules:
-        names = compile_expr(rule, frozenset(fact_specs())).names
+    rules += [c.when for o in CAT.options.values() for c in o.confidence_rules]
+    rules += [m.detect for m in MOVES.moves.values()]
+    rules += [c.when for m in MOVES.moves.values() for c in m.confidence_rules]
+    return rules
+
+
+def test_no_catalogue_rule_reads_k_beside_demand() -> None:
+    """``DeployContext.facts(k)`` already scales demand facts by k: a rule that reads ``k`` as
+    well scales them twice, whatever the form (``k *``, ``/ k``, ``1000 / k``; found while
+    building Task 21, widened by the #174 review I2)."""
+    specs = frozenset(fact_specs())
+    for rule in catalogue_rules():
+        names = compile_expr(rule, specs).names
         if names & DEMAND_FACTS:
-            assert not re.search(r"\bk\s*\*|\*\s*k\b", rule), rule
+            assert "k" not in names, rule
+
+
+def test_rules_at_k_equal_rules_on_demand_scaled_by_k() -> None:
+    """The invariant itself: every veto rule on ``ctx.facts(k)`` gives what it gives on the
+    k = 1 facts with only the demand facts multiplied by k."""
+    specs = frozenset(fact_specs())
+    ctx = lambda_ctx(concurrency_p99=350.0, rate_max_m=1200.0 * 60)
+    base = ctx.facts(1.0)
+    for veto in CAT.vetoes.values():
+        for option_id in veto.applies_to:
+            expr = compile_expr(veto.rule_for(option_id), specs)
+            for k in K_GRID:
+                scaled = {
+                    n: (v * k if n in DEMAND_FACTS and v is not None else v)  # type: ignore[operator]
+                    for n, v in base.items()
+                }
+                for variant in CAT.options[option_id].variants or ["x86_64"]:
+                    at_k = expr.eval({**ctx.facts(k), "variant": variant})
+                    pre = expr.eval({**scaled, "k": 1.0, "variant": variant})
+                    assert at_k == pre, (veto.id, option_id, k)
 
 
 def test_every_block_fact_has_a_fix() -> None:
