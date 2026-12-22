@@ -400,8 +400,8 @@ BACKTEST_MONTH_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
     {
         "no_complete_bill": (
             "We have no complete day of this account's bill yet, so no month can be compared.",
-            "Nothing to change: it is compared once the bill export has delivered its first "
-            "complete day.",
+            "Nothing to change: it is compared once the first complete day of the bill has "
+            "been processed.",
         ),
         "bill_incomplete": (
             "That month's bill wasn't complete yet when the back-test ran: AWS was still "

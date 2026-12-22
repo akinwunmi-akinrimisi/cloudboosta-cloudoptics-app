@@ -1492,6 +1492,10 @@ def test_backtest_month_reasons_have_honest_text() -> None:
     }
     assert reasons <= set(BACKTEST_MONTH_REASON)
     assert "map is refreshed" in BACKTEST_MONTH_REASON["map_older"][1]
+    # Judges follow-up F: compared once we have processed a complete day, not on delivery.
+    assert BACKTEST_MONTH_REASON["no_complete_bill"][1].endswith(
+        "once the first complete day of the bill has been processed."
+    )
     for text, fix in [*BACKTEST_MONTH_REASON.values(), BACKTEST_REASON["not_billed"]]:
         assert text and fix
         assert "wasn't running" not in text + fix
