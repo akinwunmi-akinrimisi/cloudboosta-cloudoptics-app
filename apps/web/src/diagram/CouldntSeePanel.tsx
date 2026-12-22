@@ -1,4 +1,5 @@
 import { Link } from '@tanstack/react-router'
+import { ExternalLink } from 'lucide-react'
 
 import type { CouldntSee } from '../api/costmap'
 import { COMPUTE_OPTIMIZER_URL, COULDNT_SEE_LINK, FIX_TEXT } from '../pages/applications/words'
@@ -27,7 +28,9 @@ function LineLink({ line }: { line: CouldntSee }) {
       <>
         {' '}
         <a href={COMPUTE_OPTIMIZER_URL} target="_blank" rel="noopener noreferrer" className="text-link underline">
-          {COULDNT_SEE_LINK.computeOptimizer} <span className="sr-only">{COULDNT_SEE_LINK.newTab}</span>
+          {COULDNT_SEE_LINK.computeOptimizer}{' '}
+          <ExternalLink size={12} aria-hidden="true" className="inline align-baseline" />
+          <span className="sr-only">{COULDNT_SEE_LINK.newTab}</span>
         </a>
       </>
     )

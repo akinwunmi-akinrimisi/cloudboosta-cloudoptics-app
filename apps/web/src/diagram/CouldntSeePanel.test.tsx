@@ -73,6 +73,11 @@ describe('CouldntSeePanel', () => {
     expect(co.getAttribute('target')).toBe('_blank')
     expect(co.getAttribute('rel')).toBe('noopener noreferrer')
     expect(co.textContent).toBe('How to turn on Compute Optimizer (opens in a new tab)')
+    // A visible new-tab icon, hidden from screen readers (the sr-only text says it).
+    const icon = co.querySelector('svg')
+    expect(icon).not.toBeNull()
+    expect(icon!.getAttribute('aria-hidden')).toBe('true')
+    expect(co.querySelector('.sr-only')?.textContent).toBe('(opens in a new tab)')
   })
 
   it('says so when there is nothing to report', async () => {
