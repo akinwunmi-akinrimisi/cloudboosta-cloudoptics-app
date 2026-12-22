@@ -363,10 +363,12 @@ def _tenant_with_connection(owner_sql) -> tuple[str, str]:  # type: ignore[no-un
         "VALUES (%s, 'T', 'NG', 'NGN')",
         tenant,
     )
+    # A version-2 marker (0x02), never decrypted here: a made-up legacy ciphertext is one the
+    # re-encryption job can never upgrade, and test_reencrypt shares the database.
     owner_sql(
         "INSERT INTO cloud_connection (id, tenant_id, provider_account_id, account_type, "
         "role_arn, external_id_enc, stack_name) VALUES "
-        "(%s, %s, '123456789012', 'standalone', 'arn', '\\x00', 's')",
+        "(%s, %s, '123456789012', 'standalone', 'arn', '\\x02', 's')",
         conn,
         tenant,
     )
