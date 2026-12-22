@@ -217,3 +217,49 @@ def test_veto_keys_are_read_by_no_detect() -> None:
     for key in VETO_KEYS:
         head, _, name = key.partition(".")
         assert f"{prefix[head]}{name}" not in detect, key
+
+
+def digest(n: int) -> str:
+    """A digest of the first ``n`` derandomised examples' plans (``_fresh``)."""
+    import hashlib
+
+    h = hashlib.sha256()
+
+    @settings(
+        max_examples=n,
+        deadline=None,
+        derandomize=True,
+        database=None,
+        suppress_health_check=list(HealthCheck),
+    )
+    @given(cases())
+    def sample(case: Case) -> None:
+        h.update(repr(_fresh(case)).encode("utf-8"))
+
+    sample()
+    return h.hexdigest()
+
+
+def test_plans_do_not_depend_on_the_hash_seed() -> None:
+    """#177 review minor 9: the same examples give byte-equal plans under two other
+    ``PYTHONHASHSEED`` values (no set or dict order leaks into a plan)."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    here = Path(__file__).parent
+    code = (
+        f"import sys; sys.path.insert(0, {str(here)!r}); "
+        "from test_judge_d import digest; print(digest(25))"
+    )
+    got = set()
+    for seed in ("1", "2"):
+        env = {**os.environ, "PYTHONHASHSEED": seed}
+        env.pop("HYPOTHESIS_PROFILE", None)
+        # our own interpreter running a fixed script, no outside input
+        argv = [sys.executable, "-c", code]
+        out = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=600)  # noqa: S603
+        assert out.returncode == 0, "the subprocess failed"  # never print its output (S49)
+        got.add(out.stdout.strip().splitlines()[-1])
+    assert len(got) == 1 and len(next(iter(got))) == 64
+    assert next(iter(got)) == digest(25)
