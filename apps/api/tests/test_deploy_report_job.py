@@ -1,0 +1,351 @@
+"""The report job's first slice: report rows, present pricing and the gate (plan Task 15,
+ADR-024 §4.1-§4.3, ADR-023 §8; S49, S50).
+
+The three-tier account is profiled first through the profile job's CloudWatch stub
+(``test_profile_job``), then ``report_run`` works out each confirmed application's report. Price
+List reads go to a fake ``fetch`` that answers nothing, so no AWS call is made: a present whose
+instance type is not cached reads as couldn't price, never as 0.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any, get_args
+
+import pytest
+from deploy_helpers import EC2_T3_MEDIUM, card, ec2_rows, row, workload
+from httpx import AsyncClient
+from test_costmap_cost_routes import W
+from test_profile_job import DAY1, accept, clear, cw, deploy_on, profiled_workspace, rate_row, run
+
+from cloudoptics.costmap import deploy_jobs
+from cloudoptics.costmap.deploy.gate import GateStatus, PricedLine, WorkloadStatus
+from cloudoptics.costmap.deploy_jobs import _Read, demand_over, lambda_memory, work_out
+from cloudoptics.costmap.model import ScalingRow
+from cloudoptics.costmap.moves.catalogue import load_moves
+from cloudoptics.costmap.options.catalogue import load_catalogue
+from cloudoptics.costmap.options.schema import PriceRef
+from cloudoptics.costmap.profile.features import Features
+from cloudoptics.costmap.profile.series import Series
+from cloudoptics.platform import jobs as platform_jobs
+from cloudoptics.platform.settings import get_settings
+
+__all__ = ["cw"]  # the CloudWatch fixture, used by name
+
+GATE_STATES = set(get_args(GateStatus))
+WORKLOAD_STATES = set(get_args(WorkloadStatus))
+
+
+async def no_prices(ref: PriceRef, region: str) -> list[str]:
+    """The Price List answers nothing (no AWS call in tests)."""
+    return []
+
+
+def group_of(owner_sql, w: W) -> str:  # type: ignore[no-untyped-def]
+    rows = owner_sql(
+        "SELECT g.id FROM map_group g WHERE g.connection_id = %s AND g.status = 'confirmed' "
+        "AND EXISTS (SELECT 1 FROM map_workload m WHERE m.group_id = g.id) ORDER BY g.id",
+        w.connection,
+    )
+    assert rows, "the profile job wrote no workload for a confirmed application"
+    return str(rows[0][0])
+
+
+async def report(w: W, group: str, at: datetime = DAY1, **kw: Any) -> str:
+    return await deploy_jobs.report_run(
+        uuid.UUID(w.tenant), uuid.UUID(group), now=at, fetch=kw.pop("fetch", no_prices), **kw
+    )
+
+
+def reports(owner_sql, group: str) -> list[tuple[Any, ...]]:  # type: ignore[no-untyped-def]
+    return owner_sql(
+        "SELECT id, status, wording_note, created_at FROM map_report WHERE group_id = %s "
+        "ORDER BY created_at, id",
+        group,
+    )
+
+
+async def profiled(client, login, owner_sql, monkeypatch) -> tuple[W, str]:  # type: ignore[no-untyped-def]
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    accept(owner_sql, w)
+    rate_row(owner_sql)
+    assert await run(w, DAY1) == "built"
+    return w, group_of(owner_sql, w)
+
+
+def test_report_job_registered_with_deadline() -> None:
+    assert platform_jobs.TASK_TIMEOUTS["costmap:costmap.report"] == 3 * 60
+    assert deploy_jobs.REPORT_TIMEOUT_S == 120  # S50
+    assert platform_jobs.TASK_TIMEOUTS["costmap:costmap.report"] > deploy_jobs.REPORT_TIMEOUT_S
+    assert "costmap.report" in deploy_jobs.blueprint.tasks
+
+
+def test_demand_needs_the_whole_period() -> None:
+    start = datetime(2026, 11, 1, tzinfo=UTC)
+    s = Series(start - timedelta(hours=2), 3600, (1.0, 2.0, 3.0, 4.0))
+    assert demand_over(s, start, 3) == (3.0, 4.0, None)  # missing hours stay missing
+    late = Series(start + timedelta(hours=1), 3600, (1.0,))
+    assert demand_over(late, start, 3) is None  # history after the period start: no answer
+    assert demand_over(None, start, 3) is None
+
+
+def test_lambda_memory_from_billed_gb_seconds() -> None:
+    f = Features(req_month=1000.0, latency_avg_s=0.5)
+    line = PricedLine("n", "USE1-Lambda-GB-Second", Decimal("1000"), Decimal("1"), True)
+    assert lambda_memory([line], f) == pytest.approx(2.0)  # 1000 GB-s / 500 s
+    assert lambda_memory([line], Features(req_month=1000.0)) is None
+    assert lambda_memory([], f) is None
+
+
+def fixed_asg_read(*, priced: bool = True) -> tuple[_Read, Any]:
+    """Two days of a fixed Auto Scaling group of two t3.large (no scaling policy: the configured
+    desired capacity) and a bill that matches it hour for hour."""
+    w = workload(cost="7.9872", listed="7.9872")
+    hours = 48
+    qty = Decimal(2 * hours)
+    listed = qty * Decimal("0.0832")
+    begin = datetime(2026, 11, 1, tzinfo=UTC)
+    group = {
+        "MinSize": 1,
+        "MaxSize": 4,
+        "DesiredCapacity": 2,
+        "Instances": [
+            {"InstanceId": f"i-{n}", "InstanceType": "t3.large", "LifecycleState": "InService"}
+            for n in (1, 2)
+        ],
+    }
+    rates = card(*ec2_rows()) if priced else card(row("AmazonEC2", "X", "0.08", EC2_T3_MEDIUM))
+    read = _Read(
+        connection_id=uuid.uuid4(),
+        snapshot_id=uuid.uuid4(),
+        period=(begin.date(), (begin + timedelta(days=1)).date()),
+        workloads=[w],
+        app_list=listed,
+        profiles={},
+        nodes={},
+        scaling=[
+            ScalingRow(w.primary_node, "asg", group, "ok"),
+            ScalingRow(w.primary_node, "asg_policies", {"items": []}, "ok"),
+        ],
+        answer=None,
+        held=(),
+        lines={
+            w.workload_id: [PricedLine(w.primary_node, "USE1-BoxUsage:t3.large", qty, listed, True)]
+        },
+        series={w.workload_id: Series(begin, 3600, (100.0,) * hours)},
+        regions=["us-east-1"],
+    )
+    return read, rates
+
+
+def test_work_out_prices_the_present_and_gates_it() -> None:
+    read, rates = fixed_asg_read()
+    got = work_out(read, rates, load_catalogue(), load_moves())
+    [wg] = got.workload_gates
+    assert wg.status == "modeled"
+    assert wg.simulated_list_usd == wg.billed_list_usd == Decimal("7.987200")
+    assert (got.gate.status, got.gate.eps, got.gate.coverage) == (
+        "pass",
+        Decimal(0),
+        Decimal("1.000000"),
+    )
+    [present] = got.present_rows
+    assert (present.option_id, present.variant, present.status) == (
+        "ec2_on_demand",
+        "on_demand",
+        "listed",
+    )
+    assert present.list_month_usd == Decimal("7.987200")
+    [ctx] = got.contexts
+    assert len(ctx.demand_h) == len(ctx.weekday_h) == 48
+
+
+def test_work_out_missing_price_is_couldnt_price_never_zero() -> None:
+    read, rates = fixed_asg_read(priced=False)
+    got = work_out(read, rates, load_catalogue(), load_moves())
+    [present] = got.present_rows
+    assert present.status in ("couldnt_price", "couldnt_check")
+    assert present.list_month_usd is None and present.reason_key
+    assert got.gate.status == "not_judged" and got.gate.eps is None
+
+
+async def test_report_noop_when_deploy_off(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    try:
+        monkeypatch.setattr(get_settings(), "costmap_deploy_workspaces", str(uuid.uuid4()))
+        assert await report(w, group) == "skipped"
+        monkeypatch.setattr(get_settings(), "costmap_deploy", False)
+        assert await report(w, group) == "skipped"
+        assert await deploy_jobs.defer_reports(uuid.UUID(w.tenant), uuid.UUID(w.connection)) == 0
+        assert reports(owner_sql, group) == []
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_report_row_records_versions_and_window(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    try:
+        assert await report(w, group) == "ready"
+        [row] = owner_sql(
+            "SELECT status, options_version, vetoes_version, moves_version, catalogue_version, "
+            "lower(metrics_window), upper(metrics_window), profile_ids, facts_hash, plan, "
+            "snapshot_id FROM map_report WHERE group_id = %s",
+            group,
+        )
+        cat, moves = load_catalogue(), load_moves()
+        assert row[0] == "ready"
+        assert (row[1], row[2], row[3]) == (
+            cat.options_version,
+            cat.vetoes_version,
+            moves.moves_version,
+        )
+        assert row[4] == f"{cat.options_version}+{cat.vetoes_version}+{moves.moves_version}"
+        assert row[5] is not None and row[6] is not None and row[5] < row[6]
+        assert row[7] and len(bytes(row[8])) == 32
+        assert row[9] == {}
+        assert str(row[10]) == str(w.snapshot)
+        # The profiles it used are pinned, so profile retention keeps them.
+        pinned = owner_sql("SELECT id FROM map_profile WHERE pinned AND id = ANY(%s)", row[7])
+        assert len(pinned) == len(row[7])
+        # One present row per workload: a list cost, or why not (never a 0 for a missing price).
+        evals = owner_sql(
+            "SELECT e.workload_id, e.status, e.list_month_usd, e.reason_key "
+            "FROM map_option_eval e JOIN map_report r ON r.id = e.report_id "
+            "WHERE r.group_id = %s",
+            group,
+        )
+        workloads = owner_sql(
+            "SELECT workload_id FROM map_workload WHERE snapshot_id = %s AND group_id = %s "
+            "AND NOT over_limit",
+            str(w.snapshot),
+            group,
+        )
+        assert {e[0] for e in evals} == {x[0] for x in workloads}
+        for _, status, list_usd, reason in evals:
+            if status == "listed":
+                assert list_usd is not None and list_usd > 0
+            else:
+                assert list_usd is None and reason
+        # Same facts, same hash (S49).
+        assert await report(w, group, DAY1 + timedelta(minutes=5)) == "ready"
+        hashes = owner_sql("SELECT DISTINCT facts_hash FROM map_report WHERE group_id = %s", group)
+        assert len(hashes) == 1
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_gate_stored_per_report(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    try:
+        assert await report(w, group) == "ready"
+        assert await report(w, group, DAY1 + timedelta(minutes=5)) == "ready"
+        rows = owner_sql(
+            "SELECT gate FROM map_report WHERE group_id = %s ORDER BY created_at", group
+        )
+        assert len(rows) == 2
+        workloads = owner_sql(
+            "SELECT count(*) FROM map_workload WHERE snapshot_id = %s AND group_id = %s "
+            "AND NOT over_limit",
+            str(w.snapshot),
+            group,
+        )[0][0]
+        for (g,) in rows:
+            assert g["status"] in GATE_STATES
+            assert Decimal(g["coverage"]) >= 0
+            if g["status"] == "not_judged":
+                assert g["eps"] is None  # unknown is never a confident answer
+            assert len(g["workloads"]) == workloads
+            assert {x["status"] for x in g["workloads"]} <= WORKLOAD_STATES
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_report_timeout_saves_failed_status_and_keeps_previous(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    try:
+        assert await report(w, group) == "ready"
+
+        async def slow(*args: Any, **kw: Any) -> Any:
+            await asyncio.sleep(5)
+
+        monkeypatch.setattr(deploy_jobs, "_assemble", slow)
+        later = DAY1 + timedelta(minutes=5)
+        assert await report(w, group, later, timeout_s=0.05) == "timeout"
+        got = reports(owner_sql, group)
+        assert [r[1] for r in got] == ["ready", "failed"]
+        assert got[1][2] == deploy_jobs.TIMEOUT_NOTE
+        assert (
+            owner_sql(
+                "SELECT count(*) FROM map_option_eval e JOIN map_report r "
+                "ON r.id = e.report_id WHERE r.id = %s",
+                str(got[1][0]),
+            )[0][0]
+            == 0
+        )
+
+        async def broken(*args: Any, **kw: Any) -> Any:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(deploy_jobs, "_assemble", broken)
+        assert await report(w, group, later + timedelta(minutes=5)) == "failed"
+        got = reports(owner_sql, group)
+        assert [r[1] for r in got] == ["ready", "failed", "failed"]
+        assert got[2][2] == deploy_jobs.FAILED_NOTE
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_report_retention(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    try:
+        # An old ready report and seven failed ones after it.
+        start = DAY1 - timedelta(days=20)
+        owner_sql(
+            "INSERT INTO map_report (id, tenant_id, group_id, snapshot_id, status, created_at) "
+            "VALUES (gen_random_uuid(), %s, %s, %s, 'ready', %s)",
+            w.tenant,
+            group,
+            str(w.snapshot),
+            start,
+        )
+        for day in range(1, 8):
+            owner_sql(
+                "INSERT INTO map_report (id, tenant_id, group_id, snapshot_id, status, "
+                "created_at) VALUES (gen_random_uuid(), %s, %s, %s, 'failed', %s)",
+                w.tenant,
+                group,
+                str(w.snapshot),
+                start + timedelta(days=day),
+            )
+
+        async def broken(*args: Any, **kw: Any) -> Any:
+            raise RuntimeError("boom")
+
+        with monkeypatch.context() as m:
+            m.setattr(deploy_jobs, "_assemble", broken)
+            assert await report(w, group) == "failed"
+        got = reports(owner_sql, group)
+        # The newest six stay, and the newest ready one however old.
+        assert len(got) == 7
+        assert got[0][1] == "ready" and got[0][3] == start
+        # A ready run: the newest six, the new ready one among them.
+        deploy_on(monkeypatch, w.tenant)
+        assert await report(w, group, DAY1 + timedelta(minutes=5)) == "ready"
+        got = reports(owner_sql, group)
+        assert len(got) == 6
+        assert got[-1][1] == "ready" and all(r[3] > start for r in got)
+    finally:
+        clear(owner_sql, w)

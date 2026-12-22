@@ -82,6 +82,9 @@ CROSS_TENANT_POLICIES: dict[tuple[str, str], str] = {
     ),
     ("funnel_event", "analytics_read"): "staff funnel report, after admin+MFA checks (0038)",
     ("map_group", "analytics_read"): "staff 5a exit-gate counts, after admin+MFA checks (0059)",
+    ("map_judge_run", "analytics_read"): (
+        "staff judge counts (ADR-024 §8), after admin+MFA checks (0066)"
+    ),
 }
 
 TENANT_QUAL = re.compile(r"^\(?(tenant_id|id) = app_current_tenant\(\)\)?$")

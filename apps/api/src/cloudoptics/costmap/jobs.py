@@ -259,7 +259,15 @@ def profile_after_commit(
 
 @blueprint.task(name="costmap.profile", queue=QUEUE, retry=1)
 async def profile(tenant_id: str, connection_id: str) -> str:
-    return await profile_jobs.profile_connection(uuid.UUID(tenant_id), uuid.UUID(connection_id))
+    tenant, connection = uuid.UUID(tenant_id), uuid.UUID(connection_id)
+    status = await profile_jobs.profile_connection(tenant, connection)
+    if status in ("built", "refreshed"):
+        # Each confirmed application's report reads the new profiles (plan Task 15). Lazy: the
+        # report job imports the pure deploy package and numpy.
+        from cloudoptics.costmap.deploy_jobs import defer_reports
+
+        await defer_reports(tenant, connection)
+    return status
 
 
 def due_now(connection_id: uuid.UUID, now: datetime) -> bool:

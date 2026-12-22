@@ -52,6 +52,10 @@ UNVERSIONED = {
     "map_metric_series",  # CloudWatch series, read only by the profile job
     "map_profile",  # workload profiles, read by the uncached profile route
     "map_cw_budget",  # the monthly CloudWatch read budget, read by the uncached opt-in routes
+    "map_report",  # S5b (0066): deployment-advice reports, written by the report job only
+    "map_option_eval",  # a report's options per workload; its routes (PR 9) are not ETagged
+    "map_move_eval",  # a report's moves per workload, read with the report
+    "map_judge_run",  # judge runs (ADR-024 §8), read by staff analytics only
     "notification",
     "notification_preference",
     "resource_metric",

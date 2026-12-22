@@ -12,7 +12,7 @@ from test_deploy_simulate import CALIB, asg_present
 from cloudoptics.costmap.deploy.gate import (
     COVERAGE_MIN,
     EPS_MAX,
-    PRICE_CHECK_TOLERANCE,
+    MAPPING_TOLERANCE,
     GateResult,
     PricedLine,
     WorkloadGate,
@@ -41,7 +41,7 @@ def line(usage: str, qty: str, listed: str | None, node: str = "n1") -> PricedLi
 
 
 def test_constants() -> None:
-    assert (D("0.01"), D("0.05"), D("0.80")) == (PRICE_CHECK_TOLERANCE, EPS_MAX, COVERAGE_MIN)
+    assert (D("0.01"), D("0.05"), D("0.80")) == (MAPPING_TOLERANCE, EPS_MAX, COVERAGE_MIN)
     assert bare_usage_type("USE1-BoxUsage:t3.large") == "boxusage:t3.large"
     assert bare_usage_type("EUW2-EBS:VolumeUsage.gp3") == "ebs:volumeusage.gp3"
     assert bare_usage_type("DataTransfer-Regional-Bytes") == "datatransfer-regional-bytes"

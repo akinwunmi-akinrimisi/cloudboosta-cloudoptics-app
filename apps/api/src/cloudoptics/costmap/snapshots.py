@@ -47,12 +47,14 @@ FINISH_SNAPSHOT = text(
     "node_count = :count, coverage = CAST(:coverage AS jsonb) "
     "WHERE id = :id AND status = 'running'"
 )
-# Everything beyond the newest three, except the newest good snapshot (readers fall back to it).
+# Everything beyond the newest three, except the newest good snapshot (readers fall back to it)
+# and any snapshot a deployment-advice report points to (ADR-023 §8 retention; migration 0066).
 RETENTION = text(
     "DELETE FROM map_snapshot WHERE connection_id = :c AND id NOT IN (SELECT id FROM "
     "map_snapshot WHERE connection_id = :c ORDER BY started_at DESC, id DESC LIMIT :keep) "
     "AND id IS DISTINCT FROM (SELECT id FROM map_snapshot WHERE connection_id = :c "
-    "AND status IN ('succeeded', 'partial') ORDER BY started_at DESC, id DESC LIMIT 1)"
+    "AND status IN ('succeeded', 'partial') ORDER BY started_at DESC, id DESC LIMIT 1) "
+    "AND NOT EXISTS (SELECT 1 FROM map_report r WHERE r.snapshot_id = map_snapshot.id)"
 )
 
 

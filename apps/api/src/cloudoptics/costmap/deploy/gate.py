@@ -72,7 +72,7 @@ if TYPE_CHECKING:
     from cloudoptics.costmap.options.schema import Option
     from cloudoptics.costmap.profile.calibrate import Calibration
 
-PRICE_CHECK_TOLERANCE = Decimal("0.01")
+MAPPING_TOLERANCE = Decimal("0.01")
 EPS_MAX = Decimal("0.05")
 COVERAGE_MIN = Decimal("0.80")
 
@@ -238,7 +238,7 @@ def price_check(
             dict(by_driver),
         )
     diff = (expected - billed) / billed
-    ok = abs(diff) <= PRICE_CHECK_TOLERANCE
+    ok = abs(diff) <= MAPPING_TOLERANCE
     return PriceCheck(ok, quantise(diff), checked, None if ok else "price_mapping", dict(by_driver))
 
 
