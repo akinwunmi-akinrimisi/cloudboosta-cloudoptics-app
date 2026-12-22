@@ -73,8 +73,9 @@ TEXT: dict[str, tuple[str, str]] = {
     "ecs_schedules_yet": ("ECS schedules and forecasts: couldn't check yet", NOT_YET),
     "ecs_schedules_old_arn": (
         "ECS schedules and forecasts",
-        "Couldn't check: these ECS services use the older ARN format, so we can't match them to "
-        "their scaling settings. AWS gives a service the newer format only when it is recreated",
+        "{n} ECS {services} the older ARN format and we couldn't read {their} cluster, so we can't "
+        "match {them} to {their} scaling settings. AWS gives a service the newer format only "
+        "when it is recreated",
     ),
     "lmi_limits": (
         "Lambda Managed Instances limits",
@@ -125,8 +126,9 @@ class DeployFacts:
     opt-in line shows only for False.
 
     Added to the plan's fields, defaulted: ``template_current`` (the connection's stack reports
-    2.3.0 or later; PR 9b review finding 1), ``ecs_by_update`` (False when an access update would
-    not let us read them) ``ecs_on_ec2`` (an ECS service whose launchType is
+    2.3.0 or later; PR 9b review finding 1), ``ecs_old_arn`` (ECS services with the old ARN format
+    and no stored cluster, which no access update matches; ``ecs_scheduled_read`` is about
+    the others) ``ecs_on_ec2`` (an ECS service whose launchType is
     EC2; a missing launchType is unknown, since capacity-provider services have none) and
     ``memory_checked`` (False before the application's server workloads have a profile).
     """
@@ -144,7 +146,7 @@ class DeployFacts:
     any_replatform_listed: bool
     co_enrolled: bool | None
     template_current: bool = True
-    ecs_by_update: bool = True
+    ecs_old_arn: int = 0
     ecs_on_ec2: bool = False
     memory_checked: bool = True
 
@@ -179,7 +181,7 @@ def _line(
     return CouldntSee(
         key=key,
         item=item.format(**fill) if fill else item,
-        detail=detail,
+        detail=detail.format(**fill) if fill else detail,
         link=link,
     )
 
@@ -208,11 +210,21 @@ def deploy_lines(f: DeployFacts) -> list[CouldntSee]:
         parts = "part" if f.over_limit == 1 else "parts"
         lines.append(_line("workloads_over_limit", n=f.over_limit, parts=parts))
     if ECS in kinds and not f.ecs_scheduled_read:
-        if f.ecs_by_update:
-            ecs = _coverages(f, "aas_scheduled", "aas_forecast")
-            lines.append(_scaling_line(f, "ecs_schedules", ecs))
-        else:
-            lines.append(_line("ecs_schedules", "ecs_schedules_old_arn"))
+        ecs = _coverages(f, "aas_scheduled", "aas_forecast")
+        lines.append(_scaling_line(f, "ecs_schedules", ecs))
+    if ECS in kinds and f.ecs_old_arn > 0:
+        # Said as well, never instead (review finding 8): a mixed application has both.
+        one = f.ecs_old_arn == 1
+        lines.append(
+            _line(
+                "ecs_schedules",
+                "ecs_schedules_old_arn",
+                n=f.ecs_old_arn,
+                services="service uses" if one else "services use",
+                their="its" if one else "their",
+                them="it" if one else "them",
+            )
+        )
     if f.lmi_functions > 0 and not f.lmi_scaling_read:
         # No source of qualifiers exists yet (PR 1, DC27), so no access update reads them.
         lines.append(_line("lmi_limits"))

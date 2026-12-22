@@ -205,8 +205,8 @@ def test_reads_an_update_cannot_fix_say_so() -> None:
     f = with_(
         CLEAR,
         kinds=frozenset({"ecs_service", "lambda"}),
-        ecs_scheduled_read=False,
-        ecs_by_update=False,
+        ecs_scheduled_read=True,
+        ecs_old_arn=1,
         lmi_functions=1,
         lmi_scaling_read=False,
     )
@@ -236,6 +236,27 @@ def test_lmi_limits_not_available_yet_whatever_the_template(current: bool, cover
     assert line.detail.startswith("Not available yet")
     assert line.link is None
     assert "Update" not in line.detail
+
+
+def test_mixed_ecs_application_lists_both_lines() -> None:
+    """Finding 8: a newer service whose reads failed and an old-ARN one without a cluster:
+    both are said, neither hides the other."""
+    f = with_(
+        CLEAR,
+        kinds=frozenset({"ecs_service"}),
+        scaling={"aas_scheduled": "denied"},
+        ecs_scheduled_read=False,
+        ecs_old_arn=2,
+        template_current=True,
+    )
+    ecs = [line for line in deploy_lines(f) if line.key == "ecs_schedules"]
+    assert len(ecs) == 2
+    assert ecs[0].link == "map_role"
+    assert ecs[1].link is None
+    assert ecs[1].detail.startswith("2 ECS services use the older ARN format")
+    only_old = with_(f, scaling={}, ecs_scheduled_read=True, ecs_old_arn=1)
+    [one] = [line for line in deploy_lines(only_old) if line.key == "ecs_schedules"]
+    assert one.detail.startswith("1 ECS service uses the older ARN format")
 
 
 def test_old_arn_service_matched_through_its_cluster_gets_no_recreate_advice() -> None:
@@ -397,7 +418,7 @@ def test_no_banned_words_in_rows() -> None:
     """S45 over every deployment line's wording, and the copy table itself."""
     texts = [t for line in deploy_lines(ALL) for t in (line.item, line.detail)]
     variants = [
-        with_(ALL, ecs_by_update=False),
+        with_(ALL, ecs_old_arn=2),
         with_(CLEAR, over_limit=1),
     ]
     texts += [t for f in variants for line in deploy_lines(f) for t in (line.item, line.detail)]

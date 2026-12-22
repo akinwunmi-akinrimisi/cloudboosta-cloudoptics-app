@@ -1541,7 +1541,9 @@ async def deploy_facts(
             rows = {(r.node_id, r.source): (r.coverage, r.reason) for r in found}
     kinds = frozenset(n.kind for n in nodes)
     asgs = [n.node_id for n in nodes if n.kind == ASG]
-    ecs = [n.node_id for n in nodes if n.kind == ECS]
+    # Old-ARN services without a cluster can't be matched (``ecs_short_arn``): said apart.
+    old_arn = {node for (node, _), (_, reason) in rows.items() if reason == "ecs_short_arn"}
+    ecs = [n.node_id for n in nodes if n.kind == ECS and n.node_id not in old_arn]
     lambdas = [n.node_id for n in nodes if n.kind == LAMBDA]
 
     _, _, asg_worst = _reads(asgs, ASG_SOURCES, rows)
@@ -1549,7 +1551,7 @@ async def deploy_facts(
     scaling: dict[str, ScalingCoverage] = dict(asg_worst)
     for source, coverage in ecs_worst.items():
         scaling[source] = _worst(scaling.get(source), coverage)
-    ecs_read, ecs_by_update, _ = _reads(ecs, ("aas_scheduled", "aas_forecast"), rows)
+    ecs_read, _, _ = _reads(ecs, ("aas_scheduled", "aas_forecast"), rows)
     lmi_read, _, _ = _reads(lambdas, ("lambda_scaling",), rows)
     startup_known, _, _ = _reads(asgs, ("asg_activities",), rows)
 
@@ -1582,7 +1584,7 @@ async def deploy_facts(
         any_replatform_listed=False,  # no report lists options before PR 5 and PR 9
         co_enrolled=await co_enrolled(db, connection_id),
         template_current=template_current,
-        ecs_by_update=ecs_by_update or ecs_read,
+        ecs_old_arn=len(old_arn),
         ecs_on_ec2=ecs_on_ec2,
         memory_checked=memory_checked,
     )
