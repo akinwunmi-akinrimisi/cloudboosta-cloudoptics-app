@@ -410,3 +410,39 @@ def test_large_ceiling_curve_memory_bounded() -> None:
     finally:
         tracemalloc.stop()
     assert peak < 90e6, f"{peak / 1e6:.0f} MB"
+
+
+# --- #173 review I6: the b = 0 branch and a ceiling below the floor ----------------------------
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        asg(),
+        asg(ceiling=1, floor_how=(3,) * 168),
+        asg(ceiling=2, floor_how=WEEK_FLOORS, min_units=1),
+        asg(
+            option_id="ecs_ec2",
+            unit=UnitSize(0.5, 1.0, "task"),
+            host=UnitSize(2.0, 8.0, "t3.large"),
+            ceiling=2,
+            floor_how=(5,) * 168,
+        ),
+    ],
+)
+@pytest.mark.parametrize("a", [360.0, 7200.0])
+def test_curve_matches_simulate_vec_flat_slope_and_low_ceiling(
+    config: OptionConfig, a: float
+) -> None:
+    """b = 0 (every draw): the need is ``a`` whatever the demand; the ceiling may sit below the
+    floor (the floor wins, as in simulate_vec)."""
+    c = replace(calib(b=0.0, se_hac=0.0), a=a)
+    shared = shared_draws(WL, diurnal(), calendar(), c, 0.0, n=100)
+    assert np.all(shared.b == 0.0)
+    od = option_draws(WL, "ec2_on_demand", (2.0, 4.0, 8.0), (1.0, 3.0), n=100)
+    curve = simulate_curve(config, shared.months, c, shared.b, od, start_how=3)
+    for k in (0.05, 1.0, 20.0):
+        want = simulate_vec(config, shared.months, c, shared.b, k, od, start_how=3)
+        got = curve(k)
+        for key in want:
+            assert np.array_equal(got[key], want[key]), (k, key)
