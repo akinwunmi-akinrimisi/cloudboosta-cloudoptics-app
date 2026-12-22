@@ -42,6 +42,7 @@ from cloudoptics.costmap.deploy.simulate import (
     simulate_vec,
 )
 from cloudoptics.costmap.options.rates import CouldntPrice
+from cloudoptics.costmap.profile.calibrate import Calibration
 
 N = 101
 ONES = np.ones(N)
@@ -363,3 +364,49 @@ def test_deterministic_curve() -> None:
     b = break_even(flat(lambda k: k * k + 2), flat(lambda k: 4.5 * k), no_veto)
     assert a == b
     assert ONES.shape == (N,)
+
+
+# --- #173 review B1: memory bounded by hours, not by units ------------------------------------
+
+BIG_FARGATE = asg(
+    option_id="ecs_fargate",
+    unit=UnitSize(0.25, 0.5, "0.25vCPU-0.5GB"),
+    ceiling=10_000,
+    floor_how=(1,) * 168,
+)
+
+
+def big_draws(n: int = 2000) -> tuple[SharedDraws, OptionDraws, Calibration]:
+    c = calib(b=50.0, se_hac=1.0)  # thousands of tasks at k = 20
+    shared = shared_draws(WL, diurnal(), calendar(), c, 0.03, n=n)
+    return shared, option_draws(WL, "ecs_fargate", (2.0, 4.0, 8.0), (1.0, 3.0), n=n), c
+
+
+def test_large_ceiling_curve_matches_simulate_vec() -> None:
+    shared, od, c = big_draws(n=200)
+    assert float(shared.b.min()) > 40
+    curve = simulate_curve(BIG_FARGATE, shared.months, c, shared.b, od)
+    for k in (1.0, 6.2, 20.0):
+        want = simulate_vec(BIG_FARGATE, shared.months, c, shared.b, k, od)
+        got = curve(k)
+        for key in want:
+            assert np.allclose(got[key], want[key], rtol=1e-12, atol=0), (k, key)
+
+
+def test_large_ceiling_curve_memory_bounded() -> None:
+    """#173 review B1: a 0.25 vCPU Fargate service with MaxCapacity 10,000 runs about 4,000 tasks
+    at k = 20. One curve point must stay within O(N x 720) memory (the reference simulate_vec
+    peaks near 60 MB here), never O(N x units)."""
+    import tracemalloc
+
+    shared, od, c = big_draws()
+    curve = simulate_curve(
+        BIG_FARGATE, shared.months, c, shared.b, od, levels=shared.levels, codes=shared.codes
+    )
+    tracemalloc.start()
+    try:
+        curve(20.0)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 90e6, f"{peak / 1e6:.0f} MB"

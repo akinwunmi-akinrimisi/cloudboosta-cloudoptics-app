@@ -550,7 +550,9 @@ def simulate_curve(
       months hold at most 56 x 24 distinct demand values (``levels``; Task 16's bootstrap), so the
       hours of each draw are counted once by level (per hour-of-week floor), and at each k the
       sum is ``Σ_g (n_g x floor_g + Σ_{u > floor_g} #{hours of g with demand above t_u / k})``,
-      a search of the thresholds in ``levels`` instead of 1.44M hour evaluations.
+      a search of the thresholds in ``levels`` instead of 1.44M hour evaluations. A point that
+      would need more unit levels than hours (thousands of small tasks) is simulated directly,
+      so memory stays O(N x hours) (#173 review B1).
     - Options linear in demand (``LINEAR_IN_K``; Lambda without provisioned concurrency):
       ``q(0) + k x (q(1) - q(0))``.
     - Anything else (DynamoDB provisioned, Lambda with provisioned concurrency, a negative
@@ -666,6 +668,11 @@ def _instance_curve(
             return simulate_vec(cfg, m, calib, b, k, od, start_how=start_how)
         top = float(np.max(raw_at(np.full((n, 1), levels[-1] * k))))
         u_top = int(min(ceiling, top))
+        if u_top > hours:
+            # More unit levels than hours: the threshold arrays (N x u_top) would outgrow the
+            # month itself (#173 review B1), so this point is simulated directly, in
+            # O(N x hours) memory like every other.
+            return simulate_vec(cfg, m, calib, b, k, od, start_how=start_how)
         us = np.arange(1, u_top + 1, dtype=np.float64)
         pos = (
             np.searchsorted(levels, thresholds(us, k).ravel(), side="right").reshape(n, u_top)
