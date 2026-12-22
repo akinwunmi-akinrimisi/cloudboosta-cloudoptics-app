@@ -18,6 +18,19 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from httpx import ASGITransport, AsyncClient
+from hypothesis import HealthCheck, settings
+
+# Judge (d) (plan Task 24): 10,000 derandomised examples, no deadline. CI runs test_judge_d.py
+# with HYPOTHESIS_PROFILE=judge_d; locally the test module asks for 500.
+settings.register_profile(
+    "judge_d",
+    max_examples=10_000,
+    derandomize=True,
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
+)
+if os.environ.get("HYPOTHESIS_PROFILE"):
+    settings.load_profile(os.environ["HYPOTHESIS_PROFILE"])
 
 ADMIN_URL = os.environ.get(
     "CLOUDOPTICS_TEST_ADMIN_URL", "postgresql://postgres:postgres@localhost:5432/postgres"

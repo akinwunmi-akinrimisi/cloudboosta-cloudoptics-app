@@ -17,7 +17,8 @@ jobs:
   backend:
     name: Backend (lint, types, tests)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # Judge (d)'s 10,000 examples take about half an hour on their own (plan Task 24).
+    timeout-minutes: 60
     services:
       postgres:
         image: postgres:16
@@ -41,7 +42,14 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy
       - run: uv run cfn-lint infra/cloudformation/*.yaml infra/cloudformation/scheduler/*.yaml infra/roundtrip/*.yaml infra/roundtrip/loadgen/*.yaml
-      - run: uv run pytest --cov=cloudoptics --cov=cur_fixture --cov-report=term --cov-fail-under=80
+      # test_judge_d.py runs on its own below, with all its examples.
+      - run: uv run pytest --cov=cloudoptics --cov=cur_fixture --cov-report=term --cov-fail-under=80 --ignore=apps/api/tests/test_judge_d.py
+      # Judge (d) (cost map S5b plan Task 24): no recommendation breaks a veto, 10,000
+      # derandomised examples per property (profile judge_d in apps/api/tests/conftest.py);
+      # the determinism check re-plans each case, so it runs the first 1,000.
+      - run: uv run pytest apps/api/tests/test_judge_d.py -p no:cacheprovider -o faulthandler_timeout=0
+        env:
+          HYPOTHESIS_PROFILE: judge_d
       - run: uv run pip-audit --skip-editable --progress-spinner off
 
   frontend:
