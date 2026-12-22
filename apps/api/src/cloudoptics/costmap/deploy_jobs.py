@@ -1072,8 +1072,8 @@ def gate_json(got: Assembled) -> dict[str, Any]:
                 "status": w.status,
                 "reason_key": w.reason_key,
                 "detail": w.detail,
-                "simulated_list_usd": _text(w.simulated_list_usd),
-                "billed_list_usd": _text(w.billed_list_usd),
+                "simulated_list_usd": _text(_money(w.simulated_list_usd)),
+                "billed_list_usd": _text(_money(w.billed_list_usd)),
             }
             for w in got.workload_gates
         ],

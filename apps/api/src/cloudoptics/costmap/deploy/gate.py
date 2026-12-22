@@ -137,6 +137,8 @@ class PriceCheck:
 
 @dataclass(frozen=True)
 class WorkloadGate:
+    """One workload's part of the gate. Money is unrounded (ε rounds once, #172 review M2)."""
+
     workload_id: str
     simulated_list_usd: Decimal | None
     billed_list_usd: Decimal | None
@@ -351,13 +353,9 @@ def judge_workload(
     )
     if isinstance(simulated, CouldntPrice):
         return out("couldnt_check", "couldnt_price", simulated.detail)
-    return WorkloadGate(
-        workload_id,
-        quantise(simulated),
-        quantise(billed),
-        "modeled",
-        None,
-    )
+    # Unrounded (#172 review M2, S44): ε sums these and rounds once; the report rounds each
+    # stored amount once when it writes the gate.
+    return WorkloadGate(workload_id, simulated, billed, "modeled", None)
 
 
 def gate(app_billed_list_usd: Decimal | None, workloads: Sequence[WorkloadGate]) -> GateResult:

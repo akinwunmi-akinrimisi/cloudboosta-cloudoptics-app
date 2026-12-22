@@ -280,3 +280,28 @@ def test_coverage_over_one_is_inconsistent_not_capped() -> None:
     sides were read differently; that is not judged, never capped to 100%."""
     over = gate(D(100), [WorkloadGate("a", D(120), D(120), "modeled", None)])
     assert over == GateResult("not_judged", None, D("1.200000"), "coverage_inconsistent")
+
+
+def test_eps_sums_unrounded_money_then_rounds_once() -> None:
+    """#172 review M2 (S44): each workload's money stays unrounded until ε, which is rounded
+    once. Rounded first, two workloads of $0.0000006 simulated against $0.000001 billed would
+    each read $0.000001 and give ε = 0; the true ε is -40%."""
+    rates = card(*lambda_rows())
+    fn = workload("lambda_fn", "aws:111122223333:us-east-1:lambda:fn")
+    present = present_config(
+        fn,
+        [],
+        "not_called",
+        static(),
+        Features(latency_avg_s=0.1),
+        Answers(),
+        CAT,
+        lambda_mem_gb=0.5,
+    )
+    assert isinstance(present, OptionConfig)
+    lines = [line("USE1-Request", "3", "0.0000006")]
+    wg = judge_workload("w-fn", present, lines, LAMBDA, None, [3.0], "us-east-1", rates)
+    assert wg.status == "modeled" and wg.simulated_list_usd == D("0.0000006")
+    two = [replace(wg, workload_id=w, billed_list_usd=D("0.000001")) for w in ("a", "b")]
+    got = gate(D("0.000002"), two)
+    assert (got.status, got.eps) == ("fail", D("-0.400000"))
