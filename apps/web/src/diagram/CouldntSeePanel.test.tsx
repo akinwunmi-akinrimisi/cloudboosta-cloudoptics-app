@@ -71,7 +71,7 @@ describe('CouldntSeePanel', () => {
     const co = linkOf('A second opinion')
     expect(co.getAttribute('href')).toBe('https://docs.aws.amazon.com/compute-optimizer/latest/ug/getting-started.html')
     expect(co.getAttribute('target')).toBe('_blank')
-    expect(co.getAttribute('rel')).toContain('noreferrer')
+    expect(co.getAttribute('rel')).toBe('noopener noreferrer')
     expect(co.textContent).toBe('How to turn on Compute Optimizer (opens in a new tab)')
   })
 

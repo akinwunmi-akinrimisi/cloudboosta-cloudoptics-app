@@ -26,7 +26,7 @@ function LineLink({ line }: { line: CouldntSee }) {
     return (
       <>
         {' '}
-        <a href={COMPUTE_OPTIMIZER_URL} target="_blank" rel="noreferrer" className="text-link underline">
+        <a href={COMPUTE_OPTIMIZER_URL} target="_blank" rel="noopener noreferrer" className="text-link underline">
           {COULDNT_SEE_LINK.computeOptimizer} <span className="sr-only">{COULDNT_SEE_LINK.newTab}</span>
         </a>
       </>
