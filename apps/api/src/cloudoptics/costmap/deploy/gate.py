@@ -1,0 +1,341 @@
+"""The price check and the ±5% price-the-present gate (ADR-024 §4.3; plan Task 14; S43, S49).
+
+**List cost against list cost (A1).** Both checks compare on the list basis: the bill's
+``list_cost_usd`` (CUR 2.0 ``pricing_public_on_demand_cost``) against Price List rates, so
+discounts, credits and commitments never enter either side.
+
+1. **Price check** (``price_check``): tests our Price List mapping. For each bill line of the
+   workload's nodes (``deploy_jobs.PRICE_CHECK_SQL``, the last 30 complete days), the SKU is the
+   one whose ``usagetype`` is the line's usage type (a Region prefix such as ``USE1-`` aside) and
+   that matches one of the present option's cost terms; Σ ``usage_quantity`` x rate must be within
+   1% of Σ ``list_cost_usd``. A failure is a mapping bug: the workload stops ("couldn't check: our
+   price mapping didn't match your bill"). Lines the option has no term for (data transfer,
+   CloudWatch on an instance) are not the option's and are left out.
+
+   - **Tiered SKUs** (PR 2 review I1). ``pricing_public_on_demand_cost`` is "the equivalent cost
+     for the highest tier" ("If you have SKUs with multiple On-Demand public costs, the equivalent
+     cost for the highest tier is displayed.",
+     https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-cur2-pricing.html, read
+     22 Dec 2026), so a tiered line is priced at the highest tier, never a free tier. Whether
+     "highest" means the highest price or the last ``beginRange`` is settled by owner action O5;
+     until then a line whose two readings differ by more than 1% is not judged, never a mismatch.
+   - **Missing list cost** (review I3). List cost is forward-only (A1b): a line with
+     ``list_complete = False`` makes the check ``ok = None``, reason ``list_cost_missing``, and the
+     workload ``not_judged`` ("your older bills don't include list prices yet"), never
+     ``price_mismatch``.
+
+2. **Simulator check** (``judge_workload``, ``gate``): the present simulated from its configured
+   settings (``simulate.present_config``; never observed capacity, S43) and priced on the drivers
+   the simulator models from demand, against the billed list cost of the same drivers' lines.
+   ε = (simulated - billed) ÷ billed over the application's modeled workloads; judged only when the
+   modeled workloads cover at least 80% of the application's billed list cost (their whole
+   ``month_list_usd``); pass when |ε| ≤ 5%.
+
+   - Quantities the simulator does not model from demand (EBS, storage: ``fixed_monthly``) are
+     not gated: they would only copy the bill.
+   - **Lambda presents** are gated on requests and provisioned concurrency only (§4.2): their
+     GB-seconds come from memory derived from the billed GB-seconds, so comparing them with the
+     bill is circular. The present front door (an ALB's consumed LCUs) is not simulated yet, so it
+     is not gated either.
+
+Pure (S40).
+"""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import TYPE_CHECKING, Literal
+
+from cloudoptics.costmap.deploy.simulate import (
+    Sample,
+    list_rate,
+    needs_calibration,
+    price,
+    quantise,
+    simulate,
+)
+from cloudoptics.costmap.deploy.types import CouldntCheck, OptionConfig
+from cloudoptics.costmap.options.rates import (
+    SPOT_SERVICE,
+    CouldntPrice,
+    RateCard,
+    RateRow,
+    matches,
+)
+from cloudoptics.costmap.options.schema import PLACEHOLDERS
+
+if TYPE_CHECKING:
+    from cloudoptics.costmap.options.schema import Option
+    from cloudoptics.costmap.profile.calibrate import Calibration
+
+PRICE_CHECK_TOLERANCE = Decimal("0.01")
+EPS_MAX = Decimal("0.05")
+COVERAGE_MIN = Decimal("0.80")
+
+#: Drivers a present is gated on, where not every simulated driver is (§4.2).
+GATED_DRIVERS: Mapping[str, frozenset[str]] = {
+    "lambda_event": frozenset(
+        {"requests", "provisioned_gb_seconds", "provisioned_duration_gb_seconds"}
+    ),
+}
+#: A CUR usage type's Region prefix ("USE1-", "EUW2-", "APS3-"); the Price List's ``usagetype``
+#: for us-east-1 has none.
+_REGION_PREFIX = re.compile(r"^[A-Z]{2,4}[0-9]{1,2}-")
+
+GateStatus = Literal["pass", "fail", "not_judged"]
+WorkloadStatus = Literal["modeled", "couldnt_check", "price_mismatch", "not_judged"]
+
+
+@dataclass(frozen=True)
+class PricedLine:
+    """One workload node's bill line over the window (``PRICE_CHECK_SQL``)."""
+
+    node_id: str
+    usage_type: str
+    usage_quantity: Decimal
+    list_cost_usd: Decimal | None
+    #: Every summed row had a list cost (else ``list_cost_usd`` is not a whole sum).
+    list_complete: bool
+
+
+@dataclass(frozen=True)
+class PriceCheck:
+    """``ok``: within 1%; ``None``: not judged (``reason`` says why)."""
+
+    ok: bool | None
+    diff_share: Decimal | None
+    lines: int
+    reason: str | None
+    #: Billed list cost of the checked lines, by the option's driver (the simulator check reads it).
+    billed_by_driver: Mapping[str, Decimal] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class WorkloadGate:
+    workload_id: str
+    simulated_list_usd: Decimal | None
+    billed_list_usd: Decimal | None
+    status: WorkloadStatus
+    reason_key: str | None
+    #: The workload's whole billed list cost (its ``month_list_usd``), for coverage; the gated
+    #: drivers' cost (``billed_list_usd``) when not given.
+    covered_list_usd: Decimal | None = None
+    detail: str | None = None
+
+
+@dataclass(frozen=True)
+class GateResult:
+    status: GateStatus
+    eps: Decimal | None
+    coverage: Decimal
+    reason_key: str | None
+
+
+def bare_usage_type(usage_type: str) -> str:
+    """The usage type without its Region prefix, lower case."""
+    return _REGION_PREFIX.sub("", usage_type.strip()).lower()
+
+
+def _term_filters(
+    filters: Mapping[str, str], variant: str | None, context: Mapping[str, str]
+) -> dict[str, str]:
+    """A term's filters for one bill line: placeholders filled where known, left out where not
+    (the line's own usage type names what they would pin, such as the instance type)."""
+    values = dict(context)
+    if variant:
+        values["$variant"] = variant
+    out: dict[str, str] = {}
+    for key, value in filters.items():
+        if value in PLACEHOLDERS:
+            if values.get(value):
+                out[key] = values[value]
+        else:
+            out[key] = value
+    return out
+
+
+def _line_rate(
+    line: PricedLine,
+    option: Option,
+    region: str,
+    rates: RateCard,
+    variant: str | None,
+    context: Mapping[str, str],
+) -> tuple[str, Decimal] | CouldntPrice | None:
+    """(driver, list rate) of the one SKU the line is billed under, ``None`` when no term of the
+    option names the line, or why it couldn't be priced."""
+    wanted = bare_usage_type(line.usage_type)
+    found: dict[str, tuple[str, list[RateRow]]] = {}
+    for term in option.cost:
+        ref = term.price_ref
+        if ref is None or ref.service == SPOT_SERVICE:
+            continue
+        rows = rates.service_rows(ref.service, region)
+        if isinstance(rows, CouldntPrice):
+            if rows.reason in ("region_missing", "refresh_failed"):
+                continue  # this term's service has no rows to hold the line
+            return rows
+        filters = _term_filters(ref.filters, variant, context)
+        for row in rows:
+            if bare_usage_type(row.attrs.get("usagetype", "")) != wanted:
+                continue
+            if matches(row.attrs, filters):
+                hit = found.setdefault(row.sku, (term.driver, []))
+                if row not in hit[1]:
+                    hit[1].append(row)
+    if not found:
+        return None
+    if len(found) > 1:
+        return CouldntPrice("many_skus", f"{len(found)} SKUs match {line.usage_type}")
+    driver, rows = next(iter(found.values()))
+    rate = list_rate(rows, strict=True)
+    if isinstance(rate, CouldntPrice):
+        return rate
+    return driver, rate
+
+
+def price_check(
+    lines: Sequence[PricedLine],
+    option: Option,
+    region: str,
+    rates: RateCard,
+    *,
+    variant: str | None = None,
+    context: Mapping[str, str] | None = None,
+) -> PriceCheck:
+    """Σ quantity x Price List rate against Σ list cost of the same lines, within 1%."""
+    if any(not line.list_complete or line.list_cost_usd is None for line in lines):
+        return PriceCheck(None, None, len(lines), "list_cost_missing")
+    expected = Decimal(0)
+    billed = Decimal(0)
+    by_driver: dict[str, Decimal] = defaultdict(Decimal)
+    checked = 0
+    for line in sorted(lines, key=lambda x: (x.node_id, x.usage_type)):
+        got = _line_rate(line, option, region, rates, variant, context or {})
+        if got is None:
+            continue
+        if isinstance(got, CouldntPrice):
+            return PriceCheck(None, None, len(lines), got.reason)
+        driver, rate = got
+        assert line.list_cost_usd is not None  # checked above
+        expected += line.usage_quantity * rate
+        billed += line.list_cost_usd
+        by_driver[driver] += line.list_cost_usd
+        checked += 1
+    if not checked:
+        return PriceCheck(None, None, 0, "no_priced_lines")
+    if billed == 0:
+        ok = expected == 0
+        return PriceCheck(
+            ok,
+            None if ok else Decimal(1),
+            checked,
+            None if ok else "price_mapping",
+            dict(by_driver),
+        )
+    diff = (expected - billed) / billed
+    ok = abs(diff) <= PRICE_CHECK_TOLERANCE
+    return PriceCheck(ok, quantise(diff), checked, None if ok else "price_mapping", dict(by_driver))
+
+
+def gated_drivers(cfg: OptionConfig, q: Mapping[str, float]) -> list[str]:
+    """The simulated drivers the gate compares: those that follow demand (not ``fixed_monthly``),
+    and for a Lambda present only requests and provisioned concurrency."""
+    fixed = {driver for driver, _ in cfg.fixed_monthly}
+    names = [d for d in sorted(q) if d not in fixed]
+    allowed = GATED_DRIVERS.get(cfg.option_id)
+    return [d for d in names if allowed is None or d in allowed]
+
+
+def judge_workload(
+    workload_id: str,
+    present: OptionConfig | CouldntCheck,
+    lines: Sequence[PricedLine],
+    option: Option | None,
+    calib: Calibration | None,
+    demand_h: Sequence[float | None],
+    region: str,
+    rates: RateCard,
+    *,
+    start_how: int = 0,
+    covered_list_usd: Decimal | None = None,
+) -> WorkloadGate:
+    """One workload's part of the gate: its price check, then its simulated present against the
+    bill. Nothing here raises for a workload we can't model: it is listed with its reason."""
+
+    def out(status: WorkloadStatus, reason: str | None, detail: str | None = None) -> WorkloadGate:
+        return WorkloadGate(workload_id, None, None, status, reason, covered_list_usd, detail)
+
+    if isinstance(present, CouldntCheck):
+        return out("couldnt_check", present.reason_key, present.detail)
+    if option is None:
+        return out("couldnt_check", "not_modelled", "this kind of workload isn't modelled yet")
+    check = price_check(
+        lines, option, region, rates, variant=present.variant, context=present.context
+    )
+    if check.ok is None:
+        return out("not_judged", check.reason)
+    if not check.ok:
+        return out("price_mismatch", "price_mapping", "our price mapping didn't match your bill")
+    if needs_calibration(present) and calib is None:
+        return out("couldnt_check", "calibration", "not enough history to fit CPU per request")
+    sample = Sample(
+        b=calib.b if calib is not None else 0.0,
+        mem_gb=present.mem_gb if present.mem_gb is not None else 1.0,
+        cache_hit=0.0,
+        lmi_conc_per_vcpu=1.0,
+        eps=0.0,
+        k=1.0,
+    )
+    try:
+        q = simulate(present, demand_h, calib, sample, start_how=start_how)
+    except ValueError as exc:
+        return out("couldnt_check", "not_modelled", str(exc))
+    gated = gated_drivers(present, q)
+    billed = sum((check.billed_by_driver.get(d, Decimal(0)) for d in gated), Decimal(0))
+    if not any(d in check.billed_by_driver for d in gated):
+        return out("not_judged", "no_bill_lines")
+    simulated = price(
+        {d: q[d] for d in gated}, option, present.variant, region, rates, context=present.context
+    )
+    if isinstance(simulated, CouldntPrice):
+        return out("couldnt_check", "couldnt_price", simulated.detail)
+    return WorkloadGate(
+        workload_id,
+        quantise(simulated),
+        quantise(billed),
+        "modeled",
+        None,
+        covered_list_usd,
+    )
+
+
+def gate(app_billed_list_usd: Decimal | None, workloads: Sequence[WorkloadGate]) -> GateResult:
+    """The application's gate: ε over the modeled workloads, judged at ≥ 80% coverage, passed at
+    |ε| ≤ 5%. Every failure to judge is ``not_judged`` with a reason, never a pass."""
+    modeled = [w for w in workloads if w.status == "modeled"]
+    if app_billed_list_usd is None:
+        return GateResult("not_judged", None, Decimal(0), "list_cost_missing")
+    covered = sum(
+        (
+            w.covered_list_usd if w.covered_list_usd is not None else (w.billed_list_usd or 0)
+            for w in modeled
+        ),
+        Decimal(0),
+    )
+    coverage = quantise(covered / app_billed_list_usd) if app_billed_list_usd > 0 else Decimal(0)
+    if not modeled:
+        return GateResult("not_judged", None, coverage, "nothing_modelled")
+    if coverage < COVERAGE_MIN:
+        return GateResult("not_judged", None, coverage, "coverage")
+    simulated = sum((w.simulated_list_usd or Decimal(0) for w in modeled), Decimal(0))
+    billed = sum((w.billed_list_usd or Decimal(0) for w in modeled), Decimal(0))
+    if billed <= 0:
+        return GateResult("not_judged", None, coverage, "no_bill_lines")
+    eps = (simulated - billed) / billed
+    status: GateStatus = "pass" if abs(eps) <= EPS_MAX else "fail"
+    return GateResult(status, quantise(eps), coverage, None if status == "pass" else "eps")

@@ -1,5 +1,6 @@
-"""Cost map S5b global jobs: price refresh, the weekly catalogue price check and the daily source
-freshness check (ADR-024 §3.2, §3.6; plan Task 11, X7).
+"""Cost map S5b jobs: price refresh, the weekly catalogue price check and the daily source
+freshness check (ADR-024 §3.2, §3.6; plan Task 11, X7); the bill lines of the price check (plan
+Task 14).
 
 All three read public AWS data from **our** account (``price_source``) and touch no workspace
 data. While S5b is off (``costmap_deploy``) every job returns at once and calls nothing.
@@ -17,7 +18,9 @@ data. While S5b is off (``costmap_deploy``) every job returns at once and calls 
 
 from __future__ import annotations
 
+import uuid
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
@@ -25,8 +28,10 @@ from typing import Any
 import procrastinate
 import structlog
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.costmap import price_source
+from cloudoptics.costmap.deploy.gate import PricedLine
 from cloudoptics.costmap.options.catalogue import load_catalogue, stale_entries
 from cloudoptics.costmap.options.rates import SPOT_SERVICE, CouldntPrice, Rate, RateCard
 from cloudoptics.costmap.options.schema import PLACEHOLDERS, Option, PriceRef
@@ -49,6 +54,61 @@ SPOT_TYPES = text(
     "SELECT DISTINCT instance_type FROM aws_spot_price WHERE region = :region ORDER BY 1"
 )
 SPOT_REGIONS = text("SELECT DISTINCT region FROM aws_spot_price ORDER BY region")
+# The price check's bill lines (plan Task 14, review I1): a workload's nodes' resource-day rows
+# over the cost period, summed per node and usage type. ``map_cost`` keeps one row per usage
+# group of a resource, so the node join goes through its distinct (node, resource, account)
+# triples: joined directly, a resource with two usage groups would count every line twice.
+# Container and networking splits (``source = 'aws_split'``) are not resource-day lines.
+# A list cost is a whole sum only when every summed row had one (``listed = n``, X9).
+PRICE_CHECK_SQL = text(
+    "SELECT c.node_id, d.usage_type, sum(d.usage_quantity) AS quantity, "
+    "sum(d.list_cost_usd) AS list, count(d.list_cost_usd) AS listed, count(*) AS n "
+    "FROM cost_resource_daily d "
+    "JOIN (SELECT DISTINCT node_id, resource_id, account_id FROM map_cost "
+    "WHERE snapshot_id = :snapshot AND bucket = 'node' AND source = 'bill' "
+    "AND resource_id IS NOT NULL AND node_id = ANY(:nodes)) c "
+    "ON c.resource_id = d.resource_id AND c.account_id = d.provider_account_id "
+    "WHERE d.tenant_id = :tenant AND d.connection_id = :connection "
+    "AND d.usage_date BETWEEN :start AND :through "
+    "GROUP BY c.node_id, d.usage_type ORDER BY c.node_id, d.usage_type"
+)
+
+
+async def priced_lines(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    connection_id: uuid.UUID,
+    snapshot_id: uuid.UUID,
+    nodes: Sequence[str],
+    start: date,
+    through: date,
+) -> list[PricedLine]:
+    """The bill lines of ``nodes`` over ``start``..``through`` (inclusive), in the caller's
+    tenant-scoped transaction."""
+    if not nodes:
+        return []
+    result = await db.execute(
+        PRICE_CHECK_SQL,
+        {
+            "snapshot": snapshot_id,
+            "nodes": sorted(set(nodes)),
+            "tenant": tenant_id,
+            "connection": connection_id,
+            "start": start,
+            "through": through,
+        },
+    )
+    return [
+        PricedLine(
+            node_id=r.node_id,
+            usage_type=r.usage_type,
+            usage_quantity=Decimal(str(r.quantity)),
+            list_cost_usd=None if r.listed != r.n else Decimal(str(r.list)),
+            list_complete=r.listed == r.n,
+        )
+        for r in result
+    ]
 
 
 def _deploy_on() -> bool:

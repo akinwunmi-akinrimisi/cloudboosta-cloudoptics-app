@@ -1,0 +1,205 @@
+"""The price check and the ±5% gate (plan Task 14, ADR-024 §4.3; S43, S49). List cost against
+list cost (A1). Rates are fake Price List rows (``deploy_helpers``)."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from decimal import Decimal
+
+from deploy_helpers import EC2_T3_LARGE, card, ec2_rows, lambda_rows, row, static, workload
+from test_deploy_simulate import CALIB, asg_present
+
+from cloudoptics.costmap.deploy.gate import (
+    COVERAGE_MIN,
+    EPS_MAX,
+    PRICE_CHECK_TOLERANCE,
+    GateResult,
+    PricedLine,
+    WorkloadGate,
+    bare_usage_type,
+    gate,
+    judge_workload,
+    price_check,
+)
+from cloudoptics.costmap.deploy.simulate import OptionConfig, ScalingRule, present_config
+from cloudoptics.costmap.deploy.types import Answers, CouldntCheck
+from cloudoptics.costmap.model import ScalingRow
+from cloudoptics.costmap.options.catalogue import load_catalogue
+from cloudoptics.costmap.profile.features import Features
+
+CAT = load_catalogue()
+EC2 = CAT.options["ec2_on_demand"]
+LAMBDA = CAT.options["lambda_event"]
+CTX = {"$instance_type": "t3.large", "$operating_system": "Linux"}
+D = Decimal
+
+
+def line(usage: str, qty: str, listed: str | None, node: str = "n1") -> PricedLine:
+    return PricedLine(
+        node, usage, D(qty), None if listed is None else D(listed), listed is not None
+    )
+
+
+def test_constants() -> None:
+    assert (D("0.01"), D("0.05"), D("0.80")) == (PRICE_CHECK_TOLERANCE, EPS_MAX, COVERAGE_MIN)
+    assert bare_usage_type("USE1-BoxUsage:t3.large") == "boxusage:t3.large"
+    assert bare_usage_type("EUW2-EBS:VolumeUsage.gp3") == "ebs:volumeusage.gp3"
+    assert bare_usage_type("DataTransfer-Regional-Bytes") == "datatransfer-regional-bytes"
+    assert bare_usage_type("CW:GMD-Metrics") == "cw:gmd-metrics"
+
+
+def test_price_check_within_one_percent() -> None:
+    rates = card(*ec2_rows())
+    lines = [
+        line("USE1-BoxUsage:t3.large", "720", "59.904"),  # 720 x 0.0832
+        line("USE1-EBS:VolumeUsage.gp3", "40", "3.2"),  # 40 x 0.08
+        line("USE1-DataTransfer-Regional-Bytes", "10", "0.1"),  # no EC2 term: not the option's
+    ]
+    got = price_check(lines, EC2, "us-east-1", rates, variant="on_demand", context=CTX)
+    assert got.ok is True and got.diff_share == D(0) and got.lines == 2
+    assert got.billed_by_driver == {"instance_hours": D("59.904"), "ebs_gb_months": D("3.2")}
+    # 0.9% off still passes.
+    near = [line("BoxUsage:t3.large", "720", "60.44")]
+    assert price_check(near, EC2, "us-east-1", rates, variant="on_demand", context=CTX).ok
+
+
+def test_price_check_mismatch_stops_workload() -> None:
+    rates = card(*ec2_rows())
+    lines = [line("USE1-BoxUsage:t3.large", "720", "70")]
+    got = price_check(lines, EC2, "us-east-1", rates, variant="on_demand", context=CTX)
+    assert got.ok is False and got.reason == "price_mapping"
+    present, demand = asg_present()
+    wg = judge_workload("w-1", present, lines, EC2, CALIB, demand, "us-east-1", rates)
+    assert wg.status == "price_mismatch" and wg.simulated_list_usd is None
+    assert wg.detail == "our price mapping didn't match your bill"
+
+
+def test_missing_list_cost_is_not_judged_not_mismatch() -> None:
+    rates = card(*ec2_rows())
+    # December rows loaded before PR 2: no list cost on some of the summed rows.
+    lines = [
+        line("USE1-BoxUsage:t3.large", "720", "59.904"),
+        PricedLine("n1", "USE1-EBS:VolumeUsage.gp3", D(40), None, False),
+    ]
+    got = price_check(lines, EC2, "us-east-1", rates, variant="on_demand", context=CTX)
+    assert (got.ok, got.reason) == (None, "list_cost_missing")
+    present, demand = asg_present()
+    wg = judge_workload("w-1", present, lines, EC2, CALIB, demand, "us-east-1", rates)
+    assert (wg.status, wg.reason_key) == ("not_judged", "list_cost_missing")
+    assert gate(None, [wg]) == GateResult("not_judged", None, D(0), "list_cost_missing")
+
+
+def test_price_check_tiered_sku_uses_highest_tier_rate() -> None:
+    free_then_paid = {"group": "AWS-Lambda-Requests", "usagetype": "Request"}
+    rates = card(
+        row("AWSLambda", "SKU-REQ", "0", free_then_paid, unit="Requests", end="1000000"),
+        row("AWSLambda", "SKU-REQ", "0.0000002", free_then_paid, unit="Requests", begin="1000000"),
+    )
+    lines = [line("USE1-Request", "5000000", "1.0")]  # list: 5M x the paid (highest) tier
+    got = price_check(lines, LAMBDA, "us-east-1", rates, variant="x86_64")
+    assert got.ok is True  # never the free tier (that would read 0 against 1.0)
+    # Tiers whose highest price and last tier differ: not judged until O5, never a mismatch.
+    rates2 = card(*lambda_rows(tiered=True))
+    gbs = [line("Lambda-GB-Second", "1000", "0.0166667")]
+    got2 = price_check(gbs, LAMBDA, "us-east-1", rates2, variant="x86_64")
+    assert (got2.ok, got2.reason) == (None, "tiered")
+
+
+def test_gate_pass_and_fail_at_five_percent() -> None:
+    def wg(sim: str) -> WorkloadGate:
+        return WorkloadGate("w", D(sim), D(100), "modeled", None, D(100))
+
+    passed = gate(D(100), [wg("104.99")])
+    assert passed == GateResult("pass", D("0.049900"), D("1.000000"), None)
+    assert gate(D(100), [wg("95.01")]).status == "pass"
+    failed = gate(D(100), [wg("105.01")])
+    assert (failed.status, failed.eps, failed.reason_key) == ("fail", D("0.050100"), "eps")
+    assert gate(D(100), [wg("94.99")]).status == "fail"
+
+
+def test_gate_not_judged_below_coverage() -> None:
+    modeled = WorkloadGate("a", D(100), D(100), "modeled", None, D(79))
+    other = WorkloadGate("b", None, None, "couldnt_check", "not_modelled", D(21))
+    got = gate(D(100), [modeled, other])
+    assert got == GateResult("not_judged", None, D("0.790000"), "coverage")
+    assert gate(D(100), [replace(modeled, covered_list_usd=D(80)), other]).status == "pass"
+    assert gate(D(100), []).reason_key == "nothing_modelled"
+
+
+def test_gate_couldnt_check_without_scaling_settings() -> None:
+    rows = [ScalingRow("aws:111122223333:us-east-1:asg:web", "asg", {}, "template_too_old")]
+    present = present_config(
+        workload(), rows, "template_too_old", static(), Features(), Answers(), CAT
+    )
+    assert present == CouldntCheck("scaling_settings", "update Cloudoptics access to 2.3.0")
+    lines = [line("USE1-BoxUsage:t3.large", "720", "59.904")]
+    wg = judge_workload("w-1", present, lines, EC2, CALIB, [0.0] * 24, "us-east-1", card())
+    assert (wg.status, wg.reason_key) == ("couldnt_check", "scaling_settings")
+    assert wg.detail == "update Cloudoptics access to 2.3.0"
+    result = gate(D(100), [replace(wg, covered_list_usd=D(100))])
+    assert result == GateResult("not_judged", None, D(0), "nothing_modelled")
+
+
+def test_lambda_present_gate_excludes_gb_seconds() -> None:
+    rates = card(*lambda_rows())
+    fn = workload("lambda_fn", "aws:111122223333:us-east-1:lambda:fn")
+    present = present_config(
+        fn,
+        [],
+        "not_called",
+        static(),
+        Features(latency_avg_s=0.1),
+        Answers(),
+        CAT,
+        lambda_mem_gb=0.5,
+    )
+    assert isinstance(present, OptionConfig)
+    demand = [1000.0] * 720  # 720,000 requests
+    lines = [
+        line("USE1-Request", "720000", "0.144"),  # 720,000 x 0.0000002
+        # GB-s billed far from Duration x memory: not gated (circular, §4.2).
+        line("USE1-Lambda-GB-Second", "900000", "15.00003"),
+    ]
+    wg = judge_workload("w-fn", present, lines, LAMBDA, None, demand, "us-east-1", rates)
+    assert wg.status == "modeled"
+    assert (wg.simulated_list_usd, wg.billed_list_usd) == (D("0.144000"), D("0.144000"))
+    assert gate(D("0.144"), [wg]).status == "pass"
+
+
+def test_gate_uses_configured_not_observed_capacity() -> None:
+    """The bill shows 4 instances all month (what was observed in service); the configured
+    target tracking at 50% needs fewer, so ε is not 0 and the gate fails (S43)."""
+    rates = card(*ec2_rows())
+    present, _ = asg_present()
+    demand = [7200.0] * 720  # need 360 + 0.2 x 7200 = 1800 vCPU-s: 1 unit an hour
+    observed = D(4 * 720)
+    lines = [line("USE1-BoxUsage:t3.large", str(observed), str(observed * D("0.0832")))]
+    wg = judge_workload("w-1", present, lines, EC2, CALIB, demand, "us-east-1", rates)
+    assert wg.status == "modeled"
+    assert wg.simulated_list_usd == D("59.904000")  # 720 instance-hours at 0.0832
+    assert wg.billed_list_usd == D("239.616000")
+    result = gate(D("239.616"), [wg])
+    assert result.status == "fail" and result.eps == D("-0.750000")
+    # Fixed at 4 (the configured desired capacity) matches the bill: ε = 0.
+    fixed = replace(present, rule=ScalingRule("fixed", None, 4), min_units=4, floor_how=(4,) * 168)
+    same = judge_workload("w-1", fixed, lines, EC2, None, demand, "us-east-1", rates)
+    assert gate(D("239.616"), [same]) == GateResult("pass", D(0), D("1.000000"), None)
+
+
+def test_judge_needs_calibration_and_price() -> None:
+    present, demand = asg_present()
+    lines = [line("USE1-BoxUsage:t3.large", "720", "59.904")]
+    rates = card(*ec2_rows())
+    wg = judge_workload("w-1", present, lines, EC2, None, demand, "us-east-1", rates)
+    assert (wg.status, wg.reason_key) == ("couldnt_check", "calibration")
+    stale = card()  # no EC2 rows: nothing names the line
+    nothing = judge_workload("w-1", present, lines, EC2, CALIB, demand, "us-east-1", stale)
+    assert (nothing.status, nothing.reason_key) == ("not_judged", "no_priced_lines")
+    none = judge_workload("w-1", present, lines, None, CALIB, demand, "us-east-1", rates)
+    assert (none.status, none.reason_key) == ("couldnt_check", "not_modelled")
+    windows = {**EC2_T3_LARGE, "operatingSystem": "Windows", "usagetype": "BoxUsage:t3.large"}
+    both = card(*ec2_rows(), row("AmazonEC2", "SKU-WIN", "0.1108", windows))
+    ambiguous = price_check(
+        lines, EC2, "us-east-1", both, variant="on_demand", context={"$instance_type": "t3.large"}
+    )
+    assert (ambiguous.ok, ambiguous.reason) == (None, "many_skus")
