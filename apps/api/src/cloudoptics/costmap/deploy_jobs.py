@@ -109,7 +109,7 @@ SPOT_REGIONS = text("SELECT DISTINCT region FROM aws_spot_price ORDER BY region"
 # Container and networking splits (``source = 'aws_split'``) are not resource-day lines.
 # A list cost is a whole sum only when every summed row had one (``listed = n``, X9).
 PRICE_CHECK_SQL = text(
-    "SELECT c.node_id, d.usage_type, sum(d.usage_quantity) AS quantity, "
+    "SELECT c.node_id, d.service_code, d.usage_type, sum(d.usage_quantity) AS quantity, "
     "sum(d.list_cost_usd) AS list, count(d.list_cost_usd) AS listed, count(*) AS n "
     "FROM cost_resource_daily d "
     "JOIN (SELECT DISTINCT node_id, resource_id, account_id FROM map_cost "
@@ -118,7 +118,8 @@ PRICE_CHECK_SQL = text(
     "ON c.resource_id = d.resource_id AND c.account_id = d.provider_account_id "
     "WHERE d.tenant_id = :tenant AND d.connection_id = :connection "
     "AND d.usage_date BETWEEN :start AND :through "
-    "GROUP BY c.node_id, d.usage_type ORDER BY c.node_id, d.usage_type"
+    "GROUP BY c.node_id, d.service_code, d.usage_type "
+    "ORDER BY c.node_id, d.usage_type, d.service_code"
 )
 
 
@@ -154,6 +155,7 @@ async def priced_lines(
             usage_quantity=Decimal(str(r.quantity)),
             list_cost_usd=None if r.listed != r.n else Decimal(str(r.list)),
             list_complete=r.listed == r.n,
+            service_code=r.service_code,
         )
         for r in result
     ]

@@ -31,6 +31,16 @@ discounts, credits and commitments never enter either side.
    modeled workloads cover at least 80% of the application's billed list cost (their whole
    ``month_list_usd``); pass when |ε| ≤ 5%.
 
+   - **Every gated driver needs bill lines** (#172 review I1). A gated driver the simulator gives
+     a quantity for but no bill line was matched to (a Fargate service's GB-hours missing from
+     the lines) would count on the simulated side only: the workload is ``not_judged``
+     (``unmapped_driver``), never a false fail.
+   - **Lines the option should hold but no term names.** A bill line of one of the option's own
+     services (by the line's ``service_code``) that matches no term is billed usage the present
+     does not model: Spot hours of a mixed-instances group, priced by the simulator as
+     On-Demand. When their list cost passes 1% of the gated drivers' list cost the workload is
+     ``not_judged`` (``unmatched_lines``). Data transfer, NAT and public IPv4 lines are billed
+     under EC2 but are not an instance option's: they never count (``NOT_THE_OPTIONS``).
    - Quantities the simulator does not model from demand (EBS, storage: ``fixed_monthly``) are
      not gated: they would only copy the bill.
    - **Lambda presents** are gated on requests and provisioned concurrency only (§4.2): their
@@ -75,6 +85,12 @@ if TYPE_CHECKING:
 MAPPING_TOLERANCE = Decimal("0.01")
 EPS_MAX = Decimal("0.05")
 COVERAGE_MIN = Decimal("0.80")
+#: Unmatched lines of the option's services above this share of the gated list cost stop the
+#: workload (#172 review I1); the same 1% as the price check.
+UNMATCHED_MAX = Decimal("0.01")
+#: Usage types billed under an option's service that are never the option's own usage (data
+#: transfer, NAT gateways, public IPv4), matched on the bare usage type.
+NOT_THE_OPTIONS = re.compile(r"(datatransfer|-bytes$|natgateway|publicipv4|elasticip|idleaddress)")
 
 #: Drivers a present is gated on, where not every simulated driver is (§4.2).
 GATED_DRIVERS: Mapping[str, frozenset[str]] = {
@@ -100,6 +116,8 @@ class PricedLine:
     list_cost_usd: Decimal | None
     #: Every summed row had a list cost (else ``list_cost_usd`` is not a whole sum).
     list_complete: bool
+    #: The CUR product code of the line (``cost_resource_daily.service_code``); "" if unknown.
+    service_code: str = ""
 
 
 @dataclass(frozen=True)
@@ -112,6 +130,8 @@ class PriceCheck:
     reason: str | None
     #: Billed list cost of the checked lines, by the option's driver (the simulator check reads it).
     billed_by_driver: Mapping[str, Decimal] = field(default_factory=dict)
+    #: List cost of lines of the option's own services that no term names (I1).
+    unmatched_list_usd: Decimal = Decimal(0)
 
 
 @dataclass(frozen=True)
@@ -213,10 +233,15 @@ def price_check(
     expected = Decimal(0)
     billed = Decimal(0)
     by_driver: dict[str, Decimal] = defaultdict(Decimal)
+    unmatched = Decimal(0)
+    services = option_services(option)
     checked = 0
     for line in sorted(lines, key=lambda x: (x.node_id, x.usage_type)):
         got = _line_rate(line, option, region, rates, variant, context or {})
         if got is None:
+            if _the_options(line, services):
+                assert line.list_cost_usd is not None  # checked above
+                unmatched += line.list_cost_usd
             continue
         if isinstance(got, CouldntPrice):
             return PriceCheck(None, None, len(lines), got.reason)
@@ -236,10 +261,30 @@ def price_check(
             checked,
             None if ok else "price_mapping",
             dict(by_driver),
+            unmatched,
         )
     diff = (expected - billed) / billed
     ok = abs(diff) <= MAPPING_TOLERANCE
-    return PriceCheck(ok, quantise(diff), checked, None if ok else "price_mapping", dict(by_driver))
+    return PriceCheck(
+        ok, quantise(diff), checked, None if ok else "price_mapping", dict(by_driver), unmatched
+    )
+
+
+def option_services(option: Option) -> frozenset[str]:
+    """The Price List services of the option's On-Demand terms (CUR's product codes)."""
+    return frozenset(
+        t.price_ref.service
+        for t in option.cost
+        if t.price_ref is not None and t.price_ref.service != SPOT_SERVICE
+    )
+
+
+def _the_options(line: PricedLine, services: frozenset[str]) -> bool:
+    """A line no term names that the option should hold: billed under one of its services and
+    not data transfer, NAT or public IPv4."""
+    return line.service_code in services and not NOT_THE_OPTIONS.search(
+        bare_usage_type(line.usage_type)
+    )
 
 
 def gated_drivers(cfg: OptionConfig, q: Mapping[str, float]) -> list[str]:
@@ -299,6 +344,11 @@ def judge_workload(
     billed = sum((check.billed_by_driver.get(d, Decimal(0)) for d in gated), Decimal(0))
     if not any(d in check.billed_by_driver for d in gated):
         return out("not_judged", "no_bill_lines")
+    unmapped = [d for d in gated if q[d] > 0 and d not in check.billed_by_driver]
+    if unmapped:
+        return out("not_judged", "unmapped_driver", ", ".join(unmapped))
+    if check.unmatched_list_usd > UNMATCHED_MAX * billed:
+        return out("not_judged", "unmatched_lines", "part of this bill isn't modelled yet")
     simulated = price(
         {d: q[d] for d in gated}, option, present.variant, region, rates, context=present.context
     )

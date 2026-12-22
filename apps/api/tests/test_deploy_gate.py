@@ -22,7 +22,7 @@ from cloudoptics.costmap.deploy.gate import (
     price_check,
 )
 from cloudoptics.costmap.deploy.simulate import OptionConfig, ScalingRule, present_config
-from cloudoptics.costmap.deploy.types import Answers, CouldntCheck
+from cloudoptics.costmap.deploy.types import Answers, CouldntCheck, UnitSize
 from cloudoptics.costmap.model import ScalingRow
 from cloudoptics.costmap.options.catalogue import load_catalogue
 from cloudoptics.costmap.profile.features import Features
@@ -203,3 +203,60 @@ def test_judge_needs_calibration_and_price() -> None:
         lines, EC2, "us-east-1", both, variant="on_demand", context={"$instance_type": "t3.large"}
     )
     assert (ambiguous.ok, ambiguous.reason) == (None, "many_skus")
+
+
+FARGATE = CAT.options["ecs_fargate"]
+FARGATE_VCPU = {"cpuArchitecture": "x86_64", "usagetype": "Fargate-vCPU-Hours:perCPU"}
+FARGATE_GB = {"cpuArchitecture": "x86_64", "usagetype": "Fargate-GB-Hours"}
+
+
+def ecs_line(usage: str, qty: str, rate: str) -> PricedLine:
+    return PricedLine("n1", usage, D(qty), D(qty) * D(rate), True, "AmazonECS")
+
+
+def test_gate_not_judged_when_a_gated_driver_has_no_bill_lines() -> None:
+    """#172 review I1: two Fargate tasks of 0.5 vCPU and 1 GB for 3 hours. The bill holds the
+    vCPU-hours but no GB-hours line, so the memory the simulator prices has nothing to be
+    compared with: not judged, never a false fail."""
+    rates = card(
+        row("AmazonECS", "SKU-FV", "0.04048", FARGATE_VCPU),
+        row("AmazonECS", "SKU-FG", "0.004445", FARGATE_GB),
+    )
+    task = OptionConfig(
+        option_id="ecs_fargate",
+        variant="x86_64",
+        unit=UnitSize(0.5, 1.0, "task"),
+        floor_how=(1,) * 168,
+        ceiling=4,
+        rule=ScalingRule("fixed", None, 2),
+        min_units=1,
+        mem_gb=None,
+        provisioned_concurrency=0,
+        front_door="none",
+    )
+    vcpu = ecs_line("USE1-Fargate-vCPU-Hours:perCPU", "3", "0.04048")
+    only_vcpu = judge_workload("w-1", task, [vcpu], FARGATE, None, [5.0] * 3, "us-east-1", rates)
+    assert (only_vcpu.status, only_vcpu.reason_key) == ("not_judged", "unmapped_driver")
+    gb = ecs_line("USE1-Fargate-GB-Hours", "6", "0.004445")
+    both = judge_workload("w-1", task, [vcpu, gb], FARGATE, None, [5.0] * 3, "us-east-1", rates)
+    assert both.status == "modeled" and both.simulated_list_usd == both.billed_list_usd
+
+
+def test_spot_lines_of_a_mixed_asg_are_not_judged() -> None:
+    """#172 review I1: a mixed-instances group bills part of its hours as Spot. No term of the
+    On-Demand present names ``SpotUsage``, so those hours would be left out of the bill while the
+    simulator prices every hour On-Demand: not judged (``unmatched_lines``). Data transfer on the
+    same service is not the option's and does not count."""
+    present, demand = asg_present()
+    rates = card(*ec2_rows())
+
+    def ec2(usage: str, qty: str, listed: str) -> PricedLine:
+        return PricedLine("n1", usage, D(qty), D(listed), True, "AmazonEC2")
+
+    box = ec2("USE1-BoxUsage:t3.large", "88", str(88 * D("0.0832")))
+    transfer = ec2("USE1-DataTransfer-Regional-Bytes", "100", "1")
+    clean = judge_workload("w-1", present, [box, transfer], EC2, CALIB, demand, "us-east-1", rates)
+    assert clean.status == "modeled"
+    spot = ec2("USE1-SpotUsage:t3.large", "40", str(40 * D("0.0832")))
+    mixed = judge_workload("w-1", present, [box, spot], EC2, CALIB, demand, "us-east-1", rates)
+    assert (mixed.status, mixed.reason_key) == ("not_judged", "unmatched_lines")
