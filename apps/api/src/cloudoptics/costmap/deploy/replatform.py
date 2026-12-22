@@ -15,8 +15,10 @@ gives each option its status, money, vetoes and confidence.
 4. no calibration: ``couldnt_check``, ``not_enough_history``;
 5. the alternative couldn't be configured: ``couldnt_check:<its reason>``;
 6. a price couldn't be resolved: ``couldnt_price``, ``couldnt_price:<reason>``;
-7. a ``block`` veto is unknown: ``couldnt_check:<veto>`` (the hit's reason names the fix);
-8. otherwise ``listed``; ``rank.recommend`` decides which one is recommended.
+7. a held commitment is live and the bill doesn't give the present's effective and list cost:
+   ``couldnt_check:present_discount`` (#177 review B1: fail closed);
+8. a ``block`` veto is unknown: ``couldnt_check:<veto>`` (the hit's reason names the fix);
+9. otherwise ``listed``; ``rank.recommend`` decides which one is recommended.
 
 Every ``couldnt_check`` key has a sentence naming what clears it (``couldnt_check_text``).
 
@@ -724,6 +726,16 @@ def _effective(
     )
 
 
+def _present_discount_unread(job: _Job) -> bool:
+    """A held commitment is live but the bill doesn't give the present's effective and list
+    cost (#177 review B1, decided: fail closed). The alternative's commitment change would be
+    counted while the present's own discount would not, so the saving would read too high."""
+    bill = job.ctx.bill
+    if bill.get("effective_cost_usd") is not None and bill.get("list_cost_usd") is not None:
+        return False
+    return any(h.ends_at.date() > job.today for h in job.ctx.held)
+
+
 def _present_discount(ctx: DeployContext) -> float:
     """The present's own commitment discount a month, from the bill (0 when not given)."""
     eff, lst = ctx.bill.get("effective_cost_usd"), ctx.bill.get("list_cost_usd")
@@ -861,7 +873,7 @@ def _early(
     pv: PriceVector | CouldntPrice | None,
     door: str | None = None,
 ) -> OptionEval | None:
-    """Statuses 2-7 of the module docstring; ``None`` when the option can be priced."""
+    """Statuses 2-8 of the module docstring; ``None`` when the option can be priced."""
     blocked = _status_from_hits(hits, "blocked")
     if blocked is not None:
         return _blank_eval(
@@ -899,6 +911,17 @@ def _early(
                 hits,
                 door,
             )
+    if _present_discount_unread(job):
+        return _blank_eval(
+            job,
+            move,
+            option_id,
+            variant,
+            "couldnt_check",
+            "couldnt_check:present_discount",
+            hits,
+            door,
+        )
     unknown = _status_from_hits(hits, "unknown_block")
     if unknown is not None:
         return _blank_eval(

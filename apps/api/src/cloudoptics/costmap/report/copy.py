@@ -171,6 +171,11 @@ REPLATFORM_COULDNT_CHECK: Mapping[str, str] = MappingProxyType(
             "at each report from the last 30 days of the bill, once the bill shows the "
             "function's compute time."
         ),
+        "present_discount": (
+            "You hold a Savings Plan or Reserved Instance, and we haven't read what it saves "
+            "this app today from your bill, so the saving would favour the move. This clears "
+            "once the report reads this app's lines in your bill export."
+        ),
         "task_too_large": (
             "No Fargate task size holds the memory of one of this app's servers. Running it on "
             "servers with at most 120 GB of memory each would let us check this."
