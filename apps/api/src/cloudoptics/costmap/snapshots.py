@@ -119,9 +119,15 @@ async def finish(
     regions: Sequence[str],
     coverage: dict[str, Any],
 ) -> None:
-    """Nodes (in batches), the verdict and retention, in one transaction (S15)."""
+    """Nodes (in batches), the verdict and retention, in one transaction (S15). The
+    connection's group lock comes first (#172 review I4): retention must not run while a report
+    is being inserted for a snapshot it would delete, and the lock comes before the snapshot
+    row lock, as in builds and regroups."""
+    from cloudoptics.costmap import build  # build imports this module
+
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=tenant_id)
+        await build.lock_connection(session, connection_id)
         done = await session.execute(
             FINISH_SNAPSHOT,
             {

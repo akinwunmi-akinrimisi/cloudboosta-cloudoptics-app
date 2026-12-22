@@ -557,6 +557,8 @@ class ReportRows:
     plan: Mapping[str, Any]
     wording_note: str | None = None
     missing_prices: Sequence[Mapping[str, Any]] = ()
+    #: The connection whose group lock ``save_report`` takes first (I4).
+    connection_id: uuid.UUID | None = None
     options: tuple[OptionEvalRow, ...] = ()
     moves: tuple[MoveEvalRow, ...] = ()
 
@@ -1084,7 +1086,11 @@ def _money(value: Decimal | None) -> Decimal | None:
 
 async def save_report(db: AsyncSession, report: ReportRows) -> uuid.UUID:
     """Fill the running report row and write its option and move rows, in the caller's scoped
-    transaction; pin the profiles it used and trim the application's older reports."""
+    transaction; pin the profiles it used and trim the application's older reports. The
+    connection's group lock comes first (#172 review I4), the same order as a regroup, so the
+    two never deadlock."""
+    if report.connection_id is not None:
+        await build.lock_connection(db, report.connection_id)
     done = await db.execute(
         FINISH_REPORT,
         {
@@ -1237,6 +1243,9 @@ async def report_run(
             group = (await db.execute(GROUP_ROW, {"g": group_id})).first()
             if group is None:
                 return "skipped"
+            # The group lock first, as builds, regroups and snapshot retention take it (#172
+            # review I4): retention can't delete the snapshot this row points to meanwhile.
+            await build.lock_connection(db, group.connection_id)
             snapshot = await costs.newest_costed_snapshot(db, group.connection_id)
             if snapshot is None:
                 return "skipped"
@@ -1264,6 +1273,7 @@ async def report_run(
             async with asyncio.timeout(timeout_s):
                 read, got = await _assemble(db, tenant_id, group_id, now=at)
                 rows = report_rows(read, got, report_id, tenant_id, group_id)
+                rows = replace(rows, connection_id=group.connection_id)
                 async with db.begin():
                     await scope(db, tenant_id=tenant_id)
                     await save_report(db, rows)
@@ -1277,6 +1287,7 @@ async def report_run(
                 await db.rollback()
             async with db.begin():
                 await scope(db, tenant_id=tenant_id)
+                await build.lock_connection(db, group.connection_id)
                 await db.execute(FAIL_REPORT, {"id": report_id, "note": note})
                 await db.execute(TRIM_REPORTS, {"g": group_id, "keep": REPORT_KEEP})
     log.info("costmap.report", group_id=str(group_id), status=status)
