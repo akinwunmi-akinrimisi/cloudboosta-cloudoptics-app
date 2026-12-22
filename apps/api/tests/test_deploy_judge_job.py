@@ -21,7 +21,11 @@ from cloudoptics.platform.db import get_sessionmaker
 
 __all__ = ["_no_aws", "cw"]  # fixtures, used by name
 
-ADVISORY_HELD = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted"
+# This test database only: other runs may share the cluster.
+ADVISORY_HELD = (
+    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted "
+    "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+)
 
 
 @pytest.fixture
@@ -80,3 +84,28 @@ async def test_backtest_rechecks_the_group_under_the_lock(  # type: ignore[no-un
     got = await backtest_group(w, group)
     assert [g["status"] for g in got] == ["not_ready"]
     assert computed == []
+
+
+# --- M5: every entry names its application and workload; a timeout keeps what was done -----
+
+
+async def test_backtest_timeout_keeps_partial_results(  # type: ignore[no-untyped-def]
+    app, owner_sql, monkeypatch
+) -> None:
+    w, group = app
+    real = deploy_jobs._backtest_compute
+    clock = {"now": 0.0}
+    monkeypatch.setattr(deploy_jobs, "_clock", lambda: clock["now"])
+
+    def first_then_late(*args: Any, **kw: Any) -> dict[str, Any]:
+        clock["now"] = 100.0  # the deadline passes during the first workload
+        return real(*args, **kw)
+
+    monkeypatch.setattr(deploy_jobs, "_backtest_compute", first_then_late)
+    async with get_sessionmaker()() as db:
+        got = await deploy_jobs._backtest_group(
+            db, uuid.UUID(w.tenant), uuid.UUID(group), DAY1, deadline=50.0
+        )
+    assert len(got) == 2
+    assert all(g["group_id"] == group and g["workload_id"].startswith("w-") for g in got)
+    assert [g["status"] for g in got] == ["not_modelled", "timeout"]

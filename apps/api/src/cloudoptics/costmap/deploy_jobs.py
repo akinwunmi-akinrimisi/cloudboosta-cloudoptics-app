@@ -1819,6 +1819,13 @@ CO_TIMEOUT_S = 120
 JUDGE_DEADLINE_S = 15 * 60
 #: The back-test stops this long before the deadline, so (c) still gets its turn.
 CO_RESERVE_S = 4 * 60
+
+
+def _clock() -> float:
+    """The job deadline's clock (seconds, monotonic)."""
+    return time.monotonic()
+
+
 #: The P10-P90 band of the back-test: b̂ ± z·se (z of the 10th and 90th percentiles).
 Z_90 = 1.2816
 
@@ -2091,15 +2098,28 @@ def _backtest_compute(
 
 
 async def _backtest_group(
-    db: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UUID, now: datetime
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    group_id: uuid.UUID,
+    now: datetime,
+    *,
+    deadline: float | None = None,
+    out: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Review M1: the report's rows are read first (no lock), then, under the connection's group
     lock, the application and its snapshot are checked again and the series and bill lines are
-    read in one short transaction; the lock goes with it, and the CPU work runs after."""
+    read in one short transaction; the lock goes with it, and the CPU work runs after.
+
+    Every entry carries ``group_id`` (and ``workload_id``, #180 review M5). Results go into
+    ``out`` as they are computed, so a deadline or a failure keeps what was done; workloads left
+    at the deadline are ``timeout``."""
+    done: list[dict[str, Any]] = [] if out is None else out
+    head = {"group_id": str(group_id)}
     try:
         read, got = await _assemble(db, tenant_id, group_id, now=now)
     except ReportNotReadyError:
-        return [{"status": "not_ready"}]
+        done.append({**head, "status": "not_ready"})
+        return done
     start, months = year_months(now)
     bounds = month_bounds(start, months)
     async with db.begin():
@@ -2107,11 +2127,18 @@ async def _backtest_group(
         await build.lock_connection(db, read.connection_id)
         live = await db.execute(GROUP_LIVE, {"g": group_id, "s": read.snapshot_id})
         if live.first() is None:
-            return [{"status": "not_ready"}]
+            done.append({**head, "status": "not_ready"})
+            return done
         inputs = [
             await _backtest_read(db, tenant_id, read, ctx, bounds, now) for ctx in got.contexts
         ]
-    return [_backtest_compute(i, start, months) for i in inputs]
+    for i in inputs:
+        if deadline is not None and _clock() >= deadline:
+            wid = i.ctx.workload.workload_id
+            done.append({**head, "workload_id": wid, "status": "timeout"})
+            continue
+        done.append({**head, **_backtest_compute(i, start, months)})
+    return done
 
 
 async def _co_targets(
@@ -2171,7 +2198,7 @@ async def _compute_optimizer(
     unread: set[str] = set()
 
     def late() -> bool:
-        return deadline is not None and time.monotonic() >= deadline
+        return deadline is not None and _clock() >= deadline
 
     for account in sorted(accounts):
         if not accounts[account] or external_id is None:
@@ -2272,19 +2299,20 @@ async def _backtests(
     public), and the applications already done are kept."""
     out: list[dict[str, Any]] = []
     for app in apps:
+        head = {"group_id": str(app.id)}
         if app.report_id is None:
-            out.append({"status": "not_ready"})
+            out.append({**head, "status": "not_ready"})
             continue
-        if time.monotonic() >= deadline:
-            out.append({"status": "timeout"})
+        if _clock() >= deadline:
+            out.append({**head, "status": "timeout"})
             continue
         try:
-            out.extend(await _backtest_group(db, tenant_id, app.id, at))
+            await _backtest_group(db, tenant_id, app.id, at, deadline=deadline, out=out)
         except Exception:  # one application never costs the others
             if db.in_transaction():
                 await db.rollback()
             log.warning("costmap.judge.backtest_failed")
-            out.append({"status": "failed"})
+            out.append({**head, "status": "failed"})
     return out
 
 
@@ -2296,7 +2324,7 @@ async def judge_run(
     if not settings.costmap_deploy_judges or not settings.deploy_enabled(tenant_id):
         return "skipped"
     at = now or datetime.now(UTC)
-    deadline = time.monotonic() + JUDGE_DEADLINE_S
+    deadline = _clock() + JUDGE_DEADLINE_S
     moves = load_moves()
     cat = load_catalogue()
     async with get_sessionmaker()() as db:

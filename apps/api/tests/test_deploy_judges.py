@@ -733,3 +733,32 @@ async def test_judge_deadline_records_timeout_and_keeps_present(  # type: ignore
     assert sorted(w["status"] for w in rows["backtest"]["workloads"]) == ["not_ready", "timeout"]
     assert rows["compute_optimizer"]["enrolment"] == {"444455556666": "unknown"}
     assert co_factory.assumed == []  # no account is read after the deadline
+
+
+async def test_backtest_entries_name_their_application_and_keep_partial_results(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, co_factory
+) -> None:
+    """#180 review M5: not ready, timeout and failed entries carry the application (and the
+    workload where there is one); a failure keeps the workloads already back-tested."""
+    tenant, group, conn = await judged_workspace(client, login, owner_sql, monkeypatch)
+    monkeypatch.setattr(get_settings(), "costmap_deploy_judges", True)
+
+    async def half(*args: Any, out: list[dict[str, Any]], **kw: Any) -> list[dict[str, Any]]:
+        out.append({"group_id": str(args[2]), "workload_id": "w-done", "status": "reported"})
+        raise RuntimeError("later workload")
+
+    monkeypatch.setattr(deploy_jobs, "_backtest_group", half)
+    at = datetime(2027, 1, 1, 6, tzinfo=UTC)
+    await deploy_jobs.judge_run(uuid.UUID(tenant), uuid.UUID(conn), now=at)
+    entries = judge_rows(owner_sql, conn)["backtest"]["workloads"]
+    [(other,)] = owner_sql(
+        "SELECT id FROM map_group WHERE connection_id = %s AND id <> %s", conn, group
+    )
+    assert sorted(entries, key=lambda e: (e["group_id"], e["status"])) == sorted(
+        [
+            {"group_id": group, "workload_id": "w-done", "status": "reported"},
+            {"group_id": group, "status": "failed"},
+            {"group_id": str(other), "status": "not_ready"},
+        ],
+        key=lambda e: (e["group_id"], e["status"]),
+    )
