@@ -39,7 +39,7 @@ from cloudoptics.costmap.deploy.simulate import (
     simulate_vec,
 )
 from cloudoptics.costmap.deploy.types import Range
-from cloudoptics.costmap.profile.calibrate import Calibration, calibrate
+from cloudoptics.costmap.profile.calibrate import Z_90, Calibration, calibrate, kv_critical_90
 from cloudoptics.costmap.report.copy import REASON_TEXT
 
 FIXTURES = Path(__file__).parent / "fixtures" / "deploy"
@@ -328,46 +328,80 @@ def _hourly_newey_west(x: np.ndarray, y: np.ndarray, a: float, b: float) -> floa
     return math.sqrt(long_run / float(xc @ xc) ** 2 * n / (n - 2))
 
 
-def test_hac_tracks_day_to_day_diurnal_error_with_missing_hours() -> None:
-    """#173 review I5. The error has a diurnal component whose size follows an AR(1) from day
-    to day (phi 0.3) plus an hourly AR(1) (rho 0.5), and 10% of hours are missing. Scores on
-    the full hourly grid (0 where an hour is missing), summed by day, Newey-West over days with
-    a 7-day lag and the fixed-b correction: the mean HAC error is within 20% of the true spread
-    of b over 300 samples. The old hourly estimator (missing hours closed up, lag 24) is not."""
-    reps, days, phi, rho = 300, 28, 0.3, 0.5
-    rng = np.random.default_rng(20261222)
+def _diurnal_ar(
+    rng: np.random.Generator, *, phi: float = 0.3, rho: float = 0.5, from_day: int = 0
+) -> tuple[list[float], list[float | None], np.ndarray, np.ndarray, np.ndarray]:
+    """28 days of hourly demand x and vCPU-seconds y = 5 + 0.2 x + u. The error u has a diurnal
+    component whose size follows an AR(1) from day to day (phi) plus an hourly AR(1) (rho);
+    10% of hours are missing, and every hour before ``from_day`` (no capacity readings yet)."""
+    days = 28
     hours = np.arange(days * 24)
     shape = np.sin(2 * np.pi * (hours % 24) / 24)
+    x = 1000.0 * (1 + 0.6 * shape) + rng.normal(0.0, 50.0, hours.size)
+    g = np.empty(days)
+    g[0] = rng.normal(0.0, 1.0 / math.sqrt(1 - phi**2))
+    for k in range(1, days):
+        g[k] = phi * g[k - 1] + rng.normal(0.0, 1.0)
+    e = np.empty(hours.size)
+    e[0] = rng.normal(0.0, 20.0 / math.sqrt(1 - rho**2))
+    for t in range(1, hours.size):
+        e[t] = rho * e[t - 1] + rng.normal(0.0, 20.0)
+    y = 5.0 + 0.2 * x + g[hours // 24] * 30.0 * shape + e
+    missing = (rng.random(hours.size) < 0.1) | (hours < from_day * 24)
+    r_h: list[float | None] = [None if m else float(v) for m, v in zip(missing, x, strict=True)]
+    cpu = [float(v) / 36.0 for v in y]  # vCPU-seconds = cpu / 100 x 1 x 1 x 3600
+    return cpu, r_h, x, y, missing
+
+
+def _hac_runs(reps: int, seed: int, **kw: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(seed)
     slopes, hac, old = [], [], []
     for _ in range(reps):
-        x = 1000.0 * (1 + 0.6 * shape) + rng.normal(0.0, 50.0, hours.size)
-        g = np.empty(days)
-        g[0] = rng.normal(0.0, 1.0 / math.sqrt(1 - phi**2))
-        for k in range(1, days):
-            g[k] = phi * g[k - 1] + rng.normal(0.0, 1.0)
-        e = np.empty(hours.size)
-        e[0] = rng.normal(0.0, 20.0 / math.sqrt(1 - rho**2))
-        for t in range(1, hours.size):
-            e[t] = rho * e[t - 1] + rng.normal(0.0, 20.0)
-        y = 5.0 + 0.2 * x + g[hours // 24] * 30.0 * shape + e
-        missing = rng.random(hours.size) < 0.1
-        r_h: list[float | None] = [None if m else float(v) for m, v in zip(missing, x, strict=True)]
-        cpu = [float(v) / 36.0 for v in y]  # vCPU-seconds = cpu / 100 x 1 x 1 x 3600
-        cal = calibrate(cpu, [1.0] * hours.size, 1.0, r_h)
+        cpu, r_h, x, y, missing = _diurnal_ar(rng, **kw)
+        cal = calibrate(cpu, [1.0] * len(cpu), 1.0, r_h)
         assert cal is not None and cal.se_b_hac is not None
         slopes.append(cal.b)
         hac.append(cal.se_b_hac)
         keep = ~missing
         old.append(_hourly_newey_west(x[keep], y[keep], cal.a, cal.b))
+    return np.array(slopes), np.array(hac), np.array(old)
+
+
+def test_hac_tracks_day_to_day_diurnal_error_with_missing_hours() -> None:
+    """#173 review I5. Scores on the full hourly grid (0 where an hour is missing), summed by
+    day, Newey-West over days with a 7-day lag, widened by the Kiefer-Vogelsang fixed-b critical
+    value: the mean HAC error is close to the true spread of b over 300 samples (round 3:
+    centred well inside the band). The old hourly estimator (missing hours closed up, lag 24)
+    is far below it."""
+    slopes, hac, old = _hac_runs(300, 20261222)
     true_sd = float(np.std(slopes, ddof=1))
-    assert 0.8 <= float(np.mean(hac)) / true_sd <= 1.2
-    assert not 0.8 <= float(np.mean(old)) / true_sd <= 1.2
+    assert 0.85 <= float(np.mean(hac)) / true_sd <= 1.3
+    assert float(np.mean(old)) / true_sd < 0.75
+
+
+def test_hac_days_trimmed_to_the_data() -> None:
+    """Round 3 I5: readings only in the last 7 of the 28 days (group metrics turned on late).
+    The days before the first reading are not days of the series: counting them as empty days
+    pulled the error down to about a third of the truth."""
+    slopes, hac, _ = _hac_runs(300, 7, from_day=21)
+    true_sd = float(np.std(slopes, ddof=1))
+    assert 0.85 <= float(np.mean(hac)) / true_sd <= 1.4
+
+
+def test_hac_band_covers_nominal_80_percent() -> None:
+    """Round 3 I5: the P10-P90 band b-hat +/- 1.2816 x se_b_hac (what the draws use) holds the
+    true b in at least 75% of 600 seeded samples at 28 days (nominal 80%; with the
+    Kiefer-Vogelsang critical values about 78%, with round 2's mean rescaling about 73%)."""
+    slopes, hac, _ = _hac_runs(600, 11)
+    covered = np.abs(slopes - 0.2) <= 1.2816 * hac
+    assert float(covered.mean()) >= 0.75
 
 
 def test_hac_keeps_missing_hours_on_the_grid() -> None:
     """#173 review I5: a missing hour is a 0 score at its own hour, so days stay whole days. The
     HAC error equals a direct computation from the full grid (scores by hour index, daily sums,
-    Bartlett lag 7, fixed-b factor), not one with the gaps closed up."""
+    Bartlett lag 7, raw error scaled by the Kiefer-Vogelsang 90% value at b = 8/28 over z_0.9),
+    not one with the gaps closed up."""
     rng = np.random.default_rng(11)
     n_h = 28 * 24
     x = 1000.0 + 300.0 * np.sin(2 * np.pi * np.arange(n_h) / 24) + rng.normal(0, 40, n_h)
@@ -384,9 +418,9 @@ def test_hac_keeps_missing_hours_on_the_grid() -> None:
     scores[keep] = xc * (ys - cal.a - cal.b * xs)
     d = scores.reshape(28, 24).sum(axis=1)
     lr = float(d @ d) + sum(2 * (1 - j / 8) * float(d[j:] @ d[:-j]) for j in range(1, 8))
-    c = 8 / 28
     n = int(keep.sum())
-    want = math.sqrt(lr / (1 - c + c * c / 3) / float(xc @ xc) ** 2 * n / (n - 2))
+    raw = math.sqrt(lr / float(xc @ xc) ** 2 * n / (n - 2))
+    want = raw * kv_critical_90(8 / 28) / Z_90
     assert cal.se_b_hac == pytest.approx(want, rel=1e-6)
 
 
