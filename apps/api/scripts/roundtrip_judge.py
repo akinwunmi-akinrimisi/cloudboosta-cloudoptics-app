@@ -19,7 +19,10 @@ UTC days between them (``roundtrip.judged_days``). It:
    fails its own check stops the judge: a prediction from a present that doesn't match its bill
    tests nothing;
 3. predicts B (Lambda) and C (Fargate) with the simulator over the same hours and compares each
-   with its billed compute list cost (``roundtrip.compare``);
+   with its billed compute list cost (``roundtrip.compare``), after checking that the billed
+   quantities priced at our rates give the billed list cost within 1% and that B billed A's
+   requests within 2% and C a vCPU-hour count its task bounds allow (``check_prices``,
+   ``check_quantities``); a failed check is no verdict;
 4. writes one ``map_judge_run`` row per judged pair (``kind = 'roundtrip'``, under the staging
    connection's workspace) unless ``--dry-run``.
 
@@ -35,7 +38,6 @@ import asyncio
 import json
 import sys
 import uuid
-from collections import defaultdict
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
@@ -47,7 +49,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cloudoptics.costmap import costs, deploy_jobs
 from cloudoptics.costmap.deploy import roundtrip as rt
 from cloudoptics.costmap.deploy.draws import shared_draws
-from cloudoptics.costmap.deploy.gate import PricedLine, gate, judge_workload
+from cloudoptics.costmap.deploy.gate import gate, judge_workload
 from cloudoptics.costmap.deploy.simulate import price_vector
 from cloudoptics.costmap.deploy.types import OptionConfig
 from cloudoptics.costmap.options.rates import CouldntPrice
@@ -123,32 +125,6 @@ async def write_run(
     )
 
 
-def a_lines(lines: Sequence[rt.BillLine], node_id: str) -> list[PricedLine]:
-    """A's compute lines (X16) as the gate's price-check lines, one per usage type and service."""
-    sums: dict[tuple[str, str], list[rt.BillLine]] = defaultdict(list)
-    for ln in lines:
-        if rt.deployment_of(ln.tags) == "asg" and rt.is_compute(ln.usage_type, "asg"):
-            sums[(ln.usage_type, ln.service_code)].append(ln)
-    out = []
-    for (usage_type, service), group in sorted(sums.items()):
-        complete = all(ln.list_cost_usd is not None for ln in group)
-        out.append(
-            PricedLine(
-                node_id=node_id,
-                usage_type=usage_type,
-                usage_quantity=sum((ln.usage_quantity for ln in group), Decimal(0)),
-                list_cost_usd=(
-                    sum((ln.list_cost_usd or Decimal(0) for ln in group), Decimal(0))
-                    if complete
-                    else None
-                ),
-                list_complete=complete,
-                service_code=service,
-            )
-        )
-    return out
-
-
 async def run(
     connection_id: uuid.UUID,
     run_from: date,
@@ -204,7 +180,7 @@ async def run(
     a_check = judge_workload(
         a_id,
         present,
-        a_lines(lines, ctx.workload.primary_node),
+        rt.priced_lines(lines, "asg", ctx.workload.primary_node),
         option,
         ctx.calib,
         demand_h,
@@ -244,11 +220,16 @@ async def run(
         verdict = rt.judge_pair(pair, predicted, lines)
         if verdict is None:
             continue  # not deployed (C is optional): no row, the cap stays medium
+        # #179 review B2: the bill is priced as we price it, and B and C got A's load.
+        rt.check_prices(pair, lines, ctx.catalogue.options[pair.option], ctx.region, ctx.rates)
+        quantities = rt.billed_quantities(lines, pair.deployment)
+        rt.check_quantities(pair, quantities, demand_h)
         results.append(
             rt.results_json(
                 verdict,
                 eps=a_gate.eps,
                 window=(first, last),
+                billed_quantities=quantities,
                 extra={
                     "workload_id": a_id,
                     "run": {"from": run_from.isoformat(), "to": run_to.isoformat()},

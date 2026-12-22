@@ -82,7 +82,7 @@ from typing import Any, Final, Literal
 import numpy as np
 
 from cloudoptics.costmap.deploy.draws import method, to_range
-from cloudoptics.costmap.deploy.gate import bare_usage_type
+from cloudoptics.costmap.deploy.gate import PricedLine, bare_usage_type, price_check
 from cloudoptics.costmap.deploy.simulate import (
     SIMULATOR_VERSION,
     PriceVector,
@@ -96,6 +96,8 @@ from cloudoptics.costmap.deploy.types import (
     ScalingRule,
     UnitSize,
 )
+from cloudoptics.costmap.options.rates import RateCard
+from cloudoptics.costmap.options.schema import Option
 from cloudoptics.costmap.profile.calibrate import Calibration
 
 __all__ = [
@@ -110,7 +112,10 @@ __all__ = [
     "RoundTrip",
     "UnknownUsageTypeError",
     "billed_compute",
+    "billed_quantities",
     "check_coverage",
+    "check_prices",
+    "check_quantities",
     "check_usage_types",
     "compare",
     "deployment_of",
@@ -118,6 +123,7 @@ __all__ = [
     "judge_pair",
     "judged_days",
     "predict",
+    "priced_lines",
     "results_json",
     "target_config",
     "translation_caps",
@@ -396,6 +402,98 @@ def check_coverage(lines: Sequence[BillLine], days: tuple[date, date]) -> None:
                 )
 
 
+#: #179 review B2: B must have received A's requests (the load generator sends every
+#: deployment the same requests): billed ``Request-ARM`` within 2% of A's counted requests
+#: (a design parameter; errors and unsent requests show in the load generator's log).
+REQUESTS_TOLERANCE: Final = Decimal("0.02")
+_REQUESTS = "request-arm"
+_VCPU_H = "fargate-arm-vcpu-hours:percpu"
+
+
+def billed_quantities(lines: Iterable[BillLine], deployment: str) -> dict[str, Decimal]:
+    """Σ billed quantity per bare usage type of the deployment's compute lines."""
+    out: dict[str, Decimal] = {}
+    for ln in lines:
+        if deployment_of(ln.tags) == deployment and is_compute(ln.usage_type, deployment):
+            key = bare_usage_type(ln.usage_type)
+            out[key] = out.get(key, Decimal(0)) + ln.usage_quantity
+    return out
+
+
+def priced_lines(lines: Iterable[BillLine], deployment: str, node_id: str = "") -> list[PricedLine]:
+    """The deployment's compute lines as the gate's price-check lines, one per usage type and
+    service, summed over the days."""
+    sums: dict[tuple[str, str], list[BillLine]] = {}
+    for ln in lines:
+        if deployment_of(ln.tags) == deployment and is_compute(ln.usage_type, deployment):
+            sums.setdefault((ln.usage_type, ln.service_code), []).append(ln)
+    out = []
+    for (usage_type, service), group in sorted(sums.items()):
+        complete = all(ln.list_cost_usd is not None for ln in group)
+        out.append(
+            PricedLine(
+                node_id=node_id,
+                usage_type=usage_type,
+                usage_quantity=sum((ln.usage_quantity for ln in group), Decimal(0)),
+                list_cost_usd=(
+                    sum((ln.list_cost_usd or Decimal(0) for ln in group), Decimal(0))
+                    if complete
+                    else None
+                ),
+                list_complete=complete,
+                service_code=service,
+            )
+        )
+    return out
+
+
+def check_prices(
+    pair: Pair, lines: Sequence[BillLine], option: Option, region: str, rates: RateCard
+) -> None:
+    """The billed quantities of B or C priced at our Price List rates must give the billed list
+    cost within 1% (``gate.price_check``, the same rule as the present's price check, #179 review
+    B2), so a pricing error can't cancel a translation error. Every compute line must be priced;
+    a tiered SKU whose two readings of "highest tier" disagree is no verdict until owner action O5
+    settles it (``gate.price_check``'s strict rule)."""
+    priced = priced_lines(lines, pair.deployment)
+    check = price_check(priced, option, region, rates, variant=pair.variant)
+    if check.ok is None:
+        raise CantJudgeError(f"{pair.name}: billed prices not checked ({check.reason})")
+    if not check.ok:
+        raise CantJudgeError(
+            f"{pair.name}: our price of the billed quantities is {check.diff_share} off the "
+            "billed list cost (over 1%)"
+        )
+    if check.lines != len(priced):
+        raise CantJudgeError(
+            f"{pair.name}: {len(priced) - check.lines} compute line(s) no price of ours names"
+        )
+
+
+def check_quantities(
+    pair: Pair, quantities: Mapping[str, Decimal], demand_h: Sequence[float | None]
+) -> None:
+    """B received A's load; C's vCPU-hours fit its task count bounds (#179 review B2)."""
+    hours = len(demand_h)
+    if pair.deployment == "lambda":
+        sent = Decimal(repr(sum(0.0 if v is None else float(v) for v in demand_h)))
+        got = quantities.get(_REQUESTS, Decimal(0))
+        if sent <= 0 or abs(got - sent) / sent > REQUESTS_TOLERANCE:
+            raise CantJudgeError(
+                f"{pair.name}: B billed {got} requests where A counted {sent} (over 2% apart)"
+            )
+    elif pair.deployment == "fargate":
+        got = quantities.get(_VCPU_H, Decimal(0))
+        per_task = Decimal(str(FARGATE_TASK.vcpu))
+        low = FARGATE_MIN * per_task * hours * (1 - FLOOR_SLACK)
+        high = FARGATE_MAX * per_task * hours * (1 + FLOOR_SLACK)
+        if not low <= got <= high:
+            raise CantJudgeError(
+                f"{pair.name}: C billed {got} vCPU-hours, outside {low}-{high} for "
+                f"{FARGATE_MIN}-{FARGATE_MAX} tasks"
+            )
+
+
 # --- the prediction side --------------------------------------------------------------------
 
 
@@ -490,6 +588,7 @@ def results_json(
     *,
     eps: Decimal,
     window: tuple[date, date],
+    billed_quantities: Mapping[str, Decimal] | None = None,
     extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """``map_judge_run.results`` for one pair (``kind = 'roundtrip'``): plain JSON."""
@@ -510,6 +609,17 @@ def results_json(
             "p90": _s(got.predicted.p90),
         },
         "billed_list_usd": _s(got.billed_list_usd),
+        "billed_quantities": {k: _s(v) for k, v in sorted((billed_quantities or {}).items())},
+        "band_width_usd": _s(got.predicted.p90 - got.predicted.p10),
+        "band_width_share": (
+            _s(
+                ((got.predicted.p90 - got.predicted.p10) / got.predicted.p50).quantize(
+                    _MICRO, rounding=ROUND_HALF_EVEN
+                )
+            )
+            if got.predicted.p50 > 0
+            else None
+        ),
         "eps": _s(eps),
         "window": {"from": window[0].isoformat(), "through": window[1].isoformat()},
         "simulator_version": SIMULATOR_VERSION,

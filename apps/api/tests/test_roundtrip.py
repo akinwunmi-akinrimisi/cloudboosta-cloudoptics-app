@@ -492,3 +492,118 @@ def test_lambda_floor_holds_for_the_load_generator_defaults() -> None:
             for m in range(first, first + 1440)
         )
         assert sent >= rt.LAMBDA_REQUESTS_FLOOR_PER_DAY
+
+
+# --- #179 review B2: B and C are price-checked and quantity-checked ---------------------------
+
+REQ_ARM = {"group": "AWS-Lambda-Requests", "usagetype": "Request-ARM"}
+GBS_ARM = {
+    "group": "AWS-Lambda-Duration",
+    "cpuArchitecture": "arm64",
+    "usagetype": "Lambda-GB-Second-ARM",
+}
+
+
+def _lambda_card(*, tiered: bool) -> Any:
+    from deploy_helpers import card, row
+
+    rows = [row("AWSLambda", "SKU-REQ-ARM", "0.0000002", REQ_ARM, unit="Requests")]
+    if tiered:  # the highest price and the last tier differ by more than 1% (O5 unsettled)
+        rows += [
+            row(
+                "AWSLambda",
+                "SKU-GBS-ARM",
+                "0.0000133334",
+                GBS_ARM,
+                unit="Lambda-GB-Second",
+                end="7500000000",
+            ),
+            row(
+                "AWSLambda",
+                "SKU-GBS-ARM",
+                "0.0000106667",
+                GBS_ARM,
+                unit="Lambda-GB-Second",
+                begin="7500000000",
+            ),
+        ]
+    else:
+        rows.append(
+            row("AWSLambda", "SKU-GBS-ARM", "0.0000133334", GBS_ARM, unit="Lambda-GB-Second")
+        )
+    return card(*rows)
+
+
+def _b_lines(requests: float, gb_s: float, *, list_scale: str = "1") -> list[rt.BillLine]:
+    k = Decimal(list_scale)
+    return [
+        rt.BillLine(
+            "Request-ARM",
+            Decimal(str(requests)),
+            Decimal(str(requests)) * Decimal("0.0000002") * k,
+            tags("lambda"),
+        ),
+        rt.BillLine(
+            "Lambda-GB-Second-ARM",
+            Decimal(str(gb_s)),
+            Decimal(str(gb_s)) * Decimal("0.0000133334") * k,
+            tags("lambda"),
+        ),
+    ]
+
+
+def test_tier_mismatch_gives_no_verdict() -> None:
+    from deploy_helpers import REGION
+
+    from cloudoptics.costmap.options.catalogue import load_catalogue
+
+    option = load_catalogue().options["lambda_event"]
+    pair = rt.PAIRS["asg_to_lambda"]
+    good = _lambda_card(tiered=False)
+    rt.check_prices(pair, _b_lines(3_000_000, 200_000), option, REGION, good)  # within 1%
+    with pytest.raises(rt.CantJudgeError, match="price"):  # the bill isn't priced as we price it
+        rt.check_prices(pair, _b_lines(3_000_000, 200_000, list_scale="1.02"), option, REGION, good)
+    with pytest.raises(rt.CantJudgeError, match="tiered"):  # O5: which tier CUR uses is open
+        rt.check_prices(
+            pair, _b_lines(3_000_000, 200_000), option, REGION, _lambda_card(tiered=True)
+        )
+    # A compute line no term of the option prices is never left out of the check.
+    from deploy_helpers import card, row
+
+    requests_only = card(row("AWSLambda", "SKU-REQ-ARM", "0.0000002", REQ_ARM, unit="Requests"))
+    with pytest.raises(rt.CantJudgeError, match="no price of ours"):
+        rt.check_prices(pair, _b_lines(3_000_000, 200_000), option, REGION, requests_only)
+
+
+def test_request_count_off_by_more_than_two_percent_gives_no_verdict() -> None:
+    demand = [10_000.0] * HOURS  # A's requests in the judged hours
+    pair = rt.PAIRS["asg_to_lambda"]
+    rt.check_quantities(pair, {"request-arm": Decimal(1_440_000 * 1.019)}, demand)
+    for off in ("1.021", "0.979"):
+        with pytest.raises(rt.CantJudgeError, match="requests"):
+            rt.check_quantities(pair, {"request-arm": Decimal(1_440_000) * Decimal(off)}, demand)
+    # C: vCPU-hours within what 2-4 tasks of 0.5 vCPU can bill over the hours (1% slack).
+    far = rt.PAIRS["asg_to_fargate"]
+    vcpu = "fargate-arm-vcpu-hours:percpu"
+    rt.check_quantities(far, {vcpu: Decimal(HOURS)}, demand)  # 2 tasks
+    rt.check_quantities(far, {vcpu: Decimal(2 * HOURS)}, demand)  # 4 tasks
+    for bad in (Decimal(HOURS) * Decimal("0.98"), Decimal(2 * HOURS) * Decimal("1.02")):
+        with pytest.raises(rt.CantJudgeError, match="vCPU-hours"):
+            rt.check_quantities(far, {vcpu: bad}, demand)
+
+
+def test_results_store_billed_quantities_and_band_width() -> None:
+    got = rt.compare(Range(Decimal(90), Decimal(100), Decimal(120)), Decimal(105), "asg_to_lambda")
+    row = rt.results_json(
+        got,
+        eps=Decimal(0),
+        window=DAYS,
+        billed_quantities={"request-arm": Decimal(3), "lambda-gb-second-arm": Decimal("2.5")},
+    )
+    assert row["billed_quantities"] == {"lambda-gb-second-arm": "2.5", "request-arm": "3"}
+    assert row["band_width_usd"] == "30"
+    assert row["band_width_share"] == "0.300000"
+    assert rt.billed_quantities(_b_lines(3, 2.5), "lambda") == {
+        "request-arm": Decimal(3),
+        "lambda-gb-second-arm": Decimal("2.5"),
+    }
