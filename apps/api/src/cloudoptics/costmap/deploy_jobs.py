@@ -1804,8 +1804,10 @@ async def deploy_facts(
 #   ``co_enrolled``), and the comparison counts.
 #
 # Lock order (S49): the connection's group lock first, then the rows, as builds, regroups and the
-# report job take it. AWS calls happen outside any transaction. Rows older than 400 days of the
-# connection go at each run (the retention ADR-024 §9 gives ``map_judge_run``).
+# report job take it. AWS calls happen outside any transaction. Rows of the three kinds older than
+# 400 days go at each run of the connection and, for every workspace, at each monthly tick
+# (``trim_judges``: also connections no longer judged); ``roundtrip`` rows are Task 39's (the
+# retention ADR-024 §9 gives ``map_judge_run``; #180 review M2).
 #
 # Each row commits on its own (#180 review I1): ``present`` first, then ``backtest``, then
 # ``compute_optimizer``, so a slow or failing (b) or (c) never loses (a). One job-wide deadline
@@ -1897,7 +1899,17 @@ GROUP_LIVE = text(
     "SELECT 1 FROM map_group g JOIN map_snapshot s ON s.id = :s AND s.connection_id = "
     "g.connection_id WHERE g.id = :g AND g.status = 'confirmed'"
 )
-TRIM_JUDGE = text("DELETE FROM map_judge_run WHERE connection_id = :c AND run_at < :before")
+# #180 review M2: only the kinds this job writes; ``roundtrip`` rows are Task 39's.
+TRIM_JUDGE = text(
+    "DELETE FROM map_judge_run WHERE connection_id = :c AND run_at < :before "
+    "AND kind IN ('present', 'backtest', 'compute_optimizer')"
+)
+# The workspace's rows of every connection, judged or not any more (the monthly tick).
+TRIM_JUDGE_TENANT = text(
+    "DELETE FROM map_judge_run WHERE tenant_id = :t AND run_at < :before "
+    "AND kind IN ('present', 'backtest', 'compute_optimizer')"
+)
+JUDGE_TENANTS = text("SELECT DISTINCT tenant_id FROM cloud_connection ORDER BY tenant_id")
 
 _ENROLMENT_RANK = {"Active": 0, "Pending": 1, "Inactive": 2, "Failed": 3, "unknown": 4}
 NOT_OPTED_IN = frozenset({"Inactive", "Pending", "Failed"})
@@ -2583,10 +2595,27 @@ async def judge(tenant_id: str, connection_id: str) -> str:
     return await judge_run(uuid.UUID(tenant_id), uuid.UUID(connection_id))
 
 
+async def trim_judges(now: datetime) -> int:
+    """#180 review M2: rows of the monthly judge older than 400 days go in every workspace with
+    a connection, including connections no longer judged (map access off, judges off for the
+    workspace, or the connection gone), one scoped transaction per workspace."""
+    async with get_sessionmaker()() as db:
+        async with db.begin():
+            await scheduler_scope(db)
+            tenants = [r.tenant_id for r in await db.execute(JUDGE_TENANTS)]
+        for tenant_id in tenants:
+            async with db.begin():
+                await scope(db, tenant_id=tenant_id)
+                await db.execute(TRIM_JUDGE_TENANT, {"t": tenant_id, "before": now - JUDGE_KEEP})
+    return len(tenants)
+
+
 @blueprint.periodic(cron="0 6 1 * *")
 @blueprint.task(name="costmap.judge_month", queue=QUEUE, queueing_lock="costmap.judge_month")
 async def judge_month(timestamp: int) -> int:
-    """Monthly, the 1st at 06:00 UTC: queue the judges of every connection where they run."""
+    """Monthly, the 1st at 06:00 UTC: trim old judge rows everywhere, then queue the judges of
+    every connection where they run."""
+    await trim_judges(datetime.fromtimestamp(timestamp, UTC))
     settings = get_settings()
     if not settings.costmap_deploy_judges:
         return 0

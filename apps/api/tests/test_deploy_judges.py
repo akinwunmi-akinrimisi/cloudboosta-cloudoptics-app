@@ -491,14 +491,49 @@ async def test_judge_rows_older_than_400_days_go(  # type: ignore[no-untyped-def
         conn,
         datetime(2025, 11, 1, tzinfo=UTC),
     )
+    # A round-trip row (Task 39) is not the monthly judge's to delete (#180 review M2).
+    owner_sql(
+        "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at, results) "
+        "VALUES (gen_random_uuid(), %s, %s, 'roundtrip', %s, '{}')",
+        tenant,
+        conn,
+        datetime(2025, 11, 1, tzinfo=UTC),
+    )
     at = datetime(2027, 1, 1, 6, tzinfo=UTC)
     await deploy_jobs.judge_run(uuid.UUID(tenant), uuid.UUID(conn), now=at)
-    [(n,)] = owner_sql(
-        "SELECT count(*) FROM map_judge_run WHERE connection_id = %s AND run_at < %s",
+    old = owner_sql(
+        "SELECT kind FROM map_judge_run WHERE connection_id = %s AND run_at < %s",
         conn,
         datetime(2026, 1, 1, tzinfo=UTC),
     )
-    assert n == 0
+    assert old == [("roundtrip",)]
+
+
+async def test_judge_month_trims_connections_no_longer_judged(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """#180 review M2: the monthly tick trims judge rows older than 400 days of every workspace,
+    also of a connection no longer judged; round-trip rows are left alone."""
+    tenant, _, conn = await judged_workspace(client, login, owner_sql, monkeypatch)
+    owner_sql("UPDATE cloud_connection SET map_access = 'off' WHERE id = %s", conn)
+    monkeypatch.setattr(get_settings(), "costmap_deploy_judges", True)
+    at = datetime(2027, 1, 1, 6, tzinfo=UTC)
+    for kind, when in (
+        ("present", datetime(2025, 11, 1, tzinfo=UTC)),
+        ("compute_optimizer", datetime(2025, 11, 1, tzinfo=UTC)),
+        ("roundtrip", datetime(2025, 11, 1, tzinfo=UTC)),
+        ("present", datetime(2026, 12, 1, tzinfo=UTC)),
+    ):
+        add_run(owner_sql, tenant, conn, kind, {}, when)
+    await deploy_jobs.judge_month(int(at.timestamp()))
+    left = owner_sql(
+        "SELECT kind, run_at FROM map_judge_run WHERE connection_id = %s ORDER BY run_at, kind",
+        conn,
+    )
+    assert left == [
+        ("roundtrip", datetime(2025, 11, 1, tzinfo=UTC)),
+        ("present", datetime(2026, 12, 1, tzinfo=UTC)),
+    ]
 
 
 # --- C1: actual engineer-days on the done route ------------------------------------------------
@@ -1130,3 +1165,25 @@ class Sessions:
 
     def client(self, service: str, region: str = "us-east-1") -> Any:
         return Session(self.by_region[region]).client(service, region)
+
+
+async def test_acceptance_counts_recent_runs_only(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    staff_email: str,  # noqa: F811
+) -> None:
+    """#180 review M2: a connection whose newest run is older than 45 days (no longer judged)
+    is not counted on the acceptance page."""
+    monkeypatch.setattr(get_settings(), "costmap_deploy", True)
+    staff = await login(staff_email, mfa=True)
+    before = (await client.get(PATH, headers=staff)).json()["judgeA"]
+    tenant, _, conn = await judged_workspace(client, login, owner_sql, monkeypatch)
+    stale = {"schema": "judge-a-1", "confirmed": 7, "judged": 7, "within": 7}
+    add_run(owner_sql, tenant, conn, "present", stale, datetime.now(UTC) - timedelta(days=60))
+    after = (await client.get(PATH, headers=staff)).json()["judgeA"]
+    assert after["confirmed"] == before["confirmed"]
+    add_run(owner_sql, tenant, conn, "present", stale, datetime.now(UTC) - timedelta(days=10))
+    recent = (await client.get(PATH, headers=staff)).json()["judgeA"]
+    assert recent["confirmed"] - before["confirmed"] == 7

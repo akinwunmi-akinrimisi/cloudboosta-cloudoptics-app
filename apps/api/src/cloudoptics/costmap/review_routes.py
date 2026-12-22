@@ -9,7 +9,7 @@ data. While deployment advice is off everywhere (``costmap_deploy``) it answers 
 ``{"detail": "Not available for this workspace."}``, after the staff check.
 
 Counts only: no workspace, connection, account, application or workload is named. Each
-connection counts once, by its newest run of each kind.
+connection counts once, by its newest run of each kind in the last 45 days.
 
 - ``judgeA``: (a) summed over every connection's newest ``present`` run (``judges.judge_a_counts``).
 - ``roundtrip``: (a2), the newest run of each pair (Task 39 writes them).
@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -50,11 +50,15 @@ JUDGE_D_CI_URL = (
     "ci.yml?query=branch%3Amain"
 )
 
-# Each connection's newest run of a kind (all workspaces, through ``analytics_read``).
+# Each connection's newest run of a kind (all workspaces, through ``analytics_read``), from the
+# last ``RECENT_DAYS`` only: a connection no longer judged drops out (#180 review M2).
 NEWEST_RUNS = text(
     "SELECT DISTINCT ON (tenant_id, connection_id) results FROM map_judge_run "
-    "WHERE kind = :kind ORDER BY tenant_id, connection_id, run_at DESC, id DESC"
+    "WHERE kind = :kind AND run_at >= :since "
+    "ORDER BY tenant_id, connection_id, run_at DESC, id DESC"
 )
+#: The judges run monthly; 45 days covers one missed or late run.
+RECENT_DAYS = 45
 # The newest run of each round-trip pair (Task 39: ``results ->> 'pair'``).
 NEWEST_ROUNDTRIPS = text(
     "SELECT DISTINCT ON (results ->> 'pair') run_at, results FROM map_judge_run "
@@ -296,9 +300,10 @@ async def acceptance(_: Staff, session: Session) -> Acceptance | JSONResponse:
     """The acceptance page (plan Task 35 draws it). Counts only."""
     if not get_settings().costmap_deploy:
         return not_available()
-    present = _objects(await session.execute(NEWEST_RUNS, {"kind": "present"}))
-    backtests = _objects(await session.execute(NEWEST_RUNS, {"kind": "backtest"}))
-    co = _objects(await session.execute(NEWEST_RUNS, {"kind": "compute_optimizer"}))
+    since = datetime.now(UTC) - timedelta(days=RECENT_DAYS)
+    present = _objects(await session.execute(NEWEST_RUNS, {"kind": "present", "since": since}))
+    backtests = _objects(await session.execute(NEWEST_RUNS, {"kind": "backtest", "since": since}))
+    co = _objects(await session.execute(NEWEST_RUNS, {"kind": "compute_optimizer", "since": since}))
     a = judge_a_counts(
         sum(_int(r.get("confirmed")) for r in present),
         sum(_int(r.get("judged")) for r in present),
