@@ -45,6 +45,10 @@ REASON_TEXT: Mapping[str, str] = MappingProxyType(
             "if it shows a connection problem, make sure its cost map is on, and turn traffic "
             "reading on from the application page (Turn on traffic reading)."
         ),
+        "crossings_all_vetoed": (
+            "Which choice is cheaper changes with traffic, but only at traffic levels where "
+            "this option can't run, so there is no switching point to show."
+        ),
         "unmatched_lines": "part of this bill isn't modelled yet",
         "price_not_cached": "price not cached yet",
         "price_not_listed": "AWS lists no price for this",

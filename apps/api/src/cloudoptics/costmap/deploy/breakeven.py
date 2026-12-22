@@ -14,8 +14,12 @@ more, so the alternative is cheaper.
 - ``break_even`` scans ``K_GRID`` (41 points, 0.05x to 20x) for every sign change and bisects each
   bracket (geometrically, as the grid) until it is within ``BISECT_REL`` (0.1%) relative. A
   crossing where ``vetoed_at(k*)`` names a veto is not reported. No sign change gives
-  ``always_cheaper``. ``curve`` keeps (k, present range, alternative range) at each grid point for
-  the chart, and ``vetoed`` the stretches of the grid each veto blocks.
+  ``always_cheaper``. ``state`` names the outcome (#173 review M1): ``crossings``,
+  ``always_alt``, ``always_present``, ``equal`` (the P50s never differ), ``not_computed``, and
+  ``crossings_all_vetoed`` when the curves do cross but only where a veto stops the option
+  (the report's reason key of the same name says so). ``curve`` keeps (k, present range,
+  alternative range) at each grid point for the chart, and ``vetoed`` the stretches of the grid
+  each veto blocks.
 - **Time box (review I9, S50; #173 review B2).** ``break_even_options`` computes the present's
   curve once per workload (memoised) and works through the options by P50 saving at k = 1
   inside a report-wide ``deadline`` the caller sets (Task 25: ``BREAKEVEN_BUDGET_S`` = 60 s of
@@ -52,6 +56,7 @@ __all__ = [
     "BREAKEVEN_TOP_N",
     "K_GRID",
     "BreakEven",
+    "BreakEvenState",
     "CostAtK",
     "Crossing",
     "PriceVector",
@@ -120,6 +125,16 @@ class PricedCurve:
         return cost_vec(self.curve(k), self.pv, self.eps)
 
 
+BreakEvenState = Literal[
+    "crossings",
+    "crossings_all_vetoed",
+    "always_alt",
+    "always_present",
+    "equal",
+    "not_computed",
+]
+
+
 @dataclass(frozen=True)
 class Crossing:
     k: float
@@ -135,6 +150,21 @@ class BreakEven:
     margin_k1: Decimal
     curve: tuple[tuple[float, Range, Range], ...]
     computed: bool
+    #: The P50 curves change sign somewhere on the grid (reported or vetoed).
+    crossed: bool = False
+
+    @property
+    def state(self) -> BreakEvenState:
+        """The outcome by name (module docstring)."""
+        if not self.computed:
+            return "not_computed"
+        if self.crossings:
+            return "crossings"
+        if self.crossed:
+            return "crossings_all_vetoed"
+        if self.always_cheaper is not None:
+            return "always_alt" if self.always_cheaper == "alt" else "always_present"
+        return "equal"
 
 
 def _p50(values: np.ndarray) -> float:
@@ -264,6 +294,7 @@ def _break_even(cost_p: CostAtK, cost_a: CostAtK, vetoed_at: VetoedAt, box: _Box
         margin_k1=_ratio(p1 - _p50(ca1), p1),
         curve=tuple(curve),
         computed=True,
+        crossed=flipped,
     )
 
 

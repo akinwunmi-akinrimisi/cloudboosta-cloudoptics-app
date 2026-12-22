@@ -43,6 +43,7 @@ from cloudoptics.costmap.deploy.simulate import (
 )
 from cloudoptics.costmap.options.rates import CouldntPrice
 from cloudoptics.costmap.profile.calibrate import Calibration
+from cloudoptics.costmap.report.copy import REASON_TEXT
 
 N = 101
 ONES = np.ones(N)
@@ -100,6 +101,30 @@ def test_crossing_inside_vetoed_stretch_not_reported() -> None:
     # Outside the stretch the crossing is reported.
     got = break_even(flat(lambda k: 100 * k), flat(lambda k: 50 + 60 * k), lambda k: ())
     assert len(got.crossings) == 1
+
+
+def test_every_crossing_vetoed_has_its_own_state() -> None:
+    """#173 review M1: the curves cross only where the option can't run. That is neither "no
+    crossing" nor "always cheaper": the state says so and the report has words for it."""
+
+    def veto(k: float) -> tuple[str, ...]:
+        return ("V-LAMBDA-CONCURRENCY",) if k > 1.0 else ()
+
+    got = break_even(flat(lambda k: 100 * k), flat(lambda k: 50 + 60 * k), veto)
+    assert got.crossings == () and got.always_cheaper is None
+    assert got.state == "crossings_all_vetoed"
+    assert "can't run" in REASON_TEXT["crossings_all_vetoed"]
+    # The other states.
+    assert break_even(flat(lambda k: 100 * k), flat(lambda k: 50 + 60 * k), no_veto).state == (
+        "crossings"
+    )
+    assert break_even(flat(lambda k: 2 * k + 1), flat(lambda k: k), no_veto).state == ("always_alt")
+    assert break_even(flat(lambda k: k), flat(lambda k: 2 * k + 1), no_veto).state == (
+        "always_present"
+    )
+    assert break_even(flat(lambda k: k), flat(lambda k: k), no_veto).state == "equal"
+    late = break_even(flat(lambda k: k), flat(lambda k: k), no_veto, deadline=-1.0)
+    assert late.state == "not_computed"
 
 
 def test_break_even_uses_difference_of_p50_curves() -> None:
