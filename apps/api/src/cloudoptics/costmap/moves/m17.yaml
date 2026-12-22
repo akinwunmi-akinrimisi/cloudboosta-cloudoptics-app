@@ -17,7 +17,7 @@ conflicts_with:
 - M16
 target_options: []
 saving: Units above the On-Demand base times hours times (On-Demand rate minus the Spot P50 of 30 days
-  of history, sampled per draw).
+  of history, one figure per report).
 pillars:
 - pillar: operational_excellence
   score: -1

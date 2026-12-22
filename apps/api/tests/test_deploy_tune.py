@@ -851,3 +851,9 @@ def test_m19_on_an_old_template_is_priced_from_the_snapshot_and_bill() -> None:
         "M19"
     ]
     assert (got.status, got.reason_key) == ("couldnt_check", "scaling")
+
+
+def test_m17_saving_text_matches_one_spot_price_per_report() -> None:
+    """#176 review minor: the Spot P50 is one figure per report, not drawn per draw."""
+    text = MOVES.moves["M17"].saving
+    assert "per draw" not in text and "one figure per report" in text
