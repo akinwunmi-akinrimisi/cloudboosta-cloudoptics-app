@@ -211,6 +211,42 @@ async def test_backtest_reads_lines_and_first_billed_days(  # type: ignore[no-un
     assert set(inp.mapped) <= set(asg.workload.node_ids)
 
 
+async def test_backtest_reads_workload_nodes_billed_but_not_mapped(  # type: ignore[no-untyped-def]
+    app, owner_sql
+) -> None:
+    """#180 round 4 N8: an instance of the workload whose bill rows the snapshot doesn't map
+    (here: its map_cost rows removed) but whose id has lines in month 12 is found."""
+    from dataclasses import replace
+
+    from test_deploy_backtest import context
+
+    from cloudoptics.platform.db import scope
+
+    w, group = app
+    t = uuid.UUID(w.tenant)
+    start, months = deploy_jobs.year_months(DAY1)
+    bounds = deploy_jobs.month_bounds(start, months)
+    async with get_sessionmaker()() as db:
+        read, got = await deploy_jobs._assemble(db, t, uuid.UUID(group), now=DAY1)
+    [asg] = [c for c in got.contexts if c.workload.kind == "asg"]
+    modelled = replace(asg, present=context().present)
+    node = sorted(n for n in asg.workload.node_ids if ":i-" in n)[0]
+
+    async def read_it() -> Any:
+        async with get_sessionmaker()() as db, db.begin():
+            await scope(db, tenant_id=t)
+            return await deploy_jobs._backtest_read(db, t, read, modelled, bounds, DAY1)
+
+    assert (await read_it()).unmapped_billed.get(12, frozenset()) == frozenset()
+    owner_sql(
+        "DELETE FROM map_cost WHERE snapshot_id = %s AND node_id = %s", read.snapshot_id, node
+    )
+    inp = await read_it()
+    assert node not in inp.mapped
+    assert inp.unmapped_billed[12] == frozenset({node})
+    assert inp.unmapped_billed.get(11, frozenset()) == frozenset()
+
+
 async def test_lambda_unmapped_finds_lines_under_a_qualified_id(  # type: ignore[no-untyped-def]
     app, owner_sql
 ) -> None:

@@ -1470,6 +1470,7 @@ def test_backtest_month_reasons_have_honest_text() -> None:
         "instances_changed",
         "bill_incomplete",
         "map_older",
+        "lines_not_mapped",
     }
     assert reasons <= set(BACKTEST_MONTH_REASON)
     assert "map is refreshed" in BACKTEST_MONTH_REASON["map_older"][1]

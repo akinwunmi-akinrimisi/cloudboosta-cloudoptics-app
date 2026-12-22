@@ -2001,6 +2001,16 @@ MAPPED_NODES = text(
     "AND c.bucket = 'node' AND c.source = 'bill' AND c.resource_id IS NOT NULL "
     "AND c.node_id = ANY(:nodes) ORDER BY c.node_id"
 )
+# Round 4 N8: the workload's instances and functions the snapshot maps no bill line to, whose
+# own id (or a qualified function ARN) has lines in the month: billed outside the lines read.
+BILLED_UNMAPPED = text(
+    "SELECT DISTINCT f.node_id FROM unnest(CAST(:nodes AS text[]), CAST(:ids AS text[]), "
+    "CAST(:accounts AS text[])) AS f(node_id, rid, account) JOIN cost_resource_daily d "
+    "ON d.tenant_id = :tenant AND d.connection_id = :connection "
+    "AND d.usage_date BETWEEN :start AND :through AND d.provider_account_id = f.account "
+    "AND (d.resource_id = f.rid OR starts_with(d.resource_id, f.rid || ':')) "
+    "ORDER BY f.node_id"
+)
 # The functions billed in a month under an id (the ARN or a qualified ARN, costjoin rule 1)
 # that the snapshot maps to no node: those lines are not in the month's priced lines.
 LAMBDA_UNMAPPED = text(
@@ -2212,6 +2222,9 @@ class _BacktestInput:
     warm_pool: bool = False
     #: Mapped functions the map has no ARN for: they can't be checked (round 4 N7).
     no_arn: frozenset[str] = frozenset()
+    #: Months 10-12: the workload's instances and functions with no mapped bill line whose own
+    #: id was billed that month (round 4 N8).
+    unmapped_billed: dict[int, frozenset[str]] = field(default_factory=dict)
 
 
 def month_bounds(start: datetime, months: Sequence[int]) -> list[datetime]:
@@ -2253,6 +2266,16 @@ async def _backtest_read(
         )
     }
     functions, no_arn = _functions(mapped, read.nodes)
+    # Round 4 N8: the workload's own instances and functions the snapshot maps nothing to.
+    outside = {
+        n: (rid, node.account_id)
+        for n in w.node_ids
+        if n not in mapped
+        and (node := read.nodes.get(n)) is not None
+        and node.kind in STABLE_IDS
+        and (rid := _function_arn(node) if node.kind == "lambda" else node.native_id)
+    }
+    unmapped_billed: dict[int, frozenset[str]] = {}
     lines: dict[int, list[PricedLine]] = {}
     unmapped: dict[int, frozenset[str]] = {}
     first_billed: dict[str, date | None] = {}
@@ -2279,6 +2302,19 @@ async def _backtest_read(
             nodes=w.node_ids,
             **span,
         )
+        if outside and m >= 10:
+            got = await db.execute(
+                BILLED_UNMAPPED,
+                {
+                    "nodes": list(outside),
+                    "ids": [rid for rid, _ in outside.values()],
+                    "accounts": [str(a).strip() for _, a in outside.values()],
+                    "tenant": tenant_id,
+                    "connection": read.connection_id,
+                    **span,
+                },
+            )
+            unmapped_billed[m] = frozenset(r.node_id for r in got)
         if functions and m >= 10:
             got = await db.execute(
                 LAMBDA_UNMAPPED,
@@ -2306,6 +2342,7 @@ async def _backtest_read(
         map_through=read.period[1],
         warm_pool=_warm_pool(read, w),
         no_arn=no_arn,
+        unmapped_billed=unmapped_billed,
     )
 
 
@@ -2411,6 +2448,10 @@ def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime
     for kind in (k for _, k in sorted(inp.mapped.items())):
         if kind not in STABLE_IDS and kind not in UNGATED_KINDS:
             return UNSTABLE_REASON.get(kind, UNMAPPED_IDS)
+    if inp.unmapped_billed.get(m):
+        # Round 4 N8: billed outside the lines read, while the present model prices the
+        # whole workload (its capacity, not its mapped lines).
+        return "lines_not_mapped"
     if inp.no_arn & inp.mapped.keys():
         return UNMAPPED_IDS  # round 4 N7: a function we can't check
     if inp.unmapped.get(m, frozenset()) & inp.mapped.keys():

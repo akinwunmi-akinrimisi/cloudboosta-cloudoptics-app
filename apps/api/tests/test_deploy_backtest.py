@@ -174,6 +174,7 @@ def inputs(
     stored: dict[Any, Series] | None = None,
     warm_pool: bool = False,
     no_arn: frozenset[str] = frozenset(),
+    unmapped_billed: dict[int, frozenset[str]] | None = None,
 ) -> _BacktestInput:
     """``mapped``: the nodes the snapshot maps bill lines to, with their kinds. ``first``: an
     instance's first billed day of the year (default: the year's first day, so it was running
@@ -192,6 +193,7 @@ def inputs(
         map_through=map_through or (NOW - timedelta(days=1)).date(),
         warm_pool=warm_pool,
         no_arn=no_arn,
+        unmapped_billed=unmapped_billed or {},
     )
 
 
@@ -358,6 +360,17 @@ def test_backtest_asg_counts_instances_in_every_state() -> None:
     got = compute(inputs(y, stored=stored, warm_pool=True), y)
     assert got["months_billed"] == 3
     assert bounds[12] == datetime(2027, 1, 1, tzinfo=UTC)
+
+
+def test_backtest_workload_node_billed_but_not_mapped_is_not_comparable() -> None:
+    """#180 round 4 N8: an instance of the workload the snapshot maps no bill line to, whose
+    own id has lines that month, is billed outside the lines read, while the present model
+    prices the whole group (its capacity, not its mapped lines): that month is not compared."""
+    y = year()
+    extra = f"{INST}4"
+    got = compute(inputs(y, unmapped_billed={11: frozenset({extra})}), y)
+    assert got["months"] == {"10": "compared", "11": "not_comparable", "12": "compared"}
+    assert got["month_reasons"] == {"11": "lines_not_mapped"}
 
 
 def test_backtest_lambda_without_an_arn_is_not_checked() -> None:

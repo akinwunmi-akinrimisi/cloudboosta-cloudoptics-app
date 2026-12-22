@@ -408,6 +408,12 @@ BACKTEST_MONTH_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
             "replaced since it was drawn.",
             "Nothing to change: the month is compared once the map is refreshed.",
         ),
+        "lines_not_mapped": (
+            "Part of this workload was billed that month under an id our map doesn't connect "
+            "to it, so that month's bill for it can't be read in full.",
+            "Nothing to change on your side: the month is compared once the map connects "
+            "those bill lines to the workload.",
+        ),
         "ecs_tasks": (
             "An ECS service is billed per task, under task ids that change with every "
             "deployment and scale-out; our map only knows today's tasks, so most of that "
