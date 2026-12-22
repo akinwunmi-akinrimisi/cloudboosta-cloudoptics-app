@@ -781,3 +781,26 @@ def test_m19_from_t2_warns_about_unlimited_credits() -> None:
     assert any("unlimited" in line for line in got.before_you_move)
     other = run(build("m19", present=_on("m5.large")), ("M19",), gate=FAIL)["M19"]
     assert not any("unlimited" in line for line in other.before_you_move)
+
+
+def test_m14_floor_is_the_95th_percentile_of_each_hour_of_the_week() -> None:
+    """#176 review I5: demand that varies within an hour of the week. Busy hours need 3 servers
+    in the first week and 2 after, so each busy hour of the week has [3, 2, 2, 2(, 2)]: the 95th
+    percentile is 3 (the median would be 2). Floors 3 busy, 2 quiet: 2,160 -> 1,800
+    instance-hours, $29.952. A median floor would give 1,524 and $52.9152."""
+    hours = [
+        (10800.0 if d < 7 else 7200.0) if h < 12 else 0.0 for d in range(30) for h in range(24)
+    ]
+    got = run(build("m14", demand_h=tuple(hours)), ("M14",))["M14"]
+    assert got.saving is not None and got.saving.p50 == Decimal("29.952000")
+
+
+def test_m14_capped_at_medium_until_eight_weeks_are_read() -> None:
+    """#176 review I5: M14's percentiles read the stored 30 days, not 8 weeks, so its
+    confidence is at most medium whatever the profile's history."""
+    got = run(build("m14"), ("M14",))["M14"]
+    assert build("m14").features.history_days >= 56
+    assert got.confidence == "medium"
+    eight_weeks = tuple(build("m14").demand_h) * 2  # 60 days
+    got = run(build("m14", demand_h=eight_weeks, weekday_h=(True,) * 1440), ("M14",))["M14"]
+    assert got.confidence == "high"

@@ -36,7 +36,8 @@ produced (A7: a saving is never counted twice); ``tuned_present`` is the present
   fixed, step or simple scaling.
 - **M14** an hour-of-week floor: the 95th-percentile need of each hour of the week over the
   stored series (``demand_h``: 30 days, so 4-5 samples each), never below the two-AZ floor and
-  never above today's floor.
+  never above today's floor. §5 means 8 weeks: below 8 weeks of stored hours, confidence is
+  at most medium (#176 review I5).
 - **M15** no amount until forecast-only has run 7 days within 20% mean absolute percentage
   error. The forecast is not read yet (``scaling.forecast_mape`` is never set), so M15 is
   recommended as the forecast-only step with no amount; confidence medium.
@@ -200,6 +201,8 @@ M18_MIN_HISTORY_DAYS = 28
 #: parameter, from M21's own detect: Maximum <= 0.5).
 PC_UNUSED_IN_LOW_HOUR = 0.5
 DAYS_PER_SERIES_MONTH = 30
+#: M14's percentiles are meant over 8 weeks (§5); below that many stored hours it is medium.
+M14_FULL_HOURS = 8 * HOURS_PER_WEEK
 Status = Literal["recommended", "listed", "blocked", "couldnt_check", "couldnt_price"]
 Confidence = Literal["high", "medium", "low"]
 _ORDER: dict[str, int] = {"low": 0, "medium": 1, "high": 2}
@@ -673,7 +676,10 @@ def _m14(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
         p95 = float(np.quantile(np.asarray(seen), 0.95, method=QUANTILE_METHOD))
         floors.append(min(f_now, max(run.two_az, math.ceil(p95 - 1e-9))))
     after = replace(cur, floor_how=tuple(floors), min_units=min(cur.min_units, run.two_az))
-    return _simulated(run, cur, after)
+    got = _simulated(run, cur, after)
+    if isinstance(got, _Outcome) and len(run.ctx.demand_h) < M14_FULL_HOURS:
+        got.caps.append("medium")  # fewer than 8 weeks behind the percentiles (#176 review I5)
+    return got
 
 
 def _m15(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:

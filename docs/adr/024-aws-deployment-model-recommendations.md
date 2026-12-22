@@ -737,7 +737,7 @@ Detect thresholds in §5 and §6 are **screening only**. They choose what to eva
 - **Pillars.** 0, 0, 0, 0, +2, +1.
 - **WA ids.** COST08-BP01, COST08-BP03, SUS02-BP01.
 - **Sources.** Scheduled actions; "You can create a maximum of 125 scheduled actions per Auto Scaling group."
-- **Confidence.** High with 8 weeks of history; else medium.
+- **Confidence.** High with 8 weeks of history; else medium. *#176 review (22 Dec 2026):* the percentiles are taken over the stored hours (30 days today), so M14 stays at most medium until 8 weeks of hours are stored, whatever the profile's history.
 - **Steps and IaC.** `AWS::AutoScaling::ScheduledAction` pairs.
 - **Rollback.** Delete the actions.
 - **safe_without_answers.** No.
@@ -1419,6 +1419,7 @@ These pages back catalogue entries, vetoes and the price cache built in PR 4 (pl
 - I2 (M22): extended-support hours missing from the bill are none only when the bill was read (`bill.read`, set by Task 25); otherwise unknown, so M22 is couldn't check "bill". M22's detect now also requires an EKS cluster (`workload.kind == 'eks_nodegroup'`), so other workloads never show it.
 - I3: `node.az_ids` (M17), `node.ebs_gb_per_instance` (M16) and `node.db_class` (M23) are declared in facts.yaml and produced by Task 25 from the snapshot; until then a missing one is couldn't check `not_read_yet` ("We don't read this setting from your account yet…"), not "price not cached" or "refresh the map", which would not clear it. `scaling.default_warmup_s` is declared (DescribeAutoScalingGroups `DefaultInstanceWarmup`, from `tune.scaling_facts`).
 - I4 (M19): the Graviton twin keeps series, size and options, with the same vCPUs and memory; the same generation or newer wins over an older one (m7i to m7g, not m6g), then the cheapest. The detect reads its own fact `price.arm_twin`. From t2 the card warns that T4g launches as unlimited: "If the average CPU usage over a 24-hour period exceeds the baseline, you incur charges for surplus credits." (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-unlimited-mode.html, read 22 Dec 2026). The twin is worked out once per configuration.
+- I5 (M14): the 95th percentile is over the stored hours (30 days today, 8 weeks once stored); below 8 weeks of stored hours M14 is at most medium (§5 M14 updated). A test with demand that varies within each hour of the week pins the 95th percentile.
 
 **Standards followed by the build**
 - `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.
