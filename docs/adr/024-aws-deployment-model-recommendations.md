@@ -1415,6 +1415,7 @@ These pages back catalogue entries, vetoes and the price cache built in PR 4 (pl
 **Changed by the #176 review (22 Dec 2026)**
 
 - B1 (§4.6, M17): a held commitment still covers the usage a move leaves as it is (M17's On-Demand base), so the freed part is min(covered − kept, moved), at least 0; `bill.commitment_covered_usd` is a 730-hour month, and without it the commitments are taken to cover all they can.
+- B2 (M17): not offered on a group with a warm pool: "Warm pools don’t support Spot Instances within mixed instance groups." (https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html, read 22 Dec 2026). Unread, M17 is couldn't check "scaling".
 
 **Standards followed by the build**
 - `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.

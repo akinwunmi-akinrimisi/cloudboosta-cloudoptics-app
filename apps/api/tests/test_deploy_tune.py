@@ -622,3 +622,13 @@ def test_m17_reservation_on_the_on_demand_base_is_not_lost() -> None:
     ]
     assert got.saving is not None
     assert got.saving.p50 == Decimal("19.152000") - Decimal("29.952000")
+
+
+def test_m17_not_shown_on_a_group_with_a_warm_pool() -> None:
+    """#176 review B2: "Warm pools don't support Spot Instances within mixed instance groups."
+    (ec2-auto-scaling-warm-pools.html, read 22 Dec 2026). Unread, it is couldn't check."""
+    extra = {**fixture("m17")["extra"], "scaling.has_warm_pool": True}
+    assert "M17" not in run(build("m17", extra_facts=extra), ("M17",))
+    extra["scaling.has_warm_pool"] = None
+    got = run(build("m17", extra_facts=extra), ("M17",))["M17"]
+    assert got.status == "couldnt_check" and got.reason_key == "scaling"
