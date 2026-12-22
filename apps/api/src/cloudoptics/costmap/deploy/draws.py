@@ -17,10 +17,12 @@ any data: drift moves only when the data moves (§4.7).
 
 **What is drawn** (N = ``N_DRAWS`` = 2,000, S50):
 
-- *Traffic month*: 30 days, each a whole source day picked from the last 56 complete days,
+- *Traffic month*: 30 days, each a whole local day (midnight to midnight in the application's
+  time zone, #173 review M2) picked from the last 56 complete days,
   weekdays from weekdays and weekend days from weekend days (a stratified one-day block
-  bootstrap; days keep their hour order). The month follows the calendar of the input's last 30
-  days, so the caller's hour-of-week offset for floors still holds. A missing hour is 0
+  bootstrap; days keep their hour order). The month follows the calendar of the last 30
+  complete local days, so its hour 0 is local midnight and the caller's hour-of-week offset for
+  floors counts from the first of those days. A missing hour is 0
   (§2.2: CloudWatch omits hours with no traffic).
 - ``b`` ~ Normal(b̂, se) truncated at 0, by inverse CDF (truncation, not clipping: no mass piled
   at 0). ``se`` is the calibration's **Newey-West** error ``se_b_hac`` (PR 3 review note: the
@@ -154,17 +156,33 @@ class OptionDraws:
     dual_run_days: np.ndarray
 
 
-def _days(demand: Sequence[float | None], weekday: Sequence[bool]) -> tuple[np.ndarray, np.ndarray]:
-    """(days x 24 demand, per-day weekday flag) over the last ``SOURCE_DAYS`` complete days. A
-    leading partial day is dropped (the series ends on the last complete hour)."""
-    if len(demand) != len(weekday):
+def _days(
+    demand: Sequence[float | None],
+    weekday: Sequence[bool],
+    local_hour: Sequence[int] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """(days x 24 demand, per-day weekday flag) over the last ``SOURCE_DAYS`` complete local
+    days (#173 review M2). A day runs from a local midnight (``local_hour`` 0) through 23:00 in
+    24 consecutive hours; the partial days at either end and a day a clock change makes 23 or 25
+    hours long are dropped. ``local_hour`` ``None`` means the series starts at local midnight."""
+    n = len(demand)
+    if n != len(weekday):
         raise ValueError("demand and weekday must be aligned hour by hour")
-    skip = len(demand) % DAY_H
-    values = np.array(
-        [0.0 if v is None else float(v) for v in demand[skip:]], dtype=np.float64
-    ).reshape(-1, DAY_H)
-    values = np.nan_to_num(values, nan=0.0, posinf=0.0, neginf=0.0)
-    flags = np.array([bool(w) for w in weekday[skip::DAY_H]], dtype=bool)
+    hours = [i % DAY_H for i in range(n)] if local_hour is None else list(local_hour)
+    if len(hours) != n:
+        raise ValueError("demand and local_hour must be aligned hour by hour")
+    raw = np.nan_to_num(
+        np.array([0.0 if v is None else float(v) for v in demand], dtype=np.float64),
+        nan=0.0,
+        posinf=0.0,
+        neginf=0.0,
+    )
+    whole = list(range(DAY_H))  # a clock change repeats or skips an hour: not whole
+    starts = [i for i in range(n - DAY_H + 1) if hours[i : i + DAY_H] == whole]
+    if not starts:
+        return np.zeros((0, DAY_H)), np.zeros(0, dtype=bool)
+    values = np.stack([raw[i : i + DAY_H] for i in starts])
+    flags = np.array([bool(weekday[i]) for i in starts], dtype=bool)
     return values[-SOURCE_DAYS:], flags[-SOURCE_DAYS:]
 
 
@@ -198,16 +216,20 @@ def shared_draws(
     calib: Calibration | None,
     eps_abs: float,
     n: int = N_DRAWS,
+    *,
+    local_hour: Sequence[int] | None = None,
 ) -> SharedDraws:
     """The workload stream's draws (module docstring). ``demand_56d`` is hourly demand ending on
-    the last complete hour, ``weekday`` the hour's weekday flag in the application's time zone."""
+    the last complete hour; ``weekday`` and ``local_hour`` are each hour's weekday flag and hour
+    of the day in the application's time zone (Task 19 passes both; without ``local_hour`` the
+    series is taken to start at local midnight)."""
     rng = _workload_rng(workload_id)
     # Fixed consumption, whatever the data: (n, 30) for the days, then n for b, then n for ε.
     u_days = rng.random((n, MONTH_DAYS))
     u_b = rng.random(n)
     u_eps = rng.random(n)
 
-    values, flags = _days(demand_56d, weekday)
+    values, flags = _days(demand_56d, weekday, local_hour)
     if len(values) == 0:
         months = np.zeros((n, MONTH_DAYS * DAY_H))
         levels = np.zeros(1)

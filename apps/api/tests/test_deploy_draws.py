@@ -203,6 +203,41 @@ def test_missing_hours_are_zero_and_partial_day_dropped() -> None:
     assert set(np.unique(got.months)) <= {0.0, 5.0}
 
 
+def test_days_start_at_local_midnight_and_partial_days_dropped() -> None:
+    """#173 review M2: a source day runs from local midnight to the next. The series starts at
+    18:00 local and ends at 09:00 local; one day has 23 hours (a clock change). Every local day
+    has its own constant value, so a day cut anywhere but at midnight mixes two values. The
+    partial first and last days and the 23-hour day are never drawn."""
+    local_hour: list[int] = []
+    demand: list[float | None] = []
+    weekday: list[bool] = []
+    day_value = 0.0
+    hour, day = 18, 0
+    while len(local_hour) < 58 * 24:
+        if hour == 0:
+            day += 1
+        if day == 20 and hour == 2:  # the clock jumps from 01:59 to 03:00
+            hour = 3
+        local_hour.append(hour)
+        day_value = 1000.0 if day == 20 else float(day)
+        demand.append(day_value)
+        weekday.append(day % 7 < 5)
+        hour = (hour + 1) % 24
+    # End at 09:00 local: the last day is partial.
+    while local_hour[-1] != 9:
+        local_hour.pop()
+        demand.pop()
+        weekday.pop()
+    last_day = demand[-1]
+    got = shared_draws(WL, demand, weekday, None, 0.0, n=200, local_hour=local_hour)
+    days = got.months.reshape(200, 30, 24)
+    assert np.all(days == days[:, :, :1])  # one source day per drawn day: aligned at midnight
+    drawn = set(np.unique(days))
+    assert 0.0 not in drawn  # the partial first day (from 18:00)
+    assert last_day not in drawn  # the partial last day (to 09:00)
+    assert 1000.0 not in drawn  # the 23-hour day
+
+
 def test_b_truncated_at_zero() -> None:
     got = shared_draws(WL, diurnal(), calendar(), calib(b=0.01, se_hac=0.05), 0.0)
     assert got.b.min() > 0.0  # truncated, not clipped: no mass piled at 0
