@@ -9,6 +9,7 @@ list is byte for byte what it was. ``deploy_facts`` reads the facts from the dat
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import re
 import uuid
 from decimal import Decimal
@@ -424,14 +425,28 @@ def _s4(**kw: Any) -> list[CouldntSee]:
     )
 
 
+# The S4 list for the fixture below, as main (0713424, before S5b PR 9b) gives it: SHA-256 of
+# each line's camelCase JSON, joined by newlines (20 lines). Computed on a checkout of main.
+S4_DIGEST = "5d003de5b5300846ba5cc4c749f5fa9009c03202710353bc869c80072c2342ca"
+
+
+def _digest(lines: list[CouldntSee]) -> str:
+    blob = "\n".join(line.model_dump_json(by_alias=True) for line in lines)
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
 def test_s4_lines_unchanged_when_deploy_off() -> None:
-    """``deploy=None`` (deployment advice off) gives exactly today's output; with facts, the
-    deployment lines come after the S4 lines, which stay as they were."""
-    before = [line.model_dump_json() for line in _s4()]
-    assert [line.model_dump_json() for line in _s4(deploy=None)] == before
+    """Finding 13: with deployment advice off (``deploy=None``, and the argument left out) the
+    S4 output is byte for byte main's, pinned as a digest."""
+    assert len(_s4()) == 20
+    assert _digest(_s4()) == S4_DIGEST
+    assert _digest(_s4(deploy=None)) == S4_DIGEST
+
+
+def test_deploy_lines_come_after_the_s4_lines() -> None:
     on = _s4(deploy=ALL)
-    assert [line.model_dump_json() for line in on[: len(before)]] == before
-    assert [line.key for line in on[len(before) :]] == ADR_ORDER
+    assert _digest(on[:20]) == S4_DIGEST
+    assert [line.key for line in on[20:]] == ADR_ORDER
 
 
 def test_no_banned_words_in_rows() -> None:
