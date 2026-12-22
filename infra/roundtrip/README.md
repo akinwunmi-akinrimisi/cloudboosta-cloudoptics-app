@@ -270,7 +270,8 @@ should print an empty list once the base stack is gone (the tagging API can list
 resource for a short while; check again later before deleting anything by hand).
 
 **8. After the bills settle** (about 13–15 Jan, plus a CUR lag of 24–48 hours), run PR 12b-2's
-`roundtrip_judge.py --from 2027-01-04 --to 2027-01-11` and record the result.
+`roundtrip_judge.py --connection <staging connection id> --from 2027-01-04 --to 2027-01-11` and
+record the result.
 
 **If the run moves.** Redeploy the base stack with a new `TeardownAt`, and pass new `RunStart` and
 `RunEnd` values to the loadgen stack.
