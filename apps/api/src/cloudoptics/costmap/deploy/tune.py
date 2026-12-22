@@ -52,7 +52,7 @@ a configuration plus, per draw, the savings of kept moves it can't hold (``Tuned
   (``RateCard.spot_p50``; one figure per report, not drawn per draw). After M19 the Spot price
   is the Arm type's.
 - **M18** the minimum lowered to the two-AZ floor (``simulate.floor_for``); not shown below 28
-  days of history (``not_enough_history``).
+  days of history (#176 review).
 - **M19** the same size of the Graviton family of the same series (below), or Fargate on
   ``arm64``. Gate passed: the simulated current configuration; else the bill's quantities.
 - **M20** an ECS service: target tracking and, with answers, the two-AZ floor.
@@ -829,8 +829,6 @@ def _m17(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
 
 
 def _m18(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
-    if run.ctx.features.history_days < M18_MIN_HISTORY_DAYS:
-        return _Stop("listed", "not_enough_history")
     cur = _current(run)
     if isinstance(cur, _Stop):
         return cur
@@ -1069,6 +1067,8 @@ def _one(run: _Run, move_id: str) -> MoveEval | None:
     detected = expr.eval(f)
     if detected is False:
         return None
+    if move_id == "M18" and ctx.features.history_days < M18_MIN_HISTORY_DAYS:
+        return None  # not shown below 28 days, whatever else holds (§5; #176 review)
     if run.gate.status != "pass" and move_id not in BILL_BASED:
         return _stopped(run, move, "listed", "gate_failed")
     needs_template = any(r.startswith("template:") for r in move.requires)

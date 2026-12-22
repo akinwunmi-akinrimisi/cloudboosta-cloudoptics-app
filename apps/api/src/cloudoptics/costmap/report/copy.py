@@ -174,10 +174,6 @@ TUNE_REASON: Mapping[str, str] = MappingProxyType(
             "own. We show a saving only after its forecast has followed your traffic for 7 days "
             "within 20%. We don't read those forecasts yet, so this card shows no amount for now."
         ),
-        "not_enough_history": (
-            "Less than 28 days of traffic history, so we don't suggest a lower minimum yet. This "
-            "clears on its own as the daily readings build up."
-        ),
         "bill": (
             "This part of your bill hasn't been read yet. It fills in at the next daily cost "
             "update."

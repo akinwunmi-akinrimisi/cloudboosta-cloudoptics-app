@@ -1423,6 +1423,7 @@ These pages back catalogue entries, vetoes and the price cache built in PR 4 (pl
 - I1 (§4.4, A7): the tuned present is `TunedPresent(config, offset_draws, offset_moves)`: the last kept move's configuration plus, per draw on the same draws, the savings of kept moves the configuration can't hold (M17's Spot share; the bill-based M21, M22, M23). Its month is `month(config) − offset_draws`, so a re-platform saving measured from it never counts a tune saving twice.
 - Minor (M19 on an old template): a present we couldn't build (scaling settings unread) no longer stops M19, which needs no scaling settings: it is priced from the snapshot's instance type (`node.instance_type`, declared; Task 25 produces it) or an x86 Fargate service, and the billed quantities. Without the instance type it is couldn't check with the present's reason.
 - Minor (M23, DC30): detect at an I/O share of 25% or more (`>= 0.25`), per "when your I/O spending is 25% or more"; a cluster already on I/O-Optimized that is cheaper there is not shown.
+- Minor (M18): below 28 days of history M18 is not shown at all (it was listed with a reason), whatever the gate says.
 
 **Standards followed by the build**
 - `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.

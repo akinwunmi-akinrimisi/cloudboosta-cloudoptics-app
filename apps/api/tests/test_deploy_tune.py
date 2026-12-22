@@ -868,3 +868,12 @@ def test_m23_at_exactly_a_quarter_and_never_costs_more_where_it_is() -> None:
     assert run(build("m23", bill=bill), ("M23",))["M23"].status == "recommended"
     on_io = {**bill, "aurora_io_optimized": True}
     assert "M23" not in run(build("m23", bill=on_io), ("M23",))
+
+
+def test_m18_not_shown_below_28_days() -> None:
+    """#176 review minor (§5 M18): below 28 days of history M18 is not shown at all."""
+    ctx = build("m18")
+    short = replace(ctx.features, history_days=20)
+    assert "M18" not in run(build("m18", features=short), ("M18",))
+    assert "M18" not in run(build("m18", features=short), ("M18",), gate=FAIL)
+    assert "M18" in run(ctx, ("M18",))
