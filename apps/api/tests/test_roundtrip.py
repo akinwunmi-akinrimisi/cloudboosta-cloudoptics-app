@@ -1046,3 +1046,44 @@ def test_results_say_the_currency_is_assumed_usd() -> None:
     row = rt.results_json(got, eps=Decimal(0), window=DAYS)
     assert row["currency"] == "USD"
     assert "assumed" in row["currency_note"]
+
+
+def test_deployed_parameters_are_checked_and_recorded() -> None:
+    """M4: A's instance type (read from the snapshot's scaling settings) and C's task shape
+    (billed GB-hours over vCPU-hours) must match the template pins; Lambda's memory can't be
+    read from the map or derived from the bill, so the pin is recorded as assumed."""
+    asg = yaml.load((STACKS / "asg-alb.yaml").read_text("utf-8"), Loader=CfnLoader)  # noqa: S506
+    group = next(
+        r for r in asg["Resources"].values() if r["Type"] == "AWS::AutoScaling::AutoScalingGroup"
+    )
+    assert asg["Parameters"]["InstanceType"]["Default"] == rt.INSTANCE_TYPE
+    assert int(group["Properties"]["MinSize"]) == rt.ASG_MIN
+    rt.check_deployed("t4g.small", full_bill())
+    with pytest.raises(rt.CantJudgeError, match=r"t4g\.medium"):
+        rt.check_deployed("t4g.medium", full_bill())  # the stack was deployed another size
+    with pytest.raises(rt.CantJudgeError, match="instance type"):
+        rt.check_deployed(None, full_bill())
+    other = [*full_bill(), dline("EUW2-BoxUsage:t4g.medium", 1, DAYS[0], "asg")]
+    with pytest.raises(rt.CantJudgeError, match=r"t4g\.medium"):
+        rt.check_deployed("t4g.small", other)  # a BoxUsage line of another size
+    wide = [
+        dline(ln.usage_type, float(ln.usage_quantity) * 1.05, ln.usage_date or DAYS[0], "fargate")
+        if "GB-Hours" in ln.usage_type
+        else ln
+        for ln in full_bill()
+    ]
+    with pytest.raises(rt.CantJudgeError, match="task"):
+        rt.check_deployed("t4g.small", wide)  # tasks of another memory per vCPU
+    got = rt.compare(Range(Decimal(90), Decimal(100), Decimal(120)), Decimal(105), "asg_to_lambda")
+    deployed = rt.results_json(got, eps=Decimal(0), window=DAYS)["deployed"]
+    assert deployed == {
+        "instance_type": "t4g.small",
+        "asg_min": 2,
+        "lambda_memory_mb": 1024,
+        "lambda_memory_source": (
+            "template pin, assumed (not in the map, not derivable from the bill)"
+        ),
+        "fargate_task_cpu_units": 512,
+        "fargate_task_memory_mb": 1024,
+        "fargate_tasks": [2, 4],
+    }

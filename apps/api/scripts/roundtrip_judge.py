@@ -178,6 +178,13 @@ async def run(
     if ctx.calib is None:
         raise rt.CantJudgeError("A has no CPU-per-request fit")
     rt.check_region(lines, ctx.region)  # one Region, the one A is priced in (#179 review M2)
+    # The stacks as pinned (#179 review M4): A's instance type from the scaling settings.
+    rt.check_deployed(
+        ctx.present.context.get("$instance_type")
+        if isinstance(ctx.present, OptionConfig)
+        else None,
+        lines,
+    )
     start_how = begin.weekday() * DAY_H
 
     # A's own check over the judged days, on its compute lines (the gate's ε, X16).

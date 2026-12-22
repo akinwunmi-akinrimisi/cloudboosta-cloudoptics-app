@@ -115,11 +115,13 @@ __all__ = [
     "billed_quantities",
     "check_commitments",
     "check_coverage",
+    "check_deployed",
     "check_prices",
     "check_quantities",
     "check_region",
     "check_usage_types",
     "compare",
+    "deployed_params",
     "deployment_of",
     "is_compute",
     "judge_pair",
@@ -211,7 +213,9 @@ EXCLUDED_USAGE_TYPES: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(r"^timedstorage-bytehrs$"),
 )
 
-#: The deployed B and C (``infra/roundtrip``; ``test_target_configs_match_the_stacks``).
+#: The deployed A, B and C (``infra/roundtrip``; ``test_target_configs_match_the_stacks``,
+#: ``test_deployed_parameters_are_checked_and_recorded``).
+INSTANCE_TYPE: Final = "t4g.small"
 LAMBDA_MEMORY_GB: Final = 1.0
 FARGATE_TASK: Final = UnitSize(0.5, 1.0, "0.5 vCPU, 1 GB")
 FARGATE_MIN: Final = 2
@@ -398,6 +402,58 @@ def check_region(lines: Iterable[BillLine], region: str) -> None:
     )
     if elsewhere:
         raise CantJudgeError(f"compute lines outside A's Region {region}: " + ", ".join(elsewhere))
+
+
+def check_deployed(instance_type: str | None, lines: Iterable[BillLine]) -> None:
+    """The run's deployments are the ones the stacks pin (#179 review M4).
+
+    - A: the instance type of the snapshot's scaling settings (the present's ``$instance_type``)
+      and every billed ``BoxUsage`` line are ``INSTANCE_TYPE``;
+    - C: billed GB-hours over vCPU-hours is the pinned task's memory per vCPU (within 1%), so the
+      tasks ran the pinned shape;
+    - B: Lambda's memory is in neither the map (the collectors don't read it) nor the bill (B has
+      no Duration series to divide GB-seconds by), so the pin is recorded as assumed
+      (``deployed_params``)."""
+    lines = list(lines)
+    if instance_type is None:
+        raise CantJudgeError("A: couldn't read the instance type from the scaling settings")
+    if instance_type != INSTANCE_TYPE:
+        raise CantJudgeError(f"A runs {instance_type}, not the stack's {INSTANCE_TYPE}")
+    sizes = sorted(
+        {
+            bare_usage_type(ln.usage_type).removeprefix("boxusage:")
+            for ln in lines
+            if deployment_of(ln.tags) == "asg"
+            and bare_usage_type(ln.usage_type).startswith("boxusage:")
+        }
+        - {INSTANCE_TYPE}
+    )
+    if sizes:
+        raise CantJudgeError(f"A billed {', '.join(sizes)}, not the stack's {INSTANCE_TYPE}")
+    q = billed_quantities(lines, "fargate")
+    vcpu_h = q.get(_VCPU_H, Decimal(0))
+    if vcpu_h > 0:
+        ratio = q.get("fargate-arm-gb-hours", Decimal(0)) / vcpu_h
+        pinned = Decimal(str(FARGATE_TASK.memory_gib)) / Decimal(str(FARGATE_TASK.vcpu))
+        if abs(ratio - pinned) > FLOOR_SLACK * pinned:
+            raise CantJudgeError(
+                f"C billed {ratio} GB per vCPU, not the stack's task ({pinned} GB per vCPU)"
+            )
+
+
+def deployed_params() -> dict[str, Any]:
+    """The pinned parameters the prediction priced (recorded on every row, M4)."""
+    return {
+        "instance_type": INSTANCE_TYPE,
+        "asg_min": ASG_MIN,
+        "lambda_memory_mb": int(LAMBDA_MEMORY_GB * 1024),
+        "lambda_memory_source": (
+            "template pin, assumed (not in the map, not derivable from the bill)"
+        ),
+        "fargate_task_cpu_units": int(FARGATE_TASK.vcpu * 1024),
+        "fargate_task_memory_mb": int(FARGATE_TASK.memory_gib * 1024),
+        "fargate_tasks": [FARGATE_MIN, FARGATE_MAX],
+    }
 
 
 def check_commitments(lines: Iterable[BillLine]) -> None:
@@ -707,6 +763,7 @@ def results_json(
             "is not converted"
         ),
         "window": {"from": window[0].isoformat(), "through": window[1].isoformat()},
+        "deployed": deployed_params(),
         "simulator_version": SIMULATOR_VERSION,
         "method": method(),
         **dict(extra or {}),
