@@ -322,7 +322,20 @@ def test_judge_pair_end_to_end() -> None:
 # --- the script (database) -------------------------------------------------------------------
 
 
-def _bill_row(owner_sql, w, day: str, usage_type: str, cost: str, tag_map: dict[str, str] | None):  # type: ignore[no-untyped-def]
+def _bill_row(  # type: ignore[no-untyped-def]
+    owner_sql,
+    w,
+    day: str,
+    usage_type: str,
+    cost: str,
+    tag_map: dict[str, str] | None,
+    *,
+    sp: str | None = "0",
+    ri: str | None = "0",
+    qty: str = "1",
+    service: str = "AWSLambda",
+    region: str = "eu-west-2",
+):
     digest = None
     if tag_map is not None:
         digest = uuid.uuid4().bytes
@@ -335,15 +348,21 @@ def _bill_row(owner_sql, w, day: str, usage_type: str, cost: str, tag_map: dict[
     owner_sql(
         "INSERT INTO cost_resource_daily (tenant_id, connection_id, provider, usage_date, "
         "billing_period, provider_account_id, service_code, region_id, usage_type, resource_id, "
-        "tag_set_hash, effective_cost_usd, list_cost_usd, usage_quantity) VALUES (%s, %s, 'aws', "
-        "%s, '2027-01-01', '202951752028', 'AWSLambda', 'eu-west-2', %s, 'fn', %s, %s, %s, 1)",
+        "tag_set_hash, effective_cost_usd, list_cost_usd, usage_quantity, sp_effective_usd, "
+        "ri_effective_usd) VALUES (%s, %s, 'aws', %s, '2027-01-01', '202951752028', %s, %s, %s, "
+        "'fn', %s, %s, %s, %s, %s, %s)",
         w.tenant,
         w.connection,
         day,
+        service,
+        region,
         usage_type,
         digest,
         cost,
         cost,
+        qty,
+        sp,
+        ri,
     )
 
 
@@ -652,3 +671,54 @@ def test_failed_fargate_run_caps_express_mode_and_a_pass_lifts_fargate_only() ->
     lam = rt.translation_caps([_row("asg_to_lambda", False)])
     assert lam[("M25", "lambda_event")] == "low"
     assert lam[("M24", "ecs_express_mode")] == "medium"
+
+
+# --- #179 review I3: compute covered by a commitment can't be judged at list ------------------
+
+
+def test_savings_plan_covered_compute_stops_the_comparison() -> None:
+    def cl(**kw: Any) -> rt.BillLine:
+        return rt.BillLine("Request-ARM", Decimal(1), Decimal(1), tags("lambda"), **kw)
+
+    rt.check_commitments([cl(), cl(sp_usd=Decimal(0), ri_usd=Decimal(0))])
+    with pytest.raises(rt.CantJudgeError, match="Savings Plan covered"):
+        rt.check_commitments([cl(), cl(sp_usd=Decimal("0.01"))])
+    with pytest.raises(rt.CantJudgeError, match="Reserved Instance covered"):
+        rt.check_commitments([cl(ri_usd=Decimal("0.01"))])
+    with pytest.raises(rt.CantJudgeError, match="couldn't check"):  # not loaded (A1b)
+        rt.check_commitments([cl(sp_usd=None)])
+    # Excluded lines and other deployments' non-compute lines don't count.
+    rt.check_commitments(
+        [rt.BillLine("LCUUsage", Decimal(1), Decimal(1), tags("lambda"), sp_usd=Decimal(5))]
+    )
+    # judge_pair stops too, whatever the pair (A's cover would bend A's own check).
+    pred = Range(Decimal(1), Decimal(1), Decimal(1))
+    with pytest.raises(rt.CantJudgeError, match="Savings Plan covered"):
+        rt.judge_pair(
+            rt.PAIRS["asg_to_lambda"],
+            pred,
+            [
+                cl(),
+                rt.BillLine(
+                    "BoxUsage:t4g.small", Decimal(1), Decimal(1), tags("asg"), sp_usd=Decimal(1)
+                ),
+            ],
+        )
+
+
+async def test_script_reads_commitment_cover(client, login, owner_sql, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from test_profile_job import profiled_workspace
+
+    from cloudoptics.platform.db import get_sessionmaker, scope
+
+    judge = script()
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    _bill_row(owner_sql, w, "2027-01-06", "EUW2-Request-ARM", "1", tags("lambda"), sp="0.4")
+    _bill_row(owner_sql, w, "2027-01-06", "EUW2-Lambda-GB-Second-ARM", "1", tags("lambda"), sp=None)
+    async with get_sessionmaker()() as db, db.begin():
+        await scope(db, tenant_id=uuid.UUID(w.tenant))
+        lines = await judge.read_bill_lines(db, uuid.UUID(w.connection), DAYS)
+    by_type = {ln.usage_type: ln for ln in lines}
+    assert by_type["EUW2-Request-ARM"].sp_usd == Decimal("0.4")
+    assert by_type["EUW2-Lambda-GB-Second-ARM"].sp_usd is None
+    assert by_type["EUW2-Request-ARM"].ri_usd == 0

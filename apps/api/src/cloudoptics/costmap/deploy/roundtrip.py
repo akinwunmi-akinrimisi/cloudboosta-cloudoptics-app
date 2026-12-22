@@ -113,6 +113,7 @@ __all__ = [
     "UnknownUsageTypeError",
     "billed_compute",
     "billed_quantities",
+    "check_commitments",
     "check_coverage",
     "check_prices",
     "check_quantities",
@@ -272,6 +273,10 @@ class BillLine:
     #: The UTC bill day (``cost_resource_daily.usage_date``); None only in callers that don't
     #: need the per-day checks.
     usage_date: date | None = None
+    #: Σ ``sp_effective_usd`` and ``ri_effective_usd`` (X9): the lines' cost a Savings Plan or a
+    #: Reserved Instance covered; None when any summed row predates them (A1b).
+    sp_usd: Decimal | None = Decimal(0)
+    ri_usd: Decimal | None = Decimal(0)
 
 
 @dataclass(frozen=True)
@@ -375,6 +380,31 @@ def check_usage_types(lines: Iterable[BillLine]) -> None:
     ]
     if unknown:
         raise UnknownUsageTypeError(unknown)
+
+
+def check_commitments(lines: Iterable[BillLine]) -> None:
+    """Stop when a Savings Plan or a Reserved Instance covered any compute line of A, B or C
+    (#179 review I3). A Compute Savings Plan, possibly one shared across the organisation, can
+    cover Lambda, Fargate and EC2; the covered lines' cost then isn't what the deployment would
+    bill on its own, and a comparison at list would be a false fail or a meaningless figure."""
+    for ln in lines:
+        dep = deployment_of(ln.tags)
+        if dep not in DEPLOYMENTS or not is_compute(ln.usage_type, dep):
+            continue
+        if ln.sp_usd is None or ln.ri_usd is None:
+            raise CantJudgeError(
+                f"{dep}: couldn't check commitment cover of {ln.usage_type} (reload the month)"
+            )
+        if ln.sp_usd > 0:
+            raise CantJudgeError(
+                f"{dep}: a Savings Plan covered this run's compute ({ln.usage_type}); "
+                "can't judge at list"
+            )
+        if ln.ri_usd > 0:
+            raise CantJudgeError(
+                f"{dep}: a Reserved Instance covered this run's compute ({ln.usage_type}); "
+                "can't judge at list"
+            )
 
 
 def billed_compute(lines: Iterable[BillLine], deployment: str) -> Decimal | None:
@@ -600,6 +630,7 @@ def predict(
 def judge_pair(pair: Pair, predicted: Range, lines: Sequence[BillLine]) -> RoundTrip | None:
     """One pair's verdict, or None when its deployment has no compute line (C is optional)."""
     check_usage_types(lines)
+    check_commitments(lines)
     billed = billed_compute(lines, pair.deployment)
     if billed is None:
         return None

@@ -61,7 +61,9 @@ CONNECTION_TENANT = text("SELECT tenant_id FROM cloud_connection WHERE id = :c")
 # (``roundtrip.deployment_of``): CUR normalises tag keys.
 BILL_LINES = text(
     "SELECT r.usage_date, r.usage_type, r.service_code, sum(r.usage_quantity) AS quantity, "
-    "sum(r.list_cost_usd) AS list, count(r.list_cost_usd) AS listed, count(*) AS n, t.tags "
+    "sum(r.list_cost_usd) AS list, count(r.list_cost_usd) AS listed, count(*) AS n, "
+    "sum(r.sp_effective_usd) AS sp, count(r.sp_effective_usd) AS sp_n, "
+    "sum(r.ri_effective_usd) AS ri, count(r.ri_effective_usd) AS ri_n, t.tags "
     "FROM cost_resource_daily r JOIN tag_set t ON t.tenant_id = r.tenant_id "
     "AND t.hash = r.tag_set_hash WHERE r.connection_id = :c AND r.provider = 'aws' "
     "AND r.usage_date BETWEEN :first AND :last "
@@ -97,6 +99,8 @@ async def read_bill_lines(
             tags={str(k): str(v) for k, v in dict(r.tags or {}).items()},
             service_code=r.service_code,
             usage_date=r.usage_date,
+            sp_usd=None if r.sp_n != r.n else Decimal(str(r.sp)),
+            ri_usd=None if r.ri_n != r.n else Decimal(str(r.ri)),
         )
         for r in rows
     ]
@@ -155,6 +159,7 @@ async def run(
             )
         rt.check_usage_types(lines)  # before anything else (X16)
         rt.check_coverage(lines, (first, last))  # every judged day billed (#179 review B1)
+        rt.check_commitments(lines)  # no commitment-covered compute (#179 review I3)
         if len(found) != 1:
             raise rt.CantJudgeError(
                 f"expected one tagged Auto Scaling group workload, found {len(found)}"
