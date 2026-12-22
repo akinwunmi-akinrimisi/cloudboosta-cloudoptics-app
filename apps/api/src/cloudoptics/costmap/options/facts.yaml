@@ -116,6 +116,7 @@ facts:
     ondemand_base: {type: number, source: "MixedInstancesPolicy OnDemandBaseCapacity"}
     two_az_floor: {type: number, source: "two instances across two AZs (design parameter)"}
   bill:  # bill usage types and costs (ADR-023 §5, Task 3)
+    read: {type: bool, source: "the workload's last 30 days of bill lines were read (Task 25 sets it); a usage type absent from a read bill is none (#176 review I2)"}
     bill_cost: {type: number, source: "the workload's cost on the bill, 30 days"}
     s3_internet_egress_cost: {type: number, source: "bill usage type"}
     amplify_data_served_cost: {type: number, source: "bill usage type"}

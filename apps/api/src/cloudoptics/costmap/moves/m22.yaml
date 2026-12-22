@@ -6,7 +6,9 @@
 id: M22
 title: Leave EKS extended support
 kind: tune
-detect: bill.extended_support_hours > 0
+# #176 review I2: only an EKS cluster (workload.kind eks_nodegroup) can be on extended support;
+# hours missing from a bill not read yet are unknown, so M22 is couldn't check "bill".
+detect: workload.kind == 'eks_nodegroup' and bill.extended_support_hours > 0
 requires: []
 conflicts_with: []
 target_options: []

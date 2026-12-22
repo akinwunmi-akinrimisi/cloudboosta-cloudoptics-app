@@ -417,8 +417,9 @@ class _Run:
             f["scaling.two_az_floor"] = self.two_az
         if f.get("scaling.ondemand_base") is None:
             f["scaling.ondemand_base"] = self.two_az  # M17's proposal: the two-AZ base
-        if f.get("bill.extended_support_hours") is None:
-            # The bill is read whole: a usage type absent from it is none (M22).
+        if f.get("bill.extended_support_hours") is None and f.get("bill.read") is True:
+            # A bill that was read is read whole: a usage type absent from it is none (M22).
+            # Not read yet, it stays unknown (#176 review I2).
             f["bill.extended_support_hours"] = Decimal(0)
         if f.get("scaling.boot_time_s") is None and f.get("scaling.default_warmup_s"):
             f["scaling.boot_time_s"] = f["scaling.default_warmup_s"]

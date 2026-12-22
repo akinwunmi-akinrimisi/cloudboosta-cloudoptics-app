@@ -645,3 +645,16 @@ def test_m17_commitment_loss_comes_off_the_saving() -> None:
     assert got.status == "listed" and got.reason_key == "costs_more"
     assert got.stranded_usd is not None and got.stranded_usd > 0
     assert any("couldn't see how much" in line for line in got.before_you_move)
+
+
+def test_m22_unknown_until_the_bill_is_read() -> None:
+    """#176 review I2: extended-support hours missing from a bill that was read are none; from a
+    bill not read yet they are unknown, so M22 is couldn't check "bill" (like M21 and M23)."""
+    got = run(build("m22", bill={}), ("M22",))["M22"]
+    assert got.status == "couldnt_check" and got.reason_key == "bill"
+    assert "M22" not in run(build("m22", bill={"read": True}), ("M22",))
+    assert run(build("m22", bill={"read": True, "extended_support_hours": Decimal(720)}))[
+        "M22"
+    ].status == "recommended"
+    # Only an EKS cluster can be on extended support: other workloads never show M22.
+    assert "M22" not in run(build("m14", bill={}))
