@@ -1,0 +1,597 @@
+"""Stay and tune: M13-M23 against the tuned present (plan Task 19, ADR-024 §5; S40, S44, S45, S49).
+
+Each move has a fixture ``fixtures/deploy/tune_m*.json`` with its inputs and a hand-computed
+detect and likely (P50) saving (its ``_about`` shows the sums). Every draw of the shared draws
+here is the same month, so P10 = P50 = P90 and the hand sums are exact. Rates are fake Price
+List rows (none is an AWS price).
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+import re
+from collections.abc import Callable, Mapping
+from dataclasses import replace
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+from deploy_helpers import EC2_T3_LARGE, REGION, TODAY, ec2_rows, lambda_rows, row, static
+from deploy_helpers import workload as make_workload
+
+from cloudoptics.costmap.deploy import tune
+from cloudoptics.costmap.deploy.draws import (
+    PROFILE_OUTDATED,
+    PROFILE_OUTDATED_OVER_LIMIT,
+    PROFILE_OUTDATED_STOPPED,
+    SharedDraws,
+)
+from cloudoptics.costmap.deploy.gate import GateResult
+from cloudoptics.costmap.deploy.simulate import SCALING_CHECK
+from cloudoptics.costmap.deploy.tune import (
+    BILL_BASED,
+    TUNE_ORDER,
+    MoveEval,
+    draws_or_reason,
+    evaluate_tune,
+    reason_text,
+    tuned_present,
+)
+from cloudoptics.costmap.deploy.types import (
+    Answers,
+    CouldntCheck,
+    DeployContext,
+    Held,
+    OptionConfig,
+    ScalingRule,
+    UnitSize,
+)
+from cloudoptics.costmap.moves.catalogue import load_moves
+from cloudoptics.costmap.options.catalogue import load_catalogue
+from cloudoptics.costmap.options.rates import RateCard, SpotPoint
+from cloudoptics.costmap.profile.calibrate import Calibration
+from cloudoptics.costmap.profile.features import Features
+
+FIXTURES = Path(__file__).parent / "fixtures" / "deploy"
+CAT = load_catalogue()
+MOVES = load_moves()
+N = 8
+PASS = GateResult("pass", Decimal("0.01"), Decimal("0.95"), None)
+FAIL = GateResult("fail", Decimal("0.2"), Decimal("0.95"), "eps")
+NOT_JUDGED = GateResult("not_judged", None, Decimal("0.5"), "coverage")
+FETCHED = datetime(2026, 12, 21, tzinfo=UTC)
+NAMES = ("m13", "m14", "m15", "m16", "m17", "m18", "m19", "m20", "m21", "m22", "m23")
+BANNED = ("finops", "topology", "allocation key", "showback", "monte carlo", "p50", "missing")
+
+
+def fixture(name: str) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads((FIXTURES / f"tune_{name}.json").read_text("utf-8"))
+    return data
+
+
+def rates() -> RateCard:
+    t4g = {**EC2_T3_LARGE, "instanceType": "t4g.large", "usagetype": "BoxUsage:t4g.large"}
+    m5 = {**EC2_T3_LARGE, "instanceType": "t4g.medium", "usagetype": "BoxUsage:t4g.medium"}
+    m5.update({"memory": "4 GiB"})
+
+    def fargate(kind: str, arch: str, usd: str) -> Any:
+        return row(
+            "AmazonECS",
+            f"SKU-FG-{kind}-{arch}",
+            usd,
+            {
+                "usagetype": f"USE1-Fargate-{kind}-Hours" + (":perCPU" if kind == "vCPU" else ""),
+                "cpuArchitecture": arch,
+            },
+        )
+
+    def rds(sku: str, usd: str, attrs: Mapping[str, str], unit: str) -> Any:
+        return row("AmazonRDS", sku, usd, attrs, unit=unit)
+
+    rows = [
+        *ec2_rows(),
+        row("AmazonEC2", "SKU-T4GL", "0.0672", t4g),
+        row("AmazonEC2", "SKU-T4GM", "0.0336", m5),
+        fargate("vCPU", "x86_64", "0.04"),
+        fargate("GB", "x86_64", "0.004"),
+        fargate("vCPU", "arm64", "0.032"),
+        fargate("GB", "arm64", "0.0035"),
+        *lambda_rows(),
+        row("AmazonEKS", "SKU-EKS-STD", "0.10", {"usagetype": "USE1-AmazonEKS-Hours:perCluster"}),
+        row(
+            "AmazonEKS",
+            "SKU-EKS-EXT",
+            "0.60",
+            {"usagetype": "USE1-AmazonEKS-Hours:extendedSupport"},
+        ),
+        rds(
+            "SKU-AUR-STD",
+            "0.29",
+            {
+                "instanceType": "db.r6g.large",
+                "databaseEngine": "Aurora MySQL",
+                "storage": "standard",
+            },
+            "Hrs",
+        ),
+        rds(
+            "SKU-AUR-IO",
+            "0.377",
+            {
+                "instanceType": "db.r6g.large",
+                "databaseEngine": "Aurora MySQL",
+                "storage": "io_optimized",
+            },
+            "Hrs",
+        ),
+        rds(
+            "SKU-AUR-ST-STD",
+            "0.10",
+            {
+                "productFamily": "Database Storage",
+                "usagetype": "Aurora:StorageUsage",
+                "storage": "standard",
+            },
+            "GB-Mo",
+        ),
+        rds(
+            "SKU-AUR-ST-IO",
+            "0.225",
+            {
+                "productFamily": "Database Storage",
+                "usagetype": "Aurora:StorageUsage",
+                "storage": "io_optimized",
+            },
+            "GB-Mo",
+        ),
+        rds(
+            "SKU-AUR-IOR",
+            "0.0000002",
+            {"productFamily": "System Operation", "usagetype": "Aurora:StorageIOUsage"},
+            "IOs",
+        ),
+    ]
+    before = datetime(2026, 11, 1, tzinfo=UTC)
+    spot = [
+        SpotPoint(REGION, "use1-az1", "t3.large", "Linux/UNIX", before, Decimal("0.03")),
+        SpotPoint(REGION, "use1-az1", "t4g.large", "Linux/UNIX", before, Decimal("0.025")),
+    ]
+    return RateCard(rows=rows, spot=spot, today=TODAY, spot_fetched={REGION: FETCHED})
+
+
+def demand(spec: Mapping[str, Any]) -> list[float]:
+    day = [spec["busy"]] * spec["busy_hours"] + [spec["quiet"]] * (24 - spec["busy_hours"])
+    return day * 30
+
+
+def present_of(spec: Mapping[str, Any] | None) -> OptionConfig | CouldntCheck:
+    if spec is None:
+        return CouldntCheck("not_modelled", "this kind of workload isn't modelled yet")
+    vcpu, mem, label = spec["unit"]
+    context: tuple[tuple[str, str], ...] = ()
+    if "instance_type" in spec:
+        context = (("$instance_type", spec["instance_type"]), ("$operating_system", "Linux"))
+    return OptionConfig(
+        option_id=spec["option_id"],
+        variant=spec["variant"],
+        unit=UnitSize(vcpu, mem, label),
+        floor_how=(spec["min"],) * 168,
+        ceiling=spec["max"],
+        rule=ScalingRule(**spec["rule"]),
+        min_units=spec["min"],
+        mem_gb=None,
+        provisioned_concurrency=0,
+        front_door="none",
+        price_context=context,
+        platform="linux",
+    )
+
+
+def _bill(raw: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: v if isinstance(v, bool) else Decimal(str(v)) for k, v in raw.items()}
+
+
+def build(name: str, *, off: bool = False, **over: Any) -> DeployContext:
+    fx = fixture(name)
+    features = dict(fx.get("features") or {})
+    extra = dict(fx.get("extra") or {})
+    static_over = dict(fx.get("static") or {})
+    bill = dict(fx.get("bill") or {})
+    if off:
+        features.update(fx["off"].get("features") or {})
+        extra.update(fx["off"].get("extra") or {})
+        static_over.update(fx["off"].get("static") or {})
+        bill.update(fx["off"].get("bill") or {})
+    kind = fx["workload"]
+    calib = Calibration(a=0.0, b=fx.get("b", 1.0), r2=0.95, se_b=0.01, n=672, se_b_hac=0.01)
+    ctx = DeployContext(
+        workload=make_workload(kind=kind, primary=f"aws:111122223333:us-east-1:{kind}:app"),
+        features=Features(**features),
+        static=static(**static_over),
+        calib=calib,
+        present=present_of(fx["present"]),
+        scaling_coverage="ok",
+        answers=Answers(**fx["answers"]),
+        rates=rates(),
+        catalogue=CAT,
+        moves=MOVES,
+        held=(),
+        region=REGION,
+        day_rate_usd=None,
+        demand_h=tuple(demand(fx["demand"])),
+        weekday_h=(True,) * 720,
+        bill=_bill(bill),
+        extra_facts=extra,
+    )
+    return replace(ctx, **over) if over else ctx
+
+
+def shared_for(ctx: DeployContext) -> SharedDraws:
+    month = np.asarray(ctx.demand_h, dtype=np.float64)
+    b = ctx.calib.b if ctx.calib else 0.0
+    return SharedDraws(months=np.tile(month, (N, 1)), b=np.full(N, b), eps=np.zeros(N))
+
+
+def run(
+    ctx: DeployContext,
+    only: tuple[str, ...] | None = None,
+    gate: GateResult = PASS,
+    shared: SharedDraws | CouldntCheck | None = None,
+) -> dict[str, MoveEval]:
+    got = evaluate_tune(ctx, shared_for(ctx) if shared is None else shared, gate=gate, only=only)
+    return {e.move_id: e for e in got}
+
+
+def _detect(name: str) -> Callable[[], None]:
+    def test() -> None:
+        move = name.upper()
+        assert move in run(build(name), (move,))
+        assert move not in run(build(name, off=True), (move,))
+
+    test.__name__ = f"test_{name}_detect"
+    return test
+
+
+def _saving(name: str) -> Callable[[], None]:
+    def test() -> None:
+        move = name.upper()
+        want = fixture(name)["expect"]
+        got = run(build(name), (move,))[move]
+        assert got.status == want["status"], got
+        assert got.confidence == want["confidence"]
+        if want["saving_p50"] is None:
+            assert got.saving is None
+            assert got.reason_key == want["reason_key"]
+        else:
+            assert got.saving is not None
+            assert got.saving.p50 == Decimal(want["saving_p50"])
+            assert got.saving.p10 <= got.saving.p50 <= got.saving.p90
+        assert got.effort_days == tuple(float(x) for x in MOVES.moves[move].effort_days or ())
+        assert got.workload_id == build(name).workload.workload_id
+
+    test.__name__ = f"test_{name}_saving"
+    return test
+
+
+for _name in NAMES:
+    globals()[f"test_{_name}_detect"] = _detect(_name)
+    globals()[f"test_{_name}_saving"] = _saving(_name)
+
+
+def test_order_and_bill_based_constants() -> None:
+    assert TUNE_ORDER == (
+        "M13",
+        "M14",
+        "M15",
+        "M16",
+        "M18",
+        "M20",
+        "M21",
+        "M22",
+        "M23",
+        "M19",
+        "M17",
+    )
+    assert frozenset({"M19", "M21", "M22", "M23"}) == BILL_BASED
+    assert set(TUNE_ORDER) == {m for m, mv in MOVES.moves.items() if mv.kind == "tune"}
+
+
+def test_m13_couldnt_check_on_old_template() -> None:
+    old: dict[str, object] = {k: None for k in fixture("m13")["extra"] if k.startswith("scaling.")}
+    asg = build("m13", present=SCALING_CHECK, scaling_coverage="template_too_old", extra_facts=old)
+    got = run(asg)["M13"]
+    assert got.status == "couldnt_check"
+    assert "2.3.0" in reason_text(got.reason_key or "")
+    assert got.saving is None
+    for name, move in (("m21", "M21"), ("m22", "M22"), ("m23", "M23")):
+        other = build(name, scaling_coverage="template_too_old")
+        assert run(other)[move].status == "recommended", move
+
+
+def test_m16_degrades_to_warmup_then_couldnt_check() -> None:
+    extra = dict(fixture("m16")["extra"])
+    extra["scaling.boot_time_s"] = None
+    extra["scaling.default_warmup_s"] = 400.0
+    got = run(build("m16", extra_facts=extra), ("M16",))["M16"]
+    assert got.confidence == "low"
+    assert got.status == "listed" and got.reason_key == "low_confidence"
+    assert got.saving is not None and got.saving.p50 == Decimal("86.699836")
+    assert any("warmup" in line for line in got.before_you_move)
+    extra["scaling.default_warmup_s"] = None
+    got = run(build("m16", extra_facts=extra), ("M16",))["M16"]
+    assert got.status == "couldnt_check" and got.reason_key == "boot_time"
+    assert got.saving is None
+
+
+def test_m17_hidden_until_question_5() -> None:
+    answers = replace(build("m17").answers, replaceable=None)
+    got = run(build("m17", answers=answers), ("M17",))["M17"]
+    assert got.status == "couldnt_check"
+    assert got.reason_key == "answer_q5"
+    assert "question 5" in reason_text("answer_q5")
+    answers = replace(answers, replaceable="no")
+    got = run(build("m17", answers=answers), ("M17",))["M17"]
+    assert got.status == "blocked" and got.saving is None
+
+
+def test_m19_before_m17_on_same_instances() -> None:
+    ctx = build(
+        "m17",
+        static=static(
+            platform="linux", arch="x86_64", nonroot_volumes=0, single_instance=False, in_asg=True
+        ),
+    )
+    got = evaluate_tune(ctx, shared_for(ctx), gate=PASS, only=("M17", "M19"))
+    assert [e.move_id for e in got] == ["M19", "M17"]
+    m19, m17 = got
+    assert m19.status == "recommended" and m19.config_after is not None
+    assert m19.config_after.context["$instance_type"] == "t4g.large"
+    # Spot priced on the Arm type: 360 h x (0.0672 - 0.025) = 15.192
+    assert m17.saving is not None and m17.saving.p50 == Decimal("15.192000")
+
+
+def test_tune_moves_compound_not_double_counted() -> None:
+    ctx = build(
+        "m14",
+        features=Features(
+            diurnal_amplitude=2.0,
+            weekend_ratio=1.0,
+            history_days=95,
+            floor_util=0.3,
+            peak_to_mean_h=2.0,
+        ),
+    )
+    alone = run(ctx, ("M18",))["M18"]
+    assert alone.saving is not None and alone.saving.p50 == Decimal("29.952000")
+    both = run(ctx, ("M14", "M18"))
+    assert both["M14"].status == "recommended"
+    m18 = both["M18"]
+    assert m18.saving is not None and m18.saving.p50 == Decimal("0.000000")
+    assert m18.status == "listed" and m18.reason_key == "no_saving"
+
+
+@pytest.mark.parametrize("gate", [FAIL, NOT_JUDGED], ids=["fail", "not_judged"])
+def test_bill_based_moves_survive_gate_fail(gate: GateResult) -> None:
+    for name in ("m13", "m14", "m15", "m16", "m17", "m18", "m20"):
+        move = name.upper()
+        got = run(build(name), (move,), gate=gate)[move]
+        assert got.status == "listed" and got.reason_key == "gate_failed", move
+        assert got.saving is None
+    for name in ("m21", "m22", "m23"):
+        move = name.upper()
+        want = fixture(name)["expect"]
+        got = run(build(name), (move,), gate=gate)[move]
+        assert got.status == "recommended", move
+        assert got.saving is not None and got.saving.p50 == Decimal(want["saving_p50"])
+    # M19 keeps its bill-based saving (billed instance-hours), not the simulated present's.
+    got = run(build("m19"), ("M19",), gate=gate)["M19"]
+    assert got.status == "recommended"
+    assert got.saving is not None
+    assert got.saving.p50 == Decimal(fixture("m19")["expect"]["bill_saving_p50"])
+
+
+def test_m15_no_saving_before_forecast_measured() -> None:
+    got = run(build("m15"), ("M15",))["M15"]
+    assert got.saving is None and got.payback is None
+    assert got.reason_key == "forecast_first"
+    assert "7 days" in reason_text("forecast_first")
+
+
+def test_no_up_to_figure_in_any_saving() -> None:
+    src = inspect.getsource(tune)
+    assert not re.search(r"up to \d", src, re.IGNORECASE)
+    assert "claims" not in src  # savings never read a move's AWS claim
+    for name in NAMES:
+        for e in run(build(name)).values():
+            assert e.saving is None or isinstance(e.saving.p50, Decimal)
+            for line in e.before_you_move:
+                assert not re.search(r"up to \d", line, re.IGNORECASE)
+
+
+def test_profile_outdated_maps_reason_keys() -> None:
+    ctx = build("m18")
+    old = replace(ctx.calib, se_b_hac=None)  # type: ignore[type-var]
+    hours = list(range(24)) * 30
+
+    def draws(**kw: bool) -> SharedDraws | CouldntCheck:
+        return draws_or_reason(
+            ctx.workload.workload_id,
+            ctx.demand_h,
+            ctx.weekday_h,
+            hours,
+            old,
+            0.01,
+            **kw,
+        )
+
+    assert isinstance(draws(running=True, over_limit=False), CouldntCheck)
+    assert draws(running=True, over_limit=False).reason_key == PROFILE_OUTDATED  # type: ignore[union-attr]
+    assert draws(running=False, over_limit=False).reason_key == PROFILE_OUTDATED_STOPPED  # type: ignore[union-attr]
+    assert draws(running=True, over_limit=True).reason_key == PROFILE_OUTDATED_OVER_LIMIT  # type: ignore[union-attr]
+    reason = draws(running=True, over_limit=False)
+    assert isinstance(reason, CouldntCheck)
+    got = run(ctx, shared=reason)
+    assert got["M18"].status == "couldnt_check" and got["M18"].reason_key == PROFILE_OUTDATED
+    # A bill-based move does not need the draws.
+    assert run(build("m22"), shared=reason)["M22"].status == "recommended"
+    ok = draws_or_reason(
+        ctx.workload.workload_id,
+        ctx.demand_h,
+        ctx.weekday_h,
+        hours,
+        ctx.calib,
+        0.01,
+        running=True,
+        over_limit=False,
+    )
+    assert isinstance(ok, SharedDraws)
+
+
+def test_conflicting_move_listed_after_a_kept_one() -> None:
+    ctx = build(
+        "m16",
+        answers=Answers(
+            live="live",
+            downtime="hours",
+            sensitivity="internal",
+            busiest="business_hours",
+            replaceable="yes",
+        ),
+        static=static(platform="linux", nonroot_volumes=0, single_instance=False, in_asg=True),
+        extra_facts={**fixture("m16")["extra"], "node.az_ids": "use1-az1"},
+    )
+    got = run(ctx, ("M16", "M17"))
+    assert got["M16"].status == "recommended"
+    assert got["M17"].status == "listed" and got["M17"].reason_key == "conflicts"
+
+
+def test_answers_needed_unless_safe_without_answers() -> None:
+    got = run(build("m14", answers=Answers()), ("M14",))["M14"]
+    assert got.status == "couldnt_check" and got.reason_key == "answer_four"
+    # M13 is safe without answers; M20's target tracking part is too.
+    assert run(build("m13", answers=Answers()), ("M13",))["M13"].status == "recommended"
+    m20 = run(build("m20", answers=Answers()), ("M20",))["M20"]
+    # Target tracking alone, the floor kept at 4: no saving, nothing to recommend.
+    assert m20.status == "listed" and m20.reason_key == "no_saving"
+
+
+def test_held_commitment_not_carried_lowers_m19_saving() -> None:
+    held = Held("ri-1", "ec2_ri", Decimal("0.01"), datetime(2027, 6, 30, tzinfo=UTC), "t3", REGION)
+    got = run(build("m19", held=(held,)), ("M19",))["M19"]
+    # Worst case: the RI's whole $0.01/h x 730 = $7.30 a month is lost.
+    assert got.saving is not None and got.saving.p50 == Decimal("21.500000")
+    assert got.stranded_usd is not None and got.stranded_usd > 0
+    assert any("reservation" in line for line in got.before_you_move)
+    # A Compute Savings Plan carries over to Graviton: nothing lost.
+    sp = replace(held, kind="compute_sp", family=None)
+    got = run(build("m19", held=(sp,)), ("M19",))["M19"]
+    assert got.saving is not None and got.saving.p50 == Decimal("28.800000")
+
+
+def test_one_off_and_payback_with_a_day_rate() -> None:
+    no_rate = run(build("m19"), ("M19",))["M19"]
+    assert no_rate.payback is None
+    assert no_rate.one_off is not None  # the cash part: dual run only
+    rate = run(build("m19", day_rate_usd=Decimal("500")), ("M19",))["M19"]
+    assert rate.payback is not None and rate.payback.p50 is not None
+    assert rate.one_off is not None and rate.one_off.p50 > no_rate.one_off.p50
+
+
+def test_tuned_present_applies_kept_moves() -> None:
+    ctx = build(
+        "m14",
+        features=Features(
+            diurnal_amplitude=2.0,
+            weekend_ratio=1.0,
+            history_days=95,
+            floor_util=0.3,
+            peak_to_mean_h=2.0,
+        ),
+    )
+    evals = evaluate_tune(ctx, shared_for(ctx), gate=PASS)
+    after = tuned_present(ctx, evals)
+    assert isinstance(after, OptionConfig)
+    assert min(after.floor_how) == 2 and max(after.floor_how) == 3
+    nothing = tuned_present(ctx, [])
+    assert nothing == ctx.present
+
+
+def test_tune_is_deterministic() -> None:
+    a = evaluate_tune(build("m14"), shared_for(build("m14")), gate=PASS)
+    b = evaluate_tune(build("m14"), shared_for(build("m14")), gate=PASS)
+    assert [(e.move_id, e.status, e.saving, e.reason_key) for e in a] == [
+        (e.move_id, e.status, e.saving, e.reason_key) for e in b
+    ]
+
+
+def test_every_reason_has_text_without_banned_words() -> None:
+    keys: set[str] = set()
+    for name in NAMES:
+        for e in run(build(name)).values():
+            if e.reason_key:
+                keys.add(e.reason_key)
+    keys |= set(tune.REASONS)
+    for key in sorted(keys):
+        text = reason_text(key).lower()
+        assert text, key
+        for word in BANNED:
+            assert word not in text, (key, word)
+
+
+def test_scaling_facts_from_the_map_role_reads() -> None:
+    from cloudoptics.costmap.model import ScalingRow
+
+    node = "aws:111122223333:us-east-1:asg:web"
+    start = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
+    launches = [
+        {
+            "StatusCode": "Successful",
+            "Description": "Launching a new EC2 instance: i-1",
+            "StartTime": start,
+            "EndTime": start.replace(minute=6, second=40),
+        },
+        {
+            "StatusCode": "Successful",
+            "Description": "Launching a new EC2 instance: i-2",
+            "StartTime": start,
+            "EndTime": start.replace(minute=5),
+        },
+        {
+            "StatusCode": "Successful",
+            "Description": "Terminating EC2 instance: i-0",
+            "StartTime": start,
+            "EndTime": start.replace(minute=30),
+        },
+        {
+            "StatusCode": "Failed",
+            "Description": "Launching a new EC2 instance",
+            "StartTime": start,
+            "EndTime": start.replace(minute=50),
+        },
+    ]
+    rows = [
+        ScalingRow(
+            node,
+            "asg",
+            {
+                "MinSize": 3,
+                "DefaultInstanceWarmup": 120,
+                "Instances": [{"InstanceId": "i-1"}, {"InstanceId": "i-2"}],
+            },
+            "ok",
+        ),
+        ScalingRow(node, "asg_policies", {"items": [{"PolicyType": "StepScaling"}]}, "ok"),
+        ScalingRow(node, "asg_activities", {"items": launches}, "ok"),
+        ScalingRow(node, "asg_scheduled", {}, "denied"),
+    ]
+    got = tune.scaling_facts(rows, "asg")
+    assert got["scaling.has_target_tracking"] is False
+    assert got["scaling.has_step_or_simple"] is True
+    assert got["scaling.warmup_configured"] is True and got["scaling.default_warmup_s"] == 120.0
+    assert got["scaling.instances"] == 2 and got["scaling.min_capacity"] == 3
+    assert got["scaling.boot_time_s"] == 350.0  # median of 400 s and 300 s
+    assert "scaling.has_schedule" not in got  # not read: unknown, never "no schedule"

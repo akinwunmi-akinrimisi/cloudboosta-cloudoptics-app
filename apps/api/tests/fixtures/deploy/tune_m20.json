@@ -1,0 +1,56 @@
+{
+  "_about": "ECS on Fargate, 4 tasks fixed (1 vCPU, 2 GB). b = 0.5: busy needs 5,400 / (1 x 0.5 x 3,600) = 3 tasks; quiet the two-AZ floor 2. Task-hours 2,880 -> 1,800: 1,080 x (1 x $0.04 + 2 x $0.004) = $51.84.",
+  "answers": {
+    "busiest": "business_hours",
+    "downtime": "hours",
+    "live": "live",
+    "sensitivity": "internal"
+  },
+  "b": 0.5,
+  "demand": {
+    "busy": 10800.0,
+    "busy_hours": 12,
+    "quiet": 0.0
+  },
+  "expect": {
+    "confidence": "high",
+    "saving_p50": "51.840000",
+    "status": "recommended"
+  },
+  "extra": {
+    "scaling.desired_fixed": true,
+    "scaling.has_scalable_target": false,
+    "workload.launch_type": "fargate",
+    "workload.task_size_known": true
+  },
+  "features": {
+    "history_days": 95,
+    "peak_to_mean_h": 2.0
+  },
+  "off": {
+    "features": {
+      "peak_to_mean_h": 1.2
+    }
+  },
+  "present": {
+    "max": 4,
+    "min": 4,
+    "option_id": "ecs_fargate",
+    "rule": {
+      "fixed_units": 4,
+      "kind": "fixed",
+      "target_util": null
+    },
+    "unit": [
+      1.0,
+      2.0,
+      "task"
+    ],
+    "variant": "x86_64"
+  },
+  "static": {
+    "arch": "x86_64",
+    "platform": "linux"
+  },
+  "workload": "ecs_service"
+}

@@ -1,0 +1,28 @@
+{
+  "_about": "720 extended-support cluster-hours x ($0.60 - $0.10) = $360.",
+  "answers": {},
+  "bill": {
+    "extended_support_hours": "720"
+  },
+  "demand": {
+    "busy": 10800.0,
+    "busy_hours": 12,
+    "quiet": 0.0
+  },
+  "expect": {
+    "confidence": "high",
+    "saving_p50": "360.000000",
+    "status": "recommended"
+  },
+  "extra": {},
+  "features": {
+    "history_days": 95
+  },
+  "off": {
+    "bill": {
+      "extended_support_hours": "0"
+    }
+  },
+  "present": null,
+  "workload": "eks_cluster"
+}

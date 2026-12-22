@@ -36,6 +36,14 @@ wa_bp:
 - COST06-BP02
 - SUS03-BP04
 sources:
+- key: graviton_option
+  url: https://docs.aws.amazon.com/ec2/latest/instancetypes/instance-type-names.html
+  retrieved: 2026-12-22
+  quote: g – AWS Graviton processors
+- key: ecs_arm_linux
+  url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ecs-arm64.html
+  retrieved: 2026-12-22
+  quote: The applications can only use the Linux operating system.
 - key: graviton_claim
   url: https://aws.amazon.com/ec2/graviton/
   retrieved: 2026-12-20
@@ -70,4 +78,4 @@ claims:
 - text: AWS says Graviton instances cost up to 20% less than comparable x86 instances; we price the actual
     rates instead.
   source: graviton_claim
-verified_at: 2026-12-20
+verified_at: 2026-12-22

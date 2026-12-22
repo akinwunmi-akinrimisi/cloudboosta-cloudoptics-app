@@ -323,6 +323,9 @@ class DeployContext:
     #: Facts the job joined that have no field above (``workload.*``, ``scaling.*``, ``node.*``
     #: from the snapshot), by dotted name. ``None`` is unknown.
     extra_facts: Mapping[str, object] = field(default_factory=dict)
+    #: The hour of the week (UTC, Monday 00:00 is 0) of ``demand_h``'s first hour, so an
+    #: hour-of-week floor (M14) lines up with the demand (plan Task 19).
+    start_how: int = 0
 
     def facts(self, k: float = 1.0) -> dict[str, object]:
         """The dotted fact names of ``facts.yaml`` with their values; demand-driven profile facts

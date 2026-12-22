@@ -1,0 +1,52 @@
+{
+  "_about": "Fixed 4 units all month. Target tracking at 50% on 2 vCPU: busy hours need 10,800 vCPU-s / (2 x 0.5 x 3,600) = 3 units, quiet hours 0 -> the configured minimum 1. Instance-hours 2,880 -> 360x3 + 360x1 = 1,440. Saving 1,440 x $0.0832 = $119.808.",
+  "answers": {},
+  "demand": {
+    "busy": 10800.0,
+    "busy_hours": 12,
+    "quiet": 0.0
+  },
+  "expect": {
+    "confidence": "high",
+    "saving_p50": "119.808000",
+    "status": "recommended"
+  },
+  "extra": {
+    "profile.shape_stable": true,
+    "scaling.has_mixed_instances": false,
+    "scaling.has_predictive": false,
+    "scaling.has_step_or_simple": true,
+    "scaling.has_target_tracking": false,
+    "scaling.has_warm_pool": false,
+    "scaling.instances": 3,
+    "scaling.warmup_configured": true
+  },
+  "features": {
+    "history_days": 95,
+    "peak_to_mean_h": 2.0
+  },
+  "off": {
+    "extra": {
+      "scaling.has_target_tracking": true,
+      "scaling.warmup_configured": true
+    }
+  },
+  "present": {
+    "instance_type": "t3.large",
+    "max": 10,
+    "min": 1,
+    "option_id": "ec2_on_demand",
+    "rule": {
+      "fixed_units": 4,
+      "kind": "fixed",
+      "target_util": null
+    },
+    "unit": [
+      2.0,
+      8.0,
+      "t3.large"
+    ],
+    "variant": "on_demand"
+  },
+  "workload": "asg"
+}

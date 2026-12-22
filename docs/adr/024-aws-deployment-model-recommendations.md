@@ -1405,6 +1405,13 @@ These pages back catalogue entries, vetoes and the price cache built in PR 4 (pl
 - API Gateway endpoint type changes (#174 review round 2: an edge-optimized REST API over 29 s is still blocked, and the "before you move" line says AWS supports switching it to Regional, whose timeout can be raised): https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-api-migration.html
 - Fargate task ephemeral storage (#174 review round 2: V-LOCAL-STATE exempts ECS on Fargate because its 20 to 200 GiB disk is disposable, not absent): https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-task-storage.html
 
+**Added by S5b PR 7 (stay and tune, M13–M23; read 22 Dec 2026)**
+
+- EC2 instance type names (M19's Graviton counterpart: the options letter "g"): https://docs.aws.amazon.com/ec2/latest/instancetypes/instance-type-names.html
+- ECS task definitions for 64-bit ARM (M19 on Fargate is Linux only): https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ecs-arm64.html
+- Aurora storage configurations (DC23: Standard to I/O-Optimized once every 30 days, back at any time; DC30: the 25% rule; M23): https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Overview.StorageReliability.html
+- Re-read the same day: EKS version lifecycle (DC29; M22), Auto Scaling warm pools (M16), Lambda pricing (M21), Aurora pricing (M23).
+
 **Standards followed by the build**
 - `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.
 
