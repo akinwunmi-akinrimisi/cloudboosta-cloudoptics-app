@@ -143,12 +143,15 @@ def test_template_too_old_gives_scaling_and_ecs_and_lmi_rows() -> None:
         template_current=False,
     )
     lines = {line.key: line for line in deploy_lines(old)}
-    for key in ("scaling_settings", "ecs_schedules", "lmi_limits", "startup_time"):
+    for key in ("scaling_settings", "ecs_schedules", "startup_time"):
         assert lines[key].detail == UPDATE, key
         assert lines[key].link == "map_role", key
     assert lines["scaling_settings"].item == "Scaling settings"
     assert lines["ecs_schedules"].item == "ECS schedules and forecasts"
     assert lines["lmi_limits"].item == "Lambda Managed Instances limits"
+    # No qualifier source exists yet, so an update would not read them either (finding 2).
+    assert lines["lmi_limits"].detail.startswith("Not available yet")
+    assert lines["lmi_limits"].link is None
     assert lines["startup_time"].item == "How long your servers take to start"
 
 
@@ -206,7 +209,6 @@ def test_reads_an_update_cannot_fix_say_so() -> None:
         ecs_by_update=False,
         lmi_functions=1,
         lmi_scaling_read=False,
-        lmi_by_update=False,
     )
     lines = {line.key: line for line in deploy_lines(f)}
     assert "older ARN format" in lines["ecs_schedules"].detail
@@ -215,6 +217,25 @@ def test_reads_an_update_cannot_fix_say_so() -> None:
     assert lines["lmi_limits"].detail.startswith("Not available yet")
     assert lines["lmi_limits"].link is None
     assert UPDATE not in {lines["ecs_schedules"].detail, lines["lmi_limits"].detail}
+
+
+@pytest.mark.parametrize("current", [True, False])
+@pytest.mark.parametrize("coverage", ["template_too_old", "denied", "not_called"])
+def test_lmi_limits_not_available_yet_whatever_the_template(current: bool, coverage: str) -> None:
+    """Finding 2: GetFunctionScalingConfig needs a qualifier we have no source for, so no
+    access update reads these limits: always "Not available yet", never a link."""
+    f = with_(
+        CLEAR,
+        kinds=frozenset({"lambda"}),
+        scaling={"lambda_scaling": coverage},
+        lmi_functions=2,
+        lmi_scaling_read=False,
+        template_current=current,
+    )
+    [line] = [line for line in deploy_lines(f) if line.key == "lmi_limits"]
+    assert line.detail.startswith("Not available yet")
+    assert line.link is None
+    assert "Update" not in line.detail
 
 
 def test_paused_row_links_to_limit_dialog() -> None:
@@ -262,7 +283,7 @@ def test_every_line_says_how_to_see_more() -> None:
         "profiles_paused": "cw_limit",
         "workloads_over_limit": None,
         "ecs_schedules": "map_role",
-        "lmi_limits": "map_role",
+        "lmi_limits": None,
         "startup_time": "map_role",
         "lambda_config": None,
         "k8s_autoscalers": None,
@@ -298,7 +319,7 @@ def test_no_banned_words_in_rows() -> None:
     """S45 over every deployment line's wording, and the copy table itself."""
     texts = [t for line in deploy_lines(ALL) for t in (line.item, line.detail)]
     variants = [
-        with_(ALL, ecs_by_update=False, lmi_by_update=False),
+        with_(ALL, ecs_by_update=False),
         with_(CLEAR, over_limit=1),
     ]
     texts += [t for f in variants for line in deploy_lines(f) for t in (line.item, line.detail)]

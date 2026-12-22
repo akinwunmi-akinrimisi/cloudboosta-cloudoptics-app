@@ -1541,7 +1541,7 @@ async def deploy_facts(
     for source, coverage in ecs_worst.items():
         scaling[source] = _worst(scaling.get(source), coverage)
     ecs_read, ecs_by_update, _ = _reads(ecs, ("aas_scheduled", "aas_forecast"), rows)
-    lmi_read, lmi_by_update, _ = _reads(lambdas, ("lambda_scaling",), rows)
+    lmi_read, _, _ = _reads(lambdas, ("lambda_scaling",), rows)
     startup_known, _, _ = _reads(asgs, ("asg_activities",), rows)
 
     stack = (await db.execute(STACK, {"c": connection_id})).first()
@@ -1571,6 +1571,5 @@ async def deploy_facts(
         co_enrolled=await co_enrolled(db, connection_id),
         template_current=template_current,
         ecs_by_update=ecs_by_update or ecs_read,
-        lmi_by_update=lmi_by_update or lmi_read,
         ecs_on_ec2=ecs_on_ec2,
     )

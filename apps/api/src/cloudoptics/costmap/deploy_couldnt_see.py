@@ -19,7 +19,8 @@ Two rows say something other than ADR-024's "update to 2.3.0" when an update wou
   with account settings": "For Amazon ECS services and tasks to transition to the new ARN and
   resource ID formats, you must recreate the service or task."
 - The map role cannot tell which Lambda functions are Lambda Managed Instances ones (PR 1, DC27),
-  so their limits are "not available yet" until a later stage supplies them.
+  and GetFunctionScalingConfig needs a qualifier we have no source for, so their limits are
+  "not available yet" whatever the template version (PR 9b review finding 2).
 
 Compute Optimizer: "There is no additional charge for AWS Compute Optimizer"; enhanced
 infrastructure metrics are "a paid feature" (aws.amazon.com/compute-optimizer/pricing, read
@@ -74,8 +75,7 @@ TEXT: dict[str, tuple[str, str]] = {
         "Couldn't check: these ECS services use the older ARN format, so we can't match them to "
         "their scaling settings. AWS gives a service the newer format only when it is recreated",
     ),
-    "lmi_limits": ("Lambda Managed Instances limits", UPDATE),
-    "lmi_limits_unknown": (
+    "lmi_limits": (
         "Lambda Managed Instances limits",
         "Not available yet: we can't yet tell which functions run on Lambda Managed Instances",
     ),
@@ -118,8 +118,8 @@ class DeployFacts:
     None until judge (c) has run for the connection.
 
     Added to the plan's fields, defaulted: ``template_current`` (the connection's stack reports
-    2.3.0 or later; PR 9b review finding 1), ``ecs_by_update`` / ``lmi_by_update`` (False when an
-    access update would not let us read them) and ``ecs_on_ec2`` (an ECS service not known to
+    2.3.0 or later; PR 9b review finding 1), ``ecs_by_update`` (False when an access update would
+    not let us read them) and ``ecs_on_ec2`` (an ECS service not known to
     run on Fargate, whose task memory we can't see).
     """
 
@@ -137,7 +137,6 @@ class DeployFacts:
     co_enrolled: bool | None
     template_current: bool = True
     ecs_by_update: bool = True
-    lmi_by_update: bool = True
     ecs_on_ec2: bool = False
 
 
@@ -183,10 +182,8 @@ def deploy_lines(f: DeployFacts) -> list[CouldntSee]:
         else:
             lines.append(_line("ecs_schedules", "ecs_schedules_old_arn"))
     if f.lmi_functions > 0 and not f.lmi_scaling_read:
-        if f.lmi_by_update:
-            lines.append(_line("lmi_limits", link="map_role"))
-        else:
-            lines.append(_line("lmi_limits", "lmi_limits_unknown"))
+        # No source of qualifiers exists yet (PR 1, DC27), so no access update reads them.
+        lines.append(_line("lmi_limits"))
     if ASG in kinds and not f.startup_known:
         lines.append(_scaling_line(f, "startup_time", _coverages(f, "asg_activities")))
     if LAMBDA in kinds:
