@@ -2,8 +2,11 @@
 
 The report job takes the connection's group lock (``build.lock_connection``) first, in the
 transaction that inserts its running row and in the one that saves it; snapshot retention takes
-the same lock before it deletes. A second database session holds the lock here to show each
-side waits for it (``pg_locks``), and that nothing deadlocks.
+the same lock before it deletes. Round 2 I-4: both tests go through ``report_run`` and were
+mutation-checked on 22 Dec 2026. Deleting the report's first ``lock_connection`` fails
+``test_retention_never_cascades_away_a_report_inserted_meanwhile`` and
+``test_report_inserts_its_row_only_under_the_group_lock``; deleting the lock in
+``snapshots.finish`` fails the retention test.
 """
 
 from __future__ import annotations
@@ -17,9 +20,7 @@ from typing import Any
 
 import psycopg
 from conftest import ADMIN_URL, _with_db
-from costmap_bills import bill, three_tier_resources
 from httpx import AsyncClient
-from test_costmap_cost_routes import workspace
 from test_deploy_report_job import _no_aws, profiled, report
 from test_profile_job import DAY1, clear, cw
 
@@ -58,54 +59,104 @@ async def waiting_on_the_lock(owner_sql: Any) -> bool:  # type: ignore[no-untype
 
 
 async def test_retention_never_cascades_away_a_report_inserted_meanwhile(  # type: ignore[no-untyped-def]
-    client: AsyncClient, login, owner_sql, database
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
 ) -> None:
-    """A report is being inserted (the lock is held) for an old snapshot that retention would
-    delete. Retention waits for the lock, then sees the committed report and keeps the
-    snapshot; without the lock its NOT EXISTS could miss the row and cascade it away."""
-    w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
+    """Through ``report_run`` (#172 review round 2 I-4): the report has read its snapshot and
+    not yet inserted its row when a build finishes and runs retention, which would delete that
+    snapshot (three newer runs and a newer good one). Retention waits for the group lock the
+    report holds, then sees the committed report and keeps the snapshot. Without either lock
+    retention deletes the snapshot first and the report's row has nothing to point to."""
+    from cloudoptics.costmap import costs
+
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
     t, c = uuid.UUID(w.tenant), uuid.UUID(w.connection)
-    [(group,)] = owner_sql(
-        "SELECT id FROM map_group WHERE connection_id = %s ORDER BY id LIMIT 1", w.connection
-    )
-    old = uuid.uuid4()
-    owner_sql(
-        "INSERT INTO map_snapshot (id, tenant_id, connection_id, status, collector_version, "
-        "started_at) VALUES (%s, %s, %s, 'partial', 'v', now() - interval '30 days')",
-        str(old),
-        w.tenant,
-        w.connection,
-    )
-    for _ in range(3):
+    try:
+        for minutes in (1, 2, 3):
+            owner_sql(
+                "INSERT INTO map_snapshot (id, tenant_id, connection_id, status, "
+                "collector_version, started_at) VALUES (gen_random_uuid(), %s, %s, 'failed', "
+                "'v', now() + %s * interval '1 minute')",
+                w.tenant,
+                w.connection,
+                minutes,
+            )
+        running = uuid.uuid4()
         owner_sql(
             "INSERT INTO map_snapshot (id, tenant_id, connection_id, status, collector_version, "
-            "started_at) VALUES (gen_random_uuid(), %s, %s, 'failed', 'v', now())",
+            "started_at) VALUES (%s, %s, %s, 'running', 'v', now() + interval '4 minutes')",
+            str(running),
             w.tenant,
             w.connection,
         )
-    running = uuid.uuid4()
-    owner_sql(
-        "INSERT INTO map_snapshot (id, tenant_id, connection_id, status, collector_version, "
-        "started_at) VALUES (%s, %s, %s, 'running', 'v', now() + interval '1 minute')",
-        str(running),
-        w.tenant,
-        w.connection,
-    )
-    report_id = uuid.uuid4()
-    async with holding(database, w.connection) as conn:
-        finish = asyncio.create_task(
-            snapshots.finish(t, c, running, nodes=[], status="succeeded", regions=[], coverage={})
+        newest = costs.newest_costed_snapshot
+        finished: list[asyncio.Task[None]] = []
+
+        async def read_then_retention(db: Any, connection_id: uuid.UUID) -> Any:
+            got = await newest(db, connection_id)
+            finish = asyncio.create_task(
+                snapshots.finish(
+                    t, c, running, nodes=[], status="succeeded", regions=[], coverage={}
+                )
+            )
+            finished.append(finish)
+            # Give retention its chance before the report inserts its row.
+            await asyncio.wait({finish}, timeout=2.0)
+            return got
+
+        monkeypatch.setattr(costs, "newest_costed_snapshot", read_then_retention)
+        assert await asyncio.wait_for(report(w, group), 60) == "ready"
+        await asyncio.wait_for(finished[0], WAIT_S)
+        [(snapshot,)] = owner_sql(
+            "SELECT snapshot_id FROM map_report WHERE group_id = %s AND status = 'ready'", group
         )
-        assert await waiting_on_the_lock(owner_sql), "retention did not take the group lock"
-        assert not finish.done()
-        await conn.execute(
-            "INSERT INTO map_report (id, tenant_id, group_id, snapshot_id, status) "
-            "VALUES (%s, %s, %s, %s, 'ready')",
-            (report_id, t, group, old),
+        assert str(snapshot) == str(w.snapshot)
+        assert owner_sql("SELECT count(*) FROM map_snapshot WHERE id = %s", str(snapshot)) == [(1,)]
+    finally:
+        owner_sql("DELETE FROM map_report WHERE tenant_id = %s", w.tenant)
+        clear(owner_sql, w)
+
+
+async def test_report_inserts_its_row_only_under_the_group_lock(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw, database
+) -> None:
+    """#172 review round 2 I-4: while a regroup holds the group lock, the report has not
+    inserted its running row; once the lock is released, it has (and stays running until its
+    work goes on here)."""
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    go = asyncio.Event()
+    assemble = deploy_jobs._assemble
+
+    async def held_assemble(*args: Any, **kw: Any) -> Any:
+        await go.wait()
+        return await assemble(*args, **kw)
+
+    monkeypatch.setattr(deploy_jobs, "_assemble", held_assemble)
+
+    def running_rows() -> int:
+        return int(
+            owner_sql(
+                "SELECT count(*) FROM map_report WHERE group_id = %s AND status = 'running'",
+                group,
+            )[0][0]
         )
-    await asyncio.wait_for(finish, WAIT_S)
-    assert owner_sql("SELECT count(*) FROM map_report WHERE id = %s", str(report_id))[0][0] == 1
-    assert owner_sql("SELECT count(*) FROM map_snapshot WHERE id = %s", str(old))[0][0] == 1
+
+    try:
+        async with holding(database, w.connection):
+            run = asyncio.create_task(report(w, group))
+            assert await waiting_on_the_lock(owner_sql), "the report did not take the group lock"
+            await asyncio.sleep(0.5)
+            assert running_rows() == 0
+        for _ in range(int(WAIT_S * 10)):
+            if running_rows() == 1:
+                break
+            await asyncio.sleep(0.1)
+        assert running_rows() == 1
+        go.set()
+        assert await asyncio.wait_for(run, 60) == "ready"
+    finally:
+        go.set()
+        owner_sql("DELETE FROM map_report WHERE tenant_id = %s", w.tenant)
+        clear(owner_sql, w)
 
 
 async def test_report_takes_the_group_lock_and_a_regroup_does_not_deadlock(  # type: ignore[no-untyped-def]
