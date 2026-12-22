@@ -1151,7 +1151,7 @@ async def put_map_settings(
 
 
 ENUMS = ("live", "downtime", "sensitivity", "busiest")
-#: Questions 5 and 6 (Task 22): audited, and a change queues the application's report.
+#: Questions 5 and 6 (Task 22): audited when deployment advice is on.
 DEPLOY_ENUMS = ("replaceable", "first_request_delay")
 
 
@@ -1200,7 +1200,10 @@ async def put_answers(
     after = answers_of(stored, deploy=deploy)
     assert after is not None  # the upsert returns the row it wrote
     keys = ENUMS + DEPLOY_ENUMS if deploy else ENUMS
-    if deploy and any(getattr(before, k, None) != getattr(after, k) for k in DEPLOY_ENUMS):
+    # Any answer change queues the report (#174 review M3): it reads all of them (vetoes,
+    # moves, the busiest-hours time zone). report_after_commit queues only when deployment
+    # advice is on and jobs run queued.
+    if deploy and any(getattr(before, k, None) != getattr(after, k) for k in (*keys, "busiest_tz")):
         report_after_commit(session, t, group_id)
     await audit.record(
         session,

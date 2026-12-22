@@ -148,10 +148,15 @@ async def test_answer_change_queues_report(  # type: ignore[no-untyped-def]
     assert one.status_code == 200, one.text
     await costmap_jobs.settle()
     assert queued == [(uuid.UUID(w.tenant), uuid.UUID(g["id"]))]
-    # Saving the same answers again, or changing only the four questions, queues nothing.
+    # Saving the same answers again queues nothing.
     same = await put(
         client, w, g["id"], {**ALL, "replaceable": "yes", "answeredAt": one.json()["answeredAt"]}
     )
+    assert same.status_code == 200, same.text
+    await costmap_jobs.settle()
+    assert len(queued) == 1
+    # #174 review M3: any answer change queues it, the four questions included (the report
+    # reads them all: vetoes, moves and the busiest-hours time zone).
     four = await put(
         client,
         w,
@@ -160,16 +165,30 @@ async def test_answer_change_queues_report(  # type: ignore[no-untyped-def]
     )
     assert four.status_code == 200, four.text
     await costmap_jobs.settle()
-    assert len(queued) == 1
+    assert len(queued) == 2
+    tz = await put(
+        client,
+        w,
+        g["id"],
+        {
+            **ALL,
+            "live": "internal",
+            "busiestTz": "Asia/Tokyo",
+            "answeredAt": four.json()["answeredAt"],
+        },
+    )
+    assert tz.status_code == 200, tz.text
+    await costmap_jobs.settle()
+    assert len(queued) == 3
     six = await put(
         client,
         w,
         g["id"],
-        {**ALL, "firstRequestDelay": "no", "answeredAt": four.json()["answeredAt"]},
+        {**ALL, "firstRequestDelay": "no", "answeredAt": tz.json()["answeredAt"]},
     )
     assert six.status_code == 200, six.text
     await costmap_jobs.settle()
-    assert len(queued) == 2
+    assert len(queued) == 4
     monkeypatch.setattr(get_settings(), "jobs_mode", "inline")  # inline: the profile run queues it
     seven = await put(
         client,
@@ -179,7 +198,7 @@ async def test_answer_change_queues_report(  # type: ignore[no-untyped-def]
     )
     assert seven.status_code == 200, seven.text
     await costmap_jobs.settle()
-    assert len(queued) == 2
+    assert len(queued) == 4
 
 
 async def test_refused_save_queues_nothing(  # type: ignore[no-untyped-def]
