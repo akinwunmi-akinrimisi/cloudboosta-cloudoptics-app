@@ -17,6 +17,13 @@ Task 15).
   read it). ``analytics_read`` lets the staff analytics dependency count runs across workspaces
   (the 0059 pattern). Nothing writes it until Tasks 38 and 39; its 400-day retention arrives with
   its writer.
+- ``aws_price_miss``: a Price List ref the daily ``pricing.missing_refs`` job looked for and
+  could not cache ("looked, none"; #172 review round 2 I-2): AWS listed no product
+  (``no_product``) or the fetch was refused for a partial new version (``partial_version``),
+  with the date. The job asks again at most weekly; a report reads "AWS lists no price for this"
+  for it. Public Price List data like 0064's tables: no ``tenant_id``, no row-level security
+  (``tests/test_rls_lint.py`` ``SHARED_TABLES``); the app role may SELECT, INSERT and UPDATE
+  ``reason`` and ``looked_at``.
 
 Every reference to a parent is composite ``(tenant_id, ...)``. RLS is ENABLE + FORCE with the
 tenant policy on all four tables; the app role is not the owner.
@@ -156,9 +163,21 @@ CREATE POLICY analytics_read ON map_judge_run FOR SELECT USING (app_analytics_re
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON map_report TO {APP_ROLE};
 GRANT SELECT, INSERT, DELETE ON map_option_eval, map_move_eval, map_judge_run TO {APP_ROLE};
+
+CREATE TABLE aws_price_miss (
+  service     text NOT NULL,
+  region      text NOT NULL,
+  filters_key text NOT NULL,
+  reason      text NOT NULL CHECK (reason IN ('no_product', 'partial_version')),
+  looked_at   timestamptz NOT NULL,
+  PRIMARY KEY (service, region, filters_key)
+);
+GRANT SELECT, INSERT ON aws_price_miss TO {APP_ROLE};
+GRANT UPDATE (reason, looked_at) ON aws_price_miss TO {APP_ROLE};
 """
 
 DOWNGRADE = """
+DROP TABLE IF EXISTS aws_price_miss;
 DROP TABLE IF EXISTS map_judge_run;
 DROP TABLE IF EXISTS map_move_eval;
 DROP TABLE IF EXISTS map_option_eval;

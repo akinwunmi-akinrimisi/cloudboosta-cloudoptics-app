@@ -309,14 +309,25 @@ async def test_mixed_versions_in_one_group_write_nothing(app, owner_sql) -> None
 def test_app_role_may_update_fetched_at_only(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
     """Review #168 M2: the app role's UPDATE on the price tables is the fetched_at column only
     (a column grant), never the table, and it has no DELETE anywhere."""
-    tables = ("aws_price_rate", "aws_spot_price", "aws_spot_fetch", "catalogue_price_check")
+    tables = (
+        "aws_price_rate",
+        "aws_spot_price",
+        "aws_spot_fetch",
+        "catalogue_price_check",
+        "aws_price_miss",
+    )
     columns = owner_sql(
         "SELECT table_name, column_name FROM information_schema.column_privileges"
         " WHERE grantee = 'cloudoptics_app' AND privilege_type = 'UPDATE'"
         " AND table_name = ANY(%s) ORDER BY table_name, column_name",
         list(tables),
     )
-    assert columns == [("aws_price_rate", "fetched_at"), ("aws_spot_fetch", "fetched_at")]
+    assert columns == [
+        ("aws_price_miss", "looked_at"),
+        ("aws_price_miss", "reason"),
+        ("aws_price_rate", "fetched_at"),
+        ("aws_spot_fetch", "fetched_at"),
+    ]
     table_grants = owner_sql(
         "SELECT table_name, privilege_type FROM information_schema.table_privileges"
         " WHERE grantee = 'cloudoptics_app' AND table_name = ANY(%s)"
@@ -640,7 +651,7 @@ def test_pricing_jobs_registered(app) -> None:  # type: ignore[no-untyped-def]
 # --- only the worker writes the price tables ----------------------------------------------------
 
 WRITE = re.compile(
-    r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE)\s+(aws_price_rate|aws_spot_price|aws_spot_fetch|catalogue_price_check)\b",
+    r"\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE)\s+(aws_price_rate|aws_spot_price|aws_spot_fetch|catalogue_price_check|aws_price_miss)\b",
     re.IGNORECASE,
 )
 

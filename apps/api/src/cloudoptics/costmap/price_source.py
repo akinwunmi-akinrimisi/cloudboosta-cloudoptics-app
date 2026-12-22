@@ -47,7 +47,7 @@ import asyncio
 import json
 import time
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -401,6 +401,67 @@ async def refresh_spot(
             await db.execute(MARK_SPOT_FETCH, {"region": region, "fetched_at": end})
         result.written[region] = count
     return result
+
+
+# --- Refs AWS lists no price for (#172 review round 2 I-2) -----------------------------------
+
+#: A ref looked for and not cached is asked for again at most this often.
+MISS_RETRY_DAYS = 7
+PRICE_MISSES = text(
+    "SELECT service, region, filters_key, reason, looked_at FROM aws_price_miss"
+    " WHERE region = ANY(:regions)"
+)
+RECORD_MISS = text(
+    "INSERT INTO aws_price_miss (service, region, filters_key, reason, looked_at)"
+    " VALUES (:service, :region, :filters_key, :reason, :looked_at)"
+    " ON CONFLICT (service, region, filters_key)"
+    " DO UPDATE SET reason = EXCLUDED.reason, looked_at = EXCLUDED.looked_at"
+)
+
+
+@dataclass(frozen=True)
+class Miss:
+    """A ref looked for and not cached: ``no_product`` (AWS listed none) or ``partial_version``
+    (the fetch would have switched to a new version that misses cached SKUs)."""
+
+    reason: str
+    looked_at: datetime
+
+
+async def load_misses(db: AsyncSession, regions: Sequence[str]) -> dict[tuple[str, str, str], Miss]:
+    """``ref_key`` -> the last "looked, none" of each ref in ``regions``. In the caller's
+    transaction."""
+    rows = (await db.execute(PRICE_MISSES, {"regions": list(regions)})).all()
+    return {(r.service, r.region, r.filters_key): Miss(r.reason, r.looked_at) for r in rows}
+
+
+def misses_of(
+    result: RefreshResult, asked: Iterable[tuple[str, str, str]]
+) -> dict[tuple[str, str, str], str]:
+    """The asked refs a refresh could not cache, and why: no product, or the whole (service,
+    Region) refused as a partial new version."""
+    asked = list(asked)
+    out = {key: "no_product" for key in result.empty}
+    partial = {(s, r) for s, r, code in result.failed if code == "partial_version"}
+    out.update({key: "partial_version" for key in asked if (key[0], key[1]) in partial})
+    return out
+
+
+async def record_misses(
+    db: AsyncSession, misses: Mapping[tuple[str, str, str], str], looked_at: datetime
+) -> None:
+    """Remember each miss with its date. In the caller's transaction."""
+    for (service, region, filters_key), reason in sorted(misses.items()):
+        await db.execute(
+            RECORD_MISS,
+            {
+                "service": service,
+                "region": region,
+                "filters_key": filters_key,
+                "reason": reason,
+                "looked_at": looked_at,
+            },
+        )
 
 
 CURRENT_RATES = text(

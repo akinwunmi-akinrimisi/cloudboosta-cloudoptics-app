@@ -325,22 +325,33 @@ async def spot_history(timestamp: int) -> int:
     return await spot_history_run()
 
 
-# --- Missing prices (#172 review I3) --------------------------------------------------------
+# --- Missing prices (#172 review I3; round 2 I-2) -----------------------------------------
 #
 # The report never calls AWS. It records the refs the cache could not answer
 # (``map_report.missing_prices``). Once a day this job reads them from the newest ready report of
 # each application that asked within ``MISSING_REFS_DAYS`` days (``scheduler_read`` on
-# ``map_report``, migration 0066). It fetches at most ``MISSING_REFS_MAX`` refs from our account,
-# then queues again the reports whose refs the cache now answers. Prices are public, so the
-# fetch needs no workspace to have deployment advice on; the re-queue does.
+# ``map_report``, migration 0066). Against the current rate card it keeps the refs still not
+# cached (``UNCACHED``) and not looked for in the last ``price_source.MISS_RETRY_DAYS`` days,
+# oldest report first, and fetches at most ``MISSING_REFS_MAX`` of them from our account (S50:
+# the bound starves the newest asks, never the oldest). A ref AWS lists no product for, or one
+# refused as a partial new version, is remembered as "looked, none" (``aws_price_miss``) and the
+# report reads "AWS lists no price for this". A report is queued again once none of its refs is
+# "not cached" any more, the report's own rule: a ref that now resolves to tiered prices its own
+# way. Prices are public, so the fetch needs no workspace to have deployment advice on; the
+# re-queue does.
 
 MISSING_REFS_MAX = 100
 MISSING_REFS_DAYS = 7
 MISSING_REPORTS = text(
-    "SELECT DISTINCT ON (group_id) tenant_id, group_id, missing_prices FROM map_report "
-    "WHERE status = 'ready' AND created_at > :since "
+    "SELECT DISTINCT ON (group_id) tenant_id, group_id, created_at, missing_prices "
+    "FROM map_report WHERE status = 'ready' AND created_at > :since "
     "ORDER BY group_id, created_at DESC, id DESC"
 )
+
+
+def _uncached(card: RateCard, ref: PriceRef, region: str) -> bool:
+    got = card.resolve(ref, region, None)
+    return isinstance(got, CouldntPrice) and got.reason in UNCACHED
 
 
 async def missing_refs_run(
@@ -358,35 +369,53 @@ async def missing_refs_run(
             rows = (
                 await db.execute(MISSING_REPORTS, {"since": at - timedelta(days=MISSING_REFS_DAYS)})
             ).all()
-        wanted: dict[tuple[str, str, str], tuple[PriceRef, str]] = {}
         by_group: list[tuple[uuid.UUID, uuid.UUID, list[tuple[PriceRef, str]]]] = []
-        for r in rows:
+        for r in sorted(rows, key=lambda r: (r.created_at, str(r.group_id))):
             refs = [got for v in (r.missing_prices or []) if (got := ref_from_json(v)) is not None]
-            if not refs:
-                continue
-            by_group.append((r.tenant_id, r.group_id, refs))
-            for ref, region in refs:
-                wanted[price_source.ref_key(ref, region)] = (ref, region)
-        if not wanted:
+            if refs:
+                by_group.append((r.tenant_id, r.group_id, refs))
+        if not by_group:
             return 0
-        batch = [wanted[k] for k in sorted(wanted)[:MISSING_REFS_MAX]]
-        try:
-            await price_source.refresh_prices(db, batch, fetch=fetch, now=at)
-        except Exception:  # ours_session or the fetch itself: try again tomorrow
-            log.exception("costmap.missing_refs.fetch_failed", refs=len(batch))
-            return 0
-        regions = sorted({region for _, region in batch} | {price_source.PRICING_REGION})
+        regions = sorted(
+            {region for _, _, refs in by_group for _, region in refs}
+            | {price_source.PRICING_REGION}
+        )
         async with db.begin():
             card = await price_source.load_rate_card(db, regions, at.date())
+            misses = await price_source.load_misses(db, regions)
+        retry_after = at - timedelta(days=price_source.MISS_RETRY_DAYS)
+        wanted: dict[tuple[str, str, str], tuple[PriceRef, str]] = {}
+        for _, _, refs in by_group:  # oldest report first
+            for ref, region in refs:
+                key = price_source.ref_key(ref, region)
+                miss = misses.get(key)
+                if key in wanted or not _uncached(card, ref, region):
+                    continue
+                if miss is not None and miss.looked_at > retry_after:
+                    continue  # looked for this week: AWS listed none
+                if len(wanted) < MISSING_REFS_MAX:
+                    wanted[key] = (ref, region)
+        if wanted:
+            try:
+                result = await price_source.refresh_prices(
+                    db, list(wanted.values()), fetch=fetch, now=at
+                )
+            except Exception:  # ours_session or the fetch itself: try again tomorrow
+                log.exception("costmap.missing_refs.fetch_failed", refs=len(wanted))
+                return 0
+            looked_none = price_source.misses_of(result, wanted)
+            async with db.begin():
+                await price_source.record_misses(db, looked_none, at)
+                card = await price_source.load_rate_card(db, regions, at.date())
     queued = 0
     for tenant_id, group_id, refs in by_group:
         if not get_settings().deploy_enabled(tenant_id):
             continue
-        if any(isinstance(card.resolve(ref, region, None), CouldntPrice) for ref, region in refs):
+        if any(_uncached(card, ref, region) for ref, region in refs):
             continue
         await _defer_report(tenant_id, group_id)
         queued += 1
-    log.info("costmap.missing_refs", refs=len(batch), queued=queued)
+    log.info("costmap.missing_refs", refs=len(wanted), queued=queued)
     return queued
 
 
@@ -935,6 +964,7 @@ def present_row(
     option: Option | None,
     q: Mapping[str, float] | CouldntCheck,
     card: RateCard,
+    misses: Mapping[tuple[str, str, str], str] | None = None,
 ) -> OptionEvalRow:
     """The present's stored list month: every simulated driver priced, else why not. The
     effective month arrives with held commitments (Task 17)."""
@@ -949,8 +979,11 @@ def present_row(
         )
     got = price(q, option, present.variant, w.region, card, context=present.context)
     if isinstance(got, CouldntPrice):
-        # Not in the cache: the daily price job fetches it (#172 review I3).
-        reason = "price_not_cached" if got.reason in UNCACHED else got.reason
+        # Not in the cache: the daily price job fetches it (#172 review I3), unless it looked
+        # and AWS listed none (round 2 I-2): every missing ref of this present "looked, none".
+        reason = got.reason
+        if got.reason in UNCACHED:
+            reason = _uncached_reason(present, option, w.region, card, misses or {})
         return OptionEvalRow(
             w.workload_id,
             present.option_id,
@@ -963,8 +996,34 @@ def present_row(
     )
 
 
-def work_out(read: _Read, card: RateCard, cat: Catalogue, moves: MoveCatalogue) -> Assembled:
-    """Pure: the contexts, each workload's gate and the application's gate."""
+#: Why a present's missing price is missing, for the reason key (#172 review round 2 I-2).
+MISS_REASONS = {"no_product": "price_not_listed", "partial_version": "price_version_partial"}
+
+
+def _uncached_reason(
+    present: OptionConfig,
+    option: Option,
+    region: str,
+    card: RateCard,
+    misses: Mapping[tuple[str, str, str], str],
+) -> str:
+    keys = [price_source.ref_key(*r) for r in missing_refs([(present, option, region)], card)]
+    if keys and all(k in misses for k in keys):
+        found = {misses[k] for k in keys}
+        return MISS_REASONS["no_product" if "no_product" in found else "partial_version"]
+    return "price_not_cached"
+
+
+def work_out(
+    read: _Read,
+    card: RateCard,
+    cat: Catalogue,
+    moves: MoveCatalogue,
+    *,
+    misses: Mapping[tuple[str, str, str], str] | None = None,
+) -> Assembled:
+    """Pure: the contexts, each workload's gate and the application's gate. ``misses``: the
+    refs the daily price job looked for and could not cache (``price_source.load_misses``)."""
     begin, hours = _hours(*read.period)
     start_how = begin.weekday() * DAY_H + begin.hour
     answers = _answers(read.answer)
@@ -1018,7 +1077,7 @@ def work_out(read: _Read, card: RateCard, cat: Catalogue, moves: MoveCatalogue) 
             )
             q = _present_quantities(present, demand_h, calib, start_how)
         out.workload_gates.append(wg)
-        out.present_rows.append(present_row(w, present, option, q, card))
+        out.present_rows.append(present_row(w, present, option, q, card, misses))
         out.contexts.append(
             DeployContext(
                 workload=w,
@@ -1069,7 +1128,9 @@ async def _assemble(
         await scope(db, tenant_id=tenant_id)
         read = await _read_application(db, tenant_id, group_id, now)
         card = await price_source.load_rate_card(db, read.regions, now.date())
-    return read, work_out(read, card, cat, moves)
+        looked = await price_source.load_misses(db, read.regions)
+    misses = {key: miss.reason for key, miss in looked.items()}
+    return read, work_out(read, card, cat, moves, misses=misses)
 
 
 async def build_contexts(

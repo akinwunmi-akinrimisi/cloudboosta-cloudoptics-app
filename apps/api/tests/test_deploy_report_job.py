@@ -23,7 +23,17 @@ import pytest
 from deploy_helpers import EC2_T3_MEDIUM, card, ec2_rows, row, workload
 from httpx import AsyncClient
 from test_costmap_cost_routes import W
-from test_profile_job import DAY1, accept, clear, cw, deploy_on, profiled_workspace, rate_row, run
+from test_profile_job import (
+    DAY1,
+    VERSION,
+    accept,
+    clear,
+    cw,
+    deploy_on,
+    profiled_workspace,
+    rate_row,
+    run,
+)
 
 from cloudoptics.costmap import deploy_jobs, price_source
 from cloudoptics.costmap.deploy.gate import GateStatus, PricedLine, WorkloadStatus
@@ -448,6 +458,178 @@ async def test_missing_refs_job_fetches_and_requeues(  # type: ignore[no-untyped
             "AND attrs->>'instanceType' = 'm7g.large'"
         )
         clear(owner_sql, w)
+
+
+# --- pricing.missing_refs: bound, order, "looked, none" and the re-queue (#172 round 2 I-2) ---
+
+#: Far after the other tests' reports, so the job's 7-day window holds only this test's rows.
+LATER = datetime(2030, 12, 20, 6, tzinfo=UTC)
+
+
+def ec2_ref(instance_type: str) -> dict[str, Any]:
+    return {
+        "service": "AmazonEC2",
+        "region": "us-east-1",
+        "filters": {"instanceType": instance_type, "operatingSystem": "Linux"},
+        "unit_convert": "none",
+    }
+
+
+def add_report(owner_sql, w: W, group: str, at: datetime, refs: list[dict[str, Any]]) -> None:  # type: ignore[no-untyped-def]
+    owner_sql(
+        "INSERT INTO map_report (id, tenant_id, group_id, snapshot_id, status, created_at, "
+        "missing_prices) VALUES (gen_random_uuid(), %s, %s, %s, 'ready', %s, %s)",
+        w.tenant,
+        group,
+        str(w.snapshot),
+        at,
+        json.dumps(refs),
+    )
+
+
+def second_group(owner_sql, group: str) -> str:  # type: ignore[no-untyped-def]
+    [(got,)] = owner_sql(
+        "INSERT INTO map_group (id, tenant_id, connection_id, seed_key, name, signal, rules, "
+        "status, confirmed_by, confirmed_at, confirmed_without_edit) SELECT gen_random_uuid(), "
+        "tenant_id, connection_id, seed_key || '-2', name, signal, rules, status, confirmed_by, "
+        "confirmed_at, confirmed_without_edit FROM map_group WHERE id = %s RETURNING id",
+        group,
+    )
+    return str(got)
+
+
+def forget_misses(owner_sql, marker: str, w: W) -> None:  # type: ignore[no-untyped-def]
+    """The job reads every workspace's reports: leave none of this test's behind."""
+    owner_sql("DELETE FROM aws_price_miss WHERE filters_key LIKE %s", f"%{marker}%")
+    owner_sql("DELETE FROM map_report WHERE tenant_id = %s", w.tenant)
+
+
+class Recorder:
+    """A fake ``fetch`` that answers no product, and a fake ``defer_once``."""
+
+    def __init__(self) -> None:
+        self.asked: list[str] = []
+        self.queued: list[tuple[str, str, dict[str, str]]] = []
+
+    async def fetch(self, r: Any, region: str) -> list[str]:
+        self.asked.append(r.filters.get("instanceType", r.filters.get("usagetype", "")))
+        return []
+
+    async def defer_once(self, app: Any, name: str, lock: str, **kw: str) -> None:
+        self.queued.append((name, lock, kw))
+
+
+async def test_missing_refs_fetches_the_oldest_hundred(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """S50: 120 refs wait; one run fetches exactly ``MISSING_REFS_MAX`` (100), those of the
+    oldest report first, whatever their keys sort as."""
+    from cloudoptics.platform import jobs as jobs_module
+
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    old = [ec2_ref(f"zz-bound-old-{i:02d}") for i in range(60)]
+    new = [ec2_ref(f"aa-bound-new-{i:02d}") for i in range(60)]
+    rec = Recorder()
+    monkeypatch.setattr(jobs_module, "defer_once", rec.defer_once)
+    try:
+        other = second_group(owner_sql, group)
+        add_report(owner_sql, w, group, LATER - timedelta(days=2), old)
+        add_report(owner_sql, w, other, LATER - timedelta(days=1), new)
+        await deploy_jobs.missing_refs_run(fetch=rec.fetch, now=LATER)
+        mine = [a for a in rec.asked if "-bound-" in a]
+        assert len(mine) == deploy_jobs.MISSING_REFS_MAX == 100
+        assert set(mine) == {r["filters"]["instanceType"] for r in old + new[:40]}
+    finally:
+        forget_misses(owner_sql, "-bound-", w)
+        clear(owner_sql, w)
+
+
+async def test_missing_refs_empty_fetch_is_remembered_not_requeued(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """AWS lists no product for the ref: the report is not queued again, the ref is recorded
+    as "looked, none" and is not fetched the next day, only a week later. A report made after
+    that reads "AWS lists no price for this", not "not cached yet"."""
+    from cloudoptics.platform import jobs as jobs_module
+
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    ref = ec2_ref("none-listed-1")
+    add_report(owner_sql, w, group, LATER - timedelta(hours=1), [ref])
+    rec = Recorder()
+    monkeypatch.setattr(jobs_module, "defer_once", rec.defer_once)
+    try:
+        await deploy_jobs.missing_refs_run(fetch=rec.fetch, now=LATER)
+        assert "none-listed-1" in rec.asked
+        assert not [q for q in rec.queued if q[1] == f"costmap-report:{group}"]
+        [(reason,)] = owner_sql(
+            "SELECT reason FROM aws_price_miss WHERE filters_key LIKE '%none-listed-1%'"
+        )
+        assert reason == "no_product"
+        rec.asked.clear()
+        await deploy_jobs.missing_refs_run(fetch=rec.fetch, now=LATER + timedelta(days=1))
+        assert "none-listed-1" not in rec.asked
+        add_report(owner_sql, w, group, LATER + timedelta(days=7), [ref])
+        await deploy_jobs.missing_refs_run(fetch=rec.fetch, now=LATER + timedelta(days=7, hours=1))
+        assert "none-listed-1" in rec.asked  # at most weekly, not never
+    finally:
+        forget_misses(owner_sql, "none-listed-1", w)
+        clear(owner_sql, w)
+
+
+async def test_missing_refs_requeues_a_tiered_ref_for_its_tenant(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """A ref the cache now answers only as tiered is no longer "not cached": the report prices
+    it its own way (tiered), so it is queued again, for the row's own workspace; nothing is
+    fetched for it."""
+    from cloudoptics.platform import jobs as jobs_module
+
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    for begin, end, usd in (("0", "1000", "0.30"), ("1000", "Inf", "0.20")):
+        owner_sql(
+            "INSERT INTO aws_price_rate (service, region, sku, term, unit, usd, attrs, version, "
+            "publication_date, effective_date, fetched_at) VALUES ('AmazonCloudWatch', "
+            "'us-east-1', 'TIER-REQUEUE', %s, 'Metrics', %s, %s, %s, '2026-12-17T17:17:58Z', "
+            "'2026-12-01T00:00:00Z', %s)",
+            f"OnDemand/T/R/{begin}",
+            usd,
+            json.dumps({"usagetype": "CW:tier-requeue", "begin_range": begin, "end_range": end}),
+            VERSION,
+            LATER,
+        )
+    ref = {
+        "service": "AmazonCloudWatch",
+        "region": "us-east-1",
+        "filters": {"usagetype": "CW:tier-requeue"},
+        "unit_convert": "none",
+    }
+    add_report(owner_sql, w, group, LATER - timedelta(hours=1), [ref])
+    rec = Recorder()
+    monkeypatch.setattr(jobs_module, "defer_once", rec.defer_once)
+    try:
+        await deploy_jobs.missing_refs_run(fetch=rec.fetch, now=LATER)
+        assert "CW:tier-requeue" not in rec.asked
+        mine = [q for q in rec.queued if q[1] == f"costmap-report:{group}"]
+        assert [(n, kw["tenant_id"], kw["group_id"]) for n, _, kw in mine] == [
+            (deploy_jobs.REPORT_TASK, w.tenant, group)
+        ]
+    finally:
+        owner_sql("DELETE FROM aws_price_rate WHERE sku = 'TIER-REQUEUE'")
+        forget_misses(owner_sql, "tier-requeue", w)
+        clear(owner_sql, w)
+
+
+def test_work_out_reads_a_ref_aws_does_not_list() -> None:
+    """A ref the daily job looked for and AWS listed no product for: the present reads "AWS
+    lists no price for this" (``price_not_listed``), not "not cached yet"."""
+    read, rates = fixed_asg_read(priced=False)
+    first = work_out(read, rates, load_catalogue(), load_moves())
+    refs = [deploy_jobs.ref_from_json(m) for m in first.missing_prices]
+    keys = {price_source.ref_key(*r): "no_product" for r in refs if r is not None}
+    got = work_out(read, rates, load_catalogue(), load_moves(), misses=keys)
+    [present] = got.present_rows
+    assert (present.status, present.reason_key) == ("couldnt_price", "price_not_listed")
+    assert present.list_month_usd is None
 
 
 async def test_reports_queued_after_cost_and_profile(monkeypatch: Any) -> None:
