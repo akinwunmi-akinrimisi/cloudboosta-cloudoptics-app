@@ -277,9 +277,15 @@ BACKTEST_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
             "traffic reading on for the account.",
         ),
         "not_billed": (
-            "The bills of the last three months have no list prices to compare with.",
-            "Reload those months' bills (Settings, Connections, Reload bills). Months billed "
-            "from now on carry list prices and compare on their own.",
+            "None of the last three months' bills has a compute line for this workload.",
+            "Nothing to change if it wasn't running then: it is compared once those months "
+            "are billed.",
+        ),
+        "not_comparable": (
+            "Its instances changed during the last three months, so we can't tell which of "
+            "those months' bill lines were this workload's.",
+            "Nothing to change: a month is compared once the instances running now were "
+            "billed for the whole of it.",
         ),
         "couldnt_price": (
             "Our price for one of the months didn't match the bill or couldn't be worked out.",

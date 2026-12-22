@@ -14,7 +14,10 @@ chose one, the option's. Both price months 7-9 (as the report would have at mont
 10-12. Reported: the present's out-of-sample error against the bill of months 10-12, the
 option's model-on-model drift (it was never billed: this measures traffic change, not price
 truth), whether the saving still has the same sign, and how many billed months fell inside the
-present's P10-P90.
+present's P10-P90. A month of 10-12 is compared only when it was billed for the workload's gated
+drivers and its bill lines are the ones the model prices (#180 review I2: the job maps lines
+through today's snapshot, so a month in which an instance was replaced or added is
+``not_comparable``); the present is priced on the compared months only.
 
 **(c) Compute Optimizer cross-check** (``compare_co``; reported). DC33, read 22 Dec 2026:
 
@@ -109,7 +112,9 @@ Model = Callable[[int, list[float | None]], Range | None]
 #: Months 1-9 of hourly demand -> the present's model and the chosen option's (or None).
 Fit = Callable[[list[float | None]], tuple[Model, Model | None]]
 
-BacktestStatus = Literal["reported", "not_enough_history", "not_billed", "couldnt_price"]
+BacktestStatus = Literal[
+    "reported", "not_enough_history", "not_billed", "not_comparable", "couldnt_price"
+]
 
 
 @dataclass(frozen=True)
@@ -135,9 +140,15 @@ def backtest(
     month_hours: Sequence[int],
     fit: Fit,
     billed: Sequence[Decimal | None],
+    comparable: Sequence[bool] | None = None,
 ) -> BacktestResult:
     """``series_h``: hourly demand of the last 12 whole months (``month_hours`` long each);
-    ``billed``: the billed list cost of months 10-12 (None where there is none)."""
+    ``billed``: the billed list cost of months 10-12 (None where there is none);
+    ``comparable``: whether each of months 10-12 can be compared at all (#180 review I2: the
+    bill's resources of that month are the ones the model prices). A month not billed or not
+    comparable is left out of the error; the present is priced only on the months compared.
+    With none compared it is ``not_comparable`` when any month was not comparable, else
+    ``not_billed``."""
     if len(month_hours) < BACKTEST_MONTHS:
         return BacktestResult("not_enough_history")
     months = list(month_hours[-BACKTEST_MONTHS:])
@@ -145,6 +156,9 @@ def backtest(
         raise ValueError("series_h must cover the 12 months exactly")
     if len(billed) != BACKTEST_MONTHS - FIT_MONTHS:
         raise ValueError("billed has one figure per month 10-12")
+    ok = list(comparable) if comparable is not None else [True] * len(billed)
+    if len(ok) != len(billed):
+        raise ValueError("comparable has one flag per month 10-12")
     bounds: list[tuple[int, int]] = []
     at = 0
     for hours in months:
@@ -167,10 +181,15 @@ def backtest(
         return out
 
     before, after = range(7, FIT_MONTHS + 1), range(FIT_MONTHS + 1, BACKTEST_MONTHS + 1)
-    p_after = priced(present, after)
-    if p_after is None:
-        return BacktestResult("couldnt_price")
-    pairs = [(p, b) for p, b in zip(p_after, billed, strict=True) if b is not None]
+    compared = [m for m, b, c in zip(after, billed, ok, strict=True) if b is not None and c]
+    pairs: list[tuple[Range, Decimal]] = []
+    for m in compared:
+        p_compared = priced(present, range(m, m + 1))
+        if p_compared is None:
+            return BacktestResult("couldnt_price")
+        b = billed[m - FIT_MONTHS - 1]
+        assert b is not None  # compared
+        pairs.append((p_compared[0], b))
     error = coverage = None
     in_band = 0
     if pairs:
@@ -182,16 +201,24 @@ def backtest(
     drift = holds = None
     if option is not None:
         o_before, o_after = priced(option, before), priced(option, after)
-        p_before = priced(present, before)
-        if o_before is not None and o_after is not None and p_before is not None:
+        p_before, p_after = priced(present, before), priced(present, after)
+        if (
+            o_before is not None
+            and o_after is not None
+            and p_before is not None
+            and p_after is not None
+        ):
             ob = sum((r.p50 for r in o_before), Decimal(0))
             oa = sum((r.p50 for r in o_after), Decimal(0))
             drift = _share((oa - ob) / ob) if ob else None
             saving_then = sum((r.p50 for r in p_before), Decimal(0)) - ob
             saving_now = sum((r.p50 for r in p_after), Decimal(0)) - oa
             holds = (saving_then > 0) == (saving_now > 0)
+    status: BacktestStatus = "reported"
+    if not pairs:
+        status = "not_billed" if all(ok) else "not_comparable"
     return BacktestResult(
-        "reported" if pairs else "not_billed",
+        status,
         present_error=error,
         option_drift=drift,
         still_holds=holds,

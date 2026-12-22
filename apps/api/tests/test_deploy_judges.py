@@ -156,6 +156,30 @@ def test_backtest_needs_twelve_months() -> None:
     assert got.present_error is None and got.band_coverage is None
 
 
+def test_backtest_leaves_out_months_not_billed_or_not_comparable() -> None:
+    """#180 review I2: the present is priced only on the months compared; with none compared the
+    status says why."""
+    present = Recorder(D("1"))
+    billed = [D(744 * 10), None, D(744 * 12)]
+    got = backtest(
+        year_series(),
+        month_hours=MONTHS,
+        fit=lambda _: (present, None),
+        billed=billed,
+        comparable=[True, True, False],
+    )
+    assert got.status == "reported" and got.months_billed == 1
+    assert sorted({m for m, _, _ in present.seen}) == [10]
+    assert got.present_error == D(0)
+    none = [None, None, None]
+    fit = lambda _: (Recorder(D("1")), None)  # noqa: E731
+    assert backtest(year_series(), month_hours=MONTHS, fit=fit, billed=none).status == "not_billed"
+    got = backtest(
+        year_series(), month_hours=MONTHS, fit=fit, billed=none, comparable=[True, False, True]
+    )
+    assert got.status == "not_comparable"
+
+
 def test_backtest_never_gates() -> None:
     names = {f.name for f in fields(BacktestResult)}
     assert not names & {"passed", "pass", "ok", "gate"}
@@ -163,6 +187,7 @@ def test_backtest_never_gates() -> None:
         "reported",
         "not_enough_history",
         "not_billed",
+        "not_comparable",
         "couldnt_price",
     }  # no status says it passed or failed
 

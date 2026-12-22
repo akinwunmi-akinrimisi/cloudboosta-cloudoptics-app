@@ -109,3 +109,45 @@ async def test_backtest_timeout_keeps_partial_results(  # type: ignore[no-untype
     assert len(got) == 2
     assert all(g["group_id"] == group and g["workload_id"].startswith("w-") for g in got)
     assert [g["status"] for g in got] == ["not_modelled", "timeout"]
+
+
+# --- I2: the bill lines and billed days of each month ------------------------------------------
+
+
+async def test_backtest_reads_lines_and_billed_days_per_month(  # type: ignore[no-untyped-def]
+    app, owner_sql
+) -> None:
+    """``_backtest_read`` reads each month's lines between its own bounds and, for each
+    instance, the days of the month it was billed on. The account's bill is November 2026
+    (month 12 of a run on 21 December); month 11 has no line."""
+    from dataclasses import replace
+
+    from test_deploy_backtest import context
+
+    from cloudoptics.platform.db import scope
+
+    w, group = app
+    t = uuid.UUID(w.tenant)
+    start, months = deploy_jobs.year_months(DAY1)
+    bounds = deploy_jobs.month_bounds(start, months)
+    assert bounds[11].date().isoformat() == "2026-11-01"
+    async with get_sessionmaker()() as db:
+        read, got = await deploy_jobs._assemble(db, t, uuid.UUID(group), now=DAY1)
+        [asg] = [c for c in got.contexts if c.workload.kind == "asg"]
+        modelled = replace(asg, present=context().present)
+        async with db.begin():
+            await scope(db, tenant_id=t)
+            inp = await deploy_jobs._backtest_read(db, t, read, modelled, bounds, DAY1)
+    instances = sorted(n for n in asg.workload.node_ids if ":i-" in n)
+    assert inp.replaceable == tuple(instances)
+    for node in instances:
+        resource = node.rsplit(":", 1)[1]
+        [(days,)] = owner_sql(
+            "SELECT count(DISTINCT usage_date) FROM cost_resource_daily WHERE resource_id = %s "
+            "AND usage_date >= '2026-11-01' AND usage_date < '2026-12-01'",
+            resource,
+        )
+        assert days > 0 and inp.days[12][node] == days
+        assert inp.days[11][node] == 0
+    assert inp.lines[11] == [] and inp.lines[12]
+    assert {line.node_id for line in inp.lines[12]} >= set(instances)

@@ -1871,6 +1871,23 @@ INSERT_JUDGE = text(
     "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at, options_version, "
     "results) VALUES (:id, :t, :c, :kind, :at, :v, CAST(:results AS jsonb))"
 )
+# #180 review I2: the days of a month each of a workload's instances was billed on, through the
+# snapshot's (node, resource, account) mapping (the PRICE_CHECK_SQL join). A node with no bill
+# mapping at all is not listed.
+BILLED_DAYS = text(
+    "SELECT c.node_id, count(DISTINCT d.usage_date) AS days FROM (SELECT DISTINCT node_id, "
+    "resource_id, account_id FROM map_cost WHERE snapshot_id = :snapshot AND bucket = 'node' "
+    "AND source = 'bill' AND resource_id IS NOT NULL AND node_id = ANY(:nodes)) c "
+    "LEFT JOIN cost_resource_daily d ON d.resource_id = c.resource_id "
+    "AND d.provider_account_id = c.account_id AND d.tenant_id = :tenant "
+    "AND d.connection_id = :connection AND d.usage_date BETWEEN :start AND :through "
+    "GROUP BY c.node_id ORDER BY c.node_id"
+)
+#: Node kinds whose resources come and go under a workload (an Auto Scaling group's or an
+#: instance set's instances); a month is compared only when each was billed every day of it.
+REPLACED = frozenset({"ec2_instance"})
+#: A month without a bill line for the gated drivers is not billed, not "couldn't price".
+NOT_BILLED = frozenset({"no_bill_lines", "no_priced_lines"})
 # The application is still confirmed and its report's snapshot still there (review M1).
 GROUP_LIVE = text(
     "SELECT 1 FROM map_group g JOIN map_snapshot s ON s.id = :s AND s.connection_id = "
@@ -1978,6 +1995,10 @@ class _BacktestInput:
     stored: dict[SeriesKey, Series]
     #: The bill lines of months 7-12, by month number.
     lines: dict[int, list[PricedLine]]
+    #: Months 7-12: the days each billed node of ``replaceable`` has bill lines on (#180 I2).
+    days: dict[int, dict[str, int]] = field(default_factory=dict)
+    #: The workload's instances: replaced or added over the year, unlike its other nodes.
+    replaceable: tuple[str, ...] = ()
 
 
 def month_bounds(start: datetime, months: Sequence[int]) -> list[datetime]:
@@ -2006,23 +2027,40 @@ async def _backtest_read(
     w = ctx.workload
     if not _modelled(ctx):
         return _BacktestInput(ctx, {}, {})
+    replaceable = tuple(
+        n for n in w.node_ids if (node := read.nodes.get(n)) is not None and node.kind in REPLACED
+    )
     keys = [
         q.metric_key
         for q in profile_jobs.plan_queries([w], read.nodes, now=now, tiers=frozenset({"H"}))
     ]
     stored = await profile_jobs._stored(db, read.connection_id, keys)
     lines: dict[int, list[PricedLine]] = {}
+    days: dict[int, dict[str, int]] = {}
     for m in range(7, 13):
+        span = {"start": bounds[m - 1].date(), "through": (bounds[m] - timedelta(days=1)).date()}
         lines[m] = await priced_lines(
             db,
             tenant_id=tenant_id,
             connection_id=read.connection_id,
             snapshot_id=read.snapshot_id,
             nodes=w.node_ids,
-            start=bounds[m - 1].date(),
-            through=(bounds[m] - timedelta(days=1)).date(),
+            **span,
         )
-    return _BacktestInput(ctx, stored, lines)
+        days[m] = {}
+        if replaceable:
+            got = await db.execute(
+                BILLED_DAYS,
+                {
+                    "snapshot": read.snapshot_id,
+                    "nodes": list(replaceable),
+                    "tenant": tenant_id,
+                    "connection": read.connection_id,
+                    **span,
+                },
+            )
+            days[m] = {r.node_id: int(r.days) for r in got}
+    return _BacktestInput(ctx, stored, lines, days, replaceable)
 
 
 def _backtest_compute(
@@ -2074,20 +2112,45 @@ def _backtest_compute(
         return Range(lo, mid, hi)
 
     billed: list[Decimal | None] = []
+    comparable: list[bool] = []
+    month_status: dict[str, str] = {}
     for m in range(10, 13):
+        # #180 review I2: the lines are mapped to nodes through today's snapshot, so a month in
+        # which one of its instances was not billed every day (replaced or added that month)
+        # holds lines the snapshot can't see: that month is not compared.
+        covered = all(
+            inp.days.get(m, {}).get(n, 0) >= months[m - 1] // DAY_H
+            for n in inp.replaceable
+            if n in inp.days.get(m, {})
+        )
+        comparable.append(covered)
+        if not covered:
+            billed.append(None)
+            month_status[str(m)] = "not_comparable"
+            continue
         lo, hi = sum(months[: m - 1]), sum(months[:m])
         g = judged(m, series_h[lo:hi], calib)
-        billed.append(
-            quantise(g.billed_list_usd)
-            if g.status == "modeled" and g.billed_list_usd is not None
-            else None
-        )
+        if g.status == "modeled" and g.billed_list_usd is not None:
+            billed.append(quantise(g.billed_list_usd))
+            month_status[str(m)] = "compared"
+        elif g.reason_key in NOT_BILLED:
+            billed.append(None)
+            month_status[str(m)] = "not_billed"
+        else:
+            return {**head, "status": "couldnt_price", "months": month_status}
     # The report's chosen option is priced once the plan holds one (Task 25); until then the
     # option side is not reported.
-    got = backtest(series_h, month_hours=months, fit=lambda _: (model, None), billed=billed)
+    got = backtest(
+        series_h,
+        month_hours=months,
+        fit=lambda _: (model, None),
+        billed=billed,
+        comparable=comparable,
+    )
     return {
         **head,
         "status": got.status,
+        "months": month_status,
         "present_error": _text(got.present_error),
         "option_drift": _text(got.option_drift),
         "still_holds": got.still_holds,
