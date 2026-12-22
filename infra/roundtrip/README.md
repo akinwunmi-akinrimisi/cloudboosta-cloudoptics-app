@@ -179,7 +179,9 @@ user-defined tags `cloudoptics:roundtrip` and `cloudoptics:deployment`. A key ca
 hours to appear after the first tagged resource exists, so deploying the base stack early helps. It costs nothing. PR 12b-2 finds
 the bill lines by these tags: `cloudoptics:roundtrip=t25` for the run, and
 `cloudoptics:deployment` = `asg`, `lambda`, `fargate`, `loadgen` or `base` for the deployment a
-line belongs to. If the first hours of the run aren't tagged, it falls back to resource IDs.
+line belongs to. Activate the tags before 4 Jan: untagged lines are not counted, and if any judged
+day (5–10 Jan) has no tagged compute line for a deployment, or less than its minimum, the
+comparison stops and says which day, rather than judge on part of the bill.
 
 **3. Deploy the three deployments with the service role.** Every run stack must be deployed with
 `--role-arn`, or the teardown timer can't delete it.

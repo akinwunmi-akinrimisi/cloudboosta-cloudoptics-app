@@ -9,8 +9,9 @@ The owner runs this after the bills for the run settle (about 13-15 Jan 2027 plu
 ``--from`` and ``--to`` are the deploy day and the teardown day; the comparison covers the whole
 UTC days between them (``roundtrip.judged_days``). It:
 
-1. reads the run's tagged bill lines (``cost_resource_daily`` joined to ``tag_set``) over those
-   days and stops on any usage type X16 neither counts nor excludes;
+1. reads the run's tagged bill lines (``cost_resource_daily`` joined to ``tag_set``) per day over
+   those days and stops on any usage type X16 neither counts nor excludes, and unless every judged
+   day is billed for each deployment at or above its minimum (``roundtrip.check_coverage``);
 2. profiles deployment A (the Auto Scaling group tagged ``cloudoptics:deployment=asg``) exactly as
    a report does (``deploy_jobs._assemble``: profile, calibration, present configuration, Price
    List cache) and checks A's simulated present against A's billed compute over the same days
@@ -57,12 +58,13 @@ CONNECTION_TENANT = text("SELECT tenant_id FROM cloud_connection WHERE id = :c")
 # usage type, service and tag set over the judged days. The tag filter itself is in Python
 # (``roundtrip.deployment_of``): CUR normalises tag keys.
 BILL_LINES = text(
-    "SELECT r.usage_type, r.service_code, sum(r.usage_quantity) AS quantity, "
+    "SELECT r.usage_date, r.usage_type, r.service_code, sum(r.usage_quantity) AS quantity, "
     "sum(r.list_cost_usd) AS list, count(r.list_cost_usd) AS listed, count(*) AS n, t.tags "
     "FROM cost_resource_daily r JOIN tag_set t ON t.tenant_id = r.tenant_id "
     "AND t.hash = r.tag_set_hash WHERE r.connection_id = :c AND r.provider = 'aws' "
     "AND r.usage_date BETWEEN :first AND :last "
-    "GROUP BY r.usage_type, r.service_code, t.hash, t.tags ORDER BY r.usage_type, t.hash"
+    "GROUP BY r.usage_date, r.usage_type, r.service_code, t.hash, t.tags "
+    "ORDER BY r.usage_date, r.usage_type, t.hash"
 )
 # Deployment A: the snapshot's Auto Scaling group workloads with a node tagged as A of the run.
 A_WORKLOADS = text(
@@ -92,6 +94,7 @@ async def read_bill_lines(
             list_cost_usd=None if r.listed != r.n else Decimal(str(r.list)),
             tags={str(k): str(v) for k, v in dict(r.tags or {}).items()},
             service_code=r.service_code,
+            usage_date=r.usage_date,
         )
         for r in rows
     ]
@@ -175,6 +178,7 @@ async def run(
                 else list(await db.execute(A_WORKLOADS, {"s": snapshot, "w": workload_id}))
             )
         rt.check_usage_types(lines)  # before anything else (X16)
+        rt.check_coverage(lines, (first, last))  # every judged day billed (#179 review B1)
         if len(found) != 1:
             raise rt.CantJudgeError(
                 f"expected one tagged Auto Scaling group workload, found {len(found)}"

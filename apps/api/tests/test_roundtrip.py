@@ -399,3 +399,96 @@ async def test_script_writes_roundtrip_rows(client, login, owner_sql, monkeypatc
     assert (tenant, kind, version) == (w.tenant, "roundtrip", "o1")
     assert stored == results
     assert rt.translation_caps([stored])[("M24", "ecs_fargate")] == "low"
+
+
+# --- #179 review B1: the bill covers every judged day ----------------------------------------
+
+DAYS = (date(2027, 1, 5), date(2027, 1, 10))
+
+
+def dline(usage_type: str, qty: float, day: date, deployment: str, cost: str = "1") -> rt.BillLine:
+    return rt.BillLine(
+        usage_type=usage_type,
+        usage_quantity=Decimal(str(qty)),
+        list_cost_usd=Decimal(cost),
+        tags=tags(deployment),
+        usage_date=day,
+    )
+
+
+def full_bill(skip: tuple[str, date] | None = None, **scale: float) -> list[rt.BillLine]:
+    """A, B and C billed every judged day, at their floors x ``scale`` (default 2x)."""
+    out = []
+    for i in range(6):
+        day = date(2027, 1, 5 + i)
+        for dep, usage, qty in (
+            ("asg", "EUW2-BoxUsage:t4g.small", 48.0),
+            ("lambda", "EUW2-Request-ARM", 518_681.0),
+            ("lambda", "EUW2-Lambda-GB-Second-ARM", 35_000.0),
+            ("fargate", "EUW2-Fargate-ARM-vCPU-Hours:perCPU", 24.0),
+            ("fargate", "EUW2-Fargate-ARM-GB-Hours", 48.0),
+        ):
+            if skip == (dep, day):
+                continue
+            out.append(dline(usage, qty * scale.get(dep, 1.0), day, dep))
+    return out
+
+
+def test_missing_day_stops_the_comparison() -> None:
+    rt.check_coverage(full_bill(), DAYS)  # every day, every deployment: fine
+    for dep in ("asg", "lambda", "fargate"):
+        with pytest.raises(rt.CantJudgeError, match=rf"{dep}: .*no compute line on 2027-01-08"):
+            rt.check_coverage(full_bill(skip=(dep, date(2027, 1, 8))), DAYS)
+    # C not deployed at all (no compute line any day) is not a gap: C is optional.
+    no_c = [ln for ln in full_bill() if rt.deployment_of(ln.tags) != "fargate"]
+    rt.check_coverage(no_c, DAYS)
+    # A is never optional.
+    no_a = [ln for ln in full_bill() if rt.deployment_of(ln.tags) != "asg"]
+    with pytest.raises(rt.CantJudgeError, match="asg"):
+        rt.check_coverage(no_a, DAYS)
+
+
+def test_below_floor_day_stops_the_comparison() -> None:
+    # A at 2 instances all day is 48 instance-hours (1% slack for an instance replaced).
+    rt.check_coverage(full_bill(asg=0.995), DAYS)
+    with pytest.raises(rt.CantJudgeError, match=r"asg: .*minimum"):
+        rt.check_coverage(full_bill(asg=0.98), DAYS)
+    # C at 2 tasks of 0.5 vCPU all day is 24 vCPU-hours.
+    with pytest.raises(rt.CantJudgeError, match=r"fargate: .*minimum"):
+        rt.check_coverage(full_bill(fargate=0.98), DAYS)
+    # B: the load generator never sends fewer than 0.9 x BaseRps a second outside the ramp.
+    low_b = [
+        dline(ln.usage_type, 200_000, ln.usage_date or DAYS[0], "lambda")
+        if rt.deployment_of(ln.tags) == "lambda" and "Request" in ln.usage_type
+        else ln
+        for ln in full_bill()
+    ]
+    with pytest.raises(rt.CantJudgeError, match=r"lambda: .*minimum"):
+        rt.check_coverage(low_b, DAYS)
+
+
+def test_lambda_floor_holds_for_the_load_generator_defaults() -> None:
+    """The floor is below the requests the default load sends on any whole day."""
+    spec = importlib.util.spec_from_file_location("rt_loadgen", STACKS / "loadgen" / "handler.py")
+    assert spec is not None and spec.loader is not None
+    handler = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(handler)
+    params = yaml.load((STACKS / "loadgen" / "loadgen.yaml").read_text("utf-8"), Loader=CfnLoader)  # noqa: S506
+    p = params["Parameters"]
+    assert p["BaseRps"]["Default"] == rt.LOADGEN_BASE_RPS
+    start = handler.to_minute("2027-01-04T12:00:00Z")
+    for day in range(1, 7):
+        first = (start // 1440 + day) * 1440
+        sent = sum(
+            handler.planned(
+                m,
+                p["Seed"]["Default"],
+                p["BaseRps"]["Default"],
+                p["PeakRps"]["Default"],
+                p["SpikeX"]["Default"],
+                start,
+                p["RampMin"]["Default"],
+            )
+            for m in range(first, first + 1440)
+        )
+        assert sent >= rt.LAMBDA_REQUESTS_FLOOR_PER_DAY

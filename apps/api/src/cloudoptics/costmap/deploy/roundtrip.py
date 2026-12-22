@@ -110,6 +110,7 @@ __all__ = [
     "RoundTrip",
     "UnknownUsageTypeError",
     "billed_compute",
+    "check_coverage",
     "check_usage_types",
     "compare",
     "deployment_of",
@@ -193,6 +194,28 @@ FARGATE_TASK: Final = UnitSize(0.5, 1.0, "0.5 vCPU, 1 GB")
 FARGATE_MIN: Final = 2
 FARGATE_MAX: Final = 4
 FARGATE_TARGET: Final = 0.5
+#: Per-day floors (#179 review B1): a judged day whose compute is below what the deployment
+#: bills at its minimum is a day the bill doesn't fully hold yet (late tag activation, a CUR
+#: refresh still running). A: 2 instances x 24 h of ``BoxUsage``; C: 2 tasks x 0.5 vCPU x 24 h;
+#: B: the load generator's lowest rate, 0.9 x ``BaseRps`` a second (``rate`` in
+#: ``infra/roundtrip/loadgen/handler.py``: the daily curve never goes below ``BaseRps`` and the
+#: noise below 0.9), all day. ``FLOOR_SLACK`` (1%, about 14 minutes of one unit a day) leaves room
+#: for an instance or task being replaced; it is a design parameter.
+FLOOR_SLACK: Final = Decimal("0.01")
+ASG_MIN: Final = 2
+LOADGEN_BASE_RPS: Final = 3
+LAMBDA_REQUESTS_FLOOR_PER_DAY: Final = Decimal(9) * LOADGEN_BASE_RPS * 86_400 / 10
+#: (deployment, usage-type pattern, floor per day) of the floor checks.
+DAY_FLOORS: Final[tuple[tuple[str, re.Pattern[str], Decimal], ...]] = (
+    ("asg", re.compile(r"^boxusage:"), Decimal(ASG_MIN * 24) * (1 - FLOOR_SLACK)),
+    ("lambda", re.compile(r"^request-arm$"), LAMBDA_REQUESTS_FLOOR_PER_DAY),
+    (
+        "fargate",
+        re.compile(r"^fargate-arm-vcpu-hours:percpu$"),
+        Decimal(str(2 * 0.5 * 24)) * (1 - FLOOR_SLACK),
+    ),
+)
+
 #: The drivers each target is priced on (X16: compute only).
 COMPUTE_DRIVERS: Final[Mapping[str, tuple[str, ...]]] = {
     "lambda_event": ("gb_seconds", "requests"),
@@ -225,6 +248,9 @@ class BillLine:
     list_cost_usd: Decimal | None
     tags: Mapping[str, str]
     service_code: str = ""
+    #: The UTC bill day (``cost_resource_daily.usage_date``); None only in callers that don't
+    #: need the per-day checks.
+    usage_date: date | None = None
 
 
 @dataclass(frozen=True)
@@ -327,6 +353,47 @@ def billed_compute(lines: Iterable[BillLine], deployment: str) -> Decimal | None
     if any(ln.list_cost_usd is None for ln in compute):
         raise CantJudgeError(f"{deployment}: a compute line has no list cost (reload the month)")
     return sum((ln.list_cost_usd or Decimal(0) for ln in compute), Decimal(0))
+
+
+def check_coverage(lines: Sequence[BillLine], days: tuple[date, date]) -> None:
+    """Stop unless the bill holds every judged day for each deployment (#179 review B1).
+
+    A must have compute lines every day. B and C either have none at all (not deployed: no
+    verdict for that pair) or compute lines every day, each day at or above its floor
+    (``DAY_FLOORS``). A missing day would read as a deployment that cost less, which can hide an
+    under-prediction: 5 of 6 days is about 17% low."""
+    want = {days[0] + timedelta(days=i) for i in range((days[1] - days[0]).days + 1)}
+    floors = {dep: (pattern, floor) for dep, pattern, floor in DAY_FLOORS}
+    for dep in DEPLOYMENTS:
+        compute = [
+            ln for ln in lines if deployment_of(ln.tags) == dep and is_compute(ln.usage_type, dep)
+        ]
+        if not compute:
+            if dep == "asg":
+                raise CantJudgeError("asg: no compute line in the judged days")
+            continue
+        missing = sorted(want - {ln.usage_date for ln in compute if ln.usage_date})
+        if missing:
+            raise CantJudgeError(
+                f"{dep}: the bill has no compute line on "
+                + ", ".join(d.isoformat() for d in missing)
+                + " (tags not active yet, or the bill not settled)"
+            )
+        pattern, floor = floors[dep]
+        for day in sorted(want):
+            got = sum(
+                (
+                    ln.usage_quantity
+                    for ln in compute
+                    if ln.usage_date == day and pattern.search(bare_usage_type(ln.usage_type))
+                ),
+                Decimal(0),
+            )
+            if got < floor:
+                raise CantJudgeError(
+                    f"{dep}: {day.isoformat()} bills {got} where the deployment's minimum is "
+                    f"{floor} (the bill doesn't hold the whole day yet)"
+                )
 
 
 # --- the prediction side --------------------------------------------------------------------
