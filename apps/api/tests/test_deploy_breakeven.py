@@ -510,6 +510,50 @@ def test_large_ceiling_curve_memory_bounded() -> None:
     assert peak < 90e6, f"{peak / 1e6:.0f} MB"
 
 
+# --- #173 review round 3 B1: memory bounded with many floor groups -------------------------------
+
+#: A floor for every hour of the day (scheduled actions), 24 distinct values.
+HOURLY_FLOORS = asg(floor_how=tuple(2 + (h % 24) for h in range(168)), ceiling=60)
+
+
+def noisy_draws(n: int = 2000) -> tuple[SharedDraws, OptionDraws, Calibration]:
+    """56 days of noisy demand: 1,344 distinct levels, as a real CloudWatch series has."""
+    rng = np.random.default_rng(3)
+    demand = [v * (1 + 0.1 * rng.standard_normal()) for v in diurnal()]
+    c = calib(b=0.2, se_hac=0.02)
+    shared = shared_draws(WL, demand, calendar(), c, 0.03, n=n)
+    return shared, option_draws(WL, "ec2_on_demand", (2.0, 4.0, 8.0), (1.0, 3.0), n=n), c
+
+
+def test_many_floor_groups_curve_memory_bounded() -> None:
+    """Round 3 B1: one cumulative count array per distinct floor made memory grow with the
+    groups (24 groups x 1,344 levels: about 0.5 GB). Building the curve and evaluating it stay
+    under 100 MB; such a curve is simulated directly (``fast`` False) and still equals
+    ``simulate_vec``."""
+    import tracemalloc
+
+    shared, od, c = noisy_draws()
+    assert len(shared.levels) > 1300
+    tracemalloc.start()
+    try:
+        curve = simulate_curve(
+            HOURLY_FLOORS, shared.months, c, shared.b, od, levels=shared.levels, codes=shared.codes
+        )
+        got = curve(1.0)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 100e6, f"{peak / 1e6:.0f} MB"
+    assert curve.fast is False
+    want = simulate_vec(HOURLY_FLOORS, shared.months, c, shared.b, 1.0, od)
+    assert np.allclose(got["instance_hours"], want["instance_hours"], rtol=1e-12, atol=0)
+    # One floor group stays on the fast path.
+    one = simulate_curve(
+        asg(), shared.months, c, shared.b, od, levels=shared.levels, codes=shared.codes
+    )
+    assert one.fast is True
+
+
 # --- #173 review I6: the b = 0 branch and a ceiling below the floor ----------------------------
 
 

@@ -541,6 +541,11 @@ LINEAR_IN_K = frozenset(
 )
 
 
+#: Count cells per hour of the month the fast instance curve may hold (N x 4 x hours int64 is
+#: about 46 MB at N = 2,000 and 720 hours; round 3 B1).
+GROUP_CELLS_PER_HOUR = 4
+
+
 def simulate_curve(
     cfg: OptionConfig,
     months: np.ndarray,
@@ -566,7 +571,10 @@ def simulate_curve(
       sum is ``Σ_g (n_g x floor_g + Σ_{u > floor_g} #{hours of g with demand above t_u / k})``,
       a search of the thresholds in ``levels`` instead of 1.44M hour evaluations. A point that
       would need more unit levels than hours (thousands of small tasks) is simulated directly,
-      so memory stays O(N x hours) (#173 review B1).
+      so memory stays O(N x hours) (#173 review B1). The counts take N x (levels + 1) whole
+      numbers per distinct floor; when floors x (levels + 1) exceeds
+      ``GROUP_CELLS_PER_HOUR`` x hours (about 46 MB at N = 2,000) the whole curve is simulated
+      directly instead (``fast`` False; #173 review round 3 B1).
     - Options linear in demand (``LINEAR_IN_K``; Lambda without provisioned concurrency):
       ``q(0) + k x (q(1) - q(0))``.
     - DynamoDB provisioned: an hour's units depend on its demand only, so they are worked
@@ -584,7 +592,12 @@ def simulate_curve(
     if cfg.option_id in INSTANCE_OPTIONS and not (bb < 0).any():
         # (A negative slope makes units fall with demand; draws never give one, and
         # simulate_vec below still handles it.)
-        return Curve(_instance_curve(cfg, m, calib, bb, od, start_how, levels, codes), True)
+        n_levels = len(levels) if levels is not None else len(np.unique(m))
+        n_groups = len(np.unique(_floors(cfg, m.shape[1], start_how)))
+        if n_groups * (n_levels + 1) <= GROUP_CELLS_PER_HOUR * m.shape[1]:
+            return Curve(_instance_curve(cfg, m, calib, bb, od, start_how, levels, codes), True)
+        # Many distinct floors (scheduled actions) times many demand levels: the count arrays
+        # (N x levels per floor) would outgrow the month (round 3 B1), so simulate directly.
     if cfg.option_id == "dynamodb_provisioned":
         return Curve(_ddb_curve(cfg, m, levels, codes), True)
     if cfg.option_id == "lambda_event" and cfg.provisioned_concurrency > 0:
