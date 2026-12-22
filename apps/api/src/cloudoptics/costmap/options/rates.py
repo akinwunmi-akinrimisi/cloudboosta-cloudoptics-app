@@ -62,8 +62,52 @@ SPOT_WINDOW_DAYS = 30
 #: Hours in a month for per_month_to_per_hour (AWS's 730-hour month on its pricing pages).
 HOURS_PER_MONTH = Decimal(730)
 
-#: A usage type's Region prefix: "EUW2-", "USE1-", "APN1-"; eu-west-1's is "EU-".
-_REGION_PREFIX = re.compile(r"^(?:[A-Z]{2,4}[0-9]{1,2}|EU)-")
+#: Every Region's usage-type prefix (#181 review M5), read from each Region's AmazonVPC Price
+#: List (https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonVPC/current/<region>/
+#: index.json, 22 Dec 2026). eu-west-1's is "EU"; us-east-1 rows carry "USE1" or, for some
+#: services (Lambda, ELB, EC2), none. An allow-list, so "EC2-..." is never read as a Region.
+REGION_PREFIXES = frozenset(
+    [
+        "AFS1",
+        "APE1",
+        "APE2",
+        "APN1",
+        "APN2",
+        "APN3",
+        "APS1",
+        "APS2",
+        "APS3",
+        "APS4",
+        "APS5",
+        "APS6",
+        "APS7",
+        "APS8",
+        "APS9",
+        "CAN1",
+        "CAN2",
+        "EU",
+        "EUC1",
+        "EUC2",
+        "EUN1",
+        "EUS1",
+        "EUS2",
+        "EUW2",
+        "EUW3",
+        "ILC1",
+        "MEC1",
+        "MES1",
+        "MXC1",
+        "SAE1",
+        "SAW1",
+        "UGE1",
+        "UGW1",
+        "USE1",
+        "USE2",
+        "USW1",
+        "USW2",
+    ]
+)
+_REGION_PREFIX = re.compile(r"^(?:" + "|".join(sorted(REGION_PREFIXES)) + r")-")
 
 Reason = Literal["no_sku", "many_skus", "tiered", "stale", "region_missing", "refresh_failed"]
 

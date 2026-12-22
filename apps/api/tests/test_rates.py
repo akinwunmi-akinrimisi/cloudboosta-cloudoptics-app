@@ -19,6 +19,7 @@ from cloudoptics.costmap.options.rates import (
     RateCard,
     RateRow,
     SpotPoint,
+    bare_usage_type,
     concrete,
     matches,
     rows_from_price_list,
@@ -368,3 +369,61 @@ def test_bare_usage_type_reads_the_attribute_case_insensitively() -> None:
     assert matches(attrs, {"usagetype__contains": "Fargate-GB-Hours"})
     assert matches(attrs, {"usagetype__bare": "Fargate-GB-Hours"})
     assert not matches(attrs, {"usagetype__bare": "Fargate-ARM-GB-Hours"})
+
+
+#: Every Region's usage-type prefix, read from the AmazonVPC Price List of each Region (22 Dec
+#: 2026): eu-west-1's is "EU"; us-east-1 rows have "USE1" or, for some services, none.
+REGION_PREFIXES = [
+    "AFS1",
+    "APE1",
+    "APE2",
+    "APN1",
+    "APN2",
+    "APN3",
+    "APS1",
+    "APS2",
+    "APS3",
+    "APS4",
+    "APS5",
+    "APS6",
+    "APS7",
+    "APS8",
+    "APS9",
+    "CAN1",
+    "CAN2",
+    "EU",
+    "EUC1",
+    "EUC2",
+    "EUN1",
+    "EUS1",
+    "EUS2",
+    "EUW2",
+    "EUW3",
+    "ILC1",
+    "MEC1",
+    "MES1",
+    "MXC1",
+    "SAE1",
+    "SAW1",
+    "UGE1",
+    "UGW1",
+    "USE1",
+    "USE2",
+    "USW1",
+    "USW2",
+]
+
+
+@pytest.mark.parametrize("prefix", REGION_PREFIXES)
+def test_every_region_prefix_is_stripped(prefix: str) -> None:
+    assert bare_usage_type(f"{prefix}-Fargate-GB-Hours") == "fargate-gb-hours"
+
+
+@pytest.mark.parametrize(
+    "usage_type",
+    ["EC2-Fleet-Hours", "VPN-Usage-Hours:ipsec.1", "CW1-Thing", "AB12-X", "Global-Request"],
+)
+def test_a_prefix_that_is_not_a_region_is_kept(usage_type: str) -> None:
+    """#181 review M5: only the Price List's Region prefixes are stripped, so "EC2-..." is never
+    read as a Region."""
+    assert bare_usage_type(usage_type) == usage_type.lower()
