@@ -239,9 +239,17 @@ FARGATE_TARGET: Final = 0.5
 #: refresh still running). A: 2 instances x 24 h of ``BoxUsage``; C: 2 tasks x 0.5 vCPU x 24 h;
 #: B: the load generator's lowest rate, 0.9 x ``BaseRps`` a second (``rate`` in
 #: ``infra/roundtrip/loadgen/handler.py``: the daily curve never goes below ``BaseRps`` and the
-#: noise below 0.9), all day. ``FLOOR_SLACK`` (1%, about 14 minutes of one unit a day) leaves room
-#: for an instance or task being replaced; it is a design parameter.
+#: noise below 0.9), all day. ``FLOOR_SLACK`` (1% of the day's floor: for A, 1% of 48
+#: instance-hours is 0.48 h, about 29 minutes of one instance; for C, 1% of 24 vCPU-hours is
+#: 0.24 vCPU-hours, about 29 minutes of one 0.5 vCPU task) leaves room for an instance or task
+#: being replaced; it is a design parameter.
 FLOOR_SLACK: Final = Decimal("0.01")
+#: #179 verify N7: design parameters of their own. C's billed GB-hours over vCPU-hours must be
+#: the pinned task's GB per vCPU within this share (``check_deployed``); C's vCPU-hours must lie
+#: within ``FARGATE_MIN``-``FARGATE_MAX`` tasks' vCPU-hours widened by this share
+#: (``check_quantities``).
+FARGATE_SHAPE_TOLERANCE: Final = Decimal("0.01")
+TASK_COUNT_SLACK: Final = Decimal("0.01")
 ASG_MIN: Final = 2
 LOADGEN_BASE_RPS: Final = 3
 LAMBDA_REQUESTS_FLOOR_PER_DAY: Final = Decimal(9) * LOADGEN_BASE_RPS * 86_400 / 10
@@ -448,7 +456,7 @@ def check_deployed(instance_type: str | None, lines: Iterable[BillLine]) -> None
     if vcpu_h > 0:
         ratio = q.get("fargate-arm-gb-hours", Decimal(0)) / vcpu_h
         pinned = Decimal(str(FARGATE_TASK.memory_gib)) / Decimal(str(FARGATE_TASK.vcpu))
-        if abs(ratio - pinned) > FLOOR_SLACK * pinned:
+        if abs(ratio - pinned) > FARGATE_SHAPE_TOLERANCE * pinned:
             raise CantJudgeError(
                 f"C billed {ratio} GB per vCPU, not the stack's task ({pinned} GB per vCPU)"
             )
@@ -725,8 +733,8 @@ def check_quantities(
     elif pair.deployment == "fargate":
         got = quantities.get(_VCPU_H, Decimal(0))
         per_task = Decimal(str(FARGATE_TASK.vcpu))
-        low = FARGATE_MIN * per_task * hours * (1 - FLOOR_SLACK)
-        high = FARGATE_MAX * per_task * hours * (1 + FLOOR_SLACK)
+        low = FARGATE_MIN * per_task * hours * (1 - TASK_COUNT_SLACK)
+        high = FARGATE_MAX * per_task * hours * (1 + TASK_COUNT_SLACK)
         if not low <= got <= high:
             raise CantJudgeError(
                 f"{pair.name}: C billed {got} vCPU-hours, outside {low}-{high} for "

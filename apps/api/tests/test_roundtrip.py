@@ -1306,3 +1306,24 @@ def test_deployed_parameters_are_checked_and_recorded() -> None:
         "fargate_task_memory_mb": 1024,
         "fargate_tasks": [2, 4],
     }
+
+
+def test_fargate_tolerances_are_their_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#179 verify N7: the task-shape (GB per vCPU) and task-count tolerances are named design
+    parameters of their own, not the per-day floor slack: widening the floor slack changes
+    neither."""
+    assert Decimal("0.01") == rt.FARGATE_SHAPE_TOLERANCE == rt.TASK_COUNT_SLACK
+    monkeypatch.setattr(rt, "FLOOR_SLACK", Decimal("0.5"))
+    off_shape = [
+        dline("EUW2-BoxUsage:t4g.small", 48, DAYS[0], "asg"),
+        dline("EUW2-Fargate-ARM-vCPU-Hours:perCPU", 100, DAYS[0], "fargate"),
+        dline("EUW2-Fargate-ARM-GB-Hours", 205, DAYS[0], "fargate"),  # 2.05 GB per vCPU
+    ]
+    with pytest.raises(rt.CantJudgeError, match="GB per vCPU"):
+        rt.check_deployed(rt.INSTANCE_TYPE, off_shape)
+    far = rt.PAIRS["asg_to_fargate"]
+    demand = [1.0] * HOURS  # 2-4 tasks of 0.5 vCPU over 144 h: 144-288 vCPU-hours, 1% slack
+    with pytest.raises(rt.CantJudgeError, match="vCPU-hours"):
+        rt.check_quantities(far, {"fargate-arm-vcpu-hours:percpu": Decimal(295)}, demand)
+    with pytest.raises(rt.CantJudgeError, match="vCPU-hours"):
+        rt.check_quantities(far, {"fargate-arm-vcpu-hours:percpu": Decimal(140)}, demand)
