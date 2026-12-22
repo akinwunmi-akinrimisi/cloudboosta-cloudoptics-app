@@ -276,6 +276,85 @@ def test_hac_standard_error_matches_known_ar1_slope_variance() -> None:
     assert float(np.mean(ols)) / true_sd < 0.6
 
 
+def _hourly_newey_west(x: np.ndarray, y: np.ndarray, a: float, b: float) -> float:
+    """The estimator before #173 review I5: hourly scores of the kept hours treated as
+    consecutive, Bartlett lag max(24, Andrews), no small-sample correction."""
+    xc = x - x.mean()
+    s = xc * (y - a - b * x)
+    head, tail = s[:-1], s[1:]
+    rho = min(max(float(head @ tail) / float(head @ head), -0.97), 0.97)
+    alpha = 4 * rho * rho / ((1 - rho) ** 2 * (1 + rho) ** 2)
+    lag = math.ceil(1.1447 * (alpha * len(s)) ** (1 / 3)) if alpha > 0 else 0
+    lag = max(1, min(max(lag, 24), len(s) // 4))
+    long_run = float(s @ s)
+    for j in range(1, lag + 1):
+        long_run += 2 * (1 - j / (lag + 1)) * float(s[j:] @ s[:-j])
+    n = len(s)
+    return math.sqrt(long_run / float(xc @ xc) ** 2 * n / (n - 2))
+
+
+def test_hac_tracks_day_to_day_diurnal_error_with_missing_hours() -> None:
+    """#173 review I5. The error has a diurnal component whose size follows an AR(1) from day
+    to day (phi 0.3) plus an hourly AR(1) (rho 0.5), and 10% of hours are missing. Scores on
+    the full hourly grid (0 where an hour is missing), summed by day, Newey-West over days with
+    a 7-day lag and the fixed-b correction: the mean HAC error is within 20% of the true spread
+    of b over 300 samples. The old hourly estimator (missing hours closed up, lag 24) is not."""
+    reps, days, phi, rho = 300, 28, 0.3, 0.5
+    rng = np.random.default_rng(20261222)
+    hours = np.arange(days * 24)
+    shape = np.sin(2 * np.pi * (hours % 24) / 24)
+    slopes, hac, old = [], [], []
+    for _ in range(reps):
+        x = 1000.0 * (1 + 0.6 * shape) + rng.normal(0.0, 50.0, hours.size)
+        g = np.empty(days)
+        g[0] = rng.normal(0.0, 1.0 / math.sqrt(1 - phi**2))
+        for k in range(1, days):
+            g[k] = phi * g[k - 1] + rng.normal(0.0, 1.0)
+        e = np.empty(hours.size)
+        e[0] = rng.normal(0.0, 20.0 / math.sqrt(1 - rho**2))
+        for t in range(1, hours.size):
+            e[t] = rho * e[t - 1] + rng.normal(0.0, 20.0)
+        y = 5.0 + 0.2 * x + g[hours // 24] * 30.0 * shape + e
+        missing = rng.random(hours.size) < 0.1
+        r_h: list[float | None] = [None if m else float(v) for m, v in zip(missing, x, strict=True)]
+        cpu = [float(v) / 36.0 for v in y]  # vCPU-seconds = cpu / 100 x 1 x 1 x 3600
+        cal = calibrate(cpu, [1.0] * hours.size, 1.0, r_h)
+        assert cal is not None and cal.se_b_hac is not None
+        slopes.append(cal.b)
+        hac.append(cal.se_b_hac)
+        keep = ~missing
+        old.append(_hourly_newey_west(x[keep], y[keep], cal.a, cal.b))
+    true_sd = float(np.std(slopes, ddof=1))
+    assert 0.8 <= float(np.mean(hac)) / true_sd <= 1.2
+    assert not 0.8 <= float(np.mean(old)) / true_sd <= 1.2
+
+
+def test_hac_keeps_missing_hours_on_the_grid() -> None:
+    """#173 review I5: a missing hour is a 0 score at its own hour, so days stay whole days. The
+    HAC error equals a direct computation from the full grid (scores by hour index, daily sums,
+    Bartlett lag 7, fixed-b factor), not one with the gaps closed up."""
+    rng = np.random.default_rng(11)
+    n_h = 28 * 24
+    x = 1000.0 + 300.0 * np.sin(2 * np.pi * np.arange(n_h) / 24) + rng.normal(0, 40, n_h)
+    y = 5.0 + 0.2 * x + rng.normal(0, 30, n_h)
+    missing = rng.random(n_h) < 0.3
+    missing[48:66] = True  # most of day 2
+    r_h: list[float | None] = [None if m else float(v) for m, v in zip(missing, x, strict=True)]
+    cal = calibrate([float(v) / 36.0 for v in y], [1.0] * n_h, 1.0, r_h)
+    assert cal is not None and cal.se_b_hac is not None
+    keep = ~missing
+    xs, ys = x[keep], y[keep]
+    xc = xs - xs.mean()
+    scores = np.zeros(n_h)
+    scores[keep] = xc * (ys - cal.a - cal.b * xs)
+    d = scores.reshape(28, 24).sum(axis=1)
+    lr = float(d @ d) + sum(2 * (1 - j / 8) * float(d[j:] @ d[:-j]) for j in range(1, 8))
+    c = 8 / 28
+    n = int(keep.sum())
+    want = math.sqrt(lr / (1 - c + c * c / 3) / float(xc @ xc) ** 2 * n / (n - 2))
+    assert cal.se_b_hac == pytest.approx(want, rel=1e-6)
+
+
 def test_hac_equals_ols_order_for_white_noise() -> None:
     rng = np.random.default_rng(7)
     n = 672

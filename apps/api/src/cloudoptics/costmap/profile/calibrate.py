@@ -19,18 +19,26 @@ how well the line fits (R² below 0.5 caps re-platform moves at low confidence, 
 **The slope's uncertainty for the Monte Carlo draws** (PR 3 review note, plan Task 16). Hourly
 points are autocorrelated (traffic and CPU move together over hours), so the OLS ``se_b``
 understates how uncertain ``b`` is, and P10-P90 ranges drawn from it come out too narrow.
-``se_b_hac`` is the Newey-West (HAC) standard error with a Bartlett kernel::
+``se_b_hac`` is the Newey-West (HAC) standard error with a Bartlett kernel, taken over **days**
+(#173 review I5)::
 
-    s_t     = (x_t - x̄) u_t                       (u_t the OLS residual)
-    S       = Σ s_t² + 2 Σ_{l=1..L} (1 - l/(L+1)) Σ_t s_t s_{t-l}
-    se_hac  = sqrt(S / Sxx² x n / (n - 2))
+    s_t     = (x_t - x̄) u_t on the full hourly grid of the window, 0 for an hour not kept
+    d_k     = Σ_{t in day k} s_t                   (24-hour blocks from the window's start)
+    S       = Σ d_k² + 2 Σ_{l=1..L} (1 - l/(L+1)) Σ_k d_k d_{k-l},   L = 7 days
+    S'      = S / (1 - c + c²/3),   c = (L + 1) / D   (D the number of days)
+    se_hac  = sqrt(S' / Sxx² x n / (n - 2))
 
-The lag ``L`` is Andrews' (1991) AR(1) plug-in for the Bartlett kernel on ``s_t``,
-``1.1447 (alpha n)^(1/3)`` with ``alpha = 4 rho² / ((1 - rho)² (1 + rho)²)``, never below one
-day (``HAC_MIN_LAG``, 24 hours: hourly residuals share the day's pattern) and never above
-``n / 4``. The kept hours are
-treated as consecutive (a skipped hour shortens a lag by one; the effect is small at 28 days).
-Task 16 draws ``b`` from ``se_b_hac`` only, never from ``se_b``.
+Why days. The slope's variance is Var(Σ_t s_t) / Sxx², and Σ_t s_t = Σ_k d_k whatever the
+grouping. Hourly scores share the day's pattern (a day busier or quieter in the same hours than
+the line says), so an hourly kernel with a one-day lag misses the correlation from one day to
+the next, and an hourly lag long enough to reach it gives tiny Bartlett weights. Summed by day,
+every correlation inside a day is counted exactly, and a 7-day lag reaches across a week. Hours
+not kept stay on the grid as 0, so a lag is always a whole number of days (the old estimator
+closed the gaps up). With 28 days the Bartlett estimate is biased down by the fixed-b factor
+``1 - c + c²/3`` for a series that sums to zero, as OLS scores do (Kiefer and Vogelsang 2005,
+"A new asymptotic theory for heteroskedasticity-autocorrelation robust tests", Econometric
+Theory 21(6), Bartlett kernel); ``S'`` divides it out. Newey and West (1987), Econometrica
+55(3), for the kernel. Task 16 draws ``b`` from ``se_b_hac`` only, never from ``se_b``.
 
 Pure (S40).
 """
@@ -66,10 +74,9 @@ if TYPE_CHECKING:
 MIN_POINTS = 72
 WINDOW_H = RECENT_DAYS * 24
 UNITS_METRIC = "GroupInServiceInstances"
-#: The HAC lag is at least one day of hours (design parameter, see the module docstring).
-HAC_MIN_LAG = 24
-_ANDREWS_BARTLETT = 1.1447
-_RHO_CAP = 0.97
+#: The HAC lag in days (design parameter, see the module docstring).
+HAC_LAG_DAYS = 7
+DAY_H = 24
 
 
 @dataclass(frozen=True)
@@ -100,11 +107,13 @@ def calibrate(
     lo = max(len(r_h) - WINDOW_H, 0)
     xs: list[float] = []
     ys: list[float] = []
-    for cpu, units, r in zip(cpu_avg_h[lo:], units_h[lo:], r_h[lo:], strict=True):
+    hours: list[int] = []  # each kept point's hour in the window (I5: the full grid)
+    for i, (cpu, units, r) in enumerate(zip(cpu_avg_h[lo:], units_h[lo:], r_h[lo:], strict=True)):
         if cpu is None or units is None or r is None:
             continue
         xs.append(r)
         ys.append(cpu / 100 * units * vcpu_per_unit * HOUR)
+        hours.append(i)
     n = len(xs)
     if n < MIN_POINTS:
         return None
@@ -119,36 +128,37 @@ def calibrate(
     syy = sum((y - my) ** 2 for y in ys)
     r2 = 1 - sse / syy if syy else None  # review M5: no variance, the fit is unknown
     se_b = math.sqrt(sse / (n - 2) / sxx)
-    se_hac = newey_west_se(xs, ys, a, b)
+    se_hac = newey_west_se(xs, ys, a, b, hours)
     return Calibration(a=a, b=b, r2=r2, se_b=se_b, n=n, se_b_hac=se_hac)
 
 
-def hac_lag(scores: np.ndarray) -> int:
-    """Andrews' AR(1) plug-in lag for the Bartlett kernel, at least ``HAC_MIN_LAG``, at most
-    ``n / 4``."""
-    n = len(scores)
-    head, tail = scores[:-1], scores[1:]
-    den = float(head @ head)
-    rho = float(head @ tail) / den if den > 0 else 0.0
-    rho = min(max(rho, -_RHO_CAP), _RHO_CAP)
-    alpha = 4 * rho * rho / ((1 - rho) ** 2 * (1 + rho) ** 2)
-    lag = math.ceil(_ANDREWS_BARTLETT * (alpha * n) ** (1 / 3)) if alpha > 0 else 0
-    return max(1, min(max(lag, HAC_MIN_LAG), n // 4))
-
-
-def newey_west_se(xs: Sequence[float], ys: Sequence[float], a: float, b: float) -> float:
-    """The Newey-West (Bartlett kernel) standard error of the OLS slope ``b`` of ``ys`` on
-    ``xs`` (module docstring)."""
+def newey_west_se(
+    xs: Sequence[float],
+    ys: Sequence[float],
+    a: float,
+    b: float,
+    hours: Sequence[int] | None = None,
+) -> float:
+    """The Newey-West standard error of the OLS slope ``b`` of ``ys`` on ``xs``, over daily sums
+    of the scores (module docstring). ``hours`` is each point's hour on the window's grid
+    (default: consecutive)."""
     x = np.asarray(xs, dtype=np.float64)
     y = np.asarray(ys, dtype=np.float64)
     n = len(x)
+    at = np.arange(n) if hours is None else np.asarray(hours, dtype=np.int64)
+    if at.shape != x.shape:
+        raise ValueError("hours must give one hour per point")
     xc = x - x.mean()
     sxx = float(xc @ xc)
     s = xc * (y - a - b * x)
-    lag = hac_lag(s)
-    long_run = float(s @ s)
+    days = np.bincount(at // DAY_H, weights=s)
+    n_days = len(days)
+    lag = min(HAC_LAG_DAYS, max(n_days // 4, 1))
+    long_run = float(days @ days)
     for j in range(1, lag + 1):
-        long_run += 2 * (1 - j / (lag + 1)) * float(s[j:] @ s[:-j])
+        long_run += 2 * (1 - j / (lag + 1)) * float(days[j:] @ days[:-j])
+    c = (lag + 1) / n_days
+    long_run /= 1 - c + c * c / 3  # fixed-b bias of the Bartlett kernel (Kiefer-Vogelsang)
     # Bartlett weights keep the estimate non-negative; max() guards rounding only.
     return math.sqrt(max(long_run, 0.0) / (sxx * sxx) * n / (n - 2))
 
