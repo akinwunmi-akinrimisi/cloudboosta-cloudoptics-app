@@ -446,3 +446,37 @@ async def test_missing_refs_job_fetches_and_requeues(  # type: ignore[no-untyped
             "AND attrs->>'instanceType' = 'm7g.large'"
         )
         clear(owner_sql, w)
+
+
+async def test_reports_queued_after_cost_and_profile(monkeypatch: Any) -> None:
+    """#172 review M6 (plan Task 15): the report is queued after ``costmap.cost`` as well as
+    after ``costmap.profile``, only when the run produced something new."""
+    from cloudoptics.costmap import costs, profile_jobs, split_data
+    from cloudoptics.costmap import jobs as costmap_jobs
+
+    queued: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+    async def record(tenant: uuid.UUID, connection: uuid.UUID) -> int:
+        queued.append((tenant, connection))
+        return 1
+
+    async def nothing(*args: Any, **kw: Any) -> None:
+        return None
+
+    results = iter(["costed", "no_bills"])
+
+    async def compute(*args: Any, **kw: Any) -> str:
+        return next(results)
+
+    async def profile(*args: Any, **kw: Any) -> str:
+        return "refreshed"
+
+    monkeypatch.setattr(deploy_jobs, "defer_reports", record)
+    monkeypatch.setattr(split_data, "daily_check", nothing)
+    monkeypatch.setattr(costs, "compute_costs", compute)
+    monkeypatch.setattr(profile_jobs, "profile_connection", profile)
+    t, c = uuid.uuid4(), uuid.uuid4()
+    assert await costmap_jobs.cost_run(str(t), str(c)) == "costed"
+    assert await costmap_jobs.cost_run(str(t), str(c)) == "no_bills"
+    assert await costmap_jobs.profile_run(str(t), str(c)) == "refreshed"
+    assert queued == [(t, c), (t, c)]
