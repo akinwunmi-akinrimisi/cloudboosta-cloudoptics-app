@@ -399,6 +399,14 @@ CO_ARNS_PER_CALL = 100
 EnrolmentStatus = Literal["Active", "Inactive", "Pending", "Failed", "unknown"]
 ENROLMENT_VALUES: frozenset[str] = frozenset({"Active", "Inactive", "Pending", "Failed"})
 OPT_IN_REQUIRED = "OptInRequiredException"
+#: Why GetEnrollmentStatus failed (#180 review I4), for the fix text (report/copy.py
+#: ``CO_ACCOUNT_REASON``): ``access_denied`` is a resource role without
+#: ``compute-optimizer:Get*`` (a template before 2.0.4), ``throttled`` clears by itself.
+CoFailure = Literal["access_denied", "throttled", "read_failed"]
+ACCESS_DENIED_CODES = frozenset({"AccessDeniedException", "AccessDenied", "UnauthorizedOperation"})
+THROTTLED_CODES = frozenset(
+    {"ThrottlingException", "Throttling", "TooManyRequestsException", "RequestLimitExceeded"}
+)
 
 # kind -> (ARN service, boto3 method, request ARN parameter, response list, item ARN field)
 _CO_CALLS: dict[CoKind, tuple[str, str, str, str, str]] = {
@@ -451,6 +459,17 @@ class CoResult:
     recommendations: tuple[CoRecommendation, ...] = ()
     skipped_not_opted_in: int = 0
     unread: tuple[str, ...] = ()
+    #: Why the enrolment is ``unknown`` (None otherwise).
+    failure: CoFailure | None = None
+
+
+def co_failure(exc: Exception) -> CoFailure:
+    code = _code(exc)
+    if code in ACCESS_DENIED_CODES:
+        return "access_denied"
+    if code in THROTTLED_CODES:
+        return "throttled"
+    return "read_failed"
 
 
 def co_kind(arn: str) -> CoKind | None:
@@ -551,15 +570,14 @@ async def co_recommendations(aws: AssumedSession, region: str, arns: Sequence[st
     await bucket(aws, region).take()
     try:
         status = await run_in_threadpool(client.get_enrollment_status)
-    except (ClientError, BotoCoreError):
-        return CoResult("unknown", unread=tuple(arns))
+    except (ClientError, BotoCoreError) as exc:
+        return CoResult("unknown", unread=tuple(arns), failure=co_failure(exc))
     value = status.get("status")
     enrolment: EnrolmentStatus = value if value in ENROLMENT_VALUES else "unknown"
+    if enrolment == "unknown":
+        return CoResult("unknown", unread=tuple(arns), failure="read_failed")
     if enrolment != "Active":
-        skipped = 1 if enrolment != "unknown" else 0
-        return CoResult(
-            enrolment, skipped_not_opted_in=skipped, unread=() if skipped else tuple(arns)
-        )
+        return CoResult(enrolment, skipped_not_opted_in=1)
     by_kind: dict[CoKind, list[str]] = {}
     unread: list[str] = []
     for arn in arns:

@@ -21,6 +21,7 @@ from decimal import Decimal
 from typing import Any, get_args
 
 import pytest
+from fake_aws import client_error
 from httpx import AsyncClient
 from test_analytics import staff_email  # noqa: F401 - pytest fixture
 from test_compute_optimizer import Session, fixture
@@ -46,6 +47,12 @@ from cloudoptics.costmap.deploy.judges import (
 )
 from cloudoptics.costmap.deploy.tune import MoveEval
 from cloudoptics.costmap.deploy.types import Range
+from cloudoptics.costmap.report.copy import (
+    BACKTEST_PRICE_REASON,
+    BACKTEST_REASON,
+    CO_ACCOUNT_REASON,
+    backtest_price_reason,
+)
 from cloudoptics.platform.settings import get_settings
 
 PATH = "/v1/admin/costmap/acceptance"
@@ -1005,3 +1012,121 @@ async def test_co_counts_what_was_not_read_and_why() -> None:
     assert got["compared"] == 2 and got["compared_workloads"] == 1
     assert got["unread_by_reason"] == {"kind_not_read": 2, "no_access": 2}
     assert got["unread"] == 4
+
+
+# --- #180 review I4: why an account or a back-test could not be read ---------------------------
+
+
+async def test_co_says_why_an_account_was_not_read() -> None:
+    """Each account whose enrolment is ``unknown`` gets a reason the fix text keys on; a Region
+    that failed while another answered leaves the account's enrolment to the Regions that
+    answered and is listed with its own reason."""
+    ok, slow, denied, gone, off = (
+        "111122223333",
+        "222233334444",
+        "333344445555",
+        "444455556666",
+        "777788889999",
+    )
+
+    def ec2(account: str, region: str = "us-east-1") -> str:
+        return f"arn:aws:ec2:{region}:{account}:instance/i-0abcdef1234567890"
+
+    class Many:
+        def assume(self, role_arn: str, external_id: str, name: str) -> Session:
+            if f":{gone}:" in role_arn:
+                raise client_error("AccessDenied", "AssumeRole")
+            if f":{denied}:" in role_arn:
+                return Session([("get_enrollment_status", "AccessDeniedException")])
+            if f":{slow}:" in role_arn:
+                return Session([("get_enrollment_status", "ThrottlingException")])
+            return Sessions(
+                {
+                    "us-east-1": [
+                        ("get_enrollment_status", fixture("get_enrollment_status_active")),
+                        (
+                            "get_ec2_instance_recommendations",
+                            fixture("get_ec2_instance_recommendations"),
+                        ),
+                    ],
+                    "eu-west-1": [("get_enrollment_status", "ThrottlingException")],
+                }
+            )
+
+    def target(account: str, region: str = "us-east-1") -> Any:
+        return deploy_jobs.CoTarget(
+            "w-" + account, ec2(account, region), account, region, None, CoFacts(memory_read=True)
+        )
+
+    connectors.set_session_factory(Many())
+    try:
+        got = await deploy_jobs._compute_optimizer(
+            uuid.uuid4(),
+            "cloudoptics-access",
+            "external",
+            {ok: True, slow: True, denied: True, gone: True, off: False},
+            [target(ok), target(ok, "eu-west-1"), target(slow), target(denied), target(gone)],
+        )
+    finally:
+        connectors.set_session_factory(None)
+    assert got["enrolment"] == {
+        ok: "Active",  # us-east-1 answered; eu-west-1 is listed apart
+        slow: "unknown",
+        denied: "unknown",
+        gone: "unknown",
+        off: "unknown",
+    }
+    assert got["unknown_reason"] == {
+        slow: "throttled",
+        denied: "access_denied",
+        gone: "assume_failed",
+        off: "no_resource_access",
+    }
+    assert got["regions_unread"] == {ok: {"eu-west-1": "throttled"}}
+    assert got["compared"] == 1
+    assert got["unread_by_reason"] == {"read_failed": 4}
+    # Every reason the job can write has its text and a fix that clears it.
+    for reason in {*got["unknown_reason"].values(), "timeout", "read_failed", "Inactive"}:
+        text, fix = CO_ACCOUNT_REASON[reason]
+        assert text and fix
+    assert "unknown" not in CO_ACCOUNT_REASON  # split by cause
+    assert "2.0.4" in CO_ACCOUNT_REASON["access_denied"][0]
+    assert "Update the Cloudoptics stack" in CO_ACCOUNT_REASON["access_denied"][1]
+    assert "next month" in CO_ACCOUNT_REASON["throttled"][1]
+
+
+def test_backtest_copy_covers_every_status_and_price_reason() -> None:
+    """Every status the job writes has its text; a couldn't-price month's reason maps to text
+    that names what clears it, never a generic line for a reason we know."""
+    statuses = set(get_args(BacktestStatus)) - {"reported"}
+    assert statuses | {"not_modelled", "not_ready", "timeout", "failed"} <= set(BACKTEST_REASON)
+    known = [
+        "calibration",
+        "price_mapping",
+        "list_cost_missing",
+        "unmapped_driver",
+        "unmatched_lines",
+        "not_modelled",
+        "couldnt_price",
+        "no_sku",
+        "many_skus",
+        "region_missing",
+        "stale",
+        "refresh_failed",
+        "tiered",
+    ]
+    for key in known:
+        assert backtest_price_reason(key) != BACKTEST_PRICE_REASON["other"], key
+    assert backtest_price_reason("something new") == BACKTEST_PRICE_REASON["other"]
+    assert "Reload" in backtest_price_reason("list_cost_missing")[1]
+    assert "changed" in backtest_price_reason("price_mapping")[0]
+
+
+class Sessions:
+    """An assumed session whose Compute Optimizer client answers per Region."""
+
+    def __init__(self, by_region: dict[str, list[tuple[str, Any]]]) -> None:
+        self.by_region = by_region
+
+    def client(self, service: str, region: str = "us-east-1") -> Any:
+        return Session(self.by_region[region]).client(service, region)

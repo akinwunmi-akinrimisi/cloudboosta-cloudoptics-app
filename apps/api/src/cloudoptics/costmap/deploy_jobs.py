@@ -2211,7 +2211,15 @@ def _backtest_compute(
             billed.append(None)
             month_status[str(m)] = "not_billed"
         else:
-            return {**head, "status": "couldnt_price", "months": month_status}
+            # #180 review I4: the month and its reason, for text that says what clears it.
+            month_status[str(m)] = "couldnt_price"
+            return {
+                **head,
+                "status": "couldnt_price",
+                "month": m,
+                "reason_key": g.reason_key,
+                "months": month_status,
+            }
     # The report's chosen option is priced once the plan holds one (Task 25); until then the
     # option side is not reported.
     got = backtest(
@@ -2337,6 +2345,10 @@ async def _compute_optimizer(
         if cw_reader.co_kind(t.arn) in cw_reader.CO_READABLE:
             by_account[t.account_id][t.region].append(t.arn)
     enrolment: dict[str, str] = {}
+    #: #180 review I4: why each ``unknown`` account (and each Region that failed while another
+    #: answered) could not be read, the keys of ``report.copy.CO_ACCOUNT_REASON``.
+    unknown_reason: dict[str, str] = {}
+    regions_unread: dict[str, dict[str, str]] = defaultdict(dict)
     recs: dict[str, CoRecommendation] = {}
     unread: set[str] = set()
     timed_out: set[str] = set()
@@ -2347,9 +2359,11 @@ async def _compute_optimizer(
     for account in sorted(accounts):
         if not accounts[account] or external_id is None:
             enrolment[account] = "unknown"  # no resource role in this account
+            unknown_reason[account] = "no_resource_access"
             continue
         if late():
             enrolment[account] = "unknown"
+            unknown_reason[account] = "timeout"
             timed_out |= {arn for arns in by_account.get(account, {}).values() for arn in arns}
             continue
         try:
@@ -2361,25 +2375,40 @@ async def _compute_optimizer(
         except (ClientError, BotoCoreError) as exc:
             log.warning("costmap.judge.assume_failed", code=cw_reader._code(exc))
             enrolment[account] = "unknown"
+            unknown_reason[account] = "assume_failed"
+            unread |= {arn for arns in by_account.get(account, {}).values() for arn in arns}
             continue
         regions = by_account.get(account) or {HOME_REGION: []}
-        status = "Active"
+        answered: list[str] = []
+        failed: dict[str, str] = {}
         for region, arns in sorted(regions.items()):
             if late():
-                status = "unknown"
+                failed[region] = "timeout"
                 timed_out |= set(arns)
                 continue
             try:
                 async with asyncio.timeout(CO_TIMEOUT_S):
                     got = await cw_reader.co_recommendations(session, region, arns)
             except TimeoutError:
-                got = cw_reader.CoResult("unknown")
+                failed[region] = "timeout"
                 timed_out |= set(arns)
-            if _ENROLMENT_RANK[got.enrolment] > _ENROLMENT_RANK[status]:
-                status = got.enrolment
+                continue
+            if got.enrolment == "unknown":
+                failed[region] = got.failure or "read_failed"
+                unread |= set(arns)
+                continue
+            answered.append(got.enrolment)
             recs.update({r.arn: r for r in got.recommendations})
             unread |= set(got.unread)
-        enrolment[account] = status
+        # Enrolment is the account's: the Regions that answered say it, a Region that failed
+        # is listed apart. None answered: unknown, with the first failure's reason.
+        if answered:
+            enrolment[account] = max(answered, key=lambda e: _ENROLMENT_RANK[e])
+            if failed:
+                regions_unread[account] = failed
+        else:
+            enrolment[account] = "unknown"
+            unknown_reason[account] = failed[min(failed)]
     compared = agree = 0
     by_reason: dict[str, int] = defaultdict(int)
     not_checkable: dict[str, int] = defaultdict(int)
@@ -2426,6 +2455,8 @@ async def _compute_optimizer(
         "compared_workloads": len(workloads),
         "unread": sum(unread_by.values()),
         "unread_by_reason": dict(sorted(unread_by.items())),
+        "unknown_reason": dict(sorted(unknown_reason.items())),
+        "regions_unread": {a: dict(sorted(r.items())) for a, r in sorted(regions_unread.items())},
     }
 
 

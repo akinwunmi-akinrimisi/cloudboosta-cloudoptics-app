@@ -207,7 +207,13 @@ def test_backtest_price_mismatch_is_couldnt_price() -> None:
         m: [PricedLine(INST, BOX, D(100), D(100) * RATE * D(2), True, "AmazonEC2")]
         for m in range(7, 13)
     }
-    assert compute(inputs(y, lines=wrong), y)["status"] == "couldnt_price"
+    got = compute(inputs(y, lines=wrong), y)
+    # #180 review I4: the failing month and its reason are kept, for the fix text.
+    assert (got["status"], got["month"], got["reason_key"]) == (
+        "couldnt_price",
+        10,
+        "price_mapping",
+    )
 
 
 # --- M4: the P10-P90 band -------------------------------------------------------------------

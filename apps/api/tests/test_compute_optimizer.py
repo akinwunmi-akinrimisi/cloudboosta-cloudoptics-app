@@ -217,3 +217,20 @@ def test_co_reads_only_kinds_whose_dependent_actions_are_granted() -> None:
             assert (kind in cw_reader.CO_READABLE) == readable, (name, kind)
         for action in CO_OPERATIONS.values():
             assert allowed(action), (name, action)
+
+
+@pytest.mark.parametrize(
+    ("code", "failure"),
+    [
+        # The resource role of a template before 2.0.4 has no compute-optimizer:Get*.
+        ("AccessDeniedException", "access_denied"),
+        ("ThrottlingException", "throttled"),
+        ("InternalServerException", "read_failed"),
+    ],
+)
+async def test_co_enrolment_failure_says_why(code: str, failure: str) -> None:
+    """#180 review I4: a failed GetEnrollmentStatus carries its kind, so the fix text can say
+    "update the stack" or "we try again next month"."""
+    aws = Session([("get_enrollment_status", code)])
+    got = await cw_reader.co_recommendations(aws, REGION, [EC2])  # type: ignore[arg-type]
+    assert (got.enrolment, got.failure, got.unread) == ("unknown", failure, (EC2,))
