@@ -54,7 +54,8 @@ catalogue entries, DC17, DC18 and DC32 confirmed):
   "You are charged only on the dimension with the highest usage."
   (https://aws.amazon.com/elasticloadbalancing/pricing/, read 22 Dec 2026).
 - ``HTTP_API_METER_BYTES = 512 KB`` (DC18): "4.5 MB/512 KB/request = 9,720,000 requests per month"
-  (https://aws.amazon.com/api-gateway/pricing/, HTTP API example 2, read 22 Dec 2026).
+  (https://aws.amazon.com/api-gateway/pricing/, HTTP API example 2, read 22 Dec 2026). From the
+  mean size only, metering is the upper bound r x (1 + mean / 512 KB) (#172 review M5).
 - ``DDB_TARGET = 0.7`` (DC19): "We recommend setting target utilization to 70%."
   (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/provisioned-capacity-mode.html,
   read 22 Dec 2026).
@@ -406,9 +407,13 @@ def _front_door(cfg: OptionConfig, r: np.ndarray) -> dict[str, np.ndarray]:
         lcu = dims[0] if len(dims) == 1 else np.maximum(dims[0], dims[1])
         return {"alb_hours": np.full(n, float(hours)), "lcu_hours": lcu.sum(axis=1)}
     if cfg.option_id == "apigw_http":
+        # Each request meters ceil(size / 512 KB) (DC18). The profile keeps the mean size only
+        # (no per-request distribution), and ceil(mean / 512 KB) under-counts when sizes vary;
+        # ceil(x) <= 1 + x, so r x (1 + mean / 512 KB) is a conservative upper bound (#172
+        # review M5). Without a size, one meter a request (the API's minimum).
         meters = 1.0
         if cfg.bytes_per_request is not None:
-            meters = max(1.0, math.ceil(_bytes(cfg) / HTTP_API_METER_BYTES))
+            meters = 1.0 + _bytes(cfg) / HTTP_API_METER_BYTES
         return {"metered_requests": r.sum(axis=1) * meters}
     if cfg.option_id == "apigw_rest":
         return {"requests": r.sum(axis=1)}

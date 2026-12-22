@@ -636,3 +636,24 @@ def test_context_facts_scale_demand_by_k() -> None:
     assert one["workload.kind"] == "asg" and one["answers.live"] == "live"
     assert one["answers.first_request_delay"] is None
     assert ctx.roundtrip_caps == {"asg_to_lambda": "medium", "asg_to_fargate": "medium"}
+
+
+def test_http_api_metering_is_an_upper_bound_from_the_mean_size() -> None:
+    """#172 review M5: HTTP API meters each request in 512 KB steps (DC18). The profile keeps
+    only the mean size, and ceil(mean / 512 KB) per request under-counts when sizes vary (one
+    1 MB request and one 0 KB request: mean 512 KB, metered 2 + 1 = 3, not 2). Each request
+    meters at most 1 + size / 512 KB, so r x (1 + mean / 512 KB) is an upper bound."""
+    api = cfg(
+        "apigw_http",
+        unit=None,
+        rule=ScalingRule("fixed", None, 0),
+        floor_how=(0,) * 168,
+        min_units=0,
+        bytes_per_request=512 * 1024.0,
+    )
+    got = simulate(api, [2.0], None, ONE)
+    assert got["metered_requests"] == pytest.approx(4.0)  # 2 x (1 + 1): covers the true 3
+    small = replace(api, bytes_per_request=10 * 1024.0)
+    assert simulate(small, [1000.0], None, ONE)["metered_requests"] == pytest.approx(
+        1000 * (1 + 10 / 512)
+    )
