@@ -22,7 +22,7 @@ from dataclasses import replace
 from typing import Any
 
 from hypothesis import HealthCheck, given, settings
-from strategies_deploy import CAT, MOVES, TODAY, Case, cases
+from strategies_deploy import CAT, MOVES, TODAY, VETO_KEYS, Case, cases
 from test_deploy_replatform_review import side_agrees
 
 from cloudoptics.costmap.deploy.rank import recommend
@@ -34,6 +34,7 @@ from cloudoptics.costmap.deploy.replatform import (
 )
 from cloudoptics.costmap.deploy.types import K_GRID
 from cloudoptics.costmap.deploy.vetoes import confidence_cap, vetoes_at
+from cloudoptics.costmap.options.expr import compile_expr, fact_specs
 
 #: Locally 500 examples (``JUDGE_D_EXAMPLES`` overrides); CI's ``judge_d`` profile runs 10,000.
 LOCAL = settings(
@@ -192,3 +193,16 @@ def test_examples_reach_decisions() -> None:
 
     sample()
     assert set(seen) >= {"recommended", "listed", "blocked", "couldnt_check", "couldnt_price"}
+
+
+def test_veto_keys_are_read_by_no_detect() -> None:
+    """#177 review I3: the strategy's veto-only fields are read by vetoes and by no
+    re-platform ``detect``, so perturbing them leaves detection alone."""
+    specs = frozenset(fact_specs())
+    detect: set[str] = set()
+    for move_id in REPLATFORM_MOVES:
+        detect |= set(compile_expr(MOVES.moves[move_id].detect, specs).names)
+    prefix = {"f": "profile.", "s": "node.", "a": "answers.", "x": ""}
+    for key in VETO_KEYS:
+        head, _, name = key.partition(".")
+        assert f"{prefix[head]}{name}" not in detect, key

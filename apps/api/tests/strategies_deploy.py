@@ -134,6 +134,8 @@ GOOD_EXTRA: dict[str, Any] = {
     "workload.invocation": "sync",
     "node.apigw_endpoint_type": "regional",
     "node.latency_recorded": True,
+    "node.apigw_websocket_on_bill": False,
+    "workload.singleton_task": False,
 }
 share = (0.0, 0.05, 0.1, 0.3, 0.5, 0.9)
 #: The values a perturbed field takes (``None`` is "couldn't read" or unanswered).
@@ -171,6 +173,8 @@ PERTURB: dict[str, tuple[Any, ...]] = {
     "x.workload.invocation": (None, "async", "esm"),
     "x.node.apigw_endpoint_type": (None, "edge"),
     "x.node.latency_recorded": (False,),
+    "x.node.apigw_websocket_on_bill": (None, True),
+    "x.workload.singleton_task": (None, True),
     "calib.r2": (0.6, 0.3),
     "calib.b": (0.05, 0.6),
     "calib": (None,),
@@ -183,6 +187,32 @@ PERTURB: dict[str, tuple[Any, ...]] = {
     "region": ("eu-west-1",),
     "alb": (True,),
 }
+#: Fields that only vetoes read (no re-platform ``detect`` does; #177 review I3). They are
+#: perturbed on their own draw, so a veto fact going unknown or bad is not tied to a detect
+#: fact changing and the move can still be detected.
+VETO_KEYS: tuple[str, ...] = (
+    "f.rate_max_m",
+    "f.concurrency_p99",
+    "f.bytes_per_req_avg",
+    "f.conn_lifetime_est_s",
+    "s.nonroot_volumes",
+    "s.single_instance",
+    "s.idle_timeout_s",
+    "s.lb_scheme",
+    "s.nlb_present",
+    "a.live",
+    "a.downtime",
+    "a.replaceable",
+    "a.first_request_delay",
+    "x.node.http_front_door",
+    "x.workload.mem_per_request_mb",
+    "x.workload.invocation",
+    "x.node.apigw_endpoint_type",
+    "x.node.apigw_websocket_on_bill",
+    "x.workload.singleton_task",
+)
+OTHER_KEYS: tuple[str, ...] = tuple(k for k in sorted(PERTURB) if k not in VETO_KEYS)
+
 CAPS = {
     "default": {"asg_to_lambda": "medium", "asg_to_fargate": "medium"},
     "passed": {"asg_to_lambda": None, "asg_to_fargate": None},
@@ -259,7 +289,10 @@ class Case:
 @st.composite
 def cases(draw: st.DrawFn) -> Case:
     kind = draw(st.sampled_from(KINDS))
-    changed = draw(st.lists(st.sampled_from(sorted(PERTURB)), max_size=4, unique=True))
+    changed = [
+        *draw(st.lists(st.sampled_from(OTHER_KEYS), max_size=3, unique=True)),
+        *draw(st.lists(st.sampled_from(VETO_KEYS), max_size=3, unique=True)),
+    ]
     got: dict[str, Any] = {}
     for key in changed:
         got[key] = draw(st.sampled_from(PERTURB[key]))

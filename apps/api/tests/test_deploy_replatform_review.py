@@ -7,9 +7,10 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from deploy_helpers import TODAY
-from test_deploy_replatform import by, ctx, run
+from test_deploy_replatform import PASS, by, ctx, run
 
 from cloudoptics.costmap.deploy.commitments import Day
+from cloudoptics.costmap.deploy.rank import recommend
 from cloudoptics.costmap.deploy.replatform import OptionEval, couldnt_check_text
 from cloudoptics.costmap.deploy.types import Held
 
@@ -183,3 +184,21 @@ def test_disagreeing_break_even_is_filtered_in_the_report(monkeypatch) -> None: 
     for e in priced:
         assert e.saving is not None and e.saving.p50 < 0
         assert e.break_even is not None and e.break_even.state == "not_computed"
+
+
+# --- I3: an unknown block veto is never recommended -------------------------------------------
+
+
+def test_unknown_block_veto_is_couldnt_check_never_recommended() -> None:
+    """M24 is detected; whether the app serves HTTP is unread, so V-NON-HTTP (block on
+    unknown) can't be cleared for Express Mode: couldn't check, naming the veto, never
+    recommended. Fargate, which that veto doesn't apply to, is still priced."""
+    c = ctx(extra={"node.http_front_door": None})
+    got = recommend(run(c), PASS, False, review_on=True)
+    express = by(got, "M24", "ecs_express_mode", "x86_64")
+    assert express
+    for e in express:
+        assert e.status == "couldnt_check", (e.status, e.reason_key)
+        assert e.reason_key == "couldnt_check:V-NON-HTTP"
+        assert any(h.veto_id == "V-NON-HTTP" and h.outcome == "unknown_block" for h in e.vetoes)
+    assert any(e.saving is not None for e in by(got, "M24", "ecs_fargate"))
