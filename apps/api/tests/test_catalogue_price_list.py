@@ -213,3 +213,44 @@ def test_windows_fargate_is_couldnt_price_never_linux_rates(option_id: str) -> N
     assert present_row(w, _fargate_present(option_id, "linux"), option, q, CARD).status == (
         "listed"
     )
+
+
+# --- #181 review I2: the load balancer terms in us-east-1 and eu-west-1 --------------------
+
+
+def _elb_card() -> RateCard:
+    docs: list[dict[str, Any]] = json.loads(
+        (FIXTURES / "price_list_elb_us_east_1_eu_west_1.json").read_text(encoding="utf-8")
+    )
+    rows = []
+    for region in ("us-east-1", "eu-west-1"):
+        mine = [json.dumps(d) for d in docs if d["product"]["attributes"]["regionCode"] == region]
+        rows += rows_from_price_list("AWSELB", region, mine, FETCHED)
+    return RateCard(rows, [], TODAY)
+
+
+# us-east-1 has no Region prefix; eu-west-1's is "EU-". Both keep the Outposts, trust-store
+# and reserved-LCU decoys (real rows, publication 10 Dec 2026).
+ELB_EXPECTED = {
+    ("us-east-1", "alb", "alb_hours"): "37CUWUT8GSNQEPUV",
+    ("us-east-1", "alb", "lcu_hours"): "P2XGEJ8N3KU52WA8",
+    ("us-east-1", "nlb", "nlb_hours"): "YKBGGP5EBGDU9T5W",
+    ("us-east-1", "nlb", "nlcu_hours"): "XZ2DR556MD28P9WJ",
+    ("us-east-1", "ecs_express_mode", "alb_share"): "37CUWUT8GSNQEPUV",
+    ("eu-west-1", "alb", "alb_hours"): "T29JAP5UEZ7HXAM7",
+    ("eu-west-1", "alb", "lcu_hours"): "YE8QE7GMG9794PDX",
+    ("eu-west-1", "nlb", "nlb_hours"): "ZEBJ6Q6SEUWPQG9R",
+    ("eu-west-1", "nlb", "nlcu_hours"): "HWQC4ZB5JT7D9CQC",
+    ("eu-west-1", "ecs_express_mode", "alb_share"): "T29JAP5UEZ7HXAM7",
+}
+
+
+@pytest.mark.parametrize(("key", "sku"), sorted(ELB_EXPECTED.items()), ids=str)
+def test_load_balancer_terms_name_one_sku_in_other_regions(
+    key: tuple[str, str, str], sku: str
+) -> None:
+    region, option_id, driver = key
+    ref = _term(option_id, driver).price_ref
+    got = _elb_card().sku_rows(ref, region, "x86_64", None)
+    assert not isinstance(got, CouldntPrice), got
+    assert {r.sku for r in got} == {sku}
