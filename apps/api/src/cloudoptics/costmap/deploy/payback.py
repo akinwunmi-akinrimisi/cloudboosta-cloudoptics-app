@@ -2,11 +2,16 @@
 
 ::
 
-    one_off = effort_days x day rate + dual_run_days x alt_daily + stranded commitment
+    one_off = effort_days x day rate + dual_run_days x alt_daily
     payback = one_off / monthly_saving   per draw, "never" when the saving is not positive
 
-The dual run counts the alternative only: the present is paid anyway. With no day rate set (Q11)
-``one_off`` is ``None``: the report shows effort in days and the cash part (``cash_one_off``).
+The dual run counts the alternative only: the present is paid anyway. A held commitment that a
+move leaves unused is **not** part of the one-off (X19, #173 review I2): its monthly loss already
+lowers the saving (``Effective.lost_month_usd``), so adding the stranded total as well would count
+it twice. The stranded total is reported on its own (``Effective.stranded_usd``).
+
+With no day rate set (Q11) ``one_off`` is ``None``: the report shows effort in days and the cash
+part (``cash_one_off``).
 
 **"Never" never enters ``np.quantile``** (review I12: +inf gives NaN or inf under linear
 interpolation). All draws sorted with "never" last, the q-th of all draws is "never" when the
@@ -68,29 +73,25 @@ def one_off(
     day_rate_usd: Decimal | None,
     dual_run_days: np.ndarray,
     alt_daily_usd: np.ndarray,
-    stranded_usd: Decimal,
 ) -> np.ndarray | None:
     """The one-off cost per draw, or ``None`` with no day rate (Q11)."""
     if day_rate_usd is None:
         return None
     effort = np.asarray(effort_days, dtype=np.float64) * float(day_rate_usd)
-    out: np.ndarray = effort + _cash(dual_run_days, alt_daily_usd, stranded_usd)
+    out: np.ndarray = effort + _cash(dual_run_days, alt_daily_usd)
     return out
 
 
-def _cash(
-    dual_run_days: np.ndarray, alt_daily_usd: np.ndarray, stranded_usd: Decimal
-) -> np.ndarray:
-    dual = np.asarray(dual_run_days, dtype=np.float64) * np.asarray(alt_daily_usd, dtype=np.float64)
-    out: np.ndarray = dual + float(stranded_usd)
+def _cash(dual_run_days: np.ndarray, alt_daily_usd: np.ndarray) -> np.ndarray:
+    out: np.ndarray = np.asarray(dual_run_days, dtype=np.float64) * np.asarray(
+        alt_daily_usd, dtype=np.float64
+    )
     return out
 
 
-def cash_one_off(
-    dual_run_days: np.ndarray, alt_daily_usd: np.ndarray, stranded_usd: Decimal
-) -> Range:
-    """The cash part of the one-off cost (dual run and stranded commitment) as a range."""
-    return to_range(_cash(dual_run_days, alt_daily_usd, stranded_usd))
+def cash_one_off(dual_run_days: np.ndarray, alt_daily_usd: np.ndarray) -> Range:
+    """The cash part of the one-off cost (the dual run) as a range."""
+    return to_range(_cash(dual_run_days, alt_daily_usd))
 
 
 def payback(one_off: np.ndarray, monthly_saving: np.ndarray) -> PaybackRange:

@@ -81,24 +81,38 @@ def test_payback_boundaries() -> None:
 
 
 def test_dual_run_counts_alternative_only() -> None:
-    """one_off = effort x day rate + dual-run days x the alternative's daily cost + stranded; the
-    present is paid anyway and never enters."""
+    """one_off = effort x day rate + dual-run days x the alternative's daily cost; the present is
+    paid anyway and never enters."""
     effort = np.array([2.0, 4.0])
     dual = np.array([3.0, 5.0])
     alt_daily = np.array([10.0, 20.0])
-    got = one_off(effort, D("500"), dual, alt_daily, D("100"))
+    got = one_off(effort, D("500"), dual, alt_daily)
     assert got is not None
-    assert np.allclose(got, [2 * 500 + 3 * 10 + 100, 4 * 500 + 5 * 20 + 100])
-    cash = cash_one_off(dual, alt_daily, D("100"))
-    assert cash == Range(D("137.000000"), D("165.000000"), D("193.000000"))
+    assert np.allclose(got, [2 * 500 + 3 * 10, 4 * 500 + 5 * 20])
+    cash = cash_one_off(dual, alt_daily)
+    assert cash == Range(D("37.000000"), D("65.000000"), D("93.000000"))
+
+
+def test_stranded_commitment_not_in_payback() -> None:
+    """X19 (#173 review I2): the commitment lost after a move already lowers the monthly saving,
+    so it is not a one-off as well. $100/month lost for 6 months ($600 stranded, reported on its
+    own) and a $400/month net saving: payback = effort cost / 400, not (effort + 600) / 400."""
+    n = 10
+    effort_days = np.full(n, 2.0)
+    got = one_off(effort_days, D("500"), np.zeros(n), np.full(n, 50.0))
+    assert got is not None
+    net_saving = np.full(n, 500.0 - 100.0)  # the $100/month lost is already in the saving
+    months = payback(got, net_saving)
+    assert months.p50 == D("2.500000")  # 1000 / 400
+    assert months.p10 == months.p90 == D("2.500000")
 
 
 def test_no_day_rate_gives_days_and_cash_only() -> None:
     effort = np.array([2.0, 4.0, 6.0])
     dual = np.array([1.0, 1.0, 1.0])
     alt_daily = np.array([10.0, 10.0, 10.0])
-    assert one_off(effort, None, dual, alt_daily, D("0")) is None
-    cash = cash_one_off(dual, alt_daily, D("0"))
+    assert one_off(effort, None, dual, alt_daily) is None
+    cash = cash_one_off(dual, alt_daily)
     assert cash == Range(D("10.000000"), D("10.000000"), D("10.000000"))
 
 
