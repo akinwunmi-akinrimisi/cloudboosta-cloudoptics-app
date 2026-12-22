@@ -28,8 +28,9 @@ discounts, credits and commitments never enter either side.
    settings (``simulate.present_config``; never observed capacity, S43) and priced on the drivers
    the simulator models from demand, against the billed list cost of the same drivers' lines.
    ε = (simulated - billed) ÷ billed over the application's modeled workloads; judged only when the
-   modeled workloads cover at least 80% of the application's billed list cost (their whole
-   ``month_list_usd``); pass when |ε| ≤ 5%.
+   billed list cost ε compares (the gated drivers' lines) is at least 80% of the application's
+   billed list cost (X18, decided 22 Dec 2026, #172 review I2: a Lambda-heavy application is
+   honestly not judged); pass when |ε| ≤ 5%.
 
    - **Every gated driver needs bill lines** (#172 review I1). A gated driver the simulator gives
      a quantity for but no bill line was matched to (a Fargate service's GB-hours missing from
@@ -141,9 +142,6 @@ class WorkloadGate:
     billed_list_usd: Decimal | None
     status: WorkloadStatus
     reason_key: str | None
-    #: The workload's whole billed list cost (its ``month_list_usd``), for coverage; the gated
-    #: drivers' cost (``billed_list_usd``) when not given.
-    covered_list_usd: Decimal | None = None
     detail: str | None = None
 
 
@@ -307,13 +305,12 @@ def judge_workload(
     rates: RateCard,
     *,
     start_how: int = 0,
-    covered_list_usd: Decimal | None = None,
 ) -> WorkloadGate:
     """One workload's part of the gate: its price check, then its simulated present against the
     bill. Nothing here raises for a workload we can't model: it is listed with its reason."""
 
     def out(status: WorkloadStatus, reason: str | None, detail: str | None = None) -> WorkloadGate:
-        return WorkloadGate(workload_id, None, None, status, reason, covered_list_usd, detail)
+        return WorkloadGate(workload_id, None, None, status, reason, detail)
 
     if isinstance(present, CouldntCheck):
         return out("couldnt_check", present.reason_key, present.detail)
@@ -360,7 +357,6 @@ def judge_workload(
         quantise(billed),
         "modeled",
         None,
-        covered_list_usd,
     )
 
 
@@ -370,13 +366,10 @@ def gate(app_billed_list_usd: Decimal | None, workloads: Sequence[WorkloadGate])
     modeled = [w for w in workloads if w.status == "modeled"]
     if app_billed_list_usd is None:
         return GateResult("not_judged", None, Decimal(0), "list_cost_missing")
-    covered = sum(
-        (
-            w.covered_list_usd if w.covered_list_usd is not None else (w.billed_list_usd or 0)
-            for w in modeled
-        ),
-        Decimal(0),
-    )
+    # X18 (#172 review I2): the billed list cost ε compares (the gated drivers' lines), not the
+    # modeled workloads' whole cost: an application mostly billed on drivers the gate leaves
+    # out (a Lambda's GB-seconds) is not judged, never passed by construction.
+    covered = sum((w.billed_list_usd or Decimal(0) for w in modeled), Decimal(0))
     coverage = quantise(covered / app_billed_list_usd) if app_billed_list_usd > 0 else Decimal(0)
     if not modeled:
         return GateResult("not_judged", None, coverage, "nothing_modelled")

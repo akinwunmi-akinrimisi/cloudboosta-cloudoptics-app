@@ -107,7 +107,7 @@ def test_price_check_tiered_sku_uses_highest_tier_rate() -> None:
 
 def test_gate_pass_and_fail_at_five_percent() -> None:
     def wg(sim: str) -> WorkloadGate:
-        return WorkloadGate("w", D(sim), D(100), "modeled", None, D(100))
+        return WorkloadGate("w", D(sim), D(100), "modeled", None)
 
     passed = gate(D(100), [wg("104.99")])
     assert passed == GateResult("pass", D("0.049900"), D("1.000000"), None)
@@ -118,11 +118,18 @@ def test_gate_pass_and_fail_at_five_percent() -> None:
 
 
 def test_gate_not_judged_below_coverage() -> None:
-    modeled = WorkloadGate("a", D(100), D(100), "modeled", None, D(79))
-    other = WorkloadGate("b", None, None, "couldnt_check", "not_modelled", D(21))
+    """X18 (#172 review I2): coverage is the gated drivers' billed list cost (what ε compares)
+    over the application's billed list cost, not the modeled workloads' whole cost."""
+    modeled = WorkloadGate("a", D(79), D(79), "modeled", None)
+    other = WorkloadGate("b", None, None, "couldnt_check", "not_modelled")
     got = gate(D(100), [modeled, other])
     assert got == GateResult("not_judged", None, D("0.790000"), "coverage")
-    assert gate(D(100), [replace(modeled, covered_list_usd=D(80)), other]).status == "pass"
+    assert (
+        gate(
+            D(100), [replace(modeled, simulated_list_usd=D(80), billed_list_usd=D(80)), other]
+        ).status
+        == "pass"
+    )
     assert gate(D(100), []).reason_key == "nothing_modelled"
 
 
@@ -136,7 +143,7 @@ def test_gate_couldnt_check_without_scaling_settings() -> None:
     wg = judge_workload("w-1", present, lines, EC2, CALIB, [0.0] * 24, "us-east-1", card())
     assert (wg.status, wg.reason_key) == ("couldnt_check", "scaling_settings")
     assert wg.detail == "update Cloudoptics access to 2.3.0"
-    result = gate(D(100), [replace(wg, covered_list_usd=D(100))])
+    result = gate(D(100), [wg])
     assert result == GateResult("not_judged", None, D(0), "nothing_modelled")
 
 
@@ -164,6 +171,12 @@ def test_lambda_present_gate_excludes_gb_seconds() -> None:
     assert wg.status == "modeled"
     assert (wg.simulated_list_usd, wg.billed_list_usd) == (D("0.144000"), D("0.144000"))
     assert gate(D("0.144"), [wg]).status == "pass"
+    # X18 (#172 review I2): the application's bill is mostly GB-seconds, which the gate does
+    # not compare, so a Lambda-only application is not judged on coverage, never a pass by
+    # construction.
+    lambda_only = gate(D("15.14403"), [wg])
+    assert (lambda_only.status, lambda_only.reason_key) == ("not_judged", "coverage")
+    assert lambda_only.coverage == D("0.009509")
 
 
 def test_gate_uses_configured_not_observed_capacity() -> None:

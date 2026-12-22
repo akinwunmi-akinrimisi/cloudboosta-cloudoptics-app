@@ -883,9 +883,7 @@ def work_out(read: _Read, card: RateCard, cat: Catalogue, moves: MoveCatalogue) 
         q: Mapping[str, float] | CouldntCheck
         if demand_h is None:
             q = CouldntCheck("history", "not enough history to check against the bill")
-            wg = WorkloadGate(
-                w.workload_id, None, None, "couldnt_check", q.reason_key, w.month_list_usd, q.detail
-            )
+            wg = WorkloadGate(w.workload_id, None, None, "couldnt_check", q.reason_key, q.detail)
         else:
             wg = judge_workload(
                 w.workload_id,
@@ -897,7 +895,6 @@ def work_out(read: _Read, card: RateCard, cat: Catalogue, moves: MoveCatalogue) 
                 w.region,
                 card,
                 start_how=start_how,
-                covered_list_usd=w.month_list_usd,
             )
             q = _present_quantities(present, demand_h, calib, start_how)
         out.workload_gates.append(wg)

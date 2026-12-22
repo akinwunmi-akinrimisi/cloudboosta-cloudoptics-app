@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, get_args
@@ -161,6 +162,20 @@ def test_work_out_prices_the_present_and_gates_it() -> None:
     assert present.list_month_usd == Decimal("7.987200")
     [ctx] = got.contexts
     assert len(ctx.demand_h) == len(ctx.weekday_h) == 48
+
+
+def test_work_out_coverage_is_the_gated_billed_cost() -> None:
+    """X18 (#172 review I2): the workload's whole month (100) is mostly lines the gate does not
+    compare; only the 7.9872 of instance hours is gated. Coverage counts that, so the
+    application is not judged rather than passing on 8% of its bill."""
+    read, rates = fixed_asg_read()
+    [w] = read.workloads
+    big = replace(w, month_list_usd=Decimal(100), month_cost_usd=Decimal(100))
+    read = replace(read, workloads=[big], app_list=Decimal(100))
+    got = work_out(read, rates, load_catalogue(), load_moves())
+    assert got.workload_gates[0].status == "modeled"
+    assert (got.gate.status, got.gate.reason_key) == ("not_judged", "coverage")
+    assert got.gate.coverage == Decimal("0.079872")
 
 
 def test_work_out_missing_price_is_couldnt_price_never_zero() -> None:
