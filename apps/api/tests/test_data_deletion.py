@@ -331,6 +331,13 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
             report,
         ),
         (
+            # S5b.5 (0067): a move of the application marked as done.
+            "INSERT INTO map_move_done (tenant_id, group_id, workload_id, move_id, done_at) "
+            "VALUES (%s, %s, 'w-0123456789abcdef', 'T1', now())",
+            tenant,
+            group,
+        ),
+        (
             "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at) "
             "VALUES (%s, %s, %s, 'present', now())",
             uuid.uuid4(),

@@ -18,7 +18,8 @@ data. While S5b is off (``costmap_deploy``) every job returns at once and calls 
   application. It reads workspace data, so it runs only where deployment advice is on for the
   workspace (``deploy_enabled``). It makes no AWS call (#172 review I3): a price the cache can't
   answer reads "couldn't price: price not cached yet" and its ref is recorded on the report
-  (``missing_prices``).
+  (``missing_prices``). The team day rate is converted to USD at the report day's exchange rate
+  (``fx.quote``) and recorded on the report (``day_rate``, plan Task 20).
 - ``pricing.missing_refs`` (daily 05:40 UTC): fetches the refs recent reports recorded, from our
   account and at most ``MISSING_REFS_MAX`` a run, then queues those applications' reports again.
 
@@ -101,6 +102,7 @@ from cloudoptics.costmap.profile.features import Features, StaticFacts, demand, 
 from cloudoptics.costmap.profile.lambda_memory import lambda_memory_gb
 from cloudoptics.costmap.profile.series import Series
 from cloudoptics.costmap.scaling import AAS_SOURCES, ASG_SOURCES, MIN_TEMPLATE
+from cloudoptics.fx import service as fx
 from cloudoptics.notifications.email import Email, get_mailer
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.settings import get_settings
@@ -484,6 +486,8 @@ GROUP_ANSWERS = text(
     "SELECT live, downtime, sensitivity, busiest, busiest_tz, replaceable, first_request_delay "
     "FROM map_group_answer WHERE group_id = :g"
 )
+# The team day rate (plan Task 20, X11); both NULL when none is set (no default, Q11).
+TENANT_DAY_RATE = text("SELECT engineer_day_cost, engineer_day_currency FROM tenant WHERE id = :t")
 HELD_COMMITMENTS = text(
     "SELECT commitment_id, kind, plan_type, hourly_commitment_usd, ends_at, region_id, details, "
     "description, upfront_usd, term_months FROM commitment "
@@ -504,8 +508,8 @@ FINISH_REPORT = text(
     "price_list = CAST(:price_list AS jsonb), metrics_window = tstzrange(:ws, :we), "
     "answers = CAST(:answers AS jsonb), profile_ids = CAST(:profiles AS uuid[]), "
     "facts_hash = :hash, gate = CAST(:gate AS jsonb), plan = CAST(:plan AS jsonb), "
-    "missing_prices = CAST(:missing AS jsonb), wording_note = :note "
-    "WHERE id = :id AND status = 'running'"
+    "missing_prices = CAST(:missing AS jsonb), day_rate = CAST(:day_rate AS jsonb), "
+    "wording_note = :note WHERE id = :id AND status = 'running'"
 )
 FAIL_REPORT = text(
     "UPDATE map_report SET status = 'failed', wording_note = :note "
@@ -595,6 +599,8 @@ class ReportRows:
     plan: Mapping[str, Any]
     wording_note: str | None = None
     missing_prices: Sequence[Mapping[str, Any]] = ()
+    #: The day rate the report used (``DayRate.as_json``), or None when none is set.
+    day_rate: Mapping[str, Any] | None = None
     #: The connection whose group lock ``save_report`` takes first (I4).
     connection_id: uuid.UUID | None = None
     options: tuple[OptionEvalRow, ...] = ()
@@ -624,6 +630,59 @@ class Assembled:
     demand_digest: str = ""
 
 
+@dataclass(frozen=True)
+class DayRate:
+    """The team day rate as a report used it (plan Task 20): the amount in the workspace's
+    currency, the report day's exchange rate (local units per USD, ``fx.quote``) and the USD
+    value. ``rate`` and ``usd`` are None when no rate could be read for the day; the decisions
+    then have no day rate (no one-off cost, no payback; Q11)."""
+
+    amount: Decimal
+    currency: str
+    rate: Decimal | None
+    rate_date: date | None
+    estimated: bool
+    usd: Decimal | None
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "amount": str(self.amount),
+            "currency": self.currency,
+            "rate": None if self.rate is None else format(self.rate, "f"),
+            "rate_date": None if self.rate_date is None else self.rate_date.isoformat(),
+            "estimated": self.estimated,
+            "usd": None if self.usd is None else str(self.usd),
+        }
+
+
+def day_rate_of(
+    amount: Decimal,
+    currency: str,
+    rate: Decimal | None,
+    rate_date: date | None,
+    estimated: bool,
+) -> DayRate:
+    """Pure: the day rate in USD at ``rate`` (local units per USD), quantised once (S44)."""
+    usd = None if rate is None else quantise(amount / rate)
+    return DayRate(amount, currency, rate, rate_date, estimated, usd)
+
+
+async def read_day_rate(db: AsyncSession, tenant_id: uuid.UUID, day: date) -> DayRate | None:
+    """The workspace's day rate converted at ``day``'s rate, or None when none is set."""
+    row = (await db.execute(TENANT_DAY_RATE, {"t": tenant_id})).first()
+    if row is None or row.engineer_day_cost is None or row.engineer_day_currency is None:
+        return None
+    currency = str(row.engineer_day_currency).strip()
+    q = await fx.quote(db, currency, day)
+    return day_rate_of(
+        Decimal(str(row.engineer_day_cost)),
+        currency,
+        None if q is None else Decimal(str(q.rate)).normalize(),
+        None if q is None else q.rate_date,
+        False if q is None else q.estimated,
+    )
+
+
 class ReportNotReadyError(Exception):
     """No confirmed application, or no costed snapshot or cost period to report on."""
 
@@ -649,6 +708,8 @@ class _Read:
     cost_version: str | None = None
     #: This month's CloudWatch read limit is reached for the connection (#174 review I3).
     paused: bool = False
+    #: The team day rate at the report day's exchange rate (plan Task 20), or None.
+    day_rate: DayRate | None = None
 
 
 def _decimal(value: Any) -> Decimal | None:
@@ -900,6 +961,7 @@ async def _read_application(
     ]
     answer = (await db.execute(GROUP_ANSWERS, {"g": group_id})).first()
     held = _held((await db.execute(HELD_COMMITMENTS, {"c": connection_id, "now": now})).all())
+    day_rate = await read_day_rate(db, tenant_id, now.date())
     lines: dict[str, list[PricedLine]] = {}
     series: dict[str, Series | None] = {}
     for w in workloads:
@@ -938,6 +1000,7 @@ async def _read_application(
                 await db.execute(MONTH_PAUSED, {"c": connection_id, "m": month_of(now.date())})
             ).scalar()
         ),
+        day_rate=day_rate,
     )
 
 
@@ -1192,7 +1255,7 @@ def work_out(
                 moves=moves,
                 held=read.held,
                 region=w.region,
-                day_rate_usd=None,
+                day_rate_usd=read.day_rate.usd if read.day_rate else None,
                 demand_h=demand_h or (),
                 weekday_h=_weekdays(begin, hours, tz) if demand_h else (),
                 bill={},
@@ -1286,6 +1349,7 @@ async def save_report(db: AsyncSession, report: ReportRows) -> uuid.UUID:
             "plan": _json(report.plan),
             "note": report.wording_note,
             "missing": json.dumps(list(report.missing_prices), sort_keys=True),
+            "day_rate": _json(report.day_rate),
         },
     )
     if getattr(done, "rowcount", 0) != 1:
@@ -1369,6 +1433,7 @@ def report_rows(
     catalogue_version = f"{cat.options_version}+{cat.vetoes_version}+{moves.moves_version}"
     profiles = sorted((w, str(r.id), str(r.computed_at)) for w, r in read.profiles.items())
     held = sorted((h.commitment_id, str(h.hourly_usd), str(h.ends_at)) for h in read.held)
+    day_rate = read.day_rate.as_json() if read.day_rate else None
     return ReportRows(
         report_id=report_id,
         tenant_id=tenant_id,
@@ -1386,7 +1451,7 @@ def report_rows(
         # the demand the simulator read, held commitments, the simulator's version and numpy's
         # (#172 review M7). numpy's tag does not pin results across CPUs: float sums may differ in
         # the last bits between instruction sets, so equal hashes promise equal inputs, not
-        # bit-equal outputs on other hardware. The day rate joins with Task 20.
+        # bit-equal outputs on other hardware. The day rate with its exchange rate (Task 20).
         facts_hash=_hash(
             profiles,
             catalogue_version,
@@ -1399,11 +1464,13 @@ def report_rows(
             held,
             SIMULATOR_VERSION,
             np.__version__,
+            day_rate,
         ),
         gate=gate_json(got),
         plan={},
         options=tuple(got.present_rows),
         missing_prices=tuple(got.missing_prices),
+        day_rate=day_rate,
     )
 
 

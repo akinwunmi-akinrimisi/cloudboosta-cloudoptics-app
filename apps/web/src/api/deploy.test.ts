@@ -2,12 +2,18 @@
 // apps/api/tests/test_deploy_routes_profile.py::test_response_captures_written:
 //   - src/api/__fixtures__/deploy.profile.json
 //   - src/api/__fixtures__/deploy.cloudwatch.json
+// and the real Task 20 request and response, written by
+// apps/api/tests/test_deploy_routes_done.py:
+//   - src/api/__fixtures__/deploy.done.json (the "mark as done" body; the route answers 204)
+//   - src/api/__fixtures__/tenant.dayrate.json (PATCH /v1/tenants/{t} with a day rate)
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import cloudwatch from './__fixtures__/deploy.cloudwatch.json'
+import done from './__fixtures__/deploy.done.json'
 import profile from './__fixtures__/deploy.profile.json'
+import tenantDayRate from './__fixtures__/tenant.dayrate.json'
 import { DemoApi } from './demo'
-import { deployPath, minorText, rangeTable, type DisplayRange, type Range } from './deploy'
+import { DAY_RATE_CURRENCIES, deployPath, minorText, rangeTable, type DisplayRange, type Range } from './deploy'
 import { HttpApi } from './http'
 import { ApiError } from './types'
 
@@ -91,6 +97,25 @@ describe('captures', () => {
     expect(mismatch({ ...cloudwatch, extra: 1 }, CLOUDWATCH_SHAPE)).toMatch(/not in the declared type/)
     const { priceDate: _p, ...without } = cloudwatch
     expect(mismatch(without, CLOUDWATCH_SHAPE)).toMatch(/priceDate: missing/)
+  })
+
+  it('the day rate comes back as a decimal string and one of the day-rate currencies', () => {
+    expect(tenantDayRate.engineerDayCost).toMatch(/^\d+\.\d{2}$/)
+    expect(DAY_RATE_CURRENCIES as readonly string[]).toContain(tenantDayRate.engineerDayCurrency)
+  })
+
+  it('mark as done sends exactly the captured body and takes the 204', async () => {
+    const sent: unknown[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        sent.push(JSON.parse(init.body as string))
+        return new Response(null, { status: done.status })
+      }),
+    )
+    await expect(new HttpApi('/api').markDone('t', 'g', 'T1', done.request.workloadId, done.request.done)).resolves.toBeUndefined()
+    expect(sent).toEqual([done.request])
+    vi.unstubAllGlobals()
   })
 })
 

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Literal
+from decimal import Decimal
+from typing import Literal, Self
 from zoneinfo import available_timezones
 
 from fastapi import APIRouter, Depends, Request, status
-from pydantic import EmailStr, Field, field_validator
+from pydantic import EmailStr, Field, field_validator, model_validator
 from sqlalchemy import text
 
 from cloudoptics.analytics import funnel
@@ -47,6 +48,17 @@ COUNTRY_DEFAULTS: dict[str, tuple[str, str]] = {
     "GB": ("GBP", "Europe/London"),
 }
 SUPPORTED_CURRENCIES = {c for c, _ in COUNTRY_DEFAULTS.values()} | {"USD", "EUR"}
+
+# The team day rate (S5b plan Task 20, X11): an amount and its currency, set together or not at
+# all (no default, Q11). It is used only to show payback on deployment advice.
+DayRateCurrency = Literal["USD", "NGN", "GBP"]
+DAY_RATE_FIELDS = frozenset({"engineer_day_cost", "engineer_day_currency"})
+DAY_RATE_TOGETHER = "Give the day rate's amount and currency together, or null for both."
+CENT = Decimal("0.01")
+
+
+def _text(value: Decimal | None) -> str | None:
+    return None if value is None else str(value)
 
 
 class SupportSession(ApiModel):
@@ -107,9 +119,21 @@ class TenantPatch(ApiModel):
     display_currency: str | None = None
     time_zone: str | None = None
     mfa_required: bool | None = None
+    engineer_day_cost: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+    engineer_day_currency: DayRateCurrency | None = None
 
     _tz = field_validator("time_zone")(_check_timezone)
     _ccy = field_validator("display_currency")(_check_currency)
+
+    @model_validator(mode="after")
+    def _day_rate_together(self) -> Self:
+        sent = DAY_RATE_FIELDS & self.model_fields_set
+        if sent and (
+            sent != DAY_RATE_FIELDS
+            or (self.engineer_day_cost is None) != (self.engineer_day_currency is None)
+        ):
+            raise ValueError(DAY_RATE_TOGETHER)
+        return self
 
 
 class Tenant(ApiModel):
@@ -125,6 +149,9 @@ class Tenant(ApiModel):
     # S5b deployment advice is on for this workspace (the flag is on and it is listed). The web
     # shows nothing of S5b without it.
     deploy_advice: bool = False
+    # The team day rate (X11); both None when none is set.
+    engineer_day_cost: Decimal | None = None
+    engineer_day_currency: str | None = None
 
 
 class Member(ApiModel):
@@ -138,7 +165,7 @@ class Member(ApiModel):
 # Literal statements only; request values are always bound parameters.
 SELECT_TENANT = text(
     "SELECT id, name, country_code, display_currency, time_zone, mfa_required, status, "
-    "created_at FROM tenant WHERE id = :t"
+    "created_at, engineer_day_cost, engineer_day_currency FROM tenant WHERE id = :t"
 )
 INSERT_TENANT = text(
     "INSERT INTO tenant (id, name, country_code, display_currency, time_zone) "
@@ -150,6 +177,9 @@ UPDATE_TENANT = text(
     "display_currency = COALESCE(:display_currency, display_currency), "
     "time_zone = COALESCE(:time_zone, time_zone), "
     "mfa_required = COALESCE(:mfa_required, mfa_required) WHERE id = :t"
+)
+SET_DAY_RATE = text(
+    "UPDATE tenant SET engineer_day_cost = :cost, engineer_day_currency = :ccy WHERE id = :t"
 )
 
 
@@ -298,7 +328,8 @@ async def get_tenant(access: ViewerAccess, session: Session) -> Tenant:
 async def patch_tenant(
     body: TenantPatch, request: Request, access: AdminAccess, session: Session
 ) -> Tenant:
-    changes = body.model_dump(exclude_none=True)
+    changes = body.model_dump(exclude_none=True, exclude=set(DAY_RATE_FIELDS))
+    day_rate = body.model_fields_set >= DAY_RATE_FIELDS
     # An admin without MFA who turned the policy on would lock themselves out at once.
     if body.mfa_required and not await has_mfa(access.user):
         raise ApiProblem(
@@ -308,11 +339,30 @@ async def patch_tenant(
             "before requiring it for this workspace.",
         )
     before = (await session.execute(SELECT_TENANT, {"t": access.tenant_id})).one()
+    old = {k: getattr(before, k) for k in changes}
     if changes:
         await session.execute(
             UPDATE_TENANT,
-            {**body.model_dump(include=set(TenantPatch.model_fields)), "t": access.tenant_id},
+            {
+                **body.model_dump(include=set(TenantPatch.model_fields) - DAY_RATE_FIELDS),
+                "t": access.tenant_id,
+            },
         )
+    if day_rate:
+        await session.execute(
+            SET_DAY_RATE,
+            {
+                "cost": body.engineer_day_cost,
+                "ccy": body.engineer_day_currency,
+                "t": access.tenant_id,
+            },
+        )
+        cost = body.engineer_day_cost
+        old["engineer_day_cost"] = _text(before.engineer_day_cost)
+        old["engineer_day_currency"] = before.engineer_day_currency
+        changes["engineer_day_cost"] = _text(None if cost is None else cost.quantize(CENT))
+        changes["engineer_day_currency"] = body.engineer_day_currency
+    if changes:
         await audit.record(
             session,
             tenant_id=access.tenant_id,
@@ -320,7 +370,7 @@ async def patch_tenant(
             action="tenant.updated",
             target_type="tenant",
             target_id=str(access.tenant_id),
-            before={k: getattr(before, k) for k in changes},
+            before=old,
             after=changes,
         )
     return await get_tenant(access, session)

@@ -133,6 +133,9 @@ TABLES: dict[str, TenantTable] = {
     "map_option_eval": TenantTable("map_report"),
     "map_move_eval": TenantTable("map_report"),
     "map_judge_run": TenantTable("connection_id"),
+    # Stage S5b.5 (migration 0068, plan Task 20): moves marked as done go with their
+    # application (ON DELETE CASCADE).
+    "map_move_done": TenantTable("map_group"),
     "sync_run": TenantTable("connection_id"),
     "ingest_batch": TenantTable("connection_id"),
     "billing_file": TenantTable("connection_id"),
