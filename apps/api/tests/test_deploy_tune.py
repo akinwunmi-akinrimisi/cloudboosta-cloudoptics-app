@@ -885,3 +885,30 @@ def test_m21_says_its_amount_is_one_figure_from_the_bill() -> None:
     got = run(build("m21"), ("M21",))["M21"]
     assert got.saving is not None and got.saving.p10 == got.saving.p90
     assert TUNE_BEFORE["bill_figure"] in got.before_you_move
+
+
+@pytest.mark.parametrize(
+    ("warmup", "configured", "seconds"),
+    [(0, True, None), (-1, False, None), (None, False, None), (300, True, 300.0)],
+)
+def test_scaling_facts_warmup(warmup: int | None, configured: bool, seconds: float | None) -> None:
+    """#176 review minor. AWS: "specify a value, in seconds, from 0 to 3600. After it's
+    enabled, a value of -1 will turn this setting off." (enable-default-instance-warmup.html,
+    read 22 Dec 2026). So 0 is set, but is no start time for M16; -1 and absent are not set."""
+    from cloudoptics.costmap.model import ScalingRow
+
+    group: dict[str, object] = {"MinSize": 2, "Instances": []}
+    if warmup is not None:
+        group["DefaultInstanceWarmup"] = warmup
+    got = tune.scaling_facts([ScalingRow("n", "asg", group, "ok")], "asg")
+    assert got["scaling.warmup_configured"] is configured
+    assert got["scaling.default_warmup_s"] == seconds
+
+
+def test_scaling_facts_simple_scaling_counts_as_step_or_simple() -> None:
+    from cloudoptics.costmap.model import ScalingRow
+
+    rows = [ScalingRow("n", "asg_policies", {"items": [{"PolicyType": "SimpleScaling"}]}, "ok")]
+    got = tune.scaling_facts(rows, "asg")
+    assert got["scaling.has_step_or_simple"] is True
+    assert got["scaling.has_target_tracking"] is False

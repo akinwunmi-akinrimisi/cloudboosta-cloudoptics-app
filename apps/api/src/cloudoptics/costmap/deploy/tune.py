@@ -311,7 +311,12 @@ def _boot_seconds(activities: Sequence[Mapping[str, Any]]) -> float | None:
 def scaling_facts(rows: Sequence[Any], kind: str) -> dict[str, object]:
     """The ``scaling.*`` facts of one workload from its primary node's ``map_scaling_config``
     rows (``source``, ``config``, ``coverage``). A source not read (coverage other than ``ok``)
-    leaves its facts unknown. Task 25 passes the result in ``DeployContext.extra_facts``."""
+    leaves its facts unknown. Task 25 passes the result in ``DeployContext.extra_facts``.
+
+    ``DefaultInstanceWarmup``: "specify a value, in seconds, from 0 to 3600. After it's
+    enabled, a value of -1 will turn this setting off." (https://docs.aws.amazon.com/autoscaling/
+    ec2/userguide/enable-default-instance-warmup.html, read 22 Dec 2026): 0 is set but is no
+    start time for M16."""
     ok = {r.source: r.config for r in rows if r.coverage == "ok"}
     out: dict[str, object] = {}
     policies = _items(ok.get("asg_policies")) + _items(ok.get("aas_policies"))
