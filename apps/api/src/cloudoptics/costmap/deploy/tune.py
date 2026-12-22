@@ -938,6 +938,7 @@ def _m21(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
         saving=np.full(run.n, float(_q(saving))),
         after_month=np.zeros(run.n),
         config_after=None,
+        lines=[TUNE_BEFORE["bill_figure"]],
         evidence=["F-bill-quantities"],
     )
 

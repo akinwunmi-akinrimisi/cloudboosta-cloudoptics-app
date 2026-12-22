@@ -55,6 +55,7 @@ from cloudoptics.costmap.options.catalogue import load_catalogue
 from cloudoptics.costmap.options.rates import RateCard, SpotPoint
 from cloudoptics.costmap.profile.calibrate import Calibration
 from cloudoptics.costmap.profile.features import Features
+from cloudoptics.costmap.report.copy import TUNE_BEFORE
 
 FIXTURES = Path(__file__).parent / "fixtures" / "deploy"
 CAT = load_catalogue()
@@ -877,3 +878,10 @@ def test_m18_not_shown_below_28_days() -> None:
     assert "M18" not in run(build("m18", features=short), ("M18",))
     assert "M18" not in run(build("m18", features=short), ("M18",), gate=FAIL)
     assert "M18" in run(ctx, ("M18",))
+
+
+def test_m21_says_its_amount_is_one_figure_from_the_bill() -> None:
+    """#176 review minor: M21's P10, P50 and P90 are one bill figure; the card says so."""
+    got = run(build("m21"), ("M21",))["M21"]
+    assert got.saving is not None and got.saving.p10 == got.saving.p90
+    assert TUNE_BEFORE["bill_figure"] in got.before_you_move

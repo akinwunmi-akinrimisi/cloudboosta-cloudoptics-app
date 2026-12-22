@@ -234,6 +234,10 @@ TUNE_BEFORE: Mapping[str, str] = MappingProxyType(
             "Upgrade one minor version at a time, then the node groups. An in-place upgrade can "
             "be rolled back to the previous version within 7 days."
         ),
+        "bill_figure": (
+            "This amount is one figure worked out from the last 30 days of your bill, not a "
+            "range."
+        ),
         "t4g_unlimited": (
             "T4g servers start in unlimited credit mode. If their average CPU over a day stays "
             "above the baseline, AWS charges for the extra credits; set the credit option to "
