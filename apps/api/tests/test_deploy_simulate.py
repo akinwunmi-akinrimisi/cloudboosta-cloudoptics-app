@@ -118,7 +118,7 @@ def test_target_tracking_units_match_hand_calc() -> None:
         assert one["instance_hours"] == units, hour
 
 
-def test_step_policy_emulated_at_mean_cpu() -> None:
+def test_step_policy_emulated_at_capacity_weighted_cpu() -> None:
     rows = [
         ScalingRow(
             "aws:111122223333:us-east-1:asg:web",
@@ -138,14 +138,21 @@ def test_step_policy_emulated_at_mean_cpu() -> None:
         rows,
         "ok",
         static(vcpu=2.0, memory_gib=8.0),
-        Features(cpu_avg=40.0),
+        # #172 review I5: the capacity-weighted mean (58%), not the plain mean (40%).
+        Features(cpu_avg=40.0, cpu_capacity_weighted=58.0),
         Answers(),
         CAT,
     )
     assert isinstance(got, OptionConfig)
-    assert got.rule == ScalingRule("emulated_step", 0.4, None)
+    assert got.rule == ScalingRule("emulated_step", 0.58, None)
     no_cpu = present_config(
-        workload(), rows, "ok", static(vcpu=2.0, memory_gib=8.0), Features(), Answers(), CAT
+        workload(),
+        rows,
+        "ok",
+        static(vcpu=2.0, memory_gib=8.0),
+        Features(cpu_avg=40.0),
+        Answers(),
+        CAT,
     )
     assert isinstance(no_cpu, CouldntCheck) and no_cpu.reason_key == "cpu"
 

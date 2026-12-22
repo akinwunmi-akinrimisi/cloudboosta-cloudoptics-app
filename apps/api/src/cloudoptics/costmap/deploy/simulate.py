@@ -689,11 +689,13 @@ def _step_rule(
         for p in policies
     ):
         return None
-    if features.cpu_avg is None or not 0 < features.cpu_avg <= 100:
+    cpu = features.cpu_capacity_weighted
+    if cpu is None or not math.isfinite(cpu) or not 0 < cpu <= 100:
         return CouldntCheck("cpu", "CPU use wasn't recorded, so step scaling can't be modelled")
-    # §4.2: the time-weighted mean CPU observed. The profile's 28-day fleet mean stands in for
-    # "while capacity was changing": observed capacity is read only by calibrate() (S43).
-    return ScalingRule("emulated_step", features.cpu_avg / 100.0, None)
+    # §4.2: the mean CPU observed while capacity was changing, weighted by capacity
+    # (Σ cpu x units / Σ units over 28 days, #172 review I5). The profile works it out in
+    # calibrate.weighted_cpu_for, the one reader of the observed capacity (S43).
+    return ScalingRule("emulated_step", cpu / 100.0, None)
 
 
 def _worst(coverage: Coverage) -> bool:

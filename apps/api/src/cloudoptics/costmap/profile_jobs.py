@@ -38,7 +38,7 @@ import logging
 import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, Literal
@@ -59,7 +59,7 @@ from cloudoptics.costmap.options.catalogue import load_catalogue
 from cloudoptics.costmap.options.rates import CouldntPrice, Rate, RateCard
 from cloudoptics.costmap.options.schema import PriceRef
 from cloudoptics.costmap.profile import plan
-from cloudoptics.costmap.profile.calibrate import Calibration, calibration_for
+from cloudoptics.costmap.profile.calibrate import Calibration, calibration_for, weighted_cpu_for
 from cloudoptics.costmap.profile.features import Features, StaticFacts, compute, zone
 from cloudoptics.costmap.profile.series import Series, SeriesKey
 from cloudoptics.inventory.scanner import USABLE
@@ -746,6 +746,7 @@ async def _write(
         series = await _stored(db, connection_id, keys)
         static = _static(w, nodes)
         features = compute(w, series, static, now=at, tz=zones.get(w.group_id, "UTC"))
+        features = replace(features, cpu_capacity_weighted=weighted_cpu_for(w, series, now=at))
         calibration: Calibration | None = calibration_for(w, series, static, now=at)
         read_dates = dict(previous.get(w.workload_id, {}))
         tiers = run.tiers.get(w.workload_id, frozenset())
