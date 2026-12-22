@@ -105,7 +105,7 @@ class Year:
     months: tuple[int, ...]
     requests: list[float]
     cpu: list[float]
-    units: list[float]
+    units: list[float | None]
 
     def stored(self) -> dict[Any, Series]:
         return {
@@ -131,7 +131,7 @@ def year(
     start, months = deploy_jobs.year_months(NOW)
     requests: list[float] = []
     cpu: list[float] = []
-    units: list[float] = []
+    units: list[float | None] = []
     for m, hours in enumerate(months, start=1):
         for h in range(hours):
             r, u = r_of(m, h), 3.0
@@ -150,16 +150,31 @@ def lines_of(y: Year, qty: Callable[[int], Decimal]) -> dict[int, list[PricedLin
     }
 
 
+#: The group's three instances (``year`` seeds 3 in service): the nodes the snapshot maps the
+#: bill to. The lines are all on the first; only their sum is priced.
+INSTANCES = {INST: "ec2_instance", f"{INST}2": "ec2_instance", f"{INST}3": "ec2_instance"}
+
+
 def inputs(
     y: Year,
     qty: Callable[[int], Decimal] = lambda m: D(4 * 744),
     days: Callable[[int], int] | None = None,
     lines: dict[int, list[PricedLine]] | None = None,
+    mapped: dict[str, str] | None = None,
+    unmapped: dict[int, frozenset[str]] | None = None,
 ) -> _BacktestInput:
-    """``days(m)``: the days of month ``m`` the instance was billed (default: all of them)."""
+    """``days(m)``: the days of month ``m`` the instance was billed (default: all of them).
+    ``mapped``: the nodes the snapshot maps bill lines to, with their kinds."""
     got = lines if lines is not None else lines_of(y, qty)
-    billed_days = {m: {INST: (days or y.days)(m)} for m in range(7, 13)}
-    return _BacktestInput(context(), y.stored(), got, billed_days, (INST,))
+    kinds = INSTANCES if mapped is None else mapped
+    billed_days = {
+        m: {n: (days or y.days)(m) for n, k in kinds.items() if k == "ec2_instance"}
+        for m in range(7, 13)
+    }
+    replaceable = tuple(sorted(n for n, k in kinds.items() if k == "ec2_instance"))
+    return _BacktestInput(
+        context(), y.stored(), got, billed_days, replaceable, kinds, unmapped or {}
+    )
 
 
 def compute(inp: _BacktestInput, y: Year) -> dict[str, Any]:
@@ -186,6 +201,57 @@ def test_backtest_month_without_the_snapshots_resources_is_not_comparable() -> N
     assert got["status"] == "not_comparable"
     assert got["months_billed"] == 0 and got["present_error"] is None
     assert set(got["months"].values()) == {"not_comparable"}
+
+
+def test_backtest_only_compares_resources_whose_bill_ids_are_stable() -> None:
+    """#180 re-review 1 (allow-list, ADR-024 §8): an ECS service is billed under task ARNs
+    (costjoin rule 4) that change with every deployment and scale-out, and the snapshot maps
+    only today's, so months 10-12 of its bill are mostly invisible. Its months are not
+    comparable, with the reason, never "not billed" and never a large error."""
+    y = year()
+    svc = f"aws:{ACCT}:{REGION}:ecs:svc"
+    got = compute(inputs(y, mapped={**INSTANCES, svc: "ecs_service"}), y)
+    assert got["status"] == "not_comparable"
+    assert got["months"] == dict.fromkeys(("10", "11", "12"), "not_comparable")
+    assert got["month_reasons"] == dict.fromkeys(("10", "11", "12"), "ecs_tasks")
+    assert got["reason_key"] == "ecs_tasks"
+    assert got["present_error"] is None
+    # A kind nobody has checked the bill's ids for (an RDS instance: blue/green swaps it).
+    db = f"aws:{ACCT}:{REGION}:rds:db"
+    got = compute(inputs(y, mapped={**INSTANCES, db: "rds_instance"}), y)
+    assert (got["status"], got["reason_key"]) == ("not_comparable", "ids_not_checked")
+    # EBS volume lines are never gated (gate.py): a volume doesn't stop the comparison.
+    vol = f"aws:{ACCT}:{REGION}:vol-1"
+    got = compute(inputs(y, mapped={**INSTANCES, vol: "ebs_volume"}), y)
+    assert got["status"] == "reported" and got["months_billed"] == 3
+
+
+def test_backtest_asg_needs_every_in_service_instance_mapped() -> None:
+    """An Auto Scaling group's instances come and go; one that scaled in before the snapshot
+    is not on it, yet its lines were billed. A month is compared only when the group's stored
+    in-service count never passed the instances the snapshot maps."""
+    y = year()
+    two = {INST: "ec2_instance", f"{INST}2": "ec2_instance"}
+    got = compute(inputs(y, mapped=two), y)
+    assert got["status"] == "not_comparable"
+    assert set(got["month_reasons"].values()) == {"instances_unseen"}
+    # No stored in-service count for month 11: it can't be shown, so it isn't compared.
+    hole = year()
+    lo = sum(hole.months[:10])
+    hole.units[lo + 5] = None
+    got = compute(inputs(hole), hole)
+    assert got["months"] == {"10": "compared", "11": "not_comparable", "12": "compared"}
+    assert got["month_reasons"] == {"11": "instances_unseen"}
+
+
+def test_backtest_lambda_billed_under_an_unmapped_id_is_not_comparable() -> None:
+    """A function billed in a month under an id the snapshot doesn't map (a version or alias
+    ARN, costjoin rule 1) has lines the back-test can't read: that month isn't compared."""
+    y = year()
+    fn = f"aws:{ACCT}:{REGION}:lambda:fn"
+    got = compute(inputs(y, mapped={**INSTANCES, fn: "lambda"}, unmapped={11: frozenset({fn})}), y)
+    assert got["months"] == {"10": "compared", "11": "not_comparable", "12": "compared"}
+    assert got["month_reasons"] == {"11": "function_ids_changed"}
 
 
 def test_backtest_not_billed_is_reachable() -> None:

@@ -154,6 +154,56 @@ async def test_backtest_reads_lines_and_billed_days_per_month(  # type: ignore[n
         assert inp.days[11][node] == 0
     assert inp.lines[11] == [] and inp.lines[12]
     assert {line.node_id for line in inp.lines[12]} >= set(instances)
+    # #180 re-review 1: the nodes the snapshot maps bill lines to, with their kinds.
+    assert {n: k for n, k in inp.mapped.items() if k == "ec2_instance"} == dict.fromkeys(
+        instances, "ec2_instance"
+    )
+    assert set(inp.mapped) <= set(asg.workload.node_ids)
+
+
+async def test_lambda_unmapped_finds_lines_under_a_qualified_id(  # type: ignore[no-untyped-def]
+    app, owner_sql
+) -> None:
+    """#180 re-review 1: a month's line under ``<arn>:<qualifier>`` that the snapshot maps to
+    no node is found; the mapped id itself is not. (Run on an instance id as the "ARN": the
+    query only compares ids.)"""
+    from cloudoptics.platform.db import scope
+
+    w, group = app
+    t = uuid.UUID(w.tenant)
+    async with get_sessionmaker()() as db:
+        read, got = await deploy_jobs._assemble(db, t, uuid.UUID(group), now=DAY1)
+    [asg] = [c for c in got.contexts if c.workload.kind == "asg"]
+    node = sorted(n for n in asg.workload.node_ids if ":i-" in n)[0]
+    resource = node.rsplit(":", 1)[1]
+
+    async def unmapped() -> list[str]:
+        async with get_sessionmaker()() as db, db.begin():
+            await scope(db, tenant_id=t)
+            rows = await db.execute(
+                deploy_jobs.LAMBDA_UNMAPPED,
+                {
+                    "nodes": [node],
+                    "arns": [resource],
+                    "snapshot": read.snapshot_id,
+                    "tenant": t,
+                    "connection": read.connection_id,
+                    "start": DAY1.replace(year=2026, month=11, day=1).date(),
+                    "through": DAY1.replace(year=2026, month=11, day=30).date(),
+                },
+            )
+            return [r.node_id for r in rows]
+
+    assert await unmapped() == []
+    owner_sql(
+        "INSERT INTO cost_resource_daily SELECT (jsonb_populate_record(NULL::cost_resource_daily, "
+        "to_jsonb(d) || jsonb_build_object('resource_id', d.resource_id || ':7'))).* "
+        "FROM cost_resource_daily d WHERE d.tenant_id = %s AND d.resource_id = %s "
+        "AND d.usage_date >= '2026-11-01' AND d.usage_date < '2026-12-01' LIMIT 1",
+        w.tenant,
+        resource,
+    )
+    assert await unmapped() == [node]
 
 
 async def test_backtest_gives_every_workload_its_series_facts(  # type: ignore[no-untyped-def]

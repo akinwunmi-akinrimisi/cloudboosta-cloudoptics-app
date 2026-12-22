@@ -48,6 +48,7 @@ from cloudoptics.costmap.deploy.judges import (
 from cloudoptics.costmap.deploy.tune import MoveEval
 from cloudoptics.costmap.deploy.types import Range
 from cloudoptics.costmap.report.copy import (
+    BACKTEST_MONTH_REASON,
     BACKTEST_PRICE_REASON,
     BACKTEST_REASON,
     CO_ACCOUNT_REASON,
@@ -1155,6 +1156,23 @@ def test_backtest_copy_covers_every_status_and_price_reason() -> None:
     assert backtest_price_reason("something new") == BACKTEST_PRICE_REASON["other"]
     assert "Reload" in backtest_price_reason("list_cost_missing")[1]
     assert "changed" in backtest_price_reason("price_mapping")[0]
+
+
+def test_backtest_month_reasons_have_honest_text() -> None:
+    """#180 re-review 1: every reason a month is not comparable has its text, and none (nor
+    "not billed") claims the workload wasn't running: we only know what the bill shows."""
+    reasons = {
+        *deploy_jobs.UNSTABLE_REASON.values(),
+        deploy_jobs.UNMAPPED_IDS,
+        "function_ids_changed",
+        "instances_unseen",
+        "instances_changed",
+    }
+    assert reasons <= set(BACKTEST_MONTH_REASON)
+    for text, fix in [*BACKTEST_MONTH_REASON.values(), BACKTEST_REASON["not_billed"]]:
+        assert text and fix
+        assert "wasn't running" not in text + fix
+    assert "task" in BACKTEST_MONTH_REASON["ecs_tasks"][0]
 
 
 class Sessions:

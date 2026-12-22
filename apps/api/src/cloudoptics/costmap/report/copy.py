@@ -360,15 +360,14 @@ BACKTEST_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
             "traffic reading on for the account.",
         ),
         "not_billed": (
-            "None of the last three months' bills has a compute line for this workload.",
-            "Nothing to change if it wasn't running then: it is compared once those months "
-            "are billed.",
+            "We found no compute line for this workload's resources in the last three "
+            "months' bills.",
+            "Nothing to change: it is compared once those months' bills show its compute.",
         ),
         "not_comparable": (
-            "Its instances changed during the last three months, so we can't tell which of "
-            "those months' bill lines were this workload's.",
-            "Nothing to change: a month is compared once the instances running now were "
-            "billed for the whole of it.",
+            "None of the last three months' bills could be compared with our model of today's "
+            "setup.",
+            "The month's own reason says why, and what clears it (BACKTEST_MONTH_REASON).",
         ),
         "couldnt_price": (
             "One of the last three months couldn't be priced.",
@@ -390,6 +389,43 @@ BACKTEST_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
             "The back-test of this application stopped on an error this month.",
             "Nothing to change on your side: we look into it, and it runs again on the 1st "
             "of next month.",
+        ),
+    }
+)
+
+#: Why a month of the back-test was not compared (its ``month_reasons`` entry, #180 re-review
+#: 1): its bill lines are read through today's map, so a month is compared only when the map
+#: can see all of them. None of these says the workload wasn't running: we can't know that.
+BACKTEST_MONTH_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
+    {
+        "ecs_tasks": (
+            "An ECS service is billed per task, under task ids that change with every "
+            "deployment and scale-out; our map only knows today's tasks, so most of that "
+            "month's bill can't be read for it.",
+            "Nothing to change on your side: ECS services aren't back-tested yet.",
+        ),
+        "ids_not_checked": (
+            "We haven't confirmed that the bill names this kind of resource the same way "
+            "over the months, so that month's bill can't be read for it reliably.",
+            "Nothing to change on your side: it is back-tested once we have.",
+        ),
+        "function_ids_changed": (
+            "That month the function was billed under a version or alias our map doesn't "
+            "know, so part of that month's bill can't be read for it.",
+            "Nothing to change: the month leaves the back-test as new months come in.",
+        ),
+        "instances_unseen": (
+            "The Auto Scaling group had more instances in service that month than our map "
+            "knows today (or its in-service count wasn't stored), so some of that month's "
+            "instance lines can't be read.",
+            "Nothing to change: a month is compared when the group never ran more instances "
+            "than it has now. Keep group metrics on for the group.",
+        ),
+        "instances_changed": (
+            "Its instances changed that month (one was launched or replaced), so that "
+            "month's bill isn't comparable with today's setup.",
+            "Nothing to change: a month is compared once the instances running now were "
+            "running all of it.",
         ),
     }
 )

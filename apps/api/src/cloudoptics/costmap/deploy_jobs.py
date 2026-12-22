@@ -103,7 +103,7 @@ from cloudoptics.costmap.deploy_couldnt_see import (
     DeployFacts,
     enrolment_state,
 )
-from cloudoptics.costmap.model import MapNodeRecord, ScalingCoverage, ScalingRow
+from cloudoptics.costmap.model import MapNodeRecord, ScalingCoverage, ScalingRow, function_arn
 from cloudoptics.costmap.moves.catalogue import MoveCatalogue, load_moves
 from cloudoptics.costmap.options.catalogue import Catalogue, load_catalogue, stale_entries
 from cloudoptics.costmap.options.rates import (
@@ -127,7 +127,7 @@ from cloudoptics.costmap.profile.features import (
     zone,
 )
 from cloudoptics.costmap.profile.lambda_memory import lambda_memory_gb
-from cloudoptics.costmap.profile.series import Series, SeriesKey
+from cloudoptics.costmap.profile.series import Series, SeriesKey, parse_key
 from cloudoptics.costmap.scaling import AAS_SOURCES, ASG_SOURCES, MIN_TEMPLATE
 from cloudoptics.fx import service as fx
 from cloudoptics.inventory.scanner import USABLE
@@ -1946,6 +1946,43 @@ BILLED_DAYS = text(
 #: Node kinds whose resources come and go under a workload (an Auto Scaling group's or an
 #: instance set's instances); a month is compared only when each was billed every day of it.
 REPLACED = frozenset({"ec2_instance"})
+# #180 re-review 1 (decided 22 Dec 2026, ADR-024 §8): an allow-list. The billed side reads
+# months 10-12 through today's snapshot's (node, resource id) mapping, so a month is compared
+# only when every node the snapshot maps bill lines to is of a kind whose bill id is stable
+# and passes its kind's check. The AWS CUR data dictionary names "an Amazon EC2 compute
+# instance" as a ``line_item_resource_id`` (https://docs.aws.amazon.com/cur/latest/userguide/
+# table-dictionary-cur2-line-item.html, read 22 Dec 2026). A Lambda function's lines carry its
+# ARN, qualified or not (costjoin rule 1), so its check is that no line of the month is under
+# an id of the function the snapshot doesn't map. RDS is left out (blue/green swaps the
+# instance); ECS services are billed under task ARNs (costjoin rule 4) that change with every
+# deployment and scale-out.
+STABLE_IDS = frozenset({"ec2_instance", "lambda"})
+#: Mapped kinds whose lines the gate never compares (gate.py: "EBS volumes of any type, IOPS
+#: and throughput ... never counts"): they can't change the billed side.
+UNGATED_KINDS = frozenset({"ebs_volume"})
+#: Why a mapped kind off the allow-list makes a month not comparable (copy.BACKTEST_MONTH_REASON).
+UNSTABLE_REASON: Mapping[str, str] = {"ecs_service": "ecs_tasks"}
+UNMAPPED_IDS = "ids_not_checked"
+#: The Auto Scaling group's in-service count (AWS/AutoScaling, a stored tier-H series).
+IN_SERVICE = "GroupInServiceInstances"
+# The nodes of a workload the snapshot maps bill lines to, with their kinds.
+MAPPED_NODES = text(
+    "SELECT DISTINCT c.node_id, n.kind FROM map_cost c JOIN map_node n "
+    "ON n.snapshot_id = c.snapshot_id AND n.node_id = c.node_id WHERE c.snapshot_id = :snapshot "
+    "AND c.bucket = 'node' AND c.source = 'bill' AND c.resource_id IS NOT NULL "
+    "AND c.node_id = ANY(:nodes) ORDER BY c.node_id"
+)
+# The functions billed in a month under an id (the ARN or a qualified ARN, costjoin rule 1)
+# that the snapshot maps to no node: those lines are not in the month's priced lines.
+LAMBDA_UNMAPPED = text(
+    "SELECT DISTINCT f.node_id FROM unnest(CAST(:nodes AS text[]), CAST(:arns AS text[])) "
+    "AS f(node_id, arn) JOIN cost_resource_daily d ON d.tenant_id = :tenant "
+    "AND d.connection_id = :connection AND d.usage_date BETWEEN :start AND :through "
+    "AND (d.resource_id = f.arn OR starts_with(d.resource_id, f.arn || ':')) "
+    "WHERE NOT EXISTS (SELECT 1 FROM map_cost c WHERE c.snapshot_id = :snapshot "
+    "AND c.bucket = 'node' AND c.source = 'bill' AND c.resource_id = d.resource_id "
+    "AND c.account_id = d.provider_account_id) ORDER BY f.node_id"
+)
 #: A month without a bill line for the gated drivers is not billed, not "couldn't price".
 NOT_BILLED = frozenset({"no_bill_lines", "no_priced_lines"})
 # The application is still confirmed and its report's snapshot still there (review M1).
@@ -2132,6 +2169,10 @@ class _BacktestInput:
     days: dict[int, dict[str, int]] = field(default_factory=dict)
     #: The workload's instances: replaced or added over the year, unlike its other nodes.
     replaceable: tuple[str, ...] = ()
+    #: The nodes the snapshot maps bill lines to, with their kinds (#180 re-review 1).
+    mapped: dict[str, str] = field(default_factory=dict)
+    #: Months 10-12: the functions billed that month under an id the snapshot doesn't map.
+    unmapped: dict[int, frozenset[str]] = field(default_factory=dict)
 
 
 def month_bounds(start: datetime, months: Sequence[int]) -> list[datetime]:
@@ -2169,8 +2210,20 @@ async def _backtest_read(
     replaceable = tuple(
         n for n in w.node_ids if (node := read.nodes.get(n)) is not None and node.kind in REPLACED
     )
+    mapped = {
+        r.node_id: r.kind
+        for r in await db.execute(
+            MAPPED_NODES, {"snapshot": read.snapshot_id, "nodes": list(w.node_ids)}
+        )
+    }
+    functions = {
+        n: arn
+        for n, kind in mapped.items()
+        if kind == "lambda" and (arn := _function_arn(read.nodes.get(n))) is not None
+    }
     lines: dict[int, list[PricedLine]] = {}
     days: dict[int, dict[str, int]] = {}
+    unmapped: dict[int, frozenset[str]] = {}
     for m in range(7, 13):
         span = {"start": bounds[m - 1].date(), "through": (bounds[m] - timedelta(days=1)).date()}
         lines[m] = await priced_lines(
@@ -2194,7 +2247,77 @@ async def _backtest_read(
                 },
             )
             days[m] = {r.node_id: int(r.days) for r in got}
-    return _BacktestInput(ctx, stored, lines, days, replaceable)
+        if functions and m >= 10:
+            got = await db.execute(
+                LAMBDA_UNMAPPED,
+                {
+                    "nodes": list(functions),
+                    "arns": list(functions.values()),
+                    "snapshot": read.snapshot_id,
+                    "tenant": tenant_id,
+                    "connection": read.connection_id,
+                    **span,
+                },
+            )
+            unmapped[m] = frozenset(r.node_id for r in got)
+    return _BacktestInput(ctx, stored, lines, days, replaceable, mapped, unmapped)
+
+
+def _function_arn(node: MapNodeRecord | None) -> str | None:
+    """A Lambda node's unqualified function ARN, or None when the map has none."""
+    if node is None:
+        return None
+    for arn in (node.arn, node.native_id):
+        if arn and arn.startswith("arn:") and ":function:" in arn:
+            return function_arn(arn)
+    return None
+
+
+def _in_service_max(
+    stored: Mapping[SeriesKey, Series], start: datetime, end: datetime
+) -> float | None:
+    """The most instances the Auto Scaling group had in service in any hour of
+    ``start``..``end``, from its stored series; None when an hour has no point."""
+    best: float | None = None
+    for (key, period), series in stored.items():
+        if period != HOUR_S or parse_key(key).metric != IN_SERVICE:
+            continue
+        lo = int((start - series.start).total_seconds() // HOUR_S)
+        hi = int((end - series.start).total_seconds() // HOUR_S)
+        if lo < 0 or hi > len(series.values):
+            return None
+        values = series.values[lo:hi]
+        if not values or any(v is None for v in values):
+            return None
+        top = max(v for v in values if v is not None)
+        best = top if best is None else max(best, top)
+    return best
+
+
+def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime]) -> str | None:
+    """Why month ``m``'s bill can't be compared with the model (#180 re-review 1), or None.
+
+    Every node the snapshot maps bill lines to must be on the allow-list (``STABLE_IDS``) or
+    never gated (``UNGATED_KINDS``); a function must have no line under an id the snapshot
+    doesn't map; an Auto Scaling group's in-service count must never pass the instances
+    mapped (one that scaled in before the snapshot is invisible); and each instance must have
+    been billed every day of the month (review I2)."""
+    for kind in (k for _, k in sorted(inp.mapped.items())):
+        if kind not in STABLE_IDS and kind not in UNGATED_KINDS:
+            return UNSTABLE_REASON.get(kind, UNMAPPED_IDS)
+    if inp.unmapped.get(m, frozenset()) & inp.mapped.keys():
+        return "function_ids_changed"
+    if inp.ctx.workload.kind == "asg":
+        seen = sum(1 for k in inp.mapped.values() if k == "ec2_instance")
+        top = _in_service_max(inp.stored, bounds[m - 1], bounds[m])
+        if top is None or top > seen:
+            return "instances_unseen"
+    covered = all(
+        inp.days.get(m, {}).get(n, 0) >= (bounds[m] - bounds[m - 1]).days
+        for n in inp.replaceable
+        if n in inp.days.get(m, {})
+    )
+    return None if covered else "instances_changed"
 
 
 def _backtest_compute(
@@ -2254,19 +2377,16 @@ def _backtest_compute(
     billed: list[Decimal | None] = []
     comparable: list[bool] = []
     month_status: dict[str, str] = {}
+    month_reasons: dict[str, str] = {}
     for m in range(10, 13):
-        # #180 review I2: the lines are mapped to nodes through today's snapshot, so a month in
-        # which one of its instances was not billed every day (replaced or added that month)
-        # holds lines the snapshot can't see: that month is not compared.
-        covered = all(
-            inp.days.get(m, {}).get(n, 0) >= months[m - 1] // DAY_H
-            for n in inp.replaceable
-            if n in inp.days.get(m, {})
-        )
-        comparable.append(covered)
-        if not covered:
+        # #180 review I2 and re-review 1: the lines are mapped to nodes through today's
+        # snapshot, so a month whose bill the snapshot can't fully see is not compared.
+        why = _month_not_comparable(inp, m, bounds)
+        comparable.append(why is None)
+        if why is not None:
             billed.append(None)
             month_status[str(m)] = "not_comparable"
+            month_reasons[str(m)] = why
             continue
         lo, hi = sum(months[: m - 1]), sum(months[:m])
         g = judged(m, series_h[lo:hi], calib)
@@ -2285,6 +2405,7 @@ def _backtest_compute(
                 "month": m,
                 "reason_key": g.reason_key,
                 "months": month_status,
+                "month_reasons": month_reasons,
             }
     # The report's chosen option is priced once the plan holds one (Task 25); until then the
     # option side is not reported.
@@ -2295,10 +2416,11 @@ def _backtest_compute(
         billed=billed,
         comparable=comparable,
     )
-    return {
+    out: dict[str, Any] = {
         **head,
         "status": got.status,
         "months": month_status,
+        "month_reasons": month_reasons,
         "present_error": _text(got.present_error),
         "option_drift": _text(got.option_drift),
         "still_holds": got.still_holds,
@@ -2307,6 +2429,10 @@ def _backtest_compute(
         "months_in_band": got.months_in_band,
         "months_banded": got.months_banded,
     }
+    if got.status == "not_comparable":
+        # The first month's reason, for text that says why (copy.BACKTEST_MONTH_REASON).
+        out["reason_key"] = month_reasons[min(month_reasons)]
+    return out
 
 
 async def _backtest_group(
