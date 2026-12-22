@@ -177,8 +177,9 @@ REPLATFORM_COULDNT_CHECK: Mapping[str, str] = MappingProxyType(
             "once the report reads this app's lines in your bill export."
         ),
         "task_too_large": (
-            "No Fargate task size holds the memory of one of this app's servers. Running it on "
-            "servers with at most 120 GB of memory each would let us check this."
+            "No Fargate task size holds the memory of one of this app's servers: the largest "
+            "has 244 GB. Running it on servers with at most 244 GB of memory each would let us "
+            "check this."
         ),
     }
 )

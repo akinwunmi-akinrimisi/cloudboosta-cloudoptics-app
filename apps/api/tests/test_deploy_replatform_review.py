@@ -470,3 +470,26 @@ def test_dc9_caps_dynamodb_moves_at_medium() -> None:
         got = rp._confidence(job, bare, option_id, (), job.facts, None)
         assert got == "medium", (move_id, got)
 
+
+# --- minor 5: Fargate's 32 vCPU sizes ---------------------------------------------------------
+
+
+def test_fargate_32_vcpu_sizes_are_modelled() -> None:
+    """fargate-tasks-services.html (read 22 Dec 2026): 32 vCPU with 60, 120 or 244 GB. A
+    server with 200 GB of memory fits the 244 GB task; above 244 GB nothing does, and the
+    reason names that limit."""
+    from cloudoptics.costmap.deploy import replatform as rp
+    from cloudoptics.costmap.deploy.types import UnitSize
+    from cloudoptics.costmap.report.copy import REPLATFORM_COULDNT_CHECK
+
+    big = {(u.vcpu, u.memory_gib) for u in rp.FARGATE_SIZES if u.vcpu == 32.0}
+    assert big == {(32.0, 60.0), (32.0, 120.0), (32.0, 244.0)}
+    from test_deploy_replatform import asg_config
+
+    c = ctx()
+    fits = rp._task_alt(c, asg_config(unit=UnitSize(32.0, 200.0, "x")), "ecs_fargate", "x86_64")
+    assert not isinstance(fits, rp.CouldntCheck) and fits.unit is not None
+    assert (fits.unit.vcpu, fits.unit.memory_gib) == (32.0, 244.0)
+    over = rp._task_alt(c, asg_config(unit=UnitSize(48.0, 384.0, "x")), "ecs_fargate", "x86_64")
+    assert isinstance(over, rp.CouldntCheck) and over.reason_key == "task_too_large"
+    assert "244 GB" in REPLATFORM_COULDNT_CHECK["task_too_large"]

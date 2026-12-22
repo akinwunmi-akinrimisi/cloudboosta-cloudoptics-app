@@ -195,8 +195,8 @@ R2_HIGH = 0.7
 #: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html
 #: ("Supported configurations"): 0.25 vCPU with 0.5, 1 or 2 GB; 0.5 vCPU with 1-4 GB; 1 vCPU with
 #: 2-8 GB; 2 vCPU with 4-16 GB and 4 vCPU with 8-30 GB, in 1 GB steps; 8 vCPU with 16-60 GB in 4 GB
-#: steps; 16 vCPU with 32-120 GB in 8 GB steps. 32 vCPU sizes are left out (V-FARGATE-SIZE
-#: covers sizes beyond them).
+#: steps; 16 vCPU with 32-120 GB in 8 GB steps; 32 vCPU with 60, 120 or 244 GB (#177 review
+#: minor 5; "32768 (32 vCPU) ... 60 GB, 120 GB, 244 GB ... Linux"). Nothing above 244 GB fits.
 FARGATE_SIZES: tuple[UnitSize, ...] = tuple(
     UnitSize(vcpu, float(gb), f"{vcpu:g} vCPU {gb:g} GB")
     for vcpu, sizes in (
@@ -207,6 +207,7 @@ FARGATE_SIZES: tuple[UnitSize, ...] = tuple(
         (4.0, range(8, 31)),
         (8.0, range(16, 61, 4)),
         (16.0, range(32, 121, 8)),
+        (32.0, (60, 120, 244)),
     )
     for gb in sizes
 )
