@@ -271,6 +271,7 @@ async def test_lambda_unmapped_finds_lines_under_a_qualified_id(  # type: ignore
                 {
                     "nodes": [node],
                     "arns": [resource],
+                    "accounts": [str(read.nodes[node].account_id).strip()],
                     "snapshot": read.snapshot_id,
                     "tenant": t,
                     "connection": read.connection_id,

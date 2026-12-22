@@ -2003,24 +2003,48 @@ MAPPED_NODES = text(
 )
 # Round 4 N8: the workload's instances and functions the snapshot maps no bill line to, whose
 # own id (or a qualified function ARN) has lines in the month: billed outside the lines read.
-BILLED_UNMAPPED = text(
-    "SELECT DISTINCT f.node_id FROM unnest(CAST(:nodes AS text[]), CAST(:ids AS text[]), "
-    "CAST(:accounts AS text[])) AS f(node_id, rid, account) JOIN cost_resource_daily d "
-    "ON d.tenant_id = :tenant AND d.connection_id = :connection "
-    "AND d.usage_date BETWEEN :start AND :through AND d.provider_account_id = f.account "
-    "AND (d.resource_id = f.rid OR starts_with(d.resource_id, f.rid || ':')) "
+# Judges follow-up B: split by kind so each probe is an index read. An instance's lines are
+# under its id exactly (cost_resource_daily_resource_idx, 0024). A function's are under its
+# ARN or ``<arn>:<qualifier>``: equality, plus the byte-wise range ``<arn>:`` .. ``<arn>;``
+# (``;`` follows ``:``) on cost_resource_daily_resource_pattern_idx (0070). Plain ``>=``/``<``
+# would compare in the database's collation, where that range is not the prefix.
+BILLED_UNMAPPED_EC2 = text(
+    "SELECT f.node_id FROM unnest(CAST(:nodes AS text[]), CAST(:ids AS text[]), "
+    "CAST(:accounts AS text[])) AS f(node_id, rid, account) WHERE EXISTS (SELECT 1 "
+    "FROM cost_resource_daily d WHERE d.tenant_id = :tenant "
+    "AND d.provider_account_id = f.account AND d.resource_id = f.rid "
+    "AND d.usage_date BETWEEN :start AND :through AND d.connection_id = :connection) "
     "ORDER BY f.node_id"
 )
+BILLED_UNMAPPED_LAMBDA = text(
+    "SELECT f.node_id FROM unnest(CAST(:nodes AS text[]), CAST(:ids AS text[]), "
+    "CAST(:accounts AS text[])) AS f(node_id, rid, account) CROSS JOIN LATERAL ("
+    "(SELECT 1 FROM cost_resource_daily d WHERE d.tenant_id = :tenant "
+    "AND d.provider_account_id = f.account AND d.resource_id = f.rid "
+    "AND d.usage_date BETWEEN :start AND :through AND d.connection_id = :connection LIMIT 1) "
+    "UNION ALL (SELECT 1 FROM cost_resource_daily d WHERE d.tenant_id = :tenant "
+    "AND d.provider_account_id = f.account AND d.resource_id ~>=~ (f.rid || ':') "
+    "AND d.resource_id ~<~ (f.rid || ';') "
+    "AND d.usage_date BETWEEN :start AND :through AND d.connection_id = :connection LIMIT 1) "
+    "LIMIT 1) AS hit ORDER BY f.node_id"
+)
 # The functions billed in a month under an id (the ARN or a qualified ARN, costjoin rule 1)
-# that the snapshot maps to no node: those lines are not in the month's priced lines.
+# that the snapshot maps to no node: those lines are not in the month's priced lines. Each
+# function is probed in its own account (follow-up B), by equality and the byte-wise range.
 LAMBDA_UNMAPPED = text(
-    "SELECT DISTINCT f.node_id FROM unnest(CAST(:nodes AS text[]), CAST(:arns AS text[])) "
-    "AS f(node_id, arn) JOIN cost_resource_daily d ON d.tenant_id = :tenant "
-    "AND d.connection_id = :connection AND d.usage_date BETWEEN :start AND :through "
-    "AND (d.resource_id = f.arn OR starts_with(d.resource_id, f.arn || ':')) "
+    "SELECT DISTINCT f.node_id FROM unnest(CAST(:nodes AS text[]), CAST(:arns AS text[]), "
+    "CAST(:accounts AS text[])) AS f(node_id, arn, account) CROSS JOIN LATERAL ("
+    "SELECT d.resource_id, d.provider_account_id FROM cost_resource_daily d "
+    "WHERE d.tenant_id = :tenant AND d.provider_account_id = f.account "
+    "AND d.resource_id = f.arn "
+    "AND d.usage_date BETWEEN :start AND :through AND d.connection_id = :connection "
+    "UNION ALL SELECT d.resource_id, d.provider_account_id FROM cost_resource_daily d "
+    "WHERE d.tenant_id = :tenant AND d.provider_account_id = f.account "
+    "AND d.resource_id ~>=~ (f.arn || ':') AND d.resource_id ~<~ (f.arn || ';') "
+    "AND d.usage_date BETWEEN :start AND :through AND d.connection_id = :connection) AS l "
     "WHERE NOT EXISTS (SELECT 1 FROM map_cost c WHERE c.snapshot_id = :snapshot "
-    "AND c.bucket = 'node' AND c.source = 'bill' AND c.resource_id = d.resource_id "
-    "AND c.account_id = d.provider_account_id) ORDER BY f.node_id"
+    "AND c.bucket = 'node' AND c.source = 'bill' AND c.resource_id = l.resource_id "
+    "AND c.account_id = l.provider_account_id) ORDER BY f.node_id"
 )
 #: A month without a bill line for the gated drivers is not billed, not "couldn't price".
 NOT_BILLED = frozenset({"no_bill_lines", "no_priced_lines"})
@@ -2303,24 +2327,34 @@ async def _backtest_read(
             **span,
         )
         if outside and m >= 10:
-            got = await db.execute(
-                BILLED_UNMAPPED,
-                {
-                    "nodes": list(outside),
-                    "ids": [rid for rid, _ in outside.values()],
-                    "accounts": [str(a).strip() for _, a in outside.values()],
-                    "tenant": tenant_id,
-                    "connection": read.connection_id,
-                    **span,
-                },
-            )
-            unmapped_billed[m] = frozenset(r.node_id for r in got)
+            billed: set[str] = set()
+            for sql, kind in (
+                (BILLED_UNMAPPED_EC2, "ec2_instance"),
+                (BILLED_UNMAPPED_LAMBDA, "lambda"),
+            ):
+                of_kind = {n: v for n, v in outside.items() if read.nodes[n].kind == kind}
+                if not of_kind:
+                    continue
+                got = await db.execute(
+                    sql,
+                    {
+                        "nodes": list(of_kind),
+                        "ids": [rid for rid, _ in of_kind.values()],
+                        "accounts": [str(a).strip() for _, a in of_kind.values()],
+                        "tenant": tenant_id,
+                        "connection": read.connection_id,
+                        **span,
+                    },
+                )
+                billed |= {r.node_id for r in got}
+            unmapped_billed[m] = frozenset(billed)
         if functions and m >= 10:
             got = await db.execute(
                 LAMBDA_UNMAPPED,
                 {
                     "nodes": list(functions),
                     "arns": list(functions.values()),
+                    "accounts": [str(read.nodes[n].account_id).strip() for n in functions],
                     "snapshot": read.snapshot_id,
                     "tenant": tenant_id,
                     "connection": read.connection_id,
