@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from cloudoptics.costmap.model import ScalingCoverage
 from cloudoptics.costmap.routes import CouldntSee, CouldntSeeLink
@@ -115,7 +116,8 @@ class DeployFacts:
     nodes (reads an access update would not fix, such as the older ECS ARN format, are left
     out). ``over_limit``: the application's workloads beyond the profiling ceiling.
     ``lmi_functions``: Lambda functions that may run on Managed Instances. ``co_enrolled``:
-    None until judge (c) has run for the connection.
+    ``enrolment_state`` of the newest judge (c) run; None until one has run, and the
+    opt-in line shows only for False.
 
     Added to the plan's fields, defaulted: ``template_current`` (the connection's stack reports
     2.3.0 or later; PR 9b review finding 1), ``ecs_by_update`` (False when an access update would
@@ -138,6 +140,29 @@ class DeployFacts:
     template_current: bool = True
     ecs_by_update: bool = True
     ecs_on_ec2: bool = False
+
+
+# GetEnrollmentStatus ``status`` values, plus ``unknown`` when the call failed (plan Task 38,
+# pinned in the PR 9b review, 22 Dec 2026).
+ENROLMENT_VALUES = frozenset({"Active", "Inactive", "Pending", "Failed", "unknown"})
+
+
+def enrolment_state(enrolment: Any) -> bool | None:
+    """The connection's Compute Optimizer enrolment from a judge (c) row's ``results.enrolment``
+    (``{"<account id>": status}``): True when every account is ``Active``, False when any is
+    ``Inactive``, None otherwise (no row, an empty map, a pending or failed check, or anything
+    malformed). Enrolment is per account, so a StackSet connection is enrolled only when all
+    its accounts are."""
+    if not isinstance(enrolment, Mapping) or not enrolment:
+        return None
+    values = list(enrolment.values())
+    if not all(isinstance(v, str) and v in ENROLMENT_VALUES for v in values):
+        return None
+    if "Inactive" in values:
+        return False
+    if all(v == "Active" for v in values):
+        return True
+    return None
 
 
 def _line(
@@ -195,6 +220,6 @@ def deploy_lines(f: DeployFacts) -> list[CouldntSee]:
         lines.append(_line("memory_use"))
     if f.any_replatform_listed:
         lines.append(_line("request_limits"))
-    if f.co_enrolled is not True:
+    if f.co_enrolled is False:  # unknown is not "not enrolled" (PR 9b review finding 3)
         lines.append(_line("compute_optimizer", link="compute_optimizer"))
     return lines

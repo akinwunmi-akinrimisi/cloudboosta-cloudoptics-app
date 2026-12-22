@@ -82,6 +82,7 @@ from cloudoptics.costmap.deploy_couldnt_see import (
     ECS,
     LAMBDA,
     DeployFacts,
+    enrolment_state,
 )
 from cloudoptics.costmap.deploy.workloads import Workload
 from cloudoptics.costmap.model import MapNodeRecord, ScalingCoverage, ScalingRow
@@ -1462,10 +1463,12 @@ NO_MEMORY = text(
     "FROM map_profile WHERE connection_id = :c AND workload_id = ANY(:w) "
     "ORDER BY workload_id, computed_at DESC, id DESC"
 )
-# The connection's newest Compute Optimizer run (judge (c), Task 38): its ``detail.enrolled``.
-CO_ENROLLED = text(
-    "SELECT (results -> 'detail' ->> 'enrolled')::boolean AS enrolled FROM map_judge_run "
-    "WHERE connection_id = :c AND kind = 'compute_optimizer' "
+# The connection's newest Compute Optimizer run (judge (c), Task 38): its ``results.enrolment``
+# map, only when it is a JSON object (no cast, so a malformed row reads as unknown, never a 500).
+CO_ENROLMENT = text(
+    "SELECT CASE WHEN jsonb_typeof(results) = 'object' "
+    "AND jsonb_typeof(results -> 'enrolment') = 'object' THEN results -> 'enrolment' END "
+    "AS enrolment FROM map_judge_run WHERE connection_id = :c AND kind = 'compute_optimizer' "
     "ORDER BY run_at DESC, id DESC LIMIT 1"
 )
 
@@ -1478,12 +1481,12 @@ def _worst(a: ScalingCoverage | None, b: ScalingCoverage) -> ScalingCoverage:
 
 
 async def co_enrolled(db: AsyncSession, connection_id: uuid.UUID) -> bool | None:
-    """Whether the newest Compute Optimizer run found the connection enrolled; None before any
-    run (and before PR 5's ``map_judge_run`` exists)."""
+    """Whether the newest Compute Optimizer run found every account of the connection enrolled
+    (``enrolment_state``); None before any run (and before PR 5's ``map_judge_run`` exists)."""
     if not JUDGE_RUN_TABLE:
         return None
-    found = (await db.execute(CO_ENROLLED, {"c": connection_id})).first()
-    return None if found is None else found.enrolled
+    found = (await db.execute(CO_ENROLMENT, {"c": connection_id})).first()
+    return None if found is None else enrolment_state(found.enrolment)
 
 
 def _reads(

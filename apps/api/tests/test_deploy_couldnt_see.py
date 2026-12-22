@@ -71,7 +71,7 @@ ALL = DeployFacts(
     eks_present=True,
     memory_metrics=False,
     any_replatform_listed=True,
-    co_enrolled=None,
+    co_enrolled=False,
     template_current=False,
 )
 
@@ -254,14 +254,39 @@ def test_over_limit_counts_workloads() -> None:
     assert one.item == "1 more part of this application"
 
 
-def test_compute_optimizer_row_until_enrolled() -> None:
-    for unknown in (None, False):
-        [line] = deploy_lines(with_(CLEAR, co_enrolled=unknown))
-        assert line.key == "compute_optimizer"
-        assert line.item == "A second opinion from AWS Compute Optimizer"
-        assert line.detail.startswith("Turn on Compute Optimizer in your AWS account")
-        assert line.link == "compute_optimizer"
+def test_compute_optimizer_row_only_when_not_enrolled() -> None:
+    """Finding 3: only a known "not enrolled" (False) shows the opt-in line; unknown (None: no
+    run yet, a failed check) and enrolled (True) hide it."""
+    [line] = deploy_lines(with_(CLEAR, co_enrolled=False))
+    assert line.key == "compute_optimizer"
+    assert line.item == "A second opinion from AWS Compute Optimizer"
+    assert line.link == "compute_optimizer"
+    assert deploy_lines(with_(CLEAR, co_enrolled=None)) == []
     assert deploy_lines(with_(CLEAR, co_enrolled=True)) == []
+
+
+@pytest.mark.parametrize(
+    ("enrolment", "expected"),
+    [
+        ({"111111111111": "Active", "222222222222": "Active"}, True),
+        ({"111111111111": "Active", "222222222222": "Inactive"}, False),
+        ({"111111111111": "Inactive", "222222222222": "unknown"}, False),
+        ({"111111111111": "Active", "222222222222": "Pending"}, None),
+        ({"111111111111": "Active", "222222222222": "Failed"}, None),
+        ({"111111111111": "Active", "222222222222": "unknown"}, None),
+        ({}, None),
+        (None, None),
+        ([], None),
+        ("Active", None),
+        ({"111111111111": True}, None),
+        ({"111111111111": "Inactive", "222222222222": 3}, None),
+        ({"111111111111": "active"}, None),
+    ],
+)
+def test_enrolment_state_from_judge_results(enrolment: Any, expected: bool | None) -> None:
+    """The Task 38 shape, pinned in the plan: True when every account is Active, False when
+    any is Inactive, None otherwise (and for anything malformed)."""
+    assert deploy_couldnt_see.enrolment_state(enrolment) is expected
 
 
 def test_memory_row_for_servers_and_ecs_on_ec2_only() -> None:
@@ -406,6 +431,7 @@ async def test_deploy_facts_on_the_fixture_account(  # type: ignore[no-untyped-d
     assert f.paused_this_month is True
     assert f.over_limit == 3
     assert f.co_enrolled is None  # until judge (c) has run (map_judge_run, PR 5)
+    assert "compute_optimizer" not in keys(f)  # unknown is not "not enrolled"
     got = keys(f)
     assert got[:3] == ["scaling_settings", "profiles_paused", "workloads_over_limit"]
     assert "startup_time" in got
@@ -464,18 +490,30 @@ async def test_co_enrolled_from_latest_judge_run(  # type: ignore[no-untyped-def
     w = await profiled_workspace(client, login, owner_sql, monkeypatch)
     group, _ = _asg_group(owner_sql, w)
     assert (await _facts(w, group)).co_enrolled is None
-    for days, enrolled in ((3, True), (1, False)):
+    for days, results in (
+        (3, '{"enrolment": {"111111111111": "Active"}}'),
+        (1, '{"enrolment": {"111111111111": "Active", "222222222222": "Inactive"}}'),
+    ):
         owner_sql(
             "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at, results) "
             "VALUES (gen_random_uuid(), %s, %s, 'compute_optimizer', "
-            "now() - make_interval(days => %s), "
-            "jsonb_build_object('detail', jsonb_build_object('enrolled', %s::boolean)))",
+            "now() - make_interval(days => %s), %s::jsonb)",
             w.tenant,
             w.connection,
             days,
-            enrolled,
+            results,
         )
     assert (await _facts(w, group)).co_enrolled is False  # the latest run wins
+    for malformed in ('{"enrolment": "Active"}', "[1, 2]", '"x"', '{"enrolment": {"1": 5}}'):
+        owner_sql(
+            "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at, results) "
+            "VALUES (gen_random_uuid(), %s, %s, 'compute_optimizer', now(), %s::jsonb)",
+            w.tenant,
+            w.connection,
+            malformed,
+        )
+        assert (await _facts(w, group)).co_enrolled is None, malformed  # never a 500
+        owner_sql("DELETE FROM map_judge_run WHERE run_at > now() - interval '1 minute'")
 
 
 async def test_review_screen_lists_deploy_rows_only_when_on(  # type: ignore[no-untyped-def]
@@ -492,8 +530,10 @@ async def test_review_screen_lists_deploy_rows_only_when_on(  # type: ignore[no-
         r = await client.get(path, headers=w.headers)
         assert r.status_code == 200, r.text
         on[path] = [c["key"] for c in r.json()["couldntSee"]]
-        assert "compute_optimizer" in on[path]
-        assert on[path][-1] == "compute_optimizer"
+        added = [k for k in on[path] if k in ADR_ORDER]
+        assert "scaling_settings" in added
+        assert added == sorted(added, key=ADR_ORDER.index)
+        assert on[path][-len(added) :] == added  # after the S4 lines
     monkeypatch.setattr(get_settings(), "costmap_deploy", False)
     for path in (review, diagram):
         r = await client.get(path, headers=w.headers)
