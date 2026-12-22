@@ -432,9 +432,11 @@ async def test_missing_refs_job_fetches_and_requeues(  # type: ignore[no-untyped
         # Our account can't be reached: nothing fails, nothing is queued.
         assert await deploy_jobs.missing_refs_run(now=DAY1 + timedelta(hours=1)) == 0
         assert queued == []
+        # The job reads every workspace's reports, and other tests leave ready reports in the
+        # shared database: assert on this report's ref and group, not on the whole run.
         got = await deploy_jobs.missing_refs_run(fetch=fetch, now=DAY1 + timedelta(hours=1))
-        assert got == 1 and asked == [("AmazonEC2", "us-east-1")]
-        assert queued == [(deploy_jobs.REPORT_TASK, f"costmap-report:{group}")]
+        assert got >= 1 and ("AmazonEC2", "us-east-1") in asked
+        assert (deploy_jobs.REPORT_TASK, f"costmap-report:{group}") in queued
         # Off for the workspace: fetched prices are public, but no report is queued.
         queued.clear()
         monkeypatch.setattr(get_settings(), "costmap_deploy_workspaces", str(uuid.uuid4()))
