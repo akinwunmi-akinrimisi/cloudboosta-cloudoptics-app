@@ -530,7 +530,9 @@ def check_coverage(lines: Sequence[BillLine], days: tuple[date, date]) -> None:
             raise CantJudgeError(
                 f"{dep}: the bill has no compute line on "
                 + ", ".join(d.isoformat() for d in missing)
-                + " (tags not active yet, or the bill not settled)"
+                + " (the bill isn't settled, or the tags weren't active then: activation isn't"
+                " retroactive, so backfill the cost allocation tags in the Billing console,"
+                " wait for the CUR refresh, then reload the month)"
             )
         pattern, floor = floors[dep]
         for day in sorted(want):

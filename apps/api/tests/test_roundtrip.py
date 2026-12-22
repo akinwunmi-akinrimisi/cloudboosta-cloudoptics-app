@@ -462,6 +462,12 @@ def test_missing_day_stops_the_comparison() -> None:
     for dep in ("asg", "lambda", "fargate"):
         with pytest.raises(rt.CantJudgeError, match=rf"{dep}: .*no compute line on 2027-01-08"):
             rt.check_coverage(full_bill(skip=(dep, date(2027, 1, 8))), DAYS)
+    # #179 verify N5: tag activation isn't retroactive, so the message says what fixes it.
+    with pytest.raises(rt.CantJudgeError) as gap:
+        rt.check_coverage(full_bill(skip=("lambda", date(2027, 1, 8))), DAYS)
+    assert "backfill the cost allocation tags in the Billing console" in str(gap.value)
+    assert "wait for the CUR refresh, then reload the month" in str(gap.value)
+    assert "not active yet" not in str(gap.value)
     # C not deployed at all (no compute line any day) is not a gap: C is optional.
     no_c = [ln for ln in full_bill() if rt.deployment_of(ln.tags) != "fargate"]
     rt.check_coverage(no_c, DAYS)
