@@ -622,10 +622,6 @@ async def test_deploy_facts_last_month_pause_does_not_count(  # type: ignore[no-
     assert f.over_limit == 0
 
 
-@pytest.mark.skipif(
-    not deploy_jobs.JUDGE_RUN_TABLE,
-    reason="map_judge_run arrives with PR 5 (migration 0066); enabled when PR 5 merges",
-)
 async def test_co_enrolled_from_latest_judge_run(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch
 ) -> None:

@@ -77,6 +77,7 @@ from cloudoptics.costmap.deploy.types import (
     OptionConfig,
     Range,
 )
+from cloudoptics.costmap.deploy.workloads import Workload
 from cloudoptics.costmap.deploy_couldnt_see import (
     ASG,
     ECS,
@@ -84,7 +85,6 @@ from cloudoptics.costmap.deploy_couldnt_see import (
     DeployFacts,
     enrolment_state,
 )
-from cloudoptics.costmap.deploy.workloads import Workload
 from cloudoptics.costmap.model import MapNodeRecord, ScalingCoverage, ScalingRow
 from cloudoptics.costmap.moves.catalogue import MoveCatalogue, load_moves
 from cloudoptics.costmap.options.catalogue import Catalogue, load_catalogue, stale_entries
@@ -1428,10 +1428,10 @@ async def report(tenant_id: str, group_id: str, requested_by: str | None = None)
 
 # --- What we couldn't see for deployment advice (ADR-024 section 11, plan Task 41) -------------
 
-# map_judge_run arrives with PR 5 (migration 0066). Until then nobody knows whether the
-# connection's accounts are enrolled in Compute Optimizer (``co_enrolled`` is None) and no report
-# lists a re-platform option. Set to True when PR 5 is on main.
-JUDGE_RUN_TABLE = False
+# map_judge_run is on main since PR 5 (migration 0066, #172). Judge (c) (Task 38) writes the
+# Compute Optimizer rows; until one has run for a connection ``co_enrolled`` is None. No report
+# lists a re-platform option before PR 9.
+JUDGE_RUN_TABLE = True
 
 APP_NODES = text(
     "SELECT DISTINCT n.node_id, n.kind, n.attrs ->> 'launchType' AS launch_type "
@@ -1487,7 +1487,7 @@ def _worst(a: ScalingCoverage | None, b: ScalingCoverage) -> ScalingCoverage:
 
 async def co_enrolled(db: AsyncSession, connection_id: uuid.UUID) -> bool | None:
     """Whether the newest Compute Optimizer run found every account of the connection enrolled
-    (``enrolment_state``); None before any run (and before PR 5's ``map_judge_run`` exists)."""
+    (``enrolment_state``); None before any run."""
     if not JUDGE_RUN_TABLE:
         return None
     found = (await db.execute(CO_ENROLMENT, {"c": connection_id})).first()
@@ -1527,8 +1527,8 @@ async def deploy_facts(
     ``snapshot_id`` is the snapshot the screen draws (its members and scaling reads; None: no
     snapshot yet). Reads ``map_scaling_config`` coverage, this month's ``map_cw_budget``, the
     application's ``map_workload`` rows over the profiling ceiling, its server workloads' newest
-    ``map_profile`` and (once PR 5 is on main) the newest ``map_judge_run`` for Compute
-    Optimizer. RLS scopes every read to the caller's workspace.
+    ``map_profile`` and the newest ``map_judge_run`` for Compute Optimizer. RLS scopes every
+    read to the caller's workspace.
     """
     nodes: list[Any] = []
     rows: dict[tuple[str, str], tuple[ScalingCoverage, str | None]] = {}
