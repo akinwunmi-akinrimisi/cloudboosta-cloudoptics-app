@@ -444,3 +444,29 @@ async def test_roundtrip_policy_is_not_reachable_from_a_request_session(client, 
     async with get_sessionmaker()() as db, db.begin():
         await scheduler_scope(db)
         assert [r.kind for r in await db.execute(count, {"a": a})] == ["roundtrip"]
+
+
+# --- I4: DC9 caps the DynamoDB moves ----------------------------------------------------------
+
+
+def test_dc9_caps_dynamodb_moves_at_medium() -> None:
+    """DC9 is not confirmed, so M35 and M36 never go above medium even when everything else
+    is strong; the same strong case without DC9 (M24) reaches high. Their YAML carries the cap
+    too; the code's DC9 cap holds on its own (the moves without their YAML rule)."""
+    from test_deploy_replatform import MOVES, shared
+
+    from cloudoptics.costmap.deploy import replatform as rp
+
+    c = ctx(features={"history_days": 60})
+    no_cap = {k: None for k in c.roundtrip_caps}
+    c = replace(c, roundtrip_caps=no_cap)
+    job = rp._job(c, c.present, PASS, shared(c), TODAY, (), None)
+    strong = rp._confidence(job, MOVES.moves["M24"], "ecs_fargate", (), job.facts, None)
+    assert strong == "high"
+    for move_id, option_id in (("M35", "dynamodb_provisioned"), ("M36", "dynamodb_on_demand")):
+        move = MOVES.moves[move_id]
+        assert any(r.cap == "medium" and r.when == "True" for r in move.confidence_rules)
+        bare = move.model_copy(update={"confidence_rules": []})
+        got = rp._confidence(job, bare, option_id, (), job.facts, None)
+        assert got == "medium", (move_id, got)
+

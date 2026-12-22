@@ -12,6 +12,7 @@ so each (workload kind, calibration) gets one set, made once and reused (``N_JUD
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from functools import lru_cache
 from typing import Any
@@ -20,6 +21,7 @@ from deploy_helpers import TODAY, card, ec2_rows, lambda_rows, row, static, work
 from hypothesis import strategies as st
 from test_deploy_draws import calendar, diurnal, midnight_draws
 
+from cloudoptics.costmap.deploy.commitments import Day
 from cloudoptics.costmap.deploy.draws import SharedDraws
 from cloudoptics.costmap.deploy.gate import GateResult
 from cloudoptics.costmap.deploy.types import (
@@ -28,6 +30,7 @@ from cloudoptics.costmap.deploy.types import (
     Answers,
     CouldntCheck,
     DeployContext,
+    Held,
     OptionConfig,
     ScalingRule,
     UnitSize,
@@ -42,7 +45,8 @@ CAT = load_catalogue()
 MOVES = load_moves()
 N_JUDGE = 16
 REGIONS = ("us-east-1", "eu-west-1")
-KINDS = ("asg", "ec2_set", "lambda_fn", "ecs_service", "apprunner_svc")
+#: "dynamodb" is a table (workload kind ``db``; the fact ``workload.kind`` is "dynamodb").
+KINDS = ("asg", "ec2_set", "lambda_fn", "ecs_service", "apprunner_svc", "dynamodb")
 
 _FARGATE_VCPU = {"cpuArchitecture": "x86_64", "usagetype": "USE1-Fargate-vCPU-Hours:perCPU"}
 _FARGATE_GB = {"cpuArchitecture": "x86_64", "usagetype": "USE1-Fargate-GB-Hours"}
@@ -137,7 +141,39 @@ GOOD_EXTRA: dict[str, Any] = {
     "node.latency_recorded": True,
     "node.apigw_websocket_on_bill": False,
     "workload.singleton_task": False,
+    "workload.ddb_mode": "on_demand",
+    "profile.ddb_steady_hour_share": 0.95,
+    "profile.ddb_throttled_hour_share": 0.0,
+    "workload.provisioned_util_mean": 0.25,
+    "workload.ddb_switched_recently": False,
+    "workload.cluster_cpu_p95": 20.0,
+    "workload.task_size_known": True,
+    "bill.cloudfront_in_app": False,
 }
+#: Bills (``DeployContext.bill``) a perturbation adds: S3 egress or Amplify data served with no
+#: CloudFront in the app (M32), or the present's own effective and list cost (#177 B1).
+BILLS: dict[str, dict[str, Decimal]] = {
+    "s3_egress": {"s3_internet_egress_cost": Decimal(50)},
+    "amplify": {"amplify_data_served_cost": Decimal(40), "amplify_ssr_usage": Decimal(0)},
+    "present": {"effective_cost_usd": Decimal(80), "list_cost_usd": Decimal(100)},
+}
+_ENDS = datetime(2027, 12, 31, tzinfo=UTC)
+SHARE = Decimal("0.7")
+#: Held commitments a perturbation adds, each with 30 days of figures (``commitments.Day``).
+HELD: dict[str, Held] = {
+    "carried": Held("sp-c", "compute_sp", Decimal(1), _ENDS, None, None),
+    "not_carried": Held("sp-e", "ec2_instance_sp", Decimal(1), _ENDS, "t3", "us-east-1"),
+    "ended": Held("sp-o", "compute_sp", Decimal(1), datetime(2026, 12, 1, tzinfo=UTC), None, None),
+}
+
+
+def _days(cid: str) -> tuple[Day, ...]:
+    return tuple(
+        Day(Decimal(1), Decimal(1), Decimal(0), cid, TODAY - timedelta(days=i))
+        for i in range(1, 31)
+    )
+
+
 share = (0.0, 0.05, 0.1, 0.3, 0.5, 0.9)
 #: The values a perturbed field takes (``None`` is "couldn't read" or unanswered).
 PERTURB: dict[str, tuple[Any, ...]] = {
@@ -176,6 +212,16 @@ PERTURB: dict[str, tuple[Any, ...]] = {
     "x.node.latency_recorded": (False,),
     "x.node.apigw_websocket_on_bill": (None, True),
     "x.workload.singleton_task": (None, True),
+    # #177 review I4: what M28, M29, M32, M35 and M36 detect on.
+    "x.workload.ddb_mode": (None,),
+    "x.profile.ddb_steady_hour_share": (None, 0.5),
+    "x.profile.ddb_throttled_hour_share": (None, 0.1),
+    "x.workload.provisioned_util_mean": (None, 0.2, 0.6),
+    "x.workload.service_vcpu_mean": (None,),
+    "x.workload.cluster_cpu_p95": (None, 50.0),
+    "x.workload.task_size_known": (None, False),
+    "bill": ("s3_egress", "amplify", "present"),
+    "held": ("carried", "not_carried", "ended"),
     "calib.r2": (0.6, 0.3),
     "calib.b": (0.05, 0.6),
     "calib": (None,),
@@ -290,6 +336,9 @@ class Case:
     k: float
     #: The choices drawn, so tests that see the same example can share its plan.
     key: tuple[Any, ...] = ()
+    #: The held commitments' daily figures and the moved usage's observed discount.
+    days: tuple[Day, ...] = ()
+    observed_share: Decimal | None = None
 
 
 @st.composite
@@ -303,6 +352,14 @@ def cases(draw: st.DrawFn) -> Case:
     for key in changed:
         got[key] = draw(st.sampled_from(PERTURB[key]))
 
+    # The kinds' own shapes are drawn for every example of the kind (#177 review I4), so the
+    # ECS and DynamoDB moves are reached without stacking perturbations.
+    if kind == "ecs_service":
+        got["launch"] = draw(st.sampled_from(("fargate", "fargate", "ec2", "managed_instances")))
+        got.setdefault("x.workload.service_vcpu_mean", draw(st.sampled_from((4.0, 20.0))))
+    if kind == "dynamodb":
+        got.setdefault("x.workload.ddb_mode", draw(st.sampled_from(("on_demand", "provisioned"))))
+
     def pick(key: str, default: Any) -> Any:
         return got.get(key, default)
 
@@ -313,6 +370,11 @@ def cases(draw: st.DrawFn) -> Case:
     stat = {name: pick(f"s.{name}", value) for name, value in GOOD_STATIC.items()}
     ans = {name: pick(f"a.{name}", value) for name, value in GOOD_ANSWERS.items()}
     extra = {name: pick(f"x.{name}", value) for name, value in GOOD_EXTRA.items()}
+    extra.update({k[2:]: v for k, v in got.items() if k.startswith("x.") and k[2:] not in extra})
+    table = kind == "dynamodb"
+    if table:
+        extra["workload.kind"] = "dynamodb"
+        kind = "db"
     region = pick("region", "us-east-1")
     has_alb = bool(pick("alb", kind in ("asg", "ecs_service"))) and kind != "lambda_fn"
     suffix = draw(st.integers(0, 3))
@@ -326,15 +388,18 @@ def cases(draw: st.DrawFn) -> Case:
         else Calibration(a=360.0, b=b, r2=r2, se_b=0.01, n=672, se_b_hac=0.02)
     )
     tuned: OptionConfig | CouldntCheck
-    if kind == "apprunner_svc" or "tuned" in got:
+    if kind in ("apprunner_svc", "db") or "tuned" in got:
         tuned = CouldntCheck(pick("tuned", "not_modelled"), "x")
     else:
         floor = draw(st.integers(1, 3))
         got["floor"] = floor
         tuned = _present(kind, "alb" if has_alb else "none", pick("mem", 1.0), floor)
     if kind == "ecs_service":
-        extra["workload.launch_type"] = "fargate"
+        extra["workload.launch_type"] = pick("launch", "fargate")
         extra["workload.launch_settings_read"] = True
+    held = (HELD[got["held"]],) if "held" in got else ()
+    days = _days(held[0].commitment_id) if held else ()
+    bill = {"lambda_compute_cost_share": Decimal("0.8"), **BILLS.get(got.get("bill", ""), {})}
     drop = frozenset({got["drop"]} if "drop" in got else set())
     ctx = DeployContext(
         workload=w,
@@ -347,12 +412,12 @@ def cases(draw: st.DrawFn) -> Case:
         rates=rate_card(region, drop),
         catalogue=CAT,
         moves=MOVES,
-        held=(),
+        held=held,
         region=region,
         day_rate_usd=pick("day_rate", None),
         demand_h=(),
         weekday_h=(),
-        bill={"lambda_compute_cost_share": Decimal("0.8")},
+        bill=bill,
         roundtrip_caps=CAPS[pick("caps", "default")],
         extra_facts=extra,
     )
@@ -367,7 +432,7 @@ def cases(draw: st.DrawFn) -> Case:
         k,
         tuple(sorted((n, repr(v)) for n, v in got.items())),
     )
-    return Case(ctx, tuned, gate, shared, k, key)
+    return Case(ctx, tuned, gate, shared, k, key, days, SHARE if held else None)
 
 
 __all__ = ["CAT", "MOVES", "TODAY", "Case", "cases"]

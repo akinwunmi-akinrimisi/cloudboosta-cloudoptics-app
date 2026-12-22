@@ -52,7 +52,14 @@ _PLANS: dict[tuple[Any, ...], list[OptionEval]] = {}
 def _fresh(case: Case) -> list[OptionEval]:
     """The workload's re-platform options, ranked as the report ranks them."""
     evals = evaluate_replatform(
-        case.ctx, case.tuned, case.gate, case.shared, today=TODAY, deadline=float("inf")
+        case.ctx,
+        case.tuned,
+        case.gate,
+        case.shared,
+        today=TODAY,
+        deadline=float("inf"),
+        days=case.days,
+        observed_share=case.observed_share,
     )
     got = recommend(evals, case.gate, case.ctx.day_rate_usd is not None, review_on=True)
     return [
@@ -178,6 +185,7 @@ def test_examples_reach_decisions() -> None:
     """The strategies are not vacuous: across a fixed sample, options are recommended, listed,
     blocked and couldn't be checked or priced."""
     seen: dict[str, int] = {}
+    moves: set[str] = set()
 
     @settings(
         max_examples=150,
@@ -190,9 +198,12 @@ def test_examples_reach_decisions() -> None:
     def sample(case: Case) -> None:
         for e in plan(case):
             seen[e.status] = seen.get(e.status, 0) + 1
+            moves.add(e.move_id or "")
 
     sample()
     assert set(seen) >= {"recommended", "listed", "blocked", "couldnt_check", "couldnt_price"}
+    # #177 review I4: every re-platform move is evaluated in the sample.
+    assert set(REPLATFORM_MOVES) <= moves, sorted(set(REPLATFORM_MOVES) - moves)
 
 
 def test_veto_keys_are_read_by_no_detect() -> None:
