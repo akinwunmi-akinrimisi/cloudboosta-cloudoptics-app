@@ -4,7 +4,10 @@ Every amount here is made up for the test."""
 
 from __future__ import annotations
 
+import ast
+import inspect
 from decimal import Decimal
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -105,6 +108,42 @@ def test_stranded_commitment_not_in_payback() -> None:
     months = payback(got, net_saving)
     assert months.p50 == D("2.500000")  # 1000 / 400
     assert months.p10 == months.p90 == D("2.500000")
+
+
+COSTMAP = Path(__file__).parents[1] / "src" / "cloudoptics" / "costmap"
+ONE_OFF_ASSEMBLERS = frozenset({"one_off", "cash_one_off", "payback"})
+
+
+def test_stranded_total_never_reaches_the_one_off() -> None:
+    """#173 review round 3 I2/X19 guard at the callers: ``one_off`` takes no commitment input,
+    and no function in the cost map that assembles the one-off or the payback (calls
+    ``one_off``, ``cash_one_off`` or ``payback``) reads ``stranded_usd``. The stranded total
+    is reported on its own; its monthly loss is already in the saving."""
+    assert list(inspect.signature(one_off).parameters) == [
+        "effort_days",
+        "day_rate_usd",
+        "dual_run_days",
+        "alt_daily_usd",
+    ]
+    offenders: list[str] = []
+    for path in sorted(COSTMAP.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for fn in ast.walk(tree):
+            if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            called = {
+                n.func.id if isinstance(n.func, ast.Name) else getattr(n.func, "attr", "")
+                for n in ast.walk(fn)
+                if isinstance(n, ast.Call)
+            }
+            if not called & ONE_OFF_ASSEMBLERS:
+                continue
+            reads = {n.attr for n in ast.walk(fn) if isinstance(n, ast.Attribute)} | {
+                n.id for n in ast.walk(fn) if isinstance(n, ast.Name)
+            }
+            if "stranded_usd" in reads:
+                offenders.append(f"{path.relative_to(COSTMAP)}:{fn.name}")
+    assert offenders == []
 
 
 def test_no_day_rate_gives_days_and_cash_only() -> None:
