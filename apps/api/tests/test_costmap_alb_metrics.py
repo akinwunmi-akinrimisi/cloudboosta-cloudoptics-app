@@ -11,10 +11,10 @@ both read 16 Dec 2026). Budget rows are deleted in ``finally``.
 
 from __future__ import annotations
 
+import re
 import threading
 import uuid
 from datetime import UTC, date, datetime
-from fnmatch import fnmatchcase
 from typing import Any
 
 import pytest
@@ -152,11 +152,62 @@ def role_actions(template: str, role: str) -> set[str]:
     return out
 
 
+def iam_pattern(pattern: str) -> re.Pattern[str]:
+    """An IAM Action pattern as a regex: ``*`` any run of characters, ``?`` one character, every
+    other character literal (no ``[...]`` classes: that is fnmatch, not IAM)."""
+    return re.compile(
+        "".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in pattern)
+    )
+
+
 def granted(action: str, actions: set[str]) -> bool:
     # An IAM Action may hold * and ? wildcards (compute-optimizer:Get* covers judge (c)'s calls).
     # IAM ignores case; the templates use the documented case, so a case-sensitive match is
     # the stricter check.
-    return any(fnmatchcase(action, pattern) for pattern in actions)
+    return any(iam_pattern(pattern).fullmatch(action) for pattern in actions)
+
+
+def test_granted_matches_like_iam() -> None:
+    """IAM action wildcards are ``*`` (any run of characters) and ``?`` (one character); nothing
+    else is special (fnmatch's ``[...]`` classes are not IAM syntax, #180 review M6)."""
+    assert granted("compute-optimizer:GetEnrollmentStatus", {"compute-optimizer:Get*"})
+    assert granted("ec2:DescribeInstances", {"ec2:Describe?nstances"})
+    assert not granted("compute-optimizer:PutRecommendationPreferences", {"compute-optimizer:Get*"})
+    assert not granted("ec2:DescribeInstances", {"ec2:Describe[I]nstances"})
+    assert not granted("ec2:Describe[I]nstances", {"ec2:DescribeInstances"})
+    assert granted("ec2:Describe[I]nstances", {"ec2:Describe[I]nstances"})
+    assert not granted("ec2:DescribeInstancesX", {"ec2:Describe?nstances"})
+
+
+#: Every wildcard action the templates grant, per role (#180 review M6). A new or broader
+#: wildcard fails here first: it widens what the role-operation guard above accepts.
+WILDCARDS = {
+    "ResourceRole": {
+        "compute-optimizer:Describe*",
+        "compute-optimizer:Get*",
+        "cost-optimization-hub:Get*",
+        "cost-optimization-hub:List*",
+        "elasticloadbalancing:Describe*",
+        "rds:Describe*",
+    },
+    "BillingRole": {"ce:Describe*", "ce:Get*", "ce:List*", "savingsplans:Describe*"},
+    "MapRole": set(),
+}
+
+
+@pytest.mark.parametrize(
+    ("template", "role"),
+    [
+        ("cloudoptics-access.yaml", "ResourceRole"),
+        ("cloudoptics-access.yaml", "BillingRole"),
+        ("cloudoptics-access.yaml", "MapRole"),
+        ("resource-role.yaml", "ResourceRole"),
+        ("resource-role.yaml", "MapRole"),
+    ],
+)
+def test_template_wildcard_actions_pinned(template: str, role: str) -> None:
+    actions = role_actions(template, role)
+    assert {a for a in actions if "*" in a or "?" in a} == WILDCARDS[role]
 
 
 @pytest.mark.parametrize("template", ["cloudoptics-access.yaml", "resource-role.yaml"])
