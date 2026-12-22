@@ -254,3 +254,21 @@ def test_load_balancer_terms_name_one_sku_in_other_regions(
     got = _elb_card().sku_rows(ref, region, "x86_64", None)
     assert not isinstance(got, CouldntPrice), got
     assert {r.sku for r in got} == {sku}
+
+
+def test_fixtures_readme_names_each_real_files_versions() -> None:
+    """#181 review M3: each service's file has its own Price List version; the README lists
+    every one exactly (service, version, publication date)."""
+    readme = (FIXTURES / "README.md").read_text(encoding="utf-8")
+    for name in (
+        "price_list_eu_west_2_compute.json",
+        "price_list_eu_west_2_other.json",
+        "price_list_elb_us_east_1_eu_west_1.json",
+    ):
+        assert f"`{name}`" in readme, name
+        docs = json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+        for service, version, published in {
+            (d["serviceCode"], d["version"], d["publicationDate"]) for d in docs
+        }:
+            assert f"| {service} | {version} | {published} |" in readme, (name, service)
+    assert "20261210235912 / `publicationDate`" not in readme  # the one-version claim
