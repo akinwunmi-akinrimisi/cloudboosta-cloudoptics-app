@@ -3,10 +3,10 @@
   "acceptedAt": null,
   "capMetrics": 2000,
   "couldntPrice": null,
-  "firstBuildMetrics": 28,
-  "firstBuildUsd": "0.000280",
-  "monthUsd": "0.008170",
-  "monthlyMetrics": 817,
+  "firstBuildMetrics": 31,
+  "firstBuildUsd": "0.000310",
+  "monthUsd": "0.009100",
+  "monthlyMetrics": 910,
   "priceDate": "2026-12-17",
   "ratePer1000Usd": "0.0100"
 }

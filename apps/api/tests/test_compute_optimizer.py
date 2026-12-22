@@ -234,3 +234,20 @@ async def test_co_enrolment_failure_says_why(code: str, failure: str) -> None:
     aws = Session([("get_enrollment_status", code)])
     got = await cw_reader.co_recommendations(aws, REGION, [EC2])  # type: ignore[arg-type]
     assert (got.enrolment, got.failure, got.unread) == ("unknown", failure, (EC2,))
+
+
+class _NoClient:
+    """An assumed session whose Compute Optimizer client can't be made (a BotoCoreError, as
+    botocore raises for an unknown Region or a missing endpoint)."""
+
+    def client(self, service: str, region: str = REGION) -> Any:
+        from botocore.exceptions import NoRegionError
+
+        raise NoRegionError()
+
+
+async def test_co_client_error_is_a_read_failure_not_internal() -> None:
+    """Judges follow-up D: a BotoCoreError while making the client is the account's
+    ``read_failed``, like one from GetEnrollmentStatus, never an internal error."""
+    got = await cw_reader.co_recommendations(_NoClient(), REGION, [EC2, ECS])  # type: ignore[arg-type]
+    assert (got.enrolment, got.failure, got.unread) == ("unknown", "read_failed", (EC2, ECS))

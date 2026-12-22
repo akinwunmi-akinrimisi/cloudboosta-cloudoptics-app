@@ -340,6 +340,33 @@ def test_call_window_counts_every_query_over_it() -> None:
     assert calls[0].start == end - timedelta(days=365) and calls[1].start == end - timedelta(days=2)
 
 
+def test_daily_reads_from_another_start_get_their_own_call() -> None:
+    """Tier D series that read back to a different end (a weekly series, or a workload whose
+    reads paused) get their own call, so the others still read 48 hours: billing is per
+    metric, so the extra call costs nothing, and it reads fewer points."""
+    end = datetime(2026, 12, 24, 5, tzinfo=UTC)
+
+    def q(i: int, hours: int) -> MetricQuery:
+        return MetricQuery(
+            metric_key=f"{A}|r|AWS/EC2|CPUUtilization|InstanceId=i-{i:02d}|Average",
+            namespace="AWS/EC2",
+            metric="CPUUtilization",
+            dimensions=(("InstanceId", f"i-{i:02d}"),),
+            stat="Average",
+            tier="D",
+            start=end - timedelta(hours=hours),
+            end=end,
+            account_id=A,
+            region="r",
+        )
+
+    calls = pack([q(1, 48), q(2, 72), q(3, 48)])
+    assert sorted((c.start, len(c.queries)) for c in calls) == [
+        (end - timedelta(hours=72), 1),
+        (end - timedelta(hours=48), 2),
+    ]
+
+
 def test_asg_cpu_fine_tier_at_five_minutes_on_basic_monitoring() -> None:
     """Review M7. EC2 basic monitoring ("By default, your instance is configured for basic
     monitoring"; "All other default metrics are available in 5-minute periods", read 22 Dec
@@ -369,3 +396,54 @@ def test_asg_cpu_fine_tier_at_five_minutes_on_basic_monitoring() -> None:
         predictive=NONE,
     )
     assert {q.period_s for q in fine if q.namespace == "AWS/EC2"} == {60}
+
+
+# --- Judges follow-up A: the back-test's group counts and the read cap ----------------------
+
+GROUP_COUNTS = {"GroupTotalInstances", "GroupStandbyInstances", "GroupAndWarmPoolTotalCapacity"}
+WARM_METRIC = "GroupAndWarmPoolTotalCapacity"
+
+
+def _group_reads(tiers: frozenset[str], **kw: Any) -> set[tuple[str, str]]:
+    return {(q.metric, q.tier) for q in _plan(tiers, **kw) if q.metric in GROUP_COUNTS}
+
+
+def test_warm_pool_capacity_read_daily_only_for_a_group_with_a_pool() -> None:
+    """Follow-up A(1) and C: GroupAndWarmPoolTotalCapacity is published only for a group with a
+    warm pool. A group with one now reads it daily; any other group reads it in its first build
+    (a year back) and then once a week (tier D on the tier-F day), so a pool added or removed
+    between reads is still seen (the series is read from where it ends, with no hole)."""
+    pool = frozenset({"shop-web-asg"})
+    none: frozenset[str] = frozenset()
+    first = frozenset({"H", "F"})
+    daily, weekly = frozenset({"D"}), frozenset({"D", "F"})
+    assert (WARM_METRIC, "H") in _group_reads(first, warm_pools=none)
+    assert (WARM_METRIC, "D") in _group_reads(daily, warm_pools=pool)
+    assert (WARM_METRIC, "D") not in _group_reads(daily, warm_pools=none)
+    assert (WARM_METRIC, "D") in _group_reads(weekly, warm_pools=none)
+    # The other two counts are read daily either way.
+    for metric in ("GroupTotalInstances", "GroupStandbyInstances"):
+        assert (metric, "D") in _group_reads(daily, warm_pools=none)
+
+
+def test_group_counts_can_be_left_out() -> None:
+    """Follow-up A(2): the back-test-only counts are the first reads left out when the plan
+    needs more than the accepted cap."""
+    assert _group_reads(ALL, backtest_counts=False) == set()
+    kept = {q.metric_key for q in _plan(ALL)} - {
+        q.metric_key for q in _plan(ALL) if q.metric in GROUP_COUNTS
+    }
+    assert {q.metric_key for q in _plan(ALL, backtest_counts=False)} == kept
+
+
+def test_monthly_counts_a_weekly_read_at_its_cadence() -> None:
+    """A tier-H query refreshed weekly costs 1 + 4.35 reads a month, not 1 + 30."""
+    from cloudoptics.costmap.profile.plan import counts
+
+    qs = _plan(frozenset({"H", "F"}), warm_pools=frozenset())
+    got = counts(qs, warm_pools=frozenset())
+    assert (got["H"], got["F"], got["W"]) == (41, 5, 1)
+    assert monthly_metrics(41, 5, 1) == math.ceil(40 * 30 + 6 * 4.35 + 41 + 5)
+    assert monthly_metrics(41, 5) == math.ceil(41 * 30 + 5 * 4.35 + 41 + 5)
+    # The pool group's read is daily.
+    assert counts(qs, warm_pools=frozenset({"shop-web-asg"}))["W"] == 0

@@ -1992,8 +1992,14 @@ UNMAPPED_IDS = "ids_not_checked"
 # GroupAndWarmPoolTotalCapacity "includes instances that are running, stopped, pending,
 # terminating, or in service", reported for groups "that have a warm pool". All are "Reported
 # if metrics collection is enabled" (a read of the group, no new permission).
+# Judges follow-up C: each hour takes the warm pool's capacity when its series has a point
+# (whatever the group's settings say now: a pool removed since still counts), the larger of
+# it and the group's own counts; an hour the warm pool series doesn't cover was never read,
+# so the month is not comparable. The capacity is in capacity units (the user guide: "The
+# total capacity of the Auto Scaling group and warm pool combined"), so a weighted
+# mixed-instances group's month with a point of it is not comparable either.
 GROUP_TOTAL = ("GroupTotalInstances", "GroupStandbyInstances")
-GROUP_AND_WARM_POOL = ("GroupAndWarmPoolTotalCapacity",)
+WARM_POOL_CAPACITY = "GroupAndWarmPoolTotalCapacity"
 # The nodes of a workload the snapshot maps bill lines to, with their kinds.
 MAPPED_NODES = text(
     "SELECT DISTINCT c.node_id, n.kind FROM map_cost c JOIN map_node n "
@@ -2003,24 +2009,59 @@ MAPPED_NODES = text(
 )
 # Round 4 N8: the workload's instances and functions the snapshot maps no bill line to, whose
 # own id (or a qualified function ARN) has lines in the month: billed outside the lines read.
-BILLED_UNMAPPED = text(
-    "SELECT DISTINCT f.node_id FROM unnest(CAST(:nodes AS text[]), CAST(:ids AS text[]), "
-    "CAST(:accounts AS text[])) AS f(node_id, rid, account) JOIN cost_resource_daily d "
-    "ON d.tenant_id = :tenant AND d.connection_id = :connection "
-    "AND d.usage_date BETWEEN :start AND :through AND d.provider_account_id = f.account "
-    "AND (d.resource_id = f.rid OR starts_with(d.resource_id, f.rid || ':')) "
+# Judges follow-up B: split by kind so each probe is an index read. An instance's lines are
+# under its id exactly (cost_resource_daily_resource_idx, 0024). A function's are under its
+# ARN or ``<arn>:<qualifier>``: equality, plus the byte-wise range ``<arn>:`` .. ``<arn>;``
+# (``;`` follows ``:``) on cost_resource_daily_resource_pattern_idx (0070). Plain ``>=``/``<``
+# would compare in the database's collation, where that range is not the prefix.
+# The bounds are computed in a MATERIALIZED CTE, outside the RLS-protected scan: PostgreSQL
+# 16.16 (CVE-2026-116327) treats a leaky function such as ``||`` applied to a Param as leaky,
+# so ``resource_id ~>=~ (f.rid || ':')`` could only be a Filter under row-level security,
+# reading every line of the account. A bare Param stays an index condition.
+BILLED_UNMAPPED_EC2 = text(
+    "SELECT f.node_id FROM unnest(CAST(:nodes AS text[]), CAST(:ids AS text[]), "
+    "CAST(:accounts AS text[])) AS f(node_id, rid, account) WHERE EXISTS (SELECT 1 "
+    "FROM cost_resource_daily d WHERE d.tenant_id = :tenant "
+    "AND d.provider_account_id = f.account AND d.resource_id = f.rid "
+    "AND d.usage_date BETWEEN :start AND :through AND d.connection_id = :connection) "
     "ORDER BY f.node_id"
 )
+BILLED_UNMAPPED_LAMBDA = text(
+    "WITH f AS MATERIALIZED (SELECT node_id, rid, account, rid || ':' AS lo, rid || ';' AS hi "
+    "FROM unnest(CAST(:nodes AS text[]), CAST(:ids AS text[]), CAST(:accounts AS text[])) "
+    "AS u(node_id, rid, account)) SELECT f.node_id FROM f CROSS JOIN LATERAL ("
+    "(SELECT 1 FROM cost_resource_daily d WHERE d.tenant_id = :tenant "
+    "AND d.provider_account_id = f.account AND d.resource_id = f.rid "
+    "AND d.usage_date BETWEEN :start AND :through AND d.connection_id = :connection LIMIT 1) "
+    "UNION ALL (SELECT 1 FROM cost_resource_daily d WHERE d.tenant_id = :tenant "
+    "AND d.provider_account_id = f.account AND d.resource_id ~>=~ f.lo "
+    "AND d.resource_id ~<~ f.hi "
+    "AND d.usage_date BETWEEN :start AND :through AND d.connection_id = :connection LIMIT 1) "
+    "LIMIT 1) AS hit ORDER BY f.node_id"
+)
 # The functions billed in a month under an id (the ARN or a qualified ARN, costjoin rule 1)
-# that the snapshot maps to no node: those lines are not in the month's priced lines.
+# that the snapshot maps to no node: those lines are not in the month's priced lines. Each
+# function is probed in its own account (follow-up B), by equality and the byte-wise range.
 LAMBDA_UNMAPPED = text(
-    "SELECT DISTINCT f.node_id FROM unnest(CAST(:nodes AS text[]), CAST(:arns AS text[])) "
-    "AS f(node_id, arn) JOIN cost_resource_daily d ON d.tenant_id = :tenant "
-    "AND d.connection_id = :connection AND d.usage_date BETWEEN :start AND :through "
-    "AND (d.resource_id = f.arn OR starts_with(d.resource_id, f.arn || ':')) "
+    "WITH f AS MATERIALIZED (SELECT node_id, arn, account, arn || ':' AS lo, arn || ';' AS hi "
+    "FROM unnest(CAST(:nodes AS text[]), CAST(:arns AS text[]), CAST(:accounts AS text[])) "
+    "AS u(node_id, arn, account)) SELECT DISTINCT f.node_id FROM f CROSS JOIN LATERAL ("
+    "SELECT d.resource_id, d.provider_account_id FROM cost_resource_daily d "
+    "WHERE d.tenant_id = :tenant AND d.provider_account_id = f.account "
+    "AND d.resource_id = f.arn "
+    "AND d.usage_date BETWEEN :start AND :through AND d.connection_id = :connection "
+    "UNION ALL SELECT d.resource_id, d.provider_account_id FROM cost_resource_daily d "
+    "WHERE d.tenant_id = :tenant AND d.provider_account_id = f.account "
+    "AND d.resource_id ~>=~ f.lo AND d.resource_id ~<~ f.hi "
+    "AND d.usage_date BETWEEN :start AND :through AND d.connection_id = :connection) AS l "
     "WHERE NOT EXISTS (SELECT 1 FROM map_cost c WHERE c.snapshot_id = :snapshot "
-    "AND c.bucket = 'node' AND c.source = 'bill' AND c.resource_id = d.resource_id "
-    "AND c.account_id = d.provider_account_id) ORDER BY f.node_id"
+    "AND c.bucket = 'node' AND c.source = 'bill' AND c.resource_id = l.resource_id "
+    "AND c.account_id = l.provider_account_id) ORDER BY f.node_id"
+)
+# The months whose profile plan left the back-test's group counts out for the
+# read limit (profile_jobs.MARK_COUNTS_SKIPPED).
+COUNTS_SKIPPED = text(
+    "SELECT month FROM map_cw_budget WHERE connection_id = :c AND counts_skipped ORDER BY month"
 )
 #: A month without a bill line for the gated drivers is not billed, not "couldn't price".
 NOT_BILLED = frozenset({"no_bill_lines", "no_priced_lines"})
@@ -2218,8 +2259,15 @@ class _BacktestInput:
     #: The last day of the report snapshot's cost period: the map the lines are read through
     #: knows nothing after it (round 4 N2). None: unknown.
     map_through: date | None = None
-    #: The Auto Scaling group has a warm pool (round 4 N4).
-    warm_pool: bool = False
+    #: The Auto Scaling group's settings show a warm pool now; None: they weren't read (round 4
+    #: N4, follow-up C).
+    warm_pool: bool | None = False
+    #: The Auto Scaling group's instance types carry weights other than 1 (capacity units are
+    #: not instances); None: its settings weren't read (follow-up C).
+    weighted: bool | None = False
+    #: Month starts whose profile plan left the group counts out for the read limit (fix
+    #: round 1).
+    counts_skipped: frozenset[date] = frozenset()
     #: Mapped functions the map has no ARN for: they can't be checked (round 4 N7).
     no_arn: frozenset[str] = frozenset()
     #: Months 10-12: the workload's instances and functions with no mapped bill line whose own
@@ -2303,24 +2351,34 @@ async def _backtest_read(
             **span,
         )
         if outside and m >= 10:
-            got = await db.execute(
-                BILLED_UNMAPPED,
-                {
-                    "nodes": list(outside),
-                    "ids": [rid for rid, _ in outside.values()],
-                    "accounts": [str(a).strip() for _, a in outside.values()],
-                    "tenant": tenant_id,
-                    "connection": read.connection_id,
-                    **span,
-                },
-            )
-            unmapped_billed[m] = frozenset(r.node_id for r in got)
+            billed: set[str] = set()
+            for sql, kind in (
+                (BILLED_UNMAPPED_EC2, "ec2_instance"),
+                (BILLED_UNMAPPED_LAMBDA, "lambda"),
+            ):
+                of_kind = {n: v for n, v in outside.items() if read.nodes[n].kind == kind}
+                if not of_kind:
+                    continue
+                got = await db.execute(
+                    sql,
+                    {
+                        "nodes": list(of_kind),
+                        "ids": [rid for rid, _ in of_kind.values()],
+                        "accounts": [str(a).strip() for _, a in of_kind.values()],
+                        "tenant": tenant_id,
+                        "connection": read.connection_id,
+                        **span,
+                    },
+                )
+                billed |= {r.node_id for r in got}
+            unmapped_billed[m] = frozenset(billed)
         if functions and m >= 10:
             got = await db.execute(
                 LAMBDA_UNMAPPED,
                 {
                     "nodes": list(functions),
                     "arns": list(functions.values()),
+                    "accounts": [str(read.nodes[n].account_id).strip() for n in functions],
                     "snapshot": read.snapshot_id,
                     "tenant": tenant_id,
                     "connection": read.connection_id,
@@ -2341,6 +2399,10 @@ async def _backtest_read(
         complete_through=None if period is None else period.through,
         map_through=read.period[1],
         warm_pool=_warm_pool(read, w),
+        weighted=_weighted(read, w),
+        counts_skipped=frozenset(
+            r.month for r in await db.execute(COUNTS_SKIPPED, {"c": read.connection_id})
+        ),
         no_arn=no_arn,
         unmapped_billed=unmapped_billed,
     )
@@ -2375,25 +2437,56 @@ def _function_arn(node: MapNodeRecord | None) -> str | None:
 
 
 def _group_instances_max(
-    stored: Mapping[SeriesKey, Series], metrics: Sequence[str], start: datetime, end: datetime
+    stored: Mapping[SeriesKey, Series],
+    start: datetime,
+    end: datetime,
+    weighted: bool | None,
+    warm_pool: bool | None = False,
 ) -> float | None:
-    """The most instances the Auto Scaling group had in any hour of ``start``..``end``: the sum
-    of ``metrics``' hourly Maximum (round 4 N4); None when one of them has no point for an
-    hour (not collected)."""
-    total: list[float] | None = None
-    for metric in metrics:
-        hours = _hourly_maximum(stored, metric, start, end)
-        if hours is None:
+    """The most instances the Auto Scaling group had in any hour of ``start``..``end`` (round 4
+    N4, follow-up C), or None when that can't be known: per hour the warm pool's capacity when
+    it has a point (with the group's own counts, the larger), else GroupTotalInstances plus
+    GroupStandbyInstances; an hour with neither, or outside the stored warm pool series (never
+    read), is unknown, and so is a weighted (or unread) group with any warm pool point. A group
+    whose settings show a pool now (or weren't read) with no warm pool point in the span is
+    unknown too: its pool may be there with that metric not collected (metrics collection can
+    be enabled metric by metric)."""
+    warm = _hourly_points(stored, WARM_POOL_CAPACITY, start, end)
+    if warm is None:
+        return None
+    if warm_pool is not False and all(v is None for v in warm):
+        return None
+    if weighted is not False and any(v is not None for v in warm):
+        return None
+    counts = [_hourly_points(stored, metric, start, end) for metric in GROUP_TOTAL]
+    top: float | None = None
+    for h, pool in enumerate(warm):
+        own = [c[h] if c is not None else None for c in counts]
+        group = None if any(v is None for v in own) else sum(v for v in own if v is not None)
+        if pool is None and group is None:
             return None
-        total = hours if total is None else [a + b for a, b in zip(total, hours, strict=True)]
-    return max(total) if total else None
+        hour = max(v for v in (pool, group) if v is not None)
+        top = hour if top is None else max(top, hour)
+    return top
 
 
-def _hourly_maximum(
+def _counts_unread(inp: _BacktestInput, start: datetime, end: datetime) -> bool:
+    """A group count was never read for some hour of ``start``..``end`` (its stored series
+    doesn't cover it) in a month whose profile plan left the counts out for the read limit.
+    A count read but not published (group metrics off) covers its hours: not this."""
+    if start.date() not in inp.counts_skipped:
+        return False
+    return any(
+        _hourly_points(inp.stored, metric, start, end) is None
+        for metric in (*GROUP_TOTAL, WARM_POOL_CAPACITY)
+    )
+
+
+def _hourly_points(
     stored: Mapping[SeriesKey, Series], metric: str, start: datetime, end: datetime
-) -> list[float] | None:
-    """``metric``'s stored hourly ``Maximum`` over ``start``..``end``, or None when it isn't
-    stored for every hour."""
+) -> list[float | None] | None:
+    """``metric``'s stored hourly ``Maximum`` over ``start``..``end`` (None where CloudWatch had
+    no point), or None when its series doesn't cover every hour (they weren't read)."""
     for (key, period), series in stored.items():
         if period != HOUR_S:
             continue
@@ -2404,21 +2497,33 @@ def _hourly_maximum(
         hi = int((end - series.start).total_seconds() // HOUR_S)
         if lo < 0 or hi > len(series.values) or hi <= lo:
             return None
-        values = series.values[lo:hi]
-        if any(v is None for v in values):
-            return None
-        return [float(v) for v in values if v is not None]
+        return [None if v is None else float(v) for v in series.values[lo:hi]]
     return None
 
 
-def _warm_pool(read: _Read, w: Workload) -> bool:
-    """The Auto Scaling group has a warm pool (its ``asg`` scaling row)."""
-    return any(
-        r.node_id == w.primary_node
-        and r.source == "asg"
-        and bool((r.config or {}).get("WarmPoolConfiguration"))
-        for r in read.scaling
-    )
+def _warm_pool(read: _Read, w: Workload) -> bool | None:
+    """The group's settings show a warm pool now (its ``asg`` scaling row's
+    ``WarmPoolConfiguration``); None when that row wasn't read."""
+    for r in read.scaling:
+        if r.node_id == w.primary_node and r.source == "asg" and r.coverage == "ok":
+            return bool((r.config or {}).get("WarmPoolConfiguration"))
+    return None
+
+
+def _weighted(read: _Read, w: Workload) -> bool | None:
+    """The group's instance types carry a ``WeightedCapacity`` other than 1 (its ``asg`` scaling
+    row's ``MixedInstancesPolicy``); None when that row wasn't read."""
+    for r in read.scaling:
+        if r.node_id != w.primary_node or r.source != "asg" or r.coverage != "ok":
+            continue
+        policy = (r.config or {}).get("MixedInstancesPolicy") or {}
+        overrides = (policy.get("LaunchTemplate") or {}).get("Overrides") or []
+        return any(
+            o.get("WeightedCapacity") not in (None, "1", 1)
+            for o in overrides
+            if isinstance(o, dict)
+        )
+    return None
 
 
 def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime]) -> str | None:
@@ -2426,8 +2531,9 @@ def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime
 
     Every node the snapshot maps bill lines to must be on the allow-list (``STABLE_IDS``) or
     never gated (``UNGATED_KINDS``); a function must have no line under an id the snapshot
-    doesn't map; an Auto Scaling group's instances in any state (``GROUP_TOTAL``, or
-    ``GROUP_AND_WARM_POOL`` with a warm pool; round 4 N4) must never pass the instances mapped
+    doesn't map; an Auto Scaling group's instances in any state (``GROUP_TOTAL``, and the
+    warm pool's capacity where it has a point; round 4 N4, follow-up C) must never pass the
+    instances mapped
     (one that scaled in before the snapshot is invisible); and no instance may have
     been first billed during or after the month, or not since the year began (launched or
     replaced then; re-review 2, round 4 N1). An
@@ -2460,8 +2566,11 @@ def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime
         return "function_ids_changed"
     if inp.ctx.workload.kind == "asg":
         seen = sum(1 for k in inp.mapped.values() if k == "ec2_instance")
-        metrics = GROUP_AND_WARM_POOL if inp.warm_pool else GROUP_TOTAL
-        top = _group_instances_max(inp.stored, metrics, bounds[m - 1], bounds[m])
+        top = _group_instances_max(
+            inp.stored, bounds[m - 1], bounds[m], inp.weighted, inp.warm_pool
+        )
+        if top is None and _counts_unread(inp, bounds[m - 1], bounds[m]):
+            return "counts_over_limit"  # not read because of the read limit
         if top is None or top > seen:
             return "instances_unseen"
     month_start = bounds[m - 1].date()

@@ -216,22 +216,29 @@ class _Builder:
         now: datetime,
         tiers: frozenset[str],
         d_since: datetime | None = None,
+        weekly_since: datetime | None = None,
     ) -> None:
         self.nodes = nodes
         self.end = _hour(now)
         self.tiers = tiers
         self.d_since = d_since
+        self.weekly_since = weekly_since
         self.out: dict[tuple[str, str], MetricQuery] = {}
 
-    def window(self, tier: Tier, created: datetime | None) -> tuple[datetime, datetime]:
+    def window(
+        self, tier: Tier, created: datetime | None, weekly: bool = False
+    ) -> tuple[datetime, datetime]:
         if tier == "F":
             return self.end - timedelta(days=F_DAYS), self.end
         if tier == "D":
             start = self.end - timedelta(hours=D_HOURS)
-            if self.d_since is not None and self.d_since < start:
+            # A weekly series starts from its own end, so the daily series'
+            # window stays 48 hours on the days between.
+            since = self.weekly_since if weekly else self.d_since
+            if since is not None and since < start:
                 # Review M1: back to the end of what is stored, so a paused or failed stretch
                 # leaves no hole; never past the retention of hourly points.
-                start = max(_hour(self.d_since), self.end - timedelta(days=D_MAX_DAYS))
+                start = max(_hour(since), self.end - timedelta(days=D_MAX_DAYS))
             return start, self.end
         start = self.end - timedelta(days=H_DAYS)
         if created is not None and created > start:
@@ -246,7 +253,10 @@ class _Builder:
         specs: Sequence[_Spec],
         region: str | None = None,
         fine_period: int = 0,
+        *,
+        weekly: bool = False,
     ) -> None:
+        """``weekly``: tier D only on the tier-F day (the refresh that has F), not every day."""
         where = region or anchor.region or ""
         created = _created(anchor)
         for namespace, metric, stats, fine in specs:
@@ -255,12 +265,12 @@ class _Builder:
                 tiers: list[Tier] = []
                 if "H" in self.tiers:
                     tiers.append("H")
-                if "D" in self.tiers:
+                if "D" in self.tiers and (not weekly or "F" in self.tiers):
                     tiers.append("D")
                 if "F" in self.tiers and stat in fine:
                     tiers.append("F")
                 for tier in tiers:
-                    start, end = self.window(tier, created)
+                    start, end = self.window(tier, created, weekly)
                     if start >= end:
                         continue
                     self.out[(key, tier)] = MetricQuery(
@@ -279,6 +289,9 @@ class _Builder:
 
 
 S, AVG_MAX, MAX = ("Sum",), ("Average", "Maximum"), ("Maximum",)
+#: The back-test's Auto Scaling group counts (#180 round 4 N4), read for nothing else.
+WARM_POOL = "GroupAndWarmPoolTotalCapacity"
+GROUP_COUNTS: tuple[str, ...] = ("GroupTotalInstances", "GroupStandbyInstances", WARM_POOL)
 
 
 def _alb(b: _Builder, lb: MapNodeRecord, groups: Sequence[MapNodeRecord]) -> None:
@@ -444,6 +457,9 @@ def queries_for(
     container_insights: frozenset[str],
     predictive: frozenset[str],
     d_since: datetime | None = None,
+    warm_pools: frozenset[str] | None = None,
+    backtest_counts: bool = True,
+    weekly_since: datetime | None = None,
 ) -> list[MetricQuery]:
     """Every query the workloads need for ``tiers``, sorted and without duplicates.
 
@@ -451,8 +467,11 @@ def queries_for(
     memory for; ``container_insights``: ``"<cluster>/<service>"`` with Container Insights;
     ``predictive``: ``"<group name>|<policy name>"`` of predictive scaling policies;
     ``d_since``: where the stored hourly series end, so tier D reads from there when that is
-    more than 48 hours back (at most ``D_MAX_DAYS``)."""
-    b = _Builder(nodes, now, tiers, d_since)
+    more than 48 hours back (at most ``D_MAX_DAYS``); ``warm_pools``: Auto Scaling group names
+    whose settings show a warm pool, or whose settings weren't read (None: every group, the
+    upper bound); ``backtest_counts``: read the back-test's group counts (``GROUP_COUNTS``);
+    ``weekly_since``: where the weekly-read series end, for their tier D to start from."""
+    b = _Builder(nodes, now, tiers, d_since, weekly_since)
     for w in sorted(ws):
         primary = nodes.get(w.primary_node)
         _front_door(b, w)
@@ -461,19 +480,26 @@ def queries_for(
             dims = {"AutoScalingGroupName": name}
             _ec2(b, primary, dims, fine_cpu=True, agent=name in cwagent)
             b.add(primary, dims, [(ASG, "GroupInServiceInstances", AVG_MAX, ())])
-            # #180 round 4 N4: every billed instance of the group, for the back-test: in
+            # #180 round 4 N4: every billed instance of the group, for the back-test only: in
             # service, pending and terminating, in Standby, and with a warm pool the pool too
-            # (the hourly Maximum of the one-minute group metrics; reported only for a group
-            # with a warm pool, and only when group metrics are enabled).
-            b.add(
-                primary,
-                dims,
-                [
-                    (ASG, "GroupTotalInstances", MAX, ()),
-                    (ASG, "GroupStandbyInstances", MAX, ()),
-                    (ASG, "GroupAndWarmPoolTotalCapacity", MAX, ()),
-                ],
-            )
+            # (the hourly Maximum of the one-minute group metrics; only when group metrics are
+            # enabled). Judges follow-up A: they are the first reads left out when the plan
+            # needs more than the accepted cap (``backtest_counts``); the warm pool's metric
+            # is published only for a group with a pool, so it is read daily only for a group
+            # whose settings show one now (``warm_pools``), else in the first build and weekly
+            # (follow-up C: a pool added or removed later is still seen).
+            if backtest_counts:
+                b.add(
+                    primary,
+                    dims,
+                    [(ASG, metric, MAX, ()) for metric in GROUP_COUNTS if metric != WARM_POOL],
+                )
+                b.add(
+                    primary,
+                    dims,
+                    [(ASG, WARM_POOL, MAX, ())],
+                    weekly=warm_pools is not None and name not in warm_pools,
+                )
             for entry in sorted(predictive):
                 group, _, policy = entry.partition("|")
                 if group == name and policy:
@@ -521,14 +547,21 @@ def queries_for(
 
 def pack(qs: Sequence[MetricQuery]) -> list[Call]:
     """First-fit by (account, Region, tier, period), queries sorted by ``metric_key``: every call
-    holds at most ``MAX_QUERIES`` queries and ``MAX_DATAPOINTS`` datapoints (S41)."""
-    groups: dict[tuple[str, str, str, int], list[MetricQuery]] = defaultdict(list)
+    holds at most ``MAX_QUERIES`` queries and ``MAX_DATAPOINTS`` datapoints (S41).
+
+    Tier D also by start: a call reads every query over its whole window, so a series that
+    reads back further (a weekly series, a paused workload) gets its own call and the others
+    still read 48 hours. Billing is per metric, so the extra call costs nothing."""
+    groups: dict[tuple[str, str, str, int, datetime | None], list[MetricQuery]] = defaultdict(list)
     for q in qs:
         if q.datapoints > MAX_DATAPOINTS:
             raise ValueError(f"one query is over {MAX_DATAPOINTS} datapoints: {q.metric_key}")
-        groups[(q.account_id, q.region, q.tier, q.period_s)].append(q)
+        start = q.start if q.tier == "D" else None
+        groups[(q.account_id, q.region, q.tier, q.period_s, start)].append(q)
     calls: list[Call] = []
-    for (account, region, tier, period), items in sorted(groups.items()):
+    for (account, region, tier, period, _), items in sorted(
+        groups.items(), key=lambda g: (g[0][:4], g[0][4] or datetime.min.replace(tzinfo=UTC))
+    ):
         bins: list[list[MetricQuery]] = []
         spans: list[tuple[datetime, datetime]] = []
         for q in sorted(items, key=lambda q: (q.metric_key, q.start)):
@@ -560,10 +593,10 @@ def slot_minute(connection_id: UUID) -> int:
     return int.from_bytes(digest[:4], "big") % SLOT_MINUTES
 
 
-def monthly_metrics(qs_h: int, qs_f: int) -> int:
-    """Metrics requested in a month: tier D daily re-reads every tier-H query (30), tier F weekly
-    (4.35), and one first build of both."""
-    return math.ceil(qs_h * 30 + qs_f * 4.35 + qs_h + qs_f)
+def monthly_metrics(qs_h: int, qs_f: int, qs_w: int = 0) -> int:
+    """Metrics requested in a month: tier D daily re-reads every tier-H query (30) but the
+    ``qs_w`` of them refreshed weekly, tier F weekly (4.35), and one first build of both."""
+    return math.ceil((qs_h - qs_w) * 30 + (qs_f + qs_w) * 4.35 + qs_h + qs_f)
 
 
 def cap_for(monthly: int) -> int:
@@ -571,7 +604,22 @@ def cap_for(monthly: int) -> int:
     return -(-monthly * CAP_MARGIN_NUM // (CAP_MARGIN_DEN * CAP_STEP)) * CAP_STEP
 
 
-def counts(qs: Sequence[MetricQuery]) -> dict[str, Any]:
-    """Queries per tier, for the opt-in estimate and the profile row."""
+def refreshed_weekly(q: MetricQuery, warm_pools: frozenset[str] | None) -> bool:
+    """A tier-H query whose tier D runs weekly only: a group's warm pool capacity, when its
+    settings show no pool (``queries_for``)."""
+    group = dict(q.dimensions).get("AutoScalingGroupName")
+    return (
+        q.metric == WARM_POOL
+        and warm_pools is not None
+        and group is not None
+        and group not in warm_pools
+        and "PolicyName" not in dict(q.dimensions)
+    )
+
+
+def counts(qs: Sequence[MetricQuery], warm_pools: frozenset[str] | None = None) -> dict[str, Any]:
+    """Queries per tier, for the opt-in estimate and the profile row; ``W``: the tier-H queries
+    refreshed weekly (``refreshed_weekly``)."""
     per = {t: sum(1 for q in qs if q.tier == t) for t in TIERS}
-    return {"H": per["H"], "F": per["F"], "D": per["D"]}
+    weekly = sum(1 for q in qs if q.tier == "H" and refreshed_weekly(q, warm_pools))
+    return {"H": per["H"], "F": per["F"], "D": per["D"], "W": weekly}

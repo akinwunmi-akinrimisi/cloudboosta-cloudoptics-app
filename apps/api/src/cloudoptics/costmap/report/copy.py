@@ -400,8 +400,8 @@ BACKTEST_MONTH_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
     {
         "no_complete_bill": (
             "We have no complete day of this account's bill yet, so no month can be compared.",
-            "Nothing to change: it is compared once the bill export has delivered its first "
-            "complete day.",
+            "Nothing to change: it is compared once the first complete day of the bill has "
+            "been processed.",
         ),
         "bill_incomplete": (
             "That month's bill wasn't complete yet when the back-test ran: AWS was still "
@@ -442,6 +442,14 @@ BACKTEST_MONTH_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
             "A month is compared when the group never ran more instances than it has now. "
             "Turn on group metrics collection for the group (EC2 console, Auto Scaling "
             "groups, Monitoring) so we can see it.",
+        ),
+        "counts_over_limit": (
+            "That month we didn't read the Auto Scaling group's instance counts: reading them "
+            "would have gone over this connection's monthly CloudWatch read limit, so we can't "
+            "tell whether all of that month's instance lines are in the bill we read.",
+            "Ask an admin to raise the monthly read limit (Traffic reading is on, then Raise the "
+            "limit). The counts are read again from the next run, and the month is compared "
+            "once they cover it.",
         ),
         "instances_changed": (
             "An instance running now was first billed during or after that month (it was "
