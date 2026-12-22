@@ -65,12 +65,14 @@ from cloudoptics.costmap.deploy.gate import (
     judge_workload,
 )
 from cloudoptics.costmap.deploy.judges import (
+    OUR_WINDOW_DAYS,
     CoFacts,
     CoRecommendation,
     Priced,
     backtest,
     compare_co,
     judge_a,
+    unchecked,
 )
 from cloudoptics.costmap.deploy.simulate import (
     SIMULATOR_VERSION,
@@ -115,6 +117,7 @@ from cloudoptics.costmap.profile.features import (
     Features,
     Frame,
     StaticFacts,
+    cpu_parts,
     demand,
     demand_parts,
     hourly,
@@ -1919,6 +1922,68 @@ class CoTarget:
     facts: CoFacts
 
 
+@dataclass(frozen=True)
+class SeriesFacts:
+    """Judge (c)'s facts from a workload's stored hourly series (#180 review I3)."""
+
+    #: The highest hourly mean CPU (%) over our 28 days, by ``InstanceId`` ("" for a series of
+    #: the whole workload: an Auto Scaling group's or an ECS service's).
+    cpu_max: dict[str, float]
+    #: Mean demand of the last 14 days over the mean of our 28 (None: too little demand data).
+    window_change: float | None
+
+
+#: Each half of the window must have at least this share of its hours to compare means.
+WINDOW_MIN_SHARE = 0.5
+
+
+def series_facts(stored: Mapping[SeriesKey, Series], now: datetime) -> SeriesFacts:
+    """Our side of the ``sampling`` and ``lookback`` checks, over the 28 days before ``now``'s
+    hour (``judges.OUR_WINDOW_DAYS``; Compute Optimizer's default window is the last 14)."""
+    end = datetime.fromtimestamp(int(now.timestamp()) // HOUR_S * HOUR_S, UTC)
+    lo = end - timedelta(days=OUR_WINDOW_DAYS)
+    frame = Frame(lo, end, lo, ZoneInfo("UTC"))
+    items = parsed(stored, HOUR_S)
+    cpu: dict[str, float] = {}
+    for p in cpu_parts(items):
+        values = [v for v in hourly([p], frame, how=max) if v is not None]
+        if values:
+            key = p.key.dimensions.get("InstanceId", "")
+            cpu[key] = max(cpu.get(key, values[0]), max(values))
+    change = None
+    parts = demand_parts(items)
+    if parts:
+        r = hourly(parts, frame)
+        half = len(r) // 2
+        whole = [v for v in r if v is not None]
+        recent = [v for v in r[half:] if v is not None]
+        enough = len(whole) >= WINDOW_MIN_SHARE * len(r) and len(recent) >= WINDOW_MIN_SHARE * (
+            len(r) - half
+        )
+        if enough and sum(whole) > 0:
+            change = (sum(recent) / len(recent)) / (sum(whole) / len(whole))
+    return SeriesFacts(cpu, change)
+
+
+def with_facts(targets: Sequence[CoTarget], facts: Mapping[str, SeriesFacts]) -> list[CoTarget]:
+    """The targets with our hourly CPU maximum (the instance's own series, else the
+    workload's) and window change filled in; a workload without facts keeps None (unchecked)."""
+    out = []
+    for t in targets:
+        got = facts.get(t.workload_id)
+        if got is None:
+            out.append(t)
+            continue
+        instance = t.arn.rsplit("instance/", 1)[1] if ":instance/" in t.arn else None
+        cpu = got.cpu_max.get(instance) if instance else None
+        if cpu is None:
+            cpu = got.cpu_max.get("")
+        out.append(
+            replace(t, facts=replace(t.facts, hourly_cpu_max=cpu, window_change=got.window_change))
+        )
+    return out
+
+
 def gate_of(raw: Any) -> GateResult:
     """A stored gate (``gate_json``); anything else is not judged (no report, or malformed)."""
     none = GateResult("not_judged", None, Decimal(0), "no_report")
@@ -2026,16 +2091,17 @@ async def _backtest_read(
     """The workload's stored series and its bill lines of months 7-12, in the caller's scoped
     transaction (which holds the group lock)."""
     w = ctx.workload
-    if not _modelled(ctx):
-        return _BacktestInput(ctx, {}, {})
-    replaceable = tuple(
-        n for n in w.node_ids if (node := read.nodes.get(n)) is not None and node.kind in REPLACED
-    )
     keys = [
         q.metric_key
         for q in profile_jobs.plan_queries([w], read.nodes, now=now, tiers=frozenset({"H"}))
     ]
+    # Every workload's series are read: judge (c)'s facts come from them too (#180 review I3).
     stored = await profile_jobs._stored(db, read.connection_id, keys)
+    if not _modelled(ctx):
+        return _BacktestInput(ctx, stored, {})
+    replaceable = tuple(
+        n for n in w.node_ids if (node := read.nodes.get(n)) is not None and node.kind in REPLACED
+    )
     lines: dict[int, list[PricedLine]] = {}
     days: dict[int, dict[str, int]] = {}
     for m in range(7, 13):
@@ -2176,6 +2242,7 @@ async def _backtest_group(
     *,
     deadline: float | None = None,
     out: list[dict[str, Any]] | None = None,
+    facts: dict[str, SeriesFacts] | None = None,
 ) -> list[dict[str, Any]]:
     """Review M1: the report's rows are read first (no lock), then, under the connection's group
     lock, the application and its snapshot are checked again and the series and bill lines are
@@ -2183,7 +2250,7 @@ async def _backtest_group(
 
     Every entry carries ``group_id`` (and ``workload_id``, #180 review M5). Results go into
     ``out`` as they are computed, so a deadline or a failure keeps what was done; workloads left
-    at the deadline are ``timeout``."""
+    at the deadline are ``timeout``. ``facts`` gets each workload's ``series_facts`` (judge (c))."""
     done: list[dict[str, Any]] = [] if out is None else out
     head = {"group_id": str(group_id)}
     try:
@@ -2203,6 +2270,9 @@ async def _backtest_group(
         inputs = [
             await _backtest_read(db, tenant_id, read, ctx, bounds, now) for ctx in got.contexts
         ]
+    for i in inputs:
+        if facts is not None:
+            facts[i.ctx.workload.workload_id] = series_facts(i.stored, now)
     for i in inputs:
         if deadline is not None and _clock() >= deadline:
             wid = i.ctx.workload.workload_id
@@ -2308,21 +2378,28 @@ async def _compute_optimizer(
         enrolment[account] = status
     compared = agree = 0
     by_reason: dict[str, int] = defaultdict(int)
+    not_checkable: dict[str, int] = defaultdict(int)
     for t in targets:
         if t.arn in unread or enrolment.get(t.account_id) != "Active":
             continue  # not opted in (counted by account) or not read: never compared
         compared += 1
-        reason = compare_co(t.ours, recs.get(t.arn), t.facts)
+        rec = recs.get(t.arn)
+        reason = compare_co(t.ours, rec, t.facts)
         if reason is None:
             agree += 1
         else:
             by_reason[reason] += 1
+            # #180 review I3: a check that couldn't run is counted apart, never folded in.
+            if rec is not None and reason in ("objective", "unexplained"):
+                for check in unchecked(rec, t.facts):
+                    not_checkable[check] += 1
     return {
         "schema": "co-1",
         "enrolment": enrolment,
         "compared": compared,
         "agree": agree,
         "by_reason": dict(sorted(by_reason.items())),
+        "not_checkable": dict(sorted(not_checkable.items())),
         "skipped_not_opted_in": sum(
             1 for s in enrolment.values() if s in ("Inactive", "Pending", "Failed")
         ),
@@ -2364,6 +2441,7 @@ async def _backtests(
     apps: Sequence[Any],
     at: datetime,
     deadline: float,
+    facts: dict[str, SeriesFacts] | None = None,
 ) -> list[dict[str, Any]]:
     """Each application's back-test until the deadline (#180 review I1). One application that
     fails is ``failed``, never the run: no exception text is stored or logged (the CI logs are
@@ -2378,7 +2456,9 @@ async def _backtests(
             out.append({**head, "status": "timeout"})
             continue
         try:
-            await _backtest_group(db, tenant_id, app.id, at, deadline=deadline, out=out)
+            await _backtest_group(
+                db, tenant_id, app.id, at, deadline=deadline, out=out, facts=facts
+            )
         except Exception:  # one application never costs the others
             if db.in_transaction():
                 await db.rollback()
@@ -2428,11 +2508,17 @@ async def judge_run(
         }
         # Judge (a) first, in its own transaction: nothing (b) or (c) does can lose it.
         await _save_judge(db, tenant_id, connection_id, "present", present, at, cat)
-        backtests = await _backtests(db, tenant_id, apps, at, deadline - CO_RESERVE_S)
+        facts: dict[str, SeriesFacts] = {}
+        backtests = await _backtests(db, tenant_id, apps, at, deadline - CO_RESERVE_S, facts)
         backtest_row = {"schema": "backtest-1", "gates": False, "workloads": backtests}
         await _save_judge(db, tenant_id, connection_id, "backtest", backtest_row, at, cat)
         co = await _compute_optimizer(
-            tenant_id, conn.stack_name, external_id, accounts, targets, deadline=deadline
+            tenant_id,
+            conn.stack_name,
+            external_id,
+            accounts,
+            with_facts(targets, facts),
+            deadline=deadline,
         )
         await _save_judge(db, tenant_id, connection_id, "compute_optimizer", co, at, cat)
     log.info("costmap.judge", connection_id=str(connection_id), status=a.status)

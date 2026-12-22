@@ -35,7 +35,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from cloudoptics.analytics.routes import Staff
-from cloudoptics.costmap.deploy.judges import CO_REASONS, JudgeStatus, judge_a_counts
+from cloudoptics.costmap.deploy.judges import CO_CHECKS, CO_REASONS, JudgeStatus, judge_a_counts
 from cloudoptics.costmap.deploy_routes import not_available
 from cloudoptics.identity.deps import Session
 from cloudoptics.platform.api import ApiModel
@@ -101,6 +101,9 @@ class ComputeOptimizer(ApiModel):
     compared: int
     agree: int
     by_reason: dict[str, int]
+    #: Disagreements left ``objective`` or ``unexplained`` where a check couldn't run for lack
+    #: of facts (``judges.unchecked``: memory, sampling, lookback; #180 review I3).
+    not_checkable: dict[str, int]
     skipped_not_opted_in: int
 
 
@@ -198,6 +201,7 @@ def _backtest(runs: list[Mapping[str, Any]]) -> Backtest:
 
 def _compute_optimizer(runs: list[Mapping[str, Any]]) -> ComputeOptimizer:
     by_reason = dict.fromkeys(CO_REASONS, 0)
+    not_checkable = dict.fromkeys(CO_CHECKS, 0)
     compared = agree = skipped = 0
     for run in runs:
         compared += _int(run.get("compared"))
@@ -207,8 +211,16 @@ def _compute_optimizer(runs: list[Mapping[str, Any]]) -> ComputeOptimizer:
         for key, n in reasons.items() if isinstance(reasons, Mapping) else []:
             if key in by_reason:
                 by_reason[key] += _int(n)
+        checks = run.get("not_checkable")
+        for key, n in checks.items() if isinstance(checks, Mapping) else []:
+            if key in not_checkable:
+                not_checkable[key] += _int(n)
     return ComputeOptimizer(
-        compared=compared, agree=agree, by_reason=by_reason, skipped_not_opted_in=skipped
+        compared=compared,
+        agree=agree,
+        by_reason=by_reason,
+        not_checkable=not_checkable,
+        skipped_not_opted_in=skipped,
     )
 
 

@@ -151,3 +151,19 @@ async def test_backtest_reads_lines_and_billed_days_per_month(  # type: ignore[n
         assert inp.days[11][node] == 0
     assert inp.lines[11] == [] and inp.lines[12]
     assert {line.node_id for line in inp.lines[12]} >= set(instances)
+
+
+async def test_backtest_gives_every_workload_its_series_facts(  # type: ignore[no-untyped-def]
+    app,
+) -> None:
+    """#180 review I3: judge (c)'s facts come from the series read for the back-test, for every
+    workload (modelled or not)."""
+    w, group = app
+    facts: dict[str, Any] = {}
+    async with get_sessionmaker()() as db:
+        got = await deploy_jobs._backtest_group(
+            db, uuid.UUID(w.tenant), uuid.UUID(group), DAY1, facts=facts
+        )
+    assert sorted(facts) == sorted(g["workload_id"] for g in got)
+    asg = [f for wid, f in facts.items() if wid in {g["workload_id"] for g in got}]
+    assert any(f.window_change is not None for f in asg)  # the ALB's request count

@@ -46,15 +46,19 @@ Every disagreement gets exactly one reason, tried in this order:
 1. ``co_excluded``: no answer for the resource, ``Unavailable``, or our facts put it outside the
    rules above (``CoFacts.covered`` False);
 2. ``scaling_policy``: our move changes the scaling policy (M13-M16, M18, M20);
-3. ``memory_blind``: it sized on memory we couldn't read, or it downsized without a memory
-   metric;
+3. ``memory_blind``: memory was seen on one side only: it sized on memory we couldn't read, or
+   it downsized without a memory metric where we read one (both blind is no difference);
 4. ``sampling``: it says under-provisioned and its five-minute maximum CPU is ≥ 20% above our
    highest hourly mean;
 5. ``lookback``: our 28-day window and its 14 days saw traffic ≥ 10% apart;
-6. ``objective``: it sizes, we price: our saving comes from a pricing move (Spot, Graviton,
-   provisioned concurrency, EKS support, Aurora storage) or another option, or it right-sizes
-   where we keep the configuration;
-7. ``unexplained``. The target is none.
+6. ``objective``: it sizes, we price: our saving comes from a pricing move (``PRICING_MOVES``:
+   Spot, Graviton, provisioned concurrency, EKS support, Aurora storage) or another option;
+7. ``unexplained``: everything else, including a right-size it recommends where we keep the
+   configuration and a sizing move of ours it disagrees with (#180 review I3). The target is
+   none.
+
+A check whose facts are missing can't fire (``unchecked`` names them, so the job counts them
+apart instead of folding them into ``objective`` or ``unexplained``).
 
 Direction: Compute Optimizer's finding gives ``down`` (over-provisioned), ``up``
 (under-provisioned), ``keep`` or ``unavailable``; ours is ``down`` when the move or option is
@@ -280,6 +284,10 @@ Direction = Literal["down", "up", "keep"]
 
 #: Moves that change the scaling policy or the floor (M13-M16, M18, M20).
 SCALING_MOVES = frozenset({"M13", "M14", "M15", "M16", "M18", "M20"})
+#: Moves whose saving is a price, not a size (ADR-024 §5): M17 Spot above an On-Demand base,
+#: M19 Graviton, M21 Lambda provisioned concurrency, M22 leave EKS extended support, M23 Aurora
+#: Standard or I/O-Optimized storage.
+PRICING_MOVES = frozenset({"M17", "M19", "M21", "M22", "M23"})
 #: Our window is 28 days of tier H (ADR-024 §2.5); Compute Optimizer's default is 14.
 OUR_WINDOW_DAYS = 28
 #: Its five-minute maximum this far above our highest hourly mean is a sampling difference.
@@ -338,6 +346,43 @@ def our_direction(ours: Ours) -> Direction:
     return "down" if ours.saving.p50 > 0 else "keep"
 
 
+def _is_option(ours: Ours) -> bool:
+    """Another way to run the workload (an option row), not a move."""
+    return (
+        ours is not None
+        and getattr(ours, "move_id", None) is None
+        and bool(getattr(ours, "option_id", ""))
+    )
+
+
+def _memory_one_sided(co: CoRecommendation, f: CoFacts) -> bool | None:
+    """Memory seen on one side only; None when we don't know whether we read it."""
+    sized_on_memory = any(r.startswith("Memory") for r in co.reasons)
+    blind_down = co.direction == "down" and not co.memory_seen
+    if not (sized_on_memory or blind_down):
+        return False
+    if f.memory_read is None:
+        return None
+    return (sized_on_memory and not f.memory_read) or (blind_down and f.memory_read)
+
+
+#: The checks ``unchecked`` can name.
+CO_CHECKS: tuple[str, ...] = ("memory", "sampling", "lookback")
+
+
+def unchecked(co: CoRecommendation, facts: CoFacts) -> tuple[str, ...]:
+    """The checks of ``compare_co`` that couldn't run for lack of facts: ``memory``,
+    ``sampling`` and ``lookback``."""
+    out: list[str] = []
+    if _memory_one_sided(co, facts) is None:
+        out.append("memory")
+    if co.direction == "up" and (co.cpu_max is None or facts.hourly_cpu_max is None):
+        out.append("sampling")
+    if facts.window_change is None and (co.lookback_days or 14) < OUR_WINDOW_DAYS:
+        out.append("lookback")
+    return tuple(out)
+
+
 def compare_co(
     ours: Ours, co: CoRecommendation | None, facts: CoFacts | None = None
 ) -> CoReason | None:
@@ -351,10 +396,7 @@ def compare_co(
     move_id = getattr(ours, "move_id", None)
     if move_id in SCALING_MOVES:
         return "scaling_policy"
-    memory_reason = any(r.startswith("Memory") for r in co.reasons)
-    if (memory_reason and f.memory_read is False) or (
-        co.direction == "down" and not co.memory_seen
-    ):
+    if _memory_one_sided(co, f):
         return "memory_blind"
     if (
         co.direction == "up"
@@ -369,6 +411,6 @@ def compare_co(
         and (co.lookback_days or 14) < OUR_WINDOW_DAYS
     ):
         return "lookback"
-    if mine == "down" or co.direction == "down":
+    if mine == "down" and (move_id in PRICING_MOVES or _is_option(ours)):
         return "objective"
     return "unexplained"

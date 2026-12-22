@@ -15,8 +15,8 @@ from __future__ import annotations
 
 import json
 import uuid
-from dataclasses import fields
-from datetime import UTC, datetime
+from dataclasses import dataclass, fields
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, get_args
 
@@ -42,6 +42,7 @@ from cloudoptics.costmap.deploy.judges import (
     compare_co,
     judge_a,
     judge_a_counts,
+    unchecked,
 )
 from cloudoptics.costmap.deploy.tune import MoveEval
 from cloudoptics.costmap.deploy.types import Range
@@ -280,20 +281,66 @@ def test_co_agreement_is_no_reason() -> None:
             CoFacts(memory_read=False),
             "memory_blind",
         ),
-        (None, co("down", memory_seen=False), CoFacts(), "memory_blind"),
+        # It downsized without a memory metric where we read one (#180 review I3: both blind
+        # to memory is not a memory difference).
+        (None, co("down", memory_seen=False), CoFacts(memory_read=True), "memory_blind"),
         # Its five-minute maximum sees a peak our hourly view smooths out.
         (None, co("up", cpu_max=97.0), CoFacts(hourly_cpu_max=60.0), "sampling"),
         # Traffic in its 14 days differs from our 28.
         (None, co("up"), CoFacts(window_change=1.3), "lookback"),
         # It sizes; we price (Graviton changes the price, not the size).
         (move("M19"), co("keep"), CoFacts(), "objective"),
-        (None, co("down"), CoFacts(memory_read=True), "objective"),
         # None of the above.
         (None, co("up"), CoFacts(), "unexplained"),
     ],
 )
 def test_co_reason_codes(ours: Any, theirs: Any, facts: CoFacts, reason: str) -> None:
     assert compare_co(ours, theirs, facts) == reason
+
+
+SAVING = Range(D(5), D(10), D(15))
+
+
+@dataclass(frozen=True)
+class Option:
+    option_id: str
+    status: str = "recommended"
+    saving: Range | None = SAVING
+
+
+@pytest.mark.parametrize(
+    ("ours", "theirs", "facts", "reason"),
+    [
+        # Our saving is a pricing move or another option: it sizes, we price.
+        (move("M17"), co("keep"), CoFacts(), "objective"),  # Spot
+        (move("M19"), co("up"), CoFacts(), "objective"),  # Graviton
+        (move("M21"), co("keep"), CoFacts(), "objective"),  # provisioned concurrency
+        (move("M22"), co("keep"), CoFacts(), "objective"),  # EKS support
+        (move("M23"), co("keep"), CoFacts(), "objective"),  # Aurora storage
+        (Option("ecs_fargate"), co("keep"), CoFacts(), "objective"),
+        # It right-sizes where we keep the configuration, with memory seen on both sides and
+        # nothing else to explain it: unexplained (#180 review I3), never "objective".
+        (None, co("down"), CoFacts(memory_read=True), "unexplained"),
+        # Both blind to memory: memory is not the difference.
+        (None, co("down", memory_seen=False), CoFacts(memory_read=False), "unexplained"),
+        # A sizing move of ours it disagrees with: unexplained.
+        (move("M99"), co("keep"), CoFacts(), "unexplained"),
+        (move("M99"), co("up"), CoFacts(), "unexplained"),
+        # Its window saw different traffic: lookback, even for a right-size.
+        (None, co("down"), CoFacts(memory_read=True, window_change=0.7), "lookback"),
+    ],
+)
+def test_co_right_size_disagreement_is_unexplained(
+    ours: Any, theirs: Any, facts: CoFacts, reason: str
+) -> None:
+    assert compare_co(ours, theirs, facts) == reason
+
+
+def test_co_unchecked_names_the_checks_facts_were_missing_for() -> None:
+    assert unchecked(co("up"), CoFacts()) == ("sampling", "lookback")
+    assert unchecked(co("up", cpu_max=90.0), CoFacts(hourly_cpu_max=80.0, window_change=1.0)) == ()
+    assert unchecked(co("down", memory_seen=False), CoFacts(window_change=1.0)) == ("memory",)
+    assert unchecked(co("down", lookback_days=93), CoFacts(memory_read=True)) == ()
 
 
 # --- The job --------------------------------------------------------------------------------
@@ -566,6 +613,7 @@ async def two_judged(client: AsyncClient, login, owner_sql) -> list[tuple[str, s
                 "compared": 3,
                 "agree": 2,
                 "by_reason": {reason: 1},
+                "not_checkable": {"sampling": 1, "bogus": 5},
                 "skipped_not_opted_in": 1,
             },
             FUTURE,
@@ -635,6 +683,9 @@ async def test_acceptance_staff_only_counts_only(  # type: ignore[no-untyped-def
     assert c["skippedNotOptedIn"] - cb["skippedNotOptedIn"] == 2
     assert c["byReason"]["lookback"] - cb["byReason"].get("lookback", 0) == 1
     assert c["byReason"]["objective"] - cb["byReason"].get("objective", 0) == 1
+    nc, ncb = c["notCheckable"], cb["notCheckable"]
+    assert set(nc) == {"memory", "sampling", "lookback"}  # unknown keys are dropped
+    assert (nc["sampling"] - ncb["sampling"], nc["lookback"] - ncb["lookback"]) == (2, 0)
     bt, bb = body["backtest"], before["backtest"]
     assert bt["reported"] - bb["reported"] == 2
     assert bt["notEnoughHistory"] - bb["notEnoughHistory"] == 2
@@ -708,7 +759,9 @@ async def test_co_counts_per_account_and_reason() -> None:
             "external",
             {"111122223333": True, "444455556666": True, "777788889999": False},
             [
-                deploy_jobs.CoTarget("w-1", ec2, "111122223333", "us-east-1", None, CoFacts()),
+                deploy_jobs.CoTarget(
+                    "w-1", ec2, "111122223333", "us-east-1", None, CoFacts(memory_read=True)
+                ),
                 deploy_jobs.CoTarget("w-2", other, "444455556666", "us-east-1", None, CoFacts()),
             ],
         )
@@ -720,8 +773,9 @@ async def test_co_counts_per_account_and_reason() -> None:
         "777788889999": "unknown",  # no resource role: never assumed
     }
     assert len(factory.assumed) == 2
-    # It downsized an instance without a memory metric; we keep it.
+    # It downsized an instance without a memory metric where we read one; we keep it.
     assert (got["compared"], got["agree"], got["by_reason"]) == (1, 0, {"memory_blind": 1})
+    assert got["not_checkable"] == {}
     assert got["skipped_not_opted_in"] == 1
 
 
@@ -810,3 +864,68 @@ async def test_backtest_entries_name_their_application_and_keep_partial_results(
         ],
         key=lambda e: (e["group_id"], e["status"]),
     )
+
+
+def test_series_facts_from_the_stored_profile() -> None:
+    """#180 review I3: our highest hourly mean CPU over the last 28 days (per instance where the
+    series is per instance) and the last 14 days' mean demand over the 28 days'."""
+    from cloudoptics.costmap.profile.series import Series
+
+    now = datetime(2027, 1, 1, 6, 30, tzinfo=UTC)
+    end = datetime(2027, 1, 1, 6, tzinfo=UTC)
+    start = end - timedelta(days=40)
+    n = 40 * 24
+    acct, region = "111122223333", "us-east-1"
+    req = f"{acct}|{region}|AWS/ApplicationELB|RequestCount|LoadBalancer=app/w/1;TargetGroup=tg|Sum"
+    cpu_a = f"{acct}|{region}|AWS/EC2|CPUUtilization|InstanceId=i-a|Average"
+    cpu_b = f"{acct}|{region}|AWS/EC2|CPUUtilization|InstanceId=i-b|Average"
+    # 100 an hour, 150 in the last 14 days; i-a peaks at 70% 20 days ago, 99% 35 days ago
+    # (outside our 28).
+    requests = [150.0 if i >= n - 14 * 24 else 100.0 for i in range(n)]
+    cpu = [99.0 if i == n - 35 * 24 else 70.0 if i == n - 20 * 24 else 10.0 for i in range(n)]
+    stored = {
+        (req, 3600): Series(start, 3600, tuple(requests)),
+        (cpu_a, 3600): Series(start, 3600, tuple(cpu)),
+        (cpu_b, 3600): Series(start, 3600, tuple([None] * n)),
+    }
+    got = deploy_jobs.series_facts(stored, now)
+    assert got.cpu_max == {"i-a": 70.0}
+    assert got.window_change == pytest.approx(150 / 125)
+    assert deploy_jobs.series_facts({}, now) == deploy_jobs.SeriesFacts({}, None)
+    # Filled into the targets: per instance, else the workload's own series.
+    ec2 = "arn:aws:ec2:us-east-1:111122223333:instance/i-a"
+    t = deploy_jobs.CoTarget("w-1", ec2, acct, region, None, CoFacts(memory_read=True))
+    [filled] = deploy_jobs.with_facts([t], {"w-1": got})
+    assert filled.facts == CoFacts(memory_read=True, hourly_cpu_max=70.0, window_change=1.2)
+    [same] = deploy_jobs.with_facts([t], {})
+    assert same.facts == t.facts
+
+
+async def test_judge_fills_co_facts_from_the_backtest_read(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, co_factory
+) -> None:
+    """#180 review I3: the series the back-test read give judge (c) its facts."""
+    tenant, _, conn = await judged_workspace(client, login, owner_sql, monkeypatch)
+    monkeypatch.setattr(get_settings(), "costmap_deploy_judges", True)
+    arn = "arn:aws:ec2:us-east-1:444455556666:instance/i-a"
+    target = deploy_jobs.CoTarget("w-x", arn, "444455556666", "us-east-1", None, CoFacts())
+
+    async def targets(*args: Any) -> list[Any]:
+        return [target]
+
+    async def group(*args: Any, facts: dict[str, Any], **kw: Any) -> list[Any]:
+        facts["w-x"] = deploy_jobs.SeriesFacts({"i-a": 55.0}, 1.3)
+        return []
+
+    seen: list[Any] = []
+
+    async def co(*args: Any, **kw: Any) -> dict[str, Any]:
+        seen.extend(args[4])
+        return {"schema": "co-1", "enrolment": {}}
+
+    monkeypatch.setattr(deploy_jobs, "_co_targets", targets)
+    monkeypatch.setattr(deploy_jobs, "_backtest_group", group)
+    monkeypatch.setattr(deploy_jobs, "_compute_optimizer", co)
+    at = datetime(2027, 1, 1, 6, tzinfo=UTC)
+    await deploy_jobs.judge_run(uuid.UUID(tenant), uuid.UUID(conn), now=at)
+    assert [t.facts for t in seen] == [CoFacts(hourly_cpu_max=55.0, window_change=1.3)]
