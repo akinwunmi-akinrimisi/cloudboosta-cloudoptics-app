@@ -996,3 +996,13 @@ async def test_run_stops_with_no_row_when_a_fails_its_check(
     finally:
         owner_sql("DELETE FROM aws_price_rate WHERE version = %s", RUN_VERSION)
     assert owner_sql("SELECT 1 FROM map_judge_run WHERE connection_id = %s", w.connection) == []
+
+
+# --- #179 review minors -----------------------------------------------------------------------
+
+
+def test_error_share_compared_unrounded() -> None:
+    """M1: 0.1500004 is over 15% even though it rounds to 0.150000 for storage."""
+    got = rt.compare(Range(Decimal(90), Decimal("115.00004"), Decimal(130)), Decimal(100), "x")
+    assert got.error_share == Decimal("0.150000")  # what the row stores
+    assert got.inside_band and not got.passed

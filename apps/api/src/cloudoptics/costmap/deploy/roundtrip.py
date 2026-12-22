@@ -296,15 +296,14 @@ def compare(predicted: Range, billed_list_usd: Decimal, pair: str) -> RoundTrip:
     """Passes when |P50 - billed| / billed <= 15% **and** billed is inside P10-P90."""
     if billed_list_usd <= 0:
         raise CantJudgeError(f"{pair}: nothing billed to compare with")
-    error = (abs(predicted.p50 - billed_list_usd) / billed_list_usd).quantize(
-        _MICRO, rounding=ROUND_HALF_EVEN
-    )
+    # Judged unrounded; only the stored figure is rounded (#179 review M1: 0.1500004 fails).
+    error = abs(predicted.p50 - billed_list_usd) / billed_list_usd
     inside = predicted.p10 <= billed_list_usd <= predicted.p90
     return RoundTrip(
         pair=pair,
         predicted=predicted,
         billed_list_usd=billed_list_usd,
-        error_share=error,
+        error_share=error.quantize(_MICRO, rounding=ROUND_HALF_EVEN),
         inside_band=inside,
         passed=inside and error <= ROUNDTRIP_TOLERANCE,
     )
