@@ -14,6 +14,7 @@ from cloudoptics.costmap.deploy.commitments import Day
 from cloudoptics.costmap.deploy.rank import recommend
 from cloudoptics.costmap.deploy.replatform import OptionEval, couldnt_check_text
 from cloudoptics.costmap.deploy.types import Held
+from cloudoptics.costmap.deploy.vetoes import confidence_cap
 
 ENDS = datetime(2027, 12, 31, tzinfo=UTC)
 SHARE = Decimal("0.7")
@@ -509,3 +510,77 @@ def test_kept_alb_says_its_cost_may_go_away() -> None:
         m25 = next(e for e in got if e.move_id == "M25" and e.variant == "x86_64")
         assert m25.front_door != "alb" and m25.saving is not None, m25
         assert (ALB_MAY_GO in m25.before_you_move) is shown, (sole, m25.before_you_move)
+
+
+# --- minor 2: M25's function and door vetoes, together ----------------------------------------
+
+
+def _m25_x86(c):  # type: ignore[no-untyped-def]
+    return next(e for e in run(c) if e.move_id == "M25" and e.variant == "x86_64")
+
+
+def test_m25_function_and_door_hits_counted_once() -> None:
+    """V-LONG-CONN applies to the function and to its door: unknown connection lifetimes are
+    one caveat, not two, so they don't compound to low on their own."""
+    from test_deploy_replatform import asg_config
+
+    c = ctx(
+        present=asg_config(front_door="apigw_http"),
+        front=(REST_ID,),
+        features={"conn_lifetime_est_s": None},
+    )
+    e = _m25_x86(replace(c, rates=_rest_rates()))
+    assert e.front_door == "apigw_http", e.front_door
+    ids = [h.veto_id for h in e.vetoes]
+    assert "V-LONG-CONN" in ids
+    assert len(ids) == len(set(ids)), ids
+    assert confidence_cap(e.vetoes) == "medium"
+
+
+def test_m25_door_caveat_stretch_is_said_before_you_move(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """A caveat that only the door has, above today's traffic, still reaches "before you move"
+    as "at more than N times today's traffic"."""
+    from cloudoptics.costmap.deploy import replatform as rp
+    from cloudoptics.costmap.deploy import vetoes as veto_engine
+    from cloudoptics.costmap.deploy.vetoes import VetoHit
+    from cloudoptics.costmap.report.copy import AT_MORE_TRAFFIC
+
+    real = veto_engine.hits_at
+    line = "Check the door's request quota before you move."
+
+    def hits_at(option_id, variant, octx, cat):  # type: ignore[no-untyped-def]
+        found = real(option_id, variant, octx, cat)
+        if option_id not in ("apigw_http", "lambda_function_url", "alb"):
+            return found
+        extra = VetoHit("V-TEST-DOOR", "caveat", "x", line, (), False)
+
+        def at(k: float):  # type: ignore[no-untyped-def]
+            return (*found(k), extra) if k > 2.0 else found(k)
+
+        return at
+
+    monkeypatch.setattr(rp.veto_engine, "hits_at", hits_at)
+    e = _m25_x86(ctx(extra={"node.alb_sole_user": True}))
+    assert e.front_door is not None and e.saving is not None
+    # The last grid point where it is clear, below 2: "at more than 1.8 times".
+    want = AT_MORE_TRAFFIC.format(k="1.8", line=line)
+    assert want in e.before_you_move, e.before_you_move
+
+
+def test_m25_function_rules_read_the_function_context(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """The function's confidence rules read the function's own facts: its provisioned
+    concurrency is set in the function's context (``_option_ctx``), not the door's."""
+    from cloudoptics.costmap.deploy import replatform as rp
+
+    seen: list[dict[str, object]] = []
+    real = rp._confidence
+
+    def spy(job, move, option_id, hits, facts, eff):  # type: ignore[no-untyped-def]
+        if move.id == "M25":
+            seen.append(dict(facts))
+        return real(job, move, option_id, hits, facts, eff)
+
+    monkeypatch.setattr(rp, "_confidence", spy)
+    _m25_x86(ctx(extra={"node.alb_sole_user": True}))
+    assert seen
+    assert all(f.get("workload.provisioned_concurrency") is not None for f in seen), seen[0]

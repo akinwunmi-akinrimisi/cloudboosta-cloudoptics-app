@@ -696,6 +696,27 @@ def _before_you_move(
     return out
 
 
+#: Most severe first, for one veto hit by the function and its door (#177 review minor 2).
+_SEVERITY = {"blocked": 0, "unknown_block": 1, "caveat": 2}
+
+
+def _merged(*founds: veto_engine.HitsAt) -> veto_engine.HitsAt:
+    """The function's and its door's hits at each k, one per veto (the most severe), sorted by
+    veto id: a veto both apply counts once in ``confidence_cap`` and the caveat stretches come
+    from both (#177 review minor 2)."""
+
+    def at(k: float) -> tuple[VetoHit, ...]:
+        best: dict[str, VetoHit] = {}
+        for found in founds:
+            for h in found(k):
+                held = best.get(h.veto_id)
+                if held is None or _SEVERITY.get(h.outcome, 3) < _SEVERITY.get(held.outcome, 3):
+                    best[h.veto_id] = h
+        return tuple(best[v] for v in sorted(best))
+
+    return at
+
+
 def _vetoed_union(
     ats: Sequence[Callable[[float], tuple[str, ...]]],
 ) -> Callable[[float], tuple[str, ...]]:
@@ -1016,6 +1037,7 @@ def _m25(job: _Job, variant: str) -> OptionEval:
     for door_id, door_variant in doors or [("", "")]:
         door_legs: list[_Leg] = []
         hits = fn_hits
+        found = fn_found
         door_pv: PriceVector | CouldntPrice | None = None
         vetoed = [fn_vetoed]
         dctx = octx
@@ -1026,7 +1048,8 @@ def _m25(job: _Job, variant: str) -> OptionEval:
                 job.ctx, door_id, cfg, None if isinstance(door_pv, CouldntPrice) else True
             )
             door_found = veto_engine.hits_at(door_id, door_variant, dctx, ctx.catalogue)
-            hits = tuple(sorted((*fn_hits, *door_found(1.0)), key=lambda h: h.veto_id))
+            found = _merged(fn_found, door_found)
+            hits = tuple(found(1.0))
             vetoed.append(
                 veto_engine.vetoed_at(door_id, door_variant, dctx, ctx.catalogue, hits=door_found)
             )
@@ -1067,9 +1090,9 @@ def _m25(job: _Job, variant: str) -> OptionEval:
             [_Leg(alt, pv, od)],
             door_legs,
             hits,
-            dctx,
+            octx,  # the function's rules read the function's facts (minor 2)
             _vetoed_union(vetoed),
-            fn_found,
+            found,
             label,
             effort,
         )
