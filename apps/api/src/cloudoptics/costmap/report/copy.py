@@ -97,3 +97,20 @@ VETO_FIX: Mapping[str, str] = MappingProxyType(
         ),
     }
 )
+
+#: Questions 5 and 6 (plan Task 22, ADR-024 §6.4, A3): (question, why we ask). The web's
+#: ``words.ts`` asks them with the same words (a test checks both).
+QUESTIONS: Mapping[str, tuple[str, str]] = MappingProxyType(
+    {
+        "replaceable": (
+            "Can any running copy of this app be replaced at any moment without losing data?",
+            "Whether a server keeps data on its own disk or in memory can't be seen from settings "
+            "or metrics. A wrong guess could lose data.",
+        ),
+        "first_request_delay": (
+            "Can users wait about a second on the first request after a quiet spell?",
+            "Some ways of running an app take up to a second to wake up after a quiet spell. No "
+            "metric shows whether your users can wait.",
+        ),
+    }
+)

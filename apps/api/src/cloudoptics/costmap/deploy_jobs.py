@@ -481,8 +481,8 @@ SCALING_ROWS = text(
     "WHERE snapshot_id = :s AND node_id = ANY(:n)"
 )
 GROUP_ANSWERS = text(
-    "SELECT live, downtime, sensitivity, busiest, busiest_tz FROM map_group_answer "
-    "WHERE group_id = :g"
+    "SELECT live, downtime, sensitivity, busiest, busiest_tz, replaceable, first_request_delay "
+    "FROM map_group_answer WHERE group_id = :g"
 )
 HELD_COMMITMENTS = text(
     "SELECT commitment_id, kind, plan_type, hourly_commitment_usd, ends_at, region_id, details, "
@@ -924,6 +924,8 @@ def _answers(row: Any) -> Answers:
         sensitivity=row.sensitivity,
         busiest=row.busiest,
         busiest_tz=row.busiest_tz,
+        replaceable=row.replaceable,
+        first_request_delay=row.first_request_delay,
     )
 
 
@@ -1387,6 +1389,11 @@ async def defer_reports(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> int:
     return len(groups)
 
 
+async def defer_report(tenant_id: uuid.UUID, group_id: uuid.UUID) -> None:
+    """Queue one application's report (questions 5 and 6 changed; ``jobs.report_after_commit``)."""
+    await _defer_report(tenant_id, group_id)
+
+
 async def _defer_report(tenant_id: uuid.UUID, group_id: uuid.UUID) -> None:
     from cloudoptics.platform import jobs
 
@@ -1553,6 +1560,7 @@ async def deploy_facts(
     # Not checked until every profiled server workload has a profile (none: not checked yet).
     memory_checked = bool(servers) and profiled == len(servers)
     ecs_on_ec2 = on_ec2(n.launch_type for n in nodes if n.kind == ECS)
+    answer = (await db.execute(GROUP_ANSWERS, {"g": group_id})).first()
     return DeployFacts(
         kinds=kinds,
         scaling=scaling,
@@ -1570,4 +1578,5 @@ async def deploy_facts(
         ecs_old_arn=len(old_arn),
         ecs_on_ec2=ecs_on_ec2,
         memory_checked=memory_checked,
+        replaceable_answered=answer is not None and answer.replaceable is not None,
     )

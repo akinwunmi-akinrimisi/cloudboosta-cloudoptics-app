@@ -52,10 +52,14 @@ ORDER: tuple[str, ...] = (
     "memory_use",
     "request_limits",
     "compute_optimizer",
+    # Not an ADR §11 row: question 5 (plan Task 22), last.
+    "replaceable",
 )
 
 # Node kinds (ADR-023 section 3) the rows look for.
 ASG, ECS, LAMBDA, EC2 = "asg", "ecs_service", "lambda", "ec2_instance"
+#: The kinds whose moves need question 5 (M17 Spot, M24 to Fargate, M25 to Lambda).
+SERVER_KINDS = frozenset({ASG, ECS, EC2})
 
 # Where a link follows, the detail doesn't repeat its words (PR 9b review finding 10): the web's
 # label is "Update Cloudoptics access to 2.3.0", "Raise the monthly read limit" or "How to turn
@@ -111,6 +115,10 @@ TEXT: dict[str, tuple[str, str]] = {
         "A second opinion from AWS Compute Optimizer",
         "Free in your AWS account; its enhanced metrics are paid",
     ),
+    "replaceable": (
+        "Whether a running copy can be replaced without losing data",
+        "Answer question 5 to see moves that replace servers",
+    ),
 }
 
 SCALING_GAPS: frozenset[str] = frozenset({"template_too_old", "denied", "not_called"})
@@ -136,7 +144,8 @@ class DeployFacts:
     and no stored cluster, which no access update matches; ``ecs_scheduled_read`` is about
     the others) ``ecs_on_ec2`` (an ECS service whose launchType is
     EC2; a missing launchType is unknown, since capacity-provider services have none) and
-    ``memory_checked`` (False before the application's server workloads have a profile).
+    ``memory_checked`` (False before the application's server workloads have a profile) and
+    ``replaceable_answered`` (question 5 has an answer; plan Task 22).
     """
 
     kinds: frozenset[str]
@@ -155,6 +164,7 @@ class DeployFacts:
     ecs_old_arn: int = 0
     ecs_on_ec2: bool = False
     memory_checked: bool = True
+    replaceable_answered: bool = True
 
 
 # GetEnrollmentStatus ``status`` values, plus ``unknown`` when the call failed (plan Task 38,
@@ -252,4 +262,7 @@ def deploy_lines(f: DeployFacts) -> list[CouldntSee]:
         lines.append(_line("request_limits"))
     if f.co_enrolled is False:  # unknown is not "not enrolled" (PR 9b review finding 3)
         lines.append(_line("compute_optimizer", link="compute_optimizer"))
+    if SERVER_KINDS & kinds and not f.replaceable_answered:
+        # Question 5 unanswered blocks M17, M24 and M25 (V-LOCAL-STATE): answering clears it.
+        lines.append(_line("replaceable"))
     return lines

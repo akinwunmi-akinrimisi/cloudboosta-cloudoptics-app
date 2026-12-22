@@ -429,6 +429,25 @@ def regroup_after_commit(
     _after_commit_run(session, lambda: _regroup_logged(tenant_id, connection_id))
 
 
+def report_after_commit(session: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UUID) -> None:
+    """Queue the application's report once ``session``'s transaction commits (questions 5 and
+    6 changed, plan Task 22); nothing if it rolls back or deployment advice is off. Queued jobs
+    only, as ``profile_after_commit``: with inline jobs the next profile run queues it."""
+    settings = get_settings()
+    if settings.jobs_mode != "queue" or not settings.deploy_enabled(tenant_id):
+        return
+
+    async def queue() -> None:
+        from cloudoptics.costmap import deploy_jobs
+
+        try:
+            await deploy_jobs.defer_report(tenant_id, group_id)
+        except Exception as exc:  # nobody awaits this task: say what failed, ids only (S13)
+            log.warning("costmap report of %s not queued (%s)", group_id, type(exc).__name__)
+
+    _after_commit_run(session, queue)
+
+
 def _after_commit_run(session: AsyncSession, run: Callable[[], Coroutine[Any, Any, None]]) -> None:
 
     root = session.sync_session.get_transaction()  # the outermost transaction

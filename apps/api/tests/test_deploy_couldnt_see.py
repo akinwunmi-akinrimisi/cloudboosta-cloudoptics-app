@@ -40,6 +40,7 @@ ADR_ORDER = [
     "memory_use",
     "request_limits",
     "compute_optimizer",
+    "replaceable",  # question 5 (plan Task 22), after the ADR section 11 rows
 ]
 UPDATE = "We read these with the map on and access version 2.3.0 or later"
 # The web's link labels (apps/web CouldntSeePanel and words.ts), for the repetition check.
@@ -80,6 +81,7 @@ ALL = DeployFacts(
     any_replatform_listed=True,
     co_enrolled=False,
     template_current=False,
+    replaceable_answered=False,
 )
 
 
@@ -104,6 +106,7 @@ APPLIES: dict[str, dict[str, Any]] = {
     "memory_use": {"kinds": frozenset({"ec2_instance"}), "memory_metrics": False},
     "request_limits": {"any_replatform_listed": True},
     "compute_optimizer": {"co_enrolled": False},
+    "replaceable": {"kinds": frozenset({"asg"}), "replaceable_answered": False},
 }
 # The same facts with the one thing that keeps the row away.
 NOT_APPLIES: dict[str, dict[str, Any]] = {
@@ -118,6 +121,7 @@ NOT_APPLIES: dict[str, dict[str, Any]] = {
     "memory_use": {"kinds": frozenset({"ec2_instance"}), "memory_metrics": True},
     "request_limits": {"any_replatform_listed": False},
     "compute_optimizer": {"co_enrolled": True},
+    "replaceable": {"kinds": frozenset({"lambda"}), "replaceable_answered": False},
 }
 
 
@@ -397,6 +401,7 @@ def test_every_line_says_how_to_see_more() -> None:
         "memory_use": None,
         "request_limits": None,
         "compute_optimizer": "compute_optimizer",
+        "replaceable": None,  # the questions are on the same page
     }
 
 
