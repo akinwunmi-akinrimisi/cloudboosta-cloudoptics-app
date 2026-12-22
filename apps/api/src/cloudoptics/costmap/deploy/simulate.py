@@ -237,11 +237,7 @@ def provisioned_for(answers: Answers) -> int:
 def needs_calibration(cfg: OptionConfig) -> bool:
     """Whether simulating ``cfg`` needs the CPU-per-request line: an instance or task option
     scaling on CPU (a fixed rule, or one tracking requests, does not)."""
-    return (
-        cfg.option_id in INSTANCE_OPTIONS
-        and cfg.rule.kind != "fixed"
-        and cfg.rule.per_unit_rate is None
-    )
+    return cfg.option_id in INSTANCE_OPTIONS and _needs_unit(cfg.rule)
 
 
 def billed_task_seconds(run_seconds: float, platform: str | None = None) -> float:
@@ -285,24 +281,11 @@ def _units(
     start_how: int,
 ) -> np.ndarray:
     """Units in service each hour, shape (N, H)."""
-    n, hours = r.shape
-    rule = cfg.rule
-    if rule.kind == "fixed":
-        raw = np.full((n, hours), float(rule.fixed_units or 0))
-    elif rule.per_unit_rate is not None:
-        if rule.per_unit_rate <= 0:
-            raise ValueError("per_unit_rate must be positive")
-        raw = _ceil(r / rule.per_unit_rate)
-    else:
-        if calib is None:
-            raise ValueError(f"{cfg.option_id}: CPU scaling needs a calibration")
-        if cfg.unit is None:
-            raise ValueError(f"{cfg.option_id}: CPU scaling needs a unit size")
-        target = rule.target_util if rule.target_util is not None else TARGET_UTIL_DEFAULT
-        if not 0 < target <= 1:
-            raise ValueError(f"target_util {target} is not in (0, 1]")
-        need = calib.a + b[:, None] * r
-        raw = _ceil(need / (cfg.unit.vcpu * target * HOUR_S))
+    hours = r.shape[1]
+    raw = _rule_units(cfg, cfg.rule, r, calib, b)
+    for other in cfg.rule.also:
+        # Several target tracking policies: the most capacity any of them wants (M3).
+        raw = np.maximum(raw, _rule_units(cfg, other, r, calib, b))
     if cfg.option_id == "lambda_managed_instances" and cfg.latency_avg_s is not None:
         if cfg.unit is None:
             raise ValueError("lambda_managed_instances needs a unit size")
@@ -313,6 +296,32 @@ def _units(
     ceiling = np.maximum(float(cfg.ceiling), floors)
     units: np.ndarray = np.minimum(np.maximum(raw, floors), ceiling)
     return units
+
+
+def _rule_units(
+    cfg: OptionConfig,
+    rule: ScalingRule,
+    r: np.ndarray,
+    calib: Calibration | None,
+    b: np.ndarray,
+) -> np.ndarray:
+    """The units one rule wants each hour, before floors and the ceiling, shape (N, H)."""
+    n, hours = r.shape
+    if rule.kind == "fixed":
+        return np.full((n, hours), float(rule.fixed_units or 0))
+    if rule.per_unit_rate is not None:
+        if rule.per_unit_rate <= 0:
+            raise ValueError("per_unit_rate must be positive")
+        return _ceil(r / rule.per_unit_rate)
+    if calib is None:
+        raise ValueError(f"{cfg.option_id}: CPU scaling needs a calibration")
+    if cfg.unit is None:
+        raise ValueError(f"{cfg.option_id}: CPU scaling needs a unit size")
+    target = rule.target_util if rule.target_util is not None else TARGET_UTIL_DEFAULT
+    if not 0 < target <= 1:
+        raise ValueError(f"target_util {target} is not in (0, 1]")
+    need = calib.a + b[:, None] * r
+    return _ceil(need / (cfg.unit.vcpu * target * HOUR_S))
 
 
 def _per_host(task: UnitSize, host: UnitSize) -> int:
@@ -665,6 +674,14 @@ def _unit(static: StaticFacts, label: str) -> UnitSize | None:
 def _tracking_rule(
     policies: Sequence[Mapping[str, Any]], config_key: str, cpu_metrics: Collection[str]
 ) -> ScalingRule | CouldntCheck | None:
+    """Every enabled target tracking policy. With several, each hour runs the most capacity any
+    wants: "It will scale out the Auto Scaling group if any of the target tracking policies are
+    ready to scale out. It will scale in only if all of the target tracking policies (with the
+    scale in portion enabled) are ready to scale in."
+    (https://docs.aws.amazon.com/autoscaling/ec2/userguide/as-scaling-target-tracking.html,
+    read 22 Dec 2026; #172 review M3). One policy on a metric we can't model may be the one
+    that wins, so it makes the whole configuration couldn't-check."""
+    rules: list[ScalingRule] = []
     for p in policies:
         if p.get("PolicyType") != "TargetTrackingScaling" or p.get("Enabled") is False:
             continue
@@ -673,12 +690,19 @@ def _tracking_rule(
         if target is None or target <= 0:
             continue
         if metric in cpu_metrics:
-            return ScalingRule("target_tracking", min(target / 100.0, 1.0), None)
-        if metric == "ALBRequestCountPerTarget":
+            rules.append(ScalingRule("target_tracking", min(target / 100.0, 1.0), None))
+        elif metric == "ALBRequestCountPerTarget":
             # Requests per target per minute; the simulator works per hour.
-            return ScalingRule("target_tracking", None, None, per_unit_rate=target * 60.0)
-        return CouldntCheck("scaling_metric", "we can't model scaling on this metric yet")
-    return None
+            rules.append(ScalingRule("target_tracking", None, None, per_unit_rate=target * 60.0))
+        else:
+            return CouldntCheck("scaling_metric", "we can't model scaling on this metric yet")
+    if not rules:
+        return None
+    return replace(rules[0], also=tuple(rules[1:]))
+
+
+def _needs_unit(rule: ScalingRule) -> bool:
+    return any(x.kind != "fixed" and x.per_unit_rate is None for x in (rule, *rule.also))
 
 
 def _step_rule(
@@ -746,7 +770,7 @@ def _asg(
     if isinstance(rule, CouldntCheck):
         return rule
     unit = _unit(static, itype)
-    if unit is None and rule.kind != "fixed" and rule.per_unit_rate is None:
+    if unit is None and _needs_unit(rule):
         return CouldntCheck("unit_size", "we couldn't read the instance size")
     os_name, notes = _os(static)
     return OptionConfig(

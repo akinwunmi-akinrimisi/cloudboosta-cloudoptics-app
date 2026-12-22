@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import math
 import random
 from dataclasses import replace
 from decimal import Decimal
@@ -116,6 +117,57 @@ def test_target_tracking_units_match_hand_calc() -> None:
     for hour, units in enumerate(fx["expected"]["units_by_hour_day1"]):
         one = simulate(present, [demand[hour]], fitted, sample, start_how=hour)
         assert one["instance_hours"] == units, hour
+
+
+def test_several_target_tracking_policies_take_the_most_capacity_each_hour() -> None:
+    """#172 review M3: "It will scale out the Auto Scaling group if any of the target tracking
+    policies are ready to scale out. It will scale in only if all of the target tracking
+    policies ... are ready to scale in." (EC2 Auto Scaling, as-scaling-target-tracking.html,
+    read 22 Dec 2026). With CPU at 50% and 100 requests per target a minute (6,000 an hour),
+    each hour runs the larger of the two."""
+    fx = fixture("asg_diurnal")
+    policies = [
+        *fx["scaling"][1]["config"]["items"],
+        {
+            "PolicyType": "TargetTrackingScaling",
+            "Enabled": True,
+            "TargetTrackingConfiguration": {
+                "TargetValue": 100.0,
+                "PredefinedMetricSpecification": {
+                    "PredefinedMetricType": "ALBRequestCountPerTarget"
+                },
+            },
+        },
+    ]
+    rows = [
+        ScalingRow("aws:111122223333:us-east-1:asg:web", "asg", fx["scaling"][0]["config"], "ok"),
+        ScalingRow("aws:111122223333:us-east-1:asg:web", "asg_policies", {"items": policies}, "ok"),
+    ]
+    got = present_config(workload(), rows, "ok", static(**fx["static"]), Features(), Answers(), CAT)
+    assert isinstance(got, OptionConfig)
+    fitted = Calibration(**fx["calibration"])
+    sample = replace(ONE, b=fitted.b)
+    demand = fx["demand_h"]
+    for hour, cpu_units in enumerate(fx["expected"]["units_by_hour_day1"]):
+        requests = math.ceil(demand[hour] / 6000.0)
+        want = min(max(cpu_units, requests, 1), 10)
+        one = simulate(got, [demand[hour]], fitted, sample, start_how=hour)
+        assert one["instance_hours"] == want, hour
+    # A policy on a metric we can't model may be the one that wins: couldn't check.
+    odd = [
+        *policies,
+        {
+            "PolicyType": "TargetTrackingScaling",
+            "Enabled": True,
+            "TargetTrackingConfiguration": {
+                "TargetValue": 1e6,
+                "PredefinedMetricSpecification": {"PredefinedMetricType": "ASGAverageNetworkIn"},
+            },
+        },
+    ]
+    rows[1] = replace(rows[1], config={"items": odd})
+    no = present_config(workload(), rows, "ok", static(**fx["static"]), Features(), Answers(), CAT)
+    assert isinstance(no, CouldntCheck) and no.reason_key == "scaling_metric"
 
 
 def test_step_policy_emulated_at_capacity_weighted_cpu() -> None:

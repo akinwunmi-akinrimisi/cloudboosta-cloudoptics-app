@@ -131,12 +131,17 @@ class ScalingRule:
 
     ``per_unit_rate``, when set, tracks requests instead of CPU: the units that keep each unit at
     ``per_unit_rate`` requests an hour (ALBRequestCountPerTarget, ECS ALBRequestCountPerTarget).
+
+    ``also`` holds the group's other target tracking policies: each hour runs the most capacity
+    any of them wants (AWS scales out if any policy is ready to and in only if all are; #172
+    review M3).
     """
 
     kind: Literal["fixed", "target_tracking", "emulated_step"]
     target_util: float | None
     fixed_units: int | None
     per_unit_rate: float | None = None
+    also: tuple[ScalingRule, ...] = ()
 
 
 @dataclass(frozen=True)
