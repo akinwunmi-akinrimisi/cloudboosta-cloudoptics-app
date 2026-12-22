@@ -1071,13 +1071,25 @@ _LATENCY_DOORS = frozenset({"alb", "apigw_rest", "apigw_http"})
 
 
 def _endpoint_type(w: Workload, nodes: Mapping[str, MapNodeRecord]) -> str | None:
+    """The strictest endpoint type of the app's REST APIs. With none, a REST option means a
+    new API whose type the customer chooses: ``regional`` (#174 review round 2, 6). One API
+    whose types we couldn't read leaves it unknown: it may be edge-optimized."""
     seen: set[str] = set()
+    rest = 0
     for node_id in w.front_door_ids:
         node = nodes.get(node_id)
         if node is None or node.kind != "apigw_rest":
             continue
-        types = (node.attrs.get("endpointConfiguration") or {}).get("types") or []
-        seen |= {str(t).lower() for t in types}
+        rest += 1
+        types = {
+            str(t).lower()
+            for t in (node.attrs.get("endpointConfiguration") or {}).get("types") or []
+        }
+        if not types & set(_ENDPOINT_TYPES):
+            return None
+        seen |= types
+    if rest == 0:
+        return "regional"
     return next((t for t in _ENDPOINT_TYPES if t in seen), None)
 
 

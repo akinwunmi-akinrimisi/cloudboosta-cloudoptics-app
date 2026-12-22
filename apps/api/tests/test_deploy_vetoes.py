@@ -403,7 +403,10 @@ def test_rest_unread_endpoint_type_fails_closed_with_a_fix() -> None:
         ([["EDGE"]], "edge"),
         ([["REGIONAL"], ["EDGE"]], "edge"),  # the strictest of the app's REST APIs
         ([[]], None),
-        ([], None),
+        # One REST API unread: it may be edge-optimized, so the strictest stays unknown.
+        ([["REGIONAL"], []], None),
+        # No REST API yet (#174 review round 2, 6): the customer creates a Regional one.
+        ([], "regional"),
     ],
 )
 def test_rest_endpoint_type_from_the_scanned_front_doors(
