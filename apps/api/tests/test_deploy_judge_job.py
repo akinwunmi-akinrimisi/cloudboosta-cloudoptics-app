@@ -156,8 +156,9 @@ async def test_backtest_reads_lines_and_first_billed_days(  # type: ignore[no-un
         )
         assert first is not None and first.isoformat() >= "2026-11-01"
         assert inp.first_billed[node] == first
-    # Another instance the snapshot maps to the same node, first billed on 20 November: the
-    # node's day is the latest of its resources' (it arrived then).
+    # Another instance the snapshot maps to the same node, first billed on 2 December, after
+    # the back-test's year (round 4 N1: no upper limit): the node's day is the latest of its
+    # resources' (it arrived then).
     node = instances[0]
     resource = node.rsplit(":", 1)[1]
     owner_sql(
@@ -171,7 +172,7 @@ async def test_backtest_reads_lines_and_first_billed_days(  # type: ignore[no-un
     owner_sql(
         "INSERT INTO cost_resource_daily SELECT (jsonb_populate_record(NULL::cost_resource_daily, "
         "to_jsonb(d) || jsonb_build_object('resource_id', 'i-0late', 'usage_date', "
-        "'2026-11-20'))).* FROM cost_resource_daily d WHERE d.tenant_id = %s "
+        "'2026-12-02'))).* FROM cost_resource_daily d WHERE d.tenant_id = %s "
         "AND d.resource_id = %s LIMIT 1",
         w.tenant,
         resource,
@@ -179,7 +180,21 @@ async def test_backtest_reads_lines_and_first_billed_days(  # type: ignore[no-un
     async with get_sessionmaker()() as db, db.begin():
         await scope(db, tenant_id=t)
         again = await deploy_jobs._backtest_read(db, t, read, modelled, bounds, DAY1)
-    assert again.first_billed[node].isoformat() == "2026-11-20"  # type: ignore[union-attr]
+    assert again.first_billed[node].isoformat() == "2026-12-02"  # type: ignore[union-attr]
+    # One more resource mapped to the node with no bill since the year began: the node arrived
+    # after the year (None), whatever its other resources say.
+    owner_sql(
+        "INSERT INTO map_cost SELECT (jsonb_populate_record(NULL::map_cost, to_jsonb(c) "
+        "|| jsonb_build_object('resource_id', 'i-0never'))).* FROM map_cost c "
+        "WHERE c.snapshot_id = %s AND c.node_id = %s AND c.resource_id = %s LIMIT 1",
+        read.snapshot_id,
+        node,
+        resource,
+    )
+    async with get_sessionmaker()() as db, db.begin():
+        await scope(db, tenant_id=t)
+        never = await deploy_jobs._backtest_read(db, t, read, modelled, bounds, DAY1)
+    assert never.first_billed[node] is None
     assert inp.lines[11] == [] and inp.lines[12]
     # #180 re-review 3: the last complete bill day, as the report's cost period sees it.
     async with get_sessionmaker()() as db, db.begin():

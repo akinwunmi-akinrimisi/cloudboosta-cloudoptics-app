@@ -212,7 +212,7 @@ def test_backtest_month_an_instance_arrived_in_is_not_comparable() -> None:
 def test_backtest_stop_start_schedule_stays_comparable() -> None:
     """An office-hours instance (stopped nights and weekends) is billed on only some days of
     each month, but it is the same instance: absence is not replacement, so every month is
-    compared. One never billed this year is not a replacement either."""
+    compared."""
     y = year()
     bounds = deploy_jobs.month_bounds(y.start, y.months)
     # The year starts on a Thursday; first billed the next Monday, running ever since.
@@ -220,8 +220,11 @@ def test_backtest_stop_start_schedule_stays_comparable() -> None:
     assert monday.weekday() == 0
     got = compute(inputs(y, first={n: monday for n in INSTANCES}), y)
     assert got["months"] == dict.fromkeys(("10", "11", "12"), "compared")
+    # #180 round 4 N1: a mapped instance has bill rows in the snapshot's period, so one with
+    # no bill from the year's start on was first billed after it: a replacement, not a stop.
     got = compute(inputs(y, first={f"{INST}3": None}), y)
-    assert got["months"] == dict.fromkeys(("10", "11", "12"), "compared")
+    assert got["months"] == dict.fromkeys(("10", "11", "12"), "not_comparable")
+    assert set(got["month_reasons"].values()) == {"instances_changed"}
 
 
 def test_backtest_scores_only_months_whose_bill_is_complete() -> None:

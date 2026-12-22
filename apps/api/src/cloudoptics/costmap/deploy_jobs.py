@@ -1944,17 +1944,21 @@ INSERT_JUDGE = text(
     "results) VALUES (:id, :t, :c, :kind, :at, :v, CAST(:results AS jsonb))"
 )
 # #180 re-review 2: replacement, not absence. For each instance node, the latest first billed
-# day of the year among the resources the snapshot maps to it (the PRICE_CHECK_SQL join): an
-# instance first billed during or after a month was launched or replaced then. NULL: not
-# billed this year (stopped), which is no replacement.
+# day since the year's start among the resources the snapshot maps to it (the PRICE_CHECK_SQL
+# join): an instance first billed during or after a month was launched or replaced then.
+# Round 4 N1: no upper limit, as a mapped resource has bill rows in the snapshot's period; one
+# first billed after the year (the judge ran late and it replaced another since) is a
+# replacement, and NULL (no row since the year's start, for any of the node's resources) is
+# one too, never "stopped".
 FIRST_BILLED = text(
-    "SELECT c.node_id, max(f.first) AS first FROM (SELECT DISTINCT node_id, resource_id, "
+    "SELECT c.node_id, CASE WHEN count(f.first) = count(*) THEN max(f.first) END AS first "
+    "FROM (SELECT DISTINCT node_id, resource_id, "
     "account_id FROM map_cost WHERE snapshot_id = :snapshot AND bucket = 'node' "
     "AND source = 'bill' AND resource_id IS NOT NULL AND node_id = ANY(:nodes)) c "
     "LEFT JOIN LATERAL (SELECT min(d.usage_date) AS first FROM cost_resource_daily d "
     "WHERE d.resource_id = c.resource_id AND d.provider_account_id = c.account_id "
     "AND d.tenant_id = :tenant AND d.connection_id = :connection "
-    "AND d.usage_date BETWEEN :start AND :through) f ON true "
+    "AND d.usage_date >= :start) f ON true "
     "GROUP BY c.node_id ORDER BY c.node_id"
 )
 #: Node kinds whose resources come and go under a workload (an Auto Scaling group's or an
@@ -2183,7 +2187,8 @@ class _BacktestInput:
     mapped: dict[str, str] = field(default_factory=dict)
     #: Months 10-12: the functions billed that month under an id the snapshot doesn't map.
     unmapped: dict[int, frozenset[str]] = field(default_factory=dict)
-    #: Each mapped instance's first billed day of the year (None: not billed; re-review 2).
+    #: Each mapped instance's first billed day since the year's start (re-review 2). None: no
+    #: bill since then although the snapshot maps it, so it arrived after (round 4 N1).
     first_billed: dict[str, date | None] = field(default_factory=dict)
     #: The last day the bill is complete (``costs.cost_period``; re-review 3). None: unknown.
     complete_through: date | None = None
@@ -2245,7 +2250,6 @@ async def _backtest_read(
                 "tenant": tenant_id,
                 "connection": read.connection_id,
                 "start": bounds[0].date(),
-                "through": (bounds[12] - timedelta(days=1)).date(),
             },
         )
         first_billed = {r.node_id: r.first for r in got}
@@ -2324,7 +2328,8 @@ def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime
     never gated (``UNGATED_KINDS``); a function must have no line under an id the snapshot
     doesn't map; an Auto Scaling group's in-service count must never pass the instances
     mapped (one that scaled in before the snapshot is invisible); and no instance may have
-    been first billed during or after the month (launched or replaced then; re-review 2). An
+    been first billed during or after the month, or not since the year began (launched or
+    replaced then; re-review 2, round 4 N1). An
     instance billed on only some days (a stop/start schedule) is the same instance.
 
     First of all, the month's bill must be complete (re-review 3): its last day on or before
@@ -2345,7 +2350,7 @@ def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime
         if top is None or top > seen:
             return "instances_unseen"
     month_start = bounds[m - 1].date()
-    arrived = any(first is not None and first >= month_start for first in inp.first_billed.values())
+    arrived = any(first is None or first >= month_start for first in inp.first_billed.values())
     return "instances_changed" if arrived else None
 
 
