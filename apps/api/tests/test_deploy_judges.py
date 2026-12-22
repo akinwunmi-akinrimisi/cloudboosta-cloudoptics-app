@@ -33,6 +33,9 @@ from cloudoptics.connectors import service as connectors
 from cloudoptics.costmap import deploy_jobs
 from cloudoptics.costmap.deploy.gate import GateResult
 from cloudoptics.costmap.deploy.judges import (
+    CO_REASONS,
+    MOVE_CAPACITY,
+    PRICING_MOVES,
     BacktestResult,
     BacktestStatus,
     CoFacts,
@@ -47,6 +50,7 @@ from cloudoptics.costmap.deploy.judges import (
 )
 from cloudoptics.costmap.deploy.tune import MoveEval
 from cloudoptics.costmap.deploy.types import Range
+from cloudoptics.costmap.moves.catalogue import load_moves
 from cloudoptics.costmap.report.copy import (
     BACKTEST_MONTH_REASON,
     BACKTEST_PRICE_REASON,
@@ -269,8 +273,12 @@ def move(move_id: str, saving: str = "10") -> MoveEval:
 
 
 def test_co_agreement_is_no_reason() -> None:
+    """The same capacity direction agrees (#180 re-review 4): we cut the floor and it says
+    over-provisioned; a pricing move keeps the size, as it does."""
     assert compare_co(None, co("keep")) is None
-    assert compare_co(move("M19"), co("down")) is None
+    assert compare_co(move("M18"), co("down")) is None
+    assert compare_co(move("M19"), co("keep")) is None
+    assert compare_co(move("M18", saving="0"), co("keep")) is None
 
 
 @pytest.mark.parametrize(
@@ -297,9 +305,11 @@ def test_co_agreement_is_no_reason() -> None:
         # Traffic in its 14 days differs from our 28.
         (None, co("up"), CoFacts(window_change=1.3), "lookback"),
         # It sizes; we price (Graviton changes the price, not the size).
-        (move("M19"), co("keep"), CoFacts(), "objective"),
-        # None of the above.
-        (None, co("up"), CoFacts(), "unexplained"),
+        (move("M19"), co("down"), CoFacts(), "objective"),
+        # We recommend nothing for it: no claim (#180 re-review 4), not "unexplained".
+        (None, co("up"), CoFacts(), "no_claim"),
+        # Our move cuts capacity, it says under-provisioned, and no check explains it.
+        (move("M18"), co("up"), CoFacts(), "unexplained"),
     ],
 )
 def test_co_reason_codes(ours: Any, theirs: Any, facts: CoFacts, reason: str) -> None:
@@ -319,29 +329,56 @@ class Option:
 @pytest.mark.parametrize(
     ("ours", "theirs", "facts", "reason"),
     [
-        # Our saving is a pricing move or another option: it sizes, we price.
-        (move("M17"), co("keep"), CoFacts(), "objective"),  # Spot
-        (move("M19"), co("up"), CoFacts(), "objective"),  # Graviton
-        (move("M21"), co("keep"), CoFacts(), "objective"),  # provisioned concurrency
-        (move("M22"), co("keep"), CoFacts(), "objective"),  # EKS support
-        (move("M23"), co("keep"), CoFacts(), "objective"),  # Aurora storage
-        (Option("ecs_fargate"), co("keep"), CoFacts(), "objective"),
-        # It right-sizes where we keep the configuration, with memory seen on both sides and
-        # nothing else to explain it: unexplained (#180 review I3), never "objective".
-        (None, co("down"), CoFacts(memory_read=True), "unexplained"),
-        # Both blind to memory: memory is not the difference.
-        (None, co("down", memory_seen=False), CoFacts(memory_read=False), "unexplained"),
-        # A sizing move of ours it disagrees with: unexplained.
-        (move("M99"), co("keep"), CoFacts(), "unexplained"),
-        (move("M99"), co("up"), CoFacts(), "unexplained"),
-        # Its window saw different traffic: lookback, even for a right-size.
+        # #180 re-review 4: our capacity direction against its. Real disagreement: we cut
+        # capacity (M14 schedule, M18 floor, M20 ECS floor), it says under-provisioned, and
+        # memory, sampling and lookback don't explain it: unexplained, never scaling_policy.
+        (move("M14"), co("up"), CoFacts(), "unexplained"),
+        (move("M18"), co("up"), CoFacts(memory_read=True), "unexplained"),
+        (move("M20"), co("up", kind="ecs"), CoFacts(), "unexplained"),
+        # ... unless a check explains it first.
+        (move("M18"), co("up", cpu_max=97.0), CoFacts(hourly_cpu_max=60.0), "sampling"),
+        (move("M14"), co("up"), CoFacts(window_change=1.3), "lookback"),
+        (
+            move("M20"),
+            co("up", kind="ecs", reasons=("MemoryUnderprovisioned",)),
+            CoFacts(memory_read=False),
+            "memory_blind",
+        ),
+        # We cut capacity through the policy and it keeps the size: the policy is the
+        # difference (it judges the configuration, not the policy).
+        (move("M18"), co("keep"), CoFacts(), "scaling_policy"),
+        (move("M13"), co("keep"), CoFacts(), "scaling_policy"),
+        # Our saving is a price, not a size (Spot, Graviton, provisioned concurrency, EKS
+        # support, Aurora storage, another option, a re-platform): it sizes, we price.
+        (move("M17"), co("down"), CoFacts(), "objective"),
+        (move("M19"), co("up"), CoFacts(), "objective"),
+        (move("M21"), co("down"), CoFacts(), "objective"),
+        (move("M22"), co("down"), CoFacts(), "objective"),
+        (move("M23"), co("up"), CoFacts(), "objective"),
+        (move("M24"), co("down"), CoFacts(), "objective"),
+        (Option("ecs_fargate"), co("down"), CoFacts(), "objective"),
+        # We recommend nothing (or nothing that saves): no claim, counted apart.
+        (None, co("down"), CoFacts(memory_read=True), "no_claim"),
+        (None, co("down", memory_seen=False), CoFacts(memory_read=False), "no_claim"),
+        (move("M18", saving="0"), co("down"), CoFacts(), "no_claim"),
+        # Its window saw different traffic: lookback, before anything else of ours.
         (None, co("down"), CoFacts(memory_read=True, window_change=0.7), "lookback"),
     ],
 )
-def test_co_right_size_disagreement_is_unexplained(
+def test_co_capacity_direction_decides_disagreement(
     ours: Any, theirs: Any, facts: CoFacts, reason: str
 ) -> None:
     assert compare_co(ours, theirs, facts) == reason
+
+
+def test_every_move_has_a_capacity_direction() -> None:
+    """#180 re-review 4: each move of the catalogue says which way it moves capacity."""
+    moves = set(load_moves().moves)
+    assert set(MOVE_CAPACITY) == moves
+    assert set(MOVE_CAPACITY.values()) <= {"down", "up", "none"}
+    assert {m for m, d in MOVE_CAPACITY.items() if d == "down"} >= {"M14", "M18", "M20"}
+    assert not {m for m, d in MOVE_CAPACITY.items() if d != "none"} & PRICING_MOVES
+    assert "no_claim" in CO_REASONS
 
 
 def test_co_unchecked_names_the_checks_facts_were_missing_for() -> None:

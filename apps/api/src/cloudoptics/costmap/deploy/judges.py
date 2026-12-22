@@ -41,35 +41,44 @@ in the error but out of the band coverage, which is None when no month has a ban
   equal to 1,792 MB" and "The functions were invoked at least 50 times in the last 14 days";
   "Functions that don't meet these requirements are given a finding of Unavailable."
 
+Direction (#180 re-review 4, decided 22 Dec 2026, ADR-024 §8): Compute Optimizer's finding
+gives ``down`` (over-provisioned), ``up`` (under-provisioned), ``keep`` or ``unavailable``. Ours
+is the capacity direction of what we recommend with a positive likely saving: each move has one
+(``MOVE_CAPACITY``: ``down``, ``up`` or ``none``), and another option or a re-platform is
+``none`` (it changes the price or the platform, not the size). With nothing recommended that
+saves, we make no sizing claim. ``down``/``down`` and ``up``/``up`` agree, as do ``none`` or no
+claim against ``keep``.
+
 Every disagreement gets exactly one reason, tried in this order:
 
 1. ``co_excluded``: no answer for the resource, ``Unavailable``, or our facts put it outside the
    rules above (``CoFacts.covered`` False);
-2. ``scaling_policy``: our move changes the scaling policy (M13-M16, M18, M20);
-3. ``memory_blind``: memory was seen on one side only: it sized on memory we couldn't read, or
+2. ``memory_blind``: memory was seen on one side only: it sized on memory we couldn't read, or
    it downsized without a memory metric where we read one (both blind is no difference);
-4. ``sampling``: it says under-provisioned and its five-minute maximum CPU is ≥ 20% above our
+3. ``sampling``: it says under-provisioned and its five-minute maximum CPU is ≥ 20% above our
    highest hourly mean;
-5. ``lookback``: our 28-day window and its 14 days saw traffic ≥ 10% apart;
-6. ``objective``: it sizes, we price: our saving comes from a pricing move (``PRICING_MOVES``:
-   Spot, Graviton, provisioned concurrency, EKS support, Aurora storage) or another option;
-7. ``unexplained``: everything else, including a right-size it recommends where we keep the
-   configuration and a sizing move of ours it disagrees with (#180 review I3). The target is
-   none.
+4. ``lookback``: our 28-day window and its 14 days saw traffic ≥ 10% apart;
+5. ``unexplained``: our capacity direction opposes its (we cut, it says under-provisioned, or
+   the reverse) and none of the checks above explains it. The target is none;
+6. ``scaling_policy``: our move changes the scaling policy or the floor (M13-M16, M18, M20)
+   and it keeps the size: it judges the configuration, not the policy;
+7. ``objective``: it sizes, we price: our capacity direction is ``none`` (a pricing move,
+   ``PRICING_MOVES``: Spot, Graviton, provisioned concurrency, EKS support, Aurora storage;
+   another option; a re-platform);
+8. ``no_claim``: we recommend nothing that saves for it, so we make no sizing claim to compare
+   (counted apart, never folded into ``objective`` or ``unexplained``);
+9. ``unexplained``: anything left.
 
 A check whose facts are missing can't fire (``unchecked`` names them, so the job counts them
 apart instead of folding them into ``objective`` or ``unexplained``).
-
-Direction: Compute Optimizer's finding gives ``down`` (over-provisioned), ``up``
-(under-provisioned), ``keep`` or ``unavailable``; ours is ``down`` when the move or option is
-recommended with a positive likely saving, else ``keep``. Equal directions agree.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_HALF_EVEN, Decimal
+from types import MappingProxyType
 from typing import Literal, Protocol
 
 from cloudoptics.costmap.deploy.gate import EPS_MAX, GateResult
@@ -267,6 +276,7 @@ CoReason = Literal[
     "memory_blind",
     "co_excluded",
     "scaling_policy",
+    "no_claim",
     "unexplained",
 ]
 CO_REASONS: tuple[CoReason, ...] = (
@@ -276,11 +286,11 @@ CO_REASONS: tuple[CoReason, ...] = (
     "memory_blind",
     "co_excluded",
     "scaling_policy",
+    "no_claim",
     "unexplained",
 )
 CoKind = Literal["ec2", "asg", "ecs", "lambda"]
 CoDirection = Literal["down", "up", "keep", "unavailable"]
-Direction = Literal["down", "up", "keep"]
 
 #: Moves that change the scaling policy or the floor (M13-M16, M18, M20).
 SCALING_MOVES = frozenset({"M13", "M14", "M15", "M16", "M18", "M20"})
@@ -288,6 +298,38 @@ SCALING_MOVES = frozenset({"M13", "M14", "M15", "M16", "M18", "M20"})
 #: M19 Graviton, M21 Lambda provisioned concurrency, M22 leave EKS extended support, M23 Aurora
 #: Standard or I/O-Optimized storage.
 PRICING_MOVES = frozenset({"M17", "M19", "M21", "M22", "M23"})
+Capacity = Literal["down", "up", "none"]
+#: Which way each move changes capacity when recommended with a saving (#180 re-review 4; a
+#: test pins one entry per move of the catalogue). Scaling moves cut the capacity held: target
+#: tracking (M13) and a schedule (M14) scale in off-peak, a warm pool (M16) replaces a high
+#: floor, M18 and M20 lower the floor. Predictive scaling starts forecast-only (M15: no
+#: capacity change). Pricing moves and re-platforms (M24 onwards) change the price or the
+#: platform, not the size.
+MOVE_CAPACITY: Mapping[str, Capacity] = MappingProxyType(
+    {
+        "M13": "down",
+        "M14": "down",
+        "M15": "none",
+        "M16": "down",
+        "M17": "none",
+        "M18": "down",
+        "M19": "none",
+        "M20": "down",
+        "M21": "none",
+        "M22": "none",
+        "M23": "none",
+        "M24": "none",
+        "M25": "none",
+        "M26": "none",
+        "M27": "none",
+        "M28": "none",
+        "M29": "none",
+        "M31": "none",
+        "M32": "none",
+        "M35": "none",
+        "M36": "none",
+    }
+)
 #: Our window is 28 days of tier H (ADR-024 §2.5); Compute Optimizer's default is 14.
 OUR_WINDOW_DAYS = 28
 #: Its five-minute maximum this far above our highest hourly mean is a sampling difference.
@@ -340,19 +382,23 @@ class OptionEvalLike(Protocol):
 Ours = MoveEval | OptionEvalLike | None
 
 
-def our_direction(ours: Ours) -> Direction:
+def our_capacity(ours: Ours) -> Capacity | None:
+    """The capacity direction of what we recommend (module docstring); None: no sizing claim
+    (nothing recommended with a positive likely saving)."""
     if ours is None or ours.status != "recommended" or ours.saving is None:
-        return "keep"
-    return "down" if ours.saving.p50 > 0 else "keep"
+        return None
+    if ours.saving.p50 <= 0:
+        return None
+    move_id = getattr(ours, "move_id", None)
+    if move_id is None:
+        return "none"  # another option: another way to run it, not another size
+    return MOVE_CAPACITY.get(move_id, "none")
 
 
-def _is_option(ours: Ours) -> bool:
-    """Another way to run the workload (an option row), not a move."""
-    return (
-        ours is not None
-        and getattr(ours, "move_id", None) is None
-        and bool(getattr(ours, "option_id", ""))
-    )
+def _agrees(mine: Capacity | None, theirs: CoDirection) -> bool:
+    if mine in (None, "none"):
+        return theirs == "keep"
+    return mine == theirs
 
 
 def _memory_one_sided(co: CoRecommendation, f: CoFacts) -> bool | None:
@@ -390,12 +436,10 @@ def compare_co(
     f = facts or CoFacts()
     if co is None or co.direction == "unavailable" or f.covered is False:
         return "co_excluded"
-    mine = our_direction(ours)
-    if mine == co.direction:
+    mine = our_capacity(ours)
+    if _agrees(mine, co.direction):
         return None
     move_id = getattr(ours, "move_id", None)
-    if move_id in SCALING_MOVES:
-        return "scaling_policy"
     if _memory_one_sided(co, f):
         return "memory_blind"
     if (
@@ -411,6 +455,12 @@ def compare_co(
         and (co.lookback_days or 14) < OUR_WINDOW_DAYS
     ):
         return "lookback"
-    if mine == "down" and (move_id in PRICING_MOVES or _is_option(ours)):
+    if {mine, co.direction} == {"down", "up"}:
+        return "unexplained"
+    if mine is not None and mine != "none" and move_id in SCALING_MOVES:
+        return "scaling_policy"
+    if mine == "none":
         return "objective"
+    if mine is None:
+        return "no_claim"
     return "unexplained"

@@ -2648,7 +2648,7 @@ async def _compute_optimizer(
         else:
             by_reason[reason] += 1
             # #180 review I3: a check that couldn't run is counted apart, never folded in.
-            if rec is not None and reason in ("objective", "unexplained"):
+            if rec is not None and reason in ("objective", "no_claim", "unexplained"):
                 for check in unchecked(rec, t.facts):
                     not_checkable[check] += 1
     return {
