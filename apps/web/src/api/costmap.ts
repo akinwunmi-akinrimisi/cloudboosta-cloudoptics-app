@@ -15,8 +15,8 @@ export interface CouldntSee {
   key?: string
   /** An amount the line is about, in USD; shown in the viewer's currency. */
   costUsd?: string | null
-  /** Where the customer can let us see more. */
-  link?: 'map_role' | 'split_data' | 'refresh' | null
+  /** Where the customer can let us see more (`cw_limit` and `compute_optimizer`: deployment advice). */
+  link?: 'map_role' | 'split_data' | 'refresh' | 'cw_limit' | 'compute_optimizer' | null
 }
 
 /** The newest good snapshot of a connection, else its newest finished one. */
