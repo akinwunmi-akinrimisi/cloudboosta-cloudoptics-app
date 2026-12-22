@@ -973,6 +973,11 @@ def test_unread_database_settings_say_what_to_check() -> None:
     assert got is not None and got.outcome == "unknown_block"
     text = copy.VETO_FIX["aurora_settings"]
     assert text in got.reason and copy.VETO_FIX["not_read"] not in got.reason
+    # #174 review round 2, 8: we won't offer it, and say what to check if they plan it.
+    assert text.startswith(
+        "We won't offer this until we read these settings. If you plan it yourself, first check:"
+    )
+    assert "stays unchecked" not in text
     for needle in (
         "DB cluster parameter group",
         "rds.logical_replication",
