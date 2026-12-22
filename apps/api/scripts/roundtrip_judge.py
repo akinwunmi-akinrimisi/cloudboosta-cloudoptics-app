@@ -10,8 +10,10 @@ The owner runs this after the bills for the run settle (about 13-15 Jan 2027 plu
 UTC days between them (``roundtrip.judged_days``). It:
 
 1. reads the run's tagged bill lines (``cost_resource_daily`` joined to ``tag_set``) per day over
-   those days and stops on any usage type X16 neither counts nor excludes, and unless every judged
-   day is billed for each deployment at or above its minimum (``roundtrip.check_coverage``);
+   those days and stops on any usage type of A that X16 neither counts nor excludes, and unless
+   every judged day is billed for A at or above its minimum (``roundtrip.check_coverage``). B's
+   and C's own lines get the same checks (and commitment cover, Region, task shape) in step 3,
+   where a failure is that pair's no verdict only (#179 follow-up F1);
 2. profiles deployment A (the Auto Scaling group tagged ``cloudoptics:deployment=asg``) exactly as
    a report does (``deploy_jobs.assemble``: profile, calibration, present configuration, Price
    List cache) and checks A's simulated present against A's billed compute over the same days
@@ -103,6 +105,7 @@ INSERT_RUN = text(
     "results) VALUES (:id, :t, :c, 'roundtrip', :at, :v, CAST(:r AS jsonb))"
 )
 DAY_H = 24
+A_ONLY = ("asg",)
 
 
 async def read_bill_lines(
@@ -203,9 +206,11 @@ async def run(
                 if snapshot is None
                 else list(await db.execute(A_WORKLOADS, {"s": snapshot, "w": workload_id}))
             )
-        rt.check_usage_types(lines)  # before anything else (X16)
-        rt.check_coverage(lines, (first, last))  # every judged day billed (#179 review B1)
-        rt.check_commitments(lines)  # no commitment-covered compute (#179 review I3)
+        # A's bill, once for the run: A's failing is every pair's no verdict. B's and C's own
+        # lines are checked in that pair's no verdict below (#179 follow-up F1).
+        rt.check_usage_types(lines, A_ONLY)  # before anything else (X16)
+        rt.check_coverage(lines, (first, last), A_ONLY)  # every judged day (#179 review B1)
+        rt.check_commitments(lines, A_ONLY)  # no commitment-covered compute (#179 review I3)
         if len(found) != 1:
             raise rt.CantJudgeError(
                 f"expected one tagged Auto Scaling group workload, found {len(found)}"
@@ -224,13 +229,14 @@ async def run(
         raise rt.CantJudgeError("A's stored series doesn't cover the judged days")
     if ctx.calib is None:
         raise rt.CantJudgeError("A has no CPU-per-request fit")
-    rt.check_region(lines, ctx.region)  # one Region, the one A is priced in (#179 review M2)
-    # The stacks as pinned (#179 review M4): A's instance type from the scaling settings.
+    rt.check_region(lines, ctx.region, A_ONLY)  # A priced in its Region (#179 review M2)
+    # The stack as pinned (#179 review M4): A's instance type from the scaling settings.
     rt.check_deployed(
         ctx.present.context.get("$instance_type")
         if isinstance(ctx.present, OptionConfig)
         else None,
         lines,
+        A_ONLY,
     )
     start_how = begin.weekday() * DAY_H
 
@@ -267,10 +273,17 @@ async def run(
     results: list[dict[str, Any]] = []
     no_verdict: dict[str, str] = {}
     for pair in rt.PAIRS.values():
-        if rt.billed_compute(lines, pair.deployment) is None:
-            continue  # not deployed (C is optional): no row, the cap stays medium
+        if not rt.billed_quantities(lines, pair.deployment):
+            continue  # not deployed (C is optional): no row, the cap stays medium. Never raises.
         # #179 verify N3: a pair's no verdict is that pair's alone; the other is still judged.
         try:
+            # The pair's own bill (#179 follow-up F1): what A's check does for the run.
+            mine = (pair.deployment,)
+            rt.check_usage_types(lines, mine)
+            rt.check_coverage(lines, (first, last), mine)
+            rt.check_commitments(lines, mine)
+            rt.check_region(lines, ctx.region, mine)
+            rt.check_deployed(None, lines, mine)
             pv = price_vector(
                 ctx.catalogue.options[pair.option],
                 pair.variant,
@@ -294,7 +307,7 @@ async def run(
                 cfg, pv, demand_h, ctx.calib, shared.b, shared.eps, start_how=start_how
             )
             verdict = rt.judge_pair(pair, predicted, lines)
-            if verdict is None:  # pragma: no cover - billed_compute was checked above
+            if verdict is None:  # pragma: no cover - billed_quantities was checked above
                 continue
             # #179 review B2: the bill is priced as we price it, and B and C got A's load.
             rt.check_prices(pair, lines, option, ctx.region, ctx.rates, positions=positions)
