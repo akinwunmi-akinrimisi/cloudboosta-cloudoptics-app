@@ -62,3 +62,38 @@ REASON_TEXT: Mapping[str, str] = MappingProxyType(
         ),
     }
 )
+
+#: The veto engine (Task 21): how a "couldn't check" veto starts. The fixes below follow it.
+VETO_COULDNT_CHECK = "We couldn't check whether this option fits."
+
+#: The fix shown after ``VETO_COULDNT_CHECK``, by key (``deploy/vetoes.py`` ``fix_key`` picks the
+#: key from the fact it could not read). Each one names what clears it.
+VETO_FIX: Mapping[str, str] = MappingProxyType(
+    {
+        "answer_q5": "Answer question 5 on this application's page.",
+        "answer_q6": "Answer question 6 on this application's page.",
+        "answer_four": "Answer the four questions on this application's page.",
+        "traffic_off": (
+            "We haven't read this app's traffic yet. Turn on traffic reading for this "
+            "connection on the Connections page if it is off; traffic is read on the next daily "
+            "run."
+        ),
+        "traffic_none": (
+            "CloudWatch recorded none of this in the last 28 days. We read it again every day, "
+            "so this clears once requests pass through the app's load balancer, API Gateway or "
+            "Lambda function."
+        ),
+        "snapshot": (
+            "Refresh the map from the Map page so we read this part of the app's settings again."
+        ),
+        "scaling": (
+            "Update Cloudoptics access to version 2.3.0 or later on the Connections page; "
+            "scaling settings are read at the next map refresh."
+        ),
+        "price": "We fetch this Region's prices within a day and check again then.",
+        "not_read": (
+            "We don't read this setting from your account, so this option stays unchecked; "
+            "nothing on your side clears it yet."
+        ),
+    }
+)

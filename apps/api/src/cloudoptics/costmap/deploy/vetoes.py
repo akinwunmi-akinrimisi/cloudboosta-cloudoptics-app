@@ -1,0 +1,282 @@
+"""The veto engine at every traffic level (ADR-024 §6.3, §4.5; plan Task 21).
+
+Reads only Task 10 (``Catalogue``, ``Veto``; the outcome rule of ``evaluate_veto``) and Task 13
+(``DeployContext.facts(k)``, ``K_GRID``, ``Stretch``). Nothing here waits for PR 6.
+
+**Three-valued.** A veto rule is evaluated with Kleene logic: true is ``blocked``; unknown follows
+``on_unknown`` (``block`` gives ``unknown_block``, "couldn't check"; ``caveat`` gives ``caveat``,
+allowed with confidence capped at medium and a "before you move" line); false is ``clear`` and is
+left out of the hits.
+
+**Which vetoes apply.** Every veto whose ``applies_to`` names the option (or ``any``), except
+the move-level ones (``MOVE_LEVEL``): those apply only when the move being judged lists them in
+``requires``. V-LOCAL-STATE is move-level (PR 4): M17, M24 and M25 require it, so moving a
+Lambda function to Fargate (M26) is not blocked by an unanswered question 5.
+
+**Traffic level.** ``DeployContext.facts(k)`` multiplies the demand facts (concurrency, rates,
+requests) by ``k``. The catalogue rules therefore never multiply them by ``k`` again:
+V-LAMBDA-CONCURRENCY was ``k * profile.concurrency_p99 > 1000``, which would have squared ``k``;
+it now reads ``profile.concurrency_p99 > 1000`` (changed in this task; a test guards every rule).
+
+**AWS limits this engine applies** (read on the live pages on 22 Dec 2026; the dated quotes the
+catalogue holds are in ``options/vetoes.yaml``):
+
+- Lambda function timeout, https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html:
+  "1,800 seconds (30 minutes). For functions using AWS Lambda Managed Instances, asynchronous
+  invocations and event source mapping invocations (except Amazon MQ and Amazon DocumentDB)
+  support a maximum allowed value of 5,400 seconds (90 minutes)." Confirmed: V-LAMBDA-TIMEOUT
+  1,800 s; V-LAMBDA-TIMEOUT-LMI 1,800 s sync, 5,400 s async and event source mappings.
+- Lambda concurrency, https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html:
+  "By default, Lambda provides your account with a total concurrency limit of 1,000 concurrent
+  executions across all Event Functions in an AWS Region." and "Lambda enforces a requests per
+  second limit that's equal to 10 times your account concurrency." Confirmed: V-LAMBDA-CONCURRENCY
+  ``concurrency_p99 > 1000`` or ``rate_max_m / 60 > 10 * 1000``.
+- Lambda payload and memory (same quotas page): "6 MB each for request and response
+  (synchronous)"; "128 MB to 10,240 MB, in 1-MB increments." Confirmed: V-PAYLOAD, V-LAMBDA-MEM.
+- API Gateway HTTP APIs,
+  https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-quotas.html: "Maximum
+  integration timeout | 30 seconds | No" and "Payload size | 10 MB | No". Confirmed.
+- API Gateway REST APIs,
+  https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html:
+  "50 milliseconds - 29 seconds for all integration types" and "Payload size | 10 MB | No".
+  Confirmed: V-APIGW-TIMEOUT 29 s for REST.
+
+**DC11** (read 22 Dec 2026):
+
+- WebSocket APIs,
+  https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-execution-service-websocket-limits-table.html:
+  "Connection duration for WebSocket API | 2 hours | No"; "Idle Connection Timeout | 10 minutes |
+  No"; "Message payload size | 128 KB". No S5b option moves an app onto a WebSocket API, so
+  these enter no veto; a WebSocket API on the bill already feeds V-LONG-CONN
+  (``apigw_websocket_on_bill``).
+- Function URL payload: https://docs.aws.amazon.com/lambda/latest/dg/urls-invocation.html states
+  no payload limit of its own ("The request and response event formats follow the same schema as
+  the Amazon API Gateway payload format version 2.0"). So V-PAYLOAD gets **no** function-URL row;
+  the Lambda synchronous 6 MB limit above applies to the function behind it.
+
+**DC31** (read 22 Dec 2026), **not used** by any S5b veto:
+
+- ALB quotas, https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-limits.html:
+  "Rules per Application Load Balancer (excluding default rules) | 100"; "Target Groups per
+  Application Load Balancer | 100"; "Targets per Target Group per Region (Lambda functions) | 1".
+  No S5b move adds rules or target groups beyond one per workload.
+- NLB idle timeout, https://docs.aws.amazon.com/elasticloadbalancing/latest/network/update-idle-timeout.html:
+  "The default idle timeout value for TCP flows is 350 seconds." No S5b option puts an NLB in
+  front; an NLB already present feeds V-LONG-CONN (``node.nlb_present``).
+
+Pure (S40): no AWS, database or model calls. Deterministic (S49): hits sorted by veto id,
+stretches by (k, veto id); the order of the facts or of ``requires`` never matters.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+from cloudoptics.costmap.deploy.types import K_GRID, DeployContext, Stretch
+from cloudoptics.costmap.options.catalogue import Catalogue, CatalogueError, VetoOutcome
+from cloudoptics.costmap.options.expr import UNKNOWN, Expr, compile_expr
+from cloudoptics.costmap.options.schema import Veto
+from cloudoptics.costmap.report.copy import VETO_COULDNT_CHECK, VETO_FIX
+
+#: Vetoes that apply only when the move being judged lists them in ``requires`` (PR 4).
+MOVE_LEVEL = frozenset({"V-LOCAL-STATE"})
+#: ``applies_to`` entry meaning every option.
+ANY = "any"
+#: Facts S5b never reads (facts.yaml says so): a veto unknown on one of them has no fix.
+NOT_READ = frozenset(
+    {"node.logical_replication", "workload.thread_safe_known", "workload.thread_safe"}
+)
+#: Workload facts that come from CloudWatch rather than the map snapshot.
+_TRAFFIC_WORKLOAD = frozenset(
+    {"workload.db_connections_min_positive", "workload.mem_per_request_mb"}
+)
+
+
+@dataclass(frozen=True)
+class VetoHit:
+    """One veto that did not clear. ``unknown``: the facts we couldn't read (for
+    ``unknown_block`` and an unknown ``caveat``), sorted."""
+
+    veto_id: str
+    outcome: VetoOutcome
+    reason: str
+    before_you_move: str | None
+    unknown: tuple[str, ...] = ()
+
+
+def _rule(veto: Veto, option_id: str, cat: Catalogue) -> Expr:
+    src = veto.rule_for(option_id)
+    expr = cat.compiled.get(src)
+    return expr if expr is not None else compile_expr(src, cat.facts)
+
+
+def outcome(
+    veto: Veto, option_id: str, variant: str, facts: Mapping[str, object], cat: Catalogue
+) -> VetoOutcome:
+    """``evaluate_veto`` with the option's own rule, from the catalogue's compiled cache."""
+    result = _rule(veto, option_id, cat).eval({**facts, "variant": variant})
+    if result is UNKNOWN:
+        return "unknown_block" if veto.on_unknown == "block" else "caveat"
+    if not isinstance(result, bool):
+        raise CatalogueError(f"{veto.id}: when gave {result!r}; it must be true, false or unknown")
+    return "blocked" if result else "clear"
+
+
+def _is_unknown(value: object) -> bool:
+    return value is None or value is UNKNOWN
+
+
+def fix_key(name: str, facts: Mapping[str, object]) -> str:
+    """The ``VETO_FIX`` key for a fact we couldn't read: what clears it."""
+    if name in NOT_READ:
+        return "not_read"
+    if name == "answers.replaceable":
+        return "answer_q5"
+    if name == "answers.first_request_delay":
+        return "answer_q6"
+    namespace = name.split(".", 1)[0]
+    if namespace == "answers":
+        return "answer_four"
+    if namespace in ("profile", "calib") or name in _TRAFFIC_WORKLOAD:
+        history = facts.get("profile.history_days")
+        return "traffic_off" if not history else "traffic_none"
+    if namespace in ("node", "workload"):
+        return "snapshot"
+    if namespace == "scaling":
+        return "scaling"
+    if namespace == "price":
+        return "price"
+    raise KeyError(f"no fix for fact {name}")
+
+
+def _couldnt_check(unknown: Sequence[str], facts: Mapping[str, object]) -> str:
+    keys: list[str] = []
+    for name in unknown:
+        key = fix_key(name, facts)
+        if key not in keys:
+            keys.append(key)
+    if "not_read" in keys:  # nothing else would clear it
+        keys = ["not_read"]
+    return " ".join([VETO_COULDNT_CHECK, *(VETO_FIX[k] for k in keys)])
+
+
+def _applicable(option_id: str, requires: Iterable[str], cat: Catalogue) -> list[Veto]:
+    if option_id not in cat.options:
+        raise KeyError(f"unknown option {option_id}")
+    chosen = {
+        v.id
+        for v in cat.vetoes.values()
+        if v.id not in MOVE_LEVEL and (option_id in v.applies_to or ANY in v.applies_to)
+    }
+    for req in requires:
+        if req.startswith(("answers.", "template:")):
+            continue
+        if req not in cat.vetoes:
+            raise KeyError(f"requires names unknown veto {req}")
+        chosen.add(req)
+    return [cat.vetoes[v] for v in sorted(chosen)]
+
+
+def vetoes_at(
+    option_id: str,
+    variant: str,
+    facts: Mapping[str, object],
+    cat: Catalogue,
+    *,
+    requires: Iterable[str] = (),
+) -> tuple[VetoHit, ...]:
+    """Every veto that applies to the option (and the move-level vetoes ``requires`` names),
+    sorted by id; ``clear`` hits omitted. ``facts`` is ``DeployContext.facts(k)``; ``variant``
+    overrides any ``variant`` in it."""
+    hits: list[VetoHit] = []
+    for veto in _applicable(option_id, requires, cat):
+        got = outcome(veto, option_id, variant, facts, cat)
+        if got == "clear":
+            continue
+        names = _rule(veto, option_id, cat).names - {"k", "variant"}
+        unknown = tuple(sorted(n for n in names if _is_unknown(facts.get(n))))
+        if got == "unknown_block":
+            reason = _couldnt_check(unknown, facts)
+        else:
+            reason = veto.reason
+            if got == "blocked":
+                unknown = ()
+        hits.append(VetoHit(veto.id, got, reason, veto.before_you_move, unknown))
+    return tuple(hits)
+
+
+def blocks(hits: Sequence[VetoHit]) -> bool:
+    """True when any hit is ``blocked`` or ``unknown_block``."""
+    return any(h.outcome in ("blocked", "unknown_block") for h in hits)
+
+
+def caveats(hits: Sequence[VetoHit]) -> tuple[str, ...]:
+    """The "before you move" lines of ``caveat`` hits, in hit order, each once."""
+    out: list[str] = []
+    for h in hits:
+        if h.outcome == "caveat" and h.before_you_move and h.before_you_move not in out:
+            out.append(h.before_you_move)
+    return tuple(out)
+
+
+def confidence_cap(hits: Sequence[VetoHit]) -> Literal["medium"] | None:
+    """Any caveat caps confidence at medium (§6.3)."""
+    return "medium" if any(h.outcome == "caveat" for h in hits) else None
+
+
+def _blocking_ids(
+    option_id: str,
+    variant: str,
+    facts: Mapping[str, object],
+    cat: Catalogue,
+    requires: Sequence[str],
+) -> tuple[str, ...]:
+    hits = vetoes_at(option_id, variant, facts, cat, requires=requires)
+    return tuple(h.veto_id for h in hits if h.outcome in ("blocked", "unknown_block"))
+
+
+def stretches(
+    option_id: str,
+    variant: str,
+    ctx: DeployContext,
+    cat: Catalogue,
+    grid: Sequence[float] = K_GRID,
+    *,
+    requires: Iterable[str] = (),
+) -> tuple[Stretch, ...]:
+    """Contiguous runs of ``grid`` where a veto blocks the option, one run list per veto id
+    (demand facts scaled by k through ``ctx.facts(k)``), sorted by (start, veto id)."""
+    req = tuple(requires)
+    open_at: dict[str, float] = {}
+    last_k: dict[str, float] = {}
+    out: list[Stretch] = []
+    for k in grid:
+        now = set(_blocking_ids(option_id, variant, ctx.facts(k), cat, req))
+        for veto_id in sorted(set(open_at) - now):
+            out.append(Stretch(open_at.pop(veto_id), last_k[veto_id], veto_id))
+        for veto_id in now:
+            open_at.setdefault(veto_id, k)
+            last_k[veto_id] = k
+    for veto_id, start in open_at.items():
+        out.append(Stretch(start, last_k[veto_id], veto_id))
+    return tuple(sorted(out, key=lambda s: (s.k_lo, s.veto_id, s.k_hi)))
+
+
+def vetoed_at(
+    option_id: str,
+    variant: str,
+    ctx: DeployContext,
+    cat: Catalogue,
+    *,
+    requires: Iterable[str] = (),
+) -> Callable[[float], tuple[str, ...]]:
+    """The callable ``break_even`` (Task 18) takes: the ids of the vetoes blocking the option at
+    traffic multiple ``k``, sorted (empty when nothing blocks)."""
+    req = tuple(requires)
+
+    def at(k: float) -> tuple[str, ...]:
+        return _blocking_ids(option_id, variant, ctx.facts(k), cat, req)
+
+    return at

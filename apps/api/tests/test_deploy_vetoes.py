@@ -1,0 +1,566 @@
+"""The veto engine at every traffic level (plan Task 21, ADR-024 §6.3; S40, S49).
+
+Every veto of ``options/vetoes.yaml`` gets one true, one false and one unknown case. The
+thresholds pinned here were read on the live AWS pages on 22 Dec 2026 (the module docstring of
+``deploy/vetoes.py`` quotes them)."""
+
+from __future__ import annotations
+
+import random
+import re
+from collections.abc import Mapping
+from typing import Any
+
+import pytest
+from deploy_helpers import card, static, workload
+
+from cloudoptics.costmap.deploy import vetoes as engine
+from cloudoptics.costmap.deploy.types import (
+    DEMAND_FACTS,
+    K_GRID,
+    Answers,
+    CouldntCheck,
+    DeployContext,
+    Stretch,
+)
+from cloudoptics.costmap.deploy.vetoes import (
+    VetoHit,
+    blocks,
+    caveats,
+    confidence_cap,
+    stretches,
+    vetoed_at,
+    vetoes_at,
+)
+from cloudoptics.costmap.moves.catalogue import load_moves
+from cloudoptics.costmap.options.catalogue import evaluate_veto, load_catalogue
+from cloudoptics.costmap.options.expr import compile_expr, fact_specs
+from cloudoptics.costmap.profile.calibrate import Calibration
+from cloudoptics.costmap.profile.features import Features
+from cloudoptics.costmap.report import copy
+
+CAT = load_catalogue()
+MOVES = load_moves()
+BANNED = ("finops", "topology", "allocation key", "showback", "monte carlo", "p50", "missing")
+
+#: Facts under which every veto of every option is clear (a Linux web app behind a public ALB,
+#: answers all given, small requests, short responses).
+CLEAR: dict[str, object] = {
+    "k": 1.0,
+    "profile.latency_max_s": 2.0,
+    "profile.concurrency_p99": 10.0,
+    "profile.rate_max_m": 600.0,
+    "profile.bytes_per_req_avg": 2048.0,
+    "profile.conn_lifetime_est_s": 1.0,
+    "profile.history_days": 30,
+    "node.nlb_present": False,
+    "node.apigw_websocket_on_bill": False,
+    "node.idle_timeout_s": 30,
+    "node.gpu_family": "",
+    "node.platform": "linux",
+    "node.lb_scheme": "internet-facing",
+    "node.nonroot_volumes": 0,
+    "node.single_instance": False,
+    "node.in_asg": True,
+    "node.has_load_balancer": True,
+    "node.http_front_door": True,
+    "node.ami_owner": "amazon",
+    "node.rds_proxy_attached": False,
+    "node.global_cluster": False,
+    "node.logical_replication": False,
+    "node.provisioned_instance": False,
+    "workload.invocation": "sync",
+    "workload.unit_vcpu": 2.0,
+    "workload.unit_memory_gib": 8.0,
+    "workload.mem_per_request_mb": 512.0,
+    "workload.provisioned_concurrency": False,
+    "workload.singleton_task": False,
+    "workload.thread_safe_known": True,
+    "workload.thread_safe": True,
+    "workload.db_connections_min_positive": False,
+    "workload.ddb_switched_recently": False,
+    "scaling.ondemand_base": 2,
+    "scaling.two_az_floor": 2,
+    "price.region_priced": True,
+    "answers.live": "live",
+    "answers.downtime": "day",
+    "answers.sensitivity": "internal",
+    "answers.busiest": "business_hours",
+    "answers.replaceable": "yes",
+    "answers.first_request_delay": "yes",
+}
+
+#: veto id -> (option, variant, facts that make it true, facts that make it unknown).
+CASES: dict[str, tuple[str, str, dict[str, object], dict[str, object]]] = {
+    "V-LAMBDA-TIMEOUT": (
+        "lambda_event",
+        "x86_64",
+        {"profile.latency_max_s": 1800.5},
+        {"profile.latency_max_s": None},
+    ),
+    "V-LAMBDA-TIMEOUT-LMI": (
+        "lambda_managed_instances",
+        "x86_64",
+        {"profile.latency_max_s": 2000.0},
+        {"workload.invocation": None, "profile.latency_max_s": 2000.0},
+    ),
+    "V-LAMBDA-CONCURRENCY": (
+        "lambda_event",
+        "x86_64",
+        {"profile.concurrency_p99": 1001.0},
+        {"profile.concurrency_p99": None},
+    ),
+    "V-APIGW-TIMEOUT": (
+        "apigw_http",
+        "x86_64",
+        {"profile.latency_max_s": 30.5},
+        {"profile.latency_max_s": None},
+    ),
+    "V-PAYLOAD": (
+        "lambda_event",
+        "x86_64",
+        {"profile.bytes_per_req_avg": 7 * 1024 * 1024.0},
+        {"profile.bytes_per_req_avg": None},
+    ),
+    "V-LONG-CONN": (
+        "lambda_event",
+        "x86_64",
+        {"node.nlb_present": True},
+        {"profile.conn_lifetime_est_s": None},
+    ),
+    "V-GPU": ("ecs_fargate", "x86_64", {"node.gpu_family": "g5"}, {"node.gpu_family": None}),
+    "V-WINDOWS": (
+        "ecs_managed_instances",
+        "x86_64",
+        {"node.platform": "windows"},
+        {"node.platform": None},
+    ),
+    "V-WINDOWS-ARM": (
+        "ecs_fargate",
+        "arm64",
+        {"node.platform": "windows"},
+        {"node.platform": None},
+    ),
+    "V-FARGATE-SIZE": (
+        "ecs_fargate",
+        "x86_64",
+        {"workload.unit_memory_gib": 256.0},
+        {"workload.unit_vcpu": None},
+    ),
+    "V-LAMBDA-MEM": (
+        "lambda_event",
+        "x86_64",
+        {"workload.mem_per_request_mb": 10241.0},
+        {"workload.mem_per_request_mb": None},
+    ),
+    "V-REGION": (
+        "ecs_fargate",
+        "x86_64",
+        {"price.region_priced": False},
+        {"price.region_priced": None},
+    ),
+    "V-PRIVATE": (
+        "lambda_function_url",
+        "x86_64",
+        {"node.lb_scheme": "internal"},
+        {"node.lb_scheme": None},
+    ),
+    "V-LOCAL-STATE": (
+        "ecs_fargate",
+        "x86_64",
+        {"answers.replaceable": "no"},
+        {"answers.replaceable": None},
+    ),
+    "V-COLD-START": (
+        "lambda_event",
+        "x86_64",
+        {"answers.first_request_delay": "no"},
+        {"answers.first_request_delay": None},
+    ),
+    "V-SPOT": (
+        "ec2_on_demand",
+        "spot",
+        {"answers.downtime": "minutes", "scaling.ondemand_base": 0},
+        {"answers.downtime": "minutes", "scaling.ondemand_base": None},
+    ),
+    "V-MI-14D": (
+        "ecs_managed_instances",
+        "x86_64",
+        {
+            "workload.singleton_task": True,
+            "node.has_load_balancer": False,
+            "answers.downtime": "minutes",
+        },
+        {
+            "workload.singleton_task": None,
+            "node.has_load_balancer": False,
+            "answers.downtime": "minutes",
+        },
+    ),
+    "V-CUSTOM-AMI": (
+        "ecs_managed_instances",
+        "x86_64",
+        {"node.ami_owner": "self"},
+        {"node.ami_owner": None},
+    ),
+    "V-NON-HTTP": (
+        "ecs_express_mode",
+        "x86_64",
+        {"node.http_front_door": False},
+        {"node.http_front_door": None},
+    ),
+    "V-THREAD-SAFETY": (
+        "lambda_managed_instances",
+        "x86_64",
+        {"workload.thread_safe": False},
+        {"workload.thread_safe_known": None, "workload.thread_safe": None},
+    ),
+    "V-AURORA-PAUSE": (
+        "aurora_serverless",
+        "standard",
+        {"node.rds_proxy_attached": True},
+        {"node.logical_replication": None},
+    ),
+    "V-DDB-SWITCH": (
+        "dynamodb_on_demand",
+        "standard",
+        {"workload.ddb_switched_recently": True},
+        {"workload.ddb_switched_recently": None},
+    ),
+}
+
+
+def facts(**over: object) -> dict[str, object]:
+    out = dict(CLEAR)
+    out.update({k.replace("__", "."): v for k, v in over.items()})
+    return out
+
+
+def with_(base: Mapping[str, object], extra: Mapping[str, object]) -> dict[str, object]:
+    out = dict(base)
+    out.update(extra)
+    return out
+
+
+def hit(veto_id: str, hits: tuple[VetoHit, ...]) -> VetoHit | None:
+    return next((h for h in hits if h.veto_id == veto_id), None)
+
+
+def requires_for(veto_id: str) -> tuple[str, ...]:
+    return (veto_id,) if veto_id in engine.MOVE_LEVEL else ()
+
+
+def test_every_catalogue_veto_has_a_case() -> None:
+    assert set(CASES) == set(CAT.vetoes)
+
+
+@pytest.mark.parametrize("veto_id", sorted(CASES))
+def test_veto_false_is_clear(veto_id: str) -> None:
+    option, variant, _, _ = CASES[veto_id]
+    hits = vetoes_at(option, variant, CLEAR, CAT, requires=requires_for(veto_id))
+    assert hits == ()  # clear hits are omitted
+
+
+@pytest.mark.parametrize("veto_id", sorted(CASES))
+def test_veto_true_blocks(veto_id: str) -> None:
+    option, variant, true, _ = CASES[veto_id]
+    hits = vetoes_at(option, variant, with_(CLEAR, true), CAT, requires=requires_for(veto_id))
+    got = hit(veto_id, hits)
+    assert got is not None and got.outcome == "blocked"
+    assert got.reason == CAT.vetoes[veto_id].reason
+    assert blocks(hits)
+
+
+@pytest.mark.parametrize("veto_id", sorted(CASES))
+def test_veto_unknown_follows_on_unknown(veto_id: str) -> None:
+    option, variant, _, unknown = CASES[veto_id]
+    hits = vetoes_at(option, variant, with_(CLEAR, unknown), CAT, requires=requires_for(veto_id))
+    got = hit(veto_id, hits)
+    assert got is not None
+    if CAT.vetoes[veto_id].on_unknown == "block":
+        assert got.outcome == "unknown_block" and blocks(hits)
+        assert got.unknown and set(got.unknown) <= {k for k, v in unknown.items() if v is None}
+        assert got.reason.startswith(copy.VETO_COULDNT_CHECK)
+    else:
+        assert got.outcome == "caveat" and not blocks(hits)
+        assert got.before_you_move == CAT.vetoes[veto_id].before_you_move
+
+
+def test_v_lambda_timeout_true() -> None:
+    hits = vetoes_at("lambda_event", "x86_64", facts(profile__latency_max_s=2400.0), CAT)
+    assert [h.veto_id for h in hits if h.outcome == "blocked"] == ["V-LAMBDA-TIMEOUT"]
+
+
+def test_lambda_timeout_is_1800_never_900() -> None:
+    for seconds, blocked in ((901.0, False), (1800.0, False), (1800.001, True)):
+        hits = vetoes_at("lambda_event", "x86_64", facts(profile__latency_max_s=seconds), CAT)
+        assert (hit("V-LAMBDA-TIMEOUT", hits) is not None) is blocked, seconds
+
+
+def test_lmi_async_5400() -> None:
+    def lmi(invocation: str, seconds: float) -> bool:
+        f = facts(workload__invocation=invocation, profile__latency_max_s=seconds)
+        return (
+            hit("V-LAMBDA-TIMEOUT-LMI", vetoes_at("lambda_managed_instances", "x86_64", f, CAT))
+            is not None
+        )
+
+    assert not lmi("async", 5400.0) and lmi("async", 5400.5)
+    assert not lmi("esm", 3600.0)
+    assert not lmi("sync", 1800.0) and lmi("sync", 1800.5)
+
+
+def test_apigw_rest_29_http_30() -> None:
+    f = facts(profile__latency_max_s=29.5)
+    assert hit("V-APIGW-TIMEOUT", vetoes_at("apigw_rest", "x86_64", f, CAT)) is not None
+    assert hit("V-APIGW-TIMEOUT", vetoes_at("apigw_http", "x86_64", f, CAT)) is None
+
+
+def test_concurrency_reason_says_quota_increase() -> None:
+    hits = vetoes_at("lambda_event", "x86_64", facts(profile__rate_max_m=60 * 10_001.0), CAT)
+    got = hit("V-LAMBDA-CONCURRENCY", hits)
+    assert got is not None and got.outcome == "blocked"
+    assert "needs a Lambda quota increase first" in got.reason
+
+
+def lambda_ctx(**feature_over: Any) -> DeployContext:
+    base: dict[str, Any] = {
+        "latency_max_s": 2.0,
+        "concurrency_p99": 350.0,
+        "rate_max_m": 600.0,
+        "bytes_per_req_avg": 2048.0,
+        "conn_lifetime_est_s": 1.0,
+        "history_days": 30,
+    }
+    base.update(feature_over)
+    return DeployContext(
+        workload=workload(),
+        features=Features(**base),
+        static=static(platform="linux", gpu_family="", nonroot_volumes=0, single_instance=False),
+        calib=Calibration(a=360.0, b=0.2, r2=0.95, se_b=0.01, n=672),
+        present=CouldntCheck("not_profiled", "not read yet"),
+        scaling_coverage="ok",
+        answers=Answers(live="live", downtime="day", replaceable="yes", first_request_delay="yes"),
+        rates=card(),
+        catalogue=CAT,
+        moves=MOVES,
+        held=(),
+        region="us-east-1",
+        day_rate_usd=None,
+        demand_h=(),
+        weekday_h=(),
+        bill={},
+        extra_facts={
+            "price.region_priced": True,
+            "workload.mem_per_request_mb": 512.0,
+            "workload.provisioned_concurrency": False,
+            "workload.invocation": "sync",
+        },
+    )
+
+
+def test_concurrency_veto_appears_at_higher_k_only() -> None:
+    ctx = lambda_ctx()
+    got = stretches("lambda_event", "x86_64", ctx, CAT)
+    # 350 x k > 1000 from k > 2.857: the first grid point above is K_GRID[28] (about 3.3).
+    assert K_GRID[27] * 350 < 1000 < K_GRID[28] * 350
+    assert got == (Stretch(K_GRID[28], K_GRID[-1], "V-LAMBDA-CONCURRENCY"),)
+    at = vetoed_at("lambda_event", "x86_64", ctx, CAT)
+    assert at(1.0) == () and at(2.0) == ()  # k is applied once, never squared
+    assert at(5.0) == ("V-LAMBDA-CONCURRENCY",)
+
+
+def test_rate_limit_scales_with_k() -> None:
+    # 1,200 requests a second at the peak minute: over 10 x 1,000 from k > 8.33.
+    ctx = lambda_ctx(concurrency_p99=1.0, rate_max_m=1200.0 * 60)
+    (s,) = stretches("lambda_event", "x86_64", ctx, CAT)
+    assert s.veto_id == "V-LAMBDA-CONCURRENCY" and 8.33 < s.k_lo < 10 and s.k_hi == K_GRID[-1]
+
+
+def test_stretches_merge_runs_per_veto() -> None:
+    # Unknown response time blocks at every k; the concurrency veto only from about 3.3.
+    ctx = lambda_ctx(latency_max_s=None)
+    got = stretches("lambda_event", "x86_64", ctx, CAT)
+    assert got == (
+        Stretch(K_GRID[0], K_GRID[-1], "V-LAMBDA-TIMEOUT"),
+        Stretch(K_GRID[28], K_GRID[-1], "V-LAMBDA-CONCURRENCY"),
+    )
+
+
+def test_stretch_with_a_gap_is_two_runs() -> None:
+    class Bumpy:
+        """A stand-in context whose concurrency is high only at the two ends of the grid."""
+
+        def facts(self, k: float = 1.0) -> dict[str, object]:
+            out = with_(CLEAR, {"k": k})
+            out["profile.concurrency_p99"] = 2000.0 if k < 0.1 or k > 10 else 1.0
+            return out
+
+    got = stretches("lambda_event", "x86_64", Bumpy(), CAT)  # type: ignore[arg-type]
+    assert [s.veto_id for s in got] == ["V-LAMBDA-CONCURRENCY"] * 2
+    assert got[0].k_lo == K_GRID[0] and got[0].k_hi < 0.1
+    assert got[1].k_lo > 10 and got[1].k_hi == K_GRID[-1]
+
+
+def test_unknown_block_blocks_and_caveat_caps() -> None:
+    unknown = vetoes_at("lambda_event", "x86_64", facts(profile__latency_max_s=None), CAT)
+    (u,) = [h for h in unknown if h.veto_id == "V-LAMBDA-TIMEOUT"]
+    assert u.outcome == "unknown_block" and blocks(unknown)
+    assert u.unknown == ("profile.latency_max_s",)
+    assert copy.VETO_FIX["traffic_none"] in u.reason
+
+    cav = vetoes_at("lambda_event", "x86_64", facts(profile__bytes_per_req_avg=None), CAT)
+    assert [h.outcome for h in cav] == ["caveat"] and not blocks(cav)
+    assert caveats(cav) == (CAT.vetoes["V-PAYLOAD"].before_you_move,)
+    assert confidence_cap(cav) == "medium"
+    assert confidence_cap(()) is None and caveats(()) == ()
+
+
+def test_caveats_keep_order_and_drop_repeats() -> None:
+    a = VetoHit("V-A", "caveat", "r", "Check one.")
+    b = VetoHit("V-B", "caveat", "r", "Check one.")
+    c = VetoHit("V-C", "caveat", "r", None)
+    d = VetoHit("V-D", "blocked", "r", "Not a caveat.")
+    assert caveats((a, b, c, d)) == ("Check one.",)
+
+
+def test_couldnt_check_before_traffic_is_read_says_turn_it_on() -> None:
+    f = facts(profile__latency_max_s=None, profile__history_days=0)
+    (u,) = [
+        h for h in vetoes_at("lambda_event", "x86_64", f, CAT) if h.veto_id == "V-LAMBDA-TIMEOUT"
+    ]
+    assert copy.VETO_FIX["traffic_off"] in u.reason
+
+
+@pytest.mark.parametrize(
+    "move_id,option,variant",
+    [
+        ("M17", "ec2_on_demand", "spot"),
+        ("M24", "ecs_fargate", "x86_64"),
+        ("M25", "lambda_event", "x86_64"),
+    ],
+)
+def test_local_state_unanswered_blocks_m17_m24_m25(move_id: str, option: str, variant: str) -> None:
+    requires = MOVES.moves[move_id].requires
+    unanswered = vetoes_at(
+        option, variant, facts(answers__replaceable=None), CAT, requires=requires
+    )
+    got = hit("V-LOCAL-STATE", unanswered)
+    assert got is not None and got.outcome == "unknown_block" and blocks(unanswered)
+    assert copy.VETO_FIX["answer_q5"] in got.reason
+    for answer in ("no", "dont_know"):
+        hits = vetoes_at(
+            option, variant, facts(answers__replaceable=answer), CAT, requires=requires
+        )
+        assert (h := hit("V-LOCAL-STATE", hits)) is not None and h.outcome == "blocked"
+    yes = vetoes_at(option, variant, facts(), CAT, requires=requires)
+    assert hit("V-LOCAL-STATE", yes) is None
+
+
+def test_local_state_is_move_level_only() -> None:
+    # M26 (Lambda to Fargate) does not require it, so an unanswered question 5 does not block.
+    requires = MOVES.moves["M26"].requires
+    hits = vetoes_at(
+        "ecs_fargate", "x86_64", facts(answers__replaceable=None), CAT, requires=requires
+    )
+    assert hit("V-LOCAL-STATE", hits) is None and not blocks(hits)
+    for veto_id in engine.MOVE_LEVEL:
+        assert not any(lim.veto == veto_id for o in CAT.options.values() for lim in o.limits)
+        assert any(veto_id in m.requires for m in MOVES.moves.values())
+
+
+def test_requires_names_only_known_vetoes() -> None:
+    with pytest.raises(KeyError):
+        vetoes_at("ecs_fargate", "x86_64", CLEAR, CAT, requires=("V-NOT-A-VETO",))
+    # Answer and template requirements are not vetoes and are skipped.
+    assert (
+        vetoes_at("ecs_fargate", "x86_64", CLEAR, CAT, requires=("answers.live", "template:2.3.0"))
+        == ()
+    )
+
+
+def test_unknown_option_raises() -> None:
+    with pytest.raises(KeyError):
+        vetoes_at("no_such_option", "x86_64", CLEAR, CAT)
+
+
+def test_vetoes_deterministic() -> None:
+    worst = facts(
+        profile__latency_max_s=None,
+        profile__bytes_per_req_avg=None,
+        node__nlb_present=True,
+        answers__replaceable=None,
+        profile__concurrency_p99=5000.0,
+    )
+    requires = MOVES.moves["M25"].requires
+    first = vetoes_at("lambda_event", "x86_64", worst, CAT, requires=requires)
+    assert [h.veto_id for h in first] == sorted(h.veto_id for h in first)
+    rng = random.Random(7)  # noqa: S311 (a seeded shuffle, not security)
+    for _ in range(50):
+        items = list(worst.items())
+        rng.shuffle(items)
+        req = list(requires)
+        rng.shuffle(req)
+        assert vetoes_at("lambda_event", "x86_64", dict(items), CAT, requires=req) == first
+    ctx = lambda_ctx(latency_max_s=None)
+    assert stretches("lambda_event", "x86_64", ctx, CAT) == stretches(
+        "lambda_event", "x86_64", ctx, CAT
+    )
+
+
+def test_outcomes_match_evaluate_veto() -> None:
+    """The engine's cached predicates give the same answer as ``evaluate_veto`` (Task 10)."""
+    rng = random.Random(11)  # noqa: S311 (a seeded draw, not security)
+    names = sorted(CLEAR)
+    for _ in range(300):
+        f = dict(CLEAR)
+        for name in rng.sample(names, 4):
+            f[name] = None
+        f["profile.latency_max_s"] = rng.choice([None, 10.0, 29.5, 1801.0, 6000.0])
+        f["profile.concurrency_p99"] = rng.choice([None, 10.0, 2000.0])
+        for veto in CAT.vetoes.values():
+            for option_id in veto.applies_to:
+                variant = rng.choice(["x86_64", "arm64", "spot", "lambda_target"])
+                want = evaluate_veto(veto, with_(f, {"variant": variant}), option_id)
+                got = engine.outcome(veto, option_id, variant, f, CAT)
+                assert got == want, (veto.id, option_id)
+
+
+def test_no_catalogue_rule_multiplies_demand_by_k() -> None:
+    """``DeployContext.facts(k)`` already scales demand facts by k: a rule that multiplies them
+    by ``k`` again would square it (found while building Task 21)."""
+    rules = [r for v in CAT.vetoes.values() for r in (v.when, *v.when_by_option.values())]
+    rules += [lim.when for o in CAT.options.values() for lim in o.limits]
+    for rule in rules:
+        names = compile_expr(rule, frozenset(fact_specs())).names
+        if names & DEMAND_FACTS:
+            assert not re.search(r"\bk\s*\*|\*\s*k\b", rule), rule
+
+
+def test_every_block_fact_has_a_fix() -> None:
+    """Each fact a blocking veto reads maps to a fix that clears it, or is listed as one we
+    never read (and then the veto says so instead of pointing at a fix)."""
+    specs = frozenset(fact_specs())
+    for veto in CAT.vetoes.values():
+        if veto.on_unknown != "block":
+            continue
+        for rule in (veto.when, *veto.when_by_option.values()):
+            for name in compile_expr(rule, specs).names:
+                if name in ("k", "variant"):
+                    continue
+                key = engine.fix_key(name, CLEAR)
+                assert key in copy.VETO_FIX, (veto.id, name)
+                assert (key == "not_read") is (name in engine.NOT_READ), (veto.id, name)
+
+
+def test_fix_text_is_plain() -> None:
+    texts = [copy.VETO_COULDNT_CHECK, *copy.VETO_FIX.values()]
+    for text in texts:
+        for word in BANNED:
+            assert word not in text.lower(), (word, text)
+
+
+def test_money_never_in_hits() -> None:
+    hits = vetoes_at("lambda_event", "x86_64", facts(profile__latency_max_s=None), CAT)
+    for h in hits:
+        assert not re.search(r"\$\s?\d", h.reason)

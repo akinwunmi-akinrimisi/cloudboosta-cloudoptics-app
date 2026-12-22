@@ -27,7 +27,9 @@ vetoes:
       - {key: lmi_timeout, url: "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html", retrieved: 2026-12-20, quote: "support a maximum allowed value of 5,400 seconds (90 minutes)"}
   - id: V-LAMBDA-CONCURRENCY
     applies_to: [lambda_event]
-    when: "k * profile.concurrency_p99 > 1000 or k * profile.rate_max_m / 60 > 10 * 1000"
+    # No `k *` here: DeployContext.facts(k) already multiplies the demand facts by k (Task 21,
+    # 22 Dec 2026; the ADR's "k × concurrency_p99" is that scaling).
+    when: "profile.concurrency_p99 > 1000 or profile.rate_max_m / 60 > 10 * 1000"
     on_unknown: block
     reason: "At this traffic it needs more than the default 1,000 concurrent Lambda executions: it needs a Lambda quota increase first."
     before_you_move: "Ask AWS for a Lambda concurrency increase in this Region."
