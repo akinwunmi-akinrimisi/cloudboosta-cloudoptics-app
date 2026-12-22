@@ -14,7 +14,9 @@ Task 38).
 from __future__ import annotations
 
 import json
+import re
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -1459,6 +1461,21 @@ def test_backtest_copy_covers_every_status_and_price_reason() -> None:
     assert "changed" in backtest_price_reason("price_mapping")[0]
 
 
+def test_report_copy_shows_no_code_names() -> None:
+    """#180 round 4 N9: text shown to people never carries a code name (``BACKTEST_...``)."""
+    from cloudoptics.costmap.report import copy as report_copy
+
+    for name in dir(report_copy):
+        table = getattr(report_copy, name)
+        if not (name.isupper() and isinstance(table, Mapping)):
+            continue
+        for key, value in table.items():
+            texts = value if isinstance(value, tuple) else (value,)
+            for text in texts:
+                if isinstance(text, str):
+                    assert not re.search(r"\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b", text), (name, key)
+
+
 def test_backtest_month_reasons_have_honest_text() -> None:
     """#180 re-review 1: every reason a month is not comparable has its text, and none (nor
     "not billed") claims the workload wasn't running: we only know what the bill shows."""
@@ -1471,6 +1488,7 @@ def test_backtest_month_reasons_have_honest_text() -> None:
         "bill_incomplete",
         "map_older",
         "lines_not_mapped",
+        "no_complete_bill",
     }
     assert reasons <= set(BACKTEST_MONTH_REASON)
     assert "map is refreshed" in BACKTEST_MONTH_REASON["map_older"][1]

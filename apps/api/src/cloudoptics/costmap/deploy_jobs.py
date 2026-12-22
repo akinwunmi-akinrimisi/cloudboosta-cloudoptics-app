@@ -2439,7 +2439,9 @@ def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime
     months 10 and 11. Then the map must be as new as the month: the snapshot's cost period
     ends on or after its last day (round 4 N2)."""
     last_day = (bounds[m] - timedelta(days=1)).date()
-    if inp.complete_through is None or last_day > inp.complete_through:
+    if inp.complete_through is None:
+        return "no_complete_bill"  # round 4 N9: no bill at all, not a month still filling
+    if last_day > inp.complete_through:
         return "bill_incomplete"
     # Round 4 N2: a snapshot older than the month can't see a replacement made after its cost
     # period (the newest costed snapshot has no age limit).

@@ -262,7 +262,8 @@ def test_backtest_scores_only_months_whose_bill_is_complete() -> None:
         replace(inputs(y), complete_through=None), y.start, y.months
     )
     assert nothing["status"] == "not_comparable"
-    assert nothing["reason_key"] == "bill_incomplete"
+    # Round 4 N9: no complete bill day at all has its own reason.
+    assert nothing["reason_key"] == "no_complete_bill"
 
 
 def test_backtest_skips_months_newer_than_the_map() -> None:

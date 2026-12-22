@@ -367,11 +367,11 @@ BACKTEST_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
         "not_comparable": (
             "None of the last three months' bills could be compared with our model of today's "
             "setup.",
-            "The month's own reason says why, and what clears it (BACKTEST_MONTH_REASON).",
+            "Each month's own reason below says why, and what clears it.",
         ),
         "couldnt_price": (
             "One of the last three months couldn't be priced.",
-            "The month's own reason says what clears it (BACKTEST_PRICE_REASON).",
+            "That month's own reason below says what clears it.",
         ),
         "not_modelled": (
             "This kind of workload isn't modelled yet.",
@@ -398,6 +398,11 @@ BACKTEST_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
 #: can see all of them. None of these says the workload wasn't running: we can't know that.
 BACKTEST_MONTH_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
     {
+        "no_complete_bill": (
+            "We have no complete day of this account's bill yet, so no month can be compared.",
+            "Nothing to change: it is compared once the bill export has delivered its first "
+            "complete day.",
+        ),
         "bill_incomplete": (
             "That month's bill wasn't complete yet when the back-test ran: AWS was still "
             "adding its last days.",
