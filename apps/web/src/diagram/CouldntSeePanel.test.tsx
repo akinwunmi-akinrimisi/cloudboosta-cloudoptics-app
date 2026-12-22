@@ -50,6 +50,36 @@ describe('CouldntSeePanel', () => {
     expect(role.getAttribute('href')).toBe('/applications')
   })
 
+  it('deployment advice lines link to where the customer lets us see more (ADR-024 section 11)', async () => {
+    const lines: CouldntSee[] = [
+      { key: 'scaling_settings', item: 'Scaling settings', detail: 'Update Cloudoptics access to 2.3.0 with the map on', costUsd: null, link: 'map_role' },
+      { key: 'profiles_paused', item: 'How your apps ran this month (paused)', detail: 'An admin can raise the monthly CloudWatch read limit', costUsd: null, link: 'cw_limit' },
+      { key: 'compute_optimizer', item: 'A second opinion from AWS Compute Optimizer', detail: 'Turn on Compute Optimizer in your AWS account', costUsd: null, link: 'compute_optimizer' },
+      { key: 'denied', item: 'Some resources', detail: 'Access was denied.', costUsd: null, link: 'map_role' },
+    ]
+    const list = await panel(lines)
+    const items = within(list!).getAllByRole('listitem')
+    const linkOf = (start: string) => within(items.find((i) => i.textContent?.startsWith(start))!).getByRole('link')
+    // An S5b scaling line needs the access update, not the map role set-up.
+    const update = linkOf('Scaling settings')
+    expect(update.textContent).toBe('Update Cloudoptics access to 2.3.0')
+    expect(update.getAttribute('href')).toBe('/settings/connections')
+    expect(linkOf('Some resources').getAttribute('href')).toBe('/applications')
+    const limit = linkOf('How your apps ran this month')
+    expect(limit.textContent).toBe('Raise the monthly read limit')
+    expect(limit.getAttribute('href')).toBe('/settings/connections')
+    const co = linkOf('A second opinion')
+    expect(co.getAttribute('href')).toBe('https://docs.aws.amazon.com/compute-optimizer/latest/ug/getting-started.html')
+    expect(co.getAttribute('target')).toBe('_blank')
+    expect(co.getAttribute('rel')).toBe('noopener noreferrer')
+    expect(co.textContent).toBe('How to turn on Compute Optimizer (opens in a new tab)')
+    // A visible new-tab icon, hidden from screen readers (the sr-only text says it).
+    const icon = co.querySelector('svg')
+    expect(icon).not.toBeNull()
+    expect(icon!.getAttribute('aria-hidden')).toBe('true')
+    expect(co.querySelector('.sr-only')?.textContent).toBe('(opens in a new tab)')
+  })
+
   it('says so when there is nothing to report', async () => {
     await panel([])
     expect(screen.getByText('Nothing to report.')).toBeTruthy()

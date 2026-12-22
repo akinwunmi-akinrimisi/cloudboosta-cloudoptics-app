@@ -408,6 +408,15 @@ export const FIX_TEXT = {
   day_rate: "Add your team's day rate",
 } as const
 
+/** "What we couldn't see" links for deployment advice (ADR-024 section 11; the API's `link`). */
+export const COULDNT_SEE_LINK = {
+  computeOptimizer: 'How to turn on Compute Optimizer',
+  newTab: '(opens in a new tab)',
+} as const
+
+/** AWS's own page on opting in to Compute Optimizer (read 22 Dec 2026). */
+export const COMPUTE_OPTIMIZER_URL = 'https://docs.aws.amazon.com/compute-optimizer/latest/ug/getting-started.html'
+
 const months = (x: string) => {
   const n = Number(x)
   return n < 10 ? n.toFixed(1).replace(/\.0$/, '') : String(Math.round(n))

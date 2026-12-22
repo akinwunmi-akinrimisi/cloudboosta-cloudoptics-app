@@ -423,18 +423,43 @@ def _aas_key(namespace: str, resource_id: str) -> str:
     return _aas_split(namespace, resource_id)[0]
 
 
+def _ecs_resource(resource: str, cluster_arn: Any) -> str | None:
+    """``service/<cluster>/<service>``, the Application Auto Scaling resource id of an ECS
+    service. The long ARN format carries it; the old short one (``service/<service>``) does
+    not, so the cluster's name comes from the ``clusterArn`` the collector stored
+    (``arn:aws:ecs:<region>:<account>:cluster/<cluster>``). Amazon ECS Developer Guide,
+    "Access Amazon ECS features with account settings", ARN formats (read 22 Dec 2026):
+    current ``service/{service-name}``, new ``service/{cluster-name}/{service-name}``.
+    None when neither gives a cluster name."""
+    if resource.count("/") == 2:
+        return resource
+    parts = resource.split("/")
+    if len(parts) != 2 or parts[0] != "service" or not parts[1] or not isinstance(cluster_arn, str):
+        return None
+    cluster = cluster_arn.split(":", 5)
+    if len(cluster) < 6 or cluster[0] != "arn" or not cluster[5].startswith("cluster/"):
+        return None
+    name = cluster[5].removeprefix("cluster/")
+    if not name or "/" in name:
+        return None
+    return f"service/{name}/{parts[1]}"
+
+
 def _node_key(node: MapNodeRecord) -> str | None:
-    """The Application Auto Scaling key of a node, from its ARN (ECS services need the long
-    ARN format, ``service/<cluster>/<service>``; None for the old short format, whose rows say
-    ``ecs_short_arn``)."""
+    """The Application Auto Scaling key of a node, from its ARN (an ECS service with the old
+    short ARN format is keyed through its stored ``clusterArn``; None when that is missing too,
+    whose rows say ``ecs_short_arn``)."""
     namespace = NAMESPACE.get(node.kind)
     arn = node.arn or node.native_id
     parts = arn.split(":", 5)
     if namespace is None or len(parts) < 6 or parts[0] != "arn":
         return None
     resource = parts[5]
-    if namespace == "ecs" and resource.count("/") != 2:
-        return None
+    if namespace == "ecs":
+        found = _ecs_resource(resource, node.attrs.get("clusterArn"))
+        if found is None:
+            return None
+        resource = found
     if namespace == "lambda":
         name = resource.split(":")
         if len(name) < 2 or name[0] != "function":
@@ -764,7 +789,8 @@ SNAPSHOT = text(
     "FOR UPDATE"
 )
 SCALING_NODES = text(
-    "SELECT node_id, kind, native_id, account_id, region, arn FROM map_node "
+    "SELECT node_id, kind, native_id, account_id, region, arn, "
+    "jsonb_build_object('clusterArn', attrs -> 'clusterArn') AS attrs FROM map_node "
     "WHERE snapshot_id = :s AND kind = ANY(:kinds) ORDER BY node_id"
 )
 DELETE_ROWS = text("DELETE FROM map_scaling_config WHERE snapshot_id = :s")
@@ -813,6 +839,7 @@ async def scale_snapshot(
                 account_id=str(r.account_id).strip(),
                 region=r.region,
                 arn=r.arn,
+                attrs={k: v for k, v in (r.attrs or {}).items() if v is not None},
             )
             for r in found
         ]

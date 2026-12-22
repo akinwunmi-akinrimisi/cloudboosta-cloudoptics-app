@@ -376,5 +376,8 @@ async def application_diagram(
         possible_uses=possible,
         not_drawn=(len(drawing.not_drawn) if drawing is not None else 0) + beyond,
         costs=facts,
+        deploy=await group_routes.deploy_facts_for(
+            session, t, group_id, connection_id, snapshot_id
+        ),
     )
     return out
