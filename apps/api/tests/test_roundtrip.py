@@ -1540,3 +1540,49 @@ async def test_run_stops_when_a_bills_an_unknown_usage_type(
     finally:
         owner_sql("DELETE FROM aws_price_rate WHERE version = %s", RUN_VERSION)
     assert owner_sql("SELECT 1 FROM map_judge_run WHERE connection_id = %s", w.connection) == []
+
+
+# --- #179 follow-up F3: the exit code says whether anything was judged -----------------------
+
+ARGS = ["--connection", str(uuid.UUID(int=1)), "--from", "2027-01-04", "--to", "2027-01-11"]
+
+
+@pytest.mark.parametrize(
+    ("rows", "no_verdict", "code"),
+    [
+        ([{"pair": "asg_to_lambda"}], {}, 0),  # judged
+        ([{"pair": "asg_to_lambda"}], {"asg_to_fargate": "why"}, 0),  # one pair judged
+        ([], {"asg_to_lambda": "why"}, 2),  # every deployed pair had no verdict
+        ([], {}, 2),  # no pair deployed: nothing judged is never success
+    ],
+)
+def test_main_exits_zero_only_when_a_row_was_judged(
+    rows: list[dict[str, Any]],
+    no_verdict: dict[str, str],
+    code: int,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    judge = script()
+
+    async def fake_run(*_a: Any, **_k: Any) -> Any:
+        return judge.Judged(rows, no_verdict)
+
+    monkeypatch.setattr(judge, "run", fake_run)
+    assert judge.main(ARGS) == code
+    err = capsys.readouterr().err
+    if not rows and not no_verdict:
+        assert "nothing written" in err
+
+
+def test_main_exits_two_when_the_whole_run_cant_be_judged(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    judge = script()
+
+    async def fake_run(*_a: Any, **_k: Any) -> Any:
+        raise rt.CantJudgeError("A's own check didn't pass")
+
+    monkeypatch.setattr(judge, "run", fake_run)
+    assert judge.main(ARGS) == 2
+    assert "No verdict: A's own check" in capsys.readouterr().err

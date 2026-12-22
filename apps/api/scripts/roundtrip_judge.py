@@ -29,7 +29,8 @@ UTC days between them (``roundtrip.judged_days``). It:
    (``no_verdict``);
 4. writes one ``map_judge_run`` row per judged pair (``kind = 'roundtrip'``, under the staging
    connection's workspace) unless ``--dry-run``. Exit 0 when a row was judged; 2 when nothing
-   could be judged (a check of the whole run failed, or every deployed pair had no verdict).
+   was (a check of the whole run failed, every deployed pair had no verdict, or no pair had
+   billed compute at all).
 
 **Read-only towards AWS.** It makes no AWS call: every input is a table Cloudoptics already
 loaded (the bill, the map, the profile, the Price List cache). Its only write is the judge rows.
@@ -369,10 +370,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(row, sort_keys=True))
     for name, reason in sorted(got.no_verdict.items()):
         print(f"No verdict for {name}: {reason}", file=sys.stderr)
-    if not got.rows:
+    if not got.rows:  # nothing judged is never success (#179 follow-up F3)
         if not got.no_verdict:
             print("No pair had billed compute lines: nothing written.", file=sys.stderr)
-        return 2 if got.no_verdict else 0
+        return 2
     return 0
 
 

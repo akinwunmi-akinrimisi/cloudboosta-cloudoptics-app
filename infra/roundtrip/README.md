@@ -277,7 +277,8 @@ resource for a short while; check again later before deleting anything by hand).
 
 **8. After the bills settle** (about 13–15 Jan, plus a CUR lag of 24–48 hours), run PR 12b-2's
 `roundtrip_judge.py --connection <staging connection id> --from 2027-01-04 --to 2027-01-11` and
-record the result.
+record the result. It exits 0 when at least one pair was judged and 2 when none was (each
+reason is printed); a 2 means no row was written, so read the reasons before running it again.
 
 **If the run moves.** Redeploy the base stack with a new `TeardownAt`, and pass new `RunStart` and
 `RunEnd` values to the loadgen stack.
