@@ -902,7 +902,7 @@ The ALB leaves the workload's cost only in assemblies 2 and 3, and only if the w
 
 **Semantics.**
 
-- `when` is evaluated with three-valued logic; vetoes are re-evaluated at every break-even k (§4.5).
+- `when` is evaluated with three-valued logic; vetoes are re-evaluated at every break-even k (§4.5). Both kinds of stretch are kept: where a veto blocks and where it is a caveat (with its "before you move" line), so break-even and the report can say "at more than N× today's traffic, ask AWS to raise …". With no demand-driven hard veto left (X20), the caveat stretches carry the k-dependence (#174 review round 2, 22 Dec 2026).
 - `true` blocks the option.
 - `unknown` follows `on_unknown`: `block` ("couldn't check: …") or `caveat` (allowed, confidence capped at medium, listed in "before you move"). A caveat on unread facts never states the rule's fact: it says what we couldn't see and what to check before you move (`unknown_reason`, `unknown_before_you_move`, required on every caveat veto; #174 review round 2, 22 Dec 2026).
 

@@ -79,7 +79,7 @@ stretches by (k, veto id); the order of the facts never matters.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -354,6 +354,26 @@ def _blocking_ids(
     return tuple(h.veto_id for h in hits if h.outcome in ("blocked", "unknown_block"))
 
 
+def _runs(
+    at: Callable[[float], Iterable[tuple[str, str | None]]], grid: Sequence[float]
+) -> tuple[Stretch, ...]:
+    """Contiguous runs of ``grid`` per (veto id, line) that ``at(k)`` returns, sorted by (start,
+    veto id, end)."""
+    open_at: dict[tuple[str, str | None], float] = {}
+    last_k: dict[tuple[str, str | None], float] = {}
+    out: list[Stretch] = []
+    for k in grid:
+        now = set(at(k))
+        for key in sorted(set(open_at) - now, key=lambda x: (x[0], x[1] or "")):
+            out.append(Stretch(open_at.pop(key), last_k[key], *key))
+        for key in now:
+            open_at.setdefault(key, k)
+            last_k[key] = k
+    for key, start in open_at.items():
+        out.append(Stretch(start, last_k[key], *key))
+    return tuple(sorted(out, key=lambda s: (s.k_lo, s.veto_id, s.k_hi)))
+
+
 def stretches(
     option_id: str,
     variant: str,
@@ -363,19 +383,28 @@ def stretches(
 ) -> tuple[Stretch, ...]:
     """Contiguous runs of ``grid`` where a veto blocks the option, one run list per veto id
     (demand facts scaled by k through ``ctx.facts(k)``), sorted by (start, veto id)."""
-    open_at: dict[str, float] = {}
-    last_k: dict[str, float] = {}
-    out: list[Stretch] = []
-    for k in grid:
-        now = set(_blocking_ids(option_id, variant, ctx.facts(k), cat))
-        for veto_id in sorted(set(open_at) - now):
-            out.append(Stretch(open_at.pop(veto_id), last_k[veto_id], veto_id))
-        for veto_id in now:
-            open_at.setdefault(veto_id, k)
-            last_k[veto_id] = k
-    for veto_id, start in open_at.items():
-        out.append(Stretch(start, last_k[veto_id], veto_id))
-    return tuple(sorted(out, key=lambda s: (s.k_lo, s.veto_id, s.k_hi)))
+    return _runs(
+        lambda k: ((v, None) for v in _blocking_ids(option_id, variant, ctx.facts(k), cat)), grid
+    )
+
+
+def caveat_stretches(
+    option_id: str,
+    variant: str,
+    ctx: DeployContext,
+    cat: Catalogue,
+    grid: Sequence[float] = K_GRID,
+) -> tuple[Stretch, ...]:
+    """Contiguous runs of ``grid`` where a veto is a caveat for the option, each with the
+    "before you move" line shown there (#174 review round 2, 4). With no demand-driven hard
+    veto in the catalogue (X20), these carry the k-dependence: break-even and the report say
+    "at more than N times today's traffic, ask AWS to raise ..." from them."""
+
+    def at(k: float) -> list[tuple[str, str | None]]:
+        hits = vetoes_at(option_id, variant, ctx.facts(k), cat)
+        return [(h.veto_id, h.before_you_move) for h in hits if h.outcome == "caveat"]
+
+    return _runs(at, grid)
 
 
 def vetoed_at(
@@ -389,5 +418,21 @@ def vetoed_at(
 
     def at(k: float) -> tuple[str, ...]:
         return _blocking_ids(option_id, variant, ctx.facts(k), cat)
+
+    return at
+
+
+def caveats_at(
+    option_id: str,
+    variant: str,
+    ctx: DeployContext,
+    cat: Catalogue,
+) -> Callable[[float], tuple[str, ...]]:
+    """Like ``vetoed_at``: the ids of the vetoes that are caveats for the option at traffic
+    multiple ``k``, sorted (#174 review round 2, 4)."""
+
+    def at(k: float) -> tuple[str, ...]:
+        hits = vetoes_at(option_id, variant, ctx.facts(k), cat)
+        return tuple(sorted({h.veto_id for h in hits if h.outcome == "caveat"}))
 
     return at

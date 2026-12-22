@@ -30,7 +30,9 @@ from cloudoptics.costmap.deploy.types import (
 from cloudoptics.costmap.deploy.vetoes import (
     VetoHit,
     blocks,
+    caveat_stretches,
     caveats,
+    caveats_at,
     confidence_cap,
     stretches,
     vetoed_at,
@@ -1120,3 +1122,35 @@ def test_the_engine_marks_quota_caveats_on_the_real_catalogue() -> None:
     # Every caveat of an adjustable veto is a quota caveat, and no other is.
     for h in hits:
         assert h.quota is (h.outcome == "caveat" and CAT.vetoes[h.veto_id].adjustable)
+
+
+# --- #174 review round 2, 4: caveat stretches carry the k-dependence ----------------------------
+
+
+def test_lambda_concurrency_is_a_caveat_stretch_above_its_k_on_the_real_catalogue() -> None:
+    ctx = lambda_ctx()  # concurrency 350: near (> 500) from k > 1.43, over 1,000 from k > 2.86
+    # No demand-driven hard veto is left, so nothing blocks at any k...
+    assert stretches("lambda_event", "x86_64", ctx, CAT) == ()
+    # ...and the caveat stretches say where the quota matters.
+    veto = CAT.vetoes["V-LAMBDA-CONCURRENCY"]
+    assert veto.near is not None
+    near_from = next(k for k in K_GRID if 350 * k > 500)
+    every = caveat_stretches("lambda_event", "x86_64", ctx, CAT)
+    got = [s for s in every if s.veto_id == "V-LAMBDA-CONCURRENCY"]
+    assert got == [
+        Stretch(near_from, K_GRID[27], "V-LAMBDA-CONCURRENCY", veto.near.before_you_move),
+        Stretch(K_GRID[28], K_GRID[-1], "V-LAMBDA-CONCURRENCY", veto.before_you_move),
+    ]
+    at = caveats_at("lambda_event", "x86_64", ctx, CAT)
+    assert "V-LAMBDA-CONCURRENCY" not in at(1.0) and "V-LAMBDA-CONCURRENCY" in at(5.0)
+
+
+def test_caveat_stretches_leave_out_blocks_and_block_stretches_leave_out_caveats() -> None:
+    ctx = lambda_ctx(latency_max_s=None)  # unknown response time blocks at every k
+    assert all(
+        s.veto_id != "V-LAMBDA-TIMEOUT"
+        for s in caveat_stretches("lambda_event", "x86_64", ctx, CAT)
+    )
+    assert [s.veto_id for s in stretches("lambda_event", "x86_64", ctx, CAT)] == [
+        "V-LAMBDA-TIMEOUT"
+    ]
