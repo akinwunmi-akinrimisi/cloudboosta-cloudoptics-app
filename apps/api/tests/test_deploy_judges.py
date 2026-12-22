@@ -1173,6 +1173,9 @@ def test_backtest_month_reasons_have_honest_text() -> None:
         assert text and fix
         assert "wasn't running" not in text + fix
     assert "task" in BACKTEST_MONTH_REASON["ecs_tasks"][0]
+    # #180 re-review 2: replacement, not absence.
+    assert "first billed" in BACKTEST_MONTH_REASON["instances_changed"][0]
+    assert "Stopping and starting" in BACKTEST_MONTH_REASON["instances_changed"][1]
 
 
 class Sessions:

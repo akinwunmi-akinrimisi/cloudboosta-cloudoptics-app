@@ -1931,20 +1931,22 @@ INSERT_JUDGE = text(
     "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at, options_version, "
     "results) VALUES (:id, :t, :c, :kind, :at, :v, CAST(:results AS jsonb))"
 )
-# #180 review I2: the days of a month each of a workload's instances was billed on, through the
-# snapshot's (node, resource, account) mapping (the PRICE_CHECK_SQL join). A node with no bill
-# mapping at all is not listed.
-BILLED_DAYS = text(
-    "SELECT c.node_id, count(DISTINCT d.usage_date) AS days FROM (SELECT DISTINCT node_id, "
-    "resource_id, account_id FROM map_cost WHERE snapshot_id = :snapshot AND bucket = 'node' "
+# #180 re-review 2: replacement, not absence. For each instance node, the latest first billed
+# day of the year among the resources the snapshot maps to it (the PRICE_CHECK_SQL join): an
+# instance first billed during or after a month was launched or replaced then. NULL: not
+# billed this year (stopped), which is no replacement.
+FIRST_BILLED = text(
+    "SELECT c.node_id, max(f.first) AS first FROM (SELECT DISTINCT node_id, resource_id, "
+    "account_id FROM map_cost WHERE snapshot_id = :snapshot AND bucket = 'node' "
     "AND source = 'bill' AND resource_id IS NOT NULL AND node_id = ANY(:nodes)) c "
-    "LEFT JOIN cost_resource_daily d ON d.resource_id = c.resource_id "
-    "AND d.provider_account_id = c.account_id AND d.tenant_id = :tenant "
-    "AND d.connection_id = :connection AND d.usage_date BETWEEN :start AND :through "
+    "LEFT JOIN LATERAL (SELECT min(d.usage_date) AS first FROM cost_resource_daily d "
+    "WHERE d.resource_id = c.resource_id AND d.provider_account_id = c.account_id "
+    "AND d.tenant_id = :tenant AND d.connection_id = :connection "
+    "AND d.usage_date BETWEEN :start AND :through) f ON true "
     "GROUP BY c.node_id ORDER BY c.node_id"
 )
 #: Node kinds whose resources come and go under a workload (an Auto Scaling group's or an
-#: instance set's instances); a month is compared only when each was billed every day of it.
+#: instance set's instances): replaced, not just stopped.
 REPLACED = frozenset({"ec2_instance"})
 # #180 re-review 1 (decided 22 Dec 2026, ADR-024 §8): an allow-list. The billed side reads
 # months 10-12 through today's snapshot's (node, resource id) mapping, so a month is compared
@@ -2165,14 +2167,12 @@ class _BacktestInput:
     stored: dict[SeriesKey, Series]
     #: The bill lines of months 7-12, by month number.
     lines: dict[int, list[PricedLine]]
-    #: Months 7-12: the days each billed node of ``replaceable`` has bill lines on (#180 I2).
-    days: dict[int, dict[str, int]] = field(default_factory=dict)
-    #: The workload's instances: replaced or added over the year, unlike its other nodes.
-    replaceable: tuple[str, ...] = ()
     #: The nodes the snapshot maps bill lines to, with their kinds (#180 re-review 1).
     mapped: dict[str, str] = field(default_factory=dict)
     #: Months 10-12: the functions billed that month under an id the snapshot doesn't map.
     unmapped: dict[int, frozenset[str]] = field(default_factory=dict)
+    #: Each mapped instance's first billed day of the year (None: not billed; re-review 2).
+    first_billed: dict[str, date | None] = field(default_factory=dict)
 
 
 def month_bounds(start: datetime, months: Sequence[int]) -> list[datetime]:
@@ -2207,9 +2207,6 @@ async def _backtest_read(
     stored = await profile_jobs._stored(db, read.connection_id, keys)
     if not _modelled(ctx):
         return _BacktestInput(ctx, stored, {})
-    replaceable = tuple(
-        n for n in w.node_ids if (node := read.nodes.get(n)) is not None and node.kind in REPLACED
-    )
     mapped = {
         r.node_id: r.kind
         for r in await db.execute(
@@ -2222,8 +2219,22 @@ async def _backtest_read(
         if kind == "lambda" and (arn := _function_arn(read.nodes.get(n))) is not None
     }
     lines: dict[int, list[PricedLine]] = {}
-    days: dict[int, dict[str, int]] = {}
     unmapped: dict[int, frozenset[str]] = {}
+    first_billed: dict[str, date | None] = {}
+    replaceable = [n for n, kind in mapped.items() if kind in REPLACED]
+    if replaceable:
+        got = await db.execute(
+            FIRST_BILLED,
+            {
+                "snapshot": read.snapshot_id,
+                "nodes": replaceable,
+                "tenant": tenant_id,
+                "connection": read.connection_id,
+                "start": bounds[0].date(),
+                "through": (bounds[12] - timedelta(days=1)).date(),
+            },
+        )
+        first_billed = {r.node_id: r.first for r in got}
     for m in range(7, 13):
         span = {"start": bounds[m - 1].date(), "through": (bounds[m] - timedelta(days=1)).date()}
         lines[m] = await priced_lines(
@@ -2234,19 +2245,6 @@ async def _backtest_read(
             nodes=w.node_ids,
             **span,
         )
-        days[m] = {}
-        if replaceable:
-            got = await db.execute(
-                BILLED_DAYS,
-                {
-                    "snapshot": read.snapshot_id,
-                    "nodes": list(replaceable),
-                    "tenant": tenant_id,
-                    "connection": read.connection_id,
-                    **span,
-                },
-            )
-            days[m] = {r.node_id: int(r.days) for r in got}
         if functions and m >= 10:
             got = await db.execute(
                 LAMBDA_UNMAPPED,
@@ -2260,7 +2258,7 @@ async def _backtest_read(
                 },
             )
             unmapped[m] = frozenset(r.node_id for r in got)
-    return _BacktestInput(ctx, stored, lines, days, replaceable, mapped, unmapped)
+    return _BacktestInput(ctx, stored, lines, mapped, unmapped, first_billed)
 
 
 def _function_arn(node: MapNodeRecord | None) -> str | None:
@@ -2300,8 +2298,9 @@ def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime
     Every node the snapshot maps bill lines to must be on the allow-list (``STABLE_IDS``) or
     never gated (``UNGATED_KINDS``); a function must have no line under an id the snapshot
     doesn't map; an Auto Scaling group's in-service count must never pass the instances
-    mapped (one that scaled in before the snapshot is invisible); and each instance must have
-    been billed every day of the month (review I2)."""
+    mapped (one that scaled in before the snapshot is invisible); and no instance may have
+    been first billed during or after the month (launched or replaced then; re-review 2). An
+    instance billed on only some days (a stop/start schedule) is the same instance."""
     for kind in (k for _, k in sorted(inp.mapped.items())):
         if kind not in STABLE_IDS and kind not in UNGATED_KINDS:
             return UNSTABLE_REASON.get(kind, UNMAPPED_IDS)
@@ -2312,12 +2311,9 @@ def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime
         top = _in_service_max(inp.stored, bounds[m - 1], bounds[m])
         if top is None or top > seen:
             return "instances_unseen"
-    covered = all(
-        inp.days.get(m, {}).get(n, 0) >= (bounds[m] - bounds[m - 1]).days
-        for n in inp.replaceable
-        if n in inp.days.get(m, {})
-    )
-    return None if covered else "instances_changed"
+    month_start = bounds[m - 1].date()
+    arrived = any(first is not None and first >= month_start for first in inp.first_billed.values())
+    return "instances_changed" if arrived else None
 
 
 def _backtest_compute(

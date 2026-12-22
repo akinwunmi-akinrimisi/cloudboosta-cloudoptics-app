@@ -12,7 +12,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -158,22 +158,24 @@ INSTANCES = {INST: "ec2_instance", f"{INST}2": "ec2_instance", f"{INST}3": "ec2_
 def inputs(
     y: Year,
     qty: Callable[[int], Decimal] = lambda m: D(4 * 744),
-    days: Callable[[int], int] | None = None,
     lines: dict[int, list[PricedLine]] | None = None,
     mapped: dict[str, str] | None = None,
     unmapped: dict[int, frozenset[str]] | None = None,
+    first: dict[str, date | None] | None = None,
 ) -> _BacktestInput:
-    """``days(m)``: the days of month ``m`` the instance was billed (default: all of them).
-    ``mapped``: the nodes the snapshot maps bill lines to, with their kinds."""
+    """``mapped``: the nodes the snapshot maps bill lines to, with their kinds. ``first``: an
+    instance's first billed day of the year (default: the year's first day, so it was running
+    before every month compared)."""
     got = lines if lines is not None else lines_of(y, qty)
     kinds = INSTANCES if mapped is None else mapped
-    billed_days = {
-        m: {n: (days or y.days)(m) for n, k in kinds.items() if k == "ec2_instance"}
-        for m in range(7, 13)
-    }
-    replaceable = tuple(sorted(n for n, k in kinds.items() if k == "ec2_instance"))
+    since = {n: y.start.date() for n, k in kinds.items() if k == "ec2_instance"}
     return _BacktestInput(
-        context(), y.stored(), got, billed_days, replaceable, kinds, unmapped or {}
+        context(),
+        y.stored(),
+        got,
+        mapped=kinds,
+        unmapped=unmapped or {},
+        first_billed={**since, **(first or {})},
     )
 
 
@@ -184,23 +186,40 @@ def compute(inp: _BacktestInput, y: Year) -> dict[str, Any]:
 # --- I2: the billed side --------------------------------------------------------------------
 
 
-def test_backtest_month_without_the_snapshots_resources_is_not_comparable() -> None:
-    """The bill lines are mapped through today's snapshot. An instance billed on only part of a
-    month was replaced or added that month: the snapshot can't account for that month's lines,
-    so the month is not compared (never a bogus error), with its own reason."""
+def test_backtest_month_an_instance_arrived_in_is_not_comparable() -> None:
+    """#180 re-review 2: replacement, not absence. The lines are mapped through today's
+    snapshot; an instance first billed during or after a month was launched or replaced then,
+    and the lines of the one before it are invisible: that month and those before it are not
+    compared (never a bogus error)."""
     y = year()
     full = compute(inputs(y), y)
     assert full["status"] == "reported" and full["months_billed"] == 3
-    # The instance arrived on the 20th of month 11: month 11 is left out, 10 and 12 compared.
-    got = compute(inputs(y, days=lambda m: 11 if m == 11 else y.days(m)), y)
-    assert got["status"] == "reported"
-    assert got["months_billed"] == 2
-    assert got["months"] == {"10": "compared", "11": "not_comparable", "12": "compared"}
-    # Replaced in month 12: nothing before it is comparable.
-    got = compute(inputs(y, days=lambda m: 3 if m == 12 else 0), y)
-    assert got["status"] == "not_comparable"
+    # One instance first billed on the 20th of month 11: months 10 and 11 left out, 12 compared.
+    bounds = deploy_jobs.month_bounds(y.start, y.months)
+    arrived = (bounds[10] + timedelta(days=19)).date()
+    got = compute(inputs(y, first={f"{INST}2": arrived}), y)
+    assert got["status"] == "reported" and got["months_billed"] == 1
+    assert got["months"] == {"10": "not_comparable", "11": "not_comparable", "12": "compared"}
+    assert got["month_reasons"] == {"10": "instances_changed", "11": "instances_changed"}
+    # Launched on the 1st of month 12: nothing compared.
+    got = compute(inputs(y, first={INST: bounds[11].date()}), y)
+    assert got["status"] == "not_comparable" and got["reason_key"] == "instances_changed"
     assert got["months_billed"] == 0 and got["present_error"] is None
-    assert set(got["months"].values()) == {"not_comparable"}
+
+
+def test_backtest_stop_start_schedule_stays_comparable() -> None:
+    """An office-hours instance (stopped nights and weekends) is billed on only some days of
+    each month, but it is the same instance: absence is not replacement, so every month is
+    compared. One never billed this year is not a replacement either."""
+    y = year()
+    bounds = deploy_jobs.month_bounds(y.start, y.months)
+    # The year starts on a Thursday; first billed the next Monday, running ever since.
+    monday = (bounds[0] + timedelta(days=4)).date()
+    assert monday.weekday() == 0
+    got = compute(inputs(y, first={n: monday for n in INSTANCES}), y)
+    assert got["months"] == dict.fromkeys(("10", "11", "12"), "compared")
+    got = compute(inputs(y, first={f"{INST}3": None}), y)
+    assert got["months"] == dict.fromkeys(("10", "11", "12"), "compared")
 
 
 def test_backtest_only_compares_resources_whose_bill_ids_are_stable() -> None:

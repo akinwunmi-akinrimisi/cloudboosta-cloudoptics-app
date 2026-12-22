@@ -422,10 +422,10 @@ BACKTEST_MONTH_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
             "than it has now. Keep group metrics on for the group.",
         ),
         "instances_changed": (
-            "Its instances changed that month (one was launched or replaced), so that "
-            "month's bill isn't comparable with today's setup.",
-            "Nothing to change: a month is compared once the instances running now were "
-            "running all of it.",
+            "An instance running now was first billed during or after that month (it was "
+            "launched or replaced then), so the bill of what ran before it can't be read.",
+            "Nothing to change: a month is compared when the instances running now were "
+            "already running when it began. Stopping and starting them doesn't matter.",
         ),
     }
 )

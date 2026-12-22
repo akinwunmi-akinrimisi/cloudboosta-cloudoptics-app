@@ -117,11 +117,11 @@ async def test_backtest_timeout_keeps_partial_results(  # type: ignore[no-untype
 # --- I2: the bill lines and billed days of each month ------------------------------------------
 
 
-async def test_backtest_reads_lines_and_billed_days_per_month(  # type: ignore[no-untyped-def]
+async def test_backtest_reads_lines_and_first_billed_days(  # type: ignore[no-untyped-def]
     app, owner_sql
 ) -> None:
     """``_backtest_read`` reads each month's lines between its own bounds and, for each
-    instance, the days of the month it was billed on. The account's bill is November 2026
+    instance, its first billed day of the year. The account's bill is November 2026
     (month 12 of a run on 21 December); month 11 has no line."""
     from dataclasses import replace
 
@@ -142,16 +142,44 @@ async def test_backtest_reads_lines_and_billed_days_per_month(  # type: ignore[n
             await scope(db, tenant_id=t)
             inp = await deploy_jobs._backtest_read(db, t, read, modelled, bounds, DAY1)
     instances = sorted(n for n in asg.workload.node_ids if ":i-" in n)
-    assert inp.replaceable == tuple(instances)
+    # #180 re-review 2: each instance's first billed day of the year (the bill starts in
+    # November, so to the back-test they all arrived in month 12).
+    assert sorted(inp.first_billed) == instances
     for node in instances:
         resource = node.rsplit(":", 1)[1]
-        [(days,)] = owner_sql(
-            "SELECT count(DISTINCT usage_date) FROM cost_resource_daily WHERE resource_id = %s "
-            "AND usage_date >= '2026-11-01' AND usage_date < '2026-12-01'",
+        [(first,)] = owner_sql(
+            "SELECT min(usage_date) FROM cost_resource_daily WHERE resource_id = %s "
+            "AND tenant_id = %s AND usage_date >= %s AND usage_date < '2026-12-01'",
             resource,
+            w.tenant,
+            bounds[0].date(),
         )
-        assert days > 0 and inp.days[12][node] == days
-        assert inp.days[11][node] == 0
+        assert first is not None and first.isoformat() >= "2026-11-01"
+        assert inp.first_billed[node] == first
+    # Another instance the snapshot maps to the same node, first billed on 20 November: the
+    # node's day is the latest of its resources' (it arrived then).
+    node = instances[0]
+    resource = node.rsplit(":", 1)[1]
+    owner_sql(
+        "INSERT INTO map_cost SELECT (jsonb_populate_record(NULL::map_cost, to_jsonb(c) "
+        "|| jsonb_build_object('resource_id', 'i-0late'))).* FROM map_cost c "
+        "WHERE c.snapshot_id = %s AND c.node_id = %s AND c.resource_id = %s LIMIT 1",
+        read.snapshot_id,
+        node,
+        resource,
+    )
+    owner_sql(
+        "INSERT INTO cost_resource_daily SELECT (jsonb_populate_record(NULL::cost_resource_daily, "
+        "to_jsonb(d) || jsonb_build_object('resource_id', 'i-0late', 'usage_date', "
+        "'2026-11-20'))).* FROM cost_resource_daily d WHERE d.tenant_id = %s "
+        "AND d.resource_id = %s LIMIT 1",
+        w.tenant,
+        resource,
+    )
+    async with get_sessionmaker()() as db, db.begin():
+        await scope(db, tenant_id=t)
+        again = await deploy_jobs._backtest_read(db, t, read, modelled, bounds, DAY1)
+    assert again.first_billed[node].isoformat() == "2026-11-20"  # type: ignore[union-attr]
     assert inp.lines[11] == [] and inp.lines[12]
     assert {line.node_id for line in inp.lines[12]} >= set(instances)
     # #180 re-review 1: the nodes the snapshot maps bill lines to, with their kinds.
