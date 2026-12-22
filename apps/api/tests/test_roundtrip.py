@@ -895,6 +895,7 @@ async def _seeded_run(  # type: ignore[no-untyped-def]
     fargate: bool = True,
     c_vcpu_h: Decimal = Decimal(24),
     position: Decimal = TIER_POSITION,
+    run_from: date = RUN_FROM,
 ):
     """A staging-like workspace: deployment A (2 x t4g.small, CPU tracking at 50%) profiled at
     36,000 requests an hour, B billed exactly A's requests, C (unless not ``fargate``) 2 tasks
@@ -1089,7 +1090,7 @@ async def _seeded_run(  # type: ignore[no-untyped-def]
     _bill_row(
         owner_sql,
         w,
-        RUN_FROM.isoformat(),
+        run_from.isoformat(),
         "Lambda-GB-Second-ARM",
         str(position * GBS_RATE),
         tags("lambda"),
@@ -1102,7 +1103,7 @@ async def _seeded_run(  # type: ignore[no-untyped-def]
     gb_s = requests * Decimal("0.04") * Decimal(1769) / Decimal(1024)
     box = Decimal(48) * a_billed
     for i in range(6):
-        day = (RUN_FROM + timedelta(days=1 + i)).isoformat()
+        day = (run_from + timedelta(days=1 + i)).isoformat()
         for dep, usage, qty, unit_rate, service in (
             ("asg", "BoxUsage:t4g.small", box, T4G, "AmazonEC2"),
             ("lambda", "Request-ARM", requests, REQ_RATE, "AWSLambda"),
@@ -1606,3 +1607,65 @@ def test_report_caps_come_from_the_round_trip_pairs() -> None:
     extra = rt.Pair("x", "fargate", "M99", "opt", "arm64", also_failed=(("M98", "other"),))
     assert rt.caps_by_pair({"x": extra}) == {"x": (("M99", "opt"), ("M98", "other"))}
     assert set(rt.CAPPED) == {k for keys in rt.CAPS_BY_PAIR.values() for k in keys}
+
+
+# --- #179 follow-up F5: the tier position counts this month in A's Region only ---------------
+
+#: Untagged Lambda Arm GB-seconds that must not move the account's tier position: enough to put
+#: it in the second tier if counted (the bill lists the judged days at the first tier's rate).
+NOT_THE_POSITION = {
+    "previous_month": ("2026-11-30", "us-east-1"),
+    "other_region": ("2026-12-01", "eu-west-2"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(NOT_THE_POSITION))
+async def test_tier_position_counts_this_month_in_as_region_only(
+    case, client, login, owner_sql, monkeypatch, _no_aws
+) -> None:  # type: ignore[no-untyped-def]
+    """F5 (#179 verify N1): GB-seconds billed in the previous month, or in another Region, are
+    not the account's position in this month's tiers for A's Region."""
+    day, region = NOT_THE_POSITION[case]
+    judge = script()
+    w, now = await _seeded_run(client, login, owner_sql, monkeypatch, a_billed=Decimal(1))
+    _bill_row(
+        owner_sql,
+        w,
+        day,
+        "Lambda-GB-Second-ARM",
+        str(8 * 10**9 * GBS_RATE),
+        None,
+        qty=str(8 * 10**9),
+        region=region,
+    )
+    try:
+        got = await judge.run(uuid.UUID(w.connection), RUN_FROM, RUN_TO, now=now, write=False)
+    finally:
+        owner_sql("DELETE FROM aws_price_rate WHERE version = %s", RUN_VERSION)
+    assert got.no_verdict == {}
+    b = next(r for r in got.rows if r["pair"] == "asg_to_lambda")
+    assert {k: Decimal(v) for k, v in b["tier_positions"].items()} == {
+        "lambda-gb-second-arm": TIER_POSITION
+    }
+    assert b["predicted_rates"]["gb_seconds"] == repr(float(GBS_RATE))
+
+
+async def test_judged_days_over_two_months_are_bs_no_verdict(
+    client, login, owner_sql, monkeypatch, _no_aws
+) -> None:  # type: ignore[no-untyped-def]
+    """F5 (#179 verify N1): the tier position restarts on the 1st, so judged days 29 Nov to
+    4 Dec can't be priced at one position: B (tiered GB-seconds) has no verdict, C (no tiered
+    SKU) is judged."""
+    judge = script()
+    w, now = await _seeded_run(
+        client, login, owner_sql, monkeypatch, a_billed=Decimal(1), run_from=date(2026, 11, 28)
+    )
+    try:
+        got = await judge.run(
+            uuid.UUID(w.connection), date(2026, 11, 28), date(2026, 12, 5), now=now, write=False
+        )
+    finally:
+        owner_sql("DELETE FROM aws_price_rate WHERE version = %s", RUN_VERSION)
+    assert [r["pair"] for r in got.rows] == ["asg_to_fargate"]
+    assert set(got.no_verdict) == {"asg_to_lambda"}
+    assert "span two months" in got.no_verdict["asg_to_lambda"]
