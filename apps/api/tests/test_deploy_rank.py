@@ -11,7 +11,12 @@ from cloudoptics.costmap.deploy.payback import PaybackRange
 from cloudoptics.costmap.deploy.rank import order, per_day, recommend
 from cloudoptics.costmap.deploy.replatform import OptionEval
 from cloudoptics.costmap.deploy.types import Range
-from cloudoptics.costmap.report.copy import REASON_TEXT, status_driven_text
+from cloudoptics.costmap.report.copy import (
+    REASON_TEXT,
+    REPLATFORM_COULDNT_CHECK,
+    TUNE_REASON,
+    status_driven_text,
+)
 
 PASS = GateResult("pass", Decimal("0.02"), Decimal(1), None)
 FAIL = GateResult("fail", Decimal("0.30"), Decimal(1), "eps")
@@ -196,6 +201,16 @@ def test_reason_keys_have_plain_words() -> None:
         text = REASON_TEXT[key]
         assert text and not any(w in text.lower() for w in BANNED), key
     assert not any(w in status_driven_text("1.00").lower() for w in BANNED)
+
+
+def test_one_wording_per_reason_key() -> None:
+    """#177 review: a key the tune and replatform cards share reads the same on both, and the
+    replatform "history" couldn't-check is the not-enough-history sentence."""
+    shared = set(TUNE_REASON) & set(REASON_TEXT)
+    assert {"gate_failed", "costs_more", "low_confidence"} <= shared
+    for key in shared:
+        assert TUNE_REASON[key] == REASON_TEXT[key], key
+    assert REPLATFORM_COULDNT_CHECK["history"] == REASON_TEXT["not_enough_history"]
 
 
 def test_options_without_effort_rank_last() -> None:

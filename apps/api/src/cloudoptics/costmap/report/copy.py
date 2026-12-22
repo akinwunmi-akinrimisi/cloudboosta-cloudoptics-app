@@ -16,9 +16,24 @@ from __future__ import annotations
 from collections.abc import Mapping
 from types import MappingProxyType
 
+#: Why a move is listed rather than recommended, for the keys both the stay-and-tune cards
+#: (``TUNE_REASON``) and the move cards (``REASON_TEXT``) use: one wording per key (#177 review).
+SHARED_REASON: Mapping[str, str] = MappingProxyType(
+    {
+        "costs_more": "At today's traffic this costs more than how the app runs now.",
+        "gate_failed": (
+            "Our model of how this app runs today doesn't match its bill closely enough yet, so "
+            "we don't recommend a change from it. It is checked again at each report; changes "
+            "worked out from the bill alone still show."
+        ),
+        "low_confidence": "We aren't sure enough of this estimate to recommend it.",
+    }
+)
+
 #: The sentence shown after "couldn't check: " or "couldn't price: ", by reason key.
 REASON_TEXT: Mapping[str, str] = MappingProxyType(
     {
+        **SHARED_REASON,
         "cpu": (
             "CloudWatch had no CPU readings for these servers in the last 28 days, so step "
             "scaling can't be modelled."
@@ -61,16 +76,10 @@ REASON_TEXT: Mapping[str, str] = MappingProxyType(
             "AWS is publishing new prices; we'll check this one again within a week"
         ),
         # Ranking (plan Task 23): why an option is listed, not recommended.
-        "costs_more": "At today's traffic this costs more than how the app runs now.",
-        "gate_failed": (
-            "Our model of how the app runs today doesn't match its bill closely enough, so we "
-            "don't recommend a move yet. It is checked again at each report."
-        ),
         "not_enough_history": (
             "We have less than 28 days of this app's traffic, so we can't say yet. Traffic is "
             "read every day, so this clears once 28 days are in."
         ),
-        "low_confidence": "We aren't sure enough of this estimate to recommend it.",
         "payback_too_long": "The one-off cost of moving takes more than 12 months to pay back.",
         "lower_ranked": "Another way of running this app saves more for the effort.",
         # AWS: "we do not plan to introduce new features" to App Runner (fetched 22 Dec 2026,
@@ -153,10 +162,7 @@ REPLATFORM_COULDNT_CHECK: Mapping[str, str] = MappingProxyType(
         "unit_size": VETO_FIX["snapshot"],
         "task_size": VETO_FIX["snapshot"],
         "capacity_history": REASON_TEXT["capacity_history"],
-        "history": (
-            "Less than 28 days of traffic history. Traffic is read every day, so this clears "
-            "once 28 days are in."
-        ),
+        "history": REASON_TEXT["not_enough_history"],
         "cpu": (
             "CloudWatch had no CPU readings for these servers in the last 28 days. CPU is read "
             "every day, so this clears once the servers have run with CPU readings."
@@ -236,10 +242,7 @@ QUESTIONS: Mapping[str, tuple[str, str]] = MappingProxyType(
 #: (the present's and the profile's reasons) and ``VETO_FIX`` (a fact we couldn't read).
 TUNE_REASON: Mapping[str, str] = MappingProxyType(
     {
-        "gate_failed": (
-            "Our model of how this app runs today isn't close enough to its bill yet, so we "
-            "don't estimate this change. Changes worked out from the bill alone still show."
-        ),
+        **SHARED_REASON,
         "not_enough_traffic": (
             "There wasn't enough traffic in the last 28 days to tell how much work each request "
             "takes. We read traffic again every day, so this clears once requests pass through "
@@ -260,12 +263,10 @@ TUNE_REASON: Mapping[str, str] = MappingProxyType(
             "This part of your bill hasn't been read yet. It fills in at the next daily cost "
             "update."
         ),
-        "costs_more": "Our estimate is that this would cost more, not less.",
         "no_saving": "Our estimate shows no saving at today's traffic.",
         "saving_uncertain": (
             "The low end of our estimate is no saving, so we don't recommend it yet."
         ),
-        "low_confidence": "We aren't confident enough in this estimate to recommend it.",
         "conflicts": "This can't be combined with a change already recommended above.",
         "warmup_only": (
             "Your group already scales on target tracking; adding a default instance warmup "
