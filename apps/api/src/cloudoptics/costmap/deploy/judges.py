@@ -302,14 +302,15 @@ Capacity = Literal["down", "up", "none"]
 #: Which way each move changes capacity when recommended with a saving (#180 re-review 4; a
 #: test pins one entry per move of the catalogue). Scaling moves cut the capacity held: target
 #: tracking (M13) and a schedule (M14) scale in off-peak, a warm pool (M16) replaces a high
-#: floor, M18 and M20 lower the floor. Predictive scaling starts forecast-only (M15: no
-#: capacity change). Pricing moves and re-platforms (M24 onwards) change the price or the
-#: platform, not the size.
+#: floor, M18 and M20 lower the floor. Predictive scaling (M15) is down too: its saving is the
+#: floor lowered to the M18 level once the forecast tracks load (m15.yaml ``saving``; round 4
+#: N5). Pricing moves and re-platforms (M24 onwards) change the price or the platform, not the
+#: size.
 MOVE_CAPACITY: Mapping[str, Capacity] = MappingProxyType(
     {
         "M13": "down",
         "M14": "down",
-        "M15": "none",
+        "M15": "down",
         "M16": "down",
         "M17": "none",
         "M18": "down",

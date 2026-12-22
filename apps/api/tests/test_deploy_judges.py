@@ -435,7 +435,16 @@ def test_every_move_has_a_capacity_direction() -> None:
     moves = set(load_moves().moves)
     assert set(MOVE_CAPACITY) == moves
     assert set(MOVE_CAPACITY.values()) <= {"down", "up", "none"}
-    assert {m for m, d in MOVE_CAPACITY.items() if d == "down"} >= {"M14", "M18", "M20"}
+    # Round 4 N5: every scaling move that lowers the capacity held is down, M15 too (its
+    # floor is lowered to M18's level once the forecast is trusted, m15.yaml).
+    assert {m for m, d in MOVE_CAPACITY.items() if d == "down"} == {
+        "M13",
+        "M14",
+        "M15",
+        "M16",
+        "M18",
+        "M20",
+    }
     assert not {m for m, d in MOVE_CAPACITY.items() if d != "none"} & PRICING_MOVES
     assert "no_claim" in CO_REASONS
 
