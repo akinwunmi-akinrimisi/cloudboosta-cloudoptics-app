@@ -857,3 +857,14 @@ def test_m17_saving_text_matches_one_spot_price_per_report() -> None:
     """#176 review minor: the Spot P50 is one figure per report, not drawn per draw."""
     text = MOVES.moves["M17"].saving
     assert "per draw" not in text and "one figure per report" in text
+
+
+def test_m23_at_exactly_a_quarter_and_never_costs_more_where_it_is() -> None:
+    """#176 review minor: AWS says I/O-Optimized "can reduce your costs when your I/O spending
+    is 25% or more" (StorageReliability.html, read 22 Dec 2026), so 25% exactly detects. A
+    cluster already on I/O-Optimized that is cheaper there is not shown ("costs more" would
+    tell it to stay where it is)."""
+    bill = {**_bill(fixture("m23")["bill"]), "io_share": Decimal("0.25")}
+    assert run(build("m23", bill=bill), ("M23",))["M23"].status == "recommended"
+    on_io = {**bill, "aurora_io_optimized": True}
+    assert "M23" not in run(build("m23", bill=on_io), ("M23",))

@@ -6,7 +6,7 @@
 id: M23
 title: 'Aurora: Standard or I/O-Optimized'
 kind: tune
-detect: workload.kind == 'aurora' and ((not bill.aurora_io_optimized and bill.io_share > 0.25) or bill.aurora_io_optimized)
+detect: workload.kind == 'aurora' and ((not bill.aurora_io_optimized and bill.io_share >= 0.25) or bill.aurora_io_optimized)
 requires: []
 conflicts_with: []
 target_options: []

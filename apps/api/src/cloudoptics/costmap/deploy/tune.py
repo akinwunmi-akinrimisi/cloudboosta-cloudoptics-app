@@ -962,7 +962,7 @@ def _m22(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
     )
 
 
-def _m23(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
+def _m23(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop | None:
     q = _bill_qty(run, "instance_hours", "storage_gb_months", "io_requests")
     if isinstance(q, _Stop):
         return q
@@ -983,6 +983,8 @@ def _m23(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
     saving, after, line = (
         (io - std, std, "aurora_to_standard") if on_io else (std - io, io, "aurora_to_io")
     )
+    if on_io and saving <= 0:
+        return None  # already on the cheaper storage: nothing to show (#176 review)
     return _Outcome(
         saving=np.full(run.n, float(_q(saving))),
         after_month=np.full(run.n, float(after)),
@@ -1109,6 +1111,8 @@ def _one(run: _Run, move_id: str) -> MoveEval | None:
             return _stopped(run, move, "couldnt_check", vetoes.fix_key(missing[0], f))
 
     got = _RULES[move_id](run, f, partial)
+    if got is None:  # the rule found nothing to show
+        return None
     if isinstance(got, _Stop):
         return _stopped(run, move, got.status, got.reason_key, lines)
     confidence = _confidence(move, f, [*caps, *got.caps])
