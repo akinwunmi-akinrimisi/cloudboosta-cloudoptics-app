@@ -41,6 +41,18 @@ def queued(monkeypatch: pytest.MonkeyPatch) -> list[tuple[uuid.UUID, uuid.UUID]]
     return calls
 
 
+#: An answers object without deployment advice (ADR-023 section 4): nothing of S5b in it.
+FOUR_QUESTION_KEYS = {
+    "live",
+    "downtime",
+    "sensitivity",
+    "busiest",
+    "busiestTz",
+    "complete",
+    "answeredAt",
+}
+
+
 def deploy_on(monkeypatch: pytest.MonkeyPatch, w: Built) -> None:
     monkeypatch.setattr(get_settings(), "costmap_deploy", True)
     monkeypatch.setattr(get_settings(), "costmap_deploy_workspaces", w.tenant)
@@ -88,9 +100,10 @@ async def test_without_deploy_advice_keys_neither_shown_nor_stored(  # type: ign
     w, g = await confirmed(client, login, owner_sql)
     r = await put(client, w, g["id"], {**ALL, "replaceable": "no"})
     assert r.status_code == 200, r.text
-    assert "replaceable" not in r.json() and "firstRequestDelay" not in r.json()
+    # #174 review M5: exactly the seven keys the four-question web knows, on PUT and GET.
+    assert set(r.json()) == FOUR_QUESTION_KEYS
     d = await detail(client, w, g["id"])
-    assert "replaceable" not in d["answers"]
+    assert set(d["answers"]) == FOUR_QUESTION_KEYS
     [(r5,)] = owner_sql("SELECT replaceable FROM map_group_answer WHERE group_id = %s", g["id"])
     assert r5 is None
 
