@@ -1586,3 +1586,23 @@ def test_main_exits_two_when_the_whole_run_cant_be_judged(
     monkeypatch.setattr(judge, "run", fake_run)
     assert judge.main(ARGS) == 2
     assert "No verdict: A's own check" in capsys.readouterr().err
+
+
+# --- #179 follow-up F4: one source for which (move, option) a pair caps ----------------------
+
+
+def test_report_caps_come_from_the_round_trip_pairs() -> None:
+    """F4: ``replatform.ROUNDTRIP_PAIRS`` is derived from ``PAIRS`` (its own move and option
+    first, then ``also_failed``), and so is ``CAPPED``: a pair added or changed in one place
+    can't be missed in the other."""
+    from cloudoptics.costmap.deploy import replatform
+
+    assert replatform.ROUNDTRIP_PAIRS is rt.CAPS_BY_PAIR
+    assert rt.caps_by_pair(rt.PAIRS) == rt.CAPS_BY_PAIR
+    assert rt.CAPS_BY_PAIR == {
+        "asg_to_lambda": (("M25", "lambda_event"),),
+        "asg_to_fargate": (("M24", "ecs_fargate"), ("M24", "ecs_express_mode")),
+    }
+    extra = rt.Pair("x", "fargate", "M99", "opt", "arm64", also_failed=(("M98", "other"),))
+    assert rt.caps_by_pair({"x": extra}) == {"x": (("M99", "opt"), ("M98", "other"))}
+    assert set(rt.CAPPED) == {k for keys in rt.CAPS_BY_PAIR.values() for k in keys}

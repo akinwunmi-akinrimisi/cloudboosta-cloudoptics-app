@@ -100,6 +100,7 @@ from cloudoptics.costmap.deploy.commitments import confidence_cap as rate_cap
 from cloudoptics.costmap.deploy.draws import OptionDraws, SharedDraws, option_draws, to_range
 from cloudoptics.costmap.deploy.gate import GateResult
 from cloudoptics.costmap.deploy.payback import PaybackRange, cash_one_off, one_off, payback
+from cloudoptics.costmap.deploy.roundtrip import CAPS_BY_PAIR
 from cloudoptics.costmap.deploy.simulate import (
     GB_S_PER_VCPU_S,
     HOUR_S,
@@ -158,11 +159,9 @@ REPLATFORM_MOVES = ("M24", "M25", "M26", "M27", "M28", "M29", "M31", "M32", "M35
 
 #: Judge (a2)'s translations (Task 39's stacks) and the moves each one caps (review I11): ADR
 #: §6.1 M24 is ASG or EC2 to ECS on Fargate or Express Mode, M25 is ASG, EC2 or ECS to Lambda.
-ROUNDTRIP_PAIRS: Mapping[str, tuple[tuple[str, str], ...]] = {
-    "asg_to_lambda": (("M25", "lambda_event"),),
-    # Express Mode runs on Fargate: a failed Fargate round trip caps it too (#179 review).
-    "asg_to_fargate": (("M24", "ecs_fargate"), ("M24", "ecs_express_mode")),
-}
+#: Derived from ``roundtrip.PAIRS`` (#179 follow-up F4: one source); Express Mode runs on
+#: Fargate, so a failed Fargate round trip caps it too.
+ROUNDTRIP_PAIRS: Mapping[str, tuple[tuple[str, str], ...]] = CAPS_BY_PAIR
 
 #: DC9 is not confirmed (module docstring): these moves stay at medium at most.
 DC9_MOVES = frozenset({"M35", "M36"})

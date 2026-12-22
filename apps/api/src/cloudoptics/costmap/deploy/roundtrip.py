@@ -191,12 +191,19 @@ PAIRS: Final[Mapping[str, Pair]] = {
         also_failed=(("M24", "ecs_express_mode"),),
     ),
 }
-#: Every (move, option) a translation's verdict could touch; a key not in ``PAIRS`` stays at
-#: the default (Express Mode is not what the Fargate stack runs).
-CAPPED: Final[tuple[tuple[str, str], ...]] = (
-    ("M24", "ecs_fargate"),
-    ("M24", "ecs_express_mode"),
-    ("M25", "lambda_event"),
+
+
+def caps_by_pair(pairs: Mapping[str, Pair]) -> dict[str, tuple[tuple[str, str], ...]]:
+    """Pair -> every (move, option) its verdict can cap: its own first, then ``also_failed``."""
+    return {name: ((p.move, p.option), *p.also_failed) for name, p in pairs.items()}
+
+
+#: The one source of which (move, option) each translation caps (#179 follow-up F4):
+#: ``replatform.ROUNDTRIP_PAIRS`` is this object.
+CAPS_BY_PAIR: Final[Mapping[str, tuple[tuple[str, str], ...]]] = caps_by_pair(PAIRS)
+#: Every (move, option) a translation's verdict could touch; each starts at the default.
+CAPPED: Final[tuple[tuple[str, str], ...]] = tuple(
+    sorted({key for keys in CAPS_BY_PAIR.values() for key in keys})
 )
 DEFAULT_CAP: Final[Cap] = "medium"
 
