@@ -174,10 +174,13 @@ class GateResult:
     reason_key: str | None
 
 
-def _term_filters(ref: PriceRef, variant: str | None, context: Mapping[str, str]) -> dict[str, str]:
+def _term_filters(
+    ref: PriceRef, variant: str | None, context: Mapping[str, str]
+) -> dict[str, str] | CouldntPrice:
     """A term's filters for one bill line: placeholders filled where known, left out where not
     (the line's own usage type names what they would pin, such as the instance type); the
-    variant's ``by_variant`` filters added when the variant is known."""
+    variant's ``by_variant`` filters added. A ref with ``by_variant`` and no known variant names
+    no product: couldn't price, as the rate card's ``concrete`` (#181 review M1)."""
     values = dict(context)
     if variant:
         values["$variant"] = variant
@@ -188,7 +191,9 @@ def _term_filters(ref: PriceRef, variant: str | None, context: Mapping[str, str]
                 out[key] = values[value]
         else:
             out[key] = value
-    if variant in ref.by_variant:
+    if ref.by_variant:
+        if variant is None or variant not in ref.by_variant:
+            return CouldntPrice("no_sku", f"{ref.service}: a variant is needed to pick a price")
         out.update(ref.by_variant[variant])
     return out
 
@@ -215,6 +220,8 @@ def _line_rate(
                 continue  # this term's service has no rows to hold the line
             return rows
         filters = _term_filters(ref, variant, context)
+        if isinstance(filters, CouldntPrice):
+            return filters
         for row in rows:
             if bare_usage_type(row.attrs.get("usagetype", "")) != wanted:
                 continue

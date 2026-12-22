@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import replace
 from decimal import Decimal
 
+import pytest
 from deploy_helpers import (
     EC2_T3_LARGE,
     FARGATE_ARM_GB,
@@ -416,3 +417,16 @@ def test_windows_fargate_present_is_never_judged_at_linux_rates() -> None:
     linux = replace(task, platform="linux")
     ok = judge_workload("w-1", linux, lines, FARGATE, None, [5.0] * 3, "us-east-1", rates)
     assert ok.status == "modeled"
+
+
+@pytest.mark.parametrize("variant", [None, "graviton"])
+def test_price_check_fails_closed_without_a_known_variant(variant: str | None) -> None:
+    """#181 review M1: a term with per-variant filters and no known variant names no product
+    (as the rate card's ``concrete``): not judged, never a match on the common filters only."""
+    rates = card(
+        row("AmazonECS", "SKU-FV", "0.04048", FARGATE_VCPU),
+        row("AmazonECS", "SKU-AV", "0.03238", FARGATE_ARM_VCPU),
+    )
+    lines = [ecs_line("USE1-Fargate-vCPU-Hours:perCPU", "3", "0.04048")]
+    got = price_check(lines, FARGATE, "us-east-1", rates, variant=variant)
+    assert (got.ok, got.reason) == (None, "no_sku")
