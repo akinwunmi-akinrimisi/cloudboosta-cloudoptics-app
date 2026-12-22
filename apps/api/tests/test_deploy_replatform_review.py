@@ -85,6 +85,27 @@ def test_non_carried_commitment_with_bill_loses_the_freed_commitment() -> None:
     assert abs(got.saving.p50 - want) < Decimal("0.05"), (got.saving.p50, want, adj)
 
 
+def test_front_door_is_never_covered_by_a_carried_commitment() -> None:
+    """#177 verify N1: the ALB in front is never commitment-eligible, so it adds its list cost
+    and changes nothing a carried plan covers. A large carried plan (room is the binding
+    limit) moves the alternative's month by the same amount with and without the ALB; with
+    the eligible share worked out on the function alone but applied to a list P50 that holds
+    the ALB, the plan covered the ALB too (effective $91.25 where $107.50 is right)."""
+    from test_deploy_replatform import ALB_ID, asg_config
+
+    def m24(present, front):  # type: ignore[no-untyped-def]
+        c = replace(ctx(present=present, front=front, bill=BILL), held=(CARRIED,))
+        days = _days("sp-c", "3", "3")
+        e = by(run(c, days=days, observed_share=SHARE), "M24", "ecs_fargate", "x86_64")[0]
+        assert e.effective_month_usd is not None and e.list_month_usd is not None
+        return e.effective_month_usd, e.effective_month_usd - e.list_month_usd
+
+    door_eff, door_adj = m24(asg_config(), (ALB_ID,))
+    bare_eff, bare_adj = m24(asg_config(front_door="none"), ())
+    assert door_eff > bare_eff
+    assert abs(door_adj - bare_adj) < Decimal("0.50"), (door_adj, bare_adj)
+
+
 # --- I2: break-even on the effective basis, agreeing with the saving --------------------------
 
 
@@ -133,16 +154,17 @@ def test_reviewer_probe_m24_crossing_follows_the_discount() -> None:
 
 
 def test_alternative_curve_carries_its_commitment_change() -> None:
-    """A carried plan covers $40 a month of Fargate; with a $100 present discount the saving
-    is just positive, and the effective curves cross above today's traffic (worked out, the
-    alternative cheaper below the crossing). On list curves they would disagree at k = 1."""
-    bill = {"effective_cost_usd": Decimal(400), "list_cost_usd": Decimal(500)}
+    """A carried plan covers $24 a month of Fargate (not of the ALB, #177 verify N1); with an
+    $80 present discount the saving is just positive, and the effective curves cross above
+    today's traffic (worked out, the alternative cheaper below the crossing). On list curves
+    they would disagree at k = 1."""
+    bill = {"effective_cost_usd": Decimal(420), "list_cost_usd": Decimal(500)}
     c = replace(ctx(bill=bill), held=(CARRIED,))
     got = run(c, days=_days("sp-c", "1", "1"), observed_share=Decimal("0.3"))
     e = by(got, "M24", "ecs_fargate", "x86_64")[0]
     assert e.saving is not None and e.saving.p50 > 0
     assert e.break_even is not None and e.break_even.state == "crossings"
-    assert [(round(x.k), x.alt_cheaper_above) for x in e.break_even.crossings] == [(4, False)]
+    assert [(round(x.k), x.alt_cheaper_above) for x in e.break_even.crossings] == [(5, False)]
 
 
 def test_disagreeing_break_even_claims_nothing() -> None:

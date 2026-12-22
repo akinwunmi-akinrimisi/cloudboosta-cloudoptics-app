@@ -765,10 +765,20 @@ def _dec(x: float) -> Decimal:
 
 
 def _effective(
-    job: _Job, option_id: str, variant: str, list_p50: Decimal, legs: Sequence[_Leg]
+    job: _Job,
+    option_id: str,
+    variant: str,
+    list_p50: Decimal,
+    legs: Sequence[_Leg],
+    door_legs: Sequence[_Leg],
 ) -> Effective:
+    """``list_p50`` is the P50 of every leg, the front door's included, so the shares are of
+    that same total: the door's list cost counts in it and is never eligible (#177 verify N1;
+    door drivers are none of ``_ELIGIBLE``, and its fees still count as fees)."""
     ctx = job.ctx
     total, eligible, fees = _parts(ctx, legs, job.shared)
+    door_total, _, door_fees = _parts(ctx, door_legs, job.shared)
+    total, fees = total + door_total, fees + door_fees
     share_e = eligible / total if total > 0 else 0.0
     share_f = fees / total if total > 0 else 0.0
     alt_eligible = max(Decimal(0), list_p50 * _dec(share_e))
@@ -842,7 +852,7 @@ def _priced_eval(
     alt_legs = (*legs, *door_legs)
     alt = _cost(ctx, alt_legs, job.shared)
     list_range = to_range(alt)
-    eff = _effective(job, option_id, variant, list_range.p50, legs)
+    eff = _effective(job, option_id, variant, list_range.p50, legs, door_legs)
     adj = float(eff.month_usd - list_range.p50)
     saving_draws = _present_month_draws(present, job.offset) + _present_discount(ctx) - (alt + adj)
     od = legs[0].od
