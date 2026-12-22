@@ -704,6 +704,33 @@ def _m25_x86(c):  # type: ignore[no-untyped-def]
     return next(e for e in run(c) if e.move_id == "M25" and e.variant == "x86_64")
 
 
+def test_m25_picks_the_cheapest_assembly_on_effective_cost(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """#177 verify N4: the assembly chosen is the one with the lowest effective cost, the
+    basis of the saving shown, not the lowest list cost. With the ALB's only user, the
+    function URL is cheapest at list; an effective cost $100 lower for the HTTP API (more
+    than the list gap) makes it the one chosen."""
+    from cloudoptics.costmap.deploy import replatform as rp
+
+    c = ctx(extra={"node.alb_sole_user": True})
+    plain = _m25_x86(c)
+    assert plain.front_door == "lambda_function_url"
+    real = rp._effective
+
+    def cheaper_api(job, option_id, variant, list_p50, legs, door_legs):  # type: ignore[no-untyped-def]
+        got = real(job, option_id, variant, list_p50, legs, door_legs)
+        if any(d.cfg.option_id == "apigw_http" for d in door_legs):
+            return replace(got, month_usd=got.month_usd - Decimal(100))
+        return got
+
+    monkeypatch.setattr(rp, "_effective", cheaper_api)
+    got = _m25_x86(c)
+    assert got.front_door == "apigw_http", got.front_door
+    assert got.list_month_usd is not None and plain.list_month_usd is not None
+    assert got.list_month_usd > plain.list_month_usd  # dearer at list, cheaper effective
+    assert got.saving is not None and plain.saving is not None
+    assert got.saving.p50 > plain.saving.p50
+
+
 def test_m25_function_and_door_hits_counted_once() -> None:
     """V-LONG-CONN applies to the function and to its door: unknown connection lifetimes are
     one caveat, not two, so they don't compound to low on their own."""

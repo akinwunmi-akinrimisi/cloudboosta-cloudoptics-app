@@ -1131,11 +1131,12 @@ def _m25(job: _Job, variant: str) -> OptionEval:
             # Minor 1 (#177 review): kept in the estimate, but it may go away.
             got = replace(got, before_you_move=(*got.before_you_move, ALB_MAY_GO))
         options.append((got, cand))
-    # The cheapest; a tie goes to the earlier assembly (the existing ALB first, §6.2).
+    # The cheapest on effective cost, the saving's basis (#177 verify N4); a tie goes to the
+    # earlier assembly (the existing ALB first, §6.2).
     ready = [(i, e, c) for i, (e, c) in enumerate(options) if e.status == "listed"]
     if not ready:
         return options[0][0]
-    _, best, chosen = min(ready, key=lambda iec: (iec[1].list_month_usd or Decimal(0), iec[0]))
+    _, best, chosen = min(ready, key=lambda iec: (iec[1].effective_month_usd or Decimal(0), iec[0]))
     if chosen is not None:
         job.candidates[_key(best)] = chosen
     return best
