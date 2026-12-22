@@ -13,6 +13,9 @@ dependencies = [
     "procrastinate>=3.0",
     "pyarrow>=26.0.1",
     "psycopg[binary,pool]>=3.3.10",
+    # Capacity simulator and Monte Carlo (costmap/deploy); pinned exactly and recorded in each
+    # report so the same facts give the same numbers (S49).
+    "numpy==2.5.5",
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
     "pyjwt[crypto]>=2.15.1",
