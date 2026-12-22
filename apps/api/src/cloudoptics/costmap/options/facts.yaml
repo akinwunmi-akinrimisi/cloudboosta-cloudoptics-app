@@ -74,7 +74,10 @@ facts:
     eks_version: {type: str, source: "eks:DescribeCluster"}
     rds_proxy_attached: {type: bool, source: "snapshot"}
     global_cluster: {type: bool, source: "rds:DescribeDBClusters"}
-    logical_replication: {type: bool, source: "couldn't check in S5b (parameter groups are not read)"}
+    logical_replication: {type: bool, source: "couldn't check in S5b (parameter groups are not read): rds.logical_replication = 1, Aurora PostgreSQL"}
+    binlog_replication: {type: bool, source: "couldn't check in S5b (parameter groups are not read): binlog_format not OFF, Aurora MySQL (#174 review I4)"}
+    zero_etl_integration: {type: bool, source: "couldn't check in S5b: a zero-ETL integration to Redshift (#174 review I4)"}
+    babelfish: {type: bool, source: "couldn't check in S5b: Babelfish on (T-SQL connections keep it awake; #174 review I4)"}
     provisioned_instance: {type: bool, source: "rds:DescribeDBClusters (a provisioned instance in the cluster)"}
   workload:  # §2.1 workload unit, from the graph and the profile
     kind: {type: str, values: [asg, ec2, ecs_service, lambda, apprunner_svc, eks_nodegroup, rds, aurora, dynamodb, static], source: "Task 4 workloads"}

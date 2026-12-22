@@ -225,12 +225,22 @@ vetoes:
       - {key: lmi_threads, url: "https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances.html", retrieved: 2026-12-20, quote: "thread safety, state management, and context isolation must be handled differently depending on the runtime."}
   - id: V-AURORA-PAUSE
     applies_to: [aurora_serverless]
-    when: "node.rds_proxy_attached or node.global_cluster or node.logical_replication or node.provisioned_instance or workload.db_connections_min_positive or (answers.live == 'live' and answers.downtime in ('minutes', 'hours'))"
+    # Every blocker on the auto-pause page (#174 review I4, read 22 Dec 2026): RDS Proxy, a
+    # global database, logical replication (Aurora PostgreSQL), binlog replication (Aurora
+    # MySQL), a zero-ETL integration to Redshift and Babelfish's T-SQL connections. The last
+    # four are DB cluster settings we don't read yet (DescribeDBClusterParameters needs a
+    # template change: a follow-up), so the "couldn't check" text says what to check.
+    when: "node.rds_proxy_attached or node.global_cluster or node.logical_replication or node.binlog_replication or node.zero_etl_integration or node.babelfish or node.provisioned_instance or workload.db_connections_min_positive or (answers.live == 'live' and answers.downtime in ('minutes', 'hours'))"
     on_unknown: block
     reason: "The database could not pause (or resuming would be too slow), so scaling to zero is not offered."
     before_you_move: null
     sources:
       - {key: proxy_pause, url: "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2-auto-pause.html", retrieved: 2026-12-20, quote: "If your Aurora cluster has an associated RDS Proxy, the proxy maintains an open connection to each DB instance in the cluster."}
+      - {key: replication_pause, url: "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2-auto-pause.html", retrieved: 2026-12-22, quote: "In an Aurora PostgreSQL cluster has logical replication enabled, or an Aurora MySQL cluster that has binlog replication enabled"}
+      - {key: zero_etl_pause, url: "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2-auto-pause.html", retrieved: 2026-12-22, quote: "In a cluster with an associated zero-ETL integration to Redshift"}
+      - {key: babelfish_pause, url: "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2-auto-pause.html", retrieved: 2026-12-22, quote: "if an Aurora PostgreSQL instance has the Babelfish feature enabled, any connections and activity on the T-SQL port prevent the instance from being auto-paused."}
+      - {key: pg_logical_param, url: "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/AuroraPostgreSQL.Replication.Logical.Configure.html", retrieved: 2026-12-22, quote: "The default value for this parameter is 0, meaning that it's turned off by default."}
+      - {key: mysql_binlog_param, url: "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/AuroraMySQL.Replication.MySQL.SettingUp.html", retrieved: 2026-12-22, quote: "Set the binlog_format DB cluster parameter to ROW, STATEMENT, or MIXED."}
   - id: V-DDB-SWITCH
     applies_to: [dynamodb_on_demand, dynamodb_provisioned]
     when: "workload.ddb_switched_recently"

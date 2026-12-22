@@ -77,6 +77,9 @@ CLEAR: dict[str, object] = {
     "node.rds_proxy_attached": False,
     "node.global_cluster": False,
     "node.logical_replication": False,
+    "node.binlog_replication": False,
+    "node.zero_etl_integration": False,
+    "node.babelfish": False,
     "node.provisioned_instance": False,
     "workload.invocation": "sync",
     "workload.unit_vcpu": 2.0,
@@ -923,3 +926,40 @@ def test_fix_links_are_couldnt_see_links() -> None:
     allowed = set(get_args(CouldntSeeLink))
     assert set(engine.FIX_LINKS) <= set(copy.VETO_FIX)
     assert set(engine.FIX_LINKS.values()) <= allowed
+
+
+# --- #174 review I4: every auto-pause blocker on AWS's page, and what to check meanwhile -----
+
+#: aurora-serverless-v2-auto-pause.html (read 22 Dec 2026): logical replication (Aurora
+#: PostgreSQL), binlog replication (Aurora MySQL), a zero-ETL integration to Redshift and
+#: Babelfish's T-SQL connections keep an instance from pausing. We read none of them yet.
+SETTINGS = (
+    "node.logical_replication",
+    "node.binlog_replication",
+    "node.zero_etl_integration",
+    "node.babelfish",
+)
+
+
+@pytest.mark.parametrize("name", SETTINGS)
+def test_each_auto_pause_blocker_blocks(name: str) -> None:
+    hits = vetoes_at("aurora_serverless", "standard", facts(**{name.replace(".", "__"): True}), CAT)
+    assert (h := hit("V-AURORA-PAUSE", hits)) is not None and h.outcome == "blocked"
+
+
+def test_unread_database_settings_say_what_to_check() -> None:
+    unread = facts(**{n.replace(".", "__"): None for n in SETTINGS})
+    got = hit("V-AURORA-PAUSE", vetoes_at("aurora_serverless", "standard", unread, CAT))
+    assert got is not None and got.outcome == "unknown_block"
+    text = copy.VETO_FIX["aurora_settings"]
+    assert text in got.reason and copy.VETO_FIX["not_read"] not in got.reason
+    for needle in (
+        "DB cluster parameter group",
+        "rds.logical_replication",
+        "binlog_format",
+        "zero-ETL",
+        "Babelfish",
+    ):
+        assert needle in text, needle
+    for name in SETTINGS:
+        assert engine.fix_key(name, CLEAR) == "aurora_settings"

@@ -92,8 +92,16 @@ from cloudoptics.costmap.report.copy import VETO_COULDNT_CHECK, VETO_FIX
 #: ``applies_to`` entry meaning every option.
 ANY = "any"
 #: Facts S5b never reads (facts.yaml says so): a veto unknown on one of them has no fix.
-NOT_READ = frozenset(
-    {"node.logical_replication", "workload.thread_safe_known", "workload.thread_safe"}
+NOT_READ = frozenset({"workload.thread_safe_known", "workload.thread_safe"})
+#: Database settings that stop Aurora auto-pause and that we don't read yet (no S5b template
+#: reads DB cluster parameters): the fix says what to check in the meantime (#174 review I4).
+AURORA_SETTINGS = frozenset(
+    {
+        "node.logical_replication",
+        "node.binlog_replication",
+        "node.zero_etl_integration",
+        "node.babelfish",
+    }
 )
 #: Workload facts that come from CloudWatch rather than the map snapshot.
 _TRAFFIC_WORKLOAD = frozenset(
@@ -165,6 +173,8 @@ def fix_key(name: str, facts: Mapping[str, object]) -> str:
     """The ``VETO_FIX`` key for a fact we couldn't read: what clears it."""
     if name in NOT_READ:
         return "not_read"
+    if name in AURORA_SETTINGS:
+        return "aurora_settings"
     # An ECS service without a launchType (a capacity-provider service) stays unread after a
     # refresh; answering question 5 with yes is what clears V-LOCAL-STATE then (I5).
     if name in ("answers.replaceable", "workload.launch_type"):

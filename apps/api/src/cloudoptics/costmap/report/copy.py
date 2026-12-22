@@ -93,6 +93,13 @@ VETO_FIX: Mapping[str, str] = MappingProxyType(
             "balancer or API Gateway), so AWS keeps no response times we could read. Putting an "
             "Application Load Balancer in front of it would let us check this."
         ),
+        "aurora_settings": (
+            "We don't read the database's settings yet, so check them yourself: it can't pause "
+            "if, in its DB cluster parameter group, rds.logical_replication is 1 (Aurora "
+            "PostgreSQL) or binlog_format is anything but OFF (Aurora MySQL), or if it has a "
+            "zero-ETL integration to Amazon Redshift, or Babelfish is on and used. This option "
+            "stays unchecked until we read these settings."
+        ),
         "snapshot": (
             "Refresh the map from the Map page so we read this part of the app's settings again."
         ),

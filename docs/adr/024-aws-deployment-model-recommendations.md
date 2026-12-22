@@ -1397,6 +1397,7 @@ These pages back catalogue entries, vetoes and the price cache built in PR 4 (pl
 - EC2 Instance (BlockDeviceMapping, rootDeviceName; V-LOCAL-STATE counts disks other than the root disk): https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Instance.html
 - ECS Docker volumes and bind mounts (V-LOCAL-STATE holds ECS on EC2 or Managed Instances, not Fargate): https://docs.aws.amazon.com/AmazonECS/latest/developerguide/docker-volumes.html ; https://docs.aws.amazon.com/AmazonECS/latest/developerguide/bind-mounts.html
 - Lambda quotas (X20: concurrent executions 1,000, can be increased to tens of thousands; new accounts start lower), REST API quotas (X20: Regional and private integration timeout can be raised, edge-optimized can't): https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html ; https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html
+- Aurora auto-pause blockers (V-AURORA-PAUSE: logical and binlog replication, zero-ETL, Babelfish) and the parameters to check (rds.logical_replication, binlog_format): https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2-auto-pause.html ; https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/AuroraPostgreSQL.Replication.Logical.Configure.html ; https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/AuroraMySQL.Replication.MySQL.SettingUp.html
 
 **Standards followed by the build**
 - `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.
