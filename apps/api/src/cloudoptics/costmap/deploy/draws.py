@@ -163,16 +163,18 @@ class OptionDraws:
 def _days(
     demand: Sequence[float | None],
     weekday: Sequence[bool],
-    local_hour: Sequence[int] | None = None,
+    local_hour: Sequence[int],
 ) -> tuple[np.ndarray, np.ndarray]:
     """(days x 24 demand, per-day weekday flag) over the last ``SOURCE_DAYS`` complete local
     days (#173 review M2). A day runs from a local midnight (``local_hour`` 0) through 23:00 in
     24 consecutive hours; the partial days at either end and a day a clock change makes 23 or 25
-    hours long are dropped. ``local_hour`` ``None`` means the series starts at local midnight."""
+    hours long are dropped. After a clock change local midnight falls one UTC hour earlier or
+    later, so the days before and after it start at different offsets into the hourly series;
+    ``local_hour`` carries that shift, which is why it is required (#173 review round 3 M2)."""
     n = len(demand)
     if n != len(weekday):
         raise ValueError("demand and weekday must be aligned hour by hour")
-    hours = [i % DAY_H for i in range(n)] if local_hour is None else list(local_hour)
+    hours = list(local_hour)
     if len(hours) != n:
         raise ValueError("demand and local_hour must be aligned hour by hour")
     raw = np.nan_to_num(
@@ -221,12 +223,13 @@ def shared_draws(
     eps_abs: float,
     n: int = N_DRAWS,
     *,
-    local_hour: Sequence[int] | None = None,
+    local_hour: Sequence[int],
 ) -> SharedDraws:
     """The workload stream's draws (module docstring). ``demand_56d`` is hourly demand ending on
     the last complete hour; ``weekday`` and ``local_hour`` are each hour's weekday flag and hour
-    of the day in the application's time zone (Task 19 passes both; without ``local_hour`` the
-    series is taken to start at local midnight)."""
+    of the day in the application's time zone (Task 19 passes both). ``local_hour`` is required:
+    on a clock change the day is 23 or 25 hours long and local midnight moves by one UTC hour,
+    which a position in the series cannot tell (#173 review round 3 M2)."""
     rng = _workload_rng(workload_id)
     # Fixed consumption, whatever the data: (n, 30) for the days, then n for b, then n for ε.
     u_days = rng.random((n, MONTH_DAYS))

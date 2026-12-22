@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Sequence
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -45,6 +46,30 @@ from cloudoptics.costmap.report.copy import REASON_TEXT
 FIXTURES = Path(__file__).parent / "fixtures" / "deploy"
 WL = "wl:asg:web"
 DAYS = 56
+
+
+def midnight_draws(
+    workload_id: str,
+    demand: Sequence[float | None],
+    weekday: Sequence[bool],
+    c: Calibration | None,
+    eps_abs: float,
+    n: int = N_DRAWS,
+) -> SharedDraws:
+    """``shared_draws`` for a series that starts at local midnight, as these tests' series do
+    (``local_hour`` has no default, #173 review round 3 M2)."""
+    hours = [i % 24 for i in range(len(demand))]
+    return shared_draws(workload_id, demand, weekday, c, eps_abs, n, local_hour=hours)
+
+
+def test_local_hour_is_required() -> None:
+    """Round 3 M2: a caller must say where local midnight falls."""
+    import inspect
+
+    param = inspect.signature(shared_draws).parameters["local_hour"]
+    assert param.default is inspect.Parameter.empty
+    with pytest.raises(TypeError):
+        shared_draws(WL, diurnal(), calendar(), None, 0.0, n=5)  # type: ignore[call-arg]
 
 
 def calendar(days: int = DAYS, first_weekday: int = 0) -> list[bool]:
@@ -129,15 +154,15 @@ def test_stable_ids_are_sha256_prefixes() -> None:
 
 def test_seed_independent_of_data() -> None:
     week = calendar()
-    a = shared_draws(WL, diurnal(), week, calib(), 0.03, n=200)
-    b = shared_draws(WL, diurnal(scale=3.0), week, calib(b=0.2), 0.03, n=200)
+    a = midnight_draws(WL, diurnal(), week, calib(), 0.03, n=200)
+    b = midnight_draws(WL, diurnal(scale=3.0), week, calib(b=0.2), 0.03, n=200)
     # Same ids, different demand: the random stream is in the same state, so b and ε (drawn
     # after the traffic months) are identical, and the months differ only by the demand.
     assert np.array_equal(a.b, b.b)
     assert np.array_equal(a.eps, b.eps)
     assert np.allclose(a.months * 3.0, b.months)
     # A different workload id gives a different stream.
-    c = shared_draws("wl:asg:other", diurnal(), week, calib(), 0.03, n=200)
+    c = midnight_draws("wl:asg:other", diurnal(), week, calib(), 0.03, n=200)
     assert not np.array_equal(a.eps, c.eps)
     # The option stream does not read data either.
     o1 = option_draws(WL, "lambda_event", (2.0, 4.0, 8.0), (1.0, 3.0), n=200)
@@ -148,8 +173,8 @@ def test_seed_independent_of_data() -> None:
 
 def test_shared_draws_identical_across_options() -> None:
     week = calendar()
-    a = shared_draws(WL, diurnal(), week, calib(), 0.03)
-    b = shared_draws(WL, diurnal(), week, calib(), 0.03)
+    a = midnight_draws(WL, diurnal(), week, calib(), 0.03)
+    b = midnight_draws(WL, diurnal(), week, calib(), 0.03)
     assert a.months.shape == (N_DRAWS, 720)
     assert np.array_equal(a.months, b.months)
     assert np.array_equal(a.b, b.b)
@@ -180,13 +205,13 @@ def test_bootstrap_keeps_weekday_and_weekend_apart() -> None:
     # Weekday hours carry 1, weekend hours 1000: any mixing shows at once.
     week = calendar(first_weekday=2)  # the series starts on a Wednesday
     demand = [1.0 if w else 1000.0 for w in week]
-    got = shared_draws(WL, demand, week, None, 0.0, n=300)
+    got = midnight_draws(WL, demand, week, None, 0.0, n=300)
     month_week = np.array(week[-720:])
     assert np.all(got.months[:, month_week] == 1.0)
     assert np.all(got.months[:, ~month_week] == 1000.0)
     # The days are whole: each drawn day is one source day (24 hours in order).
     hours = np.arange(56 * 24, dtype=float)
-    got = shared_draws(WL, list(hours), week, None, 0.0, n=50)
+    got = midnight_draws(WL, list(hours), week, None, 0.0, n=50)
     days = got.months.reshape(50, 30, 24)
     assert np.all(np.diff(days, axis=2) == 1.0)
     assert np.all(days[:, :, 0] % 24 == 0)
@@ -198,7 +223,7 @@ def test_missing_hours_are_zero_and_partial_day_dropped() -> None:
     week = calendar(days=57)[5:]  # a partial first day of 19 hours
     demand: list[float | None] = [5.0] * len(week)
     demand[100] = None
-    got = shared_draws(WL, demand, week, None, 0.0, n=20)
+    got = midnight_draws(WL, demand, week, None, 0.0, n=20)
     assert got.months.shape == (20, 720)
     assert set(np.unique(got.months)) <= {0.0, 5.0}
 
@@ -239,17 +264,17 @@ def test_days_start_at_local_midnight_and_partial_days_dropped() -> None:
 
 
 def test_b_truncated_at_zero() -> None:
-    got = shared_draws(WL, diurnal(), calendar(), calib(b=0.01, se_hac=0.05), 0.0)
+    got = midnight_draws(WL, diurnal(), calendar(), calib(b=0.01, se_hac=0.05), 0.0)
     assert got.b.min() > 0.0  # truncated, not clipped: no mass piled at 0
     assert float((got.b == 0.0).mean()) == 0.0
     # The truncated normal's mean is above b̂ (mass moved up from below 0).
     assert float(got.b.mean()) > 0.01
     # Far from 0 it is the plain normal with the HAC standard error, not the OLS one.
-    far = shared_draws(WL, diurnal(), calendar(), calib(b=1.0, se_hac=0.05, se_ols=0.001), 0.0)
+    far = midnight_draws(WL, diurnal(), calendar(), calib(b=1.0, se_hac=0.05, se_ols=0.001), 0.0)
     assert float(far.b.mean()) == pytest.approx(1.0, abs=0.005)
     assert float(far.b.std()) == pytest.approx(0.05, rel=0.06)
     # No calibration (Lambda, data stores): b is not used and stays 0.
-    none = shared_draws(WL, diurnal(), calendar(), None, 0.0, n=10)
+    none = midnight_draws(WL, diurnal(), calendar(), None, 0.0, n=10)
     assert np.all(none.b == 0.0)
 
 
@@ -258,7 +283,7 @@ def test_calibration_without_hac_error_is_refused() -> None:
     the HAC error existed raises a typed error with a reason key the report shows (#173 review
     I4); the text says when it is refreshed."""
     with pytest.raises(ProfileOutdatedError, match="HAC") as raised:
-        shared_draws(WL, diurnal(), calendar(), calib(se_hac=None), 0.0, n=10)
+        midnight_draws(WL, diurnal(), calendar(), calib(se_hac=None), 0.0, n=10)
     assert raised.value.reason_key == "profile_outdated"
     assert isinstance(raised.value, ValueError)
     assert "next daily usage check" in REASON_TEXT["profile_outdated"]
@@ -272,7 +297,7 @@ def test_calibration_without_hac_error_is_refused() -> None:
 
 
 def test_eps_uniform_within_bound() -> None:
-    got = shared_draws(WL, diurnal(), calendar(), None, -0.04)
+    got = midnight_draws(WL, diurnal(), calendar(), None, -0.04)
     assert got.eps.min() >= -0.04 and got.eps.max() <= 0.04
     assert float(got.eps.std()) == pytest.approx(0.08 / math.sqrt(12), rel=0.05)
 
@@ -447,7 +472,7 @@ def test_analytic_percentiles() -> None:
     Monte Carlo percentile is within 3 standard errors of the closed form."""
     mu, sigma, r, rate = 0.2, 0.01, 1000.0, 0.0000166667
     flat = [r] * (DAYS * 24)
-    shared = shared_draws(WL, flat, calendar(), calib(b=mu, se_hac=sigma), 0.0)
+    shared = midnight_draws(WL, flat, calendar(), calib(b=mu, se_hac=sigma), 0.0)
     od = option_draws(WL, "lambda_event", (1.0, 1.0, 1.0), (0.0, 0.0))
     pv = PriceVector((("gb_seconds", rate),))
     cost = cost_vec(simulate_vec(lam(), shared.months, None, shared.b, 1.0, od), pv, shared.eps)
@@ -462,7 +487,7 @@ def test_analytic_percentiles() -> None:
     assert abs(float(got.p90) - (mu + z * sigma) * scale) < 3 * se_tail
 
     # ε alone: b fixed, cost x (1 + ε), ε ~ U[-0.05, 0.05] -> P10/P90 = cost x (1 -/+ 0.04).
-    shared = shared_draws(WL, flat, calendar(), calib(b=mu, se_hac=0.0), 0.05)
+    shared = midnight_draws(WL, flat, calendar(), calib(b=mu, se_hac=0.0), 0.05)
     cost = cost_vec(simulate_vec(lam(), shared.months, None, shared.b, 1.0, od), pv, shared.eps)
     base = mu * scale
     se_u = math.sqrt(0.1 * 0.9 / N_DRAWS) * 0.1 * base  # density of ε is 1 / 0.1
@@ -480,7 +505,7 @@ def test_eps_cancels_in_saving_so_spread_comes_from_option_draws() -> None:
     od = option_draws(WL, "lambda_event", (1.0, 2.0, 3.0), (1.0, 2.0))
 
     def p10_p50(eps_abs: float, mem: tuple[float, ...] = (0.5, 1.0, 2.0)) -> tuple[float, float]:
-        shared = shared_draws(WL, diurnal(), calendar(), c, eps_abs)
+        shared = midnight_draws(WL, diurnal(), calendar(), c, eps_abs)
         o = option_draws(WL, "lambda_event", (1.0, 2.0, 3.0), (1.0, 2.0), mem_choices=mem)
         got = to_range(saving(shared, o, present, alt, c))
         return float(got.p10), float(got.p50)
@@ -516,7 +541,7 @@ def test_range_forced_into_order(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def golden_inputs() -> tuple[SharedDraws, OptionDraws, OptionConfig, OptionConfig, Calibration]:
     c = calib(b=0.2, se_hac=0.02)
-    shared = shared_draws("golden:asg:web", diurnal(), calendar(), c, 0.03)
+    shared = midnight_draws("golden:asg:web", diurnal(), calendar(), c, 0.03)
     od = option_draws("golden:asg:web", "lambda_event", (3.0, 5.0, 10.0), (2.0, 5.0))
     return shared, od, asg(), lam(latency_avg_s=0.12), c
 
@@ -544,7 +569,7 @@ def test_method_recorded() -> None:
 
 
 def test_shapes_and_frozen() -> None:
-    shared = shared_draws(WL, diurnal(), calendar(), calib(), 0.03, n=5)
+    shared = midnight_draws(WL, diurnal(), calendar(), calib(), 0.03, n=5)
     with pytest.raises(AttributeError):
         shared.b = np.zeros(5)  # type: ignore[misc]
     assert replace(shared, eps=np.zeros(5)).eps.sum() == 0

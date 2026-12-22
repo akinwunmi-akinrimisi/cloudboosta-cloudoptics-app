@@ -14,7 +14,16 @@ from decimal import Decimal
 import numpy as np
 import pytest
 from deploy_helpers import card, ec2_rows
-from test_deploy_draws import PV_ASG, PV_LAMBDA, asg, calendar, calib, diurnal, lam
+from test_deploy_draws import (
+    PV_ASG,
+    PV_LAMBDA,
+    asg,
+    calendar,
+    calib,
+    diurnal,
+    lam,
+    midnight_draws,
+)
 from test_deploy_simulate import CAT, asg_present
 
 from cloudoptics.costmap.deploy import breakeven as be
@@ -29,7 +38,7 @@ from cloudoptics.costmap.deploy.breakeven import (
     break_even_options,
     cost_at_k,
 )
-from cloudoptics.costmap.deploy.draws import OptionDraws, SharedDraws, option_draws, shared_draws
+from cloudoptics.costmap.deploy.draws import OptionDraws, SharedDraws, option_draws
 from cloudoptics.costmap.deploy.simulate import (
     OptionConfig,
     Sample,
@@ -142,7 +151,7 @@ def test_break_even_uses_difference_of_p50_curves() -> None:
 
 
 def shared_and_od(n: int = 2000) -> tuple[SharedDraws, OptionDraws]:
-    shared = shared_draws(WL, diurnal(), calendar(), calib(b=0.2, se_hac=0.02), 0.03, n=n)
+    shared = midnight_draws(WL, diurnal(), calendar(), calib(b=0.2, se_hac=0.02), 0.03, n=n)
     od = option_draws(WL, "ec2_on_demand", (2.0, 4.0, 8.0), (1.0, 3.0), n=n)
     return shared, od
 
@@ -546,7 +555,7 @@ BIG_FARGATE = asg(
 
 def big_draws(n: int = 2000) -> tuple[SharedDraws, OptionDraws, Calibration]:
     c = calib(b=50.0, se_hac=1.0)  # thousands of tasks at k = 20
-    shared = shared_draws(WL, diurnal(), calendar(), c, 0.03, n=n)
+    shared = midnight_draws(WL, diurnal(), calendar(), c, 0.03, n=n)
     return shared, option_draws(WL, "ecs_fargate", (2.0, 4.0, 8.0), (1.0, 3.0), n=n), c
 
 
@@ -591,7 +600,7 @@ def noisy_draws(n: int = 2000) -> tuple[SharedDraws, OptionDraws, Calibration]:
     rng = np.random.default_rng(3)
     demand = [v * (1 + 0.1 * rng.standard_normal()) for v in diurnal()]
     c = calib(b=0.2, se_hac=0.02)
-    shared = shared_draws(WL, demand, calendar(), c, 0.03, n=n)
+    shared = midnight_draws(WL, demand, calendar(), c, 0.03, n=n)
     return shared, option_draws(WL, "ec2_on_demand", (2.0, 4.0, 8.0), (1.0, 3.0), n=n), c
 
 
@@ -649,7 +658,7 @@ def test_curve_matches_simulate_vec_flat_slope_and_low_ceiling(
     """b = 0 (every draw): the need is ``a`` whatever the demand; the ceiling may sit below the
     floor (the floor wins, as in simulate_vec)."""
     c = replace(calib(b=0.0, se_hac=0.0), a=a)
-    shared = shared_draws(WL, diurnal(), calendar(), c, 0.0, n=100)
+    shared = midnight_draws(WL, diurnal(), calendar(), c, 0.0, n=100)
     assert np.all(shared.b == 0.0)
     od = option_draws(WL, "ec2_on_demand", (2.0, 4.0, 8.0), (1.0, 3.0), n=100)
     curve = simulate_curve(config, shared.months, c, shared.b, od, start_how=3)
