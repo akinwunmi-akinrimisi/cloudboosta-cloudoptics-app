@@ -115,6 +115,7 @@ from cloudoptics.costmap.deploy.simulate import (
     provisioned_for,
     simulate_vec,
 )
+from cloudoptics.costmap.deploy.tune import TunedPresent
 from cloudoptics.costmap.deploy.types import (
     HOURS_PER_WEEK,
     K_GRID,
@@ -320,7 +321,7 @@ class _Shift:
     commitment discount, or the alternative's commitment change), so break-even compares the
     same effective costs the saving does (#177 review I2)."""
 
-    def __init__(self, cost: CostAtK, by: float) -> None:
+    def __init__(self, cost: CostAtK, by: float | np.ndarray) -> None:
         self.cost, self.by = cost, by
         self.fast = getattr(cost, "fast", None)
 
@@ -526,6 +527,8 @@ class _Job:
     days: Sequence[Day]
     observed_share: Decimal | None
     candidates: dict[str, Candidate]
+    #: ``TunedPresent.offset_draws`` (zeros when an ``OptionConfig`` is handed in).
+    offset: np.ndarray
 
 
 def _present(
@@ -784,14 +787,15 @@ def _present_discount(ctx: DeployContext) -> float:
     return float(min(Decimal(0), eff - lst))
 
 
-def _present_month_draws(present: _Present) -> np.ndarray:
+def _present_month_draws(present: _Present, offset: np.ndarray) -> np.ndarray:
     """The tuned present's monthly cost per draw: the one place a re-platform saving reads it.
 
-    TODO(PR 7 #176, review I1): ``tuned_present`` will carry kept bill-based and Spot moves
-    (M17, M21, ...) as a per-draw saving offset. Subtract that offset here, once, so the
-    re-platform saving (tuned present - alternative) does not count a tune saving twice (A7).
+    ``offset`` is ``tune.TunedPresent.offset_draws``: the kept moves the configuration doesn't
+    carry (M17, M21-M23), per draw on the shared draws, subtracted here once so the re-platform
+    saving (tuned present - alternative) never counts a tune saving twice (A7; #176 review I1).
     Nothing else in this module or in ``rank`` adds tune savings to a re-platform saving."""
-    return present.cost
+    out: np.ndarray = present.cost - offset
+    return out
 
 
 def _priced_eval(
@@ -816,7 +820,7 @@ def _priced_eval(
     list_range = to_range(alt)
     eff = _effective(job, option_id, variant, list_range.p50, legs)
     adj = float(eff.month_usd - list_range.p50)
-    saving_draws = _present_month_draws(present) + _present_discount(ctx) - (alt + adj)
+    saving_draws = _present_month_draws(present, job.offset) + _present_discount(ctx) - (alt + adj)
     od = legs[0].od
     alt_daily = alt / (np.asarray(job.shared.months).shape[1] / _HOURS_PER_DAY)
     cost = one_off(od.effort_days, ctx.day_rate_usd, od.dual_run_days, alt_daily)
@@ -1102,13 +1106,20 @@ def m25_assemblies(
 
 def _job(
     ctx: DeployContext,
-    tuned: OptionConfig | CouldntCheck,
+    handed: OptionConfig | CouldntCheck | TunedPresent,
     gate: GateResult,
     shared: SharedDraws,
     today: date,
     days: Sequence[Day],
     observed_share: Decimal | None,
 ) -> _Job:
+    n = _n(shared)
+    if isinstance(handed, TunedPresent):
+        tuned, offset = handed.config, np.asarray(handed.offset_draws, dtype=np.float64)
+        if offset.shape != (n,):
+            raise ValueError(f"the tuned present's offset has {offset.shape} draws, not {n}")
+    else:
+        tuned, offset = handed, np.zeros(n)
     derived = {k: v for k, v in _derived(ctx, tuned, shared).items() if k not in ctx.extra_facts}
     ctx = _with(ctx, derived)
     return _Job(
@@ -1122,12 +1133,13 @@ def _job(
         days=days,
         observed_share=observed_share,
         candidates={},
+        offset=offset,
     )
 
 
 def evaluate_replatform(
     ctx: DeployContext,
-    tuned: OptionConfig | CouldntCheck,
+    tuned: OptionConfig | CouldntCheck | TunedPresent,
     gate: GateResult,
     shared: SharedDraws,
     *,
@@ -1156,10 +1168,12 @@ def evaluate_replatform(
     if job.candidates and isinstance(job.present, _Present):
         present = job.present
         when = deadline if deadline is not None else clock() + BREAKEVEN_BUDGET_S
-        disc = _present_discount(ctx)
+        # The present's curve on the same basis as the saving: its discount from the bill and
+        # the kept tune moves' offset per draw, both constant in k (#177 review I2; A7).
+        shift = _present_discount(ctx) - job.offset
         got = break_even_options(
-            lambda: _Shift(_curve(ctx, present.legs, shared), disc),
-            float(to_range(present.cost).p50) + disc,
+            lambda: _Shift(_curve(ctx, present.legs, shared), shift),
+            float(to_range(present.cost + shift).p50),
             job.candidates,
             deadline=when,
             clock=clock,

@@ -294,3 +294,51 @@ def test_http_api_present_reuses_its_api_for_m25() -> None:
         e for e in run(_rest_ctx("apigw_http")) if e.move_id == "M25" and e.variant == "x86_64"
     )
     assert e.front_door == "apigw_http", e.front_door
+
+
+# --- PR 7 I1: a kept tune saving is in the tuned present once (A7) ----------------------------
+
+
+def test_kept_m17_lowers_replatform_saving_by_its_offset_per_draw() -> None:
+    """A kept M17 (Spot) is an offset on the tuned present (``tune.TunedPresent``): every
+    re-platform saving falls by exactly that offset, draw by draw, and break-even's present
+    curve moves by the same amount, constant in k."""
+    import numpy as np
+    from test_deploy_replatform import shared
+
+    from cloudoptics.costmap.deploy import replatform as rp
+    from cloudoptics.costmap.deploy.tune import TunedPresent
+
+    c = ctx()
+    s = shared(c)
+    n = int(np.asarray(s.b).shape[0])
+    offset = np.full(n, 15.0)
+    plain = evaluate(c, c.present, s)
+    kept = evaluate(c, TunedPresent(c.present, offset, ("M17",)), s)
+    a = by(plain, "M24", "ecs_fargate", "x86_64")[0]
+    b = by(kept, "M24", "ecs_fargate", "x86_64")[0]
+    job = rp._job(
+        c, TunedPresent(c.present, np.linspace(10.0, 30.0, n), ("M17",)), PASS, s, TODAY, (), None
+    )
+    present = job.present
+    assert isinstance(present, rp._Present)
+    # Per draw: the tuned present's month is the configuration's minus each draw's offset.
+    assert np.array_equal(rp._present_month_draws(present, job.offset), present.cost - job.offset)
+    assert a.saving is not None and b.saving is not None
+    for lo, hi in (
+        (a.saving.p10, b.saving.p10),
+        (a.saving.p50, b.saving.p50),
+        (a.saving.p90, b.saving.p90),
+    ):
+        assert abs((lo - hi) - Decimal(15)) < Decimal("0.000002"), (lo, hi)
+    assert a.break_even is not None and b.break_even is not None
+    (_, pa, _), (_, pb, _) = a.break_even.curve[20], b.break_even.curve[20]
+    (_, qa, _), (_, qb, _) = a.break_even.curve[30], b.break_even.curve[30]
+    assert abs((pa.p50 - pb.p50) - (qa.p50 - qb.p50)) < Decimal("0.5")  # constant in k
+    assert abs((pa.p50 - pb.p50) - Decimal(15)) < Decimal("0.000002")
+
+
+def evaluate(c, tuned, s):  # type: ignore[no-untyped-def]
+    from cloudoptics.costmap.deploy.replatform import evaluate_replatform
+
+    return evaluate_replatform(c, tuned, PASS, s, today=TODAY)
