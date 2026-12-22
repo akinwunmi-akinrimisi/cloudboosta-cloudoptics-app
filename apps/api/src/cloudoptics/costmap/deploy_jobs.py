@@ -120,7 +120,7 @@ from cloudoptics.costmap.profile.features import (
     zone,
 )
 from cloudoptics.costmap.profile.lambda_memory import lambda_memory_gb
-from cloudoptics.costmap.profile.series import Series
+from cloudoptics.costmap.profile.series import Series, SeriesKey
 from cloudoptics.costmap.scaling import AAS_SOURCES, ASG_SOURCES, MIN_TEMPLATE
 from cloudoptics.fx import service as fx
 from cloudoptics.inventory.scanner import USABLE
@@ -1852,6 +1852,11 @@ INSERT_JUDGE = text(
     "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at, options_version, "
     "results) VALUES (:id, :t, :c, :kind, :at, :v, CAST(:results AS jsonb))"
 )
+# The application is still confirmed and its report's snapshot still there (review M1).
+GROUP_LIVE = text(
+    "SELECT 1 FROM map_group g JOIN map_snapshot s ON s.id = :s AND s.connection_id = "
+    "g.connection_id WHERE g.id = :g AND g.status = 'confirmed'"
+)
 TRIM_JUDGE = text("DELETE FROM map_judge_run WHERE connection_id = :c AND run_at < :before")
 
 _ENROLMENT_RANK = {"Active": 0, "Pending": 1, "Inactive": 2, "Failed": 3, "unknown": 4}
@@ -1946,38 +1951,47 @@ def _band(calib: Calibration | None) -> tuple[Calibration | None, ...]:
     )
 
 
-async def _backtest_workload(
+@dataclass(frozen=True)
+class _BacktestInput:
+    """What one workload's back-test reads under the group lock (review M1): nothing after it."""
+
+    ctx: DeployContext
+    stored: dict[SeriesKey, Series]
+    #: The bill lines of months 7-12, by month number.
+    lines: dict[int, list[PricedLine]]
+
+
+def month_bounds(start: datetime, months: Sequence[int]) -> list[datetime]:
+    """The 13 month starts of the back-test year (the last is the end of month 12)."""
+    bounds = [start]
+    for h in months:
+        bounds.append(bounds[-1] + timedelta(hours=h))
+    return bounds
+
+
+def _modelled(ctx: DeployContext) -> bool:
+    present = ctx.present
+    return isinstance(present, OptionConfig) and present.option_id in ctx.catalogue.options
+
+
+async def _backtest_read(
     db: AsyncSession,
     tenant_id: uuid.UUID,
     read: _Read,
     ctx: DeployContext,
-    start: datetime,
-    months: Sequence[int],
+    bounds: Sequence[datetime],
     now: datetime,
-) -> dict[str, Any]:
-    w, present = ctx.workload, ctx.present
-    head: dict[str, Any] = {"workload_id": w.workload_id}
-    if not isinstance(present, OptionConfig) or present.option_id not in ctx.catalogue.options:
-        return {**head, "status": "not_modelled"}
-    option = ctx.catalogue.options[present.option_id]
+) -> _BacktestInput:
+    """The workload's stored series and its bill lines of months 7-12, in the caller's scoped
+    transaction (which holds the group lock)."""
+    w = ctx.workload
+    if not _modelled(ctx):
+        return _BacktestInput(ctx, {}, {})
     keys = [
         q.metric_key
         for q in profile_jobs.plan_queries([w], read.nodes, now=now, tiers=frozenset({"H"}))
     ]
     stored = await profile_jobs._stored(db, read.connection_id, keys)
-    series_h = year_demand(stored, start, sum(months))
-    if series_h is None:
-        return {**head, "status": "not_enough_history"}
-    bounds = [start]
-    for h in months:
-        bounds.append(bounds[-1] + timedelta(hours=h))
-    # The model is the present as the report would have seen it at the end of month 9: its
-    # calibration fitted from the stored series up to that hour only.
-    calib = (
-        calibration_for(w, stored, ctx.static, now=bounds[9])
-        if needs_calibration(present)
-        else None
-    )
     lines: dict[int, list[PricedLine]] = {}
     for m in range(7, 13):
         lines[m] = await priced_lines(
@@ -1989,6 +2003,32 @@ async def _backtest_workload(
             start=bounds[m - 1].date(),
             through=(bounds[m] - timedelta(days=1)).date(),
         )
+    return _BacktestInput(ctx, stored, lines)
+
+
+def _backtest_compute(
+    inp: _BacktestInput, start: datetime, months: Sequence[int]
+) -> dict[str, Any]:
+    """One workload's back-test from what was read (pure CPU work, no database)."""
+    ctx = inp.ctx
+    w, present = ctx.workload, ctx.present
+    head: dict[str, Any] = {"workload_id": w.workload_id}
+    if not _modelled(ctx):
+        return {**head, "status": "not_modelled"}
+    assert isinstance(present, OptionConfig)  # _modelled
+    option = ctx.catalogue.options[present.option_id]
+    series_h = year_demand(inp.stored, start, sum(months))
+    if series_h is None:
+        return {**head, "status": "not_enough_history"}
+    bounds = month_bounds(start, months)
+    # The model is the present as the report would have seen it at the end of month 9: its
+    # calibration fitted from the stored series up to that hour only.
+    calib = (
+        calibration_for(w, inp.stored, ctx.static, now=bounds[9])
+        if needs_calibration(present)
+        else None
+    )
+    lines = inp.lines
 
     def judged(m: int, demand_h: Sequence[float | None], c: Calibration | None) -> WorkloadGate:
         at = bounds[m - 1]
@@ -2041,18 +2081,25 @@ async def _backtest_workload(
 async def _backtest_group(
     db: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UUID, now: datetime
 ) -> list[dict[str, Any]]:
+    """Review M1: the report's rows are read first (no lock), then, under the connection's group
+    lock, the application and its snapshot are checked again and the series and bill lines are
+    read in one short transaction; the lock goes with it, and the CPU work runs after."""
     try:
         read, got = await _assemble(db, tenant_id, group_id, now=now)
     except ReportNotReadyError:
         return [{"status": "not_ready"}]
     start, months = year_months(now)
-    out = []
+    bounds = month_bounds(start, months)
     async with db.begin():
         await scope(db, tenant_id=tenant_id)
         await build.lock_connection(db, read.connection_id)
-        for ctx in got.contexts:
-            out.append(await _backtest_workload(db, tenant_id, read, ctx, start, months, now))
-    return out
+        live = await db.execute(GROUP_LIVE, {"g": group_id, "s": read.snapshot_id})
+        if live.first() is None:
+            return [{"status": "not_ready"}]
+        inputs = [
+            await _backtest_read(db, tenant_id, read, ctx, bounds, now) for ctx in got.contexts
+        ]
+    return [_backtest_compute(i, start, months) for i in inputs]
 
 
 async def _co_targets(
