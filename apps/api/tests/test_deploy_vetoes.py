@@ -1082,3 +1082,41 @@ def test_every_caveat_veto_has_unknown_words() -> None:
     for veto in CAT.vetoes.values():
         if veto.on_unknown == "caveat":
             assert veto.unknown_reason and veto.unknown_before_you_move, veto.id
+
+
+# --- #174 review round 2, 3 (X20a): adjustable-quota caveats count as one ---------------------
+
+
+def quota(veto_id: str) -> VetoHit:
+    return VetoHit(veto_id, "caveat", "r", "ask AWS", quota=True)
+
+
+def other(veto_id: str) -> VetoHit:
+    return VetoHit(veto_id, "caveat", "r", "check it")
+
+
+def test_quota_caveats_alone_cap_at_medium_and_never_compound() -> None:
+    three = (quota("V-LAMBDA-CONCURRENCY"), quota("V-APIGW-REST-TIMEOUT"), quota("V-Q3"))
+    assert confidence_cap(three) == "medium"
+    assert confidence_cap(three[:1]) == "medium"
+
+
+def test_a_quota_caveat_and_another_caveat_give_low() -> None:
+    assert confidence_cap((quota("V-LAMBDA-CONCURRENCY"), other("V-PAYLOAD"))) == "low"
+    # Other caveats keep the ADR rule: one is medium, two are low.
+    assert confidence_cap((other("V-PAYLOAD"),)) == "medium"
+    assert confidence_cap((other("V-PAYLOAD"), other("V-LONG-CONN"))) == "low"
+    # A block is not a caveat.
+    assert confidence_cap((VetoHit("V-GPU", "blocked", "r", None),)) is None
+
+
+def test_the_engine_marks_quota_caveats_on_the_real_catalogue() -> None:
+    # Over the Lambda quota and the payload size unread: one quota caveat, one other.
+    f = facts(profile__rate_max_m=60 * 10_001.0, profile__bytes_per_req_avg=None)
+    hits = vetoes_at("lambda_event", "x86_64", f, CAT)
+    by_id = {h.veto_id: h for h in hits}
+    assert by_id["V-LAMBDA-CONCURRENCY"].quota and not by_id["V-PAYLOAD"].quota
+    assert confidence_cap(hits) == "low"
+    # Every caveat of an adjustable veto is a quota caveat, and no other is.
+    for h in hits:
+        assert h.quota is (h.outcome == "caveat" and CAT.vetoes[h.veto_id].adjustable)

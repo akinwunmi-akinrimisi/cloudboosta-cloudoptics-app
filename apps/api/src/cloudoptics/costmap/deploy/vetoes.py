@@ -124,6 +124,9 @@ class VetoHit:
     #: Where the fixes of an ``unknown_block`` are done (``FIX_LINKS``; the same places as the
     #: "what we couldn't see" rows), in order, each once.
     links: tuple[str, ...] = ()
+    #: A caveat of an ``adjustable`` veto (an AWS quota the customer can ask to raise): these
+    #: count as one caveat together in ``confidence_cap`` (X20a).
+    quota: bool = False
 
 
 def _rule(veto: Veto, option_id: str, cat: Catalogue) -> Expr:
@@ -287,9 +290,10 @@ def vetoes_at(
         unread = sorted(n for n in names if _is_unknown(facts.get(n)))
         unknown = _deciding(expr, {**facts, "variant": variant}, unread)
         links: tuple[str, ...] = ()
+        quota = got == "caveat" and veto.adjustable
         if got == "caveat" and veto.near and expr.eval({**facts, "variant": variant}) is False:
             near = veto.near  # within twice the limit (M2): the near rule's own words
-            hits.append(VetoHit(veto.id, got, near.reason, near.before_you_move))
+            hits.append(VetoHit(veto.id, got, near.reason, near.before_you_move, quota=quota))
             continue
         if got == "unknown_block":
             reason = _couldnt_check(unknown, facts)
@@ -298,14 +302,21 @@ def vetoes_at(
         elif got == "caveat" and unknown and veto.unknown_reason:
             # Round 2, finding 1: the rule is unknown, so the limit is not stated as a fact.
             hits.append(
-                VetoHit(veto.id, got, veto.unknown_reason, veto.unknown_before_you_move, unknown)
+                VetoHit(
+                    veto.id,
+                    got,
+                    veto.unknown_reason,
+                    veto.unknown_before_you_move,
+                    unknown,
+                    quota=quota,
+                )
             )
             continue
         else:
             reason = veto.reason
             if got == "blocked":
                 unknown = ()
-        hits.append(VetoHit(veto.id, got, reason, veto.before_you_move, unknown, links))
+        hits.append(VetoHit(veto.id, got, reason, veto.before_you_move, unknown, links, quota))
     return tuple(hits)
 
 
@@ -323,9 +334,14 @@ def caveats(hits: Sequence[VetoHit]) -> tuple[str, ...]:
     return tuple(out)
 
 
-def confidence_cap(hits: Sequence[VetoHit]) -> Literal["medium"] | None:
-    """Any caveat caps confidence at medium (§6.3)."""
-    return "medium" if any(h.outcome == "caveat" for h in hits) else None
+def confidence_cap(hits: Sequence[VetoHit]) -> Literal["medium", "low"] | None:
+    """The cap the caveats put on confidence (ADR-024 §6.1: High needs no caveat, Medium
+    allows one, Low otherwise). All adjustable-quota caveats together count as one (X20a):
+    quota caveats alone cap at medium and never compound to low. Ranking (Task 23) and judge
+    (d) (Task 24) call this rather than counting caveats themselves."""
+    cav = [h for h in hits if h.outcome == "caveat"]
+    count = sum(1 for h in cav if not h.quota) + any(h.quota for h in cav)
+    return None if count == 0 else "medium" if count == 1 else "low"
 
 
 def _blocking_ids(

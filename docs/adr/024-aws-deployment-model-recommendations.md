@@ -885,7 +885,7 @@ Each re-platform move:
 **Confidence** for these moves:
 
 - **High:** the gate passed; ≥ 56 days of tier H; tier F complete; R² ≥ 0.7; no caveat vetoes; all prices resolved; all required answers given.
-- **Medium:** any one of those is weaker (28–55 days, R² 0.5–0.7, one caveat), or Lambda memory is derived before T14, or commitment rates are estimated (DC24).
+- **Medium:** any one of those is weaker (28–55 days, R² 0.5–0.7, one caveat), or Lambda memory is derived before T14, or commitment rates are estimated (DC24). All adjustable-quota caveats (X20) together count as one caveat here, so they alone cap at medium and never compound to low; a quota caveat plus any other caveat is low (X20a, #174 review round 2, 22 Dec 2026; `vetoes.confidence_cap`).
 - **Low:** otherwise. Low is never a recommendation.
 
 ### 6.2 Front-door assemblies for M25
