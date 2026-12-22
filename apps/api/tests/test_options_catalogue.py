@@ -340,6 +340,8 @@ def test_evaluate_veto_three_valued() -> None:
             "on_unknown": "caveat",
             "reason": "test",
             "before_you_move": None,
+            "unknown_reason": "We couldn't see k.",
+            "unknown_before_you_move": "Check k before you move.",
             "sources": [],
         }
     )
@@ -509,3 +511,13 @@ def test_no_dollar_figures_outside_quotes() -> None:
         _load_modified(
             "alb.yaml", lambda d: d["idle_cost"].__setitem__("note", "about $16 a month idle")
         )
+
+
+def test_caveat_veto_needs_its_unknown_words() -> None:
+    """#174 review round 2, finding 1: a caveat on unread facts has its own words."""
+    for field in ("unknown_reason", "unknown_before_you_move"):
+        with pytest.raises(CatalogueError, match="unknown"):
+            _load_modified(
+                "vetoes.yaml",
+                lambda d, f=field: next(v for v in d["vetoes"] if v["id"] == "V-PAYLOAD").pop(f),
+            )

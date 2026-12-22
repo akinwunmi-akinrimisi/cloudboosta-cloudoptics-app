@@ -297,8 +297,14 @@ def test_veto_unknown_follows_on_unknown(veto_id: str) -> None:
         assert got.unknown and set(got.unknown) <= {k for k, v in unknown.items() if v is None}
         assert got.reason.startswith(copy.VETO_COULDNT_CHECK)
     else:
-        assert got.outcome == "caveat" and not blocks(hits)
-        assert got.before_you_move == CAT.vetoes[veto_id].before_you_move
+        # Round 2, finding 1: an unread fact is never stated as a fact; the caveat says what we
+        # couldn't see and to check it before moving.
+        veto = CAT.vetoes[veto_id]
+        assert got.outcome == "caveat" and not blocks(hits) and got.unknown
+        assert got.reason == veto.unknown_reason and got.reason.startswith("We couldn't see")
+        assert got.before_you_move == veto.unknown_before_you_move
+        assert got.before_you_move is not None and "before you move" in got.before_you_move
+        assert got.reason != veto.reason
 
 
 def test_v_lambda_timeout_true() -> None:
@@ -519,7 +525,7 @@ def test_unknown_block_blocks_and_caveat_caps() -> None:
 
     cav = vetoes_at("lambda_event", "x86_64", facts(profile__bytes_per_req_avg=None), CAT)
     assert [h.outcome for h in cav] == ["caveat"] and not blocks(cav)
-    assert caveats(cav) == (CAT.vetoes["V-PAYLOAD"].before_you_move,)
+    assert caveats(cav) == (CAT.vetoes["V-PAYLOAD"].unknown_before_you_move,)
     assert confidence_cap(cav) == "medium"
     assert confidence_cap(()) is None and caveats(()) == ()
 
@@ -1026,3 +1032,26 @@ def test_payload_average_within_twice_of_the_limit_caps_confidence(
         return
     assert got is not None and got.outcome == "caveat" and confidence_cap(hits) == "medium"
     assert got.reason == CAT.vetoes["V-PAYLOAD"].near.reason  # type: ignore[union-attr]
+
+
+# --- #174 review round 2, finding 1: a caveat on unread facts says so ---------------------------
+
+
+def test_unread_traffic_never_says_lambda_needs_more_than_1000() -> None:
+    f = facts(profile__concurrency_p99=None, profile__rate_max_m=None)
+    got = hit("V-LAMBDA-CONCURRENCY", vetoes_at("lambda_event", "x86_64", f, CAT))
+    assert got is not None and got.outcome == "caveat"
+    assert "it needs more than" not in got.reason and got.reason.startswith("We couldn't see")
+
+
+def test_unread_latency_never_says_requests_take_longer_than_29_s() -> None:
+    f = facts(profile__latency_max_s=None)
+    got = hit("V-APIGW-REST-TIMEOUT", vetoes_at("apigw_rest", "x86_64", f, CAT))
+    assert got is not None and got.outcome == "caveat"
+    assert "take longer than" not in got.reason and got.reason.startswith("We couldn't see")
+
+
+def test_every_caveat_veto_has_unknown_words() -> None:
+    for veto in CAT.vetoes.values():
+        if veto.on_unknown == "caveat":
+            assert veto.unknown_reason and veto.unknown_before_you_move, veto.id

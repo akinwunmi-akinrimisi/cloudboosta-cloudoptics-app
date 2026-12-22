@@ -38,6 +38,8 @@ vetoes:
     adjustable: true
     reason: "At this traffic it needs more than the default 1,000 concurrent Lambda executions in this Region."
     before_you_move: "Ask AWS to raise the Lambda concurrency quota for this account in this Region before you move; new AWS accounts start with a lower quota."
+    unknown_reason: "We couldn't see how many requests run at once at the busiest time, so we couldn't check them against Lambda's default 1,000 concurrent executions."
+    unknown_before_you_move: "Check how many requests the app handles at once at its busiest before you move, and ask AWS to raise the Lambda concurrency quota if it comes near 1,000."
     # M2 (#174 review, 22 Dec 2026): concurrency_p99 comes from hourly averages and rate_max_m
     # is a minute's count, while the quota counts every instant and second. Within twice the
     # limit a peak may cross it: a caveat, confidence capped at medium.
@@ -73,6 +75,8 @@ vetoes:
     adjustable: true
     reason: "Some requests take longer than 29 seconds, the default wait for Regional and private REST APIs."
     before_you_move: "Ask AWS to raise the REST API integration timeout above 29 seconds before you move; raising it may lower your account's request rate quota in this Region."
+    unknown_reason: "We couldn't see how long the slowest requests take, so we couldn't check them against the 29-second default wait for Regional and private REST APIs."
+    unknown_before_you_move: "Check how long your slowest requests take before you move; if any take more than 29 seconds, ask AWS to raise the REST API integration timeout."
     sources:
       - {key: rest_timeout_range, url: "https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html", retrieved: 2026-12-21, quote: "50 milliseconds - 29 seconds for all integration types, including Lambda, Lambda proxy, HTTP, HTTP proxy, and AWS integrations."}
       - {key: rest_timeout, url: "https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html", retrieved: 2026-12-21, quote: "You can raise the integration timeout to greater than 29 seconds, but this might require a reduction in your Region-level throttle quota for your account."}
@@ -86,6 +90,8 @@ vetoes:
     on_unknown: caveat
     reason: "Requests are larger on average than this front door accepts (6 MB for Lambda, 1 MB through a load balancer to Lambda, 10 MB for API Gateway)."
     before_you_move: "Check your largest requests and responses: we could only see the average size."
+    unknown_reason: "We couldn't see how large requests are, so we couldn't check them against what this front door accepts (6 MB for Lambda, 1 MB through a load balancer to Lambda, 10 MB for API Gateway)."
+    unknown_before_you_move: "Check the size of your largest requests and responses before you move."
     # M2 (#174 review, 22 Dec 2026): the size is an average and the limit is per request;
     # within twice the limit the largest requests may cross it.
     near:
@@ -110,6 +116,8 @@ vetoes:
     on_unknown: caveat
     reason: "The app seems to keep connections open (WebSockets or long-lived connections), which this front door does not support for Lambda."
     before_you_move: "Check whether any client keeps a connection open for more than a minute."
+    unknown_reason: "We couldn't see whether clients keep connections open, which this front door doesn't support for Lambda."
+    unknown_before_you_move: "Check whether any client keeps a connection open for more than a minute before you move."
     sources:
       - {key: alb_lambda_ws, url: "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/lambda-functions.html", retrieved: 2026-12-20, quote: "WebSockets are not supported. Upgrade requests are rejected with an HTTP 400 code."}
   - id: V-GPU
@@ -142,6 +150,8 @@ vetoes:
     on_unknown: caveat
     reason: "One copy of the app needs more than Fargate's largest task (32 vCPU, 244 GB)."
     before_you_move: "Check the size one copy of the app really needs."
+    unknown_reason: "We couldn't see how big one copy of the app is, so we couldn't check it against Fargate's largest task (32 vCPU, 244 GB)."
+    unknown_before_you_move: "Check the size one copy of the app needs before you move."
     sources:
       - {key: fargate_sizes, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html", retrieved: 2026-12-20, quote: "60 GB, 120 GB, 244 GB"}
   - id: V-LAMBDA-MEM
@@ -150,6 +160,8 @@ vetoes:
     on_unknown: caveat
     reason: "It seems to need more memory than Lambda's 10,240 MB maximum."
     before_you_move: "Check how much memory one request needs."
+    unknown_reason: "We couldn't see how much memory one request needs, so we couldn't check it against Lambda's 10,240 MB maximum."
+    unknown_before_you_move: "Check how much memory one request needs before you move."
     sources:
       - {key: lambda_memory, url: "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html", retrieved: 2026-12-20, quote: "128 MB to 10,240 MB, in 1-MB increments."}
   - id: V-REGION
@@ -197,6 +209,8 @@ vetoes:
     on_unknown: caveat
     reason: "Users can't wait about a second on the first request after a quiet spell; provisioned concurrency is priced in to avoid it."
     before_you_move: "Decide how much provisioned concurrency to keep warm."
+    unknown_reason: "We couldn't see whether users can wait about a second on the first request after a quiet spell."
+    unknown_before_you_move: "Answer question 6, or check whether users can wait about a second after a quiet spell, before you move."
     sources:
       - {key: cold_start, url: "https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html", retrieved: 2026-12-20, quote: "The duration of a cold start varies from under 100 ms to over 1 second."}
   - id: V-SPOT
@@ -221,6 +235,8 @@ vetoes:
     on_unknown: caveat
     reason: "The servers use a custom image; Managed Instances use AWS-managed images only."
     before_you_move: "Check that nothing depends on your custom image."
+    unknown_reason: "We couldn't see which image the servers use; Managed Instances use AWS-managed images only."
+    unknown_before_you_move: "Check that nothing depends on a custom server image before you move."
     sources:
       - {key: mi_ami, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ManagedInstances.html", retrieved: 2026-12-20, quote: "Custom AMIs are not supported - Amazon ECS Managed Instances use AWS-managed, security-optimized AMIs."}
   - id: V-NON-HTTP
@@ -238,6 +254,8 @@ vetoes:
     on_unknown: caveat
     reason: "One environment handles several requests at once, and we couldn't check whether the code is safe for that."
     before_you_move: "Check that the function's code is safe to run several requests at once."
+    unknown_reason: "We couldn't see whether the function's code is safe to run several requests at once in one environment."
+    unknown_before_you_move: "Check that the function's code is safe to run several requests at once before you move."
     sources:
       - {key: lmi_threads, url: "https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances.html", retrieved: 2026-12-20, quote: "thread safety, state management, and context isolation must be handled differently depending on the runtime."}
   - id: V-AURORA-PAUSE
@@ -264,5 +282,7 @@ vetoes:
     on_unknown: caveat
     reason: "The table's capacity mode was switched recently; AWS limits how often it can switch."
     before_you_move: "Check when the table last switched capacity mode."
+    unknown_reason: "We couldn't see when the table last switched capacity mode; AWS limits how often it can switch."
+    unknown_before_you_move: "Check when the table last switched capacity mode before you move."
     sources:
       - {key: ddb_switch, url: "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-switching-capacity-modes.html", retrieved: 2026-12-20, quote: "You can switch tables from provisioned capacity mode to on-demand mode up to four times in a 24-hour rolling window."}

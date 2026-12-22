@@ -250,6 +250,11 @@ class Veto(_Model):
     #: the "before you move" line says to ask for the increase), never a block.
     adjustable: bool = False
     near: NearRule | None = None
+    #: #174 review round 2 (22 Dec 2026): what a caveat says when the rule is unknown. It says
+    #: what we couldn't see and to check it before moving, never the limit as a fact. Required
+    #: when ``on_unknown`` is ``caveat`` (adjustable and near vetoes are all caveats).
+    unknown_reason: str | None = None
+    unknown_before_you_move: str | None = None
 
     @model_validator(mode="after")
     def _per_option(self) -> Veto:
@@ -258,6 +263,13 @@ class Veto(_Model):
             raise ValueError(f"{self.id}: when_by_option names {extra}, not in applies_to")
         if self.near is not None and set(self.near.when_by_option) - set(self.applies_to):
             raise ValueError(f"{self.id}: near.when_by_option names an option not in applies_to")
+        if self.on_unknown == "caveat" and not (
+            self.unknown_reason and self.unknown_before_you_move
+        ):
+            raise ValueError(
+                f"{self.id}: a caveat on unknown facts needs unknown_reason and "
+                "unknown_before_you_move"
+            )
         if self.adjustable and (self.on_unknown != "caveat" or not self.before_you_move):
             raise ValueError(
                 f"{self.id}: an adjustable quota is a caveat with a before-you-move line"

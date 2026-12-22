@@ -292,6 +292,12 @@ def vetoes_at(
             reason = _couldnt_check(unknown, facts)
             fixes = _fix_keys(unknown, facts)
             links = tuple(dict.fromkeys(FIX_LINKS[k] for k in fixes if k in FIX_LINKS))
+        elif got == "caveat" and unknown and veto.unknown_reason:
+            # Round 2, finding 1: the rule is unknown, so the limit is not stated as a fact.
+            hits.append(
+                VetoHit(veto.id, got, veto.unknown_reason, veto.unknown_before_you_move, unknown)
+            )
+            continue
         else:
             reason = veto.reason
             if got == "blocked":
