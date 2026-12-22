@@ -57,6 +57,7 @@ from cloudoptics.costmap.options.catalogue import load_catalogue
 from cloudoptics.costmap.options.rates import CouldntPrice
 from cloudoptics.costmap.profile.calibrate import Calibration
 from cloudoptics.costmap.profile.features import Features
+from cloudoptics.costmap.report.copy import REASON_TEXT
 
 FIXTURES = Path(__file__).parent / "fixtures" / "deploy"
 CAT = load_catalogue()
@@ -206,7 +207,27 @@ def test_step_policy_emulated_at_capacity_weighted_cpu() -> None:
         Answers(),
         CAT,
     )
-    assert isinstance(no_cpu, CouldntCheck) and no_cpu.reason_key == "cpu"
+    # #172 review round 2 I-3: a profile from before the field (no weighted CPU, no reason)
+    # was not read for this: not_profiled, never "no CPU readings".
+    assert isinstance(no_cpu, CouldntCheck) and no_cpu.reason_key == "not_profiled"
+    for missing in ("cpu", "capacity_history", "history"):
+        got_missing = present_config(
+            workload(),
+            rows,
+            "ok",
+            static(vcpu=2.0, memory_gib=8.0),
+            Features(cpu_avg=40.0, cpu_weighted_missing=missing),
+            Answers(),
+            CAT,
+        )
+        assert isinstance(got_missing, CouldntCheck)
+        assert got_missing.reason_key == missing
+        assert got_missing.detail == REASON_TEXT[missing]
+    # The profile screen says the same, with where to turn it on (S45: one copy module).
+    from cloudoptics.costmap.deploy_routes import COULDNT
+
+    assert COULDNT["capacity_history"][1] == REASON_TEXT["capacity_history"]
+    assert "Auto Scaling group metrics collection" in REASON_TEXT["capacity_history"]
 
 
 def test_fixed_desired_is_fixed() -> None:

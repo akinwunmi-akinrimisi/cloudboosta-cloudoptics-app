@@ -327,6 +327,36 @@ def test_capacity_weighted_cpu_counts_busy_hours_by_their_capacity() -> None:
     assert cal.weighted_cpu_for(_workload("lambda_fn"), series, now=NOW) is None
 
 
+def test_weighted_cpu_says_which_series_is_missing() -> None:
+    """#172 review round 2 I-3: one reason per cause, never "no CPU readings" when CPU was
+    read. No demand series: ``history``; no ``GroupInServiceInstances`` (group metrics
+    collection off): ``capacity_history``; no CPU series: ``cpu``."""
+    req = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/a/1", "Sum")
+    cpu = _key("AWS/EC2", "CPUUtilization", "AutoScalingGroupName=g", "Average")
+    unit_key = _key(
+        "AWS/AutoScaling", "GroupInServiceInstances", "AutoScalingGroupName=g", "Average"
+    )
+    n = 28 * 24
+    start = END - timedelta(hours=n)
+    full = {
+        (req, 3600): Series(start, 3600, tuple([100.0, 900.0] * (n // 2))),
+        (cpu, 3600): Series(start, 3600, tuple([10.0, 70.0] * (n // 2))),
+        (unit_key, 3600): Series(start, 3600, tuple([1.0, 4.0] * (n // 2))),
+    }
+    asg = _workload("asg")
+    assert cal.weighted_cpu_with_reason(asg, full, now=NOW) == (pytest.approx(58.0), None)
+
+    def without(key: Any) -> dict[Any, Series]:
+        return {k: v for k, v in full.items() if k[0] != key}
+
+    assert cal.weighted_cpu_with_reason(asg, without(req), now=NOW) == (None, "history")
+    assert cal.weighted_cpu_with_reason(asg, without(unit_key), now=NOW) == (
+        None,
+        "capacity_history",
+    )
+    assert cal.weighted_cpu_with_reason(asg, without(cpu), now=NOW) == (None, "cpu")
+
+
 def _names(path: Path) -> set[str]:
     found: set[str] = set()
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):

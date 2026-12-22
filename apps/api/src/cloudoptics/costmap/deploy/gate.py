@@ -81,6 +81,7 @@ from cloudoptics.costmap.options.rates import (
     matches,
 )
 from cloudoptics.costmap.options.schema import PLACEHOLDERS
+from cloudoptics.costmap.report.copy import REASON_TEXT
 
 if TYPE_CHECKING:
     from cloudoptics.costmap.options.schema import Option
@@ -375,7 +376,7 @@ def judge_workload(
     # The families of every driver that follows demand: a Lambda's GB-seconds are not gated
     # (circular, §4.2) but an unmatched GB-second line is still Lambda usage the present misses.
     if unmatched_cost(check, demand_drivers(present, q)) > UNMATCHED_MAX * billed:
-        return out("not_judged", "unmatched_lines", "part of this bill isn't modelled yet")
+        return out("not_judged", "unmatched_lines", REASON_TEXT["unmatched_lines"])
     simulated = price(
         {d: q[d] for d in gated}, option, present.variant, region, rates, context=present.context
     )

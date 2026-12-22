@@ -104,6 +104,7 @@ from cloudoptics.costmap.deploy.types import (
     UnitSize,
 )
 from cloudoptics.costmap.options.rates import CouldntPrice, RateCard, RateRow, _convert
+from cloudoptics.costmap.report.copy import REASON_TEXT
 
 if TYPE_CHECKING:
     from cloudoptics.costmap.deploy.workloads import Workload
@@ -724,8 +725,13 @@ def _step_rule(
     ):
         return None
     cpu = features.cpu_capacity_weighted
-    if cpu is None or not math.isfinite(cpu) or not 0 < cpu <= 100:
-        return CouldntCheck("cpu", "CPU use wasn't recorded, so step scaling can't be modelled")
+    if cpu is None:
+        # Say which reading is missing (#172 review round 2 I-3): a profile from before the
+        # field has no reason and was not read for this.
+        key = features.cpu_weighted_missing or "not_profiled"
+        return CouldntCheck(key, REASON_TEXT.get(key, REASON_TEXT["not_profiled"]))
+    if not math.isfinite(cpu) or not 0 < cpu <= 100:
+        return CouldntCheck("cpu", REASON_TEXT["cpu"])
     # §4.2: the mean CPU observed while capacity was changing, weighted by capacity
     # (Σ cpu x units / Σ units over 28 days, #172 review I5). The profile works it out in
     # calibrate.weighted_cpu_for, the one reader of the observed capacity (S43).

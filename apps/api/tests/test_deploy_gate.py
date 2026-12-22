@@ -26,6 +26,7 @@ from cloudoptics.costmap.deploy.types import Answers, CouldntCheck, UnitSize
 from cloudoptics.costmap.model import ScalingRow
 from cloudoptics.costmap.options.catalogue import load_catalogue
 from cloudoptics.costmap.profile.features import Features
+from cloudoptics.costmap.report.copy import REASON_TEXT
 
 CAT = load_catalogue()
 EC2 = CAT.options["ec2_on_demand"]
@@ -307,6 +308,7 @@ def test_unmatched_lines_stop_the_workload_just_over_one_percent() -> None:
     assert with_spot(at).status == "modeled"
     over = with_spot(at + D("0.000001"))
     assert (over.status, over.reason_key) == ("not_judged", "unmatched_lines")
+    assert over.detail == REASON_TEXT["unmatched_lines"]  # S45: the copy module's words
 
 
 def test_coverage_over_one_is_inconsistent_not_capped() -> None:

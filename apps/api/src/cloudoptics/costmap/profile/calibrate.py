@@ -141,7 +141,9 @@ def _aligned(
     else:
         return None
     if not units_h:
-        return None
+        # No capacity series at all (group metrics collection off): every hour unknown, so the
+        # caller can tell it from a missing demand series (#172 review round 2 I-3).
+        units_h = [None] * f.hours
     return list(cpu_avg_h), list(units_h), list(r_h)
 
 
@@ -158,6 +160,8 @@ def calibration_for(
     if got is None:
         return None
     cpu_avg_h, units_h, r_h = got
+    if all(u is None for u in units_h):
+        return None
     return calibrate(cpu_avg_h, units_h, static.vcpu, r_h)
 
 
@@ -165,8 +169,22 @@ def weighted_cpu_for(
     workload: Workload, series: Mapping[SeriesKey, Series], *, now: datetime
 ) -> float | None:
     """The workload's capacity-weighted mean CPU (``capacity_weighted_cpu``), or ``None``."""
+    return weighted_cpu_with_reason(workload, series, now=now)[0]
+
+
+def weighted_cpu_with_reason(
+    workload: Workload, series: Mapping[SeriesKey, Series], *, now: datetime
+) -> tuple[float | None, str | None]:
+    """(weighted CPU, ``None``) or (``None``, why): ``history`` when there is no demand series,
+    ``cpu`` when the CPU series is empty over the window, ``capacity_history`` when the
+    capacity series is (an Auto Scaling group with metrics collection off has no
+    ``GroupInServiceInstances``; #172 review round 2 I-3)."""
     got = _aligned(workload, series, now)
     if got is None:
-        return None
+        return None, "history"
     cpu_avg_h, units_h, _ = got
-    return capacity_weighted_cpu(cpu_avg_h, units_h)
+    lo = max(len(units_h) - WINDOW_H, 0)
+    if all(c is None for c in cpu_avg_h[lo:]):
+        return None, "cpu"
+    value = capacity_weighted_cpu(cpu_avg_h, units_h)
+    return (value, None) if value is not None else (None, "capacity_history")
