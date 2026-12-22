@@ -827,3 +827,27 @@ def test_m14_capped_at_medium_until_eight_weeks_are_read() -> None:
     eight_weeks = tuple(build("m14").demand_h) * 2  # 60 days
     got = run(build("m14", demand_h=eight_weeks, weekday_h=(True,) * 1440), ("M14",))["M14"]
     assert got.confidence == "high"
+
+
+def test_m19_on_an_old_template_is_priced_from_the_snapshot_and_bill() -> None:
+    """#176 review minor: a present we couldn't build (scaling settings unread) doesn't stop M19,
+    which needs no scaling settings: the snapshot's instance type and the billed instance-hours
+    price it (2,000 h x (0.0832 - 0.0672) = $32)."""
+    old = {k: None for k in fixture("m19")["extra"] if k.startswith("scaling.")}
+    ctx = build(
+        "m19",
+        present=SCALING_CHECK,
+        scaling_coverage="template_too_old",
+        extra_facts={**old, "node.instance_type": "t3.large"},
+    )
+    got = run(ctx, ("M19",), gate=NOT_JUDGED)["M19"]
+    assert got.status == "recommended", got
+    assert got.saving is not None
+    assert got.saving.p50 == Decimal(fixture("m19")["expect"]["bill_saving_p50"])
+    assert got.config_after is not None
+    assert got.config_after.context["$instance_type"] == "t4g.large"
+    # Without the snapshot's instance type it stays couldn't check, with the present's reason.
+    got = run(build("m19", present=SCALING_CHECK, extra_facts=old), ("M19",), gate=NOT_JUDGED)[
+        "M19"
+    ]
+    assert (got.status, got.reason_key) == ("couldnt_check", "scaling")

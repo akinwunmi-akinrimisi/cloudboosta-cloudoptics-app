@@ -79,6 +79,7 @@ facts:
     zero_etl_integration: {type: bool, source: "couldn't check in S5b: a zero-ETL integration to Redshift (#174 review I4)"}
     babelfish: {type: bool, source: "couldn't check in S5b: Babelfish on (T-SQL connections keep it awake; #174 review I4)"}
     provisioned_instance: {type: bool, source: "rds:DescribeDBClusters (a provisioned instance in the cluster)"}
+    instance_type: {type: str, source: "not read yet (#176 review): Task 25 joins it from the snapshot, the Auto Scaling group's instance type; prices M19 from the bill when the present can't be built"}
     az_ids: {type: str, source: "not read yet (#176 review I3): Task 25 joins it from the snapshot, the AvailabilityZoneId of the group's subnets, comma-separated (M17's Spot price history); until then M17 is couldn't check not_read_yet"}
     ebs_gb_per_instance: {type: number, source: "not read yet (#176 review I3): Task 25 joins it from the snapshot, the root EBS volume size of the group's instances in GB (M16's stopped pool); until then M16 is couldn't check not_read_yet"}
     db_class: {type: str, source: "not read yet (#176 review I3): Task 25 joins it from the snapshot, DBInstanceClass of the Aurora cluster's instances (collectors/data.py; M23); until then M23 is couldn't check not_read_yet"}

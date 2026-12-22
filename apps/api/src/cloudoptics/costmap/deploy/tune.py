@@ -123,7 +123,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from typing import Any, Literal
 
 import numpy as np
@@ -167,6 +167,7 @@ from cloudoptics.costmap.deploy.types import (
     OptionConfig,
     Range,
     ScalingRule,
+    UnitSize,
 )
 from cloudoptics.costmap.options.expr import UNKNOWN, Expr, compile_expr, fact_specs
 from cloudoptics.costmap.options.rates import CouldntPrice
@@ -442,9 +443,44 @@ class _Run:
         cur = self.current
         if isinstance(cur, OptionConfig) and f.get("scaling.min_above_m18_floor") is None:
             f["scaling.min_above_m18_floor"] = cur.min_units > self.two_az
-        cfg = self.current
-        f["price.arm_twin"] = isinstance(cfg, OptionConfig) and self._arm(cfg) is not None
+        cfg = self.priced()
+        if cfg is not None:
+            f["price.arm_twin"] = self._arm(cfg) is not None
+        else:  # no configuration to find a twin for: unknown, with the present's reason
+            f["price.arm_twin"] = None
+            if isinstance(self.current, CouldntCheck):
+                f["_present_reason"] = _present_key(self.current)
         return f
+
+    def priced(self) -> OptionConfig | None:
+        """The configuration bill quantities are priced on: the current one, else (a present we
+        couldn't build, such as unread scaling settings) the snapshot's (``snapshot``)."""
+        if isinstance(self.current, OptionConfig):
+            return self.current
+        return self.snapshot
+
+    @cached_property
+    def snapshot(self) -> OptionConfig | None:
+        """The workload's servers as the snapshot shows them, for pricing bill quantities only
+        (M19 on an old template, #176 review minor): an Auto Scaling group's instance type
+        (``node.instance_type``) On-Demand, or an x86 Fargate service. ``None`` otherwise."""
+        f = self.ctx.facts()
+        kind = f.get("workload.kind")
+        if kind == "asg":
+            itype = f.get("node.instance_type")
+            if not isinstance(itype, str) or not itype:
+                return None
+            unit = instance_unit(self.ctx.rates, self.ctx.region, itype)
+            if unit is None:
+                return None
+            context: tuple[tuple[str, str], ...] = (
+                ("$instance_type", itype),
+                ("$operating_system", "Linux"),
+            )
+            return _bare("ec2_on_demand", "on_demand", unit, context)
+        if kind == "ecs_service" and f.get("workload.launch_type") == "fargate":
+            return _bare("ecs_fargate", "x86_64", UnitSize(0.0, 0.0, "fargate"), ())
+        return None
 
     # pricing -------------------------------------------------------------------------------
 
@@ -555,6 +591,7 @@ class _Run:
         after_family: str | None,
         moved_month: float,
         kept_month: float = 0.0,
+        before: OptionConfig | None = None,
     ) -> tuple[float, Decimal | None, list[str]]:
         """The monthly loss and stranded total of commitments that cover today's usage but
         not the changed one (module docstring), with their "before you move" lines.
@@ -563,7 +600,7 @@ class _Run:
         the commitments still cover first, so only what they cover beyond it can be freed, and
         never more than the usage that moves: freed = min(covered - kept, moved), at least 0
         (#176 review B1)."""
-        cur = self.current
+        cur = before or self.current
         if not isinstance(cur, OptionConfig):
             return 0.0, None, []
         before_family = cur.context.get("$instance_type")
@@ -601,6 +638,30 @@ class _Run:
         if self.ctx.bill.get("commitment_covered_usd") is None:
             lines.append(TUNE_BEFORE["commitment_unknown"])
         return float(eff.lost_month_usd), eff.stranded_usd, lines
+
+
+def _bare(
+    option_id: str, variant: str, unit: UnitSize, context: tuple[tuple[str, str], ...]
+) -> OptionConfig:
+    """A configuration for pricing bill quantities only: no floors or scaling."""
+    return OptionConfig(
+        option_id=option_id,
+        variant=variant,
+        unit=unit,
+        floor_how=(0,) * HOURS_PER_WEEK,
+        ceiling=0,
+        rule=ScalingRule("fixed", None, 0),
+        min_units=0,
+        mem_gb=None,
+        provisioned_concurrency=0,
+        front_door="none",
+        price_context=context,
+        platform="linux",
+    )
+
+
+def _present_key(cur: CouldntCheck) -> str:
+    return "scaling" if cur.reason_key == "scaling_settings" else cur.reason_key
 
 
 def _day(d: date) -> str:
@@ -777,11 +838,11 @@ def _m18(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
 
 
 def _m19(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
-    cur = run.current
-    if not isinstance(cur, OptionConfig):
-        return _Stop(
-            "couldnt_check", "scaling" if cur.reason_key == "scaling_settings" else cur.reason_key
-        )
+    cur = run.priced()
+    if cur is None:
+        assert isinstance(run.current, CouldntCheck)
+        return _Stop("couldnt_check", _present_key(run.current))
+    simulated = isinstance(run.current, OptionConfig)
     arm = run._arm(cur)
     if arm is None:
         return _Stop("couldnt_price", "price_not_cached")
@@ -790,7 +851,7 @@ def _m19(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
     before_type = (cur.context.get("$instance_type") or "").lower()
     if before_type.startswith("t2.") and (family or "").lower().startswith("t4g."):
         lines.append(TUNE_BEFORE["t4g_unlimited"])
-    if run.gate.status == "pass" and isinstance(run.shared, SharedDraws):
+    if simulated and run.gate.status == "pass" and isinstance(run.shared, SharedDraws):
         got = _simulated(run, cur, arm)
         if isinstance(got, _Stop):
             return got
@@ -818,7 +879,7 @@ def _m19(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
             evidence=["F-bill-quantities"],
         )
         moved = float(before)
-    lost, stranded, more = run.lost(arm.option_id, arm.variant, family, moved)
+    lost, stranded, more = run.lost(arm.option_id, arm.variant, family, moved, before=cur)
     assert got.saving is not None
     got.saving = got.saving - lost
     got.stranded = stranded
@@ -950,6 +1011,8 @@ def _unknown_reason(move_id: str, expr: Expr, f: Mapping[str, object]) -> str:
     if move_id == "M16" and "scaling.boot_time_s" in names:
         return "boot_time"
     for name in names:
+        if name == "price.arm_twin" and isinstance(f.get("_present_reason"), str):
+            return str(f["_present_reason"])
         if name in NOT_READ_YET:
             return "not_read_yet"
         if name.startswith("bill."):
