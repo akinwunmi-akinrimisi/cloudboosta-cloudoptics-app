@@ -173,6 +173,7 @@ def inputs(
     map_through: date | None = None,
     stored: dict[Any, Series] | None = None,
     warm_pool: bool = False,
+    no_arn: frozenset[str] = frozenset(),
 ) -> _BacktestInput:
     """``mapped``: the nodes the snapshot maps bill lines to, with their kinds. ``first``: an
     instance's first billed day of the year (default: the year's first day, so it was running
@@ -190,6 +191,7 @@ def inputs(
         complete_through=through or (NOW - timedelta(days=1)).date(),
         map_through=map_through or (NOW - timedelta(days=1)).date(),
         warm_pool=warm_pool,
+        no_arn=no_arn,
     )
 
 
@@ -356,6 +358,26 @@ def test_backtest_asg_counts_instances_in_every_state() -> None:
     got = compute(inputs(y, stored=stored, warm_pool=True), y)
     assert got["months_billed"] == 3
     assert bounds[12] == datetime(2027, 1, 1, tzinfo=UTC)
+
+
+def test_backtest_lambda_without_an_arn_is_not_checked() -> None:
+    """#180 round 4 N7: a mapped function the map has no ARN for can't be checked for lines
+    under other ids of it: its months are not comparable (``ids_not_checked``), never
+    silently compared."""
+    y = year()
+    fn = f"aws:{ACCT}:{REGION}:lambda:fn"
+    got = compute(inputs(y, mapped={**INSTANCES, fn: "lambda"}, no_arn=frozenset({fn})), y)
+    assert got["status"] == "not_comparable" and got["reason_key"] == "ids_not_checked"
+    arn = f"arn:aws:lambda:{REGION}:{ACCT}:function:fn"
+    nodes = {
+        fn: MapNodeRecord(fn, "lambda", "fn", ACCT, REGION),
+        "g": MapNodeRecord("g", "lambda", arn, ACCT, REGION),
+        "h": MapNodeRecord("h", "lambda", "h", ACCT, REGION, arn=f"{arn}:7"),
+    }
+    functions, no_arn = deploy_jobs._functions(
+        {fn: "lambda", "g": "lambda", "h": "lambda", INST: "ec2_instance"}, nodes
+    )
+    assert functions == {"g": arn, "h": arn} and no_arn == frozenset({fn})
 
 
 def test_backtest_reads_the_warm_pool_from_the_groups_scaling_row() -> None:

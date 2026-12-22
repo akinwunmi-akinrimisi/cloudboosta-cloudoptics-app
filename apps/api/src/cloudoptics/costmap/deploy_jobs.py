@@ -2210,6 +2210,8 @@ class _BacktestInput:
     map_through: date | None = None
     #: The Auto Scaling group has a warm pool (round 4 N4).
     warm_pool: bool = False
+    #: Mapped functions the map has no ARN for: they can't be checked (round 4 N7).
+    no_arn: frozenset[str] = frozenset()
 
 
 def month_bounds(start: datetime, months: Sequence[int]) -> list[datetime]:
@@ -2250,11 +2252,7 @@ async def _backtest_read(
             MAPPED_NODES, {"snapshot": read.snapshot_id, "nodes": list(w.node_ids)}
         )
     }
-    functions = {
-        n: arn
-        for n, kind in mapped.items()
-        if kind == "lambda" and (arn := _function_arn(read.nodes.get(n))) is not None
-    }
+    functions, no_arn = _functions(mapped, read.nodes)
     lines: dict[int, list[PricedLine]] = {}
     unmapped: dict[int, frozenset[str]] = {}
     first_billed: dict[str, date | None] = {}
@@ -2307,7 +2305,26 @@ async def _backtest_read(
         complete_through=None if period is None else period.through,
         map_through=read.period[1],
         warm_pool=_warm_pool(read, w),
+        no_arn=no_arn,
     )
+
+
+def _functions(
+    mapped: Mapping[str, str], nodes: Mapping[str, MapNodeRecord]
+) -> tuple[dict[str, str], frozenset[str]]:
+    """The mapped functions' unqualified ARNs, and the mapped functions without one (round 4
+    N7: those can't be checked, so their months are not compared)."""
+    found: dict[str, str] = {}
+    missing: set[str] = set()
+    for n, kind in mapped.items():
+        if kind != "lambda":
+            continue
+        arn = _function_arn(nodes.get(n))
+        if arn is None:
+            missing.add(n)
+        else:
+            found[n] = arn
+    return found, frozenset(missing)
 
 
 def _function_arn(node: MapNodeRecord | None) -> str | None:
@@ -2394,6 +2411,8 @@ def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime
     for kind in (k for _, k in sorted(inp.mapped.items())):
         if kind not in STABLE_IDS and kind not in UNGATED_KINDS:
             return UNSTABLE_REASON.get(kind, UNMAPPED_IDS)
+    if inp.no_arn & inp.mapped.keys():
+        return UNMAPPED_IDS  # round 4 N7: a function we can't check
     if inp.unmapped.get(m, frozenset()) & inp.mapped.keys():
         return "function_ids_changed"
     if inp.ctx.workload.kind == "asg":
