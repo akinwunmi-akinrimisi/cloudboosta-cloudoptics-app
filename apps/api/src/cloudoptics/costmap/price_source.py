@@ -12,7 +12,8 @@ the endpoint is in us-east-1. Filters are ``TERM_MATCH`` for ``attr: value`` and
 ``attr__contains: value`` (Filter types ``TERM_MATCH | EQUALS | CONTAINS | ANY_OF | NONE_OF``,
 https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_Filter.html,
 read 20 Dec 2026), plus ``regionCode``. Placeholder filters (``$variant`` …) are left out of the
-call, so one fetch caches every variant and the rate card picks one.
+call, so one fetch caches every variant and the rate card picks one. ``usagetype__bare`` is
+sent as ``CONTAINS`` and checked exactly by the rate card.
 
 **Pacing.** "Some Price List Query API and Price List Bulk API operations are throttled by using a
 token bucket scheme to maintain service availability." GetProducts: bucket 10, refill 5 a second,
@@ -134,15 +135,18 @@ def ours_session() -> Any:
 
 
 def api_filters(ref: PriceRef, region: str) -> list[dict[str, str]]:
-    """The ``GetProducts`` filters of a ref in a Region; placeholder filters are left out."""
+    """The ``GetProducts`` filters of a ref in a Region; placeholder filters are left out.
+
+    ``usagetype__bare`` is sent as ``CONTAINS`` (the API has no "ends with"); the rate card then
+    keeps only the exact usage type. A ref's ``by_variant`` filters are not sent: its common
+    filters fetch every variant's rows (the weekly job fetches each variant's own ref)."""
     filters: list[dict[str, str]] = []
     for key, value in sorted(ref.filters.items()):
         if value in PLACEHOLDERS:
             continue
-        if key.endswith("__contains"):
-            filters.append(
-                {"Type": "CONTAINS", "Field": key.removesuffix("__contains"), "Value": value}
-            )
+        if key.endswith("__contains") or key.endswith("__bare"):
+            field = key.removesuffix("__contains").removesuffix("__bare")
+            filters.append({"Type": "CONTAINS", "Field": field, "Value": value})
         else:
             filters.append({"Type": "TERM_MATCH", "Field": key, "Value": value})
     filters.append({"Type": "TERM_MATCH", "Field": "regionCode", "Value": region})
@@ -187,6 +191,9 @@ def default_fetch() -> Fetch:
 
 
 def ref_key(ref: PriceRef, region: str) -> tuple[str, str, str]:
+    if ref.by_variant:  # never a fetched ref (those are concrete); kept apart all the same
+        both = {"filters": ref.filters, "by_variant": ref.by_variant}
+        return (ref.service, region, json.dumps(both, sort_keys=True))
     return (ref.service, region, json.dumps(ref.filters, sort_keys=True))
 
 

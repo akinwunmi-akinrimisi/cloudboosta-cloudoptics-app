@@ -12,7 +12,7 @@ cost:
   - driver: s3_gb_months
     price_ref: {service: AmazonS3, filters: {storageClass: General Purpose, volumeType: Standard}}  # T17
   - driver: s3_get_requests
-    price_ref: {service: AmazonS3, filters: {group: S3-API-Tier2}}  # T17
+    price_ref: {service: AmazonS3, filters: {group: S3-API-Tier2, usagetype__bare: "Requests-Tier2"}}  # T17
   - driver: cf_gb_out
     price_ref: {service: AmazonCloudFront, filters: {transferType: CloudFront Outbound}}  # T17
   - driver: cf_requests

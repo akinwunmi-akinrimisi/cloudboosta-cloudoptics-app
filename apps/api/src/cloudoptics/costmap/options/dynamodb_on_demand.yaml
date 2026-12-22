@@ -13,7 +13,7 @@ cost:
   - driver: write_request_units
     price_ref: {service: AmazonDynamoDB, filters: {group: DDB-WriteUnits, usagetype__contains: "WriteRequestUnits"}}  # T17
   - driver: storage_gb_months
-    price_ref: {service: AmazonDynamoDB, filters: {usagetype__contains: "TimedStorage-ByteHrs"}}  # T17
+    price_ref: {service: AmazonDynamoDB, filters: {usagetype__bare: "TimedStorage-ByteHrs"}}  # T17
 billing_rules:
   - {rule: reads_in_read_request_units, source: ddb_reads}
   - {rule: writes_in_write_request_units, source: ddb_writes}

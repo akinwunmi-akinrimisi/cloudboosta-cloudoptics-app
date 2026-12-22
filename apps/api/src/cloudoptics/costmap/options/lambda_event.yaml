@@ -14,15 +14,34 @@ drivers:
   - {name: gb_seconds, unit: GB-s}
   - {name: provisioned_gb_seconds, unit: GB-s}
   - {name: provisioned_duration_gb_seconds, unit: GB-s}
+# Arm rows sit in their own "-ARM" groups and usage types; no Lambda row has a cpuArchitecture
+# attribute (Price List eu-west-2, eu-west-1 and us-east-1, read 22 Dec 2026). So each variant
+# names its own group and usage type, exactly.
 cost:
   - driver: requests
-    price_ref: {service: AWSLambda, filters: {group: AWS-Lambda-Requests, usagetype__contains: "Request"}}  # T17
+    price_ref:
+      service: AWSLambda
+      by_variant:
+        x86_64: {group: AWS-Lambda-Requests, usagetype__bare: Request}
+        arm64: {group: AWS-Lambda-Requests-ARM, usagetype__bare: Request-ARM}
   - driver: gb_seconds
-    price_ref: {service: AWSLambda, filters: {group: AWS-Lambda-Duration, cpuArchitecture: $variant}}  # T17
+    price_ref:
+      service: AWSLambda
+      by_variant:
+        x86_64: {group: AWS-Lambda-Duration, usagetype__bare: Lambda-GB-Second}
+        arm64: {group: AWS-Lambda-Duration-ARM, usagetype__bare: Lambda-GB-Second-ARM}
   - driver: provisioned_gb_seconds
-    price_ref: {service: AWSLambda, filters: {group: AWS-Lambda-Provisioned-Concurrency, cpuArchitecture: $variant}}  # T17
+    price_ref:
+      service: AWSLambda
+      by_variant:
+        x86_64: {group: AWS-Lambda-Provisioned-Concurrency, usagetype__bare: Lambda-Provisioned-Concurrency}
+        arm64: {group: AWS-Lambda-Provisioned-Concurrency-ARM, usagetype__bare: Lambda-Provisioned-Concurrency-ARM}
   - driver: provisioned_duration_gb_seconds
-    price_ref: {service: AWSLambda, filters: {group: AWS-Lambda-Duration-Provisioned, cpuArchitecture: $variant}}  # T17
+    price_ref:
+      service: AWSLambda
+      by_variant:
+        x86_64: {group: AWS-Lambda-Duration-Provisioned, usagetype__bare: Lambda-Provisioned-GB-Second}
+        arm64: {group: AWS-Lambda-Duration-Provisioned-ARM, usagetype__bare: Lambda-Provisioned-GB-Second-ARM}
 billing_rules:
   - {rule: duration_tiers_per_architecture, source: lambda_tiers_arch}
   - {rule: duration_tiers_per_region_and_account, source: lambda_tiers_scope}

@@ -6,7 +6,19 @@ from __future__ import annotations
 from dataclasses import replace
 from decimal import Decimal
 
-from deploy_helpers import EC2_T3_LARGE, card, ec2_rows, lambda_rows, row, static, workload
+from deploy_helpers import (
+    EC2_T3_LARGE,
+    FARGATE_ARM_GB,
+    FARGATE_ARM_VCPU,
+    FARGATE_GB,
+    FARGATE_VCPU,
+    card,
+    ec2_rows,
+    lambda_rows,
+    row,
+    static,
+    workload,
+)
 from test_deploy_simulate import CALIB, asg_present
 
 from cloudoptics.costmap.deploy.gate import (
@@ -220,8 +232,6 @@ def test_judge_needs_calibration_and_price() -> None:
 
 
 FARGATE = CAT.options["ecs_fargate"]
-FARGATE_VCPU = {"cpuArchitecture": "x86_64", "usagetype": "Fargate-vCPU-Hours:perCPU"}
-FARGATE_GB = {"cpuArchitecture": "x86_64", "usagetype": "Fargate-GB-Hours"}
 
 
 def ecs_line(usage: str, qty: str, rate: str) -> PricedLine:
@@ -254,6 +264,40 @@ def test_gate_not_judged_when_a_gated_driver_has_no_bill_lines() -> None:
     gb = ecs_line("USE1-Fargate-GB-Hours", "6", "0.004445")
     both = judge_workload("w-1", task, [vcpu, gb], FARGATE, None, [5.0] * 3, "us-east-1", rates)
     assert both.status == "modeled" and both.simulated_list_usd == both.billed_list_usd
+
+
+def test_price_check_matches_each_architectures_own_fargate_rows() -> None:
+    """Review 22 Dec 2026: Arm Fargate rows carry cpuArchitecture "ARM" and an "-ARM-" usage
+    type, x86 rows neither. With all four real rows cached, each architecture's bill lines name
+    exactly one SKU (before the fix, neither did)."""
+    rates = card(
+        row("AmazonECS", "SKU-FV", "0.04048", FARGATE_VCPU),
+        row("AmazonECS", "SKU-FG", "0.004445", FARGATE_GB),
+        row("AmazonECS", "SKU-AV", "0.03238", FARGATE_ARM_VCPU),
+        row("AmazonECS", "SKU-AG", "0.00356", FARGATE_ARM_GB),
+    )
+    x86 = [
+        ecs_line("USE1-Fargate-vCPU-Hours:perCPU", "3", "0.04048"),
+        ecs_line("USE1-Fargate-GB-Hours", "6", "0.004445"),
+    ]
+    arm = [
+        ecs_line("USE1-Fargate-ARM-vCPU-Hours:perCPU", "3", "0.03238"),
+        ecs_line("USE1-Fargate-ARM-GB-Hours", "6", "0.00356"),
+    ]
+    assert price_check(x86, FARGATE, "us-east-1", rates, variant="x86_64").ok is True
+    assert price_check(arm, FARGATE, "us-east-1", rates, variant="arm64").ok is True
+    # An Arm line is not an x86 term's line.
+    wrong = price_check(arm, FARGATE, "us-east-1", rates, variant="x86_64")
+    assert wrong.ok is not True
+
+
+def test_bare_usage_type_strips_the_eu_west_1_prefix() -> None:
+    """eu-west-1 usage types start "EU-" (no digit): the line still names its term."""
+    eu = {**FARGATE_VCPU, "usagetype": "EU-Fargate-vCPU-Hours:perCPU", "regionCode": "eu-west-1"}
+    rates = card(row("AmazonECS", "SKU-EU", "0.04048", eu, region="eu-west-1"))
+    lines = [ecs_line("EU-Fargate-vCPU-Hours:perCPU", "3", "0.04048")]
+    got = price_check(lines, FARGATE, "eu-west-1", rates, variant="x86_64")
+    assert got.ok is True
 
 
 def test_spot_lines_of_a_mixed_asg_are_not_judged() -> None:

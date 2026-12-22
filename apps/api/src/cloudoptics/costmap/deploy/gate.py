@@ -80,7 +80,10 @@ from cloudoptics.costmap.options.rates import (
     RateRow,
     matches,
 )
-from cloudoptics.costmap.options.schema import PLACEHOLDERS
+from cloudoptics.costmap.options.rates import (
+    bare_usage_type as bare_usage_type,  # one definition, shared with the rate card
+)
+from cloudoptics.costmap.options.schema import PLACEHOLDERS, PriceRef
 from cloudoptics.costmap.report.copy import REASON_TEXT
 
 if TYPE_CHECKING:
@@ -118,7 +121,6 @@ GATED_DRIVERS: Mapping[str, frozenset[str]] = {
 }
 #: A CUR usage type's Region prefix ("USE1-", "EUW2-", "APS3-"); the Price List's ``usagetype``
 #: for us-east-1 has none.
-_REGION_PREFIX = re.compile(r"^[A-Z]{2,4}[0-9]{1,2}-")
 
 GateStatus = Literal["pass", "fail", "not_judged"]
 WorkloadStatus = Literal["modeled", "couldnt_check", "price_mismatch", "not_judged"]
@@ -172,26 +174,22 @@ class GateResult:
     reason_key: str | None
 
 
-def bare_usage_type(usage_type: str) -> str:
-    """The usage type without its Region prefix, lower case."""
-    return _REGION_PREFIX.sub("", usage_type.strip()).lower()
-
-
-def _term_filters(
-    filters: Mapping[str, str], variant: str | None, context: Mapping[str, str]
-) -> dict[str, str]:
+def _term_filters(ref: PriceRef, variant: str | None, context: Mapping[str, str]) -> dict[str, str]:
     """A term's filters for one bill line: placeholders filled where known, left out where not
-    (the line's own usage type names what they would pin, such as the instance type)."""
+    (the line's own usage type names what they would pin, such as the instance type); the
+    variant's ``by_variant`` filters added when the variant is known."""
     values = dict(context)
     if variant:
         values["$variant"] = variant
     out: dict[str, str] = {}
-    for key, value in filters.items():
+    for key, value in ref.filters.items():
         if value in PLACEHOLDERS:
             if values.get(value):
                 out[key] = values[value]
         else:
             out[key] = value
+    if variant in ref.by_variant:
+        out.update(ref.by_variant[variant])
     return out
 
 
@@ -216,7 +214,7 @@ def _line_rate(
             if rows.reason in ("region_missing", "refresh_failed"):
                 continue  # this term's service has no rows to hold the line
             return rows
-        filters = _term_filters(ref.filters, variant, context)
+        filters = _term_filters(ref, variant, context)
         for row in rows:
             if bare_usage_type(row.attrs.get("usagetype", "")) != wanted:
                 continue

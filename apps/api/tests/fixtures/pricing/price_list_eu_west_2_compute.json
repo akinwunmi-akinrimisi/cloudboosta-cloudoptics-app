@@ -1,0 +1,827 @@
+[
+  {
+    "product": {
+      "sku": "RP9RSZYUC96SQ4G2",
+      "productFamily": "Serverless",
+      "attributes": {
+        "servicecode": "AWSLambda",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "AWS-Lambda-Duration",
+        "groupDescription": "Invocation duration weighted by memory assigned to function, measured in GB-s",
+        "usagetype": "EUW2-Lambda-GB-Second",
+        "operation": "",
+        "regionCode": "eu-west-2",
+        "servicename": "AWS Lambda"
+      }
+    },
+    "serviceCode": "AWSLambda",
+    "terms": {
+      "OnDemand": {
+        "RP9RSZYUC96SQ4G2.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "RP9RSZYUC96SQ4G2",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "RP9RSZYUC96SQ4G2.JRTCKXETXF.CUKFZ388N3": {
+              "rateCode": "RP9RSZYUC96SQ4G2.JRTCKXETXF.CUKFZ388N3",
+              "description": "AWS Lambda - Total Compute - EU (London)-Tier-1",
+              "beginRange": "0",
+              "endRange": "6000000000",
+              "unit": "Lambda-GB-Second",
+              "pricePerUnit": {
+                "USD": "0.0000166667"
+              },
+              "appliesTo": []
+            },
+            "RP9RSZYUC96SQ4G2.JRTCKXETXF.QZE2SB4KVB": {
+              "rateCode": "RP9RSZYUC96SQ4G2.JRTCKXETXF.QZE2SB4KVB",
+              "description": "AWS Lambda - Total Compute - EU (London)-Tier-2",
+              "beginRange": "6000000000",
+              "endRange": "15000000000",
+              "unit": "Lambda-GB-Second",
+              "pricePerUnit": {
+                "USD": "0.0000150000"
+              },
+              "appliesTo": []
+            },
+            "RP9RSZYUC96SQ4G2.JRTCKXETXF.V7R92EXG27": {
+              "rateCode": "RP9RSZYUC96SQ4G2.JRTCKXETXF.V7R92EXG27",
+              "description": "AWS Lambda - Total Compute - EU (London)-Tier-3",
+              "beginRange": "15000000000",
+              "endRange": "Inf",
+              "unit": "Lambda-GB-Second",
+              "pricePerUnit": {
+                "USD": "0.0000133334"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210235912",
+    "publicationDate": "2026-12-10T23:59:12Z"
+  },
+  {
+    "product": {
+      "sku": "VGMFG9KJ58Z2FK83",
+      "productFamily": "Serverless",
+      "attributes": {
+        "servicecode": "AWSLambda",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "AWS-Lambda-Duration-ARM",
+        "groupDescription": "Invocation duration weighted by memory assigned to function, measured in GB-s for ARM",
+        "usagetype": "EUW2-Lambda-GB-Second-ARM",
+        "operation": "",
+        "regionCode": "eu-west-2",
+        "servicename": "AWS Lambda"
+      }
+    },
+    "serviceCode": "AWSLambda",
+    "terms": {
+      "OnDemand": {
+        "VGMFG9KJ58Z2FK83.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "VGMFG9KJ58Z2FK83",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "VGMFG9KJ58Z2FK83.JRTCKXETXF.6NBUNBXSC3": {
+              "rateCode": "VGMFG9KJ58Z2FK83.JRTCKXETXF.6NBUNBXSC3",
+              "description": "AWS Lambda - Total Compute for ARM - EU (London)-Tier-1",
+              "beginRange": "0",
+              "endRange": "7500000000",
+              "unit": "Lambda-GB-Second",
+              "pricePerUnit": {
+                "USD": "0.0000133334"
+              },
+              "appliesTo": []
+            },
+            "VGMFG9KJ58Z2FK83.JRTCKXETXF.6JGAYSJBNY": {
+              "rateCode": "VGMFG9KJ58Z2FK83.JRTCKXETXF.6JGAYSJBNY",
+              "description": "AWS Lambda - Total Compute for ARM - EU (London)-Tier-2",
+              "beginRange": "7500000000",
+              "endRange": "18750000000",
+              "unit": "Lambda-GB-Second",
+              "pricePerUnit": {
+                "USD": "0.0000120001"
+              },
+              "appliesTo": []
+            },
+            "VGMFG9KJ58Z2FK83.JRTCKXETXF.AVR3V96UTF": {
+              "rateCode": "VGMFG9KJ58Z2FK83.JRTCKXETXF.AVR3V96UTF",
+              "description": "AWS Lambda - Total Compute for ARM - EU (London)-Tier-3",
+              "beginRange": "18750000000",
+              "endRange": "Inf",
+              "unit": "Lambda-GB-Second",
+              "pricePerUnit": {
+                "USD": "0.0000106667"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210235912",
+    "publicationDate": "2026-12-10T23:59:12Z"
+  },
+  {
+    "product": {
+      "sku": "6DB7ZBYMK456XGDS",
+      "productFamily": "Serverless",
+      "attributes": {
+        "servicecode": "AWSLambda",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "AWS-Lambda-Provisioned-Concurrency",
+        "groupDescription": "Concurrency weighted by memory assigned to function over the period for which it is provisioned, measured in GB-s",
+        "usagetype": "EUW2-Lambda-Provisioned-Concurrency",
+        "operation": "",
+        "regionCode": "eu-west-2",
+        "servicename": "AWS Lambda"
+      }
+    },
+    "serviceCode": "AWSLambda",
+    "terms": {
+      "OnDemand": {
+        "6DB7ZBYMK456XGDS.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "6DB7ZBYMK456XGDS",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "6DB7ZBYMK456XGDS.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "6DB7ZBYMK456XGDS.JRTCKXETXF.6YS6EN2CT7",
+              "description": "AWS Lambda - Provisioned Concurrency - EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Lambda-GB-Second",
+              "pricePerUnit": {
+                "USD": "0.0000048304"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210235912",
+    "publicationDate": "2026-12-10T23:59:12Z"
+  },
+  {
+    "product": {
+      "sku": "R3GWNF3BTY7YBVEK",
+      "productFamily": "Serverless",
+      "attributes": {
+        "servicecode": "AWSLambda",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "AWS-Lambda-Provisioned-Concurrency-ARM",
+        "groupDescription": "Concurrency weighted by memory assigned to function over the period for which it is provisioned, measured in GB-s for ARM",
+        "usagetype": "EUW2-Lambda-Provisioned-Concurrency-ARM",
+        "operation": "",
+        "regionCode": "eu-west-2",
+        "servicename": "AWS Lambda"
+      }
+    },
+    "serviceCode": "AWSLambda",
+    "terms": {
+      "OnDemand": {
+        "R3GWNF3BTY7YBVEK.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "R3GWNF3BTY7YBVEK",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "R3GWNF3BTY7YBVEK.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "R3GWNF3BTY7YBVEK.JRTCKXETXF.6YS6EN2CT7",
+              "description": "AWS Lambda - Provisioned Concurrency for ARM - EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Lambda-GB-Second",
+              "pricePerUnit": {
+                "USD": "0.0000038643"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210235912",
+    "publicationDate": "2026-12-10T23:59:12Z"
+  },
+  {
+    "product": {
+      "sku": "W62XX94KDFQQKBSD",
+      "productFamily": "Serverless",
+      "attributes": {
+        "servicecode": "AWSLambda",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "AWS-Lambda-Duration-Provisioned",
+        "groupDescription": "Invocation duration, during provisioned period, weighted by memory assigned to function, measured in GB-s",
+        "usagetype": "EUW2-Lambda-Provisioned-GB-Second",
+        "operation": "",
+        "regionCode": "eu-west-2",
+        "servicename": "AWS Lambda"
+      }
+    },
+    "serviceCode": "AWSLambda",
+    "terms": {
+      "OnDemand": {
+        "W62XX94KDFQQKBSD.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "W62XX94KDFQQKBSD",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "W62XX94KDFQQKBSD.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "W62XX94KDFQQKBSD.JRTCKXETXF.6YS6EN2CT7",
+              "description": "AWS Lambda - Total Compute (Provisioned) - EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Lambda-GB-Second",
+              "pricePerUnit": {
+                "USD": "0.0000112709"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210235912",
+    "publicationDate": "2026-12-10T23:59:12Z"
+  },
+  {
+    "product": {
+      "sku": "PEJVYYJ4CHDCSJYJ",
+      "productFamily": "Serverless",
+      "attributes": {
+        "servicecode": "AWSLambda",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "AWS-Lambda-Duration-Provisioned-ARM",
+        "groupDescription": "Invocation duration, during provisioned period, weighted by memory assigned to function, measured in GB-s for ARM",
+        "usagetype": "EUW2-Lambda-Provisioned-GB-Second-ARM",
+        "operation": "",
+        "regionCode": "eu-west-2",
+        "servicename": "AWS Lambda"
+      }
+    },
+    "serviceCode": "AWSLambda",
+    "terms": {
+      "OnDemand": {
+        "PEJVYYJ4CHDCSJYJ.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "PEJVYYJ4CHDCSJYJ",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "PEJVYYJ4CHDCSJYJ.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "PEJVYYJ4CHDCSJYJ.JRTCKXETXF.6YS6EN2CT7",
+              "description": "AWS Lambda - Total Compute (Provisioned) for ARM - EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Lambda-GB-Second",
+              "pricePerUnit": {
+                "USD": "0.0000090167"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210235912",
+    "publicationDate": "2026-12-10T23:59:12Z"
+  },
+  {
+    "product": {
+      "sku": "NDYBVXT3KB548Z2A",
+      "productFamily": "Serverless",
+      "attributes": {
+        "servicecode": "AWSLambda",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "AWS-Lambda-Requests",
+        "groupDescription": "Invocation call for a Lambda function",
+        "usagetype": "EUW2-Request",
+        "operation": "",
+        "regionCode": "eu-west-2",
+        "servicename": "AWS Lambda"
+      }
+    },
+    "serviceCode": "AWSLambda",
+    "terms": {
+      "OnDemand": {
+        "NDYBVXT3KB548Z2A.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "NDYBVXT3KB548Z2A",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "NDYBVXT3KB548Z2A.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "NDYBVXT3KB548Z2A.JRTCKXETXF.6YS6EN2CT7",
+              "description": "AWS Lambda - Total Requests - EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Request",
+              "pricePerUnit": {
+                "USD": "0.0000002000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210235912",
+    "publicationDate": "2026-12-10T23:59:12Z"
+  },
+  {
+    "product": {
+      "sku": "D4TPQYY66DKTZWX9",
+      "productFamily": "Serverless",
+      "attributes": {
+        "servicecode": "AWSLambda",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "AWS-Lambda-Requests-ARM",
+        "groupDescription": "Invocation call for a Lambda function for ARM",
+        "usagetype": "EUW2-Request-ARM",
+        "operation": "",
+        "regionCode": "eu-west-2",
+        "servicename": "AWS Lambda"
+      }
+    },
+    "serviceCode": "AWSLambda",
+    "terms": {
+      "OnDemand": {
+        "D4TPQYY66DKTZWX9.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "D4TPQYY66DKTZWX9",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "D4TPQYY66DKTZWX9.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "D4TPQYY66DKTZWX9.JRTCKXETXF.6YS6EN2CT7",
+              "description": "AWS Lambda - Total Requests for ARM - EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Requests",
+              "pricePerUnit": {
+                "USD": "0.0000002000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210235912",
+    "publicationDate": "2026-12-10T23:59:12Z"
+  },
+  {
+    "product": {
+      "sku": "9MU76SP8U9HWJB99",
+      "productFamily": "Compute",
+      "attributes": {
+        "servicecode": "AmazonECS",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "instanceType": "m5.large",
+        "usagetype": "EUW2-ECS-Managed-Instances:m5.large-management-hours",
+        "operation": "ECSManagedInstancesUsage",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon Elastic Container Service"
+      }
+    },
+    "serviceCode": "AmazonECS",
+    "terms": {
+      "OnDemand": {
+        "9MU76SP8U9HWJB99.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "9MU76SP8U9HWJB99",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "9MU76SP8U9HWJB99.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "9MU76SP8U9HWJB99.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.01332 per hour for ECS-Managed-Instances:m5.large-management-hours in EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "hours",
+              "pricePerUnit": {
+                "USD": "0.0133200000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175500",
+    "publicationDate": "2026-12-10T17:55:00Z"
+  },
+  {
+    "product": {
+      "sku": "VGYYAQJKHWZ27ZPT",
+      "productFamily": "Compute",
+      "attributes": {
+        "servicecode": "AmazonECS",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "instanceType": "m5.xlarge",
+        "usagetype": "EUW2-ECS-Managed-Instances:m5.xlarge-management-hours",
+        "operation": "ECSManagedInstancesUsage",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon Elastic Container Service"
+      }
+    },
+    "serviceCode": "AmazonECS",
+    "terms": {
+      "OnDemand": {
+        "VGYYAQJKHWZ27ZPT.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "VGYYAQJKHWZ27ZPT",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "VGYYAQJKHWZ27ZPT.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "VGYYAQJKHWZ27ZPT.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.02664 per hour for ECS-Managed-Instances:m5.xlarge-management-hours in EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "hours",
+              "pricePerUnit": {
+                "USD": "0.0266400000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175500",
+    "publicationDate": "2026-12-10T17:55:00Z"
+  },
+  {
+    "product": {
+      "sku": "ZHQV69PSVX9PGWTQ",
+      "productFamily": "Compute",
+      "attributes": {
+        "servicecode": "AmazonECS",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "tenancy": "Shared",
+        "usagetype": "EUW2-Fargate-ARM-GB-Hours",
+        "operation": "",
+        "cpuArchitecture": "ARM",
+        "memorytype": "perGB",
+        "regionCode": "eu-west-2",
+        "resource": "per GB per hour",
+        "servicename": "Amazon Elastic Container Service"
+      }
+    },
+    "serviceCode": "AmazonECS",
+    "terms": {
+      "OnDemand": {
+        "ZHQV69PSVX9PGWTQ.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "ZHQV69PSVX9PGWTQ",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "ZHQV69PSVX9PGWTQ.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "ZHQV69PSVX9PGWTQ.JRTCKXETXF.6YS6EN2CT7",
+              "description": "AWS Fargate - ARM - Memory - EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "hours",
+              "pricePerUnit": {
+                "USD": "0.0040900000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175500",
+    "publicationDate": "2026-12-10T17:55:00Z"
+  },
+  {
+    "product": {
+      "sku": "YEJBN6TMUWD8EV8P",
+      "productFamily": "Compute",
+      "attributes": {
+        "servicecode": "AmazonECS",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "tenancy": "Shared",
+        "usagetype": "EUW2-Fargate-ARM-vCPU-Hours:perCPU",
+        "operation": "",
+        "cpuArchitecture": "ARM",
+        "cputype": "perCPU",
+        "regionCode": "eu-west-2",
+        "resource": "per vCPU per hour",
+        "servicename": "Amazon Elastic Container Service"
+      }
+    },
+    "serviceCode": "AmazonECS",
+    "terms": {
+      "OnDemand": {
+        "YEJBN6TMUWD8EV8P.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "YEJBN6TMUWD8EV8P",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "YEJBN6TMUWD8EV8P.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "YEJBN6TMUWD8EV8P.JRTCKXETXF.6YS6EN2CT7",
+              "description": "AWS Fargate - ARM - vCPU - EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "hours",
+              "pricePerUnit": {
+                "USD": "0.0372500000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175500",
+    "publicationDate": "2026-12-10T17:55:00Z"
+  },
+  {
+    "product": {
+      "sku": "MNPE4XE52USH274T",
+      "productFamily": "Compute",
+      "attributes": {
+        "servicecode": "AmazonECS",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "usagetype": "EUW2-Fargate-EphemeralStorage-GB-Hours",
+        "operation": "",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon Elastic Container Service",
+        "storagetype": "default"
+      }
+    },
+    "serviceCode": "AmazonECS",
+    "terms": {
+      "OnDemand": {
+        "MNPE4XE52USH274T.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "MNPE4XE52USH274T",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "MNPE4XE52USH274T.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "MNPE4XE52USH274T.JRTCKXETXF.6YS6EN2CT7",
+              "description": "AWS Fargate - Ephemeral Storage - EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "GB-Hours",
+              "pricePerUnit": {
+                "USD": "0.0001290000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175500",
+    "publicationDate": "2026-12-10T17:55:00Z"
+  },
+  {
+    "product": {
+      "sku": "JPX9CCYJS97M953T",
+      "productFamily": "Compute",
+      "attributes": {
+        "servicecode": "AmazonECS",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "tenancy": "Shared",
+        "usagetype": "EUW2-Fargate-GB-Hours",
+        "operation": "",
+        "memorytype": "perGB",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon Elastic Container Service"
+      }
+    },
+    "serviceCode": "AmazonECS",
+    "terms": {
+      "OnDemand": {
+        "JPX9CCYJS97M953T.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "JPX9CCYJS97M953T",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "JPX9CCYJS97M953T.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "JPX9CCYJS97M953T.JRTCKXETXF.6YS6EN2CT7",
+              "description": "AWS Fargate - Memory  - EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "hours",
+              "pricePerUnit": {
+                "USD": "0.0051100000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175500",
+    "publicationDate": "2026-12-10T17:55:00Z"
+  },
+  {
+    "product": {
+      "sku": "JFM8TVWRQ6J6BUY7",
+      "productFamily": "Compute",
+      "attributes": {
+        "servicecode": "AmazonECS",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "tenancy": "Shared",
+        "operatingSystem": "Windows",
+        "usagetype": "EUW2-Fargate-Windows-GB-Hours",
+        "operation": "",
+        "memorytype": "perGB",
+        "regionCode": "eu-west-2",
+        "resource": "per GB per hour",
+        "servicename": "Amazon Elastic Container Service"
+      }
+    },
+    "serviceCode": "AmazonECS",
+    "terms": {
+      "OnDemand": {
+        "JFM8TVWRQ6J6BUY7.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "JFM8TVWRQ6J6BUY7",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "JFM8TVWRQ6J6BUY7.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "JFM8TVWRQ6J6BUY7.JRTCKXETXF.6YS6EN2CT7",
+              "description": "AWS Fargate - Windows - Memory  - EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "hours",
+              "pricePerUnit": {
+                "USD": "0.0058765000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175500",
+    "publicationDate": "2026-12-10T17:55:00Z"
+  },
+  {
+    "product": {
+      "sku": "RGTG6HHGJS47ZPVV",
+      "productFamily": "Compute",
+      "attributes": {
+        "servicecode": "AmazonECS",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "tenancy": "Shared",
+        "operatingSystem": "Windows",
+        "usagetype": "EUW2-Fargate-Windows-OS-Hours:perCPU",
+        "operation": "",
+        "cputype": "perCPU OS License Fee",
+        "regionCode": "eu-west-2",
+        "resource": "OS License Fee per vCPU per hour",
+        "servicename": "Amazon Elastic Container Service"
+      }
+    },
+    "serviceCode": "AmazonECS",
+    "terms": {
+      "OnDemand": {
+        "RGTG6HHGJS47ZPVV.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "RGTG6HHGJS47ZPVV",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "RGTG6HHGJS47ZPVV.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "RGTG6HHGJS47ZPVV.JRTCKXETXF.6YS6EN2CT7",
+              "description": "AWS Fargate - Windows - OS  - EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "hours",
+              "pricePerUnit": {
+                "USD": "0.0460000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175500",
+    "publicationDate": "2026-12-10T17:55:00Z"
+  },
+  {
+    "product": {
+      "sku": "VX9PCZZ3MPBM4796",
+      "productFamily": "Compute",
+      "attributes": {
+        "servicecode": "AmazonECS",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "tenancy": "Shared",
+        "operatingSystem": "Windows",
+        "usagetype": "EUW2-Fargate-Windows-vCPU-Hours:perCPU",
+        "operation": "",
+        "cputype": "perCPU",
+        "regionCode": "eu-west-2",
+        "resource": "per vCPU per hour",
+        "servicename": "Amazon Elastic Container Service"
+      }
+    },
+    "serviceCode": "AmazonECS",
+    "terms": {
+      "OnDemand": {
+        "VX9PCZZ3MPBM4796.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "VX9PCZZ3MPBM4796",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "VX9PCZZ3MPBM4796.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "VX9PCZZ3MPBM4796.JRTCKXETXF.6YS6EN2CT7",
+              "description": "AWS Fargate - Windows - vCPU  - EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "hours",
+              "pricePerUnit": {
+                "USD": "0.0535440000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175500",
+    "publicationDate": "2026-12-10T17:55:00Z"
+  },
+  {
+    "product": {
+      "sku": "G265XVYY5YDS48U6",
+      "productFamily": "Compute",
+      "attributes": {
+        "servicecode": "AmazonECS",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "tenancy": "Shared",
+        "usagetype": "EUW2-Fargate-vCPU-Hours:perCPU",
+        "operation": "",
+        "cputype": "perCPU",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon Elastic Container Service"
+      }
+    },
+    "serviceCode": "AmazonECS",
+    "terms": {
+      "OnDemand": {
+        "G265XVYY5YDS48U6.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "G265XVYY5YDS48U6",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "G265XVYY5YDS48U6.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "G265XVYY5YDS48U6.JRTCKXETXF.6YS6EN2CT7",
+              "description": "AWS Fargate - vCPU  - EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "hours",
+              "pricePerUnit": {
+                "USD": "0.0465600000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175500",
+    "publicationDate": "2026-12-10T17:55:00Z"
+  }
+]

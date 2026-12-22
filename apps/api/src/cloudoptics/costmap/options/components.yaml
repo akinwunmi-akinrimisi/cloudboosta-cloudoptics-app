@@ -17,9 +17,9 @@ entries:
       - {name: nat_gb_processed, unit: GB}
     cost:
       - driver: nat_hours
-        price_ref: {service: AmazonEC2, filters: {productFamily: NAT Gateway, usagetype__contains: "NatGateway-Hours"}}  # T17
+        price_ref: {service: AmazonEC2, filters: {productFamily: NAT Gateway, usagetype__bare: "NatGateway-Hours"}}  # T17
       - driver: nat_gb_processed
-        price_ref: {service: AmazonEC2, filters: {productFamily: NAT Gateway, usagetype__contains: "NatGateway-Bytes"}}  # T17
+        price_ref: {service: AmazonEC2, filters: {productFamily: NAT Gateway, usagetype__bare: "NatGateway-Bytes"}}  # T17
     billing_rules:
       - {rule: per_gateway_hour, source: nat_hourly}
       - {rule: per_gb_processed, source: nat_gb}
