@@ -1006,3 +1006,34 @@ def test_error_share_compared_unrounded() -> None:
     got = rt.compare(Range(Decimal(90), Decimal("115.00004"), Decimal(130)), Decimal(100), "x")
     assert got.error_share == Decimal("0.150000")  # what the row stores
     assert got.inside_band and not got.passed
+
+
+def test_compute_lines_in_another_region_stop_the_comparison() -> None:
+    """M2: every compute line of A, B and C is in A's Region (a stray stack elsewhere, or a
+    Region prefix the price check reads wrongly, never slips in)."""
+
+    def cl(region: str | None, dep: str = "lambda", usage: str = "Request-ARM") -> rt.BillLine:
+        return rt.BillLine(usage, Decimal(1), Decimal(1), tags(dep), region=region)
+
+    rt.check_region([cl("eu-west-2"), cl("us-east-1", usage="LCUUsage")], "eu-west-2")
+    for bad in ("us-east-1", None):
+        with pytest.raises(rt.CantJudgeError, match="Region"):
+            rt.check_region([cl("eu-west-2"), cl(bad, "asg", "BoxUsage:t4g.small")], "eu-west-2")
+
+
+async def test_script_reads_the_region(client, login, owner_sql, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from test_profile_job import profiled_workspace
+
+    from cloudoptics.platform.db import get_sessionmaker, scope
+
+    judge = script()
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    _bill_row(owner_sql, w, "2027-01-06", "EUW2-Request-ARM", "1", tags("lambda"))
+    _bill_row(owner_sql, w, "2027-01-06", "Request-ARM", "1", tags("lambda"), region="us-east-1")
+    async with get_sessionmaker()() as db, db.begin():
+        await scope(db, tenant_id=uuid.UUID(w.tenant))
+        lines = await judge.read_bill_lines(db, uuid.UUID(w.connection), DAYS)
+    assert sorted((ln.usage_type, ln.region) for ln in lines) == [
+        ("EUW2-Request-ARM", "eu-west-2"),
+        ("Request-ARM", "us-east-1"),
+    ]

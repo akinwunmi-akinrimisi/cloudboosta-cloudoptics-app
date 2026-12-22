@@ -117,6 +117,7 @@ __all__ = [
     "check_coverage",
     "check_prices",
     "check_quantities",
+    "check_region",
     "check_usage_types",
     "compare",
     "deployment_of",
@@ -277,6 +278,8 @@ class BillLine:
     #: Reserved Instance covered; None when any summed row predates them (A1b).
     sp_usd: Decimal | None = Decimal(0)
     ri_usd: Decimal | None = Decimal(0)
+    #: ``cost_resource_daily.region_id`` (``product_region_code``).
+    region: str | None = None
 
 
 @dataclass(frozen=True)
@@ -379,6 +382,22 @@ def check_usage_types(lines: Iterable[BillLine]) -> None:
     ]
     if unknown:
         raise UnknownUsageTypeError(unknown)
+
+
+def check_region(lines: Iterable[BillLine], region: str) -> None:
+    """Every compute line of A, B and C is in A's Region (#179 review M2): the prediction is
+    priced there, and the stacks run in one Region."""
+    elsewhere = sorted(
+        {
+            f"{dep} {ln.usage_type} in {ln.region}"
+            for ln in lines
+            if (dep := deployment_of(ln.tags)) in DEPLOYMENTS
+            and is_compute(ln.usage_type, dep)
+            and ln.region != region
+        }
+    )
+    if elsewhere:
+        raise CantJudgeError(f"compute lines outside A's Region {region}: " + ", ".join(elsewhere))
 
 
 def check_commitments(lines: Iterable[BillLine]) -> None:

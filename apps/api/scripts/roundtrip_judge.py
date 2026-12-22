@@ -60,14 +60,15 @@ CONNECTION_TENANT = text("SELECT tenant_id FROM cloud_connection WHERE id = :c")
 # usage type, service and tag set over the judged days. The tag filter itself is in Python
 # (``roundtrip.deployment_of``): CUR normalises tag keys.
 BILL_LINES = text(
-    "SELECT r.usage_date, r.usage_type, r.service_code, sum(r.usage_quantity) AS quantity, "
+    "SELECT r.usage_date, r.region_id, r.usage_type, r.service_code, "
+    "sum(r.usage_quantity) AS quantity, "
     "sum(r.list_cost_usd) AS list, count(r.list_cost_usd) AS listed, count(*) AS n, "
     "sum(r.sp_effective_usd) AS sp, count(r.sp_effective_usd) AS sp_n, "
     "sum(r.ri_effective_usd) AS ri, count(r.ri_effective_usd) AS ri_n, t.tags "
     "FROM cost_resource_daily r JOIN tag_set t ON t.tenant_id = r.tenant_id "
     "AND t.hash = r.tag_set_hash WHERE r.connection_id = :c AND r.provider = 'aws' "
     "AND r.usage_date BETWEEN :first AND :last "
-    "GROUP BY r.usage_date, r.usage_type, r.service_code, t.hash, t.tags "
+    "GROUP BY r.usage_date, r.region_id, r.usage_type, r.service_code, t.hash, t.tags "
     "ORDER BY r.usage_date, r.usage_type, t.hash"
 )
 # Deployment A: the snapshot's Auto Scaling group workloads with a node tagged as A of the run.
@@ -99,6 +100,7 @@ async def read_bill_lines(
             tags={str(k): str(v) for k, v in dict(r.tags or {}).items()},
             service_code=r.service_code,
             usage_date=r.usage_date,
+            region=r.region_id,
             sp_usd=None if r.sp_n != r.n else Decimal(str(r.sp)),
             ri_usd=None if r.ri_n != r.n else Decimal(str(r.ri)),
         )
@@ -175,6 +177,7 @@ async def run(
         raise rt.CantJudgeError("A's stored series doesn't cover the judged days")
     if ctx.calib is None:
         raise rt.CantJudgeError("A has no CPU-per-request fit")
+    rt.check_region(lines, ctx.region)  # one Region, the one A is priced in (#179 review M2)
     start_how = begin.weekday() * DAY_H
 
     # A's own check over the judged days, on its compute lines (the gate's ε, X16).
