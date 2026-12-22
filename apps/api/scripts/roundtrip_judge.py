@@ -294,6 +294,7 @@ async def run(
                     "run": {"from": run_from.isoformat(), "to": run_to.isoformat()},
                     "price_versions": got.price_versions,
                     "tier_positions": {u: str(q) for u, q in sorted(positions.items())},
+                    "predicted_rates": {d: repr(r) for d, r in sorted(pv.terms)},
                     "tier_position_source": TIER_POSITION_SOURCE if positions else None,
                 },
             )

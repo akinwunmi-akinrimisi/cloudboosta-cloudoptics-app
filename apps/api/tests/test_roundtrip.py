@@ -519,119 +519,129 @@ def test_lambda_floor_holds_for_the_load_generator_defaults() -> None:
 
 # --- #179 review B2: B and C are price-checked and quantity-checked ---------------------------
 
-REQ_ARM = {"group": "AWS-Lambda-Requests", "usagetype": "Request-ARM"}
-GBS_ARM = {
-    "group": "AWS-Lambda-Duration",
-    "cpuArchitecture": "arm64",
-    "usagetype": "Lambda-GB-Second-ARM",
-}
-
-
-def _lambda_card(*, tiered: bool) -> Any:
-    from deploy_helpers import card, row
-
-    rows = [row("AWSLambda", "SKU-REQ-ARM", "0.0000002", REQ_ARM, unit="Requests")]
-    if tiered:  # the highest price and the last tier differ by more than 1% (O5 unsettled)
-        rows += [
-            row(
-                "AWSLambda",
-                "SKU-GBS-ARM",
-                "0.0000133334",
-                GBS_ARM,
-                unit="Lambda-GB-Second",
-                end="7500000000",
-            ),
-            row(
-                "AWSLambda",
-                "SKU-GBS-ARM",
-                "0.0000106667",
-                GBS_ARM,
-                unit="Lambda-GB-Second",
-                begin="7500000000",
-            ),
-        ]
-    else:
-        rows.append(
-            row("AWSLambda", "SKU-GBS-ARM", "0.0000133334", GBS_ARM, unit="Lambda-GB-Second")
-        )
-    return card(*rows)
-
-
-def _b_lines(requests: float, gb_s: float, *, list_scale: str = "1") -> list[rt.BillLine]:
-    k = Decimal(list_scale)
-    return [
-        rt.BillLine(
-            "Request-ARM",
-            Decimal(str(requests)),
-            Decimal(str(requests)) * Decimal("0.0000002") * k,
-            tags("lambda"),
-        ),
-        rt.BillLine(
-            "Lambda-GB-Second-ARM",
-            Decimal(str(gb_s)),
-            Decimal(str(gb_s)) * Decimal("0.0000133334") * k,
-            tags("lambda"),
-        ),
-    ]
-
-
-def test_tier_mismatch_gives_no_verdict() -> None:
-    from deploy_helpers import REGION
-
-    from cloudoptics.costmap.options.catalogue import load_catalogue
-
-    option = load_catalogue().options["lambda_event"]
-    pair = rt.PAIRS["asg_to_lambda"]
-    good = _lambda_card(tiered=False)
-    rt.check_prices(pair, _b_lines(3_000_000, 200_000), option, REGION, good)  # within 1%
-    with pytest.raises(rt.CantJudgeError, match="price"):  # the bill isn't priced as we price it
-        rt.check_prices(pair, _b_lines(3_000_000, 200_000, list_scale="1.02"), option, REGION, good)
-    with pytest.raises(rt.CantJudgeError, match="tiered"):  # O5: which tier CUR uses is open
-        rt.check_prices(
-            pair, _b_lines(3_000_000, 200_000), option, REGION, _lambda_card(tiered=True)
-        )
-    # A compute line no term of the option prices is never left out of the check.
-    from deploy_helpers import card, row
-
-    requests_only = card(row("AWSLambda", "SKU-REQ-ARM", "0.0000002", REQ_ARM, unit="Requests"))
-    with pytest.raises(rt.CantJudgeError, match="no price of ours"):
-        rt.check_prices(pair, _b_lines(3_000_000, 200_000), option, REGION, requests_only)
-
-
+# #179 verify N2: the prices are the real eu-west-2 Price List rows #181 copied verbatim
+# (``fixtures/pricing/price_list_eu_west_2_compute.json``, fixtures README): Arm Lambda rows sit
+# in the groups AWS-Lambda-Requests-ARM and AWS-Lambda-Duration-ARM with no cpuArchitecture,
+# Arm GB-seconds are tiered, and Arm Fargate rows carry cpuArchitecture "ARM" and Fargate-ARM-
+# usage types, next to the x86 and Windows decoys.
 EUW2 = "eu-west-2"
 PRICING = Path(__file__).parent / "fixtures" / "pricing"
+REAL_REQ_ARM, REAL_GBS_ARM = "D4TPQYY66DKTZWX9", "VGMFG9KJ58Z2FK83"
+REAL_VCPU_ARM, REAL_GB_ARM = "YEJBN6TMUWD8EV8P", "ZHQV69PSVX9PGWTQ"
+VCPU_H_ARM, GB_H_ARM = Decimal("0.0372500000"), Decimal("0.0040900000")  # the rows' prices
 
 
-def _real_card() -> Any:
-    """The real eu-west-2 Lambda and ECS rows #181 copied verbatim (fixtures README)."""
-    from cloudoptics.costmap.options.rates import RateCard, rows_from_price_list
+def _real_rows(region: str = EUW2) -> list[Any]:
+    """The fixture's rows as ``GetProducts`` returns them, read for ``region``."""
+    from cloudoptics.costmap.options.rates import rows_from_price_list
 
     docs = json.loads((PRICING / "price_list_eu_west_2_compute.json").read_text("utf-8"))
     rows = []
     for service in sorted({d["serviceCode"] for d in docs}):
         strings = [json.dumps(d) for d in docs if d["serviceCode"] == service]
-        rows += rows_from_price_list(service, EUW2, strings, AT)
-    return RateCard(rows, [], AT.date())
+        rows += rows_from_price_list(service, region, strings, AT)
+    return rows
 
 
-def _euw2_b(requests: int, gb_s: int, gbs_rate: str) -> list[rt.BillLine]:
-    """B's bill as CUR holds it in eu-west-2 (``EUW2-`` usage types, product code AWSLambda)."""
+def _real_card(*skus: str) -> Any:
+    """A rate card of the real rows (only ``skus`` when given)."""
+    from cloudoptics.costmap.options.rates import RateCard
+
+    return RateCard([r for r in _real_rows() if not skus or r.sku in skus], [], AT.date())
+
+
+def _b_lines(requests: float, gb_s: float, *, list_scale: str = "1") -> list[rt.BillLine]:
+    """B's bill as CUR holds it in eu-west-2 (``EUW2-`` usage types, product code AWSLambda),
+    listed at the first GB-second tier; ``list_scale`` scales the list cost."""
+    k = Decimal(list_scale)
     return [
         rt.BillLine(
             "EUW2-Request-ARM",
-            Decimal(requests),
-            Decimal(requests) * Decimal("0.0000002"),
+            Decimal(str(requests)),
+            Decimal(str(requests)) * Decimal("0.0000002") * k,
             tags("lambda"),
             service_code="AWSLambda",
         ),
         rt.BillLine(
             "EUW2-Lambda-GB-Second-ARM",
-            Decimal(gb_s),
-            Decimal(gb_s) * Decimal(gbs_rate),
+            Decimal(str(gb_s)),
+            Decimal(str(gb_s)) * Decimal("0.0000133334") * k,
             tags("lambda"),
             service_code="AWSLambda",
         ),
     ]
+
+
+def _euw2_b(requests: int, gb_s: int, gbs_rate: str) -> list[rt.BillLine]:
+    """B's bill with the GB-seconds listed at ``gbs_rate``."""
+    lines = _b_lines(requests, gb_s)
+    gbs = lines[1]
+    return [
+        lines[0],
+        rt.BillLine(
+            gbs.usage_type,
+            gbs.usage_quantity,
+            gbs.usage_quantity * Decimal(gbs_rate),
+            gbs.tags,
+            service_code=gbs.service_code,
+        ),
+    ]
+
+
+def _c_lines(vcpu_h: str, gb_h: str, *, vcpu_rate: Decimal = VCPU_H_ARM) -> list[rt.BillLine]:
+    """C's bill as CUR holds it in eu-west-2 (product code AmazonECS)."""
+    return [
+        rt.BillLine(
+            "EUW2-Fargate-ARM-vCPU-Hours:perCPU",
+            Decimal(vcpu_h),
+            Decimal(vcpu_h) * vcpu_rate,
+            tags("fargate"),
+            service_code="AmazonECS",
+        ),
+        rt.BillLine(
+            "EUW2-Fargate-ARM-GB-Hours",
+            Decimal(gb_h),
+            Decimal(gb_h) * GB_H_ARM,
+            tags("fargate"),
+            service_code="AmazonECS",
+        ),
+    ]
+
+
+def test_b_and_c_are_price_checked_against_the_real_price_list_rows() -> None:
+    """B2 on the real rows (#179 verify N2): B's and C's billed quantities priced at our rates
+    give their list cost within 1%; a bill priced otherwise, or a compute line no price of ours
+    names, is no verdict."""
+    from cloudoptics.costmap.options.catalogue import load_catalogue
+
+    options = load_catalogue().options
+    card = _real_card()
+    lam, far = rt.PAIRS["asg_to_lambda"], rt.PAIRS["asg_to_fargate"]
+    at0 = {"lambda-gb-second-arm": Decimal(0)}
+    b = _b_lines(3_000_000, 200_000)
+    rt.check_prices(lam, b, options["lambda_event"], EUW2, card, positions=at0)  # within 1%
+    with pytest.raises(rt.CantJudgeError, match="off the billed"):  # not priced as we price it
+        rt.check_prices(
+            lam,
+            _b_lines(3_000_000, 200_000, list_scale="1.02"),
+            options["lambda_event"],
+            EUW2,
+            card,
+            positions=at0,
+        )
+    # A compute line no term of the option prices is never left out of the check.
+    requests_only = _real_card(REAL_REQ_ARM)
+    with pytest.raises(rt.CantJudgeError, match="no price of ours"):
+        rt.check_prices(lam, b, options["lambda_event"], EUW2, requests_only, positions=at0)
+    # C on the Arm rows, never the x86 decoy (0.04656 a vCPU-hour).
+    rt.check_prices(far, _c_lines("144", "288"), options["ecs_fargate"], EUW2, card)
+    x86 = _c_lines("144", "288", vcpu_rate=Decimal("0.0465600000"))
+    with pytest.raises(rt.CantJudgeError, match="off the billed"):
+        rt.check_prices(far, x86, options["ecs_fargate"], EUW2, card)
+    with pytest.raises(rt.CantJudgeError, match="no price of ours"):
+        rt.check_prices(
+            far, _c_lines("144", "288"), options["ecs_fargate"], EUW2, _real_card(REAL_VCPU_ARM)
+        )
 
 
 def test_lambda_gb_seconds_priced_at_the_accounts_tier_position() -> None:
@@ -864,12 +874,25 @@ R_H = 36_000.0
 T4G = Decimal("0.0168")
 REQ_RATE, GBS_RATE = Decimal("0.0000002"), Decimal("0.0000133334")
 RUN_VERSION = "roundtrip-run-test"
+TIER_POSITION = Decimal(1000)  # GB-seconds billed on the deploy day, before the judged days
+TIER_1_END, GBS_RATE_2 = Decimal(7_500_000_000), Decimal("0.0000120001")  # the real Arm SKU
 
 
-async def _seeded_run(client, login, owner_sql, monkeypatch, *, a_billed: Decimal):  # type: ignore[no-untyped-def]
+async def _seeded_run(  # type: ignore[no-untyped-def]
+    client,
+    login,
+    owner_sql,
+    monkeypatch,
+    *,
+    a_billed: Decimal,
+    fargate: bool = True,
+    c_vcpu_h: Decimal = Decimal(24),
+    position: Decimal = TIER_POSITION,
+):
     """A staging-like workspace: deployment A (2 x t4g.small, CPU tracking at 50%) profiled at
-    36,000 requests an hour, B billed exactly A's requests, C not deployed; Price List rows for
-    t4g.small and Lambda arm64. ``a_billed`` scales A's billed instance-hours."""
+    36,000 requests an hour, B billed exactly A's requests, C (unless not ``fargate``) 2 tasks
+    all day (``c_vcpu_h`` vCPU-hours a day); a t4g.small Price List row and the real Lambda and
+    ECS rows (N2). ``a_billed`` scales A's billed instance-hours."""
     from costmap_bills import bill, three_tier_resources
     from test_costmap_cost_routes import workspace
     from test_deploy_report_e2e import ACCT, ALB, REGION, node
@@ -1037,8 +1060,36 @@ async def _seeded_run(client, login, owner_sql, monkeypatch, *, a_billed: Decima
             "memory": "2 GiB",
         },
     )
-    rate("AWSLambda", "RT-REQ-ARM", "Requests", REQ_RATE, REQ_ARM)
-    rate("AWSLambda", "RT-GBS-ARM", "Lambda-GB-Second", GBS_RATE, GBS_ARM)
+    # #179 verify N2: Lambda and ECS are the real rows (fixtures README), read as A's Region;
+    # SKUs, attributes, tiers and prices verbatim, the version this test's own.
+    for r in _real_rows(REGION):
+        owner_sql(
+            "INSERT INTO aws_price_rate (service, region, sku, term, unit, usd, attrs, version, "
+            "publication_date, effective_date, fetched_at) VALUES (%s, %s, %s, %s, %s, %s, %s, "
+            "%s, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', now())",
+            r.service,
+            REGION,
+            r.sku,
+            r.term,
+            r.unit,
+            r.usd,
+            json.dumps(dict(r.attrs)),
+            RUN_VERSION,
+        )
+    # The deploy day's GB-seconds: the account's tier position for the judged days (N1). Past
+    # the first 7.5 billion, the bill lists them at the second tier's rate.
+    gbs_rate = GBS_RATE if position < TIER_1_END else GBS_RATE_2
+    _bill_row(
+        owner_sql,
+        w,
+        RUN_FROM.isoformat(),
+        "Lambda-GB-Second-ARM",
+        str(position * GBS_RATE),
+        tags("lambda"),
+        qty=str(position),
+        service="AWSLambda",
+        region=REGION,
+    )
 
     requests = Decimal(int(R_H * 24))
     gb_s = requests * Decimal("0.04") * Decimal(1769) / Decimal(1024)
@@ -1048,7 +1099,16 @@ async def _seeded_run(client, login, owner_sql, monkeypatch, *, a_billed: Decima
         for dep, usage, qty, unit_rate, service in (
             ("asg", "BoxUsage:t4g.small", box, T4G, "AmazonEC2"),
             ("lambda", "Request-ARM", requests, REQ_RATE, "AWSLambda"),
-            ("lambda", "Lambda-GB-Second-ARM", gb_s, GBS_RATE, "AWSLambda"),
+            ("lambda", "Lambda-GB-Second-ARM", gb_s, gbs_rate, "AWSLambda"),
+            # C: 2 tasks of 0.5 vCPU and 1 GB all day, on the Arm rows' prices.
+            *(
+                (
+                    ("fargate", "Fargate-ARM-vCPU-Hours:perCPU", c_vcpu_h, VCPU_H_ARM, "AmazonECS"),
+                    ("fargate", "Fargate-ARM-GB-Hours", Decimal(48), GB_H_ARM, "AmazonECS"),
+                )
+                if fargate
+                else ()
+            ),
         ):
             _bill_row(
                 owner_sql,
@@ -1073,16 +1133,47 @@ async def test_run_writes_a_row_when_a_passes_its_check(
         rows = await judge.run(uuid.UUID(w.connection), RUN_FROM, RUN_TO, now=now)
     finally:
         owner_sql("DELETE FROM aws_price_rate WHERE version = %s", RUN_VERSION)
-    assert [r["pair"] for r in rows] == ["asg_to_lambda"]  # C not deployed: no row
+    # Both pairs priced end to end on the real rows' shapes (#179 verify N2).
+    assert [r["pair"] for r in rows] == ["asg_to_lambda", "asg_to_fargate"]
     stored = owner_sql(
-        "SELECT kind, results FROM map_judge_run WHERE connection_id = %s", w.connection
+        "SELECT kind, results FROM map_judge_run WHERE connection_id = %s ORDER BY "
+        "results ->> 'pair' DESC",
+        w.connection,
     )
-    assert [(k, r["pair"]) for k, r in stored] == [("roundtrip", "asg_to_lambda")]
-    got = stored[0][1]
+    assert [(k, r["pair"]) for k, r in stored] == [
+        ("roundtrip", "asg_to_lambda"),
+        ("roundtrip", "asg_to_fargate"),
+    ]
+    got, c = stored[0][1], stored[1][1]
     assert got["window"] == {"from": "2026-12-02", "through": "2026-12-07"}
     assert got["eps"] == "0.000000"  # A's simulated present equals its bill
     assert Decimal(got["billed_quantities"]["request-arm"]) == Decimal(int(R_H * 24)) * 6
-    assert isinstance(got["passed"], bool)
+    assert isinstance(got["passed"], bool) and isinstance(c["passed"], bool)
+    # N1: B's GB-seconds at the account's position (the deploy day's GB-seconds), in tier 1.
+    assert {k: Decimal(v) for k, v in got["tier_positions"].items()} == {
+        "lambda-gb-second-arm": TIER_POSITION
+    }
+    assert c["tier_positions"] == {}
+    assert Decimal(c["billed_list_usd"]) == 6 * (24 * VCPU_H_ARM + 48 * GB_H_ARM)
+
+
+async def test_run_prices_b_at_the_accounts_tier_on_both_sides(
+    client, login, owner_sql, monkeypatch, _no_aws
+) -> None:  # type: ignore[no-untyped-def]
+    """N1 end to end: 8 billion GB-seconds billed earlier in the month put B in the second tier;
+    the bill's GB-seconds are checked at that tier and the prediction is priced at it too."""
+    judge = script()
+    w, now = await _seeded_run(
+        client, login, owner_sql, monkeypatch, a_billed=Decimal(1), position=Decimal(8 * 10**9)
+    )
+    try:
+        rows = await judge.run(uuid.UUID(w.connection), RUN_FROM, RUN_TO, now=now, write=False)
+    finally:
+        owner_sql("DELETE FROM aws_price_rate WHERE version = %s", RUN_VERSION)
+    b = next(r for r in rows if r["pair"] == "asg_to_lambda")
+    assert Decimal(b["tier_positions"]["lambda-gb-second-arm"]) == 8 * 10**9
+    assert b["predicted_rates"]["gb_seconds"] == repr(float(GBS_RATE_2))
+    assert b["predicted_rates"]["requests"] == repr(float(REQ_RATE))
 
 
 async def test_run_stops_with_no_row_when_a_fails_its_check(
