@@ -1425,6 +1425,7 @@ These pages back catalogue entries, vetoes and the price cache built in PR 4 (pl
 - Minor (M23, DC30): detect at an I/O share of 25% or more (`>= 0.25`), per "when your I/O spending is 25% or more"; a cluster already on I/O-Optimized that is cheaper there is not shown.
 - Minor (M18): below 28 days of history M18 is not shown at all (it was listed with a reason), whatever the gate says.
 - Minor (mark as done): the route reads the application again after it takes the connection's group lock (404 "Group not found" if a change that held the lock removed it); the undo also filters on `tenant_id`; a test holds the lock and checks the route waits.
+- Minor (day rate, Q11): when the day rate can't be converted for the report day (a manual rate too old to carry forward, or none), the report keeps the amount and records `reason: fx_rate_missing` with its words (`DAY_RATE_REASON`), instead of dropping it silently; one-off costs are the cash part only and there is no payback. Deliberate deviation (X11): the day rate is set on `PATCH /v1/tenants/{t}` and is not held back when deployment advice is off for the workspace, since it is a workspace setting the report reads only when advice is on.
 
 **Standards followed by the build**
 - `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.

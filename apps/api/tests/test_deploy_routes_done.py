@@ -404,6 +404,7 @@ async def test_day_rate_converted_at_report_rate(  # type: ignore[no-untyped-def
             "rate_date": DAY1.date().isoformat(),
             "estimated": False,
             "usd": "250.000000",
+            "reason": None,
         }
         assert seen and set(seen) == {Decimal("250.000000")}
         # The day rate is a fact of the report (S49): a new rate, a new hash.
@@ -479,3 +480,36 @@ def test_move_done_statements_name_the_tenant() -> None:
         sql = str(getattr(deploy_routes, name))
         assert "map_move_done" in sql and "tenant_id" in sql, name
     assert "MARK_NOT_DONE, keys)" not in src  # the tenant is passed to the delete
+
+
+async def test_day_rate_without_a_valid_rate_says_why(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """#176 review: a manual NGN rate exists but none is valid for the report day (too old to
+    carry forward), so the day rate can't be converted. The report keeps the amount and says
+    why, rather than dropping it silently."""
+    from cloudoptics.costmap.report.copy import DAY_RATE_REASON
+
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    owner_sql(
+        "UPDATE tenant SET engineer_day_cost = 400000, engineer_day_currency = 'NGN' WHERE id = %s",
+        w.tenant,
+    )
+    old = uuid.uuid4()
+    owner_sql(
+        "INSERT INTO fx_rate (id, currency, rate_date, basis, rate, source, entered_by) VALUES "
+        "(%s, 'NGN', %s, 'official', 1600, 'manual', (SELECT id FROM app_user ORDER BY "
+        "created_at LIMIT 1))",
+        old,
+        DAY1.date() - timedelta(days=30),
+    )
+    try:
+        assert await report(w, group) == "ready"
+        [(day_rate,)] = owner_sql("SELECT day_rate FROM map_report WHERE group_id = %s", group)
+        assert day_rate["amount"] == "400000.00" and day_rate["currency"] == "NGN"
+        assert day_rate["rate"] is None and day_rate["usd"] is None
+        assert day_rate["reason"] == "fx_rate_missing"
+        assert "US dollars" in DAY_RATE_REASON["fx_rate_missing"]
+    finally:
+        owner_sql("DELETE FROM fx_rate WHERE id = %s", old)
+        clear(owner_sql, w)

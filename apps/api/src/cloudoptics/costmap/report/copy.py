@@ -235,8 +235,7 @@ TUNE_BEFORE: Mapping[str, str] = MappingProxyType(
             "be rolled back to the previous version within 7 days."
         ),
         "bill_figure": (
-            "This amount is one figure worked out from the last 30 days of your bill, not a "
-            "range."
+            "This amount is one figure worked out from the last 30 days of your bill, not a range."
         ),
         "t4g_unlimited": (
             "T4g servers start in unlimited credit mode. If their average CPU over a day stays "
@@ -246,6 +245,19 @@ TUNE_BEFORE: Mapping[str, str] = MappingProxyType(
         "graviton_test": (
             "Build and test the app for Arm (Graviton) before you switch; run both side by side "
             "for a few days."
+        ),
+    }
+)
+
+
+#: Why a report has no day rate in US dollars (``deploy_jobs.DayRate.reason``; #176 review).
+DAY_RATE_REASON: Mapping[str, str] = MappingProxyType(
+    {
+        "fx_rate_missing": (
+            "We couldn't turn your team day rate into US dollars for this report, because no "
+            "exchange rate for its currency was entered recently enough. One-off costs show "
+            "only what you pay AWS and there is no payback date until a rate is entered, or "
+            "you can set the day rate in US dollars in Settings."
         ),
     }
 )

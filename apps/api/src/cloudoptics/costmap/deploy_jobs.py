@@ -635,7 +635,8 @@ class DayRate:
     """The team day rate as a report used it (plan Task 20): the amount in the workspace's
     currency, the report day's exchange rate (local units per USD, ``fx.quote``) and the USD
     value. ``rate`` and ``usd`` are None when no rate could be read for the day; the decisions
-    then have no day rate (no one-off cost, no payback; Q11)."""
+    then have no day rate (no one-off cost, no payback; Q11) and ``reason`` says why
+    (``report/copy.py`` ``DAY_RATE_REASON``; #176 review: never dropped silently)."""
 
     amount: Decimal
     currency: str
@@ -643,6 +644,7 @@ class DayRate:
     rate_date: date | None
     estimated: bool
     usd: Decimal | None
+    reason: str | None = None
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -652,6 +654,7 @@ class DayRate:
             "rate_date": None if self.rate_date is None else self.rate_date.isoformat(),
             "estimated": self.estimated,
             "usd": None if self.usd is None else str(self.usd),
+            "reason": self.reason,
         }
 
 
@@ -664,7 +667,9 @@ def day_rate_of(
 ) -> DayRate:
     """Pure: the day rate in USD at ``rate`` (local units per USD), quantised once (S44)."""
     usd = None if rate is None else quantise(amount / rate)
-    return DayRate(amount, currency, rate, rate_date, estimated, usd)
+    # No usable rate for the day (a manual rate too old to carry forward, or none at all).
+    reason = "fx_rate_missing" if rate is None else None
+    return DayRate(amount, currency, rate, rate_date, estimated, usd, reason)
 
 
 async def read_day_rate(db: AsyncSession, tenant_id: uuid.UUID, day: date) -> DayRate | None:
