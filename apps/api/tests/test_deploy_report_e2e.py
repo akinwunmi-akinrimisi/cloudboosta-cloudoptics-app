@@ -10,7 +10,11 @@ map_scaling_config, map_cost, cost_resource_daily) and Price List rows in aws_pr
   0.5 x 3,600 = 3,600 a unit: 3 units every hour. Billed exactly that: **modeled**, ε 0.
 - **B**: the same, with b = 1.0 (need 36,360: 11 units an hour), billed 7% above its simulation.
 - **C**: a Lambda function whose request SKU has two tiers that disagree by more than 1%
-  (highest price vs last tier): **not_judged** (``tiered``) until O5.
+  (highest price vs last tier): **not_judged** (``tiered``) until O5. The cache holds no
+  GB-second SKU: its present is **couldn't price** (not cached), its list month NULL, and the
+  ref is recorded on the report (#172 review round 2).
+- A also bills a gp3 volume, which the gate does not compare: coverage counts the gated lines
+  only (X18), not A's whole cost.
 
 The application's ε is (sim - billed) / billed over A and B; B's 7% carries it past 5%, so the
 gate **fails**. Coverage is the gated billed cost over the application's billed list cost
@@ -45,6 +49,17 @@ RATE = Decimal("0.0416")  # t3.medium, a made-up list rate for the fake Price Li
 REQ_HI, REQ_LAST = Decimal("0.0000002"), Decimal("0.00000018")
 GBS = Decimal("0.0000166667")
 R_H = 36000.0
+D125 = Decimal(125)
+#: The refs the report records as not cached (#172 review round 2), in ``ref_key`` order: C's
+#: GB-seconds and provisioned concurrency (no rows), and A's and B's gp3 volume and public IPv4
+#: terms (no gp3 row; no AmazonVPC rows at all).
+EXPECTED_MISSING: list[tuple[str, dict[str, str]]] = [
+    ("AWSLambda", {"cpuArchitecture": "x86_64", "group": "AWS-Lambda-Duration"}),
+    ("AWSLambda", {"cpuArchitecture": "x86_64", "group": "AWS-Lambda-Duration-Provisioned"}),
+    ("AWSLambda", {"cpuArchitecture": "x86_64", "group": "AWS-Lambda-Provisioned-Concurrency"}),
+    ("AmazonEC2", {"productFamily": "Storage", "volumeApiName": "gp3"}),
+    ("AmazonVPC", {"usagetype__contains": "PublicIPv4:InUseAddress"}),
+]
 ALB = (
     f"{ACCT}:{REGION}:arn:aws:elasticloadbalancing:{REGION}:{ACCT}:"
     "loadbalancer/app/shop-alb/50dc6c495c0c9188"
@@ -112,12 +127,7 @@ def price_rows(owner_sql: Any) -> None:  # type: ignore[no-untyped-def]
     req = {"group": "AWS-Lambda-Requests", "usagetype": "Request"}
     add("AWSLambda", "E2E-REQ", "Requests", REQ_HI, req, end="1000000000")
     add("AWSLambda", "E2E-REQ", "Requests", REQ_LAST, req, begin="1000000000")
-    gbs = {
-        "group": "AWS-Lambda-Duration",
-        "cpuArchitecture": "x86_64",
-        "usagetype": "Lambda-GB-Second",
-    }
-    add("AWSLambda", "E2E-GBS", "Lambda-GB-Second", GBS, gbs)
+    # No GB-second row: C's present can't be priced from the cache (#172 review round 2).
 
 
 async def test_report_job_judges_three_tier_application(  # type: ignore[no-untyped-def]
@@ -178,7 +188,9 @@ async def test_report_job_judges_three_tier_application(  # type: ignore[no-unty
     qty_b = Decimal(units_b * hours) * Decimal("1.07")  # billed 7% above the simulation
     requests = Decimal(int(1000 * hours))
     gb_s = requests * Decimal("0.1") * Decimal("0.5")  # 100 ms at 0.5 GB
+    ebs = Decimal("12.5")  # a 125 GB gp3 volume at $0.10 a GB-month: billed, not gated
     lines = [
+        (wa, INST_A, "vol-0e2ea00000000001", "AmazonEC2", "USE1-EBS:VolumeUsage.gp3", D125, ebs),
         (
             wa,
             INST_A,
@@ -226,7 +238,7 @@ async def test_report_job_judges_three_tier_application(  # type: ignore[no-unty
         owner_sql(
             "INSERT INTO map_cost (tenant_id, snapshot_id, bucket, node_id, resource_id, "
             "account_id, region, service_code, usage_type_group, source, cost_usd, list_cost_usd) "
-            "VALUES (%s, %s, 'node', %s, %s, %s, %s, %s, 'compute', 'bill', %s, %s)",
+            "VALUES (%s, %s, 'node', %s, %s, %s, %s, %s, %s, 'bill', %s, %s)",
             w.tenant,
             str(snap),
             n["node_id"],
@@ -234,6 +246,7 @@ async def test_report_job_judges_three_tier_application(  # type: ignore[no-unty
             ACCT,
             REGION,
             service,
+            "storage" if "EBS:" in usage else "compute",
             listed,
             listed,
         )
@@ -369,6 +382,9 @@ async def test_report_job_judges_three_tier_application(  # type: ignore[no-unty
         assert eps < Decimal("-0.05")  # B's 7% carries the application past 5%
         app_list = sum(month_list.values(), Decimal(0))
         coverage = quantise((billed_a + billed_b) / app_list)  # X18: the gated billed cost
+        # The old numerator (the modeled workloads' whole list cost, A's volume included)
+        # would read higher: the assertion tells the two apart.
+        assert quantise((billed_a + ebs + billed_b) / app_list) != coverage
         assert gate_json["status"] == "fail" and gate_json["reason_key"] == "eps"
         assert Decimal(gate_json["eps"]) == eps
         assert Decimal(gate_json["coverage"]) == coverage
@@ -379,9 +395,10 @@ async def test_report_job_judges_three_tier_application(  # type: ignore[no-unty
             group,
         )
         assert len(evals) == 3
+        assert any(s == "couldnt_price" for s, _ in evals)  # C, so the next line tests something
         assert all(v is None for s, v in evals if s == "couldnt_price")
         assert all(v is not None and v > 0 for s, v in evals if s == "listed")
-        # No AWS call was made (``_no_aws``); refs the cache lacked are recorded instead.
-        assert isinstance(missing, list)
+        # No AWS call was made (``_no_aws``); the refs the cache lacked are recorded instead.
+        assert [(m["service"], m["filters"]) for m in missing] == EXPECTED_MISSING
     finally:
         owner_sql("DELETE FROM aws_price_rate WHERE version = %s", VERSION)
