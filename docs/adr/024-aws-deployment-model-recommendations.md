@@ -1014,6 +1014,8 @@ The 70% stops a pass that excludes the hard cases. 20 applications means 90% tol
 
 **Pass:** the prediction is within ±15% (design parameter: looser than (a) because it tests a translation between models, tighter than the typical saving we would recommend on), and B's billed figure lies inside the P10–P90 band. A failing pair caps that translation's moves at confidence low (never recommended) until fixed.
 
+*Scope of a pass (#179 review M6, 22 Dec 2026; deliberate).* A pass lifts the cap on the option the stacks ran, (M25, `lambda_event`) or (M24, `ecs_fargate`), for every present that move starts from: an ASG, plain EC2 or ECS source, and x86 as well as arm64. The round trip tests the step from measured load to the target's compute (the `b × 1.769` translation and the task-count simulation), and that step is the same formula whatever the source and architecture. The source only changes how `b` is measured, and each present is checked by its own ±5% gate (a) before any move from it is priced. The architecture only changes the rate, and the rates are read from the price list and price-checked against the bill in the round trip itself. Narrowing the lift to ASG/arm64 would leave the other sources at medium with nothing more to test, because a second round trip from EC2 or x86 would exercise the same formula. A failed Fargate run also caps (M24, `ecs_express_mode`) at low, since Express Mode runs on Fargate; a pass does not lift it, because the stacks did not run it.
+
 **(b) Back-test** (reported, **does not gate**). For applications with ≥ 12 months of tier H:
 
 - fit on months 1–9;
