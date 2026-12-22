@@ -530,3 +530,12 @@ def test_before_you_move_by_option_names_only_applicable_options() -> None:
     assert set(v.before_you_move_by_option) == {"apigw_rest"}
     with pytest.raises(ValueError, match="before_you_move_by_option"):
         v.model_validate({**v.model_dump(), "before_you_move_by_option": {"lambda_event": "x"}})
+
+
+
+def test_local_state_cites_fargate_ephemeral_storage() -> None:
+    """#174 review round 2, 10: Fargate tasks do have a disk (20 to 200 GiB of ephemeral
+    storage), exempt because it ends with the task, not because there is none."""
+    v = load_catalogue().vetoes["V-LOCAL-STATE"]
+    keys = {src.key for src in v.sources}
+    assert {"fargate_storage", "ecs_bind_mounts"} <= keys

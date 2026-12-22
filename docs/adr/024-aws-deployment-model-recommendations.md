@@ -1401,6 +1401,7 @@ These pages back catalogue entries, vetoes and the price cache built in PR 4 (pl
 - ECS Service and CapacityProviderStrategyItem (#174 review round 2: a service created with a capacity provider strategy has no launchType; a strategy whose placing providers are only FARGATE or FARGATE_SPOT is Fargate): https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_Service.html ; https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_CapacityProviderStrategyItem.html
 - EC2 InstanceTypeInfo (#174 review round 2, follow-up: instance-store volumes are local state for V-LOCAL-STATE; `instanceStorageSupported` is the documented field, not read yet): https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_InstanceTypeInfo.html
 - API Gateway endpoint type changes (#174 review round 2: an edge-optimized REST API over 29 s is still blocked, and the "before you move" line says AWS supports switching it to Regional, whose timeout can be raised): https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-api-migration.html
+- Fargate task ephemeral storage (#174 review round 2: V-LOCAL-STATE exempts ECS on Fargate because its 20 to 200 GiB disk is disposable, not absent): https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-task-storage.html
 
 **Standards followed by the build**
 - `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.

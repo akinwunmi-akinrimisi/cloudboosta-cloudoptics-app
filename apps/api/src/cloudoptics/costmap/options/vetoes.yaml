@@ -190,8 +190,11 @@ vetoes:
     # Option-level, failing closed (#174 review I5, 22 Dec 2026): it holds any option that
     # replaces servers which may keep data on their own disk (an ASG, an EC2 set, ECS on EC2 or
     # Managed Instances, whose Docker volumes and host bind mounts live on the instance) until
-    # question 5 is "yes". Lambda, App Runner and ECS on Fargate have no such disk, so they are
-    # exempt (M26, M31); an unread ECS launch type is not exempt. On EC2 it holds Spot only
+    # question 5 is "yes". Lambda, App Runner and ECS on Fargate are exempt (M26, M31): their
+    # disk is disposable, not absent. A Fargate task gets 20 GiB of ephemeral storage, up to
+    # 200 GiB, and its bind mounts end with the task, so an app already there keeps nothing on
+    # disk across a replacement (#174 review round 2, 22 Dec 2026). An unread ECS launch type
+    # is not exempt. On EC2 it holds Spot only
     # (M17), never the On-Demand servers the app already runs. Q-A5 unanswered is unknown,
     # which blocks ("answer question 5").
     # The disk and single-instance terms are about servers only (#174 review B1, 22 Dec 2026):
@@ -208,6 +211,7 @@ vetoes:
       - {key: spot_fit, url: "https://aws.amazon.com/ec2/spot/", retrieved: 2026-12-20, quote: "You can use Spot Instances for various stateless, fault-tolerant, or flexible applications"}
       - {key: ecs_docker_volumes, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/docker-volumes.html", retrieved: 2026-12-22, quote: "Docker volumes are only supported when using the EC2 launch type or external instances."}
       - {key: ecs_bind_mounts, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/bind-mounts.html", retrieved: 2026-12-22, quote: "Bind mounts are tied to the lifecycle of the container that uses them."}
+      - {key: fargate_storage, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-task-storage.html", retrieved: 2026-12-22, quote: "receive a minimum of 20 GiB of ephemeral storage. The total amount of ephemeral storage can be increased, up to a maximum of 200 GiB."}
   - id: V-COLD-START
     applies_to: [lambda_event]
     when: "answers.live == 'live' and answers.first_request_delay == 'no' and not workload.provisioned_concurrency"
