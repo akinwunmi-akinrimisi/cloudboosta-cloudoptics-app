@@ -321,3 +321,22 @@ def test_a_rerun_of_0070_rebuilds_an_invalid_index(
     command.upgrade(cfg, "head")
     state = index_state(conn)
     assert state is not None and state[0]
+
+
+def test_0070_builds_with_a_longer_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A CONCURRENTLY build that passes the helper's 5 minutes would fail on every
+    retry (each starts again), so 0070 passes its own, still inside the deploy's 20-minute wait."""
+    import importlib.util
+
+    path = API_DIR / "migrations" / "versions" / "0070_backtest_bill_index_and_counts_marker.py"
+    spec = importlib.util.spec_from_file_location("migration_0070", path)
+    assert spec is not None and spec.loader is not None
+    mig = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mig)
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(mig, "run_sql", lambda sql: None)
+    monkeypatch.setattr(
+        mig, "ensure_valid_index", lambda name, sql, timeout="5min": calls.append((name, timeout))
+    )
+    mig.upgrade()
+    assert calls == [(INDEX, "15min")]

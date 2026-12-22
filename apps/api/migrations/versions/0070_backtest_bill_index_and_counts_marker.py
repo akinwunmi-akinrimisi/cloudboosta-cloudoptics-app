@@ -11,7 +11,10 @@ so the range ``resource_id ~>=~ arn || ':' AND resource_id ~<~ arn || ';'`` is r
 
 Built ``CONCURRENTLY`` outside the migration's transaction (``ensure_valid_index``, as 0060):
 the table is the largest of the bill tables and a plain build would block the daily ingest. A
-cancelled build leaves the index INVALID; a re-run drops and builds it again.
+cancelled build leaves the index INVALID; a re-run drops and builds it again. The build gets
+``BUILD_TIMEOUT`` (15 minutes) instead of the helper's 5: a large table whose build passes
+5 minutes would fail on every retry (each one starts again from nothing), while 15 minutes still
+fits the staging deploy's 20-minute wait for the release to go active.
 
 PostgreSQL 16, "Operator Classes and Operator Families" (https://www.postgresql.org/docs/16/
 indexes-opclass.html, read 22 Dec 2026): "The operator classes text_pattern_ops ... support
@@ -47,6 +50,7 @@ CREATE = (
 )
 
 
+BUILD_TIMEOUT = "15min"
 ADD_MARKER = """
 ALTER TABLE map_cw_budget ADD COLUMN IF NOT EXISTS counts_skipped boolean NOT NULL DEFAULT false;
 """
@@ -57,7 +61,7 @@ ALTER TABLE map_cw_budget DROP COLUMN IF EXISTS counts_skipped;
 
 def upgrade() -> None:
     run_sql(ADD_MARKER)
-    ensure_valid_index(INDEX, CREATE)
+    ensure_valid_index(INDEX, CREATE, timeout=BUILD_TIMEOUT)
 
 
 def downgrade() -> None:
