@@ -127,8 +127,8 @@ def test_failing_pair_caps_translation() -> None:
     caps = rt.translation_caps(rows)
     assert caps[("M24", "ecs_fargate")] == "low"  # a failed translation: never recommended
     assert caps[("M25", "lambda_event")] is None  # a passed one lifts its cap
-    # Only the option the stacks tested: Express Mode stays at the default, either way.
-    assert caps[("M24", "ecs_express_mode")] == "medium"
+    # Express Mode runs on Fargate: a failed Fargate run caps it too (#179 review I2).
+    assert caps[("M24", "ecs_express_mode")] == "low"
     # No run yet: every translation is capped at medium (review I11).
     assert set(rt.translation_caps([]).values()) == {"medium"}
     # Malformed rows give no verdict (medium), never an error.
@@ -626,3 +626,29 @@ def test_unrecognised_deployment_tag_stops_the_comparison() -> None:
     # Lines of another run, or no run at all, are not this run's: never stop on them.
     rt.check_usage_types([*good, line("Request-ARM", "5", tag_map=tags("x", run="t26"))])
     rt.check_usage_types([*good, line("Request-ARM", "5", tag_map={"user_team": "x"})])
+
+
+# --- #179 review I2 (decided): a failed Fargate run caps Express Mode too ---------------------
+
+
+def _row(pair: str, passed: bool) -> dict[str, Any]:
+    billed = Decimal(101) if passed else Decimal(130)
+    got = rt.compare(Range(Decimal(90), Decimal(100), Decimal(110)), billed, pair)
+    assert got.passed is passed
+    return rt.results_json(got, eps=Decimal(0), window=DAYS)
+
+
+def test_failed_fargate_run_caps_express_mode_and_a_pass_lifts_fargate_only() -> None:
+    """Express Mode runs on Fargate, so a failed Fargate translation caps it at low (X14: the
+    move is capped on failure); a pass lifts only the option the stack ran."""
+    failed = rt.translation_caps([_row("asg_to_fargate", False)])
+    assert failed[("M24", "ecs_fargate")] == "low"
+    assert failed[("M24", "ecs_express_mode")] == "low"
+    assert failed[("M25", "lambda_event")] == "medium"
+    passed = rt.translation_caps([_row("asg_to_fargate", True)])
+    assert passed[("M24", "ecs_fargate")] is None
+    assert passed[("M24", "ecs_express_mode")] == "medium"
+    # A failed Lambda run touches only Lambda.
+    lam = rt.translation_caps([_row("asg_to_lambda", False)])
+    assert lam[("M25", "lambda_event")] == "low"
+    assert lam[("M24", "ecs_express_mode")] == "medium"

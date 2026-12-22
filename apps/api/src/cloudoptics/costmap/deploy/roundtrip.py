@@ -64,8 +64,8 @@ days are the days that were billed.
 pair: ``pair``, ``move``, ``option``, ``variant``, ``passed`` (JSON boolean) and the figures.
 ``translation_caps`` reads the newest row per pair into the confidence cap of each (move, target
 option): no row is ``medium``, ``passed`` lifts it (``None``), a failed run is ``low`` (never
-recommended) (review I11, X14). Only the option the stacks tested is keyed: a Fargate run says
-nothing about Express Mode.
+recommended) (review I11, X14). A pass lifts only the option the stacks ran; a failed Fargate run
+also caps Express Mode at low, which runs on Fargate (#179 review I2, decided 22 Dec 2026).
 
 Pure (S40): numpy and Decimal, no I/O. Bounded (S50): N draws x the judged hours.
 """
@@ -157,11 +157,22 @@ class Pair:
     move: str
     option: str
     variant: str
+    #: Other (move, option) a failed run caps at low as well: they run on the same compute
+    #: (#179 review I2, decided 22 Dec 2026: Express Mode runs on Fargate, and X14 caps the move
+    #: on failure). A pass never lifts them: the stack didn't run them.
+    also_failed: tuple[tuple[str, str], ...] = ()
 
 
 PAIRS: Final[Mapping[str, Pair]] = {
     "asg_to_lambda": Pair("asg_to_lambda", "lambda", "M25", "lambda_event", "arm64"),
-    "asg_to_fargate": Pair("asg_to_fargate", "fargate", "M24", "ecs_fargate", "arm64"),
+    "asg_to_fargate": Pair(
+        "asg_to_fargate",
+        "fargate",
+        "M24",
+        "ecs_fargate",
+        "arm64",
+        also_failed=(("M24", "ecs_express_mode"),),
+    ),
 }
 #: Every (move, option) a translation's verdict could touch; a key not in ``PAIRS`` stays at
 #: the default (Express Mode is not what the Fargate stack runs).
@@ -670,4 +681,7 @@ def translation_caps(newest_first: Iterable[Any]) -> dict[tuple[str, str], Cap |
         if passed is not None:
             pair = PAIRS[name]
             caps[(pair.move, pair.option)] = None if passed else "low"
+            if not passed:
+                for key in pair.also_failed:
+                    caps[key] = "low"
     return caps
