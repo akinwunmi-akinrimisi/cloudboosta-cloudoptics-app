@@ -192,3 +192,20 @@ def test_reason_keys_have_plain_words() -> None:
         text = REASON_TEXT[key]
         assert text and not any(w in text.lower() for w in BANNED), key
     assert not any(w in status_driven_text("1.00").lower() for w in BANNED)
+
+
+def test_options_without_effort_rank_last() -> None:
+    """#177 review minor 4: an option with no effort data (or an effort of 0 days) never gets
+    its whole saving as its saving per engineer-day; it ranks after every option with effort,
+    however large its saving (fail closed)."""
+    assert per_day(rng("100", "900", "1000"), None) == Decimal("-Infinity")
+    assert per_day(rng("100", "900", "1000"), (0, 0, 0)) == Decimal("-Infinity")
+    evals = [
+        ev("ecs_express_mode", saving=rng("100", "900", "1000"), effort_days=None),
+        ev("lambda_event", move_id="M25", saving=rng("1", "6", "9"), effort_days=(0, 0, 0)),
+        ev("ecs_fargate", saving=rng("1", "5", "9"), effort_days=(2.0, 5.0, 9.0)),
+    ]
+    got = recommend(evals, PASS, day_rate_set=False, review_on=False)
+    assert [e.option_id for e in got if e.status == "recommended"] == ["ecs_fargate"]
+    tuned, _ = order([*evals[:2], evals[2]], [])
+    assert next(m.option_id for m in tuned) == "ecs_fargate"

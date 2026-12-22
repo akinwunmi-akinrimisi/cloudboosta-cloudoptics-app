@@ -61,12 +61,19 @@ class MoveEvalLike(Protocol):
 
 
 def per_day(saving: Range | None, effort: tuple[float, float, float] | None) -> Decimal:
-    """P50 saving a month per engineer-day (the effort's likely value; a move with no effort
-    counts its whole saving). No saving sorts last."""
-    if saving is None:
+    """P50 saving a month per engineer-day (the effort's likely value). No saving, no effort
+    data or an effort of 0 days sorts last (#177 review minor 4: fail closed, never the whole
+    saving); ``_rank`` orders those among themselves by saving."""
+    if saving is None or effort is None:
         return Decimal("-Infinity")
-    days = Decimal(repr(float(effort[1]))) if effort is not None else Decimal(0)
-    return saving.p50 / days if days > 0 else saving.p50
+    days = Decimal(repr(float(effort[1])))
+    return saving.p50 / days if days > 0 else Decimal("-Infinity")
+
+
+def _rank(saving: Range | None, effort: tuple[float, float, float] | None) -> tuple[Decimal, ...]:
+    """Sort key, smallest first: saving per engineer-day, then the saving itself."""
+    p50 = saving.p50 if saving is not None else Decimal("-Infinity")
+    return (-per_day(saving, effort), -p50)
 
 
 def _why_not(e: OptionEval, gate: GateResult, day_rate_set: bool) -> str | None:
@@ -111,8 +118,8 @@ def recommend(
             best[e.workload_id] = i
             continue
         other = out[held]
-        mine = (-per_day(e.saving, e.effort_days), _tie(e))
-        theirs = (-per_day(other.saving, other.effort_days), _tie(other))
+        mine = (_rank(e.saving, e.effort_days), _tie(e))
+        theirs = (_rank(other.saving, other.effort_days), _tie(other))
         if mine < theirs:
             best[e.workload_id] = i
     for i, e in enumerate(out):
@@ -137,7 +144,7 @@ def order[M: MoveEvalLike](
     """Stay-and-tune moves by P50 saving per engineer-day (then move id), then the re-platform
     options: recommended first, then by P50 saving, then option id (§4.9). Savings are never
     summed: a re-platform saving is already measured against the tuned present."""
-    tuned = sorted(tune, key=lambda m: (-per_day(m.saving, m.effort_days), m.move_id))
+    tuned = sorted(tune, key=lambda m: (_rank(m.saving, m.effort_days), m.move_id))
 
     def replat_key(e: OptionEval) -> tuple[int, Decimal, str, str, str, str]:
         saving = e.saving.p50 if e.saving is not None else Decimal("-Infinity")
