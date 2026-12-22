@@ -411,10 +411,14 @@ async def test_recalibrated_profile_is_worked_out_as_of_the_replaced_one(  # typ
 ) -> None:
     """#173 review round 3 I4: a profile written again from the stored series is worked out as
     of the profile it replaces (its computed_at, plus 1 microsecond so it sorts after it), not
-    the wall clock. The store holds a day more than that profile saw (a later run read it, then
-    failed before writing profiles); the rewrite still gives the same features and coverage."""
+    the wall clock. The store holds a day more than that profile saw, hourly and by the minute
+    (a later run read it, then failed before writing profiles); the rewrite still gives the same
+    features and coverage."""
     w = await profiled_workspace(client, login, owner_sql, monkeypatch)
     accept(owner_sql, w)
+    # The later run reads tier F too (it does on the connection's weekday, slot_minute % 7, so
+    # one connection id in seven did: the flake), so the store holds minutes past DAY1 as well.
+    monkeypatch.setattr(profile_jobs, "_refresh_tiers", lambda day, c: frozenset({"D", "F"}))
     try:
         assert await run(w, DAY1) == "built"
         before = {r[0]: r for r in owner_sql(LATEST_ROWS, w.connection)}

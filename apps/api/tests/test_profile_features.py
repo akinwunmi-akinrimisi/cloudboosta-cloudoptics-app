@@ -223,6 +223,33 @@ def test_littles_law_concurrency() -> None:
     assert got.concurrency_mean == 7.0 and got.latency_avg_s == 1.0
 
 
+def test_minute_features_end_with_the_frame() -> None:
+    """Tier F is read 14 days back to the frame's end, like every window (module docstring). A
+    stored minute series that runs on past ``now`` (read by a later run whose profile was not
+    written) must not leak into a profile worked out as of ``now``: the same features as the
+    minute series cut at the frame's end. Found as the flaky stored-only re-profile test."""
+    inv = _key("AWS/Lambda", "Invocations", "FunctionName=f", "Sum")
+    minutes = tuple(5.0 if i % 60 else 50.0 for i in range(14 * 1440))
+    later = tuple(500.0 for _ in range(1440))  # a day read after now
+    seen = Series(END - timedelta(days=14), 60, minutes)
+    stored = Series(END - timedelta(days=14), 60, minutes + later)
+    hourly = _hours(30 * 24, 5.0)
+    want = compute(
+        _workload("lambda_fn"), {(inv, 3600): hourly, (inv, 60): seen}, STATIC, now=NOW, tz="UTC"
+    )
+    got = compute(
+        _workload("lambda_fn"), {(inv, 3600): hourly, (inv, 60): stored}, STATIC, now=NOW, tz="UTC"
+    )
+    assert want.peak_to_mean_m is not None
+    assert got == want
+    # Older minutes than 14 days before the frame's end are left out too (the store keeps 15).
+    early = Series(END - timedelta(days=15), 60, tuple(500.0 for _ in range(1440)) + minutes)
+    got = compute(
+        _workload("lambda_fn"), {(inv, 3600): hourly, (inv, 60): early}, STATIC, now=NOW, tz="UTC"
+    )
+    assert got == want
+
+
 def test_demand_prefers_the_front_door() -> None:
     tg = _key(
         "AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/a/1;TargetGroup=tg/b/2", "Sum"

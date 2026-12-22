@@ -70,6 +70,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from cloudoptics.costmap.profile.plan import F_DAYS
 from cloudoptics.costmap.profile.series import Key, Series, SeriesKey, parse_key
 
 if TYPE_CHECKING:
@@ -469,11 +470,16 @@ def _concurrency(items: Sequence[Parsed], f: Frame, r: Values) -> Values:
 
 
 def _minutes(items_m: Sequence[Parsed], f: Frame) -> tuple[Values, str | None]:
+    """Tier F's minutes, at most ``F_DAYS`` back from the frame's end and never past it: the
+    store keeps minutes read after the profile's ``now`` (a later run, or the store's 15 days),
+    and they must not enter a profile worked out as of an earlier time (a stored-only rewrite)."""
     parts = demand_parts(items_m)
     if not parts:
         return [], None
-    start = min(p.series.start for p in parts)
-    end = max(p.series.end for p in parts)
+    end = min(max(p.series.end for p in parts), f.end)
+    start = max(min(p.series.start for p in parts), end - timedelta(days=F_DAYS))
+    if start >= end:
+        return [], None
     n = int((end - start).total_seconds() // MINUTE)
     cols = [on_grid(p, start, n, MINUTE, f.first_seen) for p in parts]
     return combine(cols, sum), (end - timedelta(seconds=MINUTE)).date().isoformat()
