@@ -176,6 +176,7 @@ def inputs(
     stored: dict[Any, Series] | None = None,
     weighted: bool | None = False,
     warm_pool: bool | None = False,
+    counts_skipped: frozenset[date] = frozenset(),
     no_arn: frozenset[str] = frozenset(),
     unmapped_billed: dict[int, frozenset[str]] | None = None,
 ) -> _BacktestInput:
@@ -196,6 +197,7 @@ def inputs(
         map_through=map_through or (NOW - timedelta(days=1)).date(),
         weighted=weighted,
         warm_pool=warm_pool,
+        counts_skipped=counts_skipped,
         no_arn=no_arn,
         unmapped_billed=unmapped_billed or {},
     )
@@ -437,6 +439,36 @@ def test_backtest_group_with_a_pool_now_needs_its_capacity_points() -> None:
     stored = y.stored()
     stored[(WARM, 3600)] = Series(y.start, 3600, tuple(y.units))
     assert compute(inputs(y, stored=stored, warm_pool=True), y)["months_billed"] == 3
+
+
+def test_backtest_counts_left_out_for_the_read_limit_say_so() -> None:
+    """The group counts weren't read in a month because the plan needed more than
+    the accepted read limit (the profile job marked that month): ``counts_over_limit``, whose
+    fix is raising the limit, not turning on group metrics."""
+    y = year()
+    unread = {k: v for k, v in y.stored().items() if k[0] not in (TOTAL, STANDBY, WARM)}
+    november = deploy_jobs.month_bounds(y.start, y.months)[10].date()
+    got = compute(inputs(y, stored=unread, counts_skipped=frozenset({november})), y)
+    assert got["month_reasons"] == {
+        "10": "instances_unseen",
+        "11": "counts_over_limit",
+        "12": "instances_unseen",
+    }
+
+
+def test_backtest_counts_read_but_not_published_stay_instances_unseen() -> None:
+    """Group metrics collection off: the counts were read for every hour (stored, no point),
+    so even in a month the job also left them out once for the limit it is instances_unseen,
+    and so is a month never read with no limit marker."""
+    y = year()
+    november = deploy_jobs.month_bounds(y.start, y.months)[10].date()
+    blank = (None,) * len(y.units)
+    stored = {**y.stored(), (TOTAL, 3600): Series(y.start, 3600, blank)}
+    got = compute(inputs(y, stored=stored, counts_skipped=frozenset({november})), y)
+    assert set(got["month_reasons"].values()) == {"instances_unseen"}
+    unread = {k: v for k, v in y.stored().items() if k[0] not in (TOTAL, STANDBY)}
+    got = compute(inputs(y, stored=unread), y)
+    assert set(got["month_reasons"].values()) == {"instances_unseen"}
 
 
 def test_backtest_hours_the_warm_pool_was_not_read_are_unseen() -> None:

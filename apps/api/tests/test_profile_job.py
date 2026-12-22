@@ -851,6 +851,15 @@ def metric_names(calls: list[dict[str, Any]]) -> set[str]:
     return {q["MetricStat"]["Metric"]["MetricName"] for c in calls for q in c["MetricDataQueries"]}
 
 
+def counts_skipped(owner_sql, w: W) -> bool:  # type: ignore[no-untyped-def]
+    [(skipped,)] = owner_sql(
+        "SELECT counts_skipped FROM map_cw_budget WHERE connection_id = %s "
+        "AND month = '2026-12-01'",
+        w.connection,
+    )
+    return bool(skipped)
+
+
 async def needed_cap(w: W) -> int:
     """The cap the connection's plan needs, as the opt-in shows it."""
     from cloudoptics.platform.db import get_sessionmaker, scope
@@ -876,6 +885,8 @@ async def test_over_the_accepted_cap_the_group_counts_go_first(  # type: ignore[
         assert not metric_names(cw.calls) & GROUP_COUNTS
         cap, _used, _, _, paused_at = budget(owner_sql, w)
         assert (cap, paused_at) == (needed - 1, None)  # never raised, never paused
+        # The month is marked, so the back-test can say why its counts are missing.
+        assert counts_skipped(owner_sql, w) is True
         # The next day: still refreshed, still without them (not built again for them).
         f_day = plan.slot_minute(uuid.UUID(w.connection)) % 7
         day = next_day(DAY1, f_day, weekly=False)
@@ -904,6 +915,7 @@ async def test_with_room_under_the_cap_the_group_counts_are_read(  # type: ignor
     try:
         assert await run(w, DAY1) == "built"
         assert metric_names(cw.calls) >= GROUP_COUNTS
+        assert counts_skipped(owner_sql, w) is False
     finally:
         clear(owner_sql, w)
 

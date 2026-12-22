@@ -131,6 +131,11 @@ ASG_SETTINGS = text(
     "SELECT node_id, config, coverage FROM map_scaling_config "
     "WHERE snapshot_id = :s AND source = 'asg' AND node_id = ANY(:n)"
 )
+# This month's plan left the back-test's group counts out for the read limit.
+MARK_COUNTS_SKIPPED = text(
+    "UPDATE map_cw_budget SET counts_skipped = true "
+    "WHERE connection_id = :c AND month = :m AND NOT counts_skipped"
+)
 PAUSE = text(
     "UPDATE map_cw_budget SET paused_at = coalesce(paused_at, now()) "
     "WHERE connection_id = :c AND month = :m"
@@ -629,6 +634,7 @@ async def profile_connection(
             # months are then not comparable (fail closed) and the profiles keep their reads.
             counts_on = budget is None or needed <= int(budget.cap_metrics)
             if budget is not None and not counts_on:
+                await db.execute(MARK_COUNTS_SKIPPED, {"c": connection_id, "m": month})
                 log.info(
                     "costmap profile: connection %s back-test group counts left out (the plan "
                     "needs a cap of %d, the accepted cap is %d)",

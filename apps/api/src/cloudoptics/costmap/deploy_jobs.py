@@ -2052,6 +2052,11 @@ LAMBDA_UNMAPPED = text(
     "AND c.bucket = 'node' AND c.source = 'bill' AND c.resource_id = l.resource_id "
     "AND c.account_id = l.provider_account_id) ORDER BY f.node_id"
 )
+# The months whose profile plan left the back-test's group counts out for the
+# read limit (profile_jobs.MARK_COUNTS_SKIPPED).
+COUNTS_SKIPPED = text(
+    "SELECT month FROM map_cw_budget WHERE connection_id = :c AND counts_skipped ORDER BY month"
+)
 #: A month without a bill line for the gated drivers is not billed, not "couldn't price".
 NOT_BILLED = frozenset({"no_bill_lines", "no_priced_lines"})
 # The application is still confirmed and its report's snapshot still there (review M1).
@@ -2254,6 +2259,9 @@ class _BacktestInput:
     #: The Auto Scaling group's instance types carry weights other than 1 (capacity units are
     #: not instances); None: its settings weren't read (follow-up C).
     weighted: bool | None = False
+    #: Month starts whose profile plan left the group counts out for the read limit (fix
+    #: round 1).
+    counts_skipped: frozenset[date] = frozenset()
     #: Mapped functions the map has no ARN for: they can't be checked (round 4 N7).
     no_arn: frozenset[str] = frozenset()
     #: Months 10-12: the workload's instances and functions with no mapped bill line whose own
@@ -2386,6 +2394,9 @@ async def _backtest_read(
         map_through=read.period[1],
         warm_pool=_warm_pool(read, w),
         weighted=_weighted(read, w),
+        counts_skipped=frozenset(
+            r.month for r in await db.execute(COUNTS_SKIPPED, {"c": read.connection_id})
+        ),
         no_arn=no_arn,
         unmapped_billed=unmapped_billed,
     )
@@ -2451,6 +2462,18 @@ def _group_instances_max(
         hour = max(v for v in (pool, group) if v is not None)
         top = hour if top is None else max(top, hour)
     return top
+
+
+def _counts_unread(inp: _BacktestInput, start: datetime, end: datetime) -> bool:
+    """A group count was never read for some hour of ``start``..``end`` (its stored series
+    doesn't cover it) in a month whose profile plan left the counts out for the read limit.
+    A count read but not published (group metrics off) covers its hours: not this."""
+    if start.date() not in inp.counts_skipped:
+        return False
+    return any(
+        _hourly_points(inp.stored, metric, start, end) is None
+        for metric in (*GROUP_TOTAL, WARM_POOL_CAPACITY)
+    )
 
 
 def _hourly_points(
@@ -2540,6 +2563,8 @@ def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime
         top = _group_instances_max(
             inp.stored, bounds[m - 1], bounds[m], inp.weighted, inp.warm_pool
         )
+        if top is None and _counts_unread(inp, bounds[m - 1], bounds[m]):
+            return "counts_over_limit"  # not read because of the read limit
         if top is None or top > seen:
             return "instances_unseen"
     month_start = bounds[m - 1].date()

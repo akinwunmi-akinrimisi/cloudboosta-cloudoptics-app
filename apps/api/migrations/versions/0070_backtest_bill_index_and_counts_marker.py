@@ -1,4 +1,6 @@
-"""A byte-wise index for "this resource id or a qualified one" on ``cost_resource_daily``.
+"""The back-test's bill index and the read-limit marker (judges follow-ups, ADR-024 §8).
+
+1. A byte-wise index for "this resource id or a qualified one" on ``cost_resource_daily``.
 
 The back-test (judge (b), ADR-024 §8) looks for a Lambda function's lines under its ARN or a
 qualified ARN (``<arn>:<version or alias>``, costjoin rule 1). ``starts_with`` and ``LIKE`` can't
@@ -17,11 +19,20 @@ B-tree indexes on the types text ... The difference from the default operator cl
 the values are compared strictly character by character rather than according to the
 locale-specific collation rules."
 
+2. ``map_cw_budget.counts_skipped``: the profile job left the Auto Scaling group counts read
+only for the back-test out of that month's plan, because it needed more than the accepted read
+limit (follow-up A never raises it). The back-test then says "over the read limit", whose fix
+is raising the limit, instead of "turn on group metrics".
+
 Revision ID: 0070
 Revises: 0069
 """
 
-from cloudoptics.platform.migration_sql import drop_index_concurrently, ensure_valid_index
+from cloudoptics.platform.migration_sql import (
+    drop_index_concurrently,
+    ensure_valid_index,
+    run_sql,
+)
 
 revision = "0070"
 down_revision = "0069"
@@ -36,9 +47,19 @@ CREATE = (
 )
 
 
+ADD_MARKER = """
+ALTER TABLE map_cw_budget ADD COLUMN IF NOT EXISTS counts_skipped boolean NOT NULL DEFAULT false;
+"""
+DROP_MARKER = """
+ALTER TABLE map_cw_budget DROP COLUMN IF EXISTS counts_skipped;
+"""
+
+
 def upgrade() -> None:
+    run_sql(ADD_MARKER)
     ensure_valid_index(INDEX, CREATE)
 
 
 def downgrade() -> None:
     drop_index_concurrently(INDEX)
+    run_sql(DROP_MARKER)

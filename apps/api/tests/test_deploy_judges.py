@@ -1497,6 +1497,7 @@ def test_backtest_month_reasons_have_honest_text() -> None:
         deploy_jobs.UNMAPPED_IDS,
         "function_ids_changed",
         "instances_unseen",
+        "counts_over_limit",
         "instances_changed",
         "bill_incomplete",
         "map_older",
@@ -1505,6 +1506,9 @@ def test_backtest_month_reasons_have_honest_text() -> None:
     }
     assert reasons <= set(BACKTEST_MONTH_REASON)
     assert "map is refreshed" in BACKTEST_MONTH_REASON["map_older"][1]
+    # The read limit's reason sends an admin to raise it, not to group metrics.
+    text, fix = BACKTEST_MONTH_REASON["counts_over_limit"]
+    assert "read limit" in text and "Raise the limit" in fix and "group metrics" not in fix
     # Judges follow-up F: compared once we have processed a complete day, not on delivery.
     assert BACKTEST_MONTH_REASON["no_complete_bill"][1].endswith(
         "once the first complete day of the bill has been processed."

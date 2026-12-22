@@ -281,8 +281,18 @@ def index_state(conn: psycopg.Connection) -> tuple[bool, str] | None:
     return None if row is None else (bool(row[0]), str(row[1]))
 
 
+def marker_column(conn: psycopg.Connection) -> object:
+    row = conn.execute(
+        "SELECT data_type || ' ' || is_nullable || ' ' || column_default "
+        "FROM information_schema.columns "
+        "WHERE table_name = 'map_cw_budget' AND column_name = 'counts_skipped'"
+    ).fetchone()
+    return None if row is None else row[0]
+
+
 def test_0070_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
     cfg, conn = migrated
+    assert marker_column(conn) == "boolean NO false"
     state = index_state(conn)
     assert state is not None and state[0]
     assert state[1].endswith(
@@ -291,10 +301,12 @@ def test_0070_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
     )
     command.downgrade(cfg, "0069")
     assert index_state(conn) is None
+    assert marker_column(conn) is None
     # The index of 0024 is untouched either way.
     assert conn.execute("SELECT to_regclass('public.cost_resource_daily_resource_idx')").fetchone()
     command.upgrade(cfg, "head")
     assert index_state(conn) == state
+    assert marker_column(conn) == "boolean NO false"
 
 
 def test_a_rerun_of_0070_rebuilds_an_invalid_index(

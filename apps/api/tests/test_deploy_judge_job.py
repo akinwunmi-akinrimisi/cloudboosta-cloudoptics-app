@@ -211,6 +211,42 @@ async def test_backtest_reads_lines_and_first_billed_days(  # type: ignore[no-un
     assert set(inp.mapped) <= set(asg.workload.node_ids)
 
 
+async def test_backtest_reads_the_months_the_counts_were_left_out(  # type: ignore[no-untyped-def]
+    app, owner_sql
+) -> None:
+    """The months the profile job left the group counts out for the read limit
+    (``map_cw_budget.counts_skipped``) reach the back-test, so it can say so."""
+    from dataclasses import replace
+    from datetime import date
+
+    from test_deploy_backtest import context
+
+    from cloudoptics.platform.db import scope
+
+    w, group = app
+    t = uuid.UUID(w.tenant)
+    start, months = deploy_jobs.year_months(DAY1)
+    bounds = deploy_jobs.month_bounds(start, months)
+    async with get_sessionmaker()() as db:
+        read, got = await deploy_jobs._assemble(db, t, uuid.UUID(group), now=DAY1)
+    [asg] = [c for c in got.contexts if c.workload.kind == "asg"]
+    modelled = replace(asg, present=context().present)
+    owner_sql(
+        "INSERT INTO map_cw_budget (tenant_id, connection_id, month, cap_metrics, "
+        "counts_skipped) VALUES (%s, %s, '2026-11-01', 1000, true), "
+        "(%s, %s, '2026-10-01', 1000, false) ON CONFLICT (tenant_id, connection_id, month) "
+        "DO UPDATE SET counts_skipped = EXCLUDED.counts_skipped",
+        w.tenant,
+        w.connection,
+        w.tenant,
+        w.connection,
+    )
+    async with get_sessionmaker()() as db, db.begin():
+        await scope(db, tenant_id=t)
+        inp = await deploy_jobs._backtest_read(db, t, read, modelled, bounds, DAY1)
+    assert inp.counts_skipped == frozenset({date(2026, 11, 1)})
+
+
 async def test_backtest_reads_workload_nodes_billed_but_not_mapped(  # type: ignore[no-untyped-def]
     app, owner_sql
 ) -> None:

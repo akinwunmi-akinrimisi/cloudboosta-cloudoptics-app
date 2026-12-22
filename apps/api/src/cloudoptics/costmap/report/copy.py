@@ -443,6 +443,14 @@ BACKTEST_MONTH_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
             "Turn on group metrics collection for the group (EC2 console, Auto Scaling "
             "groups, Monitoring) so we can see it.",
         ),
+        "counts_over_limit": (
+            "That month we didn't read the Auto Scaling group's instance counts: reading them "
+            "would have gone over this connection's monthly CloudWatch read limit, so we can't "
+            "tell whether all of that month's instance lines are in the bill we read.",
+            "Ask an admin to raise the monthly read limit (Traffic reading is on, then Raise the "
+            "limit). The counts are read again from the next run, and the month is compared "
+            "once they cover it.",
+        ),
         "instances_changed": (
             "An instance running now was first billed during or after that month (it was "
             "launched or replaced then), so the bill of what ran before it can't be read.",
