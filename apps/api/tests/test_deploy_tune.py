@@ -632,3 +632,16 @@ def test_m17_not_shown_on_a_group_with_a_warm_pool() -> None:
     extra["scaling.has_warm_pool"] = None
     got = run(build("m17", extra_facts=extra), ("M17",))["M17"]
     assert got.status == "couldnt_check" and got.reason_key == "scaling"
+
+
+def test_m17_commitment_loss_comes_off_the_saving() -> None:
+    """#176 review I6: a reservation that covers more than the On-Demand base loses what covered
+    the units moving to Spot. Not knowing how much it covers, the worst case: all it can,
+    here more than the $29.952 that moves, so the whole of that is lost."""
+    held = Held("ri-big", "ec2_ri", Decimal("0.3"), datetime(2027, 6, 30, tzinfo=UTC), "t3", REGION)
+    got = run(build("m17", held=(held,)), ("M17",))["M17"]
+    assert got.saving is not None
+    assert got.saving.p50 == Decimal("19.152000") - Decimal("29.952000")
+    assert got.status == "listed" and got.reason_key == "costs_more"
+    assert got.stranded_usd is not None and got.stranded_usd > 0
+    assert any("couldn't see how much" in line for line in got.before_you_move)
