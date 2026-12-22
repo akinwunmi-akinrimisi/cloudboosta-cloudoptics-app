@@ -23,6 +23,7 @@ from test_deploy_draws import calendar, diurnal, midnight_draws
 from cloudoptics.costmap.deploy.draws import SharedDraws
 from cloudoptics.costmap.deploy.gate import GateResult
 from cloudoptics.costmap.deploy.types import (
+    DEFAULT_ROUNDTRIP_CAPS,
     K_GRID,
     Answers,
     CouldntCheck,
@@ -214,9 +215,14 @@ VETO_KEYS: tuple[str, ...] = (
 OTHER_KEYS: tuple[str, ...] = tuple(k for k in sorted(PERTURB) if k not in VETO_KEYS)
 
 CAPS = {
-    "default": {"asg_to_lambda": "medium", "asg_to_fargate": "medium"},
-    "passed": {"asg_to_lambda": None, "asg_to_fargate": None},
-    "failed": {"asg_to_lambda": "low", "asg_to_fargate": "low"},
+    "default": dict(DEFAULT_ROUNDTRIP_CAPS),
+    # A pass lifts what each round trip judges; Express Mode stays at medium (#179 review).
+    "passed": {
+        **DEFAULT_ROUNDTRIP_CAPS,
+        ("M24", "ecs_fargate"): None,
+        ("M25", "lambda_event"): None,
+    },
+    "failed": dict.fromkeys(DEFAULT_ROUNDTRIP_CAPS, "low"),
 }
 
 

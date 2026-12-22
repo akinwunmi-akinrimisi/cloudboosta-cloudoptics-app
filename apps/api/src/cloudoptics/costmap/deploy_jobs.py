@@ -1191,7 +1191,7 @@ def work_out(
     moves: MoveCatalogue,
     *,
     misses: Mapping[tuple[str, str, str], str] | None = None,
-    caps: Mapping[str, Literal["medium", "low"] | None] | None = None,
+    caps: Mapping[tuple[str, str], Cap] | None = None,
 ) -> Assembled:
     """Pure: the contexts, each workload's gate and the application's gate. ``misses``: the
     refs the daily price job looked for and could not cache (``price_source.load_misses``);
@@ -1307,7 +1307,7 @@ async def _assemble(
         read = await _read_application(db, tenant_id, group_id, now)
         card = await price_source.load_rate_card(db, read.regions, now.date())
         looked = await price_source.load_misses(db, read.regions)
-        caps = await roundtrip_caps(db)
+    caps = await roundtrip_caps()  # its own session: never inside the tenant's (I1)
     misses = {key: miss.reason for key, miss in looked.items()}
     return read, work_out(read, card, cat, moves, misses=misses, caps=caps)
 
@@ -1669,33 +1669,51 @@ async def co_enrolled(db: AsyncSession, connection_id: uuid.UUID) -> bool | None
     return None if found is None else enrolment_state(found.enrolment)
 
 
-# Judge (a2)'s newest round-trip run per translation (plan Task 23, review I11): ``results``
-# holds ``pair`` (a ``ROUNDTRIP_PAIRS`` key) and ``passed`` (a JSON boolean). A row whose
-# ``passed`` is not a boolean reads as no verdict (medium), never a 500.
+# Judge (a2)'s newest round-trip run per (move, target option) in the platform workspace
+# (#177 review I1; PR 12b-2's rows: ``results.schema`` "roundtrip-1", ``move``, ``option``,
+# ``passed`` a JSON boolean). Read through the scheduler_roundtrip_read policy (0069), never in
+# a tenant session. A ``passed`` that is not a boolean reads as no verdict; nothing is cast.
 ROUNDTRIP_LATEST = text(
-    "SELECT DISTINCT ON (results ->> 'pair') results ->> 'pair' AS pair, "
+    "SELECT DISTINCT ON (results ->> 'move', results ->> 'option') "
+    "results ->> 'move' AS move, results ->> 'option' AS option, "
     "CASE WHEN jsonb_typeof(results -> 'passed') = 'boolean' "
-    "THEN (results ->> 'passed') = 'true' END AS passed "
-    "FROM map_judge_run WHERE kind = 'roundtrip' AND jsonb_typeof(results) = 'object' "
-    "AND results ->> 'pair' = ANY(:pairs) "
-    "ORDER BY results ->> 'pair', run_at DESC, id DESC"
+    "THEN (results -> 'passed') = 'true'::jsonb END AS passed "
+    "FROM map_judge_run WHERE kind = 'roundtrip' AND tenant_id = :platform_tenant "
+    "AND jsonb_typeof(results) = 'object' AND results ->> 'schema' = 'roundtrip-1' "
+    "ORDER BY results ->> 'move', results ->> 'option', run_at DESC, id DESC"
 )
 
+Cap = Literal["medium", "low"] | None
 
-async def roundtrip_caps(db: AsyncSession) -> Mapping[str, Literal["medium", "low"] | None]:
-    """The confidence cap each round-trip translation puts on its moves (plan Task 23): no
-    verdict yet is ``medium``, the newest run ``passed`` lifts it (``None``), a failed one is
-    ``low`` (never recommended). RLS scopes the rows to the tenant ``db`` is scoped to."""
-    caps: dict[str, Literal["medium", "low"] | None] = dict.fromkeys(ROUNDTRIP_PAIRS, "medium")
-    if not JUDGE_RUN_TABLE:
-        return caps
-    found = await db.execute(ROUNDTRIP_LATEST, {"pairs": sorted(ROUNDTRIP_PAIRS)})
-    for row in found:
-        if row.passed is True:
-            caps[row.pair] = None
-        elif row.passed is False:
-            caps[row.pair] = "low"
+
+def translation_caps(latest: Mapping[tuple[str, str], bool | None]) -> dict[tuple[str, str], Cap]:
+    """The cap per (move, target option) from the newest verdict per (move, option) (#179's
+    rules; replace with ``roundtrip.translation_caps`` once PR 12b-2 is in): no verdict is
+    ``medium``; a pass lifts its own translation (``None``); a fail is ``low`` (never
+    recommended). Express Mode runs on Fargate: a failed Fargate run makes it ``low`` too, a
+    pass leaves it at ``medium``."""
+    caps: dict[tuple[str, str], Cap] = dict(DEFAULT_ROUNDTRIP_CAPS)
+    for keys in ROUNDTRIP_PAIRS.values():
+        verdict = latest.get(keys[0])  # the translation the round trip judges
+        if verdict is True:
+            caps[keys[0]] = None
+        elif verdict is False:
+            caps.update(dict.fromkeys(keys, "low"))
     return caps
+
+
+async def roundtrip_caps() -> dict[tuple[str, str], Cap]:
+    """Judge (a2)'s caps for every workspace's report, read in their own short session under
+    the scheduler scope from the platform workspace (``Settings.roundtrip_workspace``) only;
+    unset, every cap is ``medium``."""
+    platform = get_settings().roundtrip_workspace
+    if not JUDGE_RUN_TABLE or platform is None:
+        return dict(DEFAULT_ROUNDTRIP_CAPS)
+    async with get_sessionmaker()() as db, db.begin():
+        await scheduler_scope(db)
+        found = await db.execute(ROUNDTRIP_LATEST, {"platform_tenant": platform})
+        latest = {(row.move, row.option): row.passed for row in found}
+    return translation_caps(latest)
 
 
 def _reads(

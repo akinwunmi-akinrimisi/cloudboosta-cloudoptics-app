@@ -117,6 +117,7 @@ from cloudoptics.costmap.deploy.simulate import (
 )
 from cloudoptics.costmap.deploy.tune import TunedPresent
 from cloudoptics.costmap.deploy.types import (
+    DEFAULT_ROUNDTRIP_CAPS,
     HOURS_PER_WEEK,
     K_GRID,
     CouldntCheck,
@@ -156,9 +157,10 @@ REPLATFORM_MOVES = ("M24", "M25", "M26", "M27", "M28", "M29", "M31", "M32", "M35
 
 #: Judge (a2)'s translations (Task 39's stacks) and the moves each one caps (review I11): ADR
 #: §6.1 M24 is ASG or EC2 to ECS on Fargate or Express Mode, M25 is ASG, EC2 or ECS to Lambda.
-ROUNDTRIP_PAIRS: Mapping[str, tuple[str, ...]] = {
-    "asg_to_lambda": ("M25",),
-    "asg_to_fargate": ("M24",),
+ROUNDTRIP_PAIRS: Mapping[str, tuple[tuple[str, str], ...]] = {
+    "asg_to_lambda": (("M25", "lambda_event"),),
+    # Express Mode runs on Fargate: a failed Fargate round trip caps it too (#179 review).
+    "asg_to_fargate": (("M24", "ecs_fargate"), ("M24", "ecs_express_mode")),
 }
 
 #: DC9 is not confirmed (module docstring): these moves stay at medium at most.
@@ -661,9 +663,8 @@ def _confidence(
         got = _lower(got, rate_cap(eff))
     if move.id in DC9_MOVES:
         got = _lower(got, "medium")
-    for pair, moves in ROUNDTRIP_PAIRS.items():
-        if move.id in moves:
-            got = _lower(got, ctx.roundtrip_caps.get(pair, "medium"))
+    if (move.id, option_id) in DEFAULT_ROUNDTRIP_CAPS:
+        got = _lower(got, ctx.roundtrip_caps.get((move.id, option_id), "medium"))
     return got
 
 

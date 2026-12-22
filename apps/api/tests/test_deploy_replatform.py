@@ -5,7 +5,6 @@ Every rate here is made up for the test; none is an AWS price."""
 from __future__ import annotations
 
 import re
-import uuid
 from collections.abc import Mapping
 from dataclasses import replace
 from decimal import Decimal
@@ -559,11 +558,29 @@ def test_translation_capped_medium_until_a2_passes() -> None:
     default = run(ctx(features=best))
     assert {e.confidence for e in by(default, "M24") if e.saving} == {"medium"}
     assert {e.confidence for e in by(default, "M25") if e.saving} <= {"medium", "low"}
-    passed = run(ctx(features=best, caps={"asg_to_fargate": None, "asg_to_lambda": None}))
+    passed = run(
+        ctx(
+            features=best,
+            caps={
+                ("M24", "ecs_fargate"): None,
+                ("M24", "ecs_express_mode"): None,
+                ("M25", "lambda_event"): None,
+            },
+        )
+    )
     assert "high" in {e.confidence for e in by(passed, "M24") if e.saving}
     # M25's own catalogue rule (cold starts, Lambda memory) keeps it at medium even then.
     assert {e.confidence for e in by(passed, "M25") if e.saving} <= {"medium", "low"}
-    failed = run(ctx(features=best, caps={"asg_to_fargate": "low", "asg_to_lambda": "low"}))
+    failed = run(
+        ctx(
+            features=best,
+            caps={
+                ("M24", "ecs_fargate"): "low",
+                ("M24", "ecs_express_mode"): "low",
+                ("M25", "lambda_event"): "low",
+            },
+        )
+    )
     assert {e.confidence for e in failed if e.move_id in ("M24", "M25") and e.saving} == {"low"}
     got = recommend(failed, PASS, day_rate_set=False, review_on=False)
     assert all(e.status == "listed" for e in got if e.move_id in ("M24", "M25") and e.saving)
@@ -572,16 +589,21 @@ def test_translation_capped_medium_until_a2_passes() -> None:
 def test_roundtrip_pairs_match_move_catalogue() -> None:
     """Each translation's source is in its moves' detect and its target among their targets."""
     target = {"lambda": "lambda_event", "fargate": "ecs_fargate"}
-    for pair, moves in ROUNDTRIP_PAIRS.items():
+    for pair, keys in ROUNDTRIP_PAIRS.items():
         source, _, to = pair.partition("_to_")
-        for move_id in moves:
+        assert keys[0][1] == target[to], pair  # the translation the round trip judges first
+        for move_id, option_id in keys:
             move = MOVES.moves[move_id]
             assert move_id in REPLATFORM_MOVES
             expr = compile_expr(move.detect, SPECS)
             assert ("workload.kind", source) in expr.literals, (pair, move_id)
-            assert target[to] in move.target_options, (pair, move_id)
+            assert option_id in move.target_options, (pair, move_id)
     assert set(ROUNDTRIP_PAIRS) == {"asg_to_lambda", "asg_to_fargate"}
-    assert ctx().roundtrip_caps == {"asg_to_lambda": "medium", "asg_to_fargate": "medium"}
+    assert ctx().roundtrip_caps == {
+        ("M24", "ecs_fargate"): "medium",
+        ("M24", "ecs_express_mode"): "medium",
+        ("M25", "lambda_event"): "medium",
+    }
 
 
 # --- confidence, caveats, money ---------------------------------------------------------------
@@ -590,7 +612,11 @@ def test_roundtrip_pairs_match_move_catalogue() -> None:
 def test_confidence_never_above_the_caveat_cap() -> None:
     """X20a: the caveat cap is ``vetoes.confidence_cap`` of the option's own hits. A quota
     caveat alone gives medium; a quota caveat and any other caveat give low."""
-    passed = {"asg_to_fargate": None, "asg_to_lambda": None}
+    passed = {
+        ("M24", "ecs_fargate"): None,
+        ("M24", "ecs_express_mode"): None,
+        ("M25", "lambda_event"): None,
+    }
     quota = run(ctx(features={"concurrency_p99": 1200.0}, caps=passed))
     (m25,) = by(quota, "M25", "lambda_event", "x86_64")
     assert any(h.quota for h in m25.vetoes)
@@ -727,55 +753,6 @@ def test_no_aws_or_database_imports() -> None:
             (n.module or "").split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
         }
         assert not ({"boto3", "botocore", "sqlalchemy"} & (names | mods))
-
-
-# --- roundtrip_caps (database) ----------------------------------------------------------------
-
-
-async def test_roundtrip_caps_from_latest_judge_run(  # type: ignore[no-untyped-def]
-    client, login, owner_sql, monkeypatch
-) -> None:
-    from test_profile_job import profiled_workspace
-
-    from cloudoptics.costmap import deploy_jobs
-    from cloudoptics.platform.db import get_sessionmaker, scope
-
-    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
-
-    async def caps() -> Mapping[str, Any]:
-        async with get_sessionmaker()() as db, db.begin():
-            await scope(db, tenant_id=uuid.UUID(w.tenant))
-            return await deploy_jobs.roundtrip_caps(db)
-
-    assert await caps() == {"asg_to_lambda": "medium", "asg_to_fargate": "medium"}
-    for days, results in (
-        (3, '{"pair": "asg_to_fargate", "passed": false}'),
-        (1, '{"pair": "asg_to_fargate", "passed": true}'),
-        (2, '{"pair": "asg_to_lambda", "passed": false}'),
-        (5, '{"pair": "asg_to_lambda", "passed": true}'),
-    ):
-        owner_sql(
-            "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at, results) "
-            "VALUES (gen_random_uuid(), %s, %s, 'roundtrip', "
-            "now() - make_interval(days => %s), %s::jsonb)",
-            w.tenant,
-            w.connection,
-            days,
-            results,
-        )
-    assert await caps() == {"asg_to_lambda": "low", "asg_to_fargate": None}  # the newest wins
-    for malformed in ('{"pair": "asg_to_fargate", "passed": "yes"}', "[1]", '"x"'):
-        owner_sql(
-            "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at, results) "
-            "VALUES (gen_random_uuid(), %s, %s, 'roundtrip', now(), %s::jsonb)",
-            w.tenant,
-            w.connection,
-            malformed,
-        )
-        got = await caps()
-        assert got["asg_to_lambda"] == "low"  # never a 500
-        assert got["asg_to_fargate"] in ("medium", None), malformed
-        owner_sql("DELETE FROM map_judge_run WHERE run_at > now() - interval '1 minute'")
 
 
 def test_shared_draws_used() -> None:

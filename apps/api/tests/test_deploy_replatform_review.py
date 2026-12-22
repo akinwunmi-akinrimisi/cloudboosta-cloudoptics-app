@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -342,3 +343,104 @@ def evaluate(c, tuned, s):  # type: ignore[no-untyped-def]
     from cloudoptics.costmap.deploy.replatform import evaluate_replatform
 
     return evaluate_replatform(c, tuned, PASS, s, today=TODAY)
+
+
+# --- I1: round-trip caps from the platform workspace, read under the scheduler ----------------
+
+FARGATE = ("M24", "ecs_fargate")
+EXPRESS = ("M24", "ecs_express_mode")
+LAMBDA = ("M25", "lambda_event")
+MEDIUM = {FARGATE: "medium", EXPRESS: "medium", LAMBDA: "medium"}
+
+
+def _tenant_with_connection(owner_sql) -> tuple[str, str]:  # type: ignore[no-untyped-def]
+    import uuid
+
+    tenant, conn = str(uuid.uuid4()), str(uuid.uuid4())
+    owner_sql(
+        "INSERT INTO tenant (id, name, country_code, display_currency) "
+        "VALUES (%s, 'T', 'NG', 'NGN')",
+        tenant,
+    )
+    owner_sql(
+        "INSERT INTO cloud_connection (id, tenant_id, provider_account_id, account_type, "
+        "role_arn, external_id_enc, stack_name) VALUES "
+        "(%s, %s, '123456789012', 'standalone', 'arn', '\\x00', 's')",
+        conn,
+        tenant,
+    )
+    return tenant, conn
+
+
+def _run(
+    owner_sql, tenant: str, conn: str, days: int, results: str, kind: str = "roundtrip"
+) -> None:  # type: ignore[no-untyped-def]
+    owner_sql(
+        "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at, options_version, "
+        "results) VALUES (gen_random_uuid(), %s, %s, %s, now() - make_interval(days => %s), "
+        "'v1', %s::jsonb)",
+        tenant,
+        conn,
+        kind,
+        days,
+        results,
+    )
+
+
+def _result(pair: str, move: str, option: str, passed: str) -> str:
+    body = {"schema": "roundtrip-1", "pair": pair, "move": move, "option": option}
+    return json.dumps({**body, "variant": "arm64"})[:-1] + f', "passed": {passed}}}'
+
+
+async def test_roundtrip_caps_come_from_the_platform_workspace(
+    client, owner_sql, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """A run written to the platform workspace (A, which owns the staging connection) caps
+    another workspace's (B's) report; B's own rows and the unset setting change nothing. A
+    failed Fargate run caps Fargate and Express Mode at low; a pass lifts Fargate only."""
+    from cloudoptics.costmap import deploy_jobs
+    from cloudoptics.platform.settings import get_settings
+
+    a, conn_a = _tenant_with_connection(owner_sql)
+    b, conn_b = _tenant_with_connection(owner_sql)
+    monkeypatch.setattr(get_settings(), "costmap_roundtrip_workspace", "")
+    _run(owner_sql, a, conn_a, 3, _result("asg_to_fargate", "M24", "ecs_fargate", "false"))
+    assert await deploy_jobs.roundtrip_caps() == MEDIUM  # unset: medium everywhere
+    monkeypatch.setattr(get_settings(), "costmap_roundtrip_workspace", a)
+    assert await deploy_jobs.roundtrip_caps() == {FARGATE: "low", EXPRESS: "low", LAMBDA: "medium"}
+    _run(owner_sql, a, conn_a, 1, _result("asg_to_fargate", "M24", "ecs_fargate", "true"))
+    _run(owner_sql, a, conn_a, 2, _result("asg_to_lambda", "M25", "lambda_event", "true"))
+    _run(owner_sql, b, conn_b, 0, _result("asg_to_lambda", "M25", "lambda_event", "false"))
+    assert await deploy_jobs.roundtrip_caps() == {FARGATE: None, EXPRESS: "medium", LAMBDA: None}
+    for bad in (
+        _result("asg_to_fargate", "M24", "ecs_fargate", '"yes"'),
+        '{"schema": "roundtrip-0", "move": "M24", "option": "ecs_fargate", "passed": false}',
+        "[1]",
+    ):
+        _run(owner_sql, a, conn_a, 0, bad)
+        got = await deploy_jobs.roundtrip_caps()
+        assert got[LAMBDA] is None
+        assert got[FARGATE] in ("medium", None), bad  # never low from a malformed row
+        owner_sql("DELETE FROM map_judge_run WHERE run_at > now() - interval '1 hour'")
+
+
+async def test_roundtrip_policy_is_not_reachable_from_a_request_session(client, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    """Only the scheduler sees another workspace's round-trip rows, and only those: a request
+    session scoped to B sees none of A's rows, and the scheduler sees no other kind."""
+    import uuid
+
+    from sqlalchemy import text
+
+    from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
+
+    a, conn_a = _tenant_with_connection(owner_sql)
+    b, _ = _tenant_with_connection(owner_sql)
+    _run(owner_sql, a, conn_a, 1, _result("asg_to_fargate", "M24", "ecs_fargate", "true"))
+    _run(owner_sql, a, conn_a, 1, "{}", kind="present")
+    count = text("SELECT kind FROM map_judge_run WHERE tenant_id = :a")
+    async with get_sessionmaker()() as db, db.begin():
+        await scope(db, tenant_id=uuid.UUID(b))
+        assert (await db.execute(count, {"a": a})).all() == []
+    async with get_sessionmaker()() as db, db.begin():
+        await scheduler_scope(db)
+        assert [r.kind for r in await db.execute(count, {"a": a})] == ["roundtrip"]
