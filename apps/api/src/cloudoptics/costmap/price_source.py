@@ -145,8 +145,11 @@ def api_filters(ref: PriceRef, region: str) -> list[dict[str, str]]:
     """The ``GetProducts`` filters of a ref in a Region; placeholder filters are left out.
 
     ``usagetype__bare`` is sent as ``CONTAINS`` (the API has no "ends with"); the rate card then
-    keeps only the exact usage type. A ref's ``by_variant`` filters are not sent: its common
-    filters fetch every variant's rows (the weekly job fetches each variant's own ref)."""
+    keeps only the exact usage type. A ref still holding ``by_variant`` filters is refused
+    (``ValueError``): its common filters alone could fetch the whole service. Only concrete refs
+    are fetched (``rates.concrete``; the weekly job fetches each variant's own; #181 M2)."""
+    if ref.by_variant:
+        raise ValueError(f"{ref.service}: fill by_variant before fetching (rates.concrete)")
     filters: list[dict[str, str]] = []
     for key, value in sorted(ref.filters.items()):
         if value in PLACEHOLDERS:

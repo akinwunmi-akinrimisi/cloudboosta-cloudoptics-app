@@ -140,17 +140,18 @@ FARGATE_VCPU = PriceRef(
 
 def test_api_filters_for_exact_usage_types_and_variants() -> None:
     """GetProducts has no "ends with": an exact usage type is fetched with CONTAINS and checked
-    exactly by the rate card. A ref still holding its per-variant filters fetches the common
-    filters only (every variant's rows); the weekly job fetches each variant's own ref."""
+    exactly by the rate card. A ref still holding its per-variant filters is never sent; the
+    weekly job fetches each variant's own ref."""
     arm = PriceRef(service="AmazonECS", filters=FARGATE_VCPU.by_variant["arm64"])
     assert price_source.api_filters(arm, "eu-west-2") == [
         {"Type": "TERM_MATCH", "Field": "cpuArchitecture", "Value": "ARM"},
         {"Type": "CONTAINS", "Field": "usagetype", "Value": "Fargate-ARM-vCPU-Hours:perCPU"},
         {"Type": "TERM_MATCH", "Field": "regionCode", "Value": "eu-west-2"},
     ]
-    assert price_source.api_filters(FARGATE_VCPU, "eu-west-2") == [
-        {"Type": "TERM_MATCH", "Field": "regionCode", "Value": "eu-west-2"}
-    ]
+    # #181 review M2: a ref still holding its per-variant filters would fetch the whole
+    # service (only regionCode): refused, never sent.
+    with pytest.raises(ValueError, match="by_variant"):
+        price_source.api_filters(FARGATE_VCPU, "eu-west-2")
     plain = PriceRef(service="AmazonECS", filters={})
     assert price_source.ref_key(FARGATE_VCPU, "eu-west-2") != price_source.ref_key(
         plain, "eu-west-2"
