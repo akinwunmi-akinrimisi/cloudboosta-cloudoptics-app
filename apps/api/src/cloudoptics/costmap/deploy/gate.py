@@ -373,6 +373,10 @@ def gate(app_billed_list_usd: Decimal | None, workloads: Sequence[WorkloadGate])
     coverage = quantise(covered / app_billed_list_usd) if app_billed_list_usd > 0 else Decimal(0)
     if not modeled:
         return GateResult("not_judged", None, coverage, "nothing_modelled")
+    if coverage > 1:
+        # #172 review M1: the gated lines can't cost more than the whole application; the two
+        # sides were read differently. Not judged, and never capped to 100%.
+        return GateResult("not_judged", None, coverage, "coverage_inconsistent")
     if coverage < COVERAGE_MIN:
         return GateResult("not_judged", None, coverage, "coverage")
     simulated = sum((w.simulated_list_usd or Decimal(0) for w in modeled), Decimal(0))

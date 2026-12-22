@@ -273,3 +273,10 @@ def test_spot_lines_of_a_mixed_asg_are_not_judged() -> None:
     spot = ec2("USE1-SpotUsage:t3.large", "40", str(40 * D("0.0832")))
     mixed = judge_workload("w-1", present, [box, spot], EC2, CALIB, demand, "us-east-1", rates)
     assert (mixed.status, mixed.reason_key) == ("not_judged", "unmatched_lines")
+
+
+def test_coverage_over_one_is_inconsistent_not_capped() -> None:
+    """#172 review M1: gated lines billed above the application's whole bill mean the two
+    sides were read differently; that is not judged, never capped to 100%."""
+    over = gate(D(100), [WorkloadGate("a", D(120), D(120), "modeled", None)])
+    assert over == GateResult("not_judged", None, D("1.200000"), "coverage_inconsistent")
