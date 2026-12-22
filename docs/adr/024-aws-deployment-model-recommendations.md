@@ -584,6 +584,7 @@ One function, `simulate(option_config, demand_series, calibration, sample) -> dr
 - **DynamoDB:**
   - **on-demand:** consumed units × request-unit price (1:1 is DC9; confidence capped at medium until then);
   - **provisioned:** the hourly level is `ceil(max per-second consumed in the hour ÷ 0.7)`, from tier F, else the hourly Maximum (DC9). 0.7 is AWS's default autoscaling target per the research digest (DC19).
+  - *DC9 and DC19, read 22 Dec 2026 (plan Task 23).* Read and write request units have the same sizes as capacity units (on-demand-capacity-mode.html), so on-demand is consumed units × request-unit price. The `Consumed*CapacityUnits` Maximum is the largest single request, not a rate (metrics-dimensions.html); the per-second rate is the 1-minute Sum ÷ 60, so the "hourly Maximum" fallback above is not usable and DC9 stays **unconfirmed**: M35 and M36 stay capped at medium. Switching to on-demand is allowed "up to four times in a 24-hour rolling window" (on-demand-capacity-mode.html); the console's auto scaling default is "Target utilization: 70%" (bp-switching-capacity-modes.html), confirming 0.7 (DC19).
 - **Static:** S3 data-transfer-out and requests from the bill become CloudFront GB and requests. The cache-hit share is sampled in [0.5, 0.95] (design parameter).
 
 ### 4.3 Price the present (the gate)
@@ -610,6 +611,7 @@ One function, `simulate(option_config, demand_series, calibration, sample) -> dr
 
 - `C_P(k)` is the simulator's cost of the T-present config with demand scaled by a traffic multiplier k. Every `r_h` and demand-driven driver is multiplied by k; floors and fees are not. The cost is on the effective basis (§4.6), with the ε noise term.
 - `C_A(k)` is the same for alternative A.
+- Commitment effects are held at their k = 1 value (an approximation): the present's discount and the alternative's commitment change move each curve by a constant a month at every k, so at small k break-even overstates the alternative's benefit.
 - Both are evaluated at 41 log-spaced points from 0.05 to 20 (design parameter), using **common random numbers**: the same Monte Carlo draws (traffic months, parameters, ε) at every k and for every option. The curves are smooth in k, and their difference is not noise.
 
 **Finding break-even.**
@@ -897,6 +899,8 @@ M25 evaluates three assemblies and keeps the cheapest that no veto blocks:
 3. a function URL.
 
 The ALB leaves the workload's cost only in assemblies 2 and 3, and only if the workload is its sole user.
+
+*#177 review (22 Dec 2026):* assembly 1 is offered only when the present has an ALB node; the present's own door (ALB, API Gateway HTTP or REST API) is priced from the node kinds. M25 picks the cheapest assembly before the gates run (calibration, P10, payback, confidence), so a cheaper assembly that later fails a gate is not swapped for a dearer one that might pass. While `node.alb_sole_user` is unread the ALB's cost stays in, and "before you move" says it may go too. Function and door vetoes count once per veto id.
 
 ### 6.3 Vetoes
 
@@ -1339,7 +1343,7 @@ All accessed 15 Dec 2026 unless stated. Research files: `cloudoptics-reports/cos
 - Graviton: https://aws.amazon.com/ec2/graviton/ ; burstable: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances.html
 - ECS pricing: https://aws.amazon.com/ecs/pricing/ ; Fargate pricing: https://aws.amazon.com/fargate/pricing/ ; task sizes: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html ; Fargate: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html
 - ECS Managed Instances: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ManagedInstances.html ; Express Mode: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/express-service-overview.html
-- App Runner: https://docs.aws.amazon.com/apprunner/latest/dg/apprunner-availability-change.html ; https://aws.amazon.com/apprunner/ (date unconfirmed)
+- App Runner: https://docs.aws.amazon.com/apprunner/latest/dg/apprunner-availability-change.html (read 22 Dec 2026: "we do not plan to introduce new features"; M31's copy says only that) ; https://aws.amazon.com/apprunner/ (date unconfirmed)
 - EKS: https://aws.amazon.com/eks/pricing/ ; https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html ; https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html ; https://docs.aws.amazon.com/eks/latest/best-practices/karpenter.html ; https://docs.aws.amazon.com/eks/latest/userguide/fargate.html ; https://docs.aws.amazon.com/eks/latest/userguide/automode.html
 - Lambda: https://aws.amazon.com/lambda/pricing/ ; https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html ; https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html ; https://docs.aws.amazon.com/lambda/latest/dg/snapstart.html ; https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances.html
 - What's New: https://aws.amazon.com/about-aws/whats-new/2026/11/aws-lambda-managed-instances-scale-to-zero/ ; https://aws.amazon.com/about-aws/whats-new/2026/10/aws-lambda-web-functions/ ; https://aws.amazon.com/about-aws/whats-new/2026/06/aws-lambda-microvms/
@@ -1384,7 +1388,7 @@ All accessed 15 Dec 2026 unless stated. Research files: `cloudoptics-reports/cos
 These pages back catalogue entries, vetoes and the price cache built in PR 4 (plan Tasks 10-12). They were in the plan's Sources or read for a DC; Task 40 keeps them here.
 - ECS service quotas (DC10, no Express Mode quota found): https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-quotas.html
 - Lambda execution environment (cold start range): https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html
-- DynamoDB capacity-mode switching and provisioned mode: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-switching-capacity-modes.html ; https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/provisioned-capacity-mode.html
+- DynamoDB capacity-mode switching and provisioned mode: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-switching-capacity-modes.html ; https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/provisioned-capacity-mode.html ; on-demand mode (22 Dec 2026): https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/on-demand-capacity-mode.html ; capacity modes (22 Dec 2026): https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/capacity-mode.html
 - Price List Query API: https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/using-price-list-query-api.html
 - GetProducts (MaxResults 1-100, FormatVersion aws_v1, NextToken): https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_GetProducts.html
 - Price List filter types (TERM_MATCH, EQUALS, CONTAINS, ANY_OF, NONE_OF): https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_Filter.html
@@ -1426,6 +1430,15 @@ These pages back catalogue entries, vetoes and the price cache built in PR 4 (pl
 - Minor (M18): below 28 days of history M18 is not shown at all (it was listed with a reason), whatever the gate says.
 - Minor (mark as done): the route reads the application again after it takes the connection's group lock (404 "Group not found" if a change that held the lock removed it); the undo also filters on `tenant_id`; a test holds the lock and checks the route waits.
 - Minor (day rate, Q11): when the day rate can't be converted for the report day (a manual rate too old to carry forward, or none), the report keeps the amount and records `reason: fx_rate_missing` with its words (`DAY_RATE_REASON`), instead of dropping it silently; one-off costs are the cash part only and there is no payback. Deliberate deviation (X11): the day rate is set on `PATCH /v1/tenants/{t}` and is not held back when deployment advice is off for the workspace, since it is a workspace setting the report reads only when advice is on.
+
+**Changed by the #177 review (22 Dec 2026)**
+
+- B1 (§4.6): with a held commitment still live and the bill's effective and list cost for the app not read, a re-platform move is couldn't check `present_discount` (fail closed: without the present's discount the saving favours the move). It clears once Task 25 passes the app's bill lines.
+- I2 (§4.5): break-even compares effective costs, the present's discount and the tuned-present offset on its curve and the alternative's commitment change on its curve. A crossing or an "always cheaper" whose side disagrees with the saving's sign is not reported.
+- I1 (§6.1, X14): the round-trip caps come from `map_judge_run (kind = 'roundtrip')` rows of one workspace, the one that owns the staging connection (setting `costmap_roundtrip_workspace`), read under the scheduler's policy `scheduler_roundtrip_read` (migration 0069). Unset, the caps stay medium. Caps are per (move, target option): a failed ASG-to-Fargate trip caps M24 on Fargate and on Express Mode at low; a pass lifts only Fargate. M25 stays at most medium while its catalogue rule caps it, until an (a2) round trip passes.
+- Fargate task sizes: 32 vCPU with 60, 120 or 244 GB is added (https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html, read 22 Dec 2026).
+- Ranking: options with no effort data rank last; the saving per day is never the whole saving when effort is 0.
+- Copy: a reason key shared by the tune and move cards has one wording.
 
 **Standards followed by the build**
 - `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.

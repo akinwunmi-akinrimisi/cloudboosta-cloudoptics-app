@@ -345,16 +345,6 @@ def confidence_cap(hits: Sequence[VetoHit]) -> Literal["medium", "low"] | None:
     return None if count == 0 else "medium" if count == 1 else "low"
 
 
-def _blocking_ids(
-    option_id: str,
-    variant: str,
-    facts: Mapping[str, object],
-    cat: Catalogue,
-) -> tuple[str, ...]:
-    hits = vetoes_at(option_id, variant, facts, cat)
-    return tuple(h.veto_id for h in hits if h.outcome in ("blocked", "unknown_block"))
-
-
 def _runs(
     at: Callable[[float], Iterable[tuple[str, str | None]]], grid: Sequence[float]
 ) -> tuple[Stretch, ...]:
@@ -375,18 +365,42 @@ def _runs(
     return tuple(sorted(out, key=lambda s: (s.k_lo, s.veto_id, s.k_hi)))
 
 
+#: The hits at traffic multiple k: ``vetoes_at`` on ``ctx.facts(k)``, or a caller's memo of it
+#: (plan Task 23: break-even and the caveat stretches ask the same grid points).
+HitsAt = Callable[[float], Sequence[VetoHit]]
+
+
+def hits_at(option_id: str, variant: str, ctx: DeployContext, cat: Catalogue) -> HitsAt:
+    """``vetoes_at`` at each k, worked out once per k (the facts at k are fixed for a context)."""
+    seen: dict[float, tuple[VetoHit, ...]] = {}
+
+    def at(k: float) -> tuple[VetoHit, ...]:
+        k = float(k)
+        if k not in seen:
+            seen[k] = vetoes_at(option_id, variant, ctx.facts(k), cat)
+        return seen[k]
+
+    return at
+
+
+def _blocking(hits: Sequence[VetoHit]) -> tuple[str, ...]:
+    return tuple(h.veto_id for h in hits if h.outcome in ("blocked", "unknown_block"))
+
+
 def stretches(
     option_id: str,
     variant: str,
     ctx: DeployContext,
     cat: Catalogue,
     grid: Sequence[float] = K_GRID,
+    *,
+    hits: HitsAt | None = None,
 ) -> tuple[Stretch, ...]:
     """Contiguous runs of ``grid`` where a veto blocks the option, one run list per veto id
-    (demand facts scaled by k through ``ctx.facts(k)``), sorted by (start, veto id)."""
-    return _runs(
-        lambda k: ((v, None) for v in _blocking_ids(option_id, variant, ctx.facts(k), cat)), grid
-    )
+    (demand facts scaled by k through ``ctx.facts(k)``), sorted by (start, veto id). ``hits``
+    is a memo of ``hits_at`` for the same option and context."""
+    at = hits or hits_at(option_id, variant, ctx, cat)
+    return _runs(lambda k: ((v, None) for v in _blocking(at(k))), grid)
 
 
 def caveat_stretches(
@@ -395,15 +409,18 @@ def caveat_stretches(
     ctx: DeployContext,
     cat: Catalogue,
     grid: Sequence[float] = K_GRID,
+    *,
+    hits: HitsAt | None = None,
 ) -> tuple[Stretch, ...]:
     """Contiguous runs of ``grid`` where a veto is a caveat for the option, each with the
     "before you move" line shown there (#174 review round 2, 4). With no demand-driven hard
     veto in the catalogue (X20), these carry the k-dependence: break-even and the report say
-    "at more than N times today's traffic, ask AWS to raise ..." from them."""
+    "at more than N times today's traffic, ask AWS to raise ..." from them. ``hits`` as in
+    ``stretches``."""
+    found = hits or hits_at(option_id, variant, ctx, cat)
 
     def at(k: float) -> list[tuple[str, str | None]]:
-        hits = vetoes_at(option_id, variant, ctx.facts(k), cat)
-        return [(h.veto_id, h.before_you_move) for h in hits if h.outcome == "caveat"]
+        return [(h.veto_id, h.before_you_move) for h in found(k) if h.outcome == "caveat"]
 
     return _runs(at, grid)
 
@@ -413,12 +430,15 @@ def vetoed_at(
     variant: str,
     ctx: DeployContext,
     cat: Catalogue,
+    *,
+    hits: HitsAt | None = None,
 ) -> Callable[[float], tuple[str, ...]]:
     """The callable ``break_even`` (Task 18) takes: the ids of the vetoes blocking the option at
-    traffic multiple ``k``, sorted (empty when nothing blocks)."""
+    traffic multiple ``k``, sorted (empty when nothing blocks). ``hits`` as in ``stretches``."""
+    found = hits or hits_at(option_id, variant, ctx, cat)
 
     def at(k: float) -> tuple[str, ...]:
-        return _blocking_ids(option_id, variant, ctx.facts(k), cat)
+        return _blocking(found(k))
 
     return at
 

@@ -208,6 +208,11 @@ class Settings(BaseSettings):
     # CLOUDOPTICS_COSTMAP_DEPLOY_WORKSPACES.
     costmap_deploy: bool = False
     costmap_deploy_workspaces: str = ""
+    # The workspace that owns the staging connection judge (a2) runs its round trips under
+    # (PR 12b-2 writes map_judge_run rows there). Its verdicts cap the translations' confidence
+    # in every workspace's report (#177 review I1). Unset: no verdict is read and the caps stay
+    # at medium. One workspace id. Env CLOUDOPTICS_COSTMAP_ROUNDTRIP_WORKSPACE.
+    costmap_roundtrip_workspace: str = ""
 
     # Email through Postmark (docs/11a). Without a server token, emails are logged and not
     # sent. The sender's address or domain must be verified in Postmark.
@@ -306,6 +311,19 @@ class Settings(BaseSettings):
     def deploy_enabled(self, tenant_id: uuid.UUID) -> bool:
         """S5b deployment advice is on for this workspace: the flag is on and it is listed."""
         return self.costmap_deploy and tenant_id in _workspace_ids(self.costmap_deploy_workspaces)
+
+    @field_validator("costmap_roundtrip_workspace")
+    @classmethod
+    def _roundtrip_id(cls, value: str) -> str:
+        if len(_workspace_ids(value)) > 1:
+            raise ValueError("costmap_roundtrip_workspace must be one workspace id")
+        return value
+
+    @property
+    def roundtrip_workspace(self) -> uuid.UUID | None:
+        """The workspace whose judge (a2) runs cap the translations; ``None`` when unset."""
+        ids = _workspace_ids(self.costmap_roundtrip_workspace)
+        return ids[0] if ids else None
 
     @field_validator("database_url", "app_database_url")
     @classmethod

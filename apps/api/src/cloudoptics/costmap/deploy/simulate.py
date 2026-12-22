@@ -100,6 +100,7 @@ from cloudoptics.costmap.deploy.types import (
     Answers,
     CouldntCheck,
     Coverage,
+    FrontDoor,
     OptionConfig,
     ScalingRule,
     UnitSize,
@@ -1102,6 +1103,7 @@ def _asg(
     coverage: Coverage,
     static: StaticFacts,
     features: Features,
+    door: FrontDoor,
 ) -> OptionConfig | CouldntCheck:
     if _worst(coverage):
         return SCALING_CHECK
@@ -1153,7 +1155,7 @@ def _asg(
         min_units=int(lo),
         mem_gb=None,
         provisioned_concurrency=0,
-        front_door="alb" if workload.front_door_ids else "none",
+        front_door=door,
         price_context=(("$instance_type", itype), ("$operating_system", os_name)),
         platform=static.platform,
         notes=notes,
@@ -1161,7 +1163,7 @@ def _asg(
 
 
 def _ec2_set(
-    workload: Workload, static: StaticFacts, attrs: Mapping[str, Any]
+    workload: Workload, static: StaticFacts, attrs: Mapping[str, Any], door: FrontDoor
 ) -> OptionConfig | CouldntCheck:
     itype = attrs.get("InstanceType")
     if not isinstance(itype, str) or not itype:
@@ -1178,7 +1180,7 @@ def _ec2_set(
         min_units=count,
         mem_gb=None,
         provisioned_concurrency=0,
-        front_door="alb" if workload.front_door_ids else "none",
+        front_door=door,
         price_context=(("$instance_type", itype), ("$operating_system", os_name)),
         platform=static.platform,
         notes=notes,
@@ -1192,6 +1194,7 @@ def _ecs(
     static: StaticFacts,
     features: Features,
     attrs: Mapping[str, Any],
+    door: FrontDoor,
 ) -> OptionConfig | CouldntCheck:
     if _worst(coverage):
         return SCALING_CHECK
@@ -1236,13 +1239,17 @@ def _ecs(
         min_units=int(lo),
         mem_gb=None,
         provisioned_concurrency=0,
-        front_door="alb" if workload.front_door_ids else "none",
+        front_door=door,
         platform=static.platform,
     )
 
 
 def _lambda_present(
-    workload: Workload, static: StaticFacts, features: Features, mem_gb: float | None
+    workload: Workload,
+    static: StaticFacts,
+    features: Features,
+    mem_gb: float | None,
+    door: FrontDoor,
 ) -> OptionConfig:
     return OptionConfig(
         option_id="lambda_event",
@@ -1254,10 +1261,21 @@ def _lambda_present(
         min_units=0,
         mem_gb=mem_gb,
         provisioned_concurrency=0,
-        front_door="alb" if workload.front_door_ids else "none",
+        front_door=door,
         latency_avg_s=features.latency_avg_s,
         notes=() if mem_gb is not None else ("memory couldn't be derived from the bill",),
     )
+
+
+#: The present's door by the front-door node kinds, first that applies (#177 review I5): a
+#: load balancer before an API in front of it, never a door the graph didn't show.
+_DOOR_ORDER: tuple[FrontDoor, ...] = ("alb", "apigw_rest", "apigw_http", "nlb", "cloudfront")
+
+
+def door_of(kinds: Collection[str]) -> FrontDoor:
+    """The present's front door from the kinds of its front-door nodes; ``none`` when there
+    are none (or none we know)."""
+    return next((d for d in _DOOR_ORDER if d in kinds), "none")
 
 
 def present_config(
@@ -1271,6 +1289,7 @@ def present_config(
     *,
     primary_attrs: Mapping[str, Any] | None = None,
     lambda_mem_gb: float | None = None,
+    door_kinds: Collection[str] = (),
 ) -> OptionConfig | CouldntCheck:
     """The present's configuration from its **configured** settings (§4.2), never its observed
     capacity: target tracking at its target; step and simple policies emulated at the mean CPU;
@@ -1283,18 +1302,20 @@ def present_config(
     keeps its own floor: the two-AZ floor (``floor_for``) applies to alternatives, so the gate
     measures today's settings. Scheduled actions are not applied yet (Task 19's M14 reads them);
     the gate measures what that leaves out. ``answers`` and ``cat`` are part of the frozen
-    interface for the tasks that tune the present."""
+    interface for the tasks that tune the present. ``door_kinds`` are the kinds of the
+    workload's front-door nodes (``door_of``; #177 review I5)."""
     del answers, cat
     attrs = primary_attrs or {}
+    door = door_of(door_kinds)
     rows = [r for r in scaling if r.node_id == workload.primary_node]
     if workload.kind == "asg":
-        return _asg(workload, rows, coverage, static, features)
+        return _asg(workload, rows, coverage, static, features, door)
     if workload.kind == "ec2_set":
-        return _ec2_set(workload, static, attrs)
+        return _ec2_set(workload, static, attrs, door)
     if workload.kind == "ecs_service":
-        return _ecs(workload, rows, coverage, static, features, attrs)
+        return _ecs(workload, rows, coverage, static, features, attrs, door)
     if workload.kind == "lambda_fn":
-        return _lambda_present(workload, static, features, lambda_mem_gb)
+        return _lambda_present(workload, static, features, lambda_mem_gb, door)
     return CouldntCheck("not_modelled", "this kind of workload isn't modelled yet")
 
 

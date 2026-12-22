@@ -38,7 +38,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -59,6 +59,7 @@ from cloudoptics.costmap.deploy.gate import (
     gate,
     judge_workload,
 )
+from cloudoptics.costmap.deploy.replatform import ROUNDTRIP_PAIRS
 from cloudoptics.costmap.deploy.simulate import (
     SIMULATOR_VERSION,
     Sample,
@@ -70,6 +71,7 @@ from cloudoptics.costmap.deploy.simulate import (
     simulate,
 )
 from cloudoptics.costmap.deploy.types import (
+    DEFAULT_ROUNDTRIP_CAPS,
     Answers,
     CouldntCheck,
     Coverage,
@@ -1189,9 +1191,11 @@ def work_out(
     moves: MoveCatalogue,
     *,
     misses: Mapping[tuple[str, str, str], str] | None = None,
+    caps: Mapping[tuple[str, str], Cap] | None = None,
 ) -> Assembled:
     """Pure: the contexts, each workload's gate and the application's gate. ``misses``: the
-    refs the daily price job looked for and could not cache (``price_source.load_misses``)."""
+    refs the daily price job looked for and could not cache (``price_source.load_misses``);
+    ``caps``: judge (a2)'s round-trip caps (``roundtrip_caps``; default medium for each)."""
     begin, hours = _hours(*read.period)
     start_how = begin.weekday() * DAY_H + begin.hour
     answers = _answers(read.answer)
@@ -1221,6 +1225,7 @@ def work_out(
             cat,
             primary_attrs=attrs,
             lambda_mem_gb=lambda_memory(lines, features) if w.kind == "lambda_fn" else None,
+            door_kinds={read.nodes[n].kind for n in w.front_door_ids if n in read.nodes},
         )
         option = cat.options.get(present.option_id) if isinstance(present, OptionConfig) else None
         if prof is not None:
@@ -1264,6 +1269,7 @@ def work_out(
                 demand_h=demand_h or (),
                 weekday_h=_weekdays(begin, hours, tz) if demand_h else (),
                 bill={},
+                roundtrip_caps=dict(caps) if caps is not None else dict(DEFAULT_ROUNDTRIP_CAPS),
                 extra_facts={
                     **workload_facts(w, attrs, read.nodes),
                     "profile.read_paused": read.paused,
@@ -1301,8 +1307,9 @@ async def _assemble(
         read = await _read_application(db, tenant_id, group_id, now)
         card = await price_source.load_rate_card(db, read.regions, now.date())
         looked = await price_source.load_misses(db, read.regions)
+    caps = await roundtrip_caps()  # its own session: never inside the tenant's (I1)
     misses = {key: miss.reason for key, miss in looked.items()}
-    return read, work_out(read, card, cat, moves, misses=misses)
+    return read, work_out(read, card, cat, moves, misses=misses, caps=caps)
 
 
 async def build_contexts(
@@ -1660,6 +1667,53 @@ async def co_enrolled(db: AsyncSession, connection_id: uuid.UUID) -> bool | None
         return None
     found = (await db.execute(CO_ENROLMENT, {"c": connection_id})).first()
     return None if found is None else enrolment_state(found.enrolment)
+
+
+# Judge (a2)'s newest round-trip run per (move, target option) in the platform workspace
+# (#177 review I1; PR 12b-2's rows: ``results.schema`` "roundtrip-1", ``move``, ``option``,
+# ``passed`` a JSON boolean). Read through the scheduler_roundtrip_read policy (0069), never in
+# a tenant session. A ``passed`` that is not a boolean reads as no verdict; nothing is cast.
+ROUNDTRIP_LATEST = text(
+    "SELECT DISTINCT ON (results ->> 'move', results ->> 'option') "
+    "results ->> 'move' AS move, results ->> 'option' AS option, "
+    "CASE WHEN jsonb_typeof(results -> 'passed') = 'boolean' "
+    "THEN (results -> 'passed') = 'true'::jsonb END AS passed "
+    "FROM map_judge_run WHERE kind = 'roundtrip' AND tenant_id = :platform_tenant "
+    "AND jsonb_typeof(results) = 'object' AND results ->> 'schema' = 'roundtrip-1' "
+    "ORDER BY results ->> 'move', results ->> 'option', run_at DESC, id DESC"
+)
+
+Cap = Literal["medium", "low"] | None
+
+
+def translation_caps(latest: Mapping[tuple[str, str], bool | None]) -> dict[tuple[str, str], Cap]:
+    """The cap per (move, target option) from the newest verdict per (move, option) (#179's
+    rules; replace with ``roundtrip.translation_caps`` once PR 12b-2 is in): no verdict is
+    ``medium``; a pass lifts its own translation (``None``); a fail is ``low`` (never
+    recommended). Express Mode runs on Fargate: a failed Fargate run makes it ``low`` too, a
+    pass leaves it at ``medium``."""
+    caps: dict[tuple[str, str], Cap] = dict(DEFAULT_ROUNDTRIP_CAPS)
+    for keys in ROUNDTRIP_PAIRS.values():
+        verdict = latest.get(keys[0])  # the translation the round trip judges
+        if verdict is True:
+            caps[keys[0]] = None
+        elif verdict is False:
+            caps.update(dict.fromkeys(keys, "low"))
+    return caps
+
+
+async def roundtrip_caps() -> dict[tuple[str, str], Cap]:
+    """Judge (a2)'s caps for every workspace's report, read in their own short session under
+    the scheduler scope from the platform workspace (``Settings.roundtrip_workspace``) only;
+    unset, every cap is ``medium``."""
+    platform = get_settings().roundtrip_workspace
+    if not JUDGE_RUN_TABLE or platform is None:
+        return dict(DEFAULT_ROUNDTRIP_CAPS)
+    async with get_sessionmaker()() as db, db.begin():
+        await scheduler_scope(db)
+        found = await db.execute(ROUNDTRIP_LATEST, {"platform_tenant": platform})
+        latest = {(row.move, row.option): row.passed for row in found}
+    return translation_caps(latest)
 
 
 def _reads(
