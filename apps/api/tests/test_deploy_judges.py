@@ -547,6 +547,67 @@ async def test_judge_rows_older_than_400_days_go(  # type: ignore[no-untyped-def
     assert old == [("roundtrip",)]
 
 
+async def test_judge_month_queues_even_when_the_trim_fails(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, capsys, caplog
+) -> None:
+    """#180 re-review 5: the trim runs after the judges are queued, and a failing trim stops
+    neither the queueing nor the job (its error is logged by class name only)."""
+    await judged_workspace(client, login, owner_sql, monkeypatch)
+    monkeypatch.setattr(get_settings(), "costmap_deploy_judges", True)
+    order: list[str] = []
+
+    async def queued(*args: Any, **kw: Any) -> None:
+        order.append("queue")
+
+    async def broken(now: datetime) -> int:
+        order.append("trim")
+        raise RuntimeError("SECRET-trim-1234")
+
+    from cloudoptics.platform import jobs
+
+    monkeypatch.setattr(jobs, "defer_once", queued)
+    monkeypatch.setattr(jobs, "get_job_app", lambda: None)
+    monkeypatch.setattr(deploy_jobs, "trim_judges", broken)
+    at = datetime(2027, 1, 1, 6, tzinfo=UTC)
+    assert await deploy_jobs.judge_month(int(at.timestamp())) >= 1
+    assert order[-1] == "trim" and "queue" in order
+    out = capsys.readouterr()
+    logged = out.out + out.err + caplog.text
+    assert "SECRET" not in logged and "RuntimeError" in logged
+
+
+async def test_trim_judges_one_workspace_failing_spares_the_others(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """#180 re-review 5: each workspace's trim is its own transaction; one that fails is
+    logged and the others are still trimmed."""
+    first, _, conn_a = await judged_workspace(client, login, owner_sql, monkeypatch)
+    second, _, conn_b = await judged_workspace(client, login, owner_sql, monkeypatch)
+    old = datetime(2025, 11, 1, tzinfo=UTC)
+    for tenant, conn in ((first, conn_a), (second, conn_b)):
+        add_run(owner_sql, tenant, conn, "present", {}, old)
+    real = deploy_jobs.scope
+
+    async def failing(db: Any, *, tenant_id: Any) -> None:
+        if str(tenant_id) == first:
+            raise RuntimeError("SECRET-scope-1234")
+        await real(db, tenant_id=tenant_id)
+
+    monkeypatch.setattr(deploy_jobs, "scope", failing)
+    await deploy_jobs.trim_judges(datetime(2027, 1, 1, 6, tzinfo=UTC))
+    left = {
+        c
+        for (c,) in owner_sql(
+            "SELECT connection_id::text FROM map_judge_run WHERE run_at = %s "
+            "AND connection_id::text IN (%s, %s)",
+            old,
+            conn_a,
+            conn_b,
+        )
+    }
+    assert left == {conn_a}
+
+
 async def test_judge_month_trims_connections_no_longer_judged(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch
 ) -> None:
@@ -719,6 +780,9 @@ async def two_judged(client: AsyncClient, login, owner_sql) -> list[tuple[str, s
                         "still_holds": True,
                     },
                     {"status": "not_enough_history"},
+                    {"status": "not_comparable", "reason_key": "ecs_tasks"},
+                    {"status": "not_comparable", "reason_key": "bogus"},
+                    {"status": "failed"},
                 ],
             },
             FUTURE,
@@ -782,6 +846,12 @@ async def test_acceptance_staff_only_counts_only(  # type: ignore[no-untyped-def
     assert bt["notEnoughHistory"] - bb["notEnoughHistory"] == 2
     assert bt["monthsInBand"] - bb["monthsInBand"] == 4
     assert bt["monthsBanded"] - bb["monthsBanded"] == 6
+    # #180 re-review 5: not comparable is counted apart, by reason (unknown reasons dropped).
+    assert bt["notComparable"] - bb["notComparable"] == 4
+    nb, nbb = bt["notComparableByReason"], bb["notComparableByReason"]
+    assert set(nb) == set(BACKTEST_MONTH_REASON)
+    assert nb["ecs_tasks"] - nbb["ecs_tasks"] == 2
+    assert bt["other"] - bb["other"] == 2  # the failed ones
     assert body["judgeD"]["ciUrl"].startswith("https://github.com/")
     assert body["priceChecks"] == [
         {
@@ -903,7 +973,10 @@ async def test_present_written_before_the_backtest_and_kept_when_it_fails(  # ty
     assert statuses == ["failed", "not_ready"]  # the app with a report failed; the other has none
     assert "SECRET" not in json.dumps(rows)
     out = capsys.readouterr()
-    assert "SECRET" not in out.out + out.err + caplog.text
+    logged = out.out + out.err + caplog.text
+    assert "SECRET" not in logged
+    # #180 re-review 5: the exception's class name only, safe for public logs.
+    assert "RuntimeError" in logged
 
 
 async def test_judge_deadline_records_timeout_and_keeps_present(  # type: ignore[no-untyped-def]
@@ -1165,6 +1238,10 @@ async def test_co_says_why_an_account_was_not_read() -> None:
     assert "unknown" not in CO_ACCOUNT_REASON  # split by cause
     assert "2.0.4" in CO_ACCOUNT_REASON["access_denied"][0]
     assert "Update the Cloudoptics stack" in CO_ACCOUNT_REASON["access_denied"][1]
+    # #180 re-review 5: a service control policy or a permissions boundary gives the same code.
+    denied = " ".join(CO_ACCOUNT_REASON["access_denied"])
+    assert "service control polic" in denied and "permissions boundary" in denied
+    assert "may be older" in CO_ACCOUNT_REASON["access_denied"][0]
     assert "next month" in CO_ACCOUNT_REASON["throttled"][1]
 
 

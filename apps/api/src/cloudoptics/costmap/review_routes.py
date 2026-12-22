@@ -38,6 +38,7 @@ from sqlalchemy import text
 from cloudoptics.analytics.routes import Staff
 from cloudoptics.costmap.deploy.judges import CO_CHECKS, CO_REASONS, JudgeStatus, judge_a_counts
 from cloudoptics.costmap.deploy_routes import not_available
+from cloudoptics.costmap.report.copy import BACKTEST_MONTH_REASON
 from cloudoptics.identity.deps import Session
 from cloudoptics.platform.api import ApiModel
 from cloudoptics.platform.settings import get_settings
@@ -91,6 +92,11 @@ class RoundTrip(ApiModel):
 class Backtest(ApiModel):
     reported: int
     not_enough_history: int
+    #: Workloads with no month comparable (#180 re-review 5), and why (the first month's
+    #: reason, ``copy.BACKTEST_MONTH_REASON``; unknown reasons are dropped from the split).
+    not_comparable: int
+    not_comparable_by_reason: dict[str, int]
+    #: Everything else: not billed, couldn't price, not modelled, not ready, timeout, failed.
     other: int
     months_billed: int
     #: Billed months with a P10-P90 band (#180 review M4): the denominator of the coverage.
@@ -178,6 +184,7 @@ def _objects(rows: Any) -> list[Mapping[str, Any]]:
 
 def _backtest(runs: list[Mapping[str, Any]]) -> Backtest:
     counts: dict[str, int] = defaultdict(int)
+    by_reason = dict.fromkeys(BACKTEST_MONTH_REASON, 0)
     errors: list[Decimal] = []
     for run in runs:
         workloads = run.get("workloads")
@@ -198,6 +205,10 @@ def _backtest(runs: list[Mapping[str, Any]]) -> Backtest:
                     counts["no_longer"] += 1
             elif status == "not_enough_history":
                 counts["history"] += 1
+            elif status == "not_comparable":
+                counts["not_comparable"] += 1
+                if (why := w.get("reason_key")) in by_reason:
+                    by_reason[why] += 1
             else:
                 counts["other"] += 1
     mean = None
@@ -206,6 +217,8 @@ def _backtest(runs: list[Mapping[str, Any]]) -> Backtest:
     return Backtest(
         reported=counts["reported"],
         not_enough_history=counts["history"],
+        not_comparable=counts["not_comparable"],
+        not_comparable_by_reason=by_reason,
         other=counts["other"],
         months_billed=counts["billed"],
         months_banded=counts["banded"],

@@ -2721,10 +2721,12 @@ async def _backtests(
             await _backtest_group(
                 db, tenant_id, app.id, at, deadline=deadline, out=out, facts=facts
             )
-        except Exception:  # one application never costs the others
+        except Exception as exc:  # one application never costs the others
             if db.in_transaction():
                 await db.rollback()
-            log.warning("costmap.judge.backtest_failed")
+            # The class name only: messages can carry app output and the logs reach a public
+            # CI (#180 re-review 5).
+            log.warning("costmap.judge.backtest_failed", error=type(exc).__name__)
             out.append({**head, "status": "failed"})
     return out
 
@@ -2795,41 +2797,55 @@ async def judge(tenant_id: str, connection_id: str) -> str:
 async def trim_judges(now: datetime) -> int:
     """#180 review M2: rows of the monthly judge older than 400 days go in every workspace with
     a connection, including connections no longer judged (map access off, judges off for the
-    workspace, or the connection gone), one scoped transaction per workspace."""
+    workspace, or the connection gone), one scoped transaction per workspace. A workspace whose
+    trim fails is logged (class name only) and the others are still trimmed (re-review 5).
+    Returns the workspaces trimmed."""
+    done = 0
     async with get_sessionmaker()() as db:
         async with db.begin():
             await scheduler_scope(db)
             tenants = [r.tenant_id for r in await db.execute(JUDGE_TENANTS)]
         for tenant_id in tenants:
-            async with db.begin():
-                await scope(db, tenant_id=tenant_id)
-                await db.execute(TRIM_JUDGE_TENANT, {"t": tenant_id, "before": now - JUDGE_KEEP})
-    return len(tenants)
+            try:
+                async with db.begin():
+                    await scope(db, tenant_id=tenant_id)
+                    await db.execute(
+                        TRIM_JUDGE_TENANT, {"t": tenant_id, "before": now - JUDGE_KEEP}
+                    )
+                done += 1
+            except Exception as exc:  # one workspace never costs the others
+                if db.in_transaction():
+                    await db.rollback()
+                log.warning("costmap.judge.trim_failed", error=type(exc).__name__)
+    return done
 
 
 @blueprint.periodic(cron="0 6 1 * *")
 @blueprint.task(name="costmap.judge_month", queue=QUEUE, queueing_lock="costmap.judge_month")
 async def judge_month(timestamp: int) -> int:
-    """Monthly, the 1st at 06:00 UTC: trim old judge rows everywhere, then queue the judges of
-    every connection where they run."""
-    await trim_judges(datetime.fromtimestamp(timestamp, UTC))
+    """Monthly, the 1st at 06:00 UTC: queue the judges of every connection where they run, then
+    trim old judge rows everywhere. The trim runs last and its failure is only logged, so it
+    never stops the judges (#180 re-review 5)."""
     settings = get_settings()
-    if not settings.costmap_deploy_judges:
-        return 0
-    async with get_sessionmaker()() as db, db.begin():
-        await scheduler_scope(db)
-        rows = (await db.execute(JUDGE_CONNECTIONS, {"ok": list(USABLE)})).all()
-    due = [(t, c) for t, c in rows if settings.deploy_enabled(t)]
-    if not due:
-        return 0
-    from cloudoptics.platform import jobs
+    due: list[Any] = []
+    if settings.costmap_deploy_judges:
+        async with get_sessionmaker()() as db, db.begin():
+            await scheduler_scope(db)
+            rows = (await db.execute(JUDGE_CONNECTIONS, {"ok": list(USABLE)})).all()
+        due = [(t, c) for t, c in rows if settings.deploy_enabled(t)]
+    if due:
+        from cloudoptics.platform import jobs
 
-    for tenant_id, connection_id in due:
-        await jobs.defer_once(
-            jobs.get_job_app(),
-            JUDGE_TASK,
-            f"costmap-judge:{connection_id}",
-            tenant_id=str(tenant_id),
-            connection_id=str(connection_id),
-        )
+        for tenant_id, connection_id in due:
+            await jobs.defer_once(
+                jobs.get_job_app(),
+                JUDGE_TASK,
+                f"costmap-judge:{connection_id}",
+                tenant_id=str(tenant_id),
+                connection_id=str(connection_id),
+            )
+    try:
+        await trim_judges(datetime.fromtimestamp(timestamp, UTC))
+    except Exception as exc:  # the trim never costs the judges
+        log.warning("costmap.judge.trim_failed", error=type(exc).__name__)
     return len(due)

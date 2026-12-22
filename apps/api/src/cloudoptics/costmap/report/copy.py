@@ -521,10 +521,13 @@ CO_ACCOUNT_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
             "healthy (Settings, Connections). The next monthly check asks again.",
         ),
         "access_denied": (
-            "The Cloudoptics resource role in this account isn't allowed to ask Compute "
-            "Optimizer: its stack is older than version 2.0.4.",
+            "The Cloudoptics resource role in this account wasn't allowed to ask Compute "
+            "Optimizer. Its stack may be older than version 2.0.4, or a service control policy "
+            "or the role's permissions boundary may deny it.",
             "Update the Cloudoptics stack in this account to the current version (Settings, "
-            "Connections). The next monthly check asks again.",
+            "Connections). If it is current, check that no service control policy or "
+            "permissions boundary denies compute-optimizer:Get* to the role. The next monthly "
+            "check asks again.",
         ),
         "throttled": (
             "AWS asked us to slow down while we read Compute Optimizer.",
