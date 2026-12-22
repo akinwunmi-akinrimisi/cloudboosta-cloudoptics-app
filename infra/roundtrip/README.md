@@ -179,7 +179,11 @@ user-defined tags `cloudoptics:roundtrip` and `cloudoptics:deployment`. A key ca
 hours to appear after the first tagged resource exists, so deploying the base stack early helps. It costs nothing. PR 12b-2 finds
 the bill lines by these tags: `cloudoptics:roundtrip=t25` for the run, and
 `cloudoptics:deployment` = `asg`, `lambda`, `fargate`, `loadgen` or `base` for the deployment a
-line belongs to. If the first hours of the run aren't tagged, it falls back to resource IDs.
+line belongs to. Activate the tags before 4 Jan: untagged lines are not counted, and if any judged
+day (5–10 Jan) has no tagged compute line for a deployment, or less than its minimum, the
+comparison stops and says which day, rather than judge on part of the bill.
+
+Activation is not retroactive: a tag activated late leaves the earlier usage untagged in the bill. If the comparison stops on a missing day, backfill the cost allocation tags in the Billing console (Cost allocation tags, **Backfill tags**, starting from January), wait for the CUR refresh (Data Exports and CUR refresh once every 24 hours), then reload the month in Cloudoptics and run the judge again. A backfill only changes whether a key is active in past months; usage of a resource from before it carried the tag stays untagged.
 
 **3. Deploy the three deployments with the service role.** Every run stack must be deployed with
 `--role-arn`, or the teardown timer can't delete it.
@@ -268,7 +272,8 @@ should print an empty list once the base stack is gone (the tagging API can list
 resource for a short while; check again later before deleting anything by hand).
 
 **8. After the bills settle** (about 13–15 Jan, plus a CUR lag of 24–48 hours), run PR 12b-2's
-`roundtrip_judge.py --from 2027-01-04 --to 2027-01-11` and record the result.
+`roundtrip_judge.py --connection <staging connection id> --from 2027-01-04 --to 2027-01-11` and
+record the result.
 
 **If the run moves.** Redeploy the base stack with a new `TeardownAt`, and pass new `RunStart` and
 `RunEnd` values to the loadgen stack.
@@ -291,6 +296,7 @@ resource for a short while; check again later before deleting anything by hand).
 | Fargate ARM64 zone exception | [ARM64 on ECS](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ecs-arm64.html) | Linux, platform 1.4.0 or later; the `use1-az3` zone is not supported. |
 | Amazon Linux 2023 image and Python | [AL2023 on EC2](https://docs.aws.amazon.com/linux/al2023/ug/ec2.html), [Python in AL2023](https://docs.aws.amazon.com/linux/al2023/ug/python.html) | Parameter `/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64`. "AL2023 makes Python 3 available as `/usr/bin/python3`" (3.9; `service.py` stays 3.9-compatible) |
 | Cost allocation tag activation | [Activating tags](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/activating-tags.html) | "it can take up to 24 hours for the tag keys to appear on your cost allocation tags page for activation." |
+| Cost allocation tag backfill | [Backfill cost allocation tags](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/cost-allocation-backfill.html) (read 22 Dec 2026) | "With a backfill, you apply each tag key's current activation status to past months." "Backfill will update your Cost Explorer, Data Exports, and AWS Cost and Usage Report automatically. Because these services refresh your data once every 24 hours, your backfill won't update as soon as it succeeds." |
 | Budgets are free without actions | [Budgets pricing](https://aws.amazon.com/aws-cost-management/aws-budgets/pricing/) | "You can monitor and receive notifications on your budgets free of charge." |
 | Budget counts credits unless told not to | [Budget CostTypes](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-properties-budgets-budget-costtypes.html) | "Specifies whether a budget includes credits. The default value is `true`." (refunds: the same) |
 | Failed deletes are reported | [CloudFormation events in EventBridge](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/eventbridge-integration.html), [Stack Status Change detail](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/event-detail-stack-status-change.html) | "These events are guaranteed to be delivered, and they might be delivered out of order." Detail type `CloudFormation Stack Status Change`, field `status-details.status`. |

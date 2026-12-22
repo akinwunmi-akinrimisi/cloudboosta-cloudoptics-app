@@ -538,3 +538,22 @@ def test_local_state_cites_fargate_ephemeral_storage() -> None:
     v = load_catalogue().vetoes["V-LOCAL-STATE"]
     keys = {src.key for src in v.sources}
     assert {"fargate_storage", "ecs_bind_mounts"} <= keys
+
+
+def test_by_variant_names_every_variant_and_only_those() -> None:
+    """A per-variant price ref lists exactly the option's variants (review 22 Dec 2026): a
+    variant with no filters would price nothing, an unknown one is a typo."""
+
+    def drop_arm(d: dict[str, Any]) -> None:
+        del d["cost"][0]["price_ref"]["by_variant"]["arm64"]
+
+    def typo(d: dict[str, Any]) -> None:
+        bv = d["cost"][0]["price_ref"]["by_variant"]
+        bv["aarch64"] = bv.pop("arm64")
+
+    def with_placeholder(d: dict[str, Any]) -> None:
+        d["cost"][0]["price_ref"]["filters"] = {"cpuArchitecture": "$variant"}
+
+    for change in (drop_arm, typo, with_placeholder):
+        with pytest.raises(CatalogueError, match="by_variant"):
+            _load_modified("lambda_event.yaml", change)

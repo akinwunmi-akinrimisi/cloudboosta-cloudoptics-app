@@ -44,7 +44,7 @@ EC2_LINUX = PriceRef(
 )
 LAMBDA_ARM = PriceRef(
     service="AWSLambda",
-    filters={"group": "AWS-Lambda-Duration", "usagetype__contains": "GB-Second-ARM"},
+    filters={"group": "AWS-Lambda-Duration-ARM", "usagetype__contains": "GB-Second-ARM"},
 )
 
 
@@ -124,9 +124,59 @@ def _get_products_params(ref: PriceRef, region: str, token: str | None = None) -
 
 def test_api_filters_follow_the_filter_types() -> None:
     filters = price_source.api_filters(LAMBDA_ARM, "eu-west-2")
-    assert {"Type": "TERM_MATCH", "Field": "group", "Value": "AWS-Lambda-Duration"} in filters
+    assert {"Type": "TERM_MATCH", "Field": "group", "Value": "AWS-Lambda-Duration-ARM"} in filters
     assert {"Type": "CONTAINS", "Field": "usagetype", "Value": "GB-Second-ARM"} in filters
     assert {"Type": "TERM_MATCH", "Field": "regionCode", "Value": "eu-west-2"} in filters
+
+
+FARGATE_VCPU = PriceRef(
+    service="AmazonECS",
+    by_variant={
+        "x86_64": {"usagetype__bare": "Fargate-vCPU-Hours:perCPU"},
+        "arm64": {"usagetype__bare": "Fargate-ARM-vCPU-Hours:perCPU", "cpuArchitecture": "ARM"},
+    },
+)
+
+
+def test_api_filters_for_exact_usage_types_and_variants() -> None:
+    """GetProducts has no "ends with": an exact usage type is fetched with CONTAINS and checked
+    exactly by the rate card. A ref still holding its per-variant filters is never sent; the
+    weekly job fetches each variant's own ref."""
+    arm = PriceRef(service="AmazonECS", filters=FARGATE_VCPU.by_variant["arm64"])
+    assert price_source.api_filters(arm, "eu-west-2") == [
+        {"Type": "TERM_MATCH", "Field": "cpuArchitecture", "Value": "ARM"},
+        {"Type": "CONTAINS", "Field": "usagetype", "Value": "Fargate-ARM-vCPU-Hours:perCPU"},
+        {"Type": "TERM_MATCH", "Field": "regionCode", "Value": "eu-west-2"},
+    ]
+    # #181 review M2: a ref still holding its per-variant filters would fetch the whole
+    # service (only regionCode): refused, never sent.
+    with pytest.raises(ValueError, match="by_variant"):
+        price_source.api_filters(FARGATE_VCPU, "eu-west-2")
+    plain = PriceRef(service="AmazonECS", filters={})
+    assert price_source.ref_key(FARGATE_VCPU, "eu-west-2") != price_source.ref_key(
+        plain, "eu-west-2"
+    )
+
+
+def test_weekly_check_fetches_each_variants_own_ref() -> None:
+    from cloudoptics.costmap.options.catalogue import load_catalogue
+
+    option = load_catalogue().options["lambda_event"]
+    refs = deploy_jobs.checkable_refs(option)
+    groups = sorted(r.filters["group"] for r in refs)
+    assert groups == sorted(
+        [
+            "AWS-Lambda-Requests",
+            "AWS-Lambda-Requests-ARM",
+            "AWS-Lambda-Duration",
+            "AWS-Lambda-Duration-ARM",
+            "AWS-Lambda-Provisioned-Concurrency",
+            "AWS-Lambda-Provisioned-Concurrency-ARM",
+            "AWS-Lambda-Duration-Provisioned",
+            "AWS-Lambda-Duration-Provisioned-ARM",
+        ]
+    )
+    assert all(not r.by_variant for r in refs)
 
 
 async def test_get_products_pages_at_most_100() -> None:
@@ -362,7 +412,12 @@ async def test_a_partial_refresh_never_switches_the_version(app, owner_sql) -> N
     async def new(ref: PriceRef, region: str) -> list[str]:
         return by_os(newer, ref)
 
-    partial = await _refresh([(EC2_LINUX, "us-east-1")], new)
+    async def new_without_windows(ref: PriceRef, region: str) -> list[str]:
+        return [] if ref is windows else by_os(newer, ref)
+
+    # The Windows ref is still asked for, but the new fetch misses its SKU (#181 review I1: the
+    # check covers the SKUs the refs being refreshed match).
+    partial = await _refresh(both, new_without_windows)
     assert partial.ok == [] and partial.failed == [("AmazonEC2", "us-east-1", "partial_version")]
     card = await _card(["us-east-1"], NOW.date())
     assert card.versions() == {"AmazonEC2": {"us-east-1": "20261211000000"}}
@@ -372,6 +427,39 @@ async def test_a_partial_refresh_never_switches_the_version(app, owner_sql) -> N
     assert full.ok == [("AmazonEC2", "us-east-1")]
     card = await _card(["us-east-1"], NOW.date())
     assert card.versions() == {"AmazonEC2": {"us-east-1": "20261218000000"}}
+
+
+async def test_a_narrowed_ref_still_moves_to_the_new_version(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    """#181 review I1: a cache filled under a looser ref holds SKUs the current refs never
+    fetch (S3 annotation requests under ``group: S3-API-Tier2``). The next version must still
+    become current: only SKUs the refs being refreshed match must be covered, else every
+    weekly refresh is "partial_version" and the prices go stale after 35 days."""
+    _owner_reset(owner_sql)
+    s3 = [d for d in products("price_list_eu_west_2_other.json") if '"AmazonS3"' in d]
+    assert len(s3) == 2  # Requests-Tier2 and Requests-Annotation-Tier2
+    loose = PriceRef(service="AmazonS3", filters={"group": "S3-API-Tier2"})
+    exact = PriceRef(
+        service="AmazonS3", filters={"group": "S3-API-Tier2", "usagetype__bare": "Requests-Tier2"}
+    )
+
+    async def old(ref: PriceRef, region: str) -> list[str]:
+        return s3
+
+    assert (await _refresh([(loose, "eu-west-2")], old)).ok == [("AmazonS3", "eu-west-2")]
+    newer = [d.replace("20261214230727", "20261229000000") for d in s3]
+    assert newer != s3
+
+    async def new(ref: PriceRef, region: str) -> list[str]:
+        # GetProducts CONTAINS "Requests-Tier2" returns both; the exact ref keeps one, and
+        # the annotation SKU is not among the SKUs it matches.
+        return [d for d in newer if "Annotation" not in d]
+
+    got = await _refresh([(exact, "eu-west-2")], new)
+    assert got.ok == [("AmazonS3", "eu-west-2")] and got.failed == []
+    card = await _card(["eu-west-2"], NOW.date())
+    assert card.versions() == {"AmazonS3": {"eu-west-2": "20261229000000"}}
+    rate = card.resolve(exact, "eu-west-2", None)
+    assert isinstance(rate, Rate) and rate.sku == "3D99223WSVTX96UP"
 
 
 async def test_a_bad_price_fails_its_group_only(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
@@ -385,7 +473,7 @@ async def test_a_bad_price_fails_its_group_only(app, owner_sql) -> None:  # type
             return bad
         return products("lambda_duration_tiered.json")
 
-    lambda_ref = PriceRef(service="AWSLambda", filters={"group": "AWS-Lambda-Duration"})
+    lambda_ref = PriceRef(service="AWSLambda", filters={"group": "AWS-Lambda-Duration-ARM"})
     result = await _refresh([(EC2_LINUX, "us-east-1"), (lambda_ref, "us-east-1")], fetch)
     assert result.failed == [("AmazonEC2", "us-east-1", "InvalidOperation")]
     assert result.ok == [("AWSLambda", "us-east-1")]
@@ -575,7 +663,7 @@ async def test_verify_prices_marks_option_couldnt_price_and_emails_staff(
 
     async def fetch(ref: PriceRef, region: str) -> list[str]:
         # Only Lambda duration (Arm) resolves; every other ref finds no SKU.
-        if ref.service == "AWSLambda" and ref.filters.get("group") == "AWS-Lambda-Duration":
+        if ref.service == "AWSLambda" and ref.filters.get("group") == "AWS-Lambda-Duration-ARM":
             return lambda_docs
         return []
 

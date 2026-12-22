@@ -9,6 +9,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from cloudoptics.costmap.options.rates import (
     STALE_AFTER_DAYS,
     STALE_MESSAGE,
@@ -17,6 +19,9 @@ from cloudoptics.costmap.options.rates import (
     RateCard,
     RateRow,
     SpotPoint,
+    bare_usage_type,
+    concrete,
+    matches,
     rows_from_price_list,
 )
 from cloudoptics.costmap.options.schema import PriceRef
@@ -137,8 +142,13 @@ def test_versions_never_mixed_in_one_card() -> None:
     assert RateCard(newer + older, [], TODAY).versions() == card.versions()
 
 
+# The real shape: Arm duration has its own group; no Lambda row has a cpuArchitecture attribute.
 LAMBDA_REF = PriceRef(
-    service="AWSLambda", filters={"group": "AWS-Lambda-Duration", "cpuArchitecture": "$variant"}
+    service="AWSLambda",
+    by_variant={
+        "x86_64": {"group": "AWS-Lambda-Duration", "usagetype__bare": "Lambda-GB-Second"},
+        "arm64": {"group": "AWS-Lambda-Duration-ARM", "usagetype__bare": "Lambda-GB-Second-ARM"},
+    },
 )
 
 
@@ -289,3 +299,131 @@ def test_every_catalogue_ref_is_resolvable_shape() -> None:
                 )  # fmt: skip
                 assert isinstance(ref, PriceRef), (option.id, term.driver)
                 assert not any(v.startswith("$") for v in ref.filters.values())
+
+
+# --- the filter language: exact usage types and per-variant filters (review 22 Dec 2026) ---
+
+
+@pytest.mark.parametrize(
+    ("usagetype", "bare", "hit"),
+    [
+        ("EUW2-Fargate-GB-Hours", "Fargate-GB-Hours", True),
+        ("EUW2-Fargate-ARM-GB-Hours", "Fargate-GB-Hours", False),
+        ("EUW2-Fargate-Windows-GB-Hours", "Fargate-GB-Hours", False),
+        ("USE1-Fargate-GB-Hours", "fargate-gb-hours", True),
+        # eu-west-1 uses "EU-"; us-east-1 Lambda rows have no Region prefix at all.
+        ("EU-Request", "Request", True),
+        ("Request", "Request", True),
+        ("Request-ARM", "Request", False),
+        ("Global-Request", "Request", False),
+        ("EUW2-Outposts-LoadBalancerUsage", "LoadBalancerUsage", False),
+        ("EUW2-TS-LoadBalancerUsage", "LoadBalancerUsage", False),
+    ],
+)
+def test_bare_usage_type_is_an_exact_match_without_the_region_prefix(
+    usagetype: str, bare: str, hit: bool
+) -> None:
+    assert matches({"usagetype": usagetype}, {"usagetype__bare": bare}) is hit
+
+
+BY_VARIANT = PriceRef(
+    service="AWSLambda",
+    by_variant={
+        "x86_64": {"group": "AWS-Lambda-Duration", "usagetype__bare": "Lambda-GB-Second"},
+        "arm64": {"group": "AWS-Lambda-Duration-ARM", "usagetype__bare": "Lambda-GB-Second-ARM"},
+    },
+)
+
+
+def test_by_variant_names_each_variants_own_filters() -> None:
+    arm = concrete(BY_VARIANT, "arm64", None)
+    assert isinstance(arm, PriceRef) and not arm.by_variant
+    assert arm.filters == {
+        "group": "AWS-Lambda-Duration-ARM",
+        "usagetype__bare": "Lambda-GB-Second-ARM",
+    }
+    for variant in (None, "graviton"):
+        got = concrete(BY_VARIANT, variant, None)
+        assert isinstance(got, CouldntPrice) and got.reason == "no_sku"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"filters": {"usagetype__startswith": "x"}},
+        {"filters": {"group__bare": "x"}},
+        {"by_variant": {"arm64": {"group": "$variant"}}},
+        {"filters": {"group": "a"}, "by_variant": {"arm64": {"group": "b"}}},
+        {"by_variant": {"arm64": {"usagetype__regex": "x"}}},
+    ],
+)
+def test_price_ref_refuses_unknown_operators_and_mixed_variant_filters(bad: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        PriceRef(service="AWSLambda", **bad)
+
+
+def test_bare_usage_type_reads_the_attribute_case_insensitively() -> None:
+    """#181 review M4: every filter reads attribute names case-insensitively (the Filter docs:
+    matching is "not case sensitive"); the exact usage type does too."""
+    attrs = {"UsageType": "EUW2-Fargate-GB-Hours"}
+    assert matches(attrs, {"usagetype__contains": "Fargate-GB-Hours"})
+    assert matches(attrs, {"usagetype__bare": "Fargate-GB-Hours"})
+    assert not matches(attrs, {"usagetype__bare": "Fargate-ARM-GB-Hours"})
+
+
+#: Every Region's usage-type prefix, read from the AmazonVPC Price List of each Region (22 Dec
+#: 2026): eu-west-1's is "EU"; us-east-1 rows have "USE1" or, for some services, none.
+REGION_PREFIXES = [
+    "AFS1",
+    "APE1",
+    "APE2",
+    "APN1",
+    "APN2",
+    "APN3",
+    "APS1",
+    "APS2",
+    "APS3",
+    "APS4",
+    "APS5",
+    "APS6",
+    "APS7",
+    "APS8",
+    "APS9",
+    "CAN1",
+    "CAN2",
+    "EU",
+    "EUC1",
+    "EUC2",
+    "EUN1",
+    "EUS1",
+    "EUS2",
+    "EUW2",
+    "EUW3",
+    "ILC1",
+    "MEC1",
+    "MES1",
+    "MXC1",
+    "SAE1",
+    "SAW1",
+    "UGE1",
+    "UGW1",
+    "USE1",
+    "USE2",
+    "USW1",
+    "USW2",
+]
+
+
+@pytest.mark.parametrize("prefix", REGION_PREFIXES)
+def test_every_region_prefix_is_stripped(prefix: str) -> None:
+    assert bare_usage_type(f"{prefix}-Fargate-GB-Hours") == "fargate-gb-hours"
+
+
+@pytest.mark.parametrize(
+    "usage_type",
+    ["EC2-Fleet-Hours", "VPN-Usage-Hours:ipsec.1", "CW1-Thing", "AB12-X", "Global-Request"],
+)
+def test_a_prefix_that_is_not_a_region_is_kept(usage_type: str) -> None:
+    """#181 review M5: only the Price List's Region prefixes are stripped, so "EC2-..." is never
+    read as a Region."""
+    assert bare_usage_type(usage_type) == usage_type.lower()

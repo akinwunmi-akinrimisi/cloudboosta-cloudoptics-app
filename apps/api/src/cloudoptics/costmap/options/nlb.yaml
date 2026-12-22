@@ -9,9 +9,9 @@ drivers:
   - {name: public_ipv4_hours, unit: address-hours}
 cost:
   - driver: nlb_hours
-    price_ref: {service: AWSELB, filters: {productFamily: "Load Balancer-Network", usagetype__contains: "LoadBalancerUsage"}}  # T17
+    price_ref: {service: AWSELB, filters: {productFamily: "Load Balancer-Network", usagetype__bare: "LoadBalancerUsage"}}  # T17
   - driver: nlcu_hours
-    price_ref: {service: AWSELB, filters: {productFamily: "Load Balancer-Network", usagetype__contains: "LCUUsage"}}  # T17
+    price_ref: {service: AWSELB, filters: {productFamily: "Load Balancer-Network", usagetype__bare: "LCUUsage"}}  # T17
   - driver: public_ipv4_hours
     price_ref: {service: AmazonVPC, filters: {usagetype__contains: "PublicIPv4:InUseAddress"}}  # T17
 billing_rules:

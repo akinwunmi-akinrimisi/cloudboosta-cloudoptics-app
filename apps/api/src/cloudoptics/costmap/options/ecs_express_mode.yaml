@@ -12,14 +12,28 @@ drivers:
   - {name: eph_storage_gb_seconds_over_20, unit: GB-s}
   - {name: alb_share, unit: share of one ALB}
 cost:
+  # Arm rows carry cpuArchitecture "ARM" and an "-ARM-" usage type; x86 rows have neither, and
+  # Windows rows their own usage types (Price List eu-west-2, eu-west-1 and us-east-1, read
+  # 22 Dec 2026). So each variant names its exact usage type.
   - driver: vcpu_seconds
-    price_ref: {service: AmazonECS, filters: {usagetype__contains: "Fargate-vCPU-Hours:perCPU", cpuArchitecture: $variant}, unit_convert: per_hour_to_per_second}  # T17
+    price_ref:
+      service: AmazonECS
+      unit_convert: per_hour_to_per_second
+      by_variant:
+        x86_64: {usagetype__bare: "Fargate-vCPU-Hours:perCPU"}
+        arm64: {usagetype__bare: "Fargate-ARM-vCPU-Hours:perCPU", cpuArchitecture: ARM}
   - driver: mem_gb_seconds
-    price_ref: {service: AmazonECS, filters: {usagetype__contains: "Fargate-GB-Hours", cpuArchitecture: $variant}, unit_convert: per_hour_to_per_second}  # T17
+    price_ref:
+      service: AmazonECS
+      unit_convert: per_hour_to_per_second
+      by_variant:
+        x86_64: {usagetype__bare: Fargate-GB-Hours}
+        arm64: {usagetype__bare: Fargate-ARM-GB-Hours, cpuArchitecture: ARM}
   - driver: eph_storage_gb_seconds_over_20
     price_ref: {service: AmazonECS, filters: {usagetype__contains: "Fargate-EphemeralStorage-GB-Hours"}, unit_convert: per_hour_to_per_second}  # T17
   - driver: alb_share
-    price_ref: {service: AWSELB, filters: {usagetype__contains: "LoadBalancerUsage", productFamily: "Load Balancer-Application"}}  # T17
+    # Exact: "LoadBalancerUsage" also names the Outposts and trust-store rows (22 Dec 2026).
+    price_ref: {service: AWSELB, filters: {usagetype__bare: "LoadBalancerUsage", productFamily: "Load Balancer-Application"}}  # T17
 billing_rules:
   - {rule: no_charge_of_its_own, source: express_no_charge}
   - {rule: pays_for_underlying_resources, source: express_underlying}

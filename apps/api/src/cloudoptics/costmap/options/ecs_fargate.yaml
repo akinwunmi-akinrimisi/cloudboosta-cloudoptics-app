@@ -9,10 +9,23 @@ drivers:
   - {name: mem_gb_seconds, unit: GB-s}
   - {name: eph_storage_gb_seconds_over_20, unit: GB-s}
 cost:
+  # Arm rows carry cpuArchitecture "ARM" and an "-ARM-" usage type; x86 rows have neither, and
+  # Windows rows their own usage types (Price List eu-west-2, eu-west-1 and us-east-1, read
+  # 22 Dec 2026). So each variant names its exact usage type.
   - driver: vcpu_seconds
-    price_ref: {service: AmazonECS, filters: {usagetype__contains: "Fargate-vCPU-Hours:perCPU", cpuArchitecture: $variant}, unit_convert: per_hour_to_per_second}  # T17
+    price_ref:
+      service: AmazonECS
+      unit_convert: per_hour_to_per_second
+      by_variant:
+        x86_64: {usagetype__bare: "Fargate-vCPU-Hours:perCPU"}
+        arm64: {usagetype__bare: "Fargate-ARM-vCPU-Hours:perCPU", cpuArchitecture: ARM}
   - driver: mem_gb_seconds
-    price_ref: {service: AmazonECS, filters: {usagetype__contains: "Fargate-GB-Hours", cpuArchitecture: $variant}, unit_convert: per_hour_to_per_second}  # T17
+    price_ref:
+      service: AmazonECS
+      unit_convert: per_hour_to_per_second
+      by_variant:
+        x86_64: {usagetype__bare: Fargate-GB-Hours}
+        arm64: {usagetype__bare: Fargate-ARM-GB-Hours, cpuArchitecture: ARM}
   - driver: eph_storage_gb_seconds_over_20
     price_ref: {service: AmazonECS, filters: {usagetype__contains: "Fargate-EphemeralStorage-GB-Hours"}, unit_convert: per_hour_to_per_second}  # T17
 billing_rules:

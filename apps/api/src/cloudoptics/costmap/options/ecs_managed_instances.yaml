@@ -11,7 +11,7 @@ cost:
   - driver: instance_hours
     price_ref: {service: AmazonEC2, filters: {instanceType: $instance_type, operatingSystem: Linux, tenancy: Shared, preInstalledSw: NA, capacitystatus: Used}}  # T17
   - driver: management_fee_instance_hours
-    price_ref: {service: AmazonECS, filters: {usagetype__contains: "ManagedInstances", instanceType: $instance_type}}  # T17
+    price_ref: {service: AmazonECS, filters: {operation: ECSManagedInstancesUsage, instanceType: $instance_type}}  # T17
 billing_rules:
   - {rule: whole_instance_billed, source: mi_billed}
   - {rule: fee_independent_of_purchase_option, source: mi_fee}

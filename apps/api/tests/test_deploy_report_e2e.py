@@ -54,10 +54,29 @@ D125 = Decimal(125)
 #: GB-seconds and provisioned concurrency (no rows), and A's and B's gp3 volume and public IPv4
 #: terms (no gp3 row; no AmazonVPC rows at all).
 EXPECTED_MISSING: list[tuple[str, dict[str, str]]] = [
-    ("AWSLambda", {"cpuArchitecture": "x86_64", "group": "AWS-Lambda-Duration"}),
-    ("AWSLambda", {"cpuArchitecture": "x86_64", "group": "AWS-Lambda-Duration-Provisioned"}),
-    ("AWSLambda", {"cpuArchitecture": "x86_64", "group": "AWS-Lambda-Provisioned-Concurrency"}),
-    ("AmazonEC2", {"productFamily": "Storage", "volumeApiName": "gp3"}),
+    ("AWSLambda", {"group": "AWS-Lambda-Duration", "usagetype__bare": "Lambda-GB-Second"}),
+    (
+        "AWSLambda",
+        {
+            "group": "AWS-Lambda-Duration-Provisioned",
+            "usagetype__bare": "Lambda-Provisioned-GB-Second",
+        },
+    ),
+    (
+        "AWSLambda",
+        {
+            "group": "AWS-Lambda-Provisioned-Concurrency",
+            "usagetype__bare": "Lambda-Provisioned-Concurrency",
+        },
+    ),
+    (
+        "AmazonEC2",
+        {
+            "productFamily": "Storage",
+            "usagetype__bare": "EBS:VolumeUsage.gp3",
+            "volumeApiName": "gp3",
+        },
+    ),
     ("AmazonVPC", {"usagetype__contains": "PublicIPv4:InUseAddress"}),
 ]
 ALB = (

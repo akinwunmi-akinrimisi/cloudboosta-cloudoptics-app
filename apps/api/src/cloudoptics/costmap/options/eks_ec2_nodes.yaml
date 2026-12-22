@@ -11,7 +11,7 @@ cost:
   - driver: instance_hours
     price_ref: {service: AmazonEC2, filters: {instanceType: $instance_type, operatingSystem: $operating_system, tenancy: Shared, preInstalledSw: NA, capacitystatus: Used}}  # T17
   - driver: ebs_gb_months
-    price_ref: {service: AmazonEC2, filters: {productFamily: Storage, volumeApiName: gp3}}  # T17
+    price_ref: {service: AmazonEC2, filters: {productFamily: Storage, volumeApiName: gp3, usagetype__bare: "EBS:VolumeUsage.gp3"}}  # T17
 billing_rules:
   - {rule: no_node_group_charge, source: eks_mng}
 idle_cost: {kind: computed, note: "node floor × hours"}

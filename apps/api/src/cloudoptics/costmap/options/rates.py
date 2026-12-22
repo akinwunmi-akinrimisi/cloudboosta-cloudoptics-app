@@ -20,8 +20,12 @@ at the account's monthly position, so a free first tier never becomes the rate (
 ``attr: value`` is an equality and ``attr__contains: value`` a substring, both case-insensitive
 (the Filter docs: "TERM_MATCH is equivalent to EQUALS", matching "not case sensitive",
 https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_Filter.html, read
-20 Dec 2026). Zero matching SKUs or more than one is "couldn't price" (§3.2); no default number
-exists anywhere.
+20 Dec 2026). ``usagetype__bare: value`` is an equality on the usage type without its Region
+prefix (``EUW2-``, ``USE1-``, eu-west-1's ``EU-``; us-east-1 Lambda rows have none), so
+``Fargate-GB-Hours`` never also catches ``Fargate-ARM-GB-Hours`` or ``Outposts-...`` rows (review
+of 22 Dec 2026). A ref's ``by_variant`` filters join its ``filters`` once the variant is known.
+Zero matching SKUs or more than one is "couldn't price" (§3.2); no default number exists
+anywhere.
 
 **Versions are never mixed.** For each (service, Region) the card keeps only the rows of the
 newest complete fetch (greatest ``fetched_at``, then ``publication_date``); every lookup reads
@@ -41,6 +45,7 @@ look (review #168 I2).
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -56,6 +61,53 @@ SPOT_SERVICE = "EC2SpotHistory"
 SPOT_WINDOW_DAYS = 30
 #: Hours in a month for per_month_to_per_hour (AWS's 730-hour month on its pricing pages).
 HOURS_PER_MONTH = Decimal(730)
+
+#: Every Region's usage-type prefix (#181 review M5), read from each Region's AmazonVPC Price
+#: List (https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonVPC/current/<region>/
+#: index.json, 22 Dec 2026). eu-west-1's is "EU"; us-east-1 rows carry "USE1" or, for some
+#: services (Lambda, ELB, EC2), none. An allow-list, so "EC2-..." is never read as a Region.
+REGION_PREFIXES = frozenset(
+    [
+        "AFS1",
+        "APE1",
+        "APE2",
+        "APN1",
+        "APN2",
+        "APN3",
+        "APS1",
+        "APS2",
+        "APS3",
+        "APS4",
+        "APS5",
+        "APS6",
+        "APS7",
+        "APS8",
+        "APS9",
+        "CAN1",
+        "CAN2",
+        "EU",
+        "EUC1",
+        "EUC2",
+        "EUN1",
+        "EUS1",
+        "EUS2",
+        "EUW2",
+        "EUW3",
+        "ILC1",
+        "MEC1",
+        "MES1",
+        "MXC1",
+        "SAE1",
+        "SAW1",
+        "UGE1",
+        "UGW1",
+        "USE1",
+        "USE2",
+        "USW1",
+        "USW2",
+    ]
+)
+_REGION_PREFIX = re.compile(r"^(?:" + "|".join(sorted(REGION_PREFIXES)) + r")-")
 
 Reason = Literal["no_sku", "many_skus", "tiered", "stale", "region_missing", "refresh_failed"]
 
@@ -147,11 +199,17 @@ def rows_from_price_list(
     return rows
 
 
+def bare_usage_type(usage_type: str) -> str:
+    """The usage type without its Region prefix, lower case."""
+    return _REGION_PREFIX.sub("", usage_type.strip()).lower()
+
+
 def concrete(
     ref: PriceRef, variant: str | None, context: Mapping[str, str] | None
 ) -> PriceRef | CouldntPrice:
     """Fill the placeholders of a ref: ``$variant`` from ``variant``, the others from
-    ``context``. A placeholder left empty is not guessed: the ref couldn't be priced."""
+    ``context``, and add the variant's ``by_variant`` filters. A placeholder left empty, or a
+    variant the ref has no filters for, is not guessed: the ref couldn't be priced."""
     values = dict(context or {})
     if variant is not None:
         values["$variant"] = variant
@@ -163,15 +221,26 @@ def concrete(
             filters[key] = values[value]
         else:
             filters[key] = value
+    if ref.by_variant:
+        if variant is None or variant not in ref.by_variant:
+            return CouldntPrice("no_sku", f"{ref.service}: a variant is needed to pick a price")
+        filters.update(ref.by_variant[variant])
     return PriceRef(service=ref.service, filters=filters, unit_convert=ref.unit_convert)
 
 
 def matches(attrs: Mapping[str, str], filters: Mapping[str, str]) -> bool:
-    lowered = {k.lower(): v.lower() for k, v in attrs.items()}
+    """Every filter against the row's attributes; attribute names and values case-insensitive
+    (the Filter docs), the usage type's Region prefix read in its listed case."""
+    original = {k.lower(): v for k, v in attrs.items()}
+    lowered = {k: v.lower() for k, v in original.items()}
     for key, value in filters.items():
         if key.endswith("__contains"):
             have = lowered.get(key.removesuffix("__contains").lower())
             if have is None or value.lower() not in have:
+                return False
+        elif key.endswith("__bare"):
+            listed = original.get(key.removesuffix("__bare").lower())
+            if listed is None or bare_usage_type(listed) != value.lower():
                 return False
         elif lowered.get(key.lower()) != value.lower():
             return False

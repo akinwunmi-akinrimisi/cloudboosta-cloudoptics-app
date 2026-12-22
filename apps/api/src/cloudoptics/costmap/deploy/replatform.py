@@ -392,6 +392,7 @@ def _price(ctx: DeployContext, cfg: OptionConfig) -> PriceVector | CouldntPrice:
         ctx.rates,
         drivers=drivers_for(cfg),
         context=cfg.context,
+        platform=cfg.platform,
     )
 
 

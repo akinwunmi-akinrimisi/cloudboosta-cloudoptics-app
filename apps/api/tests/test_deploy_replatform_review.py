@@ -610,6 +610,42 @@ async def test_roundtrip_caps_come_from_the_platform_workspace(
         owner_sql("DELETE FROM map_judge_run WHERE run_at > now() - interval '1 hour'")
 
 
+async def test_roundtrip_caps_use_the_judges_reader_and_break_ties_to_the_fail(
+    client, owner_sql, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """The report reads judge (a2)'s rows with ``roundtrip.translation_caps`` (#179): a pass and
+    a fail of one pair at the same ``run_at`` cap at low whichever has the higher id (#179
+    verify N6), and the row is read by its ``pair``."""
+    from cloudoptics.costmap import deploy_jobs
+    from cloudoptics.platform.settings import get_settings
+
+    a, conn_a = _tenant_with_connection(owner_sql)
+    monkeypatch.setattr(get_settings(), "costmap_roundtrip_workspace", a)
+    at = "2027-01-15 09:00:00+00"
+    for row_id, passed in (
+        ("ffffffff-ffff-4fff-bfff-ffffffffffff", "true"),
+        ("00000000-0000-4000-8000-000000000000", "false"),
+    ):
+        owner_sql(
+            "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at, "
+            "options_version, results) VALUES (%s, %s, %s, 'roundtrip', %s, 'v1', %s::jsonb)",
+            row_id,
+            a,
+            conn_a,
+            at,
+            _result("asg_to_fargate", "M24", "ecs_fargate", passed),
+        )
+    try:
+        assert await deploy_jobs.roundtrip_caps() == {
+            FARGATE: "low",
+            EXPRESS: "low",
+            LAMBDA: "medium",
+        }
+    finally:
+        owner_sql("DELETE FROM map_judge_run WHERE tenant_id = %s", a)
+    assert not hasattr(deploy_jobs, "translation_caps")  # the interim reader is gone
+
+
 async def test_roundtrip_policy_is_not_reachable_from_a_request_session(client, owner_sql) -> None:  # type: ignore[no-untyped-def]
     """Only the scheduler sees another workspace's round-trip rows, and only those: a request
     session scoped to B sees none of A's rows, and the scheduler sees no other kind."""
