@@ -32,7 +32,9 @@ any data: drift moves only when the data moves (§4.7).
   series at its next run, even the same day or in a paused month, so the reason says it is
   refreshed at the next daily usage check; when the check is not running for the account at
   all (connection unusable, map or deployment advice off, CloudWatch charge not accepted), the
-  report shows ``PROFILE_OUTDATED_STOPPED``, which says what to do.
+  report shows ``PROFILE_OUTDATED_STOPPED``, which says what to do. A workload over the
+  profiling limit is never written again, so its report shows ``PROFILE_OUTDATED_OVER_LIMIT``,
+  which promises no refresh (#173 review round 3 I4).
 - ε ~ U[-|ε|, +|ε|], the present's price-check error, applied as (1 + ε) to every option's
   cost (``cost_vec``), so it scales a saving and never widens it on its own.
 - ``mem_gb`` uniform over {0.5, 1, 2}; cache hit U[0.5, 0.95]; LMI concurrency U[1, 4] per vCPU
@@ -66,6 +68,7 @@ if TYPE_CHECKING:
 __all__ = [
     "N_DRAWS",
     "PROFILE_OUTDATED",
+    "PROFILE_OUTDATED_OVER_LIMIT",
     "PROFILE_OUTDATED_STOPPED",
     "QUANTILE_METHOD",
     "OptionDraws",
@@ -83,6 +86,7 @@ N_DRAWS = 2000
 #: Reason keys (``report/copy.py``) for a profile stored before the HAC error existed.
 PROFILE_OUTDATED: Final = "profile_outdated"
 PROFILE_OUTDATED_STOPPED: Final = "profile_outdated_stopped"
+PROFILE_OUTDATED_OVER_LIMIT: Final = "profile_outdated_over_limit"
 QUANTILE_METHOD: Final = "linear"
 MONTH_DAYS = 30
 SOURCE_DAYS = 56
@@ -264,7 +268,8 @@ def shared_draws(
 class ProfileOutdatedError(ValueError):
     """The stored profile predates the HAC error (Task 16); its reason key is
     ``PROFILE_OUTDATED``. Task 25 shows ``PROFILE_OUTDATED_STOPPED`` instead when the profile
-    job is not running for the connection."""
+    job is not running for the connection, and ``PROFILE_OUTDATED_OVER_LIMIT`` when the workload
+    is stored ``over_limit`` (never profiled again)."""
 
     reason_key: str = PROFILE_OUTDATED
 

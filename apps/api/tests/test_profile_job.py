@@ -400,6 +400,77 @@ async def test_outdated_profile_recalibrated_same_day_and_when_paused(  # type: 
         clear(owner_sql, w)
 
 
+LATEST_ROWS = (
+    "SELECT DISTINCT ON (workload_id) workload_id, computed_at, features, coverage, calibration "
+    "FROM map_profile WHERE connection_id = %s ORDER BY workload_id, computed_at DESC, id DESC"
+)
+
+
+async def test_recalibrated_profile_is_worked_out_as_of_the_replaced_one(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """#173 review round 3 I4: a profile written again from the stored series is worked out as
+    of the profile it replaces (its computed_at, plus 1 microsecond so it sorts after it), not
+    the wall clock. The store holds a day more than that profile saw (a later run read it, then
+    failed before writing profiles); the rewrite still gives the same features and coverage."""
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    accept(owner_sql, w)
+    try:
+        assert await run(w, DAY1) == "built"
+        before = {r[0]: r for r in owner_sql(LATEST_ROWS, w.connection)}
+        assert await run(w, DAY1 + timedelta(days=1)) == "refreshed"
+        later = {r[0]: r for r in owner_sql(LATEST_ROWS, w.connection)}
+        assert any(later[wid][2] != before[wid][2] for wid in before)  # the extra day shows
+        owner_sql(
+            "DELETE FROM map_profile WHERE connection_id = %s AND computed_at > %s",
+            w.connection,
+            DAY1,
+        )
+        owner_sql(
+            "UPDATE map_profile SET calibration = CAST(%s AS jsonb) WHERE connection_id = %s",
+            OLD_CALIBRATION,
+            w.connection,
+        )
+        owner_sql(
+            "UPDATE map_cw_budget SET paused_at = now() WHERE connection_id = %s", w.connection
+        )
+        cw.calls.clear()
+        assert await run(w, DAY1 + timedelta(days=1, hours=1)) == "paused"
+        assert cw.calls == []
+        after = {r[0]: r for r in owner_sql(LATEST_ROWS, w.connection)}
+        assert set(after) == set(before)
+        for wid, row in after.items():
+            assert row[1] == before[wid][1] + timedelta(microseconds=1), wid
+            assert (row[2], row[3]) == (before[wid][2], before[wid][3]), wid
+            assert "se_b_hac" in (row[4] or {"se_b_hac": None}), wid
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_outdated_profile_not_profiled_any_more_does_not_loop(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """Round 3 I4: a workload now over the profiling limit (or gone from the map) is never
+    written again, so its outdated profile must not keep today's run from being done; the
+    report says so without promising a refresh (``profile_outdated_over_limit``)."""
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    accept(owner_sql, w)
+    try:
+        assert await run(w, DAY1) == "built"
+        owner_sql(
+            "UPDATE map_profile SET calibration = CAST(%s AS jsonb) WHERE connection_id = %s",
+            OLD_CALIBRATION,
+            w.connection,
+        )
+        n = len(profiles(owner_sql, w))
+        monkeypatch.setattr(profile_jobs, "apply_ceiling", lambda ws: ([], list(ws)))
+        assert await run(w, DAY1 + timedelta(hours=1)) == "done_today"
+        assert await run(w, DAY1 + timedelta(hours=2)) == "done_today"
+        assert len(profiles(owner_sql, w)) == n
+    finally:
+        clear(owner_sql, w)
+
+
 async def test_cap_reached_pauses_d_and_f_keeps_profile(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch, cw
 ) -> None:

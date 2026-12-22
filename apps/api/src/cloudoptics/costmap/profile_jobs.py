@@ -26,8 +26,11 @@ usable and an admin accepted the CloudWatch charge (``cw_accepted_at``, Q14).
 - **Outdated profiles** (#173 review I4). A workload whose latest profile has a calibration
   without ``se_b_hac`` (written before Task 16) gets its profile written again from the stored
   series at the next run, with no CloudWatch read: even when today's run is done
-  (``recalibrated``) or the month is paused. The report shows it meanwhile as
-  ``profile_outdated``.
+  (``recalibrated``) or the month is paused. It is worked out as of the profile it replaces
+  and stored 1 microsecond after it (round 3 I4). The report shows it meanwhile as
+  ``profile_outdated``. A workload over the profiling limit or gone from the map is never
+  written again and does not keep the day's run open; the report shows
+  ``profile_outdated_over_limit``, which promises no refresh.
 
 The estimate shown before the opt-in (``estimate``) is computed from the same plan for the
 connection's current workloads. ``ListMetrics`` is a read, so it is not called before the
@@ -44,7 +47,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -165,7 +168,7 @@ TRIM_PROFILES = text(
 )
 ANSWER_ZONES = text("SELECT group_id, busiest_tz FROM map_group_answer WHERE group_id = ANY(:g)")
 LATEST_CALIBRATIONS = text(
-    "SELECT DISTINCT ON (workload_id) workload_id, calibration FROM map_profile "
+    "SELECT DISTINCT ON (workload_id) workload_id, calibration, computed_at FROM map_profile "
     "WHERE connection_id = :c ORDER BY workload_id, computed_at DESC, id DESC"
 )
 TIER_DATES = text(
@@ -532,13 +535,20 @@ async def profile_connection(
             if snapshot is None or not workloads:
                 return "skipped"
             done = last.at is not None and last.at.astimezone(UTC).date() == today
-            outdated = outdated_workloads(
-                (r.workload_id, r.calibration)
-                for r in await db.execute(LATEST_CALIBRATIONS, {"c": connection_id})
-            )
-            if done and not outdated:
-                return "done_today"
             profiled, over = apply_ceiling(workloads)
+            latest = list(await db.execute(LATEST_CALIBRATIONS, {"c": connection_id}))
+            # Only workloads profiled now are ever written again: one over the profiling limit
+            # or gone from the map keeps its outdated profile, and must not hold today's run
+            # open (#173 review round 3 I4; the report says why, without promising a refresh).
+            current = {w.workload_id for w in profiled}
+            outdated = outdated_workloads((r.workload_id, r.calibration) for r in latest)
+            outdated_as_of = {
+                r.workload_id: r.computed_at
+                for r in latest
+                if r.workload_id in outdated and r.workload_id in current
+            }
+            if done and not outdated_as_of:
+                return "done_today"
             tiers, since = await _workload_tiers(db, connection_id, profiled, nodes, at)
             budget = (await db.execute(BUDGET, {"c": connection_id, "m": month})).first()
             if budget is None:
@@ -580,7 +590,7 @@ async def profile_connection(
         # so a paused, deferred or failed run leaves the previous profile readable. Outdated
         # profiles are written again from the stored series when nothing was read (I4).
         complete = status in ("built", "refreshed")
-        stored_only = status in ("recalibrated", "paused") and bool(outdated)
+        stored_only = status in ("recalibrated", "paused") and bool(outdated_as_of)
         async with db.begin():
             await scope(db, tenant_id=tenant_id)
             await _write(
@@ -602,7 +612,7 @@ async def profile_connection(
                 read_by_region,
                 read_by_workload,
                 write_profiles=complete or stored_only,
-                only=None if complete else outdated,
+                as_of=None if complete else outdated_as_of,
             )
     log.info(
         "costmap profile: connection %s %s (%d metrics)",
@@ -736,8 +746,12 @@ async def _write(
     read_by_workload: Mapping[str, int],
     *,
     write_profiles: bool,
-    only: frozenset[str] | None = None,
+    as_of: Mapping[str, datetime] | None = None,
 ) -> None:
+    """Writes the workloads and the month's spend, and with ``write_profiles`` the profiles:
+    every profiled workload's as of ``run.at``, or with ``as_of`` only those workloads', each
+    worked out from the stored series as of the profile it replaces and stored 1 microsecond
+    after it (#173 review round 3 I4: never the wall clock, which would shift the windows)."""
     tenant_id, connection_id, at = run.tenant_id, run.connection_id, run.at
     # Review I3: the lock order every map writer keeps (connection lock first), then the
     # applications as they are now: one rejected, merged or deleted while the job read is left
@@ -786,19 +800,22 @@ async def _write(
         for r in await db.execute(ANSWER_ZONES, {"g": sorted({w.group_id for w in profiled})})
     }
     for w in profiled:
-        if only is not None and w.workload_id not in only:
+        if as_of is not None and w.workload_id not in as_of:
             continue
-        keys = [q.metric_key for q in plan_queries([w], nodes, now=at, tiers=frozenset({"H", "F"}))]
+        now = at if as_of is None else as_of[w.workload_id]
+        keys = [
+            q.metric_key for q in plan_queries([w], nodes, now=now, tiers=frozenset({"H", "F"}))
+        ]
         series = await _stored(db, connection_id, keys)
         static = _static(w, nodes)
-        features = compute(w, series, static, now=at, tz=zones.get(w.group_id, "UTC"))
-        weighted, missing = weighted_cpu_with_reason(w, series, now=at)
+        features = compute(w, series, static, now=now, tz=zones.get(w.group_id, "UTC"))
+        weighted, missing = weighted_cpu_with_reason(w, series, now=now)
         features = replace(features, cpu_capacity_weighted=weighted, cpu_weighted_missing=missing)
         if missing == "capacity_history" and w.kind == "asg":
             # The profile screen names the fix: group metrics collection (#172 round 2 I-3).
             couldnt = tuple(sorted({*features.couldnt_check, "capacity_history"}))
             features = replace(features, couldnt_check=couldnt)
-        calibration: Calibration | None = calibration_for(w, series, static, now=at)
+        calibration: Calibration | None = calibration_for(w, series, static, now=now)
         read_dates = dict(previous.get(w.workload_id, {}))
         tiers = run.tiers.get(w.workload_id, frozenset())
         for tier in sorted(tiers):
@@ -825,7 +842,7 @@ async def _write(
                 "c": connection_id,
                 "w": w.workload_id,
                 "s": snapshot,
-                "at": at,
+                "at": at if as_of is None else now + timedelta(microseconds=1),
                 "hs": hs,
                 "he": he,
                 "fs": fs,

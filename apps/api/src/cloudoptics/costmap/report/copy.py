@@ -45,6 +45,11 @@ REASON_TEXT: Mapping[str, str] = MappingProxyType(
             "if it shows a connection problem, make sure its cost map is on, and turn traffic "
             "reading on from the application page (Turn on traffic reading)."
         ),
+        "profile_outdated_over_limit": (
+            "This was measured before an update to how we work out the range, so the range "
+            "can't be shown. Traffic isn't read for this while it is over the profiling limit, "
+            "so it isn't measured again."
+        ),
         "crossings_all_vetoed": (
             "Which choice is cheaper changes with traffic, but only at traffic levels where "
             "this option can't run, so there is no switching point to show."

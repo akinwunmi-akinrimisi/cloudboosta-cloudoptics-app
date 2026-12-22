@@ -265,6 +265,10 @@ def test_calibration_without_hac_error_is_refused() -> None:
     # When the daily check is not running for the account, the text says what to do instead.
     stopped = REASON_TEXT[PROFILE_OUTDATED_STOPPED]
     assert "reconnect" in stopped and "turn" in stopped
+    # Over the profiling limit it is never measured again: no refresh promised (round 3 I4).
+    over = REASON_TEXT[dr.PROFILE_OUTDATED_OVER_LIMIT]
+    assert "profiling limit" in over
+    assert "refresh" not in over and "next daily" not in over
 
 
 def test_eps_uniform_within_bound() -> None:
