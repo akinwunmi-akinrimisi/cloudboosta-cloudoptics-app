@@ -310,8 +310,9 @@ class FakeRds:
                     "StartTime": NOW - timedelta(days=300),
                     "Duration": 31536000,
                     "UsagePrice": 0.0,
-                    "RecurringCharges": [{"RecurringChargeAmount": 0, "Amount": 0.25,
-                                          "Frequency": "Hourly"}],
+                    # The RDS shape (API_RecurringCharge), not EC2's Amount / Frequency.
+                    "RecurringCharges": [{"RecurringChargeAmount": 0.25,
+                                          "RecurringChargeFrequency": "Hourly"}],
                 }
             ]
         }  # fmt: skip
@@ -758,3 +759,35 @@ def test_aws_helpers_tolerate_missing_values() -> None:
     assert aws._float("x") is None and aws._float("") is None
     assert aws._months(None) is None
     assert aws.code(ValueError()) == "ValueError"
+
+
+# --- RDS recurring charges (found in #173 review) -------------------------------------------
+
+
+class _OneRds:
+    def __init__(self, ri: dict[str, Any]) -> None:
+        self.ri = ri
+
+    def describe_reserved_db_instances(self, **kw: Any) -> dict[str, Any]:
+        return {"ReservedDBInstances": [self.ri]}
+
+
+def test_rds_recurring_charge_read_by_rds_member_names() -> None:
+    """RDS names RecurringCharge's members ``RecurringChargeAmount`` and
+    ``RecurringChargeFrequency`` (RDS API_RecurringCharge, read 22 Dec 2026); EC2 names them
+    ``Amount`` and ``Frequency``. Read with EC2's names, every RDS RI's hourly charge was 0."""
+    rds = _OneRds(
+        {
+            "ReservedDBInstanceId": "db-2",
+            "DBInstanceClass": "db.r6g.large",
+            "DBInstanceCount": 2,
+            "ProductDescription": "postgresql",
+            "UsagePrice": 0.0,
+            "RecurringCharges": [
+                {"RecurringChargeAmount": 0.25, "RecurringChargeFrequency": "Hourly"}
+            ],
+            "Duration": 31536000,
+        }
+    )
+    [db] = aws.rds_reservations(rds, ACCOUNT, "us-east-1")
+    assert db.hourly_commitment_usd == 0.5
