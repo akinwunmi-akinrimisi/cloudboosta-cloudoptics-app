@@ -201,6 +201,8 @@ async def test_backtest_reads_lines_and_first_billed_days(  # type: ignore[no-un
         await scope(db, tenant_id=t)
         period = await costs.cost_period(db, read.connection_id)
     assert period is not None and inp.complete_through == period.through
+    # Round 4 N2: the snapshot's cost period end, the newest day the map can see.
+    assert inp.map_through == read.period[1]
     assert {line.node_id for line in inp.lines[12]} >= set(instances)
     # #180 re-review 1: the nodes the snapshot maps bill lines to, with their kinds.
     assert {n: k for n, k in inp.mapped.items() if k == "ec2_instance"} == dict.fromkeys(

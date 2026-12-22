@@ -403,6 +403,11 @@ BACKTEST_MONTH_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
             "adding its last days.",
             "Nothing to change: the month is compared next month, once its bill is complete.",
         ),
+        "map_older": (
+            "Our map of this application is older than that month, so it can't see instances "
+            "replaced since it was drawn.",
+            "Nothing to change: the month is compared once the map is refreshed.",
+        ),
         "ecs_tasks": (
             "An ECS service is billed per task, under task ids that change with every "
             "deployment and scale-out; our map only knows today's tasks, so most of that "

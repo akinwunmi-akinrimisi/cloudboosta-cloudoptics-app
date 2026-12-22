@@ -1345,8 +1345,10 @@ def test_backtest_month_reasons_have_honest_text() -> None:
         "instances_unseen",
         "instances_changed",
         "bill_incomplete",
+        "map_older",
     }
     assert reasons <= set(BACKTEST_MONTH_REASON)
+    assert "map is refreshed" in BACKTEST_MONTH_REASON["map_older"][1]
     for text, fix in [*BACKTEST_MONTH_REASON.values(), BACKTEST_REASON["not_billed"]]:
         assert text and fix
         assert "wasn't running" not in text + fix

@@ -2192,6 +2192,9 @@ class _BacktestInput:
     first_billed: dict[str, date | None] = field(default_factory=dict)
     #: The last day the bill is complete (``costs.cost_period``; re-review 3). None: unknown.
     complete_through: date | None = None
+    #: The last day of the report snapshot's cost period: the map the lines are read through
+    #: knows nothing after it (round 4 N2). None: unknown.
+    map_through: date | None = None
 
 
 def month_bounds(start: datetime, months: Sequence[int]) -> list[datetime]:
@@ -2287,6 +2290,7 @@ async def _backtest_read(
         unmapped,
         first_billed,
         complete_through=None if period is None else period.through,
+        map_through=read.period[1],
     )
 
 
@@ -2335,10 +2339,15 @@ def _month_not_comparable(inp: _BacktestInput, m: int, bounds: Sequence[datetime
     First of all, the month's bill must be complete (re-review 3): its last day on or before
     the last complete bill day (``costs.cost_period``: the newest day is still filling). The
     job runs on the 1st at 06:00, so month 12 is usually left out and the error is scored on
-    months 10 and 11."""
+    months 10 and 11. Then the map must be as new as the month: the snapshot's cost period
+    ends on or after its last day (round 4 N2)."""
     last_day = (bounds[m] - timedelta(days=1)).date()
     if inp.complete_through is None or last_day > inp.complete_through:
         return "bill_incomplete"
+    # Round 4 N2: a snapshot older than the month can't see a replacement made after its cost
+    # period (the newest costed snapshot has no age limit).
+    if inp.map_through is None or inp.map_through < last_day:
+        return "map_older"
     for kind in (k for _, k in sorted(inp.mapped.items())):
         if kind not in STABLE_IDS and kind not in UNGATED_KINDS:
             return UNSTABLE_REASON.get(kind, UNMAPPED_IDS)

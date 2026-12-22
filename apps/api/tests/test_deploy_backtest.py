@@ -163,6 +163,7 @@ def inputs(
     unmapped: dict[int, frozenset[str]] | None = None,
     first: dict[str, date | None] | None = None,
     through: date | None = None,
+    map_through: date | None = None,
 ) -> _BacktestInput:
     """``mapped``: the nodes the snapshot maps bill lines to, with their kinds. ``first``: an
     instance's first billed day of the year (default: the year's first day, so it was running
@@ -178,6 +179,7 @@ def inputs(
         unmapped=unmapped or {},
         first_billed={**since, **(first or {})},
         complete_through=through or (NOW - timedelta(days=1)).date(),
+        map_through=map_through or (NOW - timedelta(days=1)).date(),
     )
 
 
@@ -247,6 +249,19 @@ def test_backtest_scores_only_months_whose_bill_is_complete() -> None:
     )
     assert nothing["status"] == "not_comparable"
     assert nothing["reason_key"] == "bill_incomplete"
+
+
+def test_backtest_skips_months_newer_than_the_map() -> None:
+    """#180 round 4 N2: the lines are read through the report's snapshot, which may be old; a
+    replacement after its cost period is invisible to it. A month is compared only when the
+    snapshot's cost period ends on or after the month's last day (``map_older`` otherwise)."""
+    y = year()
+    bounds = deploy_jobs.month_bounds(y.start, y.months)
+    got = compute(inputs(y, map_through=(bounds[10] - timedelta(days=1)).date()), y)
+    assert got["months"] == {"10": "compared", "11": "not_comparable", "12": "not_comparable"}
+    assert got["month_reasons"] == {"11": "map_older", "12": "map_older"}
+    got = compute(inputs(y, map_through=(bounds[12] - timedelta(days=1)).date()), y)
+    assert got["months_billed"] == 3
 
 
 def test_backtest_only_compares_resources_whose_bill_ids_are_stable() -> None:
