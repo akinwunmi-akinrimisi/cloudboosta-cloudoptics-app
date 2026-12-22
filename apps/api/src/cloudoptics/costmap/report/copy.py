@@ -119,6 +119,13 @@ VETO_FIX: Mapping[str, str] = MappingProxyType(
     }
 )
 
+#: The "what we couldn't see" line until question 5 is answered (``deploy_couldnt_see``,
+#: plan Task 22): (item, detail).
+COULDNT_SEE_REPLACEABLE = (
+    "Whether a running copy can be replaced without losing data",
+    "Answer question 5 to see moves that replace servers",
+)
+
 #: Questions 5 and 6 (plan Task 22, ADR-024 §6.4, A3): (question, why we ask). The web's
 #: ``words.ts`` asks them with the same words (a test checks both).
 QUESTIONS: Mapping[str, tuple[str, str]] = MappingProxyType(

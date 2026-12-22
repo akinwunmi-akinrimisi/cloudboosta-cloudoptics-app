@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from cloudoptics.costmap.model import ScalingCoverage
+from cloudoptics.costmap.report.copy import COULDNT_SEE_REPLACEABLE
 from cloudoptics.costmap.routes import CouldntSee, CouldntSeeLink
 
 # The keys, in the ADR-024 section 11 order (``couldnt_see.KEYS`` holds them too).
@@ -115,10 +116,7 @@ TEXT: dict[str, tuple[str, str]] = {
         "A second opinion from AWS Compute Optimizer",
         "Free in your AWS account; its enhanced metrics are paid",
     ),
-    "replaceable": (
-        "Whether a running copy can be replaced without losing data",
-        "Answer question 5 to see moves that replace servers",
-    ),
+    "replaceable": COULDNT_SEE_REPLACEABLE,  # S5b words live in report/copy.py (#174 M4)
 }
 
 SCALING_GAPS: frozenset[str] = frozenset({"template_too_old", "denied", "not_called"})
