@@ -189,3 +189,27 @@ async def test_report_takes_the_group_lock_and_a_regroup_does_not_deadlock(  # t
         assert got == "ready" and len(regroups) == 1
     finally:
         clear(owner_sql, w)
+
+
+async def test_report_skips_quietly_when_a_regroup_dropped_the_group(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """#172 review round 2: a regroup that held the lock removed the application before the
+    report got it. The report reads the group again under the lock and skips, never an FK
+    error outside its try."""
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    lock = build.lock_connection
+    calls: list[str] = []
+
+    async def lock_then_regroup(db: Any, connection_id: uuid.UUID) -> None:
+        await lock(db, connection_id)
+        if not calls:
+            owner_sql("DELETE FROM map_group WHERE id = %s", group)
+        calls.append(str(connection_id))
+
+    monkeypatch.setattr(build, "lock_connection", lock_then_regroup)
+    try:
+        assert await asyncio.wait_for(report(w, group), 60) == "skipped"
+        assert owner_sql("SELECT count(*) FROM map_report WHERE group_id = %s", group) == [(0,)]
+    finally:
+        clear(owner_sql, w)

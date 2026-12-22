@@ -1326,6 +1326,10 @@ async def report_run(
             # The group lock first, as builds, regroups and snapshot retention take it (#172
             # review I4): retention can't delete the snapshot this row points to meanwhile.
             await build.lock_connection(db, group.connection_id)
+            # A regroup that held the lock may have removed the application meanwhile: read it
+            # again under the lock and skip quietly (#172 review round 2).
+            if (await db.execute(GROUP_ROW, {"g": group_id})).first() is None:
+                return "skipped"
             snapshot = await costs.newest_costed_snapshot(db, group.connection_id)
             if snapshot is None:
                 return "skipped"
