@@ -303,6 +303,60 @@ def test_calibration_for_an_auto_scaling_group() -> None:
     assert cal.calibration_for(_workload("lambda_fn"), series, STATIC, now=NOW) is None
 
 
+def test_capacity_weighted_cpu_counts_busy_hours_by_their_capacity() -> None:
+    """#172 review I5: quiet hours at the group's minimum (1 instance at 10%) and busy hours at
+    4 instances at 70%. The plain mean is 40%; weighted by capacity it is
+    (10 x 1 + 70 x 4) / 5 = 58%: most instance-hours run at 70%."""
+    cpu_h = [10.0, 70.0] * 200
+    units = [1.0, 4.0] * 200
+    assert cal.capacity_weighted_cpu(cpu_h, units) == pytest.approx(58.0)
+    assert cal.capacity_weighted_cpu([None, 50.0], [2.0, None]) is None
+    req = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/a/1", "Sum")
+    cpu = _key("AWS/EC2", "CPUUtilization", "AutoScalingGroupName=g", "Average")
+    unit_key = _key(
+        "AWS/AutoScaling", "GroupInServiceInstances", "AutoScalingGroupName=g", "Average"
+    )
+    n = 28 * 24
+    series = {
+        (req, 3600): Series(END - timedelta(hours=n), 3600, tuple([100.0, 900.0] * (n // 2))),
+        (cpu, 3600): Series(END - timedelta(hours=n), 3600, tuple(cpu_h[:2] * (n // 2))),
+        (unit_key, 3600): Series(END - timedelta(hours=n), 3600, tuple(units[:2] * (n // 2))),
+    }
+    got = cal.weighted_cpu_for(_workload("asg"), series, now=NOW)
+    assert got == pytest.approx(58.0)
+    assert cal.weighted_cpu_for(_workload("lambda_fn"), series, now=NOW) is None
+
+
+def test_weighted_cpu_says_which_series_is_missing() -> None:
+    """#172 review round 2 I-3: one reason per cause, never "no CPU readings" when CPU was
+    read. No demand series: ``history``; no ``GroupInServiceInstances`` (group metrics
+    collection off): ``capacity_history``; no CPU series: ``cpu``."""
+    req = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/a/1", "Sum")
+    cpu = _key("AWS/EC2", "CPUUtilization", "AutoScalingGroupName=g", "Average")
+    unit_key = _key(
+        "AWS/AutoScaling", "GroupInServiceInstances", "AutoScalingGroupName=g", "Average"
+    )
+    n = 28 * 24
+    start = END - timedelta(hours=n)
+    full = {
+        (req, 3600): Series(start, 3600, tuple([100.0, 900.0] * (n // 2))),
+        (cpu, 3600): Series(start, 3600, tuple([10.0, 70.0] * (n // 2))),
+        (unit_key, 3600): Series(start, 3600, tuple([1.0, 4.0] * (n // 2))),
+    }
+    asg = _workload("asg")
+    assert cal.weighted_cpu_with_reason(asg, full, now=NOW) == (pytest.approx(58.0), None)
+
+    def without(key: Any) -> dict[Any, Series]:
+        return {k: v for k, v in full.items() if k[0] != key}
+
+    assert cal.weighted_cpu_with_reason(asg, without(req), now=NOW) == (None, "history")
+    assert cal.weighted_cpu_with_reason(asg, without(unit_key), now=NOW) == (
+        None,
+        "capacity_history",
+    )
+    assert cal.weighted_cpu_with_reason(asg, without(cpu), now=NOW) == (None, "cpu")
+
+
 def _names(path: Path) -> set[str]:
     found: set[str] = set()
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):

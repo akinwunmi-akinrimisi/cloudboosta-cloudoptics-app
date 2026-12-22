@@ -37,6 +37,12 @@ zero-traffic counts without a point (never invoked) is seen from the start of th
   (average request duration in seconds)"). ``busy_share = concurrency_mean / concurrency_p99``.
 - ``cpu_avg``, ``cpu_p95`` (fleet: mean over the workload's CPU series per hour),
   ``headroom_p95 = 100 - cpu_p95``: recent hours.
+- ``cpu_capacity_weighted``: Σ cpu x capacity / Σ capacity over the last 28 days (the mean CPU of
+  an instance-hour, which step scaling is emulated at). Set by the profile job from
+  ``calibrate.weighted_cpu_for``, the one place the observed capacity is read (S43; #172 review
+  I5). ``cpu_weighted_missing`` says why it is ``None``: no CPU series (``cpu``), no capacity
+  series (``capacity_history``: group metrics collection off) or no demand series
+  (``history``).
 - ``floor_util``: needs the capacity simulator (PR 5); ``None`` here.
 - ``queue_age_max_s``: max of ``ApproximateAgeOfOldestMessage``; ``queue_depth_p95``: 95th
   percentile of hourly ``ApproximateNumberOfMessagesVisible`` (summed over queues).
@@ -151,6 +157,10 @@ class Features:
     busy_share: float | None = None
     cpu_avg: float | None = None
     cpu_p95: float | None = None
+    cpu_capacity_weighted: float | None = None
+    #: Why ``cpu_capacity_weighted`` is ``None``: ``cpu``, ``capacity_history`` or ``history``
+    #: (#172 review round 2 I-3). ``None`` with no value: a profile from before the field.
+    cpu_weighted_missing: str | None = None
     headroom_p95: float | None = None
     floor_util: float | None = None
     queue_age_max_s: float | None = None

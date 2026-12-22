@@ -42,6 +42,7 @@ SHARED_TABLES: dict[str, str] = {
     "aws_spot_price": "public AWS Price List data, no workspace data (0064, EC2 Spot history)",
     "aws_spot_fetch": "public AWS Price List data, no workspace data (0064, last Spot fetch)",
     "catalogue_price_check": "public AWS Price List data, no workspace data (0064, weekly check)",
+    "aws_price_miss": "public AWS Price List data, no workspace data (0066, refs AWS didn't list)",
     "procrastinate_jobs": "job queue: arguments carry IDs only; each job sets its tenant scope",
     "procrastinate_events": "job queue bookkeeping",
     "procrastinate_periodic_defers": "job queue bookkeeping",
@@ -66,6 +67,7 @@ CROSS_TENANT_POLICIES: dict[tuple[str, str], str] = {
     ("membership", "membership_visible"): "a user sees their own memberships (workspace list)",
     ("invite", "addressed_to_me"): "a user sees invites addressed to their own email",
     ("cloud_connection", "scheduler_read"): "scheduled fan-out lists connections (0003)",
+    ("map_report", "scheduler_read"): "the daily price job reads reports' missing refs (0066)",
     ("data_deletion", "scheduler_read"): "the deletion job finds due workspaces",
     ("connect_invite", "scheduler_read"): "the sweep job finds connected or expired invites",
     ("map_snapshot", "scheduler_read"): "the build sweep finds unbuilt newest snapshots (0054)",
@@ -82,6 +84,9 @@ CROSS_TENANT_POLICIES: dict[tuple[str, str], str] = {
     ),
     ("funnel_event", "analytics_read"): "staff funnel report, after admin+MFA checks (0038)",
     ("map_group", "analytics_read"): "staff 5a exit-gate counts, after admin+MFA checks (0059)",
+    ("map_judge_run", "analytics_read"): (
+        "staff judge counts (ADR-024 §8), after admin+MFA checks (0066)"
+    ),
 }
 
 TENANT_QUAL = re.compile(r"^\(?(tenant_id|id) = app_current_tenant\(\)\)?$")

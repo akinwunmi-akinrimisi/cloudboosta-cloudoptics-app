@@ -274,6 +274,25 @@ class RateCard:
             return CouldntPrice("many_skus", f"{len(skus)} {ref.service} SKUs in {region} match")
         return sorted(hits, key=lambda r: _range(r.attrs.get("begin_range", "0")) or Decimal(0))
 
+    def service_rows(self, service: str, region: str) -> list[RateRow] | CouldntPrice:
+        """Every current row of one service and Region (the newest complete fetch), or why
+        there are none to read (stale, missing, refresh failed): the price check matches a bill
+        line's usage type against them (plan Task 14)."""
+        return self._rows(PriceRef(service=service, filters={}), region)
+
+    def sku_rows(
+        self,
+        ref: PriceRef,
+        region: str,
+        variant: str | None = None,
+        context: Mapping[str, str] | None = None,
+    ) -> list[RateRow] | CouldntPrice:
+        """The price dimensions of the one SKU the ref names (one row, or its tiers by
+        ``beginRange``), for a caller that needs the tiers themselves (the list rate of a tiered
+        SKU, plan Task 14). The same rules as ``resolve``: zero or several SKUs, a stale or
+        missing Region, is "couldn't price"."""
+        return self._one_sku(ref, region, variant, context)
+
     def resolve(
         self,
         ref: PriceRef,

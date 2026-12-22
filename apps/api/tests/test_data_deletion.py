@@ -73,7 +73,7 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
     """One row in every table that belongs to a connection."""
     tag = hashlib.sha256(conn.encode()).digest()
     batch, resource, rec = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-    snapshot, group = uuid.uuid4(), uuid.uuid4()
+    snapshot, group, report = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     rows = [
         (
             "INSERT INTO cloud_account (id, tenant_id, connection_id, provider_account_id, "
@@ -305,6 +305,35 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
         (
             "INSERT INTO map_cw_budget (tenant_id, connection_id, month, cap_metrics) "
             "VALUES (%s, %s, date_trunc('month', now())::date, 1000)",
+            tenant,
+            conn,
+        ),
+        (
+            # ADR-024 S5b.4 (0066): a report of the application, its present and move rows,
+            # and a judges' run of the connection.
+            "INSERT INTO map_report (id, tenant_id, group_id, snapshot_id, status) "
+            "VALUES (%s, %s, %s, %s, 'ready')",
+            report,
+            tenant,
+            group,
+            snapshot,
+        ),
+        (
+            "INSERT INTO map_option_eval (tenant_id, report_id, workload_id, option_id, status) "
+            "VALUES (%s, %s, 'w-0123456789abcdef', 'present', 'couldnt_check')",
+            tenant,
+            report,
+        ),
+        (
+            "INSERT INTO map_move_eval (tenant_id, report_id, workload_id, move_id, status) "
+            "VALUES (%s, %s, 'w-0123456789abcdef', 'T1', 'listed')",
+            tenant,
+            report,
+        ),
+        (
+            "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at) "
+            "VALUES (%s, %s, %s, 'present', now())",
+            uuid.uuid4(),
             tenant,
             conn,
         ),

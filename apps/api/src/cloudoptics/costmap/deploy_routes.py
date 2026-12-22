@@ -37,6 +37,7 @@ from cloudoptics.audit import log as audit
 from cloudoptics.costmap import jobs as costmap_jobs
 from cloudoptics.costmap import profile_jobs
 from cloudoptics.costmap.group_routes import CONNECTION, ONE_GROUP, short_id
+from cloudoptics.costmap.report.copy import REASON_TEXT
 from cloudoptics.identity.deps import AdminAccess, Session, ViewerAccess
 from cloudoptics.platform.api import ApiModel, user_actor
 from cloudoptics.platform.settings import get_settings
@@ -125,6 +126,11 @@ COULDNT: dict[str, tuple[str, str, str | None]] = {
     "cpu": (
         "Server load",
         "CloudWatch had no CPU readings for these servers in the last 28 days.",
+        None,
+    ),
+    "capacity_history": (
+        "Servers running each hour",
+        REASON_TEXT["capacity_history"],
         None,
     ),
     "memory": (

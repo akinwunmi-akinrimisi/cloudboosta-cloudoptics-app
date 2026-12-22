@@ -67,11 +67,16 @@ TASK_TIMEOUTS: dict[str, int] = {
     "costmap:costmap.profile": 20 * 60,
     # Lists the accepted connections and queues the ones whose slot is due: no AWS calls.
     "costmap:costmap.profile_tick": 5 * 60,
+    # S5b: one application's report. The work stops itself at 120 s (S50) and marks the report
+    # failed; this leaves room for the fetch of missing prices and the write.
+    "costmap:costmap.report": 3 * 60,
     # S5b: paced Price List reads from our account (5 a second) for every catalogue ref and
     # cached Region, then one check row per option and Region.
     "costmap:catalogue.verify_prices": 30 * 60,
     "costmap:catalogue.freshness": 5 * 60,
     "costmap:pricing.spot_history": 15 * 60,
+    # S5b: at most 100 refs a run from our account (#172 review I3), then the re-queues.
+    "costmap:pricing.missing_refs": 15 * 60,
 }
 #: A worker with no heartbeat for this long is gone (it beats every 10 s).
 STALLED_AFTER_SECONDS = 120

@@ -1,5 +1,6 @@
-"""Cost map S5b global jobs: price refresh, the weekly catalogue price check and the daily source
-freshness check (ADR-024 §3.2, §3.6; plan Task 11, X7).
+"""Cost map S5b jobs: price refresh, the weekly catalogue price check and the daily source
+freshness check (ADR-024 §3.2, §3.6; plan Task 11, X7); the bill lines of the price check (plan
+Task 14).
 
 All three read public AWS data from **our** account (``price_source``) and touch no workspace
 data. While S5b is off (``costmap_deploy``) every job returns at once and calls nothing.
@@ -13,25 +14,82 @@ data. While S5b is off (``costmap_deploy``) every job returns at once and calls 
   last verified more than 120 days ago (``stale_entries``).
 - ``pricing.spot_history`` (daily 05:30 UTC): new Spot price points for the instance types already
   cached, per Region.
+- ``costmap.report`` (after each profile and cost run, plan Task 15): one report per confirmed
+  application. It reads workspace data, so it runs only where deployment advice is on for the
+  workspace (``deploy_enabled``). It makes no AWS call (#172 review I3): a price the cache can't
+  answer reads "couldn't price: price not cached yet" and its ref is recorded on the report
+  (``missing_prices``).
+- ``pricing.missing_refs`` (daily 05:40 UTC): fetches the refs recent reports recorded, from our
+  account and at most ``MISSING_REFS_MAX`` a run, then queues those applications' reports again.
 """
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
+import uuid
 from collections import defaultdict
-from datetime import UTC, date, datetime
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, field, fields, replace
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
+import numpy as np
 import procrastinate
 import structlog
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from cloudoptics.costmap import price_source
-from cloudoptics.costmap.options.catalogue import load_catalogue, stale_entries
-from cloudoptics.costmap.options.rates import SPOT_SERVICE, CouldntPrice, Rate, RateCard
+from cloudoptics.costmap import build, costs, price_source, profile_jobs
+from cloudoptics.costmap.deploy.gate import (
+    GateResult,
+    PricedLine,
+    WorkloadGate,
+    bare_usage_type,
+    gate,
+    judge_workload,
+)
+from cloudoptics.costmap.deploy.simulate import (
+    SIMULATOR_VERSION,
+    Sample,
+    instance_unit,
+    needs_calibration,
+    present_config,
+    price,
+    quantise,
+    simulate,
+)
+from cloudoptics.costmap.deploy.types import (
+    Answers,
+    CouldntCheck,
+    Coverage,
+    DeployContext,
+    Held,
+    HeldKind,
+    OptionConfig,
+    Range,
+)
+from cloudoptics.costmap.deploy.workloads import Workload
+from cloudoptics.costmap.model import MapNodeRecord, ScalingRow
+from cloudoptics.costmap.moves.catalogue import MoveCatalogue, load_moves
+from cloudoptics.costmap.options.catalogue import Catalogue, load_catalogue, stale_entries
+from cloudoptics.costmap.options.rates import (
+    SPOT_SERVICE,
+    CouldntPrice,
+    Rate,
+    RateCard,
+    concrete,
+)
 from cloudoptics.costmap.options.schema import PLACEHOLDERS, Option, PriceRef
+from cloudoptics.costmap.profile.calibrate import Calibration
+from cloudoptics.costmap.profile.features import Features, StaticFacts, demand, zone
+from cloudoptics.costmap.profile.lambda_memory import lambda_memory_gb
+from cloudoptics.costmap.profile.series import Series
 from cloudoptics.notifications.email import Email, get_mailer
-from cloudoptics.platform.db import get_sessionmaker
+from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.settings import get_settings
 
 log = structlog.get_logger()
@@ -49,6 +107,63 @@ SPOT_TYPES = text(
     "SELECT DISTINCT instance_type FROM aws_spot_price WHERE region = :region ORDER BY 1"
 )
 SPOT_REGIONS = text("SELECT DISTINCT region FROM aws_spot_price ORDER BY region")
+# The price check's bill lines (plan Task 14, review I1): a workload's nodes' resource-day rows
+# over the cost period, summed per node and usage type. ``map_cost`` keeps one row per usage
+# group of a resource, so the node join goes through its distinct (node, resource, account)
+# triples: joined directly, a resource with two usage groups would count every line twice.
+# Container and networking splits (``source = 'aws_split'``) are not resource-day lines.
+# A list cost is a whole sum only when every summed row had one (``listed = n``, X9).
+PRICE_CHECK_SQL = text(
+    "SELECT c.node_id, d.service_code, d.usage_type, sum(d.usage_quantity) AS quantity, "
+    "sum(d.list_cost_usd) AS list, count(d.list_cost_usd) AS listed, count(*) AS n "
+    "FROM cost_resource_daily d "
+    "JOIN (SELECT DISTINCT node_id, resource_id, account_id FROM map_cost "
+    "WHERE snapshot_id = :snapshot AND bucket = 'node' AND source = 'bill' "
+    "AND resource_id IS NOT NULL AND node_id = ANY(:nodes)) c "
+    "ON c.resource_id = d.resource_id AND c.account_id = d.provider_account_id "
+    "WHERE d.tenant_id = :tenant AND d.connection_id = :connection "
+    "AND d.usage_date BETWEEN :start AND :through "
+    "GROUP BY c.node_id, d.service_code, d.usage_type "
+    "ORDER BY c.node_id, d.usage_type, d.service_code"
+)
+
+
+async def priced_lines(
+    db: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    connection_id: uuid.UUID,
+    snapshot_id: uuid.UUID,
+    nodes: Sequence[str],
+    start: date,
+    through: date,
+) -> list[PricedLine]:
+    """The bill lines of ``nodes`` over ``start``..``through`` (inclusive), in the caller's
+    tenant-scoped transaction."""
+    if not nodes:
+        return []
+    result = await db.execute(
+        PRICE_CHECK_SQL,
+        {
+            "snapshot": snapshot_id,
+            "nodes": sorted(set(nodes)),
+            "tenant": tenant_id,
+            "connection": connection_id,
+            "start": start,
+            "through": through,
+        },
+    )
+    return [
+        PricedLine(
+            node_id=r.node_id,
+            usage_type=r.usage_type,
+            usage_quantity=Decimal(str(r.quantity)),
+            list_cost_usd=None if r.listed != r.n else Decimal(str(r.list)),
+            list_complete=r.listed == r.n,
+            service_code=r.service_code,
+        )
+        for r in result
+    ]
 
 
 def _deploy_on() -> bool:
@@ -208,3 +323,1091 @@ async def freshness(timestamp: int) -> int:
 @blueprint.task(name="pricing.spot_history", queue=QUEUE, queueing_lock="pricing.spot_history")
 async def spot_history(timestamp: int) -> int:
     return await spot_history_run()
+
+
+# --- Missing prices (#172 review I3; round 2 I-2) -----------------------------------------
+#
+# The report never calls AWS. It records the refs the cache could not answer
+# (``map_report.missing_prices``). Once a day this job reads them from the newest ready report of
+# each application that asked within ``MISSING_REFS_DAYS`` days (``scheduler_read`` on
+# ``map_report``, migration 0066). Against the current rate card it keeps the refs still not
+# cached (``UNCACHED``) and not looked for in the last ``price_source.MISS_RETRY_DAYS`` days,
+# oldest report first, and fetches at most ``MISSING_REFS_MAX`` of them from our account (S50:
+# the bound starves the newest asks, never the oldest). A ref AWS lists no product for, or one
+# refused as a partial new version, is remembered as "looked, none" (``aws_price_miss``) and the
+# report reads "AWS lists no price for this". A report is queued again once none of its refs is
+# "not cached" any more, the report's own rule: a ref that now resolves to tiered prices its own
+# way. Prices are public, so the fetch needs no workspace to have deployment advice on; the
+# re-queue does.
+
+MISSING_REFS_MAX = 100
+MISSING_REFS_DAYS = 7
+MISSING_REPORTS = text(
+    "SELECT DISTINCT ON (group_id) tenant_id, group_id, created_at, missing_prices "
+    "FROM map_report WHERE status = 'ready' AND created_at > :since "
+    "ORDER BY group_id, created_at DESC, id DESC"
+)
+
+
+def _uncached(card: RateCard, ref: PriceRef, region: str) -> bool:
+    got = card.resolve(ref, region, None)
+    return isinstance(got, CouldntPrice) and got.reason in UNCACHED
+
+
+async def missing_refs_run(
+    *, fetch: price_source.Fetch | None = None, now: datetime | None = None
+) -> int:
+    """Fetch the refs recent reports could not price, then queue those reports again. Returns
+    the number of reports queued. A failure to reach our account (``ours_session``) or the
+    Price List fails nothing: the refs are asked for again tomorrow."""
+    if not _deploy_on():
+        return 0
+    at = now or datetime.now(UTC)
+    async with get_sessionmaker()() as db:
+        async with db.begin():
+            await scheduler_scope(db)
+            rows = (
+                await db.execute(MISSING_REPORTS, {"since": at - timedelta(days=MISSING_REFS_DAYS)})
+            ).all()
+        by_group: list[tuple[uuid.UUID, uuid.UUID, list[tuple[PriceRef, str]]]] = []
+        for r in sorted(rows, key=lambda r: (r.created_at, str(r.group_id))):
+            refs = [got for v in (r.missing_prices or []) if (got := ref_from_json(v)) is not None]
+            if refs:
+                by_group.append((r.tenant_id, r.group_id, refs))
+        if not by_group:
+            return 0
+        regions = sorted(
+            {region for _, _, refs in by_group for _, region in refs}
+            | {price_source.PRICING_REGION}
+        )
+        async with db.begin():
+            card = await price_source.load_rate_card(db, regions, at.date())
+            misses = await price_source.load_misses(db, regions)
+        retry_after = at - timedelta(days=price_source.MISS_RETRY_DAYS)
+        wanted: dict[tuple[str, str, str], tuple[PriceRef, str]] = {}
+        for _, _, refs in by_group:  # oldest report first
+            for ref, region in refs:
+                key = price_source.ref_key(ref, region)
+                miss = misses.get(key)
+                if key in wanted or not _uncached(card, ref, region):
+                    continue
+                if miss is not None and miss.looked_at > retry_after:
+                    continue  # looked for this week: AWS listed none
+                if len(wanted) < MISSING_REFS_MAX:
+                    wanted[key] = (ref, region)
+        if wanted:
+            try:
+                result = await price_source.refresh_prices(
+                    db, list(wanted.values()), fetch=fetch, now=at
+                )
+            except Exception:  # ours_session or the fetch itself: try again tomorrow
+                log.exception("costmap.missing_refs.fetch_failed", refs=len(wanted))
+                return 0
+            looked_none = price_source.misses_of(result, wanted)
+            async with db.begin():
+                await price_source.record_misses(db, looked_none, at)
+                card = await price_source.load_rate_card(db, regions, at.date())
+    queued = 0
+    for tenant_id, group_id, refs in by_group:
+        if not get_settings().deploy_enabled(tenant_id):
+            continue
+        if any(_uncached(card, ref, region) for ref, region in refs):
+            continue
+        await _defer_report(tenant_id, group_id)
+        queued += 1
+    log.info("costmap.missing_refs", refs=len(wanted), queued=queued)
+    return queued
+
+
+@blueprint.periodic(cron="40 5 * * *")
+@blueprint.task(name="pricing.missing_refs", queue=QUEUE, queueing_lock="pricing.missing_refs")
+async def missing_prices(timestamp: int) -> int:
+    return await missing_refs_run()
+
+
+# --- The report job (plan Task 15, ADR-024 §4.1-§4.3, ADR-023 §8 and §10.5) ----------------
+#
+# ``costmap.report`` prices each workload's present from its configured settings and gates the
+# application (§4.3); Tasks 16-26 add the options, moves and narrative to the same row. It is a
+# no-op unless deployment advice is on for the workspace. The work is time-boxed at
+# ``REPORT_TIMEOUT_S`` (S50): a run that passes it, or fails, leaves its row ``failed`` with a
+# note, and the previous ready report stays readable.
+
+REPORT_TASK = "costmap:costmap.report"
+REPORT_TIMEOUT_S = 120
+REPORT_KEEP = 6
+TIMEOUT_NOTE = "This report took too long to work out; we'll try again."
+FAILED_NOTE = "This report couldn't be worked out; we'll try again."
+DAY_H = 24
+HOUR_S = 3600
+
+GROUP_ROW = text("SELECT connection_id FROM map_group WHERE id = :g AND status = 'confirmed'")
+SNAPSHOT_PERIOD = text(
+    "SELECT lower(cost_period) AS start, upper(cost_period) - 1 AS through, cost_version "
+    "FROM map_snapshot WHERE id = :s"
+)
+REPORT_WORKLOADS = text(
+    "SELECT workload_id, kind, primary_node, region, node_ids, front_door_ids, data_store_ids, "
+    "month_cost_usd, month_list_usd FROM map_workload "
+    "WHERE snapshot_id = :s AND group_id = :g AND NOT over_limit ORDER BY workload_id"
+)
+# The application's billed list cost: every workload of it, profiled or not (a sum is whole
+# only when every workload has a list cost, X9).
+GROUP_LIST_COST = text(
+    "SELECT CASE WHEN count(month_list_usd) = count(*) THEN sum(month_list_usd) END AS list "
+    "FROM map_workload WHERE snapshot_id = :s AND group_id = :g"
+)
+LATEST_PROFILES = text(
+    "SELECT DISTINCT ON (workload_id) id, workload_id, computed_at, features, calibration, "
+    "lower(window_h) AS hs, upper(window_h) AS he FROM map_profile "
+    "WHERE connection_id = :c AND workload_id = ANY(:w) "
+    "ORDER BY workload_id, computed_at DESC, id DESC"
+)
+SCALING_ROWS = text(
+    "SELECT node_id, source, config, coverage, reason FROM map_scaling_config "
+    "WHERE snapshot_id = :s AND node_id = ANY(:n)"
+)
+GROUP_ANSWERS = text(
+    "SELECT live, downtime, sensitivity, busiest, busiest_tz FROM map_group_answer "
+    "WHERE group_id = :g"
+)
+HELD_COMMITMENTS = text(
+    "SELECT commitment_id, kind, plan_type, hourly_commitment_usd, ends_at, region_id, details "
+    "FROM commitment WHERE connection_id = :c AND ends_at > :now "
+    "AND hourly_commitment_usd IS NOT NULL ORDER BY kind, commitment_id"
+)
+MARK_STALE_RUNNING = text(
+    "UPDATE map_report SET status = 'failed', wording_note = :note "
+    "WHERE group_id = :g AND status = 'running' AND created_at < :before"
+)
+INSERT_REPORT = text(
+    "INSERT INTO map_report (id, tenant_id, group_id, snapshot_id, status, created_at, "
+    "created_by) VALUES (:id, :t, :g, :s, 'running', :at, :by)"
+)
+FINISH_REPORT = text(
+    "UPDATE map_report SET status = 'ready', catalogue_version = :catalogue, "
+    "options_version = :options, vetoes_version = :vetoes, moves_version = :moves, "
+    "price_list = CAST(:price_list AS jsonb), metrics_window = tstzrange(:ws, :we), "
+    "answers = CAST(:answers AS jsonb), profile_ids = CAST(:profiles AS uuid[]), "
+    "facts_hash = :hash, gate = CAST(:gate AS jsonb), plan = CAST(:plan AS jsonb), "
+    "missing_prices = CAST(:missing AS jsonb), wording_note = :note "
+    "WHERE id = :id AND status = 'running'"
+)
+FAIL_REPORT = text(
+    "UPDATE map_report SET status = 'failed', wording_note = :note "
+    "WHERE id = :id AND status = 'running'"
+)
+INSERT_OPTION_EVAL = text(
+    "INSERT INTO map_option_eval (tenant_id, report_id, workload_id, option_id, variant, status, "
+    "list_month_usd, effective_month_usd, saving_p10, saving_p50, saving_p90, one_off, payback, "
+    "break_even, vetoes, confidence, review_needed, reason_key) VALUES (:t, :r, :w, :option, "
+    ":variant, :status, :list, :effective, :p10, :p50, :p90, CAST(:one_off AS jsonb), "
+    "CAST(:payback AS jsonb), CAST(:break_even AS jsonb), CAST(:vetoes AS jsonb), :confidence, "
+    ":review, :reason)"
+)
+INSERT_MOVE_EVAL = text(
+    "INSERT INTO map_move_eval (tenant_id, report_id, workload_id, move_id, status, saving_p10, "
+    "saving_p50, saving_p90, one_off, payback, confidence, reason_key, evidence, config_after) "
+    "VALUES (:t, :r, :w, :move, :status, :p10, :p50, :p90, CAST(:one_off AS jsonb), "
+    "CAST(:payback AS jsonb), :confidence, :reason, CAST(:evidence AS jsonb), "
+    "CAST(:config_after AS jsonb))"
+)
+PIN_PROFILES = text("UPDATE map_profile SET pinned = true WHERE id = ANY(:ids)")
+# The newest REPORT_KEEP per application stay, and the newest ready one (a run of failures
+# never leaves the application without a readable report); a running one is never trimmed.
+# The build-request and review exceptions arrive with their tables (PR 9).
+TRIM_REPORTS = text(
+    "DELETE FROM map_report r USING (SELECT id, row_number() OVER (ORDER BY created_at DESC, "
+    "id DESC) AS n FROM map_report WHERE group_id = :g) k WHERE r.id = k.id AND k.n > :keep "
+    "AND r.status <> 'running' AND r.id IS DISTINCT FROM (SELECT id FROM map_report "
+    "WHERE group_id = :g AND status = 'ready' ORDER BY created_at DESC, id DESC LIMIT 1)"
+)
+CONFIRMED_GROUPS = text(
+    "SELECT id FROM map_group WHERE connection_id = :c AND status = 'confirmed' ORDER BY id"
+)
+HELD_KIND: dict[tuple[str, str | None], HeldKind] = {
+    ("savings_plan", "Compute"): "compute_sp",
+    ("savings_plan", "EC2Instance"): "ec2_instance_sp",
+    ("ec2_reserved", None): "ec2_ri",
+    ("rds_reserved", None): "rds_ri",
+}
+_COVERAGE_RANK = {"ok": 0, "template_too_old": 1, "not_called": 2, "denied": 3}
+
+
+@dataclass(frozen=True)
+class OptionEvalRow:
+    workload_id: str
+    option_id: str
+    variant: str
+    status: str
+    list_month_usd: Decimal | None = None
+    effective_month_usd: Decimal | None = None
+    saving: Range | None = None
+    one_off: Mapping[str, Any] | None = None
+    payback: Mapping[str, Any] | None = None
+    break_even: Mapping[str, Any] | None = None
+    vetoes: Sequence[Any] | None = None
+    confidence: str | None = None
+    review_needed: bool = False
+    reason_key: str | None = None
+
+
+@dataclass(frozen=True)
+class MoveEvalRow:
+    workload_id: str
+    move_id: str
+    status: str
+    saving: Range | None = None
+    one_off: Mapping[str, Any] | None = None
+    payback: Mapping[str, Any] | None = None
+    confidence: str | None = None
+    reason_key: str | None = None
+    evidence: Mapping[str, Any] | None = None
+    config_after: Mapping[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class ReportRows:
+    """The values of one ``map_report`` row and its option and move rows (money quantised once,
+    S44). ``report_id`` is the running row the job inserted first."""
+
+    report_id: uuid.UUID
+    tenant_id: uuid.UUID
+    group_id: uuid.UUID
+    catalogue_version: str
+    options_version: str
+    vetoes_version: str
+    moves_version: str
+    price_list: Mapping[str, Any]
+    metrics_window: tuple[datetime | None, datetime | None]
+    answers: Mapping[str, Any]
+    profile_ids: tuple[uuid.UUID, ...]
+    facts_hash: bytes
+    gate: Mapping[str, Any]
+    plan: Mapping[str, Any]
+    wording_note: str | None = None
+    missing_prices: Sequence[Mapping[str, Any]] = ()
+    #: The connection whose group lock ``save_report`` takes first (I4).
+    connection_id: uuid.UUID | None = None
+    options: tuple[OptionEvalRow, ...] = ()
+    moves: tuple[MoveEvalRow, ...] = ()
+
+
+@dataclass
+class Assembled:
+    """What ``build_contexts`` read and worked out for one application."""
+
+    connection_id: uuid.UUID
+    snapshot_id: uuid.UUID
+    contexts: list[DeployContext] = field(default_factory=list)
+    workload_gates: list[WorkloadGate] = field(default_factory=list)
+    gate: GateResult = field(
+        default_factory=lambda: GateResult("not_judged", None, Decimal(0), "nothing_modelled")
+    )
+    present_rows: list[OptionEvalRow] = field(default_factory=list)
+    profile_ids: list[uuid.UUID] = field(default_factory=list)
+    window: tuple[datetime | None, datetime | None] = (None, None)
+    answers: dict[str, Any] = field(default_factory=dict)
+    price_versions: dict[str, Any] = field(default_factory=dict)
+    #: Concrete refs the presents need that the cache can't answer (``ref_json``), for the daily
+    #: price job (#172 review I3).
+    missing_prices: list[dict[str, Any]] = field(default_factory=list)
+    #: SHA-256 of each workload's demand over the bill period, as the simulator read it (M7).
+    demand_digest: str = ""
+
+
+class ReportNotReadyError(Exception):
+    """No confirmed application, or no costed snapshot or cost period to report on."""
+
+
+@dataclass(frozen=True)
+class _Read:
+    """Every tenant row the report reads, from one scoped transaction."""
+
+    connection_id: uuid.UUID
+    snapshot_id: uuid.UUID
+    period: tuple[date, date]
+    workloads: list[Workload]
+    app_list: Decimal | None
+    profiles: dict[str, Any]
+    nodes: dict[str, MapNodeRecord]
+    scaling: list[ScalingRow]
+    answer: Any
+    held: tuple[Held, ...]
+    lines: dict[str, list[PricedLine]]
+    series: dict[str, Series | None]
+    regions: list[str]
+    #: The snapshot's ``costs.COST_VERSION`` when costed (facts hash, M7).
+    cost_version: str | None = None
+
+
+def _decimal(value: Any) -> Decimal | None:
+    return None if value is None else Decimal(str(value))
+
+
+def _workload(row: Any, group_id: uuid.UUID) -> Workload:
+    return Workload(
+        workload_id=row.workload_id,
+        group_id=group_id,
+        kind=row.kind,
+        primary_node=row.primary_node,
+        node_ids=tuple(row.node_ids or ()),
+        front_door_ids=tuple(row.front_door_ids or ()),
+        data_store_ids=tuple(row.data_store_ids or ()),
+        region=row.region,
+        month_cost_usd=Decimal(str(row.month_cost_usd)),
+        month_list_usd=_decimal(row.month_list_usd),
+    )
+
+
+def features_of(raw: Mapping[str, Any] | None) -> Features:
+    """A stored profile's features (``profile_jobs._features_json``) read back."""
+    known = {f.name for f in fields(Features)}
+    data = {k: v for k, v in (raw or {}).items() if k in known}
+    for name in ("diurnal", "weekly"):
+        if isinstance(data.get(name), list):
+            data[name] = tuple(data[name])
+    return Features(**data)
+
+
+def calibration_of(raw: Mapping[str, Any] | None) -> Calibration | None:
+    if not raw:
+        return None
+    try:
+        return Calibration(
+            a=float(raw["a"]),
+            b=float(raw["b"]),
+            r2=None if raw.get("r2") is None else float(raw["r2"]),
+            se_b=float(raw["se_b"]),
+            n=int(raw["n"]),
+        )
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _instance_type(w: Workload, nodes: Mapping[str, MapNodeRecord]) -> str | None:
+    """The most common instance type among the workload's instances (ties: alphabetical)."""
+    counts: dict[str, int] = defaultdict(int)
+    for node_id in w.compute_ids:
+        node = nodes.get(node_id)
+        if node is not None and node.kind == "ec2_instance":
+            itype = node.attrs.get("InstanceType")
+            if isinstance(itype, str) and itype:
+                counts[itype] += 1
+    if not counts:
+        return None
+    return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+
+
+def static_facts(
+    w: Workload, nodes: Mapping[str, MapNodeRecord], card: RateCard
+) -> tuple[StaticFacts, str | None]:
+    """The profile job's static facts plus the instance size from the snapshot's instance type
+    and the cached Price List attributes (vCPUs, memory), and the instances' architecture."""
+    base = profile_jobs._static(w, nodes)
+    itype = _instance_type(w, nodes)
+    if itype is None:
+        return base, None
+    unit = instance_unit(card, w.region, itype)
+    archs = {
+        str(nodes[n].attrs.get("Architecture"))
+        for n in w.compute_ids
+        if n in nodes and nodes[n].attrs.get("Architecture")
+    }
+    arch = archs.pop() if len(archs) == 1 else None
+    return (
+        replace(
+            base,
+            vcpu=unit.vcpu if unit else None,
+            memory_gib=unit.memory_gib if unit else None,
+            arch=arch,
+        ),
+        itype,
+    )
+
+
+def _coverage(rows: Sequence[ScalingRow], w: Workload) -> Coverage:
+    """The worst coverage of the primary node's scaling reads (none at all: ``not_called``)."""
+    mine = [r.coverage for r in rows if r.node_id == w.primary_node]
+    if not mine:
+        return "not_called"
+    return max(mine, key=lambda c: _COVERAGE_RANK[c])
+
+
+def _hours(start: date, through: date) -> tuple[datetime, int]:
+    begin = datetime.combine(start, datetime.min.time(), UTC)
+    return begin, ((through - start).days + 1) * DAY_H
+
+
+def demand_over(
+    series: Series | None, begin: datetime, hours: int
+) -> tuple[float | None, ...] | None:
+    """The hourly demand over the bill period, or ``None`` when the stored series does not cover
+    the whole period: missing history must not read as no traffic. The simulator reads a gap
+    inside the series as 0 (CloudWatch omits an hour with no data points, §2.2), so hours
+    before the series starts or after it ends are "not enough data", never 0 (#172 review
+    M4)."""
+    if series is None or series.period_s != HOUR_S or series.start > begin:
+        return None
+    offset = int((begin - series.start).total_seconds() // HOUR_S)
+    values = series.values[offset : offset + hours]
+    if len(values) < hours:
+        return None
+    return tuple(values)
+
+
+def _weekdays(begin: datetime, hours: int, tz: str) -> tuple[bool, ...]:
+    where = ZoneInfo(tz)
+    return tuple((begin + timedelta(hours=h)).astimezone(where).weekday() < 5 for h in range(hours))
+
+
+def lambda_memory(lines: Sequence[PricedLine], features: Features) -> float | None:
+    """ADR-024 §2.6, wired here (deferred from PR 3): billed GB-seconds over the bill period
+    divided by the period's summed Duration, which is the profile's mean Duration times its
+    requests (Σ Duration = mean Duration x invocations). Provisioned GB-seconds are not
+    duration and are left out."""
+    gb_s = sum(
+        (
+            x.usage_quantity
+            for x in lines
+            if bare_usage_type(x.usage_type).startswith("lambda-gb-second")
+        ),
+        Decimal(0),
+    )
+    if gb_s <= 0 or features.latency_avg_s is None or not features.req_month:
+        return None
+    return lambda_memory_gb(gb_s, features.latency_avg_s * 1000 * features.req_month)
+
+
+def _held(rows: Sequence[Any]) -> tuple[Held, ...]:
+    out: list[Held] = []
+    for r in rows:
+        kind = HELD_KIND.get((r.kind, r.plan_type if r.kind == "savings_plan" else None))
+        if kind is None or r.ends_at is None:
+            continue
+        details = r.details or {}
+        family = details.get("instanceFamily") or details.get("InstanceFamily")
+        out.append(
+            Held(
+                commitment_id=str(r.commitment_id),
+                kind=kind,
+                hourly_usd=Decimal(str(r.hourly_commitment_usd)),
+                ends_at=r.ends_at,
+                family=str(family) if family else None,
+                region=r.region_id,
+            )
+        )
+    return tuple(out)
+
+
+UNCACHED = frozenset({"no_sku", "region_missing"})
+
+
+def missing_refs(
+    configs: Sequence[tuple[OptionConfig, Option, str]], card: RateCard
+) -> list[tuple[PriceRef, str]]:
+    """The concrete Price List refs the presents need that the cache cannot answer (an instance
+    type no report asked for before). The report records them; the daily price job fetches
+    them (#172 review I3)."""
+    out: dict[tuple[str, str, str], tuple[PriceRef, str]] = {}
+    for cfg, option, region in configs:
+        for term in option.cost:
+            ref = term.price_ref
+            if ref is None or ref.service == SPOT_SERVICE:
+                continue
+            filled = concrete(ref, cfg.variant, cfg.context)
+            if isinstance(filled, CouldntPrice):
+                continue
+            got = card.resolve(filled, region, None)
+            if isinstance(got, CouldntPrice) and got.reason in UNCACHED:
+                out[price_source.ref_key(filled, region)] = (filled, region)
+    return [out[k] for k in sorted(out)]
+
+
+def ref_json(ref: PriceRef, region: str) -> dict[str, Any]:
+    return {
+        "service": ref.service,
+        "region": region,
+        "filters": dict(sorted(ref.filters.items())),
+        "unit_convert": ref.unit_convert,
+    }
+
+
+def ref_from_json(value: Mapping[str, Any]) -> tuple[PriceRef, str] | None:
+    try:
+        ref = PriceRef(
+            service=str(value["service"]),
+            filters={str(k): str(v) for k, v in dict(value["filters"]).items()},
+            unit_convert=value.get("unit_convert", "none"),
+        )
+        return ref, str(value["region"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _hash(*parts: Any) -> bytes:
+    return hashlib.sha256(
+        json.dumps(parts, sort_keys=True, default=str, separators=(",", ":")).encode()
+    ).digest()
+
+
+async def _read_application(
+    db: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UUID, now: datetime
+) -> _Read:
+    group = (await db.execute(GROUP_ROW, {"g": group_id})).first()
+    if group is None:
+        raise ReportNotReadyError("not a confirmed application")
+    connection_id = group.connection_id
+    snapshot = await costs.newest_costed_snapshot(db, connection_id)
+    if snapshot is None:
+        raise ReportNotReadyError("no costed snapshot")
+    period = (await db.execute(SNAPSHOT_PERIOD, {"s": snapshot})).first()
+    if period is None or period.start is None:
+        raise ReportNotReadyError("no cost period")
+    workloads = [
+        _workload(r, group_id)
+        for r in await db.execute(REPORT_WORKLOADS, {"s": snapshot, "g": group_id})
+    ]
+    app_list = (await db.execute(GROUP_LIST_COST, {"s": snapshot, "g": group_id})).scalar()
+    ids = [w.workload_id for w in workloads]
+    profiles = {
+        r.workload_id: r for r in await db.execute(LATEST_PROFILES, {"c": connection_id, "w": ids})
+    }
+    node_ids = sorted({n for w in workloads for n in (*w.node_ids, *w.front_door_ids)})
+    nodes = {
+        n.node_id: n
+        for n in (build._record(r) for r in await db.execute(build.SELECT_NODES, {"s": snapshot}))
+    }
+    scaling_rows = [
+        ScalingRow(r.node_id, r.source, dict(r.config or {}), r.coverage, r.reason)
+        for r in await db.execute(SCALING_ROWS, {"s": snapshot, "n": node_ids})
+    ]
+    answer = (await db.execute(GROUP_ANSWERS, {"g": group_id})).first()
+    held = _held((await db.execute(HELD_COMMITMENTS, {"c": connection_id, "now": now})).all())
+    lines: dict[str, list[PricedLine]] = {}
+    series: dict[str, Series | None] = {}
+    for w in workloads:
+        lines[w.workload_id] = await priced_lines(
+            db,
+            tenant_id=tenant_id,
+            connection_id=connection_id,
+            snapshot_id=snapshot,
+            nodes=w.node_ids,
+            start=period.start,
+            through=period.through,
+        )
+        keys = [
+            q.metric_key
+            for q in profile_jobs.plan_queries([w], nodes, now=now, tiers=frozenset({"H"}))
+        ]
+        stored = await profile_jobs._stored(db, connection_id, keys)
+        series[w.workload_id] = demand(w, stored, now=now)
+    return _Read(
+        connection_id=connection_id,
+        snapshot_id=snapshot,
+        period=(period.start, period.through),
+        workloads=workloads,
+        app_list=_decimal(app_list),
+        profiles=profiles,
+        nodes=nodes,
+        scaling=scaling_rows,
+        answer=answer,
+        held=held,
+        lines=lines,
+        series=series,
+        regions=sorted({w.region for w in workloads} | {price_source.PRICING_REGION}),
+        cost_version=period.cost_version,
+    )
+
+
+def _answers(row: Any) -> Answers:
+    if row is None:
+        return Answers()
+    return Answers(
+        live=row.live,
+        downtime=row.downtime,
+        sensitivity=row.sensitivity,
+        busiest=row.busiest,
+        busiest_tz=row.busiest_tz,
+    )
+
+
+def _present_quantities(
+    present: OptionConfig | CouldntCheck,
+    demand_h: Sequence[float | None],
+    calib: Calibration | None,
+    start_how: int,
+) -> Mapping[str, float] | CouldntCheck:
+    if isinstance(present, CouldntCheck):
+        return present
+    if needs_calibration(present) and calib is None:
+        return CouldntCheck("calibration", "not enough history to fit CPU per request")
+    if present.option_id == "lambda_event" and present.mem_gb is None:
+        return CouldntCheck("lambda_memory", "we couldn't work out the function's memory")
+    sample = Sample(
+        b=calib.b if calib is not None else 0.0,
+        mem_gb=present.mem_gb or 0.0,
+        cache_hit=0.0,
+        lmi_conc_per_vcpu=1.0,
+        eps=0.0,
+        k=1.0,
+    )
+    try:
+        return simulate(present, demand_h, calib, sample, start_how=start_how)
+    except ValueError:
+        return CouldntCheck("not_modelled", "this configuration isn't modelled yet")
+
+
+def present_row(
+    w: Workload,
+    present: OptionConfig | CouldntCheck,
+    option: Option | None,
+    q: Mapping[str, float] | CouldntCheck,
+    card: RateCard,
+    misses: Mapping[tuple[str, str, str], str] | None = None,
+) -> OptionEvalRow:
+    """The present's stored list month: every simulated driver priced, else why not. The
+    effective month arrives with held commitments (Task 17)."""
+    if isinstance(present, CouldntCheck):
+        return OptionEvalRow(
+            w.workload_id, "present", "", "couldnt_check", reason_key=present.reason_key
+        )
+    if option is None or isinstance(q, CouldntCheck):
+        reason = q.reason_key if isinstance(q, CouldntCheck) else "not_modelled"
+        return OptionEvalRow(
+            w.workload_id, present.option_id, present.variant, "couldnt_check", reason_key=reason
+        )
+    got = price(q, option, present.variant, w.region, card, context=present.context)
+    if isinstance(got, CouldntPrice):
+        # Not in the cache: the daily price job fetches it (#172 review I3), unless it looked
+        # and AWS listed none (round 2 I-2): every missing ref of this present "looked, none".
+        reason = got.reason
+        if got.reason in UNCACHED:
+            reason = _uncached_reason(present, option, w.region, card, misses or {})
+        return OptionEvalRow(
+            w.workload_id,
+            present.option_id,
+            present.variant,
+            "couldnt_price",
+            reason_key=reason,
+        )
+    return OptionEvalRow(
+        w.workload_id, present.option_id, present.variant, "listed", list_month_usd=quantise(got)
+    )
+
+
+#: Why a present's missing price is missing, for the reason key (#172 review round 2 I-2).
+MISS_REASONS = {"no_product": "price_not_listed", "partial_version": "price_version_partial"}
+
+
+def _uncached_reason(
+    present: OptionConfig,
+    option: Option,
+    region: str,
+    card: RateCard,
+    misses: Mapping[tuple[str, str, str], str],
+) -> str:
+    keys = [price_source.ref_key(*r) for r in missing_refs([(present, option, region)], card)]
+    if keys and all(k in misses for k in keys):
+        found = {misses[k] for k in keys}
+        return MISS_REASONS["no_product" if "no_product" in found else "partial_version"]
+    return "price_not_cached"
+
+
+def work_out(
+    read: _Read,
+    card: RateCard,
+    cat: Catalogue,
+    moves: MoveCatalogue,
+    *,
+    misses: Mapping[tuple[str, str, str], str] | None = None,
+) -> Assembled:
+    """Pure: the contexts, each workload's gate and the application's gate. ``misses``: the
+    refs the daily price job looked for and could not cache (``price_source.load_misses``)."""
+    begin, hours = _hours(*read.period)
+    start_how = begin.weekday() * DAY_H + begin.hour
+    answers = _answers(read.answer)
+    tz = zone(answers.busiest_tz)
+    out = Assembled(read.connection_id, read.snapshot_id)
+    out.answers = {k: v for k, v in asdict(answers).items() if v is not None}
+    windows: list[tuple[datetime, datetime]] = []
+    for w in read.workloads:
+        prof = read.profiles.get(w.workload_id)
+        features = features_of(prof.features if prof else None)
+        static, itype = static_facts(w, read.nodes, card)
+        calib = calibration_of(prof.calibration if prof else None)
+        lines = read.lines[w.workload_id]
+        demand_h = demand_over(read.series.get(w.workload_id), begin, hours)
+        primary = read.nodes.get(w.primary_node)
+        attrs = dict(primary.attrs) if primary is not None else {}
+        if itype and "InstanceType" not in attrs:
+            attrs["InstanceType"] = itype
+        coverage = _coverage(read.scaling, w)
+        present = present_config(
+            w,
+            read.scaling,
+            coverage,
+            static,
+            features,
+            answers,
+            cat,
+            primary_attrs=attrs,
+            lambda_mem_gb=lambda_memory(lines, features) if w.kind == "lambda_fn" else None,
+        )
+        option = cat.options.get(present.option_id) if isinstance(present, OptionConfig) else None
+        if prof is not None:
+            out.profile_ids.append(prof.id)
+            if prof.hs is not None and prof.he is not None:
+                windows.append((prof.hs, prof.he))
+        q: Mapping[str, float] | CouldntCheck
+        if demand_h is None:
+            q = CouldntCheck("history", "not enough history to check against the bill")
+            wg = WorkloadGate(w.workload_id, None, None, "couldnt_check", q.reason_key, q.detail)
+        else:
+            wg = judge_workload(
+                w.workload_id,
+                present,
+                lines,
+                option,
+                calib,
+                demand_h,
+                w.region,
+                card,
+                start_how=start_how,
+            )
+            q = _present_quantities(present, demand_h, calib, start_how)
+        out.workload_gates.append(wg)
+        out.present_rows.append(present_row(w, present, option, q, card, misses))
+        out.contexts.append(
+            DeployContext(
+                workload=w,
+                features=features,
+                static=static,
+                calib=calib,
+                present=present,
+                scaling_coverage=coverage,
+                answers=answers,
+                rates=card,
+                catalogue=cat,
+                moves=moves,
+                held=read.held,
+                region=w.region,
+                day_rate_usd=None,
+                demand_h=demand_h or (),
+                weekday_h=_weekdays(begin, hours, tz) if demand_h else (),
+                bill={},
+            )
+        )
+    out.gate = gate(read.app_list, out.workload_gates)
+    out.demand_digest = hashlib.sha256(
+        json.dumps(
+            [[c.workload.workload_id, list(c.demand_h)] for c in out.contexts],
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+    if windows:
+        out.window = (min(s for s, _ in windows), max(e for _, e in windows))
+    out.price_versions = card.versions()
+    configs = [
+        (c.present, cat.options[c.present.option_id], c.region)
+        for c in out.contexts
+        if isinstance(c.present, OptionConfig) and c.present.option_id in cat.options
+    ]
+    out.missing_prices = [ref_json(ref, region) for ref, region in missing_refs(configs, card)]
+    return out
+
+
+async def _assemble(
+    db: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UUID, *, now: datetime
+) -> tuple[_Read, Assembled]:
+    """The tenant rows and the rate card in one scoped transaction, then the pure work. No AWS
+    call (#172 review I3): a missing price is recorded, never fetched here."""
+    cat = load_catalogue()
+    moves = load_moves()
+    async with db.begin():
+        await scope(db, tenant_id=tenant_id)
+        read = await _read_application(db, tenant_id, group_id, now)
+        card = await price_source.load_rate_card(db, read.regions, now.date())
+        looked = await price_source.load_misses(db, read.regions)
+    misses = {key: miss.reason for key, miss in looked.items()}
+    return read, work_out(read, card, cat, moves, misses=misses)
+
+
+async def build_contexts(
+    db: AsyncSession, group_id: uuid.UUID, *, now: datetime, tenant_id: uuid.UUID
+) -> tuple[list[DeployContext], GateResult]:
+    """The application's decision contexts and gate from its newest built and costed snapshot
+    (plan Task 15). ``db`` must not be in a transaction: the rows are read in one scoped
+    transaction."""
+    _, got = await _assemble(db, tenant_id, group_id, now=now)
+    return got.contexts, got.gate
+
+
+def _range_params(r: Range | None) -> dict[str, Decimal | None]:
+    if r is None:
+        return {"p10": None, "p50": None, "p90": None}
+    return {"p10": quantise(r.p10), "p50": quantise(r.p50), "p90": quantise(r.p90)}
+
+
+def _json(value: Any) -> str | None:
+    return None if value is None else json.dumps(value, sort_keys=True, default=str)
+
+
+def _money(value: Decimal | None) -> Decimal | None:
+    return None if value is None else quantise(value)
+
+
+async def save_report(db: AsyncSession, report: ReportRows) -> uuid.UUID:
+    """Fill the running report row and write its option and move rows, in the caller's scoped
+    transaction; pin the profiles it used and trim the application's older reports. The
+    connection's group lock comes first (#172 review I4), the same order as a regroup, so the
+    two never deadlock."""
+    if report.connection_id is not None:
+        await build.lock_connection(db, report.connection_id)
+    done = await db.execute(
+        FINISH_REPORT,
+        {
+            "id": report.report_id,
+            "catalogue": report.catalogue_version,
+            "options": report.options_version,
+            "vetoes": report.vetoes_version,
+            "moves": report.moves_version,
+            "price_list": _json(report.price_list),
+            "ws": report.metrics_window[0],
+            "we": report.metrics_window[1],
+            "answers": _json(report.answers),
+            "profiles": [str(p) for p in report.profile_ids],
+            "hash": report.facts_hash,
+            "gate": _json(report.gate),
+            "plan": _json(report.plan),
+            "note": report.wording_note,
+            "missing": json.dumps(list(report.missing_prices), sort_keys=True),
+        },
+    )
+    if getattr(done, "rowcount", 0) != 1:
+        raise ReportNotReadyError("the report row is no longer running")
+    for o in report.options:
+        await db.execute(
+            INSERT_OPTION_EVAL,
+            {
+                "t": report.tenant_id,
+                "r": report.report_id,
+                "w": o.workload_id,
+                "option": o.option_id,
+                "variant": o.variant,
+                "status": o.status,
+                "list": _money(o.list_month_usd),
+                "effective": _money(o.effective_month_usd),
+                **_range_params(o.saving),
+                "one_off": _json(o.one_off),
+                "payback": _json(o.payback),
+                "break_even": _json(o.break_even),
+                "vetoes": _json(o.vetoes),
+                "confidence": o.confidence,
+                "review": o.review_needed,
+                "reason": o.reason_key,
+            },
+        )
+    for m in report.moves:
+        await db.execute(
+            INSERT_MOVE_EVAL,
+            {
+                "t": report.tenant_id,
+                "r": report.report_id,
+                "w": m.workload_id,
+                "move": m.move_id,
+                "status": m.status,
+                **_range_params(m.saving),
+                "one_off": _json(m.one_off),
+                "payback": _json(m.payback),
+                "confidence": m.confidence,
+                "reason": m.reason_key,
+                "evidence": _json(m.evidence),
+                "config_after": _json(m.config_after),
+            },
+        )
+    if report.profile_ids:
+        await db.execute(PIN_PROFILES, {"ids": list(report.profile_ids)})
+    await db.execute(TRIM_REPORTS, {"g": report.group_id, "keep": REPORT_KEEP})
+    return report.report_id
+
+
+def _text(value: Decimal | None) -> str | None:
+    return None if value is None else str(value)
+
+
+def gate_json(got: Assembled) -> dict[str, Any]:
+    g = got.gate
+    return {
+        "status": g.status,
+        "eps": _text(g.eps),
+        "coverage": str(g.coverage),
+        "reason_key": g.reason_key,
+        "workloads": [
+            {
+                "workload_id": w.workload_id,
+                "status": w.status,
+                "reason_key": w.reason_key,
+                "detail": w.detail,
+                "simulated_list_usd": _text(_money(w.simulated_list_usd)),
+                "billed_list_usd": _text(_money(w.billed_list_usd)),
+            }
+            for w in got.workload_gates
+        ],
+    }
+
+
+def report_rows(
+    read: _Read, got: Assembled, report_id: uuid.UUID, tenant_id: uuid.UUID, group_id: uuid.UUID
+) -> ReportRows:
+    cat = load_catalogue()
+    moves = load_moves()
+    catalogue_version = f"{cat.options_version}+{cat.vetoes_version}+{moves.moves_version}"
+    profiles = sorted((w, str(r.id), str(r.computed_at)) for w, r in read.profiles.items())
+    held = sorted((h.commitment_id, str(h.hourly_usd), str(h.ends_at)) for h in read.held)
+    return ReportRows(
+        report_id=report_id,
+        tenant_id=tenant_id,
+        group_id=group_id,
+        catalogue_version=catalogue_version,
+        options_version=cat.options_version,
+        vetoes_version=cat.vetoes_version,
+        moves_version=moves.moves_version,
+        price_list=got.price_versions,
+        metrics_window=got.window,
+        answers=got.answers,
+        profile_ids=tuple(got.profile_ids),
+        # The facts a re-run must see unchanged to give the same plan (S49): profiles, catalogue
+        # versions, Price List versions, answers, the snapshot with its cost version and period,
+        # the demand the simulator read, held commitments, the simulator's version and numpy's
+        # (#172 review M7). numpy's tag does not pin results across CPUs: float sums may differ in
+        # the last bits between instruction sets, so equal hashes promise equal inputs, not
+        # bit-equal outputs on other hardware. The day rate joins with Task 20.
+        facts_hash=_hash(
+            profiles,
+            catalogue_version,
+            got.price_versions,
+            got.answers,
+            str(read.snapshot_id),
+            read.cost_version,
+            [str(read.period[0]), str(read.period[1])],
+            got.demand_digest,
+            held,
+            SIMULATOR_VERSION,
+            np.__version__,
+        ),
+        gate=gate_json(got),
+        plan={},
+        options=tuple(got.present_rows),
+        missing_prices=tuple(got.missing_prices),
+    )
+
+
+async def report_run(
+    tenant_id: uuid.UUID,
+    group_id: uuid.UUID,
+    requested_by: uuid.UUID | None = None,
+    *,
+    now: datetime | None = None,
+    timeout_s: float = REPORT_TIMEOUT_S,
+) -> str:
+    """One report for one application: ``skipped`` (deployment advice off, or nothing to report
+    on), ``ready``, ``timeout`` or ``failed``."""
+    if not get_settings().deploy_enabled(tenant_id):
+        return "skipped"
+    at = now or datetime.now(UTC)
+    report_id = uuid.uuid4()
+    async with get_sessionmaker()() as db:
+        async with db.begin():
+            await scope(db, tenant_id=tenant_id)
+            group = (await db.execute(GROUP_ROW, {"g": group_id})).first()
+            if group is None:
+                return "skipped"
+            # The group lock first, as builds, regroups and snapshot retention take it (#172
+            # review I4): retention can't delete the snapshot this row points to meanwhile.
+            await build.lock_connection(db, group.connection_id)
+            # A regroup that held the lock may have removed the application meanwhile: read it
+            # again under the lock and skip quietly (#172 review round 2).
+            if (await db.execute(GROUP_ROW, {"g": group_id})).first() is None:
+                return "skipped"
+            snapshot = await costs.newest_costed_snapshot(db, group.connection_id)
+            if snapshot is None:
+                return "skipped"
+            await db.execute(
+                MARK_STALE_RUNNING,
+                {
+                    "g": group_id,
+                    "before": at - timedelta(seconds=2 * timeout_s),
+                    "note": FAILED_NOTE,
+                },
+            )
+            await db.execute(
+                INSERT_REPORT,
+                {
+                    "id": report_id,
+                    "t": tenant_id,
+                    "g": group_id,
+                    "s": snapshot,
+                    "at": at,
+                    "by": requested_by,
+                },
+            )
+        status, note = "ready", None
+        try:
+            async with asyncio.timeout(timeout_s):
+                read, got = await _assemble(db, tenant_id, group_id, now=at)
+                rows = report_rows(read, got, report_id, tenant_id, group_id)
+                rows = replace(rows, connection_id=group.connection_id)
+                async with db.begin():
+                    await scope(db, tenant_id=tenant_id)
+                    await save_report(db, rows)
+        except TimeoutError:
+            status, note = "timeout", TIMEOUT_NOTE
+        except Exception:
+            log.exception("costmap.report.failed", group_id=str(group_id))
+            status, note = "failed", FAILED_NOTE
+        if note is not None:
+            if db.in_transaction():
+                await db.rollback()
+            async with db.begin():
+                await scope(db, tenant_id=tenant_id)
+                await build.lock_connection(db, group.connection_id)
+                await db.execute(FAIL_REPORT, {"id": report_id, "note": note})
+                await db.execute(TRIM_REPORTS, {"g": group_id, "keep": REPORT_KEEP})
+    log.info("costmap.report", group_id=str(group_id), status=status)
+    return status
+
+
+async def defer_reports(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> int:
+    """Queue a report for each confirmed application of the connection (after its profile)."""
+    if not get_settings().deploy_enabled(tenant_id):
+        return 0
+    async with get_sessionmaker()() as db, db.begin():
+        await scope(db, tenant_id=tenant_id)
+        groups = [r.id for r in await db.execute(CONFIRMED_GROUPS, {"c": connection_id})]
+    if not groups:
+        return 0
+    for group in groups:
+        await _defer_report(tenant_id, group)
+    return len(groups)
+
+
+async def _defer_report(tenant_id: uuid.UUID, group_id: uuid.UUID) -> None:
+    from cloudoptics.platform import jobs
+
+    await jobs.defer_once(
+        jobs.get_job_app(),
+        REPORT_TASK,
+        f"costmap-report:{group_id}",
+        tenant_id=str(tenant_id),
+        group_id=str(group_id),
+    )
+
+
+@blueprint.task(name="costmap.report", queue=QUEUE, retry=0)
+async def report(tenant_id: str, group_id: str, requested_by: str | None = None) -> str:
+    return await report_run(
+        uuid.UUID(tenant_id),
+        uuid.UUID(group_id),
+        uuid.UUID(requested_by) if requested_by else None,
+    )

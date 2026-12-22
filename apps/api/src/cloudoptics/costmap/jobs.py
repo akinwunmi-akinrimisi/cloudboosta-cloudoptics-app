@@ -259,7 +259,15 @@ def profile_after_commit(
 
 @blueprint.task(name="costmap.profile", queue=QUEUE, retry=1)
 async def profile(tenant_id: str, connection_id: str) -> str:
-    return await profile_jobs.profile_connection(uuid.UUID(tenant_id), uuid.UUID(connection_id))
+    return await profile_run(tenant_id, connection_id)
+
+
+async def profile_run(tenant_id: str, connection_id: str) -> str:
+    tenant, connection = uuid.UUID(tenant_id), uuid.UUID(connection_id)
+    status = await profile_jobs.profile_connection(tenant, connection)
+    if status in ("built", "refreshed"):
+        await _defer_reports(tenant, connection)
+    return status
 
 
 def due_now(connection_id: uuid.UUID, now: datetime) -> bool:
@@ -323,9 +331,25 @@ async def read_requests(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
 
 @blueprint.task(name="costmap.cost", queue=QUEUE, retry=1)
 async def cost(tenant_id: str, connection_id: str) -> str:
+    return await cost_run(tenant_id, connection_id)
+
+
+async def cost_run(tenant_id: str, connection_id: str) -> str:
+    tenant, connection = uuid.UUID(tenant_id), uuid.UUID(connection_id)
     # Once a day, while the split data offer is on: does the export carry split data (Q5)?
-    await split_data.daily_check(uuid.UUID(tenant_id), uuid.UUID(connection_id))
-    return await costs.compute_costs(uuid.UUID(tenant_id), uuid.UUID(connection_id))
+    await split_data.daily_check(tenant, connection)
+    status = await costs.compute_costs(tenant, connection)
+    if status == "costed":
+        await _defer_reports(tenant, connection)
+    return status
+
+
+async def _defer_reports(tenant: uuid.UUID, connection: uuid.UUID) -> None:
+    """Each confirmed application's report reads the new costs or profiles (plan Task 15; #172
+    review M6). Lazy: the report job imports the pure deploy package and numpy."""
+    from cloudoptics.costmap import deploy_jobs
+
+    await deploy_jobs.defer_reports(tenant, connection)
 
 
 @blueprint.task(name="costmap.alb_requests", queue=QUEUE, retry=1)

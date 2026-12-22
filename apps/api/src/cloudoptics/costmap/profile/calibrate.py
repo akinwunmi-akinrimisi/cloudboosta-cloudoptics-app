@@ -97,15 +97,29 @@ def calibrate(
     return Calibration(a=a, b=b, r2=r2, se_b=se_b, n=n)
 
 
-def calibration_for(
-    workload: Workload,
-    series: Mapping[SeriesKey, Series],
-    static: StaticFacts,
-    *,
-    now: datetime,
-) -> Calibration | None:
-    """The calibration of a workload from its stored series; ``None`` for kinds without an
-    observed capacity (Lambda, databases, EKS, static sites)."""
+def capacity_weighted_cpu(
+    cpu_avg_h: Sequence[float | None], units_h: Sequence[float | None]
+) -> float | None:
+    """Σ cpu x units / Σ units over the hours of the last 28 days that have both (#172 review
+    I5): the mean CPU of an instance-hour. The plain mean gives a quiet hour at the group's
+    minimum the same weight as a busy hour at four times the capacity."""
+    if len(cpu_avg_h) != len(units_h):
+        raise ValueError("cpu_avg_h and units_h must be aligned")
+    lo = max(len(units_h) - WINDOW_H, 0)
+    num = den = 0.0
+    for cpu, units in zip(cpu_avg_h[lo:], units_h[lo:], strict=True):
+        if cpu is None or units is None or units <= 0:
+            continue
+        num += cpu * units
+        den += units
+    return num / den if den > 0 else None
+
+
+def _aligned(
+    workload: Workload, series: Mapping[SeriesKey, Series], now: datetime
+) -> tuple[list[float | None], list[float | None], list[float | None]] | None:
+    """(cpu_avg_h, units_h, r_h) aligned hour by hour; ``None`` for kinds without an observed
+    capacity (Lambda, databases, EKS, static sites)."""
     f = frame(series, now=now, tz="UTC")
     if f is None:
         return None
@@ -127,5 +141,50 @@ def calibration_for(
     else:
         return None
     if not units_h:
+        # No capacity series at all (group metrics collection off): every hour unknown, so the
+        # caller can tell it from a missing demand series (#172 review round 2 I-3).
+        units_h = [None] * f.hours
+    return list(cpu_avg_h), list(units_h), list(r_h)
+
+
+def calibration_for(
+    workload: Workload,
+    series: Mapping[SeriesKey, Series],
+    static: StaticFacts,
+    *,
+    now: datetime,
+) -> Calibration | None:
+    """The calibration of a workload from its stored series; ``None`` for kinds without an
+    observed capacity (Lambda, databases, EKS, static sites)."""
+    got = _aligned(workload, series, now)
+    if got is None:
+        return None
+    cpu_avg_h, units_h, r_h = got
+    if all(u is None for u in units_h):
         return None
     return calibrate(cpu_avg_h, units_h, static.vcpu, r_h)
+
+
+def weighted_cpu_for(
+    workload: Workload, series: Mapping[SeriesKey, Series], *, now: datetime
+) -> float | None:
+    """The workload's capacity-weighted mean CPU (``capacity_weighted_cpu``), or ``None``."""
+    return weighted_cpu_with_reason(workload, series, now=now)[0]
+
+
+def weighted_cpu_with_reason(
+    workload: Workload, series: Mapping[SeriesKey, Series], *, now: datetime
+) -> tuple[float | None, str | None]:
+    """(weighted CPU, ``None``) or (``None``, why): ``history`` when there is no demand series,
+    ``cpu`` when the CPU series is empty over the window, ``capacity_history`` when the
+    capacity series is (an Auto Scaling group with metrics collection off has no
+    ``GroupInServiceInstances``; #172 review round 2 I-3)."""
+    got = _aligned(workload, series, now)
+    if got is None:
+        return None, "history"
+    cpu_avg_h, units_h, _ = got
+    lo = max(len(units_h) - WINDOW_H, 0)
+    if all(c is None for c in cpu_avg_h[lo:]):
+        return None, "cpu"
+    value = capacity_weighted_cpu(cpu_avg_h, units_h)
+    return (value, None) if value is not None else (None, "capacity_history")
