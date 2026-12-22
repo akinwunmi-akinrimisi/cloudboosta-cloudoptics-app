@@ -675,3 +675,61 @@ async def test_co_counts_per_account_and_reason() -> None:
     # It downsized an instance without a memory metric; we keep it.
     assert (got["compared"], got["agree"], got["by_reason"]) == (1, 0, {"memory_blind": 1})
     assert got["skipped_not_opted_in"] == 1
+
+
+# --- #180 review I1: judge (a) is never lost to (b) or (c) -----------------------------------
+
+
+async def test_present_written_before_the_backtest_and_kept_when_it_fails(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, co_factory, capsys, caplog
+) -> None:
+    """The ``present`` row commits in its own transaction before any back-test runs. An
+    application whose back-test raises is recorded as ``failed`` (no exception text stored or
+    logged: the logs reach a public CI); the job still writes (b) and (c)."""
+    tenant, _, conn = await judged_workspace(client, login, owner_sql, monkeypatch)
+    monkeypatch.setattr(get_settings(), "costmap_deploy_judges", True)
+    seen: list[int] = []
+
+    async def boom(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        seen.append(
+            owner_sql(
+                "SELECT count(*) FROM map_judge_run WHERE connection_id = %s AND kind = 'present'",
+                conn,
+            )[0][0]
+        )
+        raise RuntimeError("SECRET-app-output-1234")
+
+    monkeypatch.setattr(deploy_jobs, "_backtest_group", boom)
+    at = datetime(2027, 1, 1, 6, tzinfo=UTC)
+    assert await deploy_jobs.judge_run(uuid.UUID(tenant), uuid.UUID(conn), now=at) == "judged"
+    assert seen == [1]  # present was already committed when the back-test started
+    rows = judge_rows(owner_sql, conn)
+    assert sorted(rows) == ["backtest", "compute_optimizer", "present"]
+    assert rows["present"]["judged"] == 1
+    statuses = sorted(w["status"] for w in rows["backtest"]["workloads"])
+    assert statuses == ["failed", "not_ready"]  # the app with a report failed; the other has none
+    assert "SECRET" not in json.dumps(rows)
+    out = capsys.readouterr()
+    assert "SECRET" not in out.out + out.err + caplog.text
+
+
+async def test_judge_deadline_records_timeout_and_keeps_present(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, co_factory
+) -> None:
+    """One job-wide deadline, checked before each application and each account: past it, the
+    rest are recorded as ``timeout`` (or ``unknown`` enrolment) and every row is still written."""
+    tenant, _, conn = await judged_workspace(client, login, owner_sql, monkeypatch)
+    monkeypatch.setattr(get_settings(), "costmap_deploy_judges", True)
+    monkeypatch.setattr(deploy_jobs, "JUDGE_DEADLINE_S", 0)
+
+    async def never(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        pytest.fail("no back-test starts after the deadline")
+
+    monkeypatch.setattr(deploy_jobs, "_backtest_group", never)
+    at = datetime(2027, 1, 1, 6, tzinfo=UTC)
+    assert await deploy_jobs.judge_run(uuid.UUID(tenant), uuid.UUID(conn), now=at) == "judged"
+    rows = judge_rows(owner_sql, conn)
+    assert rows["present"]["judged"] == 1
+    assert sorted(w["status"] for w in rows["backtest"]["workloads"]) == ["not_ready", "timeout"]
+    assert rows["compute_optimizer"]["enrolment"] == {"444455556666": "unknown"}
+    assert co_factory.assumed == []  # no account is read after the deadline

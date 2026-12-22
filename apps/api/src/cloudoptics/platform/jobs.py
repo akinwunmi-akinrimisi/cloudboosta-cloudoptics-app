@@ -77,9 +77,9 @@ TASK_TIMEOUTS: dict[str, int] = {
     "costmap:pricing.spot_history": 15 * 60,
     # S5b: at most 100 refs a run from our account (#172 review I3), then the re-queues.
     "costmap:pricing.missing_refs": 15 * 60,
-    # S5b judges (plan Task 38): one connection's back-test (each application boxed at 120 s,
-    # at most 50 workloads) and its Compute Optimizer reads (3 a second per account and Region),
-    # then three rows. The monthly tick only lists connections and queues them.
+    # S5b judges (plan Task 38): one connection's back-test and its Compute Optimizer reads (3 a
+    # second per account and Region), under one 15-minute job deadline (deploy_jobs.
+    # JUDGE_DEADLINE_S, #180 review I1). The monthly tick only lists connections and queues them.
     "costmap:costmap.judge": 20 * 60,
     "costmap:costmap.judge_month": 5 * 60,
 }

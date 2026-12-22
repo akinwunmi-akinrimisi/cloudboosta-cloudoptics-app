@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -1801,12 +1802,23 @@ async def deploy_facts(
 # Lock order (S49): the connection's group lock first, then the rows, as builds, regroups and the
 # report job take it. AWS calls happen outside any transaction. Rows older than 400 days of the
 # connection go at each run (the retention ADR-024 §9 gives ``map_judge_run``).
+#
+# Each row commits on its own (#180 review I1): ``present`` first, then ``backtest``, then
+# ``compute_optimizer``, so a slow or failing (b) or (c) never loses (a). One job-wide deadline
+# (``JUDGE_DEADLINE_S``) is checked before each application and each account and Region.
 
 JUDGE_TASK = "costmap:costmap.judge"
 JUDGE_KEEP = timedelta(days=400)
 SESSION_JUDGE = "map-judge"
 #: Each account and Region's Compute Optimizer reads are boxed (S50).
 CO_TIMEOUT_S = 120
+#: One deadline for the whole job (#180 review I1), well inside its 20-minute task timeout
+#: (``platform.jobs.TASK_TIMEOUTS``). It is checked before each application's back-test and each
+#: account and Region of Compute Optimizer; what is left past it is recorded as ``timeout``.
+#: ``asyncio.timeout`` can't stop the simulator (synchronous CPU work), a clock check can.
+JUDGE_DEADLINE_S = 15 * 60
+#: The back-test stops this long before the deadline, so (c) still gets its turn.
+CO_RESERVE_S = 4 * 60
 #: The P10-P90 band of the back-test: b̂ ± z·se (z of the 10th and 90th percentiles).
 Z_90 = 1.2816
 
@@ -2147,6 +2159,8 @@ async def _compute_optimizer(
     external_id: str | None,
     accounts: Mapping[str, bool],
     targets: Sequence[CoTarget],
+    *,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
     factory = get_session_factory()
     by_account: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
@@ -2155,9 +2169,17 @@ async def _compute_optimizer(
     enrolment: dict[str, str] = {}
     recs: dict[str, CoRecommendation] = {}
     unread: set[str] = set()
+
+    def late() -> bool:
+        return deadline is not None and time.monotonic() >= deadline
+
     for account in sorted(accounts):
         if not accounts[account] or external_id is None:
             enrolment[account] = "unknown"  # no resource role in this account
+            continue
+        if late():
+            enrolment[account] = "unknown"
+            unread |= {arn for arns in by_account.get(account, {}).values() for arn in arns}
             continue
         try:
             session = factory.assume(
@@ -2172,6 +2194,10 @@ async def _compute_optimizer(
         regions = by_account.get(account) or {HOME_REGION: []}
         status = "Active"
         for region, arns in sorted(regions.items()):
+            if late():
+                status = "unknown"
+                unread |= set(arns)
+                continue
             try:
                 async with asyncio.timeout(CO_TIMEOUT_S):
                     got = await cw_reader.co_recommendations(session, region, arns)
@@ -2206,6 +2232,62 @@ async def _compute_optimizer(
     }
 
 
+async def _save_judge(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    connection_id: uuid.UUID,
+    kind: str,
+    results: Mapping[str, Any],
+    at: datetime,
+    cat: Catalogue,
+) -> None:
+    """One judge row in its own committed transaction; with ``present``, the trim."""
+    async with db.begin():
+        await scope(db, tenant_id=tenant_id)
+        await db.execute(
+            INSERT_JUDGE,
+            {
+                "id": uuid.uuid4(),
+                "t": tenant_id,
+                "c": connection_id,
+                "kind": kind,
+                "at": at,
+                "v": cat.options_version,
+                "results": json.dumps(results, sort_keys=True),
+            },
+        )
+        if kind == "present":
+            await db.execute(TRIM_JUDGE, {"c": connection_id, "before": at - JUDGE_KEEP})
+
+
+async def _backtests(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    apps: Sequence[Any],
+    at: datetime,
+    deadline: float,
+) -> list[dict[str, Any]]:
+    """Each application's back-test until the deadline (#180 review I1). One application that
+    fails is ``failed``, never the run: no exception text is stored or logged (the CI logs are
+    public), and the applications already done are kept."""
+    out: list[dict[str, Any]] = []
+    for app in apps:
+        if app.report_id is None:
+            out.append({"status": "not_ready"})
+            continue
+        if time.monotonic() >= deadline:
+            out.append({"status": "timeout"})
+            continue
+        try:
+            out.extend(await _backtest_group(db, tenant_id, app.id, at))
+        except Exception:  # one application never costs the others
+            if db.in_transaction():
+                await db.rollback()
+            log.warning("costmap.judge.backtest_failed")
+            out.append({"status": "failed"})
+    return out
+
+
 async def judge_run(
     tenant_id: uuid.UUID, connection_id: uuid.UUID, *, now: datetime | None = None
 ) -> str:
@@ -2214,6 +2296,7 @@ async def judge_run(
     if not settings.costmap_deploy_judges or not settings.deploy_enabled(tenant_id):
         return "skipped"
     at = now or datetime.now(UTC)
+    deadline = time.monotonic() + JUDGE_DEADLINE_S
     moves = load_moves()
     cat = load_catalogue()
     async with get_sessionmaker()() as db:
@@ -2236,47 +2319,23 @@ async def judge_run(
             else None
         )
         a = judge_a([gate_of(app.gate) for app in apps])
-        backtests: list[dict[str, Any]] = []
-        for app in apps:
-            if app.report_id is None:
-                backtests.append({"status": "not_ready"})
-                continue
-            try:
-                async with asyncio.timeout(REPORT_TIMEOUT_S):
-                    backtests.extend(await _backtest_group(db, tenant_id, app.id, at))
-            except TimeoutError:
-                if db.in_transaction():
-                    await db.rollback()
-                backtests.append({"status": "timeout"})
-        co = await _compute_optimizer(tenant_id, conn.stack_name, external_id, accounts, targets)
-        rows = {
-            "present": {
-                "schema": "judge-a-1",
-                "confirmed": a.confirmed,
-                "judged": a.judged,
-                "within": a.within,
-                "status": a.status,
-                "effort": effort,
-            },
-            "backtest": {"schema": "backtest-1", "gates": False, "workloads": backtests},
-            "compute_optimizer": co,
+        present = {
+            "schema": "judge-a-1",
+            "confirmed": a.confirmed,
+            "judged": a.judged,
+            "within": a.within,
+            "status": a.status,
+            "effort": effort,
         }
-        async with db.begin():
-            await scope(db, tenant_id=tenant_id)
-            for kind, results in rows.items():
-                await db.execute(
-                    INSERT_JUDGE,
-                    {
-                        "id": uuid.uuid4(),
-                        "t": tenant_id,
-                        "c": connection_id,
-                        "kind": kind,
-                        "at": at,
-                        "v": cat.options_version,
-                        "results": json.dumps(results, sort_keys=True),
-                    },
-                )
-            await db.execute(TRIM_JUDGE, {"c": connection_id, "before": at - JUDGE_KEEP})
+        # Judge (a) first, in its own transaction: nothing (b) or (c) does can lose it.
+        await _save_judge(db, tenant_id, connection_id, "present", present, at, cat)
+        backtests = await _backtests(db, tenant_id, apps, at, deadline - CO_RESERVE_S)
+        backtest_row = {"schema": "backtest-1", "gates": False, "workloads": backtests}
+        await _save_judge(db, tenant_id, connection_id, "backtest", backtest_row, at, cat)
+        co = await _compute_optimizer(
+            tenant_id, conn.stack_name, external_id, accounts, targets, deadline=deadline
+        )
+        await _save_judge(db, tenant_id, connection_id, "compute_optimizer", co, at, cat)
     log.info("costmap.judge", connection_id=str(connection_id), status=a.status)
     return "judged"
 
