@@ -741,6 +741,17 @@ def test_newest_row_per_pair_wins() -> None:
     assert rt.translation_caps([(older, fail), (newer, ok)])[("M24", "ecs_fargate")] is None
 
 
+def test_equal_run_at_prefers_the_failed_row() -> None:
+    """Two rows of one pair at the same ``run_at``: the failed one wins whatever the input order
+    (#179 verify N6), and a malformed row there is no lift either."""
+    fail, ok = _row("asg_to_fargate", False), _row("asg_to_fargate", True)
+    assert rt.translation_caps([(AT, ok), (AT, fail)])[("M24", "ecs_fargate")] == "low"
+    assert rt.translation_caps([(AT, fail), (AT, ok)])[("M24", "ecs_fargate")] == "low"
+    odd = {**ok, "passed": "yes"}
+    assert rt.translation_caps([(AT, ok), (AT, odd)])[("M24", "ecs_fargate")] == "medium"
+    assert rt.translation_caps([(AT, odd), (AT, ok)])[("M24", "ecs_fargate")] == "medium"
+
+
 def test_caps_read_only_rows_of_this_schema() -> None:
     """M5: a row of another ``schema`` (an older or newer writer) is no verdict."""
     old = {**_row("asg_to_fargate", False), "schema": "roundtrip-0"}

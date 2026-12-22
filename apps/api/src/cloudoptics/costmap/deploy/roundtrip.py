@@ -781,12 +781,22 @@ def _verdict(results: Any) -> tuple[str, bool | None] | None:
     return str(results["pair"]), passed if isinstance(passed, bool) else None
 
 
+def _tie_rank(results: Any) -> int:
+    """Among rows of one ``run_at``: a fail first, then no verdict, then a pass (#179 verify N6:
+    equal times never lift a cap a fail set)."""
+    verdict = _verdict(results)
+    passed = None if verdict is None else verdict[1]
+    return 0 if passed is False else 2 if passed is True else 1
+
+
 def translation_caps(rows: Iterable[tuple[datetime, Any]]) -> dict[tuple[str, str], Cap | None]:
     """The cap each (move, option) gets from the newest row per pair, given ``(run_at, results)``
-    rows in any order (sorted here, newest first; ties keep input order): no row, or a newest row
-    without a boolean ``passed``, ``medium``; passed ``None`` (lifted); failed ``low``. A row of
-    another ``schema`` or naming no known pair is skipped."""
-    newest_first = [r for _, r in sorted(rows, key=lambda row: row[0], reverse=True)]
+    rows in any order (sorted here, newest first; on an equal ``run_at`` a failed row comes first,
+    then a row without a verdict, then a pass, then input order: ``deploy_jobs`` reads them by
+    ``id``): no row, or a newest row without a boolean ``passed``, ``medium``; passed ``None``
+    (lifted); failed ``low``. A row of another ``schema`` or naming no known pair is skipped."""
+    by_rank = sorted(rows, key=lambda row: _tie_rank(row[1]))  # stable: input order kept
+    newest_first = [r for _, r in sorted(by_rank, key=lambda row: row[0], reverse=True)]
     caps: dict[tuple[str, str], Cap | None] = dict.fromkeys(CAPPED, DEFAULT_CAP)
     seen: set[str] = set()
     for results in newest_first:
