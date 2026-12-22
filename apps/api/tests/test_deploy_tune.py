@@ -552,11 +552,34 @@ def test_tuned_present_applies_kept_moves() -> None:
         ),
     )
     evals = evaluate_tune(ctx, shared_for(ctx), gate=PASS)
-    after = tuned_present(ctx, evals)
-    assert isinstance(after, OptionConfig)
-    assert min(after.floor_how) == 2 and max(after.floor_how) == 3
-    nothing = tuned_present(ctx, [])
-    assert nothing == ctx.present
+    after = tuned_present(ctx, evals, n=N)
+    assert isinstance(after.config, OptionConfig)
+    assert min(after.config.floor_how) == 2 and max(after.config.floor_how) == 3
+    assert after.offset_moves == ()  # every kept move here changes the configuration
+    nothing = tuned_present(ctx, [], n=N)
+    assert nothing.config == ctx.present
+    assert nothing.offset_draws.shape == (N,) and not nothing.offset_draws.any()
+
+
+def test_tuned_present_carries_spot_and_bill_savings_per_draw() -> None:
+    """#176 review I1 (A7): a kept M17 leaves the configuration On-Demand and a kept bill-based
+    move has no configuration, so their savings ride along per draw (same draws): the tuned
+    present's month is the configuration's month minus them, and a re-platform saving measured
+    from it is never counted twice."""
+    ctx = build("m17")
+    evals = evaluate_tune(ctx, shared_for(ctx), gate=PASS, only=("M17",))
+    (m17,) = evals
+    assert m17.status == "recommended" and m17.saving_draws is not None
+    tp = tuned_present(ctx, evals, n=N)
+    assert tp.config == ctx.present
+    assert tp.offset_moves == ("M17",)
+    assert np.array_equal(tp.offset_draws, m17.saving_draws)
+    present_month = np.full(N, 149.76)  # 1,800 instance-hours x $0.0832
+    assert np.allclose(tp.month(present_month), present_month - m17.saving_draws)
+    m22 = build("m22")
+    evals = evaluate_tune(m22, shared_for(m22), gate=PASS, only=("M22",))
+    tp = tuned_present(m22, evals, n=N)
+    assert tp.offset_moves == ("M22",) and float(tp.offset_draws[0]) == 360.0
 
 
 def test_tune_is_deterministic() -> None:

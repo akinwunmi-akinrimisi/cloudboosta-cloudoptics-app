@@ -3,7 +3,8 @@
 ``evaluate_tune(ctx, shared, *, gate)`` evaluates the tune moves of one workload in
 ``TUNE_ORDER``. Each move is evaluated against the configuration the moves kept before it
 produced (A7: a saving is never counted twice); ``tuned_present`` is the present with every kept
-(``recommended``) move applied (T-present, §4.4), which re-platform options are compared with.
+(``recommended``) move applied (T-present, §4.4), which re-platform options are compared with:
+a configuration plus, per draw, the savings of kept moves it can't hold (``TunedPresent``).
 
 **Per move, in this order**
 
@@ -181,6 +182,7 @@ __all__ = [
     "REASONS",
     "TUNE_ORDER",
     "MoveEval",
+    "TunedPresent",
     "draws_or_reason",
     "evaluate_tune",
     "reason_text",
@@ -1147,13 +1149,52 @@ def evaluate_tune(
     return out
 
 
-def tuned_present(ctx: DeployContext, evals: Sequence[MoveEval]) -> OptionConfig | CouldntCheck:
-    """The present with every kept tune move applied (T-present, §4.4): the configuration the
-    last recommended move left, since each move was evaluated against the ones kept before it.
-    M17 leaves the configuration as it was (its Spot share is not an ``OptionConfig``), so the
-    tuned present is priced On-Demand there, which never overstates a re-platform saving."""
+@dataclass(frozen=True)
+class TunedPresent:
+    """The tuned present (T-present, §4.4) that re-platform options are compared with.
+
+    ``config`` is the configuration the last kept (``recommended``) move left, or the present.
+    ``offset_draws`` is, per draw and aligned with the shared draws (common random numbers),
+    the monthly saving (USD) of the kept moves that ``config`` does not carry: M17 (its Spot
+    share is not an ``OptionConfig``, so ``config`` stays On-Demand) and the bill-based M21,
+    M22 and M23 (no configuration). ``offset_moves`` names them, in ``TUNE_ORDER``. The tuned
+    present's month per draw is ``month(config) - offset_draws`` (``month``), so a
+    re-platform saving (tuned present minus the option) never counts a tune saving twice (A7;
+    #176 review I1)."""
+
+    config: OptionConfig | CouldntCheck
+    offset_draws: np.ndarray = field(compare=False, repr=False)
+    offset_moves: tuple[str, ...]
+
+    def month(self, config_month: np.ndarray) -> np.ndarray:
+        """The tuned present's month per draw from ``config``'s month per draw."""
+        out: np.ndarray = config_month - self.offset_draws
+        return out
+
+
+#: Kept moves whose saving the configuration does not carry (``TunedPresent``).
+OFFSET_MOVES = frozenset({"M17", "M21", "M22", "M23"})
+
+
+def tuned_present(
+    ctx: DeployContext, evals: Sequence[MoveEval], *, n: int = N_DRAWS
+) -> TunedPresent:
+    """The present with every kept tune move applied (``TunedPresent``). Each move was evaluated
+    against the ones kept before it, so the configuration is the last kept move's; the savings
+    of kept moves the configuration can't hold (``OFFSET_MOVES``) are summed per draw. ``n`` is
+    the number of draws (the shared draws'); a move's draws must have that length."""
     current = ctx.present
+    offset = np.zeros(n)
+    moves: list[str] = []
     for e in evals:
-        if e.status == "recommended" and e.config_after is not None:
+        if e.status != "recommended":
+            continue
+        if e.move_id in OFFSET_MOVES:
+            if e.saving_draws is not None:
+                if e.saving_draws.shape != (n,):
+                    raise ValueError(f"{e.move_id} has {e.saving_draws.shape[0]} draws, not {n}")
+                offset = offset + e.saving_draws
+                moves.append(e.move_id)
+        elif e.config_after is not None:
             current = e.config_after
-    return current
+    return TunedPresent(current, offset, tuple(moves))
