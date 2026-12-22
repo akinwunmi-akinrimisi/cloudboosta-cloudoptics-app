@@ -54,7 +54,6 @@ BANNED = ("finops", "topology", "allocation key", "showback", "monte carlo", "p5
 CLEAR: dict[str, object] = {
     "k": 1.0,
     "workload.kind": "asg",
-    "workload.launch_type": "ec2",
     "profile.latency_max_s": 2.0,
     "profile.concurrency_p99": 10.0,
     "profile.rate_max_m": 600.0,
@@ -754,7 +753,7 @@ def test_unread_disks_stay_unknown_with_a_fix_that_reads_them(instances: tuple[s
     assert ctx.facts()["node.nonroot_volumes"] is None
     got = hit("V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", ctx.facts(), CAT))
     assert got is not None and got.outcome == "unknown_block"
-    assert "node.nonroot_volumes" in got.unknown
+    assert got.unknown == ("node.nonroot_volumes",)  # M1: "single instance" can't change it
     assert copy.VETO_FIX["volumes"] in got.reason
 
 
@@ -963,3 +962,23 @@ def test_unread_database_settings_say_what_to_check() -> None:
         assert needle in text, needle
     for name in SETTINGS:
         assert engine.fix_key(name, CLEAR) == "aurora_settings"
+
+
+# --- #174 review M1: only the unknowns that would change the outcome are listed --------------
+
+
+def test_unknown_lists_only_facts_that_would_change_the_outcome() -> None:
+    # An ASG: its launch type and "single instance" are unread, but neither can change
+    # V-LOCAL-STATE; question 5 can.
+    f = facts(
+        answers__replaceable=None,
+        workload__launch_type=None,
+        node__single_instance=None,
+    )
+    got = hit("V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", f, CAT))
+    assert got is not None and got.outcome == "unknown_block"
+    assert got.unknown == ("answers.replaceable",)
+    # An ECS service: its launch type does matter (Fargate is exempt).
+    ecs = with_(f, {"workload.kind": "ecs_service"})
+    got = hit("V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", ecs, CAT))
+    assert got is not None and got.unknown == ("answers.replaceable", "workload.launch_type")

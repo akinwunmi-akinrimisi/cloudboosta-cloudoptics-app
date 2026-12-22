@@ -85,12 +85,14 @@ from typing import Literal
 
 from cloudoptics.costmap.deploy.types import K_GRID, DeployContext, Stretch
 from cloudoptics.costmap.options.catalogue import Catalogue, CatalogueError, VetoOutcome
-from cloudoptics.costmap.options.expr import UNKNOWN, Expr, compile_expr
+from cloudoptics.costmap.options.expr import UNKNOWN, Expr, compile_expr, fact_specs
 from cloudoptics.costmap.options.schema import Veto
 from cloudoptics.costmap.report.copy import VETO_COULDNT_CHECK, VETO_FIX
 
 #: ``applies_to`` entry meaning every option.
 ANY = "any"
+#: facts.yaml's types and allowed values (which values ``_deciding`` tries).
+_SPECS = fact_specs()
 #: Facts S5b never reads (facts.yaml says so): a veto unknown on one of them has no fix.
 NOT_READ = frozenset({"workload.thread_safe_known", "workload.thread_safe"})
 #: Database settings that stop Aurora auto-pause and that we don't read yet (no S5b template
@@ -146,6 +148,37 @@ def outcome(
 
 def _is_unknown(value: object) -> bool:
     return value is None or value is UNKNOWN
+
+
+#: Numbers tried for an unread number: below, at and above any threshold a rule uses.
+_NUMBERS = (-1e18, 0.0, 1e18)
+
+
+def _candidates(name: str, expr: Expr) -> tuple[object, ...]:
+    """The values tried for an unread fact: its allowed values (and the strings the rule
+    compares it with), true and false, or numbers on either side of any threshold."""
+    spec = _SPECS.get(name, {})
+    kind = spec.get("type")
+    if kind == "bool":
+        return (True, False)
+    if kind == "str":
+        compared = sorted(v for n, v in expr.literals if n == name)
+        return (*spec.get("values", ()), *compared, "")
+    return _NUMBERS
+
+
+def _deciding(expr: Expr, facts: Mapping[str, object], unread: Sequence[str]) -> tuple[str, ...]:
+    """The unread facts whose value alone would change the outcome (#174 review M1): another
+    unread fact that can't (an ASG's launch type for V-LOCAL-STATE) is left out, so the fix
+    text names only what clears it. When no single fact decides (they matter only together),
+    all of them are kept."""
+    now = expr.eval(facts)
+    out = [
+        name
+        for name in unread
+        if any(expr.eval({**facts, name: value}) != now for value in _candidates(name, expr))
+    ]
+    return tuple(out) if out else tuple(unread)
 
 
 #: The "what we couldn't see" link (``routes.CouldntSeeLink``) of a fix, where it has one.
@@ -235,8 +268,10 @@ def vetoes_at(
         got = outcome(veto, option_id, variant, facts, cat)
         if got == "clear":
             continue
-        names = _rule(veto, option_id, cat).names - {"k", "variant"}
-        unknown = tuple(sorted(n for n in names if _is_unknown(facts.get(n))))
+        expr = _rule(veto, option_id, cat)
+        names = expr.names - {"k", "variant"}
+        unread = sorted(n for n in names if _is_unknown(facts.get(n)))
+        unknown = _deciding(expr, {**facts, "variant": variant}, unread)
         links: tuple[str, ...] = ()
         if got == "unknown_block":
             reason = _couldnt_check(unknown, facts)
