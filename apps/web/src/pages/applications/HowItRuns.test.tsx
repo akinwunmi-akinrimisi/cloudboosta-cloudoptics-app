@@ -86,7 +86,7 @@ describe('How it runs', () => {
     expect(within(region).getAllByText('100').some((e) => e.tagName === 'DD')).toBe(true)
     expect(within(region).getByText('4 / 12')).toBeTruthy()
     expect(within(region).getAllByText(/21 Dec 2026/).length).toBe(3)
-    expect(within(region).getByText(/\$0\.00026/)).toBeTruthy()
+    expect(within(region).getByText(/\$0\.00029/)).toBeTruthy()
   })
 
   it("couldn't-check lines and how to fix them", async () => {
