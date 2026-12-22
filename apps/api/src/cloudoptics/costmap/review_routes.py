@@ -88,6 +88,8 @@ class Backtest(ApiModel):
     not_enough_history: int
     other: int
     months_billed: int
+    #: Billed months with a P10-P90 band (#180 review M4): the denominator of the coverage.
+    months_banded: int
     months_in_band: int
     #: Mean |error| of the present against the bill over the reported workloads.
     mean_abs_error: str | None
@@ -167,6 +169,7 @@ def _backtest(runs: list[Mapping[str, Any]]) -> Backtest:
                 counts["reported"] += 1
                 counts["billed"] += _int(w.get("months_billed"))
                 counts["in_band"] += _int(w.get("months_in_band"))
+                counts["banded"] += _int(w.get("months_banded"))
                 if (e := _dec(w.get("present_error"))) is not None:
                     errors.append(abs(e))
                 if w.get("still_holds") is True:
@@ -185,6 +188,7 @@ def _backtest(runs: list[Mapping[str, Any]]) -> Backtest:
         not_enough_history=counts["history"],
         other=counts["other"],
         months_billed=counts["billed"],
+        months_banded=counts["banded"],
         months_in_band=counts["in_band"],
         mean_abs_error=mean,
         still_holds=counts["holds"],

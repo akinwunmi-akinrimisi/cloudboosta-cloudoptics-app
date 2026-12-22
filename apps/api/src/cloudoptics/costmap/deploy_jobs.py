@@ -67,6 +67,7 @@ from cloudoptics.costmap.deploy.gate import (
 from cloudoptics.costmap.deploy.judges import (
     CoFacts,
     CoRecommendation,
+    Priced,
     backtest,
     compare_co,
     judge_a,
@@ -2101,15 +2102,21 @@ def _backtest_compute(
             start_how=at.weekday() * DAY_H + at.hour,
         )
 
-    def model(m: int, demand_h: list[float | None]) -> Range | None:
-        values = []
+    def model(m: int, demand_h: list[float | None]) -> Priced | None:
+        # #180 review M4: the middle must price; an edge that can't leaves the month unbanded.
+        values: list[Decimal | None] = []
         for c in _band(calib):
             g = judged(m, demand_h, c)
-            if g.status != "modeled" or g.simulated_list_usd is None:
-                return None
-            values.append(quantise(g.simulated_list_usd))
-        lo, mid, hi = sorted(values) if len(values) == 3 else (values[0],) * 3
-        return Range(lo, mid, hi)
+            sim = g.simulated_list_usd if g.status == "modeled" else None
+            values.append(None if sim is None else quantise(sim))
+        mid = values[len(values) // 2]
+        if mid is None:
+            return None
+        edges = [v for i, v in enumerate(values) if i != len(values) // 2]
+        if len(edges) != 2 or edges[0] is None or edges[1] is None:
+            return Priced(mid, None)
+        lo, hi = sorted((edges[0], edges[1]))
+        return Priced(mid, None if lo == hi else (min(lo, mid), max(hi, mid)))
 
     billed: list[Decimal | None] = []
     comparable: list[bool] = []
@@ -2157,6 +2164,7 @@ def _backtest_compute(
         "band_coverage": _text(got.band_coverage),
         "months_billed": got.months_billed,
         "months_in_band": got.months_in_band,
+        "months_banded": got.months_banded,
     }
 
 

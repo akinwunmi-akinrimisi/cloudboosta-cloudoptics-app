@@ -37,6 +37,7 @@ from cloudoptics.costmap.deploy.judges import (
     CoFacts,
     CoRecommendation,
     JudgeA,
+    Priced,
     backtest,
     compare_co,
     judge_a,
@@ -178,6 +179,26 @@ def test_backtest_leaves_out_months_not_billed_or_not_comparable() -> None:
         year_series(), month_hours=MONTHS, fit=fit, billed=none, comparable=[True, False, True]
     )
     assert got.status == "not_comparable"
+
+
+def test_backtest_band_coverage_needs_a_band() -> None:
+    """#180 review M4: a zero-width band (no calibration: P10 = P50 = P90) is no band, so band
+    coverage is None, never "0 of 3 inside". A month whose band edges couldn't be modelled but
+    whose middle priced still counts in the error, not in the coverage."""
+    flat = Recorder(D("1"), spread=D(0))
+    billed = [D(744 * 10), D(720 * 11), D(744 * 12)]
+    got = backtest(year_series(), month_hours=MONTHS, fit=lambda _: (flat, None), billed=billed)
+    assert got.status == "reported" and got.present_error == D(0)
+    assert (got.band_coverage, got.months_in_band, got.months_banded) == (None, 0, 0)
+
+    def part(month: int, demand: list[float | None]) -> Priced:
+        mid = D(len(demand)) * D(str(demand[0]))
+        band = None if month == 11 else (mid * D("0.9"), mid * D("1.1"))
+        return Priced(mid, band)
+
+    got = backtest(year_series(), month_hours=MONTHS, fit=lambda _: (part, None), billed=billed)
+    assert (got.months_billed, got.months_banded, got.months_in_band) == (3, 2, 2)
+    assert got.band_coverage == D(1)
 
 
 def test_backtest_never_gates() -> None:
@@ -562,6 +583,7 @@ async def two_judged(client: AsyncClient, login, owner_sql) -> list[tuple[str, s
                         "status": "reported",
                         "present_error": "-0.04",
                         "months_billed": 3,
+                        "months_banded": 3,
                         "months_in_band": 2,
                         "still_holds": True,
                     },
@@ -617,6 +639,7 @@ async def test_acceptance_staff_only_counts_only(  # type: ignore[no-untyped-def
     assert bt["reported"] - bb["reported"] == 2
     assert bt["notEnoughHistory"] - bb["notEnoughHistory"] == 2
     assert bt["monthsInBand"] - bb["monthsInBand"] == 4
+    assert bt["monthsBanded"] - bb["monthsBanded"] == 6
     assert body["judgeD"]["ciUrl"].startswith("https://github.com/")
     assert body["priceChecks"] == [
         {

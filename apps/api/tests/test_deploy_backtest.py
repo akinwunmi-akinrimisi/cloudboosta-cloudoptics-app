@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -42,6 +42,7 @@ REQUESTS = (
 CPU = f"{ACCT}|{REGION}|AWS/EC2|CPUUtilization|AutoScalingGroupName=web|Average"
 UNITS = f"{ACCT}|{REGION}|AWS/AutoScaling|GroupInServiceInstances|AutoScalingGroupName=web|Average"
 A_S = 360.0  # vCPU-seconds an hour at no traffic
+DAY = 24
 
 
 def context() -> DeployContext:
@@ -122,7 +123,7 @@ class Year:
 
 def year(
     b_of: Callable[[int], float] = lambda m: 0.2,
-    r_of: Callable[[int, int], float] = lambda m, h: 30000.0 if h % 2 else 42000.0,
+    r_of: Callable[[int, int], float] = lambda m, h: 34000.0 if h % 2 else 40000.0,
     noise: float = 0.0,
 ) -> Year:
     """CPU that follows ``a + b x requests`` exactly (plus a small alternating ``noise`` in
@@ -136,7 +137,9 @@ def year(
             r, u = r_of(m, h), 3.0
             requests.append(r)
             units.append(u)
-            wobble = noise if (h // 2) % 2 else -noise
+            # With the request swing, its sign flipping day by day: the slope stays b, and its
+            # Newey-West standard error (over daily sums) is not zero.
+            wobble = noise if (h % 2) == (h // DAY) % 2 else -noise
             cpu.append((A_S + b_of(m) * r) / (u * 2 * 3600) * 100 + wobble)
     return Year(start, months, requests, cpu, units)
 
@@ -205,3 +208,48 @@ def test_backtest_price_mismatch_is_couldnt_price() -> None:
         for m in range(7, 13)
     }
     assert compute(inputs(y, lines=wrong), y)["status"] == "couldnt_price"
+
+
+# --- M4: the P10-P90 band -------------------------------------------------------------------
+
+
+def test_backtest_band_from_the_calibrations_standard_error() -> None:
+    """With a calibration that has a standard error the band has width and coverage is reported;
+    an exact fit (se 0) is a zero-width band: no coverage."""
+    y = year(noise=2.0)
+    got = compute(inputs(y), y)
+    assert got["status"] == "reported" and got["band_coverage"] is not None
+    assert got["months_banded"] == 3
+    exact = year()
+    got = compute(inputs(exact), exact)
+    assert got["status"] == "reported"
+    assert (got["band_coverage"], got["months_banded"], got["months_in_band"]) == (None, 0, 0)
+
+
+def test_backtest_band_edge_that_fails_keeps_the_month(monkeypatch: Any) -> None:
+    """Only the middle (P50) must price; a band edge that can't be modelled leaves the month
+    without a band, counted in the error and not in the coverage."""
+    y = year(noise=2.0)
+    real = deploy_jobs.judge_workload
+    mids: set[float] = set()
+
+    def edges_fail(*args: Any, **kw: Any) -> Any:
+        got = real(*args, **kw)
+        calib = args[4]
+        if calib is not None and mids and calib.b not in mids:
+            return replace(got, status="couldnt_check", simulated_list_usd=None)
+        return got
+
+    real_for = deploy_jobs.calibration_for
+
+    def remember(*args: Any, **kw: Any) -> Any:
+        got = real_for(*args, **kw)
+        mids.add(got.b)
+        return got
+
+    monkeypatch.setattr(deploy_jobs, "calibration_for", remember)
+    monkeypatch.setattr(deploy_jobs, "judge_workload", edges_fail)
+    got = compute(inputs(y), y)
+    assert got["status"] == "reported" and got["months_billed"] == 3
+    assert got["present_error"] is not None
+    assert (got["band_coverage"], got["months_banded"]) == (None, 0)

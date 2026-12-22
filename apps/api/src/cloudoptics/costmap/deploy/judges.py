@@ -19,6 +19,11 @@ drivers and its bill lines are the ones the model prices (#180 review I2: the jo
 through today's snapshot, so a month in which an instance was replaced or added is
 ``not_comparable``); the present is priced on the compared months only.
 
+The band (#180 review M4): a month's middle (P50) must price, or the workload is
+``couldnt_price``. A month has a band only when both edges priced and they differ: a zero-width
+band (no calibration, so P10 = P50 = P90) or an edge that couldn't be modelled leaves the month
+in the error but out of the band coverage, which is None when no month has a band.
+
 **(c) Compute Optimizer cross-check** (``compare_co``; reported). DC33, read 22 Dec 2026:
 
 - Opt-in: "When you first open the AWS Compute Optimizer console, you must opt in with the
@@ -106,9 +111,25 @@ def judge_a(gates: Sequence[GateResult]) -> JudgeA:
 BACKTEST_MONTHS = 12
 FIT_MONTHS = 9
 
-#: (month number 1-12, that month's hourly demand) -> its priced P10, P50, P90 in USD, or None
-#: when it couldn't be priced.
-Model = Callable[[int, list[float | None]], Range | None]
+
+@dataclass(frozen=True)
+class Priced:
+    """A month priced by a model: its P50 and, when there is one, its (P10, P90) band."""
+
+    p50: Decimal
+    band: tuple[Decimal, Decimal] | None = None
+
+
+def priced_of(x: Range | Priced) -> Priced:
+    """A ``Range`` of zero width is no band (module docstring)."""
+    if isinstance(x, Priced):
+        return x
+    return Priced(x.p50, None if x.p10 == x.p90 else (x.p10, x.p90))
+
+
+#: (month number 1-12, that month's hourly demand) -> its priced P50 and band in USD, or None
+#: when its P50 couldn't be priced.
+Model = Callable[[int, list[float | None]], Range | Priced | None]
 #: Months 1-9 of hourly demand -> the present's model and the chosen option's (or None).
 Fit = Callable[[list[float | None]], tuple[Model, Model | None]]
 
@@ -128,6 +149,8 @@ class BacktestResult:
     band_coverage: Decimal | None = None
     months_billed: int = 0
     months_in_band: int = 0
+    #: Billed months with a band (the denominator of ``band_coverage``).
+    months_banded: int = 0
 
 
 def _share(x: Decimal) -> Decimal:
@@ -171,18 +194,18 @@ def backtest(
 
     present, option = fit(list(series_h[: bounds[FIT_MONTHS - 1][1]]))
 
-    def priced(model: Model, wanted: range) -> list[Range] | None:
+    def priced(model: Model, wanted: range) -> list[Priced] | None:
         out = []
         for m in wanted:
             got = model(m, slice_of(m))
             if got is None:
                 return None
-            out.append(got)
+            out.append(priced_of(got))
         return out
 
     before, after = range(7, FIT_MONTHS + 1), range(FIT_MONTHS + 1, BACKTEST_MONTHS + 1)
     compared = [m for m, b, c in zip(after, billed, ok, strict=True) if b is not None and c]
-    pairs: list[tuple[Range, Decimal]] = []
+    pairs: list[tuple[Priced, Decimal]] = []
     for m in compared:
         p_compared = priced(present, range(m, m + 1))
         if p_compared is None:
@@ -192,12 +215,14 @@ def backtest(
         pairs.append((p_compared[0], b))
     error = coverage = None
     in_band = 0
+    banded = [(p.band, b) for p, b in pairs if p.band is not None]
     if pairs:
         actual = sum((b for _, b in pairs), Decimal(0))
         predicted = sum((p.p50 for p, _ in pairs), Decimal(0))
         error = _share((predicted - actual) / actual) if actual else None
-        in_band = sum(1 for p, b in pairs if p.p10 <= b <= p.p90)
-        coverage = _share(Decimal(in_band) / len(pairs))
+    if banded:
+        in_band = sum(1 for (lo, hi), b in banded if lo <= b <= hi)
+        coverage = _share(Decimal(in_band) / len(banded))
     drift = holds = None
     if option is not None:
         o_before, o_after = priced(option, before), priced(option, after)
@@ -225,6 +250,7 @@ def backtest(
         band_coverage=coverage,
         months_billed=len(pairs),
         months_in_band=in_band,
+        months_banded=len(banded),
     )
 
 
