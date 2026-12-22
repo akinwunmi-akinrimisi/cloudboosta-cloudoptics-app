@@ -119,11 +119,17 @@ def method() -> dict[str, object]:
 @dataclass(frozen=True)
 class SharedDraws:
     """What every option of a workload shares: ``months`` (N, 720) hourly demand, ``b`` (N,)
-    and ``eps`` (N,)."""
+    and ``eps`` (N,).
+
+    ``levels`` (the sorted distinct demand values) and ``codes`` (N, 720, each hour's index into
+    ``levels``) describe the same months; break-even's fast curve (``simulate_curve``) counts
+    hours by level instead of re-reading 1.44M hours at every k. ``levels[codes] == months``."""
 
     months: np.ndarray
     b: np.ndarray
     eps: np.ndarray
+    levels: np.ndarray | None = None
+    codes: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -193,6 +199,8 @@ def shared_draws(
     values, flags = _days(demand_56d, weekday)
     if len(values) == 0:
         months = np.zeros((n, MONTH_DAYS * DAY_H))
+        levels = np.zeros(1)
+        codes = np.zeros(months.shape, dtype=np.int32)
     else:
         pattern = _month_pattern(flags)
         picks = np.empty((n, MONTH_DAYS), dtype=np.int64)
@@ -204,6 +212,9 @@ def shared_draws(
                 np.minimum((u_days[:, j] * len(pool)).astype(np.int64), len(pool) - 1)
             ]
         months = values[picks].reshape(n, MONTH_DAYS * DAY_H)
+        levels = np.unique(values)
+        source_codes = np.searchsorted(levels, values).astype(np.int32)
+        codes = source_codes[picks].reshape(n, MONTH_DAYS * DAY_H)
 
     if calib is None:
         b = np.zeros(n)
@@ -212,7 +223,7 @@ def shared_draws(
             raise ValueError("calibration has no HAC standard error; b is never drawn from se_b")
         b = _truncated_normal(calib.b, calib.se_b_hac, u_b)
     eps = (2.0 * u_eps - 1.0) * abs(eps_abs)
-    return SharedDraws(months=months, b=b, eps=eps)
+    return SharedDraws(months=months, b=b, eps=eps, levels=levels, codes=codes)
 
 
 def _triangular(low: float, mode: float, high: float, u: np.ndarray) -> np.ndarray:

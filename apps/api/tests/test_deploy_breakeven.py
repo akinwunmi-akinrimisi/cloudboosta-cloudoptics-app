@@ -1,0 +1,365 @@
+"""Break-even by grid scan and bisection (plan Task 18, ADR-024 §4.5; S40, S44, S49, S50).
+
+Every rate here is made up for the test; none is an AWS price."""
+
+from __future__ import annotations
+
+import itertools
+import time
+import warnings
+from collections.abc import Callable
+from dataclasses import replace
+from decimal import Decimal
+
+import numpy as np
+import pytest
+from deploy_helpers import card, ec2_rows
+from test_deploy_draws import PV_ASG, PV_LAMBDA, asg, calendar, calib, diurnal, lam
+from test_deploy_simulate import CAT, asg_present
+
+from cloudoptics.costmap.deploy import breakeven as be
+from cloudoptics.costmap.deploy.breakeven import (
+    BISECT_REL,
+    BREAKEVEN_TOP_N,
+    K_GRID,
+    BreakEven,
+    Stretch,
+    break_even,
+    break_even_options,
+    cost_at_k,
+)
+from cloudoptics.costmap.deploy.draws import OptionDraws, SharedDraws, option_draws, shared_draws
+from cloudoptics.costmap.deploy.simulate import (
+    OptionConfig,
+    Sample,
+    ScalingRule,
+    UnitSize,
+    drivers_for,
+    price,
+    price_vector,
+    simulate,
+    simulate_curve,
+    simulate_vec,
+)
+from cloudoptics.costmap.options.rates import CouldntPrice
+
+N = 101
+ONES = np.ones(N)
+WL = "wl:asg:web"
+
+
+def flat(f: Callable[[float], float]) -> be.CostAtK:
+    """A cost curve with the same value in every draw."""
+    return lambda k: np.full(N, float(f(k)))
+
+
+def no_veto(k: float) -> tuple[str, ...]:
+    return ()
+
+
+# --- crossings ---------------------------------------------------------------------------------
+
+
+def test_single_crossing_bisected_to_0_1_percent() -> None:
+    got = break_even(flat(lambda k: 100 * k), flat(lambda k: 50 + 60 * k), no_veto)
+    assert got.computed and got.always_cheaper is None
+    (c,) = got.crossings
+    assert abs(c.k / 1.25 - 1) <= BISECT_REL
+    assert c.alt_cheaper_above  # above k*, the present costs more
+    assert len(got.curve) == len(K_GRID)
+    k, present, _ = got.curve[0]
+    assert k == K_GRID[0] and present.p10 <= present.p50 <= present.p90
+    # margin at k = 1: (100 - 110) / 100.
+    assert got.margin_k1 == Decimal("-0.100000")
+
+
+def test_two_crossings_both_reported() -> None:
+    got = break_even(flat(lambda k: k * k + 2), flat(lambda k: 4.5 * k), no_veto)
+    assert [round(c.k, 2) for c in got.crossings] == [0.5, 4.0]
+    for c, want in zip(got.crossings, (0.5, 4.0), strict=True):
+        assert abs(c.k / want - 1) <= BISECT_REL
+    assert [c.alt_cheaper_above for c in got.crossings] == [False, True]
+
+
+def test_no_crossing_says_always_cheaper() -> None:
+    alt = break_even(flat(lambda k: 2 * k + 1), flat(lambda k: k), no_veto)
+    assert alt.crossings == () and alt.always_cheaper == "alt"
+    present = break_even(flat(lambda k: k), flat(lambda k: 2 * k + 1), no_veto)
+    assert present.always_cheaper == "present"
+
+
+def test_crossing_inside_vetoed_stretch_not_reported() -> None:
+    def veto(k: float) -> tuple[str, ...]:
+        return ("V-LAMBDA-CONCURRENCY",) if k > 1.0 else ()
+
+    got = break_even(flat(lambda k: 100 * k), flat(lambda k: 50 + 60 * k), veto)
+    assert got.crossings == () and got.always_cheaper is None
+    (s,) = got.vetoed
+    assert s == Stretch(min(k for k in K_GRID if k > 1.0), K_GRID[-1], "V-LAMBDA-CONCURRENCY")
+    # Outside the stretch the crossing is reported.
+    got = break_even(flat(lambda k: 100 * k), flat(lambda k: 50 + 60 * k), lambda k: ())
+    assert len(got.crossings) == 1
+
+
+def test_break_even_uses_difference_of_p50_curves() -> None:
+    """P50(C_P) - P50(C_A) = 0.5 k - 2 crosses at k = 4; P50(C_P - C_A) = 1.5 k - 2 would cross at
+    4/3. The reported k* is the former's (ADR-024 §4.5)."""
+    x = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+    y = np.array([5.0, 1.0, 2.0, 3.0, 4.0])
+    got = break_even(lambda k: k * x, lambda k: k * y + 2 - 0.5 * k, no_veto)
+    (c,) = got.crossings
+    assert abs(c.k / 4 - 1) <= BISECT_REL
+
+
+# --- the simulator bridge ------------------------------------------------------------------------
+
+
+def shared_and_od(n: int = 2000) -> tuple[SharedDraws, OptionDraws]:
+    shared = shared_draws(WL, diurnal(), calendar(), calib(b=0.2, se_hac=0.02), 0.03, n=n)
+    od = option_draws(WL, "ec2_on_demand", (2.0, 4.0, 8.0), (1.0, 3.0), n=n)
+    return shared, od
+
+
+def test_vector_cost_matches_scalar_at_k() -> None:
+    """``cost_at_k(...)(1.7)[i]`` equals the scalar path (``simulate`` + ``price``) for 10 draws
+    (review I8): the fast curve keeps the scalar simulator as its reference."""
+    config, _ = asg_present()
+    rates = card(*ec2_rows())
+    pv = price_vector(
+        CAT.options["ec2_on_demand"],
+        config.variant,
+        "us-east-1",
+        rates,
+        drivers=drivers_for(config),
+        context=config.context,
+    )
+    assert not isinstance(pv, CouldntPrice)
+    shared, od = shared_and_od(n=10)
+    c = calib(b=0.2, se_hac=0.02)
+    got = cost_at_k(config, pv, shared, od, c)(1.7)
+    for i in range(10):
+        sample = Sample(float(shared.b[i]), 1.0, 0.8, 2.0, float(shared.eps[i]), 1.7)
+        one = simulate(config, list(shared.months[i]), c, sample)
+        dec = price(
+            one,
+            CAT.options["ec2_on_demand"],
+            config.variant,
+            "us-east-1",
+            rates,
+            context=config.context,
+        )
+        assert not isinstance(dec, CouldntPrice)
+        assert got[i] == pytest.approx(float(dec) * (1 + float(shared.eps[i])), rel=1e-9)
+
+
+WEEK_FLOORS = tuple(3 if 8 <= h % 24 < 18 and h < 120 else 1 for h in range(168))
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        asg(),
+        asg(floor_how=WEEK_FLOORS, min_units=1, ceiling=12),
+        asg(
+            rule=ScalingRule(
+                "target_tracking",
+                0.6,
+                None,
+                None,
+                (ScalingRule("target_tracking", None, None, 900.0),),
+            )
+        ),
+        asg(rule=ScalingRule("fixed", None, 4), floor_how=WEEK_FLOORS),
+        asg(rule=ScalingRule("emulated_step", 0.35, None), variant="spot"),
+        asg(option_id="ecs_fargate", unit=UnitSize(0.5, 1.0, "0.5vCPU-1GB"), floor_how=(1,) * 168),
+        asg(
+            option_id="ecs_express_mode", unit=UnitSize(1.0, 2.0, "1vCPU-2GB"), floor_how=(1,) * 168
+        ),
+        asg(
+            option_id="ecs_ec2",
+            unit=UnitSize(0.5, 1.0, "task"),
+            host=UnitSize(2.0, 8.0, "t3.large"),
+            floor_how=(1,) * 168,
+            min_units=1,
+        ),
+        asg(
+            option_id="ecs_managed_instances",
+            unit=UnitSize(1.0, 2.0, "task"),
+            host=UnitSize(4.0, 16.0, "m5.xlarge"),
+        ),
+        asg(
+            option_id="lambda_managed_instances",
+            latency_avg_s=0.2,
+            floor_how=(0,) * 168,
+            min_units=0,
+        ),
+        asg(fixed_monthly=(("ebs_gb_months", 30.0),)),
+        lam(latency_avg_s=0.12),
+        lam(latency_avg_s=0.05, mem_gb=1.0, provisioned_concurrency=1),
+        OptionConfig(
+            "alb",
+            "default",
+            None,
+            (0,) * 168,
+            0,
+            ScalingRule("fixed", None, 0),
+            0,
+            None,
+            0,
+            "alb",
+            bytes_per_request=40000.0,
+        ),
+        OptionConfig(
+            "apigw_http",
+            "default",
+            None,
+            (0,) * 168,
+            0,
+            ScalingRule("fixed", None, 0),
+            0,
+            None,
+            0,
+            "apigw_http",
+            bytes_per_request=600000.0,
+        ),
+        OptionConfig(
+            "dynamodb_provisioned",
+            "default",
+            None,
+            (0,) * 168,
+            0,
+            ScalingRule("fixed", None, 0),
+            0,
+            None,
+            0,
+            "none",
+            peak_ratio=1.7,
+            write_ratio=0.3,
+        ),
+        OptionConfig(
+            "s3_cloudfront",
+            "default",
+            None,
+            (0,) * 168,
+            0,
+            ScalingRule("fixed", None, 0),
+            0,
+            None,
+            0,
+            "none",
+            bytes_per_request=20000.0,
+        ),
+    ],
+)
+def test_curve_matches_simulate_vec(config: OptionConfig) -> None:
+    shared, od = shared_and_od(n=300)
+    c = calib(b=0.2, se_hac=0.02)
+    curve = simulate_curve(config, shared.months, c, shared.b, od, start_how=5)
+    for k in (0.05, 0.31, 1.0, 1.7, 6.2, 20.0):
+        want = simulate_vec(config, shared.months, c, shared.b, k, od, start_how=5)
+        got = curve(k)
+        assert set(got) == set(want), (config.option_id, k)
+        for key in want:
+            assert np.allclose(got[key], want[key], rtol=1e-12, atol=0), (config.option_id, k, key)
+
+
+def test_curve_uses_draw_levels_when_given() -> None:
+    shared, od = shared_and_od(n=50)
+    plain = replace(shared, levels=None, codes=None)
+    c = calib()
+    a = simulate_curve(
+        asg(), shared.months, c, shared.b, od, levels=shared.levels, codes=shared.codes
+    )(2.0)
+    b = simulate_curve(asg(), plain.months, c, plain.b, od)(2.0)
+    assert np.array_equal(a["instance_hours"], b["instance_hours"])
+
+
+def test_curve_smooth_with_common_draws() -> None:
+    """With common random numbers the P50 difference changes sign only at the crossings."""
+    shared, od = shared_and_od()
+    c = calib(b=0.2, se_hac=0.02)
+    cp = cost_at_k(asg(), PV_ASG, shared, od, c)
+    ca = cost_at_k(lam(latency_avg_s=0.12), PV_LAMBDA, shared, od, c)
+    got = break_even(cp, ca, no_veto)
+    d = [float(p.p50 - a.p50) for _, p, a in got.curve]
+    changes = sum(1 for x, y in itertools.pairwise(d) if (x > 0) != (y > 0))
+    assert changes == len(got.crossings) <= 1
+    if got.crossings:
+        lo = max(k for k in K_GRID if k <= got.crossings[0].k)
+        hi = min(k for k in K_GRID if k >= got.crossings[0].k)
+        assert lo <= got.crossings[0].k <= hi
+
+
+@pytest.mark.benchmark
+def test_breakeven_benchmark() -> None:
+    """Review I9: one full curve (41 points plus bisection) for an ASG option, N = 2,000, within
+    0.3 s on the CI runner, so 200 curves fit the 60 s budget."""
+    shared, od = shared_and_od()
+    c = calib(b=0.2, se_hac=0.02)
+    config = asg(unit=UnitSize(4.0, 16.0, "m5.xlarge"), ceiling=200)
+    present = cost_at_k(asg(ceiling=200), PV_ASG, shared, od, c)
+    for k in K_GRID:  # the present's curve is computed once per workload and shared
+        present(k)
+    best = float("inf")
+    for _ in range(3):
+        t0 = time.perf_counter()
+        curve = cost_at_k(config, price_vector_two(), shared, od, c)
+        for k in K_GRID:
+            curve(k)
+        for k in np.geomspace(0.9, 1.1, 12):  # about 10 bisection steps per crossing
+            curve(float(k))
+        best = min(best, time.perf_counter() - t0)
+    warnings.warn(f"break-even benchmark: {best:.3f} s per curve (limit 0.3 s)", stacklevel=1)
+    print(f"break-even benchmark: {best:.3f} s per curve")
+    assert best <= 0.3
+
+
+def price_vector_two() -> be.PriceVector:
+    return be.PriceVector((("instance_hours", 0.16),))
+
+
+# --- the time box ---------------------------------------------------------------------------
+
+
+def test_time_box_fallback_top_three(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(be, "BREAKEVEN_BUDGET_S", 0.0)
+    present = flat(lambda k: 100 * k)
+
+    def line(i: int) -> be.CostAtK:
+        return flat(lambda k: 100 * k - 10 * i + 5 * (k - 1))
+
+    options = {f"opt{i}": (line(i), no_veto) for i in range(6)}
+    got = break_even_options(present, options)
+    computed = sorted(o for o, b in got.items() if b.computed)
+    # Saving at k = 1 is 10 x i: the three largest are opt5, opt4 and opt3.
+    assert computed == ["opt3", "opt4", "opt5"]
+    assert BREAKEVEN_TOP_N == 3
+    skipped = got["opt0"]
+    assert skipped == BreakEven((), None, (), skipped.margin_k1, (), False)
+    assert skipped.margin_k1 == Decimal("0.000000")
+    # With the budget, every option is worked out.
+    monkeypatch.setattr(be, "BREAKEVEN_BUDGET_S", 60.0)
+    assert all(b.computed for b in break_even_options(present, options).values())
+
+
+def test_present_curve_computed_once() -> None:
+    calls: list[float] = []
+
+    def present(k: float) -> np.ndarray:
+        calls.append(k)
+        return np.full(N, 100 * k)
+
+    def line(i: int) -> be.CostAtK:
+        return flat(lambda k: 90 * k + i)
+
+    options = {f"o{i}": (line(i), no_veto) for i in range(3)}
+    break_even_options(present, options)
+    grid_calls = [k for k in calls if k in K_GRID]
+    assert len(grid_calls) == len(set(grid_calls)) == len(K_GRID)
+
+
+def test_deterministic_curve() -> None:
+    a = break_even(flat(lambda k: k * k + 2), flat(lambda k: 4.5 * k), no_veto)
+    b = break_even(flat(lambda k: k * k + 2), flat(lambda k: 4.5 * k), no_veto)
+    assert a == b
+    assert ONES.shape == (N,)

@@ -65,3 +65,6 @@ faulthandler_timeout = 300
 pythonpath = ["apps/api/tests"]
 asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
+markers = [
+  "benchmark: a timing check that runs in CI (Task 18 break-even curve, review I9)",
+]

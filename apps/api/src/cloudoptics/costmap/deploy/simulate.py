@@ -87,7 +87,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import TYPE_CHECKING, Any, Protocol
@@ -135,6 +135,7 @@ __all__ = [
     "price_vector",
     "provisioned_for",
     "simulate",
+    "simulate_curve",
     "simulate_vec",
 ]
 
@@ -512,6 +513,218 @@ def simulate(
     months = _as_demand([list(demand_h)])
     q = simulate_vec(cfg, months, calib, np.array([sample.b]), sample.k, draws, start_how=start_how)
     return {key: float(value[0]) for key, value in q.items()}
+
+
+# --- the curve over k (break-even, Task 18; review I9) -----------------------------------------
+
+#: One option's driver quantities at traffic multiple k, per draw: ``simulate_vec`` at k.
+CurveFn = Callable[[float], dict[str, np.ndarray]]
+
+#: Options whose drivers are a constant plus a multiple of k (no ceiling, minimum or cap on
+#: demand), so q(k) = q(0) + k x (q(1) - q(0)).
+LINEAR_IN_K = frozenset(
+    {"alb", "apigw_http", "apigw_rest", "dynamodb_on_demand", "s3_cloudfront", "cloudfront_payg"}
+)
+
+
+def simulate_curve(
+    cfg: OptionConfig,
+    months: np.ndarray,
+    calib: Calibration | None,
+    b: np.ndarray,
+    od: OptionDrawsLike,
+    *,
+    start_how: int = 0,
+    levels: np.ndarray | None = None,
+    codes: np.ndarray | None = None,
+) -> CurveFn:
+    """``simulate_vec`` as a function of k, with the k-independent work done once (review I9:
+    break-even evaluates about 51 values of k on the same draws).
+
+    ``simulate_vec`` stays the reference; this returns the same quantities (the tests compare
+    them option by option, to 1e-12 relative; they differ only in the last bits of float sums,
+    or where an hour's demand lands exactly on a unit boundary to the last bit).
+
+    - Instance and task options: an hour's units are a non-decreasing step function of its
+      demand, so the month's unit-hours are a count of hours above each unit's demand threshold. The
+      months hold at most 56 x 24 distinct demand values (``levels``; Task 16's bootstrap), so the
+      hours of each draw are counted once by level (per hour-of-week floor), and at each k the
+      sum is ``Σ_g (n_g x floor_g + Σ_{u > floor_g} #{hours of g with demand above t_u / k})``,
+      a search of the thresholds in ``levels`` instead of 1.44M hour evaluations.
+    - Options linear in demand (``LINEAR_IN_K``; Lambda without provisioned concurrency):
+      ``q(0) + k x (q(1) - q(0))``.
+    - Anything else (DynamoDB provisioned, Lambda with provisioned concurrency, a negative
+      slope): ``simulate_vec`` at each k.
+    """
+    m = _as_demand(months)
+    n, _ = m.shape
+    bb = np.broadcast_to(np.asarray(b, dtype=np.float64), (n,))
+    if cfg.option_id in INSTANCE_OPTIONS and not (bb < 0).any():
+        # (A negative slope makes units fall with demand; draws never give one, and
+        # simulate_vec below still handles it.)
+        return _instance_curve(cfg, m, calib, bb, od, start_how, levels, codes)
+    linear = cfg.option_id in LINEAR_IN_K or cfg.option_id in CONSTANT_OUTPUT_OPTIONS
+    if cfg.option_id == "lambda_event" and cfg.provisioned_concurrency <= 0:
+        linear = True
+    if linear:
+        q0 = simulate_vec(cfg, m, calib, bb, 0.0, od, start_how=start_how)
+        q1 = simulate_vec(cfg, m, calib, bb, 1.0, od, start_how=start_how)
+        slope = {key: q1[key] - q0[key] for key in q1}
+        return lambda k: {key: q0[key] + float(k) * slope[key] for key in q1}
+    return lambda k: simulate_vec(cfg, m, calib, bb, k, od, start_how=start_how)
+
+
+def _instance_curve(
+    cfg: OptionConfig,
+    m: np.ndarray,
+    calib: Calibration | None,
+    b: np.ndarray,
+    od: OptionDrawsLike,
+    start_how: int,
+    levels: np.ndarray | None,
+    codes: np.ndarray | None,
+) -> CurveFn:
+    n, hours = m.shape
+    if levels is None or codes is None:
+        levels, inverse = np.unique(m, return_inverse=True)
+        codes = inverse.reshape(n, hours)
+    if codes.shape != m.shape:
+        raise ValueError("codes must match the months")
+    n_levels = len(levels)
+    lmi = cfg.option_id == "lambda_managed_instances" and cfg.latency_avg_s is not None
+    if lmi and cfg.unit is None:
+        raise ValueError("lambda_managed_instances needs a unit size")
+    rules = (cfg.rule, *cfg.rule.also)
+
+    def raw_at(r: np.ndarray) -> np.ndarray:
+        """The units the rules want at demand ``r`` (n, 1), as ``_units`` before floors."""
+        raw = _rule_units(cfg, rules[0], r, calib, b)
+        for other in rules[1:]:
+            raw = np.maximum(raw, _rule_units(cfg, other, r, calib, b))
+        if lmi:
+            assert cfg.unit is not None and cfg.latency_avg_s is not None
+            per_unit = od.lmi_conc[:, None] * cfg.unit.vcpu
+            raw = np.maximum(raw, _ceil(r / HOUR_S * cfg.latency_avg_s / per_unit))
+        out: np.ndarray = raw[:, 0]
+        return out
+
+    raw_at(np.zeros((n, 1)))  # the same errors as simulate_vec (no calibration, no unit, ...)
+    floors = _floors(cfg, hours, start_how)
+    ceiling = float(cfg.ceiling)
+    rows = np.arange(n)[:, None]
+    offsets = (np.arange(n, dtype=np.int64) * n_levels)[:, None]
+    groups: list[tuple[float, int, np.ndarray]] = []
+    for value in np.unique(floors):
+        idx = np.flatnonzero(floors == value)
+        counts = np.bincount(
+            (codes[:, idx].astype(np.int64) + offsets).ravel(), minlength=n * n_levels
+        ).reshape(n, n_levels)
+        cum = np.zeros((n, n_levels + 1), dtype=np.int64)
+        np.cumsum(counts, axis=1, out=cum[:, 1:])
+        groups.append((float(value), len(idx), cum))
+    demand_sum = m.sum(axis=1)
+    per_host = (
+        _per_host(cfg.unit, cfg.host)
+        if cfg.option_id in PACKED_OPTIONS and cfg.host is not None and cfg.unit is not None
+        else None
+    )
+    if cfg.option_id in PACKED_OPTIONS and cfg.host is not None and cfg.unit is None:
+        raise ValueError(f"{cfg.option_id} needs a task size to pack")
+
+    def thresholds(us: np.ndarray, k: float) -> np.ndarray:
+        """(n, U): an hour's rules want at least ``us[j]`` units iff its demand (before k) is
+        above column j."""
+        out = np.full((n, len(us)), np.inf)
+        step = us - 1 + _CEIL_SLACK
+        for rule in rules:
+            if rule.kind == "fixed":
+                t = np.where(float(rule.fixed_units or 0) >= us, -np.inf, np.inf)[None, :]
+            elif rule.per_unit_rate is not None:
+                t = (step * rule.per_unit_rate / k)[None, :]
+            else:
+                assert calib is not None and cfg.unit is not None
+                target = rule.target_util if rule.target_util is not None else TARGET_UTIL_DEFAULT
+                cap = cfg.unit.vcpu * target * HOUR_S
+                num = step * cap - calib.a  # need above this many vCPU-seconds
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    t = num[None, :] / (b[:, None] * k)
+                flat_rows = b <= 0  # b = 0: the need is a, whatever the demand
+                if flat_rows.any():
+                    want = np.where(calib.a / cap - _CEIL_SLACK > us - 1, -np.inf, np.inf)
+                    t = np.where(flat_rows[:, None], want[None, :], t)
+            out = np.minimum(out, t)
+        if lmi:
+            assert cfg.unit is not None and cfg.latency_avg_s is not None
+            if cfg.latency_avg_s > 0:
+                per = od.lmi_conc[:, None] * cfg.unit.vcpu * HOUR_S / cfg.latency_avg_s
+                out = np.minimum(out, step[None, :] * per / k)
+        return out
+
+    def at(k: float) -> dict[str, np.ndarray]:
+        k = float(k)
+        if k <= 0:
+            return simulate_vec(cfg, m, calib, b, k, od, start_how=start_how)
+        top = float(np.max(raw_at(np.full((n, 1), levels[-1] * k))))
+        u_top = int(min(ceiling, top))
+        us = np.arange(1, u_top + 1, dtype=np.float64)
+        pos = (
+            np.searchsorted(levels, thresholds(us, k).ravel(), side="right").reshape(n, u_top)
+            if u_top > 0
+            else np.zeros((n, 0), dtype=np.int64)
+        )
+
+        def at_least(w: int) -> np.ndarray:
+            """Hours with at least ``w`` units, per draw (w >= 1)."""
+            total = np.zeros(n)
+            for value, size, cum in groups:
+                if w <= value:
+                    total += size
+                elif w <= u_top:
+                    total += size - cum[rows[:, 0], pos[:, w - 1]]
+            return total
+
+        units = np.zeros(n)
+        for value, size, cum in groups:
+            units += size * value
+            if u_top > value:
+                lo = int(value)  # floors are whole units
+                units += (size - cum[rows, pos[:, lo:]]).sum(axis=1)
+        out: dict[str, np.ndarray] = {}
+        if cfg.option_id in TASK_OPTIONS:
+            if cfg.unit is None:
+                raise ValueError(f"{cfg.option_id} needs a task size")
+            seconds = billed_task_seconds(HOUR_S, cfg.platform)
+            out["vcpu_seconds"] = units * cfg.unit.vcpu * seconds
+            out["mem_gb_seconds"] = units * cfg.unit.memory_gib * seconds
+            if cfg.option_id == "ecs_express_mode":
+                out["alb_share"] = np.full(n, float(hours))
+        else:
+            if per_host is not None:
+                top_w = int(max(max(v for v, _, _ in groups), u_top))
+                billed = np.zeros(n)
+                for w in range(1, top_w + 1, per_host):
+                    billed += at_least(w)
+            else:
+                billed = units
+            if cfg.option_id == "ec2_on_demand" and cfg.variant == "spot":
+                out["spot_instance_hours"] = billed
+            else:
+                out["instance_hours"] = billed
+            if cfg.option_id == "ecs_managed_instances":
+                out["management_fee_instance_hours"] = billed
+            if cfg.option_id == "lambda_managed_instances":
+                fee = (
+                    "fee_gpu_g_instance_hours"
+                    if cfg.variant == "gpu_g"
+                    else "fee_cpu_instance_hours"
+                )
+                out[fee] = billed
+                out["requests"] = demand_sum * k
+        for driver, monthly in cfg.fixed_monthly:
+            out[driver] = out.get(driver, np.zeros(n)) + monthly * hours / HOURS_PER_MONTH
+        return {key: np.asarray(out[key], dtype=np.float64) for key in sorted(out)}
+
+    return at
 
 
 def drivers_for(cfg: OptionConfig) -> tuple[str, ...]:
