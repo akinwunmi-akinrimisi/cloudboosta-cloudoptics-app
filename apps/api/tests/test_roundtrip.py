@@ -1473,3 +1473,70 @@ async def test_one_pairs_bad_bill_keeps_the_other_pairs_row(
     stored = owner_sql("SELECT results FROM map_judge_run WHERE connection_id = %s", w.connection)
     assert [r["pair"] for (r,) in stored] == [other]
     assert set(stored[0][0]["no_verdict"]) == {spoiled}
+
+
+# --- #179 follow-up F2: an unknown usage type of B or C is that pair's no verdict -------------
+
+#: Lambda's free tier can bill under a ``Global-`` usage type, which has no Region prefix we
+#: strip; a surprise B line is any other usage type of B.
+FREE_TIER_B = "Global-Lambda-GB-Second-ARM"
+SURPRISE_B = "EUW2-Lambda-Storage-GB-Second-ARM"
+
+
+def test_unknown_usage_type_of_b_or_c_is_that_pairs_no_verdict() -> None:
+    """F2: B's unknown line stops B, never C; A's stops every pair. The line is never dropped:
+    a free-tier line left out would understate B's bill."""
+    assert not rt.is_compute(FREE_TIER_B, "lambda")  # not read as B's GB-seconds
+    for odd in (FREE_TIER_B, SURPRISE_B):
+        lines = [*full_bill(), dline(odd, 1000, DAYS[0], "lambda", cost="0")]
+        rt.check_usage_types(lines, ("asg", "fargate"))
+        with pytest.raises(rt.UnknownUsageTypeError) as raised:
+            rt.check_usage_types(lines, ("lambda",))
+        assert raised.value.found == (("lambda", odd),)
+        assert odd in str(raised.value)
+        assert rt.billed_compute(lines, "fargate") is not None
+        pred = Range(Decimal(1), Decimal(1), Decimal(1))
+        assert rt.judge_pair(rt.PAIRS["asg_to_fargate"], pred, lines) is not None
+        with pytest.raises(rt.UnknownUsageTypeError):
+            rt.judge_pair(rt.PAIRS["asg_to_lambda"], pred, lines)
+    a_odd = [*full_bill(), dline("EUW2-EBS:SnapshotUsage", 1, DAYS[0], "asg")]
+    with pytest.raises(rt.UnknownUsageTypeError):
+        rt.check_usage_types(a_odd, ("asg",))
+    with pytest.raises(rt.UnknownUsageTypeError):
+        rt.billed_compute(a_odd, "fargate")
+
+
+@pytest.mark.parametrize("usage", [FREE_TIER_B, SURPRISE_B])
+async def test_run_judges_c_when_b_bills_an_unknown_usage_type(
+    usage, client, login, owner_sql, monkeypatch, _no_aws
+) -> None:  # type: ignore[no-untyped-def]
+    """F2 end to end: a B line X16 neither counts nor excludes is B's no verdict, naming the
+    usage type; C's row is written."""
+    judge = script()
+    w, now = await _seeded_run(client, login, owner_sql, monkeypatch, a_billed=Decimal(1))
+    _bill_row(owner_sql, w, "2026-12-04", usage, "0", tags("lambda"), qty="400000")
+    try:
+        got = await judge.run(uuid.UUID(w.connection), RUN_FROM, RUN_TO, now=now)
+    finally:
+        owner_sql("DELETE FROM aws_price_rate WHERE version = %s", RUN_VERSION)
+    assert [r["pair"] for r in got.rows] == ["asg_to_fargate"]
+    assert set(got.no_verdict) == {"asg_to_lambda"}
+    assert usage in got.no_verdict["asg_to_lambda"]
+    assert got.rows[0]["no_verdict"] == got.no_verdict
+
+
+async def test_run_stops_when_a_bills_an_unknown_usage_type(
+    client, login, owner_sql, monkeypatch, _no_aws
+) -> None:  # type: ignore[no-untyped-def]
+    """F2: an unknown usage type of A still stops the whole run (A's check tests every pair)."""
+    judge = script()
+    w, now = await _seeded_run(client, login, owner_sql, monkeypatch, a_billed=Decimal(1))
+    _bill_row(
+        owner_sql, w, "2026-12-04", "EBS:SnapshotUsage", "1", tags("asg"), service="AmazonEC2"
+    )
+    try:
+        with pytest.raises(rt.UnknownUsageTypeError, match="EBS:SnapshotUsage"):
+            await judge.run(uuid.UUID(w.connection), RUN_FROM, RUN_TO, now=now)
+    finally:
+        owner_sql("DELETE FROM aws_price_rate WHERE version = %s", RUN_VERSION)
+    assert owner_sql("SELECT 1 FROM map_judge_run WHERE connection_id = %s", w.connection) == []

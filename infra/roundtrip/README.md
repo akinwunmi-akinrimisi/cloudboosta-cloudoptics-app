@@ -84,8 +84,11 @@ its usage type is in that deployment's list. Usage types carry a Region prefix o
 The front door is priced elsewhere in ADR-024 (§6.2 front-door assemblies), so it isn't part of
 this translation. The Lambda and Fargate usage types above are as the AWS Price List names them
 (files published 10 Dec 2026). The EC2 and EBS ones are the forms AWS bills use; PR 12b-2 checks
-all of them against the first settled CUR day before comparing, and stops if a line doesn't
-match.
+all of them against the first settled CUR day before comparing. A tagged line of A that is in
+neither list stops the whole comparison; one of B or C (for example a Lambda free-tier line
+billed as `Global-Lambda-GB-Second-ARM`, which carries no Region prefix) is that pair's no
+verdict, with the usage type in the reason, and the other pair is still judged. Such a line is
+never dropped: leaving out a free-tier line would understate B's bill.
 
 ## Cost: our estimate, and the guards
 
