@@ -12,6 +12,7 @@ import importlib.util
 import json
 import sys
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -894,6 +895,7 @@ async def _seeded_run(  # type: ignore[no-untyped-def]
     fargate: bool = True,
     c_vcpu_h: Decimal = Decimal(24),
     position: Decimal = TIER_POSITION,
+    run_from: date = RUN_FROM,
 ):
     """A staging-like workspace: deployment A (2 x t4g.small, CPU tracking at 50%) profiled at
     36,000 requests an hour, B billed exactly A's requests, C (unless not ``fargate``) 2 tasks
@@ -1088,7 +1090,7 @@ async def _seeded_run(  # type: ignore[no-untyped-def]
     _bill_row(
         owner_sql,
         w,
-        RUN_FROM.isoformat(),
+        run_from.isoformat(),
         "Lambda-GB-Second-ARM",
         str(position * GBS_RATE),
         tags("lambda"),
@@ -1101,7 +1103,7 @@ async def _seeded_run(  # type: ignore[no-untyped-def]
     gb_s = requests * Decimal("0.04") * Decimal(1769) / Decimal(1024)
     box = Decimal(48) * a_billed
     for i in range(6):
-        day = (RUN_FROM + timedelta(days=1 + i)).isoformat()
+        day = (run_from + timedelta(days=1 + i)).isoformat()
         for dep, usage, qty, unit_rate, service in (
             ("asg", "BoxUsage:t4g.small", box, T4G, "AmazonEC2"),
             ("lambda", "Request-ARM", requests, REQ_RATE, "AWSLambda"),
@@ -1327,3 +1329,343 @@ def test_fargate_tolerances_are_their_own(monkeypatch: pytest.MonkeyPatch) -> No
         rt.check_quantities(far, {"fargate-arm-vcpu-hours:percpu": Decimal(295)}, demand)
     with pytest.raises(rt.CantJudgeError, match="vCPU-hours"):
         rt.check_quantities(far, {"fargate-arm-vcpu-hours:percpu": Decimal(140)}, demand)
+
+
+# --- #179 follow-up F1: a pair's own bill check is that pair's no verdict only ----------------
+
+
+def test_bill_checks_can_be_scoped_to_deployments() -> None:
+    """Each bill check takes the deployments it checks, so the judge checks A once for the run
+    and B's and C's lines inside each pair's own no verdict (F1)."""
+    low_b = [
+        dline(ln.usage_type, 1_000, ln.usage_date or DAYS[0], "lambda")
+        if rt.deployment_of(ln.tags) == "lambda" and "Request" in ln.usage_type
+        else ln
+        for ln in full_bill()
+    ]
+    rt.check_coverage(low_b, DAYS, ("asg",))
+    rt.check_coverage(low_b, DAYS, ("fargate",))
+    with pytest.raises(rt.CantJudgeError, match=r"lambda: .*minimum"):
+        rt.check_coverage(low_b, DAYS, ("lambda",))
+    covered = [
+        *full_bill(),
+        rt.BillLine("Fargate-ARM-GB-Hours", Decimal(1), Decimal(1), tags("fargate"), sp_usd=None),
+    ]
+    rt.check_commitments(covered, ("asg", "lambda"))
+    with pytest.raises(rt.CantJudgeError, match="fargate: couldn't check"):
+        rt.check_commitments(covered, ("fargate",))
+    elsewhere = [
+        rt.BillLine("Request-ARM", Decimal(1), Decimal(1), tags("lambda"), region="us-east-1"),
+        rt.BillLine("BoxUsage:t4g.small", Decimal(1), Decimal(1), tags("asg"), region="eu-west-2"),
+    ]
+    rt.check_region(elsewhere, "eu-west-2", ("asg", "fargate"))
+    with pytest.raises(rt.CantJudgeError, match="Region"):
+        rt.check_region(elsewhere, "eu-west-2", ("lambda",))
+    wide = [
+        dline(ln.usage_type, float(ln.usage_quantity) * 1.05, ln.usage_date or DAYS[0], "fargate")
+        if "GB-Hours" in ln.usage_type
+        else ln
+        for ln in full_bill()
+    ]
+    rt.check_deployed("t4g.small", wide, ("asg",))
+    with pytest.raises(rt.CantJudgeError, match="task"):
+        rt.check_deployed(None, wide, ("fargate",))  # A's instance type isn't read for C
+    with pytest.raises(rt.CantJudgeError, match="instance type"):
+        rt.check_deployed(None, full_bill(), ("asg",))
+    # Unscoped, every deployment is checked as before.
+    with pytest.raises(rt.CantJudgeError, match="lambda"):
+        rt.check_coverage(low_b, DAYS)
+
+
+def test_pair_checks_judge_a_and_the_pair_only() -> None:
+    """judge_pair checks A's lines and its own deployment's: C's commitment cover is C's no
+    verdict, never B's (F1); A's still stops every pair."""
+    pred = Range(Decimal(1), Decimal(1), Decimal(1))
+    lines = [
+        line("Request-ARM", "1"),
+        rt.BillLine(
+            "Fargate-ARM-GB-Hours", Decimal(1), Decimal(1), tags("fargate"), sp_usd=Decimal(1)
+        ),
+    ]
+    assert rt.judge_pair(rt.PAIRS["asg_to_lambda"], pred, lines) is not None
+    with pytest.raises(rt.CantJudgeError, match="Savings Plan"):
+        rt.judge_pair(rt.PAIRS["asg_to_fargate"], pred, lines)
+
+
+#: One fixed statement changes one seeded line of a deployment (F1 tests): quantity and list
+#: cost scaled, list cost cleared, Region, Savings Plan cover or day replaced when given.
+SPOIL = (
+    "UPDATE cost_resource_daily r SET usage_quantity = r.usage_quantity * %s, "
+    "list_cost_usd = CASE WHEN %s THEN NULL ELSE r.list_cost_usd * %s END, "
+    "region_id = coalesce(%s, r.region_id), sp_effective_usd = coalesce(%s, r.sp_effective_usd), "
+    "usage_date = coalesce(%s::date, r.usage_date) FROM tag_set t WHERE t.tenant_id = r.tenant_id "
+    "AND t.hash = r.tag_set_hash AND r.connection_id = %s AND r.usage_type = %s "
+    "AND r.usage_date = %s AND t.tags ->> 'user_cloudoptics_deployment' = %s"
+)
+SPOIL_DAY = date(2026, 12, 4)
+
+
+@dataclass(frozen=True)
+class Spoil:
+    dep: str
+    usage: str
+    pair: str
+    reason: str
+    scale: Decimal = Decimal(1)
+    no_list: bool = False
+    region: str | None = None
+    sp: Decimal | None = None
+    day: date | None = None
+
+
+SPOILS = {
+    # B under its floor one day: 1/1000 of the requests the load generator sends.
+    "b_under_floor": Spoil("lambda", "Request-ARM", "asg_to_lambda", "minimum", Decimal("0.001")),
+    # B's compute line with no list cost: billed_compute was the "deployed?" test and raised.
+    "b_no_list_cost": Spoil("lambda", "Request-ARM", "asg_to_lambda", "list cost", no_list=True),
+    "b_other_region": Spoil("lambda", "Request-ARM", "asg_to_lambda", "Region", region="eu-west-2"),
+    "c_savings_plan": Spoil(
+        "fargate", "Fargate-ARM-GB-Hours", "asg_to_fargate", "Savings Plan", sp=Decimal("0.01")
+    ),
+    "c_missing_day": Spoil(
+        "fargate",
+        "Fargate-ARM-vCPU-Hours:perCPU",
+        "asg_to_fargate",
+        "fargate: 2026-12-04 bills 0",
+        day=date(2026, 11, 30),
+    ),
+    "c_other_shape": Spoil(
+        "fargate", "Fargate-ARM-GB-Hours", "asg_to_fargate", "GB per vCPU", Decimal(2)
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(SPOILS))
+async def test_one_pairs_bad_bill_keeps_the_other_pairs_row(
+    case, client, login, owner_sql, monkeypatch, _no_aws
+) -> None:  # type: ignore[no-untyped-def]
+    """F1: a check of B's or C's own bill lines (coverage, list cost, Region, commitment cover,
+    task shape) failing is that pair's no verdict; the other pair's row is still written."""
+    sp = SPOILS[case]
+    spoiled = sp.pair
+    judge = script()
+    w, now = await _seeded_run(client, login, owner_sql, monkeypatch, a_billed=Decimal(1))
+    owner_sql(
+        SPOIL,
+        sp.scale,
+        sp.no_list,
+        sp.scale,
+        sp.region,
+        sp.sp,
+        sp.day,
+        w.connection,
+        sp.usage,
+        SPOIL_DAY,
+        sp.dep,
+    )
+    try:
+        got = await judge.run(uuid.UUID(w.connection), RUN_FROM, RUN_TO, now=now)
+    finally:
+        owner_sql("DELETE FROM aws_price_rate WHERE version = %s", RUN_VERSION)
+    other = ({"asg_to_lambda", "asg_to_fargate"} - {spoiled}).pop()
+    assert [r["pair"] for r in got.rows] == [other]
+    assert set(got.no_verdict) == {spoiled}
+    assert sp.reason in got.no_verdict[spoiled]
+    stored = owner_sql("SELECT results FROM map_judge_run WHERE connection_id = %s", w.connection)
+    assert [r["pair"] for (r,) in stored] == [other]
+    assert set(stored[0][0]["no_verdict"]) == {spoiled}
+
+
+# --- #179 follow-up F2: an unknown usage type of B or C is that pair's no verdict -------------
+
+#: Lambda's free tier can bill under a ``Global-`` usage type, which has no Region prefix we
+#: strip; a surprise B line is any other usage type of B.
+FREE_TIER_B = "Global-Lambda-GB-Second-ARM"
+SURPRISE_B = "EUW2-Lambda-Storage-GB-Second-ARM"
+
+
+def test_unknown_usage_type_of_b_or_c_is_that_pairs_no_verdict() -> None:
+    """F2: B's unknown line stops B, never C; A's stops every pair. The line is never dropped:
+    a free-tier line left out would understate B's bill."""
+    assert not rt.is_compute(FREE_TIER_B, "lambda")  # not read as B's GB-seconds
+    for odd in (FREE_TIER_B, SURPRISE_B):
+        lines = [*full_bill(), dline(odd, 1000, DAYS[0], "lambda", cost="0")]
+        rt.check_usage_types(lines, ("asg", "fargate"))
+        with pytest.raises(rt.UnknownUsageTypeError) as raised:
+            rt.check_usage_types(lines, ("lambda",))
+        assert raised.value.found == (("lambda", odd),)
+        assert odd in str(raised.value)
+        assert rt.billed_compute(lines, "fargate") is not None
+        pred = Range(Decimal(1), Decimal(1), Decimal(1))
+        assert rt.judge_pair(rt.PAIRS["asg_to_fargate"], pred, lines) is not None
+        with pytest.raises(rt.UnknownUsageTypeError):
+            rt.judge_pair(rt.PAIRS["asg_to_lambda"], pred, lines)
+    a_odd = [*full_bill(), dline("EUW2-EBS:SnapshotUsage", 1, DAYS[0], "asg")]
+    with pytest.raises(rt.UnknownUsageTypeError):
+        rt.check_usage_types(a_odd, ("asg",))
+    with pytest.raises(rt.UnknownUsageTypeError):
+        rt.billed_compute(a_odd, "fargate")
+
+
+@pytest.mark.parametrize("usage", [FREE_TIER_B, SURPRISE_B])
+async def test_run_judges_c_when_b_bills_an_unknown_usage_type(
+    usage, client, login, owner_sql, monkeypatch, _no_aws
+) -> None:  # type: ignore[no-untyped-def]
+    """F2 end to end: a B line X16 neither counts nor excludes is B's no verdict, naming the
+    usage type; C's row is written."""
+    judge = script()
+    w, now = await _seeded_run(client, login, owner_sql, monkeypatch, a_billed=Decimal(1))
+    _bill_row(owner_sql, w, "2026-12-04", usage, "0", tags("lambda"), qty="400000")
+    try:
+        got = await judge.run(uuid.UUID(w.connection), RUN_FROM, RUN_TO, now=now)
+    finally:
+        owner_sql("DELETE FROM aws_price_rate WHERE version = %s", RUN_VERSION)
+    assert [r["pair"] for r in got.rows] == ["asg_to_fargate"]
+    assert set(got.no_verdict) == {"asg_to_lambda"}
+    assert usage in got.no_verdict["asg_to_lambda"]
+    assert got.rows[0]["no_verdict"] == got.no_verdict
+
+
+async def test_run_stops_when_a_bills_an_unknown_usage_type(
+    client, login, owner_sql, monkeypatch, _no_aws
+) -> None:  # type: ignore[no-untyped-def]
+    """F2: an unknown usage type of A still stops the whole run (A's check tests every pair)."""
+    judge = script()
+    w, now = await _seeded_run(client, login, owner_sql, monkeypatch, a_billed=Decimal(1))
+    _bill_row(
+        owner_sql, w, "2026-12-04", "EBS:SnapshotUsage", "1", tags("asg"), service="AmazonEC2"
+    )
+    try:
+        with pytest.raises(rt.UnknownUsageTypeError, match="EBS:SnapshotUsage"):
+            await judge.run(uuid.UUID(w.connection), RUN_FROM, RUN_TO, now=now)
+    finally:
+        owner_sql("DELETE FROM aws_price_rate WHERE version = %s", RUN_VERSION)
+    assert owner_sql("SELECT 1 FROM map_judge_run WHERE connection_id = %s", w.connection) == []
+
+
+# --- #179 follow-up F3: the exit code says whether anything was judged -----------------------
+
+ARGS = ["--connection", str(uuid.UUID(int=1)), "--from", "2027-01-04", "--to", "2027-01-11"]
+
+
+@pytest.mark.parametrize(
+    ("rows", "no_verdict", "code"),
+    [
+        ([{"pair": "asg_to_lambda"}], {}, 0),  # judged
+        ([{"pair": "asg_to_lambda"}], {"asg_to_fargate": "why"}, 0),  # one pair judged
+        ([], {"asg_to_lambda": "why"}, 2),  # every deployed pair had no verdict
+        ([], {}, 2),  # no pair deployed: nothing judged is never success
+    ],
+)
+def test_main_exits_zero_only_when_a_row_was_judged(
+    rows: list[dict[str, Any]],
+    no_verdict: dict[str, str],
+    code: int,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    judge = script()
+
+    async def fake_run(*_a: Any, **_k: Any) -> Any:
+        return judge.Judged(rows, no_verdict)
+
+    monkeypatch.setattr(judge, "run", fake_run)
+    assert judge.main(ARGS) == code
+    err = capsys.readouterr().err
+    if not rows and not no_verdict:
+        assert "nothing written" in err
+
+
+def test_main_exits_two_when_the_whole_run_cant_be_judged(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    judge = script()
+
+    async def fake_run(*_a: Any, **_k: Any) -> Any:
+        raise rt.CantJudgeError("A's own check didn't pass")
+
+    monkeypatch.setattr(judge, "run", fake_run)
+    assert judge.main(ARGS) == 2
+    assert "No verdict: A's own check" in capsys.readouterr().err
+
+
+# --- #179 follow-up F4: one source for which (move, option) a pair caps ----------------------
+
+
+def test_report_caps_come_from_the_round_trip_pairs() -> None:
+    """F4: ``replatform.ROUNDTRIP_PAIRS`` is derived from ``PAIRS`` (its own move and option
+    first, then ``also_failed``), and so is ``CAPPED``: a pair added or changed in one place
+    can't be missed in the other."""
+    from cloudoptics.costmap.deploy import replatform
+
+    assert replatform.ROUNDTRIP_PAIRS is rt.CAPS_BY_PAIR
+    assert rt.caps_by_pair(rt.PAIRS) == rt.CAPS_BY_PAIR
+    assert rt.CAPS_BY_PAIR == {
+        "asg_to_lambda": (("M25", "lambda_event"),),
+        "asg_to_fargate": (("M24", "ecs_fargate"), ("M24", "ecs_express_mode")),
+    }
+    extra = rt.Pair("x", "fargate", "M99", "opt", "arm64", also_failed=(("M98", "other"),))
+    assert rt.caps_by_pair({"x": extra}) == {"x": (("M99", "opt"), ("M98", "other"))}
+    assert set(rt.CAPPED) == {k for keys in rt.CAPS_BY_PAIR.values() for k in keys}
+
+
+# --- #179 follow-up F5: the tier position counts this month in A's Region only ---------------
+
+#: Untagged Lambda Arm GB-seconds that must not move the account's tier position: enough to put
+#: it in the second tier if counted (the bill lists the judged days at the first tier's rate).
+NOT_THE_POSITION = {
+    "previous_month": ("2026-11-30", "us-east-1"),
+    "other_region": ("2026-12-01", "eu-west-2"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(NOT_THE_POSITION))
+async def test_tier_position_counts_this_month_in_as_region_only(
+    case, client, login, owner_sql, monkeypatch, _no_aws
+) -> None:  # type: ignore[no-untyped-def]
+    """F5 (#179 verify N1): GB-seconds billed in the previous month, or in another Region, are
+    not the account's position in this month's tiers for A's Region."""
+    day, region = NOT_THE_POSITION[case]
+    judge = script()
+    w, now = await _seeded_run(client, login, owner_sql, monkeypatch, a_billed=Decimal(1))
+    _bill_row(
+        owner_sql,
+        w,
+        day,
+        "Lambda-GB-Second-ARM",
+        str(8 * 10**9 * GBS_RATE),
+        None,
+        qty=str(8 * 10**9),
+        region=region,
+    )
+    try:
+        got = await judge.run(uuid.UUID(w.connection), RUN_FROM, RUN_TO, now=now, write=False)
+    finally:
+        owner_sql("DELETE FROM aws_price_rate WHERE version = %s", RUN_VERSION)
+    assert got.no_verdict == {}
+    b = next(r for r in got.rows if r["pair"] == "asg_to_lambda")
+    assert {k: Decimal(v) for k, v in b["tier_positions"].items()} == {
+        "lambda-gb-second-arm": TIER_POSITION
+    }
+    assert b["predicted_rates"]["gb_seconds"] == repr(float(GBS_RATE))
+
+
+async def test_judged_days_over_two_months_are_bs_no_verdict(
+    client, login, owner_sql, monkeypatch, _no_aws
+) -> None:  # type: ignore[no-untyped-def]
+    """F5 (#179 verify N1): the tier position restarts on the 1st, so judged days 29 Nov to
+    4 Dec can't be priced at one position: B (tiered GB-seconds) has no verdict, C (no tiered
+    SKU) is judged."""
+    judge = script()
+    w, now = await _seeded_run(
+        client, login, owner_sql, monkeypatch, a_billed=Decimal(1), run_from=date(2026, 11, 28)
+    )
+    try:
+        got = await judge.run(
+            uuid.UUID(w.connection), date(2026, 11, 28), date(2026, 12, 5), now=now, write=False
+        )
+    finally:
+        owner_sql("DELETE FROM aws_price_rate WHERE version = %s", RUN_VERSION)
+    assert [r["pair"] for r in got.rows] == ["asg_to_fargate"]
+    assert set(got.no_verdict) == {"asg_to_lambda"}
+    assert "span two months" in got.no_verdict["asg_to_lambda"]

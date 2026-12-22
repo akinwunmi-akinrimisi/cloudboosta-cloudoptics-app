@@ -84,8 +84,11 @@ its usage type is in that deployment's list. Usage types carry a Region prefix o
 The front door is priced elsewhere in ADR-024 (§6.2 front-door assemblies), so it isn't part of
 this translation. The Lambda and Fargate usage types above are as the AWS Price List names them
 (files published 10 Dec 2026). The EC2 and EBS ones are the forms AWS bills use; PR 12b-2 checks
-all of them against the first settled CUR day before comparing, and stops if a line doesn't
-match.
+all of them against the first settled CUR day before comparing. A tagged line of A that is in
+neither list stops the whole comparison; one of B or C (for example a Lambda free-tier line
+billed as `Global-Lambda-GB-Second-ARM`, which carries no Region prefix) is that pair's no
+verdict, with the usage type in the reason, and the other pair is still judged. Such a line is
+never dropped: leaving out a free-tier line would understate B's bill.
 
 ## Cost: our estimate, and the guards
 
@@ -180,8 +183,9 @@ hours to appear after the first tagged resource exists, so deploying the base st
 the bill lines by these tags: `cloudoptics:roundtrip=t25` for the run, and
 `cloudoptics:deployment` = `asg`, `lambda`, `fargate`, `loadgen` or `base` for the deployment a
 line belongs to. Activate the tags before 4 Jan: untagged lines are not counted, and if any judged
-day (5–10 Jan) has no tagged compute line for a deployment, or less than its minimum, the
-comparison stops and says which day, rather than judge on part of the bill.
+day (5–10 Jan) has no tagged compute line for a deployment, or less than its minimum, the judge
+says which day rather than judge on part of the bill. For A the whole comparison stops; for B or C
+only that pair has no verdict, and the other pair is still judged.
 
 Activation is not retroactive: a tag activated late leaves the earlier usage untagged in the bill. If the comparison stops on a missing day, backfill the cost allocation tags in the Billing console (Cost allocation tags, **Backfill tags**, starting from January), wait for the CUR refresh (Data Exports and CUR refresh once every 24 hours), then reload the month in Cloudoptics and run the judge again. A backfill only changes whether a key is active in past months; usage of a resource from before it carried the tag stays untagged.
 
@@ -273,7 +277,8 @@ resource for a short while; check again later before deleting anything by hand).
 
 **8. After the bills settle** (about 13–15 Jan, plus a CUR lag of 24–48 hours), run PR 12b-2's
 `roundtrip_judge.py --connection <staging connection id> --from 2027-01-04 --to 2027-01-11` and
-record the result.
+record the result. It exits 0 when at least one pair was judged and 2 when none was (each
+reason is printed); a 2 means no row was written, so read the reasons before running it again.
 
 **If the run moves.** Redeploy the base stack with a new `TeardownAt`, and pass new `RunStart` and
 `RunEnd` values to the loadgen stack.

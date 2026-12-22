@@ -78,7 +78,7 @@ Pure (S40): numpy and Decimal, no I/O. Bounded (S50): N draws x the judged hours
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal
@@ -191,12 +191,19 @@ PAIRS: Final[Mapping[str, Pair]] = {
         also_failed=(("M24", "ecs_express_mode"),),
     ),
 }
-#: Every (move, option) a translation's verdict could touch; a key not in ``PAIRS`` stays at
-#: the default (Express Mode is not what the Fargate stack runs).
-CAPPED: Final[tuple[tuple[str, str], ...]] = (
-    ("M24", "ecs_fargate"),
-    ("M24", "ecs_express_mode"),
-    ("M25", "lambda_event"),
+
+
+def caps_by_pair(pairs: Mapping[str, Pair]) -> dict[str, tuple[tuple[str, str], ...]]:
+    """Pair -> every (move, option) its verdict can cap: its own first, then ``also_failed``."""
+    return {name: ((p.move, p.option), *p.also_failed) for name, p in pairs.items()}
+
+
+#: The one source of which (move, option) each translation caps (#179 follow-up F4):
+#: ``replatform.ROUNDTRIP_PAIRS`` is this object.
+CAPS_BY_PAIR: Final[Mapping[str, tuple[tuple[str, str], ...]]] = caps_by_pair(PAIRS)
+#: Every (move, option) a translation's verdict could touch; each starts at the default.
+CAPPED: Final[tuple[tuple[str, str], ...]] = tuple(
+    sorted({key for keys in CAPS_BY_PAIR.values() for key in keys})
 )
 DEFAULT_CAP: Final[Cap] = "medium"
 
@@ -383,9 +390,13 @@ def is_compute(usage_type: str, deployment: str) -> bool:
     return _kind(bare_usage_type(usage_type), deployment) == "compute"
 
 
-def check_usage_types(lines: Iterable[BillLine]) -> None:
+def check_usage_types(
+    lines: Iterable[BillLine], deployments: Collection[str] = DEPLOYMENTS
+) -> None:
     """Stop on any run line whose deployment tag isn't one the stacks set (#179 review I1), and
-    on any tagged line of A, B or C that X16 neither counts nor excludes."""
+    on any tagged line of ``deployments`` (default A, B and C) that X16 neither counts nor
+    excludes. The judge checks A's lines once for the run and B's or C's in that pair's own
+    no verdict (#179 follow-up F1, F2)."""
     lines = list(lines)
     strays = sorted(
         {
@@ -403,20 +414,24 @@ def check_usage_types(lines: Iterable[BillLine]) -> None:
         (d, ln.usage_type)
         for ln in lines
         if (d := deployment_of(ln.tags)) in DEPLOYMENTS
+        and d in deployments
         and _kind(bare_usage_type(ln.usage_type), d) == "unknown"
     ]
     if unknown:
         raise UnknownUsageTypeError(unknown)
 
 
-def check_region(lines: Iterable[BillLine], region: str) -> None:
-    """Every compute line of A, B and C is in A's Region (#179 review M2): the prediction is
-    priced there, and the stacks run in one Region."""
+def check_region(
+    lines: Iterable[BillLine], region: str, deployments: Collection[str] = DEPLOYMENTS
+) -> None:
+    """Every compute line of ``deployments`` (default A, B and C) is in A's Region (#179 review
+    M2): the prediction is priced there, and the stacks run in one Region."""
     elsewhere = sorted(
         {
             f"{dep} {ln.usage_type} in {ln.region}"
             for ln in lines
             if (dep := deployment_of(ln.tags)) in DEPLOYMENTS
+            and dep in deployments
             and is_compute(ln.usage_type, dep)
             and ln.region != region
         }
@@ -425,8 +440,12 @@ def check_region(lines: Iterable[BillLine], region: str) -> None:
         raise CantJudgeError(f"compute lines outside A's Region {region}: " + ", ".join(elsewhere))
 
 
-def check_deployed(instance_type: str | None, lines: Iterable[BillLine]) -> None:
-    """The run's deployments are the ones the stacks pin (#179 review M4).
+def check_deployed(
+    instance_type: str | None,
+    lines: Iterable[BillLine],
+    deployments: Collection[str] = DEPLOYMENTS,
+) -> None:
+    """The run's ``deployments`` (default all) are the ones the stacks pin (#179 review M4).
 
     - A: the instance type of the snapshot's scaling settings (the present's ``$instance_type``)
       and every billed ``BoxUsage`` line are ``INSTANCE_TYPE``;
@@ -436,6 +455,13 @@ def check_deployed(instance_type: str | None, lines: Iterable[BillLine]) -> None
       no Duration series to divide GB-seconds by), so the pin is recorded as assumed
       (``deployed_params``)."""
     lines = list(lines)
+    if "asg" in deployments:
+        _check_deployed_a(instance_type, lines)
+    if "fargate" in deployments:
+        _check_task_shape(lines)
+
+
+def _check_deployed_a(instance_type: str | None, lines: Sequence[BillLine]) -> None:
     if instance_type is None:
         raise CantJudgeError("A: couldn't read the instance type from the scaling settings")
     if instance_type != INSTANCE_TYPE:
@@ -451,6 +477,9 @@ def check_deployed(instance_type: str | None, lines: Iterable[BillLine]) -> None
     )
     if sizes:
         raise CantJudgeError(f"A billed {', '.join(sizes)}, not the stack's {INSTANCE_TYPE}")
+
+
+def _check_task_shape(lines: Sequence[BillLine]) -> None:
     q = billed_quantities(lines, "fargate")
     vcpu_h = q.get(_VCPU_H, Decimal(0))
     if vcpu_h > 0:
@@ -477,14 +506,17 @@ def deployed_params() -> dict[str, Any]:
     }
 
 
-def check_commitments(lines: Iterable[BillLine]) -> None:
-    """Stop when a Savings Plan or a Reserved Instance covered any compute line of A, B or C
-    (#179 review I3). A Compute Savings Plan, possibly one shared across the organisation, can
-    cover Lambda, Fargate and EC2; the covered lines' cost then isn't what the deployment would
-    bill on its own, and a comparison at list would be a false fail or a meaningless figure."""
+def check_commitments(
+    lines: Iterable[BillLine], deployments: Collection[str] = DEPLOYMENTS
+) -> None:
+    """Stop when a Savings Plan or a Reserved Instance covered any compute line of
+    ``deployments`` (default A, B and C; #179 review I3). A Compute Savings Plan, possibly one
+    shared across the organisation, can cover Lambda, Fargate and EC2; the covered lines' cost
+    then isn't what the deployment would bill on its own, and a comparison at list would be a
+    false fail or a meaningless figure."""
     for ln in lines:
         dep = deployment_of(ln.tags)
-        if dep not in DEPLOYMENTS or not is_compute(ln.usage_type, dep):
+        if dep not in DEPLOYMENTS or dep not in deployments or not is_compute(ln.usage_type, dep):
             continue
         if ln.sp_usd is None or ln.ri_usd is None:
             raise CantJudgeError(
@@ -504,9 +536,12 @@ def check_commitments(lines: Iterable[BillLine]) -> None:
 
 def billed_compute(lines: Iterable[BillLine], deployment: str) -> Decimal | None:
     """The deployment's billed compute list cost over the lines, or None when it has no compute
-    line at all (not deployed, or not tagged)."""
+    line at all (not deployed, or not tagged). Raises on a stray run line, and on an unknown
+    usage type of A or of ``deployment`` (another pair's unknown line is that pair's no
+    verdict, #179 follow-up F2). Not a "deployed?" test: it raises on a missing list cost
+    (``billed_quantities`` doesn't)."""
     lines = list(lines)
-    check_usage_types(lines)  # every line given, so a stray run line is never skipped
+    check_usage_types(lines, ("asg", deployment))
     mine = [ln for ln in lines if deployment_of(ln.tags) == deployment]
     compute = [ln for ln in mine if _kind(bare_usage_type(ln.usage_type), deployment) == "compute"]
     if not compute:
@@ -516,8 +551,13 @@ def billed_compute(lines: Iterable[BillLine], deployment: str) -> Decimal | None
     return sum((ln.list_cost_usd or Decimal(0) for ln in compute), Decimal(0))
 
 
-def check_coverage(lines: Sequence[BillLine], days: tuple[date, date]) -> None:
-    """Stop unless the bill holds every judged day for each deployment (#179 review B1).
+def check_coverage(
+    lines: Sequence[BillLine],
+    days: tuple[date, date],
+    deployments: Collection[str] = DEPLOYMENTS,
+) -> None:
+    """Stop unless the bill holds every judged day for each of ``deployments`` (default all;
+    #179 review B1).
 
     A must have compute lines every day. B and C either have none at all (not deployed: no
     verdict for that pair) or compute lines every day, each day at or above its floor
@@ -525,7 +565,7 @@ def check_coverage(lines: Sequence[BillLine], days: tuple[date, date]) -> None:
     under-prediction: 5 of 6 days is about 17% low."""
     want = {days[0] + timedelta(days=i) for i in range((days[1] - days[0]).days + 1)}
     floors = {dep: (pattern, floor) for dep, pattern, floor in DAY_FLOORS}
-    for dep in DEPLOYMENTS:
+    for dep in (d for d in DEPLOYMENTS if d in deployments):
         compute = [
             ln for ln in lines if deployment_of(ln.tags) == dep and is_compute(ln.usage_type, dep)
         ]
@@ -822,8 +862,9 @@ def with_rates(pv: PriceVector, rates: Mapping[str, Decimal]) -> PriceVector:
 
 def judge_pair(pair: Pair, predicted: Range, lines: Sequence[BillLine]) -> RoundTrip | None:
     """One pair's verdict, or None when its deployment has no compute line (C is optional).
-    ``billed_compute`` checks every line given, of every deployment (I1)."""
-    check_commitments(lines)
+    A's lines and the pair's own are checked (I1); the other pair's are that pair's concern
+    (#179 follow-up F1: one pair's problem never loses the other pair's verdict)."""
+    check_commitments(lines, ("asg", pair.deployment))
     billed = billed_compute(lines, pair.deployment)
     if billed is None:
         return None
