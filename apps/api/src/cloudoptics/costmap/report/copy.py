@@ -60,6 +60,22 @@ REASON_TEXT: Mapping[str, str] = MappingProxyType(
         "price_version_partial": (
             "AWS is publishing new prices; we'll check this one again within a week"
         ),
+        # Ranking (plan Task 23): why an option is listed, not recommended.
+        "costs_more": "At today's traffic this costs more than how the app runs now.",
+        "gate_failed": (
+            "Our model of how the app runs today doesn't match its bill closely enough, so we "
+            "don't recommend a move yet. It is checked again at each report."
+        ),
+        "not_enough_history": (
+            "We have less than 28 days of this app's traffic, so we can't say yet. Traffic is "
+            "read every day, so this clears once 28 days are in."
+        ),
+        "low_confidence": "We aren't sure enough of this estimate to recommend it.",
+        "payback_too_long": "The one-off cost of moving takes more than 12 months to pay back.",
+        "lower_ranked": "Another way of running this app saves more for the effort.",
+        "status_driven": (
+            "App Runner gets no new features, so this move is shown even though it costs more."
+        ),
     }
 )
 
@@ -124,6 +140,56 @@ VETO_FIX: Mapping[str, str] = MappingProxyType(
         ),
     }
 )
+
+#: Re-platform options (plan Task 23): the sentence after "couldn't check: " for a reason that is
+#: neither a veto's nor one of ``VETO_FIX``'s, by key. Each says what clears it, or that nothing
+#: on the customer's side does yet.
+REPLATFORM_COULDNT_CHECK: Mapping[str, str] = MappingProxyType(
+    {
+        "scaling_settings": VETO_FIX["scaling"],
+        "unit_size": VETO_FIX["snapshot"],
+        "task_size": VETO_FIX["snapshot"],
+        "capacity_history": REASON_TEXT["capacity_history"],
+        "history": (
+            "Less than 28 days of traffic history. Traffic is read every day, so this clears "
+            "once 28 days are in."
+        ),
+        "cpu": (
+            "CloudWatch had no CPU readings for these servers in the last 28 days. CPU is read "
+            "every day, so this clears once the servers have run with CPU readings."
+        ),
+        "scaling_metric": (
+            "We can't model scaling on this app's scaling metric yet, so this isn't priced; "
+            "nothing on your side clears it yet."
+        ),
+        "not_modelled": (
+            "We don't work out the cost of this kind of move yet, so it isn't priced here; "
+            "nothing on your side clears it yet."
+        ),
+        "lambda_memory": (
+            "We couldn't work out this function's memory from its bill. It is worked out again "
+            "at each report from the last 30 days of the bill, once the bill shows the "
+            "function's compute time."
+        ),
+        "task_too_large": (
+            "No Fargate task size holds the memory of one of this app's servers. Running it on "
+            "servers with at most 120 GB of memory each would let us check this."
+        ),
+    }
+)
+
+#: A caveat that starts above today's traffic (#174 review round 2, 4): ``k`` is the traffic
+#: multiple, ``line`` the caveat's "before you move" line.
+AT_MORE_TRAFFIC = "At more than {k} times today's traffic: {line}"
+
+
+def status_driven_text(more_usd: str) -> str:
+    """M31 when it costs more (ADR-024 §4.9): the difference stated, in dollars a month."""
+    return (
+        f"This costs about ${more_usd} a month more than today. App Runner gets no new "
+        "features, so the move is shown anyway."
+    )
+
 
 #: The "what we couldn't see" line until question 5 is answered (``deploy_couldnt_see``,
 #: plan Task 22): (item, detail).

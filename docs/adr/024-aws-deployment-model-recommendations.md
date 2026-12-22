@@ -584,6 +584,7 @@ One function, `simulate(option_config, demand_series, calibration, sample) -> dr
 - **DynamoDB:**
   - **on-demand:** consumed units × request-unit price (1:1 is DC9; confidence capped at medium until then);
   - **provisioned:** the hourly level is `ceil(max per-second consumed in the hour ÷ 0.7)`, from tier F, else the hourly Maximum (DC9). 0.7 is AWS's default autoscaling target per the research digest (DC19).
+  - *DC9 and DC19, read 22 Dec 2026 (plan Task 23).* Read and write request units have the same sizes as capacity units (on-demand-capacity-mode.html), so on-demand is consumed units × request-unit price. The `Consumed*CapacityUnits` Maximum is the largest single request, not a rate (metrics-dimensions.html); the per-second rate is the 1-minute Sum ÷ 60, so the "hourly Maximum" fallback above is not usable and DC9 stays **unconfirmed**: M35 and M36 stay capped at medium. Switching to on-demand is allowed "up to four times in a 24-hour rolling window" (on-demand-capacity-mode.html); the console's auto scaling default is "Target utilization: 70%" (bp-switching-capacity-modes.html), confirming 0.7 (DC19).
 - **Static:** S3 data-transfer-out and requests from the bill become CloudFront GB and requests. The cache-hit share is sampled in [0.5, 0.95] (design parameter).
 
 ### 4.3 Price the present (the gate)
@@ -1384,7 +1385,7 @@ All accessed 15 Dec 2026 unless stated. Research files: `cloudoptics-reports/cos
 These pages back catalogue entries, vetoes and the price cache built in PR 4 (plan Tasks 10-12). They were in the plan's Sources or read for a DC; Task 40 keeps them here.
 - ECS service quotas (DC10, no Express Mode quota found): https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-quotas.html
 - Lambda execution environment (cold start range): https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html
-- DynamoDB capacity-mode switching and provisioned mode: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-switching-capacity-modes.html ; https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/provisioned-capacity-mode.html
+- DynamoDB capacity-mode switching and provisioned mode: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-switching-capacity-modes.html ; https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/provisioned-capacity-mode.html ; on-demand mode (22 Dec 2026): https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/on-demand-capacity-mode.html ; capacity modes (22 Dec 2026): https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/capacity-mode.html
 - Price List Query API: https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/using-price-list-query-api.html
 - GetProducts (MaxResults 1-100, FormatVersion aws_v1, NextToken): https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_GetProducts.html
 - Price List filter types (TERM_MATCH, EQUALS, CONTAINS, ANY_OF, NONE_OF): https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_Filter.html

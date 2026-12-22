@@ -68,6 +68,7 @@ facts:
     has_load_balancer: {type: bool, source: "snapshot"}
     latency_recorded: {type: bool, source: "snapshot: a Lambda function, or an ALB or API Gateway in front, so CloudWatch records response times (#174 review I3)"}
     http_front_door: {type: bool, source: "snapshot: an ALB, API Gateway or function URL in front"}
+    alb_sole_user: {type: bool, source: "snapshot: every Application Load Balancer in front of the workload serves no other workload (§6.2, M25 assemblies)"}
     apigw_websocket_on_bill: {type: bool, source: "bill usage type"}
     apigw_endpoint_type: {type: str, values: [edge, regional, private], source: "apigateway:GetRestApis endpointConfiguration.types of the app's REST APIs (the strictest; X20)"}
     region: {type: str, source: "snapshot"}

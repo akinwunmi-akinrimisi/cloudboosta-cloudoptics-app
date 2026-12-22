@@ -38,7 +38,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -59,6 +59,7 @@ from cloudoptics.costmap.deploy.gate import (
     gate,
     judge_workload,
 )
+from cloudoptics.costmap.deploy.replatform import ROUNDTRIP_PAIRS
 from cloudoptics.costmap.deploy.simulate import (
     SIMULATOR_VERSION,
     Sample,
@@ -70,6 +71,7 @@ from cloudoptics.costmap.deploy.simulate import (
     simulate,
 )
 from cloudoptics.costmap.deploy.types import (
+    DEFAULT_ROUNDTRIP_CAPS,
     Answers,
     CouldntCheck,
     Coverage,
@@ -1189,9 +1191,11 @@ def work_out(
     moves: MoveCatalogue,
     *,
     misses: Mapping[tuple[str, str, str], str] | None = None,
+    caps: Mapping[str, Literal["medium", "low"] | None] | None = None,
 ) -> Assembled:
     """Pure: the contexts, each workload's gate and the application's gate. ``misses``: the
-    refs the daily price job looked for and could not cache (``price_source.load_misses``)."""
+    refs the daily price job looked for and could not cache (``price_source.load_misses``);
+    ``caps``: judge (a2)'s round-trip caps (``roundtrip_caps``; default medium for each)."""
     begin, hours = _hours(*read.period)
     start_how = begin.weekday() * DAY_H + begin.hour
     answers = _answers(read.answer)
@@ -1264,6 +1268,7 @@ def work_out(
                 demand_h=demand_h or (),
                 weekday_h=_weekdays(begin, hours, tz) if demand_h else (),
                 bill={},
+                roundtrip_caps=dict(caps) if caps is not None else dict(DEFAULT_ROUNDTRIP_CAPS),
                 extra_facts={
                     **workload_facts(w, attrs, read.nodes),
                     "profile.read_paused": read.paused,
@@ -1301,8 +1306,9 @@ async def _assemble(
         read = await _read_application(db, tenant_id, group_id, now)
         card = await price_source.load_rate_card(db, read.regions, now.date())
         looked = await price_source.load_misses(db, read.regions)
+        caps = await roundtrip_caps(db)
     misses = {key: miss.reason for key, miss in looked.items()}
-    return read, work_out(read, card, cat, moves, misses=misses)
+    return read, work_out(read, card, cat, moves, misses=misses, caps=caps)
 
 
 async def build_contexts(
@@ -1660,6 +1666,35 @@ async def co_enrolled(db: AsyncSession, connection_id: uuid.UUID) -> bool | None
         return None
     found = (await db.execute(CO_ENROLMENT, {"c": connection_id})).first()
     return None if found is None else enrolment_state(found.enrolment)
+
+
+# Judge (a2)'s newest round-trip run per translation (plan Task 23, review I11): ``results``
+# holds ``pair`` (a ``ROUNDTRIP_PAIRS`` key) and ``passed`` (a JSON boolean). A row whose
+# ``passed`` is not a boolean reads as no verdict (medium), never a 500.
+ROUNDTRIP_LATEST = text(
+    "SELECT DISTINCT ON (results ->> 'pair') results ->> 'pair' AS pair, "
+    "CASE WHEN jsonb_typeof(results -> 'passed') = 'boolean' "
+    "THEN (results ->> 'passed') = 'true' END AS passed "
+    "FROM map_judge_run WHERE kind = 'roundtrip' AND jsonb_typeof(results) = 'object' "
+    "AND results ->> 'pair' = ANY(:pairs) "
+    "ORDER BY results ->> 'pair', run_at DESC, id DESC"
+)
+
+
+async def roundtrip_caps(db: AsyncSession) -> Mapping[str, Literal["medium", "low"] | None]:
+    """The confidence cap each round-trip translation puts on its moves (plan Task 23): no
+    verdict yet is ``medium``, the newest run ``passed`` lifts it (``None``), a failed one is
+    ``low`` (never recommended). RLS scopes the rows to the tenant ``db`` is scoped to."""
+    caps: dict[str, Literal["medium", "low"] | None] = dict.fromkeys(ROUNDTRIP_PAIRS, "medium")
+    if not JUDGE_RUN_TABLE:
+        return caps
+    found = await db.execute(ROUNDTRIP_LATEST, {"pairs": sorted(ROUNDTRIP_PAIRS)})
+    for row in found:
+        if row.passed is True:
+            caps[row.pair] = None
+        elif row.passed is False:
+            caps[row.pair] = "low"
+    return caps
 
 
 def _reads(
