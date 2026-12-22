@@ -13,6 +13,8 @@ written here from the real request and response.
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import uuid
 from collections.abc import Iterator
@@ -31,10 +33,11 @@ from test_deploy_report_job import fixed_asg_read, profiled, report
 from test_ingestion import connected
 from test_profile_job import DAY1, clear, cw, deploy_on
 
-from cloudoptics.costmap import deploy_jobs
+from cloudoptics.costmap import build, deploy_jobs, deploy_routes
 from cloudoptics.costmap.deploy_jobs import DayRate, work_out
 from cloudoptics.costmap.moves.catalogue import load_moves
 from cloudoptics.costmap.options.catalogue import load_catalogue
+from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.settings import get_settings
 
 __all__ = ["cw"]  # the CloudWatch fixture, used by name
@@ -427,3 +430,52 @@ async def test_report_without_day_rate_records_none(  # type: ignore[no-untyped-
         assert owner_sql("SELECT day_rate FROM map_report WHERE group_id = %s", group) == [(None,)]
     finally:
         clear(owner_sql, w)
+
+
+# --- #176 review: lock order and tenant scope ---------------------------------------------------
+
+
+async def test_mark_done_waits_for_the_connection_lock(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """The route takes the connection's group lock before it reads or writes the move rows
+    (lock order: advisory lock first), so it waits while a regroup or report holds it."""
+    tenant, group, admin, conn = await ready_app(client, login, owner_sql, monkeypatch)
+    body = {"workloadId": WORKLOAD, "done": True}
+    async with get_sessionmaker()() as holder, holder.begin():
+        await scope(holder, tenant_id=uuid.UUID(tenant))
+        await build.lock_connection(holder, uuid.UUID(conn))
+        post = asyncio.create_task(client.post(done_path(tenant, group), headers=admin, json=body))
+        await asyncio.sleep(1.5)
+        assert not post.done()
+        assert done_rows(owner_sql, group) == []
+    assert (await post).status_code == 204
+    assert len(done_rows(owner_sql, group)) == 1
+
+
+async def test_mark_done_reads_the_group_again_under_the_lock(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """A change that held the lock (here: the map turned off) is seen after the lock: 404
+    "Group not found", and nothing is recorded."""
+    tenant, group, admin, conn = await ready_app(client, login, owner_sql, monkeypatch)
+    lock = build.lock_connection
+
+    async def lock_then_turn_off(db: Any, connection_id: uuid.UUID) -> None:
+        await lock(db, connection_id)
+        owner_sql("UPDATE cloud_connection SET map_access = 'off' WHERE id = %s", conn)
+
+    monkeypatch.setattr(build, "lock_connection", lock_then_turn_off)
+    body = {"workloadId": WORKLOAD, "done": True}
+    r = await client.post(done_path(tenant, group), headers=admin, json=body)
+    assert (r.status_code, r.json()["title"]) == (404, "Group not found")
+    assert done_rows(owner_sql, group) == []
+
+
+def test_move_done_statements_name_the_tenant() -> None:
+    """Every statement on map_move_done also filters or sets tenant_id (RLS aside)."""
+    src = inspect.getsource(deploy_routes)
+    for name in ("MARK_DONE", "MARK_NOT_DONE"):
+        sql = str(getattr(deploy_routes, name))
+        assert "map_move_done" in sql and "tenant_id" in sql, name
+    assert "MARK_NOT_DONE, keys)" not in src  # the tenant is passed to the delete

@@ -112,8 +112,8 @@ MARK_DONE = text(
     "ON CONFLICT (tenant_id, group_id, workload_id, move_id) DO NOTHING RETURNING done_at"
 )
 MARK_NOT_DONE = text(
-    "DELETE FROM map_move_done WHERE group_id = :g AND workload_id = :w AND move_id = :m "
-    "RETURNING done_at"
+    "DELETE FROM map_move_done WHERE tenant_id = :t AND group_id = :g AND workload_id = :w "
+    "AND move_id = :m RETURNING done_at"
 )
 SET_CAP = text(
     "UPDATE map_cw_budget SET cap_metrics = :cap, "
@@ -458,8 +458,12 @@ async def mark_move_done(
     group = (await session.execute(ONE_GROUP, {"t": t, "g": group_id})).first()
     if group is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found")
-    # The group lock first, as regroups and the report job take it, then the rows.
+    # The group lock first, as regroups and the report job take it, then the rows; the group
+    # is read again under it, since a change that held the lock may have removed it.
     await build.lock_connection(session, group.connection_id)
+    group = (await session.execute(ONE_GROUP, {"t": t, "g": group_id})).first()
+    if group is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found")
     found = await session.execute(
         MOVE_IN_LATEST_REPORT, {"g": group_id, "w": body.workload_id, "m": move_id}
     )
@@ -469,7 +473,7 @@ async def mark_move_done(
     if body.done:
         changed = await session.execute(MARK_DONE, {**keys, "t": t, "u": access.user.id})
     else:
-        changed = await session.execute(MARK_NOT_DONE, keys)
+        changed = await session.execute(MARK_NOT_DONE, {**keys, "t": t})
     if changed.first() is not None:  # done twice, or undone twice: nothing to record
         await audit.record(
             session,

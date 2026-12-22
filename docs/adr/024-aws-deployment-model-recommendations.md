@@ -1424,6 +1424,7 @@ These pages back catalogue entries, vetoes and the price cache built in PR 4 (pl
 - Minor (M19 on an old template): a present we couldn't build (scaling settings unread) no longer stops M19, which needs no scaling settings: it is priced from the snapshot's instance type (`node.instance_type`, declared; Task 25 produces it) or an x86 Fargate service, and the billed quantities. Without the instance type it is couldn't check with the present's reason.
 - Minor (M23, DC30): detect at an I/O share of 25% or more (`>= 0.25`), per "when your I/O spending is 25% or more"; a cluster already on I/O-Optimized that is cheaper there is not shown.
 - Minor (M18): below 28 days of history M18 is not shown at all (it was listed with a reason), whatever the gate says.
+- Minor (mark as done): the route reads the application again after it takes the connection's group lock (404 "Group not found" if a change that held the lock removed it); the undo also filters on `tenant_id`; a test holds the lock and checks the route waits.
 
 **Standards followed by the build**
 - `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.
