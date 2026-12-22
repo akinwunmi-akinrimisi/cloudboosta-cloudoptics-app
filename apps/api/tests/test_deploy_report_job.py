@@ -45,6 +45,7 @@ from cloudoptics.costmap.options.catalogue import load_catalogue
 from cloudoptics.costmap.profile.features import Features
 from cloudoptics.costmap.profile.series import Series
 from cloudoptics.platform import jobs as platform_jobs
+from cloudoptics.platform.db import get_sessionmaker
 from cloudoptics.platform.settings import get_settings
 
 __all__ = ["cw"]  # the CloudWatch fixture, used by name
@@ -737,3 +738,52 @@ def test_work_out_reads_the_ecs_launch_type(launch: str | None, want: str | None
     # An Auto Scaling group has no launch type.
     [asg] = work_out(fixed_asg_read()[0], rates, load_catalogue(), load_moves()).contexts
     assert asg.facts().get("workload.launch_type") is None
+
+
+def test_work_out_says_whether_response_times_are_recorded_and_reads_paused() -> None:
+    """#174 review I3: the contexts carry this month's read pause and whether anything in front
+    of the workload records response times (an ASG with no load balancer never does)."""
+    read, rates = fixed_asg_read()
+    [ctx] = work_out(read, rates, load_catalogue(), load_moves()).contexts
+    assert ctx.facts()["profile.read_paused"] is False
+    assert ctx.facts()["node.latency_recorded"] is False
+    paused = replace(read, paused=True)
+    [ctx] = work_out(paused, rates, load_catalogue(), load_moves()).contexts
+    assert ctx.facts()["profile.read_paused"] is True
+    [w] = read.workloads
+    alb = "aws:111122223333:us-east-1:alb:web"
+    fronted = replace(
+        read,
+        workloads=[replace(w, front_door_ids=(alb,))],
+        nodes={alb: MapNodeRecord(node_id=alb, kind="alb", native_id="web", account_id="1")},
+    )
+    [ctx] = work_out(fronted, rates, load_catalogue(), load_moves()).contexts
+    assert ctx.facts()["node.latency_recorded"] is True
+
+
+async def test_contexts_carry_this_months_read_pause(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    try:
+
+        async def paused() -> set[object]:
+            async with get_sessionmaker()() as db:
+                ctxs, _ = await deploy_jobs.build_contexts(
+                    db, uuid.UUID(group), now=DAY1, tenant_id=uuid.UUID(w.tenant)
+                )
+            assert ctxs
+            return {c.facts()["profile.read_paused"] for c in ctxs}
+
+        assert await paused() == {False}
+        owner_sql(
+            "INSERT INTO map_cw_budget (tenant_id, connection_id, month, cap_metrics, paused_at) "
+            "VALUES (%s, %s, %s, 100, now()) ON CONFLICT (tenant_id, connection_id, month) "
+            "DO UPDATE SET paused_at = now()",
+            w.tenant,
+            w.connection,
+            DAY1.date().replace(day=1),
+        )
+        assert await paused() == {True}
+    finally:
+        clear(owner_sql, w)

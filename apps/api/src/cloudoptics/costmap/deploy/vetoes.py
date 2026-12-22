@@ -111,6 +111,9 @@ class VetoHit:
     reason: str
     before_you_move: str | None
     unknown: tuple[str, ...] = ()
+    #: Where the fixes of an ``unknown_block`` are done (``FIX_LINKS``; the same places as the
+    #: "what we couldn't see" rows), in order, each once.
+    links: tuple[str, ...] = ()
 
 
 def _rule(veto: Veto, option_id: str, cat: Catalogue) -> Expr:
@@ -137,11 +140,34 @@ def _is_unknown(value: object) -> bool:
     return value is None or value is UNKNOWN
 
 
+#: The "what we couldn't see" link (``routes.CouldntSeeLink``) of a fix, where it has one.
+FIX_LINKS: Mapping[str, str] = {
+    "read_limit": "cw_limit",
+    "scaling": "map_role",
+    "snapshot": "refresh",
+    "volumes": "refresh",
+}
+
+
+def _traffic_fix(name: str, facts: Mapping[str, object]) -> str:
+    """Why a traffic fact is missing decides its fix (#174 review I3): response times that
+    nothing in front records (an ASG with no load balancer) never come; a month whose
+    CloudWatch read limit is reached waits for the limit; otherwise reading is off or not done
+    yet, or CloudWatch recorded nothing."""
+    if name.startswith("profile.latency_") and facts.get("node.latency_recorded") is False:
+        return "no_front_door"
+    if facts.get("profile.read_paused") is True:
+        return "read_limit"
+    return "traffic_off" if not facts.get("profile.history_days") else "traffic_none"
+
+
 def fix_key(name: str, facts: Mapping[str, object]) -> str:
     """The ``VETO_FIX`` key for a fact we couldn't read: what clears it."""
     if name in NOT_READ:
         return "not_read"
-    if name == "answers.replaceable":
+    # An ECS service without a launchType (a capacity-provider service) stays unread after a
+    # refresh; answering question 5 with yes is what clears V-LOCAL-STATE then (I5).
+    if name in ("answers.replaceable", "workload.launch_type"):
         return "answer_q5"
     if name == "answers.first_request_delay":
         return "answer_q6"
@@ -151,8 +177,7 @@ def fix_key(name: str, facts: Mapping[str, object]) -> str:
     if namespace == "answers":
         return "answer_four"
     if namespace in ("profile", "calib") or name in _TRAFFIC_WORKLOAD:
-        history = facts.get("profile.history_days")
-        return "traffic_off" if not history else "traffic_none"
+        return _traffic_fix(name, facts)
     if namespace in ("node", "workload"):
         return "snapshot"
     if namespace == "scaling":
@@ -162,7 +187,7 @@ def fix_key(name: str, facts: Mapping[str, object]) -> str:
     raise KeyError(f"no fix for fact {name}")
 
 
-def _couldnt_check(unknown: Sequence[str], facts: Mapping[str, object]) -> str:
+def _fix_keys(unknown: Sequence[str], facts: Mapping[str, object]) -> list[str]:
     keys: list[str] = []
     for name in unknown:
         key = fix_key(name, facts)
@@ -170,6 +195,11 @@ def _couldnt_check(unknown: Sequence[str], facts: Mapping[str, object]) -> str:
             keys.append(key)
     if "not_read" in keys:  # nothing else would clear it
         keys = ["not_read"]
+    return keys
+
+
+def _couldnt_check(unknown: Sequence[str], facts: Mapping[str, object]) -> str:
+    keys = _fix_keys(unknown, facts)
     return " ".join([VETO_COULDNT_CHECK, *(VETO_FIX[k] for k in keys)])
 
 
@@ -197,13 +227,16 @@ def vetoes_at(
             continue
         names = _rule(veto, option_id, cat).names - {"k", "variant"}
         unknown = tuple(sorted(n for n in names if _is_unknown(facts.get(n))))
+        links: tuple[str, ...] = ()
         if got == "unknown_block":
             reason = _couldnt_check(unknown, facts)
+            fixes = _fix_keys(unknown, facts)
+            links = tuple(dict.fromkeys(FIX_LINKS[k] for k in fixes if k in FIX_LINKS))
         else:
             reason = veto.reason
             if got == "blocked":
                 unknown = ()
-        hits.append(VetoHit(veto.id, got, reason, veto.before_you_move, unknown))
+        hits.append(VetoHit(veto.id, got, reason, veto.before_you_move, unknown, links))
     return tuple(hits)
 
 

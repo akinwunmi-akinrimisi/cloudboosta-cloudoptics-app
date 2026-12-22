@@ -42,6 +42,7 @@ facts:
     conn_lifetime_est_s: {type: number, source: "§2.4 concurrent / new connections per second (T16, DC14)"}
     trend_month_pct: {type: number, source: "§2.4 slope of weekly totals over 12 weeks"}
     history_days: {type: number, source: "§2.4 data present"}
+    read_paused: {type: bool, source: "map_cw_budget: this month's CloudWatch read limit is reached (#174 review I3)"}
     coverage_share: {type: number, source: "§2.4 data present"}
     pc_low_util_hour_share: {type: number, source: "§5 M21: share of hours with ProvisionedConcurrencyUtilization Maximum ≤ 0.5"}
     ddb_steady_hour_share: {type: number, source: "§6.1 M35: share_of_hours(rate_p99_minute ≤ 2 × hourly_mean) on consumed units"}
@@ -65,6 +66,7 @@ facts:
     lb_scheme: {type: str, values: [internet-facing, internal], source: "snapshot load balancer"}
     nlb_present: {type: bool, source: "snapshot"}
     has_load_balancer: {type: bool, source: "snapshot"}
+    latency_recorded: {type: bool, source: "snapshot: a Lambda function, or an ALB or API Gateway in front, so CloudWatch records response times (#174 review I3)"}
     http_front_door: {type: bool, source: "snapshot: an ALB, API Gateway or function URL in front"}
     apigw_websocket_on_bill: {type: bool, source: "bill usage type"}
     apigw_endpoint_type: {type: str, values: [edge, regional, private], source: "apigateway:GetRestApis endpointConfiguration.types of the app's REST APIs (the strictest; X20)"}

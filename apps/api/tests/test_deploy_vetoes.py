@@ -10,7 +10,7 @@ import random
 import re
 from collections.abc import Mapping
 from dataclasses import replace
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from costmap_stub import load
@@ -43,6 +43,7 @@ from cloudoptics.costmap.options.expr import compile_expr, fact_specs
 from cloudoptics.costmap.profile.calibrate import Calibration
 from cloudoptics.costmap.profile.features import Features
 from cloudoptics.costmap.report import copy
+from cloudoptics.costmap.routes import CouldntSeeLink
 
 CAT = load_catalogue()
 MOVES = load_moves()
@@ -875,3 +876,50 @@ def test_local_state_never_holds_the_on_demand_servers_you_run() -> None:
     assert hit("V-LOCAL-STATE", vetoes_at("ec2_on_demand", "on_demand", unanswered, CAT)) is None
     spot = hit("V-LOCAL-STATE", vetoes_at("ec2_on_demand", "spot", unanswered, CAT))
     assert spot is not None and spot.outcome == "unknown_block"  # M17 Spot replaces servers
+
+
+# --- #174 review I3: a traffic fact's fix follows why it wasn't read ---------------------------
+
+
+def timeout_hit(**over: object) -> VetoHit:
+    f = facts(profile__latency_max_s=None, **over)
+    got = hit("V-LAMBDA-TIMEOUT", vetoes_at("lambda_event", "x86_64", f, CAT))
+    assert got is not None and got.outcome == "unknown_block"
+    return got
+
+
+def test_paused_reads_say_raise_the_read_limit_and_link_it() -> None:
+    got = timeout_hit(profile__read_paused=True)
+    assert copy.VETO_FIX["read_limit"] in got.reason
+    assert "raise this month's CloudWatch read limit" in copy.VETO_FIX["read_limit"]
+    assert copy.VETO_FIX["traffic_none"] not in got.reason
+    assert got.links == ("cw_limit",)
+    # Paused before the first read: raising the limit is still what clears it.
+    assert (
+        copy.VETO_FIX["read_limit"]
+        in timeout_hit(profile__read_paused=True, profile__history_days=0).reason
+    )
+
+
+def test_no_front_door_says_response_times_are_never_recorded() -> None:
+    got = timeout_hit(workload__kind="asg", node__latency_recorded=False)
+    assert copy.VETO_FIX["no_front_door"] in got.reason
+    assert copy.VETO_FIX["traffic_none"] not in got.reason
+    assert got.links == ()
+    # It is about response times only: a request count still waits for the daily read.
+    other = facts(profile__concurrency_p99=None, node__latency_recorded=False)
+    assert copy.VETO_FIX["no_front_door"] not in engine._couldnt_check(
+        ("profile.concurrency_p99",), other
+    )
+
+
+def test_traffic_read_but_not_recorded_and_not_read_yet_keep_their_texts() -> None:
+    assert copy.VETO_FIX["traffic_none"] in timeout_hit(profile__read_paused=False).reason
+    off = timeout_hit(profile__read_paused=False, profile__history_days=0)
+    assert copy.VETO_FIX["traffic_off"] in off.reason and off.links == ()
+
+
+def test_fix_links_are_couldnt_see_links() -> None:
+    allowed = set(get_args(CouldntSeeLink))
+    assert set(engine.FIX_LINKS) <= set(copy.VETO_FIX)
+    assert set(engine.FIX_LINKS.values()) <= allowed

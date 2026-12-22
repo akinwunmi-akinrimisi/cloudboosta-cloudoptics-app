@@ -83,6 +83,16 @@ VETO_FIX: Mapping[str, str] = MappingProxyType(
             "so this clears once requests pass through the app's load balancer, API Gateway or "
             "Lambda function."
         ),
+        "read_limit": (
+            "This month's CloudWatch read limit is reached, so we stopped reading traffic. An "
+            "admin can raise this month's CloudWatch read limit; reading resumes on the next "
+            "daily run."
+        ),
+        "no_front_door": (
+            "Nothing in front of this app records how long requests take (it has no load "
+            "balancer or API Gateway), so AWS keeps no response times we could read. Putting an "
+            "Application Load Balancer in front of it would let us check this."
+        ),
         "snapshot": (
             "Refresh the map from the Map page so we read this part of the app's settings again."
         ),

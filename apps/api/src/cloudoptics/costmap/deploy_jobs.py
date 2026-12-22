@@ -647,6 +647,8 @@ class _Read:
     regions: list[str]
     #: The snapshot's ``costs.COST_VERSION`` when costed (facts hash, M7).
     cost_version: str | None = None
+    #: This month's CloudWatch read limit is reached for the connection (#174 review I3).
+    paused: bool = False
 
 
 def _decimal(value: Any) -> Decimal | None:
@@ -931,6 +933,11 @@ async def _read_application(
         series=series,
         regions=sorted({w.region for w in workloads} | {price_source.PRICING_REGION}),
         cost_version=period.cost_version,
+        paused=bool(
+            (
+                await db.execute(MONTH_PAUSED, {"c": connection_id, "m": month_of(now.date())})
+            ).scalar()
+        ),
     )
 
 
@@ -1040,6 +1047,10 @@ _LAUNCH_TYPES = {"FARGATE": "fargate", "EC2": "ec2", "MANAGED_INSTANCES": "manag
 _ENDPOINT_TYPES = ("edge", "regional", "private")
 
 
+#: Front doors whose CloudWatch metrics carry response times (an NLB's don't).
+_LATENCY_DOORS = frozenset({"alb", "apigw_rest", "apigw_http"})
+
+
 def _endpoint_type(w: Workload, nodes: Mapping[str, MapNodeRecord]) -> str | None:
     seen: set[str] = set()
     for node_id in w.front_door_ids:
@@ -1056,7 +1067,12 @@ def workload_facts(
 ) -> dict[str, object]:
     """The ``workload.*`` and ``node.*`` facts the snapshot gives beyond ``DeployContext``'s
     fields: an ECS service's launch type, and the app's REST API endpoint type (X20)."""
-    out: dict[str, object] = {"node.apigw_endpoint_type": _endpoint_type(w, nodes)}
+    doors = {nodes[n].kind for n in w.front_door_ids if n in nodes}
+    out: dict[str, object] = {
+        "node.apigw_endpoint_type": _endpoint_type(w, nodes),
+        # ALB TargetResponseTime, API Gateway IntegrationLatency, Lambda Duration (§2.4).
+        "node.latency_recorded": w.kind == "lambda_fn" or bool(doors & _LATENCY_DOORS),
+    }
     if w.kind == "ecs_service":
         launch = primary_attrs.get("launchType")
         out["workload.launch_type"] = _LAUNCH_TYPES.get(str(launch).upper()) if launch else None
@@ -1145,7 +1161,10 @@ def work_out(
                 demand_h=demand_h or (),
                 weekday_h=_weekdays(begin, hours, tz) if demand_h else (),
                 bill={},
-                extra_facts=workload_facts(w, attrs, read.nodes),
+                extra_facts={
+                    **workload_facts(w, attrs, read.nodes),
+                    "profile.read_paused": read.paused,
+                },
             )
         )
     out.gate = gate(read.app_list, out.workload_gates)
