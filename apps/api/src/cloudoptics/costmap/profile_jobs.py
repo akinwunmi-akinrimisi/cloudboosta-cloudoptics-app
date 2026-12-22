@@ -280,6 +280,7 @@ def plan_queries(
     d_since: datetime | None = None,
     warm_pools: frozenset[str] | None = None,
     backtest_counts: bool = True,
+    weekly_since: datetime | None = None,
 ) -> list[plan.MetricQuery]:
     """``EVERYWHERE`` counts the optional metrics for every instance, group and service (the
     estimate's upper bound); ``warm_pools`` and ``backtest_counts`` as ``plan.queries_for``."""
@@ -309,6 +310,7 @@ def plan_queries(
         d_since=d_since,
         warm_pools=warm_pools,
         backtest_counts=backtest_counts,
+        weekly_since=weekly_since,
     )
 
 
@@ -432,22 +434,24 @@ def _hourly_keys(
     nodes: Mapping[str, MapNodeRecord],
     at: datetime,
     backtest_counts: bool = True,
-) -> set[str]:
+    warm_pools: frozenset[str] | None = None,
+) -> tuple[set[str], set[str]]:
     """The workload's hourly series that do not depend on optional metrics (agent, insights);
     without the back-test's group counts when they are left out (judges follow-up A), so a
-    workload is not built again for series it doesn't read."""
-    return {
-        q.metric_key
-        for q in plan_queries(
-            [w],
-            nodes,
-            now=at,
-            tiers=frozenset({"H"}),
-            cwagent=frozenset(),
-            container_insights=frozenset(),
-            backtest_counts=backtest_counts,
-        )
-    }
+    workload is not built again for series it doesn't read. Second: those of them refreshed
+    weekly (``plan.refreshed_weekly``)."""
+    qs = plan_queries(
+        [w],
+        nodes,
+        now=at,
+        tiers=frozenset({"H"}),
+        cwagent=frozenset(),
+        container_insights=frozenset(),
+        backtest_counts=backtest_counts,
+        warm_pools=warm_pools,
+    )
+    weekly = {q.metric_key for q in qs if plan.refreshed_weekly(q, warm_pools)}
+    return {q.metric_key for q in qs}, weekly
 
 
 async def _workload_tiers(
@@ -457,13 +461,19 @@ async def _workload_tiers(
     nodes: Mapping[str, MapNodeRecord],
     at: datetime,
     backtest_counts: bool = True,
-) -> tuple[dict[str, frozenset[str]], dict[str, datetime]]:
+    warm_pools: frozenset[str] | None = None,
+) -> tuple[dict[str, frozenset[str]], dict[str, datetime], dict[str, datetime]]:
     """Review I1: the tiers per workload. One with an hourly series never stored (a new
     application, or a first build cut short) gets the first build (H and F); the others the
     daily refresh. Both go through the same budget and packer. Review M1: with them, where each
-    refreshed workload's stored hourly series end (the earliest), for tier D to start from: a
-    weekly-read warm pool series included, so its weekly read leaves no hole (follow-up C)."""
-    keys = {w.workload_id: _hourly_keys(w, nodes, at, backtest_counts) for w in profiled}
+    refreshed workload's stored hourly series end (the earliest), for tier D to start from. The
+    weekly-read series (a group's warm pool capacity without a pool now) have their own start,
+    from where they end, so their weekly read leaves no hole (follow-up C) while the daily
+    reads stay 48 hours."""
+    both = {
+        w.workload_id: _hourly_keys(w, nodes, at, backtest_counts, warm_pools) for w in profiled
+    }
+    keys = {wid: k for wid, (k, _) in both.items()}
     wanted = sorted(set().union(*keys.values())) if keys else []
     ends = {
         r.metric_key: r.end_at
@@ -472,14 +482,18 @@ async def _workload_tiers(
     refresh = _refresh_tiers(at.date(), connection_id)
     tiers: dict[str, frozenset[str]] = {}
     since: dict[str, datetime] = {}
+    weekly_since: dict[str, datetime] = {}
     for wid, k in keys.items():
         if k <= ends.keys():
             tiers[wid] = refresh
-            if k:
-                since[wid] = min(ends[key] for key in k)
+            weekly = both[wid][1]
+            if k - weekly:
+                since[wid] = min(ends[key] for key in k - weekly)
+            if weekly:
+                weekly_since[wid] = min(ends[key] for key in weekly)
         else:
             tiers[wid] = FIRST_BUILD
-    return tiers, since
+    return tiers, since, weekly_since
 
 
 async def _rates(
@@ -642,7 +656,9 @@ async def profile_connection(
                     needed,
                     int(budget.cap_metrics),
                 )
-            tiers, since = await _workload_tiers(db, connection_id, profiled, nodes, at, counts_on)
+            tiers, since, weekly_since = await _workload_tiers(
+                db, connection_id, profiled, nodes, at, counts_on, warm
+            )
             access = {
                 str(r.provider_account_id).strip(): bool(r.resource_access)
                 for r in await db.execute(ACCESS, {"c": connection_id})
@@ -672,6 +688,7 @@ async def profile_connection(
                     since,
                     warm_pools=warm,
                     backtest_counts=counts_on,
+                    weekly_since=weekly_since,
                 ),
                 profiled,
                 nodes,
@@ -734,6 +751,8 @@ class Reading:
     warm_pools: frozenset[str] | None = None
     #: The back-test's group counts are read (follow-up A: left out first over the cap).
     backtest_counts: bool = True
+    #: Workload id -> where its weekly-read series end.
+    weekly_since: Mapping[str, datetime] = field(default_factory=dict)
 
 
 async def _read(
@@ -826,6 +845,7 @@ def _account_plan(
             d_since=run.since.get(w.workload_id),
             warm_pools=run.warm_pools,
             backtest_counts=run.backtest_counts,
+            weekly_since=run.weekly_since.get(w.workload_id),
         ):
             key = (q.metric_key, q.tier)
             held = queries.get(key)

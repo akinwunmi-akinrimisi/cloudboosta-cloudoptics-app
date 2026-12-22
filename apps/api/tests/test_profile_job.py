@@ -959,3 +959,32 @@ async def test_warm_pool_capacity_read_weekly_for_a_group_without_a_pool(  # typ
         assert warm["StartTime"] <= DAY1  # back to the end of the first build's read
     finally:
         clear(owner_sql, w)
+
+
+async def test_weekly_warm_pool_series_keeps_the_daily_window_at_48_hours(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """The weekly-read warm pool series has its own start, so on the days between
+    its reads tier D still reads 48 hours, not back to where the weekly series ends."""
+    w = await profiled_workspace(client, login, owner_sql, monkeypatch)
+    no_warm_pool(owner_sql, w)
+    accept(owner_sql, w)
+    try:
+        assert await run(w, DAY1) == "built"
+        f_day = plan.slot_minute(uuid.UUID(w.connection)) % 7
+        day, last_warm = DAY1, DAY1
+        for _ in range(9):
+            day += timedelta(days=1)
+            cw.calls.clear()
+            assert await run(w, day) == "refreshed"
+            warm = [c for c in cw.calls if WARM_POOL in metric_names([c])]
+            daily = [c for c in cw.calls if c not in warm and periods([c]) == {3600}]
+            assert windows(daily) == {timedelta(hours=48)}, day
+            if day.weekday() == f_day:
+                [call] = warm
+                assert call["StartTime"] <= last_warm  # no hole in the weekly series
+                last_warm = day
+            else:
+                assert warm == []
+    finally:
+        clear(owner_sql, w)

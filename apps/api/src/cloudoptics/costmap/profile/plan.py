@@ -216,22 +216,29 @@ class _Builder:
         now: datetime,
         tiers: frozenset[str],
         d_since: datetime | None = None,
+        weekly_since: datetime | None = None,
     ) -> None:
         self.nodes = nodes
         self.end = _hour(now)
         self.tiers = tiers
         self.d_since = d_since
+        self.weekly_since = weekly_since
         self.out: dict[tuple[str, str], MetricQuery] = {}
 
-    def window(self, tier: Tier, created: datetime | None) -> tuple[datetime, datetime]:
+    def window(
+        self, tier: Tier, created: datetime | None, weekly: bool = False
+    ) -> tuple[datetime, datetime]:
         if tier == "F":
             return self.end - timedelta(days=F_DAYS), self.end
         if tier == "D":
             start = self.end - timedelta(hours=D_HOURS)
-            if self.d_since is not None and self.d_since < start:
+            # A weekly series starts from its own end, so the daily series'
+            # window stays 48 hours on the days between.
+            since = self.weekly_since if weekly else self.d_since
+            if since is not None and since < start:
                 # Review M1: back to the end of what is stored, so a paused or failed stretch
                 # leaves no hole; never past the retention of hourly points.
-                start = max(_hour(self.d_since), self.end - timedelta(days=D_MAX_DAYS))
+                start = max(_hour(since), self.end - timedelta(days=D_MAX_DAYS))
             return start, self.end
         start = self.end - timedelta(days=H_DAYS)
         if created is not None and created > start:
@@ -263,7 +270,7 @@ class _Builder:
                 if "F" in self.tiers and stat in fine:
                     tiers.append("F")
                 for tier in tiers:
-                    start, end = self.window(tier, created)
+                    start, end = self.window(tier, created, weekly)
                     if start >= end:
                         continue
                     self.out[(key, tier)] = MetricQuery(
@@ -452,6 +459,7 @@ def queries_for(
     d_since: datetime | None = None,
     warm_pools: frozenset[str] | None = None,
     backtest_counts: bool = True,
+    weekly_since: datetime | None = None,
 ) -> list[MetricQuery]:
     """Every query the workloads need for ``tiers``, sorted and without duplicates.
 
@@ -461,8 +469,9 @@ def queries_for(
     ``d_since``: where the stored hourly series end, so tier D reads from there when that is
     more than 48 hours back (at most ``D_MAX_DAYS``); ``warm_pools``: Auto Scaling group names
     whose settings show a warm pool, or whose settings weren't read (None: every group, the
-    upper bound); ``backtest_counts``: read the back-test's group counts (``GROUP_COUNTS``)."""
-    b = _Builder(nodes, now, tiers, d_since)
+    upper bound); ``backtest_counts``: read the back-test's group counts (``GROUP_COUNTS``);
+    ``weekly_since``: where the weekly-read series end, for their tier D to start from."""
+    b = _Builder(nodes, now, tiers, d_since, weekly_since)
     for w in sorted(ws):
         primary = nodes.get(w.primary_node)
         _front_door(b, w)
@@ -538,14 +547,21 @@ def queries_for(
 
 def pack(qs: Sequence[MetricQuery]) -> list[Call]:
     """First-fit by (account, Region, tier, period), queries sorted by ``metric_key``: every call
-    holds at most ``MAX_QUERIES`` queries and ``MAX_DATAPOINTS`` datapoints (S41)."""
-    groups: dict[tuple[str, str, str, int], list[MetricQuery]] = defaultdict(list)
+    holds at most ``MAX_QUERIES`` queries and ``MAX_DATAPOINTS`` datapoints (S41).
+
+    Tier D also by start: a call reads every query over its whole window, so a series that
+    reads back further (a weekly series, a paused workload) gets its own call and the others
+    still read 48 hours. Billing is per metric, so the extra call costs nothing."""
+    groups: dict[tuple[str, str, str, int, datetime | None], list[MetricQuery]] = defaultdict(list)
     for q in qs:
         if q.datapoints > MAX_DATAPOINTS:
             raise ValueError(f"one query is over {MAX_DATAPOINTS} datapoints: {q.metric_key}")
-        groups[(q.account_id, q.region, q.tier, q.period_s)].append(q)
+        start = q.start if q.tier == "D" else None
+        groups[(q.account_id, q.region, q.tier, q.period_s, start)].append(q)
     calls: list[Call] = []
-    for (account, region, tier, period), items in sorted(groups.items()):
+    for (account, region, tier, period, _), items in sorted(
+        groups.items(), key=lambda g: (g[0][:4], g[0][4] or datetime.min.replace(tzinfo=UTC))
+    ):
         bins: list[list[MetricQuery]] = []
         spans: list[tuple[datetime, datetime]] = []
         for q in sorted(items, key=lambda q: (q.metric_key, q.start)):

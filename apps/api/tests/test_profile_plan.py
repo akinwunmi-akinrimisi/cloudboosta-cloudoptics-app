@@ -340,6 +340,33 @@ def test_call_window_counts_every_query_over_it() -> None:
     assert calls[0].start == end - timedelta(days=365) and calls[1].start == end - timedelta(days=2)
 
 
+def test_daily_reads_from_another_start_get_their_own_call() -> None:
+    """Tier D series that read back to a different end (a weekly series, or a workload whose
+    reads paused) get their own call, so the others still read 48 hours: billing is per
+    metric, so the extra call costs nothing, and it reads fewer points."""
+    end = datetime(2026, 12, 24, 5, tzinfo=UTC)
+
+    def q(i: int, hours: int) -> MetricQuery:
+        return MetricQuery(
+            metric_key=f"{A}|r|AWS/EC2|CPUUtilization|InstanceId=i-{i:02d}|Average",
+            namespace="AWS/EC2",
+            metric="CPUUtilization",
+            dimensions=(("InstanceId", f"i-{i:02d}"),),
+            stat="Average",
+            tier="D",
+            start=end - timedelta(hours=hours),
+            end=end,
+            account_id=A,
+            region="r",
+        )
+
+    calls = pack([q(1, 48), q(2, 72), q(3, 48)])
+    assert sorted((c.start, len(c.queries)) for c in calls) == [
+        (end - timedelta(hours=72), 1),
+        (end - timedelta(hours=48), 2),
+    ]
+
+
 def test_asg_cpu_fine_tier_at_five_minutes_on_basic_monitoring() -> None:
     """Review M7. EC2 basic monitoring ("By default, your instance is configured for basic
     monitoring"; "All other default metrics are available in 5-minute periods", read 22 Dec
