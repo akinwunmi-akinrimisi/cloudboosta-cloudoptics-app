@@ -656,7 +656,11 @@ def test_context_facts_scale_demand_by_k() -> None:
     assert one["calib.b"] == 0.2 and one["node.vcpu"] == 2.0 and one["k"] == 1.0
     assert one["workload.kind"] == "asg" and one["answers.live"] == "live"
     assert one["answers.first_request_delay"] is None
-    assert ctx.roundtrip_caps == {"asg_to_lambda": "medium", "asg_to_fargate": "medium"}
+    assert ctx.roundtrip_caps == {
+        ("M24", "ecs_fargate"): "medium",
+        ("M24", "ecs_express_mode"): "medium",
+        ("M25", "lambda_event"): "medium",
+    }
 
 
 def test_http_api_metering_is_an_upper_bound_from_the_mean_size() -> None:

@@ -16,9 +16,24 @@ from __future__ import annotations
 from collections.abc import Mapping
 from types import MappingProxyType
 
+#: Why a move is listed rather than recommended, for the keys both the stay-and-tune cards
+#: (``TUNE_REASON``) and the move cards (``REASON_TEXT``) use: one wording per key (#177 review).
+SHARED_REASON: Mapping[str, str] = MappingProxyType(
+    {
+        "costs_more": "At today's traffic this costs more than how the app runs now.",
+        "gate_failed": (
+            "Our model of how this app runs today doesn't match its bill closely enough yet, so "
+            "we don't recommend a change from it. It is checked again at each report; changes "
+            "worked out from the bill alone still show."
+        ),
+        "low_confidence": "We aren't sure enough of this estimate to recommend it.",
+    }
+)
+
 #: The sentence shown after "couldn't check: " or "couldn't price: ", by reason key.
 REASON_TEXT: Mapping[str, str] = MappingProxyType(
     {
+        **SHARED_REASON,
         "cpu": (
             "CloudWatch had no CPU readings for these servers in the last 28 days, so step "
             "scaling can't be modelled."
@@ -59,6 +74,19 @@ REASON_TEXT: Mapping[str, str] = MappingProxyType(
         "price_not_listed": "AWS lists no price for this",
         "price_version_partial": (
             "AWS is publishing new prices; we'll check this one again within a week"
+        ),
+        # Ranking (plan Task 23): why an option is listed, not recommended.
+        "not_enough_history": (
+            "We have less than 28 days of this app's traffic, so we can't say yet. Traffic is "
+            "read every day, so this clears once 28 days are in."
+        ),
+        "payback_too_long": "The one-off cost of moving takes more than 12 months to pay back.",
+        "lower_ranked": "Another way of running this app saves more for the effort.",
+        # AWS: "we do not plan to introduce new features" to App Runner (fetched 22 Dec 2026,
+        # https://docs.aws.amazon.com/apprunner/latest/dg/apprunner-availability-change.html).
+        "status_driven": (
+            "AWS doesn't plan to add new features to App Runner, so this move is shown even "
+            "though it costs more."
         ),
     }
 )
@@ -125,6 +153,66 @@ VETO_FIX: Mapping[str, str] = MappingProxyType(
     }
 )
 
+#: Re-platform options (plan Task 23): the sentence after "couldn't check: " for a reason that is
+#: neither a veto's nor one of ``VETO_FIX``'s, by key. Each says what clears it, or that nothing
+#: on the customer's side does yet.
+REPLATFORM_COULDNT_CHECK: Mapping[str, str] = MappingProxyType(
+    {
+        "scaling_settings": VETO_FIX["scaling"],
+        "unit_size": VETO_FIX["snapshot"],
+        "task_size": VETO_FIX["snapshot"],
+        "capacity_history": REASON_TEXT["capacity_history"],
+        "history": REASON_TEXT["not_enough_history"],
+        "cpu": (
+            "CloudWatch had no CPU readings for these servers in the last 28 days. CPU is read "
+            "every day, so this clears once the servers have run with CPU readings."
+        ),
+        "scaling_metric": (
+            "We can't model scaling on this app's scaling metric yet, so this isn't priced; "
+            "nothing on your side clears it yet."
+        ),
+        "not_modelled": (
+            "We don't work out the cost of this kind of move yet, so it isn't priced here; "
+            "nothing on your side clears it yet."
+        ),
+        "lambda_memory": (
+            "We couldn't work out this function's memory from its bill. It is worked out again "
+            "at each report from the last 30 days of the bill, once the bill shows the "
+            "function's compute time."
+        ),
+        "present_discount": (
+            "You hold a Savings Plan or Reserved Instance, and we haven't read what it saves "
+            "this app today from your bill, so the saving would favour the move. This clears "
+            "once the report reads this app's lines in your bill export."
+        ),
+        "task_too_large": (
+            "No Fargate task size holds the memory of one of this app's servers: the largest "
+            "has 244 GB. Running it on servers with at most 244 GB of memory each would let us "
+            "check this."
+        ),
+    }
+)
+
+#: M25 keeps the load balancer's cost while we can't see whether anything else uses it
+#: (``node.alb_sole_user`` unknown; #177 review minor 1).
+ALB_MAY_GO = (
+    "We kept your load balancer's cost in this estimate because we couldn't see whether "
+    "anything else uses it. If nothing else does, you can remove it and save that too."
+)
+
+#: A caveat that starts above today's traffic (#174 review round 2, 4): ``k`` is the traffic
+#: multiple, ``line`` the caveat's "before you move" line.
+AT_MORE_TRAFFIC = "At more than {k} times today's traffic: {line}"
+
+
+def status_driven_text(more_usd: str) -> str:
+    """M31 when it costs more (ADR-024 §4.9): the difference stated, in dollars a month."""
+    return (
+        f"This costs about ${more_usd} a month more than today. AWS doesn't plan to add new "
+        "features to App Runner, so the move is shown anyway."
+    )
+
+
 #: The "what we couldn't see" line until question 5 is answered (``deploy_couldnt_see``,
 #: plan Task 22): (item, detail).
 COULDNT_SEE_REPLACEABLE = (
@@ -154,10 +242,7 @@ QUESTIONS: Mapping[str, tuple[str, str]] = MappingProxyType(
 #: (the present's and the profile's reasons) and ``VETO_FIX`` (a fact we couldn't read).
 TUNE_REASON: Mapping[str, str] = MappingProxyType(
     {
-        "gate_failed": (
-            "Our model of how this app runs today isn't close enough to its bill yet, so we "
-            "don't estimate this change. Changes worked out from the bill alone still show."
-        ),
+        **SHARED_REASON,
         "not_enough_traffic": (
             "There wasn't enough traffic in the last 28 days to tell how much work each request "
             "takes. We read traffic again every day, so this clears once requests pass through "
@@ -178,12 +263,10 @@ TUNE_REASON: Mapping[str, str] = MappingProxyType(
             "This part of your bill hasn't been read yet. It fills in at the next daily cost "
             "update."
         ),
-        "costs_more": "Our estimate is that this would cost more, not less.",
         "no_saving": "Our estimate shows no saving at today's traffic.",
         "saving_uncertain": (
             "The low end of our estimate is no saving, so we don't recommend it yet."
         ),
-        "low_confidence": "We aren't confident enough in this estimate to recommend it.",
         "conflicts": "This can't be combined with a change already recommended above.",
         "warmup_only": (
             "Your group already scales on target tracking; adding a default instance warmup "

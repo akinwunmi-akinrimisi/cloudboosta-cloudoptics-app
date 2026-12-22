@@ -58,10 +58,14 @@ HOURS_PER_WEEK = 168
 #: (S50: 41 grid points), as plain floats.
 K_GRID: tuple[float, ...] = tuple(float(k) for k in np.geomspace(0.05, 20, 41))
 
-#: The roundtrip judge's default caps until judge (a2) passes for a translation (X14).
-DEFAULT_ROUNDTRIP_CAPS: Mapping[str, Literal["medium", "low"] | None] = {
-    "asg_to_lambda": "medium",
-    "asg_to_fargate": "medium",
+#: A round-trip cap's key: the move and its target option (#177 review minor 6).
+CapKey = tuple[str, str]
+#: The roundtrip judge's default caps until judge (a2) passes for a translation (X14), by
+#: (move, target option): Express Mode runs on Fargate, so the Fargate round trip judges it too.
+DEFAULT_ROUNDTRIP_CAPS: Mapping[CapKey, Literal["medium", "low"] | None] = {
+    ("M24", "ecs_fargate"): "medium",
+    ("M24", "ecs_express_mode"): "medium",
+    ("M25", "lambda_event"): "medium",
 }
 
 
@@ -317,7 +321,7 @@ class DeployContext:
     weekday_h: tuple[bool, ...]
     #: The workload's billed figures over the same 30 days (``bill.*`` facts and the gate).
     bill: Mapping[str, Decimal]
-    roundtrip_caps: Mapping[str, Literal["medium", "low"] | None] = field(
+    roundtrip_caps: Mapping[CapKey, Literal["medium", "low"] | None] = field(
         default_factory=lambda: dict(DEFAULT_ROUNDTRIP_CAPS)
     )
     #: Facts the job joined that have no field above (``workload.*``, ``scaling.*``, ``node.*``
