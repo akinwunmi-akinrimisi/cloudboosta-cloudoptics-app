@@ -33,15 +33,19 @@ CO_OPERATIONS = {
     ("compute-optimizer", "GetEC2InstanceRecommendations"): (
         "compute-optimizer:GetEC2InstanceRecommendations"
     ),
-    ("compute-optimizer", "GetAutoScalingGroupRecommendations"): (
-        "compute-optimizer:GetAutoScalingGroupRecommendations"
-    ),
     ("compute-optimizer", "GetECSServiceRecommendations"): (
         "compute-optimizer:GetECSServiceRecommendations"
     ),
-    ("compute-optimizer", "GetLambdaFunctionRecommendations"): (
-        "compute-optimizer:GetLambdaFunctionRecommendations"
-    ),
+}
+# Service Authorization Reference, Compute Optimizer (fetched 22 Dec 2026), "Dependent actions":
+# each Get*Recommendations call also needs these on the caller. The resource role has the EC2 and
+# ECS ones; it lacks the Auto Scaling and Lambda ones (lambda:ListFunctions returns environment
+# variables and is kept off on purpose), so those two kinds are not read.
+DEPENDENT = {
+    "ec2": ("ec2:DescribeInstances",),
+    "ecs": ("ecs:ListClusters", "ecs:ListServices"),
+    "asg": ("autoscaling:DescribeAutoScalingGroups",),
+    "lambda": ("lambda:ListFunctions", "lambda:ListProvisionedConcurrencyConfigs"),
 }
 
 
@@ -97,26 +101,23 @@ async def test_co_reads_each_kind_with_its_arns() -> None:
         [
             ("get_enrollment_status", fixture("get_enrollment_status_active")),
             ("get_ec2_instance_recommendations", fixture("get_ec2_instance_recommendations")),
-            (
-                "get_auto_scaling_group_recommendations",
-                fixture("get_auto_scaling_group_recommendations"),
-            ),
             ("get_ecs_service_recommendations", fixture("get_ecs_service_recommendations")),
-            (
-                "get_lambda_function_recommendations",
-                fixture("get_lambda_function_recommendations"),
-            ),
         ]
     )
     got = await cw_reader.co_recommendations(aws, REGION, [LAMBDA, ECS, ASG, EC2])  # type: ignore[arg-type]
     assert got.enrolment == "Active" and got.skipped_not_opted_in == 0
     names = [name for name, _ in aws.calls]
-    assert names[0] == "GetEnrollmentStatus"
+    assert names == [
+        "GetEnrollmentStatus",
+        "GetEC2InstanceRecommendations",
+        "GetECSServiceRecommendations",
+    ]
     params = dict(aws.calls[1:])
     assert params["GetEC2InstanceRecommendations"]["instanceArns"] == [EC2]
-    assert params["GetAutoScalingGroupRecommendations"]["autoScalingGroupArns"] == [ASG]
     assert params["GetECSServiceRecommendations"]["serviceArns"] == [ECS]
-    assert params["GetLambdaFunctionRecommendations"]["functionArns"] == [LAMBDA]
+    # Auto Scaling groups and Lambda functions are never asked for: the resource role lacks
+    # their dependent actions. They count as not read.
+    assert set(got.unread) == {ASG, LAMBDA}
     by = {r.arn: r for r in got.recommendations}
     assert by[EC2] == CoRecommendation(
         arn=EC2,
@@ -128,10 +129,18 @@ async def test_co_reads_each_kind_with_its_arns() -> None:
         cpu_max=31.5,
         memory_seen=False,
     )
-    assert (by[ASG].direction, by[ASG].cpu_max, by[ASG].memory_seen) == ("up", 96.0, True)
     assert (by[ECS].direction, by[ECS].reasons) == ("down", ("MemoryOverprovisioned",))
+
+
+def test_co_parses_the_kinds_not_yet_read() -> None:
+    # Ready for when a template grants their dependent actions: the documented shapes parse.
+    asg = fixture("get_auto_scaling_group_recommendations")["autoScalingGroupRecommendations"][0]
+    got = cw_reader.co_item("asg", "autoScalingGroupArn", asg)
+    assert (got.arn, got.direction, got.cpu_max, got.memory_seen) == (ASG, "up", 96.0, True)
+    fn = fixture("get_lambda_function_recommendations")["lambdaFunctionRecommendations"][0]
+    got = cw_reader.co_item("lambda", "functionArn", fn)
     # Above 1,792 MB Compute Optimizer gives no recommendation: outside its coverage.
-    assert (by[LAMBDA].direction, by[LAMBDA].reasons) == ("unavailable", ("Inconclusive",))
+    assert (got.arn, got.direction, got.reasons) == (LAMBDA, "unavailable", ("Inconclusive",))
 
 
 async def test_co_opt_in_required_on_a_read_counts_as_not_opted_in() -> None:
@@ -182,3 +191,29 @@ def test_co_actions_are_granted_by_the_resource_template() -> None:
         assert "- compute-optimizer:Get*" in (root / name).read_text(encoding="utf-8")
     for action in CO_OPERATIONS.values():
         assert action.startswith("compute-optimizer:Get")
+
+
+def test_co_reads_only_kinds_whose_dependent_actions_are_granted() -> None:
+    """Both templates' resource roles grant the dependent actions of every kind read, and none
+    of the kinds left out (plan Task 38: no new IAM action)."""
+    from fnmatch import fnmatchcase
+
+    from test_cloudformation import load as load_template
+
+    for name in ("resource-role.yaml", "cloudoptics-access.yaml"):
+        doc = load_template(name)
+        granted: set[str] = set()
+        for policy in doc["Resources"]["ResourceRole"]["Properties"]["Policies"]:
+            for statement in policy["PolicyDocument"]["Statement"]:
+                if statement["Effect"] == "Allow":
+                    action = statement["Action"]
+                    granted |= {action} if isinstance(action, str) else set(action)
+
+        def allowed(action: str, granted: set[str] = granted) -> bool:
+            return any(fnmatchcase(action, pattern) for pattern in granted)
+
+        for kind, needs in DEPENDENT.items():
+            readable = all(allowed(a) for a in needs)
+            assert (kind in cw_reader.CO_READABLE) == readable, (name, kind)
+        for action in CO_OPERATIONS.values():
+            assert allowed(action), (name, action)

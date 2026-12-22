@@ -14,6 +14,7 @@ from __future__ import annotations
 import threading
 import uuid
 from datetime import UTC, date, datetime
+from fnmatch import fnmatchcase
 from typing import Any
 
 import pytest
@@ -151,11 +152,20 @@ def role_actions(template: str, role: str) -> set[str]:
     return out
 
 
+def granted(action: str, actions: set[str]) -> bool:
+    # An IAM Action may hold * and ? wildcards (compute-optimizer:Get* covers judge (c)'s calls).
+    # IAM ignores case; the templates use the documented case, so a case-sensitive match is
+    # the stricter check.
+    return any(fnmatchcase(action, pattern) for pattern in actions)
+
+
 @pytest.mark.parametrize("template", ["cloudoptics-access.yaml", "resource-role.yaml"])
 def test_resource_and_billing_templates_grant_role_operations(template: str) -> None:
-    assert set(ROLE_OPERATIONS["resource"].values()) <= role_actions(template, "ResourceRole")
+    resource = role_actions(template, "ResourceRole")
+    assert all(granted(a, resource) for a in ROLE_OPERATIONS["resource"].values())
     if template == "cloudoptics-access.yaml":
-        assert set(ROLE_OPERATIONS["billing"].values()) <= role_actions(template, "BillingRole")
+        billing = role_actions(template, "BillingRole")
+        assert all(granted(a, billing) for a in ROLE_OPERATIONS["billing"].values())
 
 
 def test_role_operations_documented() -> None:

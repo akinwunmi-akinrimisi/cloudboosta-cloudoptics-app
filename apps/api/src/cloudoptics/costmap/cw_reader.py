@@ -39,8 +39,10 @@ The rate per metric is not written here: the opt-in and the profile price it fro
 already in its ``AwsNativeRecommendations`` statement), through the same 3-a-second bucket. It asks
 ``GetEnrollmentStatus`` first; an account that is not ``Active`` is skipped and counted, and
 nothing else is called for it. Then one Get*Recommendations call per resource kind with the
-resources' ARNs (``instanceArns``, ``autoScalingGroupArns``, ``serviceArns``, ``functionArns``),
-following ``nextToken`` (these calls are not billed). API reference pages read 22 Dec 2026:
+resources' ARNs, following ``nextToken`` (these calls are not billed). Only EC2 instances
+(``instanceArns``) and ECS services (``serviceArns``) are read: the Auto Scaling and Lambda calls
+need dependent actions the resource role lacks (``CO_READABLE``). API reference pages read
+22 Dec 2026:
 https://docs.aws.amazon.com/compute-optimizer/latest/APIReference/API_GetEnrollmentStatus.html and
 ``API_GetEC2InstanceRecommendations.html``, ``API_GetAutoScalingGroupRecommendations.html``,
 ``API_GetECSServiceRecommendations.html``, ``API_GetLambdaFunctionRecommendations.html``.
@@ -430,6 +432,15 @@ _CO_CALLS: dict[CoKind, tuple[str, str, str, str, str]] = {
     ),
 }
 
+#: The kinds actually read. AWS's Service Authorization Reference lists dependent actions for
+#: each Get*Recommendations call (fetched 22 Dec 2026): EC2 needs ``ec2:DescribeInstances``, ECS
+#: ``ecs:ListClusters`` and ``ecs:ListServices``, which the resource role has. Auto Scaling
+#: groups need ``autoscaling:DescribeAutoScalingGroups`` and Lambda functions
+#: ``lambda:ListFunctions`` and ``lambda:ListProvisionedConcurrencyConfigs``, which it does not
+#: (ListFunctions returns environment variables). Those ARNs are never asked for and count as
+#: not read until a template grants the actions (tests/test_compute_optimizer.py checks both).
+CO_READABLE: frozenset[CoKind] = frozenset({"ec2", "ecs"})
+
 
 @dataclass(frozen=True)
 class CoResult:
@@ -550,12 +561,14 @@ async def co_recommendations(aws: AssumedSession, region: str, arns: Sequence[st
             enrolment, skipped_not_opted_in=skipped, unread=() if skipped else tuple(arns)
         )
     by_kind: dict[CoKind, list[str]] = {}
+    unread: list[str] = []
     for arn in arns:
         kind = co_kind(arn)
-        if kind is not None:
+        if kind in CO_READABLE:
             by_kind.setdefault(kind, []).append(arn)
+        elif kind is not None:
+            unread.append(arn)
     found: list[CoRecommendation] = []
-    unread: list[str] = []
     for kind in _CO_CALLS:
         wanted = by_kind.get(kind, [])
         for i in range(0, len(wanted), CO_ARNS_PER_CALL):
