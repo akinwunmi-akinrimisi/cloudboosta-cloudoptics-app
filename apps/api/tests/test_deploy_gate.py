@@ -268,11 +268,45 @@ def test_spot_lines_of_a_mixed_asg_are_not_judged() -> None:
 
     box = ec2("USE1-BoxUsage:t3.large", "88", str(88 * D("0.0832")))
     transfer = ec2("USE1-DataTransfer-Regional-Bytes", "100", "1")
-    clean = judge_workload("w-1", present, [box, transfer], EC2, CALIB, demand, "us-east-1", rates)
+    # #172 review round 2 I-1: a real group's root volumes are gp2, and gp3 bills IOPS and
+    # throughput above the baseline; none of them is an instance-hour family, so none counts.
+    gp2 = ec2("USE1-EBS:VolumeUsage.gp2", "20", "2")
+    iops = ec2("USE1-EBS:VolumeP-IOPS.gp3", "1000", "5")
+    throughput = ec2("USE1-EBS:VolumeP-Throughput.gp3", "100", "4")
+    clean = judge_workload(
+        "w-1",
+        present,
+        [box, transfer, gp2, iops, throughput],
+        EC2,
+        CALIB,
+        demand,
+        "us-east-1",
+        rates,
+    )
     assert clean.status == "modeled"
     spot = ec2("USE1-SpotUsage:t3.large", "40", str(40 * D("0.0832")))
     mixed = judge_workload("w-1", present, [box, spot], EC2, CALIB, demand, "us-east-1", rates)
     assert (mixed.status, mixed.reason_key) == ("not_judged", "unmatched_lines")
+
+
+def test_unmatched_lines_stop_the_workload_just_over_one_percent() -> None:
+    """#172 review round 2 I-1: unmatched lines of a gated driver's family at exactly 1% of the
+    gated list cost leave the workload judged; a cent's millionth more does not."""
+    present, demand = asg_present()
+    rates = card(*ec2_rows())
+    box = PricedLine("n1", "USE1-BoxUsage:t3.large", D(88), 88 * D("0.0832"), True, "AmazonEC2")
+    at = box.list_cost_usd * D("0.01")  # type: ignore[operator]
+
+    def with_spot(listed: Decimal) -> WorkloadGate:
+        spot = PricedLine("n1", "USE1-SpotUsage:t3.large", D(1), listed, True, "AmazonEC2")
+        # The root volume is no instance-hour family: it never adds to the 1%.
+        gp2 = PricedLine("n1", "USE1-EBS:VolumeUsage.gp2", D(20), D(2), True, "AmazonEC2")
+        lines = [box, spot, gp2]
+        return judge_workload("w-1", present, lines, EC2, CALIB, demand, "us-east-1", rates)
+
+    assert with_spot(at).status == "modeled"
+    over = with_spot(at + D("0.000001"))
+    assert (over.status, over.reason_key) == ("not_judged", "unmatched_lines")
 
 
 def test_coverage_over_one_is_inconsistent_not_capped() -> None:
