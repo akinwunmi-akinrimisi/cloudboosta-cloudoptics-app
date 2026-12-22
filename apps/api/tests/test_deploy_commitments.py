@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -160,8 +160,15 @@ def test_portability_table() -> None:
 # --- the utilisation check ----------------------------------------------------------------------
 
 
-def day(freed: str, absorb: str = "0", elsewhere: str = "0", cid: str = "c1") -> Day:
-    return Day(D(freed), D(absorb), D(elsewhere), cid)
+def day(
+    freed: str, absorb: str = "0", elsewhere: str = "0", cid: str = "c1", on: date = TODAY
+) -> Day:
+    return Day(D(freed), D(absorb), D(elsewhere), cid, on)
+
+
+def month(freed: str, absorb: str = "0", elsewhere: str = "0", cid: str = "c1") -> list[Day]:
+    """The same figures on each of the last 30 days."""
+    return [day(freed, absorb, elsewhere, cid, TODAY - timedelta(days=i)) for i in range(30)]
 
 
 def test_lost_is_never_negative() -> None:
@@ -172,7 +179,7 @@ def test_lost_is_never_negative() -> None:
 def test_unused_savings_plan_share_counted() -> None:
     """A cheaper alternative leaves part of a $1/h plan unused with no other usage: lost > 0."""
     h = (held("compute_sp", region=None),)
-    days = [day("24", "10", "0")] * 30
+    days = month("24", "10", "0")
     got = effective_cost(
         D("1000"), D("900"), D("0"), h, days, TODAY, D("0.5"), carried=frozenset({"c1"})
     )
@@ -190,7 +197,7 @@ def test_unused_savings_plan_share_counted() -> None:
 
 def test_elsewhere_usage_absorbs_freed_commitment() -> None:
     h = (held("compute_sp", region=None),)
-    days = [day("24", "10", "14")] * 30
+    days = month("24", "10", "14")
     got = effective_cost(
         D("1000"), D("900"), D("0"), h, days, TODAY, D("0.5"), carried=frozenset({"c1"})
     )
@@ -201,7 +208,7 @@ def test_discount_never_applied_to_all_alt_usage() -> None:
     """Only eligible usage up to what the freed commitment covers gets the plan's rate."""
     h = (held("compute_sp", region=None),)
     # The caller claims the alternative absorbs more than its eligible usage allows.
-    days = [day("100", "100", "0")] * 30
+    days = month("100", "100", "0")
     got = effective_cost(
         D("500"), D("60"), D("0"), h, days, TODAY, D("0.5"), carried=frozenset({"c1"})
     )
@@ -215,7 +222,7 @@ def test_fees_never_discounted() -> None:
     """LMI and ECS Managed Instances fees are outside eligible usage; a call that puts them
     inside is refused."""
     h = (held("compute_sp", region=None),)
-    days = [day("50", "50", "0")] * 30
+    days = month("50", "50", "0")
     got = effective_cost(
         D("300"), D("200"), D("100"), h, days, TODAY, D("0.5"), carried=frozenset({"c1"})
     )
@@ -229,7 +236,7 @@ def test_fees_never_discounted() -> None:
 
 def test_non_portable_commitment_stranded_in_full() -> None:
     h = (held("rds_ri", family="db.r6g"),)
-    days = [day("24", "24", "24")] * 30  # absorption and other usage are ignored (worst case)
+    days = month("24", "24", "24")  # absorption and other usage are ignored (worst case)
     got = effective_cost(D("500"), D("0"), D("0"), h, days, TODAY, D("0.5"), carried=frozenset())
     dpm = D(730) / D(24)
     assert got.lost_month_usd == (D("24") * dpm).quantize(D("0.000001"))
@@ -240,14 +247,14 @@ def test_non_portable_commitment_stranded_in_full() -> None:
 def test_commitment_already_ended_strands_nothing() -> None:
     gone = Held("c1", "compute_sp", D("1"), datetime(2026, 12, 1, tzinfo=UTC), None, None)
     got = effective_cost(
-        D("500"), D("0"), D("0"), (gone,), [day("24")] * 30, TODAY, D("0.5"), carried=frozenset()
+        D("500"), D("0"), D("0"), (gone,), month("24"), TODAY, D("0.5"), carried=frozenset()
     )
     assert got.stranded_usd == 0 and got.lost_month_usd == 0 and got.month_usd == D("500.000000")
 
 
 def test_rate_estimated_caps_confidence() -> None:
     h = (held("compute_sp", region=None),)
-    days = [day("24", "10", "0")] * 30
+    days = month("24", "10", "0")
     est = effective_cost(
         D("1000"),
         D("900"),
@@ -302,13 +309,62 @@ def test_elsewhere_usage_shared_across_commitments() -> None:
     lost, not $0."""
     a = Held("sp-a", "compute_sp", D("1"), ENDS, None, None)
     b = Held("sp-b", "compute_sp", D("1"), ENDS, None, None)
-    days = [day("10", "0", "10", "sp-a")] * 30 + [day("10", "0", "10", "sp-b")] * 30
+    days = month("10", "0", "10", "sp-a") + month("10", "0", "10", "sp-b")
     got = effective_cost(
         D("100"), D("0"), D("0"), (a, b), days, TODAY, D("0.5"), carried=frozenset({"sp-a", "sp-b"})
     )
     dpm = D(730) / D(24)
     assert got.lost_month_usd == (D("10") * dpm).quantize(D("0.000001"))
     assert got.stranded_usd == D("300.000000")
+
+
+def test_elsewhere_pool_is_per_day() -> None:
+    """Round 3 I1 (the reviewer's example): two Compute Savings Plans each free $10 on day 1 and
+    $0 on day 2; other eligible usage is $10 on day 1 and $30 on day 2. On day 1 only $10 can
+    float, so $10 is lost; day 2 frees nothing. $10 over 2 days: $5 a day, not $0."""
+    a = Held("sp-a", "compute_sp", D("1"), ENDS, None, None)
+    b = Held("sp-b", "compute_sp", D("1"), ENDS, None, None)
+    d1, d2 = TODAY - timedelta(days=2), TODAY - timedelta(days=1)
+    days = [
+        day("10", "0", "10", "sp-a", d1),
+        day("0", "0", "30", "sp-a", d2),
+        day("10", "0", "10", "sp-b", d1),
+        day("0", "0", "30", "sp-b", d2),
+    ]
+    got = effective_cost(
+        D("100"), D("0"), D("0"), (a, b), days, TODAY, D("0.5"), carried=frozenset({"sp-a", "sp-b"})
+    )
+    dpm = D(730) / D(24)
+    assert got.lost_month_usd == (D("5") * dpm).quantize(D("0.000001"))
+    assert got.stranded_usd == D("150.000000")  # sp-b loses $5 a day for the 30 days left
+
+
+def test_absorption_room_is_per_day() -> None:
+    """Round 3 I1: the alternative's eligible usage is room each day, taken up once across the
+    commitments that day. $10 a day of room; two plans each free $10 with $10 to absorb on day
+    1 and nothing on day 2: day 1 absorbs $10 once, the other plan loses $10."""
+    a = Held("sp-a", "compute_sp", D("1"), ENDS, None, None)
+    b = Held("sp-b", "compute_sp", D("1"), ENDS, None, None)
+    d1, d2 = TODAY - timedelta(days=2), TODAY - timedelta(days=1)
+    days = [
+        day("10", "10", "0", "sp-a", d1),
+        day("0", "0", "0", "sp-a", d2),
+        day("10", "10", "0", "sp-b", d1),
+        day("0", "0", "0", "sp-b", d2),
+    ]
+    dpm = D(730) / D(24)
+    eligible = D(20) * dpm  # $10 a day of room at a share of 0.5
+    got = effective_cost(
+        eligible,
+        eligible,
+        D("0"),
+        (a, b),
+        days,
+        TODAY,
+        D("0.5"),
+        carried=frozenset({"sp-a", "sp-b"}),
+    )
+    assert got.lost_month_usd == (D("5") * dpm).quantize(D("0.000001"))
 
 
 # --- RDS RI portability (#173 review I3) ---------------------------------------------------------
