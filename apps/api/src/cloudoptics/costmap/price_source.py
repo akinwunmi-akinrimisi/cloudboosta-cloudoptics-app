@@ -65,6 +65,7 @@ from cloudoptics.costmap.options.rates import (
     RateCard,
     RateRow,
     SpotPoint,
+    matches,
     rows_from_price_list,
 )
 from cloudoptics.costmap.options.schema import PLACEHOLDERS, PriceRef
@@ -125,6 +126,12 @@ class TokenBucket:
             await self._sleep((1 - self._tokens) / self.rate)
             self._refill()
         self._tokens -= 1
+
+
+def fetched_filters(ref: PriceRef) -> dict[str, str]:
+    """The filters a fetch of ``ref`` applies (``api_filters`` without the Region): what a
+    cached row must match to be one this fetch would return."""
+    return {k: v for k, v in ref.filters.items() if v not in PLACEHOLDERS}
 
 
 def ours_session() -> Any:
@@ -220,7 +227,7 @@ CURRENT_SKUS = text(
     "WITH cur AS ("
     " SELECT version FROM aws_price_rate WHERE service = :service AND region = :region"
     " ORDER BY fetched_at DESC, publication_date DESC, version DESC LIMIT 1)"
-    " SELECT DISTINCT r.sku, r.version FROM aws_price_rate r JOIN cur USING (version)"
+    " SELECT DISTINCT r.sku, r.version, r.attrs FROM aws_price_rate r JOIN cur USING (version)"
     " WHERE r.service = :service AND r.region = :region"
 )
 
@@ -277,10 +284,14 @@ async def refresh_prices(
         async with db.begin():
             current = (await db.execute(CURRENT_SKUS, {"service": service, "region": region})).all()
             # The card reads one version per (service, Region): a new version becomes current
-            # only if this fetch covered every SKU of the current one (review #168 M5).
+            # only if this fetch covered every SKU of the current one that these refs match
+            # (review #168 M5, #181 review I1: a SKU cached under an older or narrower ref, or
+            # fetched for one report, never blocks the new version for good).
             if new_version is not None and current and current[0].version != new_version:
                 fetched_skus = {r.sku for r in rows.values()}
-                if {c.sku for c in current} - fetched_skus:
+                wanted = [fetched_filters(ref) for ref in members.values()]
+                asked = {c.sku for c in current if any(matches(dict(c.attrs), f) for f in wanted)}
+                if asked - fetched_skus:
                     result.failed.append((service, region, "partial_version"))
                     continue
             for row in rows.values():

@@ -411,7 +411,12 @@ async def test_a_partial_refresh_never_switches_the_version(app, owner_sql) -> N
     async def new(ref: PriceRef, region: str) -> list[str]:
         return by_os(newer, ref)
 
-    partial = await _refresh([(EC2_LINUX, "us-east-1")], new)
+    async def new_without_windows(ref: PriceRef, region: str) -> list[str]:
+        return [] if ref is windows else by_os(newer, ref)
+
+    # The Windows ref is still asked for, but the new fetch misses its SKU (#181 review I1: the
+    # check covers the SKUs the refs being refreshed match).
+    partial = await _refresh(both, new_without_windows)
     assert partial.ok == [] and partial.failed == [("AmazonEC2", "us-east-1", "partial_version")]
     card = await _card(["us-east-1"], NOW.date())
     assert card.versions() == {"AmazonEC2": {"us-east-1": "20261211000000"}}
@@ -421,6 +426,39 @@ async def test_a_partial_refresh_never_switches_the_version(app, owner_sql) -> N
     assert full.ok == [("AmazonEC2", "us-east-1")]
     card = await _card(["us-east-1"], NOW.date())
     assert card.versions() == {"AmazonEC2": {"us-east-1": "20261218000000"}}
+
+
+async def test_a_narrowed_ref_still_moves_to_the_new_version(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    """#181 review I1: a cache filled under a looser ref holds SKUs the current refs never
+    fetch (S3 annotation requests under ``group: S3-API-Tier2``). The next version must still
+    become current: only SKUs the refs being refreshed match must be covered, else every
+    weekly refresh is "partial_version" and the prices go stale after 35 days."""
+    _owner_reset(owner_sql)
+    s3 = [d for d in products("price_list_eu_west_2_other.json") if '"AmazonS3"' in d]
+    assert len(s3) == 2  # Requests-Tier2 and Requests-Annotation-Tier2
+    loose = PriceRef(service="AmazonS3", filters={"group": "S3-API-Tier2"})
+    exact = PriceRef(
+        service="AmazonS3", filters={"group": "S3-API-Tier2", "usagetype__bare": "Requests-Tier2"}
+    )
+
+    async def old(ref: PriceRef, region: str) -> list[str]:
+        return s3
+
+    assert (await _refresh([(loose, "eu-west-2")], old)).ok == [("AmazonS3", "eu-west-2")]
+    newer = [d.replace("20261214230727", "20261229000000") for d in s3]
+    assert newer != s3
+
+    async def new(ref: PriceRef, region: str) -> list[str]:
+        # GetProducts CONTAINS "Requests-Tier2" returns both; the exact ref keeps one, and
+        # the annotation SKU is not among the SKUs it matches.
+        return [d for d in newer if "Annotation" not in d]
+
+    got = await _refresh([(exact, "eu-west-2")], new)
+    assert got.ok == [("AmazonS3", "eu-west-2")] and got.failed == []
+    card = await _card(["eu-west-2"], NOW.date())
+    assert card.versions() == {"AmazonS3": {"eu-west-2": "20261229000000"}}
+    rate = card.resolve(exact, "eu-west-2", None)
+    assert isinstance(rate, Rate) and rate.sku == "3D99223WSVTX96UP"
 
 
 async def test_a_bad_price_fails_its_group_only(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
