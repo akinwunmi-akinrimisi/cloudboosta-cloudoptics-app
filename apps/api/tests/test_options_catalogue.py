@@ -532,7 +532,6 @@ def test_before_you_move_by_option_names_only_applicable_options() -> None:
         v.model_validate({**v.model_dump(), "before_you_move_by_option": {"lambda_event": "x"}})
 
 
-
 def test_local_state_cites_fargate_ephemeral_storage() -> None:
     """#174 review round 2, 10: Fargate tasks do have a disk (20 to 200 GiB of ephemeral
     storage), exempt because it ends with the task, not because there is none."""

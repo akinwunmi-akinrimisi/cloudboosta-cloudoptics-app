@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import random
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from typing import Any, get_args
 
@@ -817,14 +817,15 @@ def first_variant(option_id: str) -> str:
     return CAT.options[option_id].variants[0]
 
 
-def test_every_replatform_move_from_servers_is_subject_to_local_state() -> None:
-    """A re-platform move whose detect can hold for an ASG, an EC2 set or ECS on EC2 or
-    Managed Instances (with every other fact unknown) replaces those servers: each target
-    carries V-LOCAL-STATE, and an unanswered question 5 blocks it."""
+def local_state_gaps(moves: Iterable[Any]) -> tuple[list[tuple[str, str]], set[str]]:
+    """The (move, problem) pairs where a re-platform move whose detect can hold for an ASG, an
+    EC2 set or ECS on EC2 or Managed Instances (every other fact unknown) is not held by
+    V-LOCAL-STATE until question 5 is "yes", and the ids of the moves checked."""
     specs = frozenset(fact_specs())
     veto = CAT.vetoes["V-LOCAL-STATE"]
+    gaps: list[tuple[str, str]] = []
     checked: set[str] = set()
-    for move in MOVES.moves.values():
+    for move in moves:
         detect = compile_expr(move.detect, specs)
         # A move from servers names its source kind (M32, static content, names none).
         if move.kind != "replatform" or "workload.kind" not in detect.names:
@@ -832,15 +833,37 @@ def test_every_replatform_move_from_servers_is_subject_to_local_state() -> None:
         for kind, launch_type in STATEFUL:
             if detect.eval({"workload.kind": kind, "workload.launch_type": launch_type}) is False:
                 continue
+            checked.add(move.id)
+            # The UI lists what to answer to see a move from requires (requirement_kinds).
+            if "answers.replaceable" not in move.requires:
+                gaps.append((move.id, "requires answers.replaceable"))
             for option in move.target_options:
-                assert option in veto.applies_to, (move.id, option)
+                if option not in veto.applies_to:
+                    gaps.append((move.id, f"{option} not in V-LOCAL-STATE"))
+                    continue
                 unanswered = source(kind, launch_type, answers__replaceable=None)
                 got = hit(
                     "V-LOCAL-STATE", vetoes_at(option, first_variant(option), unanswered, CAT)
                 )
-                assert got is not None and got.outcome == "unknown_block", (move.id, option, kind)
-            checked.add(move.id)
+                if got is None or got.outcome != "unknown_block":
+                    gaps.append((move.id, f"{option} not held for {kind}"))
+    return gaps, checked
+
+
+def test_every_replatform_move_from_servers_is_subject_to_local_state() -> None:
+    gaps, checked = local_state_gaps(MOVES.moves.values())
+    assert gaps == []
     assert checked >= {"M24", "M25", "M29"}
+
+
+@pytest.mark.parametrize("target", ["ecs_ec2", "eks_ec2_nodes", "ecs_managed_instances"])
+def test_a_future_move_to_servers_of_your_own_would_be_caught(target: str) -> None:
+    """#174 review round 2, 11: a move from servers to ECS on EC2, EKS EC2 nodes or ECS Managed
+    Instances also lands on disks of the customer's own; the check fails closed on it."""
+    future = MOVES.moves["M24"].model_copy(update={"id": "M-FUTURE", "target_options": [target]})
+    gaps, checked = local_state_gaps([future])
+    assert "M-FUTURE" in checked
+    assert ("M-FUTURE", f"{target} not in V-LOCAL-STATE") in gaps
 
 
 @pytest.mark.parametrize("kind,launch_type", STATELESS)
