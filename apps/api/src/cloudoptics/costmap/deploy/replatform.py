@@ -36,8 +36,10 @@ the saving). Payback needs a day rate; without one the one-off is the cash part 
 
 **Break-even** is worked out once per workload, through ``break_even_options`` with one
 ``Candidate`` per option (the k = 1 P50 costs rank them; curves are built lazily inside the
-report-wide ``deadline``). It compares list costs at every k; the commitment change is a k = 1
-figure and does not enter the curves.
+report-wide ``deadline``). It compares effective costs: each curve is moved by its k = 1
+effective adjustment (the present's discount from the bill, the alternative's commitment
+change), constant in k, and nothing is reported whose side at k = 1 disagrees with the
+saving's sign (#177 review I2).
 
 **Vetoes** at k = 1 give the status; along the curve, block ``stretches`` feed break-even
 (``vetoes.vetoed_at``) and ``caveat_stretches`` that start above today's traffic add "at more
@@ -308,6 +310,37 @@ class _Sum:
         for i, part in enumerate(self.parts):
             total = part(k) if i == 0 else total + part(k)
         return total
+
+
+class _Shift:
+    """A cost curve moved by a constant a month: the k = 1 effective adjustment (the present's
+    commitment discount, or the alternative's commitment change), so break-even compares the
+    same effective costs the saving does (#177 review I2)."""
+
+    def __init__(self, cost: CostAtK, by: float) -> None:
+        self.cost, self.by = cost, by
+        self.fast = getattr(cost, "fast", None)
+
+    def __call__(self, k: float) -> np.ndarray:
+        return self.cost(k) + self.by
+
+
+def _agreeing(be: BreakEven, saving: Range | None) -> BreakEven:
+    """Drop what disagrees with the saving's sign at k = 1 (#177 review I2): a crossing whose
+    side at today's traffic is the other one, and an ``always_cheaper`` for the other side
+    (then nothing is claimed: not worked out). The P50 of the difference and the difference of
+    the P50s can differ in sign only when both are near zero."""
+    if not be.computed or saving is None or saving.p50 == 0:
+        return be
+    alt = saving.p50 > 0
+    if be.always_cheaper is not None and (be.always_cheaper == "alt") != alt:
+        return replace(be, always_cheaper=None, computed=False)
+    kept = tuple(
+        c
+        for c in be.crossings
+        if c.k == 1.0 or (c.alt_cheaper_above if c.k < 1.0 else not c.alt_cheaper_above) == alt
+    )
+    return be if kept == be.crossings else replace(be, crossings=kept)
 
 
 def _curve(ctx: DeployContext, legs: Sequence[_Leg], shared: SharedDraws) -> CostAtK:
@@ -809,9 +842,13 @@ def _priced_eval(
     shared = job.shared
 
     def build() -> CostAtK:
-        return _curve(ctx, alt_legs, shared)
+        return _Shift(_curve(ctx, alt_legs, shared), adj)
 
-    return got, Candidate(build, vetoed, float(list_range.p50))
+    return got, Candidate(build, vetoed, float(list_range.p50) + adj)
+
+
+def _with_break_even(e: OptionEval, be: BreakEven | None) -> OptionEval:
+    return replace(e, break_even=None if be is None else _agreeing(be, e.saving))
 
 
 def _key(e: OptionEval) -> str:
@@ -1108,12 +1145,13 @@ def evaluate_replatform(
     if job.candidates and isinstance(job.present, _Present):
         present = job.present
         when = deadline if deadline is not None else clock() + BREAKEVEN_BUDGET_S
+        disc = _present_discount(ctx)
         got = break_even_options(
-            lambda: _curve(ctx, present.legs, shared),
-            float(to_range(present.cost).p50),
+            lambda: _Shift(_curve(ctx, present.legs, shared), disc),
+            float(to_range(present.cost).p50) + disc,
             job.candidates,
             deadline=when,
             clock=clock,
         )
-        out = [replace(e, break_even=got.get(_key(e))) for e in out]
+        out = [_with_break_even(e, got.get(_key(e))) for e in out]
     return out

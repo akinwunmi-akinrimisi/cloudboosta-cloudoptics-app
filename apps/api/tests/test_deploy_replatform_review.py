@@ -10,7 +10,7 @@ from deploy_helpers import TODAY
 from test_deploy_replatform import by, ctx, run
 
 from cloudoptics.costmap.deploy.commitments import Day
-from cloudoptics.costmap.deploy.replatform import couldnt_check_text
+from cloudoptics.costmap.deploy.replatform import OptionEval, couldnt_check_text
 from cloudoptics.costmap.deploy.types import Held
 
 ENDS = datetime(2027, 12, 31, tzinfo=UTC)
@@ -80,3 +80,106 @@ def test_non_carried_commitment_with_bill_loses_the_freed_commitment() -> None:
     assert adj > 0  # the freed commitment is lost: the alternative pays it
     want = base.saving.p50 + Decimal(-100) - adj
     assert abs(got.saving.p50 - want) < Decimal("0.05"), (got.saving.p50, want, adj)
+
+
+# --- I2: break-even on the effective basis, agreeing with the saving --------------------------
+
+
+def side_agrees(e: OptionEval) -> bool:
+    """Break-even's side at k = 1 matches the saving's sign: ``always_alt`` only with a
+    positive saving, ``always_present`` only with a negative one, and each reported crossing
+    puts the alternative on the cheaper side at k = 1 exactly when the saving is positive."""
+    be = e.break_even
+    if be is None or not be.computed or e.saving is None or e.saving.p50 == 0:
+        return True
+    alt_cheaper = e.saving.p50 > 0
+    if be.always_cheaper is not None and (be.always_cheaper == "alt") != alt_cheaper:
+        return False
+    for c in be.crossings:
+        if c.k > 1.0 and (not c.alt_cheaper_above) != alt_cheaper:
+            return False
+        if c.k < 1.0 and c.alt_cheaper_above != alt_cheaper:
+            return False
+    return True
+
+
+def _probe(discount: int) -> list[OptionEval]:
+    bill = {"effective_cost_usd": Decimal(500 - discount), "list_cost_usd": Decimal(500)}
+    return [e for e in run(ctx(bill=bill)) if e.move_id in ("M24", "M25")]
+
+
+def test_reviewer_probe_m25_dearer_is_not_always_alt() -> None:
+    """The reviewer's probe: a $300 present discount makes M25 $183.60 dearer a month; the
+    list curves said always_alt. On the effective basis it is never the alternative."""
+    m25 = next(e for e in _probe(300) if e.move_id == "M25")
+    assert m25.saving is not None and m25.saving.p50 < 0
+    assert m25.break_even is not None and m25.break_even.state == "always_present"
+    assert side_agrees(m25)
+
+
+def test_reviewer_probe_m24_crossing_follows_the_discount() -> None:
+    """The reviewer's probe: M24 crossed at 16.5 times today's traffic with the alternative
+    cheaper below it, while the saving said dearer. Now the side agrees."""
+    plain = next(e for e in _probe(0) if e.option_id == "ecs_fargate")
+    dear = next(e for e in _probe(300) if e.option_id == "ecs_fargate")
+    assert plain.break_even is not None and dear.break_even is not None
+    assert [round(c.k, 1) for c in plain.break_even.crossings] == [16.5]
+    assert dear.saving is not None and dear.saving.p50 < 0
+    assert dear.break_even.state == "always_present"
+    assert side_agrees(dear)
+
+
+def test_alternative_curve_carries_its_commitment_change() -> None:
+    """A carried plan covers $40 a month of Fargate; with a $100 present discount the saving
+    is just positive, and the effective curves cross above today's traffic (worked out, the
+    alternative cheaper below the crossing). On list curves they would disagree at k = 1."""
+    bill = {"effective_cost_usd": Decimal(400), "list_cost_usd": Decimal(500)}
+    c = replace(ctx(bill=bill), held=(CARRIED,))
+    got = run(c, days=_days("sp-c", "1", "1"), observed_share=Decimal("0.3"))
+    e = by(got, "M24", "ecs_fargate", "x86_64")[0]
+    assert e.saving is not None and e.saving.p50 > 0
+    assert e.break_even is not None and e.break_even.state == "crossings"
+    assert [(round(x.k), x.alt_cheaper_above) for x in e.break_even.crossings] == [(4, False)]
+
+
+def test_disagreeing_break_even_claims_nothing() -> None:
+    """The guard itself: an always_cheaper or a crossing on the wrong side of today's traffic
+    is not reported."""
+    from cloudoptics.costmap.deploy.breakeven import BreakEven, Crossing
+    from cloudoptics.costmap.deploy.replatform import _agreeing
+    from cloudoptics.costmap.deploy.types import Range
+
+    up, down = (
+        Range(Decimal(1), Decimal(2), Decimal(3)),
+        Range(Decimal(-3), Decimal(-2), Decimal(-1)),
+    )
+    always = BreakEven((), "alt", (), Decimal(0), (), True)
+    assert _agreeing(always, up) == always
+    assert _agreeing(always, down).state == "not_computed"
+    wrong, right = Crossing(3.0, True), Crossing(0.5, True)
+    both = BreakEven((wrong, right), None, (), Decimal(0), (), True, crossed=True)
+    assert _agreeing(both, up).crossings == (right,)
+    assert _agreeing(both, down).crossings == (wrong,)
+
+
+def test_break_even_agrees_with_saving_at_every_discount() -> None:
+    for discount in (0, 60, 100, 300):
+        for e in _probe(discount):
+            assert side_agrees(e), (discount, e.option_id, e.saving, e.break_even)
+
+
+def test_disagreeing_break_even_is_filtered_in_the_report(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """The wiring: whatever break-even comes back, the evaluation never carries a side that
+    disagrees with its saving."""
+    from cloudoptics.costmap.deploy import replatform as rp
+    from cloudoptics.costmap.deploy.breakeven import BreakEven
+
+    def always_alt(present, p50, options, **_):  # type: ignore[no-untyped-def]
+        return {o: BreakEven((), "alt", (), Decimal(0), (), True) for o in options}
+
+    monkeypatch.setattr(rp, "break_even_options", always_alt)
+    priced = [e for e in _probe(300) if e.saving is not None]
+    assert priced
+    for e in priced:
+        assert e.saving is not None and e.saving.p50 < 0
+        assert e.break_even is not None and e.break_even.state == "not_computed"

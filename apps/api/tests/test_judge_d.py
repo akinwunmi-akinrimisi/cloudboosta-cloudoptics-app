@@ -23,6 +23,7 @@ from typing import Any
 
 from hypothesis import HealthCheck, given, settings
 from strategies_deploy import CAT, MOVES, TODAY, Case, cases
+from test_deploy_replatform_review import side_agrees
 
 from cloudoptics.costmap.deploy.rank import recommend
 from cloudoptics.costmap.deploy.replatform import (
@@ -156,7 +157,15 @@ def _caveat_cap(case: Case, evals: list[OptionEval]) -> None:
             assert e.status != "recommended"
 
 
+def _break_even_side(case: Case, evals: list[OptionEval]) -> None:
+    """#177 review I2: break-even is on the effective basis, so no reported side disagrees with
+    the saving's sign at today's traffic."""
+    for e in evals:
+        assert side_agrees(e), (e.option_id, e.saving, e.break_even)
+
+
 test_no_recommended_option_has_a_blocking_veto = _property(_blocking_veto)
+test_break_even_agrees_with_the_saving = _property(_break_even_side)
 test_no_closed_option_is_a_target = _property(_closed_option)
 test_no_lambda_target_above_1800_seconds = _property(_lambda_timeout)
 test_plan_is_deterministic = _property(_deterministic, ci_cap=1_000)
