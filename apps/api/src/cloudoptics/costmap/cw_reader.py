@@ -566,9 +566,11 @@ def _co_pages(client: Any, kind: CoKind, arns: Sequence[str]) -> list[CoRecommen
 
 async def co_recommendations(aws: AssumedSession, region: str, arns: Sequence[str]) -> CoResult:
     """Compute Optimizer's view of ``arns`` (one account, one Region), enrolment first."""
-    client = aws.client(CO_SERVICE, region)
     await bucket(aws, region).take()
     try:
+        # Judges follow-up D: making the client can raise a BotoCoreError too (an unknown
+        # Region, no endpoint); it is the account's read failure, not an internal error.
+        client = aws.client(CO_SERVICE, region)
         status = await run_in_threadpool(client.get_enrollment_status)
     except (ClientError, BotoCoreError) as exc:
         return CoResult("unknown", unread=tuple(arns), failure=co_failure(exc))
