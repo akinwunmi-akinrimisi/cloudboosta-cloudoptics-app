@@ -213,3 +213,51 @@ async def test_report_skips_quietly_when_a_regroup_dropped_the_group(  # type: i
         assert owner_sql("SELECT count(*) FROM map_report WHERE group_id = %s", group) == [(0,)]
     finally:
         clear(owner_sql, w)
+
+
+async def test_finish_writes_its_nodes_before_it_waits_for_the_group_lock(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw, database
+) -> None:
+    """#172 review round 2: ``snapshots.finish`` holds the group lock only for the verdict and
+    retention, not through the node batches. While a regroup holds the lock, the finishing
+    session has already written its nodes (it holds ROW EXCLUSIVE on ``map_node``) and waits
+    for the lock; then it finishes."""
+    from cloudoptics.platform.db import get_sessionmaker, scope
+
+    w, _ = await profiled(client, login, owner_sql, monkeypatch)
+    t, c = uuid.UUID(w.tenant), uuid.UUID(w.connection)
+    async with get_sessionmaker()() as db, db.begin():
+        await scope(db, tenant_id=t)
+        nodes = [
+            build._record(r)
+            for r in await db.execute(build.SELECT_NODES, {"s": uuid.UUID(str(w.snapshot))})
+        ]
+    assert nodes
+    running = uuid.uuid4()
+    owner_sql(
+        "INSERT INTO map_snapshot (id, tenant_id, connection_id, status, collector_version, "
+        "started_at) VALUES (%s, %s, %s, 'running', 'v', now() + interval '1 minute')",
+        str(running),
+        w.tenant,
+        w.connection,
+    )
+    try:
+        async with holding(database, w.connection):
+            finish = asyncio.create_task(
+                snapshots.finish(
+                    t, c, running, nodes=nodes, status="succeeded", regions=[], coverage={}
+                )
+            )
+            assert await waiting_on_the_lock(owner_sql), "finish did not take the group lock"
+            wrote = owner_sql(
+                "SELECT count(*) FROM pg_locks l JOIN pg_locks a ON a.pid = l.pid "
+                "WHERE l.relation = 'map_node'::regclass AND l.mode = 'RowExclusiveLock' "
+                "AND l.granted AND a.locktype = 'advisory' AND NOT a.granted"
+            )
+            assert wrote == [(1,)], "the nodes were not written before the lock"
+        await asyncio.wait_for(finish, WAIT_S)
+        assert owner_sql(
+            "SELECT status, node_count FROM map_snapshot WHERE id = %s", str(running)
+        ) == [("succeeded", len(nodes))]
+    finally:
+        clear(owner_sql, w)
