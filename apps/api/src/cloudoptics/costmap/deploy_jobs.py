@@ -195,15 +195,24 @@ def _admins() -> list[str]:
 
 def checkable_refs(option: Option) -> list[PriceRef]:
     """The option's price refs the weekly check can price with no workload: those whose only
-    placeholder is ``$variant`` (Spot is not in the Price List)."""
+    placeholder is ``$variant`` (Spot is not in the Price List). A ref with ``by_variant``
+    filters becomes one concrete ref per variant, so each variant's product is fetched and
+    checked with its own exact filters."""
     refs = []
     for term in option.cost:
         ref = term.price_ref
         if ref is None or ref.service == SPOT_SERVICE:
             continue
         placeholders = {v for v in ref.filters.values() if v in PLACEHOLDERS}
-        if placeholders <= {"$variant"}:
+        if not placeholders <= {"$variant"}:
+            continue
+        if not ref.by_variant:
             refs.append(ref)
+            continue
+        for variant in sorted(ref.by_variant):
+            filled = concrete(ref, variant, None)
+            if isinstance(filled, PriceRef):
+                refs.append(filled)
     return refs
 
 
@@ -1070,7 +1079,15 @@ def present_row(
         return OptionEvalRow(
             w.workload_id, present.option_id, present.variant, "couldnt_check", reason_key=reason
         )
-    got = price(q, option, present.variant, w.region, card, context=present.context)
+    got = price(
+        q,
+        option,
+        present.variant,
+        w.region,
+        card,
+        context=present.context,
+        platform=present.platform,
+    )
     if isinstance(got, CouldntPrice):
         # Not in the cache: the daily price job fetches it (#172 review I3), unless it looked
         # and AWS listed none (round 2 I-2): every missing ref of this present "looked, none".

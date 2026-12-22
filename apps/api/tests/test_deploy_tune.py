@@ -20,7 +20,19 @@ from typing import Any
 
 import numpy as np
 import pytest
-from deploy_helpers import EC2_T3_LARGE, REGION, TODAY, ec2_rows, lambda_rows, row, static
+from deploy_helpers import (
+    EC2_T3_LARGE,
+    FARGATE_ARM_GB,
+    FARGATE_ARM_VCPU,
+    FARGATE_GB,
+    FARGATE_VCPU,
+    REGION,
+    TODAY,
+    ec2_rows,
+    lambda_rows,
+    row,
+    static,
+)
 from deploy_helpers import workload as make_workload
 
 from cloudoptics.costmap.deploy import tune
@@ -118,15 +130,15 @@ def rates() -> RateCard:
     m5.update({"memory": "4 GiB"})
 
     def fargate(kind: str, arch: str, usd: str) -> Any:
-        return row(
-            "AmazonECS",
-            f"SKU-FG-{kind}-{arch}",
-            usd,
-            {
-                "usagetype": f"USE1-Fargate-{kind}-Hours" + (":perCPU" if kind == "vCPU" else ""),
-                "cpuArchitecture": arch,
-            },
-        )
+        # The real row shapes (deploy_helpers): Arm rows have their own usage type and
+        # cpuArchitecture "ARM"; x86 rows have no cpuArchitecture attribute.
+        attrs = {
+            ("vCPU", "x86_64"): FARGATE_VCPU,
+            ("GB", "x86_64"): FARGATE_GB,
+            ("vCPU", "arm64"): FARGATE_ARM_VCPU,
+            ("GB", "arm64"): FARGATE_ARM_GB,
+        }[(kind, arch)]
+        return row("AmazonECS", f"SKU-FG-{kind}-{arch}", usd, attrs)
 
     def rds(sku: str, usd: str, attrs: Mapping[str, str], unit: str) -> Any:
         return row("AmazonRDS", sku, usd, attrs, unit=unit)

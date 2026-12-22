@@ -3,11 +3,15 @@
     "product": {
       "productFamily": "Serverless",
       "attributes": {
-        "group": "AWS-Lambda-Duration",
-        "cpuArchitecture": "arm64",
+        "servicecode": "AWSLambda",
+        "location": "US East (N. Virginia)",
+        "locationType": "AWS Region",
+        "group": "AWS-Lambda-Duration-ARM",
+        "groupDescription": "Invocation duration weighted by memory assigned to function, measured in GB-s for ARM",
+        "usagetype": "Lambda-GB-Second-ARM",
+        "operation": "",
         "regionCode": "us-east-1",
-        "usagetype": "USE1-Lambda-GB-Second-ARM",
-        "servicecode": "AWSLambda"
+        "servicename": "AWS Lambda"
       },
       "sku": "FAKESKULAMBDAARM"
     },

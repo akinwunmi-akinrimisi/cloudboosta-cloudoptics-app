@@ -484,7 +484,9 @@ class _Run:
             )
             return _bare("ec2_on_demand", "on_demand", unit, context)
         if kind == "ecs_service" and f.get("workload.launch_type") == "fargate":
-            return _bare("ecs_fargate", "x86_64", UnitSize(0.0, 0.0, "fargate"), ())
+            bare = _bare("ecs_fargate", "x86_64", UnitSize(0.0, 0.0, "fargate"), ())
+            platform = f.get("node.platform")
+            return replace(bare, platform=platform if isinstance(platform, str) else None)
         return None
 
     # pricing -------------------------------------------------------------------------------
@@ -512,6 +514,7 @@ class _Run:
             self.ctx.rates,
             drivers=q.keys(),
             context=cfg.context,
+            platform=cfg.platform,
         )
         if isinstance(pv, CouldntPrice):
             return pv
@@ -869,8 +872,25 @@ def _m19(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
                 q[term.driver] = float(qty)
         if not q:
             return _Stop("couldnt_check", "bill")
-        before = price(q, option, cur.variant, run.ctx.region, run.ctx.rates, context=cur.context)
-        after = price(q, option, arm.variant, run.ctx.region, run.ctx.rates, context=arm.context)
+        ctx = run.ctx
+        before = price(
+            q,
+            option,
+            cur.variant,
+            ctx.region,
+            ctx.rates,
+            context=cur.context,
+            platform=cur.platform,
+        )
+        after = price(
+            q,
+            option,
+            arm.variant,
+            ctx.region,
+            ctx.rates,
+            context=arm.context,
+            platform=arm.platform,
+        )
         for p in (before, after):
             if isinstance(p, CouldntPrice):
                 return _Stop("couldnt_price", _price_reason(p))

@@ -944,6 +944,18 @@ def _wanted(option: Option, drivers: Collection[str] | None) -> list[CostTerm]:
     return [t for t in option.cost if drivers is None or t.driver in drivers]
 
 
+#: Windows tasks on Fargate bill their own vCPU and memory rows plus an OS licence per vCPU
+#: (Price List, read 22 Dec 2026); the catalogue prices Linux only, so never at Linux rates.
+WINDOWS_FARGATE = "Windows tasks on Fargate aren't priced yet"
+
+
+def platform_unpriced(option_id: str, platform: str | None) -> CouldntPrice | None:
+    """Why an option can't be priced for the workload's platform (#181 review B1), else None."""
+    if option_id in TASK_OPTIONS and platform == "windows":
+        return CouldntPrice("no_sku", WINDOWS_FARGATE)
+    return None
+
+
 def price(
     q: Mapping[str, float],
     option: Option,
@@ -952,10 +964,15 @@ def price(
     rates: RateCard,
     *,
     context: Mapping[str, str] | None = None,
+    platform: str | None = None,
 ) -> Decimal | CouldntPrice:
     """Σ quantity x rate x factor over the option's cost terms whose driver is in ``q``, in
     Decimal and not yet rounded (the caller rounds once). Any term that cannot be priced makes
-    the whole option ``CouldntPrice``; a quantity that is not a finite number is never priced."""
+    the whole option ``CouldntPrice``; a quantity that is not a finite number is never priced.
+    ``platform``: the configuration's platform (``platform_unpriced``)."""
+    unpriced = platform_unpriced(option.id, platform)
+    if unpriced is not None:
+        return unpriced
     total = Decimal(0)
     for term in _wanted(option, q.keys()):
         quantity = q[term.driver]
@@ -976,8 +993,13 @@ def price_vector(
     *,
     drivers: Collection[str] | None = None,
     context: Mapping[str, str] | None = None,
+    platform: str | None = None,
 ) -> PriceVector | CouldntPrice:
-    """The float price vector of ``option`` for ``drivers`` (default: every cost term)."""
+    """The float price vector of ``option`` for ``drivers`` (default: every cost term);
+    ``platform`` as in ``price``."""
+    unpriced = platform_unpriced(option.id, platform)
+    if unpriced is not None:
+        return unpriced
     terms: list[tuple[str, float]] = []
     for term in _wanted(option, drivers):
         rate = term_rate(term, region, variant, rates, context)

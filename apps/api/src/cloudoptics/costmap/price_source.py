@@ -12,7 +12,8 @@ the endpoint is in us-east-1. Filters are ``TERM_MATCH`` for ``attr: value`` and
 ``attr__contains: value`` (Filter types ``TERM_MATCH | EQUALS | CONTAINS | ANY_OF | NONE_OF``,
 https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_Filter.html,
 read 20 Dec 2026), plus ``regionCode``. Placeholder filters (``$variant`` …) are left out of the
-call, so one fetch caches every variant and the rate card picks one.
+call, so one fetch caches every variant and the rate card picks one. ``usagetype__bare`` is
+sent as ``CONTAINS`` and checked exactly by the rate card.
 
 **Pacing.** "Some Price List Query API and Price List Bulk API operations are throttled by using a
 token bucket scheme to maintain service availability." GetProducts: bucket 10, refill 5 a second,
@@ -64,6 +65,7 @@ from cloudoptics.costmap.options.rates import (
     RateCard,
     RateRow,
     SpotPoint,
+    matches,
     rows_from_price_list,
 )
 from cloudoptics.costmap.options.schema import PLACEHOLDERS, PriceRef
@@ -126,6 +128,12 @@ class TokenBucket:
         self._tokens -= 1
 
 
+def fetched_filters(ref: PriceRef) -> dict[str, str]:
+    """The filters a fetch of ``ref`` applies (``api_filters`` without the Region): what a
+    cached row must match to be one this fetch would return."""
+    return {k: v for k, v in ref.filters.items() if v not in PLACEHOLDERS}
+
+
 def ours_session() -> Any:
     """The broker's own boto3 session (our account; FQ9 = a). Never a customer role."""
     from cloudoptics.connectors.service import get_session_factory
@@ -134,15 +142,21 @@ def ours_session() -> Any:
 
 
 def api_filters(ref: PriceRef, region: str) -> list[dict[str, str]]:
-    """The ``GetProducts`` filters of a ref in a Region; placeholder filters are left out."""
+    """The ``GetProducts`` filters of a ref in a Region; placeholder filters are left out.
+
+    ``usagetype__bare`` is sent as ``CONTAINS`` (the API has no "ends with"); the rate card then
+    keeps only the exact usage type. A ref still holding ``by_variant`` filters is refused
+    (``ValueError``): its common filters alone could fetch the whole service. Only concrete refs
+    are fetched (``rates.concrete``; the weekly job fetches each variant's own; #181 M2)."""
+    if ref.by_variant:
+        raise ValueError(f"{ref.service}: fill by_variant before fetching (rates.concrete)")
     filters: list[dict[str, str]] = []
     for key, value in sorted(ref.filters.items()):
         if value in PLACEHOLDERS:
             continue
-        if key.endswith("__contains"):
-            filters.append(
-                {"Type": "CONTAINS", "Field": key.removesuffix("__contains"), "Value": value}
-            )
+        if key.endswith("__contains") or key.endswith("__bare"):
+            field = key.removesuffix("__contains").removesuffix("__bare")
+            filters.append({"Type": "CONTAINS", "Field": field, "Value": value})
         else:
             filters.append({"Type": "TERM_MATCH", "Field": key, "Value": value})
     filters.append({"Type": "TERM_MATCH", "Field": "regionCode", "Value": region})
@@ -187,6 +201,9 @@ def default_fetch() -> Fetch:
 
 
 def ref_key(ref: PriceRef, region: str) -> tuple[str, str, str]:
+    if ref.by_variant:  # never a fetched ref (those are concrete); kept apart all the same
+        both = {"filters": ref.filters, "by_variant": ref.by_variant}
+        return (ref.service, region, json.dumps(both, sort_keys=True))
     return (ref.service, region, json.dumps(ref.filters, sort_keys=True))
 
 
@@ -213,7 +230,7 @@ CURRENT_SKUS = text(
     "WITH cur AS ("
     " SELECT version FROM aws_price_rate WHERE service = :service AND region = :region"
     " ORDER BY fetched_at DESC, publication_date DESC, version DESC LIMIT 1)"
-    " SELECT DISTINCT r.sku, r.version FROM aws_price_rate r JOIN cur USING (version)"
+    " SELECT DISTINCT r.sku, r.version, r.attrs FROM aws_price_rate r JOIN cur USING (version)"
     " WHERE r.service = :service AND r.region = :region"
 )
 
@@ -270,10 +287,14 @@ async def refresh_prices(
         async with db.begin():
             current = (await db.execute(CURRENT_SKUS, {"service": service, "region": region})).all()
             # The card reads one version per (service, Region): a new version becomes current
-            # only if this fetch covered every SKU of the current one (review #168 M5).
+            # only if this fetch covered every SKU of the current one that these refs match
+            # (review #168 M5, #181 review I1: a SKU cached under an older or narrower ref, or
+            # fetched for one report, never blocks the new version for good).
             if new_version is not None and current and current[0].version != new_version:
                 fetched_skus = {r.sku for r in rows.values()}
-                if {c.sku for c in current} - fetched_skus:
+                wanted = [fetched_filters(ref) for ref in members.values()]
+                asked = {c.sku for c in current if any(matches(dict(c.attrs), f) for f in wanted)}
+                if asked - fetched_skus:
                     result.failed.append((service, region, "partial_version"))
                     continue
             for row in rows.values():

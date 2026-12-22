@@ -68,21 +68,57 @@ class Source(_Model):
         return v
 
 
+#: Filter operators after ``__``: a substring, or the usage type without its Region prefix.
+FILTER_OPERATORS = frozenset({"contains", "bare"})
+
+
+def _check_filters(filters: dict[str, str], where: str) -> None:
+    for key in filters:
+        if "__" not in key:
+            continue
+        attr, op = key.rsplit("__", 1)
+        if op not in FILTER_OPERATORS:
+            raise ValueError(f"{where} {key}: unknown operator {op}")
+        if op == "bare" and attr != "usagetype":
+            raise ValueError(f"{where} {key}: only usagetype__bare is allowed")
+
+
 class PriceRef(_Model):
-    """A Price List product. ``filters``: attribute → value (TERM_MATCH), or
-    ``<attribute>__contains`` → substring (CONTAINS); values may use ``PLACEHOLDERS``."""
+    """A Price List product. ``filters``: attribute → value (TERM_MATCH),
+    ``<attribute>__contains`` → substring (CONTAINS), or ``usagetype__bare`` → the usage type
+    without its Region prefix, exactly (``EUW2-Fargate-GB-Hours`` is ``Fargate-GB-Hours``; never
+    ``Fargate-ARM-GB-Hours``); values may use ``PLACEHOLDERS``.
+
+    ``by_variant``: variant → the extra filters that pick that variant's product, for products
+    whose variants differ in more than one attribute value (Lambda Arm rows sit in their own
+    ``-ARM`` groups; Fargate Arm rows carry ``cpuArchitecture: ARM`` and x86 rows no such
+    attribute; Price List read 22 Dec 2026). They are added to ``filters`` once the variant is
+    known; a ref with no variant to fill them is "couldn't price"."""
 
     service: str
-    filters: dict[str, str]
+    filters: dict[str, str] = Field(default_factory=dict)
+    by_variant: dict[str, dict[str, str]] = Field(default_factory=dict)
     unit_convert: UnitConvert = "none"
 
     @field_validator("filters")
     @classmethod
     def _placeholders(cls, v: dict[str, str]) -> dict[str, str]:
+        _check_filters(v, "filter")
         for key, value in v.items():
             if value.startswith("$") and value not in PLACEHOLDERS:
                 raise ValueError(f"filter {key}: unknown placeholder {value}")
         return v
+
+    @model_validator(mode="after")
+    def _variant_filters(self) -> PriceRef:
+        for variant, extra in self.by_variant.items():
+            _check_filters(extra, f"by_variant {variant}")
+            for key, value in extra.items():
+                if value.startswith("$"):
+                    raise ValueError(f"by_variant {variant} {key}: no placeholder here")
+                if key in self.filters:
+                    raise ValueError(f"by_variant {variant} {key}: already in filters")
+        return self
 
 
 class CostTerm(_Model):
@@ -200,6 +236,17 @@ class Option(_Model):
         for term in self.cost:
             if term.driver not in drivers:
                 raise ValueError(f"{self.id}: cost driver {term.driver} is not in drivers")
+        for term in self.cost:
+            ref = term.price_ref
+            if ref is None or not ref.by_variant:
+                continue
+            if set(ref.by_variant) != set(self.variants):
+                raise ValueError(
+                    f"{self.id}: cost {term.driver}: by_variant names {sorted(ref.by_variant)},"
+                    f" the variants are {sorted(self.variants)}"
+                )
+            if "$variant" in ref.filters.values():
+                raise ValueError(f"{self.id}: cost {term.driver}: $variant and by_variant")
         keys = [s.key for s in self.sources]
         if len(keys) != len(set(keys)):
             raise ValueError(f"{self.id}: duplicate source keys")

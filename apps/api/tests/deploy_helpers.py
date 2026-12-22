@@ -104,21 +104,74 @@ EC2_T3_LARGE = {
 EC2_T3_MEDIUM = {**EC2_T3_LARGE, "instanceType": "t3.medium", "usagetype": "BoxUsage:t3.medium"}
 EC2_T3_MEDIUM.update({"memory": "4 GiB"})
 EBS_GP3 = {"productFamily": "Storage", "volumeApiName": "gp3", "usagetype": "EBS:VolumeUsage.gp3"}
-LAMBDA_REQ = {"group": "AWS-Lambda-Requests", "usagetype": "Request"}
+# Real us-east-1 Price List attributes (AWSLambda bulk file, publication 10 Dec 2026, read
+# 22 Dec 2026). Arm rows sit in their own "-ARM" groups; no Lambda row has a cpuArchitecture.
+_LAMBDA_USE1 = {
+    "servicecode": "AWSLambda",
+    "location": "US East (N. Virginia)",
+    "locationType": "AWS Region",
+    "operation": "",
+    "regionCode": "us-east-1",
+    "servicename": "AWS Lambda",
+}
+LAMBDA_REQ = {
+    **_LAMBDA_USE1,
+    "group": "AWS-Lambda-Requests",
+    "groupDescription": "Invocation call for a Lambda function",
+    "usagetype": "Request",
+}
 LAMBDA_GBS = {
+    **_LAMBDA_USE1,
     "group": "AWS-Lambda-Duration",
-    "cpuArchitecture": "x86_64",
+    "groupDescription": (
+        "Invocation duration weighted by memory assigned to function, measured in GB-s"
+    ),
     "usagetype": "Lambda-GB-Second",
 }
 LAMBDA_PC = {
+    **_LAMBDA_USE1,
     "group": "AWS-Lambda-Provisioned-Concurrency",
-    "cpuArchitecture": "x86_64",
+    "groupDescription": (
+        "Concurrency weighted by memory assigned to function over the period for which it"
+        " is provisioned, measured in GB-s"
+    ),
     "usagetype": "Lambda-Provisioned-Concurrency",
 }
 LAMBDA_PC_DUR = {
+    **_LAMBDA_USE1,
     "group": "AWS-Lambda-Duration-Provisioned",
-    "cpuArchitecture": "x86_64",
+    "groupDescription": (
+        "Invocation duration, during provisioned period, weighted by memory assigned to"
+        " function, measured in GB-s"
+    ),
     "usagetype": "Lambda-Provisioned-GB-Second",
+}
+# Real us-east-1 AmazonECS attributes (same publication). Arm rows carry cpuArchitecture "ARM"
+# and an "-ARM-" usage type; x86 rows have neither.
+_ECS_USE1 = {
+    "servicecode": "AmazonECS",
+    "location": "US East (N. Virginia)",
+    "locationType": "AWS Region",
+    "tenancy": "Shared",
+    "operation": "",
+    "regionCode": "us-east-1",
+    "servicename": "Amazon Elastic Container Service",
+}
+FARGATE_VCPU = {**_ECS_USE1, "usagetype": "USE1-Fargate-vCPU-Hours:perCPU", "cputype": "perCPU"}
+FARGATE_GB = {**_ECS_USE1, "usagetype": "USE1-Fargate-GB-Hours", "memorytype": "perGB"}
+FARGATE_ARM_VCPU = {
+    **_ECS_USE1,
+    "usagetype": "USE1-Fargate-ARM-vCPU-Hours:perCPU",
+    "cpuArchitecture": "ARM",
+    "cputype": "perCPU",
+    "resource": "per vCPU per hour",
+}
+FARGATE_ARM_GB = {
+    **_ECS_USE1,
+    "usagetype": "USE1-Fargate-ARM-GB-Hours",
+    "cpuArchitecture": "ARM",
+    "memorytype": "perGB",
+    "resource": "per GB per hour",
 }
 
 

@@ -18,4 +18,40 @@ Sources (read 20 Dec 2026):
 `beginRange` 0) followed by paid tiers: the shape that must never be priced at zero (review #168
 I1).
 
-Values are made up (`FAKESKU*`, round prices). They are not AWS prices and never enter code.
+In the `FAKESKU*` files, values are made up (round prices). They are not AWS prices. No
+fixture price ever enters code.
+
+## Real rows (review of 22 Dec 2026)
+
+`price_list_eu_west_2_compute.json` and `price_list_eu_west_2_other.json` (eu-west-2) and
+`price_list_elb_us_east_1_eu_west_1.json` (us-east-1 and eu-west-1) are **real** Price List
+products, copied verbatim (product, attributes, on-demand terms, SKU, prices, `version`,
+`publicationDate`) from the public bulk files, fetched 22 Dec 2026, into the `GetProducts`
+document shape above. Each service's file has its own version:
+
+| File | Service | Version | Publication date |
+|---|---|---|---|
+| `price_list_eu_west_2_compute.json` | AWSLambda | 20261210235912 | 2026-12-10T23:59:12Z |
+| `price_list_eu_west_2_compute.json` | AmazonECS | 20261210175500 | 2026-12-10T17:55:00Z |
+| `price_list_eu_west_2_other.json` | AWSELB | 20261210175411 | 2026-12-10T17:54:11Z |
+| `price_list_eu_west_2_other.json` | AmazonDynamoDB | 20261210175451 | 2026-12-10T17:54:51Z |
+| `price_list_eu_west_2_other.json` | AmazonEC2 | 20261222000154 | 2026-12-22T00:01:54Z |
+| `price_list_eu_west_2_other.json` | AmazonS3 | 20261214230727 | 2026-12-14T23:07:27Z |
+| `price_list_eu_west_2_other.json` | AmazonVPC | 20261214171413 | 2026-12-14T17:14:13Z |
+| `price_list_elb_us_east_1_eu_west_1.json` | AWSELB | 20261210175411 | 2026-12-10T17:54:11Z |
+
+The bulk files are
+`https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/<service>/current/<region>/index.json`
+(for example
+https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSLambda/current/eu-west-2/index.json).
+
+Only rows with the file's `regionCode` are kept (what `GetProducts` returns with the
+`regionCode` filter). Each file keeps the decoy rows that a loose filter would also catch: Arm
+and Windows Fargate, Outposts, trust-store and reserved-LCU load balancers, DynamoDB
+Standard-IA, S3 annotation requests, Multi-AZ gp3 and regional NAT gateways.
+`tests/test_catalogue_price_list.py` checks that every cost term names exactly one SKU among
+them.
+
+`lambda_duration_tiered.json` carries the real us-east-1 Arm duration attributes (group
+`AWS-Lambda-Duration-ARM`, usage type `Lambda-GB-Second-ARM`, no `cpuArchitecture`); its SKU,
+tier bounds and prices are still made up.

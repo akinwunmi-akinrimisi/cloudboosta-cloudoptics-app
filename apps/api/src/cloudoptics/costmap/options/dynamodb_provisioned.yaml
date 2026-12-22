@@ -13,7 +13,7 @@ cost:
   - driver: wcu_hours
     price_ref: {service: AmazonDynamoDB, filters: {group: DDB-WriteUnits, usagetype__contains: "WriteCapacityUnit-Hrs"}}  # T17
   - driver: storage_gb_months
-    price_ref: {service: AmazonDynamoDB, filters: {usagetype__contains: "TimedStorage-ByteHrs"}}  # T17
+    price_ref: {service: AmazonDynamoDB, filters: {usagetype__bare: "TimedStorage-ByteHrs"}}  # T17
 billing_rules:
   - {rule: billed_on_provisioned_not_consumed, source: ddb_provisioned}
   - {rule: autoscaling_target_70_percent, source: ddb_target}
