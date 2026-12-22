@@ -12,8 +12,9 @@ requires:
 - template:2.2.0
 conflicts_with: []
 target_options: []
-saving: Simulated with an hour-of-week floor (the 95th-percentile need over 8 weeks, never below the two-AZ
-  floor) against the present.
+saving: Simulated with an hour-of-week floor (the 95th-percentile need of each hour of the week over the
+  stored hours, 30 days today and 8 weeks once stored; never below the two-AZ floor) against the present.
+  Below 8 weeks of stored hours, confidence is at most medium (#176 review I5).
 pillars:
 - pillar: operational_excellence
   score: 0

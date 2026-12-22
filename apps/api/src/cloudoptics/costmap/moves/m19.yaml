@@ -4,7 +4,7 @@ id: M19
 title: Graviton for Auto Scaling groups and Fargate
 kind: tune
 detect: (workload.kind == 'asg' or (workload.kind == 'ecs_service' and workload.launch_type == 'fargate'))
-  and node.arch == 'x86_64' and node.platform == 'linux' and price.region_priced
+  and node.arch == 'x86_64' and node.platform == 'linux' and price.arm_twin
 requires:
 - answers.live
 - answers.downtime
@@ -36,6 +36,19 @@ wa_bp:
 - COST06-BP02
 - SUS03-BP04
 sources:
+- key: t4g_unlimited
+  url: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-unlimited-mode.html
+  retrieved: 2026-12-22
+  quote: If the average CPU usage over a 24-hour period exceeds the baseline, you incur charges for surplus
+    credits.
+- key: graviton_option
+  url: https://docs.aws.amazon.com/ec2/latest/instancetypes/instance-type-names.html
+  retrieved: 2026-12-22
+  quote: g – AWS Graviton processors
+- key: ecs_arm_linux
+  url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ecs-arm64.html
+  retrieved: 2026-12-22
+  quote: The applications can only use the Linux operating system.
 - key: graviton_claim
   url: https://aws.amazon.com/ec2/graviton/
   retrieved: 2026-12-20
@@ -70,4 +83,4 @@ claims:
 - text: AWS says Graviton instances cost up to 20% less than comparable x86 instances; we price the actual
     rates instead.
   source: graviton_claim
-verified_at: 2026-12-20
+verified_at: 2026-12-22

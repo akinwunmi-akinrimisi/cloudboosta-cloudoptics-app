@@ -14,6 +14,9 @@ workspace."}``, after the membership check, so a non-member learns nothing eithe
   month's read limit (FQ6) and queues the first build. Audited.
 - ``PUT  /connections/{c}/map/cloudwatch-limit`` (admin): raises the month's limit, at most ten
   times the planned monthly count. Audited.
+- ``POST /map/applications/{g}/moves/{move}/done`` (member): marks a move of the application's
+  latest ready report as done for one workload, or not done; it records only and changes
+  nothing in AWS (AC8; plan Task 20). Audited when it changes something.
 
 Response shapes are the web's (``apps/web/src/api/deploy.ts``); the captures in
 ``apps/web/src/api/__fixtures__/deploy.*.json`` are written by the tests.
@@ -26,7 +29,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import ConfigDict, Field
 from pydantic.alias_generators import to_camel
@@ -34,11 +37,11 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.audit import log as audit
+from cloudoptics.costmap import build, profile_jobs
 from cloudoptics.costmap import jobs as costmap_jobs
-from cloudoptics.costmap import profile_jobs
 from cloudoptics.costmap.group_routes import CONNECTION, ONE_GROUP, short_id
 from cloudoptics.costmap.report.copy import REASON_TEXT
-from cloudoptics.identity.deps import AdminAccess, Session, ViewerAccess
+from cloudoptics.identity.deps import AdminAccess, MemberAccess, Session, ViewerAccess
 from cloudoptics.platform.api import ApiModel, user_actor
 from cloudoptics.platform.settings import get_settings
 
@@ -46,6 +49,7 @@ NOT_AVAILABLE = "Not available for this workspace."
 RAISE_ONLY = "The limit can only be raised."
 TOO_HIGH = "The limit can be at most ten times the planned monthly reads ({limit:,})."
 NOT_ACCEPTED = "Turn on traffic reading first."
+MOVE_NOT_FOUND = "Move not found"
 NO_PRICE = "The CloudWatch price could not be read, so this can't be turned on yet."
 LIMIT_FACTOR = 10
 MICRO = Decimal("0.000001")
@@ -95,6 +99,21 @@ ACCEPTED = text("SELECT cw_accepted_at FROM cloud_connection WHERE id = :c")
 ACCEPT = text(
     "UPDATE cloud_connection SET cw_accepted_at = now(), cw_accepted_by = :u "
     "WHERE id = :c AND cw_accepted_at IS NULL RETURNING cw_accepted_at"
+)
+# The move is in the application's latest ready report, for this workload (plan Task 20).
+MOVE_IN_LATEST_REPORT = text(
+    "SELECT 1 FROM map_move_eval e WHERE e.report_id = (SELECT r.id FROM map_report r "
+    "WHERE r.group_id = :g AND r.status = 'ready' ORDER BY r.created_at DESC, r.id DESC "
+    "LIMIT 1) AND e.workload_id = :w AND e.move_id = :m"
+)
+MARK_DONE = text(
+    "INSERT INTO map_move_done (tenant_id, group_id, workload_id, move_id, done_by, done_at) "
+    "VALUES (:t, :g, :w, :m, :u, now()) "
+    "ON CONFLICT (tenant_id, group_id, workload_id, move_id) DO NOTHING RETURNING done_at"
+)
+MARK_NOT_DONE = text(
+    "DELETE FROM map_move_done WHERE tenant_id = :t AND group_id = :g AND workload_id = :w "
+    "AND move_id = :m RETURNING done_at"
 )
 SET_CAP = text(
     "UPDATE map_cw_budget SET cap_metrics = :cap, "
@@ -217,6 +236,13 @@ class CloudWatchOptIn(ApiModel):
     month_usd: Decimal | None
     price_date: date | None
     couldnt_price: str | None
+
+
+class DoneBody(ApiModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
+
+    workload_id: str = Field(pattern=r"^w-[0-9a-f]{16}$")
+    done: bool
 
 
 class LimitBody(ApiModel):
@@ -412,6 +438,53 @@ async def raise_cloudwatch_limit(
         after={"capMetrics": body.cap_metrics, "month": month.isoformat()},
     )
     return await _opt_in(session, connection_id)
+
+
+@router.post(
+    "/map/applications/{group_id}/moves/{move_id}/done",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+)
+async def mark_move_done(
+    group_id: uuid.UUID,
+    move_id: str,
+    body: DoneBody,
+    request: Request,
+    access: MemberAccess,
+    session: Session,
+) -> Response:
+    """Records that the team made (or undid) a move; nothing is sent to AWS (AC8)."""
+    t = access.tenant_id
+    group = (await session.execute(ONE_GROUP, {"t": t, "g": group_id})).first()
+    if group is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found")
+    # The group lock first, as regroups and the report job take it, then the rows; the group
+    # is read again under it, since a change that held the lock may have removed it.
+    await build.lock_connection(session, group.connection_id)
+    group = (await session.execute(ONE_GROUP, {"t": t, "g": group_id})).first()
+    if group is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found")
+    found = await session.execute(
+        MOVE_IN_LATEST_REPORT, {"g": group_id, "w": body.workload_id, "m": move_id}
+    )
+    if found.first() is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, MOVE_NOT_FOUND)
+    keys = {"g": group_id, "w": body.workload_id, "m": move_id}
+    if body.done:
+        changed = await session.execute(MARK_DONE, {**keys, "t": t, "u": access.user.id})
+    else:
+        changed = await session.execute(MARK_NOT_DONE, {**keys, "t": t})
+    if changed.first() is not None:  # done twice, or undone twice: nothing to record
+        await audit.record(
+            session,
+            tenant_id=t,
+            actor=user_actor(request, access.user.id),
+            action="costmap.move_done",
+            target_type="map_group",
+            target_id=str(group_id),
+            after={"workloadId": body.workload_id, "moveId": move_id, "done": body.done},
+        )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 __all__ = ["NOT_AVAILABLE", "require_deploy", "router"]

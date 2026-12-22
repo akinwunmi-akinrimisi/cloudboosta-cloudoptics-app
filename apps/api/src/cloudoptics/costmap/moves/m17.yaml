@@ -3,8 +3,10 @@
 id: M17
 title: Mixed instances with Spot above an On-Demand base
 kind: tune
-detect: workload.kind == 'asg' and scaling.instances >= 2 and not scaling.has_mixed_instances and node.platform
-  == 'linux' and node.nonroot_volumes == 0
+# #176 review B2 (read 22 Dec 2026, ec2-auto-scaling-warm-pools.html): "Warm pools don't support
+# Spot Instances within mixed instance groups." A group with a warm pool is not offered Spot.
+detect: workload.kind == 'asg' and scaling.instances >= 2 and not scaling.has_mixed_instances and not
+  scaling.has_warm_pool and node.platform == 'linux' and node.nonroot_volumes == 0
 requires:
 - answers.replaceable
 - V-LOCAL-STATE
@@ -15,7 +17,7 @@ conflicts_with:
 - M16
 target_options: []
 saving: Units above the On-Demand base times hours times (On-Demand rate minus the Spot P50 of 30 days
-  of history, sampled per draw).
+  of history, one figure per report).
 pillars:
 - pillar: operational_excellence
   score: -1
@@ -54,7 +56,7 @@ sources:
     for your Spot Instances.
 - key: warm_pool_spot
   url: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html
-  retrieved: 2026-12-20
+  retrieved: 2026-12-22
   quote: Warm pools don’t support Spot Instances within mixed instance groups.
 confidence_rules:
 - cap: medium
@@ -83,4 +85,4 @@ dual_run_days:
 - 0
 - 0
 claims: []
-verified_at: 2026-12-20
+verified_at: 2026-12-22

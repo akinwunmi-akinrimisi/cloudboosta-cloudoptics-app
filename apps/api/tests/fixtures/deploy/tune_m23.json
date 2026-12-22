@@ -1,0 +1,35 @@
+{
+  "_about": "Standard: 1,440 h x $0.29 + 100 GB-mo x $0.10 + 1e9 I/O x $0.0000002 = $627.60. I/O-Optimized: 1,440 x $0.377 + 100 x $0.225 = $565.38. Saving $62.22.",
+  "answers": {},
+  "bill": {
+    "aurora_io_optimized": false,
+    "io_share": "0.4",
+    "qty:instance_hours": "1440",
+    "qty:io_requests": "1000000000",
+    "qty:storage_gb_months": "100"
+  },
+  "demand": {
+    "busy": 10800.0,
+    "busy_hours": 12,
+    "quiet": 0.0
+  },
+  "expect": {
+    "confidence": "high",
+    "saving_p50": "62.220000",
+    "status": "recommended"
+  },
+  "extra": {
+    "node.db_class": "db.r6g.large",
+    "workload.kind": "aurora"
+  },
+  "features": {
+    "history_days": 95
+  },
+  "off": {
+    "bill": {
+      "io_share": "0.1"
+    }
+  },
+  "present": null,
+  "workload": "db"
+}

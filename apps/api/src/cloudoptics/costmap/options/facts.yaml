@@ -79,6 +79,10 @@ facts:
     zero_etl_integration: {type: bool, source: "couldn't check in S5b: a zero-ETL integration to Redshift (#174 review I4)"}
     babelfish: {type: bool, source: "couldn't check in S5b: Babelfish on (T-SQL connections keep it awake; #174 review I4)"}
     provisioned_instance: {type: bool, source: "rds:DescribeDBClusters (a provisioned instance in the cluster)"}
+    instance_type: {type: str, source: "not read yet (#176 review): Task 25 joins it from the snapshot, the Auto Scaling group's instance type; prices M19 from the bill when the present can't be built"}
+    az_ids: {type: str, source: "not read yet (#176 review I3): Task 25 joins it from the snapshot, the AvailabilityZoneId of the group's subnets, comma-separated (M17's Spot price history); until then M17 is couldn't check not_read_yet"}
+    ebs_gb_per_instance: {type: number, source: "not read yet (#176 review I3): Task 25 joins it from the snapshot, the root EBS volume size of the group's instances in GB (M16's stopped pool); until then M16 is couldn't check not_read_yet"}
+    db_class: {type: str, source: "not read yet (#176 review I3): Task 25 joins it from the snapshot, DBInstanceClass of the Aurora cluster's instances (collectors/data.py; M23); until then M23 is couldn't check not_read_yet"}
   workload:  # §2.1 workload unit, from the graph and the profile
     kind: {type: str, values: [asg, ec2, ecs_service, lambda, apprunner_svc, eks_nodegroup, rds, aurora, dynamodb, static], source: "Task 4 workloads"}
     unit_vcpu: {type: number, source: "instance type or task size"}
@@ -112,10 +116,12 @@ facts:
     min_capacity: {type: number, source: "MinSize / MinCapacity"}
     instances: {type: number, source: "DescribeAutoScalingGroups"}
     boot_time_s: {type: number, source: "§5 M16: DescribeScalingActivities, else DefaultInstanceWarmup, else unknown"}
+    default_warmup_s: {type: number, source: "DescribeAutoScalingGroups DefaultInstanceWarmup above 0 (tune.scaling_facts; Task 25 passes it); M16's start-time fallback"}
     min_above_m18_floor: {type: bool, source: "§5 M16, M20 (simulator)"}
     ondemand_base: {type: number, source: "MixedInstancesPolicy OnDemandBaseCapacity"}
     two_az_floor: {type: number, source: "two instances across two AZs (design parameter)"}
   bill:  # bill usage types and costs (ADR-023 §5, Task 3)
+    read: {type: bool, source: "the workload's last 30 days of bill lines were read (Task 25 sets it); a usage type absent from a read bill is none (#176 review I2)"}
     bill_cost: {type: number, source: "the workload's cost on the bill, 30 days"}
     s3_internet_egress_cost: {type: number, source: "bill usage type"}
     amplify_data_served_cost: {type: number, source: "bill usage type"}
@@ -135,6 +141,7 @@ facts:
     first_request_delay: {type: str, values: ["yes", "no", dont_know], source: "Q-A6 (A3, Task 22)"}
   price:  # the rate card for this option in this Region (Task 11)
     region_priced: {type: bool, source: "every price_ref of the option resolves in the Region (§3.2)"}
+    arm_twin: {type: bool, source: "tune.py: an Arm (Graviton) twin of the present's instance type is priced in the Region, or Fargate arm64 is (move M19; #176 review I4)"}
   context:  # set per evaluation by the simulator
     k: {type: number, source: "traffic multiple on the break-even grid (§4.5)"}
     variant: {type: str, values: [x86_64, arm64, on_demand, spot, standard, extended, io_optimized, cpu, gpu_g, ip_target, lambda_target], source: "the option variant being evaluated"}

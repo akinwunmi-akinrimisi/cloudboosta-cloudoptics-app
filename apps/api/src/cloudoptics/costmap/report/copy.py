@@ -148,3 +148,116 @@ QUESTIONS: Mapping[str, tuple[str, str]] = MappingProxyType(
         ),
     }
 )
+
+#: Stay-and-tune moves (plan Task 19, ADR-024 §5): why a move is listed rather than recommended,
+#: or what to do so we can check it, by reason key. ``deploy/tune.py`` also uses ``REASON_TEXT``
+#: (the present's and the profile's reasons) and ``VETO_FIX`` (a fact we couldn't read).
+TUNE_REASON: Mapping[str, str] = MappingProxyType(
+    {
+        "gate_failed": (
+            "Our model of how this app runs today isn't close enough to its bill yet, so we "
+            "don't estimate this change. Changes worked out from the bill alone still show."
+        ),
+        "not_enough_traffic": (
+            "There wasn't enough traffic in the last 28 days to tell how much work each request "
+            "takes. We read traffic again every day, so this clears once requests pass through "
+            "the app's load balancer or API Gateway."
+        ),
+        "boot_time": (
+            "We couldn't check how long your servers take to start. Set a default instance "
+            "warmup on the Auto Scaling group, or update Cloudoptics access to version 2.3.0 or "
+            "later on the Connections page so we read the group's recent launches; both are "
+            "read at the next map refresh."
+        ),
+        "forecast_first": (
+            "Turn on predictive scaling in forecast-only mode first; it changes nothing on its "
+            "own. We show a saving only after its forecast has followed your traffic for 7 days "
+            "within 20%. We don't read those forecasts yet, so this card shows no amount for now."
+        ),
+        "bill": (
+            "This part of your bill hasn't been read yet. It fills in at the next daily cost "
+            "update."
+        ),
+        "costs_more": "Our estimate is that this would cost more, not less.",
+        "no_saving": "Our estimate shows no saving at today's traffic.",
+        "saving_uncertain": (
+            "The low end of our estimate is no saving, so we don't recommend it yet."
+        ),
+        "low_confidence": "We aren't confident enough in this estimate to recommend it.",
+        "conflicts": "This can't be combined with a change already recommended above.",
+        "warmup_only": (
+            "Your group already scales on target tracking; adding a default instance warmup "
+            "makes it react to real load. We don't put an amount on that."
+        ),
+        "not_read_yet": (
+            "We don't read this setting from your account yet, so we can't work this change "
+            "out. There is nothing to change on your side."
+        ),
+        "price_stale": "prices are out of date; we'll try again",
+        "price_ambiguous": (
+            "AWS lists more than one price for this; we'll show it once our price mapping is "
+            "checked"
+        ),
+    }
+)
+
+#: "Before you move" lines of the tune moves (plan Task 19), by key. ``{ends}`` is a date.
+TUNE_BEFORE: Mapping[str, str] = MappingProxyType(
+    {
+        "commitment": (
+            "You hold a reservation or Savings Plan that won't cover the changed servers. Our "
+            "estimate takes its unused part off the saving each month until it ends on {ends}."
+        ),
+        "commitment_unknown": (
+            "We couldn't see how much of your reservations or Savings Plans this app uses, so "
+            "our estimate assumes the most it could leave unused."
+        ),
+        "warmup_fallback": (
+            "We used the group's default instance warmup as its start time, because we "
+            "couldn't see a recent launch; the real start time may be longer."
+        ),
+        "spot_base": (
+            "Keep at least the On-Demand base running; Spot servers above it can be taken back "
+            "with two minutes' notice."
+        ),
+        "aurora_to_io": (
+            "You can switch from Aurora Standard to I/O-Optimized once every 30 days. Switching "
+            "back to Standard is allowed at any time. Servers with local NVMe storage restart "
+            "when you switch."
+        ),
+        "aurora_to_standard": (
+            "Switching from I/O-Optimized back to Standard is allowed at any time, but you can "
+            "then switch to I/O-Optimized again only once every 30 days. Servers with local NVMe "
+            "storage restart when you switch."
+        ),
+        "eks_upgrade": (
+            "Upgrade one minor version at a time, then the node groups. An in-place upgrade can "
+            "be rolled back to the previous version within 7 days."
+        ),
+        "bill_figure": (
+            "This amount is one figure worked out from the last 30 days of your bill, not a range."
+        ),
+        "t4g_unlimited": (
+            "T4g servers start in unlimited credit mode. If their average CPU over a day stays "
+            "above the baseline, AWS charges for the extra credits; set the credit option to "
+            "standard if you want a fixed hourly price."
+        ),
+        "graviton_test": (
+            "Build and test the app for Arm (Graviton) before you switch; run both side by side "
+            "for a few days."
+        ),
+    }
+)
+
+
+#: Why a report has no day rate in US dollars (``deploy_jobs.DayRate.reason``; #176 review).
+DAY_RATE_REASON: Mapping[str, str] = MappingProxyType(
+    {
+        "fx_rate_missing": (
+            "We couldn't turn your team day rate into US dollars for this report, because no "
+            "exchange rate for its currency was entered recently enough. One-off costs show "
+            "only what you pay AWS and there is no payback date until a rate is entered, or "
+            "you can set the day rate in US dollars in Settings."
+        ),
+    }
+)

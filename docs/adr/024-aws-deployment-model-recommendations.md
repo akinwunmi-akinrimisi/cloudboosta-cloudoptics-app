@@ -737,7 +737,7 @@ Detect thresholds in §5 and §6 are **screening only**. They choose what to eva
 - **Pillars.** 0, 0, 0, 0, +2, +1.
 - **WA ids.** COST08-BP01, COST08-BP03, SUS02-BP01.
 - **Sources.** Scheduled actions; "You can create a maximum of 125 scheduled actions per Auto Scaling group."
-- **Confidence.** High with 8 weeks of history; else medium.
+- **Confidence.** High with 8 weeks of history; else medium. *#176 review (22 Dec 2026):* the percentiles are taken over the stored hours (30 days today), so M14 stays at most medium until 8 weeks of hours are stored, whatever the profile's history.
 - **Steps and IaC.** `AWS::AutoScaling::ScheduledAction` pairs.
 - **Rollback.** Delete the actions.
 - **safe_without_answers.** No.
@@ -1404,6 +1404,28 @@ These pages back catalogue entries, vetoes and the price cache built in PR 4 (pl
 - EC2 InstanceTypeInfo (#174 review round 2, follow-up: instance-store volumes are local state for V-LOCAL-STATE; `instanceStorageSupported` is the documented field, not read yet): https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_InstanceTypeInfo.html
 - API Gateway endpoint type changes (#174 review round 2: an edge-optimized REST API over 29 s is still blocked, and the "before you move" line says AWS supports switching it to Regional, whose timeout can be raised): https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-api-migration.html
 - Fargate task ephemeral storage (#174 review round 2: V-LOCAL-STATE exempts ECS on Fargate because its 20 to 200 GiB disk is disposable, not absent): https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-task-storage.html
+
+**Added by S5b PR 7 (stay and tune, M13–M23; read 22 Dec 2026)**
+
+- EC2 instance type names (M19's Graviton counterpart: the options letter "g"): https://docs.aws.amazon.com/ec2/latest/instancetypes/instance-type-names.html
+- ECS task definitions for 64-bit ARM (M19 on Fargate is Linux only): https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ecs-arm64.html
+- Aurora storage configurations (DC23: Standard to I/O-Optimized once every 30 days, back at any time; DC30: the 25% rule; M23): https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Overview.StorageReliability.html
+- Re-read the same day: EKS version lifecycle (DC29; M22), Auto Scaling warm pools (M16), Lambda pricing (M21), Aurora pricing (M23).
+
+**Changed by the #176 review (22 Dec 2026)**
+
+- B1 (§4.6, M17): a held commitment still covers the usage a move leaves as it is (M17's On-Demand base), so the freed part is min(covered − kept, moved), at least 0; `bill.commitment_covered_usd` is a 730-hour month, and without it the commitments are taken to cover all they can.
+- B2 (M17): not offered on a group with a warm pool: "Warm pools don’t support Spot Instances within mixed instance groups." (https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html, read 22 Dec 2026). Unread, M17 is couldn't check "scaling".
+- I2 (M22): extended-support hours missing from the bill are none only when the bill was read (`bill.read`, set by Task 25); otherwise unknown, so M22 is couldn't check "bill". M22's detect now also requires an EKS cluster (`workload.kind == 'eks_nodegroup'`), so other workloads never show it.
+- I3: `node.az_ids` (M17), `node.ebs_gb_per_instance` (M16) and `node.db_class` (M23) are declared in facts.yaml and produced by Task 25 from the snapshot; until then a missing one is couldn't check `not_read_yet` ("We don't read this setting from your account yet…"), not "price not cached" or "refresh the map", which would not clear it. `scaling.default_warmup_s` is declared (DescribeAutoScalingGroups `DefaultInstanceWarmup`, from `tune.scaling_facts`).
+- I4 (M19): the Graviton twin keeps series, size and options, with the same vCPUs and memory; the same generation or newer wins over an older one (m7i to m7g, not m6g), then the cheapest. The detect reads its own fact `price.arm_twin`. From t2 the card warns that T4g launches as unlimited: "If the average CPU usage over a 24-hour period exceeds the baseline, you incur charges for surplus credits." (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-unlimited-mode.html, read 22 Dec 2026). The twin is worked out once per configuration.
+- I5 (M14): the 95th percentile is over the stored hours (30 days today, 8 weeks once stored); below 8 weeks of stored hours M14 is at most medium (§5 M14 updated). A test with demand that varies within each hour of the week pins the 95th percentile.
+- I1 (§4.4, A7): the tuned present is `TunedPresent(config, offset_draws, offset_moves)`: the last kept move's configuration plus, per draw on the same draws, the savings of kept moves the configuration can't hold (M17's Spot share; the bill-based M21, M22, M23). Its month is `month(config) − offset_draws`, so a re-platform saving measured from it never counts a tune saving twice.
+- Minor (M19 on an old template): a present we couldn't build (scaling settings unread) no longer stops M19, which needs no scaling settings: it is priced from the snapshot's instance type (`node.instance_type`, declared; Task 25 produces it) or an x86 Fargate service, and the billed quantities. Without the instance type it is couldn't check with the present's reason.
+- Minor (M23, DC30): detect at an I/O share of 25% or more (`>= 0.25`), per "when your I/O spending is 25% or more"; a cluster already on I/O-Optimized that is cheaper there is not shown.
+- Minor (M18): below 28 days of history M18 is not shown at all (it was listed with a reason), whatever the gate says.
+- Minor (mark as done): the route reads the application again after it takes the connection's group lock (404 "Group not found" if a change that held the lock removed it); the undo also filters on `tenant_id`; a test holds the lock and checks the route waits.
+- Minor (day rate, Q11): when the day rate can't be converted for the report day (a manual rate too old to carry forward, or none), the report keeps the amount and records `reason: fx_rate_missing` with its words (`DAY_RATE_REASON`), instead of dropping it silently; one-off costs are the cash part only and there is no payback. Deliberate deviation (X11): the day rate is set on `PATCH /v1/tenants/{t}` and is not held back when deployment advice is off for the workspace, since it is a workspace setting the report reads only when advice is on.
 
 **Standards followed by the build**
 - `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.
