@@ -259,3 +259,61 @@ def test_backtest_band_edge_that_fails_keeps_the_month(monkeypatch: Any) -> None
     assert got["status"] == "reported" and got["months_billed"] == 3
     assert got["present_error"] is not None
     assert (got["band_coverage"], got["months_banded"]) == (None, 0)
+
+
+# --- I5: the year through the job: month bounds, lines per month, the calibration cut-off -----
+
+
+def test_backtest_job_fits_on_months_1_to_9_and_scores_10_to_12(monkeypatch: Any) -> None:
+    """A step in month 10: traffic doubles and CPU per request doubles (b 0.2 -> 0.4). The
+    calibration is fitted on the series up to the end of month 9 only, so it keeps b = 0.2;
+    months 10-12 are each priced on their own hours of demand, against their own month's bill
+    lines, and the error is over those three months only."""
+    y = year(
+        b_of=lambda m: 0.2 if m <= 9 else 0.4,
+        r_of=lambda m, h: (34000.0 if h % 2 else 40000.0) * (2 if m >= 10 else 1),
+    )
+    calls: list[dict[str, Any]] = []
+    real = deploy_jobs.judge_workload
+
+    def spy(*args: Any, **kw: Any) -> Any:
+        got = real(*args, **kw)
+        lines, calib, demand = args[2], args[4], args[5]
+        calls.append(
+            {
+                "qty": lines[0].usage_quantity if lines else None,
+                "b": None if calib is None else calib.b,
+                "hours": len(demand),
+                "first": demand[0],
+                "start_how": kw["start_how"],
+                "gate": got,
+            }
+        )
+        return got
+
+    monkeypatch.setattr(deploy_jobs, "judge_workload", spy)
+    # Each month's bill has its own quantity, so a line read from the wrong month shows.
+    qty = {m: D(1000 + m) for m in range(7, 13)}
+    inp = inputs(y, qty=lambda m: qty[m])
+    calls.clear()  # work_out's own gate (building the context) is not the back-test's
+    got = compute(inp, y)
+    assert got["status"] == "reported" and got["months_billed"] == 3
+    bounds = deploy_jobs.month_bounds(y.start, y.months)
+    assert bounds[0] == datetime(2026, 1, 1, tzinfo=UTC) and bounds[12] == datetime(
+        2027, 1, 1, tzinfo=UTC
+    )
+    by_month = {m: [c for c in calls if c["qty"] == qty[m]] for m in range(7, 13)}
+    assert all(not by_month[m] for m in (7, 8, 9))  # no option yet: months 7-9 are not priced
+    for m in (10, 11, 12):
+        assert by_month[m], m
+        for c in by_month[m]:
+            assert c["hours"] == y.hours(m)
+            assert c["first"] == 80000.0  # month m's own demand, after the step
+            at = bounds[m - 1]
+            assert c["start_how"] == at.weekday() * 24 + at.hour
+    # The calibration ignores the step: every call prices with the months 1-9 fit.
+    assert {round(c["b"], 9) for c in calls} == {0.2}
+    # The error is the middle model of months 10-12 against their bills, and nothing else.
+    sim = sum((by_month[m][0]["gate"].simulated_list_usd for m in (10, 11, 12)), D(0))
+    billed = sum((qty[m] * RATE for m in (10, 11, 12)), D(0))
+    assert D(got["present_error"]) == ((sim - billed) / billed).quantize(D("0.000001"))

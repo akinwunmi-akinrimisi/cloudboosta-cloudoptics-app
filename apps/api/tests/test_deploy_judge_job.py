@@ -7,6 +7,7 @@ back-test (``_no_aws``).
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -14,10 +15,12 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 from test_deploy_report_job import _no_aws, profiled
+from test_deploy_report_locks import holding
 from test_profile_job import DAY1, clear, cw
 
 from cloudoptics.costmap import deploy_jobs
 from cloudoptics.platform.db import get_sessionmaker
+from cloudoptics.platform.settings import get_settings
 
 __all__ = ["_no_aws", "cw"]  # fixtures, used by name
 
@@ -167,3 +170,63 @@ async def test_backtest_gives_every_workload_its_series_facts(  # type: ignore[n
     assert sorted(facts) == sorted(g["workload_id"] for g in got)
     asg = [f for wid, f in facts.items() if wid in {g["workload_id"] for g in got}]
     assert any(f.window_change is not None for f in asg)  # the ALB's request count
+
+
+# --- I5: the group lock (S49) -------------------------------------------------------------------
+
+WAITING = (
+    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+    "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+)
+
+
+async def blocks_on_the_group_lock(owner_sql: Any, database: Any, w: Any, run: Any) -> Any:
+    """Run ``run()`` while another session holds the connection's group lock: it must wait
+    for it (seen in pg_locks, not finished), then finish once the lock is released."""
+    async with holding(database, w.connection):
+        task = asyncio.create_task(run())
+        waited = False
+        for _ in range(100):
+            if owner_sql(WAITING)[0][0]:
+                waited = True
+                break
+            if task.done():
+                break
+            await asyncio.sleep(0.1)
+        assert waited, "it did not wait for the group lock"
+        assert not task.done()
+    return await asyncio.wait_for(task, 60)
+
+
+async def test_backtest_waits_for_the_group_lock(  # type: ignore[no-untyped-def]
+    app, owner_sql, database
+) -> None:
+    """The series and bill lines are read under the connection's group lock, as builds, regroups
+    and the report job take it (S49)."""
+    w, group = app
+    got = await blocks_on_the_group_lock(owner_sql, database, w, lambda: backtest_group(w, group))
+    assert got and all(g["group_id"] == group for g in got)
+
+
+async def test_judge_run_reads_under_the_group_lock(  # type: ignore[no-untyped-def]
+    app, owner_sql, database, monkeypatch
+) -> None:
+    """judge_run reads the applications, effort and Compute Optimizer targets under the same
+    lock. The back-test and Compute Optimizer are stubbed: only judge_run's own lock is
+    tested here."""
+    w, _ = app
+    monkeypatch.setattr(get_settings(), "costmap_deploy_judges", True)
+
+    async def nothing(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def no_co(*args: Any, **kw: Any) -> dict[str, Any]:
+        return {"schema": "co-1", "enrolment": {}}
+
+    monkeypatch.setattr(deploy_jobs, "_backtests", nothing)
+    monkeypatch.setattr(deploy_jobs, "_compute_optimizer", no_co)
+
+    async def run() -> str:
+        return await deploy_jobs.judge_run(uuid.UUID(w.tenant), uuid.UUID(w.connection), now=DAY1)
+
+    assert await blocks_on_the_group_lock(owner_sql, database, w, run) == "judged"
