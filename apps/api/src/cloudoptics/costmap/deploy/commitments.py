@@ -22,9 +22,10 @@ EC2 Instance Savings Plan   EC2 of the same family in the same Region.
 EC2 RI                      EC2 in the same Region of the same family when the reservation is
                             size-flexible (regional, Linux/UNIX, not one of the listed
                             families), else the same instance type.
-RDS RI                      RDS of the same class family in the same Region. Never Aurora
-                            Serverless; never a change of engine (``aurora_provisioned`` is
-                            treated as one: the row does not keep the engine apart).
+RDS RI                      The same engine and licence in the same Region: RDS for the
+                            same class type (the exact class for SQL Server, Oracle License
+                            Included and Db2), Aurora provisioned for an Aurora engine. Never
+                            Aurora Serverless; never from Aurora to RDS or back.
 ==========================  =================================================================
 
 DC22, read 22 Dec 2026:
@@ -36,9 +37,17 @@ DC22, read 22 Dec 2026:
   reservations keep their exact instance type here (``family`` holds ``c4.xlarge``, not ``c4``).
   Dedicated tenancy is not on the commitment row; such an RI is treated as size-flexible (stated
   as a limit).
-- RDS (https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_WorkingWithReservedDBInstances.html):
-  "Size-flexible reserved DB instances can only scale in their instance class type." and the
-  instance must match "DB engine". Aurora
+- RDS (https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_WorkingWithReservedDBInstances.html,
+  #173 review I3): the instance must match "AWS Region", "DB engine (The DB engine's version
+  number doesn't need to match.)", "DB instance type", "Edition" and "License type
+  (license-included or bring-your-own-license)". "Size-flexible reserved DB instances can only
+  scale in their instance class type." "Size flexibility does not apply to RDS for SQL Server
+  and RDS for Oracle License Included." The page lists Db2 both as size-flexible and among the
+  engines whose "DB instance size" must match; the worst case (exact class) is taken. The engine
+  and licence come from the RI's ``ProductDescription`` kept in the row's description
+  ("1 x db.r5.large oracle-ee(byol)"); "aurora" is Aurora MySQL's legacy engine name. Aurora
+  engines ("aurora-mysql", "aurora-postgresql") are engines of their own, so an Aurora RI never
+  covers RDS and an RDS RI never covers Aurora. Aurora
   (https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/USER_WorkingWithReservedDBInstances.html):
   "Discounts for reserved DB instances are tied to instance type and AWS Region."; the page names
   no Aurora Serverless coverage, so capacity units are never covered (worst case).
@@ -107,6 +116,8 @@ MANAGED_EC2_OPTIONS = frozenset({"ecs_managed_instances", "lambda_managed_instan
 FARGATE_OPTIONS = frozenset({"ecs_fargate", "ecs_express_mode"})
 LAMBDA_OPTIONS = frozenset({"lambda_event", "lambda_function_url"})
 RDS_OPTIONS = frozenset({"rds_instance"})
+#: Provisioned Aurora; Aurora Serverless capacity units are never covered (DC22).
+AURORA_OPTIONS = frozenset({"aurora_provisioned"})
 COMPUTE_SP_OPTIONS = EC2_OPTIONS | MANAGED_EC2_OPTIONS | FARGATE_OPTIONS | LAMBDA_OPTIONS
 
 #: EC2 families without size flexibility (DC22, apply_ri.html, read 22 Dec 2026).
@@ -129,6 +140,11 @@ NOT_SIZE_FLEXIBLE = frozenset(
         "u7i-8tb",
     }
 )
+#: RDS engines whose RIs keep their exact class (prefixes of the engine name; see DC22).
+_EXACT_ENGINES = ("sqlserver", "db2")
+_LICENCES = {"li": "license-included", "byol": "bring-your-own-license"}
+_ENGINE_ALIASES = {"aurora": "aurora-mysql", "postgres": "postgresql"}
+_RDS_DESCRIPTION = re.compile(r"^\d+ x db\.\S+ ([a-z0-9-]+)(?:\((li|byol)\))?(?: |$)")
 #: Platforms whose RIs are not size-flexible, as they appear in the RI's product description.
 _FIXED_PLATFORM = re.compile(r"windows|red hat|rhel|suse", re.IGNORECASE)
 
@@ -186,6 +202,33 @@ def _sp_family(row: CommitmentRowLike, details: Mapping[str, Any]) -> str | None
     return None
 
 
+def engine_name(engine: str | None) -> str | None:
+    """AWS engine names as one spelling: ``postgres`` (DescribeDBInstances) is the RI's
+    ``postgresql``; ``aurora`` is ``aurora-mysql``."""
+    if not engine:
+        return None
+    name = engine.strip().lower()
+    return _ENGINE_ALIASES.get(name, name)
+
+
+def _rds_engine(row: CommitmentRowLike) -> tuple[str | None, str | None]:
+    """Engine and licence from "{count} x {class} {ProductDescription}[ Multi-AZ]"."""
+    found = _RDS_DESCRIPTION.match(str(getattr(row, "description", "") or ""))
+    if found is None:
+        return None, None
+    return engine_name(found.group(1)), _LICENCES.get(found.group(2) or "")
+
+
+def _rds_family(details: Mapping[str, Any], engine: str | None, licence: str | None) -> str | None:
+    cls = details.get("instanceClass")
+    if not cls:
+        return None
+    exact = (engine or "").startswith(_EXACT_ENGINES) or (
+        (engine or "").startswith("oracle") and licence == "license-included"
+    )
+    return str(cls) if exact else _family(str(cls))
+
+
 def _hourly(row: CommitmentRowLike) -> Decimal:
     """A Savings Plan's commitment is its whole hourly amount. An RI's row keeps the recurring
     hourly charge; its upfront fee is spread over the term so an All Upfront RI is not free to
@@ -210,6 +253,7 @@ def held_from_rows(rows: Sequence[CommitmentRowLike]) -> tuple[Held, ...]:
         if kind is None or r.ends_at is None or r.hourly_commitment_usd is None:
             continue
         details = r.details or {}
+        engine = licence = None
         if kind == "compute_sp":
             family, region = None, None
         elif kind == "ec2_instance_sp":
@@ -217,7 +261,8 @@ def held_from_rows(rows: Sequence[CommitmentRowLike]) -> tuple[Held, ...]:
         elif kind == "ec2_ri":
             family, region = _ec2_ri_family(r, details), r.region_id
         else:
-            family, region = _family(details.get("instanceClass")), r.region_id
+            engine, licence = _rds_engine(r)
+            family, region = _rds_family(details, engine, licence), r.region_id
         out.append(
             Held(
                 commitment_id=str(r.commitment_id),
@@ -226,6 +271,8 @@ def held_from_rows(rows: Sequence[CommitmentRowLike]) -> tuple[Held, ...]:
                 ends_at=r.ends_at,
                 family=family,
                 region=region,
+                engine=engine,
+                licence=licence,
             )
         )
     return tuple(sorted(out, key=lambda h: h.commitment_id))
@@ -239,9 +286,20 @@ def _same_family(held_family: str | None, target: str | None) -> bool:
     return held_family == _family(target) or held_family == target
 
 
-def carries_over(h: Held, option_id: str, variant: str, family: str | None, region: str) -> bool:
+def carries_over(
+    h: Held,
+    option_id: str,
+    variant: str,
+    family: str | None,
+    region: str,
+    *,
+    engine: str | None = None,
+    licence: str | None = None,
+) -> bool:
     """Whether ``h`` covers the alternative (§4.6). ``family`` is the alternative's instance
-    type or family (``m5.large`` or ``m5``; ``db.r6g.large``), ``None`` for serverless."""
+    type or family (``m5.large`` or ``m5``; ``db.r6g.large``), ``None`` for serverless.
+    ``engine`` and ``licence`` are the alternative database's (RDS RIs only); unknown is not a
+    match (worst case)."""
     if variant == "spot":
         return False  # no Savings Plan or RI applies to Spot
     if h.kind == "compute_sp":
@@ -249,7 +307,21 @@ def carries_over(h: Held, option_id: str, variant: str, family: str | None, regi
     same_region = h.region is None or h.region == region
     if h.kind in ("ec2_instance_sp", "ec2_ri"):
         return option_id in EC2_OPTIONS and same_region and _same_family(h.family, family)
-    return option_id in RDS_OPTIONS and same_region and _same_family(h.family, family)
+    return (
+        _rds_covers(h, option_id, engine, licence)
+        and same_region
+        and (_same_family(h.family, family))
+    )
+
+
+def _rds_covers(h: Held, option_id: str, engine: str | None, licence: str | None) -> bool:
+    held_engine, target = engine_name(h.engine), engine_name(engine)
+    if held_engine is None or held_engine != target:
+        return False
+    if h.licence is not None and h.licence != licence:
+        return False
+    aurora = held_engine.startswith("aurora")
+    return option_id in (AURORA_OPTIONS if aurora else RDS_OPTIONS)
 
 
 @dataclass(frozen=True)

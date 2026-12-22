@@ -45,8 +45,14 @@ class Row:
     term_months: int | None = 12
 
 
-def held(kind: str, family: str | None = None, region: str | None = "us-east-1") -> Held:
-    return Held("c1", kind, D("1"), ENDS, family, region)  # type: ignore[arg-type]
+def held(
+    kind: str,
+    family: str | None = None,
+    region: str | None = "us-east-1",
+    engine: str | None = None,
+    licence: str | None = None,
+) -> Held:
+    return Held("c1", kind, D("1"), ENDS, family, region, engine, licence)  # type: ignore[arg-type]
 
 
 # --- rows -> Held ------------------------------------------------------------------------------
@@ -143,9 +149,10 @@ def test_portability_table() -> None:
     assert carries_over(exact, "ec2_on_demand", "on_demand", "c4.xlarge", "us-east-1")
     assert not carries_over(exact, "ec2_on_demand", "on_demand", "c4.large", "us-east-1")
 
-    rds = held("rds_ri", family="db.r6g")
-    assert carries_over(rds, "rds_instance", "on_demand", "db.r6g.xlarge", "us-east-1")
-    assert not carries_over(rds, "rds_instance", "on_demand", "db.r7g.large", "us-east-1")
+    rds = held("rds_ri", family="db.r6g", engine="postgresql")
+    pg = {"engine": "postgresql"}
+    assert carries_over(rds, "rds_instance", "on_demand", "db.r6g.xlarge", "us-east-1", **pg)
+    assert not carries_over(rds, "rds_instance", "on_demand", "db.r7g.large", "us-east-1", **pg)
     assert not carries_over(rds, "aurora_serverless", "on_demand", None, "us-east-1")  # DC22
     assert not carries_over(rds, "ec2_on_demand", "on_demand", "r6g.large", "us-east-1")
 
@@ -302,3 +309,98 @@ def test_elsewhere_usage_shared_across_commitments() -> None:
     dpm = D(730) / D(24)
     assert got.lost_month_usd == (D("10") * dpm).quantize(D("0.000001"))
     assert got.stranded_usd == D("300.000000")
+
+
+# --- RDS RI portability (#173 review I3) ---------------------------------------------------------
+# https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_WorkingWithReservedDBInstances.html
+# and .../AuroraUserGuide/USER_WorkingWithReservedDBInstances.html, read 22 Dec 2026.
+
+
+def _rds_row(cid: str, description: str) -> Row:
+    cls = next(w for w in description.split() if w.startswith("db."))
+    return Row("rds_reserved", cid, details={"instanceClass": cls}, description=description)
+
+
+def test_rds_ri_engine_and_licence_parsed_from_description() -> None:
+    """``commitments/aws.py`` stores "{count} x {class} {ProductDescription}[ Multi-AZ]"."""
+    rows = [
+        _rds_row("pg", "1 x db.r6g.large postgresql"),
+        _rds_row("ss", "2 x db.m5.large sqlserver-se(li) Multi-AZ"),
+        _rds_row("ob", "1 x db.r5.large oracle-ee(byol)"),
+        _rds_row("au", "1 x db.r5.large aurora"),
+        _rds_row("ap", "1 x db.r6g.large aurora-postgresql"),
+        _rds_row("no", "db.r6g.large"),  # not in the stored shape: no engine
+    ]
+    got = {h.commitment_id: h for h in held_from_rows(rows)}
+    assert (got["pg"].engine, got["pg"].licence) == ("postgresql", None)
+    assert (got["ss"].engine, got["ss"].licence) == ("sqlserver-se", "license-included")
+    assert (got["ob"].engine, got["ob"].licence) == ("oracle-ee", "bring-your-own-license")
+    assert got["au"].engine == "aurora-mysql"  # "aurora" is Aurora MySQL's legacy engine name
+    assert got["ap"].engine == "aurora-postgresql"
+    assert got["no"].engine is None
+
+
+def test_rds_ri_engine_must_match() -> None:
+    """ "DB engine (The DB engine's version number doesn't need to match.)"."""
+    pg = held("rds_ri", family="db.r6g", engine="postgresql")
+    assert carries_over(
+        pg, "rds_instance", "on_demand", "db.r6g.large", "us-east-1", engine="postgres"
+    )
+    assert not carries_over(
+        pg, "rds_instance", "on_demand", "db.r6g.large", "us-east-1", engine="mysql"
+    )
+    assert not carries_over(pg, "rds_instance", "on_demand", "db.r6g.large", "us-east-1")
+    unknown = held("rds_ri", family="db.r6g", engine=None)
+    assert not carries_over(
+        unknown, "rds_instance", "on_demand", "db.r6g.large", "us-east-1", engine="postgresql"
+    )
+
+
+def test_rds_ri_sql_server_and_oracle_li_exact_class_only() -> None:
+    """ "Size flexibility does not apply to RDS for SQL Server and RDS for Oracle License
+    Included."; Oracle BYOL is size-flexible."""
+    rows = [
+        _rds_row("ss", "1 x db.m5.large sqlserver-se(li)"),
+        _rds_row("ol", "1 x db.r5.large oracle-se2(li)"),
+        _rds_row("ob", "1 x db.r5.large oracle-ee(byol)"),
+    ]
+    got = {h.commitment_id: h for h in held_from_rows(rows)}
+    assert got["ss"].family == "db.m5.large" and got["ol"].family == "db.r5.large"
+    assert got["ob"].family == "db.r5"
+    ss = {"engine": "sqlserver-se", "licence": "license-included"}
+    assert carries_over(got["ss"], "rds_instance", "on_demand", "db.m5.large", "us-east-1", **ss)
+    assert not carries_over(
+        got["ss"], "rds_instance", "on_demand", "db.m5.xlarge", "us-east-1", **ss
+    )
+    ob = {"engine": "oracle-ee", "licence": "bring-your-own-license"}
+    assert carries_over(got["ob"], "rds_instance", "on_demand", "db.r5.2xlarge", "us-east-1", **ob)
+
+
+def test_rds_ri_licence_must_match() -> None:
+    """ "License type (license-included or bring-your-own-license)"; unknown is not a match."""
+    ob = held("rds_ri", family="db.r5", engine="oracle-ee", licence="bring-your-own-license")
+    li = {"engine": "oracle-ee", "licence": "license-included"}
+    assert not carries_over(ob, "rds_instance", "on_demand", "db.r5.large", "us-east-1", **li)
+    assert not carries_over(
+        ob, "rds_instance", "on_demand", "db.r5.large", "us-east-1", engine="oracle-ee"
+    )
+
+
+def test_aurora_and_rds_ris_never_cross() -> None:
+    """Aurora engines are their own engines ("aurora-postgresql" is not "postgresql"): an
+    Aurora RI never covers RDS for PostgreSQL and an RDS RI never covers Aurora; an Aurora RI
+    covers provisioned Aurora of its engine and class type, never Aurora Serverless."""
+    aurora = held("rds_ri", family="db.r6g", engine="aurora-postgresql")
+    rds = held("rds_ri", family="db.r6g", engine="postgresql")
+    to_rds = ("rds_instance", "on_demand", "db.r6g.large", "us-east-1")
+    to_aurora = ("aurora_provisioned", "on_demand", "db.r6g.large", "us-east-1")
+    assert not carries_over(aurora, *to_rds, engine="postgresql")
+    assert not carries_over(rds, *to_aurora, engine="aurora-postgresql")
+    assert carries_over(aurora, *to_aurora, engine="aurora-postgresql")
+    assert not carries_over(aurora, *to_aurora, engine="aurora-mysql")
+    assert not carries_over(
+        aurora, "aurora_serverless", "on_demand", None, "us-east-1", engine="aurora-postgresql"
+    )
+    # An Aurora engine named for an RDS option (or the reverse) is not a match either.
+    assert not carries_over(aurora, *to_rds, engine="aurora-postgresql")
+    assert not carries_over(rds, *to_aurora, engine="postgresql")
