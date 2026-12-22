@@ -972,6 +972,33 @@ def test_unread_database_settings_say_what_to_check() -> None:
         assert engine.fix_key(name, CLEAR) == "aurora_settings"
 
 
+# --- #174 review round 2, 2: an unread launch type never says "answer question 5" alone --------
+
+
+@pytest.mark.parametrize("replaceable", ["no", "dont_know"])
+def test_q5_answered_no_with_an_unread_launch_type_says_what_we_couldnt_read(
+    replaceable: str,
+) -> None:
+    f = source(
+        "ecs_service", None, answers__replaceable=replaceable, workload__launch_settings_read=True
+    )
+    got = hit("V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", f, CAT))
+    assert got is not None and got.outcome == "unknown_block"
+    assert got.unknown == ("workload.launch_type",)
+    assert copy.VETO_FIX["launch_type"] in got.reason
+    assert copy.VETO_FIX["answer_q5"] not in got.reason
+    # The settings were read: a refresh would read nothing new, so none is offered.
+    assert copy.VETO_FIX["snapshot"] not in got.reason and "map_role" not in got.links
+
+
+def test_an_old_snapshot_without_launch_settings_says_refresh() -> None:
+    f = source("ecs_service", None, answers__replaceable="no", workload__launch_settings_read=False)
+    got = hit("V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", f, CAT))
+    assert got is not None and got.outcome == "unknown_block"
+    assert copy.VETO_FIX["snapshot"] in got.reason
+    assert copy.VETO_FIX["answer_q5"] not in got.reason
+
+
 # --- #174 review M1: only the unknowns that would change the outcome are listed --------------
 
 

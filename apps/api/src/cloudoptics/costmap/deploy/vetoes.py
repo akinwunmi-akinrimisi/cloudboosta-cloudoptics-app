@@ -219,10 +219,13 @@ def fix_key(name: str, facts: Mapping[str, object]) -> str:
         return "not_read"
     if name in AURORA_SETTINGS:
         return "aurora_settings"
-    # An ECS service without a launchType (a capacity-provider service) stays unread after a
-    # refresh; answering question 5 with yes is what clears V-LOCAL-STATE then (I5).
-    if name in ("answers.replaceable", "workload.launch_type"):
+    if name == "answers.replaceable":
         return "answer_q5"
+    # An ECS launch type still unread: a snapshot without the service's launch settings is
+    # read again by a refresh; one whose capacity providers we can't map is not, so the text
+    # says so and that the move stays held (#174 review round 2, 2).
+    if name == "workload.launch_type":
+        return "snapshot" if facts.get("workload.launch_settings_read") is False else "launch_type"
     if name == "answers.first_request_delay":
         return "answer_q6"
     if name == "node.nonroot_volumes":

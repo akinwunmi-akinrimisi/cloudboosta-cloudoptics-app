@@ -72,6 +72,12 @@ VETO_FIX: Mapping[str, str] = MappingProxyType(
     {
         "answer_q5": "Answer question 5 on this application's page.",
         "answer_q6": "Answer question 6 on this application's page.",
+        "launch_type": (
+            "This ECS service places its tasks through capacity providers of your own, so we "
+            "can't tell whether they run on Fargate or on your own servers, and refreshing the "
+            "map won't tell us. The move stays held. If its tasks keep nothing on disk that they "
+            "need after a restart, answering yes to question 5 clears this."
+        ),
         "answer_four": "Answer the four questions on this application's page.",
         "traffic_off": (
             "We haven't read this app's traffic yet. Turn on traffic reading for this "

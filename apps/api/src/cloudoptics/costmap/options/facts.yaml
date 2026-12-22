@@ -97,6 +97,7 @@ facts:
     db_connections_min_positive: {type: bool, source: "DatabaseConnections Minimum > 0 every hour"}
     ddb_switched_recently: {type: bool, source: "DynamoDB table BillingModeSummary (DC19)"}
     launch_type: {type: str, values: [fargate, ec2, managed_instances], source: "ECS service launch type or capacity provider (moves M19, M28, M29)"}
+    launch_settings_read: {type: bool, source: "the snapshot holds the ECS service's launchType or capacityProviderStrategy (#174 review round 2)"}
     ddb_mode: {type: str, values: [on_demand, provisioned], source: "DynamoDB table BillingModeSummary (moves M35, M36)"}
   scaling:  # map_scaling_config (Task 2, map role, template 2.3.0)
     has_target_tracking: {type: bool, source: "DescribePolicies"}

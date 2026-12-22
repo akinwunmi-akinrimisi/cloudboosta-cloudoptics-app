@@ -1041,6 +1041,25 @@ def _uncached_reason(
 #: capacity-provider service has none) are unknown: never read as Fargate (#174 review I5).
 _LAUNCH_TYPES = {"FARGATE": "fargate", "EC2": "ec2", "MANAGED_INSTANCES": "managed_instances"}
 
+#: The Fargate capacity providers (ECS API Reference, CapacityProviderStrategyItem: "To use a
+#: AWS Fargate capacity provider, specify either the FARGATE or FARGATE_SPOT capacity
+#: providers"). Any other name is the customer's own: EC2 or Managed Instances, not told apart.
+_FARGATE_PROVIDERS = frozenset({"FARGATE", "FARGATE_SPOT"})
+
+
+def _launch_type(attrs: Mapping[str, Any]) -> str | None:
+    """An ECS service's launch type: its launchType, or else ``fargate`` when every capacity
+    provider that places tasks (weight or base above 0) is a Fargate one; unknown otherwise."""
+    launch = attrs.get("launchType")
+    if launch:
+        return _LAUNCH_TYPES.get(str(launch).upper())
+    placing = {
+        str(i.get("capacityProvider"))
+        for i in attrs.get("capacityProviderStrategy") or []
+        if (i.get("weight") or 0) > 0 or (i.get("base") or 0) > 0
+    }
+    return "fargate" if placing and placing <= _FARGATE_PROVIDERS else None
+
 
 #: REST API endpoint types (GetRestApis ``endpointConfiguration.types``), strictest first: an
 #: edge-optimized API's 29 s timeout can't be raised, a Regional or private one's can (X20).
@@ -1074,8 +1093,12 @@ def workload_facts(
         "node.latency_recorded": w.kind == "lambda_fn" or bool(doors & _LATENCY_DOORS),
     }
     if w.kind == "ecs_service":
-        launch = primary_attrs.get("launchType")
-        out["workload.launch_type"] = _LAUNCH_TYPES.get(str(launch).upper()) if launch else None
+        out["workload.launch_type"] = _launch_type(primary_attrs)
+        # Whether the snapshot holds either setting: one taken before the collector kept the
+        # strategy holds neither, and a refresh reads it (#174 review round 2).
+        out["workload.launch_settings_read"] = bool(
+            primary_attrs.get("launchType") or primary_attrs.get("capacityProviderStrategy")
+        )
     return out
 
 

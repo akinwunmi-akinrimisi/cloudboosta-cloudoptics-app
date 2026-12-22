@@ -709,6 +709,58 @@ def test_facts_hash_covers_costs_demand_and_simulator(monkeypatch: Any) -> None:
 ECS_NODE = "aws:111122223333:us-east-1:ecs_service:web"
 
 
+def _ecs_context(attrs: dict[str, Any]) -> Any:
+    read, rates = fixed_asg_read()
+    [w] = read.workloads
+    ecs = replace(w, kind="ecs_service", primary_node=ECS_NODE, node_ids=(ECS_NODE,))
+    node = MapNodeRecord(
+        node_id=ECS_NODE,
+        kind="ecs_service",
+        native_id="web",
+        account_id="111122223333",
+        attrs=attrs,
+    )
+    read = replace(read, workloads=[ecs], nodes={ECS_NODE: node}, scaling=[])
+    [ctx] = work_out(read, rates, load_catalogue(), load_moves()).contexts
+    return ctx
+
+
+def cp(*providers: str, weight: int = 1) -> list[dict[str, Any]]:
+    return [{"capacityProvider": p, "weight": weight} for p in providers]
+
+
+@pytest.mark.parametrize(
+    "strategy,want",
+    [
+        # Only the Fargate capacity providers: the tasks run on Fargate.
+        (cp("FARGATE"), "fargate"),
+        (cp("FARGATE", "FARGATE_SPOT"), "fargate"),
+        # A capacity provider of the customer's own (an Auto Scaling group or Managed
+        # Instances): servers of theirs, which we can't tell apart, so unknown.
+        (cp("FARGATE", "my-asg-provider"), None),
+        (cp("my-asg-provider"), None),
+        # A provider with weight 0 and no base places no task.
+        (cp("FARGATE") + cp("my-asg-provider", weight=0), "fargate"),
+        ([], None),
+    ],
+)
+def test_work_out_maps_a_fargate_only_capacity_provider_strategy(
+    strategy: list[dict[str, Any]], want: str | None
+) -> None:
+    """#174 review round 2, 2: a service created with a capacity provider strategy has no
+    launchType (ECS API Reference, Service); FARGATE and FARGATE_SPOT are the Fargate ones
+    (CapacityProviderStrategyItem, read 22 Dec 2026)."""
+    facts = _ecs_context({"capacityProviderStrategy": strategy}).facts()
+    assert facts["workload.launch_type"] == want
+    assert facts["workload.launch_settings_read"] is bool(strategy)
+
+
+def test_work_out_says_when_the_snapshot_holds_no_launch_settings() -> None:
+    # A snapshot taken before the collector kept the strategy: a refresh reads it.
+    assert _ecs_context({}).facts()["workload.launch_settings_read"] is False
+    assert _ecs_context({"launchType": "EC2"}).facts()["workload.launch_settings_read"] is True
+
+
 @pytest.mark.parametrize(
     "launch,want",
     [
