@@ -135,7 +135,8 @@ def order[M: MoveEvalLike](
     tune: Sequence[M], replat: Sequence[OptionEval]
 ) -> tuple[list[M], list[OptionEval]]:
     """Stay-and-tune moves by P50 saving per engineer-day (then move id), then the re-platform
-    options: recommended first, then by P50 saving, then option id (§4.9)."""
+    options: recommended first, then by P50 saving, then option id (§4.9). Savings are never
+    summed: a re-platform saving is already measured against the tuned present."""
     tuned = sorted(tune, key=lambda m: (-per_day(m.saving, m.effort_days), m.move_id))
 
     def replat_key(e: OptionEval) -> tuple[int, Decimal, str, str, str, str]:

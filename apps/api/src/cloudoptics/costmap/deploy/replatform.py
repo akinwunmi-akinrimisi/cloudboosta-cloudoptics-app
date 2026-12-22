@@ -732,6 +732,16 @@ def _present_discount(ctx: DeployContext) -> float:
     return float(min(Decimal(0), eff - lst))
 
 
+def _present_month_draws(present: _Present) -> np.ndarray:
+    """The tuned present's monthly cost per draw: the one place a re-platform saving reads it.
+
+    TODO(PR 7 #176, review I1): ``tuned_present`` will carry kept bill-based and Spot moves
+    (M17, M21, ...) as a per-draw saving offset. Subtract that offset here, once, so the
+    re-platform saving (tuned present - alternative) does not count a tune saving twice (A7).
+    Nothing else in this module or in ``rank`` adds tune savings to a re-platform saving."""
+    return present.cost
+
+
 def _priced_eval(
     job: _Job,
     move: Move,
@@ -754,7 +764,7 @@ def _priced_eval(
     list_range = to_range(alt)
     eff = _effective(job, option_id, variant, list_range.p50, legs)
     adj = float(eff.month_usd - list_range.p50)
-    saving_draws = present.cost + _present_discount(ctx) - (alt + adj)
+    saving_draws = _present_month_draws(present) + _present_discount(ctx) - (alt + adj)
     od = legs[0].od
     alt_daily = alt / (np.asarray(job.shared.months).shape[1] / _HOURS_PER_DAY)
     cost = one_off(od.effort_days, ctx.day_rate_usd, od.dual_run_days, alt_daily)
