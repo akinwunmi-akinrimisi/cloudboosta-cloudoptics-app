@@ -1020,6 +1020,7 @@ The 70% stops a pass that excludes the hard cases. 20 applications means 90% tol
 
 - **Opt-in.** Compute Optimizer returns recommendations only for accounts that have opted in (DC33; checked with `GetEnrollmentStatus`). Accounts not opted in are skipped and counted.
 - **Actions used** (already allowed by `compute-optimizer:Get*` in 2.0.4): `compute-optimizer:GetEnrollmentStatus`, `GetEC2InstanceRecommendations`, `GetAutoScalingGroupRecommendations`, `GetECSServiceRecommendations`, `GetLambdaFunctionRecommendations`.
+  - *Note (22 Dec 2026, PR 12 / #180):* only `GetEnrollmentStatus`, `GetEC2InstanceRecommendations` and `GetECSServiceRecommendations` are called today. The Service Authorization Reference lists dependent actions for the other two: `GetAutoScalingGroupRecommendations` needs `autoscaling:DescribeAutoScalingGroups`, and `GetLambdaFunctionRecommendations` needs `lambda:ListFunctions` and `lambda:ListProvisionedConcurrencyConfigs`. The resource role does not grant them, so Auto Scaling groups and Lambda functions are not read yet and are counted as unread (`kind_not_read`), never as compared. Granting `autoscaling:DescribeAutoScalingGroups` is pending a founder decision; `lambda:ListFunctions` returns environment variables and stays off. No template or IAM grant changes with this note.
 - **Resources compared:** EC2 and ASGs (≥ 30 hours of data in 14 days), ECS on Fargate (24 hours; no step or target-tracking policy on both CPU and memory), Lambda (≤ 1,792 MB, ≥ 50 invocations).
 - **Reason codes** for every disagreement:
 
