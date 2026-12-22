@@ -359,3 +359,12 @@ def test_by_variant_names_each_variants_own_filters() -> None:
 def test_price_ref_refuses_unknown_operators_and_mixed_variant_filters(bad: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         PriceRef(service="AWSLambda", **bad)
+
+
+def test_bare_usage_type_reads_the_attribute_case_insensitively() -> None:
+    """#181 review M4: every filter reads attribute names case-insensitively (the Filter docs:
+    matching is "not case sensitive"); the exact usage type does too."""
+    attrs = {"UsageType": "EUW2-Fargate-GB-Hours"}
+    assert matches(attrs, {"usagetype__contains": "Fargate-GB-Hours"})
+    assert matches(attrs, {"usagetype__bare": "Fargate-GB-Hours"})
+    assert not matches(attrs, {"usagetype__bare": "Fargate-ARM-GB-Hours"})

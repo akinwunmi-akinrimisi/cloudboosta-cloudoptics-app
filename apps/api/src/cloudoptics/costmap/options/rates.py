@@ -185,15 +185,18 @@ def concrete(
 
 
 def matches(attrs: Mapping[str, str], filters: Mapping[str, str]) -> bool:
-    lowered = {k.lower(): v.lower() for k, v in attrs.items()}
+    """Every filter against the row's attributes; attribute names and values case-insensitive
+    (the Filter docs), the usage type's Region prefix read in its listed case."""
+    original = {k.lower(): v for k, v in attrs.items()}
+    lowered = {k: v.lower() for k, v in original.items()}
     for key, value in filters.items():
         if key.endswith("__contains"):
             have = lowered.get(key.removesuffix("__contains").lower())
             if have is None or value.lower() not in have:
                 return False
         elif key.endswith("__bare"):
-            have = attrs.get(key.removesuffix("__bare"))
-            if have is None or bare_usage_type(have) != value.lower():
+            listed = original.get(key.removesuffix("__bare").lower())
+            if listed is None or bare_usage_type(listed) != value.lower():
                 return False
         elif lowered.get(key.lower()) != value.lower():
             return False
