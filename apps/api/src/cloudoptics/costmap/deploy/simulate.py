@@ -12,7 +12,7 @@ draw, so the scalar and vector answers cannot drift apart.
 Lambda Managed Instances, EKS nodes), hour by hour::
 
     need_vcpu_s_h = a + b x k x r_h                                      (§2.5 calibration)
-    units_h       = clamp(floor_h, ceiling,
+    units(h)      = clamp(floor_h, ceiling,
                           ceil(need_vcpu_s_h / (vcpu_per_unit x target_util x 3600)))
 
 - A fixed rule gives its units every hour (clamped the same way); a request-tracking rule gives

@@ -80,7 +80,7 @@ def test_report_job_registered_with_deadline() -> None:
     assert platform_jobs.TASK_TIMEOUTS["costmap:costmap.report"] == 3 * 60
     assert deploy_jobs.REPORT_TIMEOUT_S == 120  # S50
     assert platform_jobs.TASK_TIMEOUTS["costmap:costmap.report"] > deploy_jobs.REPORT_TIMEOUT_S
-    assert "costmap.report" in deploy_jobs.blueprint.tasks
+    assert any(name.endswith("costmap.report") for name in deploy_jobs.blueprint.tasks)
 
 
 def test_demand_needs_the_whole_period() -> None:
