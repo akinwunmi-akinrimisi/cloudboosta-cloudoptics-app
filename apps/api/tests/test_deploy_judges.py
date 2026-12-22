@@ -903,7 +903,7 @@ async def test_acceptance_staff_only_counts_only(  # type: ignore[no-untyped-def
     assert (nc["sampling"] - ncb["sampling"], nc["lookback"] - ncb["lookback"]) == (2, 0)
     assert c["comparedWorkloads"] - cb["comparedWorkloads"] == 4
     ur, urb = c["unreadByReason"], cb["unreadByReason"]
-    assert set(ur) == {"no_access", "kind_not_read", "read_failed", "timeout"}
+    assert set(ur) == {"no_access", "kind_not_read", "read_failed", "internal_error", "timeout"}
     assert (ur["no_access"] - urb["no_access"], ur["kind_not_read"] - urb["kind_not_read"]) == (
         2,
         4,
@@ -1275,12 +1275,14 @@ async def test_co_counts_what_was_not_read_and_why() -> None:
 # --- #180 review I4: why an account or a back-test could not be read ---------------------------
 
 
-async def test_co_unexpected_error_is_read_failed_for_that_region_only(  # type: ignore[no-untyped-def]
-    monkeypatch, capsys, caplog
+async def test_co_unexpected_error_is_internal_for_that_region_only(  # type: ignore[no-untyped-def]
+    monkeypatch, capsys, caplog, expect_co_internal_error
 ) -> None:
-    """#180 re-review 5: an exception other than an AWS error or a timeout from one Region's
-    read (or one account's sign-in) is that Region's (or account's) ``read_failed``; the other
-    Regions and accounts are still read and the row is still written. Logged by class name."""
+    """#180 re-review 5 and round 4 N6: an exception other than an AWS error or a timeout from
+    one Region's read (or one account's sign-in) is a bug of ours: that Region's (or account's)
+    ``internal_error``, counted apart from ``read_failed``; the other Regions and accounts are
+    still read and the row is still written. Logged at error level with the class name and the
+    raising frame (file:line), never the message."""
     ok, broken = "111122223333", "222233334444"
 
     def ec2(account: str, region: str = "us-east-1") -> str:
@@ -1329,13 +1331,17 @@ async def test_co_unexpected_error_is_read_failed_for_that_region_only(  # type:
     finally:
         connectors.set_session_factory(None)
     assert got["enrolment"] == {ok: "Active", broken: "unknown"}
-    assert got["regions_unread"] == {ok: {"eu-west-1": "read_failed"}}
-    assert got["unknown_reason"] == {broken: "read_failed"}
+    assert got["regions_unread"] == {ok: {"eu-west-1": "internal_error"}}
+    assert got["unknown_reason"] == {broken: "internal_error"}
     assert got["compared"] == 1
-    assert got["unread_by_reason"]["read_failed"] == 2
+    assert got["unread_by_reason"]["internal_error"] == 2
+    assert got["unread_by_reason"].get("read_failed", 0) == 0
     out = capsys.readouterr()
     logged = out.out + out.err + caplog.text
     assert "SECRET" not in logged and "KeyError" in logged and "ValueError" in logged
+    assert "test_deploy_judges.py:" in logged  # the raising frame
+    assert sorted(e["error"] for e in expect_co_internal_error) == ["KeyError", "ValueError"]
+    assert all(e["where"].startswith("test_deploy_judges.py:") for e in expect_co_internal_error)
 
 
 async def test_co_says_why_an_account_was_not_read() -> None:
@@ -1407,7 +1413,13 @@ async def test_co_says_why_an_account_was_not_read() -> None:
     assert got["compared"] == 1
     assert got["unread_by_reason"] == {"read_failed": 4}
     # Every reason the job can write has its text and a fix that clears it.
-    for reason in {*got["unknown_reason"].values(), "timeout", "read_failed", "Inactive"}:
+    for reason in {
+        *got["unknown_reason"].values(),
+        "timeout",
+        "read_failed",
+        "internal_error",
+        "Inactive",
+    }:
         text, fix = CO_ACCOUNT_REASON[reason]
         assert text and fix
     assert "unknown" not in CO_ACCOUNT_REASON  # split by cause

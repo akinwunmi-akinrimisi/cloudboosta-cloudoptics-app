@@ -109,7 +109,7 @@ class Backtest(ApiModel):
 
 
 #: Why a resource Compute Optimizer could speak about was not compared (#180 review M3).
-CO_UNREAD = ("no_access", "kind_not_read", "read_failed", "timeout")
+CO_UNREAD = ("no_access", "kind_not_read", "read_failed", "internal_error", "timeout")
 
 
 class ComputeOptimizer(ApiModel):

@@ -547,5 +547,10 @@ CO_ACCOUNT_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
             "Compute Optimizer didn't answer for this account this month.",
             "Nothing to change: we try again next month.",
         ),
+        "internal_error": (
+            "Our own check stopped on an error while reading Compute Optimizer for this "
+            "account this month.",
+            "Nothing to change on your side: we look into it, and it runs again next month.",
+        ),
     }
 )

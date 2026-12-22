@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import time
 import uuid
 from collections import defaultdict
@@ -2625,6 +2626,24 @@ def co_targets_of(
     return out
 
 
+def _raised_at(exc: BaseException) -> str:
+    """The frame that raised ``exc``: its file name (no path) and line, never the message."""
+    tb = exc.__traceback__
+    if tb is None:
+        return "unknown"
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    return f"{os.path.basename(tb.tb_frame.f_code.co_filename)}:{tb.tb_lineno}"
+
+
+def _co_internal_error(exc: BaseException) -> str:
+    """Round 4 N6: an exception that is neither an AWS error nor a timeout is a bug of ours.
+    Logged at error level with its class name and the raising frame (a message can carry
+    response text, and the logs reach a public CI); returns the reason key."""
+    log.error("costmap.judge.co_failed", error=type(exc).__name__, where=_raised_at(exc))
+    return "internal_error"
+
+
 async def _compute_optimizer(
     tenant_id: uuid.UUID,
     stack: str | None,
@@ -2647,6 +2666,8 @@ async def _compute_optimizer(
     recs: dict[str, CoRecommendation] = {}
     unread: set[str] = set()
     timed_out: set[str] = set()
+    #: Round 4 N6: resources a bug of ours stopped us reading (not Compute Optimizer's answer).
+    internal: set[str] = set()
 
     def late() -> bool:
         return deadline is not None and _clock() >= deadline
@@ -2674,10 +2695,9 @@ async def _compute_optimizer(
             unread |= {arn for arns in by_account.get(account, {}).values() for arn in arns}
             continue
         except Exception as exc:  # #180 re-review 5: one account never costs the row
-            log.warning("costmap.judge.co_failed", error=type(exc).__name__)
             enrolment[account] = "unknown"
-            unknown_reason[account] = "read_failed"
-            unread |= {arn for arns in by_account.get(account, {}).values() for arn in arns}
+            unknown_reason[account] = _co_internal_error(exc)
+            internal |= {arn for arns in by_account.get(account, {}).values() for arn in arns}
             continue
         regions = by_account.get(account) or {HOME_REGION: []}
         answered: list[str] = []
@@ -2695,10 +2715,8 @@ async def _compute_optimizer(
                 timed_out |= set(arns)
                 continue
             except Exception as exc:  # #180 re-review 5: one Region never costs the row
-                # The class name only: a message can carry response text (public CI logs).
-                log.warning("costmap.judge.co_failed", error=type(exc).__name__)
-                failed[region] = "read_failed"
-                unread |= set(arns)
+                failed[region] = _co_internal_error(exc)
+                internal |= set(arns)
                 continue
             if got.enrolment == "unknown":
                 failed[region] = got.failure or "read_failed"
@@ -2733,6 +2751,9 @@ async def _compute_optimizer(
             continue  # counted by account (skipped_not_opted_in)
         if t.arn in timed_out:
             unread_by["timeout"] += 1
+            continue
+        if t.arn in internal:
+            unread_by["internal_error"] += 1
             continue
         if t.arn in unread or enrolment.get(t.account_id) != "Active":
             unread_by["read_failed"] += 1
