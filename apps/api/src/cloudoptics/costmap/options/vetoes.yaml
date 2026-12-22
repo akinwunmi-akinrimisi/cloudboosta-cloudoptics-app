@@ -63,9 +63,14 @@ vetoes:
     on_unknown: block
     reason: "Some requests take longer than API Gateway can wait (30 seconds for HTTP APIs, 29 for edge-optimized REST APIs)."
     before_you_move: null
+    # #174 review round 2, 7: AWS supports changing an edge-optimized API to Regional, whose
+    # 29 s can then be raised (V-APIGW-REST-TIMEOUT).
+    before_you_move_by_option:
+      apigw_rest: "AWS lets you switch an edge-optimized REST API to Regional; a Regional API's 29-second wait can then be raised by AWS on request, though that may lower your account's request rate quota in this Region. Check how the switch changes what your clients send (an edge-optimized API removes the Content-MD5 header) before you move."
     sources:
       - {key: http_timeout, url: "https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-quotas.html", retrieved: 2026-12-21, quote: "Maximum integration timeout | 30 seconds | No"}
       - {key: rest_edge_timeout, url: "https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-execution-service-limits-table.html", retrieved: 2026-12-22, quote: "Integration timeout for edge-optimized APIs | 50 milliseconds - 29 seconds for all integration types"}
+      - {key: rest_endpoint_switch, url: "https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-api-migration.html", retrieved: 2026-12-22, quote: "The following endpoint type changes are supported: From edge-optimized to Regional or private"}
   - id: V-APIGW-REST-TIMEOUT
     applies_to: [apigw_rest]
     # X20: Regional and private REST APIs: 29 s by default, "Yes *" in the "Can be increased"

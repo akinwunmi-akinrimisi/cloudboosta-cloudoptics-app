@@ -521,3 +521,12 @@ def test_caveat_veto_needs_its_unknown_words() -> None:
                 "vetoes.yaml",
                 lambda d, f=field: next(v for v in d["vetoes"] if v["id"] == "V-PAYLOAD").pop(f),
             )
+
+
+def test_before_you_move_by_option_names_only_applicable_options() -> None:
+    """#174 review round 2, 7: a per-option "before you move" line must name an option the veto
+    applies to."""
+    v = load_catalogue().vetoes["V-APIGW-TIMEOUT"]
+    assert set(v.before_you_move_by_option) == {"apigw_rest"}
+    with pytest.raises(ValueError, match="before_you_move_by_option"):
+        v.model_validate({**v.model_dump(), "before_you_move_by_option": {"lambda_event": "x"}})

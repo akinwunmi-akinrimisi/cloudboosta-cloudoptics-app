@@ -384,8 +384,16 @@ def test_rest_regional_or_private_over_29_s_is_a_caveat(endpoint: str) -> None:
 def test_rest_edge_over_29_s_stays_a_hard_veto() -> None:
     f = facts(profile__latency_max_s=29.5, node__apigw_endpoint_type="edge")
     hits = vetoes_at("apigw_rest", "x86_64", f, CAT)
-    assert (h := hit("V-APIGW-TIMEOUT", hits)) is not None and h.outcome == "blocked"
+    h = hit("V-APIGW-TIMEOUT", hits)
+    assert h is not None and h.outcome == "blocked"
     assert hit("V-APIGW-REST-TIMEOUT", hits) is None
+    # #174 review round 2, 7: the block says AWS lets you switch the API to Regional.
+    line = h.before_you_move
+    assert line is not None and "Regional" in line and "edge-optimized" in line
+    # An HTTP API has no such switch: no line.
+    http = vetoes_at("apigw_http", "x86_64", facts(profile__latency_max_s=31.0), CAT)
+    g = hit("V-APIGW-TIMEOUT", http)
+    assert g is not None and g.before_you_move is None
 
 
 def test_rest_unread_endpoint_type_fails_closed_with_a_fix() -> None:

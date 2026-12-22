@@ -244,6 +244,9 @@ class Veto(_Model):
     on_unknown: OnUnknown
     reason: str
     before_you_move: str | None = None
+    #: A different "before you move" line for some options (#174 review round 2, 7: an
+    #: edge-optimized REST API can be switched to Regional; an HTTP API can't).
+    before_you_move_by_option: dict[str, str] = Field(default_factory=dict)
     sources: list[Source]
     #: X20 (#174 review I1, 22 Dec 2026): the veto rests on an AWS quota the customer can ask
     #: AWS to raise. True is then a caveat (the option stays in, confidence capped at medium,
@@ -256,11 +259,19 @@ class Veto(_Model):
     unknown_reason: str | None = None
     unknown_before_you_move: str | None = None
 
+    def before_you_move_for(self, option_id: str) -> str | None:
+        """The "before you move" line for ``option_id``."""
+        return self.before_you_move_by_option.get(option_id, self.before_you_move)
+
     @model_validator(mode="after")
     def _per_option(self) -> Veto:
         extra = sorted(set(self.when_by_option) - set(self.applies_to))
         if extra:
             raise ValueError(f"{self.id}: when_by_option names {extra}, not in applies_to")
+        if set(self.before_you_move_by_option) - set(self.applies_to):
+            raise ValueError(
+                f"{self.id}: before_you_move_by_option names an option not in applies_to"
+            )
         if self.near is not None and set(self.near.when_by_option) - set(self.applies_to):
             raise ValueError(f"{self.id}: near.when_by_option names an option not in applies_to")
         if self.on_unknown == "caveat" and not (

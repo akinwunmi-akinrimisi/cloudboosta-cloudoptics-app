@@ -316,7 +316,8 @@ def vetoes_at(
             reason = veto.reason
             if got == "blocked":
                 unknown = ()
-        hits.append(VetoHit(veto.id, got, reason, veto.before_you_move, unknown, links, quota))
+        line = veto.before_you_move_for(option_id)
+        hits.append(VetoHit(veto.id, got, reason, line, unknown, links, quota))
     return tuple(hits)
 
 
