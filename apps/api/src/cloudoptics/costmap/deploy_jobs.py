@@ -1565,9 +1565,9 @@ async def deploy_facts(
     servers = [w.workload_id for w in workloads if w.kind in SERVER_WORKLOADS and not w.over_limit]
     no_memory, profiled = False, 0
     if servers:
-        found = list(await db.execute(NO_MEMORY, {"c": connection_id, "w": servers}))
-        no_memory = any(r.gap for r in found)
-        profiled = len(found)
+        profiles = list(await db.execute(NO_MEMORY, {"c": connection_id, "w": servers}))
+        no_memory = any(r.gap for r in profiles)
+        profiled = len(profiles)
     # Not checked until every profiled server workload has a profile (none: not checked yet).
     memory_checked = bool(servers) and profiled == len(servers)
     ecs_on_ec2 = on_ec2(n.launch_type for n in nodes if n.kind == ECS)

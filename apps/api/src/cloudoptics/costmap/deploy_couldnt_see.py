@@ -3,9 +3,11 @@
 ``deploy_lines`` turns an application's ``DeployFacts`` into the ADR-024 section 11 rows that
 apply, in the ADR's order. Each line says what we couldn't check (``item``) and how to let us see
 more (``detail``), with the place to do it (``link``): ``map_role`` (update Cloudoptics access),
-``cw_limit`` (the monthly CloudWatch read limit) or ``compute_optimizer`` (AWS's own page on
-turning Compute Optimizer on). ``couldnt_see.for_application`` appends them after the S4 lines
-only when deployment advice is on for the workspace.
+``refresh`` (a read not made yet: the next map refresh makes it), ``cw_limit`` (the monthly
+CloudWatch read limit) or ``compute_optimizer`` (AWS's own page on turning Compute Optimizer
+on). "Update" is said only when the stack is below 2.3.0 or a read was denied (PR 9b review).
+``couldnt_see.for_application`` appends them after the S4 lines only when deployment advice is
+on for the workspace.
 
 ``TEXT`` is the only place this wording lives (S45: plain words, "couldn't check", no banned
 words; the test scans it). Pure: no database, no AWS call. ``deploy_jobs.deploy_facts`` reads the
@@ -14,10 +16,11 @@ facts.
 Two rows say something other than ADR-024's "update to 2.3.0" when an update would not help
 (checked against AWS's docs, 22 Dec 2026):
 
-- An ECS service with the older ARN format (no cluster name) cannot be matched to its
-  Application Auto Scaling target. The Amazon ECS Developer Guide, "Access Amazon ECS features
-  with account settings": "For Amazon ECS services and tasks to transition to the new ARN and
-  resource ID formats, you must recreate the service or task."
+- An ECS service with the older ARN format (no cluster name) and no stored ``clusterArn``
+  cannot be matched to its Application Auto Scaling target (with one, ``scaling`` matches
+  it). The Amazon ECS Developer Guide, "Access Amazon ECS features with account settings":
+  "For Amazon ECS services and tasks to transition to the new ARN and resource ID formats,
+  you must recreate the service or task."
 - The map role cannot tell which Lambda functions are Lambda Managed Instances ones (PR 1, DC27),
   and GetFunctionScalingConfig needs a qualifier we have no source for, so their limits are
   "not available yet" whatever the template version (PR 9b review finding 2).
