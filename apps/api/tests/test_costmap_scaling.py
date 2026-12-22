@@ -642,6 +642,34 @@ async def test_ecs_service_with_the_old_arn_format_says_why(world: World) -> Non
     assert rows[(ECS.node_id, "aas_targets")].coverage == "ok"
 
 
+async def test_old_arn_service_matched_through_its_cluster_arn(world: World) -> None:
+    """PR 9b review finding 7: the collector stores the service's ``clusterArn``, so an old
+    short-ARN service is matched to ``service/<cluster>/<service>`` and gets real rows; only a
+    service without ``clusterArn`` keeps the ``ecs_short_arn`` reason."""
+    arn = f"arn:aws:ecs:{US}:{ACCT}:service/sample-webapp"
+    old = MapNodeRecord(
+        node_id=f"{ACCT}:{US}:{arn}",
+        kind="ecs_service",
+        native_id=arn,
+        account_id=ACCT,
+        region=US,
+        arn=arn,
+        attrs={"clusterArn": f"arn:aws:ecs:{US}:{ACCT}:cluster/default"},
+    )
+    rows = await read(full_world(world), [old])
+    mine = {source: r for (node, source), r in rows.items() if node == old.node_id}
+    assert sorted(mine) == ["aas_forecast", "aas_policies", "aas_scheduled", "aas_targets"]
+    assert {r.reason for r in mine.values()} == {None}
+    assert mine["aas_targets"].coverage == "ok"
+    assert [i["ScalableDimension"] for i in mine["aas_targets"].config["items"]] == [
+        "ecs:service:DesiredCount"
+    ]
+    assert scaling()._node_key(old) == "ecs:service/default/sample-webapp"
+    # A cluster ARN that is not one (or no name) gives no key: the reason stays.
+    bad = MapNodeRecord(**{**old.__dict__, "attrs": {"clusterArn": "default"}})
+    assert scaling()._node_key(bad) is None
+
+
 async def test_forecasts_are_read_for_ecs_only(world: World) -> None:
     """Review N5 of #164: only ECS services get an ``aas_forecast`` row, so a predictive policy
     in another namespace makes no GetPredictiveScalingForecast call (its result would be

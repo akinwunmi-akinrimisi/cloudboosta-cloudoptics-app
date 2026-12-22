@@ -27,7 +27,8 @@ ScalingCoverage = Literal["ok", "denied", "not_called", "template_too_old"]
 # Why a ``not_called`` read was not made, when that is known before calling: ``lmi_unknown``,
 # the map role cannot tell whether a function is a Lambda Managed Instances one;
 # ``qualifier_invalid``, the qualifier is not one GetFunctionScalingConfig accepts;
-# ``ecs_short_arn``, an ECS service with the old ARN format (no cluster), which cannot be matched
+# ``ecs_short_arn``, an ECS service with the old ARN format (no cluster) and no stored
+# ``clusterArn`` either, which cannot be matched
 # to its Application Auto Scaling target; ``arn_unreadable``, another node whose ARN gives no
 # target key.
 ScalingReason = Literal["lmi_unknown", "qualifier_invalid", "ecs_short_arn", "arn_unreadable"]

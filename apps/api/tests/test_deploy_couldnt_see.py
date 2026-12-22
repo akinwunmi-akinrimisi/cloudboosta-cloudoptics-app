@@ -238,6 +238,13 @@ def test_lmi_limits_not_available_yet_whatever_the_template(current: bool, cover
     assert "Update" not in line.detail
 
 
+def test_old_arn_service_matched_through_its_cluster_gets_no_recreate_advice() -> None:
+    """Finding 7: once an old-ARN service is matched through its clusterArn its reads are
+    ordinary ones, so no line tells the customer to recreate it."""
+    matched = with_(CLEAR, kinds=frozenset({"ecs_service"}), ecs_scheduled_read=True)
+    assert not [line for line in deploy_lines(matched) if "recreat" in line.detail]
+
+
 def test_paused_row_links_to_limit_dialog() -> None:
     [line] = deploy_lines(with_(CLEAR, paused_this_month=True))
     assert line.item == "How your apps ran this month (paused)"
