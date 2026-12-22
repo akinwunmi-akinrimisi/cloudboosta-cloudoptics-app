@@ -54,7 +54,10 @@ ORDER: tuple[str, ...] = (
 # Node kinds (ADR-023 section 3) the rows look for.
 ASG, ECS, LAMBDA, EC2 = "asg", "ecs_service", "lambda", "ec2_instance"
 
-UPDATE = "Update Cloudoptics access to 2.3.0 with the map on"
+# Where a link follows, the detail doesn't repeat its words (PR 9b review finding 10): the web's
+# label is "Update Cloudoptics access to 2.3.0", "Raise the monthly read limit" or "How to turn
+# on Compute Optimizer".
+UPDATE = "We read these with the map on and access version 2.3.0 or later"
 NOT_YET = "We read these at the next map refresh"
 
 # Customer wording, key -> (item, detail). "{n}" and "{parts}" are filled in for the count.
@@ -63,7 +66,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "scaling_settings_yet": ("Scaling settings: couldn't check yet", NOT_YET),
     "profiles_paused": (
         "How your apps ran this month (paused)",
-        "An admin can raise the monthly CloudWatch read limit",
+        "This month's CloudWatch read limit is reached. An admin can raise it",
     ),
     "workloads_over_limit": (
         "{n} more {parts} of this application",
@@ -103,7 +106,7 @@ TEXT: dict[str, tuple[str, str]] = {
     ),
     "compute_optimizer": (
         "A second opinion from AWS Compute Optimizer",
-        "Turn on Compute Optimizer in your AWS account (free; its enhanced metrics are paid)",
+        "Free in your AWS account; its enhanced metrics are paid",
     ),
 }
 

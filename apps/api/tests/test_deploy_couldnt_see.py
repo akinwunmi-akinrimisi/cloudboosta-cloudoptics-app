@@ -40,7 +40,13 @@ ADR_ORDER = [
     "request_limits",
     "compute_optimizer",
 ]
-UPDATE = "Update Cloudoptics access to 2.3.0 with the map on"
+UPDATE = "We read these with the map on and access version 2.3.0 or later"
+# The web's link labels (apps/web CouldntSeePanel and words.ts), for the repetition check.
+LINK_LABELS = {
+    "map_role": "Update Cloudoptics access to 2.3.0",
+    "cw_limit": "Raise the monthly read limit",
+    "compute_optimizer": "How to turn on Compute Optimizer",
+}
 BANNED = ("finops", "topology", "allocation key", "showback", "monte carlo", "p50", "missing")
 
 # Everything seen: no line at all.
@@ -269,7 +275,7 @@ def test_old_arn_service_matched_through_its_cluster_gets_no_recreate_advice() -
 def test_paused_row_links_to_limit_dialog() -> None:
     [line] = deploy_lines(with_(CLEAR, paused_this_month=True))
     assert line.item == "How your apps ran this month (paused)"
-    assert line.detail == "An admin can raise the monthly CloudWatch read limit"
+    assert line.detail == "This month's CloudWatch read limit is reached. An admin can raise it"
     assert line.link == "cw_limit"
 
 
@@ -391,6 +397,19 @@ def test_every_line_says_how_to_see_more() -> None:
         "request_limits": None,
         "compute_optimizer": "compute_optimizer",
     }
+
+
+def _trigrams(text: str) -> set[tuple[str, ...]]:
+    words = re.findall(r"[a-z0-9.']+", text.lower())
+    return {tuple(words[i : i + 3]) for i in range(len(words) - 2)}
+
+
+def test_detail_does_not_repeat_its_link() -> None:
+    """Finding 10: where a link carries the words, the detail doesn't say them again."""
+    for line in deploy_lines(ALL):
+        label = LINK_LABELS.get(line.link or "")
+        if label:
+            assert not _trigrams(label) & _trigrams(line.detail), (line.key, line.detail)
 
 
 def _s4(**kw: Any) -> list[CouldntSee]:
