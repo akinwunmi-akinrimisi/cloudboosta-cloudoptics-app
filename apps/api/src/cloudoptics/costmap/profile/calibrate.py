@@ -16,6 +16,39 @@ Small samples are not fitted: fewer than ``MIN_POINTS`` complete hours, no varia
 or an unknown vCPU size give ``None`` (S49). ``r2`` and ``se_b`` are stored so the report can say
 how well the line fits (R² below 0.5 caps re-platform moves at low confidence, ADR-024 §2.5).
 
+**The slope's uncertainty for the Monte Carlo draws** (PR 3 review note, plan Task 16). Hourly
+points are autocorrelated (traffic and CPU move together over hours), so the OLS ``se_b``
+understates how uncertain ``b`` is, and P10-P90 ranges drawn from it come out too narrow.
+``se_b_hac`` is the Newey-West (HAC) standard error with a Bartlett kernel, taken over **days**
+(#173 review I5), widened by the Kiefer-Vogelsang fixed-b critical value (round 3)::
+
+    s_t     = (x_t - x̄) u_t on the full hourly grid, 0 for an hour not kept
+    d_k     = Σ_{t in day k} s_t      (24-hour blocks, from the day of the first kept hour to
+                                       the day of the last; days before or after are not days
+                                       of the series)
+    S       = Σ d_k² + 2 Σ_{l=1..L} (1 - l/(L+1)) Σ_k d_k d_{k-l},   L = min(7, max(D // 4, 1))
+    se_raw  = sqrt(S / Sxx² x n / (n - 2))
+    se_hac  = se_raw x cv_0.90(c) / 1.2816,    c = (L + 1) / D   (D the number of days)
+
+Why days. The slope's variance is Var(Σ_t s_t) / Sxx², and Σ_t s_t = Σ_k d_k whatever the
+grouping. Hourly scores share the day's pattern (a day busier or quieter in the same hours than
+the line says), so an hourly kernel with a one-day lag misses the correlation from one day to
+the next. Summed by day, every correlation inside a day is counted, and a 7-day lag reaches
+across a week. Hours not kept stay on the grid as 0, so a lag is a whole number of days.
+
+Why the critical value. With 28 days the bandwidth is a fixed share c of the sample, and the
+t-statistic built on ``se_raw`` is not normal: its distribution depends on c (Kiefer and
+Vogelsang 2005, "A new asymptotic theory for heteroskedasticity-autocorrelation robust tests",
+Econometric Theory 21(6), https://cae.economics.cornell.edu/05-08.pdf). The draws use
+Normal(b̂, se_hac), whose P10-P90 band is b̂ ± 1.2816 se_hac, so scaling by the fixed-b 90%
+critical value over the normal one makes that band the fixed-b 80% interval. The values are
+Table I of that paper ("Asymptotic Critical Values for t_b Using Bartlett Kernel", 90% row),
+interpolated linearly in c, with c = 0 the normal value; ``M = bT`` there is ``L + 1`` here.
+(Round 2 divided S by 1 - c + c²/3, which was derived for this note, not quoted from the
+paper; simulated coverage of the nominal 80% band was 71.8% with it and 76.0% with the
+critical values, #173 review round 3.) Newey and West (1987), Econometrica 55(3), for the
+kernel. Task 16 draws ``b`` from ``se_b_hac`` only, never from ``se_b``.
+
 Pure (S40).
 """
 
@@ -26,6 +59,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
+
+import numpy as np
 
 from cloudoptics.costmap.profile.features import (
     ECS_CI,
@@ -48,6 +83,25 @@ if TYPE_CHECKING:
 MIN_POINTS = 72
 WINDOW_H = RECENT_DAYS * 24
 UNITS_METRIC = "GroupInServiceInstances"
+#: The HAC lag in days (design parameter, see the module docstring).
+HAC_LAG_DAYS = 7
+DAY_H = 24
+Z_90 = 1.2816
+#: Kiefer and Vogelsang (2005), Table I, Bartlett kernel, 90% row: (c = M/T, critical value).
+#: c = 0 is the normal value. https://cae.economics.cornell.edu/05-08.pdf, read 22 Dec 2026.
+KV_BARTLETT_90: tuple[tuple[float, float], ...] = (
+    (0.0, Z_90),
+    (0.02, 1.323), (0.04, 1.343), (0.06, 1.368), (0.08, 1.390), (0.10, 1.414),
+    (0.12, 1.442), (0.14, 1.469), (0.16, 1.498), (0.18, 1.529), (0.20, 1.563),
+    (0.22, 1.587), (0.24, 1.615), (0.26, 1.644), (0.28, 1.674), (0.30, 1.709),
+    (0.32, 1.737), (0.34, 1.767), (0.36, 1.796), (0.38, 1.830), (0.40, 1.865),
+    (0.42, 1.901), (0.44, 1.931), (0.46, 1.963), (0.48, 1.994), (0.50, 2.022),
+    (0.52, 2.053), (0.54, 2.086), (0.56, 2.117), (0.58, 2.149), (0.60, 2.183),
+    (0.62, 2.211), (0.64, 2.242), (0.66, 2.272), (0.68, 2.297), (0.70, 2.325),
+    (0.72, 2.359), (0.74, 2.389), (0.76, 2.418), (0.78, 2.450), (0.80, 2.477),
+    (0.82, 2.506), (0.84, 2.533), (0.86, 2.560), (0.88, 2.591), (0.90, 2.618),
+    (0.92, 2.649), (0.94, 2.678), (0.96, 2.706), (0.98, 2.733), (1.0, 2.740),
+)  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -58,6 +112,9 @@ class Calibration:
     r2: float | None
     se_b: float
     n: int
+    #: Newey-West (HAC) standard error of ``b``: the one Monte Carlo draws use (Task 16).
+    #: ``None`` only on a calibration stored before it existed.
+    se_b_hac: float | None = None
 
 
 def calibrate(
@@ -75,11 +132,13 @@ def calibrate(
     lo = max(len(r_h) - WINDOW_H, 0)
     xs: list[float] = []
     ys: list[float] = []
-    for cpu, units, r in zip(cpu_avg_h[lo:], units_h[lo:], r_h[lo:], strict=True):
+    hours: list[int] = []  # each kept point's hour in the window (I5: the full grid)
+    for i, (cpu, units, r) in enumerate(zip(cpu_avg_h[lo:], units_h[lo:], r_h[lo:], strict=True)):
         if cpu is None or units is None or r is None:
             continue
         xs.append(r)
         ys.append(cpu / 100 * units * vcpu_per_unit * HOUR)
+        hours.append(i)
     n = len(xs)
     if n < MIN_POINTS:
         return None
@@ -94,7 +153,47 @@ def calibrate(
     syy = sum((y - my) ** 2 for y in ys)
     r2 = 1 - sse / syy if syy else None  # review M5: no variance, the fit is unknown
     se_b = math.sqrt(sse / (n - 2) / sxx)
-    return Calibration(a=a, b=b, r2=r2, se_b=se_b, n=n)
+    se_hac = newey_west_se(xs, ys, a, b, hours)
+    return Calibration(a=a, b=b, r2=r2, se_b=se_b, n=n, se_b_hac=se_hac)
+
+
+def newey_west_se(
+    xs: Sequence[float],
+    ys: Sequence[float],
+    a: float,
+    b: float,
+    hours: Sequence[int] | None = None,
+) -> float:
+    """The Newey-West standard error of the OLS slope ``b`` of ``ys`` on ``xs``, over daily sums
+    of the scores (module docstring). ``hours`` is each point's hour on the window's grid
+    (default: consecutive)."""
+    x = np.asarray(xs, dtype=np.float64)
+    y = np.asarray(ys, dtype=np.float64)
+    n = len(x)
+    at = np.arange(n) if hours is None else np.asarray(hours, dtype=np.int64)
+    if at.shape != x.shape:
+        raise ValueError("hours must give one hour per point")
+    xc = x - x.mean()
+    sxx = float(xc @ xc)
+    s = xc * (y - a - b * x)
+    day = at // DAY_H
+    days = np.bincount(day - day.min(), weights=s)  # first to last day with a kept hour
+    n_days = len(days)
+    lag = min(HAC_LAG_DAYS, max(n_days // 4, 1))
+    long_run = float(days @ days)
+    for j in range(1, lag + 1):
+        long_run += 2 * (1 - j / (lag + 1)) * float(days[j:] @ days[:-j])
+    # Bartlett weights keep the estimate non-negative; max() guards rounding only.
+    se_raw = math.sqrt(max(long_run, 0.0) / (sxx * sxx) * n / (n - 2))
+    return se_raw * kv_critical_90((lag + 1) / n_days) / Z_90
+
+
+def kv_critical_90(c: float) -> float:
+    """The fixed-b 90% critical value for the Bartlett kernel at bandwidth share ``c``
+    (``KV_BARTLETT_90``, linear between rows; above 1 the c = 1 value)."""
+    cs = [row[0] for row in KV_BARTLETT_90]
+    vs = [row[1] for row in KV_BARTLETT_90]
+    return float(np.interp(min(max(c, 0.0), 1.0), cs, vs))
 
 
 def capacity_weighted_cpu(

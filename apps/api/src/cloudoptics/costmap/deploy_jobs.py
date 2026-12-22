@@ -49,6 +49,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cloudoptics.connectors import aws
 from cloudoptics.costmap import build, costs, price_source, profile_jobs
 from cloudoptics.costmap.cw_reader import month_of
+from cloudoptics.costmap.deploy.commitments import held_from_rows
 from cloudoptics.costmap.deploy.gate import (
     GateResult,
     PricedLine,
@@ -73,7 +74,6 @@ from cloudoptics.costmap.deploy.types import (
     Coverage,
     DeployContext,
     Held,
-    HeldKind,
     OptionConfig,
     Range,
 )
@@ -485,9 +485,10 @@ GROUP_ANSWERS = text(
     "WHERE group_id = :g"
 )
 HELD_COMMITMENTS = text(
-    "SELECT commitment_id, kind, plan_type, hourly_commitment_usd, ends_at, region_id, details "
-    "FROM commitment WHERE connection_id = :c AND ends_at > :now "
-    "AND hourly_commitment_usd IS NOT NULL ORDER BY kind, commitment_id"
+    "SELECT commitment_id, kind, plan_type, hourly_commitment_usd, ends_at, region_id, details, "
+    "description, upfront_usd, term_months FROM commitment "
+    "WHERE connection_id = :c AND ends_at > :now AND hourly_commitment_usd IS NOT NULL "
+    "ORDER BY kind, commitment_id"
 )
 MARK_STALE_RUNNING = text(
     "UPDATE map_report SET status = 'failed', wording_note = :note "
@@ -538,12 +539,6 @@ TRIM_REPORTS = text(
 CONFIRMED_GROUPS = text(
     "SELECT id FROM map_group WHERE connection_id = :c AND status = 'confirmed' ORDER BY id"
 )
-HELD_KIND: dict[tuple[str, str | None], HeldKind] = {
-    ("savings_plan", "Compute"): "compute_sp",
-    ("savings_plan", "EC2Instance"): "ec2_instance_sp",
-    ("ec2_reserved", None): "ec2_ri",
-    ("rds_reserved", None): "rds_ri",
-}
 _COVERAGE_RANK = {"ok": 0, "template_too_old": 1, "not_called": 2, "denied": 3}
 
 
@@ -693,6 +688,9 @@ def calibration_of(raw: Mapping[str, Any] | None) -> Calibration | None:
             r2=None if raw.get("r2") is None else float(raw["r2"]),
             se_b=float(raw["se_b"]),
             n=int(raw["n"]),
+            # Profiles stored before Task 16 have no HAC error; the draws refuse them (they
+            # never fall back to se_b) until the next daily profile writes one.
+            se_b_hac=None if raw.get("se_b_hac") is None else float(raw["se_b_hac"]),
         )
     except (KeyError, TypeError, ValueError):
         return None
@@ -793,24 +791,8 @@ def lambda_memory(lines: Sequence[PricedLine], features: Features) -> float | No
 
 
 def _held(rows: Sequence[Any]) -> tuple[Held, ...]:
-    out: list[Held] = []
-    for r in rows:
-        kind = HELD_KIND.get((r.kind, r.plan_type if r.kind == "savings_plan" else None))
-        if kind is None or r.ends_at is None:
-            continue
-        details = r.details or {}
-        family = details.get("instanceFamily") or details.get("InstanceFamily")
-        out.append(
-            Held(
-                commitment_id=str(r.commitment_id),
-                kind=kind,
-                hourly_usd=Decimal(str(r.hourly_commitment_usd)),
-                ends_at=r.ends_at,
-                family=str(family) if family else None,
-                region=r.region_id,
-            )
-        )
-    return tuple(out)
+    """The held commitments (Task 17's ``held_from_rows``: one mapping for every caller)."""
+    return held_from_rows(rows)
 
 
 UNCACHED = frozenset({"no_sku", "region_missing"})

@@ -109,6 +109,10 @@ class Held:
     ends_at: datetime
     family: str | None
     region: str | None
+    #: An RDS RI's engine as AWS names it ("postgresql", "aurora-postgresql", "sqlserver-se")
+    #: and licence ("license-included", "bring-your-own-license"); ``None`` otherwise.
+    engine: str | None = None
+    licence: str | None = None
 
 
 @dataclass(frozen=True)
