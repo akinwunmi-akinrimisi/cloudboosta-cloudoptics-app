@@ -611,6 +611,7 @@ One function, `simulate(option_config, demand_series, calibration, sample) -> dr
 
 - `C_P(k)` is the simulator's cost of the T-present config with demand scaled by a traffic multiplier k. Every `r_h` and demand-driven driver is multiplied by k; floors and fees are not. The cost is on the effective basis (§4.6), with the ε noise term.
 - `C_A(k)` is the same for alternative A.
+- Commitment effects are held at their k = 1 value (an approximation): the present's discount and the alternative's commitment change move each curve by a constant a month at every k, so at small k break-even overstates the alternative's benefit.
 - Both are evaluated at 41 log-spaced points from 0.05 to 20 (design parameter), using **common random numbers**: the same Monte Carlo draws (traffic months, parameters, ε) at every k and for every option. The curves are smooth in k, and their difference is not noise.
 
 **Finding break-even.**
