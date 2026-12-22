@@ -557,7 +557,7 @@ def test_translation_capped_medium_until_a2_passes() -> None:
     best = {"history_days": 60}
     default = run(ctx(features=best))
     assert {e.confidence for e in by(default, "M24") if e.saving} == {"medium"}
-    assert {e.confidence for e in by(default, "M25") if e.saving} <= {"medium", "low"}
+    assert {e.confidence for e in by(default, "M25") if e.saving} == {"medium"}
     passed = run(
         ctx(
             features=best,
@@ -570,7 +570,7 @@ def test_translation_capped_medium_until_a2_passes() -> None:
     )
     assert "high" in {e.confidence for e in by(passed, "M24") if e.saving}
     # M25's own catalogue rule (cold starts, Lambda memory) keeps it at medium even then.
-    assert {e.confidence for e in by(passed, "M25") if e.saving} <= {"medium", "low"}
+    assert {e.confidence for e in by(passed, "M25") if e.saving} == {"medium"}
     failed = run(
         ctx(
             features=best,
