@@ -92,7 +92,9 @@ applications can only use the Linux operating system."
 
 **Held commitments (§4.6).** A reservation or Savings Plan that covers today's servers but not
 the changed ones (M19 to another family; M17 to Spot, which nothing covers) loses, each day,
-what it covered on this workload, worst case with nothing else to float to. That is
+what it covered on this workload beyond the usage the move leaves as it is (M17's On-Demand
+base stays covered), never more than the usage that moves, worst case with nothing else to
+float to (#176 review B1). That is
 ``commitments.effective_cost`` over 30 days with no absorption and no other usage. The monthly
 loss comes off the saving; the stranded total until the commitment ends is reported on its own
 and never added to the one-off cost (X19).
@@ -522,10 +524,20 @@ class _Run:
     # commitments -----------------------------------------------------------------------------
 
     def lost(
-        self, after_option: str, after_variant: str, after_family: str | None, moved_month: float
+        self,
+        after_option: str,
+        after_variant: str,
+        after_family: str | None,
+        moved_month: float,
+        kept_month: float = 0.0,
     ) -> tuple[float, Decimal | None, list[str]]:
         """The monthly loss and stranded total of commitments that cover today's usage but
-        not the changed one (module docstring), with their "before you move" lines."""
+        not the changed one (module docstring), with their "before you move" lines.
+
+        ``kept_month`` is the usage the move leaves as it is (M17: the On-Demand base), which
+        the commitments still cover first, so only what they cover beyond it can be freed, and
+        never more than the usage that moves: freed = min(covered - kept, moved), at least 0
+        (#176 review B1)."""
         cur = self.current
         if not isinstance(cur, OptionConfig):
             return 0.0, None, []
@@ -541,7 +553,12 @@ class _Run:
         if not held:
             return 0.0, None, []
         covered = _dec(self.ctx.bill.get("commitment_covered_usd"))
-        cap = covered if covered is not None else Decimal(repr(max(moved_month, 0.0)))
+        if covered is None:  # worst case: the commitments cover all they can
+            covered = sum((h.hourly_usd * 24 * DAYS_PER_MONTH for h in held), Decimal(0))
+        moved = Decimal(repr(max(moved_month, 0.0)))
+        cap = min(covered - Decimal(repr(max(kept_month, 0.0))), moved)
+        if cap <= 0:
+            return 0.0, None, []
         cap_daily = cap / DAYS_PER_MONTH
         days: list[Day] = []
         for h in sorted(held, key=lambda x: x.commitment_id):
@@ -556,7 +573,7 @@ class _Run:
         )
         ends = min(h.ends_at.date() for h in held)
         lines = [TUNE_BEFORE["commitment"].format(ends=_day(ends))]
-        if covered is None:
+        if self.ctx.bill.get("commitment_covered_usd") is None:
             lines.append(TUNE_BEFORE["commitment_unknown"])
         return float(eff.lost_month_usd), eff.stranded_usd, lines
 
@@ -702,8 +719,9 @@ def _m17(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
     assert isinstance(od_rate, Decimal) and isinstance(spot_rate, Decimal)
     saving = spot_hours * (float(od_rate) - float(spot_rate)) * (1.0 + shared.eps)
     moved = float(np.median(spot_hours)) * float(od_rate)
+    kept = base * HOURS_PER_MONTH * float(od_rate)  # the On-Demand base stays covered
     lost, stranded, lines = run.lost(
-        "ec2_on_demand", "spot", cur.context.get("$instance_type"), moved
+        "ec2_on_demand", "spot", cur.context.get("$instance_type"), moved, kept
     )
     before = q["instance_hours"] * float(od_rate) * (1.0 + shared.eps)
     out = _Outcome(

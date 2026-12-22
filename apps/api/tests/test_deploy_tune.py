@@ -595,3 +595,30 @@ def test_scaling_facts_from_the_map_role_reads() -> None:
     assert got["scaling.instances"] == 2 and got["scaling.min_capacity"] == 3
     assert got["scaling.boot_time_s"] == 350.0  # median of 400 s and 300 s
     assert "scaling.has_schedule" not in got  # not read: unknown, never "no schedule"
+
+
+def test_m17_reservation_on_the_on_demand_base_is_not_lost() -> None:
+    """#176 review B1: an RI that covers exactly the 2-unit On-Demand base still covers it after
+    M17 (only the units above the base move to Spot), so nothing is lost: the saving stays the
+    fixture's 360 h x (0.0832 - 0.03) = $19.152."""
+    base_hourly = Decimal("0.1664")  # 2 x t3.large at 0.0832
+    held = Held("ri-base", "ec2_ri", base_hourly, datetime(2027, 6, 30, tzinfo=UTC), "t3", REGION)
+    bill = {**_bill(fixture("m17").get("bill") or {}), "commitment_covered_usd": Decimal("119.808")}
+    got = run(build("m17", held=(held,), bill=bill), ("M17",))["M17"]
+    assert got.saving is not None and got.saving.p50 == Decimal("19.152000"), got.saving
+    assert got.status == "recommended"
+    assert not got.stranded_usd
+    # Covered beyond the base: only the part above it (capped at what moves) is lost.
+    bill["commitment_covered_usd"] = Decimal("131.472")  # $10 above the base's 730-hour month
+    got = run(build("m17", held=(replace(held, hourly_usd=Decimal("0.5")),), bill=bill), ("M17",))[
+        "M17"
+    ]
+    assert got.saving is not None
+    assert got.saving.p50 == Decimal("19.152000") - Decimal("10.000000")
+    # Never more than what moves: 360 h x $0.0832 = $29.952 a month, however much is covered.
+    bill["commitment_covered_usd"] = Decimal("1000")
+    got = run(build("m17", held=(replace(held, hourly_usd=Decimal("2")),), bill=bill), ("M17",))[
+        "M17"
+    ]
+    assert got.saving is not None
+    assert got.saving.p50 == Decimal("19.152000") - Decimal("29.952000")
