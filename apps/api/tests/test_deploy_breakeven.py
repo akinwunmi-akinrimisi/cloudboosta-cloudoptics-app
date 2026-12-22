@@ -7,7 +7,7 @@ from __future__ import annotations
 import itertools
 import time
 import warnings
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from decimal import Decimal
 
@@ -322,25 +322,98 @@ def price_vector_two() -> be.PriceVector:
 # --- the time box ---------------------------------------------------------------------------
 
 
-def test_time_box_fallback_top_three(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(be, "BREAKEVEN_BUDGET_S", 0.0)
-    present = flat(lambda k: 100 * k)
+class FakeClock:
+    """Time moves only when a cost curve is evaluated (each evaluation costs ``step`` s)."""
 
-    def line(i: int) -> be.CostAtK:
-        return flat(lambda k: 100 * k - 10 * i + 5 * (k - 1))
+    def __init__(self) -> None:
+        self.now = 0.0
 
-    options = {f"opt{i}": (line(i), no_veto) for i in range(6)}
-    got = break_even_options(present, options)
-    computed = sorted(o for o, b in got.items() if b.computed)
-    # Saving at k = 1 is 10 x i: the three largest are opt5, opt4 and opt3.
-    assert computed == ["opt3", "opt4", "opt5"]
+    def __call__(self) -> float:
+        return self.now
+
+    def curve(self, f: Callable[[float], float], step: float) -> be.CostAtK:
+        def at(k: float) -> np.ndarray:
+            self.now += step
+            return np.full(N, float(f(k)))
+
+        return at
+
+
+def ranked_options(
+    clock: FakeClock, steps: Sequence[float]
+) -> dict[str, tuple[be.CostAtK, be.VetoedAt]]:
+    """Option i saves 10 x i at k = 1 and never crosses (one curve = a fixed number of calls)."""
+
+    def line(i: int) -> Callable[[float], float]:
+        return lambda k: 100 * k - 10 * i - 1
+
+    return {f"opt{i}": (clock.curve(line(i), step), no_veto) for i, step in enumerate(steps)}
+
+
+CALLS_PER_CURVE = len(K_GRID) + 1  # the grid and the margin at k = 1
+
+
+def test_deadline_already_passed_computes_nothing() -> None:
+    clock = FakeClock()
+    present = clock.curve(lambda k: 100 * k, 0.0)
+    options = ranked_options(clock, [0.01] * 6)
+    got = break_even_options(present, options, deadline=-1.0, clock=clock)
+    assert not any(b.computed for b in got.values())  # the top 3 included (#173 review B2)
+    assert got["opt0"] == BreakEven((), None, (), got["opt0"].margin_k1, (), False)
+    assert got["opt5"].margin_k1 == Decimal("0.510000")  # still reported: (100 - 49) / 100
+
+
+def test_deadline_for_two_curves_gives_exactly_the_top_two() -> None:
+    clock = FakeClock()
+    present = clock.curve(lambda k: 100 * k, 0.0)
+    options = ranked_options(clock, [1.0] * 6)
+    # Ordering reads each option once at k = 1 (6 s); each curve then costs CALLS_PER_CURVE s.
+    deadline = 6.0 + 2 * CALLS_PER_CURVE + 0.5 * CALLS_PER_CURVE
+    got = break_even_options(present, options, deadline=deadline, clock=clock)
+    assert sorted(o for o, b in got.items() if b.computed) == ["opt4", "opt5"]
+    assert clock.now <= deadline
+
+
+def test_mixed_fast_and_slow_curves_stay_within_the_deadline() -> None:
+    """Regimes differ by about 90x (#173 review B2): the box re-measures every curve and never
+    overruns, whatever the order of fast and slow options."""
+    for steps in ([0.001, 0.09, 0.001, 0.09, 0.001, 0.09], [0.09] * 3 + [0.001] * 3):
+        clock = FakeClock()
+        present = clock.curve(lambda k: 100 * k, 0.001)
+        options = ranked_options(clock, steps)
+        deadline = 6.0
+        got = break_even_options(present, options, deadline=deadline, clock=clock)
+        assert clock.now <= deadline, steps
+        done = [o for o, b in got.items() if b.computed]
+        assert done and len(done) < 6
+        # Order of preference: largest saving first among what fits.
+        assert "opt5" in done
+
+
+def test_hard_stop_inside_a_curve() -> None:
+    clock = FakeClock()
+    slow = clock.curve(lambda k: 100 * k - 5, 1.0)
+    got = break_even(flat(lambda k: 100 * k), slow, no_veto, deadline=10.0, clock=clock)
+    assert not got.computed and got.curve == ()
+    assert clock.now <= 10.0
+
+
+def test_time_box_rule_still_prefers_the_top_three() -> None:
+    """When the measured pace says the rest will not fit, only the top three are attempted."""
+    clock = FakeClock()
+    present = clock.curve(lambda k: 100 * k, 0.0)
+    options = ranked_options(clock, [0.01] * 8)
+    # Room for about 3.5 curves after ordering: the 4th and later are left out up front.
+    deadline = 8 * 0.01 + 3.5 * CALLS_PER_CURVE * 0.01
+    got = break_even_options(present, options, deadline=deadline, clock=clock)
+    assert sorted(o for o, b in got.items() if b.computed) == ["opt5", "opt6", "opt7"]
     assert BREAKEVEN_TOP_N == 3
-    skipped = got["opt0"]
-    assert skipped == BreakEven((), None, (), skipped.margin_k1, (), False)
-    assert skipped.margin_k1 == Decimal("0.000000")
-    # With the budget, every option is worked out.
-    monkeypatch.setattr(be, "BREAKEVEN_BUDGET_S", 60.0)
-    assert all(b.computed for b in break_even_options(present, options).values())
+    # With time to spare every option is worked out.
+    clock = FakeClock()
+    options = ranked_options(clock, [0.01] * 8)
+    present = clock.curve(lambda k: 100 * k, 0.0)
+    got = break_even_options(present, options, deadline=1e9, clock=clock)
+    assert all(b.computed for b in got.values())
 
 
 def test_present_curve_computed_once() -> None:
@@ -354,7 +427,7 @@ def test_present_curve_computed_once() -> None:
         return flat(lambda k: 90 * k + i)
 
     options = {f"o{i}": (line(i), no_veto) for i in range(3)}
-    break_even_options(present, options)
+    break_even_options(present, options, deadline=1e18)
     grid_calls = [k for k in calls if k in K_GRID]
     assert len(grid_calls) == len(set(grid_calls)) == len(K_GRID)
 
@@ -446,3 +519,50 @@ def test_curve_matches_simulate_vec_flat_slope_and_low_ceiling(
         got = curve(k)
         for key in want:
             assert np.array_equal(got[key], want[key]), (k, key)
+
+
+DDB = OptionConfig(
+    "dynamodb_provisioned",
+    "default",
+    None,
+    (0,) * 168,
+    0,
+    ScalingRule("fixed", None, 0),
+    0,
+    None,
+    0,
+    "none",
+    peak_ratio=1.7,
+    write_ratio=0.3,
+)
+LAMBDA_PC = lam(latency_avg_s=0.05, provisioned_concurrency=2)
+
+
+@pytest.mark.benchmark
+@pytest.mark.parametrize(
+    ("config", "pv"),
+    [
+        (DDB, be.PriceVector((("rcu_hours", 0.00013), ("wcu_hours", 0.00065)))),
+        (
+            LAMBDA_PC,
+            be.PriceVector((("gb_seconds", 0.0000097), ("provisioned_gb_seconds", 0.0000042))),
+        ),
+    ],
+)
+def test_breakeven_benchmark_ddb_and_lambda_pc(config: OptionConfig, pv: be.PriceVector) -> None:
+    """#173 review B2: DynamoDB provisioned and Lambda with provisioned concurrency took about
+    1.7 s a curve through simulate_vec; their curves must meet the same 0.3 s."""
+    shared, od = shared_and_od()
+    c = calib(b=0.2, se_hac=0.02)
+    best = float("inf")
+    for _ in range(3):
+        t0 = time.perf_counter()
+        curve = cost_at_k(config, pv, shared, od, c)
+        for k in K_GRID:
+            curve(k)
+        for k in np.geomspace(0.9, 1.1, 12):
+            curve(float(k))
+        best = min(best, time.perf_counter() - t0)
+    assert curve.fast
+    warnings.warn(f"break-even benchmark {config.option_id}: {best:.3f} s per curve", stacklevel=1)
+    assert best <= 0.3

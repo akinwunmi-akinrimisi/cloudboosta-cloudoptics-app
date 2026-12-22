@@ -16,11 +16,14 @@ more, so the alternative is cheaper.
   crossing where ``vetoed_at(k*)`` names a veto is not reported. No sign change gives
   ``always_cheaper``. ``curve`` keeps (k, present range, alternative range) at each grid point for
   the chart, and ``vetoed`` the stretches of the grid each veto blocks.
-- **Time box (review I9, S50).** ``break_even_options`` computes the present's curve once per
-  workload (memoised) and measures the first option's curve; when that time x the curves left in
-  the report exceeds ``BREAKEVEN_BUDGET_S`` (60 s, half the 120 s report box), only the
-  ``BREAKEVEN_TOP_N`` options with the largest P50 saving at k = 1 are worked out, and the rest
-  carry ``computed = False`` ("Break-even not worked out for this option in this report").
+- **Time box (review I9, S50; #173 review B2).** ``break_even_options`` computes the present's
+  curve once per workload (memoised) and works through the options by P50 saving at k = 1
+  inside a report-wide ``deadline`` the caller sets (Task 25: ``BREAKEVEN_BUDGET_S`` = 60 s of
+  the 120 s report box). It re-measures each kind of curve as it goes, checks before every curve
+  and every evaluation (a hard stop), and tries options beyond the top ``BREAKEVEN_TOP_N`` only
+  when all of them are projected to fit. A curve not worked out has ``computed = False`` ("Break-
+  even not worked out for this option in this report"), the top three included once the
+  deadline has passed.
 
 Pure (S40): numpy and Decimal, no I/O. The clock is injected (``time.perf_counter`` by default).
 """
@@ -32,12 +35,12 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import ROUND_HALF_EVEN, Decimal
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, TypeVar
 
 import numpy as np
 
 from cloudoptics.costmap.deploy.draws import QUANTILE_METHOD, OptionDraws, SharedDraws, to_range
-from cloudoptics.costmap.deploy.simulate import PriceVector, cost_vec, simulate_curve
+from cloudoptics.costmap.deploy.simulate import Curve, PriceVector, cost_vec, simulate_curve
 from cloudoptics.costmap.deploy.types import K_GRID, OptionConfig, Range, Stretch
 
 if TYPE_CHECKING:
@@ -52,7 +55,9 @@ __all__ = [
     "CostAtK",
     "Crossing",
     "PriceVector",
+    "PricedCurve",
     "Stretch",
+    "VetoedAt",
     "break_even",
     "break_even_options",
     "cost_at_k",
@@ -64,6 +69,8 @@ BISECT_REL = 0.001
 BREAKEVEN_TOP_N = 3
 BREAKEVEN_BUDGET_S = 60.0
 _MICRO = Decimal("0.000001")
+
+_T = TypeVar("_T")
 
 #: Per-draw float64 costs, shape (N,), at traffic multiple k.
 CostAtK = Callable[[float], np.ndarray]
@@ -79,7 +86,7 @@ def cost_at_k(
     calib: Calibration | None,
     *,
     start_how: int = 0,
-) -> CostAtK:
+) -> PricedCurve:
     """``k -> cost_vec(simulate_vec(cfg, shared.months, calib, shared.b, k, od), pv,
     shared.eps)``, through ``simulate_curve`` (the same quantities, the k-independent work done
     once)."""
@@ -93,7 +100,24 @@ def cost_at_k(
         levels=shared.levels,
         codes=shared.codes,
     )
-    return lambda k: cost_vec(curve(k), pv, shared.eps)
+    return PricedCurve(curve, pv, shared.eps)
+
+
+@dataclass(frozen=True)
+class PricedCurve:
+    """``cost_at_k``'s result: per-draw costs at k, and whether the curve is the fast kind (the
+    time box projects fast and slow curves apart, #173 review B2)."""
+
+    curve: Curve
+    pv: PriceVector
+    eps: np.ndarray
+
+    @property
+    def fast(self) -> bool:
+        return self.curve.fast
+
+    def __call__(self, k: float) -> np.ndarray:
+        return cost_vec(self.curve(k), self.pv, self.eps)
 
 
 @dataclass(frozen=True)
@@ -153,17 +177,62 @@ def _bisect(d: Callable[[float], float], lo: float, hi: float, lo_positive: bool
     return math.sqrt(lo * hi)
 
 
-def break_even(cost_p: CostAtK, cost_a: CostAtK, vetoed_at: VetoedAt) -> BreakEven:
+class _StopError(Exception):
+    """The report's break-even deadline would pass before the next evaluation."""
+
+
+@dataclass
+class _Box:
+    """A hard stop: before each evaluation, the time now plus the slowest evaluation so far must
+    stay inside the deadline (#173 review B2)."""
+
+    deadline: float | None
+    clock: Callable[[], float]
+    step: float = 0.0
+
+    def run(self, f: Callable[[], _T]) -> _T:
+        if self.deadline is not None and self.clock() + self.step > self.deadline:
+            raise _StopError
+        started = self.clock()
+        out = f()
+        self.step = max(self.step, self.clock() - started)
+        return out
+
+
+def _skipped(margin: Decimal) -> BreakEven:
+    return BreakEven((), None, (), margin, (), False)
+
+
+def break_even(
+    cost_p: CostAtK,
+    cost_a: CostAtK,
+    vetoed_at: VetoedAt,
+    *,
+    deadline: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+) -> BreakEven:
     """Every crossing of the P50 curves over ``K_GRID`` (module docstring). ``cost_p`` and
-    ``cost_a`` must use the same draws."""
+    ``cost_a`` must use the same draws. With a ``deadline`` (``clock`` time) the curve stops
+    before an evaluation that would pass it and comes back ``computed = False``."""
+    box = _Box(deadline, clock)
+    try:
+        return _break_even(cost_p, cost_a, vetoed_at, box)
+    except _StopError:
+        return _skipped(Decimal(0).quantize(_MICRO))
+
+
+def _break_even(cost_p: CostAtK, cost_a: CostAtK, vetoed_at: VetoedAt, box: _Box) -> BreakEven:
+    def pair(k: float) -> tuple[np.ndarray, np.ndarray]:
+        return box.run(lambda: (cost_p(k), cost_a(k)))
 
     def d(k: float) -> float:
-        return _p50(cost_p(k)) - _p50(cost_a(k))
+        cp, ca = pair(k)
+        return _p50(cp) - _p50(ca)
 
     curve: list[tuple[float, Range, Range]] = []
     ds: list[float] = []
     for k in K_GRID:
-        cp, ca = cost_p(k), cost_a(k)
+        cp, ca = pair(k)
         curve.append((k, to_range(cp), to_range(ca)))
         ds.append(_p50(cp) - _p50(ca))
 
@@ -186,12 +255,13 @@ def break_even(cost_p: CostAtK, cost_a: CostAtK, vetoed_at: VetoedAt) -> BreakEv
     always: Literal["alt", "present"] | None = None
     if not flipped and last is not None:
         always = "alt" if last[1] else "present"
-    p1 = _p50(cost_p(1.0))
+    cp1, ca1 = pair(1.0)
+    p1 = _p50(cp1)
     return BreakEven(
         crossings=tuple(crossings),
         always_cheaper=always,
         vetoed=_stretches(vetoed_at),
-        margin_k1=_ratio(p1 - _p50(cost_a(1.0)), p1),
+        margin_k1=_ratio(p1 - _p50(ca1), p1),
         curve=tuple(curve),
         computed=True,
     )
@@ -209,32 +279,52 @@ def _memo(cost: CostAtK) -> CostAtK:
     return at
 
 
+def _kind(cost: CostAtK) -> str:
+    fast = getattr(cost, "fast", None)
+    return "fast" if fast is True else "slow" if fast is False else "unknown"
+
+
 def break_even_options(
     present: CostAtK,
     options: Mapping[str, tuple[CostAtK, VetoedAt]],
     *,
-    curves_in_report: int | None = None,
-    clock: Callable[[], float] = time.perf_counter,
+    deadline: float,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, BreakEven]:
     """Break-even for each option against the present, in order of P50 saving at k = 1
-    (largest first, then id), under the time box (module docstring). ``curves_in_report`` is the
-    number of curves the report still has to work out (default: this workload's)."""
+    (largest first, then id), inside the report's break-even ``deadline`` (#173 review B2).
+
+    ``deadline`` is a ``clock`` time the caller sets for the whole report (Task 25: the 120 s
+    report box minus the time already spent, with ``BREAKEVEN_BUDGET_S`` reserved for
+    break-even), so earlier workloads' curves count. Before each curve the time now plus that
+    kind of curve's last measured time (fast or slow; the slowest measured when the kind has no
+    measurement yet) must fit, and every evaluation inside a curve is checked again (a hard
+    stop). Once the top ``BREAKEVEN_TOP_N`` are tried, the rest are tried only if all of them
+    are projected to fit. A curve not worked out has ``computed = False``; its ``margin_k1`` is
+    still given."""
     shared_present = _memo(present)
     p1 = _p50(shared_present(1.0))
     saving = {o: p1 - _p50(cost(1.0)) for o, (cost, _) in options.items()}
     order = sorted(options, key=lambda o: (-saving[o], o))
-    remaining = curves_in_report if curves_in_report is not None else len(options) + 1
+    pace: dict[str, float] = {}
+
+    def guess(option: str) -> float:
+        kind = _kind(options[option][0])
+        return pace.get(kind, max(pace.values(), default=0.0))
+
     out: dict[str, BreakEven] = {}
     limited = False
-    started = clock()
     for index, option in enumerate(order):
         cost, vetoed_at = options[option]
-        if limited and index >= BREAKEVEN_TOP_N:
-            out[option] = BreakEven((), None, (), _ratio(saving[option], p1), (), False)
+        margin = _ratio(saving[option], p1)
+        now = clock()
+        if index == BREAKEVEN_TOP_N:
+            limited = now + sum(guess(o) for o in order[index:]) > deadline
+        if limited or now + guess(option) > deadline:
+            out[option] = _skipped(margin)
             continue
-        out[option] = break_even(shared_present, cost, vetoed_at)
-        if index == 0:
-            per_curve = (clock() - started) / 2  # the present's curve and the first option's
-            budget = BREAKEVEN_BUDGET_S
-            limited = budget <= 0 or per_curve * remaining > budget
+        got = break_even(shared_present, cost, vetoed_at, deadline=deadline, clock=clock)
+        if got.computed:
+            pace[_kind(cost)] = clock() - now
+        out[option] = got if got.computed else _skipped(margin)
     return {o: out[o] for o in sorted(out)}

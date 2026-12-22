@@ -520,6 +520,20 @@ def simulate(
 #: One option's driver quantities at traffic multiple k, per draw: ``simulate_vec`` at k.
 CurveFn = Callable[[float], dict[str, np.ndarray]]
 
+
+@dataclass(frozen=True)
+class Curve:
+    """A ``CurveFn`` that says whether it is the fast kind (k-independent work done once) or
+    runs ``simulate_vec`` at every k; break-even's time box projects each kind on its own
+    (#173 review B2)."""
+
+    at: CurveFn
+    fast: bool
+
+    def __call__(self, k: float) -> dict[str, np.ndarray]:
+        return self.at(k)
+
+
 #: Options whose drivers are a constant plus a multiple of k (no ceiling, minimum or cap on
 #: demand), so q(k) = q(0) + k x (q(1) - q(0)).
 LINEAR_IN_K = frozenset(
@@ -537,7 +551,7 @@ def simulate_curve(
     start_how: int = 0,
     levels: np.ndarray | None = None,
     codes: np.ndarray | None = None,
-) -> CurveFn:
+) -> Curve:
     """``simulate_vec`` as a function of k, with the k-independent work done once (review I9:
     break-even evaluates about 51 values of k on the same draws).
 
@@ -555,8 +569,14 @@ def simulate_curve(
       so memory stays O(N x hours) (#173 review B1).
     - Options linear in demand (``LINEAR_IN_K``; Lambda without provisioned concurrency):
       ``q(0) + k x (q(1) - q(0))``.
-    - Anything else (DynamoDB provisioned, Lambda with provisioned concurrency, a negative
-      slope): ``simulate_vec`` at each k.
+    - DynamoDB provisioned: an hour's units depend on its demand only, so they are worked
+      out once per demand level and summed with each draw's hour counts by level (a matrix-vector
+      product of whole numbers, exact) (#173 review B2).
+    - Lambda with provisioned concurrency: the provisioned environments serve
+      ``min(r_h x per_request, capacity)`` an hour, a per-draw cap on demand, so the served
+      GB-s are the demand below the cap plus the cap times the hours above it, from cumulative
+      counts and sums by level (#173 review B2).
+    - A negative slope (draws never give one): ``simulate_vec`` at each k (``fast = False``).
     """
     m = _as_demand(months)
     n, _ = m.shape
@@ -564,7 +584,11 @@ def simulate_curve(
     if cfg.option_id in INSTANCE_OPTIONS and not (bb < 0).any():
         # (A negative slope makes units fall with demand; draws never give one, and
         # simulate_vec below still handles it.)
-        return _instance_curve(cfg, m, calib, bb, od, start_how, levels, codes)
+        return Curve(_instance_curve(cfg, m, calib, bb, od, start_how, levels, codes), True)
+    if cfg.option_id == "dynamodb_provisioned":
+        return Curve(_ddb_curve(cfg, m, levels, codes), True)
+    if cfg.option_id == "lambda_event" and cfg.provisioned_concurrency > 0:
+        return Curve(_lambda_pc_curve(cfg, m, bb, od, levels, codes), True)
     linear = cfg.option_id in LINEAR_IN_K or cfg.option_id in CONSTANT_OUTPUT_OPTIONS
     if cfg.option_id == "lambda_event" and cfg.provisioned_concurrency <= 0:
         linear = True
@@ -572,8 +596,99 @@ def simulate_curve(
         q0 = simulate_vec(cfg, m, calib, bb, 0.0, od, start_how=start_how)
         q1 = simulate_vec(cfg, m, calib, bb, 1.0, od, start_how=start_how)
         slope = {key: q1[key] - q0[key] for key in q1}
-        return lambda k: {key: q0[key] + float(k) * slope[key] for key in q1}
-    return lambda k: simulate_vec(cfg, m, calib, bb, k, od, start_how=start_how)
+        return Curve(lambda k: {key: q0[key] + float(k) * slope[key] for key in q1}, True)
+    return Curve(lambda k: simulate_vec(cfg, m, calib, bb, k, od, start_how=start_how), False)
+
+
+def _levels(
+    m: np.ndarray, levels: np.ndarray | None, codes: np.ndarray | None
+) -> tuple[np.ndarray, np.ndarray]:
+    if levels is None or codes is None:
+        found, inverse = np.unique(m, return_inverse=True)
+        return found, inverse.reshape(m.shape)
+    if codes.shape != m.shape:
+        raise ValueError("codes must match the months")
+    return levels, codes
+
+
+def _level_counts(codes: np.ndarray, n_levels: int) -> np.ndarray:
+    """(N, L): how many hours of each draw sit at each demand level."""
+    n = codes.shape[0]
+    offsets = (np.arange(n, dtype=np.int64) * n_levels)[:, None]
+    flat = (codes.astype(np.int64) + offsets).ravel()
+    out: np.ndarray = np.bincount(flat, minlength=n * n_levels).reshape(n, n_levels)
+    return out
+
+
+def _ddb_curve(
+    cfg: OptionConfig, m: np.ndarray, levels: np.ndarray | None, codes: np.ndarray | None
+) -> CurveFn:
+    levels, codes = _levels(m, levels, codes)
+    counts = _level_counts(codes, len(levels)).astype(np.float64)
+    n, hours = m.shape
+
+    def at(k: float) -> dict[str, np.ndarray]:
+        # The same operations as _data on each level, then each draw's hours by level.
+        peak = levels * float(k) / HOUR_S * cfg.peak_ratio
+        out = {
+            "rcu_hours": counts @ _ceil(peak / DDB_TARGET),
+            "wcu_hours": counts @ _ceil(peak * cfg.write_ratio / DDB_TARGET),
+        }
+        for driver, monthly in cfg.fixed_monthly:
+            out[driver] = out.get(driver, np.zeros(n)) + monthly * hours / HOURS_PER_MONTH
+        return {key: np.asarray(out[key], dtype=np.float64) for key in sorted(out)}
+
+    return at
+
+
+def _lambda_pc_curve(
+    cfg: OptionConfig,
+    m: np.ndarray,
+    b: np.ndarray,
+    od: OptionDrawsLike,
+    levels: np.ndarray | None,
+    codes: np.ndarray | None,
+) -> CurveFn:
+    levels, codes = _levels(m, levels, codes)
+    n, hours = m.shape
+    counts = _level_counts(codes, len(levels))
+    cum_n = np.zeros((n, len(levels) + 1))
+    np.cumsum(counts, axis=1, out=cum_n[:, 1:])
+    cum_r = np.zeros((n, len(levels) + 1))
+    np.cumsum(counts * levels[None, :], axis=1, out=cum_r[:, 1:])
+    demand = cum_r[:, -1]
+    mem = np.full(n, cfg.mem_gb) if cfg.mem_gb is not None else np.asarray(od.mem_gb, float)
+    mem = np.broadcast_to(mem, (n,))
+    latency = cfg.latency_avg_s if cfg.latency_avg_s is not None else 0.0
+    per_request = np.maximum(b * GB_S_PER_VCPU_S, latency * mem)
+    capacity = cfg.provisioned_concurrency * mem * HOUR_S
+    rows = np.arange(n)
+
+    def at(k: float) -> dict[str, np.ndarray]:
+        k = float(k)
+        total = demand * k * per_request
+        if k <= 0:
+            excess = np.zeros(n)
+        else:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                cut = np.where(per_request > 0, capacity / (k * per_request), np.inf)
+            pos = np.searchsorted(levels, cut, side="right")
+            # Hours over the cap bill their excess at the on-demand rate (exactly 0 when none).
+            over_r = demand - cum_r[rows, pos]
+            over_n = hours - cum_n[rows, pos]
+            excess = np.maximum(over_r * k * per_request - over_n * capacity, 0.0)
+        served = total - excess
+        out = {
+            "requests": demand * k,
+            "provisioned_gb_seconds": capacity * hours,
+            "provisioned_duration_gb_seconds": served,
+            "gb_seconds": excess,
+        }
+        for driver, monthly in cfg.fixed_monthly:
+            out[driver] = out.get(driver, np.zeros(n)) + monthly * hours / HOURS_PER_MONTH
+        return {key: np.asarray(out[key], dtype=np.float64) for key in sorted(out)}
+
+    return at
 
 
 def _instance_curve(
