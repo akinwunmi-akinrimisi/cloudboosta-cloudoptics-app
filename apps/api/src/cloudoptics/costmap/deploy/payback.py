@@ -111,6 +111,11 @@ def payback(one_off: np.ndarray, monthly_saving: np.ndarray) -> PaybackRange:
         if n_never * 10 >= (10 - tenths) * n:  # share_never >= 1 - q
             got[name] = None
         else:
+            # q / (1 - share) of the finite draws, as the module docstring specifies. Under
+            # linear interpolation this differs from the q-th of the full sorted array ("never"
+            # last) by q x n_never / n_finite positions in the sorted finite draws (under one
+            # position; a small relative difference, about 1e-4 in the reviewer's check); the
+            # spec takes this form (#173 review round 3 M5).
             q_adj = tenths * n / (10 * (n - n_never))
             got[name] = _q(np.quantile(finite, min(q_adj, 1.0), method=QUANTILE_METHOD))
     p10, p50, p90 = got["p10"], got["p50"], got["p90"]
