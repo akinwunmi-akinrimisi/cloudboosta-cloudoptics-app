@@ -178,6 +178,9 @@ ASSEMBLIES: tuple[tuple[str, str], ...] = (
 #: Design parameter: the most tasks an alternative may scale to (a generous ceiling: the
 #: alternative is sized by its scaling rule, never by today's ceiling).
 ALT_CEILING = 1000
+#: Present front doors priced as part of the present (#177 review I5); an NLB or CloudFront
+#: door isn't simulated and is left out of both sides.
+PRICED_DOORS = frozenset({"alb", "apigw_http", "apigw_rest"})
 
 #: §6.1 thresholds (design parameters of the ADR).
 HISTORY_LOW_DAYS = 28
@@ -538,12 +541,16 @@ def _present(
     od = _draws(ctx, tuned.option_id, (0.0, 0.0, 0.0), (0.0, 0.0), shared)
     legs = [_Leg(tuned, pv, od)]
     door: list[_Leg] = []
-    if tuned.front_door == "alb":
-        alb = _door(ctx, "alb", "ip_target")
-        alb_pv = _price(ctx, alb)
-        if isinstance(alb_pv, CouldntPrice):
-            return alb_pv
-        door.append(_Leg(alb, alb_pv, _draws(ctx, "alb", (0, 0, 0), (0, 0), shared)))
+    if tuned.front_door in PRICED_DOORS:
+        # The present's own door, from its node kind (#177 review I5): an ALB in front of
+        # servers routes to IP or instance targets; an API Gateway API is priced by request.
+        variant = "ip_target" if tuned.front_door == "alb" else ""
+        cfg = _door(ctx, tuned.front_door, variant)
+        door_pv = _price(ctx, cfg)
+        if isinstance(door_pv, CouldntPrice):
+            return door_pv
+        od = _draws(ctx, tuned.front_door, (0, 0, 0), (0, 0), shared)
+        door.append(_Leg(cfg, door_pv, od))
     all_legs = (*legs, *door)
     return _Present(all_legs, _cost(ctx, all_legs, shared), tuple(door))
 
@@ -1037,8 +1044,12 @@ def _m25(job: _Job, variant: str) -> OptionEval:
             options.append((early, None))
             continue
         assert isinstance(pv, PriceVector) and isinstance(present, _Present)
-        if door_id != "alb" and not job.facts.get("node.alb_sole_user"):
-            door_legs.extend(present.door)  # the ALB stays: its cost stays with the workload
+        if door_id != tuned.front_door and not (
+            tuned.front_door == "alb" and job.facts.get("node.alb_sole_user")
+        ):
+            # The present's door stays unless the assembly reuses it or (an ALB) nothing else
+            # uses it: we can't see what else an API serves, so its cost stays (I5).
+            door_legs.extend(present.door)
         effort, dual = _effort(ctx, move, "lambda_event", job.facts)
         od = _draws(ctx, "lambda_event", effort, dual, job.shared)
         got, cand = _priced_eval(

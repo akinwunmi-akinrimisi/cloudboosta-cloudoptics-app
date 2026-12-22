@@ -1225,6 +1225,7 @@ def work_out(
             cat,
             primary_attrs=attrs,
             lambda_mem_gb=lambda_memory(lines, features) if w.kind == "lambda_fn" else None,
+            door_kinds={read.nodes[n].kind for n in w.front_door_ids if n in read.nodes},
         )
         option = cat.options.get(present.option_id) if isinstance(present, OptionConfig) else None
         if prof is not None:

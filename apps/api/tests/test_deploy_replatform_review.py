@@ -202,3 +202,95 @@ def test_unknown_block_veto_is_couldnt_check_never_recommended() -> None:
         assert e.reason_key == "couldnt_check:V-NON-HTTP"
         assert any(h.veto_id == "V-NON-HTTP" and h.outcome == "unknown_block" for h in e.vetoes)
     assert any(e.saving is not None for e in by(got, "M24", "ecs_fargate"))
+
+
+# --- I5: the front door comes from the node kinds ---------------------------------------------
+
+REST_ID = "aws:111122223333:us-east-1:apigw_rest:api"
+REST_REQ = {"usagetype": "USE1-ApiGatewayRequest"}
+
+
+def _rest_rates():  # type: ignore[no-untyped-def]
+    from deploy_helpers import card, ec2_rows, lambda_rows, row
+    from test_deploy_replatform import ALB_HOURS, ALB_LCU, FARGATE_GB, FARGATE_VCPU, HTTP_API
+
+    return card(
+        *ec2_rows(),
+        *lambda_rows(),
+        row("AmazonECS", "SKU-FV", "0.04048", FARGATE_VCPU),
+        row("AmazonECS", "SKU-FG", "0.004445", FARGATE_GB),
+        row("AWSELB", "SKU-ALB", "0.0225", ALB_HOURS),
+        row("AWSELB", "SKU-LCU", "0.008", ALB_LCU),
+        row("AmazonApiGateway", "SKU-API", "0.000001", HTTP_API, unit="Requests"),
+        row("AmazonApiGateway", "SKU-REST", "0.0000035", REST_REQ, unit="Requests"),
+    )
+
+
+def test_present_config_front_door_from_node_kinds() -> None:
+    """An Auto Scaling group behind a REST API and no load balancer has a REST API door, not
+    an ALB; with no front door node read there is no door to price."""
+    from deploy_helpers import static, workload
+    from test_deploy_simulate import CAT, fixture
+
+    from cloudoptics.costmap.deploy.simulate import present_config
+    from cloudoptics.costmap.deploy.types import Answers, OptionConfig
+    from cloudoptics.costmap.model import ScalingRow
+    from cloudoptics.costmap.profile.features import Features
+
+    fx = fixture("asg_diurnal")
+    rows = [
+        ScalingRow("aws:111122223333:us-east-1:asg:web", r["source"], r["config"], r["coverage"])
+        for r in fx["scaling"]
+    ]
+    w = workload(front=(REST_ID,))
+    for kinds, want in (
+        ({"apigw_rest"}, "apigw_rest"),
+        ({"apigw_http"}, "apigw_http"),
+        ({"alb"}, "alb"),
+        ({"alb", "apigw_rest"}, "alb"),
+        (set(), "none"),
+    ):
+        got = present_config(
+            w, rows, "ok", static(**fx["static"]), Features(), Answers(), CAT, door_kinds=kinds
+        )
+        assert isinstance(got, OptionConfig)
+        assert got.front_door == want, (kinds, got.front_door)
+
+
+def _rest_ctx(door: str):  # type: ignore[no-untyped-def]
+    from test_deploy_replatform import asg_config
+
+    c = ctx(present=asg_config(front_door=door), front=(REST_ID,))
+    return replace(c, rates=_rest_rates())
+
+
+def test_rest_api_only_present_prices_its_api_and_no_alb() -> None:
+    """The REST-API-only case: the present's door is its REST API (priced), no phantom ALB;
+    M25 offers no load-balancer assembly; and the REST API stays in every M25 alternative,
+    since we can't see whether anything else uses it."""
+    from test_deploy_replatform import shared
+
+    from cloudoptics.costmap.deploy import replatform as rp
+
+    c = _rest_ctx("apigw_rest")
+    present = rp._present(c, c.present, shared(c))
+    assert isinstance(present, rp._Present)
+    assert [leg.cfg.option_id for leg in present.door] == ["apigw_rest"]
+    m25 = [e for e in run(c) if e.move_id == "M25"]
+    assert "alb" not in {e.front_door for e in m25}
+    # Behind an NLB (not simulated, so on neither side) the cheapest assembly is the function
+    # URL with nothing else; behind a REST API the same assembly keeps paying for the API.
+    rest = next(e for e in m25 if e.variant == "x86_64")
+    plain = next(e for e in run(_rest_ctx("nlb")) if e.move_id == "M25" and e.variant == "x86_64")
+    assert rest.front_door == plain.front_door == "lambda_function_url"
+    assert rest.list_month_usd is not None and plain.list_month_usd is not None
+    assert rest.list_month_usd > plain.list_month_usd
+
+
+def test_http_api_present_reuses_its_api_for_m25() -> None:
+    """Behind an HTTP API, the HTTP API assembly reuses that API (priced once); keeping the
+    API and adding a function URL costs no less, so the API assembly is chosen."""
+    e = next(
+        e for e in run(_rest_ctx("apigw_http")) if e.move_id == "M25" and e.variant == "x86_64"
+    )
+    assert e.front_door == "apigw_http", e.front_door
