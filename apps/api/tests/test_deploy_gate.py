@@ -385,3 +385,34 @@ def test_eps_sums_unrounded_money_then_rounds_once() -> None:
     two = [replace(wg, workload_id=w, billed_list_usd=D("0.000001")) for w in ("a", "b")]
     got = gate(D("0.000002"), two)
     assert (got.status, got.eps) == ("fail", D("-0.400000"))
+
+
+def test_windows_fargate_present_is_never_judged_at_linux_rates() -> None:
+    """#181 review B1: a Windows Fargate present can't be priced (its own rows and OS licence
+    aren't modelled): couldn't check, never a gate verdict from Linux rates."""
+    rates = card(
+        row("AmazonECS", "SKU-FV", "0.04048", FARGATE_VCPU),
+        row("AmazonECS", "SKU-FG", "0.004445", FARGATE_GB),
+    )
+    task = OptionConfig(
+        option_id="ecs_fargate",
+        variant="x86_64",
+        unit=UnitSize(0.5, 1.0, "task"),
+        floor_how=(1,) * 168,
+        ceiling=4,
+        rule=ScalingRule("fixed", None, 2),
+        min_units=1,
+        mem_gb=None,
+        provisioned_concurrency=0,
+        front_door="none",
+        platform="windows",
+    )
+    lines = [
+        ecs_line("USE1-Fargate-vCPU-Hours:perCPU", "3", "0.04048"),
+        ecs_line("USE1-Fargate-GB-Hours", "6", "0.004445"),
+    ]
+    got = judge_workload("w-1", task, lines, FARGATE, None, [5.0] * 3, "us-east-1", rates)
+    assert (got.status, got.reason_key) == ("couldnt_check", "couldnt_price")
+    linux = replace(task, platform="linux")
+    ok = judge_workload("w-1", linux, lines, FARGATE, None, [5.0] * 3, "us-east-1", rates)
+    assert ok.status == "modeled"

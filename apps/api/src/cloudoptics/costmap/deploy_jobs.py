@@ -1079,7 +1079,15 @@ def present_row(
         return OptionEvalRow(
             w.workload_id, present.option_id, present.variant, "couldnt_check", reason_key=reason
         )
-    got = price(q, option, present.variant, w.region, card, context=present.context)
+    got = price(
+        q,
+        option,
+        present.variant,
+        w.region,
+        card,
+        context=present.context,
+        platform=present.platform,
+    )
     if isinstance(got, CouldntPrice):
         # Not in the cache: the daily price job fetches it (#172 review I3), unless it looked
         # and AWS listed none (round 2 I-2): every missing ref of this present "looked, none".

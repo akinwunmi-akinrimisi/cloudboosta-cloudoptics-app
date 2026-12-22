@@ -770,3 +770,33 @@ def test_shared_draws_used() -> None:
     assert a.saving is not None and b.saving is not None
     assert (b.saving.p90 - b.saving.p10) > (a.saving.p90 - a.saving.p10)
     assert np.isfinite(float(b.saving.p50))
+
+
+def test_windows_fargate_alternative_and_tune_are_couldnt_price() -> None:
+    """#181 review B1: Windows tasks bill their own Fargate rows plus an OS licence, which the
+    catalogue doesn't price. Every place that prices a Fargate or Express configuration (a
+    re-platform option, a tune month) says "couldn't price" for Windows, never Linux rates."""
+    from cloudoptics.costmap.deploy import tune
+    from cloudoptics.costmap.deploy.simulate import WINDOWS_FARGATE, OptionConfig, ScalingRule
+    from cloudoptics.costmap.deploy.types import UnitSize
+    from cloudoptics.costmap.options.rates import CouldntPrice
+
+    c = ctx(static_over={"platform": "windows"})
+    for option_id in ("ecs_fargate", "ecs_express_mode"):
+        cfg = OptionConfig(
+            option_id=option_id,
+            variant="x86_64",
+            unit=UnitSize(1.0, 2.0, "task"),
+            floor_how=(1,) * 168,
+            ceiling=2,
+            rule=ScalingRule("fixed", None, 1),
+            min_units=1,
+            mem_gb=None,
+            provisioned_concurrency=0,
+            front_door="none",
+            platform="windows",
+        )
+        for got in (rp._price(c, cfg), tune._Run(c, shared(c), PASS).month(cfg)):
+            assert isinstance(got, CouldntPrice) and got.detail == WINDOWS_FARGATE, got
+        linux = replace(cfg, platform="linux")
+        assert not isinstance(rp._price(c, linux), CouldntPrice)

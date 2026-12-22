@@ -376,7 +376,13 @@ def judge_workload(
     if unmatched_cost(check, demand_drivers(present, q)) > UNMATCHED_MAX * billed:
         return out("not_judged", "unmatched_lines", REASON_TEXT["unmatched_lines"])
     simulated = price(
-        {d: q[d] for d in gated}, option, present.variant, region, rates, context=present.context
+        {d: q[d] for d in gated},
+        option,
+        present.variant,
+        region,
+        rates,
+        context=present.context,
+        platform=present.platform,
     )
     if isinstance(simulated, CouldntPrice):
         return out("couldnt_check", "couldnt_price", simulated.detail)

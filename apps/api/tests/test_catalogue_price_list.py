@@ -163,3 +163,53 @@ def test_express_mode_prices_for_both_architectures(variant: str) -> None:
     pv = price_vector(CATALOGUE.options["ecs_express_mode"], variant, REGION, CARD)
     assert not isinstance(pv, CouldntPrice), pv
     assert dict(pv.terms)["alb_share"] == float(Decimal("0.0264600000"))
+
+
+# --- #181 review B1: Windows on Fargate is not priced at Linux rates -----------------------
+
+
+def _fargate_present(option_id: str, platform: str | None) -> Any:
+    from cloudoptics.costmap.deploy.simulate import OptionConfig, ScalingRule
+    from cloudoptics.costmap.deploy.types import UnitSize
+
+    return OptionConfig(
+        option_id=option_id,
+        variant="x86_64",
+        unit=UnitSize(1.0, 2.0, "task"),
+        floor_how=(1,) * 168,
+        ceiling=2,
+        rule=ScalingRule("fixed", None, 1),
+        min_units=1,
+        mem_gb=None,
+        provisioned_concurrency=0,
+        front_door="none",
+        platform=platform,
+    )
+
+
+@pytest.mark.parametrize("option_id", ["ecs_fargate", "ecs_express_mode"])
+def test_windows_fargate_is_couldnt_price_never_linux_rates(option_id: str) -> None:
+    """Windows tasks bill their own vCPU, memory and OS-licence rows (all in the fixture);
+    they are not modelled, so a Windows workload on Fargate or Express Mode is "couldn't
+    price", never the x86 Linux rates."""
+    from deploy_helpers import workload
+
+    from cloudoptics.costmap.deploy.simulate import price
+    from cloudoptics.costmap.deploy_jobs import present_row
+
+    option = CATALOGUE.options[option_id]
+    windows = price_vector(option, "x86_64", REGION, CARD, platform="windows")
+    assert isinstance(windows, CouldntPrice) and "Windows" in windows.detail
+    linux = price_vector(option, "x86_64", REGION, CARD, platform="linux")
+    assert not isinstance(linux, CouldntPrice)
+    q = {"vcpu_seconds": 3600.0, "mem_gb_seconds": 7200.0}
+    assert isinstance(price(q, option, "x86_64", REGION, CARD, platform="windows"), CouldntPrice)
+    from dataclasses import replace
+
+    w = replace(workload("ecs_service"), region=REGION)
+    row = present_row(w, _fargate_present(option_id, "windows"), option, q, CARD)
+    assert row.status == "couldnt_price"
+    assert row.list_month_usd is None
+    assert present_row(w, _fargate_present(option_id, "linux"), option, q, CARD).status == (
+        "listed"
+    )
