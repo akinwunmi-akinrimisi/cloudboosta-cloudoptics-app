@@ -1900,6 +1900,7 @@ GROUP_LIVE = text(
 TRIM_JUDGE = text("DELETE FROM map_judge_run WHERE connection_id = :c AND run_at < :before")
 
 _ENROLMENT_RANK = {"Active": 0, "Pending": 1, "Inactive": 2, "Failed": 3, "unknown": 4}
+NOT_OPTED_IN = frozenset({"Inactive", "Pending", "Failed"})
 
 
 @dataclass(frozen=True)
@@ -2333,10 +2334,12 @@ async def _compute_optimizer(
     factory = get_session_factory()
     by_account: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
     for t in targets:
-        by_account[t.account_id][t.region].append(t.arn)
+        if cw_reader.co_kind(t.arn) in cw_reader.CO_READABLE:
+            by_account[t.account_id][t.region].append(t.arn)
     enrolment: dict[str, str] = {}
     recs: dict[str, CoRecommendation] = {}
     unread: set[str] = set()
+    timed_out: set[str] = set()
 
     def late() -> bool:
         return deadline is not None and _clock() >= deadline
@@ -2347,7 +2350,7 @@ async def _compute_optimizer(
             continue
         if late():
             enrolment[account] = "unknown"
-            unread |= {arn for arns in by_account.get(account, {}).values() for arn in arns}
+            timed_out |= {arn for arns in by_account.get(account, {}).values() for arn in arns}
             continue
         try:
             session = factory.assume(
@@ -2364,13 +2367,14 @@ async def _compute_optimizer(
         for region, arns in sorted(regions.items()):
             if late():
                 status = "unknown"
-                unread |= set(arns)
+                timed_out |= set(arns)
                 continue
             try:
                 async with asyncio.timeout(CO_TIMEOUT_S):
                     got = await cw_reader.co_recommendations(session, region, arns)
             except TimeoutError:
-                got = cw_reader.CoResult("unknown", unread=tuple(arns))
+                got = cw_reader.CoResult("unknown")
+                timed_out |= set(arns)
             if _ENROLMENT_RANK[got.enrolment] > _ENROLMENT_RANK[status]:
                 status = got.enrolment
             recs.update({r.arn: r for r in got.recommendations})
@@ -2379,10 +2383,26 @@ async def _compute_optimizer(
     compared = agree = 0
     by_reason: dict[str, int] = defaultdict(int)
     not_checkable: dict[str, int] = defaultdict(int)
+    unread_by: dict[str, int] = defaultdict(int)
+    workloads: set[str] = set()
     for t in targets:
+        # #180 review M3: everything not compared is counted, once, with why.
+        if not accounts.get(t.account_id) or external_id is None:
+            unread_by["no_access"] += 1  # no resource role there (or not a connection account)
+            continue
+        if cw_reader.co_kind(t.arn) not in cw_reader.CO_READABLE:
+            unread_by["kind_not_read"] += 1  # Auto Scaling, Lambda (ADR-024 §8) or not covered
+            continue
+        if enrolment.get(t.account_id) in NOT_OPTED_IN:
+            continue  # counted by account (skipped_not_opted_in)
+        if t.arn in timed_out:
+            unread_by["timeout"] += 1
+            continue
         if t.arn in unread or enrolment.get(t.account_id) != "Active":
-            continue  # not opted in (counted by account) or not read: never compared
+            unread_by["read_failed"] += 1
+            continue
         compared += 1
+        workloads.add(t.workload_id)
         rec = recs.get(t.arn)
         reason = compare_co(t.ours, rec, t.facts)
         if reason is None:
@@ -2400,10 +2420,12 @@ async def _compute_optimizer(
         "agree": agree,
         "by_reason": dict(sorted(by_reason.items())),
         "not_checkable": dict(sorted(not_checkable.items())),
-        "skipped_not_opted_in": sum(
-            1 for s in enrolment.values() if s in ("Inactive", "Pending", "Failed")
-        ),
-        "unread": len(unread),
+        "skipped_not_opted_in": sum(1 for s in enrolment.values() if s in NOT_OPTED_IN),
+        # Counted per resource: each instance of an instance set is one (Compute Optimizer
+        # answers per instance); the workloads they belong to are counted apart.
+        "compared_workloads": len(workloads),
+        "unread": sum(unread_by.values()),
+        "unread_by_reason": dict(sorted(unread_by.items())),
     }
 
 

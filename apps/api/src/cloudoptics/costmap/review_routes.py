@@ -14,8 +14,9 @@ connection counts once, by its newest run of each kind.
 - ``judgeA``: (a) summed over every connection's newest ``present`` run (``judges.judge_a_counts``).
 - ``roundtrip``: (a2), the newest run of each pair (Task 39 writes them).
 - ``backtest``: (b), reported, never a gate.
-- ``computeOptimizer``: (c), compared resources, agreements, disagreements by reason, and accounts
-  skipped as not opted in.
+- ``computeOptimizer``: (c), compared resources (and their workloads), agreements, disagreements
+  by reason, checks that couldn't run, accounts skipped as not opted in, and resources not read
+  with why (Auto Scaling groups and Lambda functions are not read yet: ``kind_not_read``).
 - ``judgeD``: (d) runs in CI (#177); the link to the CI runs on main.
 - ``priceChecks``: the failures of the newest weekly catalogue price check (X7).
 - ``effortReports``: C1, each move marked done with the team's actual engineer-days, beside our
@@ -97,14 +98,26 @@ class Backtest(ApiModel):
     no_longer_holds: int
 
 
+#: Why a resource Compute Optimizer could speak about was not compared (#180 review M3).
+CO_UNREAD = ("no_access", "kind_not_read", "read_failed", "timeout")
+
+
 class ComputeOptimizer(ApiModel):
+    """Counted per resource (each instance of an instance set is one); ``compared_workloads``
+    counts the workloads they belong to. Auto Scaling groups and Lambda functions are not read
+    yet (ADR-024 §8: the resource role lacks their dependent actions), so they count in
+    ``unread`` under ``kind_not_read``, never as compared."""
+
     compared: int
+    compared_workloads: int
     agree: int
     by_reason: dict[str, int]
     #: Disagreements left ``objective`` or ``unexplained`` where a check couldn't run for lack
     #: of facts (``judges.unchecked``: memory, sampling, lookback; #180 review I3).
     not_checkable: dict[str, int]
     skipped_not_opted_in: int
+    unread: int
+    unread_by_reason: dict[str, int]
 
 
 class JudgeD(ApiModel):
@@ -202,9 +215,11 @@ def _backtest(runs: list[Mapping[str, Any]]) -> Backtest:
 def _compute_optimizer(runs: list[Mapping[str, Any]]) -> ComputeOptimizer:
     by_reason = dict.fromkeys(CO_REASONS, 0)
     not_checkable = dict.fromkeys(CO_CHECKS, 0)
-    compared = agree = skipped = 0
+    unread_by = dict.fromkeys(CO_UNREAD, 0)
+    compared = workloads = agree = skipped = 0
     for run in runs:
         compared += _int(run.get("compared"))
+        workloads += _int(run.get("compared_workloads"))
         agree += _int(run.get("agree"))
         skipped += _int(run.get("skipped_not_opted_in"))
         reasons = run.get("by_reason")
@@ -215,12 +230,19 @@ def _compute_optimizer(runs: list[Mapping[str, Any]]) -> ComputeOptimizer:
         for key, n in checks.items() if isinstance(checks, Mapping) else []:
             if key in not_checkable:
                 not_checkable[key] += _int(n)
+        unread = run.get("unread_by_reason")
+        for key, n in unread.items() if isinstance(unread, Mapping) else []:
+            if key in unread_by:
+                unread_by[key] += _int(n)
     return ComputeOptimizer(
         compared=compared,
+        compared_workloads=workloads,
         agree=agree,
         by_reason=by_reason,
         not_checkable=not_checkable,
         skipped_not_opted_in=skipped,
+        unread=sum(unread_by.values()),
+        unread_by_reason=unread_by,
     )
 
 

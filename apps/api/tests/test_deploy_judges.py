@@ -615,6 +615,9 @@ async def two_judged(client: AsyncClient, login, owner_sql) -> list[tuple[str, s
                 "by_reason": {reason: 1},
                 "not_checkable": {"sampling": 1, "bogus": 5},
                 "skipped_not_opted_in": 1,
+                "compared_workloads": 2,
+                "unread": 3,
+                "unread_by_reason": {"no_access": 1, "kind_not_read": 2, "bogus": 9},
             },
             FUTURE,
         )
@@ -686,6 +689,14 @@ async def test_acceptance_staff_only_counts_only(  # type: ignore[no-untyped-def
     nc, ncb = c["notCheckable"], cb["notCheckable"]
     assert set(nc) == {"memory", "sampling", "lookback"}  # unknown keys are dropped
     assert (nc["sampling"] - ncb["sampling"], nc["lookback"] - ncb["lookback"]) == (2, 0)
+    assert c["comparedWorkloads"] - cb["comparedWorkloads"] == 4
+    ur, urb = c["unreadByReason"], cb["unreadByReason"]
+    assert set(ur) == {"no_access", "kind_not_read", "read_failed", "timeout"}
+    assert (ur["no_access"] - urb["no_access"], ur["kind_not_read"] - urb["kind_not_read"]) == (
+        2,
+        4,
+    )
+    assert c["unread"] - cb["unread"] == 6  # the sum of the known reasons, never "bogus"
     bt, bb = body["backtest"], before["backtest"]
     assert bt["reported"] - bb["reported"] == 2
     assert bt["notEnoughHistory"] - bb["notEnoughHistory"] == 2
@@ -835,6 +846,19 @@ async def test_judge_deadline_records_timeout_and_keeps_present(  # type: ignore
     assert sorted(w["status"] for w in rows["backtest"]["workloads"]) == ["not_ready", "timeout"]
     assert rows["compute_optimizer"]["enrolment"] == {"444455556666": "unknown"}
     assert co_factory.assumed == []  # no account is read after the deadline
+    # A resource of that account is counted as unread for the deadline.
+    target = deploy_jobs.CoTarget(
+        "w-1",
+        "arn:aws:ec2:us-east-1:444455556666:instance/i-1",
+        "444455556666",
+        "us-east-1",
+        None,
+        CoFacts(),
+    )
+    got = await deploy_jobs._compute_optimizer(
+        uuid.UUID(tenant), "s", "e", {"444455556666": True}, [target], deadline=0.0
+    )
+    assert got["unread_by_reason"] == {"timeout": 1} and got["compared"] == 0
 
 
 async def test_backtest_entries_name_their_application_and_keep_partial_results(  # type: ignore[no-untyped-def]
@@ -929,3 +953,55 @@ async def test_judge_fills_co_facts_from_the_backtest_read(  # type: ignore[no-u
     at = datetime(2027, 1, 1, 6, tzinfo=UTC)
     await deploy_jobs.judge_run(uuid.UUID(tenant), uuid.UUID(conn), now=at)
     assert [t.facts for t in seen] == [CoFacts(hourly_cpu_max=55.0, window_change=1.3)]
+
+
+async def test_co_counts_what_was_not_read_and_why() -> None:
+    """#180 review M3: a resource in an account without resource access (or not listed at all)
+    is unread (no access); an Auto Scaling group, a Lambda function or an ARN Compute Optimizer
+    doesn't cover is unread (kind not read), never compared. Instance-set instances are
+    counted per resource, and the workloads compared are counted apart."""
+    a = "111122223333"
+    ec2 = f"arn:aws:ec2:us-east-1:{a}:instance/i-0abcdef1234567890"
+    ec2b = f"arn:aws:ec2:us-east-1:{a}:instance/i-0bbbbbbbbbbbbbbbb"
+    asg = (
+        f"arn:aws:autoscaling:us-east-1:{a}:autoScalingGroup:"
+        "11111111-2222-3333-4444-555555555555:autoScalingGroupName/web"
+    )
+    volume = f"arn:aws:ec2:us-east-1:{a}:volume/vol-0abc"
+
+    class One:
+        def assume(self, role_arn: str, external_id: str, name: str) -> Session:
+            return Session(
+                [
+                    ("get_enrollment_status", fixture("get_enrollment_status_active")),
+                    (
+                        "get_ec2_instance_recommendations",
+                        fixture("get_ec2_instance_recommendations"),
+                    ),
+                ]
+            )
+
+    def target(wid: str, arn: str, account: str = a) -> Any:
+        return deploy_jobs.CoTarget(wid, arn, account, "us-east-1", None, CoFacts())
+
+    connectors.set_session_factory(One())
+    try:
+        got = await deploy_jobs._compute_optimizer(
+            uuid.uuid4(),
+            "cloudoptics-access",
+            "external",
+            {a: True, "777788889999": False},
+            [
+                target("w-set", ec2),
+                target("w-set", ec2b),
+                target("w-asg", asg),
+                target("w-odd", volume),
+                target("w-far", ec2.replace(a, "444455556666"), "444455556666"),  # not listed
+                target("w-off", ec2.replace(a, "777788889999"), "777788889999"),  # no access
+            ],
+        )
+    finally:
+        connectors.set_session_factory(None)
+    assert got["compared"] == 2 and got["compared_workloads"] == 1
+    assert got["unread_by_reason"] == {"kind_not_read": 2, "no_access": 2}
+    assert got["unread"] == 4
