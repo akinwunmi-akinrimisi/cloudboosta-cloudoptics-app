@@ -2014,6 +2014,10 @@ MAPPED_NODES = text(
 # ARN or ``<arn>:<qualifier>``: equality, plus the byte-wise range ``<arn>:`` .. ``<arn>;``
 # (``;`` follows ``:``) on cost_resource_daily_resource_pattern_idx (0070). Plain ``>=``/``<``
 # would compare in the database's collation, where that range is not the prefix.
+# The bounds are computed in a MATERIALIZED CTE, outside the RLS-protected scan: PostgreSQL
+# 16.16 (CVE-2026-116327) treats a leaky function such as ``||`` applied to a Param as leaky,
+# so ``resource_id ~>=~ (f.rid || ':')`` could only be a Filter under row-level security,
+# reading every line of the account. A bare Param stays an index condition.
 BILLED_UNMAPPED_EC2 = text(
     "SELECT f.node_id FROM unnest(CAST(:nodes AS text[]), CAST(:ids AS text[]), "
     "CAST(:accounts AS text[])) AS f(node_id, rid, account) WHERE EXISTS (SELECT 1 "
@@ -2023,14 +2027,15 @@ BILLED_UNMAPPED_EC2 = text(
     "ORDER BY f.node_id"
 )
 BILLED_UNMAPPED_LAMBDA = text(
-    "SELECT f.node_id FROM unnest(CAST(:nodes AS text[]), CAST(:ids AS text[]), "
-    "CAST(:accounts AS text[])) AS f(node_id, rid, account) CROSS JOIN LATERAL ("
+    "WITH f AS MATERIALIZED (SELECT node_id, rid, account, rid || ':' AS lo, rid || ';' AS hi "
+    "FROM unnest(CAST(:nodes AS text[]), CAST(:ids AS text[]), CAST(:accounts AS text[])) "
+    "AS u(node_id, rid, account)) SELECT f.node_id FROM f CROSS JOIN LATERAL ("
     "(SELECT 1 FROM cost_resource_daily d WHERE d.tenant_id = :tenant "
     "AND d.provider_account_id = f.account AND d.resource_id = f.rid "
     "AND d.usage_date BETWEEN :start AND :through AND d.connection_id = :connection LIMIT 1) "
     "UNION ALL (SELECT 1 FROM cost_resource_daily d WHERE d.tenant_id = :tenant "
-    "AND d.provider_account_id = f.account AND d.resource_id ~>=~ (f.rid || ':') "
-    "AND d.resource_id ~<~ (f.rid || ';') "
+    "AND d.provider_account_id = f.account AND d.resource_id ~>=~ f.lo "
+    "AND d.resource_id ~<~ f.hi "
     "AND d.usage_date BETWEEN :start AND :through AND d.connection_id = :connection LIMIT 1) "
     "LIMIT 1) AS hit ORDER BY f.node_id"
 )
@@ -2038,15 +2043,16 @@ BILLED_UNMAPPED_LAMBDA = text(
 # that the snapshot maps to no node: those lines are not in the month's priced lines. Each
 # function is probed in its own account (follow-up B), by equality and the byte-wise range.
 LAMBDA_UNMAPPED = text(
-    "SELECT DISTINCT f.node_id FROM unnest(CAST(:nodes AS text[]), CAST(:arns AS text[]), "
-    "CAST(:accounts AS text[])) AS f(node_id, arn, account) CROSS JOIN LATERAL ("
+    "WITH f AS MATERIALIZED (SELECT node_id, arn, account, arn || ':' AS lo, arn || ';' AS hi "
+    "FROM unnest(CAST(:nodes AS text[]), CAST(:arns AS text[]), CAST(:accounts AS text[])) "
+    "AS u(node_id, arn, account)) SELECT DISTINCT f.node_id FROM f CROSS JOIN LATERAL ("
     "SELECT d.resource_id, d.provider_account_id FROM cost_resource_daily d "
     "WHERE d.tenant_id = :tenant AND d.provider_account_id = f.account "
     "AND d.resource_id = f.arn "
     "AND d.usage_date BETWEEN :start AND :through AND d.connection_id = :connection "
     "UNION ALL SELECT d.resource_id, d.provider_account_id FROM cost_resource_daily d "
     "WHERE d.tenant_id = :tenant AND d.provider_account_id = f.account "
-    "AND d.resource_id ~>=~ (f.arn || ':') AND d.resource_id ~<~ (f.arn || ';') "
+    "AND d.resource_id ~>=~ f.lo AND d.resource_id ~<~ f.hi "
     "AND d.usage_date BETWEEN :start AND :through AND d.connection_id = :connection) AS l "
     "WHERE NOT EXISTS (SELECT 1 FROM map_cost c WHERE c.snapshot_id = :snapshot "
     "AND c.bucket = 'node' AND c.source = 'bill' AND c.resource_id = l.resource_id "
