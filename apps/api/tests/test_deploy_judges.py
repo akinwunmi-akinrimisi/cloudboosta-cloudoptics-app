@@ -385,8 +385,21 @@ def test_co_judges_every_recommended_item_not_only_the_top() -> None:
     assert compare_co(spot, co("up", cpu_max=97.0), sampled, also=(floor,)) == "sampling"
     assert compare_co(spot, co("up"), CoFacts(window_change=1.3), also=(floor,)) == "lookback"
     # No item opposes it: the top item is judged.
-    assert compare_co(spot, co("down"), CoFacts(), also=(floor,)) == "objective"
     assert compare_co(floor, co("down"), CoFacts(), also=(spot,)) is None
+    assert compare_co(spot, co("keep"), CoFacts(), also=(floor,)) is None
+
+
+def test_co_another_item_cutting_with_co_agrees() -> None:
+    """Judges follow-up E: the top item is Spot (none) and we also cut the floor (down), as
+    Compute Optimizer does: our cut agrees with it, so it is not "objective". Only an item that
+    sizes the same way counts: a keep is still judged on the top item, and an item with no
+    likely saving makes no claim."""
+    spot, floor = move("M17", saving="20"), move("M18", saving="5")
+    assert compare_co(spot, co("down"), CoFacts(), also=(floor,)) is None
+    assert compare_co(spot, co("down"), CoFacts()) == "objective"  # the top item alone
+    no_saving = move("M18", saving="0")
+    assert compare_co(spot, co("down"), CoFacts(), also=(no_saving,)) == "objective"
+    assert compare_co(floor, co("keep"), CoFacts(), also=(spot,)) == "scaling_policy"
 
 
 def test_co_targets_keep_every_recommended_item() -> None:

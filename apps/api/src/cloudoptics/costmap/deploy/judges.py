@@ -441,13 +441,19 @@ def compare_co(
     item with the largest likely saving, ``also`` the workload's other recommended items
     (#180 round 4 N3): when any item's capacity direction opposes its, that is the
     disagreement (memory, sampling and lookback still run first, then ``unexplained``);
-    otherwise the top item is judged."""
+    otherwise we agree when the top item does, or when another item sizes down or up as it
+    does (follow-up E); else the top item is judged."""
     f = facts or CoFacts()
     if co is None or co.direction == "unavailable" or f.covered is False:
         return "co_excluded"
     mine = our_capacity(ours)
     opposed = any({our_capacity(o), co.direction} == {"down", "up"} for o in (ours, *also))
     if not opposed and _agrees(mine, co.direction):
+        return None
+    # Judges follow-up E: no item opposes it and another item sizes the way it does (the top
+    # item is Spot, and we also cut the floor as it does): our sizing agrees with it.
+    # (A capacity is up, down or none, so a keep never matches here.)
+    if not opposed and any(our_capacity(o) == co.direction for o in also):
         return None
     move_id = getattr(ours, "move_id", None)
     if _memory_one_sided(co, f):
