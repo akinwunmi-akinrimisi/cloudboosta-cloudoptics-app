@@ -50,6 +50,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cloudoptics.connectors import aws
 from cloudoptics.costmap import build, costs, price_source, profile_jobs
 from cloudoptics.costmap.cw_reader import month_of
+from cloudoptics.costmap.deploy import roundtrip
 from cloudoptics.costmap.deploy.commitments import held_from_rows
 from cloudoptics.costmap.deploy.gate import (
     GateResult,
@@ -59,7 +60,6 @@ from cloudoptics.costmap.deploy.gate import (
     gate,
     judge_workload,
 )
-from cloudoptics.costmap.deploy.replatform import ROUNDTRIP_PAIRS
 from cloudoptics.costmap.deploy.simulate import (
     SIMULATOR_VERSION,
     Sample,
@@ -1329,6 +1329,20 @@ async def _assemble(
     return read, work_out(read, card, cat, moves, misses=misses, caps=caps)
 
 
+async def assemble(
+    db: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UUID, *, now: datetime
+) -> tuple[_Read, Assembled]:
+    """``_assemble`` for callers outside the report job: judge (a2)'s script
+    (``apps/api/scripts/roundtrip_judge.py``) profiles deployment A exactly as a report does.
+    ``tests/test_roundtrip.py`` runs the script through it (#179 review I4)."""
+    return await _assemble(db, tenant_id, group_id, now=now)
+
+
+def weekday_flags(begin: datetime, hours: int, tz: str) -> tuple[bool, ...]:
+    """Each hour's weekday flag in ``tz`` from ``begin`` (``_weekdays``; judge (a2)'s script)."""
+    return _weekdays(begin, hours, tz)
+
+
 async def build_contexts(
     db: AsyncSession, group_id: uuid.UUID, *, now: datetime, tenant_id: uuid.UUID
 ) -> tuple[list[DeployContext], GateResult]:
@@ -1686,51 +1700,32 @@ async def co_enrolled(db: AsyncSession, connection_id: uuid.UUID) -> bool | None
     return None if found is None else enrolment_state(found.enrolment)
 
 
-# Judge (a2)'s newest round-trip run per (move, target option) in the platform workspace
-# (#177 review I1; PR 12b-2's rows: ``results.schema`` "roundtrip-1", ``move``, ``option``,
-# ``passed`` a JSON boolean). Read through the scheduler_roundtrip_read policy (0069), never in
-# a tenant session. A ``passed`` that is not a boolean reads as no verdict; nothing is cast.
-ROUNDTRIP_LATEST = text(
-    "SELECT DISTINCT ON (results ->> 'move', results ->> 'option') "
-    "results ->> 'move' AS move, results ->> 'option' AS option, "
-    "CASE WHEN jsonb_typeof(results -> 'passed') = 'boolean' "
-    "THEN (results -> 'passed') = 'true'::jsonb END AS passed "
-    "FROM map_judge_run WHERE kind = 'roundtrip' AND tenant_id = :platform_tenant "
-    "AND jsonb_typeof(results) = 'object' AND results ->> 'schema' = 'roundtrip-1' "
-    "ORDER BY results ->> 'move', results ->> 'option', run_at DESC, id DESC"
+# Judge (a2)'s round-trip rows in the platform workspace (PR 12b-2), read through the
+# scheduler_roundtrip_read policy (0069), never in a tenant session. ``roundtrip.translation_caps``
+# turns them into caps: it sorts newest first itself, reads only ``schema`` "roundtrip-1" and on
+# an equal ``run_at`` prefers the failed row; the ``id`` order here settles what is left
+# (#179 verify N6). Nothing in ``results`` is cast in SQL.
+ROUNDTRIP_ROWS = text(
+    "SELECT run_at, results FROM map_judge_run "
+    "WHERE kind = 'roundtrip' AND tenant_id = :platform_tenant "
+    "ORDER BY run_at DESC, id DESC"
 )
 
 Cap = Literal["medium", "low"] | None
 
 
-def translation_caps(latest: Mapping[tuple[str, str], bool | None]) -> dict[tuple[str, str], Cap]:
-    """The cap per (move, target option) from the newest verdict per (move, option) (#179's
-    rules; replace with ``roundtrip.translation_caps`` once PR 12b-2 is in): no verdict is
-    ``medium``; a pass lifts its own translation (``None``); a fail is ``low`` (never
-    recommended). Express Mode runs on Fargate: a failed Fargate run makes it ``low`` too, a
-    pass leaves it at ``medium``."""
-    caps: dict[tuple[str, str], Cap] = dict(DEFAULT_ROUNDTRIP_CAPS)
-    for keys in ROUNDTRIP_PAIRS.values():
-        verdict = latest.get(keys[0])  # the translation the round trip judges
-        if verdict is True:
-            caps[keys[0]] = None
-        elif verdict is False:
-            caps.update(dict.fromkeys(keys, "low"))
-    return caps
-
-
 async def roundtrip_caps() -> dict[tuple[str, str], Cap]:
-    """Judge (a2)'s caps for every workspace's report, read in their own short session under
-    the scheduler scope from the platform workspace (``Settings.roundtrip_workspace``) only;
-    unset, every cap is ``medium``."""
+    """Judge (a2)'s caps for every workspace's report (``roundtrip.translation_caps``), read in
+    their own short session under the scheduler scope from the platform workspace
+    (``Settings.roundtrip_workspace``) only; unset, every cap is ``medium``."""
     platform = get_settings().roundtrip_workspace
     if not JUDGE_RUN_TABLE or platform is None:
         return dict(DEFAULT_ROUNDTRIP_CAPS)
     async with get_sessionmaker()() as db, db.begin():
         await scheduler_scope(db)
-        found = await db.execute(ROUNDTRIP_LATEST, {"platform_tenant": platform})
-        latest = {(row.move, row.option): row.passed for row in found}
-    return translation_caps(latest)
+        found = await db.execute(ROUNDTRIP_ROWS, {"platform_tenant": platform})
+        rows = [(row.run_at, row.results) for row in found]
+    return roundtrip.translation_caps(rows)
 
 
 def _reads(
