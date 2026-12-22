@@ -598,6 +598,77 @@ def test_tier_mismatch_gives_no_verdict() -> None:
         rt.check_prices(pair, _b_lines(3_000_000, 200_000), option, REGION, requests_only)
 
 
+EUW2 = "eu-west-2"
+PRICING = Path(__file__).parent / "fixtures" / "pricing"
+
+
+def _real_card() -> Any:
+    """The real eu-west-2 Lambda and ECS rows #181 copied verbatim (fixtures README)."""
+    from cloudoptics.costmap.options.rates import RateCard, rows_from_price_list
+
+    docs = json.loads((PRICING / "price_list_eu_west_2_compute.json").read_text("utf-8"))
+    rows = []
+    for service in sorted({d["serviceCode"] for d in docs}):
+        strings = [json.dumps(d) for d in docs if d["serviceCode"] == service]
+        rows += rows_from_price_list(service, EUW2, strings, AT)
+    return RateCard(rows, [], AT.date())
+
+
+def _euw2_b(requests: int, gb_s: int, gbs_rate: str) -> list[rt.BillLine]:
+    """B's bill as CUR holds it in eu-west-2 (``EUW2-`` usage types, product code AWSLambda)."""
+    return [
+        rt.BillLine(
+            "EUW2-Request-ARM",
+            Decimal(requests),
+            Decimal(requests) * Decimal("0.0000002"),
+            tags("lambda"),
+            service_code="AWSLambda",
+        ),
+        rt.BillLine(
+            "EUW2-Lambda-GB-Second-ARM",
+            Decimal(gb_s),
+            Decimal(gb_s) * Decimal(gbs_rate),
+            tags("lambda"),
+            service_code="AWSLambda",
+        ),
+    ]
+
+
+def test_lambda_gb_seconds_priced_at_the_accounts_tier_position() -> None:
+    """#179 verify N1 (decided 22 Dec 2026): Arm GB-seconds are tiered (0.0000133334 up to 7.5
+    billion a month, then 0.0000120001, then 0.0000106667), so the strict rule never judges them.
+    The round trip prices them at the staging account's monthly tier position (``RateCard.tiered``)
+    on both sides; the customer gate keeps its strict rule."""
+    from cloudoptics.costmap.deploy.gate import price_check
+    from cloudoptics.costmap.options.catalogue import load_catalogue
+
+    option = load_catalogue().options["lambda_event"]
+    pair = rt.PAIRS["asg_to_lambda"]
+    card = _real_card()
+    gbs = "lambda-gb-second-arm"
+    first = _euw2_b(3_000_000, 200_000, "0.0000133334")
+    rt.check_prices(pair, first, option, EUW2, card, positions={gbs: Decimal(0)})
+    assert rt.tier_rates(pair, option, EUW2, card, {gbs: Decimal(0)}) == {
+        "gb_seconds": Decimal("0.0000133334")
+    }
+    # 8 billion GB-seconds already used this month: the second tier, on both sides.
+    second = _euw2_b(3_000_000, 200_000, "0.0000120001")
+    rt.check_prices(pair, second, option, EUW2, card, positions={gbs: Decimal(8 * 10**9)})
+    assert rt.tier_rates(pair, option, EUW2, card, {gbs: Decimal(8 * 10**9)}) == {
+        "gb_seconds": Decimal("0.0000120001")
+    }
+    with pytest.raises(rt.CantJudgeError, match="off the billed"):
+        rt.check_prices(pair, first, option, EUW2, card, positions={gbs: Decimal(8 * 10**9)})
+    # The judged days cross a tier boundary: one rate can't price the prediction.
+    with pytest.raises(rt.CantJudgeError, match="tier boundary"):
+        rt.check_prices(pair, first, option, EUW2, card, positions={gbs: Decimal(7_499_900_000)})
+    with pytest.raises(rt.CantJudgeError, match="tier position"):  # never assumed 0
+        rt.check_prices(pair, first, option, EUW2, card, positions={})
+    # The customer gate's strict rule is unchanged: the same lines are not judged there.
+    strict = price_check(rt.priced_lines(first, "lambda"), option, EUW2, card, variant="arm64")
+    assert (strict.ok, strict.reason) == (None, "tiered")
+
+
 def test_request_count_off_by_more_than_two_percent_gives_no_verdict() -> None:
     demand = [10_000.0] * HOURS  # A's requests in the judged hours
     pair = rt.PAIRS["asg_to_lambda"]

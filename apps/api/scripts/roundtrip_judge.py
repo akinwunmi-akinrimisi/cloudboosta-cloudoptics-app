@@ -49,7 +49,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cloudoptics.costmap import costs, deploy_jobs
 from cloudoptics.costmap.deploy import roundtrip as rt
 from cloudoptics.costmap.deploy.draws import shared_draws
-from cloudoptics.costmap.deploy.gate import gate, judge_workload
+from cloudoptics.costmap.deploy.gate import bare_usage_type, gate, judge_workload
 from cloudoptics.costmap.deploy.simulate import price_vector
 from cloudoptics.costmap.deploy.types import OptionConfig
 from cloudoptics.costmap.options.rates import CouldntPrice
@@ -80,6 +80,20 @@ A_WORKLOADS = text(
     "AND n.tags ->> 'cloudoptics:roundtrip' = 't25' "
     "AND n.tags ->> 'cloudoptics:deployment' = 'asg') ORDER BY w.workload_id"
 )
+# #179 verify N1: the connection's quantity per usage type billed in A's Region earlier in the
+# month than the judged days: the account's position in the month's tiers (Lambda's Arm
+# GB-seconds). Usage of accounts in the billing family that the connection doesn't load is not
+# seen; the row says so.
+TIER_USAGE = text(
+    "SELECT r.usage_type, sum(r.usage_quantity) AS quantity FROM cost_resource_daily r "
+    "WHERE r.connection_id = :c AND r.provider = 'aws' AND r.region_id = :region "
+    "AND r.usage_date >= :month_start AND r.usage_date < :first "
+    "GROUP BY r.usage_type ORDER BY r.usage_type"
+)
+TIER_POSITION_SOURCE = (
+    "the connection's billed quantity in the Region earlier in the month than the judged days; "
+    "usage of billing-family accounts the connection doesn't load is not counted"
+)
 INSERT_RUN = text(
     "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at, options_version, "
     "results) VALUES (:id, :t, :c, 'roundtrip', :at, :v, CAST(:r AS jsonb))"
@@ -106,6 +120,22 @@ async def read_bill_lines(
         )
         for r in rows
     ]
+
+
+async def read_tier_positions(
+    db: AsyncSession, connection_id: uuid.UUID, region: str, first: date
+) -> dict[str, Decimal]:
+    """Bare usage type -> quantity billed from the 1st of ``first``'s month to the day before
+    (``TIER_USAGE``), in the caller's scope."""
+    rows = await db.execute(
+        TIER_USAGE,
+        {"c": connection_id, "region": region, "month_start": first.replace(day=1), "first": first},
+    )
+    out: dict[str, Decimal] = {}
+    for r in rows:
+        key = bare_usage_type(r.usage_type)
+        out[key] = out.get(key, Decimal(0)) + Decimal(str(r.quantity))
+    return out
 
 
 async def write_run(
@@ -169,7 +199,10 @@ async def run(
             )
         a_id, group_id = found[0].workload_id, found[0].group_id
         read, got = await deploy_jobs.assemble(db, tenant_id, group_id, now=now)
-    ctx = next(c for c in got.contexts if c.workload.workload_id == a_id)
+        ctx = next(c for c in got.contexts if c.workload.workload_id == a_id)
+        async with db.begin():
+            await scope(db, tenant_id=tenant_id)
+            month_so_far = await read_tier_positions(db, connection_id, ctx.region, first)
     begin = datetime.combine(first, time(0), UTC)
     hours = ((last - first).days + 1) * DAY_H
     demand_h = deploy_jobs.demand_over(read.series.get(a_id), begin, hours)
@@ -230,6 +263,15 @@ async def run(
         )
         if isinstance(pv, CouldntPrice):
             raise rt.CantJudgeError(f"{pair.name}: couldn't price ({pv.reason})")
+        option = ctx.catalogue.options[pair.option]
+        # #179 verify N1: a tiered SKU at the account's monthly position, on both sides.
+        tiered = rt.tiered_usage_types(pair, option, ctx.region, ctx.rates)
+        if tiered and (first.year, first.month) != (last.year, last.month):
+            raise rt.CantJudgeError(
+                f"{pair.name}: the judged days span two months; the tier position restarts"
+            )
+        positions = {u: month_so_far.get(u, Decimal(0)) for u in tiered}
+        pv = rt.with_rates(pv, rt.tier_rates(pair, option, ctx.region, ctx.rates, positions))
         cfg = rt.target_config(pair, ctx.features.latency_avg_s)
         predicted = rt.predict(
             cfg, pv, demand_h, ctx.calib, shared.b, shared.eps, start_how=start_how
@@ -238,7 +280,7 @@ async def run(
         if verdict is None:  # pragma: no cover - billed_compute was checked above
             continue
         # #179 review B2: the bill is priced as we price it, and B and C got A's load.
-        rt.check_prices(pair, lines, ctx.catalogue.options[pair.option], ctx.region, ctx.rates)
+        rt.check_prices(pair, lines, option, ctx.region, ctx.rates, positions=positions)
         quantities = rt.billed_quantities(lines, pair.deployment)
         rt.check_quantities(pair, quantities, demand_h)
         results.append(
@@ -251,6 +293,8 @@ async def run(
                     "workload_id": a_id,
                     "run": {"from": run_from.isoformat(), "to": run_to.isoformat()},
                     "price_versions": got.price_versions,
+                    "tier_positions": {u: str(q) for u, q in sorted(positions.items())},
+                    "tier_position_source": TIER_POSITION_SOURCE if positions else None,
                 },
             )
         )

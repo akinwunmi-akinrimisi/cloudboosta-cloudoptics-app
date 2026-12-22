@@ -60,6 +60,11 @@ seed, S49), the deployed configuration of B or C (``target_config``, checked aga
 templates by a test), priced on the compute drivers only. Traffic is not resampled: the judged
 days are the days that were billed.
 
+**Tiered rates** (#179 verify N1, decided 22 Dec 2026; ADR-024 §8). Lambda's Arm GB-seconds are
+tiered, and the gate's strict rule judges no tiered SKU until owner action O5. Here only, they are
+priced at the staging account's monthly tier position (``RateCard.tiered``, ``tier_rates``) on the
+bill side (``check_prices``) and the prediction side (``with_rates``) alike.
+
 **The row** (``results_json``) is ``map_judge_run.results`` for ``kind = 'roundtrip'``, one row per
 pair: ``pair``, ``move``, ``option``, ``variant``, ``passed`` (JSON boolean) and the figures.
 ``translation_caps`` reads the newest row per pair into the confidence cap of each (move, target
@@ -82,7 +87,12 @@ from typing import Any, Final, Literal
 import numpy as np
 
 from cloudoptics.costmap.deploy.draws import method, to_range
-from cloudoptics.costmap.deploy.gate import PricedLine, bare_usage_type, price_check
+from cloudoptics.costmap.deploy.gate import (
+    MAPPING_TOLERANCE,
+    PricedLine,
+    bare_usage_type,
+    price_check,
+)
 from cloudoptics.costmap.deploy.simulate import (
     SIMULATOR_VERSION,
     PriceVector,
@@ -96,8 +106,8 @@ from cloudoptics.costmap.deploy.types import (
     ScalingRule,
     UnitSize,
 )
-from cloudoptics.costmap.options.rates import RateCard
-from cloudoptics.costmap.options.schema import Option
+from cloudoptics.costmap.options.rates import CouldntPrice, RateCard
+from cloudoptics.costmap.options.schema import Option, PriceRef
 from cloudoptics.costmap.profile.calibrate import Calibration
 
 __all__ = [
@@ -130,7 +140,10 @@ __all__ = [
     "priced_lines",
     "results_json",
     "target_config",
+    "tier_rates",
+    "tiered_usage_types",
     "translation_caps",
+    "with_rates",
 ]
 
 #: Design parameter (plan Task 39): the largest |P50 - billed| / billed that passes.
@@ -581,27 +594,118 @@ def priced_lines(lines: Iterable[BillLine], deployment: str, node_id: str = "") 
     return out
 
 
+@dataclass(frozen=True)
+class _Tiered:
+    driver: str
+    ref: PriceRef
+    factor: Decimal
+
+
+def _tiered_terms(pair: Pair, option: Option, region: str, rates: RateCard) -> dict[str, _Tiered]:
+    """Bare usage type -> the compute term whose one SKU is tiered (Lambda's GB-seconds)."""
+    out: dict[str, _Tiered] = {}
+    for term in option.cost:
+        ref = term.price_ref
+        if term.driver not in COMPUTE_DRIVERS[pair.option] or ref is None:
+            continue
+        got = rates.resolve(ref, region, pair.variant)
+        if not isinstance(got, CouldntPrice) or got.reason != "tiered":
+            continue
+        rows = rates.sku_rows(ref, region, pair.variant)
+        if isinstance(rows, CouldntPrice):  # pragma: no cover - resolve found the SKU
+            raise CantJudgeError(f"{pair.name}: couldn't price {term.driver} ({rows.reason})")
+        out[bare_usage_type(rows[0].attrs.get("usagetype", ""))] = _Tiered(
+            term.driver, ref, term.factor
+        )
+    return out
+
+
+def tiered_usage_types(pair: Pair, option: Option, region: str, rates: RateCard) -> list[str]:
+    """The bare usage types of the pair's tiered compute terms (whose tier position is needed)."""
+    return sorted(_tiered_terms(pair, option, region, rates))
+
+
+def _position(pair: Pair, positions: Mapping[str, Decimal], usage: str) -> Decimal:
+    if usage not in positions:
+        raise CantJudgeError(f"{pair.name}: the account's tier position of {usage} is unknown")
+    return positions[usage]
+
+
+def tier_rates(
+    pair: Pair, option: Option, region: str, rates: RateCard, positions: Mapping[str, Decimal]
+) -> dict[str, Decimal]:
+    """Driver -> the rate of the tier the account is in at its monthly ``positions`` (the bare
+    usage type's quantity billed earlier in the month), for each tiered compute term (#179 verify
+    N1, decided 22 Dec 2026: the round trip only; the customer gate keeps the strict rule)."""
+    out: dict[str, Decimal] = {}
+    for usage, t in sorted(_tiered_terms(pair, option, region, rates).items()):
+        at = _position(pair, positions, usage)
+        got = rates.tiered(t.ref, region, Decimal(1), at, pair.variant)
+        if isinstance(got, CouldntPrice):  # pragma: no cover - _tiered_terms found the SKU
+            raise CantJudgeError(f"{pair.name}: couldn't price {t.driver} ({got.reason})")
+        out[t.driver] = got * t.factor
+    return out
+
+
 def check_prices(
-    pair: Pair, lines: Sequence[BillLine], option: Option, region: str, rates: RateCard
+    pair: Pair,
+    lines: Sequence[BillLine],
+    option: Option,
+    region: str,
+    rates: RateCard,
+    *,
+    positions: Mapping[str, Decimal] | None = None,
 ) -> None:
     """The billed quantities of B or C priced at our Price List rates must give the billed list
     cost within 1% (``gate.price_check``, the same rule as the present's price check, #179 review
-    B2), so a pricing error can't cancel a translation error. Every compute line must be priced;
-    a tiered SKU whose two readings of "highest tier" disagree is no verdict until owner action O5
-    settles it (``gate.price_check``'s strict rule)."""
+    B2), so a pricing error can't cancel a translation error. Every compute line must be priced.
+
+    A tiered SKU (Lambda's Arm GB-seconds) is priced at the account's monthly tier position
+    (``RateCard.tiered`` from ``positions``, ``tier_rates``), never by the gate's strict rule,
+    which judges no SKU whose highest price and last tier differ until owner action O5 (#179
+    verify N1). Judged days that cross a tier boundary are no verdict: the prediction is priced
+    at one rate."""
     priced = priced_lines(lines, pair.deployment)
-    check = price_check(priced, option, region, rates, variant=pair.variant)
-    if check.ok is None:
-        raise CantJudgeError(f"{pair.name}: billed prices not checked ({check.reason})")
-    if not check.ok:
-        raise CantJudgeError(
-            f"{pair.name}: our price of the billed quantities is {check.diff_share} off the "
-            "billed list cost (over 1%)"
-        )
-    if check.lines != len(priced):
-        raise CantJudgeError(
-            f"{pair.name}: {len(priced) - check.lines} compute line(s) no price of ours names"
-        )
+    tiered = _tiered_terms(pair, option, region, rates)
+    flat = [p for p in priced if bare_usage_type(p.usage_type) not in tiered]
+    if not priced:
+        raise CantJudgeError(f"{pair.name}: billed prices not checked (no compute lines)")
+    if flat:
+        check = price_check(flat, option, region, rates, variant=pair.variant)
+        if check.ok is None:
+            raise CantJudgeError(f"{pair.name}: billed prices not checked ({check.reason})")
+        if not check.ok:
+            raise CantJudgeError(
+                f"{pair.name}: our price of the billed quantities is {check.diff_share} off the "
+                "billed list cost (over 1%)"
+            )
+        if check.lines != len(flat):
+            raise CantJudgeError(
+                f"{pair.name}: {len(flat) - check.lines} compute line(s) no price of ours names"
+            )
+    rate_at = tier_rates(pair, option, region, rates, positions or {}) if tiered else {}
+    for usage, t in sorted(tiered.items()):
+        mine = [p for p in priced if bare_usage_type(p.usage_type) == usage]
+        if not mine:
+            continue
+        if any(p.list_cost_usd is None for p in mine):
+            raise CantJudgeError(f"{pair.name}: billed prices not checked (list_cost_missing)")
+        qty = sum((p.usage_quantity for p in mine), Decimal(0))
+        billed = sum((p.list_cost_usd or Decimal(0) for p in mine), Decimal(0))
+        at = _position(pair, positions or {}, usage)
+        cost = rates.tiered(t.ref, region, qty, at, pair.variant)
+        if isinstance(cost, CouldntPrice):  # pragma: no cover - _tiered_terms found the SKU
+            raise CantJudgeError(f"{pair.name}: couldn't price {t.driver} ({cost.reason})")
+        if cost * t.factor != qty * rate_at[t.driver]:
+            raise CantJudgeError(
+                f"{pair.name}: the judged {usage} cross a tier boundary from the account's "
+                f"position {at}; one rate can't price them"
+            )
+        if billed <= 0 or abs(cost * t.factor - billed) > MAPPING_TOLERANCE * billed:
+            raise CantJudgeError(
+                f"{pair.name}: our tiered price of the billed {usage} is off the billed list "
+                "cost (over 1%)"
+            )
 
 
 def check_quantities(
@@ -699,6 +803,11 @@ def predict(
         raise ValueError(f"{cfg.option_id}: non-compute drivers {sorted(extra)} (X16)")
     priced = PriceVector(tuple((d, r) for d, r in pv.terms if d in drivers))
     return to_range(cost_vec(q, priced, eps))
+
+
+def with_rates(pv: PriceVector, rates: Mapping[str, Decimal]) -> PriceVector:
+    """``pv`` with the drivers in ``rates`` priced at those rates (``tier_rates``, N1)."""
+    return PriceVector(tuple((d, float(rates[d]) if d in rates else r) for d, r in pv.terms))
 
 
 def judge_pair(pair: Pair, predicted: Range, lines: Sequence[BillLine]) -> RoundTrip | None:
