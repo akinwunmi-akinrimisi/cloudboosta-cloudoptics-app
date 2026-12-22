@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -52,14 +53,26 @@ GATE_STATES = set(get_args(GateStatus))
 WORKLOAD_STATES = set(get_args(WorkloadStatus))
 
 
-def no_aws(*args: Any, **kw: Any) -> Any:
-    raise AssertionError("the report job must make no AWS call (#172 review I3)")
+#: Every call to our AWS account made during a test (#172 review I3; round 2: recorded and
+#: checked after the test, so a swallowed exception can't hide one).
+AWS_CALLS: list[str] = []
+
+
+def _recording(name: str) -> Any:
+    def call(*args: Any, **kw: Any) -> Any:
+        AWS_CALLS.append(name)
+        raise AssertionError("the report job must make no AWS call (#172 review I3)")
+
+    return call
 
 
 @pytest.fixture(autouse=True)
-def _no_aws(monkeypatch: Any) -> None:
-    monkeypatch.setattr(price_source, "default_fetch", no_aws)
-    monkeypatch.setattr(price_source, "ours_session", no_aws)
+def _no_aws(monkeypatch: Any) -> Iterator[list[str]]:
+    AWS_CALLS.clear()
+    monkeypatch.setattr(price_source, "default_fetch", _recording("default_fetch"))
+    monkeypatch.setattr(price_source, "ours_session", _recording("ours_session"))
+    yield AWS_CALLS
+    assert AWS_CALLS == [], f"AWS calls were made: {AWS_CALLS}"
 
 
 def group_of(owner_sql, w: W) -> str:  # type: ignore[no-untyped-def]
@@ -439,9 +452,12 @@ async def test_missing_refs_job_fetches_and_requeues(  # type: ignore[no-untyped
 
     monkeypatch.setattr(jobs_module, "defer_once", defer_once)
     try:
-        # Our account can't be reached: nothing fails, nothing is queued.
+        # Our account can't be reached: nothing fails, nothing is queued. This is the job, not
+        # the report: the one call it tried is taken off the record.
         assert await deploy_jobs.missing_refs_run(now=DAY1 + timedelta(hours=1)) == 0
         assert queued == []
+        assert AWS_CALLS == ["default_fetch"]
+        AWS_CALLS.clear()
         # The job reads every workspace's reports, and other tests leave ready reports in the
         # shared database: assert on this report's ref and group, not on the whole run.
         got = await deploy_jobs.missing_refs_run(fetch=fetch, now=DAY1 + timedelta(hours=1))
