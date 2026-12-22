@@ -88,9 +88,14 @@ TEXT: dict[str, tuple[str, str]] = {
     ),
     "k8s_autoscalers": ("Kubernetes autoscaling", "Not available yet"),
     "memory_use": (
-        "Server memory use and ECS task sizes",
-        "The CloudWatch agent or Container Insights shows this (your choice, extra AWS cost)",
+        "Server memory use",
+        "The CloudWatch agent shows this (your choice, extra AWS cost)",
     ),
+    "memory_use_not_yet": (
+        "Server memory use: not checked yet",
+        "We check this after the first profile",
+    ),
+    "memory_use_ecs": ("ECS task sizes", "We don't read container memory yet"),
     "request_limits": (
         "Largest request size and how long connections stay open",
         "Metrics don't show these: check them before you move (listed under each option)",
@@ -121,8 +126,9 @@ class DeployFacts:
 
     Added to the plan's fields, defaulted: ``template_current`` (the connection's stack reports
     2.3.0 or later; PR 9b review finding 1), ``ecs_by_update`` (False when an access update would
-    not let us read them) and ``ecs_on_ec2`` (an ECS service not known to
-    run on Fargate, whose task memory we can't see).
+    not let us read them) ``ecs_on_ec2`` (an ECS service whose launchType is
+    EC2; a missing launchType is unknown, since capacity-provider services have none) and
+    ``memory_checked`` (False before the application's server workloads have a profile).
     """
 
     kinds: frozenset[str]
@@ -140,6 +146,7 @@ class DeployFacts:
     template_current: bool = True
     ecs_by_update: bool = True
     ecs_on_ec2: bool = False
+    memory_checked: bool = True
 
 
 # GetEnrollmentStatus ``status`` values, plus ``unknown`` when the call failed (plan Task 38,
@@ -215,9 +222,14 @@ def deploy_lines(f: DeployFacts) -> list[CouldntSee]:
         lines.append(_line("lambda_config"))
     if f.eks_present:
         lines.append(_line("k8s_autoscalers"))
-    servers = bool({ASG, EC2} & kinds) or (ECS in kinds and f.ecs_on_ec2)
-    if servers and not f.memory_metrics:
-        lines.append(_line("memory_use"))
+    if {ASG, EC2} & kinds:
+        if not f.memory_checked:
+            lines.append(_line("memory_use", "memory_use_not_yet"))
+        elif not f.memory_metrics:
+            lines.append(_line("memory_use"))
+    if ECS in kinds and f.ecs_on_ec2:
+        # We don't read Container Insights, so turning it on is no fix (review findings 4, 5).
+        lines.append(_line("memory_use", "memory_use_ecs"))
     if f.any_replatform_listed:
         lines.append(_line("request_limits"))
     if f.co_enrolled is False:  # unknown is not "not enrolled" (PR 9b review finding 3)

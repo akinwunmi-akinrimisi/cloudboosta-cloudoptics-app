@@ -1476,6 +1476,12 @@ _WORST: dict[str, int] = {"ok": 0, "template_too_old": 1, "not_called": 2, "deni
 SERVER_WORKLOADS = ("asg", "ec2_set")
 
 
+def on_ec2(launch_types: Iterable[str | None]) -> bool:
+    """Whether any ECS service is known to run on EC2. A missing launchType is unknown, not EC2:
+    a service with a capacity provider strategy has none, and may run on Fargate."""
+    return any(t == "EC2" for t in launch_types)
+
+
 def _worst(a: ScalingCoverage | None, b: ScalingCoverage) -> ScalingCoverage:
     return b if a is None or _WORST[b] > _WORST[a] else a
 
@@ -1554,11 +1560,14 @@ async def deploy_facts(
     paused = (await db.execute(MONTH_PAUSED, {"c": connection_id, "m": month})).scalar()
     workloads = list(await db.execute(APP_WORKLOADS, {"g": group_id}))
     servers = [w.workload_id for w in workloads if w.kind in SERVER_WORKLOADS and not w.over_limit]
-    no_memory = False
+    no_memory, profiled = False, 0
     if servers:
-        found = await db.execute(NO_MEMORY, {"c": connection_id, "w": servers})
+        found = list(await db.execute(NO_MEMORY, {"c": connection_id, "w": servers}))
         no_memory = any(r.gap for r in found)
-    ecs_on_ec2 = any(n.launch_type != "FARGATE" for n in nodes if n.kind == ECS)
+        profiled = len(found)
+    # Not checked until every profiled server workload has a profile (none: not checked yet).
+    memory_checked = bool(servers) and profiled == len(servers)
+    ecs_on_ec2 = on_ec2(n.launch_type for n in nodes if n.kind == ECS)
     return DeployFacts(
         kinds=kinds,
         scaling=scaling,
@@ -1569,10 +1578,11 @@ async def deploy_facts(
         lmi_scaling_read=lmi_read,
         startup_known=startup_known,
         eks_present="eks_cluster" in kinds,
-        memory_metrics=not (no_memory or ecs_on_ec2),
+        memory_metrics=memory_checked and not no_memory,
         any_replatform_listed=False,  # no report lists options before PR 5 and PR 9
         co_enrolled=await co_enrolled(db, connection_id),
         template_current=template_current,
         ecs_by_update=ecs_by_update or ecs_read,
         ecs_on_ec2=ecs_on_ec2,
+        memory_checked=memory_checked,
     )

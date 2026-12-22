@@ -298,6 +298,52 @@ def test_memory_row_for_servers_and_ecs_on_ec2_only() -> None:
     assert "memory_use" in keys(on_ec2)
 
 
+def test_ecs_on_ec2_says_we_dont_read_container_memory() -> None:
+    """Findings 4 and 5: we don't read Container Insights, so turning it on is no fix."""
+    [line] = deploy_lines(with_(CLEAR, kinds=frozenset({"ecs_service"}), ecs_on_ec2=True))
+    assert line.key == "memory_use"
+    assert line.detail == "We don't read container memory yet"
+    assert line.link is None
+    assert "Container Insights" not in line.item + line.detail
+
+
+def test_server_memory_gap_names_the_agent_only() -> None:
+    f = with_(CLEAR, kinds=frozenset({"asg"}), memory_metrics=False)
+    [line] = deploy_lines(f)
+    assert line.key == "memory_use"
+    assert "CloudWatch agent" in line.detail
+    assert "Container Insights" not in line.item + line.detail
+    assert line.link is None
+
+
+def test_server_memory_not_checked_before_the_first_profile() -> None:
+    """No profile or workload yet: say "not checked yet", neither hide it nor count it seen."""
+    f = with_(CLEAR, kinds=frozenset({"ec2_instance"}), memory_metrics=False, memory_checked=False)
+    [line] = deploy_lines(f)
+    assert line.key == "memory_use"
+    assert "not checked yet" in line.item.lower()
+    assert line.detail == "We check this after the first profile"
+    assert line.link is None
+    # Even with memory_metrics left True by mistake, unchecked is never "seen".
+    assert keys(with_(f, memory_metrics=True)) == ["memory_use"]
+
+
+def test_servers_and_ecs_on_ec2_give_both_memory_lines() -> None:
+    f = with_(CLEAR, kinds=frozenset({"asg", "ecs_service"}), memory_metrics=False, ecs_on_ec2=True)
+    details = [line.detail for line in deploy_lines(f) if line.key == "memory_use"]
+    assert len(details) == 2
+    assert "We don't read container memory yet" in details
+
+
+@pytest.mark.parametrize(
+    ("launch_types", "expected"),
+    [(["EC2"], True), (["FARGATE"], False), ([None], False), ([None, "EC2"], True), ([], False)],
+)
+def test_missing_launch_type_is_unknown_not_ec2(launch_types: list[Any], expected: bool) -> None:
+    """A capacity-provider service has no launchType and may well be on Fargate."""
+    assert deploy_jobs.on_ec2(launch_types) is expected
+
+
 def test_every_line_says_how_to_see_more() -> None:
     for line in deploy_lines(ALL):
         assert line.item and line.detail
@@ -432,6 +478,9 @@ async def test_deploy_facts_on_the_fixture_account(  # type: ignore[no-untyped-d
     assert f.over_limit == 3
     assert f.co_enrolled is None  # until judge (c) has run (map_judge_run, PR 5)
     assert "compute_optimizer" not in keys(f)  # unknown is not "not enrolled"
+    # Workloads but no profile yet: server memory is "not checked yet", not seen.
+    assert f.memory_checked is False
+    assert "memory_use" in keys(f)
     got = keys(f)
     assert got[:3] == ["scaling_settings", "profiles_paused", "workloads_over_limit"]
     assert "startup_time" in got
