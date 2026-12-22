@@ -626,13 +626,18 @@ def _hours(start: date, through: date) -> tuple[datetime, int]:
 def demand_over(
     series: Series | None, begin: datetime, hours: int
 ) -> tuple[float | None, ...] | None:
-    """The hourly demand over the bill period, or ``None`` when the stored series does not
-    reach back to the period's start (missing history must not read as no traffic)."""
+    """The hourly demand over the bill period, or ``None`` when the stored series does not cover
+    the whole period: missing history must not read as no traffic. The simulator reads a gap
+    inside the series as 0 (CloudWatch omits an hour with no data points, §2.2), so hours
+    before the series starts or after it ends are "not enough data", never 0 (#172 review
+    M4)."""
     if series is None or series.period_s != HOUR_S or series.start > begin:
         return None
     offset = int((begin - series.start).total_seconds() // HOUR_S)
     values = series.values[offset : offset + hours]
-    return tuple(values) + (None,) * (hours - len(values))
+    if len(values) < hours:
+        return None
+    return tuple(values)
 
 
 def _weekdays(begin: datetime, hours: int, tz: str) -> tuple[bool, ...]:

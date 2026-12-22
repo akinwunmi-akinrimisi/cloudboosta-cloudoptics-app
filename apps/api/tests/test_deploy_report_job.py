@@ -87,7 +87,11 @@ def test_report_job_registered_with_deadline() -> None:
 def test_demand_needs_the_whole_period() -> None:
     start = datetime(2026, 11, 1, tzinfo=UTC)
     s = Series(start - timedelta(hours=2), 3600, (1.0, 2.0, 3.0, 4.0))
-    assert demand_over(s, start, 3) == (3.0, 4.0, None)  # missing hours stay missing
+    assert demand_over(s, start, 2) == (3.0, 4.0)
+    # #172 review M4: the series ends before the period does. The simulator reads a missing
+    # hour as no traffic (CloudWatch omits empty hours), so hours after the end would be
+    # priced as 0: not enough data instead.
+    assert demand_over(s, start, 3) is None
     late = Series(start + timedelta(hours=1), 3600, (1.0,))
     assert demand_over(late, start, 3) is None  # history after the period start: no answer
     assert demand_over(None, start, 3) is None
