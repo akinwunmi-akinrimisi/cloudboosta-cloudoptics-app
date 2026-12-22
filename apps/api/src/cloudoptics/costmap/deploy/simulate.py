@@ -116,6 +116,7 @@ if TYPE_CHECKING:
 __all__ = [
     "DDB_TARGET",
     "GB_S_PER_VCPU_S",
+    "SIMULATOR_VERSION",
     "TARGET_UTIL_DEFAULT",
     "OptionConfig",
     "PriceVector",
@@ -136,6 +137,10 @@ __all__ = [
     "simulate_vec",
 ]
 
+#: The simulator's and the gate's behaviour version: bump it when a formula, a tolerance (the
+#: gate's 1%, 5% and 80%) or the default target utilisation changes. Reports hash it (S49,
+#: #172 review M7).
+SIMULATOR_VERSION = "sim-2026-12-22.1"
 TARGET_UTIL_DEFAULT = 0.5
 GB_S_PER_VCPU_S = 1769 / 1024  # DC32: 1,769 MB in GB of 1,024 MB
 DDB_TARGET = 0.7  # DC19

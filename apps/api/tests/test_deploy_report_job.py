@@ -480,3 +480,26 @@ async def test_reports_queued_after_cost_and_profile(monkeypatch: Any) -> None:
     assert await costmap_jobs.cost_run(str(t), str(c)) == "no_bills"
     assert await costmap_jobs.profile_run(str(t), str(c)) == "refreshed"
     assert queued == [(t, c), (t, c)]
+
+
+def test_facts_hash_covers_costs_demand_and_simulator(monkeypatch: Any) -> None:
+    """#172 review M7 (S49): a re-run gives the same plan only from the same facts, so the hash
+    also covers the snapshot's cost version and period, the demand the simulator read and the
+    simulator's own version (its tolerances and target utilisation)."""
+    read, rates = fixed_asg_read()
+    cat, moves = load_catalogue(), load_moves()
+    rid, t, g = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+
+    def digest(r: Any) -> bytes:
+        return deploy_jobs.report_rows(r, work_out(r, rates, cat, moves), rid, t, g).facts_hash
+
+    base = digest(read)
+    assert digest(read) == base
+    [w] = read.workloads
+    busier = Series(read.series[w.workload_id].start, 3600, (101.0,) * 48)
+    assert digest(replace(read, series={w.workload_id: busier})) != base
+    assert digest(replace(read, cost_version="c-next")) != base
+    later = (read.period[0], read.period[1] + timedelta(days=1))
+    assert digest(replace(read, period=later)) != base
+    monkeypatch.setattr(deploy_jobs, "SIMULATOR_VERSION", "sim-next")
+    assert digest(read) != base

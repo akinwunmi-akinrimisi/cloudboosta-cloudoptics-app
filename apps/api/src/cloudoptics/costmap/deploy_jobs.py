@@ -53,6 +53,7 @@ from cloudoptics.costmap.deploy.gate import (
     judge_workload,
 )
 from cloudoptics.costmap.deploy.simulate import (
+    SIMULATOR_VERSION,
     Sample,
     instance_unit,
     needs_calibration,
@@ -413,8 +414,8 @@ HOUR_S = 3600
 
 GROUP_ROW = text("SELECT connection_id FROM map_group WHERE id = :g AND status = 'confirmed'")
 SNAPSHOT_PERIOD = text(
-    "SELECT lower(cost_period) AS start, upper(cost_period) - 1 AS through FROM map_snapshot "
-    "WHERE id = :s"
+    "SELECT lower(cost_period) AS start, upper(cost_period) - 1 AS through, cost_version "
+    "FROM map_snapshot WHERE id = :s"
 )
 REPORT_WORKLOADS = text(
     "SELECT workload_id, kind, primary_node, region, node_ids, front_door_ids, data_store_ids, "
@@ -582,6 +583,8 @@ class Assembled:
     #: Concrete refs the presents need that the cache can't answer (``ref_json``), for the daily
     #: price job (#172 review I3).
     missing_prices: list[dict[str, Any]] = field(default_factory=list)
+    #: SHA-256 of each workload's demand over the bill period, as the simulator read it (M7).
+    demand_digest: str = ""
 
 
 class ReportNotReadyError(Exception):
@@ -605,6 +608,8 @@ class _Read:
     lines: dict[str, list[PricedLine]]
     series: dict[str, Series | None]
     regions: list[str]
+    #: The snapshot's ``costs.COST_VERSION`` when costed (facts hash, M7).
+    cost_version: str | None = None
 
 
 def _decimal(value: Any) -> Decimal | None:
@@ -882,6 +887,7 @@ async def _read_application(
         lines=lines,
         series=series,
         regions=sorted({w.region for w in workloads} | {price_source.PRICING_REGION}),
+        cost_version=period.cost_version,
     )
 
 
@@ -1034,6 +1040,12 @@ def work_out(read: _Read, card: RateCard, cat: Catalogue, moves: MoveCatalogue) 
             )
         )
     out.gate = gate(read.app_list, out.workload_gates)
+    out.demand_digest = hashlib.sha256(
+        json.dumps(
+            [[c.workload.workload_id, list(c.demand_h)] for c in out.contexts],
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
     if windows:
         out.window = (min(s for s, _ in windows), max(e for _, e in windows))
     out.price_versions = card.versions()
@@ -1205,15 +1217,22 @@ def report_rows(
         answers=got.answers,
         profile_ids=tuple(got.profile_ids),
         # The facts a re-run must see unchanged to give the same plan (S49): profiles, catalogue
-        # versions, Price List versions, answers, the snapshot, held commitments and numpy. The
-        # day rate joins with Task 20.
+        # versions, Price List versions, answers, the snapshot with its cost version and period,
+        # the demand the simulator read, held commitments, the simulator's version and numpy's
+        # (#172 review M7). numpy's tag does not pin results across CPUs: float sums may differ in
+        # the last bits between instruction sets, so equal hashes promise equal inputs, not
+        # bit-equal outputs on other hardware. The day rate joins with Task 20.
         facts_hash=_hash(
             profiles,
             catalogue_version,
             got.price_versions,
             got.answers,
             str(read.snapshot_id),
+            read.cost_version,
+            [str(read.period[0]), str(read.period[1])],
+            got.demand_digest,
             held,
+            SIMULATOR_VERSION,
             np.__version__,
         ),
         gate=gate_json(got),
