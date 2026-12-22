@@ -610,7 +610,8 @@ def test_outcomes_match_evaluate_veto() -> None:
         for name in rng.sample(names, 4):
             f[name] = None
         f["profile.latency_max_s"] = rng.choice([None, 10.0, 29.5, 1801.0, 6000.0])
-        f["profile.concurrency_p99"] = rng.choice([None, 10.0, 2000.0])
+        f["profile.concurrency_p99"] = rng.choice([None, 10.0, 700.0, 2000.0])
+        f["profile.bytes_per_req_avg"] = rng.choice([None, 2048.0, 700_000.0, 4e6, 8e6])
         for veto in CAT.vetoes.values():
             for option_id in veto.applies_to:
                 variant = rng.choice(["x86_64", "arm64", "spot", "lambda_target"])
@@ -625,6 +626,7 @@ def catalogue_rules() -> list[str]:
     rules += [lim.when for o in CAT.options.values() for lim in o.limits]
     rules += [c.when for o in CAT.options.values() for c in o.confidence_rules]
     rules += [m.detect for m in MOVES.moves.values()]
+    rules += [r for v in CAT.vetoes.values() if v.near for r in v.near.rules()]
     rules += [c.when for m in MOVES.moves.values() for c in m.confidence_rules]
     return rules
 
@@ -982,3 +984,45 @@ def test_unknown_lists_only_facts_that_would_change_the_outcome() -> None:
     ecs = with_(f, {"workload.kind": "ecs_service"})
     got = hit("V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", ecs, CAT))
     assert got is not None and got.unknown == ("answers.replaceable", "workload.launch_type")
+
+
+# --- #174 review M2: an average near a per-request or per-second limit caps confidence --------
+
+MB = 1024 * 1024
+
+
+def test_concurrency_within_twice_of_the_quota_caps_confidence() -> None:
+    # concurrency_p99 is built from hourly averages; the quota counts every instant.
+    near = vetoes_at("lambda_event", "x86_64", facts(profile__concurrency_p99=700.0), CAT)
+    got = hit("V-LAMBDA-CONCURRENCY", near)
+    assert got is not None and got.outcome == "caveat" and not blocks(near)
+    assert confidence_cap(near) == "medium"
+    assert got.reason == CAT.vetoes["V-LAMBDA-CONCURRENCY"].near.reason  # type: ignore[union-attr]
+    assert "average" in got.reason and got.before_you_move in caveats(near)
+    rate = vetoes_at("lambda_event", "x86_64", facts(profile__rate_max_m=60 * 6000.0), CAT)
+    assert hit("V-LAMBDA-CONCURRENCY", rate) is not None  # a minute's average, 60 % of 10,000/s
+    far = vetoes_at("lambda_event", "x86_64", facts(profile__concurrency_p99=400.0), CAT)
+    assert hit("V-LAMBDA-CONCURRENCY", far) is None
+
+
+@pytest.mark.parametrize(
+    "option,variant,avg,near",
+    [
+        ("lambda_event", "x86_64", 4 * MB, True),
+        ("lambda_event", "x86_64", 2 * MB, False),
+        ("alb", "lambda_target", 600 * 1024, True),
+        ("alb", "lambda_target", 400 * 1024, False),
+        ("apigw_http", "x86_64", 6 * MB, True),
+        ("apigw_rest", "x86_64", 4 * MB, False),
+    ],
+)
+def test_payload_average_within_twice_of_the_limit_caps_confidence(
+    option: str, variant: str, avg: float, near: bool
+) -> None:
+    hits = vetoes_at(option, variant, facts(profile__bytes_per_req_avg=float(avg)), CAT)
+    got = hit("V-PAYLOAD", hits)
+    if not near:
+        assert got is None
+        return
+    assert got is not None and got.outcome == "caveat" and confidence_cap(hits) == "medium"
+    assert got.reason == CAT.vetoes["V-PAYLOAD"].near.reason  # type: ignore[union-attr]

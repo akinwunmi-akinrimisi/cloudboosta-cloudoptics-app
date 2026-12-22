@@ -132,17 +132,28 @@ def _rule(veto: Veto, option_id: str, cat: Catalogue) -> Expr:
     return expr if expr is not None else compile_expr(src, cat.facts)
 
 
+def _near(veto: Veto, option_id: str, facts: Mapping[str, object], cat: Catalogue) -> bool:
+    """The veto's ``near`` rule holds: an average within twice a per-second or per-request
+    limit (#174 review M2)."""
+    if veto.near is None:
+        return False
+    src = veto.near.rule_for(option_id)
+    expr = cat.compiled.get(src) or compile_expr(src, cat.facts)
+    return expr.eval(facts) is True
+
+
 def outcome(
     veto: Veto, option_id: str, variant: str, facts: Mapping[str, object], cat: Catalogue
 ) -> VetoOutcome:
     """``evaluate_veto`` with the option's own rule, from the catalogue's compiled cache."""
-    result = _rule(veto, option_id, cat).eval({**facts, "variant": variant})
+    facts = {**facts, "variant": variant}
+    result = _rule(veto, option_id, cat).eval(facts)
     if result is UNKNOWN:
         return "unknown_block" if veto.on_unknown == "block" else "caveat"
     if not isinstance(result, bool):
         raise CatalogueError(f"{veto.id}: when gave {result!r}; it must be true, false or unknown")
     if not result:
-        return "clear"
+        return "caveat" if _near(veto, option_id, facts, cat) else "clear"
     return "caveat" if veto.adjustable else "blocked"
 
 
@@ -273,6 +284,10 @@ def vetoes_at(
         unread = sorted(n for n in names if _is_unknown(facts.get(n)))
         unknown = _deciding(expr, {**facts, "variant": variant}, unread)
         links: tuple[str, ...] = ()
+        if got == "caveat" and veto.near and expr.eval({**facts, "variant": variant}) is False:
+            near = veto.near  # within twice the limit (M2): the near rule's own words
+            hits.append(VetoHit(veto.id, got, near.reason, near.before_you_move))
+            continue
         if got == "unknown_block":
             reason = _couldnt_check(unknown, facts)
             fixes = _fix_keys(unknown, facts)

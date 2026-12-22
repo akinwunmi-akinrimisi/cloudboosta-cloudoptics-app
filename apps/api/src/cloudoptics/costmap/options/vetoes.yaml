@@ -38,6 +38,13 @@ vetoes:
     adjustable: true
     reason: "At this traffic it needs more than the default 1,000 concurrent Lambda executions in this Region."
     before_you_move: "Ask AWS to raise the Lambda concurrency quota for this account in this Region before you move; new AWS accounts start with a lower quota."
+    # M2 (#174 review, 22 Dec 2026): concurrency_p99 comes from hourly averages and rate_max_m
+    # is a minute's count, while the quota counts every instant and second. Within twice the
+    # limit a peak may cross it: a caveat, confidence capped at medium.
+    near:
+      when: "profile.concurrency_p99 > 500 or profile.rate_max_m / 60 > 5 * 1000"
+      reason: "At its busiest it may come close to the default 1,000 concurrent Lambda executions: we see hourly and per-minute averages, and a peak within a second can be higher."
+      before_you_move: "Check this account's Lambda concurrency quota in this Region before you move, and ask AWS to raise it if your peaks come close."
     sources:
       - {key: lambda_rps, url: "https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html", retrieved: 2026-12-20, quote: "Across all Event Functions in your account, Lambda enforces a requests per second limit that's equal to 10 times your account concurrency."}
       - {key: lambda_concurrency_quota, url: "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html", retrieved: 2026-12-22, quote: "Concurrent executions | 1,000 | Tens of thousands"}
@@ -79,6 +86,16 @@ vetoes:
     on_unknown: caveat
     reason: "Requests are larger on average than this front door accepts (6 MB for Lambda, 1 MB through a load balancer to Lambda, 10 MB for API Gateway)."
     before_you_move: "Check your largest requests and responses: we could only see the average size."
+    # M2 (#174 review, 22 Dec 2026): the size is an average and the limit is per request;
+    # within twice the limit the largest requests may cross it.
+    near:
+      when: "profile.bytes_per_req_avg > 3 * 1024 * 1024"
+      when_by_option:
+        alb: "variant == 'lambda_target' and profile.bytes_per_req_avg > 512 * 1024"
+        apigw_http: "profile.bytes_per_req_avg > 5 * 1024 * 1024"
+        apigw_rest: "profile.bytes_per_req_avg > 5 * 1024 * 1024"
+      reason: "Requests are on average at least half the size this front door accepts, so the largest ones may be over it: we could only see the average size."
+      before_you_move: "Check your largest requests and responses: we could only see the average size."
     sources:
       - {key: lambda_payload, url: "https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html", retrieved: 2026-12-20, quote: "6 MB each for request and response (synchronous)"}
       - {key: alb_lambda_body, url: "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/lambda-functions.html", retrieved: 2026-12-20, quote: "The maximum size of the request body that you can send to a Lambda function is 1 MB."}

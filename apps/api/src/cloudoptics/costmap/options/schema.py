@@ -211,6 +211,26 @@ class Option(_Model):
         return self
 
 
+class NearRule(_Model):
+    """#174 review M2: the veto's facts are averages (hourly, per minute, per request) while
+    the limit counts every second or every request. Within twice the limit the busiest moment
+    may cross it, so this rule (half the threshold) gives a caveat: confidence capped at medium
+    and the line below."""
+
+    when: str
+    when_by_option: dict[str, str] = Field(default_factory=dict)
+    reason: str
+    before_you_move: str
+
+    def rule_for(self, option_id: str | None) -> str:
+        if option_id is None:
+            return self.when
+        return self.when_by_option.get(option_id, self.when)
+
+    def rules(self) -> list[str]:
+        return [self.when, *self.when_by_option.values()]
+
+
 class Veto(_Model):
     """One veto. ``when`` is the rule for every option in ``applies_to`` except those listed in
     ``when_by_option``, whose own threshold differs (a front door's payload or timeout limit).
@@ -229,12 +249,15 @@ class Veto(_Model):
     #: AWS to raise. True is then a caveat (the option stays in, confidence capped at medium,
     #: the "before you move" line says to ask for the increase), never a block.
     adjustable: bool = False
+    near: NearRule | None = None
 
     @model_validator(mode="after")
     def _per_option(self) -> Veto:
         extra = sorted(set(self.when_by_option) - set(self.applies_to))
         if extra:
             raise ValueError(f"{self.id}: when_by_option names {extra}, not in applies_to")
+        if self.near is not None and set(self.near.when_by_option) - set(self.applies_to):
+            raise ValueError(f"{self.id}: near.when_by_option names an option not in applies_to")
         if self.adjustable and (self.on_unknown != "caveat" or not self.before_you_move):
             raise ValueError(
                 f"{self.id}: an adjustable quota is a caveat with a before-you-move line"
