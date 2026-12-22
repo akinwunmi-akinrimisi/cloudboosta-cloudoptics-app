@@ -1395,6 +1395,7 @@ These pages back catalogue entries, vetoes and the price cache built in PR 4 (pl
 **Added by S5b PR 8 (veto engine, #174 review; read 22 Dec 2026)**
 
 - EC2 Instance (BlockDeviceMapping, rootDeviceName; V-LOCAL-STATE counts disks other than the root disk): https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Instance.html
+- ECS Docker volumes and bind mounts (V-LOCAL-STATE holds ECS on EC2 or Managed Instances, not Fargate): https://docs.aws.amazon.com/AmazonECS/latest/developerguide/docker-volumes.html ; https://docs.aws.amazon.com/AmazonECS/latest/developerguide/bind-mounts.html
 
 **Standards followed by the build**
 - `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.

@@ -40,6 +40,7 @@ limits:
   - {veto: V-WINDOWS, when: "node.platform == 'windows'", on_unknown: block}
   - {veto: V-LAMBDA-MEM, when: "workload.mem_per_request_mb > 10240", on_unknown: caveat}
   - {veto: V-COLD-START, when: "answers.live == 'live' and answers.first_request_delay == 'no' and not workload.provisioned_concurrency", on_unknown: caveat}
+  - {veto: V-LOCAL-STATE, when: "not (workload.kind in ('lambda', 'apprunner_svc') or (workload.kind == 'ecs_service' and workload.launch_type == 'fargate')) and (answers.replaceable != 'yes' or (workload.kind in ('asg', 'ec2') and (node.nonroot_volumes > 0 or (node.single_instance and not node.in_asg))))", on_unknown: block}
 fits:
   - {text: "Usually cheaper than Fargate at lower traffic volumes.", source: lambda_low_traffic}
 not_fits:

@@ -39,7 +39,7 @@ from test_profile_job import (
 from cloudoptics.costmap import deploy_jobs, price_source
 from cloudoptics.costmap.deploy.gate import GateStatus, PricedLine, WorkloadStatus
 from cloudoptics.costmap.deploy_jobs import _Read, demand_over, lambda_memory, work_out
-from cloudoptics.costmap.model import ScalingRow
+from cloudoptics.costmap.model import MapNodeRecord, ScalingRow
 from cloudoptics.costmap.moves.catalogue import load_moves
 from cloudoptics.costmap.options.catalogue import load_catalogue
 from cloudoptics.costmap.profile.features import Features
@@ -703,3 +703,37 @@ def test_facts_hash_covers_costs_demand_and_simulator(monkeypatch: Any) -> None:
     assert digest(replace(read, period=later)) != base
     monkeypatch.setattr(deploy_jobs, "SIMULATOR_VERSION", "sim-next")
     assert digest(read) != base
+
+
+ECS_NODE = "aws:111122223333:us-east-1:ecs_service:web"
+
+
+@pytest.mark.parametrize(
+    "launch,want",
+    [
+        ("FARGATE", "fargate"),
+        ("EC2", "ec2"),
+        ("MANAGED_INSTANCES", "managed_instances"),
+        ("EXTERNAL", None),
+        (None, None),
+    ],
+)
+def test_work_out_reads_the_ecs_launch_type(launch: str | None, want: str | None) -> None:
+    """#174 review I5: V-LOCAL-STATE exempts ECS on Fargate, so the context carries the
+    service's launch type from the snapshot (a capacity-provider service has none: unknown)."""
+    read, rates = fixed_asg_read()
+    [w] = read.workloads
+    ecs = replace(w, kind="ecs_service", primary_node=ECS_NODE, node_ids=(ECS_NODE,))
+    node = MapNodeRecord(
+        node_id=ECS_NODE,
+        kind="ecs_service",
+        native_id="web",
+        account_id="111122223333",
+        attrs={} if launch is None else {"launchType": launch},
+    )
+    read = replace(read, workloads=[ecs], nodes={ECS_NODE: node}, scaling=[])
+    [ctx] = work_out(read, rates, load_catalogue(), load_moves()).contexts
+    assert ctx.facts()["workload.launch_type"] == want
+    # An Auto Scaling group has no launch type.
+    [asg] = work_out(fixed_asg_read()[0], rates, load_catalogue(), load_moves()).contexts
+    assert asg.facts().get("workload.launch_type") is None

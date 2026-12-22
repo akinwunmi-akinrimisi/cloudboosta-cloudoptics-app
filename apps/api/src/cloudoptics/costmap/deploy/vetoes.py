@@ -8,10 +8,11 @@ Reads only Task 10 (``Catalogue``, ``Veto``; the outcome rule of ``evaluate_veto
 allowed with confidence capped at medium and a "before you move" line); false is ``clear`` and is
 left out of the hits.
 
-**Which vetoes apply.** Every veto whose ``applies_to`` names the option (or ``any``), except
-the move-level ones (``MOVE_LEVEL``): those apply only when the move being judged lists them in
-``requires``. V-LOCAL-STATE is move-level (PR 4): M17, M24 and M25 require it, so moving a
-Lambda function to Fargate (M26) is not blocked by an unanswered question 5.
+**Which vetoes apply.** Every veto whose ``applies_to`` names the option (or ``any``). There
+are no move-level vetoes (#174 review I5, 22 Dec 2026): V-LOCAL-STATE applies to every option
+that can replace servers and exempts, inside its own rule, the sources with no disk of their own
+(Lambda, App Runner, ECS on Fargate). So it fails closed: a move added later that replaces
+servers is held until question 5 is answered, without having to list it in ``requires``.
 
 **Traffic level.** ``DeployContext.facts(k)`` multiplies the demand facts (concurrency, rates,
 requests) by ``k``. The catalogue rules therefore never multiply them by ``k`` again:
@@ -65,12 +66,12 @@ catalogue holds are in ``options/vetoes.yaml``):
   front; an NLB already present feeds V-LONG-CONN (``node.nlb_present``).
 
 Pure (S40): no AWS, database or model calls. Deterministic (S49): hits sorted by veto id,
-stretches by (k, veto id); the order of the facts or of ``requires`` never matters.
+stretches by (k, veto id); the order of the facts never matters.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -80,8 +81,6 @@ from cloudoptics.costmap.options.expr import UNKNOWN, Expr, compile_expr
 from cloudoptics.costmap.options.schema import Veto
 from cloudoptics.costmap.report.copy import VETO_COULDNT_CHECK, VETO_FIX
 
-#: Vetoes that apply only when the move being judged lists them in ``requires`` (PR 4).
-MOVE_LEVEL = frozenset({"V-LOCAL-STATE"})
 #: ``applies_to`` entry meaning every option.
 ANY = "any"
 #: Facts S5b never reads (facts.yaml says so): a veto unknown on one of them has no fix.
@@ -164,21 +163,13 @@ def _couldnt_check(unknown: Sequence[str], facts: Mapping[str, object]) -> str:
     return " ".join([VETO_COULDNT_CHECK, *(VETO_FIX[k] for k in keys)])
 
 
-def _applicable(option_id: str, requires: Iterable[str], cat: Catalogue) -> list[Veto]:
+def _applicable(option_id: str, cat: Catalogue) -> list[Veto]:
     if option_id not in cat.options:
         raise KeyError(f"unknown option {option_id}")
-    chosen = {
-        v.id
-        for v in cat.vetoes.values()
-        if v.id not in MOVE_LEVEL and (option_id in v.applies_to or ANY in v.applies_to)
-    }
-    for req in requires:
-        if req.startswith(("answers.", "template:")):
-            continue
-        if req not in cat.vetoes:
-            raise KeyError(f"requires names unknown veto {req}")
-        chosen.add(req)
-    return [cat.vetoes[v] for v in sorted(chosen)]
+    return sorted(
+        (v for v in cat.vetoes.values() if option_id in v.applies_to or ANY in v.applies_to),
+        key=lambda v: v.id,
+    )
 
 
 def vetoes_at(
@@ -186,14 +177,11 @@ def vetoes_at(
     variant: str,
     facts: Mapping[str, object],
     cat: Catalogue,
-    *,
-    requires: Iterable[str] = (),
 ) -> tuple[VetoHit, ...]:
-    """Every veto that applies to the option (and the move-level vetoes ``requires`` names),
-    sorted by id; ``clear`` hits omitted. ``facts`` is ``DeployContext.facts(k)``; ``variant``
-    overrides any ``variant`` in it."""
+    """Every veto that applies to the option, sorted by id; ``clear`` hits omitted. ``facts``
+    is ``DeployContext.facts(k)``; ``variant`` overrides any ``variant`` in it."""
     hits: list[VetoHit] = []
-    for veto in _applicable(option_id, requires, cat):
+    for veto in _applicable(option_id, cat):
         got = outcome(veto, option_id, variant, facts, cat)
         if got == "clear":
             continue
@@ -233,9 +221,8 @@ def _blocking_ids(
     variant: str,
     facts: Mapping[str, object],
     cat: Catalogue,
-    requires: Sequence[str],
 ) -> tuple[str, ...]:
-    hits = vetoes_at(option_id, variant, facts, cat, requires=requires)
+    hits = vetoes_at(option_id, variant, facts, cat)
     return tuple(h.veto_id for h in hits if h.outcome in ("blocked", "unknown_block"))
 
 
@@ -245,17 +232,14 @@ def stretches(
     ctx: DeployContext,
     cat: Catalogue,
     grid: Sequence[float] = K_GRID,
-    *,
-    requires: Iterable[str] = (),
 ) -> tuple[Stretch, ...]:
     """Contiguous runs of ``grid`` where a veto blocks the option, one run list per veto id
     (demand facts scaled by k through ``ctx.facts(k)``), sorted by (start, veto id)."""
-    req = tuple(requires)
     open_at: dict[str, float] = {}
     last_k: dict[str, float] = {}
     out: list[Stretch] = []
     for k in grid:
-        now = set(_blocking_ids(option_id, variant, ctx.facts(k), cat, req))
+        now = set(_blocking_ids(option_id, variant, ctx.facts(k), cat))
         for veto_id in sorted(set(open_at) - now):
             out.append(Stretch(open_at.pop(veto_id), last_k[veto_id], veto_id))
         for veto_id in now:
@@ -271,14 +255,11 @@ def vetoed_at(
     variant: str,
     ctx: DeployContext,
     cat: Catalogue,
-    *,
-    requires: Iterable[str] = (),
 ) -> Callable[[float], tuple[str, ...]]:
     """The callable ``break_even`` (Task 18) takes: the ids of the vetoes blocking the option at
     traffic multiple ``k``, sorted (empty when nothing blocks)."""
-    req = tuple(requires)
 
     def at(k: float) -> tuple[str, ...]:
-        return _blocking_ids(option_id, variant, ctx.facts(k), cat, req)
+        return _blocking_ids(option_id, variant, ctx.facts(k), cat)
 
     return at

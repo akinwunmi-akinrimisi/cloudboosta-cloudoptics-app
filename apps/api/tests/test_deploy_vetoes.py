@@ -53,6 +53,7 @@ BANNED = ("finops", "topology", "allocation key", "showback", "monte carlo", "p5
 CLEAR: dict[str, object] = {
     "k": 1.0,
     "workload.kind": "asg",
+    "workload.launch_type": "ec2",
     "profile.latency_max_s": 2.0,
     "profile.concurrency_p99": 10.0,
     "profile.rate_max_m": 600.0,
@@ -252,10 +253,6 @@ def hit(veto_id: str, hits: tuple[VetoHit, ...]) -> VetoHit | None:
     return next((h for h in hits if h.veto_id == veto_id), None)
 
 
-def requires_for(veto_id: str) -> tuple[str, ...]:
-    return (veto_id,) if veto_id in engine.MOVE_LEVEL else ()
-
-
 def test_every_catalogue_veto_has_a_case() -> None:
     assert set(CASES) == set(CAT.vetoes)
 
@@ -263,14 +260,14 @@ def test_every_catalogue_veto_has_a_case() -> None:
 @pytest.mark.parametrize("veto_id", sorted(CASES))
 def test_veto_false_is_clear(veto_id: str) -> None:
     option, variant, _, _ = CASES[veto_id]
-    hits = vetoes_at(option, variant, CLEAR, CAT, requires=requires_for(veto_id))
+    hits = vetoes_at(option, variant, CLEAR, CAT)
     assert hits == ()  # clear hits are omitted
 
 
 @pytest.mark.parametrize("veto_id", sorted(CASES))
 def test_veto_true_blocks(veto_id: str) -> None:
     option, variant, true, _ = CASES[veto_id]
-    hits = vetoes_at(option, variant, with_(CLEAR, true), CAT, requires=requires_for(veto_id))
+    hits = vetoes_at(option, variant, with_(CLEAR, true), CAT)
     got = hit(veto_id, hits)
     assert got is not None and got.outcome == "blocked"
     assert got.reason == CAT.vetoes[veto_id].reason
@@ -280,7 +277,7 @@ def test_veto_true_blocks(veto_id: str) -> None:
 @pytest.mark.parametrize("veto_id", sorted(CASES))
 def test_veto_unknown_follows_on_unknown(veto_id: str) -> None:
     option, variant, _, unknown = CASES[veto_id]
-    hits = vetoes_at(option, variant, with_(CLEAR, unknown), CAT, requires=requires_for(veto_id))
+    hits = vetoes_at(option, variant, with_(CLEAR, unknown), CAT)
     got = hit(veto_id, hits)
     assert got is not None
     if CAT.vetoes[veto_id].on_unknown == "block":
@@ -447,42 +444,30 @@ def test_couldnt_check_before_traffic_is_read_says_turn_it_on() -> None:
     ],
 )
 def test_local_state_unanswered_blocks_m17_m24_m25(move_id: str, option: str, variant: str) -> None:
-    requires = MOVES.moves[move_id].requires
-    unanswered = vetoes_at(
-        option, variant, facts(answers__replaceable=None), CAT, requires=requires
-    )
+    assert "V-LOCAL-STATE" in MOVES.moves[move_id].requires
+    unanswered = vetoes_at(option, variant, facts(answers__replaceable=None), CAT)
     got = hit("V-LOCAL-STATE", unanswered)
     assert got is not None and got.outcome == "unknown_block" and blocks(unanswered)
     assert copy.VETO_FIX["answer_q5"] in got.reason
     for answer in ("no", "dont_know"):
-        hits = vetoes_at(
-            option, variant, facts(answers__replaceable=answer), CAT, requires=requires
-        )
+        hits = vetoes_at(option, variant, facts(answers__replaceable=answer), CAT)
         assert (h := hit("V-LOCAL-STATE", hits)) is not None and h.outcome == "blocked"
-    yes = vetoes_at(option, variant, facts(), CAT, requires=requires)
+    yes = vetoes_at(option, variant, facts(), CAT)
     assert hit("V-LOCAL-STATE", yes) is None
 
 
-def test_local_state_is_move_level_only() -> None:
-    # M26 (Lambda to Fargate) does not require it, so an unanswered question 5 does not block.
-    requires = MOVES.moves["M26"].requires
-    hits = vetoes_at(
-        "ecs_fargate", "x86_64", facts(answers__replaceable=None), CAT, requires=requires
-    )
+def test_local_state_does_not_hold_lambda_to_fargate() -> None:
+    # M26 (Lambda to Fargate): a function has no disk of its own, so question 5 doesn't matter.
+    lam = facts(workload__kind="lambda", answers__replaceable=None)
+    hits = vetoes_at("ecs_fargate", "x86_64", lam, CAT)
     assert hit("V-LOCAL-STATE", hits) is None and not blocks(hits)
-    for veto_id in engine.MOVE_LEVEL:
-        assert not any(lim.veto == veto_id for o in CAT.options.values() for lim in o.limits)
-        assert any(veto_id in m.requires for m in MOVES.moves.values())
 
 
-def test_requires_names_only_known_vetoes() -> None:
-    with pytest.raises(KeyError):
-        vetoes_at("ecs_fargate", "x86_64", CLEAR, CAT, requires=("V-NOT-A-VETO",))
-    # Answer and template requirements are not vetoes and are skipped.
-    assert (
-        vetoes_at("ecs_fargate", "x86_64", CLEAR, CAT, requires=("answers.live", "template:2.3.0"))
-        == ()
-    )
+def test_move_requirements_name_known_vetoes() -> None:
+    for move in MOVES.moves.values():
+        for req in move.requires:
+            if req.startswith("V-"):
+                assert req in CAT.vetoes, (move.id, req)
 
 
 def test_unknown_option_raises() -> None:
@@ -498,16 +483,13 @@ def test_vetoes_deterministic() -> None:
         answers__replaceable=None,
         profile__concurrency_p99=5000.0,
     )
-    requires = MOVES.moves["M25"].requires
-    first = vetoes_at("lambda_event", "x86_64", worst, CAT, requires=requires)
+    first = vetoes_at("lambda_event", "x86_64", worst, CAT)
     assert [h.veto_id for h in first] == sorted(h.veto_id for h in first)
     rng = random.Random(7)  # noqa: S311 (a seeded shuffle, not security)
     for _ in range(50):
         items = list(worst.items())
         rng.shuffle(items)
-        req = list(requires)
-        rng.shuffle(req)
-        assert vetoes_at("lambda_event", "x86_64", dict(items), CAT, requires=req) == first
+        assert vetoes_at("lambda_event", "x86_64", dict(items), CAT) == first
     ctx = lambda_ctx(latency_max_s=None)
     assert stretches("lambda_event", "x86_64", ctx, CAT) == stretches(
         "lambda_event", "x86_64", ctx, CAT
@@ -618,21 +600,14 @@ def test_q5_yes_clears_local_state_on_a_scanned_asg() -> None:
     ctx = asg_ctx(scanned(1), scanned(2))
     facts_ = ctx.facts()
     assert facts_["node.nonroot_volumes"] == 0 and facts_["workload.kind"] == "asg"
-    requires = MOVES.moves["M24"].requires
-    assert (
-        hit("V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", facts_, CAT, requires=requires))
-        is None
-    )
+    assert hit("V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", facts_, CAT)) is None
 
 
 def test_a_data_disk_keeps_local_state_blocked_after_q5_yes() -> None:
     # The largest count over the group's instances: one instance with a data disk is enough.
     ctx = asg_ctx(scanned(1), scanned(2, "/dev/sdf"))
     assert ctx.facts()["node.nonroot_volumes"] == 1
-    requires = MOVES.moves["M24"].requires
-    got = hit(
-        "V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", ctx.facts(), CAT, requires=requires)
-    )
+    got = hit("V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", ctx.facts(), CAT))
     assert got is not None and got.outcome == "blocked"
 
 
@@ -641,32 +616,130 @@ def test_unread_disks_stay_unknown_with_a_fix_that_reads_them(instances: tuple[s
     # No running instance at scan time, or an instance without a root device name.
     ctx = asg_ctx(*(scanned(1, root=False) for _ in instances))
     assert ctx.facts()["node.nonroot_volumes"] is None
-    requires = MOVES.moves["M24"].requires
-    got = hit(
-        "V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", ctx.facts(), CAT, requires=requires)
-    )
+    got = hit("V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", ctx.facts(), CAT))
     assert got is not None and got.outcome == "unknown_block"
     assert "node.nonroot_volumes" in got.unknown
     assert copy.VETO_FIX["volumes"] in got.reason
 
 
 def test_local_state_disk_terms_only_for_servers() -> None:
-    # A Lambda function has no instance: its unread disks and "single instance" don't count.
-    lam = facts(
-        workload__kind="lambda",
+    # An ECS service on EC2 has no instance of its own in the workload: unread disks and
+    # "single instance" don't count, question 5 decides.
+    ecs = facts(
+        workload__kind="ecs_service",
+        workload__launch_type="ec2",
         node__nonroot_volumes=None,
         node__single_instance=True,
         node__in_asg=False,
     )
-    assert (
-        hit(
+    assert hit("V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", ecs, CAT)) is None
+    ec2 = with_(ecs, {"workload.kind": "ec2"})
+    got = hit("V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", ec2, CAT))
+    assert got is not None and got.outcome == "blocked"
+
+
+# --- #174 review I5: V-LOCAL-STATE applies to the option and fails closed ---------------------
+
+#: Sources whose running copies may keep data on their own disk: (workload.kind, launch type).
+#: ECS on EC2 or Managed Instances: Docker volumes and host bind mounts live on the instance
+#: (docker-volumes.html, bind-mounts.html, read 22 Dec 2026).
+STATEFUL = (
+    ("asg", None),
+    ("ec2", None),
+    ("ecs_service", "ec2"),
+    ("ecs_service", "managed_instances"),
+)
+#: Sources with no disk of their own to lose: Lambda, App Runner, ECS on Fargate.
+STATELESS = (("lambda", None), ("apprunner_svc", None), ("ecs_service", "fargate"))
+
+
+def source(kind: str, launch_type: str | None, **over: object) -> dict[str, object]:
+    return facts(workload__kind=kind, workload__launch_type=launch_type, **over)
+
+
+def first_variant(option_id: str) -> str:
+    return CAT.options[option_id].variants[0]
+
+
+def test_every_replatform_move_from_servers_is_subject_to_local_state() -> None:
+    """A re-platform move whose detect can hold for an ASG, an EC2 set or ECS on EC2 or
+    Managed Instances (with every other fact unknown) replaces those servers: each target
+    carries V-LOCAL-STATE, and an unanswered question 5 blocks it."""
+    specs = frozenset(fact_specs())
+    veto = CAT.vetoes["V-LOCAL-STATE"]
+    checked: set[str] = set()
+    for move in MOVES.moves.values():
+        detect = compile_expr(move.detect, specs)
+        # A move from servers names its source kind (M32, static content, names none).
+        if move.kind != "replatform" or "workload.kind" not in detect.names:
+            continue
+        for kind, launch_type in STATEFUL:
+            if detect.eval({"workload.kind": kind, "workload.launch_type": launch_type}) is False:
+                continue
+            for option in move.target_options:
+                assert option in veto.applies_to, (move.id, option)
+                unanswered = source(kind, launch_type, answers__replaceable=None)
+                got = hit(
+                    "V-LOCAL-STATE", vetoes_at(option, first_variant(option), unanswered, CAT)
+                )
+                assert got is not None and got.outcome == "unknown_block", (move.id, option, kind)
+            checked.add(move.id)
+    assert checked >= {"M24", "M25", "M29"}
+
+
+@pytest.mark.parametrize("kind,launch_type", STATELESS)
+def test_stateless_sources_are_never_held_by_local_state(
+    kind: str, launch_type: str | None
+) -> None:
+    # M26 (Lambda to Fargate), M31 (App Runner to Express Mode): nothing on a disk to lose.
+    unanswered = source(kind, launch_type, answers__replaceable=None, node__nonroot_volumes=None)
+    for option in CAT.vetoes["V-LOCAL-STATE"].applies_to:
+        for variant in CAT.options[option].variants:
+            assert hit("V-LOCAL-STATE", vetoes_at(option, variant, unanswered, CAT)) is None
+
+
+def test_m29_ecs_on_ec2_to_fargate_answer_q5_clears_it() -> None:
+    for launch_type in ("ec2", "managed_instances"):
+        unanswered = hit(
             "V-LOCAL-STATE",
-            vetoes_at("ecs_fargate", "x86_64", lam, CAT, requires=("V-LOCAL-STATE",)),
+            vetoes_at(
+                "ecs_fargate",
+                "x86_64",
+                source("ecs_service", launch_type, answers__replaceable=None),
+                CAT,
+            ),
         )
+        assert unanswered is not None and unanswered.outcome == "unknown_block"
+        assert copy.VETO_FIX["answer_q5"] in unanswered.reason
+        no = hit(
+            "V-LOCAL-STATE",
+            vetoes_at(
+                "ecs_fargate",
+                "x86_64",
+                source("ecs_service", launch_type, answers__replaceable="no"),
+                CAT,
+            ),
+        )
+        assert no is not None and no.outcome == "blocked"
+        yes = vetoes_at("ecs_fargate", "x86_64", source("ecs_service", launch_type), CAT)
+        assert hit("V-LOCAL-STATE", yes) is None
+
+
+def test_ecs_with_an_unread_launch_type_fails_closed() -> None:
+    # A capacity-provider service has no launchType: it may be on EC2, so it is held...
+    unread = source("ecs_service", None, answers__replaceable=None)
+    got = hit("V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", unread, CAT))
+    assert got is not None and got.outcome == "unknown_block"
+    assert copy.VETO_FIX["answer_q5"] in got.reason
+    # ...and answering yes to question 5 clears it whatever the launch type.
+    assert (
+        hit("V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", source("ecs_service", None), CAT))
         is None
     )
-    ec2 = with_(lam, {"workload.kind": "ec2"})
-    got = hit(
-        "V-LOCAL-STATE", vetoes_at("ecs_fargate", "x86_64", ec2, CAT, requires=("V-LOCAL-STATE",))
-    )
-    assert got is not None and got.outcome == "blocked"
+
+
+def test_local_state_never_holds_the_on_demand_servers_you_run() -> None:
+    unanswered = source("asg", None, answers__replaceable=None)
+    assert hit("V-LOCAL-STATE", vetoes_at("ec2_on_demand", "on_demand", unanswered, CAT)) is None
+    spot = hit("V-LOCAL-STATE", vetoes_at("ec2_on_demand", "spot", unanswered, CAT))
+    assert spot is not None and spot.outcome == "unknown_block"  # M17 Spot replaces servers

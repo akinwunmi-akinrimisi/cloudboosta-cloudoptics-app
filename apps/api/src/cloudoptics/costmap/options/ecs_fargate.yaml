@@ -24,6 +24,7 @@ limits:
   - {veto: V-GPU, when: "node.gpu_family != ''", on_unknown: block}
   - {veto: V-FARGATE-SIZE, when: "workload.unit_vcpu > 32 or workload.unit_memory_gib > 244", on_unknown: caveat}
   - {veto: V-WINDOWS-ARM, when: "node.platform == 'windows' and variant == 'arm64'", on_unknown: block}
+  - {veto: V-LOCAL-STATE, when: "not (workload.kind in ('lambda', 'apprunner_svc') or (workload.kind == 'ecs_service' and workload.launch_type == 'fargate')) and (answers.replaceable != 'yes' or (workload.kind in ('asg', 'ec2') and (node.nonroot_volumes > 0 or (node.single_instance and not node.in_asg))))", on_unknown: block}
 fits:
   - {text: "Fargate is ideal for long-running applications, microservices, or batch processing.", source: fargate_or_lambda}
   - {text: "Per-second billing tends to be cheaper than Lambda for sustained, high-throughput work.", source: fargate_sustained}

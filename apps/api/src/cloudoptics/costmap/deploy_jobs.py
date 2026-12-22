@@ -1030,6 +1030,19 @@ def _uncached_reason(
     return "price_not_cached"
 
 
+#: ECS ``launchType`` (DescribeServices) in facts.yaml's words. EXTERNAL and a missing value (a
+#: capacity-provider service has none) are unknown: never read as Fargate (#174 review I5).
+_LAUNCH_TYPES = {"FARGATE": "fargate", "EC2": "ec2", "MANAGED_INSTANCES": "managed_instances"}
+
+
+def workload_facts(w: Workload, primary_attrs: Mapping[str, Any]) -> dict[str, object]:
+    """The ``workload.*`` facts the snapshot gives beyond ``DeployContext``'s fields."""
+    if w.kind != "ecs_service":
+        return {}
+    launch = primary_attrs.get("launchType")
+    return {"workload.launch_type": _LAUNCH_TYPES.get(str(launch).upper()) if launch else None}
+
+
 def work_out(
     read: _Read,
     card: RateCard,
@@ -1112,6 +1125,7 @@ def work_out(
                 demand_h=demand_h or (),
                 weekday_h=_weekdays(begin, hours, tz) if demand_h else (),
                 bill={},
+                extra_facts=workload_facts(w, attrs),
             )
         )
     out.gate = gate(read.app_list, out.workload_gates)

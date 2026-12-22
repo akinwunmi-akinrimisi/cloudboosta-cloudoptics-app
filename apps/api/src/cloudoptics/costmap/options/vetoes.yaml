@@ -132,18 +132,27 @@ vetoes:
       - {key: furl_public, url: "https://docs.aws.amazon.com/lambda/latest/dg/urls-configuration.html", retrieved: 2026-12-20, quote: "You can access your function URL through the public Internet only."}
   - id: V-LOCAL-STATE
     applies_to: [ec2_on_demand, ecs_fargate, ecs_express_mode, lambda_event]
-    # Move-level (M17 Spot, M24, M25): the moves list it in `requires`, so M26/M29 to Fargate are
-    # not blocked by it. Q-A5 unanswered makes it unknown, which blocks ("answer question 5").
+    # Option-level, failing closed (#174 review I5, 22 Dec 2026): it holds any option that
+    # replaces servers which may keep data on their own disk (an ASG, an EC2 set, ECS on EC2 or
+    # Managed Instances, whose Docker volumes and host bind mounts live on the instance) until
+    # question 5 is "yes". Lambda, App Runner and ECS on Fargate have no such disk, so they are
+    # exempt (M26, M31); an unread ECS launch type is not exempt. On EC2 it holds Spot only
+    # (M17), never the On-Demand servers the app already runs. Q-A5 unanswered is unknown,
+    # which blocks ("answer question 5").
     # The disk and single-instance terms are about servers only (#174 review B1, 22 Dec 2026):
     # node.nonroot_volumes is the largest count of disks other than the root disk over the
     # workload's scanned instances (DescribeInstances BlockDeviceMappings vs RootDeviceName).
-    when: "answers.replaceable != 'yes' or (workload.kind in ('asg', 'ec2') and (node.nonroot_volumes > 0 or (node.single_instance and not node.in_asg)))"
+    when: "not (workload.kind in ('lambda', 'apprunner_svc') or (workload.kind == 'ecs_service' and workload.launch_type == 'fargate')) and (answers.replaceable != 'yes' or (workload.kind in ('asg', 'ec2') and (node.nonroot_volumes > 0 or (node.single_instance and not node.in_asg))))"
+    when_by_option:
+      ec2_on_demand: "variant == 'spot' and (not (workload.kind in ('lambda', 'apprunner_svc') or (workload.kind == 'ecs_service' and workload.launch_type == 'fargate')) and (answers.replaceable != 'yes' or (workload.kind in ('asg', 'ec2') and (node.nonroot_volumes > 0 or (node.single_instance and not node.in_asg)))))"
     on_unknown: block
     reason: "A running copy may keep data on its own disk or memory, so replacing it at any moment could lose data."
     before_you_move: null
     sources:
       - {key: ec2_bdm, url: "https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Instance.html", retrieved: 2026-12-22, quote: "Any block device mapping entries for the instance."}
       - {key: spot_fit, url: "https://aws.amazon.com/ec2/spot/", retrieved: 2026-12-20, quote: "You can use Spot Instances for various stateless, fault-tolerant, or flexible applications"}
+      - {key: ecs_docker_volumes, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/docker-volumes.html", retrieved: 2026-12-22, quote: "Docker volumes are only supported when using the EC2 launch type or external instances."}
+      - {key: ecs_bind_mounts, url: "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/bind-mounts.html", retrieved: 2026-12-22, quote: "Bind mounts are tied to the lifecycle of the container that uses them."}
   - id: V-COLD-START
     applies_to: [lambda_event]
     when: "answers.live == 'live' and answers.first_request_delay == 'no' and not workload.provisioned_concurrency"

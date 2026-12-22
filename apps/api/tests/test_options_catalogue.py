@@ -318,9 +318,17 @@ def test_evaluate_veto_three_valued() -> None:
     assert evaluate_veto(local, {"node.nonroot_volumes": 0, "node.single_instance": False}) == (
         "unknown_block"
     )
-    ok = {"answers.replaceable": "yes", "node.nonroot_volumes": 0, "node.single_instance": False}
+    ok = {
+        "workload.kind": "asg",
+        "answers.replaceable": "yes",
+        "node.nonroot_volumes": 0,
+        "node.single_instance": False,
+    }
     assert evaluate_veto(local, ok) == "clear"
     assert evaluate_veto(local, {**ok, "answers.replaceable": "dont_know"}) == "blocked"
+    # #174 review I5: an unread source kind is never exempt, so "don't know" still blocks.
+    unread = {k: v for k, v in ok.items() if k != "workload.kind"}
+    assert evaluate_veto(local, {**unread, "answers.replaceable": "dont_know"}) == "unknown_block"
     # V-THREAD-SAFETY is always unknown, so always a caveat.
     assert evaluate_veto(cat.vetoes["V-THREAD-SAFETY"], {}) == "caveat"
     # A veto built by hand follows the same rules.
