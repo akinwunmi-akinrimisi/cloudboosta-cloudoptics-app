@@ -139,10 +139,10 @@ ALTER TABLE map_report FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON map_report
   USING (tenant_id = app_current_tenant())
   WITH CHECK (tenant_id = app_current_tenant());
+CREATE POLICY scheduler_read ON map_report FOR SELECT USING (app_scheduler());
 
 ALTER TABLE map_option_eval ENABLE ROW LEVEL SECURITY;
 ALTER TABLE map_option_eval FORCE ROW LEVEL SECURITY;
-CREATE POLICY scheduler_read ON map_report FOR SELECT USING (app_scheduler());
 
 CREATE POLICY tenant_isolation ON map_option_eval
   USING (tenant_id = app_current_tenant())
