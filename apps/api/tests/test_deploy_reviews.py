@@ -23,9 +23,10 @@ from test_profile_job import DAY1, clear, cw
 
 from cloudoptics.costmap import deploy_jobs
 from cloudoptics.costmap.deploy.draws import PROFILE_OUTDATED
-from cloudoptics.costmap.deploy.gate import GateResult
+from cloudoptics.costmap.deploy.gate import GateResult, gate
 from cloudoptics.costmap.deploy.plan import Plan, decision_key, make_plan
 from cloudoptics.costmap.deploy.replatform import OptionEval
+from cloudoptics.costmap.deploy.tune import MoveEval
 from cloudoptics.costmap.deploy.types import DeployContext, Range
 from cloudoptics.costmap.deploy_reviews import Synced, item_id, sync_report
 from cloudoptics.platform.db import get_sessionmaker, scope
@@ -482,7 +483,8 @@ def _one_off_runs(plan: Plan, contexts: list[DeployContext]) -> dict[str, tuple[
         "profile_outdated": (_paused(plan, e.workload_id, PROFILE_OUTDATED), True),
         "review_off": (make_plan(contexts, PASS, review_on=False, n=N), False),
         "flap_listed": (flap, True),
-        # Gone from a one-off run's plan says nothing either: these runs never withdraw.
+        # Fix round 3: a failed gate or review off removes nothing from the plan, so an option
+        # missing from it is really gone (``test_gone_from_a_failed_or_review_off_run``).
         "gate_fail_gone": (_listed_all(_without_option(plan, e)), True),
         "review_off_gone": (
             _without_option(make_plan(contexts, PASS, review_on=False, n=N), e),
@@ -492,16 +494,7 @@ def _one_off_runs(plan: Plan, contexts: list[DeployContext]) -> dict[str, tuple[
 
 
 @pytest.mark.parametrize(
-    "state",
-    [
-        "gate_fail",
-        "over_limit",
-        "profile_outdated",
-        "review_off",
-        "flap_listed",
-        "gate_fail_gone",
-        "review_off_gone",
-    ],
+    "state", ["gate_fail", "over_limit", "profile_outdated", "review_off", "flap_listed"]
 )
 async def test_one_off_state_keeps_approval_and_requests(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch, cw, state
@@ -538,6 +531,101 @@ async def test_one_off_state_keeps_approval_and_requests(  # type: ignore[no-unt
         assert (back.created, back.withdrawn, back.kept, back.requests_changed) == (0, 0, 1, 0)
         assert [r[0] for r in _reviews(owner_sql, group)] == ["approved"]
         assert owner_sql("SELECT changed_at FROM map_build_request WHERE id = %s", req) == [(None,)]
+    finally:
+        clear(owner_sql, w)
+
+
+async def _approved_with_request(
+    owner_sql: Any, w: Any, group: str, rid: Any, plan: Plan, contexts: list[DeployContext]
+) -> uuid.UUID:
+    """``plan``'s recommended option approved, with an open build request on it."""
+    e = _recommended(plan)
+    await _sync(w.tenant, group, rid, plan, contexts)
+    owner_sql("UPDATE map_review SET status = 'approved' WHERE group_id = %s", group)
+    req = uuid.uuid4()
+    owner_sql(
+        "INSERT INTO map_build_request (id, tenant_id, group_id, report_id, workload_id, "
+        "item_id, kind, decision_key) VALUES (%s, %s, %s, %s, %s, %s, 'option', %s)",
+        req,
+        w.tenant,
+        group,
+        rid,
+        e.workload_id,
+        item_id(e),
+        decision_key(e, contexts[0].answers, _v(plan)),
+    )
+    return req
+
+
+@pytest.mark.parametrize("state", ["gate_fail_gone", "review_off_gone"])
+async def test_gone_from_a_failed_or_review_off_run(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw, state
+) -> None:
+    """#185 fix round 3: a run whose gate failed, or with review off, removes nothing from the
+    plan (options become listed), so an option missing from it is really gone: its approval is
+    withdrawn and the request on it is marked."""
+    w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
+    try:
+        contexts = two_workloads()
+        plan = plan_of(contexts)
+        req = await _approved_with_request(owner_sql, w, group, rid, plan, contexts)
+        odd, review_on = _one_off_runs(plan, contexts)[state]
+        got = await _sync(w.tenant, group, rid, odd, contexts, review_on=review_on)
+        assert (got.withdrawn, got.created, got.requests_changed) == (1, 0, 1)
+        assert [r[0] for r in _reviews(owner_sql, group)] == ["superseded"]
+        assert owner_sql(
+            "SELECT changed_at IS NOT NULL FROM map_build_request WHERE id = %s", req
+        ) == [(True,)]
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_not_judged_application_still_checks_bill_move_requests(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """#185 fix round 3: a not-judged application still has its recommended bill-based moves
+    (M19, M21-M23; tune.py keeps them whatever the gate). The request on one stays unmarked
+    while the move is there and is marked when the move goes."""
+    w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
+    try:
+        contexts = two_workloads()
+        base = plan_of(contexts)
+        not_judged = GateResult("not_judged", None, Decimal(0), "nothing_modelled")
+        wid = next(wp.workload_id for wp in base.workloads if not wp.options)
+        point = Range(Decimal(40), Decimal(40), Decimal(40))
+        move = MoveEval(
+            "M22", wid, "recommended", None, point, None, None, None, "high", (), None, ()
+        )  # fmt: skip
+
+        def with_tune(moves: tuple[MoveEval, ...]) -> Plan:
+            return replace(
+                base,
+                gate=not_judged,
+                workloads=tuple(
+                    replace(wp, tune=moves) if wp.workload_id == wid else wp
+                    for wp in base.workloads
+                ),
+            )
+
+        req = uuid.uuid4()
+        owner_sql(
+            "INSERT INTO map_build_request (id, tenant_id, group_id, report_id, workload_id, "
+            "item_id, kind, decision_key) VALUES (%s, %s, %s, %s, %s, %s, 'move', %s)",
+            req,
+            w.tenant,
+            group,
+            rid,
+            wid,
+            item_id(move),
+            decision_key(move, contexts[0].answers, _v(base)),
+        )
+        kept = await _sync(w.tenant, group, rid, with_tune((move,)), contexts)
+        assert kept.requests_changed == 0
+        gone = await _sync(w.tenant, group, rid, with_tune(()), contexts)
+        assert gone.requests_changed == 1
+        assert owner_sql(
+            "SELECT changed_at IS NOT NULL FROM map_build_request WHERE id = %s", req
+        ) == [(True,)]
     finally:
         clear(owner_sql, w)
 
@@ -607,7 +695,9 @@ async def test_no_context_still_marks_open_build_requests(  # type: ignore[no-un
     client: AsyncClient, login, owner_sql, monkeypatch, cw
 ) -> None:
     """#185 review M7: with no workload context (no answers) every open request's item is
-    withdrawn from the plan, so it is still marked changed."""
+    withdrawn from the plan, so it is still marked changed. Fix round 3: under the gate the
+    job computes for an application with no workloads (``gate.gate``: not judged,
+    ``nothing_modelled``), not a passing one."""
     w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
     try:
         req = uuid.uuid4()
@@ -619,7 +709,9 @@ async def test_no_context_still_marks_open_build_requests(  # type: ignore[no-un
             group,
             rid,
         )
-        got = await _sync(w.tenant, group, rid, plan_of([]), [])
+        nothing = gate(Decimal(100), [])
+        assert (nothing.status, nothing.reason_key) == ("not_judged", "nothing_modelled")
+        got = await _sync(w.tenant, group, rid, make_plan([], nothing, review_on=True, n=N), [])
         assert got.requests_changed == 1
         assert owner_sql(
             "SELECT changed_at IS NOT NULL FROM map_build_request WHERE id = %s", req
@@ -633,8 +725,8 @@ async def test_report_job_syncs_reviews_requests_and_pack(  # type: ignore[no-un
 ) -> None:
     """#185 review M9: the report job itself runs ``sync_report`` after saving the plan: an
     open request for an item the plan no longer has is marked changed, and the report's
-    customer pack is stored with labels only. Fix round 2: not on a run whose gate didn't
-    pass (this fixture's gate is not judged), only once the gate passes."""
+    customer pack is stored with labels only. Fix round 3: also when the gate is not judged
+    (this fixture's): the item is gone from the plan whatever the gate."""
     w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
     try:
         req = uuid.uuid4()
@@ -652,15 +744,6 @@ async def test_report_job_syncs_reviews_requests_and_pack(  # type: ignore[no-un
             ("pass",)
         ]
         marked = "SELECT changed_at IS NOT NULL FROM map_build_request WHERE id = %s"
-        assert owner_sql(marked, req) == [(False,)]
-        real = deploy_jobs.plan_for
-
-        def passing(*args: Any, **kwargs: Any) -> Plan:
-            got = real(*args, **kwargs)
-            return replace(got, gate=GateResult("pass", Decimal(0), Decimal(1), None))
-
-        monkeypatch.setattr(deploy_jobs, "plan_for", passing)
-        assert await report(w, group, DAY1 + timedelta(hours=2)) == "ready"
         assert owner_sql(marked, req) == [(True,)]
         newest = _newest_report(owner_sql, group)
         [(pack,)] = owner_sql("SELECT pack FROM map_report WHERE id = %s", newest)

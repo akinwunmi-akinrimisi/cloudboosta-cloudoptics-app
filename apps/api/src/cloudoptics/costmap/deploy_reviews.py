@@ -23,12 +23,15 @@ After the report job saves a plan, in the same scoped transaction:
    no workload context at all every open request's item is gone. ``changed_at`` is never
    cleared when an item comes back: it says the advice moved once, which the team should see.
 
-**One-off states (#185 fix round 2).** Some runs say nothing about whether an item is gone, so
-they withdraw no review and mark no request: a run whose gate didn't pass (every option is
-listed), a run with review off (``review_needed`` is false everywhere), and, per workload, a
-workload whose plan has a ``reason_key`` (profile outdated, over the profiling limit, not enough
-history, ...: it has no options this run). New pending rows are still made where the plan asks
-for them.
+**Paused workloads (#185 fix rounds 2 and 3).** A workload whose plan has a ``reason_key``
+(profile outdated, over the profiling limit, not enough history, ...) has no options this run,
+which says nothing about whether its items are gone: its reviews are not withdrawn and its
+requests are not marked. Every other run is read as it is, whatever its gate or the review
+setting: a failed or not-judged gate and review off remove nothing from the plan (options and
+non-bill moves become ``listed``, which keeps their rows and requests), so an item missing from
+such a plan is really gone; and the recommended bill-based moves (M19, M21-M23) a not-judged
+application still has keep their requests checked. Review off makes no new pending row (no
+option needs review).
 3. **The customer pack (review I5).** ``report/pack.build_pack`` with ``visible`` true for every
    option when review is off, else only for an option whose review is approved under its
    current key. Stored on ``map_report.pack``; the staff pack is built on the review screen.
@@ -170,8 +173,7 @@ async def sync_report(
     created = superseded = kept = withdrawn = 0
     approved: set[tuple[str, str, str, bytes]] = set()
     wanted: set[tuple[str, str, str]] = set()
-    # One-off states (module docstring): nothing is withdrawn or marked.
-    settled = review_on and plan.gate.status == "pass"
+    # Paused workloads (module docstring): nothing of theirs is withdrawn or marked.
     paused = {wp.workload_id for wp in plan.workloads if wp.reason_key is not None}
     present = {
         (wp.workload_id, e.option_id, e.variant) for wp in plan.workloads for e in wp.options
@@ -214,9 +216,9 @@ async def sync_report(
             )
             live[(e.workload_id, e.option_id, e.variant)] = []
             created += 1
-    # The item is really gone: its live rows close (#185 review I3, fix round 2).
+    # The item is really gone: its live rows close (#185 review I3, fix rounds 2 and 3).
     for k, rows in sorted(live.items()):
-        if not settled or k in wanted or k in present or k[0] in paused:
+        if k in wanted or k in present or k[0] in paused:
             continue
         for rid, _, _ in rows:
             await db.execute(SUPERSEDE_REVIEW, {"id": rid, "why": "withdrawn"})
@@ -224,7 +226,7 @@ async def sync_report(
     changed = 0
     current = item_keys(plan, answers, versions)
     for r in await db.execute(OPEN_REQUESTS, {"g": group_id}):
-        if not settled or r.workload_id in paused:
+        if r.workload_id in paused:
             continue
         now = current.get((r.workload_id, r.item_id))
         moved = now is None or now[0] not in STILL_ADVISED
