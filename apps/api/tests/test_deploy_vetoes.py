@@ -1193,3 +1193,66 @@ def test_caveat_stretches_leave_out_blocks_and_block_stretches_leave_out_caveats
     assert [s.veto_id for s in stretches("lambda_event", "x86_64", ctx, CAT)] == [
         "V-LAMBDA-TIMEOUT"
     ]
+
+
+# --- node.platform and node.gpu_family from the scan (ADR-024 §5; instance_facts) --------------
+
+
+def typed(n: int, itype: str, **platform: str) -> MapNodeRecord:
+    """``scanned(n)`` with another instance type and the documented platform fields: the
+    recorded instance says ``"PlatformDetails": "Linux/UNIX"``; ``Platform="windows"`` etc.
+    replace it, ``PlatformDetails=""`` drops it (an instance that didn't return the field)."""
+    inst = load("ec2_describe_instances")["Reservations"][0]["Instances"][0]
+    inst["InstanceId"] = f"i-{n:017x}"
+    inst["InstanceType"] = itype
+    for key, value in platform.items():
+        if value:
+            inst[key] = value
+        else:
+            inst.pop(key, None)
+    node = scanned(n)
+    return replace(node, attrs=network.instance_attrs(inst))
+
+
+def test_linux_x86_instances_give_linux_and_no_gpu() -> None:
+    f = asg_ctx(typed(1, "t3.medium"), typed(2, "t3.medium")).facts()
+    assert (f["node.platform"], f["node.gpu_family"], f["node.arch"]) == ("linux", "", "x86_64")
+    assert hit("V-GPU", vetoes_at("ecs_fargate", "x86_64", f, CAT)) is None
+
+
+def test_windows_instance_gives_windows() -> None:
+    win = typed(1, "m5.large", Platform="windows", PlatformDetails="Windows")
+    f = asg_ctx(win).facts()
+    assert (f["node.platform"], f["node.gpu_family"]) == ("windows", "")
+    got = hit("V-WINDOWS-ARM", vetoes_at("ecs_fargate", "arm64", f, CAT))
+    assert got is not None and got.outcome == "blocked"
+    assert hit("V-WINDOWS-ARM", vetoes_at("ecs_fargate", "x86_64", f, CAT)) is None
+
+
+def test_gpu_instance_gives_its_family_and_blocks() -> None:
+    f = asg_ctx(typed(1, "g5.xlarge")).facts()
+    assert (f["node.platform"], f["node.gpu_family"]) == ("linux", "g5")
+    got = hit("V-GPU", vetoes_at("ecs_fargate", "x86_64", f, CAT))
+    assert got is not None and got.outcome == "blocked"
+
+
+@pytest.mark.parametrize(
+    ("instances", "platform", "gpu"),
+    [
+        ((), None, None),  # no instance scanned
+        ((("t3.medium", ""),), None, ""),  # no PlatformDetails returned
+        ((("zz9.large", "Linux/UNIX"),), "linux", None),  # a family in no documented table
+        ((("t3.medium", "Linux/UNIX"), ("t3.medium", "")), None, ""),  # one instance unknown
+        ((("t3.medium", "Linux/UNIX"), ("g5.xlarge", "Windows")), None, None),  # they differ
+    ],
+)
+def test_missing_or_mixed_data_stays_unknown(
+    instances: tuple[tuple[str, str], ...], platform: str | None, gpu: str | None
+) -> None:
+    ctx = asg_ctx(*(typed(n, t, PlatformDetails=d) for n, (t, d) in enumerate(instances, 1)))
+    f = ctx.facts()
+    assert (f["node.platform"], f["node.gpu_family"]) == (platform, gpu)
+    # Unknown blocks: the GPU veto never reads a missing fact as "no GPU".
+    if gpu is None:
+        got = hit("V-GPU", vetoes_at("ecs_fargate", "x86_64", f, CAT))
+        assert got is not None and got.outcome == "unknown_block"

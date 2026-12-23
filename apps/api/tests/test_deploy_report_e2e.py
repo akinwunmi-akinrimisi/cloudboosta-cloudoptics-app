@@ -37,6 +37,7 @@ from test_deploy_report_job import _no_aws, report
 from test_profile_job import DAY1, deploy_on
 
 from cloudoptics.costmap import build, profile_jobs
+from cloudoptics.costmap.collectors import network
 from cloudoptics.costmap.deploy.simulate import quantise
 from cloudoptics.costmap.deploy.workloads import Workload, workload_id
 from cloudoptics.platform.db import get_sessionmaker, scope
@@ -460,5 +461,48 @@ async def test_report_job_judges_three_tier_application(  # type: ignore[no-unty
         assert all(v is not None and v > 0 for s, v in evals if s == "listed")
         # No AWS call was made (``_no_aws``); the refs the cache lacked are recorded instead.
         assert [(m["service"], m["filters"]) for m in missing] == EXPECTED_MISSING
+    finally:
+        owner_sql("DELETE FROM aws_price_rate WHERE version = %s", VERSION)
+
+
+async def test_m24_detected_from_the_scanned_platform(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    """``node.platform`` and ``node.gpu_family`` come from the scan: A's and B's instances
+    recorded by the network collector from a DescribeInstances instance (EC2 API Reference
+    shape: ``"PlatformDetails": "Linux/UNIX"``, t3.medium) make them Linux with no GPU, so M24
+    (servers to containers) is detected for A, whose CPU p95 is low. Without those fields the
+    move is never detected (``test_report_saves_the_plan_with_a_deadline_from_its_start`` in
+    test_deploy_report_job sees only M26)."""
+    got = await seed(client, login, owner_sql, monkeypatch, b_over=Decimal(1), hac=True)
+    w, group = got.w, str(got.group)
+    try:
+        for inst in (INST_A, INST_B):
+            scanned = {
+                "InstanceId": inst["native"],
+                "InstanceType": "t3.medium",
+                "Architecture": "x86_64",
+                "PlatformDetails": "Linux/UNIX",
+                "State": {"Code": 16, "Name": "running"},
+            }
+            owner_sql(
+                "UPDATE map_node SET attrs = %s WHERE node_id = %s AND tenant_id = %s",
+                json.dumps(network.instance_attrs(scanned)),
+                inst["node_id"],
+                w.tenant,
+            )
+        owner_sql(
+            "UPDATE map_profile SET features = %s WHERE workload_id = %s AND tenant_id = %s",
+            json.dumps({"cpu_p95": 30.0}),
+            got.wa.workload_id,
+            w.tenant,
+        )
+        assert await report(w, group) == "ready"
+        [(plan, gate)] = owner_sql("SELECT plan, gate FROM map_report WHERE group_id = %s", group)
+        assert gate["status"] == "pass", gate
+        moves = {
+            (p["workload_id"], o.get("move_id")) for p in plan["workloads"] for o in p["options"]
+        }
+        assert (got.wa.workload_id, "M24") in moves, moves
     finally:
         owner_sql("DELETE FROM aws_price_rate WHERE version = %s", VERSION)

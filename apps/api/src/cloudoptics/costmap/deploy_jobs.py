@@ -36,7 +36,7 @@ import os
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -54,7 +54,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cloudoptics.connectors import aws
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.service import get_session_factory
-from cloudoptics.costmap import build, costs, cw_reader, price_source, profile_jobs
+from cloudoptics.costmap import build, costs, cw_reader, instance_facts, price_source, profile_jobs
 from cloudoptics.costmap.cw_reader import month_of
 from cloudoptics.costmap.deploy import roundtrip
 from cloudoptics.costmap.deploy.breakeven import BREAKEVEN_BUDGET_S
@@ -888,12 +888,31 @@ def _nonroot_volumes(w: Workload, nodes: Mapping[str, MapNodeRecord]) -> int | N
     return 0
 
 
+def _agreed(w: Workload, nodes: Mapping[str, MapNodeRecord], fact: Callable[[Any], Any]) -> Any:
+    """One instance fact every scanned instance of the workload agrees on; unknown (``None``)
+    when there is no instance, any instance's is unknown, or two differ: fail closed."""
+    values = [
+        fact(node.attrs)
+        for node_id in w.compute_ids
+        if (node := nodes.get(node_id)) is not None and node.kind == "ec2_instance"
+    ]
+    if not values or len(set(values)) != 1:
+        return None  # none, or two that differ (an unknown one differs from any known one)
+    return values[0]  # every one the same, unknown included
+
+
 def static_facts(
     w: Workload, nodes: Mapping[str, MapNodeRecord], card: RateCard
 ) -> tuple[StaticFacts, str | None]:
     """The profile job's static facts plus the instance size from the snapshot's instance type
-    and the cached Price List attributes (vCPUs, memory), and the instances' architecture."""
-    base = replace(profile_jobs._static(w, nodes), nonroot_volumes=_nonroot_volumes(w, nodes))
+    and the cached Price List attributes (vCPUs, memory), the instances' architecture, and
+    their platform and GPU family (``instance_facts``; every instance must agree)."""
+    base = replace(
+        profile_jobs._static(w, nodes),
+        nonroot_volumes=_nonroot_volumes(w, nodes),
+        platform=_agreed(w, nodes, instance_facts.platform),
+        gpu_family=_agreed(w, nodes, lambda a: instance_facts.gpu_family(a.get("InstanceType"))),
+    )
     itype = _instance_type(w, nodes)
     if itype is None:
         return base, None

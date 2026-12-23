@@ -26,6 +26,8 @@
           "SubnetId": "subnet-0bbb2222EXAMPLE",
           "VpcId": "vpc-0ee975135dEXAMPLE",
           "Architecture": "x86_64",
+          "Platform": "windows",
+          "PlatformDetails": "Windows",
           "RootDeviceType": "ebs",
           "RootDeviceName": "/dev/xvda",
           "SecurityGroups": [

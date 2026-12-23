@@ -372,10 +372,28 @@ def _agreeing(be: BreakEven, saving: Range | None) -> BreakEven:
     return replace(be, crossings=(), always_cheaper=None, computed=False)
 
 
+class _Month:
+    """A cost curve over the draws' simulated hours as a 730-hour month (``per_month``): the
+    shifts break-even adds to a curve (the present's bill discount, the kept tune moves'
+    offset, the alternative's commitment change) are 730-hour figures, so the curves must be
+    too, and at k = 1 a curve is exactly the cost the saving reads (``_cost``)."""
+
+    def __init__(self, cost: CostAtK, hours: int) -> None:
+        self.cost, self.hours = cost, hours
+        self.fast = getattr(cost, "fast", None)
+
+    def __call__(self, k: float) -> np.ndarray:
+        return per_month(self.cost(k), self.hours)
+
+
 def _curve(ctx: DeployContext, legs: Sequence[_Leg], shared: SharedDraws) -> CostAtK:
+    hours = np.asarray(shared.months).shape[1]
     return _Sum(
         [
-            cost_at_k(leg.cfg, leg.pv, shared, leg.od, ctx.calib, start_how=ctx.month_how)
+            _Month(
+                cost_at_k(leg.cfg, leg.pv, shared, leg.od, ctx.calib, start_how=ctx.month_how),
+                hours,
+            )
             for leg in legs
         ]
     )
