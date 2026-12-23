@@ -114,6 +114,7 @@ def _rds(rds: Any, out: Collected, account_id: str, region: str) -> None:
             (
                 "DBInstanceClass",
                 "Engine",
+                "LicenseModel",
                 "MultiAZ",
                 "AvailabilityZone",
                 "SecondaryAvailabilityZone",

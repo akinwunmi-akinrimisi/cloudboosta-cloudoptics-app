@@ -1,0 +1,312 @@
+"""Facts the report job joins from the snapshot and the bill (ADR-024 §4.1; plan Task 25).
+
+The decision steps read facts by dotted name (``DeployContext.facts``, ``options/facts.yaml``).
+This module turns what the report job read into the ones nothing else writes:
+
+**From the snapshot** (``snapshot_facts``):
+
+- ``node.instance_type``: the most common instance type among the workload's instances (ties:
+  alphabetical), from DescribeInstances ``InstanceType``; with no instance in the snapshot, an
+  Auto Scaling group's own list (DescribeAutoScalingGroups ``Instances[].InstanceType``).
+- ``node.az_ids``: an Auto Scaling group's subnets (DescribeAutoScalingGroups
+  ``VPCZoneIdentifier``, "One or more comma-separated subnet IDs for the Auto Scaling group.")
+  mapped to each subnet's ``AvailabilityZoneId`` (DescribeSubnets), sorted, comma-separated.
+  Unknown when the group's settings weren't read or a subnet isn't in the snapshot (M17 reads
+  Spot history by AZ ID).
+- ``node.ebs_gb_per_instance``: the largest root volume (GB) among the group's instances. The
+  root volume is the block device whose ``DeviceName`` is the instance's ``RootDeviceName``
+  (``RootVolumeId``, kept by the collector), else the one volume attached to an instance with no
+  other block device (``NonRootVolumes`` = 0); its ``Size`` is DescribeVolumes'. Unknown when
+  any instance's root volume can't be told (M16 prices the stopped pool's disks).
+- ``node.db_class``: the most common ``DBInstanceClass`` of the database's instances (M23).
+- ``node.db_engine`` and ``node.db_licence``: the primary database's ``Engine`` and its
+  instances' ``LicenseModel`` (one value, else unknown), so an RDS reservation's engine and
+  licence are compared (``commitments.carries_over``).
+- ``node.alb_sole_user``: every Application Load Balancer in front of the workload targets, through
+  its target groups, only nodes of this workload (``map_edge`` ``targets``); unknown with no ALB.
+- ``workload.kind`` of a ``db`` workload (``types.db_fact_kind``) and ``workload.ddb_mode``
+  (DescribeTable ``BillingModeSummary.BillingMode``: ``PAY_PER_REQUEST`` is on-demand,
+  ``PROVISIONED`` provisioned).
+
+**From the bill** (``bill_facts``), over the snapshot's cost period, each amount scaled to a
+730-hour month (``HOURS_PER_MONTH``, as ``commitments`` counts a month):
+
+- ``bill.read``: the period's lines were read (a usage type absent from them is none);
+- ``bill.effective_cost_usd`` and ``bill.list_cost_usd`` (the present's own discount, #177 B1),
+  ``bill.commitment_covered_usd`` (Σ Savings Plan and reservation effective cost, X9); each is
+  absent when a summed line lacks it (never a partial sum, X9);
+- ``bill.qty:<driver>``: Σ usage quantity of the lines each driver of the workload's option
+  names (``gate.billed_quantities``), absent when a line can't be told apart (fail closed);
+- ``bill.extended_support_hours`` (EKS), ``bill.aurora_io_optimized`` and ``bill.io_share``
+  (Aurora) from those drivers.
+
+**History** (``history_of``): the hours the Monte Carlo draws pick whole local days from, with
+their local hour and weekday, and the UTC hour of the week of the drawn month's hour 0 (local
+midnight of the first of the last 30 complete local days; ``types.History``).
+
+Pure (S40): no AWS, database or model calls.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime, time, timedelta
+from decimal import ROUND_HALF_EVEN, Decimal
+from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
+
+from cloudoptics.costmap.deploy.gate import Billed, PricedLine
+from cloudoptics.costmap.deploy.types import History, db_fact_kind
+
+if TYPE_CHECKING:
+    from cloudoptics.costmap.deploy.workloads import Workload
+    from cloudoptics.costmap.model import MapNodeRecord, ScalingRow
+    from cloudoptics.costmap.options.rates import CouldntPrice
+
+__all__ = [
+    "BILL_OPTION",
+    "HISTORY_DAYS",
+    "HOURS_PER_MONTH",
+    "bill_facts",
+    "bill_option",
+    "history_of",
+    "snapshot_facts",
+]
+
+HOURS_PER_MONTH = Decimal(730)
+#: Days of stored hourly demand handed to the draws: 56 complete local days (``draws``) and one
+#: more, so a time zone's partial first day never costs one.
+HISTORY_DAYS = 57
+MONTH_DAYS = 30
+_HOUR = timedelta(hours=1)
+_MICRO = Decimal("0.000001")
+_DDB_MODE = {"PAY_PER_REQUEST": "on_demand", "PROVISIONED": "provisioned"}
+#: The catalogue option whose terms name a workload's bill lines when its present couldn't be
+#: built, by ``workload.kind``.
+BILL_OPTION: Mapping[str, str] = {
+    "asg": "ec2_on_demand",
+    "ec2": "ec2_on_demand",
+    "lambda": "lambda_event",
+    "aurora": "aurora_provisioned",
+    "rds": "rds_instance",
+    "eks_nodegroup": "eks_control_plane",
+}
+
+
+def _q(x: Decimal) -> Decimal:
+    return x.quantize(_MICRO, rounding=ROUND_HALF_EVEN)
+
+
+def _most_common(values: Sequence[str]) -> str | None:
+    if not values:
+        return None
+    counts = Counter(values)
+    return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+
+
+def _of_kind(w: Workload, nodes: Mapping[str, MapNodeRecord], kind: str) -> list[MapNodeRecord]:
+    return [nodes[n] for n in w.node_ids if n in nodes and nodes[n].kind == kind]
+
+
+def _attr_str(node: MapNodeRecord, name: str) -> str | None:
+    value = node.attrs.get(name)
+    return value if isinstance(value, str) and value else None
+
+
+def _asg_instance_types(w: Workload, scaling: Sequence[ScalingRow]) -> list[str]:
+    group = next(
+        (r.config for r in scaling if r.node_id == w.primary_node and r.source == "asg"), None
+    )
+    listed = (group or {}).get("Instances")
+    if not isinstance(listed, list):
+        return []
+    return [
+        i["InstanceType"]
+        for i in listed
+        if isinstance(i, dict) and isinstance(i.get("InstanceType"), str) and i["InstanceType"]
+    ]
+
+
+def _az_ids(
+    w: Workload, nodes: Mapping[str, MapNodeRecord], scaling: Sequence[ScalingRow]
+) -> str | None:
+    group = next(
+        (r.config for r in scaling if r.node_id == w.primary_node and r.source == "asg"), None
+    )
+    ok = any(
+        r.node_id == w.primary_node and r.source == "asg" and r.coverage == "ok" for r in scaling
+    )
+    zone = (group or {}).get("VPCZoneIdentifier") if ok else None
+    if not isinstance(zone, str) or not zone.strip():
+        return None
+    subnets = {
+        n.native_id: n.attrs.get("AvailabilityZoneId") for n in nodes.values() if n.kind == "subnet"
+    }
+    found: set[str] = set()
+    for subnet in (s.strip() for s in zone.split(",")):
+        if not subnet:
+            continue
+        az = subnets.get(subnet)
+        if not isinstance(az, str) or not az:
+            return None  # a subnet the snapshot doesn't hold: unknown, never a partial list
+        found.add(az)
+    return ",".join(sorted(found)) or None
+
+
+def _root_gb(instance: MapNodeRecord, volumes: Sequence[MapNodeRecord]) -> float | None:
+    mine = [v for v in volumes if instance.native_id in (v.attrs.get("InstanceIds") or [])]
+    root_id = _attr_str(instance, "RootVolumeId")
+    if root_id is not None:
+        root = next((v for v in mine if v.native_id == root_id), None)
+    elif instance.attrs.get("NonRootVolumes") == 0 and len(mine) == 1:
+        root = mine[0]
+    else:
+        root = None
+    size = None if root is None else root.attrs.get("Size")
+    if not isinstance(size, int | float) or isinstance(size, bool) or size <= 0:
+        return None
+    return float(size)
+
+
+def _ebs_gb(w: Workload, nodes: Mapping[str, MapNodeRecord]) -> float | None:
+    instances = _of_kind(w, nodes, "ec2_instance")
+    volumes = [n for n in nodes.values() if n.kind == "ebs_volume"]
+    sizes = [_root_gb(i, volumes) for i in instances]
+    if not sizes or any(s is None for s in sizes):
+        return None
+    return max(s for s in sizes if s is not None)
+
+
+def _one(values: Sequence[str | None]) -> str | None:
+    """The one value they all share, else unknown."""
+    seen = set(values)
+    if len(seen) != 1 or None in seen:
+        return None
+    return seen.pop()
+
+
+def _alb_sole_user(
+    w: Workload, nodes: Mapping[str, MapNodeRecord], targets: Mapping[str, frozenset[str]]
+) -> bool | None:
+    albs = [n for n in w.front_door_ids if n in nodes and nodes[n].kind == "alb"]
+    if not albs:
+        return None
+    own = set(w.node_ids)
+    return all(n in targets and targets[n] <= own for n in albs)
+
+
+def snapshot_facts(
+    w: Workload,
+    nodes: Mapping[str, MapNodeRecord],
+    scaling: Sequence[ScalingRow],
+    targets: Mapping[str, frozenset[str]],
+) -> dict[str, object]:
+    """The ``node.*`` and ``workload.*`` facts of one workload from its snapshot (module
+    docstring). ``targets`` holds, per load balancer node, the nodes its target groups target."""
+    out: dict[str, object] = {"node.alb_sole_user": _alb_sole_user(w, nodes, targets)}
+    instances = _of_kind(w, nodes, "ec2_instance")
+    if w.kind in ("asg", "ec2_set"):
+        types = [t for t in (_attr_str(i, "InstanceType") for i in instances) if t]
+        if not types and w.kind == "asg":
+            types = _asg_instance_types(w, scaling)
+        out["node.instance_type"] = _most_common(types)
+        out["node.ebs_gb_per_instance"] = _ebs_gb(w, nodes)
+    if w.kind == "asg":
+        out["node.az_ids"] = _az_ids(w, nodes, scaling)
+    if w.kind == "db":
+        primary = nodes.get(w.primary_node)
+        engine = None if primary is None else _attr_str(primary, "Engine")
+        out["workload.kind"] = db_fact_kind(None if primary is None else primary.kind, engine)
+        dbs = _of_kind(w, nodes, "rds_instance")
+        out["node.db_class"] = _most_common(
+            [c for c in (_attr_str(d, "DBInstanceClass") for d in dbs) if c]
+        )
+        out["node.db_engine"] = engine
+        out["node.db_licence"] = _one([_attr_str(d, "LicenseModel") for d in dbs])
+        if primary is not None and primary.kind == "dynamodb_table":
+            out["workload.ddb_mode"] = _DDB_MODE.get(str(primary.attrs.get("BillingMode")))
+    return out
+
+
+def bill_option(fact_kind: object, launch_type: object) -> str | None:
+    """The option whose terms name the workload's bill lines when no present was built."""
+    if fact_kind == "ecs_service" and launch_type == "fargate":
+        return "ecs_fargate"
+    return BILL_OPTION.get(str(fact_kind)) if isinstance(fact_kind, str) else None
+
+
+def bill_facts(
+    lines: Sequence[PricedLine], billed: Billed | CouldntPrice | None, period_days: int
+) -> dict[str, Decimal | bool]:
+    """The ``bill.*`` facts of one workload (module docstring); ``billed`` is
+    ``gate.billed_quantities`` under the workload's option, or ``None`` without one."""
+    if period_days <= 0:
+        raise ValueError("a bill period has at least one day")
+    scale = HOURS_PER_MONTH / Decimal(period_days * 24)
+    out: dict[str, Decimal | bool] = {"read": True}
+
+    def total(values: Sequence[Decimal | None]) -> Decimal | None:
+        if any(v is None for v in values):
+            return None
+        return _q(sum((v for v in values if v is not None), Decimal(0)) * scale)
+
+    effective = total([x.effective_cost_usd for x in lines])
+    listed = total([x.list_cost_usd if x.list_complete else None for x in lines])
+    covered = total([x.covered_usd for x in lines])
+    for key, value in (
+        ("effective_cost_usd", effective),
+        ("list_cost_usd", listed),
+        ("commitment_covered_usd", covered),
+    ):
+        if value is not None:
+            out[key] = value
+    if billed is None or not isinstance(billed, Billed):
+        return out
+    for driver, qty in sorted(billed.quantity.items()):
+        out[f"qty:{driver}"] = _q(qty * scale)
+    if "extended_cluster_hours" in billed.quantity or "standard_cluster_hours" in billed.quantity:
+        out["extended_support_hours"] = _q(
+            billed.quantity.get("extended_cluster_hours", Decimal(0)) * scale
+        )
+    if {"io_requests", "instance_hours"} & set(billed.quantity) and billed.variants:
+        if billed.variants == frozenset({"io_optimized"}):
+            out["aurora_io_optimized"] = True
+        elif "io_optimized" not in billed.variants:
+            out["aurora_io_optimized"] = False
+            costs = list(billed.list_usd.values())
+            io = billed.list_usd.get("io_requests", Decimal(0))
+            if io is not None and all(c is not None for c in costs):
+                whole = sum((c for c in costs if c is not None), Decimal(0))
+                if whole > 0:
+                    out["io_share"] = _q(io / whole)
+    return out
+
+
+def history_of(
+    values: Sequence[float | None], start: datetime, end: datetime, tz: str
+) -> History | None:
+    """The last ``HISTORY_DAYS`` of an hourly series that starts at ``start`` (UTC), ending at
+    ``end``; ``None`` when the series ends before ``end`` or holds no whole local day."""
+    begin = max(end - timedelta(days=HISTORY_DAYS), start)
+    offset = -(-int((begin - start).total_seconds()) // 3600)  # whole hours, rounded up
+    first = start + offset * _HOUR
+    hours = int((end - first).total_seconds() // 3600)
+    if hours <= 0 or offset + hours > len(values):
+        return None
+    where = ZoneInfo(tz)
+    local = [(first + h * _HOUR).astimezone(where) for h in range(hours)]
+    local_hour = tuple(t.hour for t in local)
+    whole = list(range(24))
+    starts = [i for i in range(hours - 23) if list(local_hour[i : i + 24]) == whole]
+    if not starts:
+        return None
+    last_day = local[starts[-1]].date()
+    month0 = datetime.combine(last_day - timedelta(days=MONTH_DAYS - 1), time(0), tzinfo=where)
+    at = month0.astimezone(UTC)
+    return History(
+        demand_h=tuple(values[offset : offset + hours]),
+        weekday_h=tuple(t.weekday() < 5 for t in local),
+        local_hour=local_hour,
+        month_start_how=at.weekday() * 24 + at.hour,
+    )

@@ -237,6 +237,22 @@ FACT_KIND = {
     "eks_cluster": "eks_nodegroup",
     "static_site": "static",
 }
+#: ``workload.kind`` of a ``db`` workload, by its primary node's kind (#177 review: without it
+#: M35/M36 never detect from real data). An RDS cluster is ``aurora`` or ``rds`` by its engine
+#: (``db_fact_kind``): a Multi-AZ DB cluster's engine is ``mysql`` or ``postgres``.
+DB_FACT_KIND: Mapping[str, str] = {"dynamodb_table": "dynamodb", "rds_instance": "rds"}
+
+
+def db_fact_kind(primary_kind: str | None, engine: str | None = None) -> str | None:
+    """``workload.kind`` of a ``db`` workload: ``dynamodb``, ``rds`` or ``aurora``; ``None``
+    (unknown) for an RDS cluster whose engine wasn't read and for any other data store."""
+    if primary_kind == "rds_cluster":
+        if not engine:
+            return None
+        return "aurora" if engine.strip().lower().startswith("aurora") else "rds"
+    return DB_FACT_KIND.get(primary_kind or "")
+
+
 _FEATURE_FACTS = (
     "req_month",
     "rate_p50_m",
@@ -290,6 +306,25 @@ _STATIC_FACTS = (
 )
 
 
+@dataclass(frozen=True)
+class History:
+    """The hourly demand the Monte Carlo draws pick whole local days from (Task 16,
+    ``draws.shared_draws``): up to the last 57 days of the stored series ending with the bill
+    period, each hour's weekday flag and local hour of the day in the application's time zone,
+    and ``month_start_how``, the UTC hour of the week of the drawn month's hour 0: local
+    midnight of the first of the last 30 complete local days (plan Task 25). The simulator's
+    hour-of-week floors line up with the drawn months through it."""
+
+    demand_h: tuple[float | None, ...]
+    weekday_h: tuple[bool, ...]
+    local_hour: tuple[int, ...]
+    month_start_how: int
+
+    def __post_init__(self) -> None:
+        if not len(self.demand_h) == len(self.weekday_h) == len(self.local_hour):
+            raise ValueError("demand, weekday and local hour must be aligned hour by hour")
+
+
 def _finite(value: object) -> object:
     """A NaN or infinite number is unknown, never a value (S49; the expression language also
     reads it as UNKNOWN)."""
@@ -320,7 +355,7 @@ class DeployContext:
     #: Whether each hour of ``demand_h`` is on a weekday in the application's time zone.
     weekday_h: tuple[bool, ...]
     #: The workload's billed figures over the same 30 days (``bill.*`` facts and the gate).
-    bill: Mapping[str, Decimal]
+    bill: Mapping[str, Decimal | bool]
     roundtrip_caps: Mapping[CapKey, Literal["medium", "low"] | None] = field(
         default_factory=lambda: dict(DEFAULT_ROUNDTRIP_CAPS)
     )
@@ -330,6 +365,32 @@ class DeployContext:
     #: The hour of the week (UTC, Monday 00:00 is 0) of ``demand_h``'s first hour, so an
     #: hour-of-week floor (M14) lines up with the demand (plan Task 19).
     start_how: int = 0
+    #: What the shared draws read (plan Task 25); ``None`` reads ``demand_h`` in UTC.
+    history: History | None = None
+
+    @property
+    def month_how(self) -> int:
+        """The UTC hour of the week of the shared draws' month hour 0 (``History``); without a
+        history, the draws read ``demand_h`` from ``start_how``."""
+        return self.history.month_start_how if self.history is not None else self.start_how
+
+    def carries(self, h: Held, option_id: str, variant: str, family: str | None) -> bool:
+        """``commitments.carries_over`` for this workload: an RDS reservation is compared with
+        the database's engine and licence from the snapshot (``node.db_engine``,
+        ``node.db_licence``; plan Task 25). Unknown is not a match (worst case)."""
+        from cloudoptics.costmap.deploy.commitments import carries_over
+
+        engine = self.extra_facts.get("node.db_engine")
+        licence = self.extra_facts.get("node.db_licence")
+        return carries_over(
+            h,
+            option_id,
+            variant,
+            family,
+            self.region,
+            engine=engine if isinstance(engine, str) else None,
+            licence=licence if isinstance(licence, str) else None,
+        )
 
     def facts(self, k: float = 1.0) -> dict[str, object]:
         """The dotted fact names of ``facts.yaml`` with their values; demand-driven profile facts

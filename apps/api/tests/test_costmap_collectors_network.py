@@ -204,8 +204,11 @@ def test_instance_keeps_type_arch_subnet_sgs_and_drops_everything_else() -> None
         "VpcId",
         "SecurityGroupIds",
         "NonRootVolumes",
+        "RootVolumeId",
     }
     assert inst.attrs["NonRootVolumes"] == 0
+    # Plan Task 25: the root device's EBS volume (M16 prices the stopped pool's root disks).
+    assert inst.attrs["RootVolumeId"] == "vol-1234567890abcdef0"
     assert inst.attrs["SecurityGroupIds"] == ["sg-e4076980"]
     assert inst.arn == f"arn:aws:ec2:{REGION}:{ACCOUNT}:instance/i-1234567890abcdef0"
     assert inst.tags["aws:autoscaling:groupName"] == "web-asg" and inst.name == "web-1"
@@ -630,6 +633,7 @@ EXPECTED_ATTRS: dict[str, set[str]] = {
         "VpcId",
         "SecurityGroupIds",
         "NonRootVolumes",
+        "RootVolumeId",
     },
     "ebs_volume": {"VolumeType", "Size", "Iops", "Throughput", "State", "InstanceIds"},
     "elastic_ip": {"Domain", "InstanceId", "NetworkInterfaceId"},

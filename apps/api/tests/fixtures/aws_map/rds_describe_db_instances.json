@@ -4,6 +4,7 @@
       "DBInstanceIdentifier": "mydbinstance",
       "DBInstanceClass": "db.m6g.large",
       "Engine": "mysql",
+      "LicenseModel": "general-public-license",
       "DBInstanceStatus": "available",
       "MasterUsername": "admin",
       "DBName": "mydb",

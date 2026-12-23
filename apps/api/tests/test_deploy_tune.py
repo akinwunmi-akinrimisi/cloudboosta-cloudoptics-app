@@ -67,7 +67,7 @@ from cloudoptics.costmap.options.catalogue import load_catalogue
 from cloudoptics.costmap.options.rates import RateCard, SpotPoint
 from cloudoptics.costmap.profile.calibrate import Calibration
 from cloudoptics.costmap.profile.features import Features
-from cloudoptics.costmap.report.copy import TUNE_BEFORE
+from cloudoptics.costmap.report.copy import TUNE_BEFORE, TUNE_REASON
 
 FIXTURES = Path(__file__).parent / "fixtures" / "deploy"
 CAT = load_catalogue()
@@ -736,21 +736,22 @@ def test_m22_unknown_until_the_bill_is_read() -> None:
     assert "M22" not in run(build("m14", bill={}))
 
 
-def test_facts_nothing_writes_yet_are_not_read_yet() -> None:
-    """#176 review I3: the AZs, root-volume size and DB class are not read by anything yet (Task
-    25 produces them), so the reason says so; never "price not cached" or "refresh the map",
-    which would not clear them."""
+def test_snapshot_facts_unread_name_what_clears_them() -> None:
+    """#176 review I3, plan Task 25: the report job now reads the AZs, root-volume size and DB
+    class from the snapshot, so an unknown one is the snapshot's to clear: a map refresh (the
+    volumes one while the servers run), never "not read yet"."""
     extra = {k: v for k, v in fixture("m17")["extra"].items() if k != "node.az_ids"}
     got = run(build("m17", extra_facts=extra), ("M17",))["M17"]
-    assert (got.status, got.reason_key) == ("couldnt_check", "not_read_yet")
+    assert (got.status, got.reason_key) == ("couldnt_check", "snapshot")
     extra = {k: v for k, v in fixture("m16")["extra"].items() if k != "node.ebs_gb_per_instance"}
     got = run(build("m16", extra_facts=extra), ("M16",))["M16"]
-    assert (got.status, got.reason_key) == ("couldnt_check", "not_read_yet")
+    assert (got.status, got.reason_key) == ("couldnt_check", "volumes")
     extra = {k: v for k, v in fixture("m23")["extra"].items() if k != "node.db_class"}
     got = run(build("m23", extra_facts=extra), ("M23",))["M23"]
-    assert (got.status, got.reason_key) == ("couldnt_check", "not_read_yet")
-    text = reason_text("not_read_yet").lower()
-    assert "refresh" not in text and "price" not in text and "yet" in text
+    assert (got.status, got.reason_key) == ("couldnt_check", "snapshot")
+    for key in ("snapshot", "volumes"):
+        assert "refresh the map" in reason_text(key).lower()
+    assert "not_read_yet" not in TUNE_REASON
 
 
 def test_tune_facts_are_declared() -> None:

@@ -272,10 +272,6 @@ TUNE_REASON: Mapping[str, str] = MappingProxyType(
             "Your group already scales on target tracking; adding a default instance warmup "
             "makes it react to real load. We don't put an amount on that."
         ),
-        "not_read_yet": (
-            "We don't read this setting from your account yet, so we can't work this change "
-            "out. There is nothing to change on your side."
-        ),
         "price_stale": "prices are out of date; we'll try again",
         "price_ambiguous": (
             "AWS lists more than one price for this; we'll show it once our price mapping is "
@@ -336,6 +332,10 @@ TUNE_BEFORE: Mapping[str, str] = MappingProxyType(
 #: Why a report has no day rate in US dollars (``deploy_jobs.DayRate.reason``; #176 review).
 DAY_RATE_REASON: Mapping[str, str] = MappingProxyType(
     {
+        "not_set": (
+            "Your team day rate isn't set, so one-off costs show only what you pay AWS and there "
+            "is no payback date. An admin can set it in Settings."
+        ),
         "fx_rate_missing": (
             "We couldn't turn your team day rate into US dollars for this report, because no "
             "exchange rate for its currency was entered recently enough. One-off costs show "

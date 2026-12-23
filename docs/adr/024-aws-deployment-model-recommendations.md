@@ -1453,6 +1453,19 @@ These pages back catalogue entries, vetoes and the price cache built in PR 4 (pl
 - Ranking: options with no effort data rank last; the saving per day is never the whole saving when effort is 0.
 - Copy: a reason key shared by the tune and move cards has one wording.
 
+**Added by S5b PR 9a (the planner and the joined facts, plan Task 25; read 23 Dec 2026)**
+
+- `node.instance_type`: DescribeInstances `InstanceType`; with no instance node, the group's own list, Auto Scaling `Instance.InstanceType` ("The instance type of the EC2 instance."; https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_Instance.html).
+- `node.az_ids`: Auto Scaling `AutoScalingGroup.VPCZoneIdentifier` ("One or more comma-separated subnet IDs for the Auto Scaling group."; https://docs.aws.amazon.com/autoscaling/ec2/APIReference/API_AutoScalingGroup.html) mapped through EC2 `Subnet.availabilityZoneId` ("The AZ ID of the subnet."; https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Subnet.html). A subnet the snapshot doesn't hold makes the fact unknown, never a partial list.
+- `node.ebs_gb_per_instance`: the root volume is the `InstanceBlockDeviceMapping` (`deviceName`, `ebs`; https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_InstanceBlockDeviceMapping.html) whose device name is the instance's `RootDeviceName`; the collector keeps its volume ID as `RootVolumeId`. Unknown when any instance's root volume can't be told.
+- `node.db_class`, `node.db_engine`, `node.db_licence`: RDS `DBInstance.DBInstanceClass`, `Engine` and `LicenseModel` ("This setting doesn't apply to Amazon Aurora or RDS Custom DB instances."; https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DBInstance.html). Aurora therefore has no licence fact. An RDS reservation's engine and licence are compared through `commitments.carries_over`; no re-platform move targets RDS or Aurora yet, so the comparison is wired but not yet reached.
+- `workload.ddb_mode` and `workload.kind = dynamodb`: DynamoDB `BillingModeSummary.BillingMode` (`PROVISIONED | PAY_PER_REQUEST`; https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BillingModeSummary.html). The page says "You may need to switch to on-demand mode at least once in order to return a `BillingModeSummary` response", so a missing summary is unknown, not provisioned (fail closed).
+- `node.alb_sole_user`: from the map's `targets` edges (load balancer to target group to target), read with bare parameters (PG 16.16 FORCE RLS planning); unknown with no ALB.
+- Bill facts over a 730-hour month (`commitments` counts a month that way): the snapshot's cost period is scaled by 730 / (days × 24). An effective, list or covered sum is left out when any summed line lacks it (X9: never a partial sum). `bill.qty:<driver>` is the usage of the lines each driver of the workload's option names; more than one SKU, or different drivers across variants, leaves it out (fail closed).
+- Commitment days for re-platform (worst case): the freed commitment is the whole absorb, other use is 0, over the last 30 days from the rate card's day; covered from the bill, else hourly × 24 × days.
+- The break-even budget is the report's: it starts when the report job starts (`time.monotonic`) and is shared by all workloads, so a large application can't run past its report timeout.
+- Accepted approximation: the plan's present month is the billed 30-day cost, while the savings are 730-hour months (a 1.4% difference at most), shown as a range in any case.
+
 **Standards followed by the build**
 - `.superpowers/sdd/2026-12-15-costmap-s1-aws/standards.md` (S1–S17) and its sources.
 

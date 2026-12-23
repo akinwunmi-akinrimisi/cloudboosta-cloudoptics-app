@@ -166,12 +166,14 @@ def test_rds_drops_master_username() -> None:
     assert inst.kind == "rds_instance" and inst.kind in model.KINDS
     # Exactly the ADR-023 s1 RDS row; nothing else, whatever the response carried.
     assert set(inst.attrs) == {
-        "DBInstanceClass", "Engine", "MultiAZ", "AvailabilityZone", "SecondaryAvailabilityZone",
-        "StorageType", "DBSubnetGroupName", "VpcSecurityGroupIds",
+        "DBInstanceClass", "Engine", "LicenseModel", "MultiAZ", "AvailabilityZone",
+        "SecondaryAvailabilityZone", "StorageType", "DBSubnetGroupName", "VpcSecurityGroupIds",
     }  # fmt: skip
     assert inst.attrs == {
         "DBInstanceClass": "db.m6g.large",
         "Engine": "mysql",
+        # Plan Task 25: an RDS reservation's licence is compared with it (carries_over).
+        "LicenseModel": "general-public-license",
         "MultiAZ": True,
         "AvailabilityZone": "us-east-1a",
         "SecondaryAvailabilityZone": "us-east-1b",

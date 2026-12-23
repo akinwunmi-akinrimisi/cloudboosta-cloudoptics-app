@@ -37,7 +37,9 @@ from test_profile_job import (
 )
 
 from cloudoptics.costmap import deploy_jobs, price_source
+from cloudoptics.costmap.deploy.breakeven import BREAKEVEN_BUDGET_S
 from cloudoptics.costmap.deploy.gate import GateStatus, PricedLine, WorkloadStatus
+from cloudoptics.costmap.deploy.simulate import quantise
 from cloudoptics.costmap.deploy_jobs import _Read, demand_over, lambda_memory, work_out
 from cloudoptics.costmap.model import MapNodeRecord, ScalingRow
 from cloudoptics.costmap.moves.catalogue import load_moves
@@ -236,6 +238,35 @@ def test_work_out_missing_price_is_couldnt_price_never_zero() -> None:
     assert got.gate.status == "not_judged" and got.gate.eps is None
 
 
+def test_work_out_passes_the_bill_as_a_730_hour_month() -> None:
+    """Task 25: the contexts carry the bill (read, the list cost and each driver's quantity
+    scaled from the bill period to a 730-hour month) and the snapshot facts."""
+    read, rates = fixed_asg_read()
+    [ctx] = work_out(read, rates, load_catalogue(), load_moves()).contexts
+    scale = Decimal(730) / Decimal(48)
+    assert ctx.bill["read"] is True
+    assert ctx.bill["list_cost_usd"] == quantise(Decimal(96) * Decimal("0.0832") * scale)
+    assert ctx.bill["qty:instance_hours"] == quantise(Decimal(96) * scale)
+    # The lines carry no effective cost: none is made up.
+    assert "effective_cost_usd" not in ctx.bill
+    facts = ctx.facts()
+    assert facts["node.instance_type"] == "t3.large"
+    assert "node.alb_sole_user" in facts and facts["node.alb_sole_user"] is None
+
+
+def test_plan_says_why_there_is_no_day_rate() -> None:
+    """Task 25: with no team day rate the plan carries the ``not_set`` reason (the screen says
+    one-off costs show only what you pay AWS); a rate that couldn't be read keeps its own."""
+    import time
+
+    from cloudoptics.costmap.report.copy import DAY_RATE_REASON
+
+    read, rates = fixed_asg_read()
+    got = work_out(read, rates, load_catalogue(), load_moves())
+    plan = deploy_jobs.plan_for(read, got, time.monotonic() + BREAKEVEN_BUDGET_S)
+    assert plan.day_rate_reason == "not_set" and "not_set" in DAY_RATE_REASON
+
+
 async def test_report_noop_when_deploy_off(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch, cw
 ) -> None:
@@ -273,7 +304,10 @@ async def test_report_row_records_versions_and_window(  # type: ignore[no-untype
         assert row[4] == f"{cat.options_version}+{cat.vetoes_version}+{moves.moves_version}"
         assert row[5] is not None and row[6] is not None and row[5] < row[6]
         assert row[7] and len(bytes(row[8])) == 32
-        assert row[9] == {}
+        # The plan (Task 25): its method and one entry per reported workload.
+        plan = row[9]
+        assert plan["method"]["simulator"] == deploy_jobs.SIMULATOR_VERSION
+        assert float(plan["method"]["breakeven_budget_s"]) == BREAKEVEN_BUDGET_S
         assert str(row[10]) == str(w.snapshot)
         # The profiles it used are pinned, so profile retention keeps them.
         pinned = owner_sql("SELECT id FROM map_profile WHERE pinned AND id = ANY(%s)", row[7])
@@ -292,10 +326,11 @@ async def test_report_row_records_versions_and_window(  # type: ignore[no-untype
             group,
         )
         assert {e[0] for e in evals} == {x[0] for x in workloads}
+        assert {p["workload_id"] for p in plan["workloads"]} == {x[0] for x in workloads}
         for _, status, list_usd, reason in evals:
             if status == "listed":
                 assert list_usd is not None and list_usd > 0
-            else:
+            elif status in ("couldnt_price", "couldnt_check"):
                 assert list_usd is None and reason
         # Same facts, same hash (S49).
         assert await report(w, group, DAY1 + timedelta(minutes=5)) == "ready"
@@ -839,3 +874,108 @@ async def test_contexts_carry_this_months_read_pause(  # type: ignore[no-untyped
         assert await paused() == {True}
     finally:
         clear(owner_sql, w)
+
+
+async def test_report_saves_the_plan_with_a_deadline_from_its_start(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """Task 25: the break-even deadline is the report's start plus the budget (not the planner's
+    start), and the plan's options and moves are saved as rows."""
+    import time
+
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    seen: dict[str, float] = {}
+    assemble, plan_for = deploy_jobs._assemble, deploy_jobs.plan_for
+
+    async def slow_assemble(*args: Any, **kwargs: Any) -> Any:
+        got = await assemble(*args, **kwargs)
+        await asyncio.sleep(0.2)
+        seen["assembled"] = time.monotonic()
+        return got
+
+    def spy(read: Any, got: Any, deadline: float) -> Any:
+        seen["deadline"] = deadline
+        return plan_for(read, got, deadline)
+
+    monkeypatch.setattr(deploy_jobs, "_assemble", slow_assemble)
+    monkeypatch.setattr(deploy_jobs, "plan_for", spy)
+    try:
+        before = time.monotonic()
+        assert await report(w, group) == "ready"
+        assert before + BREAKEVEN_BUDGET_S <= seen["deadline"]
+        assert seen["deadline"] < seen["assembled"] + BREAKEVEN_BUDGET_S - 0.1
+        [plan] = owner_sql("SELECT plan FROM map_report WHERE group_id = %s", group)
+        plan = plan[0]
+        want_moves = {
+            (p["workload_id"], m["move_id"]) for p in plan["workloads"] for m in p["tune"]
+        }
+        got_moves = owner_sql(
+            "SELECT e.workload_id, e.move_id, e.evidence FROM map_move_eval e "
+            "JOIN map_report r ON r.id = e.report_id WHERE r.group_id = %s",
+            group,
+        )
+        assert want_moves and {(m[0], m[1]) for m in got_moves} == want_moves
+        assert all("before_you_move" in m[2] for m in got_moves)
+        want_options = {
+            (p["workload_id"], o["option_id"], o["variant"])
+            for p in plan["workloads"]
+            for o in p["options"]
+        }
+        got_options = owner_sql(
+            "SELECT e.workload_id, e.option_id, e.variant FROM map_option_eval e "
+            "JOIN map_report r ON r.id = e.report_id WHERE r.group_id = %s",
+            group,
+        )
+        # This application's gate fails, so it has no re-platform option (``plan_rows`` below).
+        assert want_options <= {tuple(o) for o in got_options}
+    finally:
+        clear(owner_sql, w)
+
+
+def test_plan_rows_keep_the_present_and_the_first_of_two_moves_to_one_option() -> None:
+    """Two moves may reach one option, whose (workload, option, variant) is the table's key: the
+    first in the plan's order is saved; a present row is never replaced."""
+    from cloudoptics.costmap.deploy.plan import Plan, WorkloadPlan
+    from cloudoptics.costmap.deploy.replatform import OptionEval
+    from cloudoptics.costmap.deploy.tune import MoveEval
+    from cloudoptics.costmap.deploy.types import Range
+
+    wid = "w-0123456789abcdef"
+
+    def option(move: str, option_id: str, status: str) -> OptionEval:
+        return OptionEval(
+            wid, option_id, "", move, status, None, None, None,  # type: ignore[arg-type]
+            Range(Decimal(1), Decimal(2), Decimal(3)), None, None, None, (), "medium", (), False,
+        )  # fmt: skip
+
+    tune = MoveEval("M13", wid, "listed", None, None, None, None, None, None, ("seen",), None, ())
+    plan = Plan(
+        method={},
+        gate=deploy_jobs.GateResult("pass", Decimal(0), Decimal(1), None),
+        workloads=(
+            WorkloadPlan(
+                wid,
+                (tune,),
+                (
+                    option("M24", "lambda_event", "recommended"),
+                    option("M25", "lambda_event", "listed"),
+                    option("M24", "ec2_on_demand", "listed"),
+                ),
+                None,
+            ),
+        ),
+        present_month_usd=Decimal(10),
+        after_tune_month_usd=Decimal(10),
+        couldnt_see=(),
+    )
+    present = deploy_jobs.OptionEvalRow(wid, "ec2_on_demand", "", "listed", Decimal(5))
+    options, moves = deploy_jobs.plan_rows(plan, [present])
+    assert [(o.option_id, o.status) for o in options] == [
+        ("ec2_on_demand", "listed"),
+        ("lambda_event", "recommended"),
+    ]
+    assert options[0] is present
+    assert options[1].saving == Range(Decimal(1), Decimal(2), Decimal(3))
+    [m] = moves
+    assert (m.move_id, m.status) == ("M13", "listed")
+    assert m.evidence is not None and m.evidence["lines"] == ["seen"]

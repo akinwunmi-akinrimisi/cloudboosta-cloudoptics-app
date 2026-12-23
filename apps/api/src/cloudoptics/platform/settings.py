@@ -212,6 +212,10 @@ class Settings(BaseSettings):
     # and design partners only. Off, ``costmap.judge`` writes nothing and calls nothing; it also
     # needs deployment advice on for the workspace. Env CLOUDOPTICS_COSTMAP_DEPLOY_JUDGES.
     costmap_deploy_judges: bool = False
+    # Cloudboosta reviews each recommended re-platform option before the customer sees its
+    # numbers (S47, X5; plan Tasks 25 and 27). The report job marks them ``review_needed`` while
+    # this is on. Env CLOUDOPTICS_COSTMAP_DEPLOY_REVIEW.
+    costmap_deploy_review: bool = True
 
     # The workspace that owns the staging connection judge (a2) runs its round trips under
     # (PR 12b-2 writes map_judge_run rows there). Its verdicts cap the translations' confidence

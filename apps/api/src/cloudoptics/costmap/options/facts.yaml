@@ -80,10 +80,12 @@ facts:
     zero_etl_integration: {type: bool, source: "couldn't check in S5b: a zero-ETL integration to Redshift (#174 review I4)"}
     babelfish: {type: bool, source: "couldn't check in S5b: Babelfish on (T-SQL connections keep it awake; #174 review I4)"}
     provisioned_instance: {type: bool, source: "rds:DescribeDBClusters (a provisioned instance in the cluster)"}
-    instance_type: {type: str, source: "not read yet (#176 review): Task 25 joins it from the snapshot, the Auto Scaling group's instance type; prices M19 from the bill when the present can't be built"}
-    az_ids: {type: str, source: "not read yet (#176 review I3): Task 25 joins it from the snapshot, the AvailabilityZoneId of the group's subnets, comma-separated (M17's Spot price history); until then M17 is couldn't check not_read_yet"}
-    ebs_gb_per_instance: {type: number, source: "not read yet (#176 review I3): Task 25 joins it from the snapshot, the root EBS volume size of the group's instances in GB (M16's stopped pool); until then M16 is couldn't check not_read_yet"}
-    db_class: {type: str, source: "not read yet (#176 review I3): Task 25 joins it from the snapshot, DBInstanceClass of the Aurora cluster's instances (collectors/data.py; M23); until then M23 is couldn't check not_read_yet"}
+    instance_type: {type: str, source: "report job (deploy/joined.py, Task 25): the most common DescribeInstances InstanceType of the workload's instances; prices M19 from the bill when the present can't be built"}
+    az_ids: {type: str, source: "report job (deploy/joined.py, Task 25): the Auto Scaling group's VPCZoneIdentifier subnets mapped to DescribeSubnets AvailabilityZoneId, sorted, comma-separated (M17's Spot price history)"}
+    ebs_gb_per_instance: {type: number, source: "report job (deploy/joined.py, Task 25): the largest root EBS volume (DescribeVolumes Size) of the group's instances, the root being RootDeviceName's BlockDeviceMappings volume (M16's stopped pool)"}
+    db_class: {type: str, source: "report job (deploy/joined.py, Task 25): the most common DBInstanceClass of the database's instances (M23)"}
+    db_engine: {type: str, source: "report job (deploy/joined.py, Task 25): the primary database's DescribeDBInstances / DescribeDBClusters Engine (an RDS reservation's engine, commitments.carries_over)"}
+    db_licence: {type: str, source: "report job (deploy/joined.py, Task 25): the database instances' DescribeDBInstances LicenseModel when they share one (an RDS reservation's licence, commitments.carries_over)"}
   workload:  # §2.1 workload unit, from the graph and the profile
     kind: {type: str, values: [asg, ec2, ecs_service, lambda, apprunner_svc, eks_nodegroup, rds, aurora, dynamodb, static], source: "Task 4 workloads"}
     unit_vcpu: {type: number, source: "instance type or task size"}
@@ -123,6 +125,9 @@ facts:
     two_az_floor: {type: number, source: "two instances across two AZs (design parameter)"}
   bill:  # bill usage types and costs (ADR-023 §5, Task 3)
     read: {type: bool, source: "the workload's last 30 days of bill lines were read (Task 25 sets it); a usage type absent from a read bill is none (#176 review I2)"}
+    effective_cost_usd: {type: number, source: "Σ effective_cost_usd of the workload's bill lines over the cost period, a 730-hour month (Task 25; the present's own discount, #177 review B1)"}
+    list_cost_usd: {type: number, source: "Σ list_cost_usd (CUR 2.0 pricing_public_on_demand_cost) of the same lines, a 730-hour month; absent when a line has none (X9)"}
+    commitment_covered_usd: {type: number, source: "Σ sp_effective_usd + ri_effective_usd of the same lines, a 730-hour month; absent for lines loaded before X9 (Task 25; M17, M19)"}
     bill_cost: {type: number, source: "the workload's cost on the bill, 30 days"}
     s3_internet_egress_cost: {type: number, source: "bill usage type"}
     amplify_data_served_cost: {type: number, source: "bill usage type"}
