@@ -1,0 +1,310 @@
+"""Reviews, build requests and the customer pack after a report (plan Task 25, migration 0071).
+
+Approvals are keyed on ``decision_key`` (S47 as amended, review I4): they survive daily profile
+and weekly price refreshes and reopen on an answer or catalogue change, or when the saving moves
+beyond the threshold. The customer pack shows a recommended option's numbers only once approved
+(review I5). The review policies need the staff reviewer scope."""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import replace
+from datetime import datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+import psycopg
+from httpx import AsyncClient
+from test_cross_tenant import _in_scope, as_app
+from test_deploy_plan import plan_of, two_workloads
+from test_deploy_report_job import profiled, report
+from test_profile_job import DAY1, clear, cw
+
+from cloudoptics.costmap import deploy_jobs
+from cloudoptics.costmap.deploy.plan import Plan, decision_key
+from cloudoptics.costmap.deploy.replatform import OptionEval
+from cloudoptics.costmap.deploy.types import DeployContext, Range
+from cloudoptics.costmap.deploy_reviews import Synced, item_id, sync_report
+from cloudoptics.platform.db import get_sessionmaker, scope
+
+__all__ = ["as_app", "cw"]  # fixtures, used by name
+
+AT = datetime(2026, 12, 23, 9, 0)
+
+
+def _recommended(plan: Plan) -> OptionEval:
+    return next(e for w in plan.workloads for e in w.options if e.status == "recommended")
+
+
+def _with_option(plan: Plan, e: OptionEval) -> Plan:
+    """``plan`` with the option of the same key replaced by ``e``."""
+    workloads = tuple(
+        replace(
+            wp,
+            options=tuple(
+                e if (o.option_id, o.variant) == (e.option_id, e.variant) else o for o in wp.options
+            ),
+        )
+        if wp.workload_id == e.workload_id
+        else wp
+        for wp in plan.workloads
+    )
+    return replace(plan, workloads=workloads)
+
+
+def _scaled(e: OptionEval, factor: str) -> OptionEval:
+    assert e.saving is not None
+    f = Decimal(factor)
+    return replace(e, saving=Range(e.saving.p10 * f, e.saving.p50 * f, e.saving.p90 * f))
+
+
+async def _sync(
+    tenant: str, group: str, report_id: Any, plan: Plan, contexts: list[DeployContext]
+) -> Synced:
+    async with get_sessionmaker()() as db, db.begin():
+        await scope(db, tenant_id=uuid.UUID(tenant))
+        return await sync_report(
+            db,
+            tenant_id=uuid.UUID(tenant),
+            group_id=uuid.UUID(group),
+            report_id=report_id,
+            facts_hash=bytes(32),
+            plan=plan,
+            contexts=contexts,
+            workloads=[c.workload for c in contexts],
+            nodes={},
+            review_on=True,
+            at=AT,
+        )
+
+
+def _reviews(owner_sql: Any, group: str) -> list[tuple[Any, ...]]:
+    return owner_sql(
+        "SELECT status, approved_saving_p50, decision_key FROM map_review WHERE group_id = %s "
+        "ORDER BY created_at, id",
+        group,
+    )
+
+
+async def _ready(client: AsyncClient, login: Any, owner_sql: Any, monkeypatch: Any) -> Any:
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    assert await report(w, group) == "ready"
+    [(rid,)] = owner_sql("SELECT id FROM map_report WHERE group_id = %s", group)
+    return w, group, rid
+
+
+async def test_report_job_creates_pending_reviews_once(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
+    try:
+        contexts = two_workloads()
+        plan = plan_of(contexts)
+        first = await _sync(w.tenant, group, rid, plan, contexts)
+        again = await _sync(w.tenant, group, rid, plan, contexts)
+        assert (first.created, again.created, again.kept) == (1, 0, 1)
+        rows = _reviews(owner_sql, group)
+        e = _recommended(plan)
+        assert e.saving is not None
+        assert [(s, p50) for s, p50, _ in rows] == [("pending", e.saving.p50)]
+        assert bytes(rows[0][2]) == decision_key(e, contexts[0].answers, _v(plan))
+        # Pending: the customer pack shows only that the option is being checked.
+        [(pack,)] = owner_sql("SELECT pack FROM map_report WHERE id = %s", rid)
+        item = next(v for k, v in pack["items"].items() if k.endswith("lambda_event-x86-64"))
+        assert item == {"status": "being_checked"}
+    finally:
+        clear(owner_sql, w)
+
+
+def _v(plan: Plan) -> dict[str, str]:
+    return {k: str(plan.method[k]) for k in ("options", "vetoes", "moves")}
+
+
+async def test_approval_survives_daily_profile_and_weekly_price_refresh(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
+    try:
+        contexts = two_workloads()
+        plan = plan_of(contexts)
+        await _sync(w.tenant, group, rid, plan, contexts)
+        owner_sql("UPDATE map_review SET status = 'approved' WHERE group_id = %s", group)
+        # A new day's profile and a new Price List version move the saving by 10%.
+        moved = _with_option(plan, _scaled(_recommended(plan), "1.1"))
+        got = await _sync(w.tenant, group, rid, moved, contexts)
+        assert (got.created, got.superseded, got.kept) == (0, 0, 1)
+        assert [r[0] for r in _reviews(owner_sql, group)] == ["approved"]
+        # Approved: the customer pack now carries the numbers and a why: section.
+        pid = next(k for k in got.pack.items if k.endswith("lambda_event-x86-64"))
+        assert "saving_month" in got.pack.items[pid]  # type: ignore[operator]
+        assert f"why:{pid}" in got.pack.sections
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_approval_reopens_on_answer_or_catalogue_change(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
+    try:
+        contexts = two_workloads()
+        plan = plan_of(contexts)
+        await _sync(w.tenant, group, rid, plan, contexts)
+        owner_sql("UPDATE map_review SET status = 'approved' WHERE group_id = %s", group)
+        answered = [replace(c, answers=replace(c.answers, replaceable="no")) for c in contexts]
+        got = await _sync(w.tenant, group, rid, plan, answered)
+        assert (got.created, got.superseded) == (1, 1)
+        owner_sql("UPDATE map_review SET status = 'approved' WHERE status = 'pending'")
+        newer = replace(plan, method={**plan.method, "moves": "moves-next"})
+        got = await _sync(w.tenant, group, rid, newer, answered)
+        assert (got.created, got.superseded) == (1, 1)
+        # Every row has the same created_at here: compare the statuses as a sorted list.
+        assert sorted(r[0] for r in _reviews(owner_sql, group)) == [
+            "pending",
+            "superseded",
+            "superseded",
+        ]
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_approval_reopens_when_saving_moves_beyond_threshold(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
+    try:
+        contexts = two_workloads()
+        plan = plan_of(contexts)
+        await _sync(w.tenant, group, rid, plan, contexts)
+        owner_sql("UPDATE map_review SET status = 'approved' WHERE group_id = %s", group)
+        e = _recommended(plan)
+        # P50 moves by 60% (about $70: beyond both 25% and the $50 floor).
+        got = await _sync(w.tenant, group, rid, _with_option(plan, _scaled(e, "1.6")), contexts)
+        assert (got.created, got.superseded) == (1, 1)
+        owner_sql("UPDATE map_review SET status = 'approved' WHERE status = 'pending'")
+        # P10 crosses zero while P50 stays where it was approved.
+        assert e.saving is not None
+        s = e.saving
+        crossed = replace(e, saving=Range(Decimal(-1), s.p50 * Decimal("1.6"), s.p90 * 2))
+        got = await _sync(w.tenant, group, rid, _with_option(plan, crossed), contexts)
+        assert (got.created, got.superseded) == (1, 1)
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_report_job_marks_changed_build_requests(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
+    try:
+        contexts = two_workloads()
+        plan = plan_of(contexts)
+        e = _recommended(plan)
+        key = decision_key(e, contexts[0].answers, _v(plan))
+        listed = next(o for wp in plan.workloads for o in wp.options if o.status == "listed")
+        ids = {}
+        for name, item, k in (
+            ("same", item_id(e), key),
+            ("other_key", item_id(e), bytes(32)),
+            ("withdrawn", "apprunner", None),
+            ("blocked_later", item_id(listed), None),
+        ):
+            ids[name] = uuid.uuid4()
+            owner_sql(
+                "INSERT INTO map_build_request (id, tenant_id, group_id, report_id, workload_id, "
+                "item_id, kind, decision_key) VALUES (%s, %s, %s, %s, %s, %s, 'option', %s)",
+                ids[name],
+                w.tenant,
+                group,
+                rid,
+                e.workload_id if name != "blocked_later" else listed.workload_id,
+                item,
+                k,
+            )
+        blocked = _with_option(plan, replace(listed, status="blocked"))
+        got = await _sync(w.tenant, group, rid, blocked, contexts)
+        assert got.requests_changed == 3
+        changed = {
+            r[0]
+            for r in owner_sql(
+                "SELECT id FROM map_build_request WHERE group_id = %s AND changed_at IS NOT NULL",
+                group,
+            )
+        }
+        assert changed == {ids["other_key"], ids["withdrawn"], ids["blocked_later"]}
+        # Marked once: a later report doesn't move changed_at.
+        again = await _sync(w.tenant, group, rid, blocked, contexts)
+        assert again.requests_changed == 0
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_live_review_keeps_its_report_through_retention(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
+    try:
+        contexts = two_workloads()
+        await _sync(w.tenant, group, rid, plan_of(contexts), contexts)
+        for n in range(deploy_jobs.REPORT_KEEP + 1):
+            assert await report(w, group, DAY1 + timedelta(hours=n + 1)) == "ready"
+        kept = owner_sql("SELECT 1 FROM map_report WHERE id = %s", rid)
+        assert kept == [(1,)]
+        assert len(_reviews(owner_sql, group)) == 1
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_review_policy_needs_reviewer_scope(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw, as_app: psycopg.Connection
+) -> None:
+    """A customer session of one workspace reads no other workspace's review inputs, with
+    ``app.deploy_review`` unset or off; with it on (the staff routes only, Task 27) it does."""
+    w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
+    try:
+        contexts = two_workloads()
+        await _sync(w.tenant, group, rid, plan_of(contexts), contexts)
+        owner_sql(
+            "INSERT INTO map_build_request (id, tenant_id, group_id, workload_id, item_id, kind) "
+            "VALUES (%s, %s, %s, 'w-0123456789abcdef', 'M13', 'move')",
+            uuid.uuid4(),
+            w.tenant,
+            group,
+        )
+        other = str(uuid.uuid4())
+        tables = ("map_review", "map_report", "map_option_eval", "map_build_request", "map_profile")
+
+        def seen(setting: str | None) -> dict[str, int]:
+            out = {}
+            with as_app.transaction(force_rollback=True):
+                _in_scope(as_app, other, str(uuid.uuid4()))
+                if setting is not None:
+                    as_app.execute("SELECT set_config('app.deploy_review', %s, true)", (setting,))
+                for t in tables:
+                    row = as_app.execute(
+                        psycopg.sql.SQL("SELECT count(*) FROM {} WHERE tenant_id = %s").format(
+                            psycopg.sql.Identifier(t)
+                        ),
+                        (w.tenant,),
+                    ).fetchone()
+                    out[t] = int(row[0]) if row else 0
+            return out
+
+        assert seen(None) == dict.fromkeys(tables, 0)
+        assert seen("off") == dict.fromkeys(tables, 0)
+        staff = seen("on")
+        assert all(staff[t] > 0 for t in tables), staff
+        # Staff may update a review, never insert or delete one in another workspace.
+        with as_app.transaction(force_rollback=True):
+            _in_scope(as_app, other, str(uuid.uuid4()))
+            as_app.execute("SELECT set_config('app.deploy_review', 'on', true)")
+            gone = as_app.execute(
+                "DELETE FROM map_review WHERE tenant_id = %s", (w.tenant,)
+            ).rowcount
+            assert gone == 0
+            moved = as_app.execute(
+                "UPDATE map_review SET note = 'ok' WHERE tenant_id = %s", (w.tenant,)
+            ).rowcount
+            assert moved == 1
+    finally:
+        clear(owner_sql, w)

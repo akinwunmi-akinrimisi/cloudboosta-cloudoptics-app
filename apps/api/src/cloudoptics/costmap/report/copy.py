@@ -14,6 +14,7 @@ Pure. ``gate.py`` and ``simulate.py`` emit reason keys and take their sentence f
 from __future__ import annotations
 
 from collections.abc import Mapping
+from decimal import ROUND_HALF_EVEN, Decimal
 from types import MappingProxyType
 
 #: Why a move is listed rather than recommended, for the keys both the stay-and-tune cards
@@ -573,3 +574,46 @@ CO_ACCOUNT_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
         ),
     }
 )
+
+
+# --- Number formatters (plan Task 25: the evidence pack's numbers are strings, so the wording
+# validator of Task 26 compares strings, never re-formats a number) -------------------------
+
+
+def money(value: Decimal) -> str:
+    """US dollars a reader can take in: whole dollars from $100, cents below ("$1,234",
+    "$12.50", "-$40")."""
+    sign = "-" if value < 0 else ""
+    v = abs(value)
+    step = Decimal(1) if v >= 100 else Decimal("0.01")
+    q = v.quantize(step, rounding=ROUND_HALF_EVEN)
+    return f"{sign}${q:,.0f}" if step == 1 else f"{sign}${q:,.2f}"
+
+
+def money_range(p10: Decimal, p50: Decimal, p90: Decimal) -> str:
+    """A P10 to P90 range around the likely value: "$80 to $140 (likely $110)"."""
+    return f"{money(p10)} to {money(p90)} (likely {money(p50)})"
+
+
+def months(value: Decimal | None) -> str:
+    """Payback months: "never" for no payback, one decimal place otherwise."""
+    if value is None:
+        return "never"
+    q = value.quantize(Decimal("0.1"), rounding=ROUND_HALF_EVEN)
+    return f"{q} month" if q == 1 else f"{q} months"
+
+
+def share(value: Decimal | float) -> str:
+    """A share as a whole percentage ("12%")."""
+    q = (Decimal(str(value)) * 100).quantize(Decimal(1), rounding=ROUND_HALF_EVEN)
+    return f"{q}%"
+
+
+def number(value: float) -> str:
+    """A measured value to three significant figures ("0.512", "1,230")."""
+    if value == 0:
+        return "0"
+    text = f"{value:.3g}"
+    if "e" in text:
+        return f"{float(text):,.0f}" if abs(value) >= 1 else text
+    return f"{float(text):,}" if abs(value) >= 1000 else text

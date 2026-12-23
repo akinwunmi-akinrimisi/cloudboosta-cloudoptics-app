@@ -57,6 +57,8 @@ UNVERSIONED = {
     "map_move_eval",  # a report's moves per workload, read with the report
     "map_judge_run",  # judge runs (ADR-024 §8), read by staff analytics only
     "map_move_done",  # S5b (0068): moves marked done, read with the report (not ETagged)
+    "map_review",  # S5b (0071): staff reviews of recommendations, not ETagged
+    "map_build_request",  # S5b (0071): "help me build this" requests, not ETagged
     "notification",
     "notification_preference",
     "resource_metric",

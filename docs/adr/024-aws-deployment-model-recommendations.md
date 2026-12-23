@@ -1130,6 +1130,9 @@ map_judge_run (id uuid, tenant_id, connection_id, kind text
 - Profiles: the last 3 per workload, plus any a report uses.
 - `map_metric_series`: as noted in the schema.
 - `map_judge_run`: 400 days.
+- Reports: the last 6 per application, plus the newest ready one and any report a live review (pending or approved) points to, so an approval outlives retention (migration 0071). A build request outlives its report: its `report_id` is set to NULL.
+
+**Reviews and build requests (migration 0071, plan Task 25; decided 23 Dec 2026).** `map_review` and `map_build_request` are the plan's tables with one change: the plan's UNIQUE over (group, workload, option, variant, `decision_key`) is a partial unique index over the live rows (pending, approved). A saving that moves beyond the re-gate threshold keeps its `decision_key`, so the superseded row and the new pending row share it. `map_report.pack` stores the customer evidence pack (review I5). `tenant.narrative_enabled` (default on) and `tenant.narrative_real_names` (default off) are the admin's switches (X2). `app_deploy_reviewer()` (`app.deploy_review = 'on'`) gates the staff policies `deploy_review_read` (SELECT on the review inputs) and `deploy_review_write` (UPDATE on reviews and build requests only).
 
 The changes to existing tables are listed under "Amendments to ADR-023".
 

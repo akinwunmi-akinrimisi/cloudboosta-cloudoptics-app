@@ -338,6 +338,24 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
             group,
         ),
         (
+            # S5b PR 9 (0071): a review of the report's option and a build request.
+            "INSERT INTO map_review (id, tenant_id, group_id, report_id, workload_id, option_id, "
+            "decision_key) VALUES (%s, %s, %s, %s, 'w-0123456789abcdef', 'lambda_event', %s)",
+            uuid.uuid4(),
+            tenant,
+            group,
+            report,
+            bytes(32),
+        ),
+        (
+            "INSERT INTO map_build_request (id, tenant_id, group_id, report_id, workload_id, "
+            "item_id, kind) VALUES (%s, %s, %s, %s, 'w-0123456789abcdef', 'M13', 'move')",
+            uuid.uuid4(),
+            tenant,
+            group,
+            report,
+        ),
+        (
             "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at) "
             "VALUES (%s, %s, %s, 'present', now())",
             uuid.uuid4(),
