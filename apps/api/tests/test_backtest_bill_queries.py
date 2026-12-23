@@ -318,7 +318,9 @@ def test_a_rerun_of_0070_rebuilds_an_invalid_index(
     cfg, conn = migrated
     conn.execute("UPDATE pg_index SET indisvalid = false WHERE indexrelid = %s::regclass", (INDEX,))
     command.stamp(cfg, "0069")
-    command.upgrade(cfg, "head")
+    # Only 0070 again: later revisions (0071) are already applied and are not re-runnable.
+    command.upgrade(cfg, "0070")
+    command.stamp(cfg, "head")
     state = index_state(conn)
     assert state is not None and state[0]
 
