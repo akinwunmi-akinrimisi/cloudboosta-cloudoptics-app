@@ -961,24 +961,42 @@ async def test_warm_pool_capacity_read_weekly_for_a_group_without_a_pool(  # typ
         clear(owner_sql, w)
 
 
+def hourly_queries_besides_warm_pool(call: dict[str, Any]) -> bool:
+    """The call reads an hourly series other than the warm pool's (the packer puts queries with
+    the same window in one call, so a call can hold both)."""
+    return any(
+        q["MetricStat"]["Period"] == 3600 and q["MetricStat"]["Metric"]["MetricName"] != WARM_POOL
+        for q in call["MetricDataQueries"]
+    )
+
+
+@pytest.mark.parametrize("f_day", [1, 2, 4])
 async def test_weekly_warm_pool_series_keeps_the_daily_window_at_48_hours(  # type: ignore[no-untyped-def]
-    client: AsyncClient, login, owner_sql, monkeypatch, cw
+    client: AsyncClient, login, owner_sql, monkeypatch, cw, f_day: int
 ) -> None:
     """The weekly-read warm pool series has its own start, so on the days between
-    its reads tier D still reads 48 hours, not back to where the weekly series ends."""
+    its reads tier D still reads 48 hours, not back to where the weekly series ends.
+
+    Fix round 1, 10 (was flaky): the tier-F weekday is ``slot_minute % 7`` of the connection's
+    random id. On the first two days after the build (Tuesday and Wednesday from Monday's
+    DAY1) the warm pool's own start is inside tier D's 48 hours, so the packer reads both in
+    one call, and the test, which classed a whole call as warm pool, saw no daily call. Calls
+    are now classed by their queries, and the weekday is pinned: those two days and a later
+    one, every run."""
+    monkeypatch.setattr(plan, "slot_minute", lambda _connection: f_day)
     w = await profiled_workspace(client, login, owner_sql, monkeypatch)
     no_warm_pool(owner_sql, w)
     accept(owner_sql, w)
     try:
         assert await run(w, DAY1) == "built"
-        f_day = plan.slot_minute(uuid.UUID(w.connection)) % 7
+        assert plan.slot_minute(uuid.UUID(w.connection)) % 7 == f_day
         day, last_warm = DAY1, DAY1
         for _ in range(9):
             day += timedelta(days=1)
             cw.calls.clear()
             assert await run(w, day) == "refreshed"
             warm = [c for c in cw.calls if WARM_POOL in metric_names([c])]
-            daily = [c for c in cw.calls if c not in warm and periods([c]) == {3600}]
+            daily = [c for c in cw.calls if hourly_queries_besides_warm_pool(c)]
             assert windows(daily) == {timedelta(hours=48)}, day
             if day.weekday() == f_day:
                 [call] = warm
