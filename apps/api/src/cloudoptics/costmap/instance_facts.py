@@ -8,10 +8,14 @@ Reference, ``Instance``, https://docs.aws.amazon.com/AWSEC2/latest/APIReference/
 ``platform``: "This value is ``windows`` for Windows instances; otherwise, it is empty." and
 ``platformDetails``: "The platform details value for the instance", whose values are the AMI
 billing fields (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/billing-info-fields.html,
-"Sample data: usage operation by platform"). ``windows`` when ``Platform`` is ``windows`` or the
-details start with "Windows"; ``linux`` only for the Linux rows of that table with no SQL Server
-licence (``LINUX_DETAILS``); a Windows flag against Linux details, a SQL Server row, a value not
-in the table, or neither field: unknown.
+"Sample data: usage operation by platform"). Only the two plain rows map (#186 review):
+``linux`` for "Linux/UNIX" with no Windows flag, ``windows`` for "Windows" (the flag, when
+present, agrees). Every other value is unknown: a licence-included or BYOL OS (Red Hat
+Enterprise Linux, with HA or SQL Server, Red Hat BYOL Linux, SUSE Linux, Ubuntu Pro, Windows
+BYOL, Windows with SQL Server), a value not in the table, a contradiction, or no details. Moving
+a licensed OS to Fargate or Lambda drops the licence, and pricing it as plain Linux or Windows
+drops its OS fee, so those stay unknown until a licensed-OS value and its pricing exist (a
+follow-up); the present then keeps the "operating system assumed Linux" note.
 
 **GPU family.** From the instance type's family and AWS's instance type specifications
 (https://docs.aws.amazon.com/ec2/latest/instancetypes/): every family in the accelerated
@@ -33,21 +37,15 @@ __all__ = [
     "ACCELERATED_FAMILIES",
     "LINUX_DETAILS",
     "PLAIN_FAMILIES",
+    "WINDOWS_DETAILS",
     "gpu_family",
     "platform",
 ]
 
-#: ``platformDetails`` values (AMI billing fields table) that are Linux with no SQL Server.
-LINUX_DETAILS: Final = frozenset(
-    {
-        "Linux/UNIX",
-        "Red Hat BYOL Linux",
-        "Red Hat Enterprise Linux",
-        "Red Hat Enterprise Linux with HA",
-        "SUSE Linux",
-        "Ubuntu Pro",
-    }
-)
+#: The only ``platformDetails`` values (AMI billing fields table) that map: plain Linux and
+#: plain Windows, no licence-included or BYOL OS.
+LINUX_DETAILS: Final = "Linux/UNIX"
+WINDOWS_DETAILS: Final = "Windows"
 
 #: The accelerated computing table (ac.html) and pg.html's G3 and P3dn, lower case.
 ACCELERATED_FAMILIES: Final = frozenset(
@@ -287,14 +285,11 @@ def platform(attrs: Mapping[str, Any]) -> str | None:
     ``PlatformDetails`` (module docstring)."""
     flag = _text(attrs.get("Platform"))
     details = _text(attrs.get("PlatformDetails"))
-    if flag is not None and flag != "windows":
-        return None  # the only documented value is "windows"
-    windows_details = details is not None and details.startswith("Windows")
-    if flag == "windows":
-        return "windows" if details is None or windows_details else None
-    if windows_details:
+    if details == WINDOWS_DETAILS and flag in (None, "windows"):
         return "windows"
-    return "linux" if details in LINUX_DETAILS else None
+    if details == LINUX_DETAILS and flag is None:
+        return "linux"
+    return None
 
 
 def gpu_family(instance_type: Any) -> str | None:

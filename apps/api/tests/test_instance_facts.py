@@ -17,22 +17,28 @@ from cloudoptics.costmap.instance_facts import (
     [
         # Linux x86: DescribeInstances leaves Platform out and says "Linux/UNIX".
         ({"PlatformDetails": "Linux/UNIX"}, "linux"),
-        ({"PlatformDetails": "Red Hat Enterprise Linux"}, "linux"),
-        ({"PlatformDetails": "SUSE Linux"}, "linux"),
-        ({"PlatformDetails": "Ubuntu Pro"}, "linux"),
-        # Windows: Platform "windows", details "Windows..." (either is enough, both agree).
+        # #186 review: a licence-included or BYOL Linux is not plain Linux (moving it drops
+        # the licence, and pricing it as Linux drops its OS fee): unknown, fail closed.
+        ({"PlatformDetails": "Red Hat Enterprise Linux"}, None),
+        ({"PlatformDetails": "Red Hat Enterprise Linux with HA"}, None),
+        ({"PlatformDetails": "Red Hat BYOL Linux"}, None),
+        ({"PlatformDetails": "SUSE Linux"}, None),
+        ({"PlatformDetails": "Ubuntu Pro"}, None),
+        ({"PlatformDetails": "Red Hat Enterprise Linux with SQL Server Standard"}, None),
+        # Windows: plain "Windows" only (with the documented flag, or without it).
         ({"Platform": "windows", "PlatformDetails": "Windows"}, "windows"),
-        ({"Platform": "windows"}, "windows"),
-        ({"PlatformDetails": "Windows with SQL Server Standard"}, "windows"),
-        ({"PlatformDetails": "Windows BYOL"}, "windows"),
+        ({"PlatformDetails": "Windows"}, "windows"),
+        ({"Platform": "windows", "PlatformDetails": "Windows with SQL Server Standard"}, None),
+        ({"Platform": "windows", "PlatformDetails": "Windows BYOL"}, None),
+        ({"Platform": "windows"}, None),  # the flag alone doesn't say which licence
         # Unknown: no data, a value not in the table, a SQL Server row, or a contradiction.
         ({}, None),
         ({"PlatformDetails": ""}, None),
         ({"PlatformDetails": "macOS"}, None),
         ({"PlatformDetails": "SQL Server Standard"}, None),
-        ({"PlatformDetails": "Red Hat Enterprise Linux with SQL Server Standard"}, None),
         ({"Platform": "windows", "PlatformDetails": "Linux/UNIX"}, None),
         ({"Platform": "linux", "PlatformDetails": "Linux/UNIX"}, None),
+        ({"Platform": "linux", "PlatformDetails": "Windows"}, None),
         ({"PlatformDetails": 7}, None),
     ],
 )

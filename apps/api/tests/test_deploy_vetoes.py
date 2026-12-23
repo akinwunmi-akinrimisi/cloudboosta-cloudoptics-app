@@ -1256,3 +1256,26 @@ def test_missing_or_mixed_data_stays_unknown(
     if gpu is None:
         got = hit("V-GPU", vetoes_at("ecs_fargate", "x86_64", f, CAT))
         assert got is not None and got.outcome == "unknown_block"
+
+
+@pytest.mark.parametrize(
+    "details",
+    ["Red Hat Enterprise Linux", "SUSE Linux", "Ubuntu Pro", "Red Hat BYOL Linux"],
+)
+def test_licensed_linux_is_not_plain_linux(details: str) -> None:
+    """#186 review: a licence-included or BYOL Linux stays unknown, so M24, M25 and M28 don't
+    fire (moving it drops the licence) and the present is not priced as plain Linux without
+    saying so: it keeps the "operating system assumed Linux" note."""
+    from cloudoptics.costmap.deploy.simulate import _os
+
+    ctx = asg_ctx(typed(1, "t3.medium", PlatformDetails=details))
+    f = {**ctx.facts(), "profile.cpu_p95": 10.0, "workload.units_mean": 2.0}
+    assert f["node.platform"] is None
+    specs = fact_specs()
+    for move_id in ("M24", "M25", "M28"):
+        assert compile_expr(MOVES.moves[move_id].detect, specs).eval(f) is not True, move_id
+    os_name, notes = _os(ctx.static)
+    assert os_name == "Linux" and notes and "assumed Linux" in notes[0]
+    # The plain Linux instance next to it is priced as Linux with no note.
+    plain = asg_ctx(typed(1, "t3.medium"))
+    assert _os(plain.static) == ("Linux", ())

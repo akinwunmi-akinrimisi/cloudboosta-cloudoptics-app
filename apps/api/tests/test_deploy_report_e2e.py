@@ -30,6 +30,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+import pytest
 from costmap_bills import bill, three_tier_resources
 from httpx import AsyncClient
 from test_costmap_cost_routes import workspace
@@ -465,15 +466,19 @@ async def test_report_job_judges_three_tier_application(  # type: ignore[no-unty
         owner_sql("DELETE FROM aws_price_rate WHERE version = %s", VERSION)
 
 
+@pytest.mark.parametrize(
+    ("details", "detected"), [("Linux/UNIX", True), ("Red Hat Enterprise Linux", False)]
+)
 async def test_m24_detected_from_the_scanned_platform(  # type: ignore[no-untyped-def]
-    client: AsyncClient, login, owner_sql, monkeypatch
+    client: AsyncClient, login, owner_sql, monkeypatch, details, detected
 ) -> None:
     """``node.platform`` and ``node.gpu_family`` come from the scan: A's and B's instances
     recorded by the network collector from a DescribeInstances instance (EC2 API Reference
     shape: ``"PlatformDetails": "Linux/UNIX"``, t3.medium) make them Linux with no GPU, so M24
     (servers to containers) is detected for A, whose CPU p95 is low. Without those fields the
     move is never detected (``test_report_saves_the_plan_with_a_deadline_from_its_start`` in
-    test_deploy_report_job sees only M26)."""
+    test_deploy_report_job sees only M26). #186 review: a licence-included Red Hat instance
+    is not plain Linux, so neither M24 nor M25 is detected for it."""
     got = await seed(client, login, owner_sql, monkeypatch, b_over=Decimal(1), hac=True)
     w, group = got.w, str(got.group)
     try:
@@ -482,7 +487,7 @@ async def test_m24_detected_from_the_scanned_platform(  # type: ignore[no-untype
                 "InstanceId": inst["native"],
                 "InstanceType": "t3.medium",
                 "Architecture": "x86_64",
-                "PlatformDetails": "Linux/UNIX",
+                "PlatformDetails": details,
                 "State": {"Code": 16, "Name": "running"},
             }
             owner_sql(
@@ -503,6 +508,10 @@ async def test_m24_detected_from_the_scanned_platform(  # type: ignore[no-untype
         moves = {
             (p["workload_id"], o.get("move_id")) for p in plan["workloads"] for o in p["options"]
         }
-        assert (got.wa.workload_id, "M24") in moves, moves
+        if detected:
+            assert (got.wa.workload_id, "M24") in moves, moves
+        else:
+            ids = {m for wid, m in moves if wid in (got.wa.workload_id, got.wb.workload_id)}
+            assert not ids & {"M24", "M25"}, moves
     finally:
         owner_sql("DELETE FROM aws_price_rate WHERE version = %s", VERSION)
