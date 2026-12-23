@@ -111,7 +111,7 @@ async def test_report_job_creates_pending_reviews_once(  # type: ignore[no-untyp
         # Pending: the customer pack shows only that the option is being checked.
         [(pack,)] = owner_sql("SELECT pack FROM map_report WHERE id = %s", rid)
         item = next(v for k, v in pack["items"].items() if k.endswith("lambda_event-x86-64"))
-        assert item == {"status": "being_checked"}
+        assert item == {"item_id": "lambda_event/x86_64", "status": "being_checked"}
     finally:
         clear(owner_sql, w)
 
@@ -239,6 +239,10 @@ async def test_report_job_marks_changed_build_requests(  # type: ignore[no-untyp
         clear(owner_sql, w)
 
 
+async def _no_sync(*args: Any, **kwargs: Any) -> None:
+    """The report job's own sync, left out where a test syncs its own plans."""
+
+
 async def test_live_review_keeps_its_report_through_retention(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch, cw
 ) -> None:
@@ -246,6 +250,9 @@ async def test_live_review_keeps_its_report_through_retention(  # type: ignore[n
     try:
         contexts = two_workloads()
         await _sync(w.tenant, group, rid, plan_of(contexts), contexts)
+        # The later reports' own plans don't hold this option (they'd withdraw the review):
+        # only the trim is under test here.
+        monkeypatch.setattr(deploy_jobs, "sync_report", _no_sync)
         for n in range(deploy_jobs.REPORT_KEEP + 1):
             assert await report(w, group, DAY1 + timedelta(hours=n + 1)) == "ready"
         kept = owner_sql("SELECT 1 FROM map_report WHERE id = %s", rid)
@@ -306,5 +313,210 @@ async def test_review_policy_needs_reviewer_scope(  # type: ignore[no-untyped-de
                 "UPDATE map_review SET note = 'ok' WHERE tenant_id = %s", (w.tenant,)
             ).rowcount
             assert moved == 1
+    finally:
+        clear(owner_sql, w)
+
+
+def _recreated(contexts: list[DeployContext], new_id: str) -> list[DeployContext]:
+    """The application after its Auto Scaling group was recreated: the same server workload
+    under a new ``w-`` id (a new ARN gives a new id)."""
+    web, *rest = contexts
+    return [replace(web, workload=replace(web.workload, workload_id=new_id)), *rest]
+
+
+def _newest_report(owner_sql: Any, group: str) -> Any:
+    return owner_sql(
+        "SELECT id FROM map_report WHERE group_id = %s ORDER BY created_at DESC, id DESC LIMIT 1",
+        group,
+    )[0][0]
+
+
+async def test_recreated_group_withdraws_its_review_and_retention_trims(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """#185 review I3: the group is recreated under a new workload id. The old pending review
+    is withdrawn (it no longer pins its report), the new one is pending on the new report,
+    and the retention trim then deletes the old report (the review stays, report_id NULL)."""
+    w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
+    try:
+        contexts = two_workloads()
+        plan = plan_of(contexts)
+        old = _recommended(plan)
+        await _sync(w.tenant, group, rid, plan, contexts)
+        monkeypatch.setattr(deploy_jobs, "sync_report", _no_sync)
+        assert await report(w, group, DAY1 + timedelta(hours=1)) == "ready"
+        rid2 = _newest_report(owner_sql, group)
+        recreated = _recreated(contexts, "w-00000000000000aa")
+        plan2 = plan_of(recreated)
+        new = _recommended(plan2)
+        assert (new.option_id, new.variant) == (old.option_id, old.variant)
+        assert new.workload_id != old.workload_id
+        got = await _sync(w.tenant, group, rid2, plan2, recreated)
+        assert (got.created, got.withdrawn, got.superseded) == (1, 1, 0)
+        for n in range(deploy_jobs.REPORT_KEEP + 1):
+            assert await report(w, group, DAY1 + timedelta(hours=n + 2)) == "ready"
+        assert owner_sql("SELECT 1 FROM map_report WHERE id = %s", rid) == []
+        assert owner_sql("SELECT 1 FROM map_report WHERE id = %s", rid2) == [(1,)]
+        rows = owner_sql(
+            "SELECT workload_id, status, superseded_reason, report_id FROM map_review "
+            "WHERE group_id = %s ORDER BY workload_id",
+            group,
+        )
+        assert sorted(rows) == sorted(
+            [
+                (old.workload_id, "superseded", "withdrawn", None),
+                (new.workload_id, "pending", None, rid2),
+            ]
+        )
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_approval_withdrawn_when_its_option_leaves_and_reviewed_again(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """#185 review I3: an approved option that leaves the plan (here no longer recommended) is
+    superseded as withdrawn, its decision kept; when it comes back it is reviewed again."""
+    w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
+    try:
+        contexts = two_workloads()
+        plan = plan_of(contexts)
+        await _sync(w.tenant, group, rid, plan, contexts)
+        owner_sql(
+            "UPDATE map_review SET status = 'approved', decided_by_email = 'reviewer@example.com', "
+            "decided_at = now(), note = 'checked' WHERE group_id = %s",
+            group,
+        )
+        e = _recommended(plan)
+        listed = _with_option(plan, replace(e, status="listed", review_needed=False))
+        got = await _sync(w.tenant, group, rid, listed, contexts)
+        assert (got.withdrawn, got.created, got.kept) == (1, 0, 0)
+        [(status, why, by, note)] = owner_sql(
+            "SELECT status, superseded_reason, decided_by_email, note FROM map_review "
+            "WHERE group_id = %s",
+            group,
+        )
+        assert (status, why, by, note) == (
+            "superseded",
+            "withdrawn",
+            "reviewer@example.com",
+            "checked",
+        )
+        # Withdrawn, its numbers are no longer shown as approved: listed now.
+        back = await _sync(w.tenant, group, rid, plan, contexts)
+        assert (back.created, back.withdrawn) == (1, 0)
+        assert sorted(r[0] for r in _reviews(owner_sql, group)) == ["pending", "superseded"]
+        pid = next(k for k in back.pack.items if k.endswith("lambda_event-x86-64"))
+        assert back.pack.items[pid] == {"item_id": item_id(e), "status": "being_checked"}
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_review_outlives_its_report_with_its_decision(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """#185 review M6: deleting a report sets its reviews' report_id to NULL (ON DELETE SET
+    NULL); the decision (who, when, note) stays."""
+    w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
+    try:
+        contexts = two_workloads()
+        await _sync(w.tenant, group, rid, plan_of(contexts), contexts)
+        owner_sql(
+            "UPDATE map_review SET status = 'rejected', decided_by_email = 'reviewer@example.com', "
+            "decided_at = now(), note = 'not for this app' WHERE group_id = %s",
+            group,
+        )
+        owner_sql("DELETE FROM map_report WHERE id = %s", rid)
+        [(report_id, status, by, at, note)] = owner_sql(
+            "SELECT report_id, status, decided_by_email, decided_at, note FROM map_review "
+            "WHERE group_id = %s",
+            group,
+        )
+        assert (report_id, status, by, note) == (
+            None,
+            "rejected",
+            "reviewer@example.com",
+            "not for this app",
+        )
+        assert at is not None
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_no_context_still_marks_open_build_requests(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """#185 review M7: with no workload context (no answers) every open request's item is
+    withdrawn from the plan, so it is still marked changed."""
+    w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
+    try:
+        req = uuid.uuid4()
+        owner_sql(
+            "INSERT INTO map_build_request (id, tenant_id, group_id, report_id, workload_id, "
+            "item_id, kind) VALUES (%s, %s, %s, %s, 'w-0123456789abcdef', 'M13', 'move')",
+            req,
+            w.tenant,
+            group,
+            rid,
+        )
+        got = await _sync(w.tenant, group, rid, plan_of([]), [])
+        assert got.requests_changed == 1
+        assert owner_sql(
+            "SELECT changed_at IS NOT NULL FROM map_build_request WHERE id = %s", req
+        ) == [(True,)]
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_report_job_syncs_reviews_requests_and_pack(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """#185 review M9: the report job itself runs ``sync_report`` after saving the plan: an
+    open request for an item the plan no longer has is marked changed, and the report's
+    customer pack is stored with labels only."""
+    w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
+    try:
+        req = uuid.uuid4()
+        owner_sql(
+            "INSERT INTO map_build_request (id, tenant_id, group_id, report_id, workload_id, "
+            "item_id, kind) VALUES (%s, %s, %s, %s, 'w-0123456789abcdef', 'M13', 'move')",
+            req,
+            w.tenant,
+            group,
+            rid,
+        )
+        assert await report(w, group, DAY1 + timedelta(hours=1)) == "ready"
+        assert owner_sql(
+            "SELECT changed_at IS NOT NULL FROM map_build_request WHERE id = %s", req
+        ) == [(True,)]
+        newest = _newest_report(owner_sql, group)
+        [(pack,)] = owner_sql("SELECT pack FROM map_report WHERE id = %s", newest)
+        assert pack is not None and pack["sections"][0] == "summary"
+        assert pack["labels"] and all(label[-1].isdigit() for label in pack["labels"])
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_report_failure_logs_the_type_and_ids_only(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """#185 review M10: a failed report logs the exception's type and the ids, never its
+    message or traceback (they can carry app output; CI logs are public)."""
+    from structlog.testing import capture_logs
+
+    w, group, _ = await _ready(client, login, owner_sql, monkeypatch)
+
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("app output: secret-resource-name")
+
+    monkeypatch.setattr(deploy_jobs, "plan_for", boom)
+    try:
+        with capture_logs() as logs:
+            assert await report(w, group, DAY1 + timedelta(hours=1)) == "failed"
+        [failed] = [e for e in logs if e["event"] == "costmap.report.failed"]
+        assert failed["error"] == "RuntimeError"
+        assert failed["group_id"] == group and "report_id" in failed
+        assert "exc_info" not in failed
+        assert "secret-resource-name" not in repr(logs)
     finally:
         clear(owner_sql, w)

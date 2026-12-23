@@ -6,11 +6,16 @@ After the report job saves a plan, in the same scoped transaction:
    ``pending`` ``map_review`` row unless a live row (pending or approved) of the same workload,
    option and variant has the same ``decision_key`` and ``plan.needs_regate`` is false for it;
    then the live row stands (an approval survives daily profile and weekly price refreshes).
-   Otherwise the live rows of that option are ``superseded`` and a new ``pending`` row records
-   the saving under review. Approving is Task 27's.
+   Otherwise the live rows of that option are ``superseded`` (``superseded_reason = changed``)
+   and a new ``pending`` row records the saving under review. A live row whose option no
+   longer needs review in this plan (gone, as when an Auto Scaling group is recreated under a
+   new workload id, or no longer recommended) is ``superseded`` as ``withdrawn``, pending or
+   approved (#185 review I3): it no longer pins its report through retention, and the option
+   is reviewed again if it comes back. Approving is Task 27's.
 2. **Build requests.** An open or contacted ``map_build_request`` whose item is withdrawn (no
    longer in the plan, or no longer recommended or listed) or whose ``decision_key`` changed
-   gets ``changed_at`` (once), so the team sees the advice it asked about moved.
+   gets ``changed_at`` (once), so the team sees the advice it asked about moved; with no
+   workload context at all every open request's item is withdrawn.
 3. **The customer pack (review I5).** ``report/pack.build_pack`` with ``visible`` true for every
    option when review is off, else only for an option whose review is approved under its
    current key. Stored on ``map_report.pack``; the staff pack is built on the review screen.
@@ -36,7 +41,7 @@ from cloudoptics.costmap.deploy.plan import (
     needs_regate,
 )
 from cloudoptics.costmap.report.labels import make_labels
-from cloudoptics.costmap.report.pack import Pack, build_pack, pack_json
+from cloudoptics.costmap.report.pack import Pack, build_pack, pack_json, plan_item_id
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -60,8 +65,8 @@ LIVE_REVIEWS = text(
     "AND status IN ('pending', 'approved') ORDER BY created_at, id"
 )
 SUPERSEDE_REVIEW = text(
-    "UPDATE map_review SET status = 'superseded' WHERE id = :id AND status IN "
-    "('pending', 'approved')"
+    "UPDATE map_review SET status = 'superseded', superseded_reason = :why WHERE id = :id "
+    "AND status IN ('pending', 'approved')"
 )
 INSERT_REVIEW = text(
     "INSERT INTO map_review (id, tenant_id, group_id, report_id, workload_id, option_id, "
@@ -90,30 +95,29 @@ class Synced:
     kept: int
     requests_changed: int
     pack: Pack
+    #: Live reviews closed because their option left the plan or no longer needs review.
+    withdrawn: int = 0
 
 
-def item_id(e: OptionEval | MoveEval) -> str:
-    """A build request's ``item_id``: the option id (``<option>/<variant>`` with a variant),
-    or the move id."""
-    option_id = getattr(e, "option_id", None)
-    if option_id is None:
-        return str(e.move_id)
-    variant = getattr(e, "variant", "")
-    return f"{option_id}/{variant}" if variant else str(option_id)
+#: A build request's and a pack item's ``item_id`` (``report.pack.plan_item_id``).
+item_id = plan_item_id
 
 
 def item_keys(
-    plan: Plan, answers: Answers, versions: Mapping[str, str]
-) -> dict[tuple[str, str], tuple[str, bytes]]:
-    """(workload, item id) to (status, decision key) of every plan item."""
-    out: dict[tuple[str, str], tuple[str, bytes]] = {}
+    plan: Plan, answers: Answers | None, versions: Mapping[str, str]
+) -> dict[tuple[str, str], tuple[str, bytes | None]]:
+    """(workload, item id) to (status, decision key) of every plan item; no key without the
+    application's answers."""
+
+    def key(e: OptionEval | MoveEval) -> bytes | None:
+        return None if answers is None else decision_key(e, answers, versions)
+
+    out: dict[tuple[str, str], tuple[str, bytes | None]] = {}
     for wp in plan.workloads:
         for m in wp.tune:
-            out[(m.workload_id, item_id(m))] = (m.status, decision_key(m, answers, versions))
+            out[(m.workload_id, item_id(m))] = (m.status, key(m))
         for e in wp.options:
-            out.setdefault(
-                (e.workload_id, item_id(e)), (e.status, decision_key(e, answers, versions))
-            )
+            out.setdefault((e.workload_id, item_id(e)), (e.status, key(e)))
     return out
 
 
@@ -142,12 +146,14 @@ async def sync_report(
     for r in await db.execute(LIVE_REVIEWS, {"g": group_id}):
         row = ReviewRow(bytes(r.decision_key), r.approved_saving_p50, r.approved_saving_p10)
         live.setdefault((r.workload_id, r.option_id, r.variant), []).append((r.id, row, r.status))
-    created = superseded = kept = 0
+    created = superseded = kept = withdrawn = 0
     approved: set[tuple[str, str, str, bytes]] = set()
+    wanted: set[tuple[str, str, str]] = set()
     for wp in plan.workloads:
         for e in wp.options:
             if answers is None or not e.review_needed:
                 continue
+            wanted.add((e.workload_id, e.option_id, e.variant))
             key = decision_key(e, answers, versions)
             rows = live.get((e.workload_id, e.option_id, e.variant), [])
             holds = [
@@ -159,7 +165,7 @@ async def sync_report(
                     approved.add((e.workload_id, e.option_id, e.variant, key))
                 continue
             for rid, _, _ in rows:
-                await db.execute(SUPERSEDE_REVIEW, {"id": rid})
+                await db.execute(SUPERSEDE_REVIEW, {"id": rid, "why": "changed"})
                 superseded += 1
             saving = e.saving
             await db.execute(
@@ -181,17 +187,23 @@ async def sync_report(
             )
             live[(e.workload_id, e.option_id, e.variant)] = []
             created += 1
+    # The option left the plan or needs no review now: its live rows close (#185 review I3).
+    for k, rows in sorted(live.items()):
+        if k in wanted:
+            continue
+        for rid, _, _ in rows:
+            await db.execute(SUPERSEDE_REVIEW, {"id": rid, "why": "withdrawn"})
+            withdrawn += 1
     changed = 0
-    if answers is not None:
-        current = item_keys(plan, answers, versions)
-        for r in await db.execute(OPEN_REQUESTS, {"g": group_id}):
-            now = current.get((r.workload_id, r.item_id))
-            moved = now is None or now[0] not in STILL_ADVISED
-            if not moved and r.decision_key is not None and now is not None:
-                moved = bytes(r.decision_key) != now[1]
-            if moved:
-                await db.execute(MARK_REQUEST, {"id": r.id, "at": at})
-                changed += 1
+    current = item_keys(plan, answers, versions)
+    for r in await db.execute(OPEN_REQUESTS, {"g": group_id}):
+        now = current.get((r.workload_id, r.item_id))
+        moved = now is None or now[0] not in STILL_ADVISED
+        if not moved and now is not None and r.decision_key is not None and now[1] is not None:
+            moved = bytes(r.decision_key) != now[1]
+        if moved:
+            await db.execute(MARK_REQUEST, {"id": r.id, "at": at})
+            changed += 1
 
     def visible(e: OptionEval) -> bool:
         if not review_on or answers is None:
@@ -206,4 +218,4 @@ async def sync_report(
     )
     pack = build_pack(plan, contexts, labels, real_names=real_names, visible=visible)
     await db.execute(SET_PACK, {"id": report_id, "pack": pack_json(pack)})
-    return Synced(created, superseded, kept, changed, pack)
+    return Synced(created, superseded, kept, changed, pack, withdrawn)

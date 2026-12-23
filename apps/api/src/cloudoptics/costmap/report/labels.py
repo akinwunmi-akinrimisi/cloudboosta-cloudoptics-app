@@ -3,9 +3,16 @@
 Claude never sees a resource name, ARN, id, tag or account id unless the workspace admin turned
 on real names (``tenant.narrative_real_names``). It sees labels: "web service", "worker",
 "function", "database", "static site", "Kubernetes cluster", and "load balancer" for a load
-balancer in front of a workload. A label that repeats gets an ordinal from 2 up ("web service",
-"web service 2"), in ``workload_id`` order (node id order for load balancers), so the same
-application gives the same labels whatever order it was read in (S49).
+balancer in front of a workload. Every label carries its number from 1 ("web service 1", "web
+service 2"; never a bare "database"), in ``workload_id`` order (node id order for load
+balancers), so the same application gives the same labels whatever order it was read in (S49),
+and a label can't be an ordinary word of a sentence.
+
+**Marker contract (#185 review I4, for Task 26).** The wording cites a part only inside double
+square brackets: ``[[database 2]]``. ``restore`` replaces a marker whose text is exactly a
+label of the map with the real name, and only markers: words outside them ("Move the worker to a
+Lambda function.") are never touched, and a marker that names no label is left as written (the
+validator rejects it). Matching is exact; case doesn't come into it, as labels are generated.
 
 The legend (label, real id) is ours: it is rendered by the report, never by the model.
 ``restore`` puts the real names back into text that already passed validation, and only when
@@ -28,7 +35,10 @@ if TYPE_CHECKING:
     from cloudoptics.costmap.deploy.workloads import Workload
     from cloudoptics.costmap.model import MapNodeRecord
 
-__all__ = ["LabelMap", "make_labels", "restore", "slug"]
+__all__ = ["MARKER", "LabelMap", "make_labels", "marker", "restore", "slug"]
+
+#: A cited part in the wording: ``[[<label>]]`` (the marker contract above).
+MARKER = re.compile(r"\[\[([^\[\]]+)\]\]")
 
 #: The label of each workload kind; servers say "web service" or "worker" by their front door.
 KIND_LABEL: Mapping[str, str] = {
@@ -83,7 +93,7 @@ def make_labels(workloads: Sequence[Workload], nodes: Mapping[str, MapNodeRecord
     by_id: dict[str, str] = {}
     for real, base in named:
         seen[base] += 1
-        by_id[real] = base if seen[base] == 1 else f"{base} {seen[base]}"
+        by_id[real] = f"{base} {seen[base]}"
     legend = tuple(sorted(((label, real) for real, label in by_id.items()), key=_order))
     return LabelMap(by_id=by_id, legend=legend)
 
@@ -99,14 +109,20 @@ def slug(label: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")
 
 
+def marker(label: str) -> str:
+    """How the wording cites a part: ``[[database 2]]``."""
+    return f"[[{label}]]"
+
+
 def restore(text: str, labels: LabelMap, names: Mapping[str, str]) -> str:
-    """``text`` with each label replaced by the real name of what it stands for (``names``:
-    real id to its name; the id itself when it has none), in one pass, so a real name is never
-    read as a label. Longer labels first, so "web service 2" is never read as "web service"
-    followed by "2"; a label inside a longer word is left alone."""
-    if not labels.legend:
-        return text
+    """``text`` with each marker of a label replaced by the real name of what it stands for
+    (``names``: real id to its name; the id itself when it has none), in one pass, so a real
+    name is never read as a label. Only markers are read (module docstring); one naming no
+    label stays as written."""
     real = dict(labels.legend)
-    alternatives = "|".join(re.escape(label) for label in sorted(real, key=lambda x: -len(x)))
-    pattern = re.compile(rf"(?<![\w-])(?:{alternatives})(?![\w-])")
-    return pattern.sub(lambda m: names.get(real[m.group(0)], real[m.group(0)]), text)
+
+    def name(m: re.Match[str]) -> str:
+        rid = real.get(m.group(1))
+        return m.group(0) if rid is None else names.get(rid, rid)
+
+    return MARKER.sub(name, text)

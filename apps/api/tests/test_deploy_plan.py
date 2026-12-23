@@ -306,6 +306,13 @@ def test_needs_regate_thresholds() -> None:
     # P10 crosses zero.
     crossed = replace(e, saving=Range(Decimal(-1), Decimal(400), Decimal(600)))
     assert needs_regate(row, crossed, key)
+    # #185 review M9: a 40% move of a $116 saving ($46.40) is inside the $50 floor and holds;
+    # 60% ($69.60) is beyond it.
+    approved = ReviewRow(key, Decimal(116), Decimal(20))
+    forty = replace(e, saving=Range(Decimal(20), Decimal("162.4"), Decimal(200)))
+    assert not needs_regate(approved, forty, key)
+    sixty = replace(e, saving=Range(Decimal(20), Decimal("185.6"), Decimal(200)))
+    assert needs_regate(approved, sixty, key)
 
 
 def test_commitment_days_worst_case_from_the_bill() -> None:

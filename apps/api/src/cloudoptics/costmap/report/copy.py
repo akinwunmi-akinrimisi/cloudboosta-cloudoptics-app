@@ -13,9 +13,15 @@ Pure. ``gate.py`` and ``simulate.py`` emit reason keys and take their sentence f
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from decimal import ROUND_HALF_EVEN, Decimal
 from types import MappingProxyType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from cloudoptics.costmap.deploy.payback import PaybackRange
+    from cloudoptics.costmap.deploy.types import Range
 
 #: Why a move is listed rather than recommended, for the keys both the stay-and-tune cards
 #: (``TUNE_REASON``) and the move cards (``REASON_TEXT``) use: one wording per key (#177 review).
@@ -576,44 +582,122 @@ CO_ACCOUNT_REASON: Mapping[str, tuple[str, str]] = MappingProxyType(
 )
 
 
-# --- Number formatters (plan Task 25: the evidence pack's numbers are strings, so the wording
-# validator of Task 26 compares strings, never re-formats a number) -------------------------
+# --- Number formatters (plan Task 25, named as Task 26 specifies: the evidence pack's numbers are
+# strings, so the wording validator compares strings and never re-formats a number) ---------
+#
+# #185 review fix round 1, 5: a value takes the style of what it rounds to (99.995 is "$100"
+# like 100), no "-$0.00", one style across a range, a tiny payback is "under 0.1 months", never
+# scientific notation, and NaN or infinity is refused (ValueError), never printed.
+
+_CENT = Decimal("0.01")
+_TENTH = Decimal("0.1")
+#: A range shows whole dollars when every value rounds to at least this, else cents throughout.
+WHOLE_DOLLARS_FROM = Decimal(10)
+#: The shortest payback said as a number; anything shorter is "under 0.1 months".
+MIN_MONTHS = Decimal("0.1")
 
 
-def money(value: Decimal) -> str:
-    """US dollars a reader can take in: whole dollars from $100, cents below ("$1,234",
-    "$12.50", "-$40")."""
-    sign = "-" if value < 0 else ""
-    v = abs(value)
-    step = Decimal(1) if v >= 100 else Decimal("0.01")
-    q = v.quantize(step, rounding=ROUND_HALF_EVEN)
-    return f"{sign}${q:,.0f}" if step == 1 else f"{sign}${q:,.2f}"
+def _finite(value: Decimal) -> Decimal:
+    if not value.is_finite():
+        raise ValueError("a formatted number must be finite")
+    return value
 
 
-def money_range(p10: Decimal, p50: Decimal, p90: Decimal) -> str:
-    """A P10 to P90 range around the likely value: "$80 to $140 (likely $110)"."""
-    return f"{money(p10)} to {money(p90)} (likely {money(p50)})"
+def _dollars(value: Decimal, step: Decimal) -> str:
+    q = _finite(value).quantize(step, rounding=ROUND_HALF_EVEN)
+    sign = "-" if q < 0 else ""  # a negative zero is not below 0: never "-$0.00"
+    body = f"{abs(q):,.0f}" if step == 1 else f"{abs(q):,.2f}"
+    return f"{sign}${body}"
 
 
-def months(value: Decimal | None) -> str:
-    """Payback months: "never" for no payback, one decimal place otherwise."""
+def fmt_money(usd: Decimal) -> str:
+    """US dollars and cents: "$1,234.56"."""
+    return _dollars(usd, _CENT)
+
+
+def fmt_range_parts(r: Range) -> tuple[str, str, str]:
+    """P10, P50 and P90 of a range in the range's one style: whole dollars when every value
+    rounds to at least ``WHOLE_DOLLARS_FROM``, else cents for all three."""
+    values = (_finite(r.p10), _finite(r.p50), _finite(r.p90))
+    cents = [abs(v.quantize(_CENT, rounding=ROUND_HALF_EVEN)) for v in values]
+    step = Decimal(1) if min(cents) >= WHOLE_DOLLARS_FROM else _CENT
+    lo, mid, hi = (_dollars(v, step) for v in values)
+    return lo, mid, hi
+
+
+def fmt_range(r: Range) -> str:
+    """A monthly range: "$40 to $95 a month, likely $70"."""
+    lo, mid, hi = fmt_range_parts(r)
+    return f"{lo} to {hi} a month, likely {mid}"
+
+
+def fmt_months(value: Decimal | None) -> str:
+    """Payback months to one decimal place: "3.2 months", "1.0 month", "under 0.1 months";
+    ``None`` is "doesn't pay back"."""
     if value is None:
-        return "never"
-    q = value.quantize(Decimal("0.1"), rounding=ROUND_HALF_EVEN)
-    return f"{q} month" if q == 1 else f"{q} months"
+        return "doesn't pay back"
+    q = _finite(value).quantize(_TENTH, rounding=ROUND_HALF_EVEN)
+    if q < MIN_MONTHS:
+        return "under 0.1 months"
+    text = format(q, "f")
+    return f"{text} month" if q == 1 else f"{text} months"
 
 
-def share(value: Decimal | float) -> str:
-    """A share as a whole percentage ("12%")."""
-    q = (Decimal(str(value)) * 100).quantize(Decimal(1), rounding=ROUND_HALF_EVEN)
+def fmt_payback(p: PaybackRange) -> str:
+    """A payback range: "1.5 to 6.0 months, likely 3.2 months"; "… or longer" when P90 never
+    pays back, and "doesn't pay back" when P50 doesn't."""
+    if p.p50 is None:
+        return "doesn't pay back"
+    if p.p90 is None:
+        return f"{fmt_months(p.p10)} or longer, likely {fmt_months(p.p50)}"
+    lo = fmt_months(p.p10)
+    if not lo.startswith("under"):
+        lo = lo.split(" ")[0]  # "1.5 to 6.0 months": the unit once
+    return f"{lo} to {fmt_months(p.p90)}, likely {fmt_months(p.p50)}"
+
+
+def fmt_pct(x: Decimal) -> str:
+    """A share (0 to 1) as a whole percentage: "12%"."""
+    q = (_finite(Decimal(x)) * 100).quantize(Decimal(1), rounding=ROUND_HALF_EVEN)
+    if q == 0:
+        q = abs(q)
     return f"{q}%"
 
 
-def number(value: float) -> str:
-    """A measured value to three significant figures ("0.512", "1,230")."""
+def fmt_number(value: float) -> str:
+    """A measured value to three significant figures, never in scientific notation: "0.512",
+    "1,230", "0.0000123"."""
+    if not math.isfinite(value):
+        raise ValueError("a formatted number must be finite")
     if value == 0:
         return "0"
-    text = f"{value:.3g}"
-    if "e" in text:
-        return f"{float(text):,.0f}" if abs(value) >= 1 else text
-    return f"{float(text):,}" if abs(value) >= 1000 else text
+    d = Decimal(f"{value:.3g}")
+    if abs(d) >= 1000:
+        return f"{d:,.0f}"
+    text = format(d, "f")
+    return text
+
+
+def fmt_days(t: tuple[float, float, float]) -> str:
+    """Effort: "about 10 engineer-days (5 to 20), our estimate"."""
+    low, likely, high = t
+    unit = "engineer-day" if fmt_number(likely) == "1" else "engineer-days"
+    return (
+        f"about {fmt_number(likely)} {unit} ({fmt_number(low)} to {fmt_number(high)}), our estimate"
+    )
+
+
+def fmt_k(k: float) -> str:
+    """A traffic multiple: "3.2 times today's traffic"."""
+    return f"{fmt_number(k)} times today's traffic"
+
+
+def fmt_weekend(ratio: float) -> str:
+    """The weekend's traffic against the weekdays' (``weekend_ratio`` is weekend mean over
+    weekday mean): "30% more at weekends", "60% less at weekends", "the same at weekends"."""
+    if not math.isfinite(ratio):
+        raise ValueError("a formatted number must be finite")
+    pct = (Decimal(str(abs(ratio - 1.0))) * 100).quantize(Decimal(1), rounding=ROUND_HALF_EVEN)
+    if pct == 0:
+        return "the same at weekends"
+    return f"{pct}% {'more' if ratio > 1 else 'less'} at weekends"

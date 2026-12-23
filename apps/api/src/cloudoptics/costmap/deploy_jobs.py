@@ -476,8 +476,13 @@ async def missing_refs_run(
                 result = await price_source.refresh_prices(
                     db, list(wanted.values()), fetch=fetch, now=at
                 )
-            except Exception:  # ours_session or the fetch itself: try again tomorrow
-                log.exception("costmap.missing_refs.fetch_failed", refs=len(wanted))
+            except Exception as exc:  # ours_session or the fetch itself: try again tomorrow
+                # The type only: a message or traceback can carry app output (public CI logs).
+                log.error(
+                    "costmap.missing_refs.fetch_failed",
+                    refs=len(wanted),
+                    error=type(exc).__name__,
+                )
                 return 0
             looked_none = price_source.misses_of(result, wanted)
             async with db.begin():
@@ -1891,8 +1896,15 @@ async def report_run(
                     )
         except TimeoutError:
             status, note = "timeout", TIMEOUT_NOTE
-        except Exception:
-            log.exception("costmap.report.failed", group_id=str(group_id))
+        except Exception as exc:
+            # The exception's type and the ids only (#185 review M10): its message and
+            # traceback can carry app output, and CI logs are public.
+            log.error(
+                "costmap.report.failed",
+                group_id=str(group_id),
+                report_id=str(report_id),
+                error=type(exc).__name__,
+            )
             status, note = "failed", FAILED_NOTE
         if note is not None:
             if db.in_transaction():

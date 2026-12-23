@@ -7,8 +7,11 @@
   plan's UNIQUE over (group, workload, option, variant, decision_key) is a **partial** unique
   index over the live rows (pending and approved): a saving that moves beyond the threshold
   under the same key supersedes the row and opens a new pending one with the same key.
-  Reviews go with their report (ON DELETE CASCADE); the report job's trim keeps a report while
-  it has a live review (``deploy_jobs.TRIM_REPORTS``).
+  A review outlives its report (#185 review fix round 1, 6): retention sets ``report_id`` to
+  NULL (ON DELETE SET NULL) and the decision (``decided_by_email``, ``decided_at``, ``note``)
+  stays. The report job's trim keeps a report while it has a live review
+  (``deploy_jobs.TRIM_REPORTS``), and closes a live review whose option left the plan
+  (``superseded_reason = withdrawn``; ``changed`` when its key or saving moved).
 - ``map_build_request``: a customer's "help me build this" request for one plan item (an
   option or a move; Task 27 writes them). It outlives report retention (``report_id`` is set to
   NULL), and the report job sets ``changed_at`` when the item is withdrawn or its decision key
@@ -67,7 +70,7 @@ CREATE TABLE map_review (
   id                  uuid NOT NULL,
   tenant_id           uuid NOT NULL REFERENCES tenant(id) ON DELETE CASCADE,
   group_id            uuid NOT NULL,
-  report_id           uuid NOT NULL,
+  report_id           uuid,
   workload_id         text NOT NULL CHECK (workload_id ~ '^w-[0-9a-f]{{16}}$'),
   option_id           text NOT NULL CHECK (char_length(option_id) <= 64),
   variant             text NOT NULL DEFAULT '' CHECK (char_length(variant) <= 64),
@@ -77,13 +80,16 @@ CREATE TABLE map_review (
   approved_saving_p10 numeric(18, 6),
   status              text NOT NULL DEFAULT 'pending'
                         CHECK (status IN ('pending', 'approved', 'rejected', 'superseded')),
+  superseded_reason   text CHECK (superseded_reason IN ('changed', 'withdrawn')),
   decided_by_email    text CHECK (char_length(decided_by_email) <= 320),
   decided_at          timestamptz,
   note                text CHECK (char_length(note) <= 2000),
   created_at          timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (tenant_id, id),
   FOREIGN KEY (tenant_id, group_id) REFERENCES map_group (tenant_id, id) ON DELETE CASCADE,
-  FOREIGN KEY (tenant_id, report_id) REFERENCES map_report (tenant_id, id) ON DELETE CASCADE
+  FOREIGN KEY (tenant_id, report_id) REFERENCES map_report (tenant_id, id)
+    ON DELETE SET NULL (report_id),
+  CHECK ((status = 'superseded') = (superseded_reason IS NOT NULL))
 );
 CREATE UNIQUE INDEX map_review_live_key ON map_review
   (tenant_id, group_id, workload_id, option_id, variant, decision_key)

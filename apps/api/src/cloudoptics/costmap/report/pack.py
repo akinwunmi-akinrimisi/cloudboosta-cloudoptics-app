@@ -11,13 +11,21 @@ Fact ids:
 - ``F-price-<service>``: the Price List version each service was priced from;
 - ``F-answer-<question>``: the application's answers;
 - ``F-gate-eps``: how far the present model was from the bill;
-- ``F-breakeven-<slug>-<option>``: where an option stops being cheaper (traffic multiples);
+- ``F-breakeven-<slug>-<option>[-<variant>]``: where an option (each variant its own fact)
+  stops being cheaper (traffic multiples);
 - ``F-commitment-<n>``: a held commitment (its kind, hourly amount and end date, never its id);
 - ``F-couldnt-<key>``: what we couldn't see (Task 41).
 
 Plan items are ``P-<slug>-<option or move id>`` (an option with a variant adds
-``-<variant>``). Sections are ``summary`` and ``why:<P-id>`` for each recommended option the
-customer may see.
+``-<variant>``). Each item carries its ``item_id`` (``plan_item_id``: the option id,
+``<option>/<variant>`` with a variant, or the move id), the id a build request and a review are
+keyed on, so a ``P-`` id maps to exactly one plan item and back. Sections are ``summary`` and
+``why:<P-id>`` for each recommended option the customer may see.
+
+**Numbers** are the Task 26 formatters' strings (``report.copy``): a range's P10, P50 and P90
+in its one style plus its ``text``; payback months and effort the same way. Profile shares
+(0 to 1) are percentages, ``cpu_avg`` is already a percentage (0 to 100), and
+``weekend_ratio`` says how much more or less traffic weekends get.
 
 **Customer pack from approved items only (review I5).** ``visible(e)`` says whether a
 recommended option's numbers may be shown: the caller passes true for every option when review
@@ -43,16 +51,28 @@ from dataclasses import dataclass, fields
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from cloudoptics.costmap.report.copy import money, money_range, months, number, share
+from cloudoptics.costmap.report.copy import (
+    fmt_days,
+    fmt_k,
+    fmt_money,
+    fmt_months,
+    fmt_number,
+    fmt_payback,
+    fmt_pct,
+    fmt_range,
+    fmt_range_parts,
+    fmt_weekend,
+)
 from cloudoptics.costmap.report.labels import LabelMap, slug
 
 if TYPE_CHECKING:
+    from cloudoptics.costmap.deploy.payback import PaybackRange
     from cloudoptics.costmap.deploy.plan import Plan
     from cloudoptics.costmap.deploy.replatform import OptionEval
     from cloudoptics.costmap.deploy.tune import MoveEval
     from cloudoptics.costmap.deploy.types import DeployContext, Range
 
-__all__ = ["BEING_CHECKED", "Pack", "build_pack", "pack_json"]
+__all__ = ["BEING_CHECKED", "Pack", "build_pack", "pack_json", "plan_item_id"]
 
 BEING_CHECKED = "being_checked"
 
@@ -68,7 +88,10 @@ PROFILE_FEATURES = (
     "busy_share",
     "cpu_avg",
 )
-SHARES = frozenset({"zero_hour_share", "busy_share", "cpu_avg", "weekend_ratio"})
+#: Shares from 0 to 1, shown as percentages.
+SHARES = frozenset({"zero_hour_share", "busy_share"})
+#: Already percentages from 0 to 100 (``profile/features.py``: CloudWatch's CPUUtilization).
+PERCENTS = frozenset({"cpu_avg"})
 
 
 @dataclass(frozen=True)
@@ -83,11 +106,16 @@ class Pack:
 def _range(r: Range | None) -> dict[str, str] | None:
     if r is None:
         return None
+    p10, p50, p90 = fmt_range_parts(r)
+    return {"p10": p10, "p50": p50, "p90": p90, "text": fmt_range(r)}
+
+
+def _payback(p: PaybackRange) -> dict[str, str]:
     return {
-        "p10": money(r.p10),
-        "p50": money(r.p50),
-        "p90": money(r.p90),
-        "text": money_range(r.p10, r.p50, r.p90),
+        "p10": fmt_months(p.p10),
+        "p50": fmt_months(p.p50),
+        "p90": fmt_months(p.p90),
+        "text": fmt_payback(p),
     }
 
 
@@ -95,16 +123,36 @@ def _effort(days: tuple[float, float, float] | None) -> dict[str, str] | None:
     if days is None:
         return None
     low, likely, high = days
-    return {"low": number(low), "likely": number(likely), "high": number(high)}
+    return {
+        "low": fmt_number(low),
+        "likely": fmt_number(likely),
+        "high": fmt_number(high),
+        "text": fmt_days(days),
+    }
 
 
-def _item_id(label_slug: str, item: str, variant: str = "") -> str:
+def plan_item_id(e: OptionEval | MoveEval) -> str:
+    """A plan item's id: the option id (``<option>/<variant>`` with a variant), or the move id.
+    Build requests and pack items carry it (``P-`` ids map to it one to one)."""
+    option_id = getattr(e, "option_id", None)
+    if option_id is None:
+        return str(e.move_id)
+    variant = getattr(e, "variant", "")
+    return f"{option_id}/{variant}" if variant else str(option_id)
+
+
+def _pack_id(label_slug: str, item: str, variant: str = "") -> str:
     """``P-<label slug>-<option or move id>``, then ``-<variant>`` (slugged) when it has one."""
     return f"P-{label_slug}-{item}-{slug(variant)}" if variant else f"P-{label_slug}-{item}"
 
 
 def _move(m: MoveEval) -> dict[str, object]:
-    out: dict[str, object] = {"kind": "move", "move": m.move_id, "status": m.status}
+    out: dict[str, object] = {
+        "kind": "move",
+        "item_id": plan_item_id(m),
+        "move": m.move_id,
+        "status": m.status,
+    }
     if m.reason_key:
         out["reason_key"] = m.reason_key
     if m.saving is not None:
@@ -112,23 +160,20 @@ def _move(m: MoveEval) -> dict[str, object]:
     if m.one_off is not None:
         out["one_off"] = _range(m.one_off)
     if m.payback is not None:
-        out["payback"] = {
-            "p10": months(m.payback.p10),
-            "p50": months(m.payback.p50),
-            "p90": months(m.payback.p90),
-        }
+        out["payback"] = _payback(m.payback)
     if m.effort_days is not None:
         out["effort_days"] = _effort(m.effort_days)
     if m.stranded_usd is not None:
-        out["stranded"] = money(m.stranded_usd)
+        out["stranded"] = fmt_money(m.stranded_usd)
     return out
 
 
 def _option(e: OptionEval, show: bool) -> dict[str, object]:
     if e.status == "recommended" and not show:
-        return {"status": BEING_CHECKED}
+        return {"item_id": plan_item_id(e), "status": BEING_CHECKED}
     out: dict[str, object] = {
         "kind": "option",
+        "item_id": plan_item_id(e),
         "option": e.option_id,
         "variant": e.variant,
         "status": e.status,
@@ -142,11 +187,7 @@ def _option(e: OptionEval, show: bool) -> dict[str, object]:
     if e.one_off is not None:
         out["one_off"] = _range(e.one_off)
     if e.payback is not None:
-        out["payback"] = {
-            "p10": months(e.payback.p10),
-            "p50": months(e.payback.p50),
-            "p90": months(e.payback.p90),
-        }
+        out["payback"] = _payback(e.payback)
     if e.effort_days is not None:
         out["effort_days"] = _effort(e.effort_days)
     if e.confidence is not None:
@@ -163,7 +204,11 @@ def _breakeven(e: OptionEval) -> dict[str, object] | None:
     out: dict[str, object] = {"state": b.state}
     if b.crossings:
         out["crossings"] = [
-            {"times_today": number(c.k), "alt_cheaper_above": c.alt_cheaper_above}
+            {
+                "times_today": fmt_number(c.k),
+                "text": fmt_k(c.k),
+                "alt_cheaper_above": c.alt_cheaper_above,
+            }
             for c in b.crossings
         ]
     return out
@@ -173,8 +218,16 @@ def _profile(ctx: DeployContext) -> dict[str, str]:
     out: dict[str, str] = {}
     for name in PROFILE_FEATURES:
         value = getattr(ctx.features, name, None)
-        if isinstance(value, int | float):
-            out[name] = share(value) if name in SHARES else number(float(value))
+        if not isinstance(value, int | float):
+            continue
+        if name in SHARES:
+            out[name] = fmt_pct(Decimal(str(value)))
+        elif name in PERCENTS:
+            out[name] = fmt_pct(Decimal(str(value)) / 100)
+        elif name == "weekend_ratio":
+            out[name] = fmt_weekend(float(value))
+        else:
+            out[name] = fmt_number(float(value))
     return out
 
 
@@ -196,7 +249,7 @@ def build_pack(
         s = slug(labels.by_id[ctx.workload.workload_id])
         for name, value in _profile(ctx).items():
             facts[f"F-profile-{s}-{slug(name)}"] = value
-        facts[f"F-cost-{s}"] = money(ctx.workload.month_cost_usd)
+        facts[f"F-cost-{s}"] = fmt_money(ctx.workload.month_cost_usd)
     if ordered:
         answers = ordered[0].answers
         for f in fields(answers):
@@ -213,11 +266,11 @@ def build_pack(
         for n, h in enumerate(held, start=1):
             facts[f"F-commitment-{n}"] = {
                 "kind": h.kind,
-                "hourly": money(h.hourly_usd),
+                "hourly": fmt_money(h.hourly_usd),
                 "ends": h.ends_at.date().isoformat(),
             }
     if plan.gate.eps is not None:
-        facts["F-gate-eps"] = share(abs(plan.gate.eps))
+        facts["F-gate-eps"] = fmt_pct(abs(plan.gate.eps))
     for key in plan.couldnt_see:
         facts[f"F-couldnt-{slug(key)}"] = key
     for wp in plan.workloads:
@@ -225,16 +278,17 @@ def build_pack(
             continue
         s = slug(labels.by_id[wp.workload_id])
         for m in wp.tune:
-            items[_item_id(s, m.move_id)] = _move(m)
+            items[_pack_id(s, m.move_id)] = _move(m)
         for e in wp.options:
             show = e.status != "recommended" or visible(e)
-            pid = _item_id(s, e.option_id, e.variant)
+            pid = _pack_id(s, e.option_id, e.variant)
             items[pid] = _option(e, show)
             if not show:
                 continue
             breakeven = _breakeven(e)
             if breakeven is not None:
-                facts[f"F-breakeven-{s}-{slug(e.option_id)}"] = breakeven
+                # One fact per option and variant, named like its item (#185 review I2).
+                facts[f"F-breakeven-{pid.removeprefix('P-')}"] = breakeven
             if e.status == "recommended":
                 sections.append(f"why:{pid}")
     return Pack(
