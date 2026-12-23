@@ -119,6 +119,7 @@ from cloudoptics.costmap.deploy_couldnt_see import (
     deploy_lines,
     enrolment_state,
 )
+from cloudoptics.costmap.deploy_reviews import sync_report
 from cloudoptics.costmap.model import MapNodeRecord, ScalingCoverage, ScalingRow, function_arn
 from cloudoptics.costmap.moves.catalogue import MoveCatalogue, load_moves
 from cloudoptics.costmap.options.catalogue import Catalogue, load_catalogue, stale_entries
@@ -475,8 +476,13 @@ async def missing_refs_run(
                 result = await price_source.refresh_prices(
                     db, list(wanted.values()), fetch=fetch, now=at
                 )
-            except Exception:  # ours_session or the fetch itself: try again tomorrow
-                log.exception("costmap.missing_refs.fetch_failed", refs=len(wanted))
+            except Exception as exc:  # ours_session or the fetch itself: try again tomorrow
+                # The type only: a message or traceback can carry app output (public CI logs).
+                log.error(
+                    "costmap.missing_refs.fetch_failed",
+                    refs=len(wanted),
+                    error=type(exc).__name__,
+                )
                 return 0
             looked_none = price_source.misses_of(result, wanted)
             async with db.begin():
@@ -615,13 +621,16 @@ INSERT_MOVE_EVAL = text(
 )
 PIN_PROFILES = text("UPDATE map_profile SET pinned = true WHERE id = ANY(:ids)")
 # The newest REPORT_KEEP per application stay, and the newest ready one (a run of failures
-# never leaves the application without a readable report); a running one is never trimmed.
-# The build-request and review exceptions arrive with their tables (PR 9).
+# never leaves the application without a readable report); a running one is never trimmed,
+# nor one a live review (pending or approved) points to, so an approval outlives retention
+# (0071). A build request outlives its report (its report_id is set to NULL).
 TRIM_REPORTS = text(
     "DELETE FROM map_report r USING (SELECT id, row_number() OVER (ORDER BY created_at DESC, "
     "id DESC) AS n FROM map_report WHERE group_id = :g) k WHERE r.id = k.id AND k.n > :keep "
     "AND r.status <> 'running' AND r.id IS DISTINCT FROM (SELECT id FROM map_report "
-    "WHERE group_id = :g AND status = 'ready' ORDER BY created_at DESC, id DESC LIMIT 1)"
+    "WHERE group_id = :g AND status = 'ready' ORDER BY created_at DESC, id DESC LIMIT 1) "
+    "AND NOT EXISTS (SELECT 1 FROM map_review v WHERE v.report_id = r.id "
+    "AND v.status IN ('pending', 'approved'))"
 )
 CONFIRMED_GROUPS = text(
     "SELECT id FROM map_group WHERE connection_id = :c AND status = 'confirmed' ORDER BY id"
@@ -1891,10 +1900,30 @@ async def report_run(
                 async with db.begin():
                     await scope(db, tenant_id=tenant_id)
                     await save_report(db, rows)
+                    await sync_report(
+                        db,
+                        tenant_id=tenant_id,
+                        group_id=group_id,
+                        report_id=report_id,
+                        facts_hash=rows.facts_hash,
+                        plan=plan,
+                        contexts=got.contexts,
+                        workloads=read.workloads,
+                        nodes=read.nodes,
+                        review_on=get_settings().costmap_deploy_review,
+                        at=at,
+                    )
         except TimeoutError:
             status, note = "timeout", TIMEOUT_NOTE
-        except Exception:
-            log.exception("costmap.report.failed", group_id=str(group_id))
+        except Exception as exc:
+            # The exception's type and the ids only (#185 review M10): its message and
+            # traceback can carry app output, and CI logs are public.
+            log.error(
+                "costmap.report.failed",
+                group_id=str(group_id),
+                report_id=str(report_id),
+                error=type(exc).__name__,
+            )
             status, note = "failed", FAILED_NOTE
         if note is not None:
             if db.in_transaction():

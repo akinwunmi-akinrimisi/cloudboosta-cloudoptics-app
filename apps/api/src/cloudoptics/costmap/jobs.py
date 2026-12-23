@@ -251,8 +251,13 @@ def profile_after_commit(
 
         try:
             await defer_profile(get_job_app(), str(tenant_id), str(connection_id))
-        except Exception:
-            log.exception("costmap profile: could not queue connection %s", connection_id)
+        except Exception as exc:
+            # The type only: a message or traceback can carry app output (public CI logs).
+            log.error(
+                "costmap profile: could not queue connection %s (%s)",
+                connection_id,
+                type(exc).__name__,
+            )
 
     _after_commit_run(session, queue)
 

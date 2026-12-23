@@ -61,6 +61,8 @@ TENANT_EXCEPTIONS: dict[str, str] = {
     ),
 }
 
+REVIEW_REASON = "staff review after admin+MFA checks (0071)"
+
 # Policies binding the app role that are not plain tenant isolation: (table, policy) -> why.
 CROSS_TENANT_POLICIES: dict[tuple[str, str], str] = {
     ("tenant", "tenant_visible"): "a user lists the workspaces they are a member of",
@@ -90,6 +92,16 @@ CROSS_TENANT_POLICIES: dict[tuple[str, str], str] = {
     ("map_judge_run", "analytics_read"): (
         "staff judge counts (ADR-024 §8), after admin+MFA checks (0066)"
     ),
+    ("map_review", "deploy_review_read"): REVIEW_REASON,
+    ("map_build_request", "deploy_review_read"): REVIEW_REASON,
+    ("map_report", "deploy_review_read"): REVIEW_REASON,
+    ("map_option_eval", "deploy_review_read"): REVIEW_REASON,
+    ("map_move_eval", "deploy_review_read"): REVIEW_REASON,
+    ("map_workload", "deploy_review_read"): REVIEW_REASON,
+    ("map_profile", "deploy_review_read"): REVIEW_REASON,
+    ("map_group", "deploy_review_read"): REVIEW_REASON,
+    ("map_review", "deploy_review_write"): REVIEW_REASON,
+    ("map_build_request", "deploy_review_write"): REVIEW_REASON,
 }
 
 TENANT_QUAL = re.compile(r"^\(?(tenant_id|id) = app_current_tenant\(\)\)?$")
