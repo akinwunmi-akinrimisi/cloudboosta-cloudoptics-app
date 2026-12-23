@@ -19,9 +19,12 @@ from decimal import ROUND_HALF_EVEN, Decimal
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
+from cloudoptics.costmap.report.labels import marker, slug
+
 if TYPE_CHECKING:
     from cloudoptics.costmap.deploy.payback import PaybackRange
     from cloudoptics.costmap.deploy.types import Range
+    from cloudoptics.costmap.report.pack import Pack
 
 #: Why a move is listed rather than recommended, for the keys both the stay-and-tune cards
 #: (``TUNE_REASON``) and the move cards (``REASON_TEXT``) use: one wording per key (#177 review).
@@ -705,3 +708,167 @@ def fmt_weekend(ratio: float) -> str:
     if pct == 0:
         return "the same at weekends"
     return f"{pct}% {'more' if ratio > 1 else 'less'} at weekends"
+
+
+# --- The report's template text (plan Task 26; ADR-023 §10.4) ---------------------------------
+#
+# Every section of the report has template text, built only from the customer evidence pack
+# (``report.pack``): the wording shown when Claude is off, fails or writes something the
+# validator (``report.validate``) rejects. A number is always one of the pack's own strings, a
+# sentence with a number cites the fact or plan item it comes from (``[F-…]``, ``[P-…]``) before
+# its full stop, and a part of the application is named only by its marker (``[[database 2]]``),
+# so template text passes the same validator Claude's does. An item being checked by
+# Cloudboosta is named, never given a number.
+
+#: Words the report never uses (S45): ours, or jargon a customer shouldn't have to know.
+BANNED_WORDS = ("FinOps", "topology", "allocation key", "showback", "Monte Carlo", "P50")
+
+#: A recommended option the customer can't see yet (``report.pack``): named, never numbered.
+BEING_CHECKED = "being_checked"
+SUMMARY = "summary"
+WHY = "why:"
+NOTHING_TO_RECOMMEND = "We have nothing to recommend for this application yet."
+BEING_CHECKED_TEXT = "A recommendation for {label} is being checked by Cloudboosta [{pid}]."
+COULDNT_SEE_SUMMARY = "Some things we couldn't see are listed under What we couldn't see"
+
+
+def _str(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _text_of(item: Mapping[str, object], key: str) -> str | None:
+    """The ``text`` of a formatted range, payback or effort in a pack item."""
+    part = item.get(key)
+    return _str(part.get("text")) if isinstance(part, Mapping) else None
+
+
+def _label_slug(pid: str, pack: Pack) -> tuple[str, str] | None:
+    """The label and its slug a plan or fact id names after its prefix (``P-web-service-1-…``)."""
+    best: tuple[str, str] | None = None
+    rest = pid.split("-", 1)[1] if "-" in pid else ""
+    for label in pack.labels.by_id.values():
+        s = slug(label)
+        if rest.startswith(f"{s}-") and (best is None or len(s) > len(best[1])):
+            best = (label, s)
+    return best
+
+
+def _summary(pack: Pack) -> str:
+    lines: list[str] = []
+    eps = _str(pack.facts.get("F-gate-eps"))
+    if eps is not None:
+        lines.append(
+            f"Our model of how this application runs today differs from its bill by {eps} "
+            "[F-gate-eps]."
+        )
+    advised = False
+    for pid, raw in sorted(pack.items.items()):
+        if not isinstance(raw, Mapping):
+            continue
+        named = _label_slug(pid, pack)
+        if named is None:
+            continue
+        label = marker(named[0])
+        status = raw.get("status")
+        if status == BEING_CHECKED:
+            lines.append(BEING_CHECKED_TEXT.format(label=label, pid=pid))
+            advised = True
+            continue
+        if status != "recommended":
+            continue
+        advised = True
+        title = _str(raw.get("title"))
+        saving = _text_of(raw, "saving_month")
+        if raw.get("kind") == "move":
+            what = f"a change to how it runs ({title})" if title else "a change to how it runs"
+        else:
+            what = f"moving to {title}" if title else "moving it"
+        if saving is not None:
+            lines.append(f"For {label}, {what} could save {saving} [{pid}].")
+        else:
+            lines.append(f"For {label}, we recommend {what} [{pid}].")
+    if not advised:
+        lines.append(NOTHING_TO_RECOMMEND)
+    couldnt = sorted(k for k in pack.facts if k.startswith("F-couldnt-"))
+    if couldnt:
+        lines.append(COULDNT_SEE_SUMMARY + " " + "".join(f"[{k}]" for k in couldnt) + ".")
+    return " ".join(lines)
+
+
+def _profile_lines(pack: Pack, label: str, s: str) -> list[str]:
+    lines: list[str] = []
+    cost = _str(pack.facts.get(f"F-cost-{s}"))
+    if cost is not None:
+        lines.append(f"{label} costs {cost} a month today [F-cost-{s}].")
+    req = _str(pack.facts.get(f"F-profile-{s}-req-month"))
+    if req is not None:
+        lines.append(f"It handles {req} requests a month [F-profile-{s}-req-month].")
+    weekend = _str(pack.facts.get(f"F-profile-{s}-weekend-ratio"))
+    if weekend is not None:
+        lines.append(f"Its traffic is {weekend} [F-profile-{s}-weekend-ratio].")
+    cpu = _str(pack.facts.get(f"F-profile-{s}-cpu-avg"))
+    if cpu is not None:
+        lines.append(f"Its servers use {cpu} of their CPU on average [F-profile-{s}-cpu-avg].")
+    return lines
+
+
+def _breakeven_lines(pack: Pack, pid: str) -> list[str]:
+    fid = f"F-breakeven-{pid.removeprefix('P-')}"
+    fact = pack.facts.get(fid)
+    if not isinstance(fact, Mapping):
+        return []
+    state = fact.get("state")
+    if state == "always_alt":
+        return [f"It stays cheaper than today at every traffic level we checked [{fid}]."]
+    lines: list[str] = []
+    crossings = fact.get("crossings")
+    for c in crossings if isinstance(crossings, list) else []:
+        if not isinstance(c, Mapping) or _str(c.get("text")) is None:
+            continue
+        if c.get("alt_cheaper_above"):
+            lines.append(f"It is cheaper than today above {c['text']} [{fid}].")
+        else:
+            lines.append(f"It stops being cheaper than today above {c['text']} [{fid}].")
+    return lines
+
+
+def _why(pack: Pack, pid: str) -> str:
+    raw = pack.items.get(pid)
+    named = _label_slug(pid, pack)
+    if not isinstance(raw, Mapping) or named is None or raw.get("status") == BEING_CHECKED:
+        raise KeyError(pid)
+    label, s = marker(named[0]), named[1]
+    title = _str(raw.get("title"))
+    lines: list[str] = []
+    saving = _text_of(raw, "saving_month")
+    what = f"Moving {label} to {title}" if title else f"This change to {label}"
+    if saving is not None:
+        lines.append(f"{what} could save {saving} [{pid}].")
+    else:
+        lines.append(f"{what} is what we recommend [{pid}].")
+    lines += _profile_lines(pack, label, s)
+    lines += _breakeven_lines(pack, pid)
+    payback = _text_of(raw, "payback")
+    if payback is not None:
+        if payback.startswith("doesn't"):
+            lines.append(f"The one-off cost of moving doesn't pay back [{pid}].")
+        else:
+            lines.append(f"The one-off cost of moving pays back in {payback} [{pid}].")
+    effort = _text_of(raw, "effort_days")
+    if effort is not None:
+        lines.append(f"Moving takes {effort} [{pid}].")
+    confidence = _str(raw.get("confidence"))
+    if confidence is not None:
+        lines.append(f"We have {confidence} confidence in this estimate [{pid}].")
+    return " ".join(lines)
+
+
+def template_text(section_id: str, pack: Pack) -> str:
+    """Plain-words text for a section of ``pack`` (``summary`` or ``why:<P-id>``), with
+    ``[F-…]``/``[P-…]`` citations, built only from the pack. KeyError for a section the pack
+    hasn't got."""
+    if section_id not in pack.sections:
+        raise KeyError(section_id)
+    if section_id == SUMMARY:
+        return _summary(pack)
+    return _why(pack, section_id.removeprefix(WHY))

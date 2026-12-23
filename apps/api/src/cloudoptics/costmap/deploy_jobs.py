@@ -145,6 +145,8 @@ from cloudoptics.costmap.profile.features import (
 )
 from cloudoptics.costmap.profile.lambda_memory import lambda_memory_gb
 from cloudoptics.costmap.profile.series import Series, SeriesKey, parse_key
+from cloudoptics.costmap.report.narrative import Narrative, write_narrative
+from cloudoptics.costmap.report.pack import Pack
 from cloudoptics.costmap.scaling import AAS_SOURCES, ASG_SOURCES, MIN_TEMPLATE
 from cloudoptics.fx import service as fx
 from cloudoptics.inventory.scanner import USABLE
@@ -634,6 +636,14 @@ TRIM_REPORTS = text(
 )
 CONFIRMED_GROUPS = text(
     "SELECT id FROM map_group WHERE connection_id = :c AND status = 'confirmed' ORDER BY id"
+)
+# The report's wording (plan Task 26): template text is stored with the report, then Claude's
+# validated text replaces it when the wording step is on for the workspace.
+TENANT_NARRATIVE = text("SELECT narrative_enabled FROM tenant WHERE id = :t")
+SET_NARRATIVE = text(
+    "UPDATE map_report SET narrative = CAST(:narrative AS jsonb), "
+    "narrative_source = CAST(:source AS jsonb), model_id = :model, wording_note = :note "
+    "WHERE id = :id AND status = 'ready'"
 )
 _COVERAGE_RANK = {"ok": 0, "template_too_old": 1, "not_called": 2, "denied": 3}
 
@@ -1897,10 +1907,12 @@ async def report_run(
                 plan = await asyncio.to_thread(plan_for, read, got, deadline, stop_at)
                 rows = report_rows(read, got, report_id, tenant_id, group_id, plan)
                 rows = replace(rows, connection_id=group.connection_id)
+                names = real_names(read.workloads, read.nodes)
+                forbidden = forbidden_names(read.workloads, read.nodes)
                 async with db.begin():
                     await scope(db, tenant_id=tenant_id)
                     await save_report(db, rows)
-                    await sync_report(
+                    synced = await sync_report(
                         db,
                         tenant_id=tenant_id,
                         group_id=group_id,
@@ -1913,6 +1925,11 @@ async def report_run(
                         review_on=get_settings().costmap_deploy_review,
                         at=at,
                     )
+                    pack = synced.pack
+                    plain = await write_narrative(
+                        pack, settings=get_settings(), tenant_enabled=False, names=names
+                    )
+                    await _store_narrative(db, report_id, plain)
         except TimeoutError:
             status, note = "timeout", TIMEOUT_NOTE
         except Exception as exc:
@@ -1933,8 +1950,93 @@ async def report_run(
                 await build.lock_connection(db, group.connection_id)
                 await db.execute(FAIL_REPORT, {"id": report_id, "note": note})
                 await db.execute(TRIM_REPORTS, {"g": group_id, "keep": REPORT_KEEP})
+        else:
+            await narrate(db, tenant_id, report_id, pack, names, forbidden)
     log.info("costmap.report", group_id=str(group_id), status=status)
     return status
+
+
+def real_names(workloads: Sequence[Workload], nodes: Mapping[str, MapNodeRecord]) -> dict[str, str]:
+    """Each workload's and node's real name by its id (the label legend's ids): a node's name,
+    else its native id; a workload's is its primary node's. ``labels.restore`` puts them back
+    into validated wording when the workspace allows real names."""
+    out: dict[str, str] = {}
+    for node_id, n in nodes.items():
+        out[node_id] = n.name or n.native_id
+    for w in workloads:
+        primary = nodes.get(w.primary_node)
+        if primary is not None:
+            out[w.workload_id] = primary.name or primary.native_id
+    return out
+
+
+def forbidden_names(
+    workloads: Sequence[Workload], nodes: Mapping[str, MapNodeRecord]
+) -> frozenset[str]:
+    """What the model's text may never contain (``report.validate``): the application's real
+    names, native ids, ARNs, node ids, account ids, Name tags and workload ids."""
+    out: set[str] = set()
+    for node_id, n in nodes.items():
+        out |= {node_id, n.native_id, n.account_id}
+        out |= {v for v in (n.name, n.arn, n.tags.get("Name")) if v}
+    for w in workloads:
+        out |= {w.workload_id, w.primary_node}
+    return frozenset(x for x in out if x)
+
+
+async def _store_narrative(db: AsyncSession, report_id: uuid.UUID, n: Narrative) -> None:
+    await db.execute(
+        SET_NARRATIVE,
+        {
+            "id": report_id,
+            "narrative": json.dumps(n.sections, sort_keys=True),
+            "source": json.dumps(n.source, sort_keys=True),
+            "model": n.model_id,
+            "note": n.note,
+        },
+    )
+
+
+async def narrate(
+    db: AsyncSession,
+    tenant_id: uuid.UUID,
+    report_id: uuid.UUID,
+    pack: Pack,
+    names: Mapping[str, str],
+    forbidden: frozenset[str],
+) -> None:
+    """Claude's wording for a ready report (plan Task 26), outside the report's transaction and
+    time box: the request has its own timeout (``narrative_timeout_s``). Off for the workspace,
+    or without a key, nothing is sent and the template text stays. Any failure keeps the
+    template text and logs the error's class only."""
+    settings = get_settings()
+    if not settings.narrative_enabled or settings.anthropic_api_key is None:
+        return
+    try:
+        async with db.begin():
+            await scope(db, tenant_id=tenant_id)
+            enabled = bool((await db.execute(TENANT_NARRATIVE, {"t": tenant_id})).scalar())
+        if not enabled:
+            return
+        n = await write_narrative(
+            pack, settings=settings, tenant_enabled=True, names=names, forbidden=forbidden
+        )
+        async with db.begin():
+            await scope(db, tenant_id=tenant_id)
+            await _store_narrative(db, report_id, n)
+        log.info(
+            "costmap.report.narrative",
+            report_id=str(report_id),
+            model=n.model_id,
+            llm=sum(v == "llm" for v in n.source.values()),
+            template=sum(v == "template" for v in n.source.values()),
+        )
+    except Exception as exc:
+        if db.in_transaction():
+            await db.rollback()
+        log.error(
+            "costmap.report.narrative_failed", report_id=str(report_id), error=type(exc).__name__
+        )
 
 
 async def defer_reports(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> int:

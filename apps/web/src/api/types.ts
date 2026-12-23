@@ -97,6 +97,10 @@ export interface Tenant {
    */
   engineerDayCost?: DayRate['engineerDayCost']
   engineerDayCurrency?: DayRate['engineerDayCurrency']
+  /** The report's wording by Claude is on for this workspace (plan Task 26; admin setting). */
+  narrativeEnabled?: boolean
+  /** Real resource names are put back into the report's wording after it is checked (X2). */
+  narrativeRealNames?: boolean
 }
 
 export type CheckStatus = 'ok' | 'warning' | 'error' | 'skipped'
@@ -1148,6 +1152,9 @@ export interface TenantChange {
   /** Set both, or send null for both to clear (admin; used only to show payback). */
   engineerDayCost?: DayRate['engineerDayCost']
   engineerDayCurrency?: DayRate['engineerDayCurrency']
+  /** Admin: the report's wording settings (plan Task 26). */
+  narrativeEnabled?: boolean
+  narrativeRealNames?: boolean
 }
 
 export type DeletionStatus = 'scheduled' | 'cancelled' | 'completed' | 'failed'

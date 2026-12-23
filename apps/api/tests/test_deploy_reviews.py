@@ -29,6 +29,8 @@ from cloudoptics.costmap.deploy.replatform import OptionEval
 from cloudoptics.costmap.deploy.tune import MoveEval
 from cloudoptics.costmap.deploy.types import DeployContext, Range
 from cloudoptics.costmap.deploy_reviews import Synced, item_id, sync_report
+from cloudoptics.costmap.report.labels import LabelMap
+from cloudoptics.costmap.report.pack import Pack
 from cloudoptics.platform.db import get_sessionmaker, scope
 
 __all__ = ["as_app", "cw"]  # fixtures, used by name
@@ -267,8 +269,17 @@ async def test_report_job_marks_changed_build_requests(  # type: ignore[no-untyp
         clear(owner_sql, w)
 
 
-async def _no_sync(*args: Any, **kwargs: Any) -> None:
-    """The report job's own sync, left out where a test syncs its own plans."""
+async def _no_sync(*args: Any, **kwargs: Any) -> Synced:
+    """The report job's own sync, left out where a test syncs its own plans (an empty pack, so
+    the wording step has the summary only)."""
+    empty = Pack(
+        facts={},
+        items={},
+        sections=("summary",),
+        labels=LabelMap(by_id={}, legend=()),
+        real_names=False,
+    )
+    return Synced(0, 0, 0, 0, empty, 0)
 
 
 async def test_live_review_keeps_its_report_through_retention(  # type: ignore[no-untyped-def]

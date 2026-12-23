@@ -36,6 +36,9 @@ recommended option that isn't visible is the item ``P-…`` with only ``{"status
 blocked options are always visible. The staff pack (``visible`` always true) is for the review
 screen and is never sent to Claude.
 
+**Titles (Task 26).** A shown option or move carries its catalogue ``title``, the words the
+wording names it by; a pending item doesn't.
+
 **Names.** Without ``real_names`` the pack carries labels only (``report.labels``): no
 resource name, ARN, id, tag or account id. Ids are kept out by construction: facts are built
 from numbers, versions, answers and label slugs, and commitments are numbered.
@@ -51,7 +54,10 @@ from dataclasses import dataclass, fields
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
+from cloudoptics.costmap.moves.catalogue import load_moves
+from cloudoptics.costmap.options.catalogue import load_catalogue
 from cloudoptics.costmap.report.copy import (
+    BEING_CHECKED,
     fmt_days,
     fmt_k,
     fmt_money,
@@ -73,8 +79,6 @@ if TYPE_CHECKING:
     from cloudoptics.costmap.deploy.types import DeployContext, Range
 
 __all__ = ["BEING_CHECKED", "Pack", "build_pack", "pack_json", "plan_item_id"]
-
-BEING_CHECKED = "being_checked"
 
 #: Profile features in the pack: plain measured values a sentence may quote.
 PROFILE_FEATURES = (
@@ -146,6 +150,15 @@ def _pack_id(label_slug: str, item: str, variant: str = "") -> str:
     return f"P-{label_slug}-{item}-{slug(variant)}" if variant else f"P-{label_slug}-{item}"
 
 
+def _title(kind: str, item: str) -> str | None:
+    """The catalogue title of an option or a move (Task 26: the wording names an item by it)."""
+    if kind == "option":
+        option = load_catalogue().options.get(item)
+        return None if option is None else option.title
+    move = load_moves().moves.get(item)
+    return None if move is None else move.title
+
+
 def _move(m: MoveEval) -> dict[str, object]:
     out: dict[str, object] = {
         "kind": "move",
@@ -153,6 +166,9 @@ def _move(m: MoveEval) -> dict[str, object]:
         "move": m.move_id,
         "status": m.status,
     }
+    title = _title("move", m.move_id)
+    if title is not None:
+        out["title"] = title
     if m.reason_key:
         out["reason_key"] = m.reason_key
     if m.saving is not None:
@@ -178,6 +194,9 @@ def _option(e: OptionEval, show: bool) -> dict[str, object]:
         "variant": e.variant,
         "status": e.status,
     }
+    title = _title("option", e.option_id)
+    if title is not None:
+        out["title"] = title
     if e.move_id:
         out["move"] = e.move_id
     if e.reason_key:

@@ -216,6 +216,16 @@ class Settings(BaseSettings):
     # numbers (S47, X5; plan Tasks 25 and 27). The report job marks them ``review_needed`` while
     # this is on. Env CLOUDOPTICS_COSTMAP_DEPLOY_REVIEW.
     costmap_deploy_review: bool = True
+    # The report's wording by Claude (plan Task 26, Q7 = A, X2): off until the owner turns it on
+    # (O11). Off, or without a key, every section is template text and nothing is sent. The
+    # model writes from the customer evidence pack only (labels, never real names); its text is
+    # shown only after it passes the validator. Env CLOUDOPTICS_NARRATIVE_ENABLED,
+    # CLOUDOPTICS_NARRATIVE_MODEL, CLOUDOPTICS_ANTHROPIC_API_KEY (never logged) and
+    # CLOUDOPTICS_NARRATIVE_TIMEOUT_S.
+    narrative_enabled: bool = False
+    narrative_model: str = "claude-opus-5-5"
+    anthropic_api_key: SecretStr | None = None
+    narrative_timeout_s: float = 60.0
 
     # The workspace that owns the staging connection judge (a2) runs its round trips under
     # (PR 12b-2 writes map_judge_run rows there). Its verdicts cap the translations' confidence

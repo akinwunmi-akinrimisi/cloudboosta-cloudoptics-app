@@ -700,6 +700,22 @@ Same facts and same catalogue version give the same plan, byte for byte (`facts_
   - Workspace setting "Redact names sent to AI" (**on by default** for workspaces whose answer for any application is "personal" or "payment or health") replaces names and ids with stable aliases (`ec2-1`, `db-1`) before sending and maps them back after validation.
   - The provider is added to the **sub-processor list** (PRD v2 §5, release-checklist row 5) before the report ships.
   - A workspace can turn the narrative off entirely and get template text.
+- **As built (S5b plan Task 26, 23 Dec 2026; Q7 = A, X2).**
+  - Claude never sees a real name, whatever the setting. The pack carries numbered labels ("database 2"), and the model names a part only as a `[[label]]` marker.
+  - When the workspace admin allows real names (`narrative_real_names`), markers in **validated** text are replaced by the real names afterwards. Otherwise they read as labels.
+  - A real name, ARN, resource id, email or URL in the model's text fails validation either way.
+  - The validator (`report/validate.py`) goes further than the list above, sentence by sentence:
+    - every number must come from a fact or item the sentence cites, quoted whole (a range, payback or effort only as its formatted text, so no P10/P50/P90 can move);
+    - numbers in words are refused;
+    - a sentence citing an item still being checked by Cloudboosta carries no number;
+    - option, variant, move and veto ids must be in the plan.
+  - Problems are fixed codes, logged without the text.
+  - One request per report, at the end of the report job, outside its time box:
+    - `client.beta.messages.create` with the pinned `narrative_model` (default `claude-opus-5-5`), `output_config.format` (a JSON schema of the pack's sections) and effort `medium`;
+    - server-side fallback `fallbacks: "default"`, with no tools, thinking setting or temperature;
+    - `max_retries=0` and a 60 s timeout.
+  - A refusal, the token limit, an error, a timeout or a section that fails validation gives template text. Each section falls back alone. `model_id` is the model that served.
+  - Off by default (`CLOUDOPTICS_NARRATIVE_ENABLED`, owner action O11). Sources: Anthropic, below.
 
 ### 10.5 Reproducibility
 
@@ -1073,3 +1089,9 @@ All accessed 15 Dec 2026.
 - The Well-Architected ids for decommissioning (now COST03), data transfer (now COST04), scheduling (now COST08) and efficient hardware (now SUS03-BP04) changed on 16 Nov 2026.
 - The CUR docs disagree on whether data transfer lines carry a resource id.
 - The AWS icons page has no FAQ or usage terms beyond the one grant sentence.
+
+**Anthropic (read 23 Dec 2026; plan Task 26, N1)**
+- Pricing (Claude Opus 5.5 $4 / $20 per MTok input / output, cache hits $0.20; Claude Sonnet 5.5 $2 / $10, cache hits $0.10): https://platform.claude.com/docs/en/about-claude/pricing
+- Structured outputs (`output_config.format`, check the stop reason before parsing): https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+- Server-side fallback (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`; with a schema a refusal can stand with no fallback attempt; the top-level `model` names the model that answered): https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback , https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback/responses
+- Python SDK `anthropic` 2.25.0 (API version 2026-10-21): https://pypi.org/project/anthropic/
