@@ -97,8 +97,10 @@ async def test_report_job_uses_claude_wording_when_on(  # type: ignore[no-untype
     monkeypatch.setattr(settings, "anthropic_api_key", SecretStr(KEY))
     w, group = await profiled(client, login, owner_sql, monkeypatch)
     try:
-        # The workspace turned it off: template text, nothing sent.
-        owner_sql("UPDATE tenant SET narrative_enabled = false WHERE id = %s", w.tenant)
+        # Off for a workspace until its admin turns it on (0072): template text, nothing sent.
+        assert owner_sql("SELECT narrative_enabled FROM tenant WHERE id = %s", w.tenant) == [
+            (False,)
+        ]
         assert await report(w, group) == "ready"
         assert fake.calls == [] and made == []
         assert set(_stored(owner_sql, group)[1].values()) == {"template"}
@@ -132,6 +134,7 @@ async def test_report_job_keeps_template_when_wording_fails(  # type: ignore[no-
     monkeypatch.setattr(settings, "anthropic_api_key", SecretStr(KEY))
     w, group = await profiled(client, login, owner_sql, monkeypatch)
     try:
+        owner_sql("UPDATE tenant SET narrative_enabled = true WHERE id = %s", w.tenant)
         with capture_logs() as logs:
             assert await report(w, group) == "ready"
         assert set(_stored(owner_sql, group)[1].values()) == {"template"}
@@ -150,25 +153,30 @@ async def test_tenant_narrative_settings_admin_only_and_audited(  # type: ignore
     tenant = r.json()["id"]
     path = f"/v1/tenants/{tenant}"
     got = (await client.get(path, headers=admin)).json()
-    assert (got["narrativeEnabled"], got["narrativeRealNames"]) == (True, False)
+    # Both off for a new workspace (0072: opt-in).
+    assert (got["narrativeEnabled"], got["narrativeRealNames"]) == (False, False)
     for role in ("member", "viewer"):
         other = await as_role(client, login, owner_sql, tenant, role)
-        r = await client.patch(path, headers=other, json={"narrativeRealNames": True})
-        assert r.status_code == 403, role
+        for change in ({"narrativeEnabled": True}, {"narrativeRealNames": True}):
+            r = await client.patch(path, headers=other, json=change)
+            assert r.status_code == 403, (role, change)
     assert owner_sql(
         "SELECT narrative_enabled, narrative_real_names FROM tenant WHERE id = %s", tenant
-    ) == [(True, False)]
+    ) == [(False, False)]
+    assert not [
+        a for a in audits(owner_sql, tenant, "tenant.updated") if "narrative_enabled" in a[2]
+    ]
     r = await client.patch(
-        path, headers=admin, json={"narrativeEnabled": False, "narrativeRealNames": True}
+        path, headers=admin, json={"narrativeEnabled": True, "narrativeRealNames": True}
     )
     assert r.status_code == 200, r.text
-    assert (r.json()["narrativeEnabled"], r.json()["narrativeRealNames"]) == (False, True)
+    assert (r.json()["narrativeEnabled"], r.json()["narrativeRealNames"]) == (True, True)
     # Another field alone leaves them as they are.
     r = await client.patch(path, headers=admin, json={"name": "Words 2"})
-    assert (r.json()["narrativeEnabled"], r.json()["narrativeRealNames"]) == (False, True)
+    assert (r.json()["narrativeEnabled"], r.json()["narrativeRealNames"]) == (True, True)
     assert owner_sql(
         "SELECT narrative_enabled, narrative_real_names FROM tenant WHERE id = %s", tenant
-    ) == [(False, True)]
+    ) == [(True, True)]
     updates = [
         (before, after)
         for _, before, after in audits(owner_sql, tenant, "tenant.updated")
@@ -176,7 +184,7 @@ async def test_tenant_narrative_settings_admin_only_and_audited(  # type: ignore
     ]
     assert updates == [
         (
-            {"narrative_enabled": True, "narrative_real_names": False},
-            {"narrative_enabled": False, "narrative_real_names": True},
+            {"narrative_enabled": False, "narrative_real_names": False},
+            {"narrative_enabled": True, "narrative_real_names": True},
         )
     ]

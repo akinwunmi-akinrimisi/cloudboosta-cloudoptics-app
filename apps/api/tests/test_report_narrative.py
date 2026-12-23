@@ -298,7 +298,9 @@ async def test_labels_mapped_back_only_after_validation() -> None:
         client=fake,
     )
     assert n.sections["summary"] == GOOD_SUMMARY.replace("[[web service 1]]", "checkout-web")
-    assert n.sections[WHY].startswith("Moving checkout-web to Amazon ECS on AWS Fargate")
+    assert n.sections[WHY].startswith(
+        "We recommend moving checkout-web to Amazon ECS on AWS Fargate"
+    )
     # The model never got a name: the request holds labels only.
     sent = json.dumps(fake.messages.calls[0], default=str)
     assert "checkout-web" not in sent and "orders-db" not in sent
@@ -401,6 +403,10 @@ def test_system_prompt_fixed_and_plain() -> None:
         "only by its label",
         "being_checked",
         "our estimate",
+        "never write a number in words",
+        "one-off",
+        "only facts and items about that part",
+        "web address",
     ):
         assert rule in SYSTEM_PROMPT, rule
     assert "{" not in SYSTEM_PROMPT  # a constant, never formatted with data

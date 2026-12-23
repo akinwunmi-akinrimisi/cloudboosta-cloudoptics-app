@@ -157,8 +157,8 @@ class Tenant(ApiModel):
     # The team day rate (X11); both None when none is set.
     engineer_day_cost: Decimal | None = None
     engineer_day_currency: str | None = None
-    # The report's wording settings (Task 26).
-    narrative_enabled: bool = True
+    # The report's wording settings (Task 26); both off until the admin turns them on (0072).
+    narrative_enabled: bool = False
     narrative_real_names: bool = False
 
 

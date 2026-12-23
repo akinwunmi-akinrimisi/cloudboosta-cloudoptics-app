@@ -111,12 +111,13 @@ def problems(text: str, section: str = WHY, **kw: Any) -> tuple[str, ...]:
 def test_template_why_reads_and_validates() -> None:
     text = why()
     assert text == (
-        f"Moving [[web service 1]] to Amazon ECS on AWS Fargate could save {SAVING} [{PID}]. "
-        "[[web service 1]] costs $412.50 a month today [F-cost-web-service-1]. "
+        f"We recommend moving [[web service 1]] to Amazon ECS on AWS Fargate [{PID}]. "
+        f"This could save {SAVING} [{PID}]. "
+        "Today this part costs $412.50 a month [F-cost-web-service-1]. "
         "It handles 1,230,000 requests a month [F-profile-web-service-1-req-month]. "
         "Its traffic is 30% more at weekends [F-profile-web-service-1-weekend-ratio]. "
         "Its servers use 37% of their CPU on average [F-profile-web-service-1-cpu-avg]. "
-        "It stops being cheaper than today above 2.5 times today's traffic "
+        "The move stops being cheaper than today above 2.5 times today's traffic "
         "[F-breakeven-web-service-1-ecs_fargate-x86-64]. "
         f"The one-off cost of moving pays back in {PAYBACK} [{PID}]. "
         f"Moving takes {EFFORT} [{PID}]. "
@@ -130,8 +131,9 @@ def test_template_summary_names_pending_without_numbers() -> None:
     assert text == (
         "Our model of how this application runs today differs from its bill by 4% "
         "[F-gate-eps]. A recommendation for [[database 1]] is being checked by Cloudboosta "
-        f"[{PENDING}]. For [[web service 1]], moving to Amazon ECS on AWS Fargate could save "
-        f"{SAVING} [{PID}]. Some things we couldn't see are listed under What we couldn't see "
+        f"[{PENDING}]. For [[web service 1]], we recommend moving to Amazon ECS on AWS Fargate "
+        f"[{PID}]. This could save {SAVING} [{PID}]. Some things we couldn't see are listed "
+        "under What we couldn't see "
         "[F-couldnt-scaling-settings]."
     )
     assert validate(text, pack(), "summary").ok
@@ -191,7 +193,7 @@ def test_number_from_another_fact_rejected() -> None:
 
 def test_digit_boundaries() -> None:
     """``$1`` (database 1's cost) never covers ``$11`` or ``$1.50``."""
-    ok = "[[database 1]] costs $1 a month today [F-cost-database-1]."
+    ok = "It costs $1 a month today [F-cost-database-1]."
     assert problems(ok, "summary") == ()
     for bad in ("$11", "$1.50", "$1,000"):
         assert problems(ok.replace("$1 ", f"{bad} "), "summary") == ("number_not_in_pack",), bad
@@ -246,11 +248,11 @@ def test_real_name_leak_rejected_when_redacted() -> None:
 
 
 def test_unknown_label_rejected() -> None:
-    assert problems(why().replace("[[web service 1]] costs", "[[web service 2]] costs")) == (
+    assert problems(why().replace("moving [[web service 1]]", "moving [[web service 2]]")) == (
         "unknown_label",
     )
     # A label outside its marker leaves its number bare: rejected.
-    assert problems(why().replace("[[web service 1]] costs", "web service 1 costs")) == (
+    assert problems(why().replace("Today this part costs", "Today web service 1 costs")) == (
         "number_not_in_pack",
     )
 
@@ -261,7 +263,7 @@ def test_pending_item_never_numbered() -> None:
         f"A change for [[database 1]] saves twice as much [{PENDING}].",
         f"[[database 1]] costs $1 a month today [{PENDING}][F-cost-database-1].",
     ):
-        assert problems(text, "summary") == ("pending_with_number",), text
+        assert "pending_with_number" in problems(text, "summary"), text
     ok = f"A recommendation for [[database 1]] is being checked by Cloudboosta [{PENDING}]."
     assert problems(ok, "summary") == ()
 
@@ -328,4 +330,166 @@ def test_template_text_always_validates(which: str) -> None:
     if which == "rich":
         why_text = template_text(next(s for s in p.sections if s.startswith("why:")), p)
         assert "pays back in 1.5 to 6.0 months, likely 3.2 months" in why_text
-        assert "It is cheaper than today above 7 times today's traffic" in why_text
+        assert "The move is cheaper than today above 7 times today's traffic" in why_text
+
+
+# --- Fix round 1: numbers only as cited pack strings (allow-list) -----------------------------
+
+ATTACK_WORDS = (
+    "sixty",
+    "seventeen",
+    "zero",
+    "one change",
+    "a quarter",
+    "tenfold",
+    "ten-fold",
+    "Seventy-five",
+    "hundreds",
+    "a dozen",
+    "half",
+    "thrice",
+    "double",
+    "first",
+    "the second",
+    "twentieth",
+    "per cent",
+    "percent",
+    "XII",
+    "nought",
+)
+UNICODE_NUMBERS = ("\u2075\u2070", "\u00bd", "\u2461", "\u216b", "\u0665", "\uff15", "\u4e00")
+
+
+@pytest.mark.parametrize("word", ATTACK_WORDS)
+def test_number_words_rejected(word: str) -> None:
+    """Any number word left once the cited pack strings are taken out fails, cited or not."""
+    assert problems(f"{why()} It could save {word} servers [{PID}].") == ("number_not_in_pack",)
+    assert problems(f"It could save {word} servers.", "summary") == ("uncited_number",)
+
+
+@pytest.mark.parametrize("chars", UNICODE_NUMBERS)
+def test_unicode_numbers_rejected(chars: str) -> None:
+    """Superscripts, fractions, circled and Roman numerals, other scripts' digits: anything
+    Unicode counts as numeric."""
+    text = f"{why()} It could save {chars} servers [{PID}]."
+    assert "number_not_in_pack" in problems(text), ascii(chars)
+    assert "uncited_number" in problems(f"It could save {chars} servers.", "summary")
+
+
+def test_one_and_first_only_in_one_off() -> None:
+    """The word "one" passes only in "one-off"; "first" never (ADR-023 §10.4)."""
+    assert problems(f"{why()} The one-off cost is ours to estimate [{PID}].") == ()
+    for bad in ("one", "One", "no one", "first", "First"):
+        text = f"{why()} {bad} part is quiet [{PID}]."
+        assert problems(text) == ("number_not_in_pack",), bad
+    # Words that only hold a number word inside them pass.
+    ok = "Someone often has to scaffold it, and none of it is done [{}]."
+    assert problems(f"{why()} {ok.format(PID)}") == ()
+
+
+def test_quoted_string_ends_on_a_boundary() -> None:
+    """A cited pack string must stand alone: no letter, digit, decimal or per cent sign runs
+    on from it, nor a sign or symbol before it."""
+    req = "It handles {} requests a month [F-profile-web-service-1-req-month]."
+    for bad in (
+        "1,230,000k",
+        "1,230,000x",
+        "1,230,000%",
+        "-1,230,000",
+        "+1,230,000",
+        "\u00a31,230,000",
+        "x1,230,000",
+    ):
+        assert problems(req.format(bad), "summary") == ("number_not_in_pack",), bad
+    assert problems(why().replace(f"{SAVING} [", f"{SAVING}x [")) == ("number_not_in_pack",)
+    assert problems(why().replace("$412.50 a", "$412.50k a")) == ("number_not_in_pack",)
+    # A pack string's own ending is its own: "30% more at weekends" then a full stop.
+    assert problems(req.format("1,230,000") + " It is busy.", "summary") == ()
+
+
+def test_odd_characters_rejected() -> None:
+    """Text outside plain English punctuation fails: a Cyrillic "s" can't hide "sixty"."""
+    assert "unexpected_character" in problems(f"{why()} It could save \u0455ixty [{PID}].")
+    assert problems(f"{why()} It could save a few % more [{PID}].") == ("number_not_in_pack",)
+    typographic = f"{why()} It\u2019s \u201cours\u201d \u2013 our estimate\u2026 [{PID}]."
+    assert problems(typographic) == ()
+
+
+def test_pending_label_sentence_never_numbered() -> None:
+    """A sentence naming a part with an item being checked holds no number, whatever it
+    cites (review #187: this passed)."""
+    for text in (
+        "[[database 1]] could save $412.50 a month [F-cost-web-service-1].",
+        "[[database 1]] costs $1 a month today [F-cost-database-1].",
+        "[[database 1]] could save seventeen dollars a month [F-cost-database-1].",
+        f"[[database 1]] could save {SAVING} [{PID}].",
+    ):
+        assert "pending_with_number" in problems(text, "summary"), text
+    ok = f"A recommendation for [[database 1]] is being checked by Cloudboosta [{PENDING}]."
+    assert problems(ok, "summary") == ()
+    # Citing a pending item without naming its part: still no number.
+    for text in (
+        f"It could save {SAVING} [{PENDING}][{PID}].",
+        f"It saves twice that [{PENDING}].",
+    ):
+        assert problems(text, "summary") == ("pending_with_number",), text
+    # Another item's title is a name, not a number: it may stand in such a sentence.
+    ec2 = "P-database-1-ec2_on_demand"
+    title = "Amazon EC2 On-Demand (with a Spot purchase variant)"
+    p = pack()
+    item = {"kind": "option", "item_id": "ec2_on_demand", "option": "ec2_on_demand"}
+    p = replace(p, items={**p.items, ec2: {**item, "status": "recommended", "title": title}})
+    named = f"We recommend moving [[database 1]] to {title} [{ec2}]."
+    assert validate(named, p, "summary").problems == ()
+    assert "pending_with_number" in validate(named.replace("EC2", "EC3"), p, "summary").problems
+
+
+def test_named_part_quotes_only_its_own_facts() -> None:
+    """With a part named, every cited fact or item must be about that part."""
+    own = "[[web service 1]] costs $412.50 a month today [F-cost-web-service-1]."
+    assert problems(own, "summary") == ()
+    for text in (
+        "[[web service 1]] costs $1 a month today [F-cost-database-1].",
+        "[[web service 1]] differs from its bill by 4% [F-gate-eps].",
+        f"[[web service 1]] is quiet [{PENDING}].",
+    ):
+        assert "wrong_label" in problems(text, "summary"), text
+    # Two parts named: facts of either may be cited.
+    both = "[[web service 1]] calls [[database 1]] [F-cost-web-service-1][F-cost-database-1]."
+    assert problems(both, "summary") == ()
+    # The limit (ADR-023 §10.4): the right figure with the wrong verb still passes.
+    wrong_verb = "[[web service 1]] could save $412.50 a month [F-cost-web-service-1]."
+    assert problems(wrong_verb, "summary") == ()
+
+
+def test_label_of() -> None:
+    from cloudoptics.costmap.report.copy import label_of
+
+    p = pack()
+    assert label_of("F-cost-web-service-1", p) == "web service 1"
+    assert label_of("F-profile-web-service-1-cpu-avg", p) == "web service 1"
+    assert label_of("F-breakeven-web-service-1-ecs_fargate-x86-64", p) == "web service 1"
+    assert label_of(PID, p) == "web service 1"
+    assert label_of(PENDING, p) == "database 1"
+    for whole in ("F-gate-eps", "F-couldnt-scaling-settings", "F-price-ec2", "F-answer-x"):
+        assert label_of(whole, p) is None, whole
+    assert label_of("F-cost-web-service-10", p) is None
+    assert label_of("P-web-service-10-x", p) is None
+
+
+@pytest.mark.parametrize(
+    "leak",
+    [
+        "See console.aws.amazon.com/ec2 for it.",
+        "It serves shop.example.io now.",
+        "It serves acme.co.uk now.",
+        "It serves acme dot com now.",
+        "It serves ACME.COM now.",
+    ],
+)
+def test_web_addresses_without_scheme_rejected(leak: str) -> None:
+    assert "name_leak" in problems(f"{why()} {leak}")
+
+
+def test_ordinary_dots_are_no_web_address() -> None:
+    assert "name_leak" not in problems(f"{why()} It is cheap, e.g. at night [{PID}].")

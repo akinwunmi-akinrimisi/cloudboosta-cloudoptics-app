@@ -9,18 +9,35 @@ The rules, sentence by sentence:
   pack (``report.labels``); any other marker fails (``unknown_label``).
 - **Citations.** ``[F-…]`` and ``[P-…]`` must be fact or plan ids of the pack
   (``unknown_id``); a ``why:<P-id>`` section must cite its own item (``missing_own_citation``).
-- **Numbers.** Every number of a sentence must come from a pack string of a fact or item that
-  sentence cites, copied whole: a range, payback or effort only as its ``text`` ("$40 to $95 a
-  month, likely $70"), never a part of it, so no P10, P50 or P90 can change place or value. A
-  sentence with a number and no citation fails (``uncited_number``), one whose number is not in
-  what it cites fails (``number_not_in_pack``), and so does a number in words ("twice",
-  "three"). Matching respects digit boundaries: "$1" never covers "$11".
-- **Being checked.** A sentence that cites an item being checked by Cloudboosta carries no
-  number at all (``pending_with_number``).
+- **Numbers, an allow-list.** A number reaches the page only as a pack string of a fact or item
+  the sentence cites, copied whole: a range, payback or effort only as its ``text`` ("$40 to $95
+  a month, likely $70"), never a part of it, so no P10, P50 or P90 can change place or value.
+  Those strings are taken out of the sentence (each must stand alone: no letter, digit, decimal
+  part or per cent sign runs on from it, and no letter, digit, sign or currency symbol comes
+  before it, so "$1" never covers "$11" and "1,230,000k" is no quote). Then nothing numeric may
+  be left: no character Unicode counts as numeric (digits of any script, "½", "②", "Ⅻ",
+  superscripts), no per cent sign, no Roman numeral, and no number word (``NUMBER_WORDS``:
+  zero to nineteen, the tens, hundred to trillion, dozen, half, quarter, double, triple, twice,
+  thrice, any "-fold", ordinals, "per cent"). "one" passes only in "one-off"; "first" never.
+  A sentence with a number left and no citation fails (``uncited_number``); one citing
+  something fails (``number_not_in_pack``).
+- **Plain characters.** Once the cited strings are out, a sentence holds only printable ASCII
+  and common typographic punctuation (curly quotes, en and em dashes, the ellipsis, pound and
+  euro signs; ``TYPOGRAPHIC``): a lookalike letter from
+  another script can't hide a number word (``unexpected_character``).
+- **Attribution.** A sentence that names parts (markers) may cite only facts and items about
+  those parts (``copy.label_of``): not another part's, nor a fact about the whole application
+  (``wrong_label``); what it may not cite, it may not quote. A sentence naming no part may cite
+  any fact or item. The validator can't tell a verb: the right figure under the wrong verb (a
+  cost called a saving) passes.
+- **Being checked.** A sentence that cites an item being checked by Cloudboosta, or names a
+  part that has one, holds no number at all, whatever it cites (``pending_with_number``). An
+  item's title is a name, not a number, and may stand in it.
 - **Ids.** An option, variant, move or veto id (``lambda_event``, ``x86_64``, ``M24``,
   ``V-PAYLOAD``) must be one of the pack's items (``unknown_plan_id``).
-- **Names.** No ARN, node id, workload id, AWS resource id, email address or web address, and
-  none of the real names or ids the caller passes in ``forbidden`` (the application's resource
+- **Names.** No ARN, node id, workload id, AWS resource id, email address or web address (with
+  or without a scheme: "console.aws.amazon.com/…", "acme dot com"), and none of the
+  real names or ids the caller passes in ``forbidden`` (the application's resource
   names, ids and account ids). The pack never carries a real name, so one in the text is never
   ours: the check runs whether or not real names are allowed; they are put back only after
   validation (``labels.restore``) (``name_leak``).
@@ -35,11 +52,12 @@ Pure: no AWS, database or model calls.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from cloudoptics.costmap.report.copy import BANNED_WORDS, BEING_CHECKED, SUMMARY, WHY
+from cloudoptics.costmap.report.copy import BANNED_WORDS, BEING_CHECKED, SUMMARY, WHY, label_of
 from cloudoptics.costmap.report.labels import MARKER
 
 if TYPE_CHECKING:
@@ -52,13 +70,33 @@ MAX_CHARS = 6000
 
 CITE = re.compile(r"\[([FP]-[A-Za-z0-9_\-]+)\]")
 SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
-DIGIT = re.compile(r"\d")
+_CARDINALS = (
+    "zero|nil|nought|naught|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    "thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|"
+    "sixty|seventy|eighty|ninety|hundred|thousand|million|billion|trillion|dozen"
+)
+_ORDINALS = (
+    "first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|"
+    "thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|"
+    "thirtieth|fortieth|fiftieth|sixtieth|seventieth|eightieth|ninetieth|hundredth|thousandth|"
+    "millionth|billionth"
+)
+#: Words that are numbers. Wider than needed on purpose: prose that trips it gets template text.
 NUMBER_WORDS = re.compile(
-    r"\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|thirty|forty|"
-    r"fifty|hundreds?|thousands?|millions?|billions?|twice|double[sd]?|halve[sd]?|half|"
-    r"triple[sd]?|quadruple[sd]?|dozens?|percent|per cent)\b",
+    rf"\b(?:(?:{_CARDINALS}|{_ORDINALS}|half|halves|halve[sd]?|quarters?|double[sd]?|"
+    r"triple[sd]?|quadruple[sd]?|twice|thrice)s?"
+    rf"|(?:{_CARDINALS}|many|several|multi|n|x)-?fold|per\s*cent|pct)\b",
     re.IGNORECASE,
 )
+#: Roman numerals in capitals, two letters or more ("XII"); a lone "I" is a pronoun.
+ROMAN = re.compile(
+    r"\b(?=[MDCLXVI]{2,}\b)M{0,4}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})\b"
+)
+#: The one use of "one" that is no quantity.
+ONE_OFF = re.compile(r"\bone-off\b", re.IGNORECASE)
+PER_MILLE = frozenset("%\u2030\u2031\u066a\ufe6a\uff05")
+#: Characters a sentence may hold besides printable ASCII.
+TYPOGRAPHIC = frozenset("\u2018\u2019\u201c\u201d\u2013\u2014\u2026\u00a3\u20ac\u00a0")
 #: Option and variant ids (snake case), move ids and veto ids.
 PLAN_ID = re.compile(r"(?<![\w-])(?:[a-z][a-z0-9]*_[a-z0-9_]+|M\d+|V(?:-[A-Z0-9]+)+)(?![\w-])")
 LEAKS = (
@@ -71,6 +109,13 @@ LEAKS = (
     ),
     re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"),
     re.compile(r"https?://|www\.", re.IGNORECASE),
+    # A domain without a scheme ("console.aws.amazon.com", "acme.co.uk").
+    re.compile(
+        r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|aws|dev|co|uk|app|cloud|ai|info|biz|"
+        r"gov|edu|us|eu|de|fr|nl|ie|in|ng|za|ke|gh|me|xyz|tech|site|online|shop|store)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(?:dot|\(dot\)|\[dot\])\s*(?:com|net|org|io|co|uk|aws|dev)\b", re.IGNORECASE),
 )
 BANNED = tuple(re.compile(rf"(?<!\w){re.escape(w)}(?!\w)", re.IGNORECASE) for w in BANNED_WORDS)
 #: Pack keys whose values are ids or parts, never quoted as numbers: a range, payback or effort
@@ -138,26 +183,68 @@ def _plan_ids(pack: Pack) -> frozenset[str]:
 
 
 def _quoted(text: str) -> re.Pattern[str]:
-    """``text`` where it stands alone as a number: no digit, or decimal part, runs on."""
-    return re.compile(rf"(?<![\d$.,]){re.escape(text)}(?![\d]|[.,]\d)")
+    """``text`` where it stands alone: no letter, digit, decimal part or per cent sign runs on
+    from it, and no letter, digit, sign or currency symbol comes before it."""
+    return re.compile(rf"(?<![\w$\u00a3\u20ac.,+\-\u2212]){re.escape(text)}(?![\w]|[.,]\d)")
+
+
+def _numeric(text: str) -> bool:
+    """Whether anything numeric is in ``text`` (module docstring)."""
+    # Every character of a Unicode category N* has a numeric value, and so do numerals of other
+    # categories ("一").
+    if any(c in PER_MILLE or unicodedata.numeric(c, None) is not None for c in text):
+        return True
+    return bool(NUMBER_WORDS.search(text) or ROMAN.search(text))
+
+
+def _odd(text: str) -> bool:
+    return any(not (" " <= c <= "~") and c not in TYPOGRAPHIC for c in text)
+
+
+def _strings(pack: Pack, cid: str) -> Iterator[str]:
+    return _quotable(pack.facts[cid] if cid in pack.facts else pack.items.get(cid))
+
+
+def _title(pack: Pack, cid: str) -> str | None:
+    item = pack.items.get(cid)
+    title = item.get("title") if isinstance(item, Mapping) else None
+    return title if isinstance(title, str) and title else None
+
+
+def _pending_labels(pack: Pack) -> frozenset[str]:
+    """Labels of parts with an item being checked."""
+    return frozenset(
+        label
+        for pid, item in pack.items.items()
+        if isinstance(item, Mapping)
+        and item.get("status") == BEING_CHECKED
+        and (label := label_of(pid, pack)) is not None
+    )
 
 
 def _sentence(
-    sentence: str, pack: Pack, labels: frozenset[str], plan_ids: frozenset[str]
+    sentence: str,
+    pack: Pack,
+    labels: frozenset[str],
+    plan_ids: frozenset[str],
+    pending_labels: frozenset[str],
 ) -> tuple[list[str], set[str]]:
     problems: list[str] = []
+    named: set[str] = set()
 
     def label(m: re.Match[str]) -> str:
         if m.group(1) not in labels:
             problems.append("unknown_label")
+        else:
+            named.add(m.group(1))
         return " "
 
     rest = MARKER.sub(label, sentence)
     cited = set(CITE.findall(rest))
     rest = CITE.sub(" ", rest)
-    for cid in cited:
-        if cid not in pack.facts and cid not in pack.items:
-            problems.append("unknown_id")
+    known = {c for c in cited if c in pack.facts or c in pack.items}
+    if known != cited:
+        problems.append("unknown_id")
 
     def plan_id(m: re.Match[str]) -> str:
         if m.group(0) not in plan_ids:
@@ -165,21 +252,28 @@ def _sentence(
         return " "
 
     rest = PLAN_ID.sub(plan_id, rest)
-    pending = any(
+    # Attribution: with a part named, only what is about a named part may be cited and quoted.
+    allowed = {c for c in known if not named or label_of(c, pack) in named}
+    if allowed != known:
+        problems.append("wrong_label")
+    # Names, not quantities: titles of cited items, and "one-off".
+    for title in sorted({t for c in allowed if (t := _title(pack, c))}, key=len, reverse=True):
+        rest = _quoted(title).sub(" ", rest)
+    rest = ONE_OFF.sub(" ", rest)
+    pending = bool(named & pending_labels) or any(
         isinstance(item := pack.items.get(c), Mapping) and item.get("status") == BEING_CHECKED
         for c in cited
     )
-    has_number = bool(DIGIT.search(rest) or NUMBER_WORDS.search(rest))
-    if pending and has_number:
+    if pending and _numeric(rest):
         problems.append("pending_with_number")
         return problems, cited
-    quotable = {
-        s for c in cited for s in _quotable(pack.facts[c] if c in pack.facts else pack.items.get(c))
-    }
+    quotable = {s for c in allowed for s in _strings(pack, c)}
     for s in sorted(quotable, key=len, reverse=True):
         rest = _quoted(s).sub(" ", rest)
-    if DIGIT.search(rest) or NUMBER_WORDS.search(rest):
+    if _numeric(rest):
         problems.append("uncited_number" if not cited else "number_not_in_pack")
+    if _odd(rest):
+        problems.append("unexpected_character")
     return problems, cited
 
 
@@ -215,11 +309,12 @@ def validate(text: str, pack: Pack, section_id: str, *, forbidden: Collection[st
         pack.labels.by_id.values()
     )
     plan_ids = _plan_ids(pack)
+    pending_labels = _pending_labels(pack)
     cited_all: set[str] = set()
     for sentence in SENTENCE.split(text):
         if not sentence.strip():
             continue
-        found, cited = _sentence(sentence, pack, labels, plan_ids)
+        found, cited = _sentence(sentence, pack, labels, plan_ids, pending_labels)
         problems += found
         cited_all |= cited
     own = section_id.removeprefix(WHY)

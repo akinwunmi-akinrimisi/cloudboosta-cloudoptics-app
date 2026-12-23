@@ -8,7 +8,7 @@
   "id": "00000000-0000-4000-8000-000000000001",
   "mfaRequired": false,
   "name": "Rate",
-  "narrativeEnabled": true,
+  "narrativeEnabled": false,
   "narrativeRealNames": false,
   "role": "admin",
   "status": "active",

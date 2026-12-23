@@ -1,4 +1,5 @@
-"""Migration 0071 round trip: reviews, build requests, the pack and the narrative switches."""
+"""Migrations 0071 and 0072 round trip: reviews, build requests, the pack and the narrative
+switches (0072: Claude's wording is opt-in)."""
 
 from __future__ import annotations
 
@@ -66,9 +67,11 @@ def test_0071_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
         "request": "map_build_request",
         "function": "app_deploy_reviewer()",
         "pack": "jsonb",
-        "narrative": "narrative_enabled true, narrative_real_names false",
+        "narrative": "narrative_enabled false, narrative_real_names false",
         "policies": 10,
     }
+    command.downgrade(cfg, "0071")
+    assert state(conn)["narrative"] == "narrative_enabled true, narrative_real_names false"
     command.downgrade(cfg, "0070")
     assert state(conn) == {
         "review": None,
@@ -80,3 +83,29 @@ def test_0071_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
     }
     command.upgrade(cfg, "head")
     assert state(conn) == up
+
+
+def test_0072_turns_wording_off_for_every_workspace(
+    migrated: tuple[Config, psycopg.Connection],
+) -> None:
+    """A workspace made under 0071 had the switch on by default: 0072 turns it off, and a new
+    one starts off."""
+    cfg, conn = migrated
+    command.downgrade(cfg, "0071")
+    old, new = secrets.token_hex(8), secrets.token_hex(8)
+    insert = (
+        "INSERT INTO tenant (id, name, country_code, display_currency) "
+        "VALUES (gen_random_uuid(), %s, 'NG', 'NGN') RETURNING narrative_enabled"
+    )
+    row = conn.execute(insert, (old,)).fetchone()
+    assert row is not None and row[0] is True
+    command.upgrade(cfg, "head")
+    row = conn.execute(insert, (new,)).fetchone()
+    assert row is not None and row[0] is False
+    rows = conn.execute(
+        "SELECT name, narrative_enabled, narrative_real_names FROM tenant WHERE name IN (%s, %s) "
+        "ORDER BY name = %s",
+        (old, new, new),
+    ).fetchall()
+    assert rows == [(old, False, False), (new, False, False)]
+    conn.execute("DELETE FROM tenant WHERE name IN (%s, %s)", (old, new))

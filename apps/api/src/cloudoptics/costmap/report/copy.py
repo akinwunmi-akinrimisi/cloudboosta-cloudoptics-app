@@ -742,18 +742,39 @@ def _text_of(item: Mapping[str, object], key: str) -> str | None:
     return _str(part.get("text")) if isinstance(part, Mapping) else None
 
 
-def _label_slug(pid: str, pack: Pack) -> tuple[str, str] | None:
-    """The label and its slug a plan or fact id names after its prefix (``P-web-service-1-…``)."""
+#: Fact id prefixes of facts about one part of the application; the label's slug follows.
+PART_FACTS = ("F-cost-", "F-profile-", "F-breakeven-")
+
+
+def _owner(cid: str, pack: Pack) -> tuple[str, str] | None:
+    """The label, and its slug, of the part a plan or fact id is about: ``P-<slug>-…``,
+    ``F-cost-<slug>``, ``F-profile-<slug>-…`` or ``F-breakeven-<slug>-…``, the longest slug
+    that fits. None for a fact about the whole application (``F-gate-eps``, ``F-couldnt-…``,
+    ``F-price-…``, ``F-answer-…``, ``F-commitment-…``) and for an id naming no label."""
+    if cid.startswith("P-"):
+        rest = cid.removeprefix("P-")
+    else:
+        prefix = next((p for p in PART_FACTS if cid.startswith(p)), None)
+        if prefix is None:
+            return None
+        rest = cid.removeprefix(prefix)
     best: tuple[str, str] | None = None
-    rest = pid.split("-", 1)[1] if "-" in pid else ""
-    for label in pack.labels.by_id.values():
+    for label in {*pack.labels.by_id.values(), *(lb for lb, _ in pack.labels.legend)}:
         s = slug(label)
-        if rest.startswith(f"{s}-") and (best is None or len(s) > len(best[1])):
+        if (rest == s or rest.startswith(f"{s}-")) and (best is None or len(s) > len(best[1])):
             best = (label, s)
     return best
 
 
+def label_of(cid: str, pack: Pack) -> str | None:
+    """The label of the part fact or plan id ``cid`` is about (``_owner``), or None."""
+    owner = _owner(cid, pack)
+    return owner[0] if owner is not None else None
+
+
 def _summary(pack: Pack) -> str:
+    """The overview. A sentence that names a part (``[[label]]``) never holds a number: the
+    numbers follow in a sentence of their own that names no part (validator rules)."""
     lines: list[str] = []
     eps = _str(pack.facts.get("F-gate-eps"))
     if eps is not None:
@@ -765,7 +786,7 @@ def _summary(pack: Pack) -> str:
     for pid, raw in sorted(pack.items.items()):
         if not isinstance(raw, Mapping):
             continue
-        named = _label_slug(pid, pack)
+        named = _owner(pid, pack)
         if named is None:
             continue
         label = marker(named[0])
@@ -778,15 +799,14 @@ def _summary(pack: Pack) -> str:
             continue
         advised = True
         title = _str(raw.get("title"))
-        saving = _text_of(raw, "saving_month")
         if raw.get("kind") == "move":
             what = f"a change to how it runs ({title})" if title else "a change to how it runs"
         else:
             what = f"moving to {title}" if title else "moving it"
+        lines.append(f"For {label}, we recommend {what} [{pid}].")
+        saving = _text_of(raw, "saving_month")
         if saving is not None:
-            lines.append(f"For {label}, {what} could save {saving} [{pid}].")
-        else:
-            lines.append(f"For {label}, we recommend {what} [{pid}].")
+            lines.append(f"This could save {saving} [{pid}].")
     if not advised:
         lines.append(NOTHING_TO_RECOMMEND)
     couldnt = sorted(k for k in pack.facts if k.startswith("F-couldnt-"))
@@ -795,11 +815,11 @@ def _summary(pack: Pack) -> str:
     return " ".join(lines)
 
 
-def _profile_lines(pack: Pack, label: str, s: str) -> list[str]:
+def _profile_lines(pack: Pack, s: str) -> list[str]:
     lines: list[str] = []
     cost = _str(pack.facts.get(f"F-cost-{s}"))
     if cost is not None:
-        lines.append(f"{label} costs {cost} a month today [F-cost-{s}].")
+        lines.append(f"Today this part costs {cost} a month [F-cost-{s}].")
     req = _str(pack.facts.get(f"F-profile-{s}-req-month"))
     if req is not None:
         lines.append(f"It handles {req} requests a month [F-profile-{s}-req-month].")
@@ -819,34 +839,38 @@ def _breakeven_lines(pack: Pack, pid: str) -> list[str]:
         return []
     state = fact.get("state")
     if state == "always_alt":
-        return [f"It stays cheaper than today at every traffic level we checked [{fid}]."]
+        return [f"The move stays cheaper than today at every traffic level we checked [{fid}]."]
     lines: list[str] = []
     crossings = fact.get("crossings")
     for c in crossings if isinstance(crossings, list) else []:
         if not isinstance(c, Mapping) or _str(c.get("text")) is None:
             continue
         if c.get("alt_cheaper_above"):
-            lines.append(f"It is cheaper than today above {c['text']} [{fid}].")
+            lines.append(f"The move is cheaper than today above {c['text']} [{fid}].")
         else:
-            lines.append(f"It stops being cheaper than today above {c['text']} [{fid}].")
+            lines.append(f"The move stops being cheaper than today above {c['text']} [{fid}].")
     return lines
 
 
 def _why(pack: Pack, pid: str) -> str:
+    """Why we recommend ``pid``. As in ``_summary``, the part is named in a sentence with no
+    number."""
     raw = pack.items.get(pid)
-    named = _label_slug(pid, pack)
+    named = _owner(pid, pack)
     if not isinstance(raw, Mapping) or named is None or raw.get("status") == BEING_CHECKED:
         raise KeyError(pid)
     label, s = marker(named[0]), named[1]
     title = _str(raw.get("title"))
     lines: list[str] = []
-    saving = _text_of(raw, "saving_month")
-    what = f"Moving {label} to {title}" if title else f"This change to {label}"
-    if saving is not None:
-        lines.append(f"{what} could save {saving} [{pid}].")
+    if raw.get("kind") == "move":
+        what = f"a change to how {label} runs" + (f" ({title})" if title else "")
     else:
-        lines.append(f"{what} is what we recommend [{pid}].")
-    lines += _profile_lines(pack, label, s)
+        what = f"moving {label} to {title}" if title else f"moving {label}"
+    lines.append(f"We recommend {what} [{pid}].")
+    saving = _text_of(raw, "saving_month")
+    if saving is not None:
+        lines.append(f"This could save {saving} [{pid}].")
+    lines += _profile_lines(pack, s)
     lines += _breakeven_lines(pack, pid)
     payback = _text_of(raw, "payback")
     if payback is not None:

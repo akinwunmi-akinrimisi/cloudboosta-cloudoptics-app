@@ -700,22 +700,26 @@ Same facts and same catalogue version give the same plan, byte for byte (`facts_
   - Workspace setting "Redact names sent to AI" (**on by default** for workspaces whose answer for any application is "personal" or "payment or health") replaces names and ids with stable aliases (`ec2-1`, `db-1`) before sending and maps them back after validation.
   - The provider is added to the **sub-processor list** (PRD v2 §5, release-checklist row 5) before the report ships.
   - A workspace can turn the narrative off entirely and get template text.
-- **As built (S5b plan Task 26, 23 Dec 2026; Q7 = A, X2).**
+- **As built (S5b plan Task 26, 23 Dec 2026; Q7 = A, X2; corrected in #187 review fix round 1 to say exactly what the code does).**
   - Claude never sees a real name, whatever the setting. The pack carries numbered labels ("database 2"), and the model names a part only as a `[[label]]` marker.
   - When the workspace admin allows real names (`narrative_real_names`), markers in **validated** text are replaced by the real names afterwards. Otherwise they read as labels.
-  - A real name, ARN, resource id, email or URL in the model's text fails validation either way.
-  - The validator (`report/validate.py`) goes further than the list above, sentence by sentence:
-    - every number must come from a fact or item the sentence cites, quoted whole (a range, payback or effort only as its formatted text, so no P10/P50/P90 can move);
-    - numbers in words are refused;
-    - a sentence citing an item still being checked by Cloudboosta carries no number;
-    - option, variant, move and veto ids must be in the plan.
+  - The validator (`report/validate.py`) replaces the four steps above. Section by section it checks: the section is the summary or a `why:<P-id>` of the pack; the text isn't empty or over 6,000 characters; no banned word; and no leak (an ARN, `aws:` id, workload id, AWS resource id, email address, web address with or without a scheme, "dot com", or any real name or id the job passes in, case-insensitive, three characters or more). Then sentence by sentence:
+    - **Markers and ids.** Every `[[label]]` is a label of the pack; every `[F-…]`/`[P-…]` is a fact or item of the pack; every option, variant, move and veto id written out is in the plan. A `why:` section cites its own item.
+    - **Attribution.** A sentence that names parts may cite, and quote, only facts and items about those parts (`copy.label_of`: `P-<slug>-…`, `F-cost-<slug>`, `F-profile-<slug>-…`, `F-breakeven-<slug>-…`). A fact about the whole application (`F-gate-eps`, `F-couldnt-…`) goes in a sentence that names no part.
+    - **Numbers, an allow-list.** The strings of the facts and items the sentence may cite are taken out, whole and on a boundary (no letter, digit, decimal part or per cent sign after; no letter, digit, sign or currency symbol before). A range, payback or effort is quotable only as its formatted text, so no P10, P50 or P90 can move. Then nothing numeric may be left: no character Unicode counts as numeric (any script's digits, fractions, circled and Roman numeral characters, superscripts), no per cent or per mille sign, no capital Roman numeral of two letters or more, and no number word (zero to nineteen, the tens, hundred to trillion, dozen, half, quarter, double, triple, quadruple, twice, thrice, any "-fold", ordinals first to billionth, "per cent", "percent"). Item titles (catalogue names such as "Amazon EC2 On-Demand") are names, not numbers, and come out first.
+    - **"one" and "first".** Both are common in prose but can't be told from quantities by a pattern. Decision: "one" passes only in "one-off"; "first" never passes. Text that needs them gets template text.
+    - **Plain characters.** What is left holds only printable ASCII and common typographic punctuation, so a lookalike letter from another script can't hide a number word.
+    - **Being checked.** A sentence that cites an item still being checked by Cloudboosta, or names a part with one, holds no number at all, whatever it cites.
+  - Template text (`report/copy.py`) passes the same checks. It never puts a number in a sentence that names a part ("We recommend moving [[web service 1]] to … [P-…]. This could save … [P-…].").
+  - **Limits.** The validator checks which strings a sentence quotes, not what it says about them. The right figure under the wrong verb passes: a part's cost called a saving ("[[web service 1]] could save $412.50 a month [F-cost-web-service-1]"); a test pins this. A sentence that names no part may cite any fact, so a pronoun can still point a figure at the part named in the sentence before. The system prompt asks for neither, and every figure on the page comes from the pack.
   - Problems are fixed codes, logged without the text.
   - One request per report, at the end of the report job, outside its time box:
     - `client.beta.messages.create` with the pinned `narrative_model` (default `claude-opus-5-5`), `output_config.format` (a JSON schema of the pack's sections) and effort `medium`;
     - server-side fallback `fallbacks: "default"`, with no tools, thinking setting or temperature;
     - `max_retries=0` and a 60 s timeout.
   - A refusal, the token limit, an error, a timeout or a section that fails validation gives template text. Each section falls back alone. `model_id` is the model that served.
-  - Off by default (`CLOUDOPTICS_NARRATIVE_ENABLED`, owner action O11). Sources: Anthropic, below.
+  - **Off by default, twice.** The platform switch (`CLOUDOPTICS_NARRATIVE_ENABLED`, owner action O11) is off. The workspace switch is opt-in: `tenant.narrative_enabled` defaults to false, and migration 0072 set it to false for every existing workspace (decision of the #187 review; the founder can revisit it at O11). Only a workspace admin can turn it, or `narrative_real_names`, on (`PATCH /v1/tenants/{t}`, audited as `tenant.updated` with before and after).
+  - **Model (founder, O11).** The default stays `claude-opus-5-5`. Anthropic's pricing page (read 23 Dec 2026) also lists Claude Opus 5.6 and Claude Sonnet 5.6 at the same prices as Opus 5.5 and Sonnet 5.5, and suggests starting with Opus 5.6. Which model to pin is the founder's choice at O11; `narrative_model` changes it without code. Sources: Anthropic, below.
 
 ### 10.5 Reproducibility
 
@@ -1091,7 +1095,7 @@ All accessed 15 Dec 2026.
 - The AWS icons page has no FAQ or usage terms beyond the one grant sentence.
 
 **Anthropic (read 23 Dec 2026; plan Task 26, N1)**
-- Pricing (Claude Opus 5.5 $4 / $20 per MTok input / output, cache hits $0.20; Claude Sonnet 5.5 $2 / $10, cache hits $0.10): https://platform.claude.com/docs/en/about-claude/pricing
+- Pricing (Claude Opus 5.5 and Claude Opus 5.6 $4 / $20 per MTok input / output, cache hits $0.20; Claude Sonnet 5.5 and Claude Sonnet 5.6 $2 / $10, cache hits $0.10; "Start with Claude Opus 5.6 for most workloads"): https://platform.claude.com/docs/en/about-claude/pricing
 - Structured outputs (`output_config.format`, check the stop reason before parsing): https://platform.claude.com/docs/en/build-with-claude/structured-outputs
 - Server-side fallback (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`; with a schema a refusal can stand with no fallback attempt; the top-level `model` names the model that answered): https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback , https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback/server-side-fallback/responses
-- Python SDK `anthropic` 2.25.0 (API version 2026-10-21): https://pypi.org/project/anthropic/
+- Python SDK `anthropic` 2.25.0, released 22 Dec 2026 (API version 2026-10-21; `Requires-Dist: httpx2<3,>=2.0.0`): https://pypi.org/project/anthropic/2.25.0/

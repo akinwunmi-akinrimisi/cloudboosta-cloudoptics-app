@@ -41,9 +41,11 @@ Task 27).
   listed there), and "The top-level ``model`` names the model that produced the returned
   message." The combination is documented as supported, with those cases ending in a refusal,
   which gives template text here.
-- SDK: ``anthropic`` 2.25.0 (PyPI, 23 Dec 2026), which sends API version 2026-10-21 and is built
-  on ``httpx2``. Claude Opus 5.5 thinks adaptively and rejects ``thinking: disabled``; no
-  ``thinking`` or ``temperature`` is sent. Thinking tokens are billed as output tokens.
+- SDK: ``anthropic`` 2.25.0 (released on PyPI 22 Dec 2026), which sends API version 2026-10-21.
+  It is built on ``httpx2``: its metadata says ``Requires-Dist: httpx2<3,>=2.0.0`` and
+  ``anthropic/_base_client.py`` imports ``httpx2``. Claude Opus 5.5 thinks adaptively and
+  rejects ``thinking: disabled``; no ``thinking`` or ``temperature`` is sent.
+  Thinking tokens are billed as output tokens.
 
 Network: this module never calls the API in tests or CI (the tests pass a fake client).
 """
@@ -104,11 +106,16 @@ pack.
 - Copy every number exactly as written in the pack, in a sentence that cites the fact or item \
 it comes from. Quote a range, a payback or an effort whole, as its "text" (for example "$40 to \
 $95 a month, likely $70"), never one end of it on its own.
-- Never compute, round, add up or compare numbers, and never write a number in words.
+- Never compute, round, add up or compare numbers, and never write a number in words: no \
+"one", "first", "half", "twice", "tenfold" or the like ("one-off" is fine), no Roman numerals \
+and no other digits or symbols. Only the pack's strings carry numbers.
+- A sentence that names a part may cite and quote only facts and items about that part. Put a \
+figure about the whole application in a sentence that names no part.
 - Name a part of the application only by its label inside double square brackets, for example \
-[[database 2]]. Never write any other name, id, ARN or account.
+[[database 2]]. Never write any other name, id, ARN, account or web address.
 - An item whose status is "being_checked" is being checked by Cloudboosta: you may say so, but \
-never give it a number or describe what it would save.
+never give it a number or describe what it would save. A sentence that names a part with \
+an item being checked holds no number at all.
 - Plain words for someone who isn't a cloud specialist. Short sentences, no headings, lists or \
 tables. Never use the words "FinOps", "Monte Carlo", "P50", "topology", "showback" or \
 "allocation key".
