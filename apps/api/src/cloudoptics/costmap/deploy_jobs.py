@@ -72,6 +72,7 @@ from cloudoptics.costmap.deploy.joined import (
     bill_facts,
     bill_option,
     history_of,
+    lb_reach,
     snapshot_facts,
 )
 from cloudoptics.costmap.deploy.judges import (
@@ -525,6 +526,12 @@ REPORT_WORKLOADS = text(
     "month_cost_usd, month_list_usd FROM map_workload "
     "WHERE snapshot_id = :s AND group_id = :g AND NOT over_limit ORDER BY workload_id"
 )
+# The application's workloads over the profiling limit: never profiled again, they appear in
+# the plan with ``profile_outdated_over_limit`` and nothing else (fix round 1, 7).
+OVER_LIMIT_WORKLOADS = text(
+    "SELECT workload_id FROM map_workload "
+    "WHERE snapshot_id = :s AND group_id = :g AND over_limit ORDER BY workload_id"
+)
 # The application's billed list cost: every workload of it, profiled or not (a sum is whole
 # only when every workload has a list cost, X9).
 GROUP_LIST_COST = text(
@@ -557,6 +564,12 @@ HELD_COMMITMENTS = text(
 LB_TARGETS = text(
     "SELECT src, dst FROM map_edge WHERE snapshot_id = :s AND kind = 'targets' "
     "AND src = ANY(:src) ORDER BY src, dst"
+)
+# Each target group's own target list (DescribeTargetHealth, kept by the collector): what the
+# graph should have made an edge for. Absent when the health read failed.
+GROUP_TARGET_LISTS = text(
+    "SELECT node_id, attrs -> 'Targets' AS targets FROM map_node "
+    "WHERE snapshot_id = :s AND node_id = ANY(:n) ORDER BY node_id"
 )
 # Whether the daily profile job runs for the connection (``profile_jobs.profile_run``): the
 # reason an outdated profile shows (#173 review I4).
@@ -786,11 +799,13 @@ class _Read:
     #: The team day rate at the report day's exchange rate (plan Task 20), or None.
     day_rate: DayRate | None = None
     #: Per load balancer node, the nodes its target groups target (plan Task 25).
-    targets: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    targets: Mapping[str, frozenset[str] | None] = field(default_factory=dict)
     #: The profile job runs for the connection (an outdated profile's reason, #173 I4).
     running: bool = True
     #: "What we couldn't see" facts for the application (Task 41), when read.
     deploy: DeployFacts | None = None
+    #: The application's workloads stored over the profiling limit (fix round 1, 7).
+    over_limit: tuple[str, ...] = ()
 
 
 def _decimal(value: Any) -> Decimal | None:
@@ -1026,6 +1041,10 @@ async def _read_application(
         _workload(r, group_id)
         for r in await db.execute(REPORT_WORKLOADS, {"s": snapshot, "g": group_id})
     ]
+    over_limit = tuple(
+        r.workload_id
+        for r in await db.execute(OVER_LIMIT_WORKLOADS, {"s": snapshot, "g": group_id})
+    )
     app_list = (await db.execute(GROUP_LIST_COST, {"s": snapshot, "g": group_id})).scalar()
     ids = [w.workload_id for w in workloads]
     profiles = {
@@ -1094,6 +1113,7 @@ async def _read_application(
         targets=targets,
         running=running,
         deploy=facts,
+        over_limit=over_limit,
     )
 
 
@@ -1102,25 +1122,27 @@ async def _lb_targets(
     snapshot: uuid.UUID,
     workloads: Sequence[Workload],
     nodes: Mapping[str, MapNodeRecord],
-) -> dict[str, frozenset[str]]:
+) -> dict[str, frozenset[str] | None]:
     """Per Application Load Balancer in front of a workload, every node its target groups
-    target (``map_edge`` ``targets``: load balancer to target group to target)."""
+    target (``map_edge`` ``targets``: load balancer to target group to target), or None when
+    a group's listed targets didn't all become edges (``joined.lb_reach``)."""
     albs = sorted(
         {n for w in workloads for n in w.front_door_ids if n in nodes and nodes[n].kind == "alb"}
     )
     if not albs:
         return {}
-    groups: dict[str, set[str]] = defaultdict(set)
+    groups: dict[str, set[str]] = {alb: set() for alb in albs}
     for r in await db.execute(LB_TARGETS, {"s": snapshot, "src": albs}):
         groups[r.src].add(r.dst)
     tgs = sorted({tg for found in groups.values() for tg in found})
     reached: dict[str, set[str]] = defaultdict(set)
+    listed: dict[str, object] = {}
     if tgs:
         for r in await db.execute(LB_TARGETS, {"s": snapshot, "src": tgs}):
             reached[r.src].add(r.dst)
-    return {
-        alb: frozenset(t for tg in groups.get(alb, ()) for t in reached.get(tg, ())) for alb in albs
-    }
+        for r in await db.execute(GROUP_TARGET_LISTS, {"s": snapshot, "n": tgs}):
+            listed[r.node_id] = r.targets
+    return lb_reach(groups, reached, listed)
 
 
 def _answers(row: Any) -> Answers:
@@ -1753,10 +1775,12 @@ def report_rows(
     )
 
 
-def plan_for(read: _Read, got: Assembled, deadline: float) -> Plan:
+def plan_for(read: _Read, got: Assembled, deadline: float, stop_at: float | None = None) -> Plan:
     """The application's plan (``plan.make_plan``) from what the job read and worked out: the
-    profile job's state for an outdated profile's reason, the "What we couldn't see" keys (an
-    option listed or better sets ``any_replatform_listed``), and why there's no day rate."""
+    profile job's state for an outdated profile's reason, the workloads over the profiling
+    limit, the "What we couldn't see" keys (an option listed or better sets
+    ``any_replatform_listed``), and why there's no day rate. ``stop_at`` is the job's timeout
+    on ``time.monotonic``: the planner thread stops there (``plan.PlanTimeoutError``)."""
     if read.day_rate is None:
         day_rate_reason: str | None = "not_set"
     else:
@@ -1767,7 +1791,11 @@ def plan_for(read: _Read, got: Assembled, deadline: float) -> Plan:
         review_on=get_settings().costmap_deploy_review,
         deadline=deadline,
         running=read.running,
+        over_limit=read.over_limit,
+        stop_at=stop_at,
         day_rate_reason=day_rate_reason,
+        # The present is the bill period's cost: a 730-hour month by its days (fix round 1, 1).
+        period_days=(read.period[1] - read.period[0]).days + 1,
     )
     if read.deploy is None:
         return plan
@@ -1792,7 +1820,11 @@ async def report_run(
         return "skipped"
     # The break-even deadline is the report's (Task 25): its start plus the budget, on the
     # monotonic clock, shared by every workload.
-    deadline = time.monotonic() + BREAKEVEN_BUDGET_S
+    started = time.monotonic()
+    deadline = started + BREAKEVEN_BUDGET_S
+    # The planner runs in a thread, which ``asyncio.timeout`` can't stop: it checks this
+    # itself (fix round 1, 6).
+    stop_at = started + timeout_s
     at = now or datetime.now(UTC)
     report_id = uuid.uuid4()
     async with get_sessionmaker()() as db:
@@ -1834,7 +1866,7 @@ async def report_run(
         try:
             async with asyncio.timeout(timeout_s):
                 read, got = await _assemble(db, tenant_id, group_id, now=at)
-                plan = await asyncio.to_thread(plan_for, read, got, deadline)
+                plan = await asyncio.to_thread(plan_for, read, got, deadline, stop_at)
                 rows = report_rows(read, got, report_id, tenant_id, group_id, plan)
                 rows = replace(rows, connection_id=group.connection_id)
                 async with db.begin():

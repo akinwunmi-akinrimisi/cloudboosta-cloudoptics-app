@@ -22,16 +22,20 @@ This module turns what the report job read into the ones nothing else writes:
 - ``node.db_engine`` and ``node.db_licence``: the primary database's ``Engine`` and its
   instances' ``LicenseModel`` (one value, else unknown), so an RDS reservation's engine and
   licence are compared (``commitments.carries_over``).
-- ``node.alb_sole_user``: every Application Load Balancer in front of the workload targets, through
+- ``node.alb_sole_user`` (unknown unless every target group's listed targets all became edges,
+  ``lb_reach``): every Application Load Balancer in front of the workload targets, through
   its target groups, only nodes of this workload (``map_edge`` ``targets``); unknown with no ALB.
 - ``workload.kind`` of a ``db`` workload (``types.db_fact_kind``) and ``workload.ddb_mode``
-  (DescribeTable ``BillingModeSummary.BillingMode``: ``PAY_PER_REQUEST`` is on-demand,
+  (DescribeTable ``BillingModeSummary.BillingMode``, else its capacity units, ``ddb_mode``:
+  ``PAY_PER_REQUEST`` is on-demand,
   ``PROVISIONED`` provisioned).
 
 **From the bill** (``bill_facts``), over the snapshot's cost period, each amount scaled to a
 730-hour month (``HOURS_PER_MONTH``, as ``commitments`` counts a month):
 
-- ``bill.read``: the period's lines were read (a usage type absent from them is none);
+- ``bill.read``: the period's lines were read and every one told apart under the workload's
+  option (``Billed``), so a usage type absent from them is none; false when the option's
+  prices couldn't classify them (stale, refresh failed, region missing) or there is no option;
 - ``bill.effective_cost_usd`` and ``bill.list_cost_usd`` (the present's own discount, #177 B1),
   ``bill.commitment_covered_usd`` (Σ Savings Plan and reservation effective cost, X9); each is
   absent when a summed line lacks it (never a partial sum, X9);
@@ -186,21 +190,68 @@ def _one(values: Sequence[str | None]) -> str | None:
     return seen.pop()
 
 
+def lb_reach(
+    lb_groups: Mapping[str, set[str] | frozenset[str]],
+    group_targets: Mapping[str, set[str] | frozenset[str]],
+    listed: Mapping[str, object],
+) -> dict[str, frozenset[str] | None]:
+    """Per load balancer, the nodes its target groups target, or None when they can't all be
+    seen (fix round 1, 2): a group with no target list (DescribeTargetHealth not read), a group
+    whose listed targets didn't all become an edge (an IP target in a peered VPC or on premises,
+    one matching two interfaces, a target not in the snapshot), or a load balancer with no
+    target group edge. ``listed`` is each group's ``Targets`` attribute (Id per target)."""
+    out: dict[str, frozenset[str] | None] = {}
+    for lb, groups in lb_groups.items():
+        reached: set[str] = set()
+        known = bool(groups)
+        for tg in groups:
+            targets = listed.get(tg)
+            if not isinstance(targets, list):
+                known = False
+                break
+            ids = targets_ids(targets)
+            edges = group_targets.get(tg, set())
+            if any(i.startswith("#") for i in ids) or len(ids) != len(edges):
+                known = False
+                break
+            reached |= edges
+        out[lb] = frozenset(reached) if known else None
+    return out
+
+
+def targets_ids(targets: list[object]) -> set[str]:
+    """The distinct target ids of a ``Targets`` list; a target without an Id counts as
+    ``#<index>``, which makes the group's reach unknown."""
+    return {
+        str(t.get("Id")) if isinstance(t, dict) and t.get("Id") else f"#{i}"
+        for i, t in enumerate(targets)
+    }
+
+
 def _alb_sole_user(
-    w: Workload, nodes: Mapping[str, MapNodeRecord], targets: Mapping[str, frozenset[str]]
+    w: Workload,
+    nodes: Mapping[str, MapNodeRecord],
+    targets: Mapping[str, frozenset[str] | None],
 ) -> bool | None:
+    """True only when every ALB in front of the workload is known to target only its nodes;
+    False when one targets another node; unknown (None) otherwise, never True by default."""
     albs = [n for n in w.front_door_ids if n in nodes and nodes[n].kind == "alb"]
     if not albs:
         return None
     own = set(w.node_ids)
-    return all(n in targets and targets[n] <= own for n in albs)
+    seen = [targets.get(n) for n in albs]
+    if any(t is not None and not t <= own for t in seen):
+        return False
+    if any(t is None for t in seen):
+        return None
+    return True
 
 
 def snapshot_facts(
     w: Workload,
     nodes: Mapping[str, MapNodeRecord],
     scaling: Sequence[ScalingRow],
-    targets: Mapping[str, frozenset[str]],
+    targets: Mapping[str, frozenset[str] | None],
 ) -> dict[str, object]:
     """The ``node.*`` and ``workload.*`` facts of one workload from its snapshot (module
     docstring). ``targets`` holds, per load balancer node, the nodes its target groups target."""
@@ -225,8 +276,28 @@ def snapshot_facts(
         out["node.db_engine"] = engine
         out["node.db_licence"] = _one([_attr_str(d, "LicenseModel") for d in dbs])
         if primary is not None and primary.kind == "dynamodb_table":
-            out["workload.ddb_mode"] = _DDB_MODE.get(str(primary.attrs.get("BillingMode")))
+            out["workload.ddb_mode"] = ddb_mode(primary.attrs)
     return out
+
+
+def ddb_mode(attrs: Mapping[str, object]) -> str | None:
+    """A DynamoDB table's capacity mode from DescribeTable (fix round 1, 9): its
+    ``BillingModeSummary.BillingMode``, else its ``ProvisionedThroughput``. On-demand tables
+    report 0 read and write capacity units ("For a table ... that uses on-demand capacity mode
+    (``PAY_PER_REQUEST``), this value is 0", ProvisionedThroughputDescription) and a provisioned
+    table has at least 1 of each (ProvisionedThroughput, "Minimum value of 1"). Anything else
+    (either unit missing, one zero and one not) is unknown."""
+    mode = _DDB_MODE.get(str(attrs.get("BillingMode")))
+    if mode is not None:
+        return mode
+    read, write = attrs.get("ReadCapacityUnits"), attrs.get("WriteCapacityUnits")
+    if not isinstance(read, int) or not isinstance(write, int):
+        return None
+    if read > 0 and write > 0:
+        return "provisioned"
+    if read == 0 and write == 0:
+        return "on_demand"
+    return None
 
 
 def bill_option(fact_kind: object, launch_type: object) -> str | None:
@@ -244,7 +315,7 @@ def bill_facts(
     if period_days <= 0:
         raise ValueError("a bill period has at least one day")
     scale = HOURS_PER_MONTH / Decimal(period_days * 24)
-    out: dict[str, Decimal | bool] = {"read": True}
+    out: dict[str, Decimal | bool] = {"read": isinstance(billed, Billed)}
 
     def total(values: Sequence[Decimal | None]) -> Decimal | None:
         if any(v is None for v in values):

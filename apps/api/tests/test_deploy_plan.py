@@ -30,6 +30,7 @@ from cloudoptics.costmap.deploy.draws import (
 from cloudoptics.costmap.deploy.plan import (
     CONFLICT_ORDER,
     Plan,
+    PlanTimeoutError,
     ReviewRow,
     commitment_days,
     decision_key,
@@ -235,6 +236,8 @@ def test_outdated_profile_gives_its_reason_and_no_ranges(
     assert wp.reason_key == want
     assert wp.options == () and wp.tuned_present_month_usd is None
     assert all(m.saving is None for m in wp.tune if m.move_id not in ("M19", "M21", "M22", "M23"))
+    if over:  # never profiled again: no plan at all (fix round 1, 7)
+        assert wp.tune == ()
 
 
 def test_total_range_from_per_draw_sums_not_summed_percentiles() -> None:
@@ -341,3 +344,89 @@ def test_kept_tune_move_is_the_tuned_present_and_its_saving_the_total(monkeypatc
     assert tuned.config == m13.config_after
     assert got.tune_saving_total == m13.saving
     assert wp.tuned_present_month_usd is not None
+
+
+def test_present_is_a_730_hour_month_whatever_the_bill_period() -> None:
+    """Fix round 1, 1: the present is the bill period's cost scaled to a 730-hour month (as the
+    bill facts are), and a period under 14 days is flagged for the report to say so."""
+    contexts = two_workloads()
+    billed = sum((c.workload.month_cost_usd for c in contexts), Decimal(0))
+    ten = plan_of(contexts, period_days=10)
+    assert ten.present_month_usd == (billed * Decimal(730) / Decimal(240)).quantize(
+        Decimal("0.000001")
+    )
+    assert (ten.period_days, ten.present_reason) == (10, planner.SHORT_PERIOD)
+    thirty = plan_of(contexts, period_days=30)
+    assert thirty.present_month_usd == (billed * Decimal(730) / Decimal(720)).quantize(
+        Decimal("0.000001")
+    )
+    assert thirty.present_reason is None
+    assert plan_of(contexts, period_days=14).present_reason is None
+    assert plan_of(contexts, period_days=13).present_reason == planner.SHORT_PERIOD
+
+
+def test_totals_count_bill_based_moves_without_draws(monkeypatch: Any) -> None:
+    """Fix round 1, 4: a workload with no shared draws (outdated profile) still adds its
+    recommended bill-based moves (M19, M21-M23: one figure each) to the totals."""
+    from cloudoptics.costmap.deploy.tune import MoveEval
+
+    old = Calibration(a=360.0, b=0.2, r2=0.95, se_b=0.01, n=672, se_b_hac=None)
+    c = with_history(replace(ctx("asg"), calib=old))
+    point = Range(Decimal(40), Decimal(40), Decimal(40))
+    move = MoveEval(
+        "M22", c.workload.workload_id, "recommended", None, point, None, None, None, "high",
+        (), None, ()
+    )  # fmt: skip
+    monkeypatch.setattr(planner, "evaluate_tune", lambda *a, **k: [move])
+    got = plan_of([c], period_days=30)
+    assert got.tune_saving_total == point
+    assert got.after_tune_total is not None
+    assert got.after_tune_total.p50 == got.present_month_usd - Decimal(40)
+
+
+def test_over_limit_workloads_appear_with_their_reason_and_no_plan() -> None:
+    """Fix round 1, 7: a workload over the profiling limit is never profiled again. Even with
+    a readable profile it gets no moves or options, only ``profile_outdated_over_limit``; one
+    the report read no lines for (not a context) is listed with that reason too, in order."""
+    c = with_history(ctx("asg"))
+    wid = c.workload.workload_id
+    got = plan_of([c], over_limit={wid, "w-0000over", "w-zzzzover"})
+    assert [w.workload_id for w in got.workloads] == sorted([wid, "w-0000over", "w-zzzzover"])
+    for wp in got.workloads:
+        assert wp.reason_key == PROFILE_OUTDATED_OVER_LIMIT
+        assert wp.tune == () and wp.options == () and wp.tuned_present_month_usd is None
+    # Not over the limit, the same workload is planned.
+    [planned] = plan_of([c]).workloads
+    assert planned.reason_key is None and planned.tune
+
+
+def test_planner_stops_at_the_report_timeout(monkeypatch: Any) -> None:
+    """Fix round 1, 6: the planner thread checks the report's ``stop_at`` between steps and
+    stops with ``PlanTimeoutError`` (a ``TimeoutError``) instead of outliving the job's timeout;
+    the break-even curves get the earlier of the two times."""
+    now = [0.0]
+    seen: list[str] = []
+    tune = planner.evaluate_tune
+
+    def slow_tune(c: DeployContext, *a: Any, **k: Any) -> Any:
+        seen.append(c.workload.workload_id)
+        now[0] += 50.0
+        return tune(c, *a, **k)
+
+    monkeypatch.setattr(planner, "evaluate_tune", slow_tune)
+    a = with_history(ctx("asg"))
+    b = replace(a, workload=replace(a.workload, workload_id="w-ffffffffffffffff"))
+    with pytest.raises(PlanTimeoutError):
+        plan_of([a, b], clock=lambda: now[0], stop_at=40.0)
+    assert seen == [a.workload.workload_id]  # nothing after the step that ran past it
+    assert issubclass(PlanTimeoutError, TimeoutError)
+    deadlines: list[float] = []
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        deadlines.append(kwargs["deadline"])
+        return []
+
+    monkeypatch.setattr(planner, "evaluate_tune", tune)
+    monkeypatch.setattr(planner, "evaluate_replatform", spy)
+    plan_of([a], clock=lambda: 0.0, deadline=60.0, stop_at=30.0)
+    assert deadlines == [30.0]

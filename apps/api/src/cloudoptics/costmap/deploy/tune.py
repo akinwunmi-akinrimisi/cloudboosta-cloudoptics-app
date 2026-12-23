@@ -154,6 +154,7 @@ from cloudoptics.costmap.deploy.simulate import (
     floor_for,
     instance_unit,
     needs_calibration,
+    per_month,
     price,
     price_vector,
     simulate_vec,
@@ -522,8 +523,8 @@ class _Run:
         )
         if isinstance(pv, CouldntPrice):
             return pv
-        out: np.ndarray = cost_vec(q, pv, shared.eps)
-        return out
+        # A 730-hour month, as the bill-based moves count one (fix round 1, 5).
+        return per_month(cost_vec(q, pv, shared.eps), shared.months.shape[1])
 
     def rate(
         self, option_id: str, driver: str, variant: str, context: Mapping[str, str] | None = None
@@ -779,8 +780,7 @@ def _m16(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
     if isinstance(gp3, CouldntPrice):
         return _Stop("couldnt_price", _price_reason(gp3))
     assert isinstance(run.shared, SharedDraws) and got.saving is not None
-    hours = run.shared.months.shape[1]
-    pool = (cur.min_units - after.min_units) * float(gb) * float(gp3) * hours / HOURS_PER_MONTH
+    pool = (cur.min_units - after.min_units) * float(gb) * float(gp3)  # GB-months, a month
     got.saving = got.saving - pool * (1.0 + run.shared.eps)
     if f.get("_boot_fallback"):
         got.caps.append("low")
@@ -821,13 +821,13 @@ def _m17(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
         if isinstance(r, CouldntPrice):
             return _Stop("couldnt_price", _price_reason(r))
     assert isinstance(od_rate, Decimal) and isinstance(spot_rate, Decimal)
-    saving = spot_hours * (float(od_rate) - float(spot_rate)) * (1.0 + shared.eps)
-    moved = float(np.median(spot_hours)) * float(od_rate)
+    saving = per_month(spot_hours * (float(od_rate) - float(spot_rate)) * (1.0 + shared.eps), hours)
+    moved = float(np.median(per_month(spot_hours, hours))) * float(od_rate)  # 730-h month
     kept = base * HOURS_PER_MONTH * float(od_rate)  # the On-Demand base stays covered
     lost, stranded, lines = run.lost(
         "ec2_on_demand", "spot", cur.context.get("$instance_type"), moved, kept
     )
-    before = q["instance_hours"] * float(od_rate) * (1.0 + shared.eps)
+    before = per_month(q["instance_hours"] * float(od_rate) * (1.0 + shared.eps), hours)
     out = _Outcome(
         saving=saving - lost,
         after_month=before - saving,
@@ -1216,7 +1216,7 @@ def _one_off(
         run.n,
     )
     month = got.after_month if got.after_month is not None else np.zeros(run.n)
-    daily = np.maximum(month, 0.0) / DAYS_PER_SERIES_MONTH
+    daily = np.maximum(month, 0.0) / (HOURS_PER_MONTH / 24.0)  # a 730-hour month's day
     cash = cash_one_off(od.dual_run_days, daily)
     full = one_off(od.effort_days, run.ctx.day_rate_usd, od.dual_run_days, daily)
     if full is None or got.saving is None:

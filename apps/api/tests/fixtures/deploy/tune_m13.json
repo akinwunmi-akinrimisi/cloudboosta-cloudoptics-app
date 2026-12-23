@@ -1,5 +1,5 @@
 {
-  "_about": "Fixed 4 units all month. Target tracking at 50% on 2 vCPU: busy hours need 10,800 vCPU-s / (2 x 0.5 x 3,600) = 3 units, quiet hours 0 -> the configured minimum 1. Instance-hours 2,880 -> 360x3 + 360x1 = 1,440. Saving 1,440 x $0.0832 = $119.808.",
+  "_about": "Fixed 4 units all month. Target tracking at 50% on 2 vCPU: busy hours need 10,800 vCPU-s / (2 x 0.5 x 3,600) = 3 units, quiet hours 0 -> the configured minimum 1. Instance-hours 2,880 -> 360x3 + 360x1 = 1,440. Saving 1,440 x $0.0832 = $119.808 over 720 h = $121.472 a 730-hour month.",
   "answers": {},
   "demand": {
     "busy": 10800.0,
@@ -8,7 +8,7 @@
   },
   "expect": {
     "confidence": "high",
-    "saving_p50": "119.808000",
+    "saving_p50": "121.472000",
     "status": "recommended"
   },
   "extra": {

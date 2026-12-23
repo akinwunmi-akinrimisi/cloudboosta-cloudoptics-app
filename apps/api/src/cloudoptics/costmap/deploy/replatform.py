@@ -104,6 +104,7 @@ from cloudoptics.costmap.deploy.roundtrip import CAPS_BY_PAIR
 from cloudoptics.costmap.deploy.simulate import (
     GB_S_PER_VCPU_S,
     HOUR_S,
+    HOURS_PER_MONTH,
     INSTANCE_OPTIONS,
     TARGET_UTIL_DEFAULT,
     TASK_OPTIONS,
@@ -111,6 +112,7 @@ from cloudoptics.costmap.deploy.simulate import (
     cost_vec,
     drivers_for,
     floor_for,
+    per_month,
     pick_unit,
     price_vector,
     provisioned_for,
@@ -386,7 +388,8 @@ def _cost(ctx: DeployContext, legs: Sequence[_Leg], shared: SharedDraws) -> np.n
             leg.cfg, shared.months, ctx.calib, shared.b, 1.0, leg.od, start_how=ctx.month_how
         )
         total = total + cost_vec(q, leg.pv, shared.eps)
-    return total
+    # A 730-hour month, as the bill and the commitments count one (fix round 1, 5).
+    return per_month(total, np.asarray(shared.months).shape[1])
 
 
 def _price(ctx: DeployContext, cfg: OptionConfig) -> PriceVector | CouldntPrice:
@@ -883,7 +886,7 @@ def _priced_eval(
     adj = float(eff.month_usd - list_range.p50)
     saving_draws = _present_month_draws(present, job.offset) + _present_discount(ctx) - (alt + adj)
     od = legs[0].od
-    alt_daily = alt / (np.asarray(job.shared.months).shape[1] / _HOURS_PER_DAY)
+    alt_daily = alt / (HOURS_PER_MONTH / _HOURS_PER_DAY)  # ``alt`` is a 730-hour month
     cost = one_off(od.effort_days, ctx.day_rate_usd, od.dual_run_days, alt_daily)
     if cost is None:
         once, back = cash_one_off(od.dual_run_days, alt_daily), None

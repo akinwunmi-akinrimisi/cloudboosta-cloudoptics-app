@@ -334,13 +334,20 @@ def test_dynamodb_keeps_billing_mode_size_indexes_stream() -> None:
     assert music.arn == arn("dynamodb", "table/Music") == music.native_id
     assert music.attrs == {
         "BillingMode": "PROVISIONED",
+        "ReadCapacityUnits": 5,
+        "WriteCapacityUnits": 5,
         "TableSizeBytes": 2048,
         "GlobalSecondaryIndexes": [{"IndexName": "GenreIndex", "IndexSizeBytes": 512}],
         "LocalSecondaryIndexes": [{"IndexName": "TitleIndex", "IndexSizeBytes": 256}],
         "LatestStreamArn": arn("dynamodb", "table/Music/stream/2026-12-15T10:00:00.000"),
     }
     orders = one(out, "Orders")
-    assert orders.attrs == {"BillingMode": "PAY_PER_REQUEST", "TableSizeBytes": 10485760}
+    assert orders.attrs == {
+        "BillingMode": "PAY_PER_REQUEST",
+        "ReadCapacityUnits": 0,
+        "WriteCapacityUnits": 0,
+        "TableSizeBytes": 10485760,
+    }
     text = json.dumps([n.attrs for n in out.nodes])
     for leaked in ("AttributeName", "KeySchema", "ItemCount", "KeyType"):
         assert leaked not in text

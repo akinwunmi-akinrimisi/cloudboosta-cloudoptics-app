@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -149,9 +150,34 @@ def price_rows(owner_sql: Any) -> None:  # type: ignore[no-untyped-def]
     # No GB-second row: C's present can't be priced from the cache (#172 review round 2).
 
 
-async def test_report_job_judges_three_tier_application(  # type: ignore[no-untyped-def]
-    client: AsyncClient, login, owner_sql, monkeypatch
-) -> None:
+@dataclass
+class Seeded:
+    """The seeded application (``seed``) and the figures its tests check."""
+
+    w: Any
+    group: Any
+    wa: Workload
+    wb: Workload
+    wc: Workload
+    qty_a: Decimal
+    qty_b: Decimal
+    hours: int
+    ebs: Decimal
+    month_list: dict[str, Decimal]
+
+
+async def seed(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    *,
+    b_over: Decimal = Decimal("1.07"),
+    hac: bool = False,
+) -> Seeded:
+    """The three-workload application of the module docstring, with its prices. ``b_over``: B's
+    bill over its simulation (1.07 fails the gate; 1 passes it, ε 0). ``hac``: the calibrations
+    carry their Newey-West error, so the planner can draw (else ``profile_outdated``)."""
     w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
     deploy_on(monkeypatch, w.tenant)
     t, snap = uuid.UUID(w.tenant), uuid.UUID(str(w.snapshot))
@@ -204,7 +230,7 @@ async def test_report_job_judges_three_tier_application(  # type: ignore[no-unty
     # The bill over the cost period (one resource-day row each, list cost = quantity x rate).
     units_a, units_b = 3, 11
     qty_a = Decimal(units_a * hours)
-    qty_b = Decimal(units_b * hours) * Decimal("1.07")  # billed 7% above the simulation
+    qty_b = Decimal(units_b * hours) * b_over  # 1.07: billed 7% above the simulation
     requests = Decimal(int(1000 * hours))
     gb_s = requests * Decimal("0.1") * Decimal("0.5")  # 100 ms at 0.5 GB
     ebs = Decimal("12.5")  # a 125 GB gp3 volume at $0.10 a GB-month: billed, not gated
@@ -321,11 +347,16 @@ async def test_report_job_judges_three_tier_application(  # type: ignore[no-unty
             )
 
     # Profiles: A and B calibrated; C with its mean Duration and requests a month.
-    calib = {"a": 360.0, "r2": 0.95, "se_b": 0.01, "n": 672}
+    calib: dict[str, float] = {"a": 360.0, "r2": 0.95, "se_b": 0.01, "n": 672}
+    steady: dict[str, float] = {}
+    if hac:
+        calib["se_b_hac"] = 0.02
+        # C busy all day, every hour: M26 (Lambda to steady compute) is detected.
+        steady = {"busy_share": 0.6, "zero_hour_share": 0.0, "quiet_hour_share": 0.0}
     for wl, cal, feats in (
         (wa, {**calib, "b": 0.2}, {}),
         (wb, {**calib, "b": 1.0}, {}),
-        (wc, None, {"latency_avg_s": 0.1, "req_month": float(requests)}),
+        (wc, None, {"latency_avg_s": 0.1, "req_month": float(requests), **steady}),
     ):
         owner_sql(
             "INSERT INTO map_profile (id, tenant_id, connection_id, workload_id, snapshot_id, "
@@ -380,6 +411,16 @@ async def test_report_job_judges_three_tier_application(  # type: ignore[no-unty
                 [value] * n_hours,
             )
     price_rows(owner_sql)
+    return Seeded(w, group, wa, wb, wc, qty_a, qty_b, hours, ebs, month_list)
+
+
+async def test_report_job_judges_three_tier_application(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    got = await seed(client, login, owner_sql, monkeypatch)
+    w, group, wa, wb, wc = got.w, got.group, got.wa, got.wb, got.wc
+    qty_a, qty_b, hours, ebs, month_list = got.qty_a, got.qty_b, got.hours, got.ebs, got.month_list
+    units_b = 11
     try:
         assert await report(w, str(group)) == "ready"
         [(gate_json, missing)] = owner_sql(

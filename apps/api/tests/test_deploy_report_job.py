@@ -267,6 +267,21 @@ def test_plan_says_why_there_is_no_day_rate() -> None:
     assert plan.day_rate_reason == "not_set" and "not_set" in DAY_RATE_REASON
 
 
+def test_plan_present_is_a_730_hour_month_of_the_bill_period() -> None:
+    """Fix round 1, 1: the plan's present is the bill period's cost scaled to a 730-hour month
+    by its days (two days here, so flagged as a short period), as the bill facts are."""
+    import time
+
+    from cloudoptics.costmap.deploy.plan import SHORT_PERIOD
+
+    read, rates = fixed_asg_read()
+    got = work_out(read, rates, load_catalogue(), load_moves())
+    plan = deploy_jobs.plan_for(read, got, time.monotonic() + BREAKEVEN_BUDGET_S)
+    assert (plan.period_days, plan.present_reason) == (2, SHORT_PERIOD)
+    billed = sum((c.workload.month_cost_usd for c in got.contexts), Decimal(0))
+    assert plan.present_month_usd == quantise(billed * Decimal(730) / Decimal(48))
+
+
 async def test_report_noop_when_deploy_off(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch, cw
 ) -> None:
@@ -877,25 +892,32 @@ async def test_contexts_carry_this_months_read_pause(  # type: ignore[no-untyped
 
 
 async def test_report_saves_the_plan_with_a_deadline_from_its_start(  # type: ignore[no-untyped-def]
-    client: AsyncClient, login, owner_sql, monkeypatch, cw
+    client: AsyncClient, login, owner_sql, monkeypatch
 ) -> None:
     """Task 25: the break-even deadline is the report's start plus the budget (not the planner's
-    start), and the plan's options and moves are saved as rows."""
+    start), the planner's stop is the start plus the job's timeout, and the plan's options and
+    moves are saved as rows. The e2e application with B billed as simulated (ε 0), so the gate
+    passes and the re-platform options are real rows (fix round 1, 8)."""
     import time
 
-    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    from test_deploy_report_e2e import VERSION, seed
+
+    got = await seed(client, login, owner_sql, monkeypatch, b_over=Decimal(1), hac=True)
+    w, group = got.w, str(got.group)
     seen: dict[str, float] = {}
     assemble, plan_for = deploy_jobs._assemble, deploy_jobs.plan_for
 
     async def slow_assemble(*args: Any, **kwargs: Any) -> Any:
-        got = await assemble(*args, **kwargs)
+        out = await assemble(*args, **kwargs)
         await asyncio.sleep(0.2)
         seen["assembled"] = time.monotonic()
-        return got
+        return out
 
-    def spy(read: Any, got: Any, deadline: float) -> Any:
+    def spy(read: Any, got: Any, deadline: float, stop_at: float | None = None) -> Any:
         seen["deadline"] = deadline
-        return plan_for(read, got, deadline)
+        assert stop_at is not None
+        seen["stop_at"] = stop_at
+        return plan_for(read, got, deadline, stop_at)
 
     monkeypatch.setattr(deploy_jobs, "_assemble", slow_assemble)
     monkeypatch.setattr(deploy_jobs, "plan_for", spy)
@@ -904,8 +926,10 @@ async def test_report_saves_the_plan_with_a_deadline_from_its_start(  # type: ig
         assert await report(w, group) == "ready"
         assert before + BREAKEVEN_BUDGET_S <= seen["deadline"]
         assert seen["deadline"] < seen["assembled"] + BREAKEVEN_BUDGET_S - 0.1
-        [plan] = owner_sql("SELECT plan FROM map_report WHERE group_id = %s", group)
-        plan = plan[0]
+        start = seen["deadline"] - BREAKEVEN_BUDGET_S
+        assert seen["stop_at"] == pytest.approx(start + deploy_jobs.REPORT_TIMEOUT_S)
+        [(plan, gate)] = owner_sql("SELECT plan, gate FROM map_report WHERE group_id = %s", group)
+        assert gate["status"] == "pass", gate
         want_moves = {
             (p["workload_id"], m["move_id"]) for p in plan["workloads"] for m in p["tune"]
         }
@@ -926,8 +950,66 @@ async def test_report_saves_the_plan_with_a_deadline_from_its_start(  # type: ig
             "JOIN map_report r ON r.id = e.report_id WHERE r.group_id = %s",
             group,
         )
-        # This application's gate fails, so it has no re-platform option (``plan_rows`` below).
-        assert want_options <= {tuple(o) for o in got_options}
+        # The gate passed, so C's (M26) options were worked out: ECS on Fargate and Express
+        # Mode, both variants (couldn't check until the application's questions are answered).
+        assert {(o[1], o[2]) for o in want_options} == {
+            (o, v) for o in ("ecs_fargate", "ecs_express_mode") for v in ("x86_64", "arm64")
+        }
+        rows = {tuple(o) for o in got_options}
+        assert want_options <= rows
+        # Besides them, only each workload's present (``plan_rows``).
+        assert len(rows - want_options) <= len(plan["workloads"])
+    finally:
+        owner_sql("DELETE FROM aws_price_rate WHERE version = %s", VERSION)
+
+
+async def test_planner_past_the_report_timeout_saves_a_timeout(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """Fix round 1, 6: the planner thread stops itself at the job's timeout (``PlanTimeoutError``),
+    and the report is saved with the timeout's note, not as an unexpected failure."""
+    import time
+
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    plan_for = deploy_jobs.plan_for
+
+    def late(read: Any, got: Any, deadline: float, stop_at: float | None = None) -> Any:
+        return plan_for(read, got, deadline, time.monotonic() - 1.0)  # already past it
+
+    monkeypatch.setattr(deploy_jobs, "plan_for", late)
+    try:
+        assert await report(w, group) == "timeout"
+        # Saved as a failed report with the timeout's note, as the job's own timeout is.
+        assert [r[1:3] for r in reports(owner_sql, group)] == [("failed", deploy_jobs.TIMEOUT_NOTE)]
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_over_limit_workload_is_in_the_report_with_its_reason(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """Fix round 1, 7: a workload stored over the profiling limit appears in the saved plan
+    with ``profile_outdated_over_limit`` and no moves or options."""
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    rows = owner_sql(
+        "SELECT workload_id FROM map_workload WHERE group_id = %s ORDER BY workload_id", group
+    )
+    assert len(rows) >= 2
+    over = rows[0][0]
+    owner_sql(
+        "UPDATE map_workload SET over_limit = true WHERE group_id = %s AND workload_id = %s",
+        group,
+        over,
+    )
+    try:
+        assert await report(w, group) == "ready"
+        [(plan,)] = owner_sql("SELECT plan FROM map_report WHERE group_id = %s", group)
+        by_id = {p["workload_id"]: p for p in plan["workloads"]}
+        assert set(by_id) == {r[0] for r in rows}
+        assert by_id[over]["reason_key"] == "profile_outdated_over_limit"
+        assert by_id[over]["tune"] == [] and by_id[over]["options"] == []
+        assert all(p["reason_key"] != "profile_outdated_over_limit" for k, p in by_id.items()
+                   if k != over)  # fmt: skip
     finally:
         clear(owner_sql, w)
 

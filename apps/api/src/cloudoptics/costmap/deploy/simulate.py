@@ -131,6 +131,7 @@ __all__ = [
     "floor_for",
     "list_rate",
     "needs_calibration",
+    "per_month",
     "pick_unit",
     "present_config",
     "price",
@@ -144,7 +145,7 @@ __all__ = [
 #: The simulator's and the gate's behaviour version: bump it when a formula, a tolerance (the
 #: gate's 1%, 5% and 80%) or the default target utilisation changes. Reports hash it (S49,
 #: #172 review M7).
-SIMULATOR_VERSION = "sim-2026-12-22.1"
+SIMULATOR_VERSION = "sim-2026-12-23.1"
 TARGET_UTIL_DEFAULT = 0.5
 GB_S_PER_VCPU_S = 1769 / 1024  # DC32: 1,769 MB in GB of 1,024 MB
 DDB_TARGET = 0.7  # DC19
@@ -159,6 +160,15 @@ GIB = float(1024**3)
 HOUR_S = 3600.0
 #: AWS's 730-hour month: ``fixed_monthly`` quantities are spread over the series by it.
 HOURS_PER_MONTH = 730.0
+
+
+def per_month(values: np.ndarray, hours: int | float) -> np.ndarray:
+    """A cost over ``hours`` simulated hours (the draws' 720-hour months) as a 730-hour month,
+    the month every bill-based figure uses, so no total mixes the two (fix round 1, 5)."""
+    out: np.ndarray = np.asarray(values) * (HOURS_PER_MONTH / float(hours))
+    return out
+
+
 #: Two list-rate readings closer than this are the same rate (the 1% price check tolerance).
 TIER_AGREE = Decimal("0.01")
 MICRO = Decimal("0.000001")

@@ -8,6 +8,7 @@ DescribeSubnets, DescribeAutoScalingGroups, DescribeDBInstances, DescribeTable).
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -21,6 +22,7 @@ from cloudoptics.costmap.deploy.joined import (
     bill_facts,
     bill_option,
     history_of,
+    lb_reach,
     snapshot_facts,
 )
 from cloudoptics.costmap.deploy.types import db_fact_kind
@@ -147,6 +149,37 @@ def test_dynamodb_table_is_workload_kind_dynamodb(mode: str | None, want: str | 
     assert db_fact_kind("rds_cluster", "mysql") == "rds"  # a Multi-AZ DB cluster
 
 
+@pytest.mark.parametrize(
+    ("attrs", "want"),
+    [
+        ({"ReadCapacityUnits": 5, "WriteCapacityUnits": 5}, "provisioned"),
+        ({"ReadCapacityUnits": 0, "WriteCapacityUnits": 0}, "on_demand"),
+        ({"ReadCapacityUnits": 5}, None),
+        ({"ReadCapacityUnits": 0, "WriteCapacityUnits": 3}, None),
+        ({}, None),
+        # The summary wins when it is there.
+        (
+            {"BillingMode": "PAY_PER_REQUEST", "ReadCapacityUnits": 0, "WriteCapacityUnits": 0},
+            "on_demand",
+        ),
+        (
+            {"BillingMode": "PROVISIONED", "ReadCapacityUnits": 1, "WriteCapacityUnits": 1},
+            "provisioned",
+        ),
+    ],
+)
+def test_dynamodb_mode_from_capacity_units_without_a_summary(
+    attrs: dict[str, object], want: str | None
+) -> None:
+    """Fix round 1, 9: DescribeTable's BillingModeSummary may be missing (a table never switched
+    to on-demand). ProvisionedThroughputDescription documents 0 read and write units for an
+    on-demand table, and ProvisionedThroughput a minimum of 1 for a provisioned one (read 23 Dec
+    2026), so the units tell the mode; anything else stays unknown."""
+    table = node("dynamodb_table", "table/orders", **attrs)
+    w = workload(kind="db", primary=table.node_id)
+    assert snapshot_facts(w, {table.node_id: table}, [], {})["workload.ddb_mode"] == want
+
+
 def test_alb_sole_user() -> None:
     nodes = asg_snapshot()
     alb = node("alb", "alb/app")
@@ -157,10 +190,30 @@ def test_alb_sole_user() -> None:
     assert snapshot_facts(w, nodes, [], {alb.node_id: frozenset({i1})})["node.alb_sole_user"]
     other = frozenset({i1, f"aws:{ACCT}:{REGION}:i-9"})
     assert snapshot_facts(w, nodes, [], {alb.node_id: other})["node.alb_sole_user"] is False
-    # No targets read for it: not proven the sole user.
-    assert snapshot_facts(w, nodes, [], {})["node.alb_sole_user"] is False
+    # Targets not all seen (``lb_reach`` gives None): unknown, never True (fix round 1, 2).
+    assert snapshot_facts(w, nodes, [], {alb.node_id: None})["node.alb_sole_user"] is None
+    assert snapshot_facts(w, nodes, [], {})["node.alb_sole_user"] is None
     # No ALB in front: not applicable (unknown).
     assert snapshot_facts(asg_workload(nodes), nodes, [], {})["node.alb_sole_user"] is None
+
+
+TG = "tg-web"
+
+
+def test_lb_reach_peered_vpc_ip_target_is_unknown() -> None:
+    """Fix round 1, 2: an IP target in a peered VPC (or on premises) resolves to no interface,
+    so the graph makes no edge for it (graph.py drops it). The group's own list still names it:
+    the ALB's targets are not all seen, so the fact is unknown, not "sole user"."""
+    i1 = f"aws:{ACCT}:{REGION}:i-1"
+    listed = {TG: [{"Id": "10.0.1.5", "Port": 80}, {"Id": "172.31.9.9", "Port": 80}]}
+    reach = lb_reach({"alb": {TG}}, {TG: {i1}}, listed)
+    assert reach == {"alb": None}
+    # Every listed target became an edge: the set is known.
+    both = {TG: [{"Id": "10.0.1.5", "Port": 80}, {"Id": "10.0.1.5", "Port": 8080}]}
+    assert lb_reach({"alb": {TG}}, {TG: {i1}}, both) == {"alb": frozenset({i1})}
+    # Target health wasn't read (no list), or the ALB has no target group edge: unknown.
+    assert lb_reach({"alb": {TG}}, {TG: {i1}}, {TG: None}) == {"alb": None}
+    assert lb_reach({"alb": set()}, {}, {}) == {"alb": None}
 
 
 def line(usage: str, qty: str, listed: str | None = None, **kw: Any) -> PricedLine:
@@ -207,9 +260,9 @@ def test_bill_facts_never_partial_sums() -> None:
         line("USE1-DataTransfer-Out-Bytes", "5", None, effective_cost_usd=Decimal(1)),
     ]
     got = bill_facts(lines, CouldntPrice("many_skus", "x"), 30)
-    assert got == {"read": True, "effective_cost_usd": Decimal("2.027778")}
+    assert got == {"read": False, "effective_cost_usd": Decimal("2.027778")}
     assert bill_facts([], None, 30) == {
-        "read": True,
+        "read": False,
         "effective_cost_usd": Decimal(0),
         "list_cost_usd": Decimal(0),
         "commitment_covered_usd": Decimal(0),
@@ -311,3 +364,37 @@ def test_rds_reservation_compared_with_engine_and_licence() -> None:
     assert not c.carries(byol, "rds_instance", "", "db.r6g.large")  # licence unread
     c = replace(c, extra_facts={**c.extra_facts, "node.db_licence": "bring-your-own-license"})
     assert c.carries(byol, "rds_instance", "", "db.r6g.large")
+
+
+EKS_STD = row("AmazonEKS", "SKU-EKS-STD", "0.10", {"usagetype": "USE1-AmazonEKS-Hours:perCluster"})
+EKS_EXT = row(
+    "AmazonEKS", "SKU-EKS-EXT", "0.60", {"usagetype": "USE1-AmazonEKS-Hours:extendedSupport"}
+)
+
+
+@pytest.mark.parametrize("broken", ["stale", "refresh_failed"])
+def test_eks_bill_with_unreadable_prices_is_not_read(broken: str) -> None:
+    """Fix round 1, 3 (#176 I2): EKS price rows that are stale or failed to refresh can't
+    classify the cluster's lines, so the bill is not "read whole": M22 is couldn't check, never
+    silently zero extended-support hours."""
+    from test_deploy_tune import build, run
+
+    rates = card(EKS_STD, EKS_EXT)
+    if broken == "stale":
+        rates = replace(rates, today=rates.today + timedelta(days=60))
+    else:
+        # The refresh failed and no rows were cached: the term is passed over (``_line_skus``).
+        rates = replace(card(), failed=frozenset({("AmazonEKS", REGION)}))
+    lines = [line("USE1-AmazonEKS-Hours:extendedSupport", "720", "432")]
+    billed = billed_quantities(lines, CAT.options["eks_control_plane"], REGION, rates)
+    assert isinstance(billed, CouldntPrice)
+    bill = bill_facts(lines, billed, 30)
+    assert bill["read"] is False and "extended_support_hours" not in bill
+    got = run(build("m22", bill=bill), ("M22",))["M22"]
+    assert (got.status, got.reason_key) == ("couldnt_check", "bill")
+    # Readable rows: the hours are counted and M22 is worked out.
+    fine = billed_quantities(
+        lines, CAT.options["eks_control_plane"], REGION, card(EKS_STD, EKS_EXT)
+    )
+    assert isinstance(fine, Billed)
+    assert bill_facts(lines, fine, 30)["read"] is True

@@ -1,5 +1,5 @@
 {
-  "_about": "Minimum 3 -> two-AZ floor 2 (live, hours). Busy 3, quiet 3 -> 2. Saving 360 x $0.0832 = $29.952. 95 days of history: high.",
+  "_about": "Minimum 3 -> two-AZ floor 2 (live, hours). Busy 3, quiet 3 -> 2. Saving 360 x $0.0832 = $29.952 over 720 h = $30.368 a 730-hour month. 95 days of history: high.",
   "answers": {
     "busiest": "business_hours",
     "downtime": "hours",
@@ -13,7 +13,7 @@
   },
   "expect": {
     "confidence": "high",
-    "saving_p50": "29.952000",
+    "saving_p50": "30.368000",
     "status": "recommended"
   },
   "extra": {

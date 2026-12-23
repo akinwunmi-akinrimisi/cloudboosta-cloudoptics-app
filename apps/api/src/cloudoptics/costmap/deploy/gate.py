@@ -210,9 +210,12 @@ def _line_skus(
     rates: RateCard,
     variant: str | None,
     context: Mapping[str, str],
+    skipped: list[CouldntPrice] | None = None,
 ) -> dict[str, tuple[str, list[RateRow]]] | CouldntPrice:
     """The SKUs (with their term's driver and rows) of the option whose usage type is the
-    line's and whose filters match, or why the option's rows couldn't be read."""
+    line's and whose filters match, or why the option's rows couldn't be read. A term whose
+    service has no rows in the region (missing, or its refresh failed) is passed over and its
+    reason added to ``skipped``: the line may still be another term's."""
     wanted = bare_usage_type(line.usage_type)
     found: dict[str, tuple[str, list[RateRow]]] = {}
     for term in option.cost:
@@ -222,6 +225,8 @@ def _line_skus(
         rows = rates.service_rows(ref.service, region)
         if isinstance(rows, CouldntPrice):
             if rows.reason in ("region_missing", "refresh_failed"):
+                if skipped is not None:
+                    skipped.append(rows)
                 continue  # this term's service has no rows to hold the line
             return rows
         filters = _term_filters(ref, variant, context)
@@ -284,15 +289,18 @@ def billed_quantities(
     whose usage type is the line's (``_line_skus``; no rate is read, so a tiered SKU counts).
     A line no term names is not the option's and is left out. Fail closed: a line that matches
     more than one SKU, or different drivers under different variants, gives ``many_skus``, and
-    rows that couldn't be read give their reason, so no quantity is ever a partial sum."""
+    rows that couldn't be read give their reason, so no quantity is ever a partial sum; a line
+    no term names while some term's rows were missing gives that reason too, as the line may
+    be that term's (an EKS bill with no EKS prices is not "no extended support", #184 I3)."""
     quantity: dict[str, Decimal] = defaultdict(Decimal)
     listed: dict[str, Decimal | None] = {}
     variants: set[str] = set()
     for line in sorted(lines, key=lambda x: (x.node_id, x.usage_type, x.service_code)):
         drivers: set[str] = set()
         tried: list[str | None] = list(option.variants) or [None]
+        skipped: list[CouldntPrice] = []
         for variant in tried:
-            found = _line_skus(line, option, region, rates, variant, context or {})
+            found = _line_skus(line, option, region, rates, variant, context or {}, skipped)
             if isinstance(found, CouldntPrice):
                 return found
             if len(found) > 1:
@@ -302,6 +310,8 @@ def billed_quantities(
                 if variant is not None:
                     variants.add(variant)
         if not drivers:
+            if skipped:
+                return skipped[0]
             continue
         if len(drivers) > 1:
             return CouldntPrice("many_skus", f"{line.usage_type} names {len(drivers)} drivers")

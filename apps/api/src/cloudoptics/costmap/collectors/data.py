@@ -336,6 +336,11 @@ def _dynamodb(ddb: Any, out: Collected, account_id: str, region: str) -> None:
         mode = (table.get("BillingModeSummary") or {}).get("BillingMode")
         if mode:
             attrs["BillingMode"] = mode
+        # The capacity units tell the mode when the summary is absent (``joined.ddb_mode``).
+        throughput = table.get("ProvisionedThroughput") or {}
+        for unit in ("ReadCapacityUnits", "WriteCapacityUnits"):
+            if isinstance(throughput.get(unit), int):
+                attrs[unit] = throughput[unit]
         for key in ("GlobalSecondaryIndexes", "LocalSecondaryIndexes"):
             if table.get(key):
                 attrs[key] = [_index(x) for x in table[key]]

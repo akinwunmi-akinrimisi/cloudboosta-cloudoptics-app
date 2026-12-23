@@ -56,7 +56,12 @@ import numpy as np
 from cloudoptics.costmap.deploy import draws
 from cloudoptics.costmap.deploy.breakeven import BREAKEVEN_BUDGET_S
 from cloudoptics.costmap.deploy.commitments import DAYS_PER_MONTH, Day
-from cloudoptics.costmap.deploy.draws import N_DRAWS, SharedDraws, to_range
+from cloudoptics.costmap.deploy.draws import (
+    N_DRAWS,
+    PROFILE_OUTDATED_OVER_LIMIT,
+    SharedDraws,
+    to_range,
+)
 from cloudoptics.costmap.deploy.gate import GateResult
 from cloudoptics.costmap.deploy.rank import order, recommend
 from cloudoptics.costmap.deploy.replatform import OptionEval, evaluate_replatform
@@ -81,7 +86,10 @@ __all__ = [
     "CONFLICT_ORDER",
     "REGATE_SAVING_FLOOR",
     "REGATE_SAVING_SHIFT",
+    "SHORT_PERIOD",
+    "SHORT_PERIOD_DAYS",
     "Plan",
+    "PlanTimeoutError",
     "ReviewRow",
     "WorkloadPlan",
     "canonical",
@@ -91,6 +99,7 @@ __all__ = [
     "make_plan",
     "needs_regate",
     "plan_bytes",
+    "present_month",
     "total_range",
 ]
 
@@ -102,6 +111,10 @@ REGATE_SAVING_SHIFT = Decimal("0.25")
 #: ... or by at most this many US dollars a month, whichever is larger (plan X13). A review
 #: threshold, not a price: DC2 keeps prices and rates out of code, not policy limits.
 REGATE_SAVING_FLOOR = Decimal("50")
+#: A bill period shorter than this many days is disclosed (``Plan.present_reason``).
+SHORT_PERIOD_DAYS = 14
+SHORT_PERIOD = "short_bill_period"
+HOURS_PER_MONTH = Decimal(730)
 SEED_RULE = (
     "workload stream: SeedSequence(stable_u128(workload_id)); option stream: spawn_key "
     "(stable_u32(option_id),) (X10)"
@@ -118,6 +131,12 @@ class WorkloadPlan:
     reason_key: str | None = None
 
 
+class PlanTimeoutError(TimeoutError):
+    """The report's time ran out while planning (fix round 1, 6): ``make_plan`` checks its
+    ``stop_at`` between steps, so the planner thread stops instead of outliving the job's
+    timeout; the report job then saves a timeout, as for any other ``TimeoutError``."""
+
+
 @dataclass(frozen=True)
 class Plan:
     method: dict[str, object]
@@ -130,6 +149,10 @@ class Plan:
     after_tune_total: Range | None = None
     #: Why decisions have no day rate (``report/copy.py`` ``DAY_RATE_REASON``), else ``None``.
     day_rate_reason: str | None = None
+    #: The bill period the present was read over, in days (scaled to a 730-hour month).
+    period_days: int | None = None
+    #: ``SHORT_PERIOD`` when that period is under ``SHORT_PERIOD_DAYS`` (the report says so).
+    present_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -352,13 +375,30 @@ def commitment_days(ctx: DeployContext) -> tuple[Day, ...]:
 
 
 def _saving_draws(tune: Sequence[MoveEval], n: int) -> np.ndarray:
+    """Per draw, the sum of the recommended moves' savings: their draws, or the one figure of a
+    bill-based move without draws (its P50; such a saving is one figure, P10 = P50 = P90)."""
     total = np.zeros(n)
     for m in tune:
-        if m.status == "recommended" and m.saving_draws is not None:
+        if m.status != "recommended":
+            continue
+        if m.saving_draws is not None:
             if m.saving_draws.shape != (n,):
                 raise ValueError(f"{m.move_id} has {m.saving_draws.shape} draws, not {n}")
             total = total + m.saving_draws
+        elif m.saving is not None:
+            total = total + float(m.saving.p50)
     return total
+
+
+def present_month(contexts: Sequence[DeployContext], period_days: int | None) -> Decimal:
+    """The application's present cost a 730-hour month: the bill period's cost scaled as
+    ``joined.bill_facts`` scales the bill (``period_days`` None: already a month)."""
+    billed = sum((c.workload.month_cost_usd for c in contexts), Decimal(0))
+    if period_days is None:
+        return billed
+    if period_days <= 0:
+        raise ValueError("a bill period has at least one day")
+    return (billed * HOURS_PER_MONTH / Decimal(period_days * 24)).quantize(Decimal("0.000001"))
 
 
 def _normalised(ctx: DeployContext) -> DeployContext:
@@ -377,14 +417,26 @@ def make_plan(
     over_limit: Collection[str] = (),
     couldnt_see: Sequence[str] = (),
     day_rate_reason: str | None = None,
+    period_days: int | None = None,
+    stop_at: float | None = None,
     n: int = N_DRAWS,
 ) -> Plan:
     """The application's plan (module docstring). ``deadline`` is the report's break-even
     deadline on ``clock`` (default: ``clock()`` now plus ``BREAKEVEN_BUDGET_S``); ``running``
     whether the profile job runs for the connection and ``over_limit`` the workloads stored over
     the profiling limit (their outdated profiles' reason keys); ``couldnt_see`` the "What we
-    couldn't see" keys (Task 41)."""
+    couldn't see" keys (Task 41). An ``over_limit`` workload is never profiled again, so it has
+    no plan, only ``profile_outdated_over_limit`` (a listed id with no context too: the report
+    reads no lines for it). ``stop_at`` (``clock`` time) is the report job's own timeout:
+    passed it, the planner stops at its next step with ``PlanTimeoutError``."""
+
+    def in_time() -> None:
+        if stop_at is not None and clock() >= stop_at:
+            raise PlanTimeoutError("the report's time ran out while planning")
+
     when = deadline if deadline is not None else clock() + BREAKEVEN_BUDGET_S
+    if stop_at is not None:
+        when = min(when, stop_at)  # the break-even curves stop in time too
     ordered = [_normalised(c) for c in sorted(contexts, key=lambda c: c.workload.workload_id)]
     eps_abs = abs(float(gate.eps)) if gate.eps is not None else 0.0
     day_rate_set = any(c.day_rate_usd is not None for c in ordered)
@@ -392,7 +444,11 @@ def make_plan(
     staged = []
     tune_draws: list[np.ndarray] = []
     for ctx in ordered:
+        in_time()
         wid = ctx.workload.workload_id
+        if wid in over_limit:
+            staged.append((ctx, [], [], None, PROFILE_OUTDATED_OVER_LIMIT))
+            continue
         hist = _history(ctx)
         shared = draws_or_reason(
             wid,
@@ -402,11 +458,15 @@ def make_plan(
             ctx.calib,
             eps_abs,
             running=running,
-            over_limit=wid in over_limit,
+            over_limit=False,
             n=n,
         )
+        in_time()
         tune = evaluate_tune(ctx, shared, gate=gate)
+        in_time()
         if not isinstance(shared, SharedDraws):
+            if any(m.status == "recommended" and m.saving is not None for m in tune):
+                tune_draws.append(_saving_draws(tune, n))
             staged.append((ctx, tune, [], None, shared.reason_key))
             continue
         draws_n = shared.months.shape[0]
@@ -428,6 +488,7 @@ def make_plan(
         )
         tune_draws.append(_saving_draws(tune, draws_n))
         staged.append((ctx, tune, options, tuned_month, None))
+    in_time()
     ranked = recommend(
         [e for _, _, options, _, _ in staged for e in options], gate, day_rate_set, review_on
     )
@@ -439,7 +500,13 @@ def make_plan(
         wid = ctx.workload.workload_id
         moves, options = order(tune, by_workload.get(wid, []))
         workloads.append(WorkloadPlan(wid, tuple(moves), tuple(options), tuned_month, reason))
-    present = sum((c.workload.month_cost_usd for c in ordered), Decimal(0))
+    seen = {w.workload_id for w in workloads}
+    workloads.extend(
+        WorkloadPlan(wid, (), (), None, PROFILE_OUTDATED_OVER_LIMIT)
+        for wid in sorted(set(over_limit) - seen)
+    )
+    workloads.sort(key=lambda w: w.workload_id)
+    present = present_month(ordered, period_days)
     saving_total = total_range(tune_draws) if tune_draws else None
     after_total = None
     if tune_draws:
@@ -470,4 +537,8 @@ def make_plan(
         tune_saving_total=saving_total,
         after_tune_total=after_total,
         day_rate_reason=day_rate_reason,
+        period_days=period_days,
+        present_reason=(
+            SHORT_PERIOD if period_days is not None and period_days < SHORT_PERIOD_DAYS else None
+        ),
     )

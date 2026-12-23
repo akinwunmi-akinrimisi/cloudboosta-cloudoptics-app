@@ -1,5 +1,5 @@
 {
-  "_about": "Target tracking, minimum 3. Two-AZ floor 2 (live, hours). Hour-of-week floor = max(2, min(3, p95 need)): busy 3, quiet 2. Instance-hours 2,160 -> 1,800. Saving 360 x $0.0832 = $29.952.",
+  "_about": "Target tracking, minimum 3. Two-AZ floor 2 (live, hours). Hour-of-week floor = max(2, min(3, p95 need)): busy 3, quiet 2. Instance-hours 2,160 -> 1,800. Saving 360 x $0.0832 = $29.952 over 720 h = $30.368 a 730-hour month.",
   "answers": {
     "busiest": "business_hours",
     "downtime": "hours",
@@ -13,7 +13,7 @@
   },
   "expect": {
     "confidence": "medium",
-    "saving_p50": "29.952000",
+    "saving_p50": "30.368000",
     "status": "recommended"
   },
   "extra": {
