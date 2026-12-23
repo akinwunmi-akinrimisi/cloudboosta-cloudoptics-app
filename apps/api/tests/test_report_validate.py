@@ -356,6 +356,14 @@ ATTACK_WORDS = (
     "percent",
     "XII",
     "nought",
+    "a score of",
+    "a couple of",
+    "a pair of",
+    "a fortnight of",
+    "a grand of",
+    "a brace of",
+    "a mil of",
+    "couples of",
 )
 UNICODE_NUMBERS = ("\u2075\u2070", "\u00bd", "\u2461", "\u216b", "\u0665", "\uff15", "\u4e00")
 
@@ -493,3 +501,49 @@ def test_web_addresses_without_scheme_rejected(leak: str) -> None:
 
 def test_ordinary_dots_are_no_web_address() -> None:
     assert "name_leak" not in problems(f"{why()} It is cheap, e.g. at night [{PID}].")
+
+
+# --- Fix round 2: fewer false rejections -----------------------------------------------------
+
+
+def test_aws_names_with_digits_pass_standalone() -> None:
+    """Product and architecture names (ADR-023 §10.4) pass as whole words; near misses don't."""
+    ok = (
+        "It runs on EC2 and S3, on Graviton2, Graviton3 or Graviton4, on arm64 or x86, "
+        f"over IPv4 and IPv6, like Aurora Serverless v2 [{PID}]."
+    )
+    assert problems(f"{why()} {ok}") == ()
+    for bad in (
+        "EC3",
+        "S4",
+        "Graviton5",
+        "EC2s",
+        "AEC2",
+        "EC2-x",
+        "ec2",
+        "ipv4",
+        "2S3",
+        "v2",
+        "Serverless v3",
+        "IPv5",
+        "x87",
+    ):
+        assert problems(f"{why()} It runs on {bad} [{PID}].") == ("number_not_in_pack",), bad
+
+
+def test_spacing_and_hyphen_variants_normalised() -> None:
+    for text in ("It is\tquiet", "The one\u2011off cost is ours", "It is\u202fquiet"):
+        assert problems(f"{why()} {text} [{PID}].") == (), ascii(text)
+
+
+def test_latin1_letters_and_signs_pass_without_digits() -> None:
+    assert problems(f"{why()} The caf\u00e9 is na\u00efve \u2248 calm \u00d7 quiet [{PID}].") == ()
+    # A digit beside one is still a number, and a quoted string must not touch one.
+    for bad in ("\u00d72", "\u2248 2", "caf\u00e92"):
+        assert problems(f"{why()} It is {bad} [{PID}].") == ("number_not_in_pack",), ascii(bad)
+    for sign in ("\u00d7", "\u2248"):
+        cost = why().replace("costs $412.50 a", f"costs $412.50{sign} a")
+        assert problems(cost) == ("number_not_in_pack",), ascii(sign)
+        cost = why().replace("costs $412.50 a", f"costs {sign}$412.50 a")
+        assert problems(cost) == ("number_not_in_pack",), ascii(sign)
+    assert problems(f"{why()} It is \u00f7 calm [{PID}].") == ("unexpected_character",)

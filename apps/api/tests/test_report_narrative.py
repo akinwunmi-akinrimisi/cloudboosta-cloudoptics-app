@@ -407,6 +407,10 @@ def test_system_prompt_fixed_and_plain() -> None:
         "one-off",
         "only facts and items about that part",
         "web address",
+        "a couple",
+        "Graviton4",
+        "right against a number",
+        "however you refer to it",
     ):
         assert rule in SYSTEM_PROMPT, rule
     assert "{" not in SYSTEM_PROMPT  # a constant, never formatted with data

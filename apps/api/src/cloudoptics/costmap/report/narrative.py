@@ -107,15 +107,22 @@ pack.
 it comes from. Quote a range, a payback or an effort whole, as its "text" (for example "$40 to \
 $95 a month, likely $70"), never one end of it on its own.
 - Never compute, round, add up or compare numbers, and never write a number in words: no \
-"one", "first", "half", "twice", "tenfold" or the like ("one-off" is fine), no Roman numerals \
-and no other digits or symbols. Only the pack's strings carry numbers.
+"one", "first", "half", "twice", "tenfold", "a couple", "a pair", "a score" or the like \
+("one-off" is fine), no Roman numerals and no other digits or symbols. Only the pack's strings \
+carry numbers. Product names with a digit may be written as they are: EC2, S3, x86, arm64, \
+IPv4, IPv6, Graviton2, Graviton3, Graviton4 and "Serverless v2"; no other word with a digit in \
+it.
+- Don't put a letter, a digit or the signs "\u00d7" or "\u2248" right against a number you \
+quote: leave a space. Write plain English letters (accented letters such as "\u00e9" are fine) \
+and ordinary punctuation; no other symbols, emoji or letters from other alphabets.
 - A sentence that names a part may cite and quote only facts and items about that part. Put a \
 figure about the whole application in a sentence that names no part.
 - Name a part of the application only by its label inside double square brackets, for example \
 [[database 2]]. Never write any other name, id, ARN, account or web address.
 - An item whose status is "being_checked" is being checked by Cloudboosta: you may say so, but \
 never give it a number or describe what it would save. A sentence that names a part with \
-an item being checked holds no number at all.
+an item being checked holds no number at all, and never attach a number to that part however \
+you refer to it (a pronoun, its option's name or a noun such as "the database").
 - Plain words for someone who isn't a cloud specialist. Short sentences, no headings, lists or \
 tables. Never use the words "FinOps", "Monte Carlo", "P50", "topology", "showback" or \
 "allocation key".

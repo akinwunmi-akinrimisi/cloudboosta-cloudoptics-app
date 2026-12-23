@@ -73,7 +73,8 @@ SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 _CARDINALS = (
     "zero|nil|nought|naught|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
     "thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|"
-    "sixty|seventy|eighty|ninety|hundred|thousand|million|billion|trillion|dozen"
+    "sixty|seventy|eighty|ninety|hundred|thousand|million|billion|trillion|dozen|score|couple|"
+    "pair|fortnight|grand|brace|mil"
 )
 _ORDINALS = (
     "first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|"
@@ -94,9 +95,18 @@ ROMAN = re.compile(
 )
 #: The one use of "one" that is no quantity.
 ONE_OFF = re.compile(r"\bone-off\b", re.IGNORECASE)
+#: AWS product and architecture names whose digits are part of the name, as whole words only
+#: (ADR-023 §10.4 gives the reason for each). Case as AWS writes them.
+AWS_NAMES = re.compile(
+    r"(?<![\w.\-])(?:EC2|S3|x86|arm64|IPv4|IPv6|Graviton[234]|(?<=Serverless )v2)"
+    r"(?![\w\-]|\.\w)"
+)
+#: Spacing and hyphen variants read as their plain forms before any check.
+PLAIN = str.maketrans({"\t": " ", "\u00a0": " ", "\u202f": " ", "\u2011": "-"})
 PER_MILLE = frozenset("%\u2030\u2031\u066a\ufe6a\uff05")
-#: Characters a sentence may hold besides printable ASCII.
-TYPOGRAPHIC = frozenset("\u2018\u2019\u201c\u201d\u2013\u2014\u2026\u00a3\u20ac\u00a0")
+#: Characters a sentence may hold besides printable ASCII: typographic punctuation, the
+#: multiplication and approximately signs, and Latin-1 letters (``_odd``).
+TYPOGRAPHIC = frozenset("\u2018\u2019\u201c\u201d\u2013\u2014\u2026\u00a3\u20ac\u00d7\u2248")
 #: Option and variant ids (snake case), move ids and veto ids.
 PLAN_ID = re.compile(r"(?<![\w-])(?:[a-z][a-z0-9]*_[a-z0-9_]+|M\d+|V(?:-[A-Z0-9]+)+)(?![\w-])")
 LEAKS = (
@@ -185,7 +195,9 @@ def _plan_ids(pack: Pack) -> frozenset[str]:
 def _quoted(text: str) -> re.Pattern[str]:
     """``text`` where it stands alone: no letter, digit, decimal part or per cent sign runs on
     from it, and no letter, digit, sign or currency symbol comes before it."""
-    return re.compile(rf"(?<![\w$\u00a3\u20ac.,+\-\u2212]){re.escape(text)}(?![\w]|[.,]\d)")
+    return re.compile(
+        rf"(?<![\w$\u00a3\u20ac.,+\-\u2212\u00d7\u2248]){re.escape(text)}(?![\w\u00d7\u2248]|[.,]\d)"
+    )
 
 
 def _numeric(text: str) -> bool:
@@ -197,8 +209,14 @@ def _numeric(text: str) -> bool:
     return bool(NUMBER_WORDS.search(text) or ROMAN.search(text))
 
 
+def _latin1_letter(c: str) -> bool:
+    return "\u00c0" <= c <= "\u00ff" and c.isalpha()
+
+
 def _odd(text: str) -> bool:
-    return any(not (" " <= c <= "~") and c not in TYPOGRAPHIC for c in text)
+    return any(
+        not (" " <= c <= "~") and c not in TYPOGRAPHIC and not _latin1_letter(c) for c in text
+    )
 
 
 def _strings(pack: Pack, cid: str) -> Iterator[str]:
@@ -251,6 +269,7 @@ def _sentence(
             problems.append("unknown_plan_id")
         return " "
 
+    rest = AWS_NAMES.sub(" ", rest)
     rest = PLAN_ID.sub(plan_id, rest)
     # Attribution: with a part named, only what is about a named part may be cited and quoted.
     allowed = {c for c in known if not named or label_of(c, pack) in named}
@@ -311,7 +330,7 @@ def validate(text: str, pack: Pack, section_id: str, *, forbidden: Collection[st
     plan_ids = _plan_ids(pack)
     pending_labels = _pending_labels(pack)
     cited_all: set[str] = set()
-    for sentence in SENTENCE.split(text):
+    for sentence in SENTENCE.split(text.translate(PLAIN)):
         if not sentence.strip():
             continue
         found, cited = _sentence(sentence, pack, labels, plan_ids, pending_labels)
