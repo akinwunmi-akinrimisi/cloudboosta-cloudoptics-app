@@ -161,8 +161,8 @@ def test_pack_numbers_preformatted() -> None:
     rec = _recommended(_plan()[0])
     assert rec.saving is not None
     item = next(v for k, v in pack.items.items() if k.endswith("lambda_event-x86-64"))
-    assert item["saving_month"]["p50"] == "$116"
-    assert item["saving_month"]["text"] == "$114 to $118 (likely $116)"
+    assert item["saving_month"]["p50"] == "$118"  # a 730-hour month
+    assert item["saving_month"]["text"] == "$116 to $120 (likely $118)"
 
 
 def test_customer_pack_has_no_pending_item_numbers() -> None:
