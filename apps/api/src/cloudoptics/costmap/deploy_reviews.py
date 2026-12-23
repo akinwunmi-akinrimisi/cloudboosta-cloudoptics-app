@@ -7,15 +7,28 @@ After the report job saves a plan, in the same scoped transaction:
    option and variant has the same ``decision_key`` and ``plan.needs_regate`` is false for it;
    then the live row stands (an approval survives daily profile and weekly price refreshes).
    Otherwise the live rows of that option are ``superseded`` (``superseded_reason = changed``)
-   and a new ``pending`` row records the saving under review. A live row whose option no
-   longer needs review in this plan (gone, as when an Auto Scaling group is recreated under a
-   new workload id, or no longer recommended) is ``superseded`` as ``withdrawn``, pending or
-   approved (#185 review I3): it no longer pins its report through retention, and the option
-   is reviewed again if it comes back. Approving is Task 27's.
-2. **Build requests.** An open or contacted ``map_build_request`` whose item is withdrawn (no
-   longer in the plan, or no longer recommended or listed) or whose ``decision_key`` changed
-   gets ``changed_at`` (once), so the team sees the advice it asked about moved; with no
-   workload context at all every open request's item is withdrawn.
+   and a new ``pending`` row records the saving under review. A live row whose item is really
+   gone is ``superseded`` as ``withdrawn``, pending or approved (#185 review I3): its workload
+   is not in the plan (as when an Auto Scaling group is recreated under a new workload id) or
+   the workload's options no longer hold its option and variant. It then no longer pins its
+   report through retention, and the option is reviewed again if it comes back. An option
+   still in the plan but ``listed`` (or blocked) keeps its row live: ``decision_key`` includes
+   the status, so the approval takes effect again only under the same key. Approving is Task
+   27's.
+2. **Build requests.** An open or contacted ``map_build_request`` whose item is gone (no longer
+   in the plan, or there but neither recommended nor listed) or whose decision moved gets
+   ``changed_at`` (once), so the team sees the advice it asked about moved. The decision moved
+   when the request's ``decision_key`` matches the item's key neither as recommended nor as
+   listed: a listed/recommended flap is not a change, an answer or catalogue change is. With
+   no workload context at all every open request's item is gone. ``changed_at`` is never
+   cleared when an item comes back: it says the advice moved once, which the team should see.
+
+**One-off states (#185 fix round 2).** Some runs say nothing about whether an item is gone, so
+they withdraw no review and mark no request: a run whose gate didn't pass (every option is
+listed), a run with review off (``review_needed`` is false everywhere), and, per workload, a
+workload whose plan has a ``reason_key`` (profile outdated, over the profiling limit, not enough
+history, ...: it has no options this run). New pending rows are still made where the plan asks
+for them.
 3. **The customer pack (review I5).** ``report/pack.build_pack`` with ``visible`` true for every
    option when review is off, else only for an option whose review is approved under its
    current key. Stored on ``map_report.pack``; the staff pack is built on the review screen.
@@ -28,9 +41,9 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from sqlalchemy import text
 
@@ -84,8 +97,9 @@ MARK_REQUEST = text(
 NARRATIVE_NAMES = text("SELECT narrative_real_names FROM tenant WHERE id = :t")
 SET_PACK = text("UPDATE map_report SET pack = CAST(:pack AS jsonb) WHERE id = :id")
 
-#: An item a build request can stay on: still advised.
-STILL_ADVISED = frozenset({"recommended", "listed"})
+#: An item a build request can stay on: still advised. A request's key may match the item's
+#: key under either status (a listed/recommended flap is not a change).
+STILL_ADVISED: tuple[Literal["recommended", "listed"], ...] = ("recommended", "listed")
 
 
 @dataclass(frozen=True)
@@ -105,14 +119,21 @@ item_id = plan_item_id
 
 def item_keys(
     plan: Plan, answers: Answers | None, versions: Mapping[str, str]
-) -> dict[tuple[str, str], tuple[str, bytes | None]]:
-    """(workload, item id) to (status, decision key) of every plan item; no key without the
+) -> dict[tuple[str, str], tuple[str, frozenset[bytes] | None]]:
+    """(workload, item id) to (status, decision keys) of every plan item: the keys under each
+    still-advised status for an advised item, else its own key; no keys without the
     application's answers."""
 
-    def key(e: OptionEval | MoveEval) -> bytes | None:
-        return None if answers is None else decision_key(e, answers, versions)
+    def key(e: OptionEval | MoveEval) -> frozenset[bytes] | None:
+        if answers is None:
+            return None
+        if e.status not in STILL_ADVISED:
+            return frozenset({decision_key(e, answers, versions)})
+        return frozenset(
+            decision_key(replace(e, status=s), answers, versions) for s in STILL_ADVISED
+        )
 
-    out: dict[tuple[str, str], tuple[str, bytes | None]] = {}
+    out: dict[tuple[str, str], tuple[str, frozenset[bytes] | None]] = {}
     for wp in plan.workloads:
         for m in wp.tune:
             out[(m.workload_id, item_id(m))] = (m.status, key(m))
@@ -149,6 +170,12 @@ async def sync_report(
     created = superseded = kept = withdrawn = 0
     approved: set[tuple[str, str, str, bytes]] = set()
     wanted: set[tuple[str, str, str]] = set()
+    # One-off states (module docstring): nothing is withdrawn or marked.
+    settled = review_on and plan.gate.status == "pass"
+    paused = {wp.workload_id for wp in plan.workloads if wp.reason_key is not None}
+    present = {
+        (wp.workload_id, e.option_id, e.variant) for wp in plan.workloads for e in wp.options
+    }
     for wp in plan.workloads:
         for e in wp.options:
             if answers is None or not e.review_needed:
@@ -187,9 +214,9 @@ async def sync_report(
             )
             live[(e.workload_id, e.option_id, e.variant)] = []
             created += 1
-    # The option left the plan or needs no review now: its live rows close (#185 review I3).
+    # The item is really gone: its live rows close (#185 review I3, fix round 2).
     for k, rows in sorted(live.items()):
-        if k in wanted:
+        if not settled or k in wanted or k in present or k[0] in paused:
             continue
         for rid, _, _ in rows:
             await db.execute(SUPERSEDE_REVIEW, {"id": rid, "why": "withdrawn"})
@@ -197,10 +224,12 @@ async def sync_report(
     changed = 0
     current = item_keys(plan, answers, versions)
     for r in await db.execute(OPEN_REQUESTS, {"g": group_id}):
+        if not settled or r.workload_id in paused:
+            continue
         now = current.get((r.workload_id, r.item_id))
         moved = now is None or now[0] not in STILL_ADVISED
         if not moved and now is not None and r.decision_key is not None and now[1] is not None:
-            moved = bytes(r.decision_key) != now[1]
+            moved = bytes(r.decision_key) not in now[1]
         if moved:
             await db.execute(MARK_REQUEST, {"id": r.id, "at": at})
             changed += 1

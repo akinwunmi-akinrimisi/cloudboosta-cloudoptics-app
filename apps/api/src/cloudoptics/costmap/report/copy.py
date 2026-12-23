@@ -645,15 +645,19 @@ def fmt_months(value: Decimal | None) -> str:
 
 def fmt_payback(p: PaybackRange) -> str:
     """A payback range: "1.5 to 6.0 months, likely 3.2 months"; "… or longer" when P90 never
-    pays back, and "doesn't pay back" when P50 doesn't."""
+    pays back, and "doesn't pay back" when P50 doesn't. A range whose P10 and P90 read the same
+    is said once: "about 1.0 month" (#185 fix round 2), or "under 0.1 months"."""
     if p.p50 is None:
         return "doesn't pay back"
     if p.p90 is None:
         return f"{fmt_months(p.p10)} or longer, likely {fmt_months(p.p50)}"
+    hi = fmt_months(p.p90)
+    if fmt_months(p.p10) == hi:
+        return hi if hi.startswith("under") else f"about {hi}"
     lo = fmt_months(p.p10)
     if not lo.startswith("under"):
         lo = lo.split(" ")[0]  # "1.5 to 6.0 months": the unit once
-    return f"{lo} to {fmt_months(p.p90)}, likely {fmt_months(p.p50)}"
+    return f"{lo} to {hi}, likely {fmt_months(p.p50)}"
 
 
 def fmt_pct(x: Decimal) -> str:

@@ -14,14 +14,17 @@ from decimal import Decimal
 from typing import Any
 
 import psycopg
+import pytest
 from httpx import AsyncClient
 from test_cross_tenant import _in_scope, as_app
-from test_deploy_plan import plan_of, two_workloads
+from test_deploy_plan import PASS, N, plan_of, two_workloads
 from test_deploy_report_job import profiled, report
 from test_profile_job import DAY1, clear, cw
 
 from cloudoptics.costmap import deploy_jobs
-from cloudoptics.costmap.deploy.plan import Plan, decision_key
+from cloudoptics.costmap.deploy.draws import PROFILE_OUTDATED
+from cloudoptics.costmap.deploy.gate import GateResult
+from cloudoptics.costmap.deploy.plan import Plan, decision_key, make_plan
 from cloudoptics.costmap.deploy.replatform import OptionEval
 from cloudoptics.costmap.deploy.types import DeployContext, Range
 from cloudoptics.costmap.deploy_reviews import Synced, item_id, sync_report
@@ -58,8 +61,32 @@ def _scaled(e: OptionEval, factor: str) -> OptionEval:
     return replace(e, saving=Range(e.saving.p10 * f, e.saving.p50 * f, e.saving.p90 * f))
 
 
+def _without_option(plan: Plan, e: OptionEval) -> Plan:
+    """``plan`` without ``e``'s option: the item is really gone."""
+    return replace(
+        plan,
+        workloads=tuple(
+            replace(
+                wp,
+                options=tuple(
+                    o for o in wp.options if (o.option_id, o.variant) != (e.option_id, e.variant)
+                ),
+            )
+            if wp.workload_id == e.workload_id
+            else wp
+            for wp in plan.workloads
+        ),
+    )
+
+
 async def _sync(
-    tenant: str, group: str, report_id: Any, plan: Plan, contexts: list[DeployContext]
+    tenant: str,
+    group: str,
+    report_id: Any,
+    plan: Plan,
+    contexts: list[DeployContext],
+    *,
+    review_on: bool = True,
 ) -> Synced:
     async with get_sessionmaker()() as db, db.begin():
         await scope(db, tenant_id=uuid.UUID(tenant))
@@ -73,7 +100,7 @@ async def _sync(
             contexts=contexts,
             workloads=[c.workload for c in contexts],
             nodes={},
-            review_on=True,
+            review_on=review_on,
             at=AT,
         )
 
@@ -375,8 +402,8 @@ async def test_recreated_group_withdraws_its_review_and_retention_trims(  # type
 async def test_approval_withdrawn_when_its_option_leaves_and_reviewed_again(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch, cw
 ) -> None:
-    """#185 review I3: an approved option that leaves the plan (here no longer recommended) is
-    superseded as withdrawn, its decision kept; when it comes back it is reviewed again."""
+    """#185 review I3: an approved option that leaves the plan (its workload no longer has it)
+    is superseded as withdrawn, its decision kept; when it comes back it is reviewed again."""
     w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
     try:
         contexts = two_workloads()
@@ -388,8 +415,7 @@ async def test_approval_withdrawn_when_its_option_leaves_and_reviewed_again(  # 
             group,
         )
         e = _recommended(plan)
-        listed = _with_option(plan, replace(e, status="listed", review_needed=False))
-        got = await _sync(w.tenant, group, rid, listed, contexts)
+        got = await _sync(w.tenant, group, rid, _without_option(plan, e), contexts)
         assert (got.withdrawn, got.created, got.kept) == (1, 0, 0)
         [(status, why, by, note)] = owner_sql(
             "SELECT status, superseded_reason, decided_by_email, note FROM map_review "
@@ -408,6 +434,140 @@ async def test_approval_withdrawn_when_its_option_leaves_and_reviewed_again(  # 
         assert sorted(r[0] for r in _reviews(owner_sql, group)) == ["pending", "superseded"]
         pid = next(k for k in back.pack.items if k.endswith("lambda_event-x86-64"))
         assert back.pack.items[pid] == {"item_id": item_id(e), "status": "being_checked"}
+    finally:
+        clear(owner_sql, w)
+
+
+def _listed_all(plan: Plan) -> Plan:
+    """What a failed gate does to a plan: nothing recommended, every option listed."""
+    return replace(
+        plan,
+        gate=replace(plan.gate, status="fail", reason_key="eps"),
+        workloads=tuple(
+            replace(
+                wp,
+                options=tuple(
+                    replace(o, status="listed", review_needed=False)
+                    if o.status == "recommended"
+                    else o
+                    for o in wp.options
+                ),
+            )
+            for wp in plan.workloads
+        ),
+    )
+
+
+def _paused(plan: Plan, workload_id: str, reason: str) -> Plan:
+    """The workload has a reason and no options this run (outdated profile, over the limit)."""
+    return replace(
+        plan,
+        workloads=tuple(
+            replace(wp, options=(), reason_key=reason) if wp.workload_id == workload_id else wp
+            for wp in plan.workloads
+        ),
+    )
+
+
+def _one_off_runs(plan: Plan, contexts: list[DeployContext]) -> dict[str, tuple[Plan, bool]]:
+    """#185 fix round 2 blocker: one run in a one-off state, and whether review is on."""
+    e = _recommended(plan)
+    flap = _with_option(plan, replace(e, status="listed", review_needed=False))
+    return {
+        "gate_fail": (_listed_all(plan), True),
+        "over_limit": (
+            plan_of(contexts, over_limit=frozenset({e.workload_id})),
+            True,
+        ),
+        "profile_outdated": (_paused(plan, e.workload_id, PROFILE_OUTDATED), True),
+        "review_off": (make_plan(contexts, PASS, review_on=False, n=N), False),
+        "flap_listed": (flap, True),
+        # Gone from a one-off run's plan says nothing either: these runs never withdraw.
+        "gate_fail_gone": (_listed_all(_without_option(plan, e)), True),
+        "review_off_gone": (
+            _without_option(make_plan(contexts, PASS, review_on=False, n=N), e),
+            False,
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        "gate_fail",
+        "over_limit",
+        "profile_outdated",
+        "review_off",
+        "flap_listed",
+        "gate_fail_gone",
+        "review_off_gone",
+    ],
+)
+async def test_one_off_state_keeps_approval_and_requests(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw, state
+) -> None:
+    """#185 fix round 2 blocker: a run in a one-off state (the gate fails, the workload is over
+    the profiling limit or its profile is outdated, review is off, or the option flaps to
+    listed) neither withdraws the approval nor marks the build request on it; the next normal
+    run finds the approval standing, no new pending row, and the request unmarked."""
+    w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
+    try:
+        contexts = two_workloads()
+        plan = plan_of(contexts)
+        e = _recommended(plan)
+        assert plan.gate.status == "pass"
+        await _sync(w.tenant, group, rid, plan, contexts)
+        owner_sql("UPDATE map_review SET status = 'approved' WHERE group_id = %s", group)
+        req = uuid.uuid4()
+        owner_sql(
+            "INSERT INTO map_build_request (id, tenant_id, group_id, report_id, workload_id, "
+            "item_id, kind, decision_key) VALUES (%s, %s, %s, %s, %s, %s, 'option', %s)",
+            req,
+            w.tenant,
+            group,
+            rid,
+            e.workload_id,
+            item_id(e),
+            decision_key(e, contexts[0].answers, _v(plan)),
+        )
+        odd, review_on = _one_off_runs(plan, contexts)[state]
+        got = await _sync(w.tenant, group, rid, odd, contexts, review_on=review_on)
+        assert (got.withdrawn, got.superseded, got.created, got.requests_changed) == (0, 0, 0, 0)
+        assert [r[0] for r in _reviews(owner_sql, group)] == ["approved"]
+        back = await _sync(w.tenant, group, rid, plan, contexts)
+        assert (back.created, back.withdrawn, back.kept, back.requests_changed) == (0, 0, 1, 0)
+        assert [r[0] for r in _reviews(owner_sql, group)] == ["approved"]
+        assert owner_sql("SELECT changed_at FROM map_build_request WHERE id = %s", req) == [(None,)]
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_answer_change_while_listed_still_marks_request(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """A listed option is still advised, but an answer change moves its decision whatever the
+    status: the request on it is marked (the listed/recommended pair of keys both differ)."""
+    w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
+    try:
+        contexts = two_workloads()
+        plan = plan_of(contexts)
+        e = _recommended(plan)
+        req = uuid.uuid4()
+        owner_sql(
+            "INSERT INTO map_build_request (id, tenant_id, group_id, report_id, workload_id, "
+            "item_id, kind, decision_key) VALUES (%s, %s, %s, %s, %s, %s, 'option', %s)",
+            req,
+            w.tenant,
+            group,
+            rid,
+            e.workload_id,
+            item_id(e),
+            decision_key(e, contexts[0].answers, _v(plan)),
+        )
+        flap = _with_option(plan, replace(e, status="listed", review_needed=False))
+        answered = [replace(c, answers=replace(c.answers, replaceable="no")) for c in contexts]
+        got = await _sync(w.tenant, group, rid, flap, answered)
+        assert got.requests_changed == 1
     finally:
         clear(owner_sql, w)
 
@@ -473,7 +633,8 @@ async def test_report_job_syncs_reviews_requests_and_pack(  # type: ignore[no-un
 ) -> None:
     """#185 review M9: the report job itself runs ``sync_report`` after saving the plan: an
     open request for an item the plan no longer has is marked changed, and the report's
-    customer pack is stored with labels only."""
+    customer pack is stored with labels only. Fix round 2: not on a run whose gate didn't
+    pass (this fixture's gate is not judged), only once the gate passes."""
     w, group, rid = await _ready(client, login, owner_sql, monkeypatch)
     try:
         req = uuid.uuid4()
@@ -486,9 +647,21 @@ async def test_report_job_syncs_reviews_requests_and_pack(  # type: ignore[no-un
             rid,
         )
         assert await report(w, group, DAY1 + timedelta(hours=1)) == "ready"
-        assert owner_sql(
-            "SELECT changed_at IS NOT NULL FROM map_build_request WHERE id = %s", req
-        ) == [(True,)]
+        first = _newest_report(owner_sql, group)
+        assert owner_sql("SELECT gate->>'status' FROM map_report WHERE id = %s", first) != [
+            ("pass",)
+        ]
+        marked = "SELECT changed_at IS NOT NULL FROM map_build_request WHERE id = %s"
+        assert owner_sql(marked, req) == [(False,)]
+        real = deploy_jobs.plan_for
+
+        def passing(*args: Any, **kwargs: Any) -> Plan:
+            got = real(*args, **kwargs)
+            return replace(got, gate=GateResult("pass", Decimal(0), Decimal(1), None))
+
+        monkeypatch.setattr(deploy_jobs, "plan_for", passing)
+        assert await report(w, group, DAY1 + timedelta(hours=2)) == "ready"
+        assert owner_sql(marked, req) == [(True,)]
         newest = _newest_report(owner_sql, group)
         [(pack,)] = owner_sql("SELECT pack FROM map_report WHERE id = %s", newest)
         assert pack is not None and pack["sections"][0] == "summary"

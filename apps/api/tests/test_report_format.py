@@ -119,6 +119,11 @@ def test_fmt_payback() -> None:
     )
     assert fmt_payback(p("2", "5", None)) == "2.0 months or longer, likely 5.0 months"
     assert fmt_payback(p("2", None, None)) == "doesn't pay back"
+    # #185 fix round 2 nit: a range that rounds to one value is said once.
+    assert fmt_payback(p("1", "1", "1")) == "about 1.0 month"
+    assert fmt_payback(p("2.96", "3", "3.04")) == "about 3.0 months"
+    assert fmt_payback(p("0.01", "0.02", "0.04")) == "under 0.1 months"
+    assert fmt_payback(p("0.96", "1", "1.1")) == "1.0 to 1.1 months, likely 1.0 month"
 
 
 @pytest.mark.parametrize(
