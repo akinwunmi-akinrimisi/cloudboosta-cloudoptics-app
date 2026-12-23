@@ -1,0 +1,43 @@
+# DC17 (read 20 Dec 2026), LCU dimensions for a new ALB: 25 new connections per second, 3,000
+# active connections per minute, 1 GB per hour processed (0.4 GB for Lambda targets) and rule
+# evaluations; "You are charged only on the dimension with the highest usage." Confirmed: the
+# simulator computes the four driver quantities and bills the largest (Task 13).
+id: alb
+title: Application Load Balancer
+family: front_door
+status: open
+role: [present, target]
+variants: [ip_target, lambda_target]
+drivers:
+  - {name: alb_hours, unit: load-balancer-hours}
+  - {name: lcu_hours, unit: LCU-hours}
+  - {name: public_ipv4_hours, unit: address-hours}
+cost:
+  - driver: alb_hours
+    price_ref: {service: AWSELB, filters: {productFamily: "Load Balancer-Application", usagetype__bare: "LoadBalancerUsage"}}  # T17
+  - driver: lcu_hours
+    price_ref: {service: AWSELB, filters: {productFamily: "Load Balancer-Application", usagetype__bare: "LCUUsage"}}  # T17
+  - driver: public_ipv4_hours
+    price_ref: {service: AmazonVPC, filters: {usagetype__contains: "PublicIPv4:InUseAddress"}}  # T17
+billing_rules:
+  - {rule: each_hour_or_partial_hour, source: alb_hourly}
+  - {rule: lcu_new_connections_25_per_second, source: lcu_new}
+  - {rule: lcu_active_connections_3000_per_minute, source: lcu_active}
+  - {rule: lcu_processed_1_gb_per_hour, source: lcu_bytes}
+  - {rule: lcu_highest_dimension_only, source: lcu_highest}
+idle_cost: {kind: computed, note: "hourly charge plus public IPv4 per AZ; never zero"}
+limits:
+  - {veto: V-PAYLOAD, when: "variant == 'lambda_target' and profile.bytes_per_req_avg > 1024 * 1024", on_unknown: caveat}
+  - {veto: V-LONG-CONN, when: "variant == 'lambda_target' and (node.nlb_present or profile.conn_lifetime_est_s > 60 or node.idle_timeout_s > 60)", on_unknown: caveat}
+not_fits:
+  - {text: "With a Lambda target: request bodies over 1 MB, and WebSockets.", source: alb_lambda_body}
+regions: {rule: price_list_presence}
+sources:
+  - {key: alb_hourly, url: "https://aws.amazon.com/elasticloadbalancing/pricing/", retrieved: 2026-12-20, quote: "You are charged for each hour or partial hour that an Application Load Balancer is running."}
+  - {key: lcu_new, url: "https://aws.amazon.com/elasticloadbalancing/pricing/", retrieved: 2026-12-20, quote: "25 new connections per second."}
+  - {key: lcu_active, url: "https://aws.amazon.com/elasticloadbalancing/pricing/", retrieved: 2026-12-20, quote: "3,000 active connections per minute or 1,500 active connections per minute while using Mutual TLS."}
+  - {key: lcu_bytes, url: "https://aws.amazon.com/elasticloadbalancing/pricing/", retrieved: 2026-12-20, quote: "1 GB per hour for Amazon Elastic Compute Cloud (EC2) instances, containers, and IP addresses as targets"}
+  - {key: lcu_highest, url: "https://aws.amazon.com/elasticloadbalancing/pricing/", retrieved: 2026-12-20, quote: "You are charged only on the dimension with the highest usage."}
+  - {key: alb_lambda_body, url: "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/lambda-functions.html", retrieved: 2026-12-20, quote: "The maximum size of the request body that you can send to a Lambda function is 1 MB."}
+  - {key: alb_lambda_ws, url: "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/lambda-functions.html", retrieved: 2026-12-20, quote: "WebSockets are not supported. Upgrade requests are rejected with an HTTP 400 code."}
+verified_at: 2026-12-20

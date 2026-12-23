@@ -1,0 +1,79 @@
+# Move M15 (ADR-024 §5). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+id: M15
+title: Predictive scaling, forecast-only first
+kind: tune
+detect: workload.kind in ('asg', 'ecs_service') and profile.shape_stable and profile.ramp_5m_p99 >= 1.5
+  and profile.floor_util <= 0.5 and not scaling.has_predictive
+requires:
+- answers.live
+- answers.downtime
+- template:2.2.0
+conflicts_with: []
+target_options: []
+saving: None shown until forecast-only has run for 7 days and the forecast tracks load within a 20 percent
+  mean absolute percentage error; then the floor is lowered to the M18 level.
+pillars:
+- pillar: operational_excellence
+  score: 1
+  reason: Capacity is added before the ramp, not after.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 1
+  reason: Fewer slow scale-outs at the morning ramp.
+- pillar: performance_efficiency
+  score: 1
+  reason: Instances are warm when the ramp starts.
+- pillar: cost_optimisation
+  score: 1
+  reason: A lower floor once the forecast is trusted.
+- pillar: sustainability
+  score: 0
+  reason: No change for this pillar.
+wa_bp:
+- COST08-BP01
+- PERF02-BP04
+sources:
+- key: pred_24h
+  url: https://docs.aws.amazon.com/autoscaling/ec2/userguide/predictive-scaling-policy-overview.html
+  retrieved: 2026-12-20
+  quote: For predictive scaling to start forecasting future values, this metric must have at least 24
+    hours of data.
+- key: pred_14d
+  url: https://docs.aws.amazon.com/autoscaling/ec2/userguide/predictive-scaling-policy-overview.html
+  retrieved: 2026-12-20
+  quote: predictive scaling starts analyzing metric data from up to the past 14 days to identify patterns.
+- key: pred_no_scale_in
+  url: https://docs.aws.amazon.com/autoscaling/ec2/userguide/predictive-scaling-policy-overview.html
+  retrieved: 2026-12-20
+  quote: If the forecast expects a decrease in load, it will not scale in to remove capacity.
+- key: pred_max
+  url: https://docs.aws.amazon.com/autoscaling/ec2/userguide/predictive-scaling-policy-overview.html
+  retrieved: 2026-12-20
+  quote: Use caution when allowing the maximum capacity to be automatically increased.
+confidence_rules:
+- cap: medium
+  when: 'True'
+steps:
+- Create a predictive scaling policy in forecast-only mode.
+- After 7 days compare the load forecast with actual load.
+- Switch to forecast and scale only if the forecast tracks load; never raise the maximum capacity automatically.
+iac:
+- format: cloudformation
+  template: |
+    PredictiveScalingConfiguration:
+      Mode: ForecastOnly
+      MaxCapacityBreachBehavior: HonorMaxCapacity
+rollback: Switch back to forecast-only, or delete the policy.
+safe_without_answers: forecast_only
+effort_days:
+- 0.25
+- 0.5
+- 2
+dual_run_days:
+- 0
+- 0
+claims: []
+verified_at: 2026-12-20

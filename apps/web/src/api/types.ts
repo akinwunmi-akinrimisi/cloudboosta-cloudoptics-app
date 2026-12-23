@@ -22,6 +22,7 @@ import type {
   SplitInput,
   SplitSaved,
 } from './costmap'
+import type { DayRate, DeployApi } from './deploy'
 
 export type Role = 'admin' | 'member' | 'viewer'
 
@@ -88,6 +89,14 @@ export interface Tenant {
   status: string
   createdAt: string
   role: Role
+  /** S5b deployment advice is on for this workspace; every S5b screen needs it (plan PR 10a review I3). */
+  deployAdvice?: boolean
+  /**
+   * The team day rate (plan Task 20); both null when none is set, and there is no default. Left
+   * out by an API that does not have it yet, so the screen shows nothing of it.
+   */
+  engineerDayCost?: DayRate['engineerDayCost']
+  engineerDayCurrency?: DayRate['engineerDayCurrency']
 }
 
 export type CheckStatus = 'ok' | 'warning' | 'error' | 'skipped'
@@ -163,10 +172,12 @@ export interface ConnectionSetup {
   latestStackVersion: string
   /** True while on the older stacks, or when the single stack is older than the latest. */
   updateAvailable: boolean
-  /** The update only adds optional AWS split cost data (2.1.0 to 2.2.0): nothing is lost by staying. */
+  /** The update only adds optional things (split cost data, map scaling reads): nothing is lost by staying. */
   updateOptional?: boolean
   /** The server's sentence for an optional update. */
   updateNote?: string | null
+  /** The optional update brings the split cost data switch (the page links to it). */
+  updateAddsSplit?: boolean
   /** The stack's page in the AWS console (Update and Delete are there). */
   stackConsoleUrl: string
   /** AWS's Update stack page with the latest template already chosen. */
@@ -1134,6 +1145,9 @@ export interface TenantChange {
   name?: string
   displayCurrency?: string
   timeZone?: string
+  /** Set both, or send null for both to clear (admin; used only to show payback). */
+  engineerDayCost?: DayRate['engineerDayCost']
+  engineerDayCurrency?: DayRate['engineerDayCurrency']
 }
 
 export type DeletionStatus = 'scheduled' | 'cancelled' | 'completed' | 'failed'
@@ -1375,7 +1389,7 @@ export interface ExportJob {
   downloadUrl: string | null
 }
 
-export interface Api {
+export interface Api extends DeployApi {
   readonly mode: 'http' | 'demo'
   authConfig(): Promise<AuthConfig>
   isSignedIn(): boolean

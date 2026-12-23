@@ -1066,14 +1066,14 @@ describe('Cloudoptics web app', () => {
     expect(screen.getByText(/^Updated /)).toBeTruthy()
   })
 
-  it('an optional update says it is only for AWS split cost data', async () => {
+  it('an optional split data update says what it adds and links to the split', async () => {
     const { api } = renderApp('/sign-in')
     await api.signIn('efua@example.com')
     const tenant = await api.createTenant({ name: 'Tema Tech', countryCode: 'GH' })
     const link = await api.createIntent(tenant.id)
     await api.getIntent(tenant.id, link.intent.id)
     const note =
-      'This update is optional. You only need it to add AWS split cost data (containers and NAT gateway traffic) to your bill export.'
+      'This update is optional. It lets you add AWS split cost data (containers and NAT gateway traffic) to your bill export.'
     const real = api.getSetup.bind(api)
     vi.spyOn(api, 'getSetup').mockImplementation(async (t, c) => ({
       ...(await real(t, c)),
@@ -1081,6 +1081,7 @@ describe('Cloudoptics web app', () => {
       updateAvailable: true,
       updateOptional: true,
       updateNote: note,
+      updateAddsSplit: true,
     }))
     const user = userEvent.setup()
     await user.type(await screen.findByLabelText('Work email'), 'efua@example.com')
@@ -1090,6 +1091,34 @@ describe('Cloudoptics web app', () => {
     expect(screen.getByText(note)).toBeTruthy()
     expect(screen.getByText(/If you don't update, you lose nothing\./)).toBeTruthy()
     expect(screen.queryByText(/A newer version of the/)).toBeNull()
+    expect(screen.getByRole('link', { name: 'Container and NAT gateway costs from AWS' })).toBeTruthy()
+  })
+
+  it('an optional update for scaling reads only does not point to the split data', async () => {
+    const { api } = renderApp('/sign-in')
+    await api.signIn('efua@example.com')
+    const tenant = await api.createTenant({ name: 'Tema Tech', countryCode: 'GH' })
+    const link = await api.createIntent(tenant.id)
+    await api.getIntent(tenant.id, link.intent.id)
+    const note =
+      'This update is optional. It lets the application map read how your servers, containers and functions scale, so Cloudoptics can suggest how to run them for less. It changes only the application map role.'
+    const real = api.getSetup.bind(api)
+    vi.spyOn(api, 'getSetup').mockImplementation(async (t, c) => ({
+      ...(await real(t, c)),
+      latestStackVersion: '2.3.0',
+      updateAvailable: true,
+      updateOptional: true,
+      updateNote: note,
+      updateAddsSplit: false,
+    }))
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Work email'), 'efua@example.com')
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    await user.click(await screen.findByRole('link', { name: 'Connections' }))
+    expect(await screen.findByText('Optional update to version 2.3.0')).toBeTruthy()
+    expect(screen.getByText(note)).toBeTruthy()
+    expect(screen.getByText(/If you don't update, you lose nothing\./)).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Container and NAT gateway costs from AWS' })).toBeNull()
   })
 
   it('an optional update without a note draws no empty paragraph', async () => {

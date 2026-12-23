@@ -1,0 +1,82 @@
+# Move M13 (ADR-024 §5). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+id: M13
+title: Scale on target tracking, with warmup
+kind: tune
+detect: workload.kind in ('asg', 'ecs_service') and ((not scaling.has_target_tracking and profile.peak_to_mean_h
+  >= 1.5) or (scaling.has_target_tracking and not scaling.warmup_configured))
+requires:
+- template:2.2.0
+conflicts_with: []
+target_options: []
+saving: Simulated present minus simulated with target tracking (same simulator, §4.2), times the unit
+  rate from the rate card.
+pillars:
+- pillar: operational_excellence
+  score: 1
+  reason: AWS manages the alarms; fewer hand-tuned step policies.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 1
+  reason: Capacity follows load instead of fixed steps.
+- pillar: performance_efficiency
+  score: 1
+  reason: Instances count only after warmup, so scaling reacts to real load.
+- pillar: cost_optimisation
+  score: 1
+  reason: Fewer idle units between peaks.
+- pillar: sustainability
+  score: 1
+  reason: Less idle capacity running.
+wa_bp:
+- COST06-BP03
+- PERF02-BP04
+- REL07-BP01
+sources:
+- key: tt_recommend
+  url: https://docs.aws.amazon.com/autoscaling/ec2/userguide/predictive-scaling-policy-overview.html
+  retrieved: 2026-12-20
+  quote: If you are new to dynamic scaling, we recommend using target tracking scaling policies.
+- key: warmup
+  url: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-default-instance-warmup.html
+  retrieved: 2026-12-20
+  quote: we strongly recommend that you enable and configure the default instance warmup. It is not enabled
+    or configured by default.
+- key: ecs_tt
+  url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html
+  retrieved: 2026-12-20
+  quote: Target tracking is the easiest mode to use.
+confidence_rules:
+- cap: medium
+  when: calib.r2 < 0.7 or profile.history_days < 28
+steps:
+- Add a target tracking policy on average CPU (or ALB requests per target) to the group or service.
+- Set the group's default instance warmup; start from the measured boot time.
+- Watch one week of scaling activity, then remove the old step or simple policies.
+iac:
+- format: cloudformation
+  template: |
+    TargetTrackingConfiguration:
+      PredefinedMetricSpecification:
+        PredefinedMetricType: ASGAverageCPUUtilization
+      TargetValue: 50
+    DefaultInstanceWarmup: {scaling[boot_time_s]}
+- format: cloudformation
+  template: |
+    TargetTrackingScalingPolicyConfiguration:
+      PredefinedMetricSpecification:
+        PredefinedMetricType: ECSServiceAverageCPUUtilization
+      TargetValue: 50
+rollback: Restore the previous scaling policies quoted on the card and delete the target tracking policy.
+safe_without_answers: 'yes'
+effort_days:
+- 0.25
+- 0.5
+- 2
+dual_run_days:
+- 0
+- 0
+claims: []
+verified_at: 2026-12-20

@@ -36,6 +36,31 @@ import {
   demoList,
   demoMerge,
 } from './demoCostmap'
+import {
+  type DemoDeployState,
+  demoAppFor,
+  demoBreakEven,
+  demoBuildRequest,
+  demoCloudWatch,
+  demoDrift,
+  demoMoves,
+  demoOptionDetail,
+  demoOptions,
+  demoProfile,
+  demoReport,
+  emptyDeployState,
+} from './demoDeploy'
+import type {
+  BreakEvenView,
+  BuildRequest,
+  CloudWatchOptIn,
+  DriftView,
+  MovesView,
+  OptionDetail,
+  OptionsView,
+  ProfileView,
+  ReportView,
+} from './deploy'
 import type { Provider } from '../lib/providers'
 import { connectionKind, connectionLabel, providerOf } from '../lib/providers'
 import type {
@@ -218,6 +243,8 @@ interface State {
   mapGroups?: Record<string, DemoGroups>
   /** tenantId -> the map's tag keys. */
   mapSettings?: Record<string, MapSettings>
+  /** Deployment advice: the CloudWatch opt-in, moves marked done and build requests. */
+  deploy?: DemoDeployState
   /** deletionId -> the deleted connection's provider (its audit entry names it, as the API's). */
   deletionProviders?: Record<string, Provider>
   /** "Connect DigitalOcean" sign-ins in progress: state -> the workspace that started it. */
@@ -1132,6 +1159,9 @@ export class DemoApi implements Api {
       status: 'active',
       createdAt: new Date().toISOString(),
       role: 'admin',
+      deployAdvice: true,
+      engineerDayCost: null,
+      engineerDayCurrency: null,
     }
     this.state.tenants.push(tenant)
     me.memberships.push({
@@ -1145,14 +1175,26 @@ export class DemoApi implements Api {
 
   async getTenant(tenantId: string): Promise<Tenant> {
     await this.tick()
-    return structuredClone(this.tenant(tenantId))
+    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, ...this.tenant(tenantId) })
   }
 
   async updateTenant(tenantId: string, change: TenantChange): Promise<Tenant> {
     await this.tick()
-    Object.assign(this.tenant(tenantId), change)
+    const tenant = this.tenant(tenantId)
+    if ('engineerDayCost' in change || 'engineerDayCurrency' in change) {
+      // The team day rate (plan Task 20): both or neither, a positive amount, no default.
+      const { engineerDayCost: cost = null, engineerDayCurrency: currency = null } = change
+      const problems: { field: string; message: string }[] = []
+      if ((cost === null) !== (currency === null)) {
+        problems.push({ field: 'engineerDayCost', message: 'Give an amount and a currency, or neither' })
+      } else if (cost !== null && !(Number(cost) > 0)) {
+        problems.push({ field: 'engineerDayCost', message: 'Enter an amount above zero' })
+      }
+      if (problems.length) throw new ApiError(422, 'Request validation failed', problems)
+    }
+    Object.assign(tenant, change)
     this.save()
-    return structuredClone(this.tenant(tenantId))
+    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, ...tenant })
   }
 
   async listMembers(tenantId: string): Promise<Member[]> {
@@ -1591,6 +1633,114 @@ export class DemoApi implements Api {
     const out = demoAnswers(this.estateOf(tenantId, groupId), groupId, body)
     this.save()
     return structuredClone(out)
+  }
+
+  // --- Deployment advice (cost map S5b): sample applications, see demoDeploy.ts ---
+
+  private get deploy(): DemoDeployState {
+    return (this.state.deploy ??= emptyDeployState())
+  }
+
+  /** Which sample application a group is, and the workload the demo shows for it. */
+  private deployApp(tenantId: string, groupId: string) {
+    const group = this.estateOf(tenantId, groupId).groups.find((g) => g.id === groupId)!
+    return demoAppFor(group.name)
+  }
+
+  async getProfile(tenantId: string, groupId: string): Promise<ProfileView> {
+    await this.tick()
+    const app = this.deployApp(tenantId, groupId)
+    const connectionId = this.mapped(tenantId).find(([, e]) => e.groups.some((g) => g.id === groupId))![0].id
+    const profile = demoProfile(app, this.deploy.cloudwatch[connectionId]?.capMetrics)
+    return structuredClone(profile)
+  }
+
+  async getCloudWatch(tenantId: string, connectionId: string): Promise<CloudWatchOptIn> {
+    await this.tick()
+    if (!this.mapped(tenantId).some(([c]) => c.id === connectionId)) throw new ApiError(404, 'Connection not found')
+    return demoCloudWatch(this.deploy.cloudwatch[connectionId])
+  }
+
+  async acceptCloudWatch(tenantId: string, connectionId: string): Promise<CloudWatchOptIn> {
+    const before = await this.getCloudWatch(tenantId, connectionId)
+    this.deploy.cloudwatch[connectionId] = { acceptedAt: new Date().toISOString(), capMetrics: before.capMetrics }
+    this.save()
+    return demoCloudWatch(this.deploy.cloudwatch[connectionId])
+  }
+
+  async raiseCloudWatchLimit(tenantId: string, connectionId: string, capMetrics: number): Promise<CloudWatchOptIn> {
+    const before = await this.getCloudWatch(tenantId, connectionId)
+    if (capMetrics < before.capMetrics) throw new ApiError(422, 'The limit can only be raised.')
+    if (capMetrics > before.monthlyMetrics * 10) throw new ApiError(422, 'The limit can be at most ten times the planned monthly reads.')
+    this.deploy.cloudwatch[connectionId] = { acceptedAt: before.acceptedAt, capMetrics }
+    this.save()
+    return demoCloudWatch(this.deploy.cloudwatch[connectionId])
+  }
+
+  async getMoves(tenantId: string, groupId: string): Promise<MovesView> {
+    await this.tick()
+    const app = this.deployApp(tenantId, groupId)
+    const key = (moveId: string) => `${groupId}|${demoMoves(app, () => false, () => false).workloads[0]!.workloadId}|${moveId}`
+    const asked = new Set((this.deploy.builds[groupId] ?? []).map((b) => b.itemId))
+    return structuredClone(demoMoves(app, (m) => this.deploy.done[key(m)] === true, (m) => asked.has(m)))
+  }
+
+  async markDone(tenantId: string, groupId: string, moveId: string, workloadId: string, done: boolean): Promise<void> {
+    await this.tick()
+    const view = demoMoves(this.deployApp(tenantId, groupId), () => false, () => false)
+    const w = view.workloads.find((x) => x.workloadId === workloadId)
+    if (!w || !w.moves.some((m) => m.moveId === moveId)) throw new ApiError(404, 'Move not found')
+    this.deploy.done[`${groupId}|${workloadId}|${moveId}`] = done
+    this.save()
+  }
+
+  async getOptions(tenantId: string, groupId: string): Promise<OptionsView> {
+    await this.tick()
+    return structuredClone(demoOptions(this.deployApp(tenantId, groupId)))
+  }
+
+  async getOptionDetail(tenantId: string, groupId: string, workloadId: string, optionId: string, variant: string | null): Promise<OptionDetail> {
+    await this.tick()
+    return structuredClone(demoOptionDetail(this.deployApp(tenantId, groupId), workloadId, optionId, variant))
+  }
+
+  async getBreakEven(tenantId: string, groupId: string, workloadId: string, optionId: string): Promise<BreakEvenView> {
+    await this.tick()
+    return structuredClone(demoBreakEven(this.deployApp(tenantId, groupId), workloadId, optionId))
+  }
+
+  async getDeployReport(tenantId: string, groupId: string): Promise<ReportView> {
+    await this.tick()
+    return structuredClone(demoReport(this.deployApp(tenantId, groupId)))
+  }
+
+  async runDeployReport(tenantId: string, groupId: string): Promise<void> {
+    await this.tick()
+    this.deployApp(tenantId, groupId)
+  }
+
+  async requestBuild(tenantId: string, groupId: string, workloadId: string, itemId: string): Promise<BuildRequest> {
+    await this.tick()
+    this.deployApp(tenantId, groupId)
+    const list = (this.deploy.builds[groupId] ??= [])
+    const existing = list.find((b) => b.itemId === itemId && b.workloadId === workloadId && b.status === 'open')
+    if (existing) return structuredClone(existing)
+    const made = demoBuildRequest(crypto.randomUUID(), workloadId, itemId)
+    list.push(made)
+    this.save()
+    return structuredClone(made)
+  }
+
+  async listBuildRequests(tenantId: string, groupId: string): Promise<BuildRequest[]> {
+    await this.tick()
+    this.deployApp(tenantId, groupId)
+    return structuredClone(this.deploy.builds[groupId] ?? [])
+  }
+
+  async getDrift(tenantId: string, groupId: string): Promise<DriftView> {
+    await this.tick()
+    this.deployApp(tenantId, groupId)
+    return demoDrift()
   }
 
   async listMapCosts(tenantId: string): Promise<MapCosts[]> {
@@ -3704,8 +3854,9 @@ export class DemoApi implements Api {
       updateOptional: conn.stackName === 'cloudoptics-access' && conn.stackVersion === '2.1.0',
       updateNote:
         conn.stackName === 'cloudoptics-access' && conn.stackVersion === '2.1.0'
-          ? 'This update is optional. You only need it to add AWS split cost data (containers and NAT gateway traffic) to your bill export.'
+          ? 'This update is optional. It lets you add AWS split cost data (containers and NAT gateway traffic) to your bill export.'
           : null,
+      updateAddsSplit: conn.stackName === 'cloudoptics-access' && conn.stackVersion === '2.1.0',
       stackConsoleUrl:
         'https://us-east-1.console.aws.amazon.com/cloudformation/home?region=us-east-1#/stacks/stackinfo?stackId=' +
         (conn.stackName ?? 'cloudoptics-billing-access'),

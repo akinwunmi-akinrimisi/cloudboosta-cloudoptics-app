@@ -38,6 +38,11 @@ SHARED_TABLES: dict[str, str] = {
         "anonymous public-site page views (0038): no tenant, user or IP; RLS lets the app "
         "insert, and only the staff analytics route read and expire"
     ),
+    "aws_price_rate": "public AWS Price List data, no workspace data (0064, ADR-024 §3.2)",
+    "aws_spot_price": "public AWS Price List data, no workspace data (0064, EC2 Spot history)",
+    "aws_spot_fetch": "public AWS Price List data, no workspace data (0064, last Spot fetch)",
+    "catalogue_price_check": "public AWS Price List data, no workspace data (0064, weekly check)",
+    "aws_price_miss": "public AWS Price List data, no workspace data (0066, refs AWS didn't list)",
     "procrastinate_jobs": "job queue: arguments carry IDs only; each job sets its tenant scope",
     "procrastinate_events": "job queue bookkeeping",
     "procrastinate_periodic_defers": "job queue bookkeeping",
@@ -56,12 +61,18 @@ TENANT_EXCEPTIONS: dict[str, str] = {
     ),
 }
 
+REVIEW_REASON = "staff review after admin+MFA checks (0071)"
+
 # Policies binding the app role that are not plain tenant isolation: (table, policy) -> why.
 CROSS_TENANT_POLICIES: dict[tuple[str, str], str] = {
     ("tenant", "tenant_visible"): "a user lists the workspaces they are a member of",
     ("membership", "membership_visible"): "a user sees their own memberships (workspace list)",
     ("invite", "addressed_to_me"): "a user sees invites addressed to their own email",
     ("cloud_connection", "scheduler_read"): "scheduled fan-out lists connections (0003)",
+    ("map_report", "scheduler_read"): "the daily price job reads reports' missing refs (0066)",
+    ("map_judge_run", "scheduler_roundtrip_read"): (
+        "reports read judge (a2)'s round-trip verdicts from the platform workspace (0069)"
+    ),
     ("data_deletion", "scheduler_read"): "the deletion job finds due workspaces",
     ("connect_invite", "scheduler_read"): "the sweep job finds connected or expired invites",
     ("map_snapshot", "scheduler_read"): "the build sweep finds unbuilt newest snapshots (0054)",
@@ -78,6 +89,19 @@ CROSS_TENANT_POLICIES: dict[tuple[str, str], str] = {
     ),
     ("funnel_event", "analytics_read"): "staff funnel report, after admin+MFA checks (0038)",
     ("map_group", "analytics_read"): "staff 5a exit-gate counts, after admin+MFA checks (0059)",
+    ("map_judge_run", "analytics_read"): (
+        "staff judge counts (ADR-024 §8), after admin+MFA checks (0066)"
+    ),
+    ("map_review", "deploy_review_read"): REVIEW_REASON,
+    ("map_build_request", "deploy_review_read"): REVIEW_REASON,
+    ("map_report", "deploy_review_read"): REVIEW_REASON,
+    ("map_option_eval", "deploy_review_read"): REVIEW_REASON,
+    ("map_move_eval", "deploy_review_read"): REVIEW_REASON,
+    ("map_workload", "deploy_review_read"): REVIEW_REASON,
+    ("map_profile", "deploy_review_read"): REVIEW_REASON,
+    ("map_group", "deploy_review_read"): REVIEW_REASON,
+    ("map_review", "deploy_review_write"): REVIEW_REASON,
+    ("map_build_request", "deploy_review_write"): REVIEW_REASON,
 }
 
 TENANT_QUAL = re.compile(r"^\(?(tenant_id|id) = app_current_tenant\(\)\)?$")

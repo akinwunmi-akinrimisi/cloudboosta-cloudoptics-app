@@ -5,17 +5,22 @@ description = "Cloudoptics backend (API, workers, engines) - modular monolith"
 requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.14",
-    "boto3>=1.43.127",
-    "cryptography>=43",
+    "boto3>=1.45.0",
+    "cryptography>=51.0.1",
     "email-validator>=2.2",
     "fastapi>=0.115",
     "httpx>=0.29.0",
     "procrastinate>=3.0",
     "pyarrow>=26.0.1",
-    "psycopg[binary,pool]>=3.3.9",
+    "psycopg[binary,pool]>=3.3.10",
+    # Capacity simulator and Monte Carlo (costmap/deploy); pinned exactly and recorded in each
+    # report so the same facts give the same numbers (S49).
+    "numpy==2.5.5",
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
     "pyjwt[crypto]>=2.15.1",
+    # Deployment-option and move catalogues (costmap/options, costmap/moves), safe_load only.
+    "pyyaml>=6.0.4",
     # Time-limited matching of tenant-written patterns (analysis/settings.py).
     "regex>=2024.11",
     "sqlalchemy[asyncio]>=2.1.9",

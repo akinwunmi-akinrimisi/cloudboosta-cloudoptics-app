@@ -1,0 +1,47 @@
+{
+  "autoScalingGroupRecommendations": [
+    {
+      "accountId": "111122223333",
+      "autoScalingGroupArn": "arn:aws:autoscaling:us-east-1:111122223333:autoScalingGroup:12345678-1234-1234-1234-123456789012:autoScalingGroupName/web-asg",
+      "autoScalingGroupName": "web-asg",
+      "finding": "Underprovisioned",
+      "utilizationMetrics": [
+        {"name": "Cpu", "statistic": "Maximum", "value": 96.0},
+        {"name": "Memory", "statistic": "Maximum", "value": 40.0}
+      ],
+      "lookBackPeriodInDays": 14.0,
+      "currentConfiguration": {
+        "desiredCapacity": 2,
+        "minSize": 2,
+        "maxSize": 6,
+        "instanceType": "t4g.small",
+        "type": "SingleInstanceType"
+      },
+      "recommendationOptions": [
+        {
+          "configuration": {
+            "desiredCapacity": 2,
+            "minSize": 2,
+            "maxSize": 6,
+            "instanceType": "t4g.medium",
+            "type": "SingleInstanceType"
+          },
+          "performanceRisk": 1.0,
+          "rank": 1,
+          "savingsOpportunity": {
+            "savingsOpportunityPercentage": 0.0,
+            "estimatedMonthlySavings": {"currency": "USD", "value": 0.0}
+          },
+          "migrationEffort": "VeryLow"
+        }
+      ],
+      "currentPerformanceRisk": "High",
+      "effectiveRecommendationPreferences": {
+        "cpuVendorArchitectures": ["CURRENT"],
+        "enhancedInfrastructureMetrics": "Inactive",
+        "lookBackPeriod": "DAYS_14"
+      }
+    }
+  ],
+  "errors": []
+}

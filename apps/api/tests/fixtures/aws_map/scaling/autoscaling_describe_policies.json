@@ -1,0 +1,25 @@
+{
+  "ScalingPolicies": [
+    {
+      "AutoScalingGroupName": "web-asg",
+      "PolicyName": "MARKER-asg-policy-name",
+      "PolicyARN": "arn:aws:autoscaling:us-east-1:111122223333:scalingPolicy:2233f3d7-6290-403b-b632-93c553560106:autoScalingGroupName/web-asg:policyName/cpu50",
+      "PolicyType": "TargetTrackingScaling",
+      "EstimatedInstanceWarmup": 120,
+      "Alarms": [
+        {
+          "AlarmName": "MARKER-asg-alarm",
+          "AlarmARN": "arn:aws:cloudwatch:us-east-1:111122223333:alarm:TargetTracking-web-asg-AlarmHigh"
+        }
+      ],
+      "TargetTrackingConfiguration": {
+        "PredefinedMetricSpecification": {
+          "PredefinedMetricType": "ASGAverageCPUUtilization"
+        },
+        "TargetValue": 50.0,
+        "DisableScaleIn": false
+      },
+      "Enabled": true
+    }
+  ]
+}

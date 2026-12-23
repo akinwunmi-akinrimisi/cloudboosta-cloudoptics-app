@@ -1,0 +1,15 @@
+{
+ "_about": "Regression pin only (S49): P10/P50/P90 of the saving (present ASG minus Lambda) of tests/test_deploy_draws.py golden_inputs(), made-up rates. Generated once from the implementation on 22 Dec 2026; the P50 was hand-checked against a direct computation (scalar simulate() per draw, priced by hand, linear quantile by hand): see hand_check.",
+ "numpy": "2.5.5",
+ "n": 2000,
+ "quantile_method": "linear",
+ "saving": {
+  "p10": "109.107243",
+  "p50": "111.770798",
+  "p90": "114.497079"
+ },
+ "hand_check": {
+  "p50_direct": "111.770798",
+  "method": "P50 = mean of sorted draws 999 and 1000 (linear, h = 1999 x 0.5); those two draws (indices 132 and 650) recomputed in plain Python from the formulas, without the simulator: units_h = clamp(2, 40, ceil((360 + b r_h) / (2 x 0.5 x 3600))), cost 0.08 per instance-hour; Lambda GB-s = sum r_h x max(b x 1769/1024, 0.12 x mem_gb) at 0.0000166667 plus 0.0000002 a request; saving x (1 + eps). Result 111.77079820, equal to the pinned P50."
+ }
+}

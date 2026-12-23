@@ -47,12 +47,14 @@ FINISH_SNAPSHOT = text(
     "node_count = :count, coverage = CAST(:coverage AS jsonb) "
     "WHERE id = :id AND status = 'running'"
 )
-# Everything beyond the newest three, except the newest good snapshot (readers fall back to it).
+# Everything beyond the newest three, except the newest good snapshot (readers fall back to it)
+# and any snapshot a deployment-advice report points to (ADR-023 §8 retention; migration 0066).
 RETENTION = text(
     "DELETE FROM map_snapshot WHERE connection_id = :c AND id NOT IN (SELECT id FROM "
     "map_snapshot WHERE connection_id = :c ORDER BY started_at DESC, id DESC LIMIT :keep) "
     "AND id IS DISTINCT FROM (SELECT id FROM map_snapshot WHERE connection_id = :c "
-    "AND status IN ('succeeded', 'partial') ORDER BY started_at DESC, id DESC LIMIT 1)"
+    "AND status IN ('succeeded', 'partial') ORDER BY started_at DESC, id DESC LIMIT 1) "
+    "AND NOT EXISTS (SELECT 1 FROM map_report r WHERE r.snapshot_id = map_snapshot.id)"
 )
 
 
@@ -107,6 +109,10 @@ def node_rows(
     ]
 
 
+class _AlreadyFailedError(Exception):
+    """The run was marked failed before it finished: its transaction rolls back."""
+
+
 async def finish(
     tenant_id: uuid.UUID,
     connection_id: uuid.UUID,
@@ -117,23 +123,33 @@ async def finish(
     regions: Sequence[str],
     coverage: dict[str, Any],
 ) -> None:
-    """Nodes (in batches), the verdict and retention, in one transaction (S15)."""
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=tenant_id)
-        done = await session.execute(
-            FINISH_SNAPSHOT,
-            {
-                "id": snapshot_id,
-                "status": status,
-                "regions": sorted(regions),
-                "count": len(nodes),
-                "coverage": json.dumps(coverage),
-            },
-        )
-        if cast(CursorResult[Any], done).rowcount == 0:
-            # The run was already marked failed (stale clean-up): leave its nodes unwritten.
-            return
-        for start_at in range(0, len(nodes), NODE_BATCH):
-            batch = nodes[start_at : start_at + NODE_BATCH]
-            await session.execute(INSERT_NODE, node_rows(tenant_id, snapshot_id, batch))
-        await session.execute(RETENTION, {"c": connection_id, "keep": KEEP_SNAPSHOTS})
+    """Nodes (in batches), the verdict and retention, in one transaction (S15). The
+    connection's group lock is taken after the node batches, just before the verdict and
+    retention (#172 review I4; round 2: not held through thousands of node inserts), and before
+    the snapshot row's update, as in builds and regroups: retention must not run while a report
+    is being inserted for a snapshot it would delete."""
+    from cloudoptics.costmap import build  # build imports this module
+
+    try:
+        async with get_sessionmaker()() as session, session.begin():
+            await scope(session, tenant_id=tenant_id)
+            for start_at in range(0, len(nodes), NODE_BATCH):
+                batch = nodes[start_at : start_at + NODE_BATCH]
+                await session.execute(INSERT_NODE, node_rows(tenant_id, snapshot_id, batch))
+            await build.lock_connection(session, connection_id)
+            done = await session.execute(
+                FINISH_SNAPSHOT,
+                {
+                    "id": snapshot_id,
+                    "status": status,
+                    "regions": sorted(regions),
+                    "count": len(nodes),
+                    "coverage": json.dumps(coverage),
+                },
+            )
+            if cast(CursorResult[Any], done).rowcount == 0:
+                # The run was already marked failed (stale clean-up): roll the nodes back.
+                raise _AlreadyFailedError
+            await session.execute(RETENTION, {"c": connection_id, "keep": KEEP_SNAPSHOTS})
+    except _AlreadyFailedError:
+        return

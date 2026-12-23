@@ -263,3 +263,41 @@ async def test_other_email_collisions_are_a_clear_409(
     assert owner_sql("SELECT count(*) FROM app_user WHERE email = %s", email) == [(1,)]
     # The holder is unaffected.
     assert (await client.get("/v1/me", headers=holder)).status_code == 200
+
+
+async def test_tenant_says_whether_deployment_advice_is_on(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, monkeypatch
+) -> None:
+    """The web gates every S5b screen on `deployAdvice` (PR 10a review I3): the flag is on AND
+    the workspace is listed, the same test the connectors route makes. Every other state is
+    false, on create, get and patch."""
+    from cloudoptics.platform.settings import get_settings
+
+    settings = get_settings()
+    headers = await login("ada@example.com")
+    created = await create_tenant(client, headers)
+    tenant = created["id"]
+    other = str(uuid.uuid4())
+
+    async def seen() -> list[bool]:
+        got = await client.get(f"/v1/tenants/{tenant}", headers=headers)
+        patched = await client.patch(f"/v1/tenants/{tenant}", json={}, headers=headers)
+        assert got.status_code == patched.status_code == 200
+        return [got.json()["deployAdvice"], patched.json()["deployAdvice"]]
+
+    # Default: flag off, nobody listed.
+    assert created["deployAdvice"] is False
+    assert await seen() == [False, False]
+    # Listed but the flag is off.
+    monkeypatch.setattr(settings, "costmap_deploy_workspaces", f"{other}, {tenant}")
+    assert await seen() == [False, False]
+    # Flag on, but this workspace is not listed.
+    monkeypatch.setattr(settings, "costmap_deploy_workspaces", other)
+    monkeypatch.setattr(settings, "costmap_deploy", True)
+    assert await seen() == [False, False]
+    # Flag on and listed.
+    monkeypatch.setattr(settings, "costmap_deploy_workspaces", f"{other}, {tenant}")
+    assert await seen() == [True, True]
+    # Another workspace of the same user is not switched on by it.
+    second = await create_tenant(client, headers, name="Second")
+    assert second["deployAdvice"] is False

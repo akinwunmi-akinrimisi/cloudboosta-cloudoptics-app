@@ -1,0 +1,23 @@
+# The charge for our own CloudWatch reads in the customer's account (ADR-024 §2.3, Q14). The
+# rate is read from the Price List at run time; no rate is written anywhere (DC2).
+# DC2 (read 21 Dec 2026): the AmazonCloudWatch offer for us-east-1 (version 20261217171758) has
+# one GetMetricData SKU, usage type "CW:GMD-Metrics", operation GetMetricData, unit "Metrics",
+# one price dimension (no tiers). The pricing page says the free tier's API requests are "not
+# including GetMetricData", so every metric read is charged.
+id: cloudwatch_getmetricdata
+title: Amazon CloudWatch GetMetricData
+family: observability
+status: open
+role: [present]
+drivers:
+  - {name: metrics_requested, unit: metrics}
+cost:
+  - driver: metrics_requested
+    price_ref: {service: AmazonCloudWatch, filters: {usagetype__contains: "CW:GMD-Metrics"}}  # T17
+billing_rules:
+  - {rule: per_metric_requested, source: cw_gmd}
+idle_cost: {kind: zero, note: "Nothing is charged when nothing is read"}
+regions: {rule: price_list_presence}
+sources:
+  - {key: cw_gmd, url: "https://aws.amazon.com/cloudwatch/pricing/", retrieved: 2026-12-21, quote: "not including GetMetricData"}
+verified_at: 2026-12-21

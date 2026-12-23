@@ -1,0 +1,24 @@
+id: eks_control_plane
+title: Amazon EKS cluster (control plane)
+family: component
+status: open
+role: [present]
+variants: [standard, extended]
+drivers:
+  - {name: standard_cluster_hours, unit: cluster-hours}
+  - {name: extended_cluster_hours, unit: cluster-hours}
+cost:
+  - driver: standard_cluster_hours
+    price_ref: {service: AmazonEKS, filters: {usagetype__contains: "AmazonEKS-Hours:perCluster"}}  # T17
+  - driver: extended_cluster_hours
+    price_ref: {service: AmazonEKS, filters: {usagetype__contains: "AmazonEKS-Hours:extendedSupport"}}  # T17
+billing_rules:
+  - {rule: standard_or_extended_per_cluster_hour, source: eks_extended}
+idle_cost: {kind: computed, note: "cluster-hours at the standard or extended rate"}
+ops_burden: {level: high, reason: "Kubernetes upgrades every minor version"}
+required_facts: [node.eks_version, bill.extended_support_hours]
+regions: {rule: price_list_presence}
+sources:
+  - {key: eks_standard, url: "https://aws.amazon.com/eks/pricing/", retrieved: 2026-12-20, quote: "$0.10 per cluster per hour"}
+  - {key: eks_extended, url: "https://aws.amazon.com/eks/pricing/", retrieved: 2026-12-20, quote: "$0.60 per cluster per hour (Standard Kubernetes version support + $0.50 per cluster per hour)"}
+verified_at: 2026-12-20

@@ -1,0 +1,81 @@
+# Move M23 (ADR-024 §5). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+# DC23 and DC30 (read 22 Dec 2026, Aurora.Overview.StorageReliability.html): Standard to
+# I/O-Optimized once every 30 days, back to Standard at any time; I/O-Optimized can reduce costs at
+# 25% or more of Aurora spend on I/O. The pricing page's savings percentage stays a claim only.
+id: M23
+title: 'Aurora: Standard or I/O-Optimized'
+kind: tune
+detect: workload.kind == 'aurora' and ((not bill.aurora_io_optimized and bill.io_share >= 0.25) or bill.aurora_io_optimized)
+requires: []
+conflicts_with: []
+target_options: []
+saving: Present Aurora cost minus the other storage configuration priced on the same quantities.
+pillars:
+- pillar: operational_excellence
+  score: 0
+  reason: No change for this pillar.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 0
+  reason: No change for this pillar.
+- pillar: performance_efficiency
+  score: 0
+  reason: No change for this pillar.
+- pillar: cost_optimisation
+  score: 1
+  reason: The cheaper storage configuration for the measured I/O.
+- pillar: sustainability
+  score: 0
+  reason: No change for this pillar.
+wa_bp:
+- COST07-BP01
+- COST06-BP02
+sources:
+- key: aurora_io_rule
+  url: https://aws.amazon.com/rds/aurora/pricing/
+  retrieved: 2026-12-20
+  quote: if your I/O spend exceeds 25% of your total Aurora database spend
+- key: aurora_io_claim
+  url: https://aws.amazon.com/rds/aurora/pricing/
+  retrieved: 2026-12-20
+  quote: you can save up to 40% on costs.
+- key: aurora_switch
+  url: https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Overview.StorageReliability.html
+  retrieved: 2026-12-22
+  quote: You can switch from Aurora Standard to Aurora I/O-Optimized once every 30 days.
+- key: aurora_switch_back
+  url: https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Overview.StorageReliability.html
+  retrieved: 2026-12-22
+  quote: You can switch from Aurora I/O-Optimized to Aurora Standard at any time.
+- key: aurora_io_quarter
+  url: https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Overview.StorageReliability.html
+  retrieved: 2026-12-22
+  quote: Aurora I/O-Optimized can reduce your costs when your I/O spending is 25% or more of your total
+    Aurora database spending.
+confidence_rules: []
+steps:
+- Change the cluster storage type (aurora-iopt1 or aurora).
+- 'Standard to I/O-Optimized is allowed once every 30 days; I/O-Optimized to Standard at any time (DC23).'
+iac:
+- format: cloudformation
+  template: |
+    Type: AWS::RDS::DBCluster
+    Properties:
+      StorageType: aurora-iopt1
+rollback: Switch the storage type back; to I/O-Optimized again only after 30 days (DC23).
+safe_without_answers: 'yes'
+effort_days:
+- 0.25
+- 0.5
+- 1
+dual_run_days:
+- 0
+- 0
+claims:
+- text: AWS says I/O-heavy clusters can save up to 40% with I/O-Optimized; we price both configurations
+    instead.
+  source: aurora_io_claim
+verified_at: 2026-12-22

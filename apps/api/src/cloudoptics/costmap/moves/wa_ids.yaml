@@ -1,0 +1,78 @@
+# Well-Architected best-practice ids the moves cite (consolidated framework, release 11-16-2026).
+# DC13 (read 20 Dec 2026): REL07 -> REL07-BP01 (M13), COST05 -> COST05-BP03 (M24-M26),
+# COST04 -> COST04-BP03 (M32). `retired` lists ids withdrawn before 16 Nov 2026 that must not be
+# cited; the release notes read on 20 Dec 2026 name none, so it is empty.
+release: 11-16-2026
+release_notes: https://docs.aws.amazon.com/wellarchitected/latest/framework/release-notes.html
+release_quote: The six individual pillar whitepapers have been consolidated into a single unified AWS
+  Well-Architected Framework document.
+ids:
+- id: COST04-BP03
+  title: Optimize services to reduce data transfer costs
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/cost04-bp03.html
+  retrieved: 2026-12-20
+- id: COST05-BP03
+  title: Analyze the total cost of ownership of each component
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/cost05-bp03.html
+  retrieved: 2026-12-20
+- id: COST06-BP01
+  title: Perform cost modeling
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/cost06-bp01.html
+  retrieved: 2026-12-20
+- id: COST06-BP02
+  title: Select resource type, size, and number based on data
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/cost06-bp02.html
+  retrieved: 2026-12-20
+- id: COST06-BP03
+  title: Select resource type, size, and number automatically based on metrics
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/cost06-bp03.html
+  retrieved: 2026-12-20
+- id: COST07-BP01
+  title: Perform pricing model analysis
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/cost07-bp01.html
+  retrieved: 2026-12-20
+- id: COST08-BP01
+  title: Perform an analysis on the workload demand
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/cost08-bp01.html
+  retrieved: 2026-12-20
+- id: COST08-BP02
+  title: Implement a buffer or throttle to manage demand
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/cost08-bp02.html
+  retrieved: 2026-12-20
+- id: COST08-BP03
+  title: Deploy resources dynamically
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/cost08-bp03.html
+  retrieved: 2026-12-20
+- id: COST09-BP01
+  title: Develop a workload review process
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/cost09-bp01.html
+  retrieved: 2026-12-20
+- id: PERF02-BP01
+  title: Select the best compute options for your workload
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/perf02-bp01.html
+  retrieved: 2026-12-20
+- id: PERF02-BP03
+  title: Configure and right-size compute resources
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/perf02-bp03.html
+  retrieved: 2026-12-20
+- id: PERF02-BP04
+  title: Scale your compute resources dynamically
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/perf02-bp04.html
+  retrieved: 2026-12-20
+- id: REL07-BP01
+  title: Use automation when obtaining or scaling resources
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/rel07-bp01.html
+  retrieved: 2026-12-20
+- id: SUS02-BP01
+  title: Implement elasticity for variable workloads
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/sus02-bp01.html
+  retrieved: 2026-12-20
+- id: SUS02-BP04
+  title: Define the baseload for predictable and steady-state workloads
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/sus02-bp04.html
+  retrieved: 2026-12-20
+- id: SUS03-BP04
+  title: Use purpose-built, energy efficient hardware tailored to your workload
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/sus03-bp04.html
+  retrieved: 2026-12-20
+retired: []

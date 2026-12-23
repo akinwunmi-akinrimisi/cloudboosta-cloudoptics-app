@@ -1,0 +1,86 @@
+# Move M19 (ADR-024 §5). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+id: M19
+title: Graviton for Auto Scaling groups and Fargate
+kind: tune
+detect: (workload.kind == 'asg' or (workload.kind == 'ecs_service' and workload.launch_type == 'fargate'))
+  and node.arch == 'x86_64' and node.platform == 'linux' and price.arm_twin
+requires:
+- answers.live
+- answers.downtime
+- answers.sensitivity
+- answers.busiest
+conflicts_with: []
+target_options: []
+saving: Units times hours times (x86 rate minus Arm rate), after the §4.6 held-commitment check.
+pillars:
+- pillar: operational_excellence
+  score: -1
+  reason: Images and dependencies must be built for Arm.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 0
+  reason: No change for this pillar.
+- pillar: performance_efficiency
+  score: 0
+  reason: 0, or +1 where the workload runs faster on Arm (the ADR's '0/+1').
+- pillar: cost_optimisation
+  score: 2
+  reason: Arm rates are lower for the same size.
+- pillar: sustainability
+  score: 2
+  reason: Graviton uses less energy for the same work.
+wa_bp:
+- COST06-BP02
+- SUS03-BP04
+sources:
+- key: t4g_unlimited
+  url: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-unlimited-mode.html
+  retrieved: 2026-12-22
+  quote: If the average CPU usage over a 24-hour period exceeds the baseline, you incur charges for surplus
+    credits.
+- key: graviton_option
+  url: https://docs.aws.amazon.com/ec2/latest/instancetypes/instance-type-names.html
+  retrieved: 2026-12-22
+  quote: g – AWS Graviton processors
+- key: ecs_arm_linux
+  url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ecs-arm64.html
+  retrieved: 2026-12-22
+  quote: The applications can only use the Linux operating system.
+- key: graviton_claim
+  url: https://aws.amazon.com/ec2/graviton/
+  retrieved: 2026-12-20
+  quote: AWS Graviton-based instances cost up to 20% less than comparable x86-based Amazon EC2 instances.
+- key: fargate_windows
+  url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html
+  retrieved: 2026-12-20
+  quote: When you run Windows containers on AWS Fargate, you must have the X86_64 CPU architecture.
+confidence_rules:
+- cap: medium
+  when: 'True'
+steps:
+- Build and test the image for arm64.
+- Add an Arm instance type override (or set the task's CPU architecture to ARM64).
+- Shift traffic gradually; M19 is evaluated before M17 on the same instances.
+iac:
+- format: cloudformation
+  template: |
+    RuntimePlatform:
+      CpuArchitecture: ARM64
+      OperatingSystemFamily: LINUX
+rollback: Revert the launch template override or the task definition revision.
+safe_without_answers: 'no'
+effort_days:
+- 1
+- 3
+- 10
+dual_run_days:
+- 1
+- 3
+claims:
+- text: AWS says Graviton instances cost up to 20% less than comparable x86 instances; we price the actual
+    rates instead.
+  source: graviton_claim
+verified_at: 2026-12-22

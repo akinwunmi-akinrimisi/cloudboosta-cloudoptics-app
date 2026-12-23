@@ -1,0 +1,733 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Cloudoptics T25 staging round trip (ADR-024 s8 judge (a2)), base stack: network, every IAM role
+  the run stacks use, the CloudFormation service role, a cost budget and the teardown timer that
+  deletes the run stacks at TeardownAt. Staging account only. Deploy first, delete last
+  (infra/roundtrip/README.md).
+
+Metadata:
+  cloudoptics:
+    templateVersion: "1"
+    plan: "Task 39 (PR 12b-1), T25"
+
+Parameters:
+  AvailabilityZones:
+    Type: List<AWS::EC2::AvailabilityZone::Name>
+    Description: >-
+      Two Availability Zones (an ALB needs two). In us-east-1 avoid the zone whose ID is
+      use1-az3: Fargate on ARM64 is not offered there.
+  AlertEmail:
+    Type: String
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+    Description: Who AWS Budgets emails when the round trip's spend nears the approved limit.
+  BudgetLimitUsd:
+    Type: Number
+    Default: 70
+    MinValue: 1
+    MaxValue: 70
+    Description: The founder-approved ceiling for T25 (20 Dec 2026), in US dollars per month.
+  TeardownAt:
+    Type: String
+    Default: "2027-01-11T09:00:00"
+    AllowedPattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}$"
+    Description: When the run stacks are deleted, in UTC (EventBridge Scheduler at() format).
+
+Resources:
+  # --- Network: private subnets for the ALBs, instances and load generator; public subnets only
+  # for the Fargate tasks, which need a route to the internet to pull their image.
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.77.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags:
+        - { Key: Name, Value: cloudoptics-rt }
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
+
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.77.0.0/24
+      AvailabilityZone: !Select [0, !Ref AvailabilityZones]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - { Key: Name, Value: cloudoptics-rt-private-a }
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
+
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.77.1.0/24
+      AvailabilityZone: !Select [1, !Ref AvailabilityZones]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - { Key: Name, Value: cloudoptics-rt-private-b }
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.77.10.0/24
+      AvailabilityZone: !Select [0, !Ref AvailabilityZones]
+      MapPublicIpOnLaunch: false # the Fargate service asks for a public IP per task
+      Tags:
+        - { Key: Name, Value: cloudoptics-rt-public-a }
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.77.11.0/24
+      AvailabilityZone: !Select [1, !Ref AvailabilityZones]
+      MapPublicIpOnLaunch: false
+      Tags:
+        - { Key: Name, Value: cloudoptics-rt-public-b }
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnetBRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
+
+  PrivateSubnetARoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetA
+      RouteTableId: !Ref PrivateRouteTable
+
+  PrivateSubnetBRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnetB
+      RouteTableId: !Ref PrivateRouteTable
+
+  # --- Roles. Every role the run stacks use lives here, created by the owner's own identity, so
+  # the CloudFormation service role never needs to create or change IAM.
+
+  # The run stacks are deployed with this role (--role-arn). CloudFormation keeps using it for
+  # every later operation on those stacks, including the scheduled DeleteStack below, whoever
+  # calls it. The actions are exactly the permissions the CloudFormation resource handlers list
+  # for the resource types the run stacks use (cfn-lint 1.63.0's schemas), minus the features
+  # these stacks don't use; tests/test_roundtrip_templates.py keeps the two in step. Names are
+  # scoped where the service allows it. What remains on "*" is the handlers' read-only Describe*
+  # and Get* entries and actions without resource-level permissions, hence the suppression.
+  # trivy:ignore:AVD-AWS-0057
+  CfnServiceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cloudoptics-rt-cfn
+      Description: CloudFormation service role for the T25 round-trip run stacks (staging only).
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudformation.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: run-stacks
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: LoadBalancers
+                Effect: Allow
+                Action:
+                  - elasticloadbalancing:AddTags
+                  - elasticloadbalancing:CreateListener
+                  - elasticloadbalancing:CreateLoadBalancer
+                  - elasticloadbalancing:CreateTargetGroup
+                  - elasticloadbalancing:DeleteListener
+                  - elasticloadbalancing:DeleteLoadBalancer
+                  - elasticloadbalancing:DeleteTargetGroup
+                  - elasticloadbalancing:DeregisterTargets
+                  - elasticloadbalancing:Describe*
+                  - elasticloadbalancing:DescribeCapacityReservation
+                  - elasticloadbalancing:DescribeListenerAttributes
+                  - elasticloadbalancing:DescribeListeners
+                  - elasticloadbalancing:DescribeLoadBalancerAttributes
+                  - elasticloadbalancing:DescribeLoadBalancers
+                  - elasticloadbalancing:DescribeTags
+                  - elasticloadbalancing:DescribeTargetGroupAttributes
+                  - elasticloadbalancing:DescribeTargetGroups
+                  - elasticloadbalancing:DescribeTargetHealth
+                  - elasticloadbalancing:ModifyCapacityReservation
+                  - elasticloadbalancing:ModifyListener
+                  - elasticloadbalancing:ModifyListenerAttributes
+                  - elasticloadbalancing:ModifyLoadBalancerAttributes
+                  - elasticloadbalancing:ModifyTargetGroup
+                  - elasticloadbalancing:ModifyTargetGroupAttributes
+                  - elasticloadbalancing:RegisterTargets
+                  - elasticloadbalancing:RemoveTags
+                  - elasticloadbalancing:SetIpAddressType
+                  - elasticloadbalancing:SetSecurityGroups
+                  - elasticloadbalancing:SetSubnets
+                Resource: "*"
+              - Sid: AutoScaling
+                Effect: Allow
+                Action:
+                  - autoscaling:AttachLoadBalancerTargetGroups
+                  - autoscaling:CreateAutoScalingGroup
+                  - autoscaling:CreateOrUpdateTags
+                  - autoscaling:DeleteAutoScalingGroup
+                  - autoscaling:DeletePolicy
+                  - autoscaling:DeleteTags
+                  - autoscaling:Describe*
+                  - autoscaling:DescribePolicies
+                  - autoscaling:DetachLoadBalancerTargetGroups
+                  - autoscaling:DisableMetricsCollection
+                  - autoscaling:EnableMetricsCollection
+                  - autoscaling:PutScalingPolicy
+                  - autoscaling:ResumeProcesses
+                  - autoscaling:SuspendProcesses
+                  - autoscaling:UpdateAutoScalingGroup
+                Resource: "*"
+              - Sid: ServiceScaling
+                Effect: Allow
+                Action:
+                  - application-autoscaling:DeleteScalingPolicy
+                  - application-autoscaling:DeregisterScalableTarget
+                  - application-autoscaling:DescribeScalableTargets
+                  - application-autoscaling:DescribeScalingPolicies
+                  - application-autoscaling:DescribeScheduledActions
+                  - application-autoscaling:ListTagsForResource
+                  - application-autoscaling:PutScalingPolicy
+                  - application-autoscaling:RegisterScalableTarget
+                  - application-autoscaling:TagResource
+                  - application-autoscaling:UntagResource
+                Resource: "*"
+              - Sid: Containers
+                Effect: Allow
+                Action:
+                  - ecs:CreateCluster
+                  - ecs:CreateService
+                  - ecs:DeleteCluster
+                  - ecs:DeleteService
+                  - ecs:DeregisterTaskDefinition
+                  - ecs:DescribeClusters
+                  - ecs:DescribeServiceDeployments
+                  - ecs:DescribeServices
+                  - ecs:DescribeTaskDefinition
+                  - ecs:ListServiceDeployments
+                  - ecs:ListTagsForResource
+                  - ecs:RegisterTaskDefinition
+                  - ecs:TagResource
+                  - ecs:UntagResource
+                  - ecs:UpdateCluster
+                  - ecs:UpdateClusterSettings
+                  - ecs:UpdateService
+                Resource: "*"
+              - Sid: ScalingAlarms
+                Effect: Allow
+                Action:
+                  - cloudwatch:DeleteAlarms
+                  - cloudwatch:DescribeAlarms
+                  - cloudwatch:GetMetricData
+                  - cloudwatch:PutMetricAlarm
+                Resource: "*"
+              - Sid: Ec2
+                Effect: Allow
+                Action:
+                  - ec2:AuthorizeSecurityGroupEgress
+                  - ec2:AuthorizeSecurityGroupIngress
+                  - ec2:CreateLaunchTemplate
+                  - ec2:CreateLaunchTemplateVersion
+                  - ec2:CreateSecurityGroup
+                  - ec2:CreateTags
+                  - ec2:DeleteLaunchTemplate
+                  - ec2:DeleteSecurityGroup
+                  - ec2:DeleteTags
+                  - ec2:Describe*
+                  - ec2:DescribeInstances
+                  - ec2:DescribeIpamPools
+                  - ec2:DescribeLaunchTemplates
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeSecurityGroups
+                  - ec2:DescribeSubnets
+                  - ec2:DescribeVpcs
+                  - ec2:Get*
+                  - ec2:GetSecurityGroupsForVpc
+                  - ec2:RevokeSecurityGroupEgress
+                  - ec2:RevokeSecurityGroupIngress
+                  - ec2:UpdateSecurityGroupRuleDescriptionsEgress
+                  - ec2:UpdateSecurityGroupRuleDescriptionsIngress
+                  - ec2:ValidateSecurityGroupQuotasForInterface
+                Resource: "*"
+              - Sid: RunOnlyAllowedInstanceTypes
+                Effect: Allow
+                Action:
+                  - ec2:RunInstances
+                Resource: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                Condition:
+                  StringEquals:
+                    ec2:InstanceType: [t4g.small, t4g.medium]
+              - Sid: RunInstancesOtherResources
+                Effect: Allow
+                Action:
+                  - ec2:RunInstances
+                Resource:
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:subnet/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:network-interface/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:volume/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:launch-template/*
+                  - !Sub arn:${AWS::Partition}:ec2:${AWS::Region}::image/*
+              - Sid: Functions
+                Effect: Allow
+                Action:
+                  - lambda:AddPermission
+                  - lambda:CreateFunction
+                  - lambda:DeleteFunction
+                  - lambda:DeleteFunctionEventInvokeConfig
+                  - lambda:GetFunction
+                  - lambda:GetFunctionCodeSigningConfig
+                  - lambda:GetFunctionEventInvokeConfig
+                  - lambda:GetFunctionRecursionConfig
+                  - lambda:GetFunctionScalingConfig
+                  - lambda:GetPolicy
+                  - lambda:GetRuntimeManagementConfig
+                  - lambda:PutFunctionEventInvokeConfig
+                  - lambda:RemovePermission
+                  - lambda:TagResource
+                  - lambda:UntagResource
+                  - lambda:UpdateFunctionCode
+                  - lambda:UpdateFunctionConfiguration
+                  - lambda:UpdateFunctionEventInvokeConfig
+                Resource: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudoptics-rt-*
+              - Sid: LogGroups
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:DeleteLogGroup
+                  - logs:DeleteRetentionPolicy
+                  - logs:GetDataProtectionPolicy
+                  - logs:ListTagsForResource
+                  - logs:PutRetentionPolicy
+                  - logs:TagResource
+                  - logs:UntagResource
+                Resource:
+                  - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/cloudoptics-rt-*
+                  - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/ecs/cloudoptics-rt-*
+              - Sid: LogReads
+                Effect: Allow
+                Action:
+                  - logs:DescribeIndexPolicies
+                  - logs:DescribeLogGroups
+                  - logs:DescribeResourcePolicies
+                Resource: "*"
+              - Sid: Schedules
+                Effect: Allow
+                Action:
+                  - scheduler:CreateSchedule
+                  - scheduler:DeleteSchedule
+                  - scheduler:GetSchedule
+                  - scheduler:UpdateSchedule
+                Resource: !Sub arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/default/cloudoptics-rt-*
+              - Sid: AmazonLinuxImage
+                Effect: Allow
+                Action:
+                  - ssm:GetParameters
+                Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}::parameter/aws/service/ami-amazon-linux-latest/*
+              - Sid: PassTargetRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt TargetFunctionRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: lambda.amazonaws.com
+              - Sid: PassLoadgenRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt LoadgenFunctionRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: lambda.amazonaws.com
+              - Sid: PassLoadgenScheduleRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt LoadgenSchedulerRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: scheduler.amazonaws.com
+              - Sid: PassEcsExecutionRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt EcsExecutionRole.Arn
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: ecs-tasks.amazonaws.com
+              - Sid: ReadRoundTripRoles
+                Effect: Allow
+                Action:
+                  - iam:GetRole
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/cloudoptics-rt-*
+              - Sid: ServiceLinkedRoles
+                Effect: Allow
+                Action: iam:CreateServiceLinkedRole
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    iam:AWSServiceName:
+                      - autoscaling.amazonaws.com
+                      - elasticloadbalancing.amazonaws.com
+                      - ecs.amazonaws.com
+                      - ecs.application-autoscaling.amazonaws.com
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
+
+  TargetFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cloudoptics-rt-target
+      Description: The T25 test service as a Lambda target; writes its own logs, nothing else.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
+
+  # The load generator calls no AWS API. It needs its logs and the network interfaces Lambda
+  # creates in the VPC: the AWS managed policy the Lambda guide names for exactly that.
+  LoadgenFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cloudoptics-rt-loadgen
+      Description: The T25 load generator; logs and VPC network interfaces only.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
+
+  LoadgenSchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cloudoptics-rt-loadgen-schedule
+      Description: Lets EventBridge Scheduler invoke the T25 load generator, and nothing else.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: invoke-loadgen
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:cloudoptics-rt-loadgen
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
+
+  EcsExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cloudoptics-rt-ecs-execution
+      Description: Lets ECS pull the T25 service image and write its logs.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
+
+  # --- Cost guards.
+
+  # Teardown timer (Well-Architected COST04-BP04, decommission by automation). EventBridge
+  # Scheduler calls CloudFormation DeleteStack directly (a universal target, no function to run);
+  # CloudFormation deletes each run stack with the service role above. The role below can do
+  # nothing but delete the four run stacks.
+  TeardownSchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: cloudoptics-rt-teardown
+      Description: Lets EventBridge Scheduler delete the four T25 run stacks, and nothing else.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: delete-run-stacks
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: cloudformation:DeleteStack
+                Resource:
+                  - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/cloudoptics-rt-loadgen/*
+                  - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/cloudoptics-rt-asg/*
+                  - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/cloudoptics-rt-lambda/*
+                  - !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/cloudoptics-rt-fargate/*
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
+
+  TeardownLoadgen:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: cloudoptics-rt-teardown-loadgen
+      Description: T25 teardown timer; deletes the load generator stack.
+      ScheduleExpression: !Sub at(${TeardownAt})
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow: { Mode: "OFF" }
+      State: ENABLED
+      Target:
+        Arn: arn:aws:scheduler:::aws-sdk:cloudformation:deleteStack
+        RoleArn: !GetAtt TeardownSchedulerRole.Arn
+        Input: '{"StackName": "cloudoptics-rt-loadgen"}'
+        RetryPolicy: { MaximumRetryAttempts: 5, MaximumEventAgeInSeconds: 3600 }
+
+  TeardownAsg:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: cloudoptics-rt-teardown-asg
+      Description: T25 teardown timer; deletes the ASG + ALB stack.
+      ScheduleExpression: !Sub at(${TeardownAt})
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow: { Mode: "OFF" }
+      State: ENABLED
+      Target:
+        Arn: arn:aws:scheduler:::aws-sdk:cloudformation:deleteStack
+        RoleArn: !GetAtt TeardownSchedulerRole.Arn
+        Input: '{"StackName": "cloudoptics-rt-asg"}'
+        RetryPolicy: { MaximumRetryAttempts: 5, MaximumEventAgeInSeconds: 3600 }
+
+  TeardownLambda:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: cloudoptics-rt-teardown-lambda
+      Description: T25 teardown timer; deletes the Lambda + ALB stack.
+      ScheduleExpression: !Sub at(${TeardownAt})
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow: { Mode: "OFF" }
+      State: ENABLED
+      Target:
+        Arn: arn:aws:scheduler:::aws-sdk:cloudformation:deleteStack
+        RoleArn: !GetAtt TeardownSchedulerRole.Arn
+        Input: '{"StackName": "cloudoptics-rt-lambda"}'
+        RetryPolicy: { MaximumRetryAttempts: 5, MaximumEventAgeInSeconds: 3600 }
+
+  TeardownFargate:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: cloudoptics-rt-teardown-fargate
+      Description: T25 teardown timer; deletes the Fargate + ALB stack (if deployed).
+      ScheduleExpression: !Sub at(${TeardownAt})
+      ScheduleExpressionTimezone: UTC
+      FlexibleTimeWindow: { Mode: "OFF" }
+      State: ENABLED
+      Target:
+        Arn: arn:aws:scheduler:::aws-sdk:cloudformation:deleteStack
+        RoleArn: !GetAtt TeardownSchedulerRole.Arn
+        Input: '{"StackName": "cloudoptics-rt-fargate"}'
+        RetryPolicy: { MaximumRetryAttempts: 5, MaximumEventAgeInSeconds: 3600 }
+
+  # A failed teardown is reported at once (CloudFormation's stack status events are "guaranteed
+  # to be delivered"), instead of waiting for the budget. The message holds the stack ID and
+  # status only, so the topic uses no customer managed key: EventBridge can't publish to a topic
+  # encrypted with the AWS managed SNS key, and a CMK would cost more than the run's alerts.
+  # trivy:ignore:AVD-AWS-0095
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: cloudoptics-rt-alerts
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
+
+  AlertTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics: [!Ref AlertTopic]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: events.amazonaws.com }
+            Action: sns:Publish
+            Resource: !Ref AlertTopic
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !GetAtt DeleteFailedRule.Arn
+
+  DeleteFailedRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: cloudoptics-rt-delete-failed
+      Description: Emails AlertEmail when a T25 stack fails to delete or roll back.
+      State: ENABLED
+      EventPattern:
+        source: [aws.cloudformation]
+        detail-type: [CloudFormation Stack Status Change]
+        detail:
+          stack-id:
+            - prefix: !Sub arn:${AWS::Partition}:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/cloudoptics-rt-
+          status-details:
+            status: [DELETE_FAILED, ROLLBACK_FAILED, UPDATE_ROLLBACK_FAILED]
+      Targets:
+        - Id: alert-email
+          Arn: !Ref AlertTopic
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
+
+  # Budget alarm: the whole staging account's monthly cost, so other staging spend makes it fire
+  # earlier, never later. No tag filter: a tag filter needs the cost allocation tag activated a
+  # day ahead and would read zero if that step were missed. Budgets without actions are free.
+  # Credits and refunds are left out (both count by default), so a credit can't hide spend.
+  # The ACTUAL alerts are the real guard: a forecast needs some spend history to be meaningful.
+  Budget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: cloudoptics-rt-t25
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        CostTypes:
+          IncludeCredit: false
+          IncludeRefund: false
+        BudgetLimit:
+          Amount: !Ref BudgetLimitUsd
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 50
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - { SubscriptionType: EMAIL, Address: !Ref AlertEmail }
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - { SubscriptionType: EMAIL, Address: !Ref AlertEmail }
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - { SubscriptionType: EMAIL, Address: !Ref AlertEmail }
+      ResourceTags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: base }
+
+Outputs:
+  CfnServiceRoleArn:
+    Description: Pass to every run stack's deploy as --role-arn.
+    Value: !GetAtt CfnServiceRole.Arn
+  VpcId:
+    Value: !Ref Vpc
+    Export: { Name: cloudoptics-rt-base-VpcId }
+  VpcCidr:
+    Value: !GetAtt Vpc.CidrBlock
+    Export: { Name: cloudoptics-rt-base-VpcCidr }
+  PrivateSubnets:
+    Value: !Join [",", [!Ref PrivateSubnetA, !Ref PrivateSubnetB]]
+    Export: { Name: cloudoptics-rt-base-PrivateSubnets }
+  PublicSubnets:
+    Value: !Join [",", [!Ref PublicSubnetA, !Ref PublicSubnetB]]
+    Export: { Name: cloudoptics-rt-base-PublicSubnets }
+  TargetFunctionRoleArn:
+    Value: !GetAtt TargetFunctionRole.Arn
+    Export: { Name: cloudoptics-rt-base-TargetFunctionRoleArn }
+  LoadgenFunctionRoleArn:
+    Value: !GetAtt LoadgenFunctionRole.Arn
+    Export: { Name: cloudoptics-rt-base-LoadgenFunctionRoleArn }
+  LoadgenSchedulerRoleArn:
+    Value: !GetAtt LoadgenSchedulerRole.Arn
+    Export: { Name: cloudoptics-rt-base-LoadgenSchedulerRoleArn }
+  EcsExecutionRoleArn:
+    Value: !GetAtt EcsExecutionRole.Arn
+    Export: { Name: cloudoptics-rt-base-EcsExecutionRoleArn }

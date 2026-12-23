@@ -310,8 +310,9 @@ class FakeRds:
                     "StartTime": NOW - timedelta(days=300),
                     "Duration": 31536000,
                     "UsagePrice": 0.0,
-                    "RecurringCharges": [{"RecurringChargeAmount": 0, "Amount": 0.25,
-                                          "Frequency": "Hourly"}],
+                    # The RDS shape (API_RecurringCharge), not EC2's Amount / Frequency.
+                    "RecurringCharges": [{"RecurringChargeAmount": 0.25,
+                                          "RecurringChargeFrequency": "Hourly"}],
                 }
             ]
         }  # fmt: skip
@@ -435,7 +436,8 @@ async def test_refresh_lists_commitments_and_cost_explorer_view(
     assert (ri["kind"], ri["accountId"], ri["regionId"], ri["quantity"]) == (
         "ec2_reserved", OTHER, "eu-west-2", 2
     )  # fmt: skip
-    assert (ri["hourlyCommitmentUsd"], ri["upfrontUsd"], ri["termMonths"]) == (0.04, 1200, 36)
+    # Two RIs at FixedPrice 1200 each: the purchase's upfront is 2400 (#173 review M3).
+    assert (ri["hourlyCommitmentUsd"], ri["upfrontUsd"], ri["termMonths"]) == (0.04, 2400, 36)
     assert (ri["utilisationPct"], ri["description"]) == (88, "2 x m5.large Linux/UNIX")
     db = held["db-ri"]
     assert (db["kind"], db["daysLeft"], db["description"]) == (
@@ -758,3 +760,79 @@ def test_aws_helpers_tolerate_missing_values() -> None:
     assert aws._float("x") is None and aws._float("") is None
     assert aws._months(None) is None
     assert aws.code(ValueError()) == "ValueError"
+
+
+# --- RDS recurring charges (found in #173 review) and RI amounts per purchase (M3) -------------
+
+
+class _OneEc2:
+    def __init__(self, ri: dict[str, Any]) -> None:
+        self.ri = ri
+
+    def describe_reserved_instances(self, **kw: Any) -> dict[str, Any]:
+        return {"ReservedInstances": [self.ri]}
+
+
+class _OneRds:
+    def __init__(self, ri: dict[str, Any]) -> None:
+        self.ri = ri
+
+    def describe_reserved_db_instances(self, **kw: Any) -> dict[str, Any]:
+        return {"ReservedDBInstances": [self.ri]}
+
+
+def test_rds_recurring_charge_read_by_rds_member_names() -> None:
+    """RDS names RecurringCharge's members ``RecurringChargeAmount`` and
+    ``RecurringChargeFrequency`` (RDS API_RecurringCharge, read 22 Dec 2026); EC2 names them
+    ``Amount`` and ``Frequency``. Read with EC2's names, every RDS RI's hourly charge was 0."""
+    rds = _OneRds(
+        {
+            "ReservedDBInstanceId": "db-2",
+            "DBInstanceClass": "db.r6g.large",
+            "DBInstanceCount": 2,
+            "ProductDescription": "postgresql",
+            "UsagePrice": 0.0,
+            "RecurringCharges": [
+                {"RecurringChargeAmount": 0.25, "RecurringChargeFrequency": "Hourly"}
+            ],
+            "Duration": 31536000,
+        }
+    )
+    [db] = aws.rds_reservations(rds, ACCOUNT, "us-east-1")
+    assert db.hourly_commitment_usd == 0.5
+
+
+def test_ri_upfront_counts_every_instance_of_the_purchase() -> None:
+    """``FixedPrice`` is "The purchase price of the Reserved Instance", the same field and
+    words as the offering's, which is the price of one instance; ``InstanceCount`` is "The
+    number of reservations purchased". The recurring charge is already multiplied by the count,
+    so the upfront is too: one row is the whole purchase."""
+    ec2 = _OneEc2(
+        {
+            "ReservedInstancesId": "ri-3",
+            "InstanceType": "m5.large",
+            "InstanceCount": 3,
+            "FixedPrice": 100.0,
+            "UsagePrice": 0.0,
+            "RecurringCharges": [{"Amount": 0.01, "Frequency": "Hourly"}],
+            "Duration": 31536000,
+        }
+    )
+    [row] = aws.ec2_reservations(ec2, ACCOUNT, "us-east-1")
+    assert row.upfront_usd == 300.0 and row.hourly_commitment_usd == 0.03
+    rds = _OneRds(
+        {
+            "ReservedDBInstanceId": "db-2",
+            "DBInstanceClass": "db.r6g.large",
+            "DBInstanceCount": 2,
+            "ProductDescription": "postgresql",
+            "FixedPrice": 50.0,
+            "UsagePrice": 0.0,
+            "RecurringCharges": [
+                {"RecurringChargeAmount": 0.25, "RecurringChargeFrequency": "Hourly"}
+            ],
+            "Duration": 31536000,
+        }
+    )
+    [db] = aws.rds_reservations(rds, ACCOUNT, "us-east-1")
+    assert db.upfront_usd == 100.0

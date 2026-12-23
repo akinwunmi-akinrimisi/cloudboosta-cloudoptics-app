@@ -1,0 +1,70 @@
+# Move M26 (ADR-024 §6.1). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+id: M26
+title: Lambda to ECS Fargate or Express Mode (steady)
+kind: replatform
+detect: workload.kind == 'lambda' and profile.busy_share >= 0.5 and profile.zero_hour_share <= 0.05 and
+  profile.quiet_hour_share <= 0.1
+requires:
+- answers.live
+- answers.downtime
+- answers.sensitivity
+- answers.busiest
+conflicts_with:
+- M27
+target_options:
+- ecs_fargate
+- ecs_express_mode
+saving: §4 price of the present Lambda cost minus Fargate tasks sized from the calibration, at the simulated
+  count.
+pillars:
+- pillar: operational_excellence
+  score: -1
+  reason: A container service to run and scale.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 0
+  reason: No change for this pillar.
+- pillar: performance_efficiency
+  score: 1
+  reason: No cold starts on a busy path.
+- pillar: cost_optimisation
+  score: 2
+  reason: Steady load costs less per second on Fargate.
+- pillar: sustainability
+  score: 1
+  reason: Fewer idle execution environments.
+wa_bp:
+- PERF02-BP01
+- COST05-BP03
+- SUS02-BP04
+sources:
+- key: fargate_sustained
+  url: https://docs.aws.amazon.com/decision-guides/latest/decision-guides/fargate-or-lambda.html
+  retrieved: 2026-12-20
+  quote: the per-second resource billing of Fargate tends to be more economical for sustained, high-throughput
+    workloads
+- key: express_web
+  url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/express-service-overview.html
+  retrieved: 2026-12-20
+  quote: Web applications and APIs - Stateless containerized applications that serve HTTP requests
+confidence_rules:
+- cap: medium
+  when: 'True'
+steps:
+- Package the handler in a container with an HTTP server or a queue worker.
+- Run the service next to the function; shift traffic over the dual-run period.
+iac: []
+rollback: Keep the function for the dual-run period and switch traffic back.
+safe_without_answers: 'no'
+effort_days:
+- 3
+- 5
+- 10
+dual_run_days:
+- 2
+- 7
+claims: []
+verified_at: 2026-12-20

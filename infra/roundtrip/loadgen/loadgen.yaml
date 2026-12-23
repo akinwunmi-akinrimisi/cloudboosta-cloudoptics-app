@@ -1,0 +1,269 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Cloudoptics T25 round trip, load generator: an EventBridge Scheduler schedule invokes
+  infra/roundtrip/loadgen/handler.py once a minute between RunStart and RunEnd; it sends that
+  minute's seeded requests, the same ones, to every deployment's internal ALB. Stack name
+  cloudoptics-rt-loadgen; deploy last, with the base stack's service role (README.md).
+
+Metadata:
+  cloudoptics:
+    templateVersion: "1"
+    plan: "Task 39 (PR 12b-1), T25"
+
+Parameters:
+  AsgHost:
+    Type: String
+    Description: Output AlbHost of the cloudoptics-rt-asg stack.
+  LambdaHost:
+    Type: String
+    Description: Output AlbHost of the cloudoptics-rt-lambda stack.
+  FargateHost:
+    Type: String
+    Default: ""
+    Description: Output AlbHost of the cloudoptics-rt-fargate stack; empty if it isn't deployed.
+  Seed:
+    Type: String
+    Default: t25-2027-01
+    Description: Seeds the load shape; the same seed gives the same requests minute by minute.
+  BaseRps:
+    Type: Number
+    Default: 3
+    Description: Requests per second at the 04:00 UTC trough.
+  PeakRps:
+    Type: Number
+    Default: 8
+    Description: Requests per second at the 16:00 UTC peak.
+  SpikeX:
+    Type: Number
+    Default: 4
+    Description: Rate multiplier during the two 20-minute spikes a day (near 09:00 and 19:00 UTC).
+  RampMin:
+    Type: Number
+    Default: 30
+    MinValue: 1
+    Description: Warm-up minutes at the start of the run (linear ramp; leave out of the analysis).
+  WorkN:
+    Type: Number
+    Default: 20000
+    MinValue: 1
+    MaxValue: 200000
+    Description: SHA-256 rounds per request (the CPU each request costs).
+  RunStart:
+    Type: String
+    Default: "2027-01-04T10:00:00Z"
+    AllowedPattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:00Z$"
+    Description: First minute of load, UTC. Must be in the future when you deploy.
+  RunEnd:
+    Type: String
+    Default: "2027-01-11T08:00:00Z"
+    AllowedPattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:00Z$"
+    Description: No load is sent from this minute on, UTC (before the 09:00 teardown).
+
+Resources:
+  LoadgenSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: T25 load generator; HTTP to the internal ALBs only, nothing inbound.
+      VpcId: !ImportValue cloudoptics-rt-base-VpcId
+      SecurityGroupEgress:
+        - Description: HTTP to the round-trip ALBs
+          IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: !ImportValue cloudoptics-rt-base-VpcCidr
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: loadgen }
+
+  FunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/cloudoptics-rt-loadgen
+      RetentionInDays: 14
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: loadgen }
+
+  Function:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: cloudoptics-rt-loadgen
+      Description: T25 load generator (infra/roundtrip/loadgen/handler.py).
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.lambda_handler
+      MemorySize: 512 # about 0.3 vCPU: 256 MB (0.15 vCPU) would add its own delay to the timings
+      Timeout: 75 # one minute of requests plus the last responses
+      Role: !ImportValue cloudoptics-rt-base-LoadgenFunctionRoleArn
+      VpcConfig:
+        SubnetIds: !Split [",", !ImportValue cloudoptics-rt-base-PrivateSubnets]
+        SecurityGroupIds: [!Ref LoadgenSecurityGroup]
+      LoggingConfig:
+        LogGroup: !Ref FunctionLogs
+      Environment:
+        Variables:
+          TARGETS: !Sub asg=${AsgHost},lambda=${LambdaHost},fargate=${FargateHost}
+          SEED: !Ref Seed
+          BASE_RPS: !Ref BaseRps
+          PEAK_RPS: !Ref PeakRps
+          SPIKE_X: !Ref SpikeX
+          RAMP_MIN: !Ref RampMin
+          WORK_N: !Ref WorkN
+          RUN_START: !Ref RunStart
+          RUN_END: !Ref RunEnd
+      Code:
+        ZipFile: | # embed: loadgen/handler.py
+          """T25 load generator (ADR-024 s8 (a2)). Called once a minute with the scheduled time, it sends
+          that minute's requests, the same ones to every target ALB, and logs one JSON line. The shape is a
+          pure function of the seed and the minute. Keep under 4,096 characters (inline ZipFile); after
+          editing, run: python infra/roundtrip/embed.py
+          """
+
+          import calendar
+          import hashlib
+          import http.client
+          import json
+          import math
+          import os
+          import time
+          from concurrent.futures import ThreadPoolExecutor
+
+          SPIKE_MIN = 20  # two a day, near 09:00 and 19:00 UTC
+          WORKERS = 32  # per target, so a slow deployment can't starve the others
+          TIMEOUT_S = 5
+          LATE_S = 5  # a request this late isn't sent
+
+
+          def unit(seed, *parts):
+              text = ":".join([seed, *map(str, parts)]).encode()
+              return int.from_bytes(hashlib.sha256(text).digest()[:8], "big") / 2**64
+
+
+          def in_spike(minute, seed):
+              day, m = divmod(minute, 1440)
+              for k, hour in enumerate((9, 19)):
+                  begin = hour * 60 - 30 + int(unit(seed, "spike", day, k) * 60)
+                  if begin <= m < begin + SPIKE_MIN:
+                      return True
+              return False
+
+
+          def rate(minute, seed, base_rps, peak_rps, spike_x, start, ramp_min):
+              """Requests a second: lowest at 04:00 UTC, highest at 16:00, spikes, +/-10% noise."""
+              hour = minute % 1440 / 60
+              r = base_rps + (peak_rps - base_rps) * (1 - math.cos(2 * math.pi * (hour - 4) / 24)) / 2
+              if in_spike(minute, seed):
+                  r *= spike_x
+              return r * (0.9 + 0.2 * unit(seed, "noise", minute))
+
+
+          def planned(minute, seed, base_rps, peak_rps, spike_x, start, ramp_min):
+              if minute < start:
+                  return 0
+              ramp = min(1.0, (minute - start + 1) / ramp_min)
+              return round(rate(minute, seed, base_rps, peak_rps, spike_x, start, ramp_min) * 60 * ramp)
+
+
+          def to_minute(iso):
+              return calendar.timegm(time.strptime(iso, "%Y-%m-%dT%H:%M:%SZ")) // 60
+
+
+          def send(host, path, port=80):
+              began = time.monotonic()
+              conn = http.client.HTTPConnection(host, port, timeout=TIMEOUT_S)
+              try:
+                  conn.request("GET", path)
+                  response = conn.getresponse()
+                  response.read()
+                  return response.status, (time.monotonic() - began) * 1000
+              finally:
+                  conn.close()
+
+
+          def handle(event, env, send, sleep, clock=time.monotonic):
+              minute = to_minute(event["scheduled"])
+              start, end = to_minute(env["RUN_START"]), to_minute(env["RUN_END"])
+              n = 0
+              if start <= minute < end:
+                  shape = [float(env[k]) for k in ("BASE_RPS", "PEAK_RPS", "SPIKE_X")]
+                  n = planned(minute, env["SEED"], *shape, start, int(env["RAMP_MIN"]))
+              targets = [t.split("=", 1) for t in env["TARGETS"].split(",")]
+              targets = [(name, host) for name, host in targets if host]
+              results = {name: [] for name, _ in targets}
+              began = clock()
+
+              def one(name, host, i):
+                  due = began + i * 60 / n
+                  sleep(max(0.0, due - clock()))
+                  if clock() - due > LATE_S:
+                      results[name].append(None)
+                      return
+                  try:
+                      status, ms = send(host, f"/work?n={env['WORK_N']}&id={minute}-{i}")
+                  except (OSError, http.client.HTTPException):
+                      status, ms = 0, 0.0
+                  results[name].append((status, ms))
+
+              pools = [ThreadPoolExecutor(max_workers=WORKERS) for _ in targets]
+              for i in range(n):
+                  for pool, (name, host) in zip(pools, targets, strict=True):
+                      pool.submit(one, name, host, i)
+              for pool in pools:
+                  pool.shutdown(wait=True)
+              summary = {"scheduled": event["scheduled"], "minute": minute, "planned": n, "targets": {}}
+              for name, rows in results.items():
+                  done = [r for r in rows if r]
+                  ok = sorted(ms for status, ms in done if status == 200)
+                  summary["targets"][name] = {
+                      "ok": len(ok),
+                      "err": len(done) - len(ok),
+                      "unsent": len(rows) - len(done),
+                      "p50_ms": round(ok[len(ok) // 2], 1) if ok else None,
+                  }
+              return summary
+
+
+          def lambda_handler(event, context):
+              summary = handle(event, os.environ, send, time.sleep)
+              print(json.dumps(summary))
+              return summary
+      Tags:
+        - { Key: "cloudoptics:roundtrip", Value: t25 }
+        - { Key: "cloudoptics:deployment", Value: loadgen }
+
+  # EventBridge Scheduler invokes asynchronously. Lambda retries a failed or timed-out async
+  # invocation twice by default, which Scheduler's own retry policy doesn't cover; a retry would
+  # replay a minute's load. No retries, and an event older than a minute is dropped.
+  NoAsyncRetries:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref Function
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 0
+      MaximumEventAgeInSeconds: 60
+
+  # Scheduler cannot carry tags (the CloudFormation resource has no Tags property); it costs
+  # nothing within its free tier (about 10,000 invocations for the run).
+  Schedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: cloudoptics-rt-loadgen
+      Description: T25 load, once a minute between RunStart and RunEnd.
+      ScheduleExpression: rate(1 minute)
+      StartDate: !Ref RunStart
+      EndDate: !Ref RunEnd
+      FlexibleTimeWindow:
+        Mode: "OFF"
+      State: ENABLED
+      Target:
+        Arn: !GetAtt Function.Arn
+        RoleArn: !ImportValue cloudoptics-rt-base-LoadgenSchedulerRoleArn
+        Input: '{"scheduled": "<aws.scheduler.scheduled-time>"}'
+        RetryPolicy:
+          MaximumRetryAttempts: 0 # a retry would send a minute twice
+          MaximumEventAgeInSeconds: 60
+
+Outputs:
+  LogGroup:
+    Description: One JSON line per minute (planned, ok, err, p50 per target).
+    Value: !Ref FunctionLogs

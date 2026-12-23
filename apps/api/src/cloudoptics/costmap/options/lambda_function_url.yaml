@@ -1,0 +1,19 @@
+id: lambda_function_url
+title: Lambda function URL
+family: front_door
+status: open
+role: [present, target]
+drivers: []
+cost: []
+billing_rules:
+  - {rule: no_charge_for_the_endpoint, source: furl_no_charge}
+idle_cost: {kind: zero, note: "the endpoint itself has no charge; the function is priced by lambda_event"}
+limits:
+  - {veto: V-PRIVATE, when: "node.lb_scheme == 'internal'", on_unknown: block}
+not_fits:
+  - {text: "Private (internal-only) front doors: function URLs are reachable from the public internet only.", source: furl_public}
+regions: {rule: price_list_presence}
+sources:
+  - {key: furl_no_charge, url: "https://docs.aws.amazon.com/lambda/latest/dg/furls-http-invoke-decision.html", retrieved: 2026-12-20, quote: "There are no additional charges for the URL endpoint itself."}
+  - {key: furl_public, url: "https://docs.aws.amazon.com/lambda/latest/dg/urls-configuration.html", retrieved: 2026-12-20, quote: "You can access your function URL through the public Internet only."}
+verified_at: 2026-12-20

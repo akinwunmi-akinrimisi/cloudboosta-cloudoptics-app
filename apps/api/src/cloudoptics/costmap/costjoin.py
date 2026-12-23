@@ -17,6 +17,8 @@ Each bill line (``cost_resource_daily`` summed over the cost period) lands on at
 AWS container split lines (ECS tasks and EKS pods on an EC2 instance) move cost from the
 instance to the service (or the EKS cluster, per namespace). The instance keeps the rest, the
 moved total never exceeds what the instance billed (``stats.clamped``), and the sum is exact.
+The instance's list cost and Savings Plan and RI covered cost (ADR-024 A1, X9) move in the
+same proportion as its cost, scaled once (``_scale``) so the instance's totals stay exact too.
 Networking split lines are grouped per NAT gateway for ``allocation``.
 
 Tag keys are compared without case or punctuation, so the CUR 2.0 ``resource_tags`` key
@@ -33,7 +35,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
-from decimal import ROUND_HALF_EVEN, Decimal
+from decimal import ROUND_FLOOR, Decimal
 from typing import Any, Literal
 
 from cloudoptics.costmap.model import (
@@ -46,6 +48,7 @@ from cloudoptics.costmap.model import (
 from cloudoptics.costmap.usage_groups import usage_group
 
 MICRO = Decimal("0.000001")
+ZERO = Decimal(0)
 DETAIL_MAX = 64
 
 _ECS_TASK = re.compile(r"^arn:(?P<p>[^:]+):ecs:(?P<r>[^:]*):(?P<a>[0-9]{12}):task/(?P<c>[^/]+)/")
@@ -66,6 +69,11 @@ class BillLine:
     # Set when the line already sums one usage group of the resource (``costs`` aggregates in
     # SQL by group: the join needs no finer grain); else derived from ``usage_type``.
     usage_group: str | None = None
+    # ADR-024 A1 and X9: None unless every bill row summed has it (a day loaded before
+    # migration 0062, a line without list cost): "couldn't check", never zero.
+    list_usd: Decimal | None = None
+    sp_usd: Decimal | None = None  # effective cost a Savings Plan covered
+    ri_usd: Decimal | None = None  # effective cost an RI covered
 
     @property
     def group(self) -> str:
@@ -96,6 +104,9 @@ class NodeCost:
     cost_usd: Decimal
     detail: str | None = None
     first_split_day: date | None = None
+    list_usd: Decimal | None = None
+    sp_usd: Decimal | None = None
+    ri_usd: Decimal | None = None
 
 
 @dataclass(frozen=True, order=True)
@@ -106,6 +117,9 @@ class Unmatched:
     resource_id: str
     cost_usd: Decimal
     label: str | None
+    list_usd: Decimal | None = None
+    sp_usd: Decimal | None = None
+    ri_usd: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -262,17 +276,82 @@ def _match(
 
 
 def _scale(amounts: list[Decimal], total: Decimal) -> list[Decimal]:
-    """Scale ``amounts`` (all >= 0) to sum to ``total`` exactly, at 6 decimal places; the
-    rounding remainder goes to the largest amount (first by position on a tie)."""
+    """Scale ``amounts`` (all >= 0) to sum to ``total`` (6 decimal places) exactly, by largest
+    remainder (Hamilton) apportionment: each part is its exact share rounded down to the
+    micro-dollar, and the micro-dollars left go one each to the parts with the largest
+    fractional remainders, first by position on a tie (review M2). Every part is then within
+    1 µ$ of its exact share.
+
+    When the weights sum to 0 (a net-refund line, or +x and -x parts) the total is spread
+    evenly by the same rule rather than lost; with no part at all to hold a non-zero total,
+    it raises (#159 re-review)."""
+    if not amounts:
+        if total != 0:
+            raise ValueError("no part to hold a non-zero total")
+        return []
     current = sum(amounts, Decimal(0))
     if current == 0:
-        return [Decimal(0) for _ in amounts]
-    scaled = [(a * total / current).quantize(MICRO, rounding=ROUND_HALF_EVEN) for a in amounts]
-    remainder = total - sum(scaled, Decimal(0))
-    if remainder:
-        largest = max(range(len(amounts)), key=lambda i: (amounts[i], -i))
-        scaled[largest] += remainder
+        if total == 0:
+            return [Decimal(0) for _ in amounts]
+        amounts = [Decimal(1)] * len(amounts)
+        current = Decimal(len(amounts))
+    exact = [a * total / current for a in amounts]
+    scaled = [e.quantize(MICRO, rounding=ROUND_FLOOR) for e in exact]
+    left = int((total - sum(scaled, Decimal(0))) / MICRO)
+    order = sorted(range(len(amounts)), key=lambda i: (-(exact[i] - scaled[i]), i))
+    for i in order[:left]:
+        scaled[i] += MICRO
     return scaled
+
+
+def _plus(a: Decimal | None, b: Decimal | None) -> Decimal | None:
+    """None when either is None: one line without the amount makes the sum "couldn't
+    check", never a partial sum that passes for the whole (review I2)."""
+    return None if a is None or b is None else a + b
+
+
+Key = tuple[str, str, str, str, str | None, date | None]
+#: A row's (list cost, Savings Plan covered cost, RI covered cost); None is "couldn't check".
+Extra = tuple[Decimal | None, Decimal | None, Decimal | None]
+NO_EXTRA: Extra = (ZERO, ZERO, ZERO)
+
+
+def _add(a: Extra | None, b: Extra) -> Extra:
+    if a is None:
+        return b
+    return (_plus(a[0], b[0]), _plus(a[1], b[1]), _plus(a[2], b[2]))
+
+
+def _extra_of(lines: Sequence[BillLine]) -> Extra:
+    """The lines' summed (list, SP, RI) cost: one pass per amount, outside the per-line loop
+    (review M8)."""
+    out: list[Decimal | None] = []
+    for amounts in (
+        [x.list_usd for x in lines],
+        [x.sp_usd for x in lines],
+        [x.ri_usd for x in lines],
+    ):
+        try:
+            out.append(sum(amounts, ZERO))  # type: ignore[type-var]
+        except TypeError:  # a None among them (``None in`` compares each Decimal: slow)
+            out.append(None)
+    return (out[0], out[1], out[2])
+
+
+def _share_out(
+    extra: dict[Key, Extra], own: list[Key], targets: list[Key], weights: list[Decimal]
+) -> None:
+    """Spread the own rows' extras over ``targets`` in proportion to ``weights`` (their cost
+    after the move), each amount scaled once: the totals are kept."""
+    total: Extra = NO_EXTRA
+    for k in own:
+        total = _add(total, extra.get(k, NO_EXTRA))
+        extra[k] = NO_EXTRA
+    parts = [
+        [None] * len(targets) if amount is None else _scale(weights, amount) for amount in total
+    ]
+    for i, k in enumerate(targets):
+        extra[k] = _add(extra.get(k), (parts[0][i], parts[1][i], parts[2][i]))
 
 
 def join(
@@ -283,8 +362,15 @@ def join(
     by_rule: dict[str, int] = dict.fromkeys(RULES, 0)
     by_service: dict[str, int] = defaultdict(int)
     # (node_id, group, source, origin, detail, first_split_day) -> USD
-    landed: dict[tuple[str, str, str, str, str | None, date | None], Decimal] = defaultdict(Decimal)
+    landed: dict[Key, Decimal] = defaultdict(Decimal)
     missed: dict[tuple[str, str | None, str, str, str | None], Decimal] = defaultdict(Decimal)
+    # The same keys' list, Savings Plan and RI covered cost (ADR-024 A1, X9).
+    # The bill lines behind each key, summed once after the loop (review M8: per-line tuple
+    # arithmetic doubled the join's time at 200,000 lines).
+    landed_lines: dict[Key, list[BillLine]] = defaultdict(list)
+    missed_lines: dict[tuple[str, str | None, str, str, str | None], list[BillLine]] = defaultdict(
+        list
+    )
 
     # No sort needed for bill lines: Decimal sums at these magnitudes (numeric(18,6)) are exact
     # in any order, a match depends on the line alone, and every output below is sorted.
@@ -311,11 +397,17 @@ def join(
         if node is None:
             by_service[line.service_code] += 1
             rid = override or line.resource_id
-            missed[(line.account_id, line.region, line.service_code, rid, label)] += line.cost_usd
+            miss = (line.account_id, line.region, line.service_code, rid, label)
+            missed[miss] += line.cost_usd
+            missed_lines[miss].append(line)
             continue
         if group == "data_transfer":
             counts["dt"] += 1
-        landed[(node.node_id, group, "bill", line.resource_id, None, None)] += line.cost_usd
+        at: Key = (node.node_id, group, "bill", line.resource_id, None, None)
+        landed[at] += line.cost_usd
+        landed_lines[at].append(line)
+    landed_extra: dict[Key, Extra] = {k: _extra_of(v) for k, v in landed_lines.items()}
+    missed_extra = {k: _extra_of(v) for k, v in missed_lines.items()}
 
     networking: dict[str, list[SplitLine]] = defaultdict(list)
     moves: dict[str, list[tuple[tuple[str, str, str, str, str | None, date | None], Decimal]]] = (
@@ -370,6 +462,10 @@ def join(
             remaining = _scale([landed[k] for k in own], billed - moved_total)
             for k, value in zip(own, remaining, strict=True):
                 landed[k] = value
+            # List, SP and RI cost follow the cost: in proportion to what each move and each
+            # own row now holds (their sum is ``billed``, so nothing is lost or made up).
+            targets = [move_key for move_key, _ in moves[parent_id]] + own
+            _share_out(landed_extra, own, targets, wanted + remaining)
 
     node_costs = tuple(
         sorted(
@@ -381,9 +477,15 @@ def join(
                 cost_usd=v,
                 detail=k[4],
                 first_split_day=k[5],
+                list_usd=x[0],
+                sp_usd=x[1],
+                ri_usd=x[2],
             )
             for k, v in landed.items()
-            if v != 0
+            for x in (landed_extra.get(k, NO_EXTRA),)
+            # A row is dropped only when its cost, list, SP and RI cost are all 0: free-tier
+            # usage costs 0 but keeps its list cost for the gate (review I1).
+            if v != 0 or any(x)
         )
     )
     unmatched = tuple(
@@ -395,8 +497,12 @@ def join(
                 resource_id=k[3],
                 cost_usd=v,
                 label=k[4],
+                list_usd=x[0],
+                sp_usd=x[1],
+                ri_usd=x[2],
             )
             for k, v in missed.items()
+            for x in (missed_extra.get(k, NO_EXTRA),)
         )
     )
     stats = JoinStats(

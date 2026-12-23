@@ -1,0 +1,27 @@
+id: aurora_serverless
+title: Amazon Aurora Serverless v2
+family: data
+status: open
+role: [present, target]
+variants: [standard, io_optimized]
+drivers:
+  - {name: acu_hours, unit: ACU-hours}
+  - {name: storage_gb_months, unit: GB-month}
+  - {name: io_requests, unit: I/O requests}
+cost:
+  - driver: acu_hours
+    price_ref: {service: AmazonRDS, filters: {usagetype__contains: "Aurora:ServerlessV2Usage", storage: $variant}}  # T17
+  - driver: storage_gb_months
+    price_ref: {service: AmazonRDS, filters: {productFamily: Database Storage, usagetype__contains: "Aurora:StorageUsage", storage: $variant}}  # T17
+  - driver: io_requests
+    price_ref: {service: AmazonRDS, filters: {productFamily: System Operation, usagetype__contains: "Aurora:StorageIOUsage"}}  # T17
+billing_rules:
+  - {rule: acus_billed_per_second, source: aurora_acu}
+idle_cost: {kind: computed, note: "min 0 and paused: storage only; min 0.5: 0.5 ACU × hours"}
+limits:
+  - {veto: V-AURORA-PAUSE, when: "node.rds_proxy_attached or node.global_cluster or node.logical_replication or node.binlog_replication or node.zero_etl_integration or node.babelfish or node.provisioned_instance or workload.db_connections_min_positive or (answers.live == 'live' and answers.downtime in ('minutes', 'hours'))", on_unknown: block}
+regions: {rule: price_list_presence}
+sources:
+  - {key: aurora_acu, url: "https://aws.amazon.com/rds/aurora/pricing/", retrieved: 2026-12-20, quote: "Aurora serverless measures database capacity in Aurora Capacity Units (ACUs) billed per second."}
+  - {key: aurora_pause, url: "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/aurora-serverless-v2-auto-pause.html", retrieved: 2026-12-20, quote: "You do so by specifying a minimum ACU value of zero for your DB cluster."}
+verified_at: 2026-12-20

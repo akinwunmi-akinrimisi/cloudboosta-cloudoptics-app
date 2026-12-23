@@ -199,11 +199,17 @@ def test_instance_keeps_type_arch_subnet_sgs_and_drops_everything_else() -> None
     assert set(inst.attrs) == {
         "InstanceType",
         "Architecture",
+        "PlatformDetails",
         "State",
         "SubnetId",
         "VpcId",
         "SecurityGroupIds",
+        "NonRootVolumes",
+        "RootVolumeId",
     }
+    assert inst.attrs["NonRootVolumes"] == 0
+    # Plan Task 25: the root device's EBS volume (M16 prices the stopped pool's root disks).
+    assert inst.attrs["RootVolumeId"] == "vol-1234567890abcdef0"
     assert inst.attrs["SecurityGroupIds"] == ["sg-e4076980"]
     assert inst.arn == f"arn:aws:ec2:{REGION}:{ACCOUNT}:instance/i-1234567890abcdef0"
     assert inst.tags["aws:autoscaling:groupName"] == "web-asg" and inst.name == "web-1"
@@ -228,6 +234,9 @@ def test_paginates_describe_instances() -> None:
         "i-0598c7d356eba48d7",
     }
     assert out.calls["ec2:DescribeInstances"] == "ok"
+    # The second page is a Windows instance (EC2 API Reference, Instance: platform "windows").
+    win = one(out, "i-0598c7d356eba48d7")
+    assert (win.attrs["Platform"], win.attrs["PlatformDetails"]) == ("windows", "Windows")
 
 
 def test_paged_stops_on_repeated_token() -> None:
@@ -345,7 +354,7 @@ def queue_elb(stubber: Stubber) -> None:
     stubber.add_response("describe_tags", load("elbv2_describe_tags"), {"ResourceArns": [LB, TG]})
 
 
-def queue_ecs(stubber: Stubber) -> None:
+def queue_ecs(stubber: Stubber, services: dict[str, Any] | None = None) -> None:
     stubber.add_response("list_clusters", load("ecs_list_clusters"), {"maxResults": 100})
     stubber.add_response(
         "describe_clusters", load("ecs_describe_clusters"), {"clusters": [CLUSTER]}
@@ -355,7 +364,7 @@ def queue_ecs(stubber: Stubber) -> None:
     )
     stubber.add_response(
         "describe_services",
-        load("ecs_describe_services"),
+        services or load("ecs_describe_services"),
         {"cluster": CLUSTER, "services": [SERVICE], "include": ["TAGS"]},
     )
 
@@ -379,13 +388,13 @@ def queue_lambda(stubber: Stubber) -> None:
     )
 
 
-def run_compute(*, eks_denied: bool = False) -> Collected:
+def run_compute(*, eks_denied: bool = False, services: dict[str, Any] | None = None) -> Collected:
     elb, s_elb = stubbed("elbv2")
     ecs, s_ecs = stubbed("ecs")
     eks, s_eks = stubbed("eks")
     lam, s_lam = stubbed("lambda")
     queue_elb(s_elb)
-    queue_ecs(s_ecs)
+    queue_ecs(s_ecs, services)
     if eks_denied:
         s_eks.add_client_error(
             "list_clusters",
@@ -477,6 +486,29 @@ def test_ecs_service_keeps_load_balancers_and_network_config() -> None:
         },
     }
     assert "taskDefinition" not in svc.attrs
+
+
+def capacity_provider_services() -> dict[str, Any]:
+    """The fixture service as one created with a capacity provider strategy: DescribeServices
+    then omits launchType (ECS API Reference, Service, read 22 Dec 2026)."""
+    resp = load("ecs_describe_services")
+    [svc] = resp["services"]
+    del svc["launchType"]
+    svc["capacityProviderStrategy"] = [
+        {"capacityProvider": "FARGATE", "weight": 1, "base": 1},
+        {"capacityProvider": "FARGATE_SPOT", "weight": 3},
+    ]
+    return resp
+
+
+def test_ecs_service_keeps_its_capacity_provider_strategy() -> None:
+    """#174 review round 2, 2: the strategy says whether the tasks run on Fargate."""
+    svc = one(run_compute(services=capacity_provider_services()), SERVICE)
+    assert "launchType" not in svc.attrs
+    assert svc.attrs["capacityProviderStrategy"] == [
+        {"capacityProvider": "FARGATE", "weight": 1, "base": 1},
+        {"capacityProvider": "FARGATE_SPOT", "weight": 3},
+    ]
 
 
 def test_eks_cluster_and_nodegroup_kept_without_ssh_or_roles() -> None:
@@ -604,6 +636,10 @@ EXPECTED_ATTRS: dict[str, set[str]] = {
         "SubnetId",
         "VpcId",
         "SecurityGroupIds",
+        "NonRootVolumes",
+        "RootVolumeId",
+        "Platform",
+        "PlatformDetails",
     },
     "ebs_volume": {"VolumeType", "Size", "Iops", "Throughput", "State", "InstanceIds"},
     "elastic_ip": {"Domain", "InstanceId", "NetworkInterfaceId"},
@@ -616,6 +652,7 @@ EXPECTED_ATTRS: dict[str, set[str]] = {
         "desiredCount",
         "status",
         "schedulingStrategy",
+        "capacityProviderStrategy",
         "clusterArn",
         "loadBalancers",
         "networkConfiguration",
@@ -635,7 +672,13 @@ EXPECTED_ATTRS: dict[str, set[str]] = {
 
 
 def test_every_emitted_kind_keeps_exactly_its_allow_listed_attrs() -> None:
-    nodes = run_network().nodes + run_compute().nodes
+    pages = ["ec2_describe_instances_page1", "ec2_describe_instances_page2"]
+    nodes = (
+        run_network().nodes
+        + run_network({"describe_instances": pages}).nodes  # a Windows instance
+        + run_compute().nodes
+        + run_compute(services=capacity_provider_services()).nodes
+    )
     seen: dict[str, set[str]] = {}
     for n in nodes:
         seen.setdefault(n.kind, set()).update(n.attrs)
@@ -824,3 +867,21 @@ def test_allow_list_hook_does_not_rely_on_assert_statements() -> None:
 
     tree = ast.parse(inspect.getsource(costmap_stub))
     assert [n for n in ast.walk(tree) if isinstance(n, ast.Assert)] == []
+
+
+def test_instance_keeps_platform_fields_as_documented() -> None:
+    """EC2 API Reference, Instance (read 23 Dec 2026): ``platform`` is "windows" for Windows
+    instances, otherwise empty; ``platformDetails`` is the AMI billing field. Both are kept
+    when present, neither is made up when absent."""
+    linux = network.instance_attrs(
+        {"InstanceType": "t3.medium", "Architecture": "x86_64", "PlatformDetails": "Linux/UNIX"}
+    )
+    assert (linux.get("Platform"), linux["PlatformDetails"]) == (None, "Linux/UNIX")
+    windows = network.instance_attrs(
+        {"InstanceType": "m5.large", "Platform": "windows", "PlatformDetails": "Windows"}
+    )
+    assert (windows["Platform"], windows["PlatformDetails"]) == ("windows", "Windows")
+    gpu = network.instance_attrs({"InstanceType": "g5.xlarge", "PlatformDetails": "Linux/UNIX"})
+    assert gpu["InstanceType"] == "g5.xlarge"
+    bare = network.instance_attrs({"InstanceType": "t3.medium"})
+    assert "Platform" not in bare and "PlatformDetails" not in bare

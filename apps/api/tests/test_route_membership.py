@@ -8,6 +8,7 @@ gets the same 404 as for a workspace that does not exist (multi-cloud plan, Phas
 
 from __future__ import annotations
 
+import inspect
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -23,6 +24,15 @@ EXEMPT: dict[tuple[str, str], str] = {}
 
 SAMPLE = {"month": "2026-10"}
 
+ROLE_RANK = {"viewer": 0, "member": 1, "admin": 2}
+# Routes whose minimum role is pinned (a write route is listed here when it lands).
+MINIMUM_ROLE: dict[tuple[str, str], str] = {
+    # S5b.5 (plan Task 20): "Mark as done" records only, for members and admins.
+    ("POST", "/v1/tenants/{tenant_id}/map/applications/{group_id}/moves/{move_id}/done"): "member",
+    # X11: the team day rate is set on the workspace, by an admin.
+    ("PATCH", "/v1/tenants/{tenant_id}"): "admin",
+}
+
 
 def _calls(dependant: Dependant) -> Iterator[Any]:
     for dep in dependant.dependencies:
@@ -35,6 +45,16 @@ def _requires_role(dependant: Dependant) -> bool:
         getattr(call, "__qualname__", "") == "require_role.<locals>.dependency"
         for call in _calls(dependant)
     )
+
+
+def _minimum(dependant: Dependant) -> str | None:
+    """The highest ``require_role`` minimum among the route's dependencies."""
+    found = [
+        inspect.getclosurevars(call).nonlocals["minimum"]
+        for call in _calls(dependant)
+        if getattr(call, "__qualname__", "") == "require_role.<locals>.dependency"
+    ]
+    return max(found, key=ROLE_RANK.__getitem__) if found else None
 
 
 def tenant_routes(app) -> list[tuple[str, str, Dependant]]:  # type: ignore[no-untyped-def]
@@ -78,6 +98,11 @@ def test_every_workspace_route_depends_on_require_role(app) -> None:  # type: ig
     assert missing == [], "use ViewerAccess / MemberAccess / AdminAccess"
 
 
+def test_pinned_minimum_roles(app) -> None:  # type: ignore[no-untyped-def]
+    got = {(m, p): _minimum(d) for m, p, d in tenant_routes(app) if (m, p) in MINIMUM_ROLE}
+    assert got == MINIMUM_ROLE
+
+
 async def test_non_members_get_404_on_every_workspace_route(
     app,  # type: ignore[no-untyped-def]
     client: AsyncClient,
@@ -107,3 +132,25 @@ async def test_non_members_get_404_on_every_workspace_route(
     members = await client.get(f"/v1/tenants/{tenant}/members", headers=owner)
     assert len(members.json()) == 1
     assert (await client.get(f"/v1/tenants/{tenant}", headers=owner)).json()["name"] == "Private"
+
+
+def test_staff_costmap_routes_need_staff_with_mfa(app) -> None:  # type: ignore[no-untyped-def]
+    """The deployment-advice staff routes (/v1/admin/costmap, plan Task 38) carry no
+    {tenant_id}: each depends on the staff check (platform admin with MFA) that opens the
+    analytics read scope, as the stage 5a exit gate does."""
+    found = [
+        (method, route.path, route.dependant)
+        for route in iter_route_contexts(app.routes)
+        if (route.path or "").startswith("/v1/admin/costmap/")
+        for method in sorted(route.methods or ())
+        if method != "HEAD"
+    ]
+    assert ("GET", "/v1/admin/costmap/acceptance") in {(m, p) for m, p, _ in found}
+    missing = [
+        f"{m} {p}"
+        for m, p, dependant in found
+        if not any(
+            getattr(call, "__qualname__", "") == "analytics_staff" for call in _calls(dependant)
+        )
+    ]
+    assert missing == []

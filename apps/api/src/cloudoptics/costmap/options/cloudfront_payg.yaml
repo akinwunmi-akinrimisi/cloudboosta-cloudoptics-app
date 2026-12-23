@@ -1,0 +1,23 @@
+id: cloudfront_payg
+title: Amazon CloudFront (pay as you go)
+family: front_door
+status: open
+role: [present, target]
+drivers:
+  - {name: gb_out, unit: GB}
+  - {name: requests, unit: requests}
+cost:
+  - driver: gb_out
+    price_ref: {service: AmazonCloudFront, filters: {transferType: CloudFront Outbound}}  # T17
+  - driver: requests
+    price_ref: {service: AmazonCloudFront, filters: {usagetype__contains: "Requests-Tier1"}}  # T17
+billing_rules:
+  - {rule: always_free_tier_excluded_both_sides, source: cf_free_gb}
+  - {rule: origin_fetch_from_aws_free, source: cf_origin}
+idle_cost: {kind: zero, note: "Nothing is charged with no traffic"}
+regions: {rule: price_list_presence}
+sources:
+  - {key: cf_free_gb, url: "https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/", retrieved: 2026-12-20, quote: "1 TB of data transfer out to the internet per month"}
+  - {key: cf_free_requests, url: "https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/", retrieved: 2026-12-20, quote: "10,000,000 HTTP or HTTPS Requests per month"}
+  - {key: cf_origin, url: "https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/", retrieved: 2026-12-20, quote: "Free for origin fetches from any AWS origin such as Amazon Simple Storage Service (S3)"}
+verified_at: 2026-12-20

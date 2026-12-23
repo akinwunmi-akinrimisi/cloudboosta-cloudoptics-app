@@ -6,12 +6,13 @@ import secrets
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+import pytest
 from fake_aws import client_error, healthy_clients
 from httpx import AsyncClient
 from test_connections import workspace
 
 from cloudoptics.connectors import aws
-from cloudoptics.platform.settings import get_settings
+from cloudoptics.platform.settings import Settings, get_settings
 
 
 def account() -> str:
@@ -225,6 +226,86 @@ async def test_the_220_update_is_optional_for_a_210_stack(  # type: ignore[no-un
     monkeypatch.setattr(get_settings(), "costmap_split_offer", False)
     still = await setup()  # a required update is shown whatever the offer
     assert still["updateAvailable"] is True and still["updateOptional"] is False
+
+
+async def test_the_230_update_is_not_offered_for_split_data(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, quick_create, fake_aws, owner_sql, monkeypatch
+) -> None:
+    """2.3.0 only adds scaling reads to the optional map role (ADR-024 section 1). A 2.2.0 stack
+    already has the split data switch, so the split data offer does not ask it to update: until
+    the template is published (owner action O1), Update would apply the hosted 2.2.0 copy and
+    the banner would never clear."""
+    acct = account()
+    tenant, headers = await workspace(client, login)
+    params = link_params((await new_link(client, tenant, headers))["quickCreateUrl"])
+    fake_aws.clients = healthy_clients(acct)
+    r = await client.post("/v1/cfn/callback", json=callback_body(params, acct))
+    connection_id = r.json()["connectionId"]
+    monkeypatch.setattr(get_settings(), "costmap_split_offer", True)
+    owner_sql("UPDATE cloud_connection SET stack_version = '2.2.0' WHERE id = %s", connection_id)
+    got = await client.get(
+        f"/v1/tenants/{tenant}/connections/{connection_id}/setup", headers=headers
+    )
+    body = got.json()
+    assert body["latestStackVersion"] == "2.2.0"  # 2.3.0 not yet published (O1)
+    assert (body["updateAvailable"], body["updateOptional"], body["updateNote"]) == (
+        False,
+        False,
+        None,
+    )
+
+
+async def test_only_the_published_template_version_is_shown(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, quick_create, fake_aws, owner_sql, monkeypatch
+) -> None:
+    """Review I3 of #164: until the owner publishes 2.3.0 (O1) and sets
+    CLOUDOPTICS_ACCESS_TEMPLATE_PUBLISHED, every customer sees 2.2.0 as the latest version and
+    is offered nothing that needs 2.3.0. The split data note says what the update adds, and
+    mentions the map's scaling reads when the update also brings them."""
+    acct = account()
+    tenant, headers = await workspace(client, login)
+    params = link_params((await new_link(client, tenant, headers))["quickCreateUrl"])
+    fake_aws.clients = healthy_clients(acct)
+    r = await client.post("/v1/cfn/callback", json=callback_body(params, acct))
+    connection_id = r.json()["connectionId"]
+    settings = get_settings()
+    assert settings.access_template_published == "2.2.0"
+    monkeypatch.setattr(settings, "costmap_deploy", True)
+    monkeypatch.setattr(settings, "costmap_deploy_workspaces", str(tenant))
+    monkeypatch.setattr(settings, "costmap_split_offer", True)
+    stack = "UPDATE cloud_connection SET stack_version = %s, map_access = %s WHERE id = %s"
+
+    async def setup(version: str, map_access: str = "on") -> dict[str, Any]:
+        owner_sql(stack, version, map_access, connection_id)
+        got = await client.get(
+            f"/v1/tenants/{tenant}/connections/{connection_id}/setup", headers=headers
+        )
+        assert got.status_code == 200, got.text
+        return got.json()  # type: ignore[no-any-return]
+
+    body = await setup("2.2.0")
+    assert body["latestStackVersion"] == "2.2.0"
+    assert (body["updateAvailable"], body["updateOptional"], body["updateAddsSplit"]) == (
+        False,
+        False,
+        False,
+    )
+    body = await setup("2.1.0")
+    assert body["latestStackVersion"] == "2.2.0" and body["updateOptional"] is True
+    assert body["updateNote"] == aws.OPTIONAL_UPDATE_NOTE and body["updateAddsSplit"] is True
+    assert "only need" not in body["updateNote"]
+
+    monkeypatch.setattr(settings, "access_template_published", "2.3.0")  # O1 done
+    body = await setup("2.2.0")
+    assert body["latestStackVersion"] == "2.3.0" and body["updateOptional"] is True
+    assert body["updateNote"] == aws.SCALING_UPDATE_NOTE and body["updateAddsSplit"] is False
+    body = await setup("2.1.0")  # both: split data and, the map being on, scaling reads
+    assert body["updateNote"] == aws.SPLIT_AND_SCALING_UPDATE_NOTE
+    assert body["updateAddsSplit"] is True
+    body = await setup("2.1.0", "off")  # no map role: the update adds the split option only
+    assert body["updateNote"] == aws.OPTIONAL_UPDATE_NOTE
+    with pytest.raises(ValueError, match="access_template_published"):
+        Settings(access_template_published="latest")
 
 
 async def test_deleting_the_stack_disconnects_the_account(

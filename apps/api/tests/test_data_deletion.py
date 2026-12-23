@@ -73,7 +73,7 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
     """One row in every table that belongs to a connection."""
     tag = hashlib.sha256(conn.encode()).digest()
     batch, resource, rec = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-    snapshot, group = uuid.uuid4(), uuid.uuid4()
+    snapshot, group, report = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     rows = [
         (
             "INSERT INTO cloud_account (id, tenant_id, connection_id, provider_account_id, "
@@ -268,6 +268,99 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
             "cost_usd) VALUES (%s, %s, 'node', 'ec2:i-1', 'compute', 1)",
             tenant,
             snapshot,
+        ),
+        (
+            # ADR-024 S5b (0063): the node's scaling settings read with the map role.
+            "INSERT INTO map_scaling_config (tenant_id, snapshot_id, node_id, source, config, "
+            "coverage, fetched_at) VALUES (%s, %s, 'ec2:i-1', 'asg', %s, 'ok', now())",
+            tenant,
+            snapshot,
+            '{"MinSize": 1}',
+        ),
+        (
+            # ADR-024 S5b.2 (0065): a workload of the snapshot's application, a CloudWatch
+            # series, a profile and the month's read limit of the connection.
+            "INSERT INTO map_workload (tenant_id, snapshot_id, workload_id, group_id, kind, "
+            "primary_node, region, node_ids, month_cost_usd) VALUES (%s, %s, "
+            "'w-0123456789abcdef', %s, 'ec2_set', 'ec2:i-1', 'us-east-1', '{ec2:i-1}', 1)",
+            tenant,
+            snapshot,
+            group,
+        ),
+        (
+            "INSERT INTO map_metric_series (tenant_id, connection_id, metric_key, period_s, "
+            "start_at, values, fetched_at) VALUES (%s, %s, 'k', 3600, now(), '{1,NULL}', now())",
+            tenant,
+            conn,
+        ),
+        (
+            "INSERT INTO map_profile (id, tenant_id, connection_id, workload_id, snapshot_id, "
+            "computed_at, features, coverage, metrics_requested, facts_hash) VALUES (%s, %s, %s, "
+            "'w-0123456789abcdef', %s, now(), '{}', '{}', 0, '\\x00')",
+            uuid.uuid4(),
+            tenant,
+            conn,
+            snapshot,
+        ),
+        (
+            "INSERT INTO map_cw_budget (tenant_id, connection_id, month, cap_metrics) "
+            "VALUES (%s, %s, date_trunc('month', now())::date, 1000)",
+            tenant,
+            conn,
+        ),
+        (
+            # ADR-024 S5b.4 (0066): a report of the application, its present and move rows,
+            # and a judges' run of the connection.
+            "INSERT INTO map_report (id, tenant_id, group_id, snapshot_id, status) "
+            "VALUES (%s, %s, %s, %s, 'ready')",
+            report,
+            tenant,
+            group,
+            snapshot,
+        ),
+        (
+            "INSERT INTO map_option_eval (tenant_id, report_id, workload_id, option_id, status) "
+            "VALUES (%s, %s, 'w-0123456789abcdef', 'present', 'couldnt_check')",
+            tenant,
+            report,
+        ),
+        (
+            "INSERT INTO map_move_eval (tenant_id, report_id, workload_id, move_id, status) "
+            "VALUES (%s, %s, 'w-0123456789abcdef', 'T1', 'listed')",
+            tenant,
+            report,
+        ),
+        (
+            # S5b.5 (0067): a move of the application marked as done.
+            "INSERT INTO map_move_done (tenant_id, group_id, workload_id, move_id, done_at) "
+            "VALUES (%s, %s, 'w-0123456789abcdef', 'T1', now())",
+            tenant,
+            group,
+        ),
+        (
+            # S5b PR 9 (0071): a review of the report's option and a build request.
+            "INSERT INTO map_review (id, tenant_id, group_id, report_id, workload_id, option_id, "
+            "decision_key) VALUES (%s, %s, %s, %s, 'w-0123456789abcdef', 'lambda_event', %s)",
+            uuid.uuid4(),
+            tenant,
+            group,
+            report,
+            bytes(32),
+        ),
+        (
+            "INSERT INTO map_build_request (id, tenant_id, group_id, report_id, workload_id, "
+            "item_id, kind) VALUES (%s, %s, %s, %s, 'w-0123456789abcdef', 'M13', 'move')",
+            uuid.uuid4(),
+            tenant,
+            group,
+            report,
+        ),
+        (
+            "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at) "
+            "VALUES (%s, %s, %s, 'present', now())",
+            uuid.uuid4(),
+            tenant,
+            conn,
         ),
         (
             "INSERT INTO map_metric_sum (tenant_id, connection_id, target_group_arn, period, "

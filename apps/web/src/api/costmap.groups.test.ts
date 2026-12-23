@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import capturedDetail from './__fixtures__/costmap-application.json'
+import capturedAnswersDeploy from './__fixtures__/costmap.answers.json'
 import capturedList from './__fixtures__/costmap-applications.json'
 import capturedSettings from './__fixtures__/costmap-settings.json'
 import type {
@@ -13,6 +14,7 @@ import type {
   Leftover,
   MapSettings,
 } from './costmap'
+import type { GroupAnswersDeploy } from './deploy'
 
 // The TypeScript types against JSON the real API routes returned (apps/api
 // tests/test_costmap_group_routes.py writes these files). Each key list below must name every
@@ -86,6 +88,17 @@ const ANSWERS = keys<GroupAnswers>({
   complete: true,
   answeredAt: true,
 })
+const ANSWERS_DEPLOY = keys<Required<GroupAnswersDeploy>>({
+  live: true,
+  downtime: true,
+  sensitivity: true,
+  busiest: true,
+  busiestTz: true,
+  complete: true,
+  answeredAt: true,
+  replaceable: true,
+  firstRequestDelay: true,
+})
 const LEFTOVER = keys<Leftover>({ accountId: true, region: true, count: true })
 const SETTINGS = keys<MapSettings>({ appTagKeys: true, envTagKeys: true })
 
@@ -116,5 +129,13 @@ describe('costmap group types', () => {
     for (const c of detail.couldntSee) expect(sorted(c)).toEqual(['costUsd', 'detail', 'item', 'key', 'link'])
 
     expect(sorted(capturedSettings)).toEqual(SETTINGS)
+  })
+
+  it('answers with questions 5 and 6 match the captured server JSON (plan Task 22)', () => {
+    // apps/api tests/test_costmap_answers_q5_q6.py writes this for a workspace with deployment
+    // advice: both keys are always present there, so the form asks and sends them.
+    const answers = capturedAnswersDeploy as unknown as GroupAnswersDeploy
+    expect(sorted(answers)).toEqual(ANSWERS_DEPLOY)
+    expect([answers.replaceable, answers.firstRequestDelay]).toEqual(['yes', 'no'])
   })
 })

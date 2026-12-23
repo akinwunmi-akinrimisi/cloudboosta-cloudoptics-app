@@ -1,0 +1,42 @@
+{
+  "_about": "Q6 'no': schedule only, off in quiet hours (40%). Provisioned GB-s removed 400,000 x $0.0000041667 = $1.66668; their served 80,000 GB-s move from the provisioned duration rate to on-demand: 80,000 x (0.0000097222 - 0.0000166667) = -$0.55556. Saving $1.11112.",
+  "answers": {
+    "busiest": "business_hours",
+    "downtime": "hours",
+    "first_request_delay": "no",
+    "live": "live",
+    "sensitivity": "internal"
+  },
+  "bill": {
+    "qty:provisioned_duration_gb_seconds": "200000",
+    "qty:provisioned_gb_seconds": "1000000"
+  },
+  "demand": {
+    "busy": 10800.0,
+    "busy_hours": 12,
+    "quiet": 0.0
+  },
+  "expect": {
+    "confidence": "medium",
+    "saving_p50": "1.111120",
+    "status": "recommended"
+  },
+  "extra": {
+    "profile.pc_low_util_hour_share": 0.6,
+    "workload.provisioned_concurrency": true
+  },
+  "features": {
+    "history_days": 95,
+    "quiet_hour_share": 0.4
+  },
+  "off": {
+    "extra": {
+      "workload.provisioned_concurrency": false
+    }
+  },
+  "present": null,
+  "static": {
+    "arch": "x86_64"
+  },
+  "workload": "lambda_fn"
+}

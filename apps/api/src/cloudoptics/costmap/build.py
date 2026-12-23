@@ -302,6 +302,7 @@ async def derive_snapshot(tenant_id: uuid.UUID, snapshot_id: uuid.UUID) -> Build
     log.info("costmap snapshot %s built (%s)", snapshot_id, GRAPH_VERSION)
     if newest:
         await _start_cost(tenant_id, connection_id)
+        await _start_scaling(tenant_id, connection_id, snapshot_id)
     return "built"
 
 
@@ -315,6 +316,24 @@ async def _start_cost(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> None:
     except Exception as exc:  # ids and the error type only (S13)
         log.warning(
             "costmap costs of connection %s not computed (%s)", connection_id, type(exc).__name__
+        )
+
+
+async def _start_scaling(
+    tenant_id: uuid.UUID, connection_id: uuid.UUID, snapshot_id: uuid.UUID
+) -> None:
+    """Read the built map's scaling settings (S5b.1) after the build, which made its Auto
+    Scaling group nodes. A failure never fails the build: the next daily build reads them."""
+    from cloudoptics.costmap import jobs
+
+    try:
+        await jobs.start_scaling(tenant_id, connection_id, snapshot_id)
+    except Exception as exc:  # ids and the error type only (S13)
+        log.warning(
+            "costmap scaling of snapshot %s (connection %s) not read (%s)",
+            snapshot_id,
+            connection_id,
+            type(exc).__name__,
         )
 
 

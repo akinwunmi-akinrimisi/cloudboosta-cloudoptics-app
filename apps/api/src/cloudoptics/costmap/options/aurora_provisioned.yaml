@@ -1,0 +1,34 @@
+# DC30 (read 20 Dec 2026): "if your I/O spend exceeds 25% of your total Aurora database spend,
+# you can save up to 40% on costs" (Aurora pricing). Confirmed: the 25% rule is the M23 detect;
+# the "up to 40%" is a claim only and never a number in a formula.
+id: aurora_provisioned
+title: Amazon Aurora provisioned (Standard or I/O-Optimized)
+family: data
+status: open
+role: [present, target]
+variants: [standard, io_optimized]
+drivers:
+  - {name: instance_hours, unit: instance-hours}
+  - {name: storage_gb_months, unit: GB-month}
+  - {name: io_requests, unit: I/O requests}
+cost:
+  - driver: instance_hours
+    price_ref: {service: AmazonRDS, filters: {instanceType: $db_class, databaseEngine: Aurora MySQL, storage: $variant}}  # T17
+  - driver: storage_gb_months
+    price_ref: {service: AmazonRDS, filters: {productFamily: Database Storage, usagetype__contains: "Aurora:StorageUsage", storage: $variant}}  # T17
+  - driver: io_requests
+    price_ref: {service: AmazonRDS, filters: {productFamily: System Operation, usagetype__contains: "Aurora:StorageIOUsage"}}  # T17
+billing_rules:
+  - {rule: io_optimized_when_io_over_quarter_of_spend, source: aurora_io_rule}
+idle_cost: {kind: computed, note: "24 × 7"}
+discounts: {commitment_portability: [rds_ri]}
+claims:
+  - {text: "AWS: if I/O spend exceeds 25% of total Aurora spend, I/O-Optimized can save up to 40% on costs.", source: aurora_io_claim}
+migration:
+  - {from: aurora, effort_days: [0.25, 0.5, 1], dual_run_days: [0, 0], basis: estimate}
+required_facts: [bill.io_share]
+regions: {rule: price_list_presence}
+sources:
+  - {key: aurora_io_rule, url: "https://aws.amazon.com/rds/aurora/pricing/", retrieved: 2026-12-20, quote: "if your I/O spend exceeds 25% of your total Aurora database spend"}
+  - {key: aurora_io_claim, url: "https://aws.amazon.com/rds/aurora/pricing/", retrieved: 2026-12-20, quote: "you can save up to 40% on costs."}
+verified_at: 2026-12-20

@@ -1,15 +1,50 @@
 import { Link } from '@tanstack/react-router'
+import { ExternalLink } from 'lucide-react'
 
 import type { CouldntSee } from '../api/costmap'
+import { COMPUTE_OPTIMIZER_URL, COULDNT_SEE_LINK, FIX_TEXT } from '../pages/applications/words'
 
 // "What we couldn't see" (ADR-023 §11, AC7): the server's lines (couldnt_see.py), each with an
 // amount it is about (in the viewer's currency) and where the customer can let us see more.
 // The same panel is on the review screen and on every diagram.
 
+type To = '/applications' | '/applications/split-data' | '/settings/connections'
+
 // Where a line's link goes ("refresh" has no page of its own).
-const LINKS: Partial<Record<string, { to: '/applications' | '/applications/split-data'; label: string }>> = {
+const LINKS: Partial<Record<string, { to: To; label: string }>> = {
   map_role: { to: '/applications', label: 'Set up the map role' },
   split_data: { to: '/applications/split-data', label: 'Split cost data' },
+  // Deployment advice (ADR-024 section 11): the read limit is on each connection's card.
+  cw_limit: { to: '/settings/connections', label: FIX_TEXT.raise_limit },
+}
+// Deployment advice lines that need the 2.3.0 access update (the map is already on).
+const UPDATE_KEYS = new Set(['scaling_settings', 'ecs_schedules', 'lmi_limits', 'startup_time'])
+const UPDATE = { to: '/settings/connections' as const, label: FIX_TEXT.update_access }
+
+/** The line's link after its detail (with a space before it), or nothing. */
+function LineLink({ line }: { line: CouldntSee }) {
+  if (line.link === 'compute_optimizer') {
+    return (
+      <>
+        {' '}
+        <a href={COMPUTE_OPTIMIZER_URL} target="_blank" rel="noopener noreferrer" className="text-link underline">
+          {COULDNT_SEE_LINK.computeOptimizer}{' '}
+          <ExternalLink size={12} aria-hidden="true" className="inline align-baseline" />
+          <span className="sr-only">{COULDNT_SEE_LINK.newTab}</span>
+        </a>
+      </>
+    )
+  }
+  const to = line.link === 'map_role' && UPDATE_KEYS.has(line.key ?? '') ? UPDATE : line.link ? LINKS[line.link] : undefined
+  if (!to) return null
+  return (
+    <>
+      {' '}
+      <Link to={to.to} className="text-link underline">
+        {to.label}
+      </Link>
+    </>
+  )
 }
 
 export function CouldntSeePanel({
@@ -36,14 +71,7 @@ export function CouldntSeePanel({
               {l.costUsd != null && <span className="ml-2 tabular-nums">{money(l.costUsd)}</span>}
               <span className="block text-secondary">
                 {l.detail}
-                {l.link && LINKS[l.link] && (
-                  <>
-                    {' '}
-                    <Link to={LINKS[l.link]!.to} className="text-link underline">
-                      {LINKS[l.link]!.label}
-                    </Link>
-                  </>
-                )}
+                <LineLink line={l} />
               </span>
             </li>
           ))}

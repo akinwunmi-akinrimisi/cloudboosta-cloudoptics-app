@@ -47,6 +47,18 @@ UNVERSIONED = {
     "map_metric_sum",  # ALB request counts per target group, read only when costs are computed
     "map_split_override",  # a customer's split of a shared resource, read by the cost routes
     "cost_split_daily",  # AWS split lines (0057): only the map's cost computation reads them
+    "map_scaling_config",  # S5b (0063): scaling settings, read by the deployment advice jobs
+    "map_workload",  # S5b (0065): workloads per snapshot; the profile route is not ETagged
+    "map_metric_series",  # CloudWatch series, read only by the profile job
+    "map_profile",  # workload profiles, read by the uncached profile route
+    "map_cw_budget",  # the monthly CloudWatch read budget, read by the uncached opt-in routes
+    "map_report",  # S5b (0066): deployment-advice reports, written by the report job only
+    "map_option_eval",  # a report's options per workload; its routes (PR 9) are not ETagged
+    "map_move_eval",  # a report's moves per workload, read with the report
+    "map_judge_run",  # judge runs (ADR-024 §8), read by staff analytics only
+    "map_move_done",  # S5b (0068): moves marked done, read with the report (not ETagged)
+    "map_review",  # S5b (0071): staff reviews of recommendations, not ETagged
+    "map_build_request",  # S5b (0071): "help me build this" requests, not ETagged
     "notification",
     "notification_preference",
     "resource_metric",

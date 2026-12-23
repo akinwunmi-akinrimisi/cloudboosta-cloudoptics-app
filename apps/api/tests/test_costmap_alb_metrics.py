@@ -11,6 +11,7 @@ both read 16 Dec 2026). Budget rows are deleted in ``finally``.
 
 from __future__ import annotations
 
+import re
 import threading
 import uuid
 from datetime import UTC, date, datetime
@@ -113,7 +114,7 @@ def test_nlb_not_queried() -> None:
 def test_role_operations_guard() -> None:
     client, _ = stubbed("cloudwatch", REGION, role="resource")
     with pytest.raises(AssertionError, match="not a resource operation"):
-        client.list_metrics()
+        client.describe_alarms()
     billing, _ = stubbed("bcm-data-exports", "us-east-1", role="billing")
     with pytest.raises(AssertionError, match="not a billing operation"):
         billing.update_export(
@@ -151,11 +152,71 @@ def role_actions(template: str, role: str) -> set[str]:
     return out
 
 
+def iam_pattern(pattern: str) -> re.Pattern[str]:
+    """An IAM Action pattern as a regex: ``*`` any run of characters, ``?`` one character, every
+    other character literal (no ``[...]`` classes: that is fnmatch, not IAM)."""
+    return re.compile(
+        "".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in pattern)
+    )
+
+
+def granted(action: str, actions: set[str]) -> bool:
+    # An IAM Action may hold * and ? wildcards (compute-optimizer:Get* covers judge (c)'s calls).
+    # IAM ignores case; the templates use the documented case, so a case-sensitive match is
+    # the stricter check.
+    return any(iam_pattern(pattern).fullmatch(action) for pattern in actions)
+
+
+def test_granted_matches_like_iam() -> None:
+    """IAM action wildcards are ``*`` (any run of characters) and ``?`` (one character); nothing
+    else is special (fnmatch's ``[...]`` classes are not IAM syntax, #180 review M6)."""
+    assert granted("compute-optimizer:GetEnrollmentStatus", {"compute-optimizer:Get*"})
+    assert granted("ec2:DescribeInstances", {"ec2:Describe?nstances"})
+    assert not granted("compute-optimizer:PutRecommendationPreferences", {"compute-optimizer:Get*"})
+    assert not granted("ec2:DescribeInstances", {"ec2:Describe[I]nstances"})
+    assert not granted("ec2:Describe[I]nstances", {"ec2:DescribeInstances"})
+    assert granted("ec2:Describe[I]nstances", {"ec2:Describe[I]nstances"})
+    assert not granted("ec2:DescribeInstancesX", {"ec2:Describe?nstances"})
+
+
+#: Every wildcard action the templates grant, per role (#180 review M6). A new or broader
+#: wildcard fails here first: it widens what the role-operation guard above accepts.
+WILDCARDS = {
+    "ResourceRole": {
+        "compute-optimizer:Describe*",
+        "compute-optimizer:Get*",
+        "cost-optimization-hub:Get*",
+        "cost-optimization-hub:List*",
+        "elasticloadbalancing:Describe*",
+        "rds:Describe*",
+    },
+    "BillingRole": {"ce:Describe*", "ce:Get*", "ce:List*", "savingsplans:Describe*"},
+    "MapRole": set(),
+}
+
+
+@pytest.mark.parametrize(
+    ("template", "role"),
+    [
+        ("cloudoptics-access.yaml", "ResourceRole"),
+        ("cloudoptics-access.yaml", "BillingRole"),
+        ("cloudoptics-access.yaml", "MapRole"),
+        ("resource-role.yaml", "ResourceRole"),
+        ("resource-role.yaml", "MapRole"),
+    ],
+)
+def test_template_wildcard_actions_pinned(template: str, role: str) -> None:
+    actions = role_actions(template, role)
+    assert {a for a in actions if "*" in a or "?" in a} == WILDCARDS[role]
+
+
 @pytest.mark.parametrize("template", ["cloudoptics-access.yaml", "resource-role.yaml"])
 def test_resource_and_billing_templates_grant_role_operations(template: str) -> None:
-    assert set(ROLE_OPERATIONS["resource"].values()) <= role_actions(template, "ResourceRole")
+    resource = role_actions(template, "ResourceRole")
+    assert all(granted(a, resource) for a in ROLE_OPERATIONS["resource"].values())
     if template == "cloudoptics-access.yaml":
-        assert set(ROLE_OPERATIONS["billing"].values()) <= role_actions(template, "BillingRole")
+        billing = role_actions(template, "BillingRole")
+        assert all(granted(a, billing) for a in ROLE_OPERATIONS["billing"].values())
 
 
 def test_role_operations_documented() -> None:

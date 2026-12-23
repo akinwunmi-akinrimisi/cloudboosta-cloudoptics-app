@@ -1,0 +1,68 @@
+# Move M28 (ADR-024 §6.1). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+id: M28
+title: ECS Fargate to ECS Managed Instances (large, steady)
+kind: replatform
+detect: workload.kind == 'ecs_service' and workload.launch_type == 'fargate' and profile.busy_share >=
+  0.6 and workload.service_vcpu_mean >= 16 and node.platform == 'linux'
+requires:
+- answers.live
+- answers.downtime
+- answers.sensitivity
+- answers.busiest
+- V-MI-14D
+conflicts_with:
+- M29
+target_options:
+- ecs_managed_instances
+saving: §4 price of the present Fargate cost minus whole instances plus the per-instance management fee.
+pillars:
+- pillar: operational_excellence
+  score: -1
+  reason: Instances are replaced every 14 days; plan for draining.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 0
+  reason: No change for this pillar.
+- pillar: performance_efficiency
+  score: 0
+  reason: No change for this pillar.
+- pillar: cost_optimisation
+  score: 1
+  reason: Large steady services pack onto instances.
+- pillar: sustainability
+  score: 1
+  reason: Better bin-packing on shared instances.
+wa_bp:
+- COST06-BP01
+- SUS02-BP04
+sources:
+- key: mi_from_ec2
+  url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ManagedInstances.html
+  retrieved: 2026-12-20
+  quote: Similar to migrating to Fargate, but you retain access to Amazon EC2 capabilities
+- key: mi_drain
+  url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/ManagedInstances.html
+  retrieved: 2026-12-20
+  quote: ECS Managed Instances initiates instance draining after 14 days and automatically replaces service-based
+    tasks to new instances.
+confidence_rules:
+- cap: medium
+  when: 'True'
+steps:
+- Create a Managed Instances capacity provider.
+- Move the service with a capacity provider strategy update over the dual-run period.
+iac: []
+rollback: Switch the capacity provider strategy back to Fargate.
+safe_without_answers: 'no'
+effort_days:
+- 1
+- 2
+- 3
+dual_run_days:
+- 1
+- 2
+claims: []
+verified_at: 2026-12-20

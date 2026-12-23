@@ -1,0 +1,66 @@
+# Move M22 (ADR-024 §5). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+# DC29 (read 22 Dec 2026, kubernetes-versions.html): standard support 14 months; extended support
+# lists 1.34, 1.33 and 1.32 (1.34 left standard support on 2 Dec 2026); an in-place upgrade rolls
+# back within 7 days. Detect stays the bill's extended-support usage type (T19).
+id: M22
+title: Leave EKS extended support
+kind: tune
+# #176 review I2: only an EKS cluster (workload.kind eks_nodegroup) can be on extended support;
+# hours missing from a bill not read yet are unknown, so M22 is couldn't check "bill".
+detect: workload.kind == 'eks_nodegroup' and bill.extended_support_hours > 0
+requires: []
+conflicts_with: []
+target_options: []
+saving: Cluster-hours times (extended-support rate minus standard rate) from the Price List.
+pillars:
+- pillar: operational_excellence
+  score: -1
+  reason: An upgrade to plan and test, one minor version at a time.
+- pillar: security
+  score: 1
+  reason: Back on a version with full upstream patches.
+- pillar: reliability
+  score: 0
+  reason: No change for this pillar.
+- pillar: performance_efficiency
+  score: 0
+  reason: No change for this pillar.
+- pillar: cost_optimisation
+  score: 2
+  reason: The extended-support surcharge stops.
+- pillar: sustainability
+  score: 0
+  reason: No change for this pillar.
+wa_bp:
+- COST09-BP01
+sources:
+- key: eks_standard
+  url: https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html
+  retrieved: 2026-12-22
+  quote: A minor version is under standard support in Amazon EKS for the first 14 months after it’s released.
+- key: eks_rollback
+  url: https://docs.aws.amazon.com/eks/latest/userguide/kubernetes-versions.html
+  retrieved: 2026-12-22
+  quote: Clusters upgraded through in-place upgrade can be rolled back to the previous minor version within
+    7 days of the upgrade completing.
+- key: eks_extended
+  url: https://aws.amazon.com/eks/pricing/
+  retrieved: 2026-12-20
+  quote: $0.60 per cluster per hour (Standard Kubernetes version support + $0.50 per cluster per hour)
+confidence_rules: []
+steps:
+- Upgrade the control plane one minor version at a time.
+- Upgrade node groups and add-ons after each control plane step.
+iac: []
+rollback: Within 7 days of an in-place upgrade the cluster can be rolled back one minor version (EKS docs).
+safe_without_answers: 'no'
+effort_days:
+- 1
+- 3
+- 10
+dual_run_days:
+- 0
+- 0
+claims: []
+verified_at: 2026-12-22

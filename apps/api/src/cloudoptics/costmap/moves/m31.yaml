@@ -1,0 +1,71 @@
+# Move M31 (ADR-024 §6.1). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+id: M31
+title: App Runner to ECS Express Mode (status-driven)
+kind: replatform
+detect: workload.kind == 'apprunner_svc' and bill.bill_cost > 0
+requires:
+- answers.live
+- answers.downtime
+- answers.sensitivity
+- answers.busiest
+conflicts_with: []
+target_options:
+- ecs_express_mode
+saving: 'Shown for information: the move is driven by App Runner''s status and is exempt from the P10
+  and payback conditions (§4.9).'
+pillars:
+- pillar: operational_excellence
+  score: 0
+  reason: No change for this pillar.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 1
+  reason: Off a service that gets no new features.
+- pillar: performance_efficiency
+  score: 0
+  reason: No change for this pillar.
+- pillar: cost_optimisation
+  score: ±
+  reason: 'Either way: depends on the resources Express Mode creates.'
+- pillar: sustainability
+  score: 0
+  reason: No change for this pillar.
+wa_bp:
+- COST09-BP01
+- PERF02-BP01
+sources:
+- key: apprunner_no_features
+  url: https://docs.aws.amazon.com/apprunner/latest/dg/apprunner-availability-change.html
+  retrieved: 2026-12-20
+  quote: AWS continues to invest in security and availability for AWS App Runner, but we do not plan to
+    introduce new features.
+- key: apprunner_successor
+  url: https://docs.aws.amazon.com/apprunner/latest/dg/apprunner-availability-change.html
+  retrieved: 2026-12-20
+  quote: We recommend that customers explore Amazon Elastic Container Service (Amazon ECS) Express Mode
+    when migrating from AWS App Runner.
+- key: apprunner_validation
+  url: https://docs.aws.amazon.com/apprunner/latest/dg/apprunner-availability-change.html
+  retrieved: 2026-12-20
+  quote: Keep your App Runner service running for a validation period (such as 24–48 hours)
+confidence_rules:
+- cap: medium
+  when: 'True'
+steps:
+- Create the Express Mode service from the same image.
+- Shift traffic with Route 53 weighted records; keep App Runner running for 24 to 48 hours.
+iac: []
+rollback: Move the Route 53 weights back to App Runner during the validation period.
+safe_without_answers: 'no'
+effort_days:
+- 2
+- 3
+- 5
+dual_run_days:
+- 1
+- 2
+claims: []
+verified_at: 2026-12-20

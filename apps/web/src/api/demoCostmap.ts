@@ -1,5 +1,6 @@
 // Canned application-map answers for the demo (DemoApi). Nothing here talks to the server.
 
+import type { GroupAnswersDeploy } from './deploy'
 import { ApiError, type Connection } from './types'
 import type {
   AnswersInput,
@@ -231,7 +232,10 @@ export function demoGroups(connectionId: string, now = Date.now()): DemoGroups {
       busiestTz: 'Europe/London',
       complete: true,
       answeredAt: new Date(now - 4 * 86_400_000).toISOString(),
-    },
+      // Questions 5 and 6 (the demo has deployment advice): answered once, one still open.
+      replaceable: 'yes',
+      firstRequestDelay: null,
+    } as GroupAnswers,
   })
   orders.baseline = orders.members.filter((m) => m.role === 'member' && m.nodeId !== nid('orders-dlq')).map((m) => m.nodeId)
   const shared = blank(id(4), connectionId, {
@@ -445,7 +449,11 @@ export function demoAnswers(estate: DemoGroups, groupId: string, body: AnswersIn
     busiestTz: tz,
     complete: [body.live, body.downtime, body.sensitivity, body.busiest].every((v) => v != null),
     answeredAt: new Date(now).toISOString(),
-  }
+    // A missing key keeps what is stored (plan Task 22), so the demo behaves as the API will.
+    replaceable: body.replaceable !== undefined ? body.replaceable : ((g.answers as GroupAnswersDeploy | null)?.replaceable ?? null),
+    firstRequestDelay:
+      body.firstRequestDelay !== undefined ? body.firstRequestDelay : ((g.answers as GroupAnswersDeploy | null)?.firstRequestDelay ?? null),
+  } as GroupAnswers
   g.answers = answers
   return answers
 }

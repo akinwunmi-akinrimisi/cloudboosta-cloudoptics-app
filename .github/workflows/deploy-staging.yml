@@ -33,6 +33,7 @@ jobs:
        github.event.workflow_run.head_repository.full_name == github.repository &&
        github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     environment:
       name: staging
       url: https://cloudoptics.cloudboosta.com
@@ -104,6 +105,29 @@ jobs:
             sleep 20
           done
           [ "$phase" = ACTIVE ]
+      - name: Explain a failed deployment
+        # The repository is public, so its Actions logs are too: print only App Platform's own
+        # step names and reasons, and from the component logs only exception class names and
+        # our own traceback frames (file:line), never messages or app output.
+        if: failure() && steps.start.outputs.deployment != ''
+        env:
+          TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
+          DEPLOYMENT: ${{ steps.start.outputs.deployment }}
+        run: |
+          api="https://api.digitalocean.com/v2/apps/$APP_ID/deployments/$DEPLOYMENT"
+          curl -sSf -H "Authorization: Bearer $TOKEN" "$api" | jq -r '
+            [.deployment.progress.steps[]? | recurse(.steps[]?)
+             | select(.status != "SUCCESS")
+             | "\(.name): \(.status) \(.reason.code // "") \(.reason.message // "")"] | .[]' || true
+          for type in DEPLOY RUN; do
+            url=$(curl -sSf -H "Authorization: Bearer $TOKEN" "$api/logs?type=$type&follow=false" \
+              | jq -r '.historic_urls[0] // empty') || true
+            [ -n "$url" ] || continue
+            echo "--- $type: exception classes and cloudoptics frames"
+            curl -sSf "$url" \
+              | grep -oE '(^|[[:space:]])[A-Za-z_][A-Za-z0-9_.]*(Error|Exception|Exit)\b|cloudoptics/[A-Za-z0-9_/]+\.py", line [0-9]+|exit(ed)? (with )?(code|status) [0-9]+' \
+              | sort | uniq -c | sort -rn | head -40 || true
+          done
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.start.outputs.skip != 'true'
         with:

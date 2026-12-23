@@ -21,6 +21,18 @@ import type {
   SplitInput,
   SplitSaved,
 } from './costmap'
+import {
+  deployPath,
+  type BreakEvenView,
+  type BuildRequest,
+  type CloudWatchOptIn,
+  type DriftView,
+  type MovesView,
+  type OptionDetail,
+  type OptionsView,
+  type ProfileView,
+  type ReportView,
+} from './deploy'
 import type {
   AccountList,
   AlertSettings,
@@ -407,6 +419,64 @@ export class HttpApi implements Api {
 
   saveAnswers(tenantId: string, groupId: string, body: AnswersInput): Promise<GroupAnswers> {
     return this.request('PUT', `/v1/tenants/${tenantId}/map/applications/${groupId}/answers`, body)
+  }
+
+  // --- Deployment advice (cost map S5b; every call answers 404 for a workspace without it) ---
+
+  getProfile(tenantId: string, groupId: string): Promise<ProfileView> {
+    return this.request('GET', deployPath.profile(tenantId, groupId))
+  }
+
+  getCloudWatch(tenantId: string, connectionId: string): Promise<CloudWatchOptIn> {
+    return this.request('GET', deployPath.cloudwatch(tenantId, connectionId))
+  }
+
+  acceptCloudWatch(tenantId: string, connectionId: string): Promise<CloudWatchOptIn> {
+    return this.request('POST', deployPath.cloudwatchAccept(tenantId, connectionId))
+  }
+
+  raiseCloudWatchLimit(tenantId: string, connectionId: string, capMetrics: number): Promise<CloudWatchOptIn> {
+    return this.request('PUT', deployPath.cloudwatchLimit(tenantId, connectionId), { capMetrics })
+  }
+
+  getMoves(tenantId: string, groupId: string): Promise<MovesView> {
+    return this.request('GET', deployPath.moves(tenantId, groupId))
+  }
+
+  markDone(tenantId: string, groupId: string, moveId: string, workloadId: string, done: boolean): Promise<void> {
+    return this.request('POST', deployPath.done(tenantId, groupId, moveId), { workloadId, done })
+  }
+
+  getOptions(tenantId: string, groupId: string): Promise<OptionsView> {
+    return this.request('GET', deployPath.options(tenantId, groupId))
+  }
+
+  getOptionDetail(tenantId: string, groupId: string, workloadId: string, optionId: string, variant: string | null): Promise<OptionDetail> {
+    return this.request('GET', deployPath.optionDetail(tenantId, groupId, workloadId, optionId, variant))
+  }
+
+  getBreakEven(tenantId: string, groupId: string, workloadId: string, optionId: string): Promise<BreakEvenView> {
+    return this.request('GET', deployPath.breakEven(tenantId, groupId, workloadId, optionId))
+  }
+
+  getDeployReport(tenantId: string, groupId: string): Promise<ReportView> {
+    return this.request('GET', deployPath.report(tenantId, groupId))
+  }
+
+  runDeployReport(tenantId: string, groupId: string): Promise<void> {
+    return this.request('POST', deployPath.reportRun(tenantId, groupId))
+  }
+
+  requestBuild(tenantId: string, groupId: string, workloadId: string, itemId: string): Promise<BuildRequest> {
+    return this.request('POST', deployPath.buildRequests(tenantId, groupId), { workloadId, itemId })
+  }
+
+  listBuildRequests(tenantId: string, groupId: string): Promise<BuildRequest[]> {
+    return this.request('GET', deployPath.buildRequests(tenantId, groupId))
+  }
+
+  getDrift(tenantId: string, groupId: string): Promise<DriftView> {
+    return this.request('GET', deployPath.drift(tenantId, groupId))
   }
 
   listMapCosts(tenantId: string): Promise<MapCosts[]> {

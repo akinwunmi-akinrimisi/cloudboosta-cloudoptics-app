@@ -1,0 +1,23 @@
+id: eks_ec2_nodes
+title: Amazon EKS on EC2 nodes (managed node groups)
+family: compute
+status: open
+role: [present]
+variants: [on_demand]
+drivers:
+  - {name: instance_hours, unit: instance-hours}
+  - {name: ebs_gb_months, unit: GB-month}
+cost:
+  - driver: instance_hours
+    price_ref: {service: AmazonEC2, filters: {instanceType: $instance_type, operatingSystem: $operating_system, tenancy: Shared, preInstalledSw: NA, capacitystatus: Used}}  # T17
+  - driver: ebs_gb_months
+    price_ref: {service: AmazonEC2, filters: {productFamily: Storage, volumeApiName: gp3, usagetype__bare: "EBS:VolumeUsage.gp3"}}  # T17
+billing_rules:
+  - {rule: no_node_group_charge, source: eks_mng}
+idle_cost: {kind: computed, note: "node floor × hours"}
+discounts: {commitment_portability: [compute_savings_plan, ec2_instance_savings_plan, ec2_ri]}
+ops_burden: {level: high, reason: "Node AMIs, Kubernetes upgrades and in-cluster scaling stay with you"}
+regions: {rule: price_list_presence}
+sources:
+  - {key: eks_mng, url: "https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html", retrieved: 2026-12-20, quote: "There are no additional costs to use Amazon EKS managed node groups, you only pay for the AWS resources you provision."}
+verified_at: 2026-12-20

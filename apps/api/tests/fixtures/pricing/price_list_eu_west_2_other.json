@@ -1,0 +1,1646 @@
+[
+  {
+    "product": {
+      "sku": "D4JRRS3AFPHRV7RF",
+      "productFamily": "Load Balancer-Application",
+      "attributes": {
+        "servicecode": "AWSELB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "ELB:Balancing",
+        "groupDescription": "Used Application Load Balancer capacity units-hr",
+        "usagetype": "EUW2-LCUUsage",
+        "operation": "LoadBalancing:Application",
+        "regionCode": "eu-west-2",
+        "servicename": "Elastic Load Balancing"
+      }
+    },
+    "serviceCode": "AWSELB",
+    "terms": {
+      "OnDemand": {
+        "D4JRRS3AFPHRV7RF.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "D4JRRS3AFPHRV7RF",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "D4JRRS3AFPHRV7RF.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "D4JRRS3AFPHRV7RF.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.0084 per used Application load balancer capacity unit-hour (or partial hour)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "LCU-Hrs",
+              "pricePerUnit": {
+                "USD": "0.0084000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175411",
+    "publicationDate": "2026-12-10T17:54:11Z"
+  },
+  {
+    "product": {
+      "sku": "T9SXURTB56US7RTF",
+      "productFamily": "Load Balancer-Network",
+      "attributes": {
+        "servicecode": "AWSELB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "ELB:Balancing",
+        "groupDescription": "Used Network Load Balancer capacity units-hr",
+        "usagetype": "EUW2-LCUUsage",
+        "operation": "LoadBalancing:Network",
+        "regionCode": "eu-west-2",
+        "servicename": "Elastic Load Balancing"
+      }
+    },
+    "serviceCode": "AWSELB",
+    "terms": {
+      "OnDemand": {
+        "T9SXURTB56US7RTF.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "T9SXURTB56US7RTF",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "T9SXURTB56US7RTF.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "T9SXURTB56US7RTF.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.0060 per used Network load balancer capacity unit-hour (or partial hour)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "LCU-Hrs",
+              "pricePerUnit": {
+                "USD": "0.0060000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175411",
+    "publicationDate": "2026-12-10T17:54:11Z"
+  },
+  {
+    "product": {
+      "sku": "V6762STHYS4NNE5D",
+      "productFamily": "Load Balancer-Gateway",
+      "attributes": {
+        "servicecode": "AWSELB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "ELB:Balancing",
+        "groupDescription": "Used Gateway Load Balancer capacity units-hr",
+        "usagetype": "EUW2-LCUUsage",
+        "operation": "LoadBalancing:Gateway",
+        "regionCode": "eu-west-2",
+        "servicename": "Elastic Load Balancing"
+      }
+    },
+    "serviceCode": "AWSELB",
+    "terms": {
+      "OnDemand": {
+        "V6762STHYS4NNE5D.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "V6762STHYS4NNE5D",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "V6762STHYS4NNE5D.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "V6762STHYS4NNE5D.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.0040 per used Gateway load balancer capacity unit-hour (or partial hour) in EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "LCU-Hrs",
+              "pricePerUnit": {
+                "USD": "0.0040000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175411",
+    "publicationDate": "2026-12-10T17:54:11Z"
+  },
+  {
+    "product": {
+      "sku": "6AP766DZF74JPTE2",
+      "productFamily": "Load Balancer-Application",
+      "attributes": {
+        "servicecode": "AWSELB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "ELB:Balancing",
+        "groupDescription": "LoadBalancer hourly usage by Application Load Balancer",
+        "usagetype": "EUW2-LoadBalancerUsage",
+        "operation": "LoadBalancing:Application",
+        "regionCode": "eu-west-2",
+        "servicename": "Elastic Load Balancing"
+      }
+    },
+    "serviceCode": "AWSELB",
+    "terms": {
+      "OnDemand": {
+        "6AP766DZF74JPTE2.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "6AP766DZF74JPTE2",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "6AP766DZF74JPTE2.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "6AP766DZF74JPTE2.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.02646 per Application LoadBalancer-hour (or partial hour)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Hrs",
+              "pricePerUnit": {
+                "USD": "0.0264600000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175411",
+    "publicationDate": "2026-12-10T17:54:11Z"
+  },
+  {
+    "product": {
+      "sku": "922QC3D66T3QU9QK",
+      "productFamily": "Load Balancer",
+      "attributes": {
+        "servicecode": "AWSELB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "ELB:Balancing",
+        "groupDescription": "LoadBalancer hourly usage by Classic Load Balancer",
+        "usagetype": "EUW2-LoadBalancerUsage",
+        "operation": "LoadBalancing",
+        "regionCode": "eu-west-2",
+        "servicename": "Elastic Load Balancing"
+      }
+    },
+    "serviceCode": "AWSELB",
+    "terms": {
+      "OnDemand": {
+        "922QC3D66T3QU9QK.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "922QC3D66T3QU9QK",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "922QC3D66T3QU9QK.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "922QC3D66T3QU9QK.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.0294 per LoadBalancer-hour (or partial hour)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Hrs",
+              "pricePerUnit": {
+                "USD": "0.0294000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175411",
+    "publicationDate": "2026-12-10T17:54:11Z"
+  },
+  {
+    "product": {
+      "sku": "QSWHNGUEGEPBSPC6",
+      "productFamily": "Load Balancer-Network",
+      "attributes": {
+        "servicecode": "AWSELB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "ELB:Balancing",
+        "groupDescription": "LoadBalancer hourly usage by Network Load Balancer",
+        "usagetype": "EUW2-LoadBalancerUsage",
+        "operation": "LoadBalancing:Network",
+        "regionCode": "eu-west-2",
+        "servicename": "Elastic Load Balancing"
+      }
+    },
+    "serviceCode": "AWSELB",
+    "terms": {
+      "OnDemand": {
+        "QSWHNGUEGEPBSPC6.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "QSWHNGUEGEPBSPC6",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "QSWHNGUEGEPBSPC6.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "QSWHNGUEGEPBSPC6.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.02646 per Network LoadBalancer-hour (or partial hour)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Hrs",
+              "pricePerUnit": {
+                "USD": "0.0264600000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175411",
+    "publicationDate": "2026-12-10T17:54:11Z"
+  },
+  {
+    "product": {
+      "sku": "RKNMJZBV5F2X3TAU",
+      "productFamily": "Load Balancer-Gateway",
+      "attributes": {
+        "servicecode": "AWSELB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "ELB:Balancing",
+        "groupDescription": "LoadBalancer hourly usage by Gateway Load Balancer",
+        "usagetype": "EUW2-LoadBalancerUsage",
+        "operation": "LoadBalancing:Gateway",
+        "regionCode": "eu-west-2",
+        "servicename": "Elastic Load Balancing"
+      }
+    },
+    "serviceCode": "AWSELB",
+    "terms": {
+      "OnDemand": {
+        "RKNMJZBV5F2X3TAU.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "RKNMJZBV5F2X3TAU",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "RKNMJZBV5F2X3TAU.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "RKNMJZBV5F2X3TAU.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.0147 per Gateway LoadBalancer-hour (or partial hour) in EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Hrs",
+              "pricePerUnit": {
+                "USD": "0.0147000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175411",
+    "publicationDate": "2026-12-10T17:54:11Z"
+  },
+  {
+    "product": {
+      "sku": "KACNQX3Z29TJRNXK",
+      "productFamily": "Load Balancer-Application",
+      "attributes": {
+        "servicecode": "AWSELB",
+        "location": "EU (London)",
+        "locationType": "AWS Outposts",
+        "group": "ELB:Balancing",
+        "groupDescription": "Used Application Load Balancer capacity On Outposts units-hr",
+        "usagetype": "EUW2-Outposts-LCUUsage",
+        "operation": "LoadBalancing:Application",
+        "regionCode": "eu-west-2",
+        "servicename": "Elastic Load Balancing"
+      }
+    },
+    "serviceCode": "AWSELB",
+    "terms": {
+      "OnDemand": {
+        "KACNQX3Z29TJRNXK.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "KACNQX3Z29TJRNXK",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "KACNQX3Z29TJRNXK.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "KACNQX3Z29TJRNXK.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.0 per LCU-Hrs for Outposts-LCUUsage:LoadBalancing:Application in EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "LCU-Hrs",
+              "pricePerUnit": {
+                "USD": "0.0000000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175411",
+    "publicationDate": "2026-12-10T17:54:11Z"
+  },
+  {
+    "product": {
+      "sku": "7Q2AVZPE98EB8X3J",
+      "productFamily": "Load Balancer-Application",
+      "attributes": {
+        "servicecode": "AWSELB",
+        "location": "EU (London)",
+        "locationType": "AWS Outposts",
+        "group": "ELB:Balancing",
+        "groupDescription": "LoadBalancer hourly usage by Application Load Balancer on Outposts",
+        "usagetype": "EUW2-Outposts-LoadBalancerUsage",
+        "operation": "LoadBalancing:Application",
+        "regionCode": "eu-west-2",
+        "servicename": "Elastic Load Balancing"
+      }
+    },
+    "serviceCode": "AWSELB",
+    "terms": {
+      "OnDemand": {
+        "7Q2AVZPE98EB8X3J.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "7Q2AVZPE98EB8X3J",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "7Q2AVZPE98EB8X3J.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "7Q2AVZPE98EB8X3J.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.02646 per Hrs for Outposts-LoadBalancerUsage:LoadBalancing:Application in EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Hrs",
+              "pricePerUnit": {
+                "USD": "0.0264600000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175411",
+    "publicationDate": "2026-12-10T17:54:11Z"
+  },
+  {
+    "product": {
+      "sku": "ND2VPDBBXJT9BJ8J",
+      "productFamily": "Load Balancer-Application",
+      "attributes": {
+        "servicecode": "AWSELB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "ELB:Balancing",
+        "groupDescription": "Reserved Application Load Balancer capacity units-hr",
+        "usagetype": "EUW2-ReservedLCUUsage",
+        "operation": "LoadBalancing:Application",
+        "regionCode": "eu-west-2",
+        "servicename": "Elastic Load Balancing"
+      }
+    },
+    "serviceCode": "AWSELB",
+    "terms": {
+      "OnDemand": {
+        "ND2VPDBBXJT9BJ8J.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "ND2VPDBBXJT9BJ8J",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "ND2VPDBBXJT9BJ8J.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "ND2VPDBBXJT9BJ8J.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.0084 per reserved Application load balancer capacity unit-hour",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "ReservedLCU-Hr",
+              "pricePerUnit": {
+                "USD": "0.0084000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175411",
+    "publicationDate": "2026-12-10T17:54:11Z"
+  },
+  {
+    "product": {
+      "sku": "2RGDRMA7MQDFVP3E",
+      "productFamily": "Load Balancer-Application",
+      "attributes": {
+        "servicecode": "AWSELB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "ELB:Balancing",
+        "groupDescription": "TS hourly usage by Application Load Balancer",
+        "usagetype": "EUW2-TS-LoadBalancerUsage",
+        "operation": "LoadBalancing:Application",
+        "regionCode": "eu-west-2",
+        "servicename": "Elastic Load Balancing"
+      }
+    },
+    "serviceCode": "AWSELB",
+    "terms": {
+      "OnDemand": {
+        "2RGDRMA7MQDFVP3E.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "2RGDRMA7MQDFVP3E",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "2RGDRMA7MQDFVP3E.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "2RGDRMA7MQDFVP3E.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.0059 per associated Application load balancer Trust Store unit-hour ",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Hrs",
+              "pricePerUnit": {
+                "USD": "0.0059000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175411",
+    "publicationDate": "2026-12-10T17:54:11Z"
+  },
+  {
+    "product": {
+      "sku": "PQZV97X4TC9RJ765",
+      "productFamily": "Load Balancer-Network",
+      "attributes": {
+        "servicecode": "AWSELB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "ELB:Balancing",
+        "groupDescription": "TSM hourly usage by Network Load Balancer",
+        "usagetype": "EUW2-TS-LoadBalancerUsage",
+        "operation": "LoadBalancing:Network",
+        "regionCode": "eu-west-2",
+        "servicename": "Elastic Load Balancing"
+      }
+    },
+    "serviceCode": "AWSELB",
+    "terms": {
+      "OnDemand": {
+        "PQZV97X4TC9RJ765.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "PQZV97X4TC9RJ765",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "PQZV97X4TC9RJ765.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "PQZV97X4TC9RJ765.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.0059 per associated Network load balancer Trust Store unit-hour",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Hrs",
+              "pricePerUnit": {
+                "USD": "0.0059000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175411",
+    "publicationDate": "2026-12-10T17:54:11Z"
+  },
+  {
+    "product": {
+      "sku": "BCU77VNZYEE7Z4HM",
+      "productFamily": "Provisioned IOPS",
+      "attributes": {
+        "servicecode": "AmazonDynamoDB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "DDB-ReadUnitsIA",
+        "groupDescription": "DynamoDB Provisioned Read Units IA",
+        "usagetype": "EUW2-IA-ReadCapacityUnit-Hrs",
+        "operation": "CommittedThroughput",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon DynamoDB"
+      }
+    },
+    "serviceCode": "AmazonDynamoDB",
+    "terms": {
+      "OnDemand": {
+        "BCU77VNZYEE7Z4HM.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "BCU77VNZYEE7Z4HM",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "BCU77VNZYEE7Z4HM.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "BCU77VNZYEE7Z4HM.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.0001930 per hour for units of IA read capacity in EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "ReadCapacityUnit-Hrs",
+              "pricePerUnit": {
+                "USD": "0.0001930000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175451",
+    "publicationDate": "2026-12-10T17:54:51Z"
+  },
+  {
+    "product": {
+      "sku": "E5RMMTE68ERFSRUZ",
+      "productFamily": "Amazon DynamoDB PayPerRequest Throughput",
+      "attributes": {
+        "servicecode": "AmazonDynamoDB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "DDB-ReadUnitsIA",
+        "groupDescription": "DynamoDB PayPerRequest Read Request Units IA",
+        "usagetype": "EUW2-IA-ReadRequestUnits",
+        "operation": "PayPerRequestThroughput",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon DynamoDB"
+      }
+    },
+    "serviceCode": "AmazonDynamoDB",
+    "terms": {
+      "OnDemand": {
+        "E5RMMTE68ERFSRUZ.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "E5RMMTE68ERFSRUZ",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "E5RMMTE68ERFSRUZ.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "E5RMMTE68ERFSRUZ.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.1856 per million IA read request units in EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "ReadRequestUnits",
+              "pricePerUnit": {
+                "USD": "0.0000001856"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175451",
+    "publicationDate": "2026-12-10T17:54:51Z"
+  },
+  {
+    "product": {
+      "sku": "4S2DHSNBXBD956XH",
+      "productFamily": "DDB-Operation-ReplicatedWrite",
+      "attributes": {
+        "servicecode": "AmazonDynamoDB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "DDB-ReplicatedWriteUnitsIA",
+        "groupDescription": "DynamoDB Provisioned Replicated Write Units IA",
+        "usagetype": "EUW2-IA-ReplWriteCapacityUnit-Hrs",
+        "operation": "CommittedThroughput",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon DynamoDB"
+      }
+    },
+    "serviceCode": "AmazonDynamoDB",
+    "terms": {
+      "OnDemand": {
+        "4S2DHSNBXBD956XH.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "4S2DHSNBXBD956XH",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "4S2DHSNBXBD956XH.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "4S2DHSNBXBD956XH.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.000965 per hour for units of IA replicated write capacity in EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "ReplicatedWriteCapacityUnit-Hrs",
+              "pricePerUnit": {
+                "USD": "0.0009650000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175451",
+    "publicationDate": "2026-12-10T17:54:51Z"
+  },
+  {
+    "product": {
+      "sku": "8V7J77326PM32323",
+      "productFamily": "Amazon DynamoDB PayPerRequest Throughput",
+      "attributes": {
+        "servicecode": "AmazonDynamoDB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "DDB-ReplicatedWriteUnitsIA",
+        "groupDescription": "DynamoDB PayPerRequest Replicated Write Request Units IA",
+        "usagetype": "EUW2-IA-ReplWriteRequestUnits",
+        "operation": "PayPerRequestThroughput",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon DynamoDB"
+      }
+    },
+    "serviceCode": "AmazonDynamoDB",
+    "terms": {
+      "OnDemand": {
+        "8V7J77326PM32323.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "8V7J77326PM32323",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "8V7J77326PM32323.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "8V7J77326PM32323.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.9279 per million replicated IA write request units in EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "ReplicatedWriteRequestUnits",
+              "pricePerUnit": {
+                "USD": "0.0000009279"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175451",
+    "publicationDate": "2026-12-10T17:54:51Z"
+  },
+  {
+    "product": {
+      "sku": "28WXWMXGX6PHR8Y5",
+      "productFamily": "Database Storage",
+      "attributes": {
+        "servicecode": "AmazonDynamoDB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "volumeType": "Amazon DynamoDB - Indexed DataStore - IA",
+        "usagetype": "EUW2-IA-TimedStorage-ByteHrs",
+        "operation": "",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon DynamoDB"
+      }
+    },
+    "serviceCode": "AmazonDynamoDB",
+    "terms": {
+      "OnDemand": {
+        "28WXWMXGX6PHR8Y5.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "28WXWMXGX6PHR8Y5",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "28WXWMXGX6PHR8Y5.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "28WXWMXGX6PHR8Y5.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.11886 per GB-Month of IA storage in EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "GB-Mo",
+              "pricePerUnit": {
+                "USD": "0.1188600000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175451",
+    "publicationDate": "2026-12-10T17:54:51Z"
+  },
+  {
+    "product": {
+      "sku": "376N32VCEWYJQPDC",
+      "productFamily": "Provisioned IOPS",
+      "attributes": {
+        "servicecode": "AmazonDynamoDB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "DDB-WriteUnitsIA",
+        "groupDescription": "DynamoDB Provisioned Write Units IA",
+        "usagetype": "EUW2-IA-WriteCapacityUnit-Hrs",
+        "operation": "CommittedThroughput",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon DynamoDB"
+      }
+    },
+    "serviceCode": "AmazonDynamoDB",
+    "terms": {
+      "OnDemand": {
+        "376N32VCEWYJQPDC.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "376N32VCEWYJQPDC",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "376N32VCEWYJQPDC.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "376N32VCEWYJQPDC.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.0009650 per hour for units of IA write capacity in EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "WriteCapacityUnit-Hrs",
+              "pricePerUnit": {
+                "USD": "0.0009650000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175451",
+    "publicationDate": "2026-12-10T17:54:51Z"
+  },
+  {
+    "product": {
+      "sku": "W7AWMHG9972MU4V6",
+      "productFamily": "Amazon DynamoDB PayPerRequest Throughput",
+      "attributes": {
+        "servicecode": "AmazonDynamoDB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "DDB-WriteUnitsIA",
+        "groupDescription": "DynamoDB PayPerRequest Write Request Units IA",
+        "usagetype": "EUW2-IA-WriteRequestUnits",
+        "operation": "PayPerRequestThroughput",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon DynamoDB"
+      }
+    },
+    "serviceCode": "AmazonDynamoDB",
+    "terms": {
+      "OnDemand": {
+        "W7AWMHG9972MU4V6.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "W7AWMHG9972MU4V6",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "W7AWMHG9972MU4V6.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "W7AWMHG9972MU4V6.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.9279 per million IA write request units in EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "WriteRequestUnits",
+              "pricePerUnit": {
+                "USD": "0.0000009279"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175451",
+    "publicationDate": "2026-12-10T17:54:51Z"
+  },
+  {
+    "product": {
+      "sku": "VK9WXJVG792JCF2F",
+      "productFamily": "Provisioned IOPS",
+      "attributes": {
+        "servicecode": "AmazonDynamoDB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "DDB-ReadUnits",
+        "groupDescription": "DynamoDB Provisioned Read Units",
+        "usagetype": "EUW2-ReadCapacityUnit-Hrs",
+        "operation": "CommittedThroughput",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon DynamoDB"
+      }
+    },
+    "serviceCode": "AmazonDynamoDB",
+    "terms": {
+      "OnDemand": {
+        "VK9WXJVG792JCF2F.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "VK9WXJVG792JCF2F",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "VK9WXJVG792JCF2F.JRTCKXETXF.HBHVWY47CM": {
+              "rateCode": "VK9WXJVG792JCF2F.JRTCKXETXF.HBHVWY47CM",
+              "description": "$0.00 per hour for 25 units of read capacity for a month (free tier)",
+              "beginRange": "0",
+              "endRange": "18600",
+              "unit": "ReadCapacityUnit-Hrs",
+              "pricePerUnit": {
+                "USD": "0.0000000000"
+              },
+              "appliesTo": []
+            },
+            "VK9WXJVG792JCF2F.JRTCKXETXF.E63J5HTPNN": {
+              "rateCode": "VK9WXJVG792JCF2F.JRTCKXETXF.E63J5HTPNN",
+              "description": "$0.0001544 per hour for units of read capacity beyond the free tier",
+              "beginRange": "18600",
+              "endRange": "Inf",
+              "unit": "ReadCapacityUnit-Hrs",
+              "pricePerUnit": {
+                "USD": "0.0001544000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175451",
+    "publicationDate": "2026-12-10T17:54:51Z"
+  },
+  {
+    "product": {
+      "sku": "C3KVQJC3P2UZ6DKW",
+      "productFamily": "Amazon DynamoDB PayPerRequest Throughput",
+      "attributes": {
+        "servicecode": "AmazonDynamoDB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "DDB-ReadUnits",
+        "groupDescription": "DynamoDB PayPerRequest Read Request Units",
+        "usagetype": "EUW2-ReadRequestUnits",
+        "operation": "PayPerRequestThroughput",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon DynamoDB"
+      }
+    },
+    "serviceCode": "AmazonDynamoDB",
+    "terms": {
+      "OnDemand": {
+        "C3KVQJC3P2UZ6DKW.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "C3KVQJC3P2UZ6DKW",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "C3KVQJC3P2UZ6DKW.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "C3KVQJC3P2UZ6DKW.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.1487 per million read request units Europe West 2",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "ReadRequestUnits",
+              "pricePerUnit": {
+                "USD": "0.0000001487"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175451",
+    "publicationDate": "2026-12-10T17:54:51Z"
+  },
+  {
+    "product": {
+      "sku": "N7HEJ89GP459M9M7",
+      "productFamily": "DDB-Operation-ReplicatedWrite",
+      "attributes": {
+        "servicecode": "AmazonDynamoDB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "DDB-ReplicatedWriteUnits",
+        "groupDescription": "DynamoDB Provisioned Replicated Write Units",
+        "usagetype": "EUW2-ReplWriteCapacityUnit-Hrs",
+        "operation": "CommittedThroughput",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon DynamoDB"
+      }
+    },
+    "serviceCode": "AmazonDynamoDB",
+    "terms": {
+      "OnDemand": {
+        "N7HEJ89GP459M9M7.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "N7HEJ89GP459M9M7",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "N7HEJ89GP459M9M7.JRTCKXETXF.HBHVWY47CM": {
+              "rateCode": "N7HEJ89GP459M9M7.JRTCKXETXF.HBHVWY47CM",
+              "description": "$0.00 per hour for 25 units of replicated write capacity for a month (free tier)",
+              "beginRange": "0",
+              "endRange": "18600",
+              "unit": "ReplicatedWriteCapacityUnit-Hrs",
+              "pricePerUnit": {
+                "USD": "0.0000000000"
+              },
+              "appliesTo": []
+            },
+            "N7HEJ89GP459M9M7.JRTCKXETXF.E63J5HTPNN": {
+              "rateCode": "N7HEJ89GP459M9M7.JRTCKXETXF.E63J5HTPNN",
+              "description": "$0.000772 per hour for units of replicated write capacity beyond the free tier",
+              "beginRange": "18600",
+              "endRange": "Inf",
+              "unit": "ReplicatedWriteCapacityUnit-Hrs",
+              "pricePerUnit": {
+                "USD": "0.0007720000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175451",
+    "publicationDate": "2026-12-10T17:54:51Z"
+  },
+  {
+    "product": {
+      "sku": "P64XM9EPT2X4B8GC",
+      "productFamily": "Amazon DynamoDB PayPerRequest Throughput",
+      "attributes": {
+        "servicecode": "AmazonDynamoDB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "DDB-ReplicatedWriteUnits",
+        "groupDescription": "DynamoDB PayPerRequest Replicated Write Request Units",
+        "usagetype": "EUW2-ReplWriteRequestUnits",
+        "operation": "PayPerRequestThroughput",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon DynamoDB"
+      }
+    },
+    "serviceCode": "AmazonDynamoDB",
+    "terms": {
+      "OnDemand": {
+        "P64XM9EPT2X4B8GC.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "P64XM9EPT2X4B8GC",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "P64XM9EPT2X4B8GC.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "P64XM9EPT2X4B8GC.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.7423 per million replicated write request units Europe West 2",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "ReplicatedWriteRequestUnits",
+              "pricePerUnit": {
+                "USD": "0.0000007423"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175451",
+    "publicationDate": "2026-12-10T17:54:51Z"
+  },
+  {
+    "product": {
+      "sku": "8BMKSHZNW5CVQKKZ",
+      "productFamily": "Database Storage",
+      "attributes": {
+        "servicecode": "AmazonDynamoDB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "volumeType": "Amazon DynamoDB - Indexed DataStore",
+        "usagetype": "EUW2-TimedStorage-ByteHrs",
+        "operation": "",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon DynamoDB"
+      }
+    },
+    "serviceCode": "AmazonDynamoDB",
+    "terms": {
+      "OnDemand": {
+        "8BMKSHZNW5CVQKKZ.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "8BMKSHZNW5CVQKKZ",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "8BMKSHZNW5CVQKKZ.JRTCKXETXF.G2A93NZ7DT": {
+              "rateCode": "8BMKSHZNW5CVQKKZ.JRTCKXETXF.G2A93NZ7DT",
+              "description": "$0.00 per GB-Month of storage for first 25 free GB-Months",
+              "beginRange": "0",
+              "endRange": "25",
+              "unit": "GB-Mo",
+              "pricePerUnit": {
+                "USD": "0.0000000000"
+              },
+              "appliesTo": []
+            },
+            "8BMKSHZNW5CVQKKZ.JRTCKXETXF.VYAP54KATQ": {
+              "rateCode": "8BMKSHZNW5CVQKKZ.JRTCKXETXF.VYAP54KATQ",
+              "description": "$0.29715 per GB-Month of storage used beyond first 25 free GB-Months",
+              "beginRange": "25",
+              "endRange": "Inf",
+              "unit": "GB-Mo",
+              "pricePerUnit": {
+                "USD": "0.2971500000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175451",
+    "publicationDate": "2026-12-10T17:54:51Z"
+  },
+  {
+    "product": {
+      "sku": "DMNA43P5TCVJGDWW",
+      "productFamily": "Provisioned IOPS",
+      "attributes": {
+        "servicecode": "AmazonDynamoDB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "DDB-WriteUnits",
+        "groupDescription": "DynamoDB Provisioned Write Units",
+        "usagetype": "EUW2-WriteCapacityUnit-Hrs",
+        "operation": "CommittedThroughput",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon DynamoDB"
+      }
+    },
+    "serviceCode": "AmazonDynamoDB",
+    "terms": {
+      "OnDemand": {
+        "DMNA43P5TCVJGDWW.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "DMNA43P5TCVJGDWW",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "DMNA43P5TCVJGDWW.JRTCKXETXF.HBHVWY47CM": {
+              "rateCode": "DMNA43P5TCVJGDWW.JRTCKXETXF.HBHVWY47CM",
+              "description": "$0.00 per hour for 25 units of write capacity for a month (free tier)",
+              "beginRange": "0",
+              "endRange": "18600",
+              "unit": "WriteCapacityUnit-Hrs",
+              "pricePerUnit": {
+                "USD": "0.0000000000"
+              },
+              "appliesTo": []
+            },
+            "DMNA43P5TCVJGDWW.JRTCKXETXF.E63J5HTPNN": {
+              "rateCode": "DMNA43P5TCVJGDWW.JRTCKXETXF.E63J5HTPNN",
+              "description": "$0.000772 per hour for units of write capacity beyond the free tier",
+              "beginRange": "18600",
+              "endRange": "Inf",
+              "unit": "WriteCapacityUnit-Hrs",
+              "pricePerUnit": {
+                "USD": "0.0007720000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175451",
+    "publicationDate": "2026-12-10T17:54:51Z"
+  },
+  {
+    "product": {
+      "sku": "6PCERDN3NMDKW474",
+      "productFamily": "Amazon DynamoDB PayPerRequest Throughput",
+      "attributes": {
+        "servicecode": "AmazonDynamoDB",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "DDB-WriteUnits",
+        "groupDescription": "DynamoDB PayPerRequest Write Request Units",
+        "usagetype": "EUW2-WriteRequestUnits",
+        "operation": "PayPerRequestThroughput",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon DynamoDB"
+      }
+    },
+    "serviceCode": "AmazonDynamoDB",
+    "terms": {
+      "OnDemand": {
+        "6PCERDN3NMDKW474.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "6PCERDN3NMDKW474",
+          "effectiveDate": "2026-11-01T00:00:00Z",
+          "priceDimensions": {
+            "6PCERDN3NMDKW474.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "6PCERDN3NMDKW474.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.7423 per million write request units Europe West 2",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "WriteRequestUnits",
+              "pricePerUnit": {
+                "USD": "0.0000007423"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261210175451",
+    "publicationDate": "2026-12-10T17:54:51Z"
+  },
+  {
+    "product": {
+      "sku": "HFBR3PZQBD935FFD",
+      "productFamily": "Storage",
+      "attributes": {
+        "servicecode": "AmazonEC2",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "storageMedia": "SSD-backed",
+        "volumeType": "General Purpose",
+        "maxVolumeSize": "64 TiB",
+        "maxIopsvolume": "80000",
+        "maxThroughputvolume": "2000 MiB/s",
+        "group": "EBS Storage",
+        "usagetype": "EUW2-EBS:VolumeUsage.MULTI_AZ_1.gp3",
+        "operation": "",
+        "ebsAzConfiguration": "multi-az-1",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon Elastic Compute Cloud",
+        "volumeApiName": "gp3"
+      }
+    },
+    "serviceCode": "AmazonEC2",
+    "terms": {
+      "OnDemand": {
+        "HFBR3PZQBD935FFD.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "HFBR3PZQBD935FFD",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "HFBR3PZQBD935FFD.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "HFBR3PZQBD935FFD.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.1856 per GB-month of General Purpose (gp3) with multi-az-1 configuration provisioned storage - EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "GB-Mo",
+              "pricePerUnit": {
+                "USD": "0.1856000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261222000154",
+    "publicationDate": "2026-12-22T00:01:54Z"
+  },
+  {
+    "product": {
+      "sku": "MJ9PYUE89BCM5XDZ",
+      "productFamily": "Storage",
+      "attributes": {
+        "servicecode": "AmazonEC2",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "storageMedia": "SSD-backed",
+        "volumeType": "General Purpose",
+        "maxVolumeSize": "64 TiB",
+        "maxIopsvolume": "80000",
+        "maxThroughputvolume": "2000 MiB/s",
+        "group": "EBS Storage",
+        "usagetype": "EUW2-EBS:VolumeUsage.gp3",
+        "operation": "",
+        "ebsAzConfiguration": "single-az",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon Elastic Compute Cloud",
+        "volumeApiName": "gp3"
+      }
+    },
+    "serviceCode": "AmazonEC2",
+    "terms": {
+      "OnDemand": {
+        "MJ9PYUE89BCM5XDZ.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "MJ9PYUE89BCM5XDZ",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "MJ9PYUE89BCM5XDZ.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "MJ9PYUE89BCM5XDZ.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.0928 per GB-month of General Purpose (gp3) provisioned storage - EU (London)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "GB-Mo",
+              "pricePerUnit": {
+                "USD": "0.0928000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261222000154",
+    "publicationDate": "2026-12-22T00:01:54Z"
+  },
+  {
+    "product": {
+      "sku": "ZECE57EY4F96YNAQ",
+      "productFamily": "NAT Gateway",
+      "attributes": {
+        "servicecode": "AmazonEC2",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "NGW:NatGateway",
+        "groupDescription": "Charge for per GB data processed by NatGateways",
+        "usagetype": "EUW2-NatGateway-Bytes",
+        "operation": "NatGateway",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon Elastic Compute Cloud"
+      }
+    },
+    "serviceCode": "AmazonEC2",
+    "terms": {
+      "OnDemand": {
+        "ZECE57EY4F96YNAQ.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "ZECE57EY4F96YNAQ",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "ZECE57EY4F96YNAQ.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "ZECE57EY4F96YNAQ.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.05 per GB Data Processed by NAT Gateways",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "GB",
+              "pricePerUnit": {
+                "USD": "0.0500000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261222000154",
+    "publicationDate": "2026-12-22T00:01:54Z"
+  },
+  {
+    "product": {
+      "sku": "D8BXG95NJW6MV3B3",
+      "productFamily": "NAT Gateway",
+      "attributes": {
+        "servicecode": "AmazonEC2",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "NGW:NatGateway",
+        "groupDescription": "Hourly charge for NAT Gateways",
+        "usagetype": "EUW2-NatGateway-Hours",
+        "operation": "NatGateway",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon Elastic Compute Cloud"
+      }
+    },
+    "serviceCode": "AmazonEC2",
+    "terms": {
+      "OnDemand": {
+        "D8BXG95NJW6MV3B3.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "D8BXG95NJW6MV3B3",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "D8BXG95NJW6MV3B3.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "D8BXG95NJW6MV3B3.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.05 per NAT Gateway Hour",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Hrs",
+              "pricePerUnit": {
+                "USD": "0.0500000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261222000154",
+    "publicationDate": "2026-12-22T00:01:54Z"
+  },
+  {
+    "product": {
+      "sku": "5WKB7QZEN3XSVQZB",
+      "productFamily": "NAT Gateway",
+      "attributes": {
+        "servicecode": "AmazonEC2",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "NGW:NatGateway",
+        "groupDescription": "Charge for per GB data processed by NAT Gateways - TransitGatewayDirectConnect",
+        "usagetype": "EUW2-RegionalNatGateway-Bytes",
+        "operation": "TransitGatewayDirectConnect",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon Elastic Compute Cloud"
+      }
+    },
+    "serviceCode": "AmazonEC2",
+    "terms": {
+      "OnDemand": {
+        "5WKB7QZEN3XSVQZB.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "5WKB7QZEN3XSVQZB",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "5WKB7QZEN3XSVQZB.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "5WKB7QZEN3XSVQZB.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.05 per GB data processed by Regional NAT Gateways (TransitGatewayDirectConnect)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "GB",
+              "pricePerUnit": {
+                "USD": "0.0500000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261222000154",
+    "publicationDate": "2026-12-22T00:01:54Z"
+  },
+  {
+    "product": {
+      "sku": "9FXCNFKU6MMSQNCN",
+      "productFamily": "NAT Gateway",
+      "attributes": {
+        "servicecode": "AmazonEC2",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "NGW:NatGateway",
+        "groupDescription": "Charge for per GB data processed by NAT Gateways",
+        "usagetype": "EUW2-RegionalNatGateway-Bytes",
+        "operation": "RegionalNatGateway",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon Elastic Compute Cloud"
+      }
+    },
+    "serviceCode": "AmazonEC2",
+    "terms": {
+      "OnDemand": {
+        "9FXCNFKU6MMSQNCN.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "9FXCNFKU6MMSQNCN",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "9FXCNFKU6MMSQNCN.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "9FXCNFKU6MMSQNCN.JRTCKXETXF.6YS6EN2CT7",
+              "description": "Charge for per GB data processed by NAT Gateways",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "GB",
+              "pricePerUnit": {
+                "USD": "0.0500000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261222000154",
+    "publicationDate": "2026-12-22T00:01:54Z"
+  },
+  {
+    "product": {
+      "sku": "3BZ286MY87ZE57JK",
+      "productFamily": "NAT Gateway",
+      "attributes": {
+        "servicecode": "AmazonEC2",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "NGW:NatGateway",
+        "groupDescription": "Hourly charge for Regional NAT Gateways - TransitGatewayDirectConnect",
+        "usagetype": "EUW2-RegionalNatGateway-Hours",
+        "operation": "TransitGatewayDirectConnect",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon Elastic Compute Cloud"
+      }
+    },
+    "serviceCode": "AmazonEC2",
+    "terms": {
+      "OnDemand": {
+        "3BZ286MY87ZE57JK.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "3BZ286MY87ZE57JK",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "3BZ286MY87ZE57JK.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "3BZ286MY87ZE57JK.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.05 per Regional NAT Gateway Hour (TransitGatewayDirectConnect)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Hrs",
+              "pricePerUnit": {
+                "USD": "0.0500000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261222000154",
+    "publicationDate": "2026-12-22T00:01:54Z"
+  },
+  {
+    "product": {
+      "sku": "4R97TSDW6Q6X3YUU",
+      "productFamily": "NAT Gateway",
+      "attributes": {
+        "servicecode": "AmazonEC2",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "NGW:NatGateway",
+        "groupDescription": "Hourly charge for Regional NAT Gateways - Transit Gateway",
+        "usagetype": "EUW2-RegionalNatGateway-Hours",
+        "operation": "TransitGatewayVPC",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon Elastic Compute Cloud"
+      }
+    },
+    "serviceCode": "AmazonEC2",
+    "terms": {
+      "OnDemand": {
+        "4R97TSDW6Q6X3YUU.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "4R97TSDW6Q6X3YUU",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "4R97TSDW6Q6X3YUU.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "4R97TSDW6Q6X3YUU.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.05 per Regional NAT Gateway Hour (TransitGatewayVPC)",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Hrs",
+              "pricePerUnit": {
+                "USD": "0.0500000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261222000154",
+    "publicationDate": "2026-12-22T00:01:54Z"
+  },
+  {
+    "product": {
+      "sku": "EAYEADBSMCNTSTK7",
+      "productFamily": "API Request",
+      "attributes": {
+        "servicecode": "AmazonS3",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "S3-API-Tier2",
+        "groupDescription": "Tier2 Annotation Requests",
+        "usagetype": "EUW2-Requests-Annotation-Tier2",
+        "operation": "",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon Simple Storage Service"
+      }
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "EAYEADBSMCNTSTK7.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "EAYEADBSMCNTSTK7",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "EAYEADBSMCNTSTK7.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "EAYEADBSMCNTSTK7.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.00042 per 1,000 Tier2 Annotation Requests",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Requests",
+              "pricePerUnit": {
+                "USD": "0.0000004200"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261214230727",
+    "publicationDate": "2026-12-14T23:07:27Z"
+  },
+  {
+    "product": {
+      "sku": "3D99223WSVTX96UP",
+      "productFamily": "API Request",
+      "attributes": {
+        "servicecode": "AmazonS3",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "S3-API-Tier2",
+        "groupDescription": "GET and all other requests",
+        "usagetype": "EUW2-Requests-Tier2",
+        "operation": "",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon Simple Storage Service"
+      }
+    },
+    "serviceCode": "AmazonS3",
+    "terms": {
+      "OnDemand": {
+        "3D99223WSVTX96UP.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "3D99223WSVTX96UP",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "3D99223WSVTX96UP.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "3D99223WSVTX96UP.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.0042 per 10,000 GET and all other requests",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Requests",
+              "pricePerUnit": {
+                "USD": "0.0000004200"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261214230727",
+    "publicationDate": "2026-12-14T23:07:27Z"
+  },
+  {
+    "product": {
+      "sku": "CB3E2ZKHCN8Y7SYP",
+      "attributes": {
+        "servicecode": "AmazonVPC",
+        "location": "EU (London)",
+        "locationType": "AWS Region",
+        "group": "VPCPublicIPv4Address",
+        "groupDescription": "Hourly charge for In-use Public IPv4 Addresses",
+        "usagetype": "EUW2-PublicIPv4:InUseAddress",
+        "operation": "",
+        "regionCode": "eu-west-2",
+        "servicename": "Amazon Virtual Private Cloud"
+      }
+    },
+    "serviceCode": "AmazonVPC",
+    "terms": {
+      "OnDemand": {
+        "CB3E2ZKHCN8Y7SYP.JRTCKXETXF": {
+          "offerTermCode": "JRTCKXETXF",
+          "sku": "CB3E2ZKHCN8Y7SYP",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "priceDimensions": {
+            "CB3E2ZKHCN8Y7SYP.JRTCKXETXF.6YS6EN2CT7": {
+              "rateCode": "CB3E2ZKHCN8Y7SYP.JRTCKXETXF.6YS6EN2CT7",
+              "description": "$0.005 per In-use public IPv4 address per hour",
+              "beginRange": "0",
+              "endRange": "Inf",
+              "unit": "Hrs",
+              "pricePerUnit": {
+                "USD": "0.0050000000"
+              },
+              "appliesTo": []
+            }
+          },
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261214171413",
+    "publicationDate": "2026-12-14T17:14:13Z"
+  }
+]

@@ -1,0 +1,70 @@
+# Move M14 (ADR-024 §5). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+id: M14
+title: Scheduled scaling for the daily and weekly shape
+kind: tune
+detect: workload.kind in ('asg', 'ecs_service') and (profile.diurnal_amplitude >= 1.0 or profile.weekend_ratio
+  <= 0.5) and profile.shape_stable
+requires:
+- answers.busiest
+- answers.live
+- answers.downtime
+- template:2.2.0
+conflicts_with: []
+target_options: []
+saving: Simulated with an hour-of-week floor (the 95th-percentile need of each hour of the week over the
+  stored hours, 30 days today and 8 weeks once stored; never below the two-AZ floor) against the present.
+  Below 8 weeks of stored hours, confidence is at most medium (#176 review I5).
+pillars:
+- pillar: operational_excellence
+  score: 0
+  reason: No change for this pillar.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 0
+  reason: The floor never drops below two Availability Zones.
+- pillar: performance_efficiency
+  score: 0
+  reason: No change for this pillar.
+- pillar: cost_optimisation
+  score: 2
+  reason: Quiet hours run at a lower floor.
+- pillar: sustainability
+  score: 1
+  reason: Less capacity idles at night and at weekends.
+wa_bp:
+- COST08-BP01
+- COST08-BP03
+- SUS02-BP01
+sources:
+- key: scheduled_max
+  url: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scheduled-scaling.html
+  retrieved: 2026-12-20
+  quote: You can create a maximum of 125 scheduled actions per Auto Scaling group.
+confidence_rules:
+- cap: medium
+  when: profile.history_days < 56
+steps:
+- Create a pair of scheduled actions per daily or weekly step (raise before the busy period, lower after).
+- Keep the dynamic scaling policy; the schedule only moves the floor.
+iac:
+- format: cloudformation
+  template: |
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties:
+      MinSize: {scaling[two_az_floor]}
+      Recurrence: "0 20 * * 1-5"
+      TimeZone: Etc/UTC
+rollback: Delete the scheduled actions; the previous minimum applies again.
+safe_without_answers: 'no'
+effort_days:
+- 0.25
+- 0.5
+- 2
+dual_run_days:
+- 0
+- 0
+claims: []
+verified_at: 2026-12-20

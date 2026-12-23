@@ -1,0 +1,82 @@
+[
+  {
+    "product": {
+      "productFamily": "Compute Instance",
+      "attributes": {
+        "instanceType": "m7g.large",
+        "operatingSystem": "Linux",
+        "tenancy": "Shared",
+        "preInstalledSw": "NA",
+        "capacitystatus": "Used",
+        "regionCode": "us-east-1",
+        "usagetype": "BoxUsage:m7g.large",
+        "servicecode": "AmazonEC2"
+      },
+      "sku": "FAKESKUEC2LINUX"
+    },
+    "serviceCode": "AmazonEC2",
+    "terms": {
+      "OnDemand": {
+        "FAKESKUEC2LINUX.JRTCKXETXF": {
+          "priceDimensions": {
+            "FAKESKUEC2LINUX.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Hrs",
+              "endRange": "Inf",
+              "description": "Example On Demand Linux m7g.large Instance Hour",
+              "appliesTo": [],
+              "rateCode": "FAKESKUEC2LINUX.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {"USD": "0.1000000000"}
+            }
+          },
+          "sku": "FAKESKUEC2LINUX",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261211000000",
+    "publicationDate": "2026-12-11T00:00:00Z"
+  },
+  {
+    "product": {
+      "productFamily": "Compute Instance",
+      "attributes": {
+        "instanceType": "m7g.large",
+        "operatingSystem": "Windows",
+        "tenancy": "Shared",
+        "preInstalledSw": "NA",
+        "capacitystatus": "Used",
+        "regionCode": "us-east-1",
+        "usagetype": "BoxUsage:m7g.large",
+        "servicecode": "AmazonEC2"
+      },
+      "sku": "FAKESKUEC2WIN"
+    },
+    "serviceCode": "AmazonEC2",
+    "terms": {
+      "OnDemand": {
+        "FAKESKUEC2WIN.JRTCKXETXF": {
+          "priceDimensions": {
+            "FAKESKUEC2WIN.JRTCKXETXF.6YS6EN2CT7": {
+              "unit": "Hrs",
+              "endRange": "Inf",
+              "description": "Example On Demand Windows m7g.large Instance Hour",
+              "appliesTo": [],
+              "rateCode": "FAKESKUEC2WIN.JRTCKXETXF.6YS6EN2CT7",
+              "beginRange": "0",
+              "pricePerUnit": {"USD": "0.2000000000"}
+            }
+          },
+          "sku": "FAKESKUEC2WIN",
+          "effectiveDate": "2026-12-01T00:00:00Z",
+          "offerTermCode": "JRTCKXETXF",
+          "termAttributes": {}
+        }
+      }
+    },
+    "version": "20261211000000",
+    "publicationDate": "2026-12-11T00:00:00Z"
+  }
+]

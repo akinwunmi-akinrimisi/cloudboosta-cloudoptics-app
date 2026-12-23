@@ -1,0 +1,63 @@
+{
+  "_about": "Minimum 2 = On-Demand base. Units: busy 3, quiet 2 -> 1,800 instance-hours; above the base 1,800 - 2 x 720 = 360. Spot P50 $0.03 (one price all window). Saving 360 x (0.0832 - 0.03) = $19.152 over 720 h = $19.418 a 730-hour month.",
+  "answers": {
+    "busiest": "business_hours",
+    "downtime": "minutes",
+    "live": "live",
+    "replaceable": "yes",
+    "sensitivity": "internal"
+  },
+  "demand": {
+    "busy": 10800.0,
+    "busy_hours": 12,
+    "quiet": 0.0
+  },
+  "expect": {
+    "confidence": "medium",
+    "saving_p50": "19.418000",
+    "status": "recommended"
+  },
+  "extra": {
+    "node.az_ids": "use1-az1",
+    "profile.shape_stable": true,
+    "scaling.has_mixed_instances": false,
+    "scaling.has_predictive": false,
+    "scaling.has_step_or_simple": false,
+    "scaling.has_target_tracking": true,
+    "scaling.has_warm_pool": false,
+    "scaling.instances": 3,
+    "scaling.warmup_configured": true
+  },
+  "features": {
+    "history_days": 95
+  },
+  "off": {
+    "static": {
+      "nonroot_volumes": 1
+    }
+  },
+  "present": {
+    "instance_type": "t3.large",
+    "max": 10,
+    "min": 2,
+    "option_id": "ec2_on_demand",
+    "rule": {
+      "fixed_units": null,
+      "kind": "target_tracking",
+      "target_util": 0.5
+    },
+    "unit": [
+      2.0,
+      8.0,
+      "t3.large"
+    ],
+    "variant": "on_demand"
+  },
+  "static": {
+    "in_asg": true,
+    "nonroot_volumes": 0,
+    "platform": "linux",
+    "single_instance": false
+  },
+  "workload": "asg"
+}

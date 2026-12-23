@@ -126,12 +126,27 @@ def savings_plans(client: Any, account_id: str) -> list[Commitment]:
             return found
 
 
+def _upfront(ri: dict[str, Any], count: int) -> float | None:
+    """The upfront fee of the whole purchase (#173 review M3). ``FixedPrice`` is "The purchase
+    price of the Reserved Instance", the same field and words as on the offering, whose price
+    is for one instance; ``InstanceCount`` / ``DBInstanceCount`` is the number of reservations
+    in the purchase (EC2 API_ReservedInstances, RDS API_ReservedDBInstance, read 22 Dec 2026).
+    The recurring charge is multiplied by the count already, so one row is the whole purchase.
+    The CUR keeps the same split: ``reservation/NumberOfReservations`` x
+    ``reservation/UnitsPerReservation`` (cur/latest/userguide/reservation-columns.html)."""
+    fixed = _float(ri.get("FixedPrice"))
+    return None if fixed is None else round(fixed * count, 6)
+
+
 def _hourly_recurring(ri: dict[str, Any]) -> float:
-    return sum(
-        float(c.get("Amount") or 0)
-        for c in ri.get("RecurringCharges") or []
-        if c.get("Frequency") == "Hourly"
-    )
+    """Hourly recurring charges. EC2 names the members ``Amount`` / ``Frequency``; RDS names
+    them ``RecurringChargeAmount`` / ``RecurringChargeFrequency`` (API_RecurringCharge)."""
+    total = 0.0
+    for c in ri.get("RecurringCharges") or []:
+        frequency = c.get("Frequency", c.get("RecurringChargeFrequency"))
+        if frequency == "Hourly":
+            total += float(c.get("Amount", c.get("RecurringChargeAmount")) or 0)
+    return total
 
 
 def ec2_reservations(ec2: Any, account_id: str, region: str) -> list[Commitment]:
@@ -155,7 +170,7 @@ def ec2_reservations(ec2: Any, account_id: str, region: str) -> list[Commitment]
                 hourly_commitment_usd=round(
                     (_hourly_recurring(ri) + float(ri.get("UsagePrice") or 0)) * count, 6
                 ),
-                upfront_usd=_float(ri.get("FixedPrice")),
+                upfront_usd=_upfront(ri, count),
                 starts_at=_time(ri.get("Start")),
                 ends_at=_time(ri.get("End")),
                 details={"instanceType": ri.get("InstanceType"), "scope": ri.get("Scope")},
@@ -191,7 +206,7 @@ def rds_reservations(rds: Any, account_id: str, region: str) -> list[Commitment]
                     hourly_commitment_usd=round(
                         (_hourly_recurring(ri) + float(ri.get("UsagePrice") or 0)) * count, 6
                     ),
-                    upfront_usd=_float(ri.get("FixedPrice")),
+                    upfront_usd=_upfront(ri, count),
                     starts_at=start,
                     ends_at=start + timedelta(seconds=duration) if start and duration else None,
                     details={

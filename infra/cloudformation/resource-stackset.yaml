@@ -9,7 +9,7 @@ Description: >-
 
 Metadata:
   cloudoptics:
-    templateVersion: "1.1.0"
+    templateVersion: "1.2.0"
   AWS::CloudFormation::Interface:
     ParameterGroups:
       - Label: { default: Connection (pre-filled by Cloudoptics) }

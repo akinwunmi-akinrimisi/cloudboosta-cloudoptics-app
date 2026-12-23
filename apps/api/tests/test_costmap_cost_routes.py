@@ -417,6 +417,25 @@ async def test_application_costs_lines_shares_rules_and_ebs_children(  # type: i
     assert "arn:" not in text_, text_[text_.find("arn:") - 300 : text_.find("arn:") + 80]
 
 
+async def test_a_zero_cost_usage_group_shows_no_line(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """#159 keeps free-tier rows (cost 0, list cost > 0) in map_cost for the price check;
+    the application screen still shows only spend, as before #159."""
+    w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
+    gid = member_group(owner_sql, w, WEB1)
+    owner_sql(
+        "UPDATE map_cost SET cost_usd = 0, list_cost_usd = 7.3 WHERE snapshot_id = %s "
+        "AND node_id = %s AND usage_type_group = 'data_transfer'",
+        w.snapshot,
+        WEB1,
+    )
+    got = await app_costs(client, w, gid)
+    [web] = [line for line in got["lines"] if line["nodeId"] == WEB1]
+    assert "data_transfer" not in web["byGroup"]
+    assert Decimal(web["nodeCostUsd"]) == sum(Decimal(v) for v in web["byGroup"].values())
+
+
 async def test_could_not_split_lines_when_split_off(client: AsyncClient, login, owner_sql) -> None:  # type: ignore[no-untyped-def]
     w = await workspace(client, login, owner_sql, "messy", messy_bill())
     ecs = next(n for n in account("messy").nodes if n.kind == "ecs_service").node_id
@@ -837,6 +856,13 @@ PURE = (
     "couldnt_see.py",
     "diagram_routes.py",
 )
+# S40: whole packages that are pure, matched on the path relative to costmap/ (file names such
+# as plan.py repeat across packages). They also import no sqlalchemy (they never touch the
+# database) and no anthropic.
+PURE_DIRS = ("options/", "moves/", "profile/", "deploy/", "report/")
+PURE_DIR_FORBIDDEN = ("boto3", "botocore", "sqlalchemy", "anthropic")
+# S40: the one file that may import anthropic (Task 26); it is exempt from the pure rule.
+LLM_ALLOWED = ("report/narrative.py",)
 
 
 def test_no_llm_or_write_calls_in_costmap() -> None:
@@ -851,10 +877,15 @@ def test_no_llm_or_write_calls_in_costmap() -> None:
                 imported += [a.name for a in node.names]
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imported.append(node.module)
+        rel = path.relative_to(COSTMAP).as_posix()
+        allowed_llm = rel in LLM_ALLOWED
         for name in imported:
-            assert not name.startswith(LLM_MODULES), (path.name, name)
-            if path.name in PURE:
-                assert not name.startswith(("boto3", "botocore")), (path.name, name)
+            if not (allowed_llm and name.startswith("anthropic")):
+                assert not name.startswith(LLM_MODULES), (rel, name)
+            if path.name in PURE and "/" not in rel:
+                assert not name.startswith(("boto3", "botocore")), (rel, name)
+            if rel.startswith(PURE_DIRS) and not allowed_llm:
+                assert not name.startswith(PURE_DIR_FORBIDDEN), (rel, name)
         strings = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)]
         attrs = [n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)]
         for word in WRITE_CALLS:
@@ -864,6 +895,17 @@ def test_no_llm_or_write_calls_in_costmap() -> None:
         assert "FcaPolicy" not in source.replace("AWS::EC2::FcaPolicy", ""), path.name
         if path.name in PURE:
             assert "boto3.client" not in source and "boto3.Session" not in source, path.name
+
+
+def test_pure_dirs_cover_the_s5b_packages() -> None:
+    """S40: the directory rule reaches every S5b package that exists, and only report/narrative.py
+    may import anthropic."""
+    assert LLM_ALLOWED == ("report/narrative.py",)
+    for package in ("deploy", "profile"):
+        files = sorted((COSTMAP / package).glob("*.py"))
+        assert files, package
+        for path in files:
+            assert path.relative_to(COSTMAP).as_posix().startswith(PURE_DIRS), path
 
 
 # --- captures for the web types -----------------------------------------------------------------

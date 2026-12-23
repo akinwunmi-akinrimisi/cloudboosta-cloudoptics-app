@@ -1,9 +1,10 @@
 """EC2 and VPC collector for one Region (ADR-023 section 1, "EC2 / VPC" row).
 
-Keeps ids, CIDRs, AZ, state, type, architecture, tags, security group ids and the ENI fields that
-say who owns an interface. Never calls DescribeInstanceAttribute or launch template reads (user
-data), and drops everything outside the allow-lists below. DescribeRegions is the caller's job
-(it picks which Regions to scan), not a per-Region call.
+Keeps ids, CIDRs, AZ, state, type, architecture, platform, tags, security group ids, an
+instance's count of disks other than its root disk, and the ENI fields that say who owns an
+interface. Never calls DescribeInstanceAttribute or launch template reads (user data), and
+drops everything outside the allow-lists below. DescribeRegions is the caller's job (it picks
+which Regions to scan), not a per-Region call.
 """
 
 from __future__ import annotations
@@ -40,6 +41,44 @@ MAX_RESULTS: dict[str, int] = {
     "DescribeInstances": 1000,
     "DescribeVolumes": 500,
 }
+
+
+def instance_attrs(i: dict[str, Any]) -> dict[str, Any]:
+    """The kept fields of one DescribeInstances instance. ``NonRootVolumes`` counts the
+    ``BlockDeviceMapping`` entries whose ``DeviceName`` is not the instance's ``rootDeviceName``
+    (EC2 API Reference, Instance, read 22 Dec 2026: "BlockDeviceMapping.N - Any block device
+    mapping entries for the instance."; "rootDeviceName - The device name of the root device
+    volume"). Without either field the count is left out: unknown, never 0 (#174 review B1).
+    ``RootVolumeId`` is the EBS volume of the root device's mapping (plan Task 25).
+    ``Platform`` ("This value is ``windows`` for Windows instances; otherwise, it is empty.") and
+    ``PlatformDetails`` (the AMI billing field, such as "Linux/UNIX") are kept when present, for
+    ``instance_facts.platform`` (EC2 API Reference, Instance, read 23 Dec 2026)."""
+    attrs = keep(
+        i, ("InstanceType", "Architecture", "SubnetId", "VpcId", "Platform", "PlatformDetails")
+    )
+    if i.get("State", {}).get("Name"):
+        attrs["State"] = i["State"]["Name"]
+    attrs["SecurityGroupIds"] = [
+        g["GroupId"] for g in i.get("SecurityGroups", []) if g.get("GroupId")
+    ]
+    root = i.get("RootDeviceName")
+    mappings = i.get("BlockDeviceMappings")
+    if root and isinstance(mappings, list):
+        attrs["NonRootVolumes"] = sum(1 for m in mappings if m.get("DeviceName") != root)
+        # InstanceBlockDeviceMapping: "deviceName", and "ebs" (EbsInstanceBlockDevice) with
+        # "volumeId" (EC2 API Reference, read 23 Dec 2026): the root disk M16 prices (Task 25).
+        volume = next(
+            (
+                (m.get("Ebs") or {}).get("VolumeId")
+                for m in mappings
+                if m.get("DeviceName") == root and isinstance(m.get("Ebs"), dict)
+            ),
+            None,
+        )
+        if volume:
+            attrs["RootVolumeId"] = volume
+    return attrs
+
 
 ROUTE_FIELDS = (
     "DestinationCidrBlock",
@@ -374,12 +413,7 @@ def collect(ec2: Any, *, account_id: str, region: str) -> Collected:
     instances = _call(ec2, out, "DescribeInstances", "describe_instances", "Reservations")
     for res in instances:
         for i in res.get("Instances", []):
-            attrs = keep(i, ("InstanceType", "Architecture", "SubnetId", "VpcId"))
-            if i.get("State", {}).get("Name"):
-                attrs["State"] = i["State"]["Name"]
-            attrs["SecurityGroupIds"] = [
-                g["GroupId"] for g in i.get("SecurityGroups", []) if g.get("GroupId")
-            ]
+            attrs = instance_attrs(i)
             nodes.append(
                 _node(
                     a,

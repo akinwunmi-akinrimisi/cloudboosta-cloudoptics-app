@@ -1,0 +1,72 @@
+# Move M16 (ADR-024 §5). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+id: M16
+title: Warm pool instead of a high floor for slow boots
+kind: tune
+detect: workload.kind == 'asg' and scaling.min_above_m18_floor and not scaling.has_warm_pool and scaling.boot_time_s
+  >= 300
+requires:
+- answers.live
+- answers.downtime
+- template:2.2.0
+conflicts_with:
+- M17
+target_options: []
+saving: (Present floor minus the M18 floor) times hours times the instance rate, minus the stopped pool's
+  EBS and Elastic IP cost.
+pillars:
+- pillar: operational_excellence
+  score: 0
+  reason: No change for this pillar.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 1
+  reason: Pre-initialised instances join faster than cold launches.
+- pillar: performance_efficiency
+  score: 1
+  reason: Scale-out latency falls for slow-booting servers.
+- pillar: cost_optimisation
+  score: 1
+  reason: A lower running floor.
+- pillar: sustainability
+  score: 1
+  reason: Stopped instances use no compute.
+wa_bp:
+- COST08-BP03
+- PERF02-BP04
+sources:
+- key: warm_pool_cost
+  url: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html
+  retrieved: 2026-12-20
+  quote: With stopped instances, you pay only for the volumes that you use and the Elastic IP addresses
+    attached to the instances.
+- key: warm_pool_spot
+  url: https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html
+  retrieved: 2026-12-20
+  quote: Warm pools don’t support Spot Instances within mixed instance groups.
+confidence_rules:
+- cap: medium
+  when: 'True'
+steps:
+- Create a warm pool with stopped instances and a lifecycle hook that finishes initialisation.
+- Lower the group minimum to the M18 floor.
+iac:
+- format: cloudformation
+  template: |
+    Type: AWS::AutoScaling::WarmPool
+    Properties:
+      PoolState: Stopped
+      MinSize: {scaling[two_az_floor]}
+rollback: Delete the warm pool and restore the previous minimum.
+safe_without_answers: 'no'
+effort_days:
+- 0.25
+- 0.5
+- 2
+dual_run_days:
+- 0
+- 0
+claims: []
+verified_at: 2026-12-20

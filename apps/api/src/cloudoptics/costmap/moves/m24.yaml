@@ -1,0 +1,78 @@
+# Move M24 (ADR-024 §6.1). Written from the ADR and live reads of 20 Dec 2026.
+# No money here: `saving` names the formula; amounts come from §4 at run time (S42).
+id: M24
+title: Auto Scaling group or EC2 to ECS on Fargate (Express Mode for HTTP)
+kind: replatform
+detect: workload.kind in ('asg', 'ec2') and node.platform == 'linux' and node.gpu_family == '' and (profile.cpu_p95
+  <= 40 or profile.floor_util <= 0.5) and workload.units_mean <= 20
+requires:
+- answers.live
+- answers.downtime
+- answers.sensitivity
+- answers.busiest
+- answers.replaceable
+- V-LOCAL-STATE
+conflicts_with:
+- M25
+target_options:
+- ecs_fargate
+- ecs_express_mode
+saving: §4 price of the tuned present minus the target priced per task-second at the simulated task count
+  (P10/P50/P90).
+pillars:
+- pillar: operational_excellence
+  score: 1
+  reason: No servers to patch.
+- pillar: security
+  score: 1
+  reason: Task-level isolation and no host access.
+- pillar: reliability
+  score: 0
+  reason: No change for this pillar.
+- pillar: performance_efficiency
+  score: 0
+  reason: No change for this pillar.
+- pillar: cost_optimisation
+  score: 1
+  reason: Pay for task size, not whole instances.
+- pillar: sustainability
+  score: 0
+  reason: No change for this pillar.
+wa_bp:
+- PERF02-BP01
+- COST05-BP03
+- COST06-BP01
+sources:
+- key: express_web
+  url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/express-service-overview.html
+  retrieved: 2026-12-20
+  quote: Web applications and APIs - Stateless containerized applications that serve HTTP requests
+- key: express_no_charge
+  url: https://docs.aws.amazon.com/AmazonECS/latest/developerguide/express-service-overview.html
+  retrieved: 2026-12-20
+  quote: There is no additional charge for using an Amazon ECS Express Mode service.
+- key: fargate_or_lambda
+  url: https://docs.aws.amazon.com/decision-guides/latest/decision-guides/fargate-or-lambda.html
+  retrieved: 2026-12-20
+  quote: Fargate is ideal for long-running applications, microservices, or batch processing.
+confidence_rules:
+- cap: low
+  when: calib.r2 < 0.5
+- cap: medium
+  when: calib.r2 < 0.7
+steps:
+- Containerise the application and push the image.
+- Create the Fargate service (Express Mode for HTTP services) next to the present deployment.
+- Shift traffic with weighted routing over the dual-run period.
+iac: []
+rollback: Keep the old deployment for the dual-run period and switch traffic back.
+safe_without_answers: 'no'
+effort_days:
+- 5
+- 10
+- 20
+dual_run_days:
+- 2
+- 7
+claims: []
+verified_at: 2026-12-20

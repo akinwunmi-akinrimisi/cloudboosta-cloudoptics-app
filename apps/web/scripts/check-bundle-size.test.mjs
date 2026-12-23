@@ -67,4 +67,16 @@ describe('size script', () => {
     writeFileSync(join(dist, 'index.html'), html(['index-abc.js']))
     expect(measure(dist).errors.join('\n')).toMatch(/expected one ELK worker, found 0/)
   })
+
+  it('fails when an app chunk holds a banned customer word, and does not scan the worker (S45)', () => {
+    write('index-abc.js', 'console.log(1)')
+    write('Moves-abc.js', 'export const x = "Your Monte Carlo run"')
+    write('elk-worker.min-abc.js', worker)
+    writeFileSync(join(dist, 'index.html'), html(['index-abc.js']))
+    const bad = measure(dist)
+    expect(bad.errors.join('\n')).toMatch(/Banned customer word in Moves-abc\.js: Monte Carlo/)
+    // The ELK worker says "topology" in its own documentation strings; it is not ours.
+    write('Moves-abc.js', 'export const x = "a.p50 + b.p50"')
+    expect(measure(dist).errors).toEqual([])
+  })
 })

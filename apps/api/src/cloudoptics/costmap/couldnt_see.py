@@ -25,6 +25,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.costmap import split_data
+from cloudoptics.costmap.deploy_couldnt_see import DeployFacts, deploy_lines
 from cloudoptics.costmap.routes import CouldntSee, coverage_lines, fixed_line
 
 Key = Literal[
@@ -47,6 +48,19 @@ Key = Literal[
     "possible_uses",
     "not_drawn",
     "last_check",
+    # Deployment advice (S5b, ADR-024 section 11; deploy_couldnt_see.ORDER).
+    "scaling_settings",
+    "profiles_paused",
+    "workloads_over_limit",
+    "ecs_schedules",
+    "lmi_limits",
+    "startup_time",
+    "lambda_config",
+    "k8s_autoscalers",
+    "memory_use",
+    "request_limits",
+    "compute_optimizer",
+    "replaceable",
 ]
 KEYS: frozenset[str] = frozenset(Key.__args__)  # type: ignore[attr-defined]
 
@@ -140,9 +154,12 @@ def for_application(
     possible_uses: int,
     not_drawn: int,
     costs: CostFacts | None,
+    deploy: DeployFacts | None = None,
 ) -> list[CouldntSee]:
     """The lines, in the ADR section 11 order. ``kinds``: the node kinds in the application;
-    ``costs``: None before the connection is costed (then no cost lines)."""
+    ``costs``: None before the connection is costed (then no cost lines); ``deploy``: the
+    deployment advice facts (ADR-024 section 11), None while deployment advice is off for the
+    workspace, which leaves the list exactly as it was."""
     present = set(kinds)
     lines = coverage_lines(coverage)
     if subnets_unknown:
@@ -179,6 +196,8 @@ def for_application(
                 ),
             )
         )
+    if deploy is not None:
+        lines += deploy_lines(deploy)
     return lines
 
 

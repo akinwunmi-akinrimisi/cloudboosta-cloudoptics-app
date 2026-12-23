@@ -12,6 +12,8 @@ import { CouldntSeePanel } from '../../diagram/CouldntSeePanel'
 import { CostPanel } from './CostPanel'
 import { useCostMoney, useMapCosts } from './CostSummary'
 import { FourQuestions } from './FourQuestions'
+import { HowItRuns } from './HowItRuns'
+import { TuneMoves } from './TuneMoves'
 import { applicationsKey, useApplications } from './GroupList'
 import { STATUS_LABEL, groupProblem, kindLabel, nodeName, plural, sourceLine, where } from './words'
 
@@ -47,13 +49,21 @@ export function GroupReview({ groupId }: { groupId: string }) {
       {detail.isLoading && <p className="text-sm text-secondary">Loading…</p>}
       {detail.error && <Alert tone="error">{groupProblem(detail.error)}</Alert>}
       {detail.data && (
-        <Review key={detail.data.id} tenantId={tenantId} group={detail.data} canWrite={canWrite} />
+        <Review key={detail.data.id} tenantId={tenantId} group={detail.data} canWrite={canWrite} role={role} />
       )}
     </div>
   )
 }
 
-function Review({ tenantId, group: g, canWrite }: { tenantId: string; group: GroupDetail; canWrite: boolean }) {
+function Review({ tenantId, group: g, canWrite, role }: { tenantId: string; group: GroupDetail; canWrite: boolean; role: string | undefined }) {
+  const { tenant } = useWorkspace()
+  // Questions 5 and 6 are asked, and sent back, only when the workspace has deployment advice AND
+  // the API's answers carry both fields (an API without them would refuse or forget them).
+  const deploy =
+    tenant.data?.deployAdvice === true &&
+    g.answers !== null &&
+    'replaceable' in g.answers &&
+    'firstRequestDelay' in g.answers
   const costs = useMapCosts(tenantId)
   const { money } = useCostMoney(costs.data?.find((c) => c.connectionId === g.connectionId)?.fx ?? null)
   const api = useApi()
@@ -445,6 +455,20 @@ function Review({ tenantId, group: g, canWrite }: { tenantId: string; group: Gro
       {g.status !== 'rejected' && <CostPanel tenantId={tenantId} group={g} canWrite={canWrite} />}
 
       {g.status === 'confirmed' && !g.shared && (
+        <HowItRuns tenantId={tenantId} groupId={g.id} connectionId={g.connectionId} isAdmin={role === 'admin'} canWrite={canWrite} />
+      )}
+
+      {g.status === 'confirmed' && !g.shared && (
+        <TuneMoves
+          tenantId={tenantId}
+          groupId={g.id}
+          connectionId={g.connectionId}
+          canWrite={canWrite}
+          hasDayRate={tenant.data?.engineerDayCost != null}
+        />
+      )}
+
+      {g.status === 'confirmed' && !g.shared && (
         <Card>
           <section id="four-questions" aria-labelledby="four-questions-title" className="flex flex-col gap-3">
             <div>
@@ -462,6 +486,7 @@ function Review({ tenantId, group: g, canWrite }: { tenantId: string; group: Gro
               groupId={g.id}
               answers={g.answers}
               canWrite={canWrite}
+              deploy={deploy}
               onSaved={(answers) => {
                 qc.setQueryData(groupKey(tenantId, g.id), { ...g, answers, answered: answers.complete })
                 void qc.invalidateQueries({ queryKey: applicationsKey(tenantId) })

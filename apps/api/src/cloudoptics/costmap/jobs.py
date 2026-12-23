@@ -1,5 +1,7 @@
 """Background jobs for the application map (ADR-023): one discovery per connection, daily,
-then one build of the snapshot it stored (stage 2), then its costs (stage 3), and an hourly
+then one build of the snapshot it stored (stage 2), then its costs (stage 3) and, where S5b
+deployment advice is on, its scaling settings (ADR-024 S5b.1) and, once an admin accepted the
+CloudWatch charge, its daily workload profile (S5b.2, ``costmap/profile_jobs.py``), and an hourly
 re-check of unbuilt and out-of-date snapshots.
 
 Both tasks run on the ``costmap`` queue, which the worker serves (``cloudoptics.worker``). A
@@ -11,18 +13,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import uuid
 from collections.abc import Callable, Coroutine
+from datetime import UTC, datetime
 from typing import Any
 
 import procrastinate
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cloudoptics.costmap import alb_metrics, costs, split_data
+from cloudoptics.costmap import alb_metrics, costs, profile_jobs, scaling, split_data
 from cloudoptics.costmap import build as builds
 from cloudoptics.costmap.discovery import discover_connection
 from cloudoptics.costmap.graph import GRAPH_VERSION
+from cloudoptics.costmap.profile import plan
 from cloudoptics.inventory.scanner import USABLE
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.jobs import defer_once
@@ -35,6 +40,8 @@ DISCOVER_TASK = "costmap:costmap.discover"
 REGROUP_TASK = "costmap:costmap.regroup"
 COST_TASK = "costmap:costmap.cost"
 ALB_TASK = "costmap:costmap.alb_requests"
+SCALING_TASK = "costmap:costmap.scaling"
+PROFILE_TASK = "costmap:costmap.profile"
 QUEUE = "costmap"
 MAPPED_CONNECTIONS = text(
     "SELECT tenant_id, id FROM cloud_connection WHERE provider = 'aws' "
@@ -91,6 +98,12 @@ NEWER_BILLS = text(
     "SELECT EXISTS (SELECT 1 FROM cost_daily WHERE connection_id = :c "
     "AND billing_period >= date_trunc('month', CAST(:after AS date))::date "
     "AND usage_date > :after)"
+)
+# Connections whose profile may run: AWS, usable, map on, CloudWatch accepted (Q14). Listed
+# through cloud_connection's scheduler_read policy; each job then works in its tenant's scope.
+PROFILED_CONNECTIONS = text(
+    "SELECT tenant_id, id FROM cloud_connection WHERE provider = 'aws' "
+    "AND status = ANY(:ok) AND map_access = 'on' AND cw_accepted_at IS NOT NULL"
 )
 MAP_ON = text("SELECT provider = 'aws' AND map_access = 'on' FROM cloud_connection WHERE id = :c")
 ANY_BILLS = text("SELECT EXISTS (SELECT 1 FROM cost_daily WHERE connection_id = :c)")
@@ -182,6 +195,118 @@ async def start_cost(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
     return "queued"
 
 
+async def defer_scaling(
+    app: procrastinate.App, tenant_id: str, connection_id: str, snapshot_id: str
+) -> None:
+    """Queue one scaling read per snapshot (queued twice: once; a newer snapshot is never
+    dropped while an older one waits), under the discovery's run lock: one writer of a
+    connection's map at a time."""
+    await defer_once(
+        app,
+        SCALING_TASK,
+        f"costmap-scaling:{connection_id}:{snapshot_id}",
+        run_lock=f"costmap:{connection_id}",
+        tenant_id=tenant_id,
+        connection_id=connection_id,
+        snapshot_id=snapshot_id,
+    )
+
+
+async def start_scaling(
+    tenant_id: uuid.UUID, connection_id: uuid.UUID, snapshot_id: uuid.UUID
+) -> str:
+    """Read a newly built snapshot's scaling settings now (inline jobs) or queue it. Nothing is
+    queued where deployment advice is off for the workspace (the job would be a no-op)."""
+    if not get_settings().deploy_enabled(tenant_id):
+        return "skipped"
+    if get_settings().jobs_mode == "inline":
+        return await scaling.scale_snapshot(tenant_id, connection_id, snapshot_id)
+    from cloudoptics.platform.jobs import get_job_app
+
+    await defer_scaling(get_job_app(), str(tenant_id), str(connection_id), str(snapshot_id))
+    return "queued"
+
+
+async def defer_profile(app: procrastinate.App, tenant_id: str, connection_id: str) -> None:
+    """Queue one profile run per connection (queued twice: once)."""
+    await defer_once(
+        app,
+        PROFILE_TASK,
+        f"costmap-profile:{connection_id}",
+        tenant_id=tenant_id,
+        connection_id=connection_id,
+    )
+
+
+def profile_after_commit(
+    session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID
+) -> None:
+    """Queue the first profile build once the acceptance commits (queued jobs only: with
+    inline jobs the daily tick runs it, so a request never waits on CloudWatch)."""
+    if get_settings().jobs_mode != "queue":
+        return
+
+    async def queue() -> None:
+        from cloudoptics.platform.jobs import get_job_app
+
+        try:
+            await defer_profile(get_job_app(), str(tenant_id), str(connection_id))
+        except Exception as exc:
+            # The type only: a message or traceback can carry app output (public CI logs).
+            log.error(
+                "costmap profile: could not queue connection %s (%s)",
+                connection_id,
+                type(exc).__name__,
+            )
+
+    _after_commit_run(session, queue)
+
+
+@blueprint.task(name="costmap.profile", queue=QUEUE, retry=1)
+async def profile(tenant_id: str, connection_id: str) -> str:
+    return await profile_run(tenant_id, connection_id)
+
+
+async def profile_run(tenant_id: str, connection_id: str) -> str:
+    tenant, connection = uuid.UUID(tenant_id), uuid.UUID(connection_id)
+    status = await profile_jobs.profile_connection(tenant, connection)
+    if status in ("built", "refreshed"):
+        await _defer_reports(tenant, connection)
+    return status
+
+
+def due_now(connection_id: uuid.UUID, now: datetime) -> bool:
+    """The tick (every 10 minutes, 04:00-07:59 UTC) whose 10 minutes hold the connection's slot."""
+    minute = (now.hour - plan.SLOT_START_HOUR) * 60 + now.minute
+    return 0 <= minute < plan.SLOT_MINUTES and minute // 10 == plan.slot_minute(connection_id) // 10
+
+
+@blueprint.periodic(cron="*/10 4-7 * * *")
+@blueprint.task(name="costmap.profile_tick", queue=QUEUE, queueing_lock="costmap.profile_tick")
+async def profile_tick(timestamp: int) -> int:
+    """Queue the profile of every connection whose slot falls in these ten minutes."""
+    now = datetime.fromtimestamp(timestamp, UTC)
+    async with get_sessionmaker()() as session, session.begin():
+        await scheduler_scope(session)
+        rows = (await session.execute(PROFILED_CONNECTIONS, {"ok": list(USABLE)})).all()
+    due = [(t, c) for t, c in rows if get_settings().deploy_enabled(t) and due_now(c, now)]
+    if not due:
+        return 0
+    from cloudoptics.platform.jobs import get_job_app
+
+    app = get_job_app()
+    for tenant_id, connection_id in due:
+        await defer_profile(app, str(tenant_id), str(connection_id))
+    return len(due)
+
+
+@blueprint.task(name="costmap.scaling", queue=QUEUE, retry=1)
+async def scaling_settings(tenant_id: str, connection_id: str, snapshot_id: str) -> str:
+    return await scaling.scale_snapshot(
+        uuid.UUID(tenant_id), uuid.UUID(connection_id), uuid.UUID(snapshot_id)
+    )
+
+
 async def start_alb_requests(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
     if get_settings().jobs_mode == "inline":
         return await read_requests(tenant_id, connection_id)
@@ -211,9 +336,25 @@ async def read_requests(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
 
 @blueprint.task(name="costmap.cost", queue=QUEUE, retry=1)
 async def cost(tenant_id: str, connection_id: str) -> str:
+    return await cost_run(tenant_id, connection_id)
+
+
+async def cost_run(tenant_id: str, connection_id: str) -> str:
+    tenant, connection = uuid.UUID(tenant_id), uuid.UUID(connection_id)
     # Once a day, while the split data offer is on: does the export carry split data (Q5)?
-    await split_data.daily_check(uuid.UUID(tenant_id), uuid.UUID(connection_id))
-    return await costs.compute_costs(uuid.UUID(tenant_id), uuid.UUID(connection_id))
+    await split_data.daily_check(tenant, connection)
+    status = await costs.compute_costs(tenant, connection)
+    if status == "costed":
+        await _defer_reports(tenant, connection)
+    return status
+
+
+async def _defer_reports(tenant: uuid.UUID, connection: uuid.UUID) -> None:
+    """Each confirmed application's report reads the new costs or profiles (plan Task 15; #172
+    review M6). Lazy: the report job imports the pure deploy package and numpy."""
+    from cloudoptics.costmap import deploy_jobs
+
+    await deploy_jobs.defer_reports(tenant, connection)
 
 
 @blueprint.task(name="costmap.alb_requests", queue=QUEUE, retry=1)
@@ -221,18 +362,34 @@ async def alb_requests(tenant_id: str, connection_id: str) -> str:
     return await read_requests(uuid.UUID(tenant_id), uuid.UUID(connection_id))
 
 
+async def _map_on(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> bool:
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tenant_id)
+        return bool((await session.execute(MAP_ON, {"c": connection_id})).scalar_one_or_none())
+
+
 async def defer_cost_after_new_bills(tenant_id: str, connection_id: str) -> None:
     """New bills (ingestion): queue a cost run when the connection's map is on."""
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=uuid.UUID(tenant_id))
-        mapped = (
-            await session.execute(MAP_ON, {"c": uuid.UUID(connection_id)})
-        ).scalar_one_or_none()
-    if not mapped:
+    if not await _map_on(uuid.UUID(tenant_id), uuid.UUID(connection_id)):
         return
     from cloudoptics.platform.jobs import get_job_app
 
     await defer_cost(get_job_app(), tenant_id, connection_id)
+
+
+async def cost_after_reload_inline(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
+    """Reloaded bills (inline jobs): cost the map now when it is on, so ``map_cost`` gets the
+    reloaded months' list, SP and RI cost (owner action O12; PR 2 review M4). Queued reloads
+    reach ``defer_cost_after_new_bills`` through ``ingestion.jobs._after_new_bills``."""
+    if not await _map_on(tenant_id, connection_id):
+        return "none"
+    try:
+        return await costs.compute_costs(tenant_id, connection_id)
+    except Exception as exc:  # the reload's analysis must still run; the sweep re-costs later
+        log.warning(
+            "costmap cost after reload of %s failed (%s)", connection_id, type(exc).__name__
+        )
+        return "failed"
 
 
 @blueprint.task(name="costmap.regroup", queue=QUEUE, retry=1)
@@ -277,6 +434,25 @@ def regroup_after_commit(
     _after_commit_run(session, lambda: _regroup_logged(tenant_id, connection_id))
 
 
+def report_after_commit(session: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UUID) -> None:
+    """Queue the application's report once ``session``'s transaction commits (questions 5 and
+    6 changed, plan Task 22); nothing if it rolls back or deployment advice is off. Queued jobs
+    only, as ``profile_after_commit``: with inline jobs the next profile run queues it."""
+    settings = get_settings()
+    if settings.jobs_mode != "queue" or not settings.deploy_enabled(tenant_id):
+        return
+
+    async def queue() -> None:
+        from cloudoptics.costmap import deploy_jobs
+
+        try:
+            await deploy_jobs.defer_report(tenant_id, group_id)
+        except Exception as exc:  # nobody awaits this task: say what failed, ids only (S13)
+            log.warning("costmap report of %s not queued (%s)", group_id, type(exc).__name__)
+
+    _after_commit_run(session, queue)
+
+
 def _after_commit_run(session: AsyncSession, run: Callable[[], Coroutine[Any, Any, None]]) -> None:
 
     root = session.sync_session.get_transaction()  # the outermost transaction
@@ -296,10 +472,29 @@ def _after_commit_run(session: AsyncSession, run: Callable[[], Coroutine[Any, An
     event.listen(session.sync_session, "after_commit", committed)
 
 
-async def settle() -> None:
-    """Wait for the discoveries ``discover_after_commit`` started (tests and shutdown)."""
+async def settle(timeout: float = 60) -> None:
+    """Wait for the runs ``_after_commit_run`` started (tests and shutdown), at most ``timeout``
+    seconds in all. A run still going then is cancelled and named with its stack in the
+    TimeoutError, so a hang fails fast and says where it waits (CI hung 6 h in #163)."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
     while _after_commit:
-        await asyncio.gather(*list(_after_commit), return_exceptions=True)
+        left = deadline - loop.time()
+        pending = list(_after_commit)
+        _, not_done = await asyncio.wait(pending, timeout=max(left, 0))
+        if not not_done:
+            continue
+        stacks = []
+        for task in not_done:
+            frames = task.get_stack()
+            where = " <- ".join(
+                f"{f.f_code.co_name} ({os.path.basename(f.f_code.co_filename)}:{f.f_lineno})"
+                for f in reversed(frames)
+            )
+            stacks.append(f"{task.get_coro()!r}: {where or 'no frames'}")
+            task.cancel()
+        await asyncio.gather(*not_done, return_exceptions=True)
+        raise TimeoutError(f"inline runs still going after {timeout} s: " + "; ".join(stacks))
 
 
 @blueprint.task(name="costmap.discover", queue=QUEUE, retry=1)

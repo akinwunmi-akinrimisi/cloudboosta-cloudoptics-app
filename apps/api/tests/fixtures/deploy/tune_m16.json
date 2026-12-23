@@ -1,0 +1,57 @@
+{
+  "_about": "Minimum 4, boot 400 s, no warm pool; M18 floor 2 (live, hours). Instance-hours 2,880 -> 1,800: 1,080 x $0.0832 = $89.856 over 720 h = $91.104 a 730-hour month. Stopped pool: 2 instances x 20 GB x $0.08 = $3.20 a month. Saving $87.904.",
+  "answers": {
+    "busiest": "business_hours",
+    "downtime": "hours",
+    "live": "live",
+    "sensitivity": "internal"
+  },
+  "demand": {
+    "busy": 10800.0,
+    "busy_hours": 12,
+    "quiet": 0.0
+  },
+  "expect": {
+    "confidence": "medium",
+    "saving_p50": "87.904000",
+    "status": "recommended"
+  },
+  "extra": {
+    "node.ebs_gb_per_instance": 20.0,
+    "profile.shape_stable": true,
+    "scaling.boot_time_s": 400.0,
+    "scaling.has_mixed_instances": false,
+    "scaling.has_predictive": false,
+    "scaling.has_step_or_simple": false,
+    "scaling.has_target_tracking": true,
+    "scaling.has_warm_pool": false,
+    "scaling.instances": 3,
+    "scaling.warmup_configured": true
+  },
+  "features": {
+    "history_days": 95
+  },
+  "off": {
+    "extra": {
+      "scaling.boot_time_s": 100.0
+    }
+  },
+  "present": {
+    "instance_type": "t3.large",
+    "max": 10,
+    "min": 4,
+    "option_id": "ec2_on_demand",
+    "rule": {
+      "fixed_units": null,
+      "kind": "target_tracking",
+      "target_util": 0.5
+    },
+    "unit": [
+      2.0,
+      8.0,
+      "t3.large"
+    ],
+    "variant": "on_demand"
+  },
+  "workload": "asg"
+}

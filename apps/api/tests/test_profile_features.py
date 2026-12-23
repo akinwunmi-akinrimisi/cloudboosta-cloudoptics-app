@@ -1,0 +1,412 @@
+"""Workload features and the CPU-per-request calibration (ADR-024 §2.4-2.5, plan Task 7).
+
+The fixtures in ``tests/fixtures/profile`` describe hand-made series with hand-computed expected
+features (their ``working`` lines); see its README.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import random
+import uuid
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from cloudoptics.costmap.deploy.workloads import Workload
+from cloudoptics.costmap.profile import calibrate as cal
+from cloudoptics.costmap.profile.calibrate import MIN_POINTS, Calibration, calibrate
+from cloudoptics.costmap.profile.features import (
+    MIN_HISTORY_DAYS,
+    QUIET_SHARE,
+    ZERO_TRAFFIC_METRICS,
+    StaticFacts,
+    compute,
+    demand,
+    zone,
+)
+from cloudoptics.costmap.profile.series import Series, SeriesKey
+
+FIXTURES = Path(__file__).parent / "fixtures" / "profile"
+COSTMAP = Path(__file__).parents[1] / "src" / "cloudoptics" / "costmap"
+A, R = "111122223333", "eu-west-2"
+NOW = datetime(2026, 12, 21, 0, 30, tzinfo=UTC)
+END = datetime(2026, 12, 21, tzinfo=UTC)
+STATIC = StaticFacts(
+    vcpu=2.0,
+    memory_gib=8.0,
+    platform="Linux/UNIX",
+    arch="x86_64",
+    gpu_family=None,
+    nonroot_volumes=0,
+    single_instance=False,
+    in_asg=True,
+    ami_owner=None,
+    idle_timeout_s=60,
+    lb_scheme="internet-facing",
+    nlb_present=False,
+    apigw_websocket_on_bill=False,
+    region=R,
+    eks_version=None,
+    rds_proxy_attached=None,
+)
+
+
+def _workload(kind: str) -> Workload:
+    return Workload(
+        workload_id="w-0123456789abcdef",
+        group_id=uuid.UUID("0190a000-0000-7000-8000-000000000001"),
+        kind=kind,  # type: ignore[arg-type]
+        primary_node=f"{A}:{R}:x",
+        node_ids=(f"{A}:{R}:x",),
+        front_door_ids=(),
+        data_store_ids=(),
+        region=R,
+        month_cost_usd=Decimal("10"),
+        month_list_usd=None,
+    )
+
+
+def _at(text: str) -> datetime:
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def _build(spec: dict[str, Any]) -> Series:
+    start, period = _at(spec["start"]), int(spec["period"])
+    points = {int(k): v for k, v in spec.get("points", {}).items()}
+    values: list[float | None] = []
+    for i in range(int(spec["length"])):
+        at = start + timedelta(seconds=i * period)
+        value = spec["default"]
+        for rule in spec["rules"]:
+            if at.weekday() in rule["weekdays"] and at.hour in rule["hours"]:
+                value = rule["value"]
+        value = points.get(i, value)
+        values.append(None if value is None else float(value))
+    return Series(start, period, tuple(values))
+
+
+def _fixture(name: str) -> tuple[dict[str, Any], dict[SeriesKey, Series]]:
+    data = json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
+    series = {(s["key"], int(s["period"])): _build(s) for s in data["series"]}
+    return data, series
+
+
+def _key(namespace: str, metric: str, dims: str, stat: str) -> str:
+    return f"{A}|{R}|{namespace}|{metric}|{dims}|{stat}"
+
+
+def _approx(value: Any) -> Any:
+    return value if value is None else pytest.approx(value, rel=1e-9, abs=1e-12)
+
+
+@pytest.mark.parametrize("name", ["diurnal_web", "spiky_worker"])
+def test_features_match_fixtures(name: str) -> None:
+    data, series = _fixture(name)
+    got = compute(
+        _workload(data["workload"]["kind"]), series, STATIC, now=_at(data["now"]), tz=data["tz"]
+    )
+    expected = dict(data["expected"])
+    for special in ("diurnal_busy", "diurnal_other", "weekly_busy", "weekly_other"):
+        expected.pop(special, None)
+    for name_, value in expected.items():
+        actual = getattr(got, name_)
+        if name_ == "couldnt_check":
+            assert list(actual) == value, name_
+        elif name_ in ("tier_dates", "history_days"):
+            assert actual == value, name_
+        else:
+            assert actual == _approx(value), name_
+    assert got.diurnal is not None and got.weekly is not None
+    assert len(got.diurnal) == 24 and len(got.weekly) == 168
+    if name == "diurnal_web":
+        busy, other = data["expected"]["diurnal_busy"], data["expected"]["diurnal_other"]
+        assert got.diurnal == tuple(_approx(busy if 9 <= h <= 16 else other) for h in range(24))
+        wbusy, wother = data["expected"]["weekly_busy"], data["expected"]["weekly_other"]
+        # Monday 00:00 first.
+        assert got.weekly == tuple(
+            _approx(wbusy if h // 24 < 5 and 9 <= h % 24 <= 16 else wother) for h in range(168)
+        )
+    else:
+        assert got.diurnal == tuple(_approx(24.0 if h == 2 else 0.0) for h in range(24))
+        assert got.weekly == tuple(_approx(24.0 if h % 24 == 2 else 0.0) for h in range(168))
+
+
+def _hours(n: int, value: float | None, end: datetime = END) -> Series:
+    return Series(end - timedelta(hours=n), 3600, tuple(value for _ in range(n)))
+
+
+def test_features_zero_traffic_are_none() -> None:
+    """A Lambda function never invoked: zero requests, and no ratio of zeros."""
+    inv = _key("AWS/Lambda", "Invocations", "FunctionName=idle", "Sum")
+    conc = _key("AWS/Lambda", "ConcurrentExecutions", "FunctionName=idle", "Maximum")
+    dur = _key("AWS/Lambda", "Duration", "FunctionName=idle", "Average")
+    series = {
+        (inv, 3600): _hours(30 * 24, None),
+        (conc, 3600): _hours(30 * 24, None),
+        (dur, 3600): _hours(30 * 24, None),
+        (inv, 60): Series(END - timedelta(days=14), 60, (None,) * (14 * 1440)),
+    }
+    got = compute(_workload("lambda_fn"), series, STATIC, now=NOW, tz="UTC")
+    assert got.req_month == 0
+    assert got.zero_hour_share == 1.0
+    assert got.busy_share is None and got.peak_to_mean_h is None
+    assert got.quiet_hour_share is None and got.weekend_ratio is None and got.diurnal is None
+    assert got.peak_to_mean_m is None and got.burst_cv_m is None
+    assert got.concurrency_mean == 0 and got.concurrency_p99 == 0
+    assert got.latency_avg_s is None
+    zeros = [0.0] * (28 * 24)
+    assert calibrate(zeros, [1.0] * len(zeros), 2.0, zeros) is None
+
+
+def test_missing_utilisation_is_couldnt_check() -> None:
+    """CPU points missing while the instances run: couldn't check, never 0. Missing ALB
+    request points are zero traffic."""
+    req = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/a/1", "Sum")
+    cpu = _key("AWS/EC2", "CPUUtilization", "InstanceId=i-1", "Average")
+    values: list[float | None] = [None if i % 2 else 50.0 for i in range(28 * 24)]
+    series = {
+        (req, 3600): Series(END - timedelta(days=28), 3600, tuple(values)),
+        (cpu, 3600): _hours(28 * 24, None),
+    }
+    got = compute(_workload("ec2_set"), series, STATIC, now=NOW, tz="UTC")
+    assert got.cpu_avg is None and got.cpu_p95 is None and got.headroom_p95 is None
+    assert "cpu" in got.couldnt_check
+    assert got.rate_mean_h == 25.0  # the missing request points are zeros
+    assert got.zero_hour_share == 0.5
+    assert got.coverage_share == 0.0  # no hour has CPU
+
+
+def test_three_days_history_flags_not_enough() -> None:
+    req = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/a/1", "Sum")
+    series = {(req, 3600): _hours(3 * 24, 10.0)}
+    got = compute(_workload("ecs_service"), series, STATIC, now=NOW, tz="UTC")
+    assert got.history_days == 3 < MIN_HISTORY_DAYS
+    assert "history" in got.couldnt_check
+    assert got.weekly is None  # a week shape needs a week
+    assert got.req_month == pytest.approx(10.0 * 30 * 24)  # scaled to 30 days, flagged
+
+
+def test_timezone_from_busiest_answer() -> None:
+    assert zone("Africa/Lagos") == "Africa/Lagos"
+    assert zone(None) == "UTC" and zone("") == "UTC" and zone("Not/AZone") == "UTC"
+    data, series = _fixture("diurnal_web")
+    got = compute(_workload("asg"), series, STATIC, now=NOW, tz=zone("Africa/Lagos"))
+    busy, other = data["expected"]["diurnal_busy"], data["expected"]["diurnal_other"]
+    # Lagos is UTC+1 all year: 09:00-16:59 UTC is 10:00-17:59 local.
+    assert got.diurnal == tuple(_approx(busy if 10 <= h <= 17 else other) for h in range(24))
+
+
+def test_littles_law_concurrency() -> None:
+    req = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/a/1", "Sum")
+    lat = _key("AWS/ApplicationELB", "TargetResponseTime", "LoadBalancer=app/a/1", "Average")
+    n = 28 * 24
+    series = {(req, 3600): _hours(n, 7200.0), (lat, 3600): _hours(n, 0.5)}
+    got = compute(_workload("ecs_service"), series, STATIC, now=NOW, tz="UTC")
+    # (7200 / 3600) requests a second x 0.5 s = 1 request in flight.
+    assert got.concurrency_mean == pytest.approx(1.0) and got.concurrency_p99 == pytest.approx(1.0)
+    assert got.busy_share == pytest.approx(1.0)
+    # Lambda: ConcurrentExecutions Maximum, not Little's law.
+    inv = _key("AWS/Lambda", "Invocations", "FunctionName=f", "Sum")
+    dur = _key("AWS/Lambda", "Duration", "FunctionName=f", "Average")
+    conc = _key("AWS/Lambda", "ConcurrentExecutions", "FunctionName=f", "Maximum")
+    lam = {
+        (inv, 3600): _hours(n, 3600.0),
+        (dur, 3600): _hours(n, 1000.0),
+        (conc, 3600): _hours(n, 7.0),
+    }
+    got = compute(_workload("lambda_fn"), lam, STATIC, now=NOW, tz="UTC")
+    assert got.concurrency_mean == 7.0 and got.latency_avg_s == 1.0
+
+
+def test_minute_features_end_with_the_frame() -> None:
+    """Tier F is read 14 days back to the frame's end, like every window (module docstring). A
+    stored minute series that runs on past ``now`` (read by a later run whose profile was not
+    written) must not leak into a profile worked out as of ``now``: the same features as the
+    minute series cut at the frame's end. Found as the flaky stored-only re-profile test."""
+    inv = _key("AWS/Lambda", "Invocations", "FunctionName=f", "Sum")
+    minutes = tuple(5.0 if i % 60 else 50.0 for i in range(14 * 1440))
+    later = tuple(500.0 for _ in range(1440))  # a day read after now
+    seen = Series(END - timedelta(days=14), 60, minutes)
+    stored = Series(END - timedelta(days=14), 60, minutes + later)
+    hourly = _hours(30 * 24, 5.0)
+    want = compute(
+        _workload("lambda_fn"), {(inv, 3600): hourly, (inv, 60): seen}, STATIC, now=NOW, tz="UTC"
+    )
+    got = compute(
+        _workload("lambda_fn"), {(inv, 3600): hourly, (inv, 60): stored}, STATIC, now=NOW, tz="UTC"
+    )
+    assert want.peak_to_mean_m is not None
+    assert got == want
+    # Older minutes than 14 days before the frame's end are left out too (the store keeps 15).
+    early = Series(END - timedelta(days=15), 60, tuple(500.0 for _ in range(1440)) + minutes)
+    got = compute(
+        _workload("lambda_fn"), {(inv, 3600): hourly, (inv, 60): early}, STATIC, now=NOW, tz="UTC"
+    )
+    assert got == want
+
+
+def test_demand_prefers_the_front_door() -> None:
+    tg = _key(
+        "AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/a/1;TargetGroup=tg/b/2", "Sum"
+    )
+    sent = _key("AWS/SQS", "NumberOfMessagesSent", "QueueName=q", "Sum")
+    series = {(tg, 3600): _hours(48, 5.0), (sent, 3600): _hours(48, 9.0)}
+    got = demand(None, series, now=NOW)
+    assert got is not None and set(got.values) == {5.0}
+    assert demand(None, {(sent, 3600): _hours(48, 9.0)}, now=NOW).values[0] == 9.0  # type: ignore[union-attr]
+
+
+def test_quiet_share_parameter_and_zero_traffic_list() -> None:
+    assert QUIET_SHARE == 0.05
+    for metric in (
+        "AWS/ApplicationELB/RequestCount",
+        "AWS/SQS/NumberOfMessagesSent",
+        "ECS/ContainerInsights/RunningTaskCount",
+        "AWS/Lambda/Invocations",
+        "AWS/ApiGateway/Count",
+    ):
+        assert metric in ZERO_TRAFFIC_METRICS
+    assert "AWS/EC2/CPUUtilization" not in ZERO_TRAFFIC_METRICS
+
+
+def test_calibration_recovers_known_line() -> None:
+    rng = random.Random(20261221)  # noqa: S311 - a seeded synthetic sample
+    a, b, units, vcpu = 400.0, 0.06, 3.0, 2.0
+    r_h: list[float | None] = []
+    cpu: list[float | None] = []
+    for _ in range(28 * 24):
+        r = rng.uniform(1_000, 50_000)
+        used = a + b * r + rng.gauss(0, 60)
+        r_h.append(r)
+        cpu.append(used / (units * vcpu * 3600) * 100)
+    got = calibrate(cpu, [units] * len(r_h), vcpu, r_h)
+    assert isinstance(got, Calibration)
+    assert got.n == 28 * 24
+    assert abs(got.b - b) <= 2 * got.se_b
+    assert got.r2 > 0.9
+
+
+def test_calibration_none_below_min_points() -> None:
+    n = MIN_POINTS - 1
+    r = [float(i) for i in range(n)]
+    assert calibrate([50.0] * n, [1.0] * n, 2.0, r) is None
+    # Hours missing any input do not count.
+    holes: list[float | None] = [None if i % 2 else 50.0 for i in range(2 * n)]
+    assert calibrate(holes, [1.0] * (2 * n), 2.0, [float(i) for i in range(2 * n)]) is None
+    assert calibrate([50.0] * 100, [1.0] * 100, None, [float(i) for i in range(100)]) is None
+    full = calibrate([50.0] * MIN_POINTS, [1.0] * MIN_POINTS, 2.0, [float(i) for i in range(72)])
+    assert full is not None and full.n == MIN_POINTS
+
+
+def test_calibration_fit_unknown_when_cpu_never_moves() -> None:
+    """Review M5: with no variance in CPU there is nothing for the fit to explain, so its R²
+    is unknown (None), not a perfect 1.0."""
+    flat = calibrate([50.0] * MIN_POINTS, [1.0] * MIN_POINTS, 2.0, [float(i) for i in range(72)])
+    assert flat is not None and flat.r2 is None
+
+
+def test_calibration_for_an_auto_scaling_group() -> None:
+    req = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/a/1", "Sum")
+    cpu = _key("AWS/EC2", "CPUUtilization", "AutoScalingGroupName=g", "Average")
+    units = _key("AWS/AutoScaling", "GroupInServiceInstances", "AutoScalingGroupName=g", "Average")
+    n = 28 * 24
+    r = [1000.0 + 100 * (i % 24) for i in range(n)]
+    # 2 instances of 2 vCPU: used = 360 + 0.5 r vCPU-seconds -> cpu% = used / 14400 x 100.
+    pct = [(360 + 0.5 * x) / (2 * 2 * 3600) * 100 for x in r]
+    series = {
+        (req, 3600): Series(END - timedelta(hours=n), 3600, tuple(r)),
+        (cpu, 3600): Series(END - timedelta(hours=n), 3600, tuple(pct)),
+        (units, 3600): _hours(n, 2.0),
+    }
+    got = cal.calibration_for(_workload("asg"), series, STATIC, now=NOW)
+    assert got is not None
+    assert got.b == pytest.approx(0.5) and got.a == pytest.approx(360.0)
+    assert got.r2 == pytest.approx(1.0)
+    assert cal.calibration_for(_workload("lambda_fn"), series, STATIC, now=NOW) is None
+
+
+def test_capacity_weighted_cpu_counts_busy_hours_by_their_capacity() -> None:
+    """#172 review I5: quiet hours at the group's minimum (1 instance at 10%) and busy hours at
+    4 instances at 70%. The plain mean is 40%; weighted by capacity it is
+    (10 x 1 + 70 x 4) / 5 = 58%: most instance-hours run at 70%."""
+    cpu_h = [10.0, 70.0] * 200
+    units = [1.0, 4.0] * 200
+    assert cal.capacity_weighted_cpu(cpu_h, units) == pytest.approx(58.0)
+    assert cal.capacity_weighted_cpu([None, 50.0], [2.0, None]) is None
+    req = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/a/1", "Sum")
+    cpu = _key("AWS/EC2", "CPUUtilization", "AutoScalingGroupName=g", "Average")
+    unit_key = _key(
+        "AWS/AutoScaling", "GroupInServiceInstances", "AutoScalingGroupName=g", "Average"
+    )
+    n = 28 * 24
+    series = {
+        (req, 3600): Series(END - timedelta(hours=n), 3600, tuple([100.0, 900.0] * (n // 2))),
+        (cpu, 3600): Series(END - timedelta(hours=n), 3600, tuple(cpu_h[:2] * (n // 2))),
+        (unit_key, 3600): Series(END - timedelta(hours=n), 3600, tuple(units[:2] * (n // 2))),
+    }
+    got = cal.weighted_cpu_for(_workload("asg"), series, now=NOW)
+    assert got == pytest.approx(58.0)
+    assert cal.weighted_cpu_for(_workload("lambda_fn"), series, now=NOW) is None
+
+
+def test_weighted_cpu_says_which_series_is_missing() -> None:
+    """#172 review round 2 I-3: one reason per cause, never "no CPU readings" when CPU was
+    read. No demand series: ``history``; no ``GroupInServiceInstances`` (group metrics
+    collection off): ``capacity_history``; no CPU series: ``cpu``."""
+    req = _key("AWS/ApplicationELB", "RequestCount", "LoadBalancer=app/a/1", "Sum")
+    cpu = _key("AWS/EC2", "CPUUtilization", "AutoScalingGroupName=g", "Average")
+    unit_key = _key(
+        "AWS/AutoScaling", "GroupInServiceInstances", "AutoScalingGroupName=g", "Average"
+    )
+    n = 28 * 24
+    start = END - timedelta(hours=n)
+    full = {
+        (req, 3600): Series(start, 3600, tuple([100.0, 900.0] * (n // 2))),
+        (cpu, 3600): Series(start, 3600, tuple([10.0, 70.0] * (n // 2))),
+        (unit_key, 3600): Series(start, 3600, tuple([1.0, 4.0] * (n // 2))),
+    }
+    asg = _workload("asg")
+    assert cal.weighted_cpu_with_reason(asg, full, now=NOW) == (pytest.approx(58.0), None)
+
+    def without(key: Any) -> dict[Any, Series]:
+        return {k: v for k, v in full.items() if k[0] != key}
+
+    assert cal.weighted_cpu_with_reason(asg, without(req), now=NOW) == (None, "history")
+    assert cal.weighted_cpu_with_reason(asg, without(unit_key), now=NOW) == (
+        None,
+        "capacity_history",
+    )
+    assert cal.weighted_cpu_with_reason(asg, without(cpu), now=NOW) == (None, "cpu")
+
+
+def _names(path: Path) -> set[str]:
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Name):
+            found.add(node.id)
+        elif isinstance(node, ast.arg):
+            found.add(node.arg)
+        elif isinstance(node, ast.Attribute):
+            found.add(node.attr)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found |= set(node.value.replace("`", " ").replace(",", " ").split())
+    return found
+
+
+def test_units_h_only_in_calibrate() -> None:
+    """S43: the observed capacity in service is read only to fit the calibration, so a
+    recommendation never inherits today's provisioning."""
+    allowed = {"profile/calibrate.py", "profile/plan.py"}
+    for folder in ("deploy", "profile"):
+        for path in sorted((COSTMAP / folder).rglob("*.py")):
+            rel = path.relative_to(COSTMAP).as_posix()
+            names = _names(path)
+            if rel not in allowed:
+                assert "units_h" not in names, rel
+                assert "GroupInServiceInstances" not in names, rel
+    assert "units_h" in _names(COSTMAP / "profile" / "calibrate.py")

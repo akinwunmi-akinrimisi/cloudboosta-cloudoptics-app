@@ -105,3 +105,28 @@ def test_rerun_keeps_a_single_fresh_key() -> None:
     run(iam)
     _, key = run(iam)
     assert [k["AccessKeyId"] for k in iam.keys] == [key["id"]]
+
+
+class FakeS3:
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+
+    def put_object(self, Bucket: str, Key: str, Body: bytes, **_: Any) -> None:
+        self.objects[Key] = Body
+
+
+def test_bootstrap_uploads_the_published_template_copies() -> None:
+    """Review N1 of #164: a bootstrap rerun before owner action O1 (to rotate the broker key, or
+    reapply the bucket policy) must not publish a merged but unpublished template. Where
+    infra/cloudformation/published has a copy, that copy is uploaded, as the site serves."""
+    s3 = FakeS3()
+    urls = bootstrap.upload_templates(s3, "cloudoptics-public-111122223333")
+    published = bootstrap.TEMPLATES / "published"
+    for name in ("cloudoptics-access.yaml", "resource-role.yaml", "resource-stackset.yaml"):
+        assert (published / name).exists(), name
+        body = s3.objects[f"{bootstrap.TEMPLATE_PREFIX}/{name}"]
+        assert body == (published / name).read_bytes(), name
+        assert name in urls
+    # Templates without a published copy are uploaded from infra/cloudformation as before.
+    billing = s3.objects[f"{bootstrap.TEMPLATE_PREFIX}/billing-role.yaml"]
+    assert billing == (bootstrap.TEMPLATES / "billing-role.yaml").read_bytes()
