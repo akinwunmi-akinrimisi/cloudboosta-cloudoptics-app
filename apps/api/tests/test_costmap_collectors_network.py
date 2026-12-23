@@ -199,6 +199,7 @@ def test_instance_keeps_type_arch_subnet_sgs_and_drops_everything_else() -> None
     assert set(inst.attrs) == {
         "InstanceType",
         "Architecture",
+        "PlatformDetails",
         "State",
         "SubnetId",
         "VpcId",
@@ -233,6 +234,9 @@ def test_paginates_describe_instances() -> None:
         "i-0598c7d356eba48d7",
     }
     assert out.calls["ec2:DescribeInstances"] == "ok"
+    # The second page is a Windows instance (EC2 API Reference, Instance: platform "windows").
+    win = one(out, "i-0598c7d356eba48d7")
+    assert (win.attrs["Platform"], win.attrs["PlatformDetails"]) == ("windows", "Windows")
 
 
 def test_paged_stops_on_repeated_token() -> None:
@@ -634,6 +638,8 @@ EXPECTED_ATTRS: dict[str, set[str]] = {
         "SecurityGroupIds",
         "NonRootVolumes",
         "RootVolumeId",
+        "Platform",
+        "PlatformDetails",
     },
     "ebs_volume": {"VolumeType", "Size", "Iops", "Throughput", "State", "InstanceIds"},
     "elastic_ip": {"Domain", "InstanceId", "NetworkInterfaceId"},
@@ -666,8 +672,10 @@ EXPECTED_ATTRS: dict[str, set[str]] = {
 
 
 def test_every_emitted_kind_keeps_exactly_its_allow_listed_attrs() -> None:
+    pages = ["ec2_describe_instances_page1", "ec2_describe_instances_page2"]
     nodes = (
         run_network().nodes
+        + run_network({"describe_instances": pages}).nodes  # a Windows instance
         + run_compute().nodes
         + run_compute(services=capacity_provider_services()).nodes
     )
@@ -859,3 +867,21 @@ def test_allow_list_hook_does_not_rely_on_assert_statements() -> None:
 
     tree = ast.parse(inspect.getsource(costmap_stub))
     assert [n for n in ast.walk(tree) if isinstance(n, ast.Assert)] == []
+
+
+def test_instance_keeps_platform_fields_as_documented() -> None:
+    """EC2 API Reference, Instance (read 23 Dec 2026): ``platform`` is "windows" for Windows
+    instances, otherwise empty; ``platformDetails`` is the AMI billing field. Both are kept
+    when present, neither is made up when absent."""
+    linux = network.instance_attrs(
+        {"InstanceType": "t3.medium", "Architecture": "x86_64", "PlatformDetails": "Linux/UNIX"}
+    )
+    assert (linux.get("Platform"), linux["PlatformDetails"]) == (None, "Linux/UNIX")
+    windows = network.instance_attrs(
+        {"InstanceType": "m5.large", "Platform": "windows", "PlatformDetails": "Windows"}
+    )
+    assert (windows["Platform"], windows["PlatformDetails"]) == ("windows", "Windows")
+    gpu = network.instance_attrs({"InstanceType": "g5.xlarge", "PlatformDetails": "Linux/UNIX"})
+    assert gpu["InstanceType"] == "g5.xlarge"
+    bare = network.instance_attrs({"InstanceType": "t3.medium"})
+    assert "Platform" not in bare and "PlatformDetails" not in bare

@@ -1,10 +1,10 @@
 """EC2 and VPC collector for one Region (ADR-023 section 1, "EC2 / VPC" row).
 
-Keeps ids, CIDRs, AZ, state, type, architecture, tags, security group ids, an instance's count of
-disks other than its root disk, and the ENI fields that say who owns an interface. Never calls
-DescribeInstanceAttribute or launch template reads (user data), and drops everything outside the
-allow-lists below. DescribeRegions is the caller's job (it picks which Regions to scan), not a
-per-Region call.
+Keeps ids, CIDRs, AZ, state, type, architecture, platform, tags, security group ids, an
+instance's count of disks other than its root disk, and the ENI fields that say who owns an
+interface. Never calls DescribeInstanceAttribute or launch template reads (user data), and
+drops everything outside the allow-lists below. DescribeRegions is the caller's job (it picks
+which Regions to scan), not a per-Region call.
 """
 
 from __future__ import annotations
@@ -49,8 +49,13 @@ def instance_attrs(i: dict[str, Any]) -> dict[str, Any]:
     (EC2 API Reference, Instance, read 22 Dec 2026: "BlockDeviceMapping.N - Any block device
     mapping entries for the instance."; "rootDeviceName - The device name of the root device
     volume"). Without either field the count is left out: unknown, never 0 (#174 review B1).
-    ``RootVolumeId`` is the EBS volume of the root device's mapping (plan Task 25)."""
-    attrs = keep(i, ("InstanceType", "Architecture", "SubnetId", "VpcId"))
+    ``RootVolumeId`` is the EBS volume of the root device's mapping (plan Task 25).
+    ``Platform`` ("This value is ``windows`` for Windows instances; otherwise, it is empty.") and
+    ``PlatformDetails`` (the AMI billing field, such as "Linux/UNIX") are kept when present, for
+    ``instance_facts.platform`` (EC2 API Reference, Instance, read 23 Dec 2026)."""
+    attrs = keep(
+        i, ("InstanceType", "Architecture", "SubnetId", "VpcId", "Platform", "PlatformDetails")
+    )
     if i.get("State", {}).get("Name"):
         attrs["State"] = i["State"]["Name"]
     attrs["SecurityGroupIds"] = [

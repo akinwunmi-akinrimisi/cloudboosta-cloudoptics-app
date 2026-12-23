@@ -832,3 +832,53 @@ def test_m25_function_rules_read_the_function_context(monkeypatch) -> None:  # t
     _m25_x86(ctx(extra={"node.alb_sole_user": True}))
     assert seen
     assert all(f.get("workload.provisioned_concurrency") is not None for f in seen), seen[0]
+
+
+# --- break-even curves in 730-hour months (ADR-024 §4.5; the shifts are 730-hour) --------------
+
+
+def test_curve_at_today_is_the_730_hour_month_the_saving_uses() -> None:
+    """The break-even curves add 730-hour shifts (the present's bill discount, the kept tune
+    moves' offset, the alternative's commitment change) to simulated costs, so each curve is
+    a 730-hour month too: at k = 1 it is exactly the cost the saving reads (``_cost``)."""
+    from test_deploy_replatform import shared
+
+    from cloudoptics.costmap.deploy.replatform import _curve, _job, _Present
+    from cloudoptics.costmap.deploy.simulate import HOURS_PER_MONTH
+
+    c = ctx()
+    s = shared(c)
+    job = _job(c, c.present, PASS, s, TODAY, (), None)
+    present = job.present
+    assert isinstance(present, _Present)
+    curve = _curve(job.ctx, present.legs, s)
+    assert np.allclose(curve(1.0), present.cost, rtol=1e-12, atol=0)
+    hours = np.asarray(s.months).shape[1]
+    assert hours == 720 and HOURS_PER_MONTH == 730.0
+    # Every part is scaled, not the sum once: two legs scale the same as one.
+    parts = [_curve(job.ctx, [leg], s)(1.0) for leg in present.legs]
+    assert np.allclose(sum(parts), curve(1.0), rtol=1e-12, atol=0)
+
+
+def test_break_even_k_is_unchanged_by_a_consistent_month_scale() -> None:
+    """Scaling both curves and their constant shifts by 730/720 moves no crossing: break-even
+    is where the curves' difference changes sign. Mixing the units (curves at 720 hours,
+    shifts at 730) moves it; that was the bug."""
+    present = np.linspace(80.0, 120.0, 64)
+    alt = present * 0.6
+
+    def crossings(curve_scale: float, shift_scale: float) -> list[float]:
+        def p(k: float) -> np.ndarray:
+            return present * k * curve_scale + 10.0 * shift_scale
+
+        def a(k: float) -> np.ndarray:
+            return alt * k * curve_scale + 50.0 * shift_scale
+
+        be = break_even(p, a, lambda k: ())
+        return [round(x.k, 4) for x in be.crossings]
+
+    month = 730 / 720
+    base = crossings(1.0, 1.0)
+    assert base  # the curves cross once, near k = 1
+    assert crossings(month, month) == base
+    assert crossings(1.0, month) != base
