@@ -138,6 +138,11 @@ class PricedLine:
     list_complete: bool
     #: The CUR product code of the line (``cost_resource_daily.service_code``); "" if unknown.
     service_code: str = ""
+    #: Σ ``effective_cost_usd`` (amortised, after discounts) of the summed rows.
+    effective_cost_usd: Decimal | None = None
+    #: Σ ``sp_effective_usd`` + ``ri_effective_usd`` (X9): what a Savings Plan or reservation
+    #: covered; ``None`` when a summed row predates X9 (not a whole sum).
+    covered_usd: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -198,16 +203,19 @@ def _term_filters(
     return out
 
 
-def _line_rate(
+def _line_skus(
     line: PricedLine,
     option: Option,
     region: str,
     rates: RateCard,
     variant: str | None,
     context: Mapping[str, str],
-) -> tuple[str, Decimal] | CouldntPrice | None:
-    """(driver, list rate) of the one SKU the line is billed under, ``None`` when no term of the
-    option names the line, or why it couldn't be priced."""
+    skipped: list[CouldntPrice] | None = None,
+) -> dict[str, tuple[str, list[RateRow]]] | CouldntPrice:
+    """The SKUs (with their term's driver and rows) of the option whose usage type is the
+    line's and whose filters match, or why the option's rows couldn't be read. A term whose
+    service has no rows in the region (missing, or its refresh failed) is passed over and its
+    reason added to ``skipped``: the line may still be another term's."""
     wanted = bare_usage_type(line.usage_type)
     found: dict[str, tuple[str, list[RateRow]]] = {}
     for term in option.cost:
@@ -217,6 +225,8 @@ def _line_rate(
         rows = rates.service_rows(ref.service, region)
         if isinstance(rows, CouldntPrice):
             if rows.reason in ("region_missing", "refresh_failed"):
+                if skipped is not None:
+                    skipped.append(rows)
                 continue  # this term's service has no rows to hold the line
             return rows
         filters = _term_filters(ref, variant, context)
@@ -229,6 +239,22 @@ def _line_rate(
                 hit = found.setdefault(row.sku, (term.driver, []))
                 if row not in hit[1]:
                     hit[1].append(row)
+    return found
+
+
+def _line_rate(
+    line: PricedLine,
+    option: Option,
+    region: str,
+    rates: RateCard,
+    variant: str | None,
+    context: Mapping[str, str],
+) -> tuple[str, Decimal] | CouldntPrice | None:
+    """(driver, list rate) of the one SKU the line is billed under, ``None`` when no term of the
+    option names the line, or why it couldn't be priced."""
+    found = _line_skus(line, option, region, rates, variant, context)
+    if isinstance(found, CouldntPrice):
+        return found
     if not found:
         return None
     if len(found) > 1:
@@ -238,6 +264,63 @@ def _line_rate(
     if isinstance(rate, CouldntPrice):
         return rate
     return driver, rate
+
+
+@dataclass(frozen=True)
+class Billed:
+    """The bill lines an option's terms name, by driver (plan Task 25, the ``bill.qty:<driver>``
+    facts): Σ usage quantity and Σ list cost (``None`` when a summed line has none, X9), and the
+    option variants whose SKUs the lines matched (Aurora Standard or I/O-Optimized)."""
+
+    quantity: Mapping[str, Decimal]
+    list_usd: Mapping[str, Decimal | None]
+    variants: frozenset[str]
+
+
+def billed_quantities(
+    lines: Sequence[PricedLine],
+    option: Option,
+    region: str,
+    rates: RateCard,
+    *,
+    context: Mapping[str, str] | None = None,
+) -> Billed | CouldntPrice:
+    """Each bill line's driver under ``option``: the one SKU, in any of the option's variants,
+    whose usage type is the line's (``_line_skus``; no rate is read, so a tiered SKU counts).
+    A line no term names is not the option's and is left out. Fail closed: a line that matches
+    more than one SKU, or different drivers under different variants, gives ``many_skus``, and
+    rows that couldn't be read give their reason, so no quantity is ever a partial sum; a line
+    no term names while some term's rows were missing gives that reason too, as the line may
+    be that term's (an EKS bill with no EKS prices is not "no extended support", #184 I3)."""
+    quantity: dict[str, Decimal] = defaultdict(Decimal)
+    listed: dict[str, Decimal | None] = {}
+    variants: set[str] = set()
+    for line in sorted(lines, key=lambda x: (x.node_id, x.usage_type, x.service_code)):
+        drivers: set[str] = set()
+        tried: list[str | None] = list(option.variants) or [None]
+        skipped: list[CouldntPrice] = []
+        for variant in tried:
+            found = _line_skus(line, option, region, rates, variant, context or {}, skipped)
+            if isinstance(found, CouldntPrice):
+                return found
+            if len(found) > 1:
+                return CouldntPrice("many_skus", f"{len(found)} SKUs match {line.usage_type}")
+            if found:
+                drivers.add(next(iter(found.values()))[0])
+                if variant is not None:
+                    variants.add(variant)
+        if not drivers:
+            if skipped:
+                return skipped[0]
+            continue
+        if len(drivers) > 1:
+            return CouldntPrice("many_skus", f"{line.usage_type} names {len(drivers)} drivers")
+        driver = drivers.pop()
+        quantity[driver] += line.usage_quantity
+        cost = line.list_cost_usd if line.list_complete else None
+        before = listed.get(driver, Decimal(0))
+        listed[driver] = None if before is None or cost is None else before + cost
+    return Billed(dict(quantity), listed, frozenset(variants))
 
 
 def price_check(

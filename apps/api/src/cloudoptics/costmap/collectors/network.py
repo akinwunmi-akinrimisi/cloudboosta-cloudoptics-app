@@ -48,7 +48,8 @@ def instance_attrs(i: dict[str, Any]) -> dict[str, Any]:
     ``BlockDeviceMapping`` entries whose ``DeviceName`` is not the instance's ``rootDeviceName``
     (EC2 API Reference, Instance, read 22 Dec 2026: "BlockDeviceMapping.N - Any block device
     mapping entries for the instance."; "rootDeviceName - The device name of the root device
-    volume"). Without either field the count is left out: unknown, never 0 (#174 review B1)."""
+    volume"). Without either field the count is left out: unknown, never 0 (#174 review B1).
+    ``RootVolumeId`` is the EBS volume of the root device's mapping (plan Task 25)."""
     attrs = keep(i, ("InstanceType", "Architecture", "SubnetId", "VpcId"))
     if i.get("State", {}).get("Name"):
         attrs["State"] = i["State"]["Name"]
@@ -59,6 +60,18 @@ def instance_attrs(i: dict[str, Any]) -> dict[str, Any]:
     mappings = i.get("BlockDeviceMappings")
     if root and isinstance(mappings, list):
         attrs["NonRootVolumes"] = sum(1 for m in mappings if m.get("DeviceName") != root)
+        # InstanceBlockDeviceMapping: "deviceName", and "ebs" (EbsInstanceBlockDevice) with
+        # "volumeId" (EC2 API Reference, read 23 Dec 2026): the root disk M16 prices (Task 25).
+        volume = next(
+            (
+                (m.get("Ebs") or {}).get("VolumeId")
+                for m in mappings
+                if m.get("DeviceName") == root and isinstance(m.get("Ebs"), dict)
+            ),
+            None,
+        )
+        if volume:
+            attrs["RootVolumeId"] = volume
     return attrs
 
 

@@ -57,14 +57,23 @@ from cloudoptics.connectors.service import get_session_factory
 from cloudoptics.costmap import build, costs, cw_reader, price_source, profile_jobs
 from cloudoptics.costmap.cw_reader import month_of
 from cloudoptics.costmap.deploy import roundtrip
+from cloudoptics.costmap.deploy.breakeven import BREAKEVEN_BUDGET_S
 from cloudoptics.costmap.deploy.commitments import held_from_rows
 from cloudoptics.costmap.deploy.gate import (
     GateResult,
     PricedLine,
     WorkloadGate,
     bare_usage_type,
+    billed_quantities,
     gate,
     judge_workload,
+)
+from cloudoptics.costmap.deploy.joined import (
+    bill_facts,
+    bill_option,
+    history_of,
+    lb_reach,
+    snapshot_facts,
 )
 from cloudoptics.costmap.deploy.judges import (
     OUR_WINDOW_DAYS,
@@ -76,6 +85,9 @@ from cloudoptics.costmap.deploy.judges import (
     judge_a,
     unchecked,
 )
+from cloudoptics.costmap.deploy.plan import Plan, canonical, make_plan
+from cloudoptics.costmap.deploy.plan import facts_hash as plan_facts_hash
+from cloudoptics.costmap.deploy.replatform import OptionEval
 from cloudoptics.costmap.deploy.simulate import (
     SIMULATOR_VERSION,
     Sample,
@@ -86,8 +98,10 @@ from cloudoptics.costmap.deploy.simulate import (
     quantise,
     simulate,
 )
+from cloudoptics.costmap.deploy.tune import MoveEval, scaling_facts
 from cloudoptics.costmap.deploy.types import (
     DEFAULT_ROUNDTRIP_CAPS,
+    FACT_KIND,
     Answers,
     CouldntCheck,
     Coverage,
@@ -102,6 +116,7 @@ from cloudoptics.costmap.deploy_couldnt_see import (
     ECS,
     LAMBDA,
     DeployFacts,
+    deploy_lines,
     enrolment_state,
 )
 from cloudoptics.costmap.model import MapNodeRecord, ScalingCoverage, ScalingRow, function_arn
@@ -159,7 +174,11 @@ SPOT_REGIONS = text("SELECT DISTINCT region FROM aws_spot_price ORDER BY region"
 # A list cost is a whole sum only when every summed row had one (``listed = n``, X9).
 PRICE_CHECK_SQL = text(
     "SELECT c.node_id, d.service_code, d.usage_type, sum(d.usage_quantity) AS quantity, "
-    "sum(d.list_cost_usd) AS list, count(d.list_cost_usd) AS listed, count(*) AS n "
+    "sum(d.list_cost_usd) AS list, count(d.list_cost_usd) AS listed, count(*) AS n, "
+    "sum(d.effective_cost_usd) AS effective, "
+    "sum(coalesce(d.sp_effective_usd, 0) + coalesce(d.ri_effective_usd, 0)) AS covered, "
+    "count(*) FILTER (WHERE d.sp_effective_usd IS NOT NULL AND d.ri_effective_usd IS NOT NULL) "
+    "AS covered_n "
     "FROM cost_resource_daily d "
     "JOIN (SELECT DISTINCT node_id, resource_id, account_id FROM map_cost "
     "WHERE snapshot_id = :snapshot AND bucket = 'node' AND source = 'bill' "
@@ -205,6 +224,9 @@ async def priced_lines(
             list_cost_usd=None if r.listed != r.n else Decimal(str(r.list)),
             list_complete=r.listed == r.n,
             service_code=r.service_code,
+            effective_cost_usd=None if r.effective is None else Decimal(str(r.effective)),
+            # Rows loaded before X9 have neither column: not a whole sum (A1b, forward-only).
+            covered_usd=None if r.covered_n != r.n else Decimal(str(r.covered)),
         )
         for r in result
     ]
@@ -504,6 +526,12 @@ REPORT_WORKLOADS = text(
     "month_cost_usd, month_list_usd FROM map_workload "
     "WHERE snapshot_id = :s AND group_id = :g AND NOT over_limit ORDER BY workload_id"
 )
+# The application's workloads over the profiling limit: never profiled again, they appear in
+# the plan with ``profile_outdated_over_limit`` and nothing else (fix round 1, 7).
+OVER_LIMIT_WORKLOADS = text(
+    "SELECT workload_id FROM map_workload "
+    "WHERE snapshot_id = :s AND group_id = :g AND over_limit ORDER BY workload_id"
+)
 # The application's billed list cost: every workload of it, profiled or not (a sum is whole
 # only when every workload has a list cost, X9).
 GROUP_LIST_COST = text(
@@ -531,6 +559,23 @@ HELD_COMMITMENTS = text(
     "description, upfront_usd, term_months FROM commitment "
     "WHERE connection_id = :c AND ends_at > :now AND hourly_commitment_usd IS NOT NULL "
     "ORDER BY kind, commitment_id"
+)
+# The load balancers' target groups, then the target groups' targets (``node.alb_sole_user``).
+LB_TARGETS = text(
+    "SELECT src, dst FROM map_edge WHERE snapshot_id = :s AND kind = 'targets' "
+    "AND src = ANY(:src) ORDER BY src, dst"
+)
+# Each target group's own target list (DescribeTargetHealth, kept by the collector): what the
+# graph should have made an edge for. Absent when the health read failed.
+GROUP_TARGET_LISTS = text(
+    "SELECT node_id, attrs -> 'Targets' AS targets FROM map_node "
+    "WHERE snapshot_id = :s AND node_id = ANY(:n) ORDER BY node_id"
+)
+# Whether the daily profile job runs for the connection (``profile_jobs.profile_run``): the
+# reason an outdated profile shows (#173 review I4).
+CONNECTION_PROFILED = text(
+    "SELECT status, provider = 'aws' AND map_access = 'on' AS mapped, cw_accepted_at "
+    "FROM cloud_connection WHERE id = :c"
 )
 MARK_STALE_RUNNING = text(
     "UPDATE map_report SET status = 'failed', wording_note = :note "
@@ -753,6 +798,14 @@ class _Read:
     paused: bool = False
     #: The team day rate at the report day's exchange rate (plan Task 20), or None.
     day_rate: DayRate | None = None
+    #: Per load balancer node, the nodes its target groups target (plan Task 25).
+    targets: Mapping[str, frozenset[str] | None] = field(default_factory=dict)
+    #: The profile job runs for the connection (an outdated profile's reason, #173 I4).
+    running: bool = True
+    #: "What we couldn't see" facts for the application (Task 41), when read.
+    deploy: DeployFacts | None = None
+    #: The application's workloads stored over the profiling limit (fix round 1, 7).
+    over_limit: tuple[str, ...] = ()
 
 
 def _decimal(value: Any) -> Decimal | None:
@@ -988,6 +1041,10 @@ async def _read_application(
         _workload(r, group_id)
         for r in await db.execute(REPORT_WORKLOADS, {"s": snapshot, "g": group_id})
     ]
+    over_limit = tuple(
+        r.workload_id
+        for r in await db.execute(OVER_LIMIT_WORKLOADS, {"s": snapshot, "g": group_id})
+    )
     app_list = (await db.execute(GROUP_LIST_COST, {"s": snapshot, "g": group_id})).scalar()
     ids = [w.workload_id for w in workloads]
     profiles = {
@@ -1005,6 +1062,15 @@ async def _read_application(
     answer = (await db.execute(GROUP_ANSWERS, {"g": group_id})).first()
     held = _held((await db.execute(HELD_COMMITMENTS, {"c": connection_id, "now": now})).all())
     day_rate = await read_day_rate(db, tenant_id, now.date())
+    targets = await _lb_targets(db, snapshot, workloads, nodes)
+    conn = (await db.execute(CONNECTION_PROFILED, {"c": connection_id})).first()
+    running = (
+        conn is not None
+        and conn.status in USABLE
+        and bool(conn.mapped)
+        and conn.cw_accepted_at is not None
+    )
+    facts = await deploy_facts(db, group_id, connection_id, snapshot_id=snapshot, now=now)
     lines: dict[str, list[PricedLine]] = {}
     series: dict[str, Series | None] = {}
     for w in workloads:
@@ -1044,7 +1110,39 @@ async def _read_application(
             ).scalar()
         ),
         day_rate=day_rate,
+        targets=targets,
+        running=running,
+        deploy=facts,
+        over_limit=over_limit,
     )
+
+
+async def _lb_targets(
+    db: AsyncSession,
+    snapshot: uuid.UUID,
+    workloads: Sequence[Workload],
+    nodes: Mapping[str, MapNodeRecord],
+) -> dict[str, frozenset[str] | None]:
+    """Per Application Load Balancer in front of a workload, every node its target groups
+    target (``map_edge`` ``targets``: load balancer to target group to target), or None when
+    a group's listed targets didn't all become edges (``joined.lb_reach``)."""
+    albs = sorted(
+        {n for w in workloads for n in w.front_door_ids if n in nodes and nodes[n].kind == "alb"}
+    )
+    if not albs:
+        return {}
+    groups: dict[str, set[str]] = {alb: set() for alb in albs}
+    for r in await db.execute(LB_TARGETS, {"s": snapshot, "src": albs}):
+        groups[r.src].add(r.dst)
+    tgs = sorted({tg for found in groups.values() for tg in found})
+    reached: dict[str, set[str]] = defaultdict(set)
+    listed: dict[str, object] = {}
+    if tgs:
+        for r in await db.execute(LB_TARGETS, {"s": snapshot, "src": tgs}):
+            reached[r.src].add(r.dst)
+        for r in await db.execute(GROUP_TARGET_LISTS, {"s": snapshot, "n": tgs}):
+            listed[r.node_id] = r.targets
+    return lb_reach(groups, reached, listed)
 
 
 def _answers(row: Any) -> Answers:
@@ -1228,6 +1326,37 @@ def workload_facts(
     return out
 
 
+def _bill(
+    w: Workload,
+    present: OptionConfig | CouldntCheck,
+    static: StaticFacts,
+    joined: Mapping[str, object],
+    wf: Mapping[str, object],
+    lines: Sequence[PricedLine],
+    card: RateCard,
+    cat: Catalogue,
+    days: int,
+) -> dict[str, Decimal | bool]:
+    """The workload's ``bill.*`` facts (``joined.bill_facts``): its lines named by the present's
+    option, else by the option of its kind, a 730-hour month."""
+    context: Mapping[str, str]
+    if isinstance(present, OptionConfig) and present.option_id in cat.options:
+        option_id: str | None = present.option_id
+        context = present.context
+    else:
+        kind = joined.get("workload.kind") or FACT_KIND.get(w.kind)
+        option_id = bill_option(kind, wf.get("workload.launch_type"))
+        # The operating system pins EC2's SKU; unknown, two SKUs match and nothing is counted.
+        os_name = {"linux": "Linux", "windows": "Windows"}.get(str(static.platform))
+        context = {"$operating_system": os_name} if os_name else {}
+    billed = (
+        billed_quantities(lines, cat.options[option_id], w.region, card, context=context)
+        if option_id is not None and option_id in cat.options
+        else None
+    )
+    return bill_facts(lines, billed, days)
+
+
 def work_out(
     read: _Read,
     card: RateCard,
@@ -1241,6 +1370,7 @@ def work_out(
     refs the daily price job looked for and could not cache (``price_source.load_misses``);
     ``caps``: judge (a2)'s round-trip caps (``roundtrip_caps``; default medium for each)."""
     begin, hours = _hours(*read.period)
+    days = hours // DAY_H
     start_how = begin.weekday() * DAY_H + begin.hour
     answers = _answers(read.answer)
     tz = zone(answers.busiest_tz)
@@ -1259,6 +1389,9 @@ def work_out(
         if itype and "InstanceType" not in attrs:
             attrs["InstanceType"] = itype
         coverage = _coverage(read.scaling, w)
+        joined = snapshot_facts(w, read.nodes, read.scaling, read.targets)
+        if itype and joined.get("node.instance_type") is None:
+            joined["node.instance_type"] = itype
         present = present_config(
             w,
             read.scaling,
@@ -1295,6 +1428,15 @@ def work_out(
             q = _present_quantities(present, demand_h, calib, start_how)
         out.workload_gates.append(wg)
         out.present_rows.append(present_row(w, present, option, q, card, misses))
+        wf = workload_facts(w, attrs, read.nodes)
+        scaled = scaling_facts([r for r in read.scaling if r.node_id == w.primary_node], w.kind)
+        bill = _bill(w, present, static, joined, wf, lines, card, cat, days)
+        series = read.series.get(w.workload_id)
+        history = (
+            history_of(series.values, series.start, begin + timedelta(hours=hours), tz)
+            if series is not None and series.period_s == HOUR_S
+            else None
+        )
         out.contexts.append(
             DeployContext(
                 workload=w,
@@ -1312,12 +1454,16 @@ def work_out(
                 day_rate_usd=read.day_rate.usd if read.day_rate else None,
                 demand_h=demand_h or (),
                 weekday_h=_weekdays(begin, hours, tz) if demand_h else (),
-                bill={},
+                bill=bill,
                 roundtrip_caps=dict(caps) if caps is not None else dict(DEFAULT_ROUNDTRIP_CAPS),
                 extra_facts={
-                    **workload_facts(w, attrs, read.nodes),
+                    **wf,
+                    **scaled,
+                    **joined,
                     "profile.read_paused": read.paused,
                 },
+                start_how=start_how,
+                history=history,
             )
         )
     out.gate = gate(read.app_list, out.workload_gates)
@@ -1495,8 +1641,80 @@ def gate_json(got: Assembled) -> dict[str, Any]:
     }
 
 
+def _json_of(value: Any) -> Any:
+    return None if value is None else canonical(value)
+
+
+def option_row(e: OptionEval) -> OptionEvalRow:
+    """A plan option as its ``map_option_eval`` row (the move, door and effort stay in the plan)."""
+    return OptionEvalRow(
+        e.workload_id,
+        e.option_id,
+        e.variant,
+        e.status,
+        list_month_usd=e.list_month_usd,
+        effective_month_usd=e.effective_month_usd,
+        saving=e.saving,
+        one_off=_json_of(e.one_off),
+        payback=_json_of(e.payback),
+        break_even=_json_of(e.break_even),
+        vetoes=canonical(e.vetoes),
+        confidence=e.confidence,
+        review_needed=e.review_needed,
+        reason_key=e.reason_key,
+    )
+
+
+def move_row(m: MoveEval) -> MoveEvalRow:
+    """A plan tune move as its ``map_move_eval`` row; ``evidence`` carries what the screen shows
+    beside the saving (the evidence lines, what to check first, effort, stranded commitment)."""
+    return MoveEvalRow(
+        m.workload_id,
+        m.move_id,
+        m.status,
+        saving=m.saving,
+        one_off=_json_of(m.one_off),
+        payback=_json_of(m.payback),
+        confidence=m.confidence,
+        reason_key=m.reason_key,
+        evidence=canonical(
+            {
+                "lines": m.evidence,
+                "before_you_move": m.before_you_move,
+                "effort_days": m.effort_days,
+                "stranded_usd": m.stranded_usd,
+            }
+        ),
+        config_after=_json_of(m.config_after),
+    )
+
+
+def plan_rows(
+    plan: Plan, present: Sequence[OptionEvalRow]
+) -> tuple[tuple[OptionEvalRow, ...], tuple[MoveEvalRow, ...]]:
+    """The present rows, then each workload's options in the plan's order, then its moves. Two
+    moves may reach one option (its key is the table's key): the first in the plan's order is
+    kept, and a present row is never replaced."""
+    options = list(present)
+    seen = {(o.workload_id, o.option_id, o.variant) for o in options}
+    moves: list[MoveEvalRow] = []
+    for wp in plan.workloads:
+        for e in wp.options:
+            key = (e.workload_id, e.option_id, e.variant)
+            if key not in seen:
+                seen.add(key)
+                options.append(option_row(e))
+        moves.extend(move_row(m) for m in wp.tune)
+    return tuple(options), tuple(moves)
+
+
 def report_rows(
-    read: _Read, got: Assembled, report_id: uuid.UUID, tenant_id: uuid.UUID, group_id: uuid.UUID
+    read: _Read,
+    got: Assembled,
+    report_id: uuid.UUID,
+    tenant_id: uuid.UUID,
+    group_id: uuid.UUID,
+    plan: Plan | None = None,
 ) -> ReportRows:
     cat = load_catalogue()
     moves = load_moves()
@@ -1504,6 +1722,17 @@ def report_rows(
     profiles = sorted((w, str(r.id), str(r.computed_at)) for w, r in read.profiles.items())
     held = sorted((h.commitment_id, str(h.hourly_usd), str(h.ends_at)) for h in read.held)
     day_rate = read.day_rate.as_json() if read.day_rate else None
+    # Every context's facts, bill and history too (plan Task 25, A8): what the planner read.
+    contexts = plan_facts_hash(
+        got.contexts,
+        {"catalogue": catalogue_version, "simulator": SIMULATOR_VERSION},
+        got.price_versions,
+        read.day_rate.usd if read.day_rate else None,
+        read.held,
+    ).hex()
+    options, moves_rows = (
+        plan_rows(plan, got.present_rows) if plan is not None else (tuple(got.present_rows), ())
+    )
     return ReportRows(
         report_id=report_id,
         tenant_id=tenant_id,
@@ -1535,13 +1764,46 @@ def report_rows(
             SIMULATOR_VERSION,
             np.__version__,
             day_rate,
+            contexts,
         ),
         gate=gate_json(got),
-        plan={},
-        options=tuple(got.present_rows),
+        plan=canonical(plan) if plan is not None else {},
+        options=options,
+        moves=moves_rows,
         missing_prices=tuple(got.missing_prices),
         day_rate=day_rate,
     )
+
+
+def plan_for(read: _Read, got: Assembled, deadline: float, stop_at: float | None = None) -> Plan:
+    """The application's plan (``plan.make_plan``) from what the job read and worked out: the
+    profile job's state for an outdated profile's reason, the workloads over the profiling
+    limit, the "What we couldn't see" keys (an option listed or better sets
+    ``any_replatform_listed``), and why there's no day rate. ``stop_at`` is the job's timeout
+    on ``time.monotonic``: the planner thread stops there (``plan.PlanTimeoutError``)."""
+    if read.day_rate is None:
+        day_rate_reason: str | None = "not_set"
+    else:
+        day_rate_reason = read.day_rate.reason
+    plan = make_plan(
+        got.contexts,
+        got.gate,
+        review_on=get_settings().costmap_deploy_review,
+        deadline=deadline,
+        running=read.running,
+        over_limit=read.over_limit,
+        stop_at=stop_at,
+        day_rate_reason=day_rate_reason,
+        # The present is the bill period's cost: a 730-hour month by its days (fix round 1, 1).
+        period_days=(read.period[1] - read.period[0]).days + 1,
+    )
+    if read.deploy is None:
+        return plan
+    listed = any(e.status in ("recommended", "listed") for w in plan.workloads for e in w.options)
+    keys = tuple(
+        line.key for line in deploy_lines(replace(read.deploy, any_replatform_listed=listed))
+    )
+    return replace(plan, couldnt_see=keys)
 
 
 async def report_run(
@@ -1556,6 +1818,13 @@ async def report_run(
     on), ``ready``, ``timeout`` or ``failed``."""
     if not get_settings().deploy_enabled(tenant_id):
         return "skipped"
+    # The break-even deadline is the report's (Task 25): its start plus the budget, on the
+    # monotonic clock, shared by every workload.
+    started = time.monotonic()
+    deadline = started + BREAKEVEN_BUDGET_S
+    # The planner runs in a thread, which ``asyncio.timeout`` can't stop: it checks this
+    # itself (fix round 1, 6).
+    stop_at = started + timeout_s
     at = now or datetime.now(UTC)
     report_id = uuid.uuid4()
     async with get_sessionmaker()() as db:
@@ -1597,7 +1866,8 @@ async def report_run(
         try:
             async with asyncio.timeout(timeout_s):
                 read, got = await _assemble(db, tenant_id, group_id, now=at)
-                rows = report_rows(read, got, report_id, tenant_id, group_id)
+                plan = await asyncio.to_thread(plan_for, read, got, deadline, stop_at)
+                rows = report_rows(read, got, report_id, tenant_id, group_id, plan)
                 rows = replace(rows, connection_id=group.connection_id)
                 async with db.begin():
                     await scope(db, tenant_id=tenant_id)

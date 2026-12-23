@@ -166,12 +166,14 @@ def test_rds_drops_master_username() -> None:
     assert inst.kind == "rds_instance" and inst.kind in model.KINDS
     # Exactly the ADR-023 s1 RDS row; nothing else, whatever the response carried.
     assert set(inst.attrs) == {
-        "DBInstanceClass", "Engine", "MultiAZ", "AvailabilityZone", "SecondaryAvailabilityZone",
-        "StorageType", "DBSubnetGroupName", "VpcSecurityGroupIds",
+        "DBInstanceClass", "Engine", "LicenseModel", "MultiAZ", "AvailabilityZone",
+        "SecondaryAvailabilityZone", "StorageType", "DBSubnetGroupName", "VpcSecurityGroupIds",
     }  # fmt: skip
     assert inst.attrs == {
         "DBInstanceClass": "db.m6g.large",
         "Engine": "mysql",
+        # Plan Task 25: an RDS reservation's licence is compared with it (carries_over).
+        "LicenseModel": "general-public-license",
         "MultiAZ": True,
         "AvailabilityZone": "us-east-1a",
         "SecondaryAvailabilityZone": "us-east-1b",
@@ -332,13 +334,20 @@ def test_dynamodb_keeps_billing_mode_size_indexes_stream() -> None:
     assert music.arn == arn("dynamodb", "table/Music") == music.native_id
     assert music.attrs == {
         "BillingMode": "PROVISIONED",
+        "ReadCapacityUnits": 5,
+        "WriteCapacityUnits": 5,
         "TableSizeBytes": 2048,
         "GlobalSecondaryIndexes": [{"IndexName": "GenreIndex", "IndexSizeBytes": 512}],
         "LocalSecondaryIndexes": [{"IndexName": "TitleIndex", "IndexSizeBytes": 256}],
         "LatestStreamArn": arn("dynamodb", "table/Music/stream/2026-12-15T10:00:00.000"),
     }
     orders = one(out, "Orders")
-    assert orders.attrs == {"BillingMode": "PAY_PER_REQUEST", "TableSizeBytes": 10485760}
+    assert orders.attrs == {
+        "BillingMode": "PAY_PER_REQUEST",
+        "ReadCapacityUnits": 0,
+        "WriteCapacityUnits": 0,
+        "TableSizeBytes": 10485760,
+    }
     text = json.dumps([n.attrs for n in out.nodes])
     for leaked in ("AttributeName", "KeySchema", "ItemCount", "KeyType"):
         assert leaked not in text

@@ -1,5 +1,5 @@
 {
-  "_about": "ECS on Fargate, 4 tasks fixed (1 vCPU, 2 GB). b = 0.5: busy needs 5,400 / (1 x 0.5 x 3,600) = 3 tasks; quiet the two-AZ floor 2. Task-hours 2,880 -> 1,800: 1,080 x (1 x $0.04 + 2 x $0.004) = $51.84.",
+  "_about": "ECS on Fargate, 4 tasks fixed (1 vCPU, 2 GB). b = 0.5: busy needs 5,400 / (1 x 0.5 x 3,600) = 3 tasks; quiet the two-AZ floor 2. Task-hours 2,880 -> 1,800: 1,080 x (1 x $0.04 + 2 x $0.004) = $51.84 over 720 h = $52.56 a 730-hour month.",
   "answers": {
     "busiest": "business_hours",
     "downtime": "hours",
@@ -14,7 +14,7 @@
   },
   "expect": {
     "confidence": "high",
-    "saving_p50": "51.840000",
+    "saving_p50": "52.560000",
     "status": "recommended"
   },
   "extra": {

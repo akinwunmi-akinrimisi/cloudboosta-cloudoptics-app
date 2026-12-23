@@ -1,5 +1,5 @@
 {
-  "_about": "t3.large -> t4g.large (2 vCPU, 8 GiB, priced). Simulated 1,800 instance-hours x (0.0832 - 0.0672) = $28.80. Gate failed: billed 2,000 instance-hours x 0.016 = $32.00.",
+  "_about": "t3.large -> t4g.large (2 vCPU, 8 GiB, priced). Simulated 1,800 instance-hours x (0.0832 - 0.0672) = $28.80 over 720 h = $29.20 a 730-hour month (the gate's bill figure is already a 730-hour month). Gate failed: billed 2,000 instance-hours x 0.016 = $32.00.",
   "answers": {
     "busiest": "business_hours",
     "downtime": "hours",
@@ -17,7 +17,7 @@
   "expect": {
     "bill_saving_p50": "32.000000",
     "confidence": "medium",
-    "saving_p50": "28.800000",
+    "saving_p50": "29.200000",
     "status": "recommended"
   },
   "extra": {

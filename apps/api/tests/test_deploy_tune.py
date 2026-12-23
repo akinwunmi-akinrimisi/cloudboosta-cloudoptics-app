@@ -67,7 +67,7 @@ from cloudoptics.costmap.options.catalogue import load_catalogue
 from cloudoptics.costmap.options.rates import RateCard, SpotPoint
 from cloudoptics.costmap.profile.calibrate import Calibration
 from cloudoptics.costmap.profile.features import Features
-from cloudoptics.costmap.report.copy import TUNE_BEFORE
+from cloudoptics.costmap.report.copy import TUNE_BEFORE, TUNE_REASON
 
 FIXTURES = Path(__file__).parent / "fixtures" / "deploy"
 CAT = load_catalogue()
@@ -371,7 +371,7 @@ def test_m16_degrades_to_warmup_then_couldnt_check() -> None:
     got = run(build("m16", extra_facts=extra), ("M16",))["M16"]
     assert got.confidence == "low"
     assert got.status == "listed" and got.reason_key == "low_confidence"
-    assert got.saving is not None and got.saving.p50 == Decimal("86.699836")
+    assert got.saving is not None and got.saving.p50 == Decimal("87.904000")
     assert any("warmup" in line for line in got.before_you_move)
     extra["scaling.default_warmup_s"] = None
     got = run(build("m16", extra_facts=extra), ("M16",))["M16"]
@@ -402,8 +402,8 @@ def test_m19_before_m17_on_same_instances() -> None:
     m19, m17 = got
     assert m19.status == "recommended" and m19.config_after is not None
     assert m19.config_after.context["$instance_type"] == "t4g.large"
-    # Spot priced on the Arm type: 360 h x (0.0672 - 0.025) = 15.192
-    assert m17.saving is not None and m17.saving.p50 == Decimal("15.192000")
+    # Spot priced on the Arm type: 360 h x (0.0672 - 0.025) = 15.192 over 720 h, 15.403 a month
+    assert m17.saving is not None and m17.saving.p50 == Decimal("15.403000")
 
 
 def test_tune_moves_compound_not_double_counted() -> None:
@@ -418,7 +418,7 @@ def test_tune_moves_compound_not_double_counted() -> None:
         ),
     )
     alone = run(ctx, ("M18",))["M18"]
-    assert alone.saving is not None and alone.saving.p50 == Decimal("29.952000")
+    assert alone.saving is not None and alone.saving.p50 == Decimal("30.368000")
     both = run(ctx, ("M14", "M18"))
     assert both["M14"].status == "recommended"
     m18 = both["M18"]
@@ -535,13 +535,13 @@ def test_held_commitment_not_carried_lowers_m19_saving() -> None:
     held = Held("ri-1", "ec2_ri", Decimal("0.01"), datetime(2027, 6, 30, tzinfo=UTC), "t3", REGION)
     got = run(build("m19", held=(held,)), ("M19",))["M19"]
     # Worst case: the RI's whole $0.01/h x 730 = $7.30 a month is lost.
-    assert got.saving is not None and got.saving.p50 == Decimal("21.500000")
+    assert got.saving is not None and got.saving.p50 == Decimal("21.900000")
     assert got.stranded_usd is not None and got.stranded_usd > 0
     assert any("reservation" in line for line in got.before_you_move)
     # A Compute Savings Plan carries over to Graviton: nothing lost.
     sp = replace(held, kind="compute_sp", family=None)
     got = run(build("m19", held=(sp,)), ("M19",))["M19"]
-    assert got.saving is not None and got.saving.p50 == Decimal("28.800000")
+    assert got.saving is not None and got.saving.p50 == Decimal("29.200000")
 
 
 def test_one_off_and_payback_with_a_day_rate() -> None:
@@ -675,12 +675,12 @@ def test_scaling_facts_from_the_map_role_reads() -> None:
 def test_m17_reservation_on_the_on_demand_base_is_not_lost() -> None:
     """#176 review B1: an RI that covers exactly the 2-unit On-Demand base still covers it after
     M17 (only the units above the base move to Spot), so nothing is lost: the saving stays the
-    fixture's 360 h x (0.0832 - 0.03) = $19.152."""
+    fixture's 360 h x (0.0832 - 0.03) = $19.152 over 720 h, $19.418 a 730-hour month."""
     base_hourly = Decimal("0.1664")  # 2 x t3.large at 0.0832
     held = Held("ri-base", "ec2_ri", base_hourly, datetime(2027, 6, 30, tzinfo=UTC), "t3", REGION)
     bill = {**_bill(fixture("m17").get("bill") or {}), "commitment_covered_usd": Decimal("119.808")}
     got = run(build("m17", held=(held,), bill=bill), ("M17",))["M17"]
-    assert got.saving is not None and got.saving.p50 == Decimal("19.152000"), got.saving
+    assert got.saving is not None and got.saving.p50 == Decimal("19.418000"), got.saving
     assert got.status == "recommended"
     assert not got.stranded_usd
     # Covered beyond the base: only the part above it (capped at what moves) is lost.
@@ -689,14 +689,15 @@ def test_m17_reservation_on_the_on_demand_base_is_not_lost() -> None:
         "M17"
     ]
     assert got.saving is not None
-    assert got.saving.p50 == Decimal("19.152000") - Decimal("10.000000")
-    # Never more than what moves: 360 h x $0.0832 = $29.952 a month, however much is covered.
+    assert got.saving.p50 == Decimal("19.418000") - Decimal("10.000000")
+    # Never more than what moves: 365 h x $0.0832 = $30.368 a 730-hour month, however much is
+    # covered.
     bill["commitment_covered_usd"] = Decimal("1000")
     got = run(build("m17", held=(replace(held, hourly_usd=Decimal("2")),), bill=bill), ("M17",))[
         "M17"
     ]
     assert got.saving is not None
-    assert got.saving.p50 == Decimal("19.152000") - Decimal("29.952000")
+    assert got.saving.p50 == Decimal("19.418000") - Decimal("30.368000")
 
 
 def test_m17_not_shown_on_a_group_with_a_warm_pool() -> None:
@@ -712,11 +713,11 @@ def test_m17_not_shown_on_a_group_with_a_warm_pool() -> None:
 def test_m17_commitment_loss_comes_off_the_saving() -> None:
     """#176 review I6: a reservation that covers more than the On-Demand base loses what covered
     the units moving to Spot. Not knowing how much it covers, the worst case: all it can,
-    here more than the $29.952 that moves, so the whole of that is lost."""
+    here more than the $30.368 that moves, so the whole of that is lost."""
     held = Held("ri-big", "ec2_ri", Decimal("0.3"), datetime(2027, 6, 30, tzinfo=UTC), "t3", REGION)
     got = run(build("m17", held=(held,)), ("M17",))["M17"]
     assert got.saving is not None
-    assert got.saving.p50 == Decimal("19.152000") - Decimal("29.952000")
+    assert got.saving.p50 == Decimal("19.418000") - Decimal("30.368000")
     assert got.status == "listed" and got.reason_key == "costs_more"
     assert got.stranded_usd is not None and got.stranded_usd > 0
     assert any("couldn't see how much" in line for line in got.before_you_move)
@@ -736,21 +737,22 @@ def test_m22_unknown_until_the_bill_is_read() -> None:
     assert "M22" not in run(build("m14", bill={}))
 
 
-def test_facts_nothing_writes_yet_are_not_read_yet() -> None:
-    """#176 review I3: the AZs, root-volume size and DB class are not read by anything yet (Task
-    25 produces them), so the reason says so; never "price not cached" or "refresh the map",
-    which would not clear them."""
+def test_snapshot_facts_unread_name_what_clears_them() -> None:
+    """#176 review I3, plan Task 25: the report job now reads the AZs, root-volume size and DB
+    class from the snapshot, so an unknown one is the snapshot's to clear: a map refresh (the
+    volumes one while the servers run), never "not read yet"."""
     extra = {k: v for k, v in fixture("m17")["extra"].items() if k != "node.az_ids"}
     got = run(build("m17", extra_facts=extra), ("M17",))["M17"]
-    assert (got.status, got.reason_key) == ("couldnt_check", "not_read_yet")
+    assert (got.status, got.reason_key) == ("couldnt_check", "snapshot")
     extra = {k: v for k, v in fixture("m16")["extra"].items() if k != "node.ebs_gb_per_instance"}
     got = run(build("m16", extra_facts=extra), ("M16",))["M16"]
-    assert (got.status, got.reason_key) == ("couldnt_check", "not_read_yet")
+    assert (got.status, got.reason_key) == ("couldnt_check", "volumes")
     extra = {k: v for k, v in fixture("m23")["extra"].items() if k != "node.db_class"}
     got = run(build("m23", extra_facts=extra), ("M23",))["M23"]
-    assert (got.status, got.reason_key) == ("couldnt_check", "not_read_yet")
-    text = reason_text("not_read_yet").lower()
-    assert "refresh" not in text and "price" not in text and "yet" in text
+    assert (got.status, got.reason_key) == ("couldnt_check", "snapshot")
+    for key in ("snapshot", "volumes"):
+        assert "refresh the map" in reason_text(key).lower()
+    assert "not_read_yet" not in TUNE_REASON
 
 
 def test_tune_facts_are_declared() -> None:
@@ -823,12 +825,13 @@ def test_m14_floor_is_the_95th_percentile_of_each_hour_of_the_week() -> None:
     """#176 review I5: demand that varies within an hour of the week. Busy hours need 3 servers
     in the first week and 2 after, so each busy hour of the week has [3, 2, 2, 2(, 2)]: the 95th
     percentile is 3 (the median would be 2). Floors 3 busy, 2 quiet: 2,160 -> 1,800
-    instance-hours, $29.952. A median floor would give 1,524 and $52.9152."""
+    instance-hours, $29.952 over 720 h ($30.368 a 730-hour month). A median floor would give
+    1,524 and $52.9152 over 720 h."""
     hours = [
         (10800.0 if d < 7 else 7200.0) if h < 12 else 0.0 for d in range(30) for h in range(24)
     ]
     got = run(build("m14", demand_h=tuple(hours)), ("M14",))["M14"]
-    assert got.saving is not None and got.saving.p50 == Decimal("29.952000")
+    assert got.saving is not None and got.saving.p50 == Decimal("30.368000")
 
 
 def test_m14_capped_at_medium_until_eight_weeks_are_read() -> None:

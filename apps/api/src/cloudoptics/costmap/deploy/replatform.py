@@ -95,7 +95,7 @@ from cloudoptics.costmap.deploy.breakeven import (
     break_even_options,
     cost_at_k,
 )
-from cloudoptics.costmap.deploy.commitments import Day, Effective, carries_over, effective_cost
+from cloudoptics.costmap.deploy.commitments import Day, Effective, effective_cost
 from cloudoptics.costmap.deploy.commitments import confidence_cap as rate_cap
 from cloudoptics.costmap.deploy.draws import OptionDraws, SharedDraws, option_draws, to_range
 from cloudoptics.costmap.deploy.gate import GateResult
@@ -104,6 +104,7 @@ from cloudoptics.costmap.deploy.roundtrip import CAPS_BY_PAIR
 from cloudoptics.costmap.deploy.simulate import (
     GB_S_PER_VCPU_S,
     HOUR_S,
+    HOURS_PER_MONTH,
     INSTANCE_OPTIONS,
     TARGET_UTIL_DEFAULT,
     TASK_OPTIONS,
@@ -111,6 +112,7 @@ from cloudoptics.costmap.deploy.simulate import (
     cost_vec,
     drivers_for,
     floor_for,
+    per_month,
     pick_unit,
     price_vector,
     provisioned_for,
@@ -371,15 +373,23 @@ def _agreeing(be: BreakEven, saving: Range | None) -> BreakEven:
 
 
 def _curve(ctx: DeployContext, legs: Sequence[_Leg], shared: SharedDraws) -> CostAtK:
-    return _Sum([cost_at_k(leg.cfg, leg.pv, shared, leg.od, ctx.calib) for leg in legs])
+    return _Sum(
+        [
+            cost_at_k(leg.cfg, leg.pv, shared, leg.od, ctx.calib, start_how=ctx.month_how)
+            for leg in legs
+        ]
+    )
 
 
 def _cost(ctx: DeployContext, legs: Sequence[_Leg], shared: SharedDraws) -> np.ndarray:
     total = np.zeros(len(shared.eps))
     for leg in legs:
-        q = simulate_vec(leg.cfg, shared.months, ctx.calib, shared.b, 1.0, leg.od)
+        q = simulate_vec(
+            leg.cfg, shared.months, ctx.calib, shared.b, 1.0, leg.od, start_how=ctx.month_how
+        )
         total = total + cost_vec(q, leg.pv, shared.eps)
-    return total
+    # A 730-hour month, as the bill and the commitments count one (fix round 1, 5).
+    return per_month(total, np.asarray(shared.months).shape[1])
 
 
 def _price(ctx: DeployContext, cfg: OptionConfig) -> PriceVector | CouldntPrice:
@@ -446,7 +456,7 @@ def _derived(
     if tuned.unit is None or (ctx.calib is None and _cpu_rule(tuned)):
         return out
     od = _draws(ctx, tuned.option_id, (0.0, 0.0, 0.0), (0.0, 0.0), shared)
-    q = simulate_vec(tuned, shared.months, ctx.calib, shared.b, 1.0, od)
+    q = simulate_vec(tuned, shared.months, ctx.calib, shared.b, 1.0, od, start_how=ctx.month_how)
     hours = float(np.asarray(shared.months).shape[1])
     if tuned.option_id in TASK_OPTIONS:
         units = q["vcpu_seconds"] / (tuned.unit.vcpu * HOUR_S * hours)
@@ -765,7 +775,9 @@ def _parts(
     total = eligible = fees = 0.0
     zero = np.zeros(len(shared.eps))
     for leg in legs:
-        q = simulate_vec(leg.cfg, shared.months, ctx.calib, shared.b, 1.0, leg.od)
+        q = simulate_vec(
+            leg.cfg, shared.months, ctx.calib, shared.b, 1.0, leg.od, start_how=ctx.month_how
+        )
         for driver, rate in leg.pv.terms:
             if driver not in q:
                 continue
@@ -805,9 +817,7 @@ def _effective(
     alt_fee = max(Decimal(0), list_p50 * _dec(share_f))
     if alt_eligible + alt_fee > list_p50:
         alt_eligible = max(Decimal(0), list_p50 - alt_fee)
-    carried = {
-        h.commitment_id for h in ctx.held if carries_over(h, option_id, variant, None, ctx.region)
-    }
+    carried = {h.commitment_id for h in ctx.held if ctx.carries(h, option_id, variant, None)}
     if job.observed_share is None:
         carried = set()  # no rate to cover it with: the worst case, every freed dollar lost
     return effective_cost(
@@ -876,7 +886,7 @@ def _priced_eval(
     adj = float(eff.month_usd - list_range.p50)
     saving_draws = _present_month_draws(present, job.offset) + _present_discount(ctx) - (alt + adj)
     od = legs[0].od
-    alt_daily = alt / (np.asarray(job.shared.months).shape[1] / _HOURS_PER_DAY)
+    alt_daily = alt / (HOURS_PER_MONTH / _HOURS_PER_DAY)  # ``alt`` is a 730-hour month
     cost = one_off(od.effort_days, ctx.day_rate_usd, od.dual_run_days, alt_daily)
     if cost is None:
         once, back = cash_one_off(od.dual_run_days, alt_daily), None

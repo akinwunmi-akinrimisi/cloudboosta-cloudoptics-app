@@ -1,5 +1,5 @@
 {
-  "_about": "Minimum 2 = On-Demand base. Units: busy 3, quiet 2 -> 1,800 instance-hours; above the base 1,800 - 2 x 720 = 360. Spot P50 $0.03 (one price all window). Saving 360 x (0.0832 - 0.03) = $19.152.",
+  "_about": "Minimum 2 = On-Demand base. Units: busy 3, quiet 2 -> 1,800 instance-hours; above the base 1,800 - 2 x 720 = 360. Spot P50 $0.03 (one price all window). Saving 360 x (0.0832 - 0.03) = $19.152 over 720 h = $19.418 a 730-hour month.",
   "answers": {
     "busiest": "business_hours",
     "downtime": "minutes",
@@ -14,7 +14,7 @@
   },
   "expect": {
     "confidence": "medium",
-    "saving_p50": "19.152000",
+    "saving_p50": "19.418000",
     "status": "recommended"
   },
   "extra": {

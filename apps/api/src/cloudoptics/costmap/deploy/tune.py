@@ -132,7 +132,6 @@ from cloudoptics.costmap.deploy import vetoes
 from cloudoptics.costmap.deploy.commitments import (
     DAYS_PER_MONTH,
     Day,
-    carries_over,
     effective_cost,
 )
 from cloudoptics.costmap.deploy.draws import (
@@ -155,6 +154,7 @@ from cloudoptics.costmap.deploy.simulate import (
     floor_for,
     instance_unit,
     needs_calibration,
+    per_month,
     price,
     price_vector,
     simulate_vec,
@@ -184,6 +184,7 @@ __all__ = [
     "TUNE_ORDER",
     "MoveEval",
     "TunedPresent",
+    "config_month",
     "draws_or_reason",
     "evaluate_tune",
     "reason_text",
@@ -210,9 +211,13 @@ Status = Literal["recommended", "listed", "blocked", "couldnt_check", "couldnt_p
 Confidence = Literal["high", "medium", "low"]
 _ORDER: dict[str, int] = {"low": 0, "medium": 1, "high": 2}
 _MICRO = Decimal("0.000001")
-#: Facts nothing writes yet (Task 25 joins them from the snapshot): a missing one is
-#: ``not_read_yet``, never a fix the customer could make (#176 review I3).
-NOT_READ_YET = frozenset({"node.az_ids", "node.ebs_gb_per_instance", "node.db_class"})
+#: Facts the report job joins from the snapshot (plan Task 25), by the fix that clears an
+#: unknown one (#176 review I3): a map refresh, the root volume's one while the servers run.
+SNAPSHOT_FACTS: dict[str, str] = {
+    "node.az_ids": "snapshot",
+    "node.ebs_gb_per_instance": "volumes",
+    "node.db_class": "snapshot",
+}
 _FAMILY = re.compile(r"^([a-z]+?)(\d+)([a-z-]*)\.(\S+)$")
 _PROCESSOR = frozenset("aig")
 
@@ -505,7 +510,7 @@ class _Run:
             self.ctx.workload.workload_id, "tune", (0.0, 0.0, 0.0), (0.0, 0.0), self.n
         )
         q = simulate_vec(
-            cfg, shared.months, self.ctx.calib, shared.b, 1.0, od, start_how=self.ctx.start_how
+            cfg, shared.months, self.ctx.calib, shared.b, 1.0, od, start_how=self.ctx.month_how
         )
         pv = price_vector(
             self._option(cfg),
@@ -518,8 +523,8 @@ class _Run:
         )
         if isinstance(pv, CouldntPrice):
             return pv
-        out: np.ndarray = cost_vec(q, pv, shared.eps)
-        return out
+        # A 730-hour month, as the bill-based moves count one (fix round 1, 5).
+        return per_month(cost_vec(q, pv, shared.eps), shared.months.shape[1])
 
     def rate(
         self, option_id: str, driver: str, variant: str, context: Mapping[str, str] | None = None
@@ -617,8 +622,8 @@ class _Run:
             h
             for h in self.ctx.held
             if h.ends_at.date() > today
-            and carries_over(h, cur.option_id, cur.variant, before_family, self.ctx.region)
-            and not carries_over(h, after_option, after_variant, after_family, self.ctx.region)
+            and self.ctx.carries(h, cur.option_id, cur.variant, before_family)
+            and not self.ctx.carries(h, after_option, after_variant, after_family)
         ]
         if not held:
             return 0.0, None, []
@@ -766,7 +771,7 @@ def _m16(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
         return cur
     gb = f.get("node.ebs_gb_per_instance")
     if not isinstance(gb, int | float) or isinstance(gb, bool):
-        return _Stop("couldnt_check", "not_read_yet")
+        return _Stop("couldnt_check", SNAPSHOT_FACTS["node.ebs_gb_per_instance"])
     after = _with_floor(cur, run.two_az)
     got = _simulated(run, cur, after)
     if isinstance(got, _Stop):
@@ -775,8 +780,7 @@ def _m16(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
     if isinstance(gp3, CouldntPrice):
         return _Stop("couldnt_price", _price_reason(gp3))
     assert isinstance(run.shared, SharedDraws) and got.saving is not None
-    hours = run.shared.months.shape[1]
-    pool = (cur.min_units - after.min_units) * float(gb) * float(gp3) * hours / HOURS_PER_MONTH
+    pool = (cur.min_units - after.min_units) * float(gb) * float(gp3)  # GB-months, a month
     got.saving = got.saving - pool * (1.0 + run.shared.eps)
     if f.get("_boot_fallback"):
         got.caps.append("low")
@@ -796,14 +800,14 @@ def _m17(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
         return _Stop("couldnt_check", "not_enough_traffic")
     od = option_draws(run.ctx.workload.workload_id, "tune", (0.0, 0.0, 0.0), (0.0, 0.0), run.n)
     q = simulate_vec(
-        cur, shared.months, run.ctx.calib, shared.b, 1.0, od, start_how=run.ctx.start_how
+        cur, shared.months, run.ctx.calib, shared.b, 1.0, od, start_how=run.ctx.month_how
     )
     hours = shared.months.shape[1]
     base = run.two_az
     spot_hours = np.maximum(q["instance_hours"] - base * hours, 0.0)
     az_ids = f.get("node.az_ids")
     if not isinstance(az_ids, str) or not az_ids:
-        return _Stop("couldnt_check", "not_read_yet")
+        return _Stop("couldnt_check", SNAPSHOT_FACTS["node.az_ids"])
     od_rate = run.rate("ec2_on_demand", "instance_hours", cur.variant, cur.context)
     os_name = cur.context.get("$operating_system", "Linux")
     spot_ctx = {
@@ -817,13 +821,13 @@ def _m17(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop:
         if isinstance(r, CouldntPrice):
             return _Stop("couldnt_price", _price_reason(r))
     assert isinstance(od_rate, Decimal) and isinstance(spot_rate, Decimal)
-    saving = spot_hours * (float(od_rate) - float(spot_rate)) * (1.0 + shared.eps)
-    moved = float(np.median(spot_hours)) * float(od_rate)
+    saving = per_month(spot_hours * (float(od_rate) - float(spot_rate)) * (1.0 + shared.eps), hours)
+    moved = float(np.median(per_month(spot_hours, hours))) * float(od_rate)  # 730-h month
     kept = base * HOURS_PER_MONTH * float(od_rate)  # the On-Demand base stays covered
     lost, stranded, lines = run.lost(
         "ec2_on_demand", "spot", cur.context.get("$instance_type"), moved, kept
     )
-    before = q["instance_hours"] * float(od_rate) * (1.0 + shared.eps)
+    before = per_month(q["instance_hours"] * float(od_rate) * (1.0 + shared.eps), hours)
     out = _Outcome(
         saving=saving - lost,
         after_month=before - saving,
@@ -992,7 +996,7 @@ def _m23(run: _Run, f: Mapping[str, object], partial: bool) -> _Outcome | _Stop 
         return q
     db_class = f.get("node.db_class")
     if not isinstance(db_class, str) or not db_class:
-        return _Stop("couldnt_check", "not_read_yet")
+        return _Stop("couldnt_check", SNAPSHOT_FACTS["node.db_class"])
     option = run.ctx.catalogue.options["aurora_provisioned"]
     context = {"$db_class": db_class}
     qf = {k: float(v) for k, v in q.items()}
@@ -1039,8 +1043,8 @@ def _unknown_reason(move_id: str, expr: Expr, f: Mapping[str, object]) -> str:
     for name in names:
         if name == "price.arm_twin" and isinstance(f.get("_present_reason"), str):
             return str(f["_present_reason"])
-        if name in NOT_READ_YET:
-            return "not_read_yet"
+        if name in SNAPSHOT_FACTS:
+            return SNAPSHOT_FACTS[name]
         if name.startswith("bill."):
             return "bill"
         try:
@@ -1212,7 +1216,7 @@ def _one_off(
         run.n,
     )
     month = got.after_month if got.after_month is not None else np.zeros(run.n)
-    daily = np.maximum(month, 0.0) / DAYS_PER_SERIES_MONTH
+    daily = np.maximum(month, 0.0) / (HOURS_PER_MONTH / 24.0)  # a 730-hour month's day
     cash = cash_one_off(od.dual_run_days, daily)
     full = one_off(od.effort_days, run.ctx.day_rate_usd, od.dual_run_days, daily)
     if full is None or got.saving is None:
@@ -1240,6 +1244,14 @@ def evaluate_tune(
         if got is not None:
             out.append(got)
     return out
+
+
+def config_month(
+    ctx: DeployContext, shared: SharedDraws, cfg: OptionConfig
+) -> np.ndarray | CouldntCheck | CouldntPrice:
+    """``cfg``'s month per draw on the workload's shared draws (list basis, x (1 + ε)), as the
+    tune moves price it; the planner reads the tuned present's month through it (Task 25)."""
+    return _Run(ctx, shared, GateResult("not_judged", None, Decimal(0), None)).month(cfg)
 
 
 @dataclass(frozen=True)

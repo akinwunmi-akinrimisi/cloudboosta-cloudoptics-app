@@ -544,10 +544,11 @@ def test_saving_measured_against_tuned_present() -> None:
     one = by(base, "M24", "ecs_fargate", "x86_64")[0]
     two = by(more, "M24", "ecs_fargate", "x86_64")[0]
     assert one.saving is not None and two.saving is not None
-    # One more t3.large every hour of the 30 days: 720 h x the made-up 0.0832 an hour, with ε.
-    extra = Decimal("0.0832") * 720
+    # One more t3.large every hour: the made-up 0.0832 an hour over a 730-hour month (the
+    # draws' 720 hours scaled by 730/720, fix round 1, 5), with ε.
+    extra = Decimal("0.0832") * 730
     diff = two.saving.p50 - one.saving.p50
-    assert abs(diff - extra) / extra < Decimal("0.05")
+    assert abs(diff - extra) / extra < Decimal("0.005")
     assert one.list_month_usd == two.list_month_usd  # the alternative is the same
 
 
