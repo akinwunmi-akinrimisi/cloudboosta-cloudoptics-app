@@ -161,6 +161,14 @@ async def test_3a_4_0079_works_for_a_plain_owner_under_force_rls(
                 conn.execute(statement, {"t": t, "u": leaver, "m": member, "old": OLD})
             conn.execute("SELECT set_config('mig_test.owner', %s, false)", (owner,))
             conn.execute(OWN_ALL)
+        # The database too, as on the managed cluster and in test_deploy_review_migration.py:
+        # ``public`` belongs to pg_database_owner, so the owner may create 0079's tables and
+        # functions in it.
+        admin.execute(
+            sql.SQL("ALTER DATABASE {} OWNER TO {}").format(
+                sql.Identifier(name), sql.Identifier(owner)
+            )
+        )
         host = _with_db(ADMIN_URL, name).split("@", 1)[1]
         cfg.set_main_option("sqlalchemy.url", f"postgresql+psycopg://{owner}:{password}@{host}")
         command.upgrade(cfg, "head")

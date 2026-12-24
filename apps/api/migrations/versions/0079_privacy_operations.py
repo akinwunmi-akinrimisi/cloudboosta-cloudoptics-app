@@ -46,13 +46,13 @@ require that setting, so an ad-hoc statement run as the owner sees nothing (ADR-
   role from writing an ``audit.purged`` entry itself.
 
 Revision ID: 0079
-Revises: 0078
+Revises: 0077
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0079"
-down_revision = "0078"
+down_revision = "0077"
 branch_labels = None
 depends_on = None
 
