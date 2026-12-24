@@ -438,9 +438,13 @@ CONNECTION_OPENERS = {
     # the restore drill: its own restored cluster (RB-03); on the live one, the admin session
     "infra/digitalocean/restore_test.py",
 }
+#: The names, not only their calls, so an alias (``make = create_async_engine``) or a
+#: ``from psycopg import connect`` is caught too.
 OPENS_A_CONNECTION = re.compile(
-    r"create_async_engine\(|create_engine\(|engine_from_config\(|PsycopgConnector\(|"
-    r"psycopg\.connect\(|psycopg\.AsyncConnection\.connect\(|ConnectionPool\("
+    r"\b(?:create_async_engine|create_engine|engine_from_config|async_engine_from_config|"
+    r"(?:Sync)?PsycopgConnector|(?:Async)?(?:Null)?ConnectionPool)\b|"
+    r"\bpsycopg\.connect\b|Connection\.connect\b|from psycopg import [^\n]*\bconnect\b|"
+    r"\basyncpg\b"
 )
 
 
