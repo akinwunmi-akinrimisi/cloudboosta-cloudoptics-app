@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import psycopg
@@ -606,42 +607,39 @@ def test_3a_2_purge_as_the_app_role_the_rb_24_path(
     app_conn: psycopg.Connection[Any], owner_sql: Callable[..., list[tuple[Any, ...]]]
 ) -> None:
     """RB-24 purges from the worker console with the app role's URL: row-level security
-    applies, and the workspace and everything in it still goes. The app role may not delete
-    users, and staging's seed makes none (--no-users), so it leaves users alone."""
+    applies, and the workspace and everything in it still goes (review N6). Staging's seed
+    makes no users (--no-users)."""
     w = ws("t1", index=909, seed=107)
     s.seed(app_conn, [w], TODAY, users=False)
     assert owner_sql("SELECT count(*) FROM cost_daily WHERE tenant_id = %s", w.tenant_id)[0][0] > 0
     assert s.purge(app_conn, [w]) == 1
     for table, sql in LEFT_AFTER_PURGE.items():
         assert owner_sql(sql, w.tenant_id) == [(0,)], table
-    assert s.purge_users(app_conn, [w]) is None
 
 
-def test_3a_2_purge_removes_the_seeds_own_sign_in_users(
+def test_3a_2_purge_keeps_user_accounts_and_says_so(
     app_conn: psycopg.Connection[Any],
     database: dict[str, str],
     owner_sql: Callable[..., list[tuple[Any, ...]]],
 ) -> None:
-    """Local and CI seeds sign their users in as ``dev|<email>``; a purge by a role that may
-    delete users removes them too, and only them (review N6)."""
+    """The seeder ships in the API image, and the DPA says accounts are not deleted
+    automatically yet (R5; apps/site/tests/legal-pages.test.mjs fails if the API's code
+    deletes from app_user). A purge, even by the owner, leaves the seed's sign-in users
+    and says how many and how to remove them (review N6)."""
     w = ws("t1", index=910, seed=108)
     s.seed(app_conn, [w], TODAY)
-    owner_sql(
-        "SELECT id FROM app_user_sign_in(gen_random_uuid(), %s, %s, 'Keep', true)",
-        "dev|keep-910@example.com",
-        "keep-910@example.com",
-    )
     emails = list(w.users)
-    assert owner_sql("SELECT count(*) FROM app_user WHERE email = ANY(%s)", emails) == [
-        (len(emails),)
-    ]
     url = database["owner"].replace("postgresql+psycopg://", "postgresql://")
     with psycopg.connect(url, autocommit=True) as owner:
         assert s.purge(owner, [w]) == 1
-        assert s.purge_users(owner, [w]) == len(emails)
-        assert s.purge_users(owner, [w]) == 0
-    assert owner_sql("SELECT count(*) FROM app_user WHERE email = ANY(%s)", emails) == [(0,)]
-    assert owner_sql("SELECT count(*) FROM app_user WHERE email = 'keep-910@example.com'") == [(1,)]
+    assert owner_sql("SELECT count(*) FROM app_user WHERE email = ANY(%s)", emails) == [
+        (len(emails),)
+    ]
+    note = s.kept_users_note([w])
+    assert f"kept the seed's {len(emails)} sign-in users" in note
+    assert "drop the local or CI database" in note
+    source = Path(s.__file__).read_text(encoding="utf-8")
+    assert not re.search(r"DELETE\s+FROM\s+app_user\b", source, re.IGNORECASE)
 
 
 def test_member_email_must_have_signed_in(app_conn: psycopg.Connection[Any]) -> None:

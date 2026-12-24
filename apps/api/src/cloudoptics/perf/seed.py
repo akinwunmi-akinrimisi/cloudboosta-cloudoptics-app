@@ -641,10 +641,6 @@ INSERT_CREDIT_BALANCE = (
 # Only a workspace the seeder named: its id comes from the seed (uuid5), and the name is checked
 # too, so a purge can never take a real workspace.
 DELETE_TENANT = "DELETE FROM tenant WHERE id = %(t)s AND name = %(name)s"
-# Only the seed's own sign-in users: an email of the seeder's (seed, workspace and user number
-# at example.com) signed in through the dev subject that email gives.
-DELETE_USER = "DELETE FROM app_user WHERE email = %(email)s AND auth_subject = %(sub)s"
-MAY_DELETE_USERS = "SELECT has_table_privilege('app_user', 'DELETE')"
 
 
 @dataclass
@@ -876,18 +872,16 @@ def purge(conn: Any, workspaces: Sequence[Workspace]) -> int:
     return deleted
 
 
-def purge_users(conn: Any, workspaces: Sequence[Workspace]) -> int | None:
-    """Delete the seed's own sign-in users (local and CI seeds; staging's uses --no-users).
-    None when the role may not delete users (the app role may not, by design: 0041)."""
-    with conn.transaction(), conn.cursor() as cur:
-        if not cur.execute(MAY_DELETE_USERS).fetchone()[0]:
-            return None
-        deleted = 0
-        for ws in workspaces:
-            for email in ws.users:
-                cur.execute(DELETE_USER, {"email": email, "sub": f"dev|{email}"})
-                deleted += cur.rowcount
-    return deleted
+def kept_users_note(workspaces: Sequence[Workspace]) -> str:
+    """What a purge leaves: the seed's own sign-in users (local and CI seeds; staging's uses
+    --no-users). The API ships no account deletion (the DPA says accounts are not deleted
+    automatically yet, R5, and apps/site/tests/legal-pages.test.mjs fails if the API's code
+    deletes from ``app_user``), so the seeder never deletes one."""
+    users = sum(len(ws.users) for ws in workspaces)
+    return (
+        f"kept the seed's {users} sign-in users (dev|<email> at example.com): the API ships no "
+        "account deletion; drop the local or CI database to remove them"
+    )
 
 
 def manifest(workspaces: Sequence[Workspace], members: Sequence[str] = ()) -> list[dict[str, Any]]:
@@ -967,12 +961,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.purge:
             print(f"deleted {purge(conn, workspaces)} workspaces")
             if not args.no_users:
-                users = purge_users(conn, workspaces)
-                print(
-                    "this role may not delete users: the seed's sign-in users are left"
-                    if users is None
-                    else f"deleted {users} sign-in users"
-                )
+                print(kept_users_note(workspaces))
             return 0
         started = datetime.now(UTC)
 
