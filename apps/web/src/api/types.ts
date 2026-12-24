@@ -1703,6 +1703,9 @@ export class ApiError extends Error {
   }
 }
 
+/** HttpApi's message for an error body with neither a title nor a text detail. */
+export const untitled = (status: number): string => `Request failed (${status})`
+
 /** Shown when the API refuses a request because of its rate limits (429). */
 export function rateLimitedMessage(seconds: number | undefined): string {
   const wait = seconds && seconds > 0 ? `in ${seconds} second${seconds === 1 ? '' : 's'}` : 'in a minute'

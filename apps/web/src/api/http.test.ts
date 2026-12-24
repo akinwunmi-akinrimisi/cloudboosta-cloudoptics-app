@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { HttpApi, parseRetryAfter } from './http'
+import { adviceOff, groupGone, reportNotYet } from './deploy'
+import { API_ERROR, httpError } from './deployShapes'
+import { DETAIL, REPORT, askProblem, missing } from '../pages/applications/screenWords'
+import { staffProblem } from '../pages/staff/StaffLayout'
 import { ApiError, MFA_REQUIRED_MESSAGE, isRateLimited, rateLimitedMessage } from './types'
 
 describe('HttpApi with an identity provider', () => {
@@ -141,5 +145,49 @@ describe('HttpApi application map calls', () => {
       ['POST', '/api/v1/tenants/t1/connections/c1/map/enable'],
       ['POST', '/api/v1/tenants/t1/map/refresh'],
     ])
+  })
+})
+
+describe("HttpApi reads the API's own error bodies (PR #196 nits S1)", () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('the S5b-off 404 has only a detail; problem details have a title: each reads as what is missing', async () => {
+    const off = await httpError(API_ERROR.adviceOff)
+    expect(off).toBeInstanceOf(ApiError)
+    expect((off as ApiError).message).toBe('Not available for this workspace.')
+    expect(adviceOff(off)).toBe(true)
+    // The staff pages show the API's words, not "Request failed (404)".
+    expect(staffProblem(off)).toBe('Not available for this workspace.')
+    const notYet = await httpError(API_ERROR.reportNotYet)
+    expect(reportNotYet(notYet)).toBe(true)
+    expect(adviceOff(notYet) || groupGone(notYet)).toBe(false)
+    const gone = await httpError(API_ERROR.groupGone)
+    expect(groupGone(gone)).toBe(true)
+    expect(adviceOff(gone) || reportNotYet(gone)).toBe(false)
+    // The screens' lines for them (OptionDetail and Report share missing()).
+    expect(missing(off, DETAIL.notFound)).toBe(DETAIL.adviceOff)
+    expect(missing(notYet, DETAIL.notFound)).toBe(REPORT.notYet)
+    expect(missing(gone, DETAIL.notFound)).toBe(DETAIL.groupGone)
+    expect(missing(await httpError(API_ERROR.optionGone), DETAIL.notFound)).toBe(DETAIL.notFound)
+  })
+
+  it('a title wins over a detail; a detail that is not text (a validation list) is not a message', async () => {
+    expect(((await httpError([404, { title: 'Group not found', detail: 'other' }])) as ApiError).message).toBe('Group not found')
+    expect(((await httpError([422, { detail: [{ loc: ['body'], msg: 'x' }] }])) as ApiError).message).toBe('Request failed (422)')
+  })
+})
+
+describe("an ask #199 refuses (askProblem): the API's title first, our line only without one", () => {
+  it('both 409s show their titles; a 409 without a title reads by its code, else a general line', async () => {
+    const rejected = await httpError(API_ERROR.buildRejected)
+    expect((rejected as ApiError).code).toBeUndefined()
+    expect(askProblem(rejected)).toBe("Cloudboosta reviewed this and doesn't recommend it, so we won't build it.")
+    const withdrawn = await httpError(API_ERROR.buildWithdrawn)
+    expect((withdrawn as ApiError).code).toBe('build_withdrawn')
+    expect(askProblem(withdrawn)).toBe(API_ERROR.buildWithdrawn[1].title)
+    // Bodies without a title: the code picks our line, and with no code a general one.
+    expect(askProblem(await httpError([409, { code: 'build_withdrawn' }]))).toBe(DETAIL.askWithdrawn)
+    expect(askProblem(await httpError([409, {}]))).toBe(DETAIL.askRefused)
+    expect(askProblem(await httpError(API_ERROR.itemGone))).toBe(DETAIL.askGone)
   })
 })

@@ -1,0 +1,52 @@
+/* The deployment-advice report's print layout (plan Task 34). MDN "Printing" and "break-inside"
+   (read 24 Dec 2026): @media print rules, and break-inside: avoid (with the page-break-inside
+   alias) so a table, a chart or a list item is not cut across two pages. Scoped to the page that
+   holds the report, so nothing else prints differently. The back link sits outside the report
+   article, so the print-hide rule is scoped to the page (body:has), not to the article. */
+@media print {
+  body:has([data-deploy-report]) nav,
+  body:has([data-deploy-report]) header,
+  body:has([data-deploy-report]) aside,
+  body:has([data-deploy-report]) [data-print-hide] {
+    display: none !important;
+  }
+
+  /* The chart tables are hidden on screen until asked for; on paper they are the chart's figures.
+     Tailwind's preflight hides [hidden] with display: none !important in @layer base, and an
+     important declaration in a layer beats an unlayered one (CSS Cascade 5), so this rule sits in
+     the same layer and wins on specificity. */
+  @layer base {
+    [data-deploy-report] [data-chart-table][hidden] {
+      display: block !important;
+    }
+  }
+
+  [data-deploy-report] [data-chart-table],
+  [data-deploy-report] [data-options-table],
+  [data-deploy-report] [role='region'] {
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  [data-deploy-report] [data-options-table] table {
+    min-width: 0 !important;
+  }
+
+  [data-deploy-report] table,
+  [data-deploy-report] figure,
+  [data-deploy-report] li,
+  [data-deploy-report] [data-report-item] {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  [data-deploy-report] h2,
+  [data-deploy-report] h3 {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  [data-deploy-report] a {
+    color: inherit;
+  }
+}
