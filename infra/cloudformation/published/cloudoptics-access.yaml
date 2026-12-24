@@ -8,7 +8,7 @@ Description: >-
 
 Metadata:
   cloudoptics:
-    templateVersion: "2.2.0"
+    templateVersion: "2.3.0"
   AWS::CloudFormation::Interface:
     ParameterGroups:
       - Label: { default: Connection (pre-filled by Cloudoptics) }
@@ -980,6 +980,21 @@ Resources:
                   - resource-explorer-2:GetView
                   - resource-explorer-2:ListViews
                 Resource: "*"
+              # 2.3.0 (ADR-024 1.2). Only GetFunctionScalingConfig has a resource type.
+              - Sid: ScalingConfiguration
+                Effect: Allow
+                Action:
+                  - autoscaling:DescribeAutoScalingGroups
+                  - autoscaling:DescribePolicies
+                  - autoscaling:DescribeScheduledActions
+                  - autoscaling:DescribeWarmPool
+                  - autoscaling:DescribeScalingActivities
+                  - application-autoscaling:DescribeScalableTargets
+                  - application-autoscaling:DescribeScalingPolicies
+                  - application-autoscaling:DescribeScheduledActions
+                  - application-autoscaling:GetPredictiveScalingForecast
+                  - lambda:GetFunctionScalingConfig
+                Resource: "*"
               # Belt and braces: nothing here is allowed above, but an explicit Deny
               # still wins if someone later attaches a broad policy such as ViewOnlyAccess.
               - Sid: NeverDataOrSecrets
@@ -997,9 +1012,26 @@ Resources:
                   - secretsmanager:GetSecretValue
                   - ssm:GetParameter*
                   - kms:Decrypt
-                  - lambda:GetFunction*
+                  # Exact names: GetFunction* would deny GetFunctionScalingConfig.
+                  - lambda:GetFunction
+                  - lambda:GetFunctionCodeSigningConfig
+                  - lambda:GetFunctionConcurrency
+                  - lambda:GetFunctionConfiguration
+                  - lambda:GetFunctionEventInvokeConfig
+                  - lambda:GetFunctionRecursionConfig
+                  - lambda:GetFunctionUrlConfig
                   - lambda:ListFunctions
+                  - lambda:GetLayerVersion
+                  - lambda:ListVersionsByFunction
+                  - lambda:GetDurableExecution
+                  - lambda:GetDurableExecutionHistory
+                  - lambda:GetDurableExecutionState
+                  - lambda:ListDurableExecutionsByFunction
+                  - lambda:GetDurableExecutionJob
+                  - lambda:ListDurableExecutionJobs
                   - ecs:DescribeTaskDefinition
+                  - ecs:DescribeTasks
+                  - autoscaling:DescribeLaunchConfigurations
                   - ec2:DescribeInstanceAttribute
                   - ec2:DescribeLaunchTemplateVersions
                   - ec2:GetLaunchTemplateData
@@ -1016,6 +1048,14 @@ Resources:
                   - sqs:ReceiveMessage
                   - logs:GetLogEvents
                   - logs:FilterLogEvents
+                  - logs:StartQuery
+                  - logs:GetQueryResults
+                  - apprunner:DescribeService
+                  - amplify:GetApp
+                  - batch:DescribeJobDefinitions
+                  - elasticbeanstalk:DescribeConfigurationSettings
+                  - lightsail:GetContainerServiceDeployments
+                  - eks:AccessKubernetesApi
                 Resource: "*"
               - Sid: NeverApiKeys
                 Effect: Deny
@@ -1031,7 +1071,7 @@ Resources:
       ServiceTimeout: "960"
       Action: setup
       # A new version number makes every update run the setup step (and the callback) again.
-      TemplateVersion: "2.2.0"
+      TemplateVersion: "2.3.0"
       StackName: !Ref AWS::StackName
       AccountId: !Ref AWS::AccountId
       ExternalId: !Ref ExternalId
@@ -1049,7 +1089,7 @@ Resources:
 
 Outputs:
   TemplateVersion:
-    Value: "2.2.0"
+    Value: "2.3.0"
   BillingRoleArn:
     Value: !GetAtt BillingRole.Arn
   ResourceRoleArn:

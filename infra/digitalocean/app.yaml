@@ -71,11 +71,18 @@ services:
       # Served by the site component (apps/site/scripts/copy-templates.mjs).
       - key: CLOUDOPTICS_CFN_TEMPLATE_DOWNLOAD_BASE
         value: https://cloudoptics.cloudboosta.com/cfn
+      # The newest access template customers can get (infra/cloudformation/published). Staging
+      # setup uploads the published copies (bootstrap.py) before it applies this spec
+      # (provision.py), so the version is raised only after the bucket holds it (published
+      # README, steps 2 and 3). Founder approval for 2.3.0 (O1): 24 Dec 2026.
+      - &env_template_published { key: CLOUDOPTICS_ACCESS_TEMPLATE_PUBLISHED, value: "2.3.0" }
 
 workers:
   - name: worker
     image: *image
-    instance_size_slug: apps-s-1vcpu-0.5gb
+    # 1 GB for the cost map's deployment advice (Monte Carlo headroom, FQ8 / owner action O10,
+    # founder approval 24 Dec 2026).
+    instance_size_slug: apps-s-1vcpu-1gb-fixed
     instance_count: 1
     run_command: python -m cloudoptics.worker
     # A busy worker runs hot by design (bill loads), so CPU alerts only when it stays high.
@@ -83,7 +90,7 @@ workers:
       - { rule: CPU_UTILIZATION, operator: GREATER_THAN, value: 90, window: ONE_HOUR }
       - *alert_mem
       - *alert_restarts
-    envs: [*env_environment, *env_auth, *env_jobs, *env_app_db, *env_data_key, *env_app_url, *env_api_url]
+    envs: [*env_environment, *env_auth, *env_jobs, *env_app_db, *env_data_key, *env_app_url, *env_api_url, *env_template_published]
 
 jobs:
   - name: migrate

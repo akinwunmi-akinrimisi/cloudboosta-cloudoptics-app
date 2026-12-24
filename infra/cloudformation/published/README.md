@@ -13,9 +13,9 @@ The copies customers can get today. Everything customer-facing uses these, never
 
 | File | Version |
 |---|---|
-| `cloudoptics-access.yaml` | 2.2.0 |
-| `resource-role.yaml` | 1.1.0 |
-| `resource-stackset.yaml` | 1.1.0 |
+| `cloudoptics-access.yaml` | 2.3.0 |
+| `resource-role.yaml` | 1.2.0 |
+| `resource-stackset.yaml` | 1.2.0 |
 
 ## Publishing a new version (owner action O1: access 2.3.0, resource role 1.2.0)
 
