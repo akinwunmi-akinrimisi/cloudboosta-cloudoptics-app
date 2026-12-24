@@ -54,6 +54,18 @@ jobs:
           HYPOTHESIS_PROFILE: judge_d
       - run: uv run pip-audit --skip-editable --progress-spinner off
 
+  prd-trace:
+    # Every PRD v2 item has a manifest entry, and every claim of "built" points at a test that
+    # exists (scripts/prd_trace.py, docs/prd-trace.yaml). Needs no database, so it runs in seconds.
+    # The script's own tests run in the backend job (apps/api/tests/test_prd_trace.py).
+    name: PRD trace (every PRD item mapped to tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run --no-project --with pyyaml==6.0.5 python scripts/prd_trace.py
+
   frontend:
     name: Frontend (lint, types, tests, build, size)
     runs-on: ubuntu-24.04

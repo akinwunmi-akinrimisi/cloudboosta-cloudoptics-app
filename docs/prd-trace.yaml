@@ -1,0 +1,912 @@
+# PRD v2 traceability manifest. Checked by scripts/prd_trace.py in CI (see docs/prd-status.md).
+# One entry per PRD stage bullet (<stage>-<n>) and per acceptance criterion (<SPEC>-AC<n>).
+# text must equal the PRD text (whitespace aside), so a PRD edit forces an update here.
+# status: done | gated | partial | todo | owner | phase7. done, partial and gated need tests;
+# partial and gated need a note; owner needs owner_action. tests: apps/api/tests/<file>.py::<test_name>
+# or apps/web/src/<file>.test.ts(x)::<part of the test title>.
+items:
+  - id: 0a-1
+    text: "WorkOS sign-in, workspaces, Admin/Member/Viewer roles"
+    status: done
+    tests:
+      - "apps/api/tests/test_workos_auth.py::test_valid_token_reads_the_email_from_workos_once"
+      - "apps/api/tests/test_workos_auth.py::test_rejects_bad_tokens"
+      - "apps/api/tests/test_identity.py::test_roles_are_enforced"
+      - "apps/api/tests/test_identity.py::test_other_users_cannot_see_a_workspace"
+  - id: 0a-2
+    text: "Row-level security forced on every tenant table"
+    status: done
+    tests:
+      - "apps/api/tests/test_rls_lint.py::test_tenant_tables_enable_and_force_rls_with_a_tenant_policy"
+      - "apps/api/tests/test_rls_lint.py::test_app_role_cannot_bypass_rls"
+      - "apps/api/tests/test_cross_tenant.py::test_every_tenant_table_is_isolated_for_the_app_role"
+      - "apps/api/tests/test_isolation_and_audit.py::test_rls_hides_other_tenants_rows"
+      - "apps/api/tests/test_isolation_and_audit.py::test_rls_blocks_writes_into_another_tenant"
+  - id: 0a-3
+    text: "Audit log"
+    status: done
+    tests:
+      - "apps/api/tests/test_isolation_and_audit.py::test_audit_chain_verifies_and_detects_tampering"
+      - "apps/api/tests/test_isolation_and_audit.py::test_app_role_cannot_edit_or_delete_audit_rows"
+      - "apps/api/tests/test_audit_platform_chain.py::test_platform_rows_link_through_the_app_role"
+  - id: 0b-1
+    text: "DigitalOcean App Platform: API, worker, migrate job, site, app, demo"
+    status: done
+    tests:
+      - "apps/api/tests/test_provision.py::test_supplied_values_reach_api_and_worker_only"
+      - "apps/api/tests/test_provision.py::test_the_applied_spec_keeps_every_alert_rule"
+      - "apps/api/tests/test_provision.py::test_existing_values_survive_a_plain_redeploy"
+    evidence:
+      - "infra/digitalocean/app.yaml"
+  - id: 0b-2
+    text: "Signed images, staging deploys from CI"
+    status: partial
+    tests:
+      - "apps/api/tests/test_provision.py::test_existing_values_survive_a_plain_redeploy"
+      - "apps/api/tests/test_settings_guard.py::test_the_api_refuses_to_start"
+    evidence:
+      - ".github/workflows/container.yml"
+      - ".github/workflows/deploy-staging.yml"
+    note: "Only the deploy settings are unit-tested. Image signing and the staging deploy are proven by the container and deploy-staging workflows, not by a repo test."
+  - id: 0b-3
+    text: "First security audit: 17 findings, all fixed"
+    status: done
+    tests:
+      - "apps/api/tests/test_connect_invites.py::test_expiry"
+      - "apps/api/tests/test_connect_invites.py::test_revocation_and_replacement"
+      - "apps/api/tests/test_access_connect.py::test_a_wrong_external_id_is_refused"
+      - "apps/api/tests/test_reencrypt.py::test_the_job_re_encrypts_every_legacy_secret_once"
+      - "apps/api/tests/test_rate_limits.py::test_callback_is_limited_per_client_address"
+      - "apps/api/tests/test_ingestion_pipeline.py::test_normalised_output_stays_in_its_folder"
+      - "apps/api/tests/test_ingestion_pipeline.py::test_rows_files_and_bytes_are_limited"
+    note: "One or more tests per audit fix family (connection intents, callback, secrets, rate limits, parser limits); the audit report itself lives outside the repo."
+  - id: 1a-1
+    text: "CloudFormation one-button connect"
+    status: done
+    tests:
+      - "apps/api/tests/test_connections.py::test_create_connection_returns_a_quick_create_link"
+      - "apps/api/tests/test_access_connect.py::test_one_click_link_needs_no_account_id"
+      - "apps/api/tests/test_access_connect.py::test_the_stack_reports_its_account_and_the_connection_is_checked"
+      - "apps/api/tests/test_cloudformation.py::test_roles_are_read_only"
+      - "apps/api/tests/test_cloudformation.py::test_trust_requires_external_id_and_short_sessions"
+  - id: 1a-2
+    text: "Cost and usage files turned into the FOCUS format"
+    status: done
+    tests:
+      - "apps/api/tests/test_ingestion_pipeline.py::test_billed_cost_is_the_invoice_total"
+      - "apps/api/tests/test_ingestion_pipeline.py::test_clean_fixture_passes_quality_checks"
+      - "apps/api/tests/test_ingestion_pipeline.py::test_load_export_from_a_folder_writes_focus_parquet"
+      - "apps/api/tests/test_ingestion_pipeline.py::test_savings_plan_is_amortised_without_changing_the_total"
+  - id: 1a-3
+    text: "Cost overview, trends, forecast, CSV export"
+    status: done
+    tests:
+      - "apps/api/tests/test_trends.py::test_forecast_with_monthly_charges_trend_rate_and_fx_split"
+      - "apps/api/tests/test_trends.py::test_a_straight_line_is_found_and_bounded"
+      - "apps/api/tests/test_exports.py::test_costs_export_by_service_account_and_tag_in_both_currencies"
+      - "apps/api/tests/test_cost_explorer.py::test_daily_and_breakdown_from_the_report"
+      - "apps/web/src/app/App.test.tsx::explores costs by dimension and range"
+      - "apps/web/src/app/App.test.tsx::exports the cost table and the recommendation list"
+  - id: 1a-4
+    text: "Exchange rates set by staff, with history"
+    status: done
+    tests:
+      - "apps/api/tests/test_fx.py::test_only_staff_can_set_rates"
+      - "apps/api/tests/test_fx.py::test_manual_rates_carry_forward_five_days"
+      - "apps/api/tests/test_fx.py::test_feed_is_used_only_without_manual_rates"
+    note: "History is the stored per-day rate rows."
+  - id: 1b-1
+    text: "Savings rules R1 to R8, R6b, R10 with risk scores"
+    status: done
+    tests:
+      - "apps/api/tests/test_recommendations.py::test_unattached_volume_confidence_risk_and_fix"
+      - "apps/api/tests/test_recommendations.py::test_gp2_to_gp3_matches_performance"
+      - "apps/api/tests/test_compute_rules.py::test_idle_server_includes_its_disks_and_is_high_confidence_over_32_days"
+      - "apps/api/tests/test_compute_rules.py::test_rightsizing_one_size_down_with_headroom"
+      - "apps/api/tests/test_schedule_rule.py::test_tagged_server_running_all_week_gets_an_office_hours_schedule"
+      - "apps/api/tests/test_billing_rules.py::test_idle_nat_gateway"
+      - "apps/api/tests/test_billing_rules.py::test_extended_support_for_rds_and_eks"
+      - "apps/api/tests/test_commitments.py::test_options_break_even_and_matrix"
+  - id: 1b-2
+    text: "Assign, track and verify savings"
+    status: done
+    tests:
+      - "apps/api/tests/test_recommendation_workflow.py::test_assign_comment_and_history"
+      - "apps/api/tests/test_recommendation_workflow.py::test_filters_and_bulk_changes"
+      - "apps/api/tests/test_verification.py::test_done_is_verified_with_events_and_audit"
+      - "apps/api/tests/test_verification.py::test_realised_savings_from_the_bills"
+      - "apps/web/src/app/App.test.tsx::lists recommendations best first and walks one to done"
+      - "apps/web/src/app/App.test.tsx::assigns, comments, acts on several at once"
+  - id: 1b-3
+    text: "Budgets, anomalies, credits runway, weekly digest, monthly report"
+    status: done
+    tests:
+      - "apps/api/tests/test_budgets.py::test_thresholds_alert_once_a_month_in_the_budget_currency"
+      - "apps/api/tests/test_anomalies.py::test_a_spike_is_found_explained_alerted_once_and_triaged"
+      - "apps/api/tests/test_credits.py::test_runway_from_the_bills_and_the_entered_balance"
+      - "apps/api/tests/test_digest.py::test_each_member_gets_one_digest_about_last_week"
+      - "apps/api/tests/test_monthly_report.py::test_the_report_is_made_once_emailed_and_kept"
+  - id: 2a-1
+    text: "Connections, labels and emails work for any cloud"
+    status: done
+    tests:
+      - "apps/api/tests/test_provider_naming.py::test_labels_match_the_registry"
+      - "apps/api/tests/test_provider_naming.py::test_workspace_wording"
+      - "apps/api/tests/test_provider_naming.py::test_digest_wording_follows_the_workspace_providers"
+      - "apps/api/tests/test_providers.py::test_api_responses_name_the_provider"
+      - "apps/api/tests/test_migration_provider_core.py::test_up_and_down_keep_aws_data"
+  - id: 2b-1
+    text: "Google Cloud: console clicks, one service account per connection"
+    status: done
+    tests:
+      - "apps/api/tests/test_gcp.py::test_connect_makes_an_account_and_checks_each_step"
+      - "apps/api/tests/test_gcp.py::test_bills_load_into_the_shared_cost_tables"
+      - "apps/api/tests/test_gcp.py::test_viewers_cannot_connect"
+    note: "Built and tested; not offered to new customers until Phase 7 (shown as Incoming feature)."
+  - id: 2b-2
+    text: "DigitalOcean: sign in with DigitalOcean"
+    status: done
+    tests:
+      - "apps/api/tests/test_digitalocean_oauth.py::test_sign_in_connects_and_loads_costs"
+      - "apps/api/tests/test_digitalocean_oauth.py::test_state_tampering_replay_and_expiry"
+      - "apps/api/tests/test_digitalocean_oauth.py::test_disconnect_revokes_then_wipes"
+    note: "Built and tested; not offered to new customers until Phase 7 (shown as Incoming feature)."
+  - id: 2b-3
+    text: "Azure: FOCUS export with ownership tag"
+    status: done
+    tests:
+      - "apps/api/tests/test_azure.py::test_connect_loads_costs_resources_and_recommendations"
+      - "apps/api/tests/test_azure.py::test_manifests_are_checked"
+      - "apps/api/tests/test_azure.py::test_tags_and_subscriptions_are_read_in_every_form"
+    note: "Built and tested; not offered to new customers until Phase 7 (shown as Incoming feature)."
+  - id: 2c-1
+    text: "Send-to-your-cloud-admin link (#118, merged)"
+    status: done
+    tests:
+      - "apps/api/tests/test_connect_invites.py::test_aws_hand_off_follows_the_stack"
+      - "apps/api/tests/test_connect_invites.py::test_expiry"
+      - "apps/api/tests/test_connect_invites.py::test_other_workspaces_and_roles"
+      - "apps/web/src/app/App.test.tsx::sends the AWS step to the cloud admin, who connects it without joining (demo)"
+  - id: 2c-2
+    text: "Azure sign-in (#132, merged)"
+    status: done
+    tests:
+      - "apps/api/tests/test_azure_signin.py::test_sign_in_plans_creates_and_costs_load"
+      - "apps/api/tests/test_azure_signin.py::test_state_tampering_replay_expiry_and_other_users"
+    note: "Built and tested; not offered to new customers until Phase 7."
+  - id: 2c-3
+    text: "Azure sign-in through the admin link (moved to 7a)"
+    status: phase7
+    tests: []
+    note: "Moved to 7a on 24 Dec 2026."
+  - id: 2c-4
+    text: "Owner set-up: DigitalOcean and Google Cloud settings, Microsoft publisher verification (moved to 7a)"
+    status: phase7
+    tests: []
+    note: "Moved to 7a on 24 Dec 2026. The settings are an owner step."
+  - id: 3a-1
+    text: "Second security audit, focused on the AWS connect and sign-in flows and everything built since the first audit (the Google Cloud, Azure and DigitalOcean connectors are audited again in 7a, before they are offered)"
+    status: owner
+    tests: []
+    owner_action: "Run the second security audit (docs/11d) on the AWS connect and sign-in flows and everything built since the first audit, and fix the findings."
+  - id: 3a-2
+    text: "Load test at 3 times expected volume, plus a 24-hour soak"
+    status: todo
+    tests: []
+    evidence:
+      - "apps/e2e/load/api.js"
+      - ".github/workflows/e2e.yml"
+    note: "Only a k6 smoke test exists (apps/e2e/load/api.js, run by e2e.yml). No 3x-volume load test or 24-hour soak yet."
+  - id: 3a-3
+    text: "Operational readiness: runbooks, alerts, backups restored once"
+    status: partial
+    tests:
+      - "apps/api/tests/test_restore_test.py::test_checks_read_every_workspace_and_leave_rls_forced"
+      - "apps/api/tests/test_restore_test.py::test_a_failed_step_still_deletes_the_cluster"
+      - "apps/api/tests/test_provision.py::test_the_applied_spec_keeps_every_alert_rule"
+      - "apps/api/tests/test_provision.py::test_alerting_sets_recipients_and_uptime_checks_once"
+    evidence:
+      - "docs/11g_runbooks.md"
+      - ".github/workflows/restore-test.yml"
+    note: "Restore script, alert rules and runbooks RB-01 to RB-16 exist. No recorded restore run, and runbooks listed in RB-07 are still to write."
+  - id: 3a-4
+    text: "Privacy notice, terms, data processing agreement, sub-processor list"
+    status: todo
+    tests: []
+    note: "Legal pages are not on main yet."
+  - id: 3b-1
+    text: "Currency switch: USD, NGN, GBP, default USD (CUR)"
+    status: partial
+    tests:
+      - "apps/api/tests/test_identity.py::test_patch_me_currency_view"
+      - "apps/api/tests/test_cross_tenant.py::test_app_role_writes_only_its_own_currency_view"
+      - "apps/web/src/lib/currency.test.ts::shows USD only, local only, or both"
+      - "apps/web/src/app/App.test.tsx::switches the currency view from the top bar"
+    note: "A per-user view switch exists with USD, Local or Both. The USD, NGN, GBP choice and the USD default are not built."
+  - id: 3b-2
+    text: "Exchange-rate truth (FXT)"
+    status: partial
+    tests:
+      - "apps/api/tests/test_fx.py::test_decomposition_splits_usage_and_fx_effects"
+      - "apps/api/tests/test_fx.py::test_feed_is_used_only_without_manual_rates"
+      - "apps/api/tests/test_fx.py::test_only_staff_can_set_rates"
+    note: "Staff-set official and market rates and the usage-versus-currency split exist. Bills-paid currency, rate paid per month and the stressed forecast are not built."
+  - id: 3b-3
+    text: "Guardrail check (GRD)"
+    status: todo
+    tests: []
+    note: "No guardrail check on main yet."
+  - id: 3b-4
+    text: "Credits countdown, sharper (CRD)"
+    status: partial
+    tests:
+      - "apps/api/tests/test_credits.py::test_runway_from_the_bills_and_the_entered_balance"
+      - "apps/web/src/app/App.test.tsx::shows the credits runway and warns on the overview when they end soon"
+    note: "The v1 runway with a 90-day warning exists. The first-bill-after-credits figure, the cut-before-the-cliff list and the 90/30/7-day alerts are not built."
+  - id: 3b-5
+    text: "Founder weekly review (REV)"
+    status: partial
+    tests:
+      - "apps/api/tests/test_digest.py::test_the_digest_is_due_on_monday_from_seven_local"
+      - "apps/api/tests/test_digest.py::test_each_member_gets_one_digest_about_last_week"
+      - "apps/api/tests/test_trends.py::test_what_changed_on_the_api_in_the_digest_and_the_report"
+    note: "The weekly digest exists. The one-page review with guardrail and credits status and five owned actions is not built."
+  - id: 3c-1
+    text: "Recruit 8 to 12 startups, starting in Nigeria"
+    status: owner
+    tests: []
+    owner_action: "Recruit 8 to 12 startups, starting in Nigeria."
+  - id: 3c-2
+    text: "Ask the six design-partner questions"
+    status: owner
+    tests: []
+    owner_action: "Ask the six design-partner questions and record the answers."
+  - id: 3c-3
+    text: "Weekly feedback review; product analytics on activation and actions"
+    status: partial
+    tests:
+      - "apps/api/tests/test_analytics.py::test_each_step_is_recorded_once_from_its_own_code_path"
+      - "apps/api/tests/test_analytics.py::test_the_funnel_counts_by_source"
+    note: "Privacy-friendly funnel analytics exist. The weekly feedback review is an owner routine."
+  - id: 3d-1
+    text: "How each application runs today, from hourly and per-minute CloudWatch metrics and the bill (\"How it runs\")"
+    status: gated
+    tests:
+      - "apps/api/tests/test_deploy_routes_profile.py::test_profile_before_any_run"
+      - "apps/api/tests/test_deploy_routes_profile.py::test_estimate_matches_plan_counts"
+      - "apps/web/src/pages/applications/HowItRuns.test.tsx::says how busy it gets, in words"
+    note: "Built but off: deployment advice needs the setting on and the workspace on the allow-list until the pilot starts."
+  - id: 3d-2
+    text: "Tune what you have first: scaling settings, schedules, warm pools, Spot, Graviton, EKS extended support, Aurora storage type (M13 to M23)"
+    status: partial
+    tests:
+      - "apps/api/tests/test_deploy_tune.py::test_order_and_bill_based_constants"
+      - "apps/api/tests/test_deploy_tune.py::test_tune_moves_compound_not_double_counted"
+      - "apps/api/tests/test_deploy_tune.py::test_m17_hidden_until_question_5"
+      - "apps/web/src/pages/applications/TuneMoves.test.tsx::cards in API order with ranges ordered"
+    note: "Moves M13 to M23 are calculated and the cards are built. No route serves a saved plan yet (S5b plan Task 27)."
+  - id: 3d-3
+    text: "Other ways to run it: servers to containers (ECS on Fargate or Express Mode), servers to serverless (Lambda), Lambda to containers or Lambda Managed Instances, Fargate to ECS Managed Instances, ECS on EC2 to Fargate, App Runner to ECS Express Mode, static content to S3 and CloudFront, DynamoDB capacity mode (M24 to M36)"
+    status: partial
+    tests:
+      - "apps/api/tests/test_deploy_replatform.py::test_m24_detect"
+      - "apps/api/tests/test_deploy_replatform.py::test_only_detected_moves_are_evaluated"
+      - "apps/api/tests/test_deploy_replatform.py::test_four_answers_required"
+      - "apps/api/tests/test_moves_catalogue.py::test_all_moves_load"
+    note: "M24 to M29, M31, M32, M35 and M36 are calculated. M30, M33 and M34 are left out on purpose (see test_all_moves_load). No route or page shows them yet."
+  - id: 3d-4
+    text: "Each with a plan and analysis: saving range (P10 to P90), effort, payback, break-even traffic, Well-Architected effects, checks before moving, rollback and migration steps with dated sources"
+    status: partial
+    tests:
+      - "apps/api/tests/test_deploy_plan.py::test_total_range_from_per_draw_sums_not_summed_percentiles"
+      - "apps/api/tests/test_deploy_payback.py::test_payback_boundaries"
+      - "apps/api/tests/test_deploy_payback.py::test_no_day_rate_gives_days_and_cash_only"
+      - "apps/api/tests/test_deploy_breakeven.py::test_two_crossings_both_reported"
+      - "apps/api/tests/test_moves_catalogue.py::test_pillars_six_in_order"
+    note: "The analysis is calculated. It is not served to the client by a route yet (Task 27)."
+  - id: 3d-5
+    text: "Two paths for every recommendation: advisory (the client's team builds it from our plan) or implementation (\"Ask Cloudboosta to build this\", a separate paid project)"
+    status: partial
+    tests:
+      - "apps/api/tests/test_deploy_routes_done.py::test_mark_done_records_and_calls_nothing"
+      - "apps/api/tests/test_deploy_routes_done.py::test_day_rate_has_no_default"
+      - "apps/api/tests/test_deploy_reviews.py::test_report_job_marks_changed_build_requests"
+    note: "Advisory path (mark done, day rate) is built. The Ask Cloudboosta request route and staff list are not (Task 28)."
+  - id: 3d-6
+    text: "Cloudboosta review gate: every re-platform recommendation waits for approval by Cloudboosta's technical lead before the client sees its numbers (\"Being checked by Cloudboosta\", then \"Reviewed by Cloudboosta\")"
+    status: partial
+    tests:
+      - "apps/api/tests/test_deploy_reviews.py::test_report_job_creates_pending_reviews_once"
+      - "apps/api/tests/test_deploy_reviews.py::test_approval_survives_daily_profile_and_weekly_price_refresh"
+      - "apps/api/tests/test_deploy_reviews.py::test_approval_reopens_when_saving_moves_beyond_threshold"
+      - "apps/api/tests/test_deploy_gate.py::test_gate_pass_and_fail_at_five_percent"
+    note: "Review storage and re-approval rules are built. The staff approval screen and the client wording are not (Task 27)."
+  - id: 3d-7
+    text: "A report page with a print layout; Claude writes its summary and \"why\" paragraphs from our calculated results only, names hidden by default, with template text as the fallback (ADR-023 Q7 = A)"
+    status: partial
+    tests:
+      - "apps/api/tests/test_report_narrative.py::test_refusal_and_max_tokens_fall_back"
+      - "apps/api/tests/test_report_narrative.py::test_only_customer_pack_sent"
+      - "apps/api/tests/test_report_validate.py::test_altered_money_rejected"
+      - "apps/api/tests/test_report_validate.py::test_template_text_always_validates"
+      - "apps/api/tests/test_report_pack.py::test_pack_without_real_names_has_no_names_or_ids"
+      - "apps/api/tests/test_deploy_narrative_job.py::test_report_job_keeps_template_when_wording_fails"
+    note: "Wording, checker and template fallback are built. There is no report route, page or print layout yet."
+  - id: 3d-8
+    text: "\"What we couldn't see\" rows for deployment advice (ADR-024 §11)"
+    status: gated
+    tests:
+      - "apps/api/tests/test_deploy_couldnt_see.py::test_each_row_appears_only_when_it_applies"
+      - "apps/api/tests/test_deploy_couldnt_see.py::test_rows_in_adr_section_11_order"
+      - "apps/api/tests/test_deploy_couldnt_see.py::test_every_line_says_how_to_see_more"
+      - "apps/web/src/diagram/CouldntSeePanel.test.tsx::deployment advice lines link to where the customer lets us see more (ADR-024 section 11)"
+    note: "Built but off: deployment advice needs the setting on and the workspace on the allow-list until the pilot starts. The rows show on the map and How it runs; the report page that should repeat them is not built."
+  - id: 3d-9
+    text: "Daily drift check when traffic changes enough to change the advice"
+    status: todo
+    tests: []
+    note: "Drift check is not built (Task 37)."
+  - id: 3d-10
+    text: "Scaling-setting reads on the opt-in map role (template 2.3.0); the CloudWatch charge is shown before the first run"
+    status: gated
+    tests:
+      - "apps/api/tests/test_costmap_scaling.py::test_scaling_denied_per_action_recorded"
+      - "apps/api/tests/test_costmap_scaling.py::test_deploy_enabled_needs_the_flag_and_the_listed_workspace"
+      - "apps/api/tests/test_cfn_map_role.py::test_version_is_2_3_0"
+      - "apps/api/tests/test_cfn_map_role.py::test_scaling_statement_is_exact"
+      - "apps/api/tests/test_deploy_routes_profile.py::test_accept_admin_only"
+      - "apps/api/tests/test_deploy_routes_profile.py::test_limit_only_raises"
+      - "apps/web/src/pages/applications/CloudWatchOptIn.test.tsx::opt-in shows the exact figures and the price date"
+    note: "Built but off: deployment advice needs the setting on and the workspace on the allow-list until the pilot starts."
+  - id: 4a-1
+    text: "Final prices per spend band"
+    status: owner
+    tests: []
+    owner_action: "Founder sets the final prices per spend band (design-partner question 6)."
+  - id: 4a-2
+    text: "Paystack (naira) and Stripe (USD, GBP)"
+    status: todo
+    tests: []
+    note: "Build against Paystack and Stripe test modes, setting off (24 Dec decision)."
+  - id: 4a-3
+    text: "Plan limits, upgrade and downgrade, invoices"
+    status: todo
+    tests: []
+  - id: 4b-1
+    text: "Early spike warning from usage metrics (ALR)"
+    status: partial
+    tests:
+      - "apps/api/tests/test_metrics.py::test_first_pull_backfills_32_days_for_running_servers_and_databases"
+      - "apps/api/tests/test_metrics.py::test_pulled_usage_feeds_the_idle_rules"
+    note: "Usage metrics are pulled (daily, for idle rules). The hourly spike warning is not; anomalies are bill-based."
+  - id: 4b-2
+    text: "Slack, Microsoft Teams, WhatsApp delivery (ALR)"
+    status: todo
+    tests: []
+    note: "Email delivery only (test_notifications); Slack, Teams and WhatsApp are not built."
+  - id: 4b-3
+    text: "Jira ticket from a recommendation"
+    status: todo
+    tests: []
+  - id: 4c-1
+    text: "8 to 10 more savings rules (S3, NAT and data transfer, Lambda, deeper RDS)"
+    status: todo
+    tests: []
+    note: "R1 to R8, R6b and R10 are the 1b rules. The 8 to 10 new rules are not built."
+  - id: 4c-2
+    text: "Network charges view"
+    status: partial
+    tests:
+      - "apps/api/tests/test_inventory.py::test_scan_records_the_route_tables_that_send_traffic_to_each_nat_gateway"
+      - "apps/api/tests/test_billing_rules.py::test_idle_nat_gateway_with_routes_still_pointing_at_it"
+    note: "NAT gateway findings with routes exist. There is no network charges view."
+  - id: 4c-3
+    text: "Card-limit warning (CLW)"
+    status: todo
+    tests: []
+  - id: 4c-4
+    text: "SAML single sign-on"
+    status: todo
+    tests: []
+    note: "Build against WorkOS test mode, setting off."
+  - id: 4d-1
+    text: "Pen test by an outside firm"
+    status: owner
+    tests: []
+    owner_action: "Commission the outside pen test (it must also cover the write role before that is turned on)."
+  - id: 4d-2
+    text: "SOC 2 readiness review"
+    status: owner
+    tests: []
+    owner_action: "Run the SOC 2 readiness review."
+  - id: 4d-3
+    text: "Launch in Nigeria"
+    status: owner
+    tests: []
+    owner_action: "Launch in Nigeria once at least 50% of design partners convert."
+  - id: 5a-1
+    text: "Opt-in metadata-only role"
+    status: done
+    tests:
+      - "apps/api/tests/test_costmap_access.py::test_validation_turns_map_on_when_describe_vpcs_works"
+      - "apps/api/tests/test_costmap_access.py::test_map_role_is_not_assumed_when_billing_failed_or_map_is_off"
+      - "apps/api/tests/test_cfn_map_role.py::test_map_role_is_conditional_and_named"
+      - "apps/api/tests/test_cfn_map_role.py::test_parameter_defaults_to_off"
+  - id: 5a-2
+    text: "Grouping by tags, stacks, projects, networks; customer confirms"
+    status: done
+    tests:
+      - "apps/api/tests/test_costmap_grouping.py::test_three_tier_one_stack_group_with_nested_rollup"
+      - "apps/api/tests/test_costmap_grouping.py::test_awsapplication_matches_application_tag_value"
+      - "apps/api/tests/test_costmap_group_routes.py::test_confirm_without_edit_records_true"
+      - "apps/api/tests/test_costmap_group_routes.py::test_reject_then_restore"
+  - id: 5a-3
+    text: "Four questions per application"
+    status: done
+    tests:
+      - "apps/api/tests/test_costmap_answers.py::test_answers_stored_and_editable"
+      - "apps/api/tests/test_costmap_answers.py::test_answers_only_for_confirmed_non_shared"
+      - "apps/web/src/pages/applications/FourQuestions.test.tsx::renders four fieldsets with legends"
+  - id: 5a-4
+    text: "Cost per application, diagram with cost overlay"
+    status: done
+    tests:
+      - "apps/api/tests/test_costmap_cost_routes.py::test_application_totals_hand_computed_three_tier_with_alb_and_nat"
+      - "apps/api/tests/test_costmap_cost_routes.py::test_costs_in_viewer_currency_with_weighted_rate"
+      - "apps/api/tests/test_costmap_diagram_routes.py::test_diagram_costs_match_application_costs"
+      - "apps/web/src/diagram/exportDrawio.test.ts::drawio has mxfile diagram model root and cells 0 and 1"
+      - "apps/web/src/diagram/exportPng.test.ts::png export embeds the drawio file"
+    note: "The DigitalOcean map moved to 7b."
+  - id: 5b-1
+    text: "Fixed catalogue of architecture moves with savings, pillar scores, steps or code"
+    status: partial
+    tests:
+      - "apps/api/tests/test_moves_catalogue.py::test_all_moves_load"
+      - "apps/api/tests/test_moves_catalogue.py::test_pillars_six_in_order"
+      - "apps/api/tests/test_moves_catalogue.py::test_iac_renders_from_declared_facts_only"
+      - "apps/api/tests/test_options_catalogue.py::test_every_entry_loads_and_is_fresh"
+    note: "The catalogue schema and moves M13 to M36 (minus three left out on purpose) exist. Moves M1 to M12 are not built."
+  - id: 5b-2
+    text: "Deployment-model recommendations (ADR-024) are delivered earlier, in stage 3d, with the catalogue schema, planner and report page they need; the moves M1 to M12 and the report diagrams stay here"
+    status: todo
+    tests: []
+    note: "This bullet says M1 to M12 and the report diagrams stay in 5b. Neither is built."
+  - id: 5b-3
+    text: "\"What we couldn't see\" on every map"
+    status: done
+    tests:
+      - "apps/api/tests/test_costmap_couldnt_see.py::test_lines_in_order_with_keys"
+      - "apps/api/tests/test_costmap_couldnt_see.py::test_traffic_line_always_present"
+      - "apps/api/tests/test_costmap_diagram_routes.py::test_couldnt_see_on_every_diagram"
+  - id: 6a-1
+    text: "Data-location map against CBN and Kenya rules (LOC)"
+    status: todo
+    tests: []
+    note: "Built now behind a setting that stays off (24 Dec 2026); not started."
+  - id: 6a-2
+    text: "Region planner on AWS: Cape Town, Lagos Local Zone, Europe (naira-priced local clouds join in 7c)"
+    status: todo
+    tests: []
+    note: "Built now behind a setting that stays off (24 Dec 2026); not started."
+  - id: 6b-1
+    text: "Opt-in write role and one-click fixes"
+    status: todo
+    tests: []
+    note: "Built now behind a setting that stays off (24 Dec 2026); not started."
+  - id: 6b-2
+    text: "Schedules for test environments"
+    status: todo
+    tests: []
+    note: "Not started."
+  - id: 6b-3
+    text: "Virtual tags and showback"
+    status: todo
+    tests: []
+    note: "Not started."
+  - id: 6c-1
+    text: "Cost per customer or feature"
+    status: todo
+    tests: []
+    note: "Not started."
+  - id: 6c-2
+    text: "AI assistant that explains costs, grounded in the customer's data"
+    status: todo
+    tests: []
+    note: "Built now behind a setting that stays off (24 Dec 2026); not started."
+  - id: 6c-3
+    text: "Code snapshot of the current setup"
+    status: todo
+    tests: []
+    note: "Not started."
+  - id: 7a-1
+    text: "Azure sign-in through the admin link (from 2c)"
+    status: phase7
+    tests: []
+  - id: 7a-2
+    text: "Owner set-up: DigitalOcean and Google Cloud settings, Microsoft publisher verification (from 2c)"
+    status: phase7
+    tests: []
+  - id: 7a-3
+    text: "Security review of the Google Cloud, Azure and DigitalOcean connect and sign-in flows"
+    status: phase7
+    tests: []
+  - id: 7a-4
+    text: "Guardrail check, credits countdown and early spike warning for Google Cloud, Azure and DigitalOcean (GRD AC1, CRD AC2, ALR AC1)"
+    status: phase7
+    tests: []
+  - id: 7b-1
+    text: "DigitalOcean map (from 5a)"
+    status: phase7
+    tests: []
+  - id: 7b-2
+    text: "Same map from Cloud Asset Inventory and Azure Resource Graph (from 5c)"
+    status: phase7
+    tests: []
+  - id: 7c-1
+    text: "Naira-priced local clouds in the region planner (from 6a)"
+    status: phase7
+    tests: []
+  - id: CUR-AC1
+    text: "A switch in the app header offers USD, NGN and GBP. It is visible on every page that shows money."
+    status: partial
+    tests:
+      - "apps/web/src/app/App.test.tsx::switches the currency view from the top bar"
+      - "apps/web/src/lib/currency.test.ts::shows USD only, local only, or both"
+    note: "Switch offers USD, Local or Both on every page; USD, NGN and GBP are not offered."
+  - id: CUR-AC2
+    text: "USD is the default for every new user, including users of existing workspaces after this ships."
+    status: partial
+    tests:
+      - "apps/api/tests/test_identity.py::test_patch_me_currency_view"
+    note: "New users default to Both, not USD."
+  - id: CUR-AC3
+    text: "The choice is saved per user on the server and follows them across devices. Changing it does not affect anyone else."
+    status: partial
+    tests:
+      - "apps/api/tests/test_identity.py::test_patch_me_currency_view"
+      - "apps/api/tests/test_cross_tenant.py::test_app_role_writes_only_its_own_currency_view"
+    note: "The view is stored per user on the server and changes nobody else's. The choice set differs from the AC."
+  - id: CUR-AC4
+    text: "Every money value on screen, in charts, CSV exports and PDF reports follows the viewer's currency. Each export states its currency and rate basis in the header."
+    status: partial
+    tests:
+      - "apps/api/tests/test_exports.py::test_costs_export_by_service_account_and_tag_in_both_currencies"
+      - "apps/web/src/components/exports.test.tsx::makes a small CSV from what the demo shows, in both currencies"
+    note: "Screens and CSV follow the view. PDF reports and the rate-basis header on each export are not done."
+  - id: CUR-AC5
+    text: "Emails and alerts use each recipient's own choice."
+    status: todo
+    tests: []
+    note: "Emails do not follow the recipient's choice yet."
+  - id: CUR-AC6
+    text: "Converted values show the rate, its date and its basis (official, market or rate you paid) on hover or tap."
+    status: partial
+    tests:
+      - "apps/web/src/lib/currency.test.ts::marks feed-based rates as estimated"
+      - "apps/web/src/lib/currency.test.ts::falls back to USD when no rate exists, never inventing one"
+    note: "Estimated marking exists; rate, date and basis on hover or tap is not complete."
+  - id: CUR-AC7
+    text: "Past costs use the rate for the cost date; forecasts and budgets use the latest rate (unchanged from PRD v1 FR-FX-03)."
+    status: partial
+    tests:
+      - "apps/api/tests/test_fx.py::test_manual_rates_carry_forward_five_days"
+      - "apps/api/tests/test_trends.py::test_forecast_with_monthly_charges_trend_rate_and_fx_split"
+    note: "Past costs use the dated rate and the forecast uses the latest; the rate-paid basis is not built."
+  - id: CUR-AC8
+    text: "Budgets are stored in the currency they were set in and shown converted for other viewers, with that noted."
+    status: todo
+    tests: []
+  - id: CUR-AC9
+    text: "The workspace setting \"display currency\" is replaced by the per-user choice. Existing workspace values migrate as the \"currency your bills are paid in\" used by FXT."
+    status: todo
+    tests: []
+  - id: FXT-AC1
+    text: "Workspace admins set the currency their cloud bills are paid in (default NGN for Nigerian workspaces, else USD)."
+    status: todo
+    tests: []
+  - id: FXT-AC2
+    text: "For each month, an admin can enter the rate the bank or card charged, from the statement. It is stored with who entered it and when."
+    status: todo
+    tests: []
+  - id: FXT-AC3
+    text: "Where a rate-paid exists, the NGN view offers three bases: rate paid, official and market. Rate paid is the default once entered."
+    status: partial
+    tests:
+      - "apps/api/tests/test_fx.py::test_feed_is_used_only_without_manual_rates"
+    note: "Official and market bases exist; rate paid does not."
+  - id: FXT-AC4
+    text: "The month view shows the gap between the rate paid and the official rate in naira (\"You paid ₦X more than the official rate\")."
+    status: todo
+    tests: []
+  - id: FXT-AC5
+    text: "The existing usage-versus-currency split (PRD v1 FR-FX-05) uses the rate paid when present."
+    status: partial
+    tests:
+      - "apps/api/tests/test_fx.py::test_decomposition_splits_usage_and_fx_effects"
+    note: "Split exists; it does not use a rate paid yet."
+  - id: FXT-AC6
+    text: "The forecast shows next month at today's rate and at a stressed rate the user can set (default 15% weaker)."
+    status: todo
+    tests: []
+    note: "The forecast has a currency scenario (App.test.tsx) but not the 15% stressed rate described here."
+  - id: FXT-AC7
+    text: "Missing rate-paid months fall back to the staff-set market rate, marked \"estimated\"."
+    status: partial
+    tests:
+      - "apps/web/src/lib/currency.test.ts::marks feed-based rates as estimated"
+      - "apps/api/tests/test_fx.py::test_feed_is_used_only_without_manual_rates"
+    note: "Estimated marking exists; the rate-paid fallback chain does not."
+  - id: GRD-AC1
+    text: "On connect and daily, we check read-only whether the account has budgets and budget alerts: AWS Budgets (and budget actions). Google Cloud budgets, Azure budgets and DigitalOcean billing alerts follow in 7a."
+    status: todo
+    tests: []
+  - id: GRD-AC2
+    text: "The permissions needed are confirmed against each provider's official docs before build and added to the read-only role only if they read settings, never data."
+    status: todo
+    tests: []
+  - id: GRD-AC3
+    text: "A missing guardrail is the first item on the Overview, with a plain explanation and a step-by-step guide for that cloud."
+    status: todo
+    tests: []
+  - id: GRD-AC4
+    text: "The guide states plainly what each provider's budget does and does not stop (for example, Google budgets do not cap spending)."
+    status: todo
+    tests: []
+  - id: GRD-AC5
+    text: "A guardrail found later clears the warning automatically."
+    status: todo
+    tests: []
+  - id: GRD-AC6
+    text: "If we lack permission to check, we say \"couldn't check\" rather than \"missing\"."
+    status: todo
+    tests: []
+  - id: CRD-AC1
+    text: "Builds on the existing credits runway (PRD v1 US-2.4)."
+    status: done
+    tests:
+      - "apps/api/tests/test_credits.py::test_runway_from_the_bills_and_the_entered_balance"
+  - id: CRD-AC2
+    text: "Works for AWS credits where the bill shows them. Google Cloud and Azure credits (where the bill shows them) and DigitalOcean credits (where the API exposes them) follow in 7a."
+    status: partial
+    tests:
+      - "apps/api/tests/test_credits.py::test_runway_from_the_bills_and_the_entered_balance"
+      - "apps/api/tests/test_cost_explorer.py::test_fetch_snapshot_sums_pages_and_splits_credits"
+    note: "AWS credits applied on the bill feed the runway. Not yet checked against a real credit bill. Other clouds follow in 7a."
+  - id: CRD-AC3
+    text: "Shows days left, the run-out date and the first full month's bill after credits, in the viewer's currency."
+    status: partial
+    tests:
+      - "apps/web/src/app/App.test.tsx::shows the credits runway and warns on the overview when they end soon"
+    note: "Days left and run-out date exist. The first full month's bill after credits is not shown yet, and it is not in the viewer's currency."
+  - id: CRD-AC4
+    text: "From 90 days out, the weekly review includes a \"cut before the cliff\" list: the top savings that bring the first real bill down."
+    status: todo
+    tests: []
+  - id: CRD-AC5
+    text: "Alerts at 90, 30 and 7 days to workspace admins."
+    status: todo
+    tests: []
+  - id: REV-AC1
+    text: "Replaces the current weekly digest. Sent Monday morning, workspace time zone."
+    status: partial
+    tests:
+      - "apps/api/tests/test_digest.py::test_the_digest_is_due_on_monday_from_seven_local"
+    note: "The digest is due Monday from 07:00 local; it is not yet replaced by the review."
+  - id: REV-AC2
+    text: "One page: spend last week versus the week before, month-end forecast, guardrail status, credits status, and at most five actions."
+    status: partial
+    tests:
+      - "apps/api/tests/test_digest.py::test_each_member_gets_one_digest_about_last_week"
+      - "apps/api/tests/test_trends.py::test_what_changed_on_the_api_in_the_digest_and_the_report"
+    note: "Spend change is in the digest; guardrail and credits status and the five-action limit are not."
+  - id: REV-AC3
+    text: "Each action has an owner (assignable), the saving, the risk and the exact steps."
+    status: todo
+    tests: []
+  - id: REV-AC4
+    text: "Each action can be marked done or \"not relevant\" from the email or the app; dismissed items feed recommendation ranking."
+    status: todo
+    tests: []
+  - id: REV-AC5
+    text: "Readable by someone non-technical; no item needs a term we don't explain."
+    status: partial
+    tests:
+      - "apps/api/tests/test_digest.py::test_each_member_gets_one_digest_about_last_week"
+    note: "Plain wording is checked for the digest; the new review's wording is not built."
+  - id: ALR-AC1
+    text: "Reads usage metrics read-only (for example request and token counts, instance counts) for the services that spike most, starting with AI model APIs, compute and data transfer."
+    status: partial
+    tests:
+      - "apps/api/tests/test_metrics.py::test_first_pull_backfills_32_days_for_running_servers_and_databases"
+    note: "Daily usage pull for idle rules only."
+  - id: ALR-AC2
+    text: "Estimates cost per hour from the metric and current prices, marked as an estimate until the bill confirms it."
+    status: todo
+    tests: []
+  - id: ALR-AC3
+    text: "Sends to email, Slack, Microsoft Teams and WhatsApp, chosen per workspace."
+    status: partial
+    tests:
+      - "apps/api/tests/test_anomalies.py::test_failed_email_is_tried_again"
+    note: "Email only."
+  - id: ALR-AC4
+    text: "States plainly that bills arrive late and this is an early estimate."
+    status: todo
+    tests: []
+  - id: ALR-AC5
+    text: "Quiet hours and a per-day cap on messages."
+    status: todo
+    tests: []
+  - id: CLW-AC1
+    text: "An admin can enter the card's remaining dollar limit for the period and its reset date."
+    status: todo
+    tests: []
+  - id: CLW-AC2
+    text: "We warn when the forecast charge is over the remaining limit, 7 days before the usual billing date."
+    status: todo
+    tests: []
+  - id: CLW-AC3
+    text: "Links to each provider's local-currency payment options where they exist."
+    status: todo
+    tests: []
+  - id: MAP-AC1
+    text: "Opt-in second role that reads settings (metadata) only, never data in storage or databases. Billing-only stays the default."
+    status: done
+    tests:
+      - "apps/api/tests/test_costmap_access.py::test_validation_turns_map_on_when_describe_vpcs_works"
+      - "apps/api/tests/test_cfn_map_role.py::test_no_wildcard_verbs_in_allow"
+      - "apps/api/tests/test_cfn_map_role.py::test_parameter_defaults_to_off"
+      - "apps/api/tests/test_costmap_permissions.py::test_every_operation_action_is_an_allowed_action"
+  - id: MAP-AC2
+    text: "Groups resources by tags, deployment stacks, projects and network placement. The customer confirms every group. AI does not name or merge groups (founder decision F1, 16 Dec 2026, ADR-023 §10.4)."
+    status: done
+    tests:
+      - "apps/api/tests/test_costmap_grouping.py::test_three_tier_one_stack_group_with_nested_rollup"
+      - "apps/api/tests/test_costmap_grouping.py::test_singletons_are_leftovers"
+      - "apps/api/tests/test_costmap_group_routes.py::test_confirm_without_edit_records_true"
+  - id: MAP-AC3
+    text: "Four questions per application: is it live, how long can it be down, how sensitive is its data, when is it busiest."
+    status: done
+    tests:
+      - "apps/api/tests/test_costmap_answers.py::test_answers_stored_and_editable"
+      - "apps/web/src/pages/applications/FourQuestions.test.tsx::renders four fieldsets with legends"
+  - id: MAP-AC4
+    text: "Shows cost per application in the viewer's currency and a diagram with costs on it, exportable as PNG and draw.io."
+    status: done
+    tests:
+      - "apps/api/tests/test_costmap_cost_routes.py::test_costs_in_viewer_currency_with_weighted_rate"
+      - "apps/api/tests/test_costmap_diagram_routes.py::test_diagram_costs_match_application_costs"
+      - "apps/web/src/diagram/exportDrawio.test.ts::drawio has mxfile diagram model root and cells 0 and 1"
+      - "apps/web/src/diagram/exportPng.test.ts::png export embeds the drawio file"
+  - id: MAP-AC5
+    text: "Suggests only moves from a fixed, reviewed catalogue. Each shows the saving, the effect on each of the six Well-Architected pillars, assumptions, confidence and steps or code."
+    status: partial
+    tests:
+      - "apps/api/tests/test_moves_catalogue.py::test_all_moves_load"
+      - "apps/api/tests/test_moves_catalogue.py::test_pillars_six_in_order"
+      - "apps/api/tests/test_moves_catalogue.py::test_no_numeric_saving"
+    note: "Catalogue is fixed and reviewed for M13 to M36; M1 to M12 not built."
+  - id: MAP-AC6
+    text: "Includes moves that cost more where a live application lacks resilience."
+    status: partial
+    tests:
+      - "apps/api/tests/test_deploy_replatform.py::test_m31_shown_even_when_dearer"
+    note: "One resilience move (M31) can cost more; the general rule across the catalogue is not tested."
+  - id: MAP-AC7
+    text: "Every map lists \"what we couldn't see\" and how to let us see more."
+    status: done
+    tests:
+      - "apps/api/tests/test_costmap_couldnt_see.py::test_lines_in_order_with_keys"
+      - "apps/api/tests/test_costmap_diagram_routes.py::test_couldnt_see_on_every_diagram"
+      - "apps/web/src/diagram/CouldntSeePanel.test.tsx::couldnt see panel renders lines links and amounts"
+  - id: MAP-AC8
+    text: "Never applies a change."
+    status: done
+    tests:
+      - "apps/api/tests/test_cfn_map_role.py::test_no_wildcard_verbs_in_allow"
+      - "apps/api/tests/test_cfn_map_role.py::test_never_called_actions_are_denied"
+      - "apps/api/tests/test_deploy_routes_done.py::test_mark_done_records_and_calls_nothing"
+      - "apps/api/tests/test_costmap_diagram_routes.py::test_diagram_routes_make_no_aws_calls"
+  - id: ARC-AC1
+    text: "Recommends only from a fixed, reviewed, versioned catalogue of deployment options and moves (ADR-024 §3, M13 to M36), with dated official sources and prices from AWS at run time."
+    status: done
+    tests:
+      - "apps/api/tests/test_moves_catalogue.py::test_all_moves_load"
+      - "apps/api/tests/test_moves_catalogue.py::test_no_numeric_saving"
+      - "apps/api/tests/test_moves_catalogue.py::test_sources_short_dated_and_in_adr"
+      - "apps/api/tests/test_options_catalogue.py::test_every_entry_loads_and_is_fresh"
+      - "apps/api/tests/test_options_catalogue.py::test_no_numeric_price_anywhere"
+    note: "M30, M33 and M34 are absent on purpose (see test_all_moves_load)."
+  - id: ARC-AC2
+    text: "Each recommendation shows the saving as a range (P10 to P90), effort in engineer-days (our estimate), payback, the traffic at which it stops paying, the effect on each Well-Architected pillar, confidence, checks before moving, rollback and migration steps. Payback appears only once the team's day rate is entered; there is no default rate (ADR-024 Q11)."
+    status: partial
+    tests:
+      - "apps/api/tests/test_deploy_plan.py::test_total_range_from_per_draw_sums_not_summed_percentiles"
+      - "apps/api/tests/test_deploy_payback.py::test_no_day_rate_gives_days_and_cash_only"
+      - "apps/api/tests/test_deploy_routes_done.py::test_day_rate_has_no_default"
+      - "apps/web/src/pages/applications/TuneMoves.test.tsx::payback hidden without a day rate, with the link"
+      - "apps/web/src/pages/applications/TuneMoves.test.tsx::details: six pillars with reasons, WA ids, steps, rollback and sources with dates"
+    note: "Calculated and shown for tune moves. Re-platform results have no route or page yet."
+  - id: ARC-AC3
+    text: "Tuning what the application already uses is shown before re-platforming, and re-platform moves are compared with the tuned setup."
+    status: done
+    tests:
+      - "apps/api/tests/test_deploy_plan.py::test_tune_then_replatform_against_tuned_present"
+      - "apps/api/tests/test_deploy_rank.py::test_order_tune_first_then_replatform"
+      - "apps/api/tests/test_deploy_replatform.py::test_saving_measured_against_tuned_present"
+  - id: ARC-AC4
+    text: "Recommends a re-platform move only if Cloudoptics prices today's setup within 5% of the bill for that application. Otherwise it says it couldn't check."
+    status: done
+    tests:
+      - "apps/api/tests/test_deploy_gate.py::test_gate_pass_and_fail_at_five_percent"
+      - "apps/api/tests/test_deploy_gate.py::test_gate_couldnt_check_without_scaling_settings"
+      - "apps/api/tests/test_deploy_rank.py::test_gate_fail_suppresses_replatform_keeps_tune"
+  - id: ARC-AC5
+    text: "Never recommends a move that breaks a hard limit (for example the Lambda run-time limit) at today's traffic or at the break-even point. Re-platform moves need the four answers; some also need the two new ones (can any copy be replaced at any moment; can users wait about a second after a quiet spell)."
+    status: done
+    tests:
+      - "apps/api/tests/test_deploy_vetoes.py::test_lambda_timeout_is_1800_never_900"
+      - "apps/api/tests/test_deploy_vetoes.py::test_veto_true_blocks"
+      - "apps/api/tests/test_deploy_vetoes.py::test_every_catalogue_veto_has_a_case"
+      - "apps/api/tests/test_deploy_replatform.py::test_four_answers_required"
+      - "apps/api/tests/test_deploy_replatform.py::test_replatform_never_safe_without_answers"
+      - "apps/api/tests/test_deploy_breakeven.py::test_crossing_inside_vetoed_stretch_not_reported"
+  - id: ARC-AC6
+    text: "A daily drift check updates the advice when traffic changes, without flapping."
+    status: todo
+    tests: []
+    note: "Drift check not built (Task 37)."
+  - id: ARC-AC7
+    text: "During the pilot, a re-platform recommendation shows its numbers, plan, chart and wording only after Cloudboosta's technical lead approves it on a staff screen. Until then the client sees \"Being checked by Cloudboosta\", and after approval \"Reviewed by Cloudboosta\". The gate stays on until ADR-024 judges (a) and (a2) both pass. An approval holds through daily and weekly data refreshes. It needs renewing when the decision changes: a different option, a changed answer, a new catalogue version, a change of status, or a likely monthly saving that moves by more than 25% or $50 (whichever is larger), or whose low estimate crosses zero. Tune moves (M13 to M23) are not gated. Staff views are written to the workspace's audit log, and pilot agreements say that Cloudboosta staff see these figures. (Proposed: ADR-024 amendments X5 and X13, pending the founder's answer.)"
+    status: partial
+    tests:
+      - "apps/api/tests/test_deploy_reviews.py::test_report_job_creates_pending_reviews_once"
+      - "apps/api/tests/test_deploy_reviews.py::test_approval_survives_daily_profile_and_weekly_price_refresh"
+      - "apps/api/tests/test_deploy_reviews.py::test_approval_reopens_on_answer_or_catalogue_change"
+      - "apps/api/tests/test_deploy_reviews.py::test_approval_reopens_when_saving_moves_beyond_threshold"
+      - "apps/api/tests/test_deploy_gate.py::test_constants"
+    note: "Storage and re-approval rules are built. The staff screen, the client wording and the staff audit rows are not (Task 27)."
+  - id: ARC-AC8
+    text: "The client can ask Cloudboosta to build it (\"Ask Cloudboosta to build this\"). The request is recorded and listed for staff, and staff get an email that carries only a request number and a link, with no workspace, application, resource name or amount. If the recommendation changes after the request, the request stays and is marked as changed. Cloudoptics itself never applies a change (MAP AC8)."
+    status: partial
+    tests:
+      - "apps/api/tests/test_deploy_reviews.py::test_report_job_marks_changed_build_requests"
+      - "apps/api/tests/test_deploy_reviews.py::test_answer_change_while_listed_still_marks_request"
+    note: "The request table and changed-marking exist. The client request route, staff list and email are not (Task 28)."
+  - id: ARC-AC9
+    text: "Every number, choice and ranking comes from fixed calculations. Claude writes only the report's summary and \"why\" paragraphs, from the calculated results only (ADR-023 Q7 = A, 17 Dec 2026). A checker rejects any text whose figures, ids or names don't match those results exactly, and that section falls back to template text built from the same results. The same happens when the model refuses, runs out of room or times out. Resource names are replaced by generic labels such as \"web service\" or \"database 1\" before anything is sent, unless a workspace admin turns real names on (off by default). A workspace can also turn the written explanation off and get template text only. A recommendation still being checked by Cloudboosta is never described with numbers. The model that wrote each report is stored with it, and re-showing a report never calls the model again. Anthropic is on the sub-processor list and in the privacy notice before the first pilot report with this wording."
+    status: gated
+    tests:
+      - "apps/api/tests/test_report_narrative.py::test_disabled_or_no_key_uses_template_without_call"
+      - "apps/api/tests/test_report_narrative.py::test_refusal_and_max_tokens_fall_back"
+      - "apps/api/tests/test_report_narrative.py::test_only_customer_pack_sent"
+      - "apps/api/tests/test_report_narrative.py::test_model_id_is_served_model"
+      - "apps/api/tests/test_report_validate.py::test_altered_money_rejected"
+      - "apps/api/tests/test_report_validate.py::test_real_name_leak_rejected_when_redacted"
+      - "apps/api/tests/test_report_validate.py::test_template_text_always_validates"
+      - "apps/api/tests/test_report_pack.py::test_pack_without_real_names_has_no_names_or_ids"
+      - "apps/api/tests/test_deploy_narrative_job.py::test_tenant_narrative_settings_admin_only_and_audited"
+    note: "Built and off until Anthropic is on the sub-processor list and in the privacy notice (3a-4). Template text is used until then."
+  - id: ARC-AC10
+    text: "Shows the customer's CloudWatch charge before the first run, keeps reads under a monthly limit an admin can raise, and lists what it couldn't see for deployment advice. Each row says how to let us see more, on \"How it runs\" and in the report, beside the map's own rows (MAP AC7). The rows: scaling settings, ECS schedules, Lambda Managed Instances limits and server start-up time (each needs template 2.3.0 with the map on); profiles paused for the month (raise the limit); parts of the application beyond the 50 we profile; Lambda memory, runtime and timeout (worked out from the bill); Kubernetes autoscaling; server memory use and ECS task sizes (CloudWatch agent or Container Insights, at extra AWS cost); largest request size and connection lifetimes (checked before moving); and the AWS Compute Optimizer second opinion (the customer turns it on)."
+    status: partial
+    tests:
+      - "apps/api/tests/test_deploy_routes_profile.py::test_estimate_matches_plan_counts"
+      - "apps/api/tests/test_deploy_routes_profile.py::test_limit_only_raises"
+      - "apps/api/tests/test_deploy_couldnt_see.py::test_rows_in_adr_section_11_order"
+      - "apps/api/tests/test_deploy_couldnt_see.py::test_every_line_says_how_to_see_more"
+      - "apps/web/src/pages/applications/CloudWatchOptIn.test.tsx::opt-in shows the exact figures and the price date"
+    note: "The charge, the limit and the rows on How it runs are built. The rows in the report are not (no report page)."
+  - id: LOC-AC1
+    text: "Only built if design partners confirm the need (question 5)."
+    status: owner
+    tests: []
+    owner_action: "Design partners confirm the need (design-partner question 5)."
+  - id: LOC-AC2
+    text: "Lists storage and databases by region and country, flags those outside Nigeria or Kenya."
+    status: todo
+    tests: []
+  - id: LOC-AC3
+    text: "Labelled as information, not legal advice; links to the rule texts once we've read them."
+    status: todo
+    tests: []

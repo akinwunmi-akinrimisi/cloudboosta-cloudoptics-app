@@ -49,7 +49,7 @@ known-first-party = ["cloudoptics", "cur_fixture"]
 strict = true
 python_version = "3.12"
 plugins = ["pydantic.mypy"]
-files = ["apps/api/src", "tools/cur-fixture/src"]
+files = ["apps/api/src", "tools/cur-fixture/src", "scripts/prd_trace.py"]
 
 [[tool.mypy.overrides]]
 # regex ships no type information (typeshed has types-regex, not a dependency here).
