@@ -13,16 +13,16 @@ The rules, sentence by sentence:
   the sentence cites, copied whole: a range, payback or effort only as its ``text`` ("$40 to $95
   a month, likely $70"), never a part of it, so no P10, P50 or P90 can change place or value.
   Those strings are taken out of the sentence. Each must stand alone: no letter, digit,
-  decimal part, multiplication or approximately sign runs on from it, nor, after any spacing,
-  a magnitude such as "k", "M" or "bn"; and no letter, digit, sign, currency symbol,
-  multiplication or approximately sign comes before it. So "$1" never covers "$11", and
-  neither "1,230,000k" nor "$412.50 k" is a quote. Then nothing numeric may be left: no
-  character Unicode counts as numeric (digits of any script, "½", "②", "Ⅻ", superscripts), no
-  per cent sign, no Roman numeral, and no number word (``NUMBER_WORDS``, including zero to
-  nineteen, the tens, hundred to trillion, dozen, half, quarter, double, triple, twice, thrice,
-  any "-fold", ordinals, "per cent"). "one" passes only in "one-off"; "first" never.
-  A sentence with a number left and no citation fails (``uncited_number``); one citing
-  something fails (``number_not_in_pack``).
+  decimal part, multiplication or approximately sign runs on from it, nor, after any spacing
+  or common punctuation, a magnitude in any case such as "k", "M", "Bn" or "kUSD"; and no
+  letter, digit, sign, currency symbol, multiplication or approximately sign comes before it.
+  So "$1" never covers "$11", and neither "1,230,000k" nor "$412.50 (k)" is a quote.
+  Then nothing numeric may be left: no character Unicode counts as numeric (digits of any
+  script, "½", "②", "Ⅻ", superscripts), no per cent sign, no Roman numeral, and no number
+  word (``NUMBER_WORDS``, including zero to nineteen, the tens, hundred to trillion, dozen,
+  half, quarter, double, triple, twice, thrice, any "-fold", ordinals, "per cent").
+  "one" passes only in "one-off"; "first" never. A sentence with a number left and no
+  citation fails (``uncited_number``); one citing something fails (``number_not_in_pack``).
 - **Plain characters.** Once the cited strings are out, a sentence holds only printable ASCII
   and common typographic punctuation (curly quotes, en and em dashes, the ellipsis, pound and
   euro signs; ``TYPOGRAPHIC``): a lookalike letter from
@@ -194,8 +194,13 @@ def _plan_ids(pack: Pack) -> frozenset[str]:
     return frozenset(ids)
 
 
-#: A magnitude that would scale a figure written before it ("$412.50 k" is $412,500).
-MAGNITUDE = r"\s*(?:[kKmMbB]|bn|mn|mm|tn)\b"
+#: A magnitude that would scale a figure written before it ("$412.50 k" is $412,500), in any
+#: case, after any spacing and common punctuation ("(k)", ", k", "— k"), with or without a
+#: currency code ("kUSD"), and ending on a word boundary ("to", "then" and "more" are words).
+MAGNITUDE = (
+    r"[\s(\[\"'\u2018\u201c\-\u2013\u2014,]*"
+    r"(?i:[kmbt]|bn|mn|mm|tn|thou|bil|mill?|kilo)(?i:usd|eur|gbp)?\b"
+)
 
 
 def _quoted(text: str) -> re.Pattern[str]:

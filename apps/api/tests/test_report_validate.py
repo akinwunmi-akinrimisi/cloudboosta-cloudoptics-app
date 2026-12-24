@@ -551,7 +551,48 @@ def test_latin1_letters_and_signs_pass_without_digits() -> None:
 
 @pytest.mark.parametrize(
     "after",
-    [" k", " K", " M", " m", " B", " bn", " mn", " mm", " tn", "\u00a0k", "\tk", "  k"],
+    [
+        " k",
+        " K",
+        " M",
+        " m",
+        " B",
+        " bn",
+        " mn",
+        " mm",
+        " tn",
+        "\u00a0k",
+        "\tk",
+        "  k",
+        # Round 4: any case, punctuation between, and abbreviations.
+        " Bn",
+        " BN",
+        " Mn",
+        " MN",
+        " Tn",
+        " TN",
+        " T",
+        " t",
+        " (k)",
+        " 'k'",
+        ' "k"',
+        " [k]",
+        "-k",
+        ", k",
+        " \u2014 k",
+        " \u2013 k",
+        " \u2018k\u2019",
+        " \u201ck\u201d",
+        " thou",
+        " bil",
+        " mil",
+        " mill",
+        " kilo",
+        " kUSD",
+        "k USD",
+        " MUSD",
+        " keur",
+    ],
 )
 def test_magnitude_after_a_quote_rejected(after: str) -> None:
     """ "$412.50 k" would read as $412,500: a magnitude after a quoted string, after any
@@ -565,7 +606,25 @@ def test_magnitude_after_a_quote_rejected(after: str) -> None:
 
 def test_words_after_a_quote_pass() -> None:
     """Only a magnitude on its own is refused: ordinary words that start with one pass."""
-    for word in ("more", "be", "monthly", "by", "kept"):
+    for word in (
+        "more",
+        "be",
+        "monthly",
+        "by",
+        "kept",
+        "mostly",
+        "before",
+        "but",
+        "making",
+        "meaning",
+        "to",
+        "through",
+        "then",
+        "this",
+        "(our estimate)",
+        ", then",
+        "- to",
+    ):
         text = why().replace("costs $412.50 a month", f"costs $412.50 {word} now")
         assert problems(text) == (), word
     assert problems(f"{why()} I'm sure it is quiet [{PID}].") == ()
