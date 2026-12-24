@@ -48,9 +48,29 @@ export interface Me {
   displayName: string | null
   /** The currency this person reads every amount in (PRD v2 CUR AC1-AC3); USD to start with. */
   currency: ViewCurrency
+  /** The basis picked for the paid-in currency (FXT AC3); null: the default (rate paid once entered). */
+  fxBasis?: RateBasis | null
   memberships: Membership[]
   /** Cloudoptics staff (platform admins): the support access tool is shown. */
   staff?: boolean
+}
+
+/** One month's rate paid (FXT AC2): local currency per 1 USD, from the bank or card statement. */
+export interface RatePaid {
+  month: string
+  currency: string
+  /** Local per 1 USD, six places, as the API sent it (a decimal string, never a float). */
+  rate: string
+  /** Who entered it (null once they have left the workspace) and when. */
+  enteredBy: string | null
+  enteredAt: string
+}
+
+export interface RatesPaid {
+  /** The currency the workspace's bills are paid in. */
+  currency: string
+  canEdit: boolean
+  months: RatePaid[]
 }
 
 export type SupportGrantStatus = 'active' | 'ended' | 'expired'
@@ -1564,6 +1584,8 @@ export interface Api extends DeployApi {
   me(): Promise<Me>
   /** Your currency (CUR AC3): saved on the server, so it follows you to every device. */
   updateMe(currency: ViewCurrency): Promise<Me>
+  /** The basis this person reads the paid-in currency at (FXT AC3); null for the default. */
+  setFxBasis(basis: RateBasis | null): Promise<Me>
   createTenant(body: { name: string; countryCode: string }): Promise<Tenant>
   getTenant(tenantId: string): Promise<Tenant>
   updateTenant(tenantId: string, change: TenantChange): Promise<Tenant>
@@ -1726,6 +1748,11 @@ export interface Api extends DeployApi {
   fxView(tenantId: string, range?: { from?: string; to?: string }): Promise<RateView>
   /** USD amounts in the reader's currency, converted and rounded once by the API (CUR B1). */
   showMoney(tenantId: string, items: ShowItem[]): Promise<ShowResult>
+  /** The rates the workspace paid, newest month first (FXT AC2). */
+  ratesPaid(tenantId: string): Promise<RatesPaid>
+  /** Admins: the month's rate paid (YYYY-MM), replacing an earlier entry. */
+  setRatePaid(tenantId: string, month: string, rate: string): Promise<RatesPaid>
+  deleteRatePaid(tenantId: string, month: string): Promise<void>
   costForecast(tenantId: string): Promise<CostForecast>
   /** month: that whole ended month against the whole month before. */
   costChanges(tenantId: string, month?: string | null): Promise<CostChanges>

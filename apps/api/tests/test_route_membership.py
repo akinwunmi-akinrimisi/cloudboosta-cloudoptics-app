@@ -37,6 +37,9 @@ MINIMUM_ROLE: dict[tuple[str, str], str] = {
     ("POST", "/v1/tenants/{tenant_id}/map/applications/{group_id}/build-requests"): "member",
     # X11: the team day rate is set on the workspace, by an admin.
     ("PATCH", "/v1/tenants/{tenant_id}"): "admin",
+    # PRD v2 FXT AC2: the rate the workspace paid is entered (and removed) by an admin.
+    ("PUT", "/v1/tenants/{tenant_id}/fx/paid/{month}"): "admin",
+    ("DELETE", "/v1/tenants/{tenant_id}/fx/paid/{month}"): "admin",
 }
 
 

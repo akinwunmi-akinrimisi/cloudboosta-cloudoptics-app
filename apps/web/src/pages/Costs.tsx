@@ -10,8 +10,9 @@ import { useEscapeToClose } from '../components/overlay'
 import { Alert, Button, Card, Field, cx } from '../components/ui'
 import { ForecastPanel, WhatChanged } from './Forecast'
 import type { CloudWords } from '../lib/providers'
-import type { Shown } from '../lib/money'
-import { DIMENSIONS, ShownAmount, useCloudWords, useDailyBars, useMoney, useWorkspace } from './Workspace'
+import type { RateGap } from '../lib/currency'
+import { formatAmount, formatRate, type Shown } from '../lib/money'
+import { BasisPicker, DIMENSIONS, ShownAmount, useCloudWords, useDailyBars, useMoney, useWorkspace } from './Workspace'
 
 const RANGES = [30, 90] as const
 
@@ -79,7 +80,7 @@ export function Costs() {
   const past = ended.find((m) => m.month === chosen) ?? null
   const month = past?.month ?? null
   // A past month's own rates, however long ago it was (CUR AC7): the tooltips' month average.
-  const { show, currency } = useMoney(month ? { from: `${month}-01`, to: monthEnd(month) } : undefined)
+  const { show, currency, view } = useMoney(month ? { from: `${month}-01`, to: monthEnd(month) } : undefined)
   const daily = useQuery({
     queryKey: ['cost-daily', tenantId, month ?? days],
     queryFn: () => api.costDaily(tenantId as string, days, month),
@@ -108,25 +109,36 @@ export function Costs() {
             {words.awsOnly ? 'your AWS Cost and Usage Report' : words.single ? `your ${words.single} bills` : 'your cloud bills'}.
           </p>
         </div>
-        {ended.length > 0 && (
-          <label className="flex items-center gap-2 text-sm">
-            <span className="text-secondary">Month</span>
-            <select
-              className="h-8 rounded-sm border border-border-strong bg-surface-1 px-2 text-sm"
-              value={month ?? ''}
-              onChange={(e) => setChosen(e.target.value || null)}
-            >
-              <option value="">This month</option>
-              {ended.map((m) => (
-                <option key={m.month} value={m.month}>
-                  {monthLabel(m.month)}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
+        <div className="flex flex-wrap items-center gap-3">
+          <BasisPicker />
+          {ended.length > 0 && (
+            <label className="flex items-center gap-2 text-sm">
+              <span className="text-secondary">Month</span>
+              <select
+                className="h-8 rounded-sm border border-border-strong bg-surface-1 px-2 text-sm"
+                value={month ?? ''}
+                onChange={(e) => setChosen(e.target.value || null)}
+              >
+                <option value="">This month</option>
+                {ended.map((m) => (
+                  <option key={m.month} value={m.month}>
+                    {monthLabel(m.month)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
       </div>
-      {past && tenantId !== null && <PastMonth tenantId={tenantId} month={past} words={words} />}
+      {past && tenantId !== null && (
+        <PastMonth
+          tenantId={tenantId}
+          month={past}
+          words={words}
+          gap={view.gaps?.find((g) => g.month === past.month) ?? null}
+          currency={currency}
+        />
+      )}
       {daily.data && daily.data.source === null && (
         <Alert tone="info">
           Costs appear here once the first {words.awsOnly ? 'report from AWS' : 'bill'} is loaded.
@@ -257,8 +269,36 @@ export function Costs() {
   )
 }
 
+/**
+ * "You paid ₦3,080.00 more than the official rate (NGN 1,600.00 per USD against NGN 1,514.444444
+ * on average)" for a month with a rate paid (FXT AC4): the API's figures, laid out only.
+ */
+export function gapSentence(gap: RateGap, currency: string): string | null {
+  if (gap.gap === null) return null
+  const less = gap.gap.startsWith('-')
+  const size = less ? gap.gap.slice(1) : gap.gap
+  if (/^0(\.0+)?$/.test(size)) return 'You paid the official rate.'
+  const official =
+    gap.officialRate === null
+      ? ''
+      : ` (${currency} ${formatRate(gap.paidRate)} per USD against ${gap.estimated ? 'about ' : ''}${currency} ${formatRate(gap.officialRate)} on average)`
+  return `You paid ${formatAmount(size, currency)} ${less ? 'less' : 'more'} than the official rate${official}.`
+}
+
 /** Which ended month is shown, whether its figures are final, and its monthly report. */
-function PastMonth({ tenantId, month: m, words }: { tenantId: string; month: CostMonth; words: CloudWords }) {
+function PastMonth({
+  tenantId,
+  month: m,
+  words,
+  gap,
+  currency,
+}: {
+  tenantId: string
+  month: CostMonth
+  words: CloudWords
+  gap: RateGap | null
+  currency: string
+}) {
   const api = useApi()
   const cloud = words.single ?? 'each provider'
   const name = monthLabel(m.month)
@@ -282,6 +322,7 @@ function PastMonth({ tenantId, month: m, words }: { tenantId: string; month: Cos
             : `Still changing: ${cloud} may restate this month until its bill is final.`}{' '}
         The forecast and {words.single ? words.credits : 'credits'} cover the current month only.
       </p>
+      {gap && gapSentence(gap, currency) && <p className="mt-1 font-medium">{gapSentence(gap, currency)}</p>}
       {m.report && (
         <p className="mt-1">
           <Link to="/reports" search={{ month: m.month }} className="font-medium underline">

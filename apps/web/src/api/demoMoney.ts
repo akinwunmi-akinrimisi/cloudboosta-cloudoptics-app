@@ -15,27 +15,72 @@ function money(d: Dec, currency: string): string {
   return decText(roundHalfEven(d, minorDigits(currency)))
 }
 
+/** One day's rate as the demo's rate book gives it (apps/api fx/book.ViewQuote). */
+export interface DemoQuote {
+  rate: string
+  rateDate: string
+  basis: RateBasis
+  estimated: boolean
+}
+
+/** The demo's rate on a day for the reader's currency and basis; null when there is none. */
+export type DemoRateOn = (day: string) => DemoQuote | null
+
+/** Every day at one official rate (`rate` local per USD as a decimal string; null: no rate). */
+export function oneRate(rate: string | null): DemoRateOn {
+  const text = rate === null ? null : decText(roundHalfEven(parseDec(rate), 6))
+  return (day) => (text === null ? null : { rate: text, rateDate: day, basis: 'official', estimated: false })
+}
+
+function only<T>(values: Set<T>): T | null {
+  return values.size === 1 ? [...values][0]! : null
+}
+
 /**
- * The demo's answer to POST /fx/show: one rate for every day (`rate` local per USD as a
- * decimal string, or null when the currency has none).
+ * The demo's answer to POST /fx/show (apps/api fx/shown.Shower): a sum over days takes each
+ * day's rate, adds the products unrounded and rounds once; a day with spend and no rate leaves
+ * the amount in USD. `rates` is the reader's rate book, or one official rate for every day.
  */
-export function demoShow(items: ShowItem[], currency: string, rate: string | null, today: string): Shown[] {
-  const basis: RateBasis = 'official'
-  const r = rate === null ? null : parseDec(rate)
-  const rateText = rate === null ? null : decText(roundHalfEven(parseDec(rate), 6))
+export function demoShow(items: ShowItem[], currency: string, rates: DemoRateOn | string | null, today: string): Shown[] {
+  const on = typeof rates === 'function' ? rates : oneRate(rates)
+  const zero = parseDec('0')
   return items.map((item): Shown => {
-    const usd = 'days' in item ? item.days.reduce((t, [, v]) => addDec(t, parseDec(v)), parseDec('0')) : parseDec(item.usd)
+    const usd = 'days' in item ? item.days.reduce((t, [, v]) => addDec(t, parseDec(v)), zero) : parseDec(item.usd)
     const kind: Shown['kind'] = 'days' in item ? 'days' : item.usdOnly ? 'usd' : item.day ? 'day' : 'latest'
     const plain = { estimated: false, rate: null, rateDate: null, basis: null, noRate: false }
     if (kind === 'usd' || currency === 'USD') return { amount: money(usd, 'USD'), currency: 'USD', kind, ...plain }
-    if (r === null) return { amount: money(usd, 'USD'), currency: 'USD', kind, ...plain, noRate: true }
-    const day = 'days' in item ? (item.days.map(([d]) => d).sort().at(-1) ?? today) : (item.day ?? today)
-    if (!('days' in item) && item.move) {
-      // Today's rate moved by `move` percent, kept to six places as the API keeps a rate.
-      const moved = roundHalfEven(mulDec(r, addDec(parseDec('1'), mulDec(parseDec(String(item.move)), parseDec('0.01')))), 6)
-      return { amount: money(mulDec(usd, moved), currency), currency, kind, estimated: false, rate: decText(moved), rateDate: day, basis, noRate: false }
+    const missing: Shown = { amount: money(usd, 'USD'), currency: 'USD', kind, ...plain, noRate: true }
+    if ('days' in item) {
+      let local = zero
+      let estimated = false
+      let last: string | null = null
+      const rates = new Set<string>()
+      const bases = new Set<RateBasis>()
+      for (const [day, v] of [...item.days].sort(([a], [b]) => a.localeCompare(b))) {
+        const value = parseDec(v)
+        const q = on(day)
+        if (q === null) {
+          // Half a cent or more of spend with no rate: the sum stays in USD (book.NOTHING).
+          if (roundHalfEven(value, 2).units !== 0n) return missing
+          continue
+        }
+        if (value.units === 0n) continue
+        local = addDec(local, mulDec(value, parseDec(q.rate)))
+        estimated ||= q.estimated
+        rates.add(q.rate)
+        bases.add(q.basis)
+        last = day
+      }
+      return { amount: money(local, currency), currency, kind, estimated, rate: only(rates), rateDate: last, basis: only(bases), noRate: false }
     }
-    return { amount: money(mulDec(usd, r), currency), currency, kind, estimated: false, rate: rateText, rateDate: day, basis, noRate: false }
+    const q = on(item.day ?? today)
+    if (q === null) return missing
+    if (item.move) {
+      // Today's rate moved by `move` percent, kept to six places as the API keeps a rate.
+      const moved = roundHalfEven(mulDec(parseDec(q.rate), addDec(parseDec('1'), mulDec(parseDec(String(item.move)), parseDec('0.01')))), 6)
+      return { amount: money(mulDec(usd, moved), currency), currency, kind, estimated: q.estimated, rate: decText(moved), rateDate: q.rateDate, basis: q.basis, noRate: false }
+    }
+    return { amount: money(mulDec(usd, parseDec(q.rate)), currency), currency, kind, estimated: q.estimated, rate: q.rate, rateDate: q.rateDate, basis: q.basis, noRate: false }
   })
 }
 
@@ -114,11 +159,11 @@ const less = (a: string, b: string) => {
 
 /**
  * Fills each range's `shown` and each USD figure's `…Shown` twin as the API does: today's rate
- * (`rate`, or none: USD with `noRate`), each amount rounded once, half to even, and the range
- * held so p10 <= p50 <= p90. Mutates and returns `view`.
+ * at the reader's basis (`rates`, or none: USD with `noRate`), each amount rounded once, half to
+ * even, and the range held so p10 <= p50 <= p90. Mutates and returns `view`.
  */
-export function demoShowRanges<T>(view: T, currency: string, rate: string | null, today: string): T {
-  const one = (usd: string) => demoShow([{ usd }], currency, rate, today)[0]!
+export function demoShowRanges<T>(view: T, currency: string, rates: DemoRateOn | string | null, today: string): T {
+  const one = (usd: string) => demoShow([{ usd }], currency, rates, today)[0]!
   const walk = (value: unknown): void => {
     if (Array.isArray(value)) return value.forEach(walk)
     if (!value || typeof value !== 'object') return

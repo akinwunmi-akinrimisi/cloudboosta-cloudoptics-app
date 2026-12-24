@@ -36,8 +36,9 @@ router = APIRouter(prefix="/v1", tags=["identity"])
 # PRD v2 CUR AC1: the currencies of the header switch, saved per person (AC3).
 ViewCurrency = Literal["USD", "NGN", "GBP"]
 
-# Defaults when a workspace is created; admins can change them (PRD Epic E3). The currency is
-# the one the workspace's cloud bills are paid in (PRD v2 CUR AC9, FXT).
+# Defaults when a workspace is created; admins can change them (PRD Epic E3). Each country's
+# currency is one a workspace may say its cloud bills are paid in (PRD v2 CUR AC9); the
+# default is NGN for a Nigerian workspace and USD for any other (FXT AC1, ``paid_in_default``).
 COUNTRY_DEFAULTS: dict[str, tuple[str, str]] = {
     "NG": ("NGN", "Africa/Lagos"),
     "KE": ("KES", "Africa/Nairobi"),
@@ -50,6 +51,15 @@ COUNTRY_DEFAULTS: dict[str, tuple[str, str]] = {
     "GB": ("GBP", "Europe/London"),
 }
 SUPPORTED_CURRENCIES = {c for c, _ in COUNTRY_DEFAULTS.values()} | {"USD", "EUR"}
+#: The rate bases a person can read the paid-in currency at, once a rate paid exists (FXT AC3).
+FxBasis = Literal["paid", "official", "market"]
+
+
+def paid_in_default(country_code: str) -> str:
+    """The currency a new workspace's bills are paid in, until an admin changes it: NGN in
+    Nigeria, USD anywhere else (FXT AC1)."""
+    return "NGN" if country_code == "NG" else "USD"
+
 
 # The team day rate (S5b plan Task 20, X11): an amount and its currency, set together or not at
 # all (no default, Q11). It is used only to show payback on deployment advice.
@@ -84,13 +94,28 @@ class Me(ApiModel):
     display_name: str | None
     #: The person's currency for every amount (CUR AC3): saved on the server, USD at first.
     currency: ViewCurrency
+    #: The rate basis the person picked for the currency the bills are paid in (FXT AC3);
+    #: null means the default (the rate paid once entered).
+    fx_basis: FxBasis | None = None
     memberships: list[Membership]
     # Cloudoptics staff (platform admins): the web app shows the support access tool.
     staff: bool = False
 
 
 class MePatch(ApiModel):
-    currency: ViewCurrency
+    """Either or both: the person's currency (CUR AC3) and rate basis (FXT AC3; null goes
+    back to the default)."""
+
+    currency: ViewCurrency | None = None
+    fx_basis: FxBasis | None = None
+
+    @model_validator(mode="after")
+    def _something(self) -> MePatch:
+        if not self.model_fields_set & {"currency", "fx_basis"}:
+            raise ValueError("give a currency or an fxBasis")
+        if "currency" in self.model_fields_set and self.currency is None:
+            raise ValueError("currency cannot be null")
+        return self
 
 
 def _check_timezone(value: str | None) -> str | None:
@@ -242,12 +267,13 @@ async def get_me(request: Request, user: User, session: Session) -> Me:
     return await _me(user, session)
 
 
-SELECT_CURRENCY = text("SELECT currency FROM app_user WHERE id = :u")
+SELECT_CURRENCY = text("SELECT currency, fx_basis FROM app_user WHERE id = :u")
 SET_CURRENCY = text("UPDATE app_user SET currency = :c WHERE id = :u")
+SET_FX_BASIS = text("UPDATE app_user SET fx_basis = :b WHERE id = :u")
 
 
 async def _me(user: User, session: Session) -> Me:
-    currency = str((await session.execute(SELECT_CURRENCY, {"u": user.id})).scalar_one())
+    choice = (await session.execute(SELECT_CURRENCY, {"u": user.id})).one()
     rows = await session.execute(
         text(
             "SELECT m.tenant_id, t.name AS tenant_name, m.role FROM membership m "
@@ -271,7 +297,8 @@ async def _me(user: User, session: Session) -> Me:
         id=user.id,
         email=user.email,
         display_name=user.display_name,
-        currency=currency.strip(),
+        currency=str(choice.currency).strip(),
+        fx_basis=choice.fx_basis,
         memberships=memberships,
         staff=staff,
     )
@@ -279,9 +306,13 @@ async def _me(user: User, session: Session) -> Me:
 
 @router.patch("/me", response_model=Me, response_model_by_alias=True)
 async def patch_me(body: MePatch, user: User, session: Session) -> Me:
-    """Save the person's currency (CUR AC3). Row-level security and a column grant (0041,
-    0075) let the app change only this column of the caller's own row."""
-    await session.execute(SET_CURRENCY, {"c": body.currency, "u": user.id})
+    """Save the person's currency (CUR AC3) and rate basis (FXT AC3). Row-level security
+    and column grants (0041, 0075, 0076) let the app change only these columns of the
+    caller's own row."""
+    if body.currency is not None:
+        await session.execute(SET_CURRENCY, {"c": body.currency, "u": user.id})
+    if "fx_basis" in body.model_fields_set:
+        await session.execute(SET_FX_BASIS, {"b": body.fx_basis, "u": user.id})
     return await _me(user, session)
 
 
@@ -298,7 +329,7 @@ def _not_tracked(request: Request) -> bool:
 async def create_tenant(
     body: TenantCreate, request: Request, user: User, session: Session
 ) -> Tenant:
-    currency, tz = COUNTRY_DEFAULTS.get(body.country_code, ("USD", "UTC"))
+    _, tz = COUNTRY_DEFAULTS.get(body.country_code, ("USD", "UTC"))
     tenant_id = uuid7()
     await scope(session, user_id=user.id, tenant_id=tenant_id)
     row = (
@@ -308,7 +339,7 @@ async def create_tenant(
                 "id": tenant_id,
                 "name": body.name.strip(),
                 "cc": body.country_code,
-                "ccy": body.paid_in_currency or currency,
+                "ccy": body.paid_in_currency or paid_in_default(body.country_code),
                 "tz": body.time_zone or tz,
             },
         )

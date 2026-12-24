@@ -18,7 +18,8 @@ import { Alert, Button, Card, Field } from '../components/ui'
 import { DAY_RATE_CURRENCIES, type DayRateCurrency } from '../api/deploy'
 import { DEPLOY } from './applications/words'
 import { WORDING } from './applications/screenWords'
-import { formatAmount } from '../lib/money'
+import { formatAmount, formatRate } from '../lib/money'
+import { forgetShown } from '../lib/shownStore'
 import { PROVIDER_LABEL, accountLabel, asProvider } from '../lib/providers'
 import { RULES } from '../lib/rules'
 import { DangerZone, DeletionHistory } from './DataDeletion'
@@ -60,6 +61,8 @@ function WorkspaceSettings({ tenant }: { tenant: Tenant }) {
     onSuccess: (updated) => {
       qc.setQueryData(['tenant', tenant.id], updated)
       void qc.invalidateQueries({ queryKey: ['fx-current', tenant.id] })
+      void qc.invalidateQueries({ queryKey: ['fx-view', tenant.id] })
+      void qc.invalidateQueries({ queryKey: ['rates-paid', tenant.id] })
       setSaved(true)
     },
   })
@@ -290,6 +293,132 @@ function DayRateCard({ tenant, isAdmin }: { tenant: Tenant; isAdmin: boolean }) 
             <p className="text-secondary">{DEPLOY.adminOnlyDayRate}</p>
           </div>
         )}
+      </section>
+    </Card>
+  )
+}
+
+/** A rate paid as typed: a positive decimal with up to six places. */
+const RATE = /^\d{1,9}(\.\d{1,6})?$/
+
+function monthName(month: string): string {
+  return new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+}
+
+/**
+ * The rate the workspace paid each month (PRD v2 FXT AC2): what the bank or card charged per
+ * USD, from the statement. Admins enter or remove it; everyone sees who entered each and when.
+ * A month without one is read at the market rate, marked estimated (AC7).
+ */
+function RatePaidCard({ tenantId }: { tenantId: string }) {
+  const api = useApi()
+  const qc = useQueryClient()
+  const paid = useQuery({ queryKey: ['rates-paid', tenantId], queryFn: () => api.ratesPaid(tenantId) })
+  // This month, fixed when the card opens.
+  const [thisMonth] = useState(() => new Date().toISOString().slice(0, 7))
+  const [month, setMonth] = useState(thisMonth)
+  const [rate, setRate] = useState('')
+  const [saved, setSaved] = useState('')
+  const refresh = () => {
+    // Every amount in the paid-in currency now reads at the rate paid, converted by the API.
+    forgetShown(api)
+    void qc.invalidateQueries()
+  }
+  const save = useMutation({
+    mutationFn: () => api.setRatePaid(tenantId, month, rate.trim()),
+    onSuccess: () => {
+      setSaved(`Saved the rate for ${monthName(month)}.`)
+      setRate('')
+      refresh()
+    },
+  })
+  const remove = useMutation({
+    mutationFn: (m: string) => api.deleteRatePaid(tenantId, m),
+    onSuccess: (_, m) => {
+      setSaved(`Removed the rate for ${monthName(m)}.`)
+      refresh()
+    },
+  })
+  const data = paid.data
+  if (!data || data.currency === 'USD') return null
+  // Up to six places, as the API keeps a rate; sent as the decimal string typed (review B1).
+  const valid = RATE.test(rate.trim()) && Number(rate) > 0 && /^\d{4}-\d{2}$/.test(month) && month <= thisMonth
+  return (
+    <Card className="flex flex-col gap-4">
+      <section aria-labelledby="rate-paid-title" className="flex flex-col gap-4">
+        <div>
+          <h2 id="rate-paid-title" className="text-base font-semibold">
+            Rate you paid
+          </h2>
+          <p className="mt-1 text-sm text-secondary">
+            What your bank or card charged for 1 USD each month, from the statement. Amounts in {data.currency} use it,
+            and we show the gap against the official rate. A month without one uses the market rate, marked estimated.
+          </p>
+        </div>
+        {data.canEdit && (
+          <form
+            className="flex flex-col gap-3"
+            onSubmit={(e) => {
+              e.preventDefault()
+              setSaved('')
+              save.mutate()
+            }}
+          >
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {/* type=month falls back to a text box in some browsers (MDN): the pattern and hint keep YYYY-MM there, and the API checks it. */}
+              <Field
+                label="Month"
+                type="month"
+                max={thisMonth}
+                pattern="[0-9]{4}-[0-9]{2}"
+                hint="Year and month, as YYYY-MM"
+                value={month}
+                onChange={(e) => setMonth(e.target.value)}
+              />
+              <Field
+                label={`${data.currency} per 1 USD`}
+                type="number"
+                inputMode="decimal"
+                min="0"
+                step="any"
+                value={rate}
+                onChange={(e) => setRate(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="submit" disabled={!valid || save.isPending}>
+                Save rate
+              </Button>
+              <span aria-live="polite" className="text-xs text-good-ink">
+                {saved}
+              </span>
+            </div>
+            {save.error && <Alert tone="error">{save.error instanceof ApiError ? save.error.message : 'Could not save. Try again.'}</Alert>}
+          </form>
+        )}
+        {data.months.length === 0 ? (
+          <p className="text-sm text-secondary">No rate entered yet.</p>
+        ) : (
+          <ul className="flex flex-col divide-y divide-border text-sm" aria-label="Rates you paid">
+            {data.months.map((r) => (
+              <li key={r.month} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <span>
+                  <span className="font-medium">{monthName(r.month)}</span>: 1 USD = {r.currency} {formatRate(r.rate)}
+                  <span className="block text-xs text-muted">
+                    Entered by {r.enteredBy ?? 'a former member'} on{' '}
+                    {new Date(r.enteredAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}
+                  </span>
+                </span>
+                {data.canEdit && (
+                  <Button variant="secondary" disabled={remove.isPending} onClick={() => remove.mutate(r.month)}>
+                    Remove<span className="sr-only"> the rate for {monthName(r.month)}</span>
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {remove.error && <Alert tone="error">Could not remove it. Try again.</Alert>}
       </section>
     </Card>
   )
@@ -698,6 +827,8 @@ function MembersCard({ tenantId, meId, isAdmin }: { tenantId: string; meId: stri
 const ACTIONS: Record<string, string> = {
   'tenant.created': 'Created the workspace',
   'tenant.updated': 'Changed workspace settings',
+  'fx.rate_paid.set': 'Entered the rate paid for a month',
+  'fx.rate_paid.deleted': 'Removed the rate paid for a month',
   'connection.status_changed': 'Connection status changed',
   'connection.delete_ignored': 'Ignored a stack deletion report (the role still works)',
   'connection.stack_change_rejected': 'Kept the connection settings (the reported role did not work)',
@@ -882,6 +1013,7 @@ export function Settings({ section }: { section?: SettingsSection } = {}) {
             <NotificationsCard tenantId={tenantId} role={role} />
             <SectionHeading id="preferences">{LABEL.preferences}</SectionHeading>
             {isAdmin && tenant.data && <WorkspaceSettings tenant={tenant.data} />}
+            <RatePaidCard tenantId={tenantId} />
             {tenant.data?.deployAdvice === true && tenant.data.engineerDayCost !== undefined && <DayRateCard tenant={tenant.data} isAdmin={isAdmin} />}
             {tenant.data?.deployAdvice === true && tenant.data.narrativeEnabled !== undefined && <WordingCard tenant={tenant.data} isAdmin={isAdmin} />}
             <RuleSettingsCard tenantId={tenantId} canEdit={isAdmin} />

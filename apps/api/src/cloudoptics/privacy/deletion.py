@@ -167,6 +167,8 @@ TABLES: dict[str, TenantTable] = {
     "budget": TenantTable(None),
     "credit_balance": TenantTable(None),
     "alert_setting": TenantTable(None),
+    # The rates the workspace paid each month (PRD v2 FXT AC2).
+    "fx_rate_paid": TenantTable(None),
     "rule_setting": TenantTable(None),
     "notification": TenantTable(None),
     "notification_preference": TenantTable(None),

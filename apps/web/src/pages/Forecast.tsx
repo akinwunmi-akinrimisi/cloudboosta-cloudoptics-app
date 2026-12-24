@@ -8,6 +8,8 @@ import { formatAmount, formatRate, type Shown } from '../lib/money'
 import { rateTile, useCloudWords, useMoney } from './Workspace'
 
 export const MAX_MOVE = 50
+/** The stressed rate starts 15% weaker than today's (PRD v2 FXT AC6); the person can change it. */
+export const STRESS = 15
 
 function monthLabel(month: string): string {
   return new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' })
@@ -31,7 +33,7 @@ export function signedAmount(amount: string, format: (amount: string) => string)
 export function ForecastPanel({ tenantId }: { tenantId: string }) {
   const api = useApi()
   const { money, shownOf } = useMoney()
-  const [movement, setMovement] = useState(0)
+  const [movement, setMovement] = useState(STRESS)
   const words = useCloudWords()
   const forecast = useQuery({ queryKey: ['cost-forecast', tenantId], queryFn: () => api.costForecast(tenantId) })
   const f = forecast.data
@@ -63,7 +65,7 @@ export function ForecastPanel({ tenantId }: { tenantId: string }) {
       {quote ? (
         <div className="mb-4 flex flex-col gap-2 rounded-sm bg-surface-2 p-3 text-sm">
           <label htmlFor="fx-move" className="font-medium">
-            Currency scenario: {ccy} {movement === 0 ? 'unchanged' : `${Math.abs(movement)}% ${movement > 0 ? 'weaker' : 'stronger'}`}
+            Stressed rate: {ccy} {movement === 0 ? 'unchanged' : `${Math.abs(movement)}% ${movement > 0 ? 'weaker' : 'stronger'}`}
           </label>
           <div className="flex items-center gap-3">
             <input
@@ -88,7 +90,7 @@ export function ForecastPanel({ tenantId }: { tenantId: string }) {
             <span className="text-secondary">%</span>
           </div>
           <p className="text-xs text-secondary">
-            {rate.value} today ({rate.note}); scenario 1 USD = {moved === null ? '…' : `${ccy} ${formatRate(moved)}`}. Positive:{' '}
+            {rate.value} today ({rate.note}); stressed 1 USD = {moved === null ? '…' : `${ccy} ${formatRate(moved)}`}. Positive:{' '}
             {ccy} buys fewer dollars, so the bill costs more in {ccy}.
           </p>
         </div>
@@ -103,7 +105,7 @@ export function ForecastPanel({ tenantId }: { tenantId: string }) {
             <th className="py-2 text-right font-medium">USD</th>
             <th className="hidden py-2 text-right font-medium sm:table-cell">Range</th>
             {quote && <th className="py-2 text-right font-medium">{ccy} today</th>}
-            {quote && <th className="py-2 text-right font-medium">{ccy} scenario</th>}
+            {quote && <th className="py-2 text-right font-medium">{ccy} stressed</th>}
           </tr>
         </thead>
         <tbody>

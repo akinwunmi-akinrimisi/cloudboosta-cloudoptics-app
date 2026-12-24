@@ -697,14 +697,18 @@ def view_params(view: fx_view.View, today: date) -> dict[str, Any]:
     return {"currency": view.currency, "basis": view.basis, "rateDay": today.isoformat()}
 
 
-def view_from(params: dict[str, Any] | None) -> tuple[fx_view.View, date]:
-    """The view kept by ``view_params``; USD for an export queued before it existed."""
+def view_from(
+    params: dict[str, Any] | None, tenant_id: uuid.UUID | None = None
+) -> tuple[fx_view.View, date]:
+    """The view kept by ``view_params``; USD for an export queued before it existed. A
+    ``paid`` view reads the rates paid of ``tenant_id`` (FXT AC3)."""
     if not params:
         return fx_view.USD_VIEW, datetime.now(UTC).date()
     currency = fx_view.as_view_currency(params.get("currency"))
     basis = params.get("basis")
     chosen: book.ViewBasis = basis if basis in ("official", "market", "paid") else "official"
-    return fx_view.View(currency, chosen, (chosen,)), date.fromisoformat(params["rateDay"])
+    view = fx_view.View(currency, chosen, (chosen,), tenant_id if chosen == "paid" else None)
+    return view, date.fromisoformat(params["rateDay"])
 
 
 @dataclass(frozen=True)

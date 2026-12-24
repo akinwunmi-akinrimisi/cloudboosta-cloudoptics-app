@@ -232,7 +232,7 @@ async def outlook(session: AsyncSession, tenant_id: uuid.UUID, today: date) -> O
 async def in_view(session: AsyncSession, o: Outlook, view: View, today: date) -> Outlook:
     """``o`` in ``view``'s currency: today's rate and the usage-and-rate split. A new
     object: ``o`` may be the cached one."""
-    rates = await book.load(session, view.currency, view.basis, today, today, today)
+    rates = await book.load(session, view.currency, view.basis, today, today, today, view.tenant_id)
     split = None
     if o.status == "ready" and o.month_end_month is not None and o.first_day is not None:
         split = await decomposition(session, view, o.month_end_month, o.first_day, today)
@@ -264,7 +264,9 @@ async def decomposition(
     end = this_month - timedelta(days=1)
     cur = await queries.period_totals(session, month, end)
     prev = await queries.period_totals(session, previous, month - timedelta(days=1))
-    rates = await book.load(session, view.currency, view.basis, previous, end, today)
+    rates = await book.load(
+        session, view.currency, view.basis, previous, end, today, view.tenant_id
+    )
     cur_local = rates.convert_days(cur.by_day) if view.converted else None
     prev_local = rates.convert_days(prev.by_day) if view.converted else None
     split = book.split(prev_local, cur_local) if cur_local and prev_local else None

@@ -1,19 +1,30 @@
-"""Exchange rates: the viewer's rates, history, and staff rate entry (docs/09 §3.2, PRD v2 CUR)."""
+"""Exchange rates: the viewer's rates, history, staff rate entry (docs/09 §3.2, PRD v2 CUR), and
+the rate each workspace paid (PRD v2 FXT)."""
 
 from __future__ import annotations
 
+import re
+import uuid
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import Field, model_validator
+from sqlalchemy import text
 
+from cloudoptics.audit import log as audit
 from cloudoptics.audit.log import Actor
 from cloudoptics.fx import book, service, shown
 from cloudoptics.fx import view as fx_view
-from cloudoptics.identity.deps import Session, User, ViewerAccess, is_platform_admin
-from cloudoptics.platform.api import ApiModel, client_ip
+from cloudoptics.identity.deps import (
+    AdminAccess,
+    Session,
+    User,
+    ViewerAccess,
+    is_platform_admin,
+)
+from cloudoptics.platform.api import ApiModel, client_ip, user_actor
 from cloudoptics.platform.conditional import VERSIONS
 
 router = APIRouter(prefix="/v1", tags=["fx"])
@@ -77,10 +88,28 @@ class MonthRate(ApiModel):
     weighted: bool
 
 
+class RateGap(ApiModel):
+    """A month with a rate paid against the official rate (FXT AC4): ``gap`` is the month's
+    bill (after credits) at the rate paid less the same bill at each day's official rate, in
+    the currency the bills are paid in, rounded once (half to even, its minor unit); positive
+    when the workspace paid more. Null when a day with spend has no official rate, or nothing
+    was spent. Decimal strings, never floats (review B1); ``officialRate`` is the month's
+    average, for words only."""
+
+    month: str
+    paid_rate: str
+    official_rate: str | None
+    usd: str
+    gap: str | None
+    estimated: bool
+
+
 class RateView(ApiModel):
     """The viewer's currency and basis, every day's rate in the window, each month's rate,
     and today's rate (``latest``: forecasts, budgets and monthly savings). A USD view has no
-    days or months: nothing is converted."""
+    days or months: nothing is converted. ``bases`` lists the bases this view offers (rate
+    paid, official and market once a rate paid exists, FXT AC3) and ``gaps`` each month's
+    gap against the official rate (AC4)."""
 
     currency: Literal["USD", "NGN", "GBP"]
     basis: ViewBasis
@@ -88,6 +117,7 @@ class RateView(ApiModel):
     latest: ViewQuote | None
     days: list[DayRate]
     months: list[MonthRate]
+    gaps: list[RateGap]
 
 
 def _view_quote(q: book.ViewQuote | None) -> ViewQuote | None:
@@ -211,6 +241,19 @@ async def rate_view(
                 weighted=m.weighted,
             )
             for m in rv.months
+        ],
+        gaps=[
+            RateGap(
+                month=f"{g.month:%Y-%m}",
+                paid_rate=rate_string(g.paid_rate),
+                official_rate=None if g.official_rate is None else rate_string(g.official_rate),
+                usd=shown.decimal_text(shown.round_money(g.usd, "USD")),
+                gap=None
+                if g.gap is None
+                else shown.decimal_text(shown.round_money(g.gap, view.currency)),
+                estimated=g.estimated,
+            )
+            for g in rv.gaps
         ],
     )
 
@@ -355,3 +398,144 @@ def _summed(pairs: list[tuple[date, Decimal]]) -> dict[date, Decimal]:
     for day, value in pairs:
         out[day] = out.get(day, Decimal(0)) + value
     return out
+
+
+# --- the rate the workspace paid (PRD v2 FXT AC2) -------------------------------------------
+
+PAID_LIST = text(
+    "SELECT p.month, p.currency, p.rate, p.entered_at, u.email AS entered_by "
+    "FROM fx_rate_paid p LEFT JOIN app_user u ON u.id = p.entered_by "
+    "WHERE p.tenant_id = :t AND p.currency = :c ORDER BY p.month DESC"
+)
+PAID_ONE = text(
+    "SELECT month, currency, rate FROM fx_rate_paid "
+    "WHERE tenant_id = :t AND currency = :c AND month = :m"
+)
+PAID_UPSERT = text(
+    "INSERT INTO fx_rate_paid (tenant_id, currency, month, rate, entered_by, entered_at) "
+    "VALUES (:t, :c, :m, :r, :u, now()) ON CONFLICT (tenant_id, currency, month) "
+    "DO UPDATE SET rate = EXCLUDED.rate, entered_by = EXCLUDED.entered_by, "
+    "entered_at = EXCLUDED.entered_at"
+)
+PAID_DELETE = text("DELETE FROM fx_rate_paid WHERE tenant_id = :t AND currency = :c AND month = :m")
+MONTH = r"^\d{4}-(0[1-9]|1[0-2])$"
+
+
+class RatePaid(ApiModel):
+    """One month's rate paid: local currency per 1 USD, from the bank or card statement."""
+
+    month: str
+    currency: str
+    #: Six places, as a decimal string (review B1, N3).
+    rate: str
+    entered_by: str | None
+    entered_at: datetime
+
+
+class RatesPaid(ApiModel):
+    #: The currency the workspace's bills are paid in; rates paid are in it.
+    currency: str
+    #: Only an admin enters or removes rates paid.
+    can_edit: bool
+    months: list[RatePaid]
+
+
+class RatePaidSet(ApiModel):
+    rate: Decimal = Field(gt=0, lt=1_000_000_000, max_digits=18, decimal_places=6)
+
+
+def _month(value: str) -> date:
+    if not re.fullmatch(MONTH, value):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Give the month as YYYY-MM.")
+    month = date(int(value[:4]), int(value[5:]), 1)
+    if month > datetime.now(UTC).date():
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "A rate paid is for a month that has started."
+        )
+    return month
+
+
+async def _paid_in(session: Session, tenant_id: uuid.UUID) -> str:
+    return str((await session.execute(fx_view.PAID_IN, {"t": tenant_id})).scalar_one()).strip()
+
+
+@router.get("/tenants/{tenant_id}/fx/paid", response_model=RatesPaid)
+async def rates_paid(access: ViewerAccess, session: Session) -> RatesPaid:
+    """The rates the workspace paid, newest month first, with who entered each and when."""
+    currency = await _paid_in(session, access.tenant_id)
+    rows = await session.execute(PAID_LIST, {"t": access.tenant_id, "c": currency})
+    return RatesPaid(
+        currency=currency,
+        can_edit=access.role == "admin" and currency != "USD",
+        months=[
+            RatePaid(
+                month=f"{r.month:%Y-%m}",
+                currency=r.currency.strip(),
+                rate=rate_string(Decimal(r.rate)),
+                entered_by=r.entered_by,
+                entered_at=r.entered_at,
+            )
+            for r in rows
+        ],
+    )
+
+
+def _audit_row(row: Any) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    return {"month": f"{row.month:%Y-%m}", "currency": row.currency.strip(), "rate": str(row.rate)}
+
+
+@router.put("/tenants/{tenant_id}/fx/paid/{month}", response_model=RatesPaid)
+async def set_rate_paid(
+    month: str, body: RatePaidSet, request: Request, access: AdminAccess, session: Session
+) -> RatesPaid:
+    """An admin enters the month's rate paid (FXT AC2), replacing an earlier entry. Stored
+    with who and when; the audit log keeps the before and after."""
+    on = _month(month)
+    currency = await _paid_in(session, access.tenant_id)
+    if currency == "USD":
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This workspace's bills are paid in USD: there is no rate to enter. "
+            "Change the currency your bills are paid in first.",
+        )
+    key = {"t": access.tenant_id, "c": currency, "m": on}
+    before = (await session.execute(PAID_ONE, key)).one_or_none()
+    await session.execute(PAID_UPSERT, {**key, "r": body.rate, "u": access.user.id})
+    after = (await session.execute(PAID_ONE, key)).one()
+    await audit.record(
+        session,
+        tenant_id=access.tenant_id,
+        actor=user_actor(request, access.user.id),
+        action="fx.rate_paid.set",
+        target_type="fx_rate_paid",
+        target_id=f"{currency}:{on:%Y-%m}",
+        before=_audit_row(before),
+        after=_audit_row(after),
+    )
+    return await rates_paid(access, session)
+
+
+@router.delete("/tenants/{tenant_id}/fx/paid/{month}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_rate_paid(
+    month: str, request: Request, access: AdminAccess, session: Session
+) -> None:
+    """An admin removes a month's rate paid: that month falls back to the market rate,
+    marked estimated (FXT AC7)."""
+    on = _month(month)
+    currency = await _paid_in(session, access.tenant_id)
+    key = {"t": access.tenant_id, "c": currency, "m": on}
+    before = (await session.execute(PAID_ONE, key)).one_or_none()
+    if before is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No rate paid for that month.")
+    await session.execute(PAID_DELETE, key)
+    await audit.record(
+        session,
+        tenant_id=access.tenant_id,
+        actor=user_actor(request, access.user.id),
+        action="fx.rate_paid.deleted",
+        target_type="fx_rate_paid",
+        target_id=f"{currency}:{on:%Y-%m}",
+        before=_audit_row(before),
+    )

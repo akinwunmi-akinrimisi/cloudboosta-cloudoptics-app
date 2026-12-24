@@ -99,7 +99,7 @@ async def test_cur_ac5_ac7_each_member_gets_one_digest_about_last_week(
     outbox: Outbox,  # noqa: F811
 ) -> None:
     # Egypt: the exchange rate table is shared by every test, so a currency no other uses.
-    tenant, admin, connection = await workspace(client, login, owner_sql, country="EG")
+    tenant, admin, connection = await workspace(client, login, owner_sql, "EG", "EGP")
     tid = tenant["id"]
     owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tid)
     assert await run(tid, MONDAY) == 0  # no bills: no digest

@@ -63,13 +63,31 @@ export interface MonthRate {
 }
 
 /** The rates for the viewer's currency (GET /fx/view). A USD view has no days or months. */
+/**
+ * A month's bill at the rate the workspace paid against each day's official rate (FXT AC4):
+ * `gap` is in the view's currency, rounded once by the API, positive when the rate paid cost
+ * more; null without an official rate for a day with spend. Decimal strings (review B1);
+ * `officialRate` is the month's average, for words only.
+ */
+export interface RateGap {
+  month: string
+  paidRate: string
+  officialRate: string | null
+  usd: string
+  gap: string | null
+  estimated: boolean
+}
+
 export interface RateView {
   currency: ViewCurrency
   basis: RateBasis
+  /** The bases this view offers: rate paid, official and market once a rate paid exists (FXT AC3). */
   bases: RateBasis[]
   latest: ViewQuote | null
   days: { date: string; quote: ViewQuote | null }[]
   months: MonthRate[]
+  /** Months with a rate paid, in the paid-in currency's view only (FXT AC4). */
+  gaps?: RateGap[]
 }
 
 export const BASIS_LABEL: Record<RateBasis, string> = {

@@ -24,10 +24,10 @@ import { SettingsLayout } from './SettingsNav'
 import { GuardrailNotice } from './Guardrails'
 import { WhatChanged } from './Forecast'
 import { ReloadBills } from './ReloadBills'
-import type { RateView, ViewCurrency } from '../lib/currency'
+import type { RateBasis, RateView, ViewCurrency } from '../lib/currency'
 import { BASIS_LABEL } from '../lib/currency'
 import { formatRate, rateWords, showMoney, type MoneyFormat, type Shown } from '../lib/money'
-import { FAILED, storeFor, type ShowItem } from '../lib/shownStore'
+import { FAILED, forgetShown, storeFor, type ShowItem } from '../lib/shownStore'
 import { RateTip } from '../components/RateTip'
 import type { CloudWords, Provider } from '../lib/providers'
 import {
@@ -144,7 +144,7 @@ export function useMoney(range?: { from: string; to: string }): MoneyTools {
   const store =
     tenantId === null
       ? null
-      : storeFor(api, `${tenantId}|${currency}`, (items) => api.showMoney(tenantId, items))
+      : storeFor(api, `${tenantId}|${currency}|${me?.fxBasis ?? ''}`, (items) => api.showMoney(tenantId, items))
   useSyncExternalStore((store ?? NO_STORE).subscribe, (store ?? NO_STORE).snapshot)
   const loading = currency !== 'USD' && rates.isPending
   const view = currency === 'USD' ? emptyView('USD') : (rates.data ?? emptyView(currency))
@@ -210,6 +210,43 @@ export function ShownAmount({ value, suffix = '' }: { value: Shown | null | unde
   const text = `${show(value)}${suffix}`
   if (currency === 'USD' || !value) return <span>{text}</span>
   return <RateTip tip={rateWords(currency, value, monthAverage(view, value.rateDate))}>{text}</RateTip>
+}
+
+/**
+ * Which rate the paid-in currency is read at (PRD v2 FXT AC3): rate paid, official or market,
+ * once the workspace has entered a rate paid; rate paid is the default. Saved for the person.
+ */
+export function BasisPicker() {
+  const api = useApi()
+  const qc = useQueryClient()
+  const { view, currency } = useMoney()
+  const save = useMutation({
+    mutationFn: (basis: RateBasis) => api.setFxBasis(basis),
+    onSuccess: (updated) => {
+      forgetShown(api)
+      qc.setQueryData(['me'], updated)
+      void qc.invalidateQueries()
+    },
+  })
+  if (view.bases.length < 2) return null
+  return (
+    <label className="flex items-center gap-2 text-sm">
+      <span className="text-secondary">{currency} at</span>
+      <select
+        className="h-8 rounded-sm border border-border-strong bg-surface-1 px-2 text-sm"
+        value={view.basis}
+        disabled={save.isPending}
+        onChange={(e) => save.mutate(e.target.value as RateBasis)}
+      >
+        {view.bases.map((b) => (
+          <option key={b} value={b}>
+            {BASIS_LABEL[b][0]!.toUpperCase()}
+            {BASIS_LABEL[b].slice(1)}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
 }
 
 export function Kpi({ label, value, note }: { label: string; value: ReactNode; note: string }) {
@@ -297,11 +334,14 @@ export function Overview() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div>
-        <h1 className="text-2xl font-semibold">Overview</h1>
-        <p className="text-sm text-secondary">
-          {tenant.data ? `${tenant.data.name} · bills paid in ${tenant.data.paidInCurrency} · ${tenant.data.timeZone}` : 'Loading…'}
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold">Overview</h1>
+          <p className="text-sm text-secondary">
+            {tenant.data ? `${tenant.data.name} · bills paid in ${tenant.data.paidInCurrency} · ${tenant.data.timeZone}` : 'Loading…'}
+          </p>
+        </div>
+        <BasisPicker />
       </div>
       {/* PRD v2 GRD AC3: a missing guardrail is the first item. */}
       {tenantId !== null && <GuardrailNotice tenantId={tenantId} on={tenant.data?.guardrailCheck === true} />}

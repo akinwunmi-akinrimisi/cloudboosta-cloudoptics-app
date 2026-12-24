@@ -67,7 +67,7 @@ async def generate(tenant_id: str, export_id: str) -> str:
                 raise ExportNotCommittedError(export_id)
             return str(state)
     params = dict(started.params)
-    view, today = service.view_from(params.pop("view", None))
+    view, today = service.view_from(params.pop("view", None), tid)
     spec = _spec.validate_python({"kind": started.kind, **params})
 
     async def progress(share: float) -> None:

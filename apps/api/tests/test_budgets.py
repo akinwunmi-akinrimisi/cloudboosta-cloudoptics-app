@@ -17,10 +17,13 @@ ACCOUNT, OTHER = "111122223333", "444455556666"
 
 
 async def workspace(
-    client: AsyncClient, login, owner_sql, country: str = "NG"
+    client: AsyncClient, login, owner_sql, country: str = "NG", paid_in: str | None = None
 ) -> tuple[dict[str, Any], dict[str, str], str]:
+    """A workspace with one connection; its bills are paid in ``paid_in`` (default: NGN in
+    Nigeria, USD elsewhere, PRD v2 FXT AC1)."""
     headers = await login()
-    tenant = await create_tenant(client, headers, countryCode=country)
+    named = {} if paid_in is None else {"paidInCurrency": paid_in}
+    tenant = await create_tenant(client, headers, countryCode=country, **named)
     r = await client.post(
         f"/v1/tenants/{tenant['id']}/connections",
         json={"awsAccountId": ACCOUNT, "accountType": "management"},
@@ -215,7 +218,7 @@ async def test_failed_email_is_tried_again_and_no_rate_means_no_alert(
 ) -> None:
     from cloudoptics.notifications.email import set_mailer
 
-    tenant, admin, connection = await workspace(client, login, owner_sql, country="RW")
+    tenant, admin, connection = await workspace(client, login, owner_sql, "RW", "RWF")
     day = date(2026, 9, 5)
     spend(owner_sql, tenant, connection, day, ACCOUNT, 100)
     base = f"/v1/tenants/{tenant['id']}/budgets"

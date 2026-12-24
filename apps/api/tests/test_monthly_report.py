@@ -43,7 +43,7 @@ async def test_cur_ac4_ac5_the_report_is_made_once_emailed_and_kept(
 ) -> None:
     # Egypt: the exchange rate table is shared by every test, so a currency no other uses
     # on these dates.
-    tenant, admin, connection = await workspace(client, login, owner_sql, country="EG")
+    tenant, admin, connection = await workspace(client, login, owner_sql, "EG", "EGP")
     tid = tenant["id"]
     owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tid)
     me = (await client.get("/v1/me", headers=admin)).json()

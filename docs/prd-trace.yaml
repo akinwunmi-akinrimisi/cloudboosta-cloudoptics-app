@@ -421,12 +421,19 @@ items:
     note: "CUR-AC1 to AC9 are each proved by their own tests (see their entries). CUR-AC4 has named USD exceptions, listed in its note."
   - id: 3b-2
     text: "Exchange-rate truth (FXT)"
-    status: partial
+    status: done
     tests:
-      - "apps/api/tests/test_fx.py::test_decomposition_splits_usage_and_fx_effects"
-      - "apps/api/tests/test_fx.py::test_feed_is_used_only_without_manual_rates"
       - "apps/api/tests/test_fx.py::test_only_staff_can_set_rates"
-    note: "Staff-set official and market rates and the usage-versus-currency split exist. Bills-paid currency, rate paid per month and the stressed forecast are not built."
+      - "apps/api/tests/test_fxt.py::test_fxt_ac2_admin_enters_the_rate_paid_with_who_and_when"
+      - "apps/api/tests/test_fxt.py::test_fxt_ac3_three_bases_once_a_rate_paid_exists"
+      - "apps/api/tests/test_fxt.py::test_fxt_ac4_gap_against_the_official_rate"
+      - "apps/api/tests/test_fxt.py::test_fxt_ac5_n2_report_headline_is_its_own_view"
+      - "apps/api/tests/test_fxt.py::test_fxt_ac7_b3_csv_rows_carry_their_own_rate"
+      - "apps/api/tests/test_fxt.py::test_fxt_ac7_s3_footer_says_the_rate_paid"
+      - "apps/web/src/pages/fxt.test.ts::FXT-AC4 lays out the server's gap, never working it out"
+      - "apps/web/src/app/App.test.tsx::FXT-AC2 FXT-AC3 FXT-AC4 FXT-AC7 an admin enters the rate paid"
+      - "apps/web/src/app/App.test.tsx::FXT-AC6 forecasts next month at today's rate and at a stressed rate"
+    note: "FXT-AC1 to AC7 are each proved by their own tests (see their entries). Review fix round: rates and gaps are decimal strings rounded once (B1), each CSV row carries its own basis, rate date and estimated flag (B3), and the report's headline is its own view of the paid-in currency (N2); each of those tests fails on the bug it names (mutation-checked)."
   - id: 3b-3
     text: "Guardrail check (GRD)"
     status: gated
@@ -957,6 +964,7 @@ items:
       - "apps/api/tests/test_cur_money.py::test_cur_ac7_converted_once_half_even"
       - "apps/api/tests/test_cur_money.py::test_cur_ac7_no_rate_stays_in_usd_and_says_so"
       - "apps/api/tests/test_cur_money.py::test_cur_ac7_cost_map_without_a_days_rate_stays_in_usd"
+      - "apps/api/tests/test_fxt.py::test_fxt_ac7_b3_csv_rows_carry_their_own_rate"
       - "apps/api/tests/test_costmap_local.py::test_cur_ac7_b2_each_row_takes_its_own_days_rates"
       - "apps/api/tests/test_costmap_local.py::test_cur_ac7_share_out_adds_up_to_the_total_rounded_once"
       - "apps/api/tests/test_costmap_local.py::test_cur_ac7_group_totals_and_not_in_application"
@@ -995,40 +1003,55 @@ items:
       - "apps/api/tests/test_cur_api.py::test_cur_ac9_previous_release_keeps_reading_display_currency"
   - id: FXT-AC1
     text: "Workspace admins set the currency their cloud bills are paid in (default NGN for Nigerian workspaces, else USD)."
-    status: todo
-    tests: []
+    status: done
+    tests:
+      - "apps/api/tests/test_fxt.py::test_fxt_ac1_bills_paid_in_ngn_for_nigeria_else_usd"
   - id: FXT-AC2
     text: "For each month, an admin can enter the rate the bank or card charged, from the statement. It is stored with who entered it and when."
-    status: todo
-    tests: []
+    status: done
+    tests:
+      - "apps/api/tests/test_fxt.py::test_fxt_ac2_admin_enters_the_rate_paid_with_who_and_when"
+      - "apps/api/tests/test_fxt.py::test_fxt_0076_round_trip"
+      - "apps/web/src/app/App.test.tsx::FXT-AC2 FXT-AC3 FXT-AC4 FXT-AC7 an admin enters the rate paid"
   - id: FXT-AC3
     text: "Where a rate-paid exists, the NGN view offers three bases: rate paid, official and market. Rate paid is the default once entered."
-    status: partial
+    status: done
     tests:
-      - "apps/api/tests/test_fx.py::test_feed_is_used_only_without_manual_rates"
-    note: "Official and market bases exist; rate paid does not."
+      - "apps/api/tests/test_fxt.py::test_fxt_ac3_three_bases_once_a_rate_paid_exists"
+      - "apps/api/tests/test_fxt.py::test_fxt_ac3_etag_changes_with_the_basis_and_the_rate_paid"
+      - "apps/api/tests/test_fxt.py::test_fxt_ac3_an_export_keeps_the_rate_paid_of_its_workspace"
+      - "apps/web/src/pages/fxt.test.ts::FXT-AC3 FXT-AC7 the demo converts each day at the reader's basis"
+      - "apps/web/src/app/App.test.tsx::FXT-AC2 FXT-AC3 FXT-AC4 FXT-AC7 an admin enters the rate paid"
   - id: FXT-AC4
     text: "The month view shows the gap between the rate paid and the official rate in naira (\"You paid ₦X more than the official rate\")."
-    status: todo
-    tests: []
+    status: done
+    tests:
+      - "apps/api/tests/test_fxt.py::test_fxt_ac4_gap_against_the_official_rate"
+      - "apps/web/src/pages/fxt.test.ts::FXT-AC4 lays out the server's gap, never working it out"
+      - "apps/web/src/app/App.test.tsx::FXT-AC2 FXT-AC3 FXT-AC4 FXT-AC7 an admin enters the rate paid"
   - id: FXT-AC5
     text: "The existing usage-versus-currency split (PRD v1 FR-FX-05) uses the rate paid when present."
-    status: partial
+    status: done
     tests:
       - "apps/api/tests/test_fx.py::test_decomposition_splits_usage_and_fx_effects"
-    note: "Split exists; it does not use a rate paid yet."
+      - "apps/api/tests/test_fxt.py::test_fxt_ac5_split_at_the_rate_paid"
+      - "apps/api/tests/test_fxt.py::test_fxt_ac5_n2_report_headline_is_its_own_view"
   - id: FXT-AC6
     text: "The forecast shows next month at today's rate and at a stressed rate the user can set (default 15% weaker)."
-    status: todo
-    tests: []
-    note: "The forecast has a currency scenario (App.test.tsx) but not the 15% stressed rate described here."
+    status: done
+    tests:
+      - "apps/web/src/app/App.test.tsx::FXT-AC6 forecasts next month at today's rate and at a stressed rate"
   - id: FXT-AC7
     text: "Missing rate-paid months fall back to the staff-set market rate, marked \"estimated\"."
-    status: partial
+    status: done
     tests:
+      - "apps/api/tests/test_fxt.py::test_fxt_ac7_months_without_a_rate_paid_use_the_market_rate_estimated"
+      - "apps/api/tests/test_fxt.py::test_fxt_ac7_b3_csv_rows_carry_their_own_rate"
+      - "apps/api/tests/test_fxt.py::test_fxt_ac7_s3_footer_says_the_rate_paid"
       - "apps/web/src/lib/money.test.ts::CUR-AC6 marks an estimated rate with ≈ and a missing rate in words"
-      - "apps/api/tests/test_fx.py::test_feed_is_used_only_without_manual_rates"
-    note: "Estimated marking exists; the rate-paid fallback chain does not."
+      - "apps/web/src/pages/fxt.test.ts::FXT-AC7 a month without a rate paid reads at the market rate, marked estimated"
+      - "apps/web/src/pages/fxt.test.ts::FXT-AC3 FXT-AC7 the demo converts each day at the reader's basis"
+      - "apps/web/src/app/App.test.tsx::FXT-AC2 FXT-AC3 FXT-AC4 FXT-AC7 an admin enters the rate paid"
   - id: GRD-AC1
     text: "On connect and daily, we check read-only whether the account has budgets and budget alerts: AWS Budgets (and budget actions). Google Cloud budgets, Azure budgets and DigitalOcean billing alerts follow in 7a."
     status: gated
