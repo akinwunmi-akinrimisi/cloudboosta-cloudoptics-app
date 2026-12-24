@@ -463,16 +463,18 @@ async def start_validation(
             await send_connection_alert(session, tenant_id, connection_id)
         return False
 
-    from cloudoptics.platform.jobs import get_job_app
+    from cloudoptics.platform.jobs import defer_task, get_job_app
 
     job_app = get_job_app()
-    async with job_app.open_async():
-        with contextlib.suppress(AlreadyEnqueued):  # one queued validation is enough
-            await job_app.configure_task(
-                "connectors:connection.validate",
-                queueing_lock=f"validate:{connection_id}",
-                schedule_in={"seconds": delay_seconds} if delay_seconds else None,
-            ).defer_async(tenant_id=str(tenant_id), connection_id=str(connection_id))
+    task = job_app.configure_task(
+        "connectors:connection.validate",
+        queueing_lock=f"validate:{connection_id}",
+        schedule_in={"seconds": delay_seconds} if delay_seconds else None,
+    )
+    with contextlib.suppress(AlreadyEnqueued):  # one queued validation is enough
+        # Through the process's open pool (the API's lifespan); never open and close the app
+        # here, which would close that pool under every other request (ADR-029 §7).
+        await defer_task(job_app, task, tenant_id=str(tenant_id), connection_id=str(connection_id))
     await session.execute(
         text(
             "UPDATE cloud_connection SET status = 'validating' "

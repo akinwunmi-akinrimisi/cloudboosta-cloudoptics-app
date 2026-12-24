@@ -1,11 +1,22 @@
 """API process entry point."""
 
+import asyncio
+import logging
+import time
+import weakref
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from cloudoptics import __version__
 from cloudoptics.analytics import routes as analytics_routes
@@ -35,7 +46,8 @@ from cloudoptics.inventory import routes as inventory_routes
 from cloudoptics.notifications import routes as notification_routes
 from cloudoptics.platform.api import ApiProblem
 from cloudoptics.platform.conditional import NotModified
-from cloudoptics.platform.db import get_engine
+from cloudoptics.platform.db import dispose_engines, get_probe_engine, too_many_connections
+from cloudoptics.platform.jobs import JobQueueBusyError, get_job_app
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.privacy import routes as privacy_routes
 from cloudoptics.providers.azure import routes as azure_routes
@@ -48,6 +60,73 @@ from cloudoptics.support import routes as support_routes
 from cloudoptics.trends import routes as trend_routes
 
 PROBLEM_JSON = "application/problem+json"
+#: What a request gets when a connection pool stayed full for its whole timeout (ADR-029 §4).
+BUSY_TITLE = "The service is busy. Try again in a few seconds."
+BUSY_RETRY_AFTER_S = 5
+READY_SQL = text("SELECT 1")
+#: How long one /readyz answer is reused (ADR-029 §5): a flood of public /api/readyz calls
+#: runs one query a second, so it cannot crowd out App Platform's own check.
+READY_CACHE_S = 1.0
+
+log = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Open the job queue once for the process and close it at shutdown (ADR-029 §7): every
+    job a request queues reuses its small pool instead of opening one of its own. Inline jobs
+    (local, tests, demo) need no queue."""
+    try:
+        if get_settings().jobs_mode != "queue":
+            yield
+            return
+        async with get_job_app().open_async():
+            yield
+    finally:
+        await dispose_engines()
+
+
+@dataclass
+class _Readiness:
+    """The last /readyz answer and the lock that lets one check run at a time."""
+
+    at: float = float("-inf")
+    ready: bool = False
+    _locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = field(
+        default_factory=weakref.WeakKeyDictionary
+    )
+
+    def fresh(self) -> bool:
+        return time.monotonic() - self.at < READY_CACHE_S
+
+    def lock(self) -> asyncio.Lock:
+        # One per event loop: a lock belongs to the loop it first waited in.
+        return self._locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
+
+
+class ServerTiming:
+    """Sends the request's wait for its database connection (``platform/db.py``
+    session_dependency) as ``Server-Timing: db-wait;dur=<ms>`` (W3C Server Timing), on every
+    response of a request that took one, errors included (ADR-029 §9)."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        state = scope.setdefault("state", {})
+
+        async def send_with_timing(message: Message) -> None:
+            waited = state.get("db_wait_ms")
+            if message["type"] == "http.response.start" and waited is not None:
+                headers = list(message.get("headers", []))
+                headers.append((b"server-timing", f"db-wait;dur={waited:.1f}".encode()))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_timing)
 
 
 def _problem(request: Request, status: int, title: str, **extra: object) -> JSONResponse:
@@ -72,14 +151,16 @@ def create_app() -> FastAPI:
         title="Cloudoptics API",
         version=__version__,
         docs_url="/docs" if settings.environment != "production" else None,
+        lifespan=lifespan,
     )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
         allow_headers=["authorization", "content-type", "if-none-match"],
-        expose_headers=["etag", "retry-after", "ratelimit", "ratelimit-policy"],
+        expose_headers=["etag", "retry-after", "ratelimit", "ratelimit-policy", "server-timing"],
     )
+    app.add_middleware(ServerTiming)
 
     @app.exception_handler(NotModified)
     async def not_modified(request: Request, exc: NotModified) -> Response:
@@ -97,6 +178,25 @@ def create_app() -> FastAPI:
             response.headers[key] = value
         return response
 
+    @app.exception_handler(PoolTimeoutError)
+    @app.exception_handler(JobQueueBusyError)
+    async def busy(request: Request, exc: Exception) -> JSONResponse:
+        """A pool stayed full for its whole timeout: the request waited its turn and the
+        database is still busy. 503 with when to try again, never a 500 or a stack trace."""
+        route = getattr(request.scope.get("route"), "path", "unknown")
+        log.warning("busy: %s on %s %s", type(exc).__name__, request.method, route)
+        response = _problem(request, 503, BUSY_TITLE, code="busy")
+        response.headers["Retry-After"] = str(BUSY_RETRY_AFTER_S)
+        return response
+
+    @app.exception_handler(OperationalError)
+    async def database_refused(request: Request, exc: OperationalError) -> JSONResponse:
+        """PostgreSQL out of connection slots (53300) is the same "busy" (ADR-029 §4); any
+        other database error stays a 500."""
+        if not too_many_connections(exc):
+            raise exc
+        return await busy(request, exc)
+
     @app.exception_handler(RequestValidationError)
     async def validation_problem(request: Request, exc: RequestValidationError) -> JSONResponse:
         errors = [
@@ -110,13 +210,30 @@ def create_app() -> FastAPI:
         """Liveness: the process is up."""
         return {"status": "ok", "version": __version__}
 
+    readiness = _Readiness()
+    app.state.readiness = readiness
+
+    async def database_ready() -> bool:
+        try:
+            async with asyncio.timeout(settings.readyz_timeout_s):
+                async with get_probe_engine().connect() as conn:
+                    await conn.execute(READY_SQL)
+        except Exception:  # any failure means not ready; the response names no cause
+            return False
+        return True
+
     @app.get("/readyz", tags=["platform"])
     async def readyz(request: Request) -> JSONResponse:
-        """Readiness: the app can reach PostgreSQL as its runtime role."""
-        try:
-            async with get_engine().connect() as conn:
-                await conn.execute(text("SELECT 1"))
-        except Exception:  # any failure means not ready; details go to logs, not the response
+        """Readiness: PostgreSQL answers the app's runtime role, on /readyz's own connection
+        and within ``readyz_timeout_s`` (ADR-029 §5). Busy requests never make it fail: App
+        Platform stops sending traffic to an instance whose readiness check fails. One check
+        runs at a time and its answer serves every call for ``READY_CACHE_S``."""
+        if not readiness.fresh():
+            async with readiness.lock():
+                if not readiness.fresh():
+                    readiness.ready = await database_ready()
+                    readiness.at = time.monotonic()
+        if not readiness.ready:
             return _problem(request, 503, "Database unavailable")
         return JSONResponse({"status": "ready", "environment": settings.environment})
 

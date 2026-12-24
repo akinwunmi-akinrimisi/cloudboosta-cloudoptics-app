@@ -41,10 +41,16 @@ services:
     instance_size_slug: apps-s-1vcpu-1gb-fixed
     instance_count: 1
     http_port: 8000
+    # Readiness only (ADR-029 §5): a failing check stops traffic to the instance, it never
+    # restarts it (that is liveness_health_check, deliberately absent). /readyz answers within
+    # CLOUDOPTICS_READYZ_TIMEOUT_S (1.5 s) on its own connection, so a busy pool never fails it;
+    # 9 failures in a row (over 2 minutes) mean the database is really out of reach.
     health_check:
       http_path: /readyz
       initial_delay_seconds: 10
       period_seconds: 15
+      timeout_seconds: 2
+      failure_threshold: 9
     alerts:
       - &alert_cpu { rule: CPU_UTILIZATION, operator: GREATER_THAN, value: 80, window: TEN_MINUTES }
       - &alert_mem { rule: MEM_UTILIZATION, operator: GREATER_THAN, value: 85, window: TEN_MINUTES }
@@ -76,6 +82,11 @@ services:
       # (provision.py), so the version is raised only after the bucket holds it (published
       # README, steps 2 and 3). Founder approval for 2.3.0 (O1): 24 Dec 2026.
       - &env_template_published { key: CLOUDOPTICS_ACCESS_TEMPLATE_PUBLISHED, value: "2.3.0" }
+      # Database connections (ADR-029): the API runs on the code's defaults, which
+      # apps/api/tests/test_connection_budget.py adds up with the worker's below. PGAPPNAME
+      # (libpq) names each component's connections in pg_stat_activity, so the budget can be
+      # checked on the database: SELECT application_name, count(*) FROM pg_stat_activity ...
+      - { key: PGAPPNAME, value: cloudoptics-api }
 
 workers:
   - name: worker
@@ -90,7 +101,21 @@ workers:
       - { rule: CPU_UTILIZATION, operator: GREATER_THAN, value: 90, window: ONE_HOUR }
       - *alert_mem
       - *alert_restarts
-    envs: [*env_environment, *env_auth, *env_jobs, *env_app_db, *env_data_key, *env_app_url, *env_api_url, *env_template_published]
+    envs:
+      - *env_environment
+      - *env_auth
+      - *env_jobs
+      - *env_app_db
+      - *env_data_key
+      - *env_app_url
+      - *env_api_url
+      - *env_template_published
+      # ADR-029: jobs wait for a connection up to 30 s (a request gets 503 after 5 s). The
+      # worker's pools follow CLOUDOPTICS_WORKER_CONCURRENCY (default 2): Procrastinate's is
+      # the concurrency, the jobs' queries use the code's 3, and no job builds the side pool.
+      # Raising the concurrency fails test_connection_budget.py until the budget makes room.
+      - { key: CLOUDOPTICS_DB_POOL_TIMEOUT, value: "30" }
+      - { key: PGAPPNAME, value: cloudoptics-worker }
 
 jobs:
   - name: migrate
@@ -107,6 +132,7 @@ jobs:
       - key: CLOUDOPTICS_DATABASE_URL
         type: SECRET
         value: __OWNER_DATABASE_URL__
+      - { key: PGAPPNAME, value: cloudoptics-migrate }
 
 static_sites:
   # The public site at /: real 404s (error_document), never a catch-all.

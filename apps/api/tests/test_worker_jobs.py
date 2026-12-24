@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -61,6 +61,10 @@ async def test_the_worker_runs_jobs_concurrently_with_deadlines(monkeypatch) -> 
     seen: dict[str, Any] = {}
 
     class FakeApp:
+        @contextlib.contextmanager
+        def replace_connector(self, connector: Any) -> Iterator[None]:
+            yield
+
         @contextlib.asynccontextmanager
         async def open_async(self) -> AsyncIterator[None]:
             yield
@@ -144,6 +148,10 @@ async def test_the_worker_listens_on_every_registered_queue(monkeypatch) -> None
     seen: dict[str, Any] = {}
 
     class FakeApp:
+        @contextlib.contextmanager
+        def replace_connector(self, connector: Any) -> Iterator[None]:
+            yield
+
         @contextlib.asynccontextmanager
         async def open_async(self) -> AsyncIterator[None]:
             yield

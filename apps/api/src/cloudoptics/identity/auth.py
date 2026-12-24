@@ -21,10 +21,20 @@ signal is whether the user has an enrolled authentication factor (TOTP, the only
 from the User Management API only when a tenant requires MFA and cached briefly. That proves
 enrolment, not that this session completed a challenge; AuthKit challenges enrolled users at
 sign-in, but its MFA does not apply to SSO sign-ins.
+
+That lookup runs while the request holds a database connection (it comes after the
+membership query), so it is bounded (ADR-029 §8): one lookup per user at a time, at most
+``FACTOR_LOOKUP_TIMEOUT_S``. When WorkOS fails or is slow, only an answer that denies may
+stand in: a "no factor" answer from the past ``FACTOR_STALE_SECONDS``. A "has a factor"
+answer is trusted for ``FACTOR_TTL_SECONDS`` and never after, since the factor may have been
+removed since. With nothing to fall back on it fails closed (``ProviderError``: the
+workspace that requires MFA answers 503). WorkOS refusing our API key (401/403) fails closed
+at once, whatever is cached, and is logged as an error.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -44,6 +54,11 @@ DEV_ISSUER = "cloudoptics-dev"
 MFA_AMR = frozenset({"mfa", "otp", "hwk", "swk"})
 # How long a WorkOS factor lookup is trusted; short so a removed factor is noticed quickly.
 FACTOR_TTL_SECONDS = 60
+#: How long one factor lookup may take: the request waiting for it holds a database connection.
+FACTOR_LOOKUP_TIMEOUT_S = 2.0
+#: How old a "no factor" answer may be and still stand in while WorkOS fails or is slow. It
+#: only ever denies; a "has a factor" answer is never used past ``FACTOR_TTL_SECONDS``.
+FACTOR_STALE_SECONDS = 3600
 AUTHKIT_ISSUER = re.compile(r"https://[a-z0-9-]+\.authkit\.app")
 
 log = logging.getLogger(__name__)
@@ -51,6 +66,11 @@ log = logging.getLogger(__name__)
 
 class ProviderError(Exception):
     """The identity provider could not be used (a server-side problem, not a bad token)."""
+
+
+class ProviderCredentialError(ProviderError):
+    """The identity provider refused our own credential (401/403): a configuration fault,
+    nothing to wait out."""
 
 
 @dataclass(frozen=True)
@@ -161,6 +181,7 @@ class WorkOSVerifier:
     http: httpx.AsyncClient | None = None
     _profiles: dict[str, tuple[str, str | None, bool]] = field(default_factory=dict)
     _factors: dict[str, tuple[float, bool]] = field(default_factory=dict)
+    _lookups: dict[str, asyncio.Task[bool]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self._jwks = jwt.PyJWKClient(
@@ -222,6 +243,8 @@ class WorkOSVerifier:
         GET /user_management/users/{id}/auth_factors lists the user's factors; TOTP is the
         only type. AuthKit challenges a user with a factor at sign-in, so this is the closest
         signal WorkOS offers; it does not prove that this particular session was challenged.
+        Bounded as the module docstring says: one lookup per user at a time, a time limit,
+        on failure an old "no factor" answer only, else ``ProviderError``.
         """
         user_id = subject.removeprefix("workos|")
         cached = self._factors.get(user_id)
@@ -229,16 +252,55 @@ class WorkOSVerifier:
             return cached[1]
         if not self.api_key:
             raise ProviderError("checking MFA needs the WorkOS API key")
-        client = self.http or httpx.AsyncClient(timeout=10)
+        loop = asyncio.get_running_loop()
+        lookup = self._lookups.get(user_id)
+        if lookup is None or lookup.get_loop() is not loop:
+            lookup = loop.create_task(self._lookup_factors(user_id))
+            self._lookups[user_id] = lookup
+            lookup.add_done_callback(lambda done: self._lookup_done(user_id, done))
         try:
-            res = await client.get(
-                f"{self.api_base}/user_management/users/{user_id}/auth_factors",
-                params={"limit": 1},
-                headers={"Authorization": f"Bearer {self.api_key}"},
+            # shield: a request that goes away does not cancel the others' lookup.
+            return await asyncio.shield(lookup)
+        except ProviderCredentialError:
+            raise  # our key is wrong: closed, no cached answer stands in
+        except (ProviderError, TimeoutError, httpx.HTTPError, ValueError) as exc:
+            known = self._factors.get(user_id)
+            age = time.monotonic() - (known[0] - FACTOR_TTL_SECONDS) if known else None
+            # Only "no factor" may stand in: it denies, as a fresh check might. An old "has a
+            # factor" could let in someone who has removed theirs since (ADR-029 §8).
+            if known is None or known[1] or age is None or age > FACTOR_STALE_SECONDS:
+                failed = f"WorkOS auth factor lookup failed ({type(exc).__name__})"
+                raise ProviderError(failed) from exc
+            log.warning(
+                "WorkOS factor lookup failed (%s); using its no-factor answer from %.0f s ago",
+                type(exc).__name__,
+                age,
             )
-        finally:
-            if self.http is None:
-                await client.aclose()
+            return False
+
+    def _lookup_done(self, user_id: str, done: asyncio.Task[bool]) -> None:
+        if self._lookups.get(user_id) is done:
+            del self._lookups[user_id]
+        if not done.cancelled():
+            done.exception()  # read here too, for when every waiter has gone
+
+    async def _lookup_factors(self, user_id: str) -> bool:
+        async with asyncio.timeout(FACTOR_LOOKUP_TIMEOUT_S):
+            client = self.http or httpx.AsyncClient(timeout=FACTOR_LOOKUP_TIMEOUT_S)
+            try:
+                res = await client.get(
+                    f"{self.api_base}/user_management/users/{user_id}/auth_factors",
+                    params={"limit": 1},
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    timeout=FACTOR_LOOKUP_TIMEOUT_S,
+                )
+            finally:
+                if self.http is None:
+                    await client.aclose()
+        if res.status_code in (401, 403):
+            # Our API key is wrong for this environment; the key itself is never logged.
+            log.error("WorkOS refused the API key on the auth factor lookup (%s)", res.status_code)
+            raise ProviderCredentialError(f"WorkOS auth factor lookup returned {res.status_code}")
         if res.status_code != 200:
             raise ProviderError(f"WorkOS auth factor lookup returned {res.status_code}")
         enrolled = bool(res.json().get("data"))

@@ -94,6 +94,18 @@ describe('HttpApi and the API rate limits and caching headers', () => {
     expect(api.isSignedIn()).toBe(true)
   })
 
+  it('keeps the Retry-After of a 503 busy', async () => {
+    const problem = { title: 'The service is busy. Try again in a few seconds.', status: 503, code: 'busy' }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(problem), { status: 503, headers: { 'retry-after': '5' } })))
+    const api = new HttpApi('/api')
+    api.attachProvider({ signedIn: true, getToken: async () => 't', signIn: async () => {}, signOut: () => {} })
+    const error = (await api.me().catch((e: unknown) => e)) as ApiError
+    expect(error.status).toBe(503)
+    expect(error.code).toBe('busy')
+    expect(error.retryAfter).toBe(5)
+    expect(error.message).toBe(problem.title)
+  })
+
   it('leaves conditional requests to the browser cache (default cache mode, no manual validators)', async () => {
     const fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify({ id: 'u1', memberships: [] }), { status: 200 }))
     vi.stubGlobal('fetch', fetch)

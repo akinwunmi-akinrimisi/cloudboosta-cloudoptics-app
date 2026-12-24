@@ -19,4 +19,15 @@ describe('query retries', () => {
     expect(retryQuery(0, new ApiError(429, 'slow down', [], 'rate_limited', 50))).toBe(false)
     expect(retryQuery(0, new ApiError(429, 'slow down'))).toBe(false)
   })
+
+  it('waits for Retry-After on a 503 busy too', () => {
+    const busy = new ApiError(503, 'The service is busy.', [], 'busy', 5)
+    expect(retryQuery(0, busy)).toBe(true)
+    expect(retryDelay(0, busy)).toBe(5000)
+    expect(retryQuery(1, busy)).toBe(false)
+    expect(retryQuery(0, new ApiError(503, 'busy', [], 'busy', 120))).toBe(false)
+    // A 503 without the header keeps the usual backoff.
+    expect(retryQuery(0, new ApiError(503, 'down'))).toBe(true)
+    expect(retryDelay(1, new ApiError(503, 'down'))).toBe(2000)
+  })
 })

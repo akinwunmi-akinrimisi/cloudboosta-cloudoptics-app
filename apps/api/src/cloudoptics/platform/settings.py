@@ -45,6 +45,34 @@ class Settings(BaseSettings):
     # the time it can save."
     db_jit: bool = False
 
+    # Database connections (ADR-029). The staging database (DigitalOcean, 1 GiB) takes 22
+    # connections from clients; the API (twice while a deploy replaces it), the worker, the
+    # migrate job and one admin session share them, and tests/test_connection_budget.py adds
+    # them up from these defaults and infra/digitalocean/app.yaml. These defaults are the API's.
+    # Requests: each holds one connection for its transaction. 3 at once is what the database's
+    # one vCPU serves (PostgreSQL wiki: cores x 2 + disks); more requests wait here, at most
+    # db_pool_timeout seconds, then get a 503 with Retry-After instead of a database refusal.
+    db_pool_size: int = Field(default=3, ge=1, le=50)  # SQLAlchemy reads 0 as "no limit"
+    db_max_overflow: int = Field(default=0, ge=0, le=50)  # and -1 as "no overflow limit"
+    db_pool_timeout: float = Field(default=5.0, gt=0, le=120)
+    # Short writes made while a request holds its connection (rate-limit counters, the support
+    # access log, platform/db.py get_side_engine). Rate limits let a request through after 2 s.
+    # API only: no worker job reaches it (a test walks the jobs' calls), so the worker's
+    # budget counts none.
+    db_side_pool_size: int = Field(default=1, ge=1, le=10)
+    db_side_max_overflow: int = Field(default=0, ge=0, le=10)
+    db_side_pool_timeout: float = Field(default=2.0, gt=0, le=30)
+    # The job queue's pool where jobs are only queued (the API, scripts): one statement each.
+    # 0 kept open means start-up does not wait for the database and an idle API holds none
+    # (psycopg_pool closes a connection unused for 10 minutes). The worker sizes its own pool
+    # from worker_concurrency (platform/jobs.py worker_pool_kwargs).
+    jobs_pool_min_size: int = Field(default=0, ge=0, le=10)
+    jobs_pool_max_size: int = Field(default=1, ge=1, le=10)
+    jobs_pool_timeout: float = Field(default=5.0, gt=0, le=120)
+    # /readyz gives up on the database after this long and answers 503: below App Platform's
+    # health-check timeout_seconds (app.yaml), so the check gets an answer, not a hang.
+    readyz_timeout_s: float = Field(default=1.5, gt=0, le=10)
+
     # "oidc" in staging/production (WorkOS AuthKit or Keycloak, ADR-006); "dev" signs local
     # tokens with a shared secret and is refused in production.
     auth_mode: Literal["oidc", "dev"] = "dev"
@@ -370,6 +398,13 @@ class Settings(BaseSettings):
             if url.startswith(prefix):
                 return "postgresql+psycopg://" + url[len(prefix) :]
         return url
+
+    @model_validator(mode="after")
+    def _job_pool_sizes(self) -> Self:
+        if self.jobs_pool_min_size > self.jobs_pool_max_size:
+            # psycopg_pool: "max_size must be greater or equal than min_size"
+            raise ValueError("jobs_pool_min_size must not be above jobs_pool_max_size")
+        return self
 
     @model_validator(mode="after")
     def _guard_production(self) -> Self:
