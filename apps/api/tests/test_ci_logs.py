@@ -23,10 +23,16 @@ SUMMARY = ROOT / "scripts" / "app-log-summary.sh"
 # A log read straight into the job's output (or its step summary, which is just as public):
 # cat/tail/head/less/more of a *.log file or a $...log... variable, or a log-dumping command.
 RAW_LOG = re.compile(
-    r"\b(cat|tail|head|less|more)\b[^|\n>]*(\.log\b|\$\{?\w*(?i:log)\w*)"
+    r"\b(cat|tail|head|less|more)\b[^|\n>]*"
+    r"(\.log\b|\$\{?(?i:(?:\w*_)?log(?:file|_\w*)?)\b)"
     r"|\b(docker(\s+compose)?\s+logs|journalctl|kubectl\s+logs|doctl\s+apps\s+logs)\b"
 )
-SUMMARISED = "app-log-summary.sh"
+# The only way out for such a read: piped, in the same command, straight into the summary.
+PIPED = re.compile(r"(?:2>&1|[^;&#\n])*\|\s*sh\s+scripts/app-log-summary\.sh\b")
+
+
+def leaks(line: str) -> bool:
+    return any(not PIPED.match(line, m.end()) for m in RAW_LOG.finditer(line))
 
 
 def test_there_are_workflows_to_check() -> None:
@@ -38,7 +44,7 @@ def test_no_workflow_prints_a_log_file(workflow: Path) -> None:
     lines = [
         f"{workflow.name}:{n}: {line.strip()}"
         for n, line in enumerate(workflow.read_text(encoding="utf-8").splitlines(), 1)
-        if RAW_LOG.search(line) and SUMMARISED not in line and not line.lstrip().startswith("#")
+        if leaks(line) and not line.lstrip().startswith("#")
     ]
     assert not lines, "use scripts/app-log-summary.sh instead:\n" + "\n".join(lines)
 
@@ -64,6 +70,17 @@ def test_the_pattern_catches_other_ways_a_log_reaches_the_output() -> None:
         assert RAW_LOG.search(line), line
     assert not RAW_LOG.search("cat apps/web/package.json")
     assert not RAW_LOG.search("run: uv run pytest -q")
+    for harmless in ("cat $catalog", "head $LOGIN", "tail -n1 $CHANGELOG", "more $dialog_x"):
+        assert not RAW_LOG.search(harmless), harmless
+
+
+def test_only_a_pipe_into_the_summary_lets_a_log_read_through() -> None:
+    assert not leaks("docker logs app 2>&1 | sh scripts/app-log-summary.sh /dev/stdin")
+    assert not leaks("        run: sh scripts/app-log-summary.sh api.log")
+    assert leaks("cat x.log; sh scripts/app-log-summary.sh y")
+    assert leaks("cat api.log # app-log-summary.sh")
+    assert leaks("cat api.log && sh scripts/app-log-summary.sh api.log")
+    assert leaks("cat a.log | sh scripts/app-log-summary.sh; tail b.log")
 
 
 def test_the_playwright_api_writes_to_a_file_in_ci() -> None:
