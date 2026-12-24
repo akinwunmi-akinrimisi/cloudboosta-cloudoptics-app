@@ -15,7 +15,7 @@ import itertools
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal, localcontext
 from typing import Any
 
 import pytest
@@ -46,6 +46,7 @@ from cloudoptics.costmap.deploy.rank import (
     NO_BOUNDARY,
     SAVING_NOT_STEADY,
     SWAP_GAP,
+    SWAP_WINDOW,
     TRAFFIC_CHANGED,
     TRAFFIC_RECHECKING,
     Boundary,
@@ -300,7 +301,8 @@ def test_boundary_reads_the_previous_report_and_the_drift_state() -> None:
         if o["status"] == "recommended"
     )
     advised = {wp["workload_id"] for wp in plan["workloads"] if wp["options"]}
-    s = DriftState("crossed", 0, Decimal("0.2"), D1, False, 0, D1)
+    window = (Decimal("0.1"), Decimal("0.2"))
+    s = DriftState("crossed", 0, Decimal("0.2"), D1, False, 0, D1, window)
     rows = [
         ("w-r", "a/x", s),
         ("w-r", "b", replace(s, state="watching", shown=True, last_margin=Decimal("0.3"))),
@@ -310,7 +312,7 @@ def test_boundary_reads_the_previous_report_and_the_drift_state() -> None:
     assert got.held == {e}
     assert got.shown == {("w-r", "b", "")}
     assert got.crossed == {("w-r", "a", "x")}  # withdrawn wins over its state
-    assert got.crossed_margin == {("w-r", "a", "x"): Decimal("0.2")}  # crossed items only
+    assert got.crossed_margins == {("w-r", "a", "x"): window}  # crossed items only
     assert got.withdrawn == {("w-r", "c", "y")}
     assert got.seen == advised | {"w-r"}
     # A report whose gate didn't pass advised on nothing: nothing is seen from it.
@@ -318,9 +320,9 @@ def test_boundary_reads_the_previous_report_and_the_drift_state() -> None:
     assert boundary(failed, []).seen == frozenset() and boundary(failed, []).held == {e}
     assert boundary(None, []) == NO_BOUNDARY
     assert set(got.as_json()) == {
-        *("held", "shown", "crossed", "withdrawn", "seen", "crossed_margin")
+        *("held", "shown", "crossed", "withdrawn", "seen", "crossed_margins")
     }
-    assert got.as_json()["crossed_margin"] == [["w-r", "a", "x", "0.2"]]
+    assert got.as_json()["crossed_margins"] == [["w-r", "a", "x", "0.1", "0.2"]]
 
 
 def test_followed_includes_options_waiting_for_their_saving() -> None:
@@ -580,8 +582,8 @@ def test_demoted_on_day_two_is_withdrawn_on_its_fourteenth_day_at_or_below_zero(
 def test_a_crossed_rival_today_prefers_replaces_the_incumbent() -> None:
     """X16 1(d): the incumbent no longer rides out ``lower_ranked`` for ever. A rival today's
     rank recommends replaces it once its drift state is crossed when the incumbent's isn't; when
-    both crossed, only when the rival's margin beats the incumbent's by at least ENTER, whichever
-    crossed first (fix round 4)."""
+    both crossed, only when the rival's mean margin over its last 7 readings beats the
+    incumbent's by at least ENTER (round 5), whichever crossed first (fix round 4)."""
     held = Boundary(held=frozenset({key(A)}), seen=frozenset({WL}))
     today = [ev(A, saving=rng("1", "5", "9")), ev(B, saving=rng("400", "600", "700"))]
     assert statuses(recommend(today, PASS, False, True, boundary=held)) == {
@@ -598,30 +600,57 @@ def test_a_crossed_rival_today_prefers_replaces_the_incumbent() -> None:
         A: ("recommended", None),
         B: ("listed", "lower_ranked"),
     }
-    # The incumbent crossed too: the rival wins only when its margin beats the incumbent's by
-    # at least ENTER. Round 3 also let a later crossing with a margin no lower win (the
-    # equal-margin row); round 4 dropped that: it brought the flap back.
+    # The incumbent crossed too: the rival wins only when its mean margin over its last 7
+    # readings beats the incumbent's by at least ENTER. Round 3 also let a later crossing with
+    # a margin no lower win (the equal-margin row); round 4 dropped that: it brought the flap
+    # back. Round 5 compares the week's means, not the last margins.
     both = replace(crossed, crossed=frozenset({key(A), key(B)}))
-    for a_m, b_m, winner in (
-        ("0.12", "0.6", B),  # the gap, 0.48
-        ("0.15", "0.25", B),  # exactly ENTER
-        ("0.15", "0.24999", A),  # just under
-        ("0.2", "0.2", A),  # equal margins, whichever crossed later
-        ("0.2", "0.19999", A),  # a lower margin
-        ("0.2", "0.29", A),
-        ("0.6", "0.12", A),  # the incumbent far ahead
-        ("-0.05", "0.05", B),  # the gap, below zero
+
+    def week(*m: str) -> tuple[Decimal, ...]:
+        """Seven readings: the ones given, the last repeated."""
+        return tuple(Decimal(x) for x in (*m, *[m[-1]] * (SWAP_WINDOW - len(m))))
+
+    for a_w, b_w, winner in (
+        (week("0.12"), week("0.6"), B),  # the gap, 0.48
+        (week("0.15"), week("0.25"), B),  # exactly ENTER
+        (week("0.15"), week("0.24999"), A),  # just under
+        (week("0.2"), week("0.2"), A),  # equal margins, whichever crossed later
+        (week("0.2"), week("0.19999"), A),  # a lower margin
+        (week("0.2"), week("0.29"), A),
+        (week("0.6"), week("0.12"), A),  # the incumbent far ahead
+        (week("-0.05"), week("0.05"), B),  # the gap, below zero
+        # The means, not the last margins: a mean gap of exactly 0.10 (0.70 over the week)...
+        (week("0.2"), week("0.9", "0.2"), B),
+        # ... and just under it, though B is 0.70 ahead on one reading;
+        (week("0.2"), week("0.89999", "0.2"), A),
+        # B 0.30 ahead on its last reading, 0.08 behind on the six before (mean gap -0.026);
+        (week("0.28"), (*week("0.2")[1:], Decimal("0.58")), A),
+        # B 0.20 behind on its last reading, 0.30 ahead on the six before (mean gap 0.229).
+        (week("0.2"), (*week("0.5")[1:], Decimal("0.0")), B),
     ):
-        b = replace(both, crossed_margin={key(A): Decimal(a_m), key(B): Decimal(b_m)})
+        b = replace(both, crossed_margins={key(A): a_w, key(B): b_w})
         got = recommend(today, PASS, False, True, boundary=b)
-        assert [e.option_id for e in got if e.status == "recommended"] == [winner], (a_m, b_m)
-    assert SWAP_GAP == ENTER
-    # Without the two margins the incumbent stays, whatever the one it has.
-    for margins in ({}, {key(B): Decimal("0.9")}, {key(A): Decimal("0.01")}):
-        unknown = replace(both, crossed_margin=margins)
+        assert [e.option_id for e in got if e.status == "recommended"] == [winner], (a_w, b_w)
+    assert SWAP_GAP == ENTER and SWAP_WINDOW == 7
+    # Without a week of readings each (a run restart empties the window) the incumbent stays,
+    # whatever the rival's lead.
+    far, six = week("0.9"), week("0.9")[1:]
+    for margins in (
+        {},
+        {key(B): far},
+        {key(A): week("0.01")},
+        {key(A): week("0.01")[1:], key(B): far},
+        {key(A): week("0.01"), key(B): six},
+    ):
+        unknown = replace(both, crossed_margins=margins)
         assert statuses(recommend(today, PASS, False, True, boundary=unknown))[A][0] == (
             "recommended"
-        )
+        ), margins
+    # The thread's decimal context changes nothing: the sums are exact.
+    exact = replace(both, crossed_margins={key(A): week("0.2"), key(B): week("0.9", "0.2")})
+    with localcontext(prec=2, rounding=ROUND_DOWN):
+        got = recommend(today, PASS, False, True, boundary=exact)
+    assert [e.option_id for e in got if e.status == "recommended"] == [B]
 
 
 def test_a_rival_saving_far_more_replaces_the_incumbent_at_its_crossing() -> None:
@@ -876,6 +905,24 @@ def test_a_weekly_cycle_swaps_the_recommendation_at_most_once(
     else:
         assert world.first(other, "recommended") == swap_day
         assert world.reports[-1][1][other][0] == "recommended"
+
+
+def test_missed_readings_dont_bring_the_weekly_flap_back() -> None:
+    """The window holds readings, not calendar days: a day without a reading shifts it. The
+    cycles above with every third day, every Saturday or every Monday unread still never swap
+    (a missed day moves the mean by at most a seventh of the daily swing)."""
+    for weekdays, weekends in (
+        (("0.20", "0.35"), ("0.30", "0.20")),
+        (("0.20", "0.40"), ("0.40", "0.20")),
+    ):
+        for unread in (
+            lambda k: k % 3 == 0,
+            lambda k: (D1 + timedelta(days=k)).weekday() == 5,
+            lambda k: (D1 + timedelta(days=k)).weekday() == 0,
+        ):
+            world = simulate(63, weekly(weekdays, weekends), read=lambda k, u=unread: not u(k))
+            assert set(world.status(B)) == {"recommended"}, (weekdays, weekends)
+            assert flips(world.status(A)) == 0
 
 
 def test_a_sustained_lead_swaps_after_at_most_a_week_of_readings() -> None:

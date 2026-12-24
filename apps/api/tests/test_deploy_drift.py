@@ -67,6 +67,7 @@ from cloudoptics.costmap.deploy.plan import canonical, decision_key, make_plan
 from cloudoptics.costmap.deploy.rank import (
     NO_BOUNDARY,
     SAVING_NOT_STEADY,
+    SWAP_WINDOW,
     TRAFFIC_CHANGED,
     Boundary,
     recommend,
@@ -121,23 +122,27 @@ def test_constants_are_the_plans() -> None:
     assert (Decimal("0.10"), Decimal("0.03")) == (ENTER, EXIT)
     assert (WATCH_DAYS, CLEAR_DAYS, WITHDRAW_DAYS) == (7, 14, 14)
     assert drift.TOP_ALTERNATIVES == 3
+    # A week of readings; a crossing (WATCH_DAYS readings in a row) fills the window.
+    assert SWAP_WINDOW == 7 <= WATCH_DAYS
 
 
 def test_enter_watching_then_crossed_after_seven_days() -> None:
     # The plan's numbers as literals: a changed constant fails here, not only in the test above.
     got = walk([("0.10", True)] * 7)  # exactly +10% enters (m >= ENTER)
-    assert got[0] == DriftState("watching", 1, TEN, D0, False, 0, D0)
+    assert got[0] == DriftState("watching", 1, TEN, D0, False, 0, D0, (TEN,))
     assert [s.state for s in got[:6]] == ["watching"] * 6
     assert got[5].days_in_state == 6 and got[5].since == D0
     six = D0 + timedelta(days=6)
-    assert got[6] == DriftState("crossed", 0, TEN, six, False, 0, six)
+    assert got[6] == DriftState("crossed", 0, TEN, six, False, 0, six, (TEN,) * 7)
     # Just below +10%, or a P10 saving not above zero: never enters.
     assert {s.state for s in walk([("0.09999", True)] * 20)} == {"clear"}
     assert {s.state for s in walk([("0.50", False)] * 20)} == {"clear"}
     first = walk([("0.05", True)])[0]
-    assert first == DriftState("clear", 1, Decimal("0.05"), D0, False, 0, D0)
+    assert first == DriftState("clear", 1, Decimal("0.05"), D0, False, 0, D0, (Decimal("0.05"),))
     third = walk([("0.05", True)] * 3)[-1]
-    assert third == DriftState("clear", 3, Decimal("0.05"), D0, False, 0, D0 + timedelta(days=2))
+    assert third == DriftState(
+        "clear", 3, Decimal("0.05"), D0, False, 0, D0 + timedelta(days=2), (Decimal("0.05"),) * 3
+    )
 
 
 def test_flapping_suppressed_by_hysteresis() -> None:
@@ -148,7 +153,9 @@ def test_flapping_suppressed_by_hysteresis() -> None:
     broken = walk(([(P, True)] * 6 + [("0.11", False)]) * 5)
     assert "crossed" not in {s.state for s in broken}
     six = D0 + timedelta(days=6)
-    assert broken[6] == DriftState("clear", 1, Decimal("0.11"), six, False, 0, six)
+    assert broken[6] == DriftState(
+        "clear", 1, Decimal("0.11"), six, False, 0, six, (P,) * 6 + (Decimal("0.11"),)
+    )
     # Once crossed, a margin wandering between EXIT and ENTER, or dipping below EXIT for less
     # than 14 days at a time, keeps it crossed: one transition in 60 days.
     start = crossed_on(D0 - timedelta(days=1))
@@ -168,10 +175,13 @@ def test_exit_after_fourteen_days_below_three_percent() -> None:
     assert [s.state for s in got[:13]] == ["crossed"] * 13
     assert got[12].days_in_state == 13 and got[12].since == start.since
     day13 = D0 + timedelta(days=13)
-    assert got[13] == DriftState("clear", 1, THREE, day13, False, 0, day13)
+    assert got[13] == DriftState("clear", 1, THREE, day13, False, 0, day13, (THREE,) * 7)
     # A day just above +3% restarts the count: 14 more days are needed.
     reset = walk([("0.03", False)] * 13 + [("0.03001", False)] + [(LOW, False)] * 14, start=start)
-    assert reset[13] == DriftState("crossed", 0, Decimal("0.03001"), start.since, False, 0, day13)
+    last = (THREE,) * 6 + (Decimal("0.03001"),)
+    assert reset[13] == DriftState(
+        "crossed", 0, Decimal("0.03001"), start.since, False, 0, day13, last
+    )
     assert [s.state for s in reset[14:27]] == ["crossed"] * 13
     assert reset[27].state == "clear"
     # The cleared state starts counting its own days, and can enter again.
@@ -199,6 +209,26 @@ def test_withdrawal_after_fourteen_days_at_or_below_zero() -> None:
     assert after[16].state == "crossed" and after[16].withdraw_days == 0
     # Sticky: a day the report doesn't recommend it keeps it shown (``shown`` is the report's).
     assert step(zero[0], Decimal(0), False, D0 + timedelta(days=1)).shown is True
+
+
+def test_the_margin_window_keeps_the_last_seven_readings() -> None:
+    """3d-37b: each step keeps the item's last SWAP_WINDOW (7) margins, oldest first, whatever
+    its state; a day without a reading adds nothing, and a run restart (more than two days
+    since the last step) empties the window before today's margin goes in."""
+    margins = [Decimal(f"0.{k}") for k in range(11, 20)]  # 0.11 to 0.19: all passing
+    got = walk([(m, True) for m in margins])
+    assert [s.margins for s in got] == [tuple(margins[max(0, k - 6) : k + 1]) for k in range(9)]
+    assert len(got[6].margins) == SWAP_WINDOW and got[6].state == "crossed"  # a full week
+    assert got[-1].margins == tuple(margins[2:]) and got[-1].last_margin == margins[-1]
+    # Two days since the last step: the window goes on; three: it restarts with today's.
+    last = got[-1]
+    two = step(last, P, True, D0 + timedelta(days=10))
+    assert two.margins == (*margins[3:], P)
+    three = step(last, P, True, D0 + timedelta(days=11))
+    assert three.margins == (P,) and three.state == "crossed"
+    # Whatever the state: clear and watching items keep theirs too.
+    assert walk([("0.01", False)] * 9)[-1].margins == (Decimal("0.01"),) * SWAP_WINDOW
+    assert step(None, LOW, False, D0).margins == (LOW,)
 
 
 def test_margin_rounds_once_half_even_whatever_the_thread_context() -> None:

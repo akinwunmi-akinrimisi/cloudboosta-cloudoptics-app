@@ -34,12 +34,21 @@ boundary (``rank.Boundary``, built by ``boundary``): the incumbent stays recomme
 withdrawn, and an option not shown before is recommended only once crossed; a withdrawal goes
 through the review and build-request rules (``deploy_reviews.sync_report``).
 
+**The margin window** (3d-37b, ADR-024 X16 1(d) round 5). Each step also keeps the item's last
+``rank.SWAP_WINDOW`` (7) margins, oldest first (``DriftState.margins``); a crossed item carries
+them to the report boundary (``Boundary.crossed_margins``), where a crossed rival replaces a
+crossed incumbent only when its mean over those 7 beats the incumbent's by ``rank.SWAP_GAP``.
+Seven daily readings are one week, so a weekly traffic cycle has the same mean whichever day
+it is read on and can't flip the recommendation back and forth (the last margin alone did,
+twice a week). A crossing needs ``WATCH_DAYS`` (7) consecutive readings, so a newly crossed
+item always has its full window.
+
 **A day without a reading** (no new data since the last step, the gate didn't pass, the present
 or the option couldn't be priced, no shared draws, a number that isn't finite) is no step at all:
 the state is left as it is, fail closed. Such a day neither counts towards a run nor breaks one;
 consecutive means consecutive days with a reading, except that a run restarts when more than
 ``MAX_GAP_DAYS`` (2) days passed since the last step (``DriftState.updated``): a restart only
-resets the counts, it never makes a transition by itself.
+resets the counts and empties the margin window, it never makes a transition by itself.
 
 Pure (S40) and deterministic (S49): the same contexts give the same readings, since the draws
 are the report's own stable streams (X10) and every sort has a total key.
@@ -57,7 +66,7 @@ from typing import Any, Literal
 from cloudoptics.costmap.deploy.draws import N_DRAWS, SharedDraws
 from cloudoptics.costmap.deploy.gate import GateResult
 from cloudoptics.costmap.deploy.plan import commitment_days, normalised, shared_for
-from cloudoptics.costmap.deploy.rank import SAVING_NOT_STEADY, Boundary
+from cloudoptics.costmap.deploy.rank import SAVING_NOT_STEADY, SWAP_WINDOW, Boundary
 from cloudoptics.costmap.deploy.replatform import evaluate_replatform, present_cost
 from cloudoptics.costmap.deploy.tune import evaluate_tune, tuned_present
 from cloudoptics.costmap.deploy.types import DeployContext
@@ -114,6 +123,9 @@ class DriftState:
     withdraw_days: int
     #: The day of the last step (``map_drift_state.updated_at``); None: not known.
     updated: date | None = None
+    #: The last readings' margins, oldest first, at most ``rank.SWAP_WINDOW``; a run restart
+    #: empties it (module docstring; ``map_drift_state.margins``).
+    margins: tuple[Decimal, ...] = ()
 
     @property
     def withdrawn(self) -> bool:
@@ -161,9 +173,13 @@ def step(
         prev = DriftState("clear", 0, Decimal(0), today, False, 0)
     elif prev.updated is not None and (today - prev.updated).days > MAX_GAP_DAYS:
         # The run restarts: today is its first day again, and no transition is due from it.
+        # The margin window restarts too: it holds consecutive readings only.
         kept = prev.withdraw_days if prev.withdrawn else 0
         since = today if prev.state == "watching" else prev.since
-        prev = DriftState(prev.state, 0, prev.last_margin, since, prev.shown, kept, prev.updated)
+        prev = DriftState(
+            prev.state, 0, prev.last_margin, since, prev.shown, kept, prev.updated, margins=()
+        )
+    window = (*prev.margins, margin)[-SWAP_WINDOW:]
     passing = margin >= ENTER and p10_saving_positive
     state: State
     if prev.state == "clear":
@@ -195,7 +211,7 @@ def step(
         withdraw = prev.withdraw_days + 1 if is_shown and margin <= 0 else 0
     if withdraw >= WITHDRAW_DAYS:
         is_shown = False
-    return DriftState(state, days, margin, since, is_shown, withdraw, today)
+    return DriftState(state, days, margin, since, is_shown, withdraw, today, window)
 
 
 def item_of(option_id: str, variant: str) -> str:
@@ -259,7 +275,7 @@ def boundary(
     (``plan.canonical``; ``deploy_jobs.PREVIOUS_PLAN``, S8) and the drift state's rows
     ((workload, item, state)). A workload is ``seen`` when that report advised on it with the
     gate passed (it had re-platform options), or when the drift check has a row for it; a
-    crossed item carries its last margin (``crossed_margin``)."""
+    crossed item carries its margin window (``crossed_margins``)."""
     held: set[tuple[str, str, str]] = set()
     seen: set[str] = set()
     plan = previous or {}
@@ -274,7 +290,7 @@ def boundary(
                 held.add((wid, str(o["option_id"]), str(o.get("variant") or "")))
     shown: set[tuple[str, str, str]] = set()
     crossed: set[tuple[str, str, str]] = set()
-    margins: dict[tuple[str, str, str], Decimal] = {}
+    margins: dict[tuple[str, str, str], tuple[Decimal, ...]] = {}
     withdrawn: set[tuple[str, str, str]] = set()
     for wid, item, s in rows:
         key = (wid, *split_item(item))
@@ -286,7 +302,7 @@ def boundary(
             shown.add(key)
         if s.state == "crossed":
             crossed.add(key)
-            margins[key] = s.last_margin
+            margins[key] = s.margins
     return Boundary(
         frozenset(held),
         frozenset(shown),
