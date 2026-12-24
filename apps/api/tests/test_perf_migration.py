@@ -37,8 +37,9 @@ def estimated(conn: psycopg.Connection[Any]) -> int:
 
 
 def test_3a_2_0080_counts_the_groups_together_as_a_plain_owner() -> None:
-    """Runs as the schema owner, which on the managed cluster is no superuser and has no
-    BYPASSRLS: it can create the statistics object and ANALYZE builds it (row-level security
+    """Runs as the database owner (doadmin on the managed cluster), which is no superuser and
+    has no BYPASSRLS: it owns the tables and the ``public`` schema (pg_database_owner), so it
+    can create the statistics object and ANALYZE builds it (row-level security
     does not apply to ANALYZE). Before, the estimate is the product of each column's distinct
     values; after, it is the number of groups. The downgrade drops the object."""
     try:
@@ -71,6 +72,14 @@ def test_3a_2_0080_counts_the_groups_together_as_a_plain_owner() -> None:
             first = estimated(conn)
             conn.execute("SELECT set_config('mig_test.owner', %s, false)", (owner,))
             conn.execute(OWN_ALL)
+        # The database too, as on the managed cluster (doadmin owns it): from PostgreSQL 15
+        # ``public`` belongs to pg_database_owner, so the owner may create the statistics object
+        # in it (as in test_0072_turns_wording_off_for_every_workspace_as_a_plain_owner).
+        admin.execute(
+            sql.SQL("ALTER DATABASE {} OWNER TO {}").format(
+                sql.Identifier(name), sql.Identifier(owner)
+            )
+        )
         assert groups > 10
         assert first > 2 * groups  # the misestimate the migration is for
         host = url.split("@", 1)[1]

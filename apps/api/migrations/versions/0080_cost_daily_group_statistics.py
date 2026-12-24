@@ -11,18 +11,18 @@ A statistics object is a catalog entry plus what ANALYZE stores: no index, nothi
 on writes. ANALYZE reads a random sample of a large table and "requires only a read lock on
 the target table, so it can run in parallel with other activity on the table" (PostgreSQL docs,
 ANALYZE). The table's owner may run it, and row-level security does not apply to it, so it
-runs the same as the schema owner on the managed cluster.
+runs the same as the database owner (doadmin) on the managed cluster.
 
 Revision ID: 0080
-Revises: 0073
+Revises: 0077
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0080"
-# main's head at the last rebase (0073, #193); re-pointed to the last stage 3a migration at
+# main's head at the last rebase (0077, #199); re-pointed to the last stage 3a migration at
 # merge.
-down_revision = "0073"
+down_revision = "0077"
 branch_labels = None
 depends_on = None
 
