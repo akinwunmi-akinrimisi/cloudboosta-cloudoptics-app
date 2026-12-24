@@ -11,6 +11,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 from functools import lru_cache
+from typing import Any, Literal
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
@@ -20,7 +21,39 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from cloudoptics.platform.settings import get_settings
+from cloudoptics.platform.settings import Settings, get_settings
+
+Pool = Literal["main", "side", "probe"]
+
+
+def pool_settings(pool: Pool, settings: Settings | None = None) -> dict[str, Any]:
+    """The SQLAlchemy pool of each engine (ADR-029): it opens at most ``pool_size`` +
+    ``max_overflow`` connections, and a caller waits ``pool_timeout`` seconds for one."""
+    s = settings or get_settings()
+    if pool == "main":
+        return {
+            "pool_size": s.db_pool_size,
+            "max_overflow": s.db_max_overflow,
+            "pool_timeout": s.db_pool_timeout,
+        }
+    if pool == "side":
+        return {
+            "pool_size": s.db_side_pool_size,
+            "max_overflow": s.db_side_max_overflow,
+            "pool_timeout": s.db_side_pool_timeout,
+        }
+    return {"pool_size": 1, "max_overflow": 0, "pool_timeout": s.readyz_timeout_s}
+
+
+def _engine(pool: Pool) -> AsyncEngine:
+    """Every engine of the app is built here, as the app's runtime role (one place for the
+    connection arguments)."""
+    return create_async_engine(
+        get_settings().app_database_url,
+        pool_pre_ping=True,
+        connect_args=_connect_args(),
+        **pool_settings(pool),
+    )
 
 
 def _connect_args() -> dict[str, str]:
@@ -31,9 +64,8 @@ def _connect_args() -> dict[str, str]:
 
 @lru_cache
 def get_engine() -> AsyncEngine:
-    return create_async_engine(
-        get_settings().app_database_url, pool_pre_ping=True, connect_args=_connect_args()
-    )
+    """The requests' pool (and the worker's jobs'): one connection per transaction."""
+    return _engine("main")
 
 
 @lru_cache
@@ -45,14 +77,14 @@ def get_side_engine() -> AsyncEngine:
     once every pooled connection belongs to a request waiting for another one, they all wait
     for the pool timeout (found by the k6 load test, PR #87). Kept tiny because the managed
     PostgreSQL allows few connections; callers fail fast when it is busy (``pool_timeout``)."""
-    return create_async_engine(
-        get_settings().app_database_url,
-        pool_pre_ping=True,
-        connect_args=_connect_args(),
-        pool_size=2,
-        max_overflow=2,
-        pool_timeout=2,
-    )
+    return _engine("side")
+
+
+@lru_cache
+def get_probe_engine() -> AsyncEngine:
+    """/readyz's own connection (ADR-029 §5). A readiness check that waited behind busy
+    requests would report load as an outage, and App Platform would stop sending traffic."""
+    return _engine("probe")
 
 
 @lru_cache

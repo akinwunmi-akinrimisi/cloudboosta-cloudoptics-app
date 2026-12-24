@@ -24,16 +24,24 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import weakref
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
 from typing import Any, Literal
 
 import procrastinate
-from procrastinate.exceptions import AlreadyEnqueued, AppNotOpen, UniqueViolation
+from procrastinate.exceptions import (
+    AlreadyEnqueued,
+    AppNotOpen,
+    ConnectorException,
+    UniqueViolation,
+)
 from procrastinate.jobs import Status
+from psycopg_pool import PoolTimeout
 
-from cloudoptics.platform.settings import get_settings
+from cloudoptics.platform.settings import Settings, get_settings
 
 log = logging.getLogger(__name__)
 
@@ -150,6 +158,40 @@ def _conninfo(sqlalchemy_url: str) -> str:
     return sqlalchemy_url.replace("postgresql+psycopg://", "postgresql://", 1)
 
 
+#: Seconds the worker's jobs and its own fetching wait for a connection of its pool
+#: (psycopg_pool's default): background work waits rather than fails.
+WORKER_POOL_TIMEOUT_S = 30.0
+
+
+def job_pool_kwargs(settings: Settings) -> dict[str, Any]:
+    """psycopg_pool sizes where jobs are only queued: the API and scripts (ADR-029 §7).
+    Procrastinate's default would be psycopg_pool's: 4 connections, all opened up front."""
+    return {
+        "min_size": settings.jobs_pool_min_size,
+        "max_size": settings.jobs_pool_max_size,
+        "timeout": settings.jobs_pool_timeout,
+    }
+
+
+def worker_pool_kwargs(settings: Settings) -> dict[str, Any]:
+    """The worker's pool: one connection per job slot plus one to fetch the next job and
+    record finished ones, heartbeats and periodic jobs (Procrastinate docs: "as many
+    connections as your concurrency (plus one)"). Its LISTEN connection is outside the pool."""
+    return {
+        "min_size": 1,
+        "max_size": settings.worker_concurrency + 1,
+        "timeout": WORKER_POOL_TIMEOUT_S,
+    }
+
+
+def worker_connector() -> procrastinate.PsycopgConnector:
+    """The connector the worker runs with (``App.replace_connector``), sized to its jobs."""
+    settings = get_settings()
+    return procrastinate.PsycopgConnector(
+        conninfo=_conninfo(settings.app_database_url), **worker_pool_kwargs(settings)
+    )
+
+
 @lru_cache
 def get_job_app() -> procrastinate.App:
     from cloudoptics.analysis.jobs import blueprint as analysis_jobs
@@ -170,9 +212,10 @@ def get_job_app() -> procrastinate.App:
     from cloudoptics.recommendations.jobs import blueprint as recommendation_jobs
     from cloudoptics.reporting.jobs import blueprint as reporting_jobs
 
+    settings = get_settings()
     app = procrastinate.App(
         connector=procrastinate.PsycopgConnector(
-            conninfo=_conninfo(get_settings().app_database_url)
+            conninfo=_conninfo(settings.app_database_url), **job_pool_kwargs(settings)
         )
     )
     app.add_tasks_from(connector_jobs, namespace="connectors")
@@ -196,6 +239,90 @@ def get_job_app() -> procrastinate.App:
     return app
 
 
+class JobQueueBusyError(Exception):
+    """Every connection of the job queue's pool stayed taken for its whole timeout. The API
+    answers 503 with Retry-After (main.py), as for a full request pool."""
+
+
+@dataclass
+class _Lease:
+    """The callers using a job app opened for them (a process that never opened it)."""
+
+    users: int = 0
+    opened: bool = False
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+_leases: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _Lease] = weakref.WeakKeyDictionary()
+
+
+def _lease() -> _Lease:
+    loop = asyncio.get_running_loop()
+    lease = _leases.get(loop)
+    if lease is None:
+        lease = _leases[loop] = _Lease()
+    return lease
+
+
+def _is_open(app: procrastinate.App) -> bool:
+    connector = app.connector
+    if not isinstance(connector, procrastinate.PsycopgConnector):
+        return False
+    try:
+        connector.pool  # noqa: B018 - raises AppNotOpen until the app is opened
+    except AppNotOpen:
+        return False
+    return True
+
+
+async def _defer_or_busy(task: Any, **kwargs: Any) -> None:
+    try:
+        await task.defer_async(**kwargs)
+    except ConnectorException as exc:
+        if isinstance(exc.__cause__, PoolTimeout):
+            raise JobQueueBusyError from exc
+        raise
+
+
+async def defer_task(app: procrastinate.App, task: Any, **kwargs: Any) -> None:
+    """Queue ``task`` (a Procrastinate task, or one from ``app.configure_task``).
+
+    The worker and the API open the app once for the whole process (``cloudoptics.worker``,
+    the API's lifespan in main.py) and every job goes through that pool. Anywhere else (a
+    script, a test) the jobs queued at the same moment share one pool of the API's size,
+    opened for the first and closed after the last (ADR-029 §7): never a pool per job.
+    """
+    lease = _lease()
+    # While a pool of ours is open, opening or closing (users > 0), go through the lease:
+    # otherwise the pool is the process's own, or there is none (AppNotOpen).
+    if not lease.users:
+        try:
+            await _defer_or_busy(task, **kwargs)
+            return
+        except AppNotOpen:
+            pass
+    async with lease.lock:
+        lease.users += 1  # before opening: a caller arriving meanwhile waits for this pool
+        if lease.users == 1 and not _is_open(app):
+            try:
+                await app.open_async()
+            except BaseException:
+                lease.users -= 1
+                raise
+            lease.opened = True
+    try:
+        await _defer_or_busy(task, **kwargs)
+    finally:
+        async with lease.lock:
+            # The last one closes the pool, and counts itself out only once it is closed.
+            try:
+                if lease.users == 1 and lease.opened:
+                    lease.opened = False
+                    await app.close_async()
+            finally:
+                lease.users -= 1
+
+
 async def defer_once(
     app: procrastinate.App,
     name: str,
@@ -213,7 +340,7 @@ async def defer_once(
     ``lock_mode`` "mutex" makes a job scheduled for later step aside until it is due, instead
     of holding the run lock while it waits (Procrastinate's "ordered", the default).
 
-    Works from a worker (the app is open) and from anywhere else (opened for the call).
+    Works from a worker or the API (the app is open) and from anywhere else (``defer_task``).
     """
     options: dict[str, Any] = {"queueing_lock": lock, "lock": run_lock or lock}
     if schedule_at is not None:
@@ -222,8 +349,4 @@ async def defer_once(
         options["lock_mode"] = lock_mode
     task = app.configure_task(name, **options)
     with contextlib.suppress(AlreadyEnqueued):
-        try:
-            await task.defer_async(**kwargs)
-        except AppNotOpen:
-            async with app.open_async():
-                await task.defer_async(**kwargs)
+        await defer_task(app, task, **kwargs)

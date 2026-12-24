@@ -309,10 +309,21 @@ items:
       - "apps/api/tests/test_restore_test.py::test_a_failed_step_still_deletes_the_cluster"
       - "apps/api/tests/test_provision.py::test_the_applied_spec_keeps_every_alert_rule"
       - "apps/api/tests/test_provision.py::test_alerting_sets_recipients_and_uptime_checks_once"
+      - "apps/api/tests/test_connection_budget.py::test_3a_3_every_pool_added_up_fits_the_database_even_while_a_deploy_overlaps"
+      - "apps/api/tests/test_connection_budget.py::test_3a_3_one_more_connection_anywhere_breaks_the_budget"
+      - "apps/api/tests/test_connection_budget.py::test_3a_3_the_api_stays_inside_its_budget_while_it_serves_and_queues_at_once"
+      - "apps/api/tests/test_connection_budget.py::test_3a_3_readyz_answers_before_app_platform_gives_up_on_it"
+      - "apps/api/tests/test_job_queue_pool.py::test_3a_3_the_api_opens_the_job_queue_once_and_closes_it_at_shutdown"
+      - "apps/api/tests/test_job_queue_pool.py::test_3a_3_a_script_queues_through_one_small_pool_closed_after_the_last_job"
+      - "apps/api/tests/test_health.py::test_3a_3_readyz_stays_ready_while_every_request_connection_is_busy"
+      - "apps/api/tests/test_health.py::test_3a_3_readyz_answers_503_within_its_timeout_when_the_database_hangs"
+      - "apps/api/tests/test_health.py::test_3a_3_a_full_request_pool_answers_503_busy_with_retry_after"
     evidence:
       - "docs/11g_runbooks.md"
       - ".github/workflows/restore-test.yml"
-    note: "Restore script, alert rules and runbooks RB-01 to RB-16 exist. No recorded restore run, and runbooks listed in RB-07 are still to write."
+      - "docs/adr/029-database-connection-budget.md"
+    note: "Restore script, alert rules and runbooks RB-01 to RB-16 exist. The database connection budget (ADR-029) is checked in CI: every pool has a size, the API (counted twice for a deploy), the worker, the migrate job and one admin session fit the 22 connections of the 1 GiB node, a full pool answers 503 busy with Retry-After, and /readyz reports the database on its own connection. No recorded restore run, runbooks listed in RB-07 are still to write, and whether App Platform overlaps old and new workers during a deploy is still to be checked on staging."
+    owner_action: "Apply infra/digitalocean/app.yaml with Staging setup, then during the next deploy count connections per component on the database (ADR-029 §3 query) and record whether old and new instances overlap."
   - id: 3a-4
     text: "Privacy notice, terms, data processing agreement, sub-processor list"
     status: gated

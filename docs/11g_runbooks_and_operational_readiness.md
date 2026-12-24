@@ -83,7 +83,7 @@ Each runbook follows: **Trigger → Impact → Diagnose → Mitigate → Resolve
 **Diagnose:**
 1. *System Health* dashboard: which endpoints/queues? When did it start? Was there a recent deploy (release markers)?
 2. Traces (Tempo): slow spans: DB, DuckDB, external calls?
-3. DB: `pg_stat_statements` top queries; locks; autovacuum; connection pool saturation.
+3. DB: `pg_stat_statements` top queries; locks; autovacuum; connection pool saturation. Connections per component (ADR-029, PGAPPNAME): `SELECT application_name, state, count(*) FROM pg_stat_activity WHERE usename = 'cloudoptics_app' GROUP BY 1, 2;` The budget is 6 per API instance, 8 for the worker, 22 in all on a 1 GiB node; requests that find their pool full get 503 `busy` after 5 s (API log: `busy: TimeoutError on ...`).
 4. Queues: depth/age per queue; KEDA scaling at max? A large tenant backfill?
 5. Edge: Cloudflare analytics (errors, origin latency); regional network issues affecting Africa routes.
 

@@ -8,7 +8,7 @@ import uuid
 from datetime import timedelta
 
 import procrastinate
-from procrastinate.exceptions import AlreadyEnqueued, AppNotOpen
+from procrastinate.exceptions import AlreadyEnqueued
 from procrastinate.types import JSONValue
 from sqlalchemy import text
 
@@ -16,7 +16,7 @@ from cloudoptics.audit.log import Actor
 from cloudoptics.connectors.accounts import USABLE
 from cloudoptics.connectors.service import check_stack_removed
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
-from cloudoptics.platform.jobs import defer_once
+from cloudoptics.platform.jobs import defer_once, defer_task
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.providers import capability_for
 from cloudoptics.providers.base import ValidationOutcome
@@ -125,11 +125,7 @@ async def defer_removal_check(
         "attempt": attempt,
     }
     with contextlib.suppress(AlreadyEnqueued):  # one queued check is enough
-        try:
-            await task.defer_async(**kwargs)
-        except AppNotOpen:
-            async with app.open_async():
-                await task.defer_async(**kwargs)
+        await defer_task(app, task, **kwargs)
 
 
 @blueprint.task(name="connection.verify_removed", queue="connections", retry=3)
