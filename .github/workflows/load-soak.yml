@@ -96,9 +96,11 @@ jobs:
           # Throwaway database on the runner: trust auth, no password to leak.
           POSTGRES_HOST_AUTH_METHOD: trust
         ports: ["5432:5432"]
+        # Parallel VACUUM and queries use shared memory: Docker's default /dev/shm is 64 MB.
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 5s
           --health-timeout 5s --health-retries 10
+          --shm-size 1g
     env:
       OWNER_URL: postgresql+psycopg://postgres@localhost:5432/perf
     steps:

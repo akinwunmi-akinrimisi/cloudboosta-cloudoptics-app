@@ -446,7 +446,7 @@ async def capture(email: str, tenant_id: str) -> list[Captured]:
     event.listen(engine.sync_engine, "rollback", ended)
     try:
         app = create_app()
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://perf") as c:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost") as c:
             r = await c.post("/v1/dev/token", json={"email": email, "name": "Load Test"})
             r.raise_for_status()
             headers = {"Authorization": f"Bearer {r.json()['accessToken']}"}
