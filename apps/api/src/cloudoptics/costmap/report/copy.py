@@ -964,6 +964,14 @@ REVIEW_STALE = (
 REVIEW_DECIDED = "This review has already been decided or replaced."
 REVIEW_NOTE_NEEDED = "A rejection needs a note."
 
+# "Ask Cloudboosta to build this" (plan Task 28, X6, FQ3).
+BUILD_ITEM_NOT_FOUND = "Item not found"
+BUILD_NOT_ADVISED = (
+    "Cloudboosta can only build what we advise now: this isn't recommended or listed in the "
+    "latest report."
+)
+BUILD_REQUEST_STATUS = "This request is already {status}."
+
 
 def plain_labels(text: str, pack: Pack) -> str:
     """``text`` with each ``[[label]]`` marker of the pack's labels as the plain label."""

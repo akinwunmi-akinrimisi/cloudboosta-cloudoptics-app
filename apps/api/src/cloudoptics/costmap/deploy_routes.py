@@ -39,6 +39,25 @@ application's latest ready report, and the workload and option must be in it (40
   model call).
 - ``POST /map/applications/{g}/report/run`` (member): queue the report again; 202.
 
+Plan Task 28, "Ask Cloudboosta to build this" (X6, FQ3 = a, S48, AC8):
+
+- ``POST /map/applications/{g}/build-requests`` (member) ``{workloadId, itemId}``: records the
+  team's request for one plan item of the latest ready report, by its ``plan_item_id`` (an option's
+  id, ``option/variant`` with a variant, or a tune move's id). Only advice we give now can be asked
+  for: the item must be recommended or listed (404 when it isn't in the report, 409 when it is there
+  but not advised, or Cloudboosta's rejection of it stands). A recommended option still being
+  checked by Cloudboosta may be asked for: the request records interest and shows no figure (plan
+  Task 28; ADR-024). The request keeps the item's ``decision_key`` as the report stored it (0074 for
+  an option, 0077 for a move), so the report job marks it changed when the advice moves
+  (``deploy_reviews`` step 2). One open (or contacted) request per item: asking again answers the
+  existing one with 200, and nothing is recorded, audited or emailed again; the group lock makes
+  that hold for two requests at once. A new request answers 201, is audited
+  (``costmap.build_requested``) and, once committed, emails Cloudoptics staff a link to it and
+  nothing else (``jobs.build_request_email_after_commit``). Nothing is sent to AWS.
+- ``GET  /map/applications/{g}/build-requests`` (viewer): the application's requests, newest
+  first, each with ``changed`` (the advice moved after the request: Cloudboosta will contact
+  the team).
+
 Response shapes are the web's (``apps/web/src/api/deploy.ts``); the captures in
 ``apps/web/src/api/__fixtures__/deploy.*.json`` are written by the tests.
 """
@@ -63,8 +82,14 @@ from cloudoptics.costmap import build, profile_jobs
 from cloudoptics.costmap import deploy_views as views
 from cloudoptics.costmap import jobs as costmap_jobs
 from cloudoptics.costmap.drift_digest import item_view, latest_stored
+from cloudoptics.costmap.deploy_reviews import STILL_ADVISED
 from cloudoptics.costmap.group_routes import CONNECTION, ONE_GROUP, short_id
-from cloudoptics.costmap.report.copy import ACTUAL_DAYS_ONLY_DONE, REASON_TEXT
+from cloudoptics.costmap.report.copy import (
+    ACTUAL_DAYS_ONLY_DONE,
+    BUILD_ITEM_NOT_FOUND,
+    BUILD_NOT_ADVISED,
+    REASON_TEXT,
+)
 from cloudoptics.identity.deps import AdminAccess, MemberAccess, Session, ViewerAccess
 from cloudoptics.platform.api import ApiModel, user_actor
 from cloudoptics.platform.settings import get_settings
@@ -769,6 +794,172 @@ async def run_application_report(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found")
     costmap_jobs.report_after_commit(session, access.tenant_id, group_id)
     return Response(status_code=status.HTTP_202_ACCEPTED)
+
+
+# --- Ask Cloudboosta to build this (plan Task 28; X6, FQ3) -------------------------------------
+
+LATEST_READY_ID = text(
+    "SELECT id FROM map_report WHERE group_id = :g AND status = 'ready' "
+    "ORDER BY created_at DESC, id DESC LIMIT 1"
+)
+OPTION_ITEMS = text(
+    "SELECT option_id, variant, status, decision_key, review FROM map_option_eval "
+    "WHERE report_id = :r AND workload_id = :w"
+)
+MOVE_ITEMS = text(
+    "SELECT move_id, status, decision_key FROM map_move_eval "
+    "WHERE report_id = :r AND workload_id = :w"
+)
+OPEN_BUILD_REQUEST = text(
+    "SELECT id, workload_id, item_id, status, requested_at, changed_at FROM map_build_request "
+    "WHERE group_id = :g AND workload_id = :w AND item_id = :i AND status <> 'closed' "
+    "ORDER BY requested_at, id LIMIT 1"
+)
+INSERT_BUILD_REQUEST = text(
+    "INSERT INTO map_build_request (id, tenant_id, group_id, report_id, workload_id, item_id, "
+    "kind, decision_key, requested_by) VALUES (:id, :t, :g, :r, :w, :i, :kind, :key, :u) "
+    "RETURNING id, workload_id, item_id, status, requested_at, changed_at"
+)
+GROUP_BUILD_REQUESTS = text(
+    "SELECT id, workload_id, item_id, status, requested_at, changed_at FROM map_build_request "
+    "WHERE group_id = :g ORDER BY requested_at DESC, id DESC LIMIT 500"
+)
+
+
+class BuildRequestBody(ApiModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
+
+    workload_id: str = Field(pattern=r"^w-[0-9a-f]{16}$")
+    #: ``report.pack.plan_item_id``: the option id (``option/variant``) or the tune move's id.
+    item_id: str = Field(min_length=1, max_length=130)
+
+
+class BuildRequestOut(ApiModel):
+    id: str
+    workload_id: str
+    item_id: str
+    status: Literal["open", "contacted", "closed"]
+    requested_at: datetime
+    #: The advice moved after the request (``changed_at`` is set): Cloudboosta will contact the
+    #: team.
+    changed: bool
+
+
+def _build_request(r: Any) -> BuildRequestOut:
+    return BuildRequestOut(
+        id=str(r.id),
+        workload_id=r.workload_id,
+        item_id=r.item_id,
+        status=r.status,
+        requested_at=r.requested_at,
+        changed=r.changed_at is not None,
+    )
+
+
+@dataclass(frozen=True)
+class _Item:
+    kind: Literal["option", "move"]
+    status: str
+    decision_key: bytes | None
+    #: Cloudboosta's rejection stands under its key (the customer reads "Not recommended
+    #: after Cloudboosta's review"): not advised, so not requestable.
+    rejected: bool = False
+
+
+async def _items(session: AsyncSession, report_id: uuid.UUID, workload_id: str) -> dict[str, _Item]:
+    """The workload's plan items in the report, by ``plan_item_id``."""
+    out: dict[str, _Item] = {}
+    for m in await session.execute(MOVE_ITEMS, {"r": report_id, "w": workload_id}):
+        key = None if m.decision_key is None else bytes(m.decision_key)
+        out[m.move_id] = _Item("move", m.status, key)
+    for o in await session.execute(OPTION_ITEMS, {"r": report_id, "w": workload_id}):
+        key = None if o.decision_key is None else bytes(o.decision_key)
+        out[f"{o.option_id}/{o.variant}" if o.variant else o.option_id] = _Item(
+            "option", o.status, key, rejected=o.review == "rejected"
+        )
+    return out
+
+
+@router.post(
+    "/map/applications/{group_id}/build-requests",
+    response_model=BuildRequestOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def request_build(
+    group_id: uuid.UUID,
+    body: BuildRequestBody,
+    request: Request,
+    response: Response,
+    access: MemberAccess,
+    session: Session,
+) -> BuildRequestOut:
+    """Ask Cloudboosta to build one advised item (module docstring). Records only: nothing is
+    sent to AWS (AC8)."""
+    t = access.tenant_id
+    group = (await session.execute(ONE_GROUP, {"t": t, "g": group_id})).first()
+    if group is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found")
+    # The group lock first, as the report job takes it: the item is read from the report the
+    # job last committed, and two requests for one item are taken one at a time.
+    await build.lock_connection(session, group.connection_id)
+    report_id = (await session.execute(LATEST_READY_ID, {"g": group_id})).scalar_one_or_none()
+    if report_id is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, REPORT_NOT_FOUND)
+    items = await _items(session, report_id, body.workload_id)
+    if not items:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, WORKLOAD_NOT_FOUND)
+    item = items.get(body.item_id)
+    if item is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, BUILD_ITEM_NOT_FOUND)
+    if item.status not in STILL_ADVISED or item.rejected:
+        raise HTTPException(status.HTTP_409_CONFLICT, BUILD_NOT_ADVISED)
+    keys = {"g": group_id, "w": body.workload_id, "i": body.item_id}
+    existing = (await session.execute(OPEN_BUILD_REQUEST, keys)).first()
+    if existing is not None:
+        response.status_code = status.HTTP_200_OK
+        return _build_request(existing)
+    made = (
+        await session.execute(
+            INSERT_BUILD_REQUEST,
+            {
+                **keys,
+                "id": uuid.uuid4(),
+                "t": t,
+                "r": report_id,
+                "kind": item.kind,
+                "key": item.decision_key,
+                "u": access.user.id,
+            },
+        )
+    ).one()
+    await audit.record(
+        session,
+        tenant_id=t,
+        actor=user_actor(request, access.user.id),
+        action="costmap.build_requested",
+        target_type="map_build_request",
+        target_id=str(made.id),
+        after={
+            "groupId": str(group_id),
+            "workloadId": body.workload_id,
+            "itemId": body.item_id,
+            "kind": item.kind,
+        },
+    )
+    costmap_jobs.build_request_email_after_commit(session, made.id)
+    return _build_request(made)
+
+
+@router.get("/map/applications/{group_id}/build-requests", response_model=list[BuildRequestOut])
+async def application_build_requests(
+    group_id: uuid.UUID, access: ViewerAccess, session: Session
+) -> list[BuildRequestOut]:
+    """The application's build requests, newest first."""
+    group = (await session.execute(ONE_GROUP, {"t": access.tenant_id, "g": group_id})).first()
+    if group is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found")
+    rows = await session.execute(GROUP_BUILD_REQUESTS, {"g": group_id})
+    return [_build_request(r) for r in rows]
 
 
 __all__ = ["NOT_AVAILABLE", "require_deploy", "router"]

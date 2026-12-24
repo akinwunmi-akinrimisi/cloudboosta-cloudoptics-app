@@ -13,6 +13,7 @@ lock, and every later request for the same connection would be dropped as a dupl
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
 import os
 import uuid
@@ -30,6 +31,7 @@ from cloudoptics.costmap.discovery import discover_connection
 from cloudoptics.costmap.graph import GRAPH_VERSION
 from cloudoptics.costmap.profile import plan
 from cloudoptics.inventory.scanner import USABLE
+from cloudoptics.notifications.email import Email, get_mailer
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.jobs import defer_once
 from cloudoptics.platform.settings import get_settings
@@ -486,6 +488,49 @@ def report_after_commit(session: AsyncSession, tenant_id: uuid.UUID, group_id: u
             log.warning("costmap report of %s not queued (%s)", group_id, type(exc).__name__)
 
     _after_commit_run(session, queue)
+
+
+#: The staff email for a new build request (plan Task 28, FQ3 = a, S48): the request's number
+#: and the staff link, nothing else (no workspace, application, resource name, option or amount).
+BUILD_REQUEST_SUBJECT = "New build request"
+BUILD_REQUEST_TAG = "costmap-build-request"
+
+
+def build_request_email(request_id: uuid.UUID, to: list[str], app_url: str) -> Email:
+    """The link-only email: two lines, ``Request <id>`` and the staff page's address."""
+    url = f"{app_url.rstrip('/')}/staff/build-requests/{request_id}"
+    safe = html.escape(url, quote=True)
+    return Email(
+        to=to,
+        subject=BUILD_REQUEST_SUBJECT,
+        text=f"Request {request_id}\n{url}",
+        html=f'<p>Request {request_id}</p><p><a href="{safe}">{safe}</a></p>',
+        tag=BUILD_REQUEST_TAG,
+    )
+
+
+def build_request_email_after_commit(session: AsyncSession, request_id: uuid.UUID) -> None:
+    """Email every Cloudoptics staff address (``platform_admin_emails``) the link to a new build
+    request once ``session``'s transaction commits; nothing if it rolls back or the setting
+    (``costmap_build_request_email``) is off. A failure is logged with the request id and the
+    error's type only: never the address, the content or the provider's message (S13)."""
+    if not get_settings().costmap_build_request_email:
+        return
+
+    async def send() -> None:
+        settings = get_settings()
+        to = sorted(settings.platform_admins)
+        if not to:
+            log.warning("costmap build request %s: no staff address to email", request_id)
+            return
+        try:
+            await get_mailer().send(build_request_email(request_id, to, settings.app_url))
+        except Exception as exc:  # nobody awaits this task: say what failed, ids only (S13)
+            log.warning(
+                "costmap build request %s email not sent (%s)", request_id, type(exc).__name__
+            )
+
+    _after_commit_run(session, send)
 
 
 def _after_commit_run(session: AsyncSession, run: Callable[[], Coroutine[Any, Any, None]]) -> None:

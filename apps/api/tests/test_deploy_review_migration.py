@@ -1,6 +1,6 @@
-"""Migrations 0071, 0072 and 0074 round trip: reviews, build requests, the pack and the
+"""Migrations 0071, 0072, 0074 and 0077 round trip: reviews, build requests, the pack and the
 narrative switches (0072: Claude's wording is opt-in), each option row's review and the report's
-label legend (0074)."""
+label legend (0074), and each move row's decision key (0077)."""
 
 from __future__ import annotations
 
@@ -118,6 +118,35 @@ def test_0074_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
     assert option_review_state(conn) == {"columns": None, "update": None}
     command.upgrade(cfg, "head")
     assert option_review_state(conn) == up
+
+
+def move_key_state(conn: psycopg.Connection) -> dict[str, object]:
+    def one(query: str) -> object:
+        row = conn.execute(query).fetchone()
+        return None if row is None else row[0]
+
+    return {
+        "column": one(
+            "SELECT data_type FROM information_schema.columns WHERE table_name = 'map_move_eval' "
+            "AND column_name = 'decision_key'"
+        ),
+        "update": one(
+            "SELECT string_agg(column_name, ', ' ORDER BY column_name) "
+            "FROM information_schema.column_privileges WHERE table_name = 'map_move_eval' "
+            "AND grantee = 'cloudoptics_app' AND privilege_type = 'UPDATE'"
+        ),
+    }
+
+
+def test_0077_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
+    """The app role may update a move row's key only (plan Task 28)."""
+    cfg, conn = migrated
+    up = move_key_state(conn)
+    assert up == {"column": "bytea", "update": "decision_key"}
+    command.downgrade(cfg, "0074")
+    assert move_key_state(conn) == {"column": None, "update": None}
+    command.upgrade(cfg, "head")
+    assert move_key_state(conn) == up
 
 
 # The schema too: the managed cluster's migrator owns it and makes tables and indexes in it

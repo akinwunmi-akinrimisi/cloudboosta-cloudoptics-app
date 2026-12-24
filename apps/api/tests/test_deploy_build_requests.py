@@ -1,0 +1,607 @@
+"""Ask Cloudboosta to build this (plan Task 28; X6, FQ3, S48, AC8).
+
+- A member asks for one plan item of the application's latest ready report (an option, by its
+  ``plan_item_id``, or a tune move) that we advise: recommended or listed. An option still being
+  checked by Cloudboosta may be asked for (the request records interest; plan Task 28).
+- The request keeps the item's ``decision_key`` (0074 for options, 0077 for moves), so the report
+  job marks it changed when the advice moves (``deploy_reviews`` step 2, #185).
+- One open request per item: asking again answers the existing one (200), nothing is recorded,
+  audited or emailed twice.
+- Cloudoptics staff get an email with a link only (FQ3, S48): no workspace, application,
+  resource name, option or amount. With the setting off the request is recorded only.
+- Staff list, open and update requests (platform admin with MFA); every read and change is in
+  the workspace's audit log, and the views and changes in the platform's too.
+- Nothing is changed in AWS (AC8).
+
+The capture ``apps/web/src/api/__fixtures__/deploy.buildrequest.json`` is written here.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator
+from dataclasses import replace
+from datetime import timedelta
+from typing import Any
+
+import pytest
+from httpx import AsyncClient
+from test_analytics import staff_email  # noqa: F401 - pytest fixture
+from test_costmap_routes import as_role
+from test_deploy_review import audits
+from test_deploy_routes_done import _write, stub_aws
+from test_deploy_routes_read import (
+    FARGATE,
+    NOT_AVAILABLE,
+    app_with_report,
+    option_of,
+    path,
+    web_workload,
+    write_report,
+)
+from test_identity import create_tenant
+from test_profile_job import DAY1, clear, cw
+
+from cloudoptics.costmap import deploy_routes
+from cloudoptics.costmap import jobs as costmap_jobs
+from cloudoptics.costmap.deploy.plan import Plan
+from cloudoptics.costmap.moves.catalogue import load_moves
+from cloudoptics.costmap.options.catalogue import load_catalogue
+from cloudoptics.notifications.email import Email, set_mailer
+from cloudoptics.platform.settings import get_settings
+
+__all__ = ["cw"]  # the CloudWatch fixture, used by name
+
+STAFF = "/v1/admin/costmap/build-requests"
+MOVE = "M14"
+
+
+class Outbox:
+    def __init__(self) -> None:
+        self.sent: list[Email] = []
+
+    async def send(self, email: Email) -> None:
+        self.sent.append(email)
+
+
+@pytest.fixture
+def outbox() -> Iterator[Outbox]:
+    box = Outbox()
+    set_mailer(box)
+    yield box
+    set_mailer(None)
+
+
+def advise_move(plan: Plan, move_id: str = MOVE) -> Plan:
+    """``plan`` with the tune move listed (the fixture's moves couldn't be checked)."""
+    return replace(
+        plan,
+        workloads=tuple(
+            replace(
+                wp,
+                tune=tuple(
+                    replace(m, status="listed", reason_key=None) if m.move_id == move_id else m
+                    for m in wp.tune
+                ),
+            )
+            for wp in plan.workloads
+        ),
+    )
+
+
+def move_workload(plan: Plan, move_id: str = MOVE) -> str:
+    return next(m.workload_id for wp in plan.workloads for m in wp.tune if m.move_id == move_id)
+
+
+def requests(owner_sql, group: str) -> list[tuple[Any, ...]]:  # type: ignore[no-untyped-def]
+    return owner_sql(
+        "SELECT id, workload_id, item_id, kind, decision_key, status, changed_at, report_id, "
+        "requested_by FROM map_build_request WHERE group_id = %s ORDER BY requested_at, id",
+        group,
+    )
+
+
+async def ask(  # type: ignore[no-untyped-def]
+    client: AsyncClient, headers, tenant: str, group: str, workload: str, item: str
+):
+    body = {"workloadId": workload, "itemId": item}
+    return await client.post(path(tenant, group, "/build-requests"), headers=headers, json=body)
+
+
+async def test_request_recorded_and_staff_emailed(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+) -> None:
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        member = await as_role(client, login, owner_sql, w.tenant, "member")
+        wl = web_workload(plan)
+        # Being checked by Cloudboosta: it may be asked for all the same (plan Task 28).
+        r = await ask(client, member, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert r.status_code == 201, r.text
+        out = r.json()
+        assert {k: out[k] for k in ("workloadId", "itemId", "status", "changed")} == {
+            "workloadId": wl,
+            "itemId": "ecs_fargate/x86_64",
+            "status": "open",
+            "changed": False,
+        }
+        [(rid, workload, item, kind, key, status, changed, report_id, by)] = requests(
+            owner_sql, group
+        )
+        assert (str(rid), workload, item, kind, status, changed) == (
+            out["id"],
+            wl,
+            "ecs_fargate/x86_64",
+            "option",
+            "open",
+            None,
+        )
+        # Keyed on the item's decision key as the latest report stored it (0074).
+        [(stored, latest)] = owner_sql(
+            "SELECT e.decision_key, e.report_id FROM map_option_eval e JOIN map_report r "
+            "ON r.id = e.report_id WHERE r.group_id = %s AND e.workload_id = %s "
+            "AND e.option_id = 'ecs_fargate' AND e.variant = 'x86_64' "
+            "ORDER BY r.created_at DESC LIMIT 1",
+            group,
+            wl,
+        )
+        assert key is not None and bytes(key) == bytes(stored) and report_id == latest
+        me = (await client.get("/v1/me", headers=member)).json()["id"]
+        assert str(by) == me
+        [(actor, actor_id, target, before, after)] = audits(
+            owner_sql, w.tenant, "costmap.build_requested"
+        )
+        assert (actor, str(actor_id), target, before) == ("user", me, out["id"], None)
+        assert after == {
+            "groupId": group,
+            "workloadId": wl,
+            "itemId": "ecs_fargate/x86_64",
+            "kind": "option",
+        }
+        await costmap_jobs.settle()
+        [email] = outbox.sent
+        assert email.to == [staff_email]
+        url = f"{get_settings().app_url.rstrip('/')}/staff/build-requests/{out['id']}"
+        assert email.subject == "New build request"
+        assert email.text == f"Request {out['id']}\n{url}"
+        listed = await client.get(path(w.tenant, group, "/build-requests"), headers=w.headers)
+        assert listed.status_code == 200
+        assert listed.json() == [out]
+        _write(
+            "deploy.buildrequest.json",
+            {
+                "request": {"workloadId": wl, "itemId": "ecs_fargate/x86_64"},
+                "status": 201,
+                "response": out,
+                "list": listed.json(),
+            },
+            {out["id"]: "00000000-0000-4000-8000-000000000b01"},
+        )
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_email_leaks_nothing(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+) -> None:
+    """S48: the email carries the request number and the staff link, nothing else."""
+    w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        await write_report(
+            w.tenant, group, advise_move(plan), contexts, at=DAY1 + timedelta(hours=2)
+        )
+        e = option_of(plan, FARGATE)
+        for workload, item in (
+            (web_workload(plan), "ecs_fargate/x86_64"),
+            (move_workload(plan), MOVE),
+        ):
+            r = await ask(client, w.headers, w.tenant, group, workload, item)
+            assert r.status_code == 201, r.text
+        await costmap_jobs.settle()
+        assert len(outbox.sent) == 2
+        [(workspace,)] = owner_sql("SELECT name FROM tenant WHERE id = %s", w.tenant)
+        [(application,)] = owner_sql("SELECT name FROM map_group WHERE id = %s", group)
+        nodes = owner_sql("SELECT name, native_id FROM map_node WHERE tenant_id = %s", w.tenant)
+        secrets = {
+            workspace,
+            application,
+            load_catalogue().options["ecs_fargate"].title,
+            load_moves().moves[MOVE].title,
+            "ecs_fargate",
+            MOVE,
+            *(n for row in nodes for n in row if n),
+            *(str(x) for x in (e.saving.p10, e.saving.p50, e.saving.p90) if e.saving),
+            web_workload(plan),
+            move_workload(plan),
+        }
+        secrets = {s for s in secrets if s and len(s) >= 3}
+        app_url = get_settings().app_url.rstrip("/")
+        for email in outbox.sent:
+            assert email.subject == "New build request"
+            first, second = email.text.split("\n")
+            request_id = first.removeprefix("Request ")
+            uuid.UUID(request_id)
+            assert second == f"{app_url}/staff/build-requests/{request_id}"
+            for part in (email.subject, email.text, email.html):
+                rest = part.replace(request_id, "").replace(app_url, "")
+                for s in secrets:
+                    assert s not in rest, s
+                assert "$" not in rest and not any(ch.isdigit() for ch in rest), rest
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_repeat_request_returns_existing(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+) -> None:
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        first = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert first.status_code == 201
+        again = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert again.status_code == 200
+        assert again.json() == first.json()
+        assert len(requests(owner_sql, group)) == 1
+        assert len(audits(owner_sql, w.tenant, "costmap.build_requested")) == 1
+        await costmap_jobs.settle()
+        assert len(outbox.sent) == 1
+        # Once staff close it, asking again is a new request.
+        staff = await login(staff_email, mfa=True)
+        r = await client.patch(
+            f"{STAFF}/{first.json()['id']}", headers=staff, json={"status": "closed"}
+        )
+        assert r.status_code == 200, r.text
+        new = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert new.status_code == 201 and new.json()["id"] != first.json()["id"]
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_viewer_cannot_request(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        viewer = await as_role(client, login, owner_sql, w.tenant, "viewer")
+        r = await ask(client, viewer, w.tenant, group, web_workload(plan), "ecs_fargate/x86_64")
+        assert r.status_code == 403
+        assert requests(owner_sql, group) == []
+        r = await client.get(path(w.tenant, group, "/build-requests"), headers=viewer)
+        assert (r.status_code, r.json()) == (200, [])
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_only_advised_items_of_the_latest_report(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """The item must be in the latest ready report, for that workload, and advised now."""
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        cases = (
+            ("w-0123456789abcdef", "ecs_fargate/x86_64", 404),  # workload not in the report
+            (wl, "apprunner", 404),  # not in the report
+            (wl, "ecs_fargate", 404),  # the option has variants: its item id names one
+            (wl, "ecs_fargate/arm64", 409),  # couldn't price: not advised
+            (wl, MOVE, 409),  # couldn't check: not advised
+        )
+        for workload, item, code in cases:
+            r = await ask(client, w.headers, w.tenant, group, workload, item)
+            assert r.status_code == code, (item, r.text)
+        assert requests(owner_sql, group) == []
+        # Cloudboosta's rejection stands: the customer reads "Not recommended after
+        # Cloudboosta's review", so it can't be asked for (#192 review).
+        owner_sql(
+            "UPDATE map_option_eval SET review = 'rejected' WHERE workload_id = %s "
+            "AND option_id = 'ecs_fargate' AND variant = 'x86_64' AND report_id = (SELECT id "
+            "FROM map_report WHERE group_id = %s AND status = 'ready' "
+            "ORDER BY created_at DESC LIMIT 1)",
+            wl,
+            group,
+        )
+        r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert r.status_code == 409, r.text
+        assert requests(owner_sql, group) == []
+        # Unknown fields and malformed ids are refused.
+        body = {"workloadId": wl, "itemId": "ecs_fargate/x86_64", "x": 1}
+        r = await client.post(
+            path(w.tenant, group, "/build-requests"), headers=w.headers, json=body
+        )
+        assert r.status_code == 422
+        r = await ask(client, w.headers, w.tenant, group, "web", "ecs_fargate/x86_64")
+        assert r.status_code == 422
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_build_request_survives_withdrawal_and_is_flagged(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+) -> None:
+    w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        moved = advise_move(plan)
+        await write_report(w.tenant, group, moved, contexts, at=DAY1 + timedelta(hours=2))
+        wl, mwl = web_workload(plan), move_workload(plan)
+        option = (await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")).json()
+        move = (await ask(client, w.headers, w.tenant, group, mwl, MOVE)).json()
+        # The move's key is the one the report stored (0077).
+        [(key,)] = owner_sql("SELECT decision_key FROM map_build_request WHERE id = %s", move["id"])
+        [(stored,)] = owner_sql(
+            "SELECT e.decision_key FROM map_move_eval e JOIN map_report r ON r.id = e.report_id "
+            "WHERE r.group_id = %s AND e.workload_id = %s AND e.move_id = %s "
+            "ORDER BY r.created_at DESC LIMIT 1",
+            group,
+            mwl,
+            MOVE,
+        )
+        assert key is not None and bytes(key) == bytes(stored)
+        # A new report withdraws the option and keeps the move as it was.
+        withdrawn = replace(
+            moved,
+            workloads=tuple(
+                replace(
+                    wp,
+                    options=tuple(o for o in wp.options if (o.option_id, o.variant) != FARGATE),
+                )
+                for wp in moved.workloads
+            ),
+        )
+        await write_report(w.tenant, group, withdrawn, contexts, at=DAY1 + timedelta(hours=3))
+        mine = (
+            await client.get(path(w.tenant, group, "/build-requests"), headers=w.headers)
+        ).json()
+        assert {r["id"]: r["changed"] for r in mine} == {option["id"]: True, move["id"]: False}
+        assert {r["id"]: r["status"] for r in mine} == {option["id"]: "open", move["id"]: "open"}
+        staff = await login(staff_email, mfa=True)
+        listed = (await client.get(STAFF, headers=staff)).json()
+        flags = {
+            r["requestId"]: r["changed"]
+            for r in listed
+            if r["requestId"] in {option["id"], move["id"]}
+        }
+        assert flags == {option["id"]: True, move["id"]: False}
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_request_changes_nothing_in_aws(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+) -> None:
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        # From here on (the setup profiles CloudWatch): every boto3 client and AWS call.
+        aws_calls = stub_aws(monkeypatch)
+        r = await ask(client, w.headers, w.tenant, group, web_workload(plan), "ecs_fargate/x86_64")
+        assert r.status_code == 201
+        await costmap_jobs.settle()
+        assert aws_calls == [], f"AWS was touched: {aws_calls}"
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_email_off_records_only(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+) -> None:
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        monkeypatch.setattr(get_settings(), "costmap_build_request_email", False)
+        r = await ask(client, w.headers, w.tenant, group, web_workload(plan), "ecs_fargate/x86_64")
+        assert r.status_code == 201
+        await costmap_jobs.settle()
+        assert outbox.sent == []
+        assert len(requests(owner_sql, group)) == 1
+        assert len(audits(owner_sql, w.tenant, "costmap.build_requested")) == 1
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_no_email_when_the_request_is_not_recorded(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+) -> None:
+    """The email goes once the request is committed: a request that fails after it was
+    recorded and audited (here, building the answer) rolls back and sends nothing."""
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        real = deploy_routes._build_request
+
+        def fail(*args: Any, **kwargs: Any) -> Any:
+            raise RuntimeError("answer failed")
+
+        monkeypatch.setattr(deploy_routes, "_build_request", fail)
+        with pytest.raises(RuntimeError):
+            await ask(client, w.headers, w.tenant, group, web_workload(plan), "ecs_fargate/x86_64")
+        monkeypatch.setattr(deploy_routes, "_build_request", real)
+        await costmap_jobs.settle()
+        assert outbox.sent == []
+        assert requests(owner_sql, group) == []
+    finally:
+        clear(owner_sql, w)
+
+
+# --- Staff --------------------------------------------------------------------------------------
+
+
+async def test_staff_build_request_routes_need_admin_and_mfa(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+) -> None:
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        rid = (
+            await ask(client, w.headers, w.tenant, group, web_workload(plan), "ecs_fargate/x86_64")
+        ).json()["id"]
+        member = await as_role(client, login, owner_sql, w.tenant, "member")
+        no_mfa = await login(staff_email)
+        for method, url, body in (
+            ("GET", STAFF, None),
+            ("GET", f"{STAFF}/{rid}", None),
+            ("PATCH", f"{STAFF}/{rid}", {"status": "contacted"}),
+        ):
+            for headers in (w.headers, member):
+                r = await client.request(method, url, headers=headers, json=body)
+                assert r.status_code == 403, (method, url)
+            r = await client.request(method, url, headers=no_mfa, json=body)
+            assert r.status_code == 401 and r.json()["code"] == "mfa_required"
+        [(_, _, _, _, _, status, *_)] = requests(owner_sql, group)
+        assert status == "open"
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_staff_list_view_and_update_are_audited(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+) -> None:
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        rid = (await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")).json()["id"]
+        staff = await login(staff_email, mfa=True)
+        r = await client.get(STAFF, headers=staff)
+        assert r.status_code == 200, r.text
+        [row] = [x for x in r.json() if x["requestId"] == rid]
+        [(workspace,)] = owner_sql("SELECT name FROM tenant WHERE id = %s", w.tenant)
+        [(owner_email,)] = owner_sql(
+            "SELECT u.email FROM app_user u JOIN map_build_request b ON b.requested_by = u.id "
+            "WHERE b.id = %s",
+            rid,
+        )
+        assert row["workspaceName"] == workspace
+        assert (row["workloadId"], row["itemId"], row["kind"], row["status"]) == (
+            wl,
+            "ecs_fargate/x86_64",
+            "option",
+            "open",
+        )
+        assert row["itemTitle"] == load_catalogue().options["ecs_fargate"].title
+        assert row["requestedByEmail"] == owner_email
+        assert row["changed"] is False and row["applicationName"]
+        [(actor, _, _, _, after)] = audits(owner_sql, w.tenant, "costmap.build_requests_listed")
+        assert actor == "staff" and rid in after["requestIds"]
+        # One request: audited in the workspace's chain and the platform's.
+        r = await client.get(f"{STAFF}/{rid}", headers=staff)
+        assert r.status_code == 200 and r.json() == row
+        assert len(audits(owner_sql, w.tenant, "costmap.build_request_viewed")) == 1
+        assert len(audits(owner_sql, w.tenant, "costmap.build_request_viewed", platform=True)) == 1
+        # Contacted, then closed; each change audited with before and after.
+        r = await client.patch(f"{STAFF}/{rid}", headers=staff, json={"status": "contacted"})
+        assert r.status_code == 200 and r.json()["status"] == "contacted"
+        r = await client.patch(f"{STAFF}/{rid}", headers=staff, json={"status": "contacted"})
+        assert r.status_code == 409
+        r = await client.patch(f"{STAFF}/{rid}", headers=staff, json={"status": "closed"})
+        assert r.status_code == 200 and r.json()["status"] == "closed"
+        r = await client.patch(f"{STAFF}/{rid}", headers=staff, json={"status": "contacted"})
+        assert r.status_code == 409
+        r = await client.patch(f"{STAFF}/{rid}", headers=staff, json={"status": "open"})
+        assert r.status_code == 422
+        changes = audits(owner_sql, w.tenant, "costmap.build_request_updated")
+        assert [(a[0], a[2], a[3]["status"], a[4]["status"]) for a in changes] == [
+            ("staff", rid, "open", "contacted"),
+            ("staff", rid, "contacted", "closed"),
+        ]
+        assert len(audits(owner_sql, w.tenant, "costmap.build_request_updated", platform=True)) == 2
+        # Closed requests leave the working list; they can be asked for by status.
+        r = await client.get(STAFF, headers=staff)
+        assert rid not in {x["requestId"] for x in r.json()}
+        r = await client.get(STAFF, headers=staff, params={"status": "closed"})
+        assert rid in {x["requestId"] for x in r.json()}
+        # The customer sees the status.
+        mine = (
+            await client.get(path(w.tenant, group, "/build-requests"), headers=w.headers)
+        ).json()
+        assert [m["status"] for m in mine] == ["closed"]
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_build_requests_404_when_deploy_off_or_other_tenant(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+) -> None:
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        # Another workspace's admin, on their own workspace with this group's id: not found.
+        other_headers = await login()
+        other = (await create_tenant(client, other_headers))["id"]
+        monkeypatch.setattr(get_settings(), "costmap_deploy_workspaces", f"{w.tenant},{other}")
+        r = await ask(client, other_headers, other, group, wl, "ecs_fargate/x86_64")
+        assert r.status_code == 404
+        r = await client.get(path(other, group, "/build-requests"), headers=other_headers)
+        assert r.status_code == 404
+        assert requests(owner_sql, group) == []
+        # Deployment advice off: the S5b 404, for customers and staff.
+        rid = (await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")).json()["id"]
+        monkeypatch.setattr(get_settings(), "costmap_deploy", False)
+        r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert (r.status_code, r.json()) == (404, NOT_AVAILABLE)
+        r = await client.get(path(w.tenant, group, "/build-requests"), headers=w.headers)
+        assert (r.status_code, r.json()) == (404, NOT_AVAILABLE)
+        staff = await login(staff_email, mfa=True)
+        for method, url, body in (
+            ("GET", STAFF, None),
+            ("GET", f"{STAFF}/{rid}", None),
+            ("PATCH", f"{STAFF}/{rid}", {"status": "contacted"}),
+        ):
+            r = await client.request(method, url, headers=staff, json=body)
+            assert (r.status_code, r.json()) == (404, NOT_AVAILABLE), (method, url)
+    finally:
+        clear(owner_sql, w)
