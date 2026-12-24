@@ -115,7 +115,7 @@ done 0, gated 3, partial 8, todo 0, owner 0, phase7 0
 - `3d-2` gated (5 tests): Tune what you have first: scaling settings, schedules, warm pools, Spot, Graviton, EKS extended support, Aurora storage type (M13 to M23)
 - `3d-3` partial (7 tests): Other ways to run it: servers to containers (ECS on Fargate or Express Mode), servers to serverless (Lambda), Lambda to containers or Lambda Managed Instances, Fargate to ECS Managed Instances, ECS on EC2 to Fargate, App Runner to ECS Express Mode, static content to S3 and CloudFront, DynamoDB capacity mode (M24 to M36)
 - `3d-4` partial (9 tests): Each with a plan and analysis: saving range (P10 to P90), effort, payback, break-even traffic, Well-Architected effects, checks before moving, rollback and migration steps with dated sources
-- `3d-5` partial (8 tests): Two paths for every recommendation: advisory (the client's team builds it from our plan) or implementation ("Ask Cloudboosta to build this", a separate paid project)
+- `3d-5` partial (11 tests): Two paths for every recommendation: advisory (the client's team builds it from our plan) or implementation ("Ask Cloudboosta to build this", a separate paid project)
 - `3d-6` partial (10 tests): Cloudboosta review gate: every re-platform recommendation waits for approval by Cloudboosta's technical lead before the client sees its numbers ("Being checked by Cloudboosta", then "Reviewed by Cloudboosta")
 - `3d-7` partial (11 tests): A report page with a print layout; Claude writes its summary and "why" paragraphs from our calculated results only, names hidden by default, with template text as the fallback (ADR-023 Q7 = A)
 - `3d-8` partial (6 tests): "What we couldn't see" rows for deployment advice (ADR-024 §11)

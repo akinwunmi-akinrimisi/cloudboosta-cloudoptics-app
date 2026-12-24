@@ -75,7 +75,7 @@ __all__ = ["cw"]  # the CloudWatch fixture, used by name
 
 STAFF = "/v1/admin/costmap/build-requests"
 MOVE = "M14"
-#: The email's link cut short: not a request id (a fixed value, so the capture is the same each run).
+#: The email's link cut short: not a request id (fixed, so the capture is the same each run).
 CUT_LINK_ID = "8f14e45f-ceea"
 
 
