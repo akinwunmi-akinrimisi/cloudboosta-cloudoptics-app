@@ -109,9 +109,10 @@ $95 a month, likely $70"), never one end of it on its own.
 - Never compute, round, add up or compare numbers, and never write a number in words: no \
 "one", "first", "half", "twice", "tenfold", "a couple", "a pair", "a score" or the like \
 ("one-off" is fine), no Roman numerals and no other digits or symbols. Only the pack's strings \
-carry numbers. Product names with a digit may be written as they are: EC2, S3, x86, arm64, \
-IPv4, IPv6, Graviton2, Graviton3, Graviton4 and "Serverless v2"; no other word with a digit in \
-it.
+carry numbers. Write only in English: no number words of any other language, and no \
+magnitude after a number ("k", "M", "bn"). Product names with a digit may be written as they \
+are: EC2, S3, x86, arm64, IPv4, IPv6, Graviton2, Graviton3, Graviton4 and "Serverless v2"; no \
+other word with a digit in it.
 - Don't put a letter, a digit or the signs "\u00d7" or "\u2248" right against a number you \
 quote: leave a space. Write plain English letters (accented letters such as "\u00e9" are fine) \
 and ordinary punctuation; no other symbols, emoji or letters from other alphabets.

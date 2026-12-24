@@ -411,6 +411,8 @@ def test_system_prompt_fixed_and_plain() -> None:
         "Graviton4",
         "right against a number",
         "however you refer to it",
+        "Write only in English",
+        "magnitude after a number",
     ):
         assert rule in SYSTEM_PROMPT, rule
     assert "{" not in SYSTEM_PROMPT  # a constant, never formatted with data

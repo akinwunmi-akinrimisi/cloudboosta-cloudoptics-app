@@ -547,3 +547,27 @@ def test_latin1_letters_and_signs_pass_without_digits() -> None:
         cost = why().replace("costs $412.50 a", f"costs {sign}$412.50 a")
         assert problems(cost) == ("number_not_in_pack",), ascii(sign)
     assert problems(f"{why()} It is \u00f7 calm [{PID}].") == ("unexpected_character",)
+
+
+@pytest.mark.parametrize(
+    "after",
+    [" k", " K", " M", " m", " B", " bn", " mn", " mm", " tn", "\u00a0k", "\tk", "  k"],
+)
+def test_magnitude_after_a_quote_rejected(after: str) -> None:
+    """ "$412.50 k" would read as $412,500: a magnitude after a quoted string, after any
+    spacing, means the string was not quoted as it stands (review #187 fix round 3)."""
+    text = why().replace("costs $412.50 a", f"costs $412.50{after} a")
+    assert problems(text) == ("number_not_in_pack",), ascii(after)
+    # Also with the citation between the figure and the magnitude.
+    cited = f"It costs $412.50 [F-cost-web-service-1]{after}."
+    assert problems(cited, "summary") == ("number_not_in_pack",), ascii(after)
+
+
+def test_words_after_a_quote_pass() -> None:
+    """Only a magnitude on its own is refused: ordinary words that start with one pass."""
+    for word in ("more", "be", "monthly", "by", "kept"):
+        text = why().replace("costs $412.50 a month", f"costs $412.50 {word} now")
+        assert problems(text) == (), word
+    assert problems(f"{why()} I'm sure it is quiet [{PID}].") == ()
+    # The check is tied to the quote: a lone letter elsewhere in the sentence is no magnitude.
+    assert problems(f"{why()} Plan B is to wait, and M is a letter [{PID}].") == ()
