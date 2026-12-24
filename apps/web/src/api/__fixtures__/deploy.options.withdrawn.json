@@ -1,0 +1,240 @@
+{
+  "gate": {
+    "epsPct": "2.0",
+    "message": "Our model of how this application runs today is within 2% of its bill.",
+    "status": "passed"
+  },
+  "known": [
+    {
+      "title": "API Gateway WebSocket APIs",
+      "whyNot": "Idle and maximum connection durations are unconfirmed (DC11), so connection minutes can't be modelled."
+    },
+    {
+      "title": "AWS Batch and Elastic Beanstalk",
+      "whyNot": "No charge of their own: they are priced as the compute they run on."
+    },
+    {
+      "title": "AWS Step Functions",
+      "whyNot": "It orchestrates work rather than hosting an application, so it is not a place to run one."
+    },
+    {
+      "title": "Amplify Hosting",
+      "whyNot": "AWS's pricing pages disagree (judge contradiction 8); a present Amplify cost comes from the bill for M32."
+    },
+    {
+      "title": "Aurora DSQL",
+      "whyNot": "Prices and idle cost are not confirmed (DC4): the billing page gives units and formulas, not rates."
+    },
+    {
+      "title": "Aurora Serverless v2 to provisioned (move M34)",
+      "whyNot": "Choosing an instance size from capacity units needs a CPU equivalence AWS doesn't state (DC8)."
+    },
+    {
+      "title": "Aurora provisioned to Serverless v2 (move M33)",
+      "whyNot": "Sizing capacity units from an instance needs more than memory: an ACU's CPU equivalent is not stated (DC8)."
+    },
+    {
+      "title": "CloudFront flat-rate plans",
+      "whyNot": "Pro and Business plan prices are not confirmed (DC3), and we don't read distribution settings to check unsupported features."
+    },
+    {
+      "title": "EC2 burstable (T family)",
+      "whyNot": "No move targets it, and modelling CPU credits per workload is not built (DC16)."
+    },
+    {
+      "title": "EKS Auto Mode",
+      "whyNot": "Needs facts from inside the cluster; beyond the basic EKS visibility S5b offers."
+    },
+    {
+      "title": "EKS on Fargate",
+      "whyNot": "Needs pod facts such as DaemonSets that we can't read without access inside the cluster."
+    },
+    {
+      "title": "ElastiCache (serverless and nodes) and MemoryDB",
+      "whyNot": "No metric source for serverless ECPU demand, so the alternative can't be sized (DC20)."
+    },
+    {
+      "title": "Fargate Spot",
+      "whyNot": "Its price appears only in a table on the Fargate pricing page, with no Price List source we have confirmed (DC15)."
+    },
+    {
+      "title": "Lambda MicroVMs",
+      "whyNot": "Built for isolated sandboxes that run user or generated code, not for ordinary web or worker apps."
+    },
+    {
+      "title": "Lambda Web Functions",
+      "whyNot": "Node.js only, and we can't check a function's runtime; how idle time is billed is unconfirmed (DC6)."
+    },
+    {
+      "title": "Lightsail instances, containers, object storage and CDN",
+      "whyNot": "Fixed monthly bundles, no move targets them, and their Price List presence is unconfirmed."
+    },
+    {
+      "title": "SQS, SNS and EventBridge",
+      "whyNot": "Used as signals of demand (queue depth, messages sent), not as places to run an application."
+    }
+  ],
+  "reportId": "00000000-0000-4000-8000-000000000001",
+  "workloads": [
+    {
+      "label": "worker 1",
+      "options": [
+        {
+          "beforeYouMove": [
+            "At more than 1.3 times today's traffic: Check this account's Lambda concurrency quota in this Region before you move, and ask AWS to raise it if your peaks come close.",
+            "At more than 2.8 times today's traffic: Ask AWS to raise the Lambda concurrency quota for this account in this Region before you move; new AWS accounts start with a lower quota."
+          ],
+          "confidence": "medium",
+          "effectiveMonthUsd": "19.901555",
+          "effortDays": [
+            10.0,
+            15.0,
+            30.0
+          ],
+          "itemId": "lambda_event/x86_64",
+          "listMonthUsd": "19.901555",
+          "moveId": "M25",
+          "oneOff": {
+            "p10": "2.656541",
+            "p50": "5.556540",
+            "p90": "8.105886"
+          },
+          "optionId": "lambda_event",
+          "payback": null,
+          "reason": "Another way of running this app saves more for the effort.",
+          "review": null,
+          "saving": {
+            "p10": "116.074746",
+            "p50": "117.835418",
+            "p90": "119.616381"
+          },
+          "status": "listed",
+          "title": "AWS Lambda (event functions)",
+          "variant": "x86_64"
+        },
+        {
+          "beforeYouMove": [],
+          "confidence": "medium",
+          "effectiveMonthUsd": "71.862167",
+          "effortDays": [
+            5.0,
+            10.0,
+            20.0
+          ],
+          "itemId": "ecs_fargate/x86_64",
+          "listMonthUsd": "71.862167",
+          "moveId": "M24",
+          "oneOff": {
+            "p10": "6.695310",
+            "p50": "10.097588",
+            "p90": "15.102570"
+          },
+          "optionId": "ecs_fargate",
+          "payback": null,
+          "reason": "This app's traffic has changed and this no longer saves money, so we no longer recommend it. We keep checking it every day.",
+          "review": null,
+          "saving": {
+            "p10": "64.960951",
+            "p50": "65.849227",
+            "p90": "66.934276"
+          },
+          "status": "listed",
+          "title": "Amazon ECS on AWS Fargate",
+          "variant": "x86_64"
+        },
+        {
+          "beforeYouMove": [],
+          "confidence": "medium",
+          "effectiveMonthUsd": "88.258887",
+          "effortDays": [
+            5.0,
+            10.0,
+            20.0
+          ],
+          "itemId": "ecs_express_mode/x86_64",
+          "listMonthUsd": "88.258887",
+          "moveId": "M24",
+          "oneOff": {
+            "p10": "7.398611",
+            "p50": "12.395263",
+            "p90": "18.537404"
+          },
+          "optionId": "ecs_express_mode",
+          "payback": null,
+          "reason": "Another way of running this app saves more for the effort.",
+          "review": null,
+          "saving": {
+            "p10": "48.785415",
+            "p50": "49.452507",
+            "p90": "50.267375"
+          },
+          "status": "listed",
+          "title": "Amazon ECS Express Mode",
+          "variant": "x86_64"
+        },
+        {
+          "beforeYouMove": [],
+          "confidence": null,
+          "effectiveMonthUsd": null,
+          "effortDays": null,
+          "itemId": "ecs_express_mode/arm64",
+          "listMonthUsd": null,
+          "moveId": "M24",
+          "oneOff": null,
+          "optionId": "ecs_express_mode",
+          "payback": null,
+          "reason": null,
+          "review": null,
+          "saving": null,
+          "status": "couldnt_price",
+          "title": "Amazon ECS Express Mode",
+          "variant": "arm64"
+        },
+        {
+          "beforeYouMove": [],
+          "confidence": null,
+          "effectiveMonthUsd": null,
+          "effortDays": null,
+          "itemId": "ecs_fargate/arm64",
+          "listMonthUsd": null,
+          "moveId": "M24",
+          "oneOff": null,
+          "optionId": "ecs_fargate",
+          "payback": null,
+          "reason": null,
+          "review": null,
+          "saving": null,
+          "status": "couldnt_price",
+          "title": "Amazon ECS on AWS Fargate",
+          "variant": "arm64"
+        },
+        {
+          "beforeYouMove": [],
+          "confidence": null,
+          "effectiveMonthUsd": null,
+          "effortDays": null,
+          "itemId": "lambda_event/arm64",
+          "listMonthUsd": null,
+          "moveId": "M25",
+          "oneOff": null,
+          "optionId": "lambda_event",
+          "payback": null,
+          "reason": null,
+          "review": null,
+          "saving": null,
+          "status": "couldnt_price",
+          "title": "AWS Lambda (event functions)",
+          "variant": "arm64"
+        }
+      ],
+      "tunedPresentMonthUsd": "121.262853",
+      "workloadId": "w-27ed447b80ec15d1"
+    },
+    {
+      "label": "function 1",
+      "options": [],
+      "tunedPresentMonthUsd": "1.023952",
+      "workloadId": "w-f0f4f2d659349444"
+    }
+  ]
+}

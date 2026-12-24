@@ -187,7 +187,11 @@ export function missing(error: unknown, otherwise: string): string {
 /**
  * The API's reason on an option the daily drift check withdrew (#193: `rank.TRAFFIC_CHANGED`, sent
  * as `OptionRow.reason` from report/copy.py `REASON_TEXT["traffic_changed"]`, read 24 Dec 2026).
- * The row stays `listed`, but it is not advice: #199 answers 409 to a request for it.
+ * The row stays `listed`, but it is not advice: #199 answers 409 to a request for it. The row has
+ * no reason code, only this sentence, so it is tied to the API's (3d-10c): the API test
+ * `test_options_capture_with_a_withdrawn_option` writes `deploy.options.withdrawn.json` from a real
+ * answer and fails while the committed capture's sentence is not the API's; deployCaptures.test.ts
+ * checks this constant and `askable` against that capture.
  */
 export const WITHDRAWN_REASON = "This app's traffic has changed and this no longer saves money, so we no longer recommend it. We keep checking it every day."
 
