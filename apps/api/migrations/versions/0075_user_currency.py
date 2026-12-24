@@ -18,14 +18,14 @@ inserts workspaces with ``display_currency`` only, so a BEFORE INSERT trigger fi
 is the contract step, one release later.
 
 Revision ID: 0075
-Revises: 0078 (#194; main runs 0074 -> 0073 -> 0077 -> 0080 -> 0078, so the numbers stay as
-they are)
+Revises: 0081 (#203; main runs 0074 -> 0073 -> 0077 -> 0080 -> 0078 -> 0081, so the numbers
+stay as they are)
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0075"
-down_revision = "0078"
+down_revision = "0081"
 branch_labels = None
 depends_on = None
 

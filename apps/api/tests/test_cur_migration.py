@@ -23,9 +23,9 @@ from alembic.config import Config
 from conftest import ADMIN_URL, API_DIR, _with_db
 from psycopg import sql
 
-#: The revision before 0075 on main (0078, #194). A migration merged on main before this one
+#: The revision before 0075 on main (0081, #203). A migration merged on main before this one
 #: moves 0075's down_revision and this constant together.
-PREVIOUS = "0078"
+PREVIOUS = "0081"
 
 OWN_ALL = """
 DO $$ DECLARE r record; BEGIN
