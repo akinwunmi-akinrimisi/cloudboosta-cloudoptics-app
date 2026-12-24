@@ -1066,6 +1066,7 @@ items:
       - "apps/api/tests/test_deploy_drift_boundary.py::test_a_far_better_crossed_rival_replaces_a_crossed_incumbent_once"
       - "apps/api/tests/test_deploy_drift_boundary.py::test_a_crossed_rival_whose_margin_gap_is_under_enter_doesnt_replace"
       - "apps/api/tests/test_deploy_drift_boundary.py::test_a_later_crossing_with_a_lower_margin_never_flaps"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_a_weekly_cycle_between_two_crossed_options_never_flaps"
       - "apps/api/tests/test_deploy_drift_boundary.py::test_withdrawal_after_a_crossed_rival_took_over"
       - "apps/api/tests/test_deploy_drift_boundary.py::test_a_gate_failed_latest_report_keeps_the_last_passed_ones_boundary"
       - "apps/api/tests/test_deploy_drift.py::test_the_boundary_reads_the_last_report_whose_gate_passed"

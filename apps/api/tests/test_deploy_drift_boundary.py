@@ -309,7 +309,6 @@ def test_boundary_reads_the_previous_report_and_the_drift_state() -> None:
     assert got.held == {e}
     assert got.shown == {("w-r", "b", "")}
     assert got.crossed == {("w-r", "a", "x")}  # withdrawn wins over its state
-    assert got.crossed_on == {("w-r", "a", "x"): D1}  # the day it crossed
     assert got.crossed_margin == {("w-r", "a", "x"): Decimal("0.2")}  # crossed items only
     assert got.withdrawn == {("w-r", "c", "y")}
     assert got.seen == advised | {"w-r"}
@@ -318,10 +317,8 @@ def test_boundary_reads_the_previous_report_and_the_drift_state() -> None:
     assert boundary(failed, []).seen == frozenset() and boundary(failed, []).held == {e}
     assert boundary(None, []) == NO_BOUNDARY
     assert set(got.as_json()) == {
-        *("held", "shown", "crossed", "withdrawn", "seen"),
-        *("crossed_on", "crossed_margin"),
+        *("held", "shown", "crossed", "withdrawn", "seen", "crossed_margin")
     }
-    assert got.as_json()["crossed_on"] == [["w-r", "a", "x", D1.isoformat()]]
     assert got.as_json()["crossed_margin"] == [["w-r", "a", "x", "0.2"]]
 
 
@@ -582,15 +579,15 @@ def test_demoted_on_day_two_is_withdrawn_on_its_fourteenth_day_at_or_below_zero(
 def test_a_crossed_rival_today_prefers_replaces_the_incumbent() -> None:
     """X16 1(d): the incumbent no longer rides out ``lower_ranked`` for ever. A rival today's
     rank recommends replaces it once its drift state is crossed when the incumbent's isn't; when
-    both crossed, when the rival's margin beats the incumbent's by at least ENTER, or it crossed
-    later with a margin no lower."""
+    both crossed, only when the rival's margin beats the incumbent's by at least ENTER, whichever
+    crossed first (fix round 4)."""
     held = Boundary(held=frozenset({key(A)}), seen=frozenset({WL}))
     today = [ev(A, saving=rng("1", "5", "9")), ev(B, saving=rng("400", "600", "700"))]
     assert statuses(recommend(today, PASS, False, True, boundary=held)) == {
         A: ("recommended", TRAFFIC_RECHECKING),
         B: ("listed", KEEPS_CURRENT),
     }
-    crossed = replace(held, crossed=frozenset({key(B)}), crossed_on={key(B): D1})
+    crossed = replace(held, crossed=frozenset({key(B)}))
     got = recommend(today, PASS, False, True, boundary=crossed)
     assert statuses(got) == {A: ("listed", "lower_ranked"), B: ("recommended", None)}
     assert [e.review_needed for e in got] == [False, True]
@@ -600,43 +597,27 @@ def test_a_crossed_rival_today_prefers_replaces_the_incumbent() -> None:
         A: ("recommended", None),
         B: ("listed", "lower_ranked"),
     }
-    # The incumbent crossed too (round 3): the rival wins when its margin beats the
-    # incumbent's by at least ENTER, or when it crossed later and its margin is no lower.
-    later = D1 + timedelta(days=1)
+    # The incumbent crossed too: the rival wins only when its margin beats the incumbent's by
+    # at least ENTER. Round 3 also let a later crossing with a margin no lower win (the
+    # equal-margin row); round 4 dropped that: it brought the flap back.
     both = replace(crossed, crossed=frozenset({key(A), key(B)}))
-    for a_on, b_on, a_m, b_m, winner in (
-        (D1, D1, "0.12", "0.6", B),  # the gap, 0.48
-        (D1, D1, "0.15", "0.25", B),  # exactly ENTER
-        (D1, D1, "0.15", "0.24999", A),  # just under
-        (later, D1, "0.12", "0.6", B),  # the gap wins over an incumbent that crossed later
-        (D1, later, "0.2", "0.2", B),  # a later crossing, no lower margin
-        (D1, later, "0.2", "0.19999", A),  # a later crossing with a lower margin
-        (D1, D1, "0.2", "0.29", A),
-        (later, D1, "0.2", "0.29", A),
+    for a_m, b_m, winner in (
+        ("0.12", "0.6", B),  # the gap, 0.48
+        ("0.15", "0.25", B),  # exactly ENTER
+        ("0.15", "0.24999", A),  # just under
+        ("0.2", "0.2", A),  # equal margins, whichever crossed later
+        ("0.2", "0.19999", A),  # a lower margin
+        ("0.2", "0.29", A),
+        ("0.6", "0.12", A),  # the incumbent far ahead
+        ("-0.05", "0.05", B),  # the gap, below zero
     ):
-        b = replace(
-            both,
-            crossed_on={key(A): a_on, key(B): b_on},
-            crossed_margin={key(A): Decimal(a_m), key(B): Decimal(b_m)},
-        )
+        b = replace(both, crossed_margin={key(A): Decimal(a_m), key(B): Decimal(b_m)})
         got = recommend(today, PASS, False, True, boundary=b)
         assert [e.option_id for e in got if e.status == "recommended"] == [winner], (a_m, b_m)
     assert SWAP_GAP == ENTER
-    # Without the two margins the incumbent stays; without the two days only the gap can
-    # replace it.
-    no_days = replace(
-        both, crossed_on={}, crossed_margin={key(A): Decimal("0.12"), key(B): Decimal("0.6")}
-    )
-    assert statuses(recommend(today, PASS, False, True, boundary=no_days))[B][0] == "recommended"
-    for partial in (
-        {"crossed_on": {key(A): D1, key(B): later}},
-        {
-            "crossed_on": {key(B): later},
-            "crossed_margin": {key(A): Decimal("0.2"), key(B): Decimal("0.2")},
-        },
-        {"crossed_margin": {key(B): Decimal("0.9")}},
-    ):
-        unknown = replace(both, **partial)  # type: ignore[arg-type]
+    # Without the two margins the incumbent stays, whatever the one it has.
+    for margins in ({}, {key(B): Decimal("0.9")}, {key(A): Decimal("0.01")}):
+        unknown = replace(both, crossed_margin=margins)
         assert statuses(recommend(today, PASS, False, True, boundary=unknown))[A][0] == (
             "recommended"
         )
@@ -672,10 +653,10 @@ def test_a_rival_saving_far_more_replaces_the_incumbent_at_its_crossing() -> Non
 
 
 def test_two_crossed_options_whose_rank_alternates_never_flap() -> None:
-    """Both options cross on day 7; today's rank alternates between them every day. The
-    incumbent crossed no earlier than its rival, so it stays: no flap for 40 days. A rival that
-    crosses later than the incumbent takes over once, and the old incumbent can't come back
-    without crossing again."""
+    """Both options cross on day 7 with the same margin; today's rank alternates between them
+    every day. The gap is 0, so the incumbent stays: no flap for 40 days. A rival 0.3 ahead,
+    crossing on day 11, takes over once on that gap, and the old incumbent, preferred every
+    other day, doesn't come back."""
 
     def alternating(k: int) -> dict[str, Today]:
         up = k % 2 == 0
@@ -806,6 +787,32 @@ def test_a_later_crossing_with_a_lower_margin_never_flaps() -> None:
         ("listed", KEEPS_CURRENT)
     }  # preferred today, still not recommended
     assert set(world.status(B)) == {"recommended"} and set(world.status(A)) == {"listed"}
+
+
+def test_a_weekly_cycle_between_two_crossed_options_never_flaps() -> None:
+    """The reviewer's round-4 case: a weekly traffic cycle (Fargate against Lambda, say). A
+    is recommended on day 1. B crosses on day 7 and A on day 12. On weekdays B is preferred
+    and its margin is 0.15 ahead; at weekends (days 6-7, 13-14, ...) A is preferred and 0.02
+    ahead. B, crossed while A isn't, takes over on day 8; from then on both are crossed and
+    only a margin gap of 0.10 swaps, so A's weekend lead never brings it back. Were a later
+    crossing with a margin no lower enough (round 3), A would return every weekend and B
+    every week: two flips a week, 15 each in these 60 days."""
+
+    def numbers(k: int) -> dict[str, Today]:
+        a_m = "0.05" if k < 6 else "0.2"  # A's run starts on day 6
+        if k == 1 or k % 7 in (6, 0):  # day 1 and the weekends: A preferred
+            return {A: Today("50", "500", a_m), B: Today("50", "300", "0.18")}
+        return {A: Today("50", "400", a_m), B: Today("50", "600", "0.35")}  # weekdays: B
+
+    world = simulate(60, numbers)
+    assert world.crossed == [(WATCH_DAYS, B), (5 + WATCH_DAYS, A)]
+    assert world.first(B, "recommended") == 1 + WATCH_DAYS
+    assert {r[B][0] for k, r in world.reports if k > WATCH_DAYS} == {"recommended"}
+    # Every weekend after A's crossing: A preferred, crossed and 0.02 ahead, still not
+    # recommended; B held with the note.
+    weekends = {(r[A], r[B]) for k, r in world.reports if k > 5 + WATCH_DAYS and k % 7 in (6, 0)}
+    assert weekends == {(("listed", KEEPS_CURRENT), ("recommended", TRAFFIC_RECHECKING))}
+    assert flips(world.status(A)) == 1 and flips(world.status(B)) == 1
 
 
 def test_withdrawal_after_a_crossed_rival_took_over() -> None:

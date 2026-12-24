@@ -39,12 +39,11 @@ are unchanged). ``recommend`` first ranks today's numbers as above, then, per wo
   reason (``lower_ranked``, say). When both crossed, the rival replaces it only when its last
   margin (``Boundary.crossed_margin``, the drift state's ``last_margin``; both measured
   against the same T-present, so the gap is extra saving) beats the incumbent's by at least
-  ``SWAP_GAP`` (ENTER, 0.10), or when it crossed later (``Boundary.crossed_on``) with a last
-  margin no lower than the incumbent's. Swapping back then needs the two margins' gap to
-  swing by 0.20 or more after a swap on the gap, by 0.10 or more after a swap on a later
-  crossing, or the old incumbent to cross again: a rank that alternates between two steady
-  options doesn't flap. Without the two margins the incumbent stays; without the two crossing
-  days only the gap can replace it.
+  ``SWAP_GAP`` (ENTER, 0.10); which of the two crossed first plays no part (fix round 4: a
+  later crossing with a margin no lower brought the flap back). Swapping back then needs the
+  two margins' gap to swing by 0.20 or more (from +0.10 to -0.10), or the new incumbent to
+  leave ``crossed`` while the old one is crossed: a rank that alternates between two steady
+  options doesn't flap. Without the two margins the incumbent stays.
 - **No incumbent**: today's recommendation stands only on the workload's first ready report
   (``Boundary.seen`` doesn't hold it), when its drift state is ``crossed``
   (``Boundary.crossed``), or for the status-driven M31 (its reason is AWS's, not the traffic);
@@ -71,7 +70,6 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date
 from decimal import Decimal
 from typing import Protocol
 
@@ -130,8 +128,6 @@ class Boundary:
     withdrawn: frozenset[Item] = frozenset()
     #: Workloads a ready report has advised on before, or the drift check follows.
     seen: frozenset[str] = frozenset()
-    #: The day each crossed item crossed (its drift state's ``since``).
-    crossed_on: Mapping[Item, date] = field(default_factory=dict, hash=False)
     #: Each crossed item's last margin (its drift state's ``last_margin``).
     crossed_margin: Mapping[Item, Decimal] = field(default_factory=dict, hash=False)
 
@@ -146,7 +142,6 @@ class Boundary:
             "crossed": sorted(list(x) for x in self.crossed),
             "withdrawn": sorted(list(x) for x in self.withdrawn),
             "seen": sorted(self.seen),
-            "crossed_on": sorted([*k, d.isoformat()] for k, d in self.crossed_on.items()),
             "crossed_margin": sorted([*k, str(m)] for k, m in self.crossed_margin.items()),
         }
 
@@ -315,10 +310,7 @@ def _overtakes(rival: OptionEval, incumbent: OptionEval, b: Boundary) -> bool:
     r_m, i_m = b.crossed_margin.get(r), b.crossed_margin.get(i)
     if r_m is None or i_m is None:
         return False
-    if r_m - i_m >= SWAP_GAP:
-        return True
-    r_on, i_on = b.crossed_on.get(r), b.crossed_on.get(i)
-    return r_on is not None and i_on is not None and r_on > i_on and r_m >= i_m
+    return r_m - i_m >= SWAP_GAP
 
 
 def _at_boundary(today: list[OptionEval], review_on: bool, b: Boundary) -> list[OptionEval]:

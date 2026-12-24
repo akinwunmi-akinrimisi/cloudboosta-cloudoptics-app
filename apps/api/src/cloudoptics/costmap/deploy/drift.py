@@ -259,8 +259,7 @@ def boundary(
     (``plan.canonical``; ``deploy_jobs.PREVIOUS_PLAN``, S8) and the drift state's rows
     ((workload, item, state)). A workload is ``seen`` when that report advised on it with the
     gate passed (it had re-platform options), or when the drift check has a row for it; a
-    crossed item carries the day it crossed (``crossed_on``) and its last margin
-    (``crossed_margin``)."""
+    crossed item carries its last margin (``crossed_margin``)."""
     held: set[tuple[str, str, str]] = set()
     seen: set[str] = set()
     plan = previous or {}
@@ -274,7 +273,7 @@ def boundary(
             if o.get("status") == "recommended":
                 held.add((wid, str(o["option_id"]), str(o.get("variant") or "")))
     shown: set[tuple[str, str, str]] = set()
-    crossed: dict[tuple[str, str, str], date] = {}
+    crossed: set[tuple[str, str, str]] = set()
     margins: dict[tuple[str, str, str], Decimal] = {}
     withdrawn: set[tuple[str, str, str]] = set()
     for wid, item, s in rows:
@@ -286,7 +285,7 @@ def boundary(
         if s.shown:
             shown.add(key)
         if s.state == "crossed":
-            crossed[key] = s.since
+            crossed.add(key)
             margins[key] = s.last_margin
     return Boundary(
         frozenset(held),
@@ -294,7 +293,6 @@ def boundary(
         frozenset(crossed),
         frozenset(withdrawn),
         frozenset(seen),
-        crossed,
         margins,
     )
 

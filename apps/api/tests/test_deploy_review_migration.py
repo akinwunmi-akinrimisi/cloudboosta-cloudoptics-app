@@ -120,8 +120,11 @@ def test_0074_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
     assert option_review_state(conn) == up
 
 
+# The schema too: the managed cluster's migrator owns it and makes tables and indexes in it
+# (0077's index needs CREATE on the schema).
 OWN_ALL = """
 DO $$ DECLARE r record; BEGIN
+  EXECUTE format('ALTER SCHEMA public OWNER TO %I', current_setting('mig_test.owner'));
   FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
     EXECUTE format('ALTER TABLE public.%I OWNER TO %I', r.tablename,
                    current_setting('mig_test.owner'));
@@ -172,9 +175,7 @@ def test_0072_turns_wording_off_for_every_workspace_as_a_plain_owner() -> None:
             conn.execute(OWN_ALL)
         host = url.split("@", 1)[1]
         cfg.set_main_option("sqlalchemy.url", f"postgresql+psycopg://{owner}:{password}@{host}")
-        # 0072 itself: this owner has no CREATE on schema public, which later migrations that
-        # add a table need (test_drift_migration.py runs 0073 as an owner that has it).
-        command.upgrade(cfg, "0072")
+        command.upgrade(cfg, "head")
         new = secrets.token_hex(8)
         with psycopg.connect(_with_db(ADMIN_URL, name), autocommit=True) as conn:
             row = conn.execute(INSERT_TENANT, (new,)).fetchone()
