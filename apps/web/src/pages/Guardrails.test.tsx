@@ -240,13 +240,29 @@ describe('Guardrail check on the Overview', () => {
       enabled: true,
       checks: [check({ status: 'couldnt_check', reason: 'budget_unhealthy', budgetCount: 1, alerting: false, lastVerdict: null, lastVerdictAt: null })],
     })
+    // Final-round nit 5: the heading names what the body names, an alert or a budget action.
     const heading = await screen.findByRole('heading', {
-      name: 'Budget alert found on AWS account 123456789012, but AWS marks its budget unhealthy',
+      name: 'Budget alert or budget action found on AWS account 123456789012, but AWS marks its budget unhealthy',
     })
     const item = heading.closest('section') as HTMLElement
     expect(item.textContent).toMatch(/belongs to a budget that AWS Budgets marks as unhealthy/)
     expect(item.textContent).toMatch(/Cloudoptics doesn't count it/)
     expect(item.textContent).toContain(UNHEALTHY_FIX)
+    expect(within(item).getByText('How to set up a budget alert in AWS')).toBeTruthy()
+    expect(screen.queryByText(/Found in AWS Budgets/)).toBeNull()
+  })
+
+  it('GRD-AC6 a budget action of an unknown kind is neither counted nor called missing, with the guide', async () => {
+    // Final-round nit 3 (ADR-026 fail closed): an action type AWS adds later is not understood, so
+    // Cloudoptics can't say whether it guards spending, nor that there is "no budget action".
+    mount({
+      enabled: true,
+      checks: [check({ status: 'couldnt_check', reason: 'action_type_unknown', budgetCount: 1, alerting: false, hasAction: null, lastVerdict: null, lastVerdictAt: null })],
+    })
+    const heading = await screen.findByRole('heading', { name: 'Budget action of an unknown kind found on AWS account 123456789012' })
+    const item = heading.closest('section') as HTMLElement
+    expect(item.textContent).toMatch(/found a budget action of a kind it doesn't know yet, so it can't say whether that action guards your spending/)
+    expect(item.textContent).not.toMatch(/no budget action|Something went wrong|missing/i)
     expect(within(item).getByText('How to set up a budget alert in AWS')).toBeTruthy()
     expect(screen.queryByText(/Found in AWS Budgets/)).toBeNull()
   })
@@ -438,6 +454,7 @@ describe('Guardrail wording', () => {
       'org_unreadable',
       'budget_unhealthy',
       'budget_list_not_found',
+      'action_type_unknown',
       'not_connected',
       'not_checked_yet',
       'stale',
@@ -467,10 +484,12 @@ describe('Guardrail wording', () => {
     const all = [
       missingText(check()),
       missingText(check({ reason: 'no_alert', budgetCount: 2 })),
-      ...(['template_too_old', 'too_many_budgets', 'budget_unhealthy'] as const).map((reason) =>
+      ...(['template_too_old', 'too_many_budgets', 'budget_unhealthy', 'action_type_unknown'] as const).map((reason) =>
         couldntCheckText(check({ status: 'couldnt_check', reason })),
       ),
-      ...caveatText(check({ caveats: ['partial_filter', 'partial_ai', 'partial_people', 'partial_view', 'forecast_alert'] })),
+      ...caveatText(
+        check({ caveats: ['partial_filter', 'partial_ai', 'partial_metric', 'partial_people', 'partial_view', 'forecast_alert'] }),
+      ),
       RECIPIENTS_NOTE,
     ]
     for (const text of all) expect(text).not.toMatch(/reach(es)? (someone|anyone)|emails someone|warn you/i)
@@ -486,6 +505,17 @@ describe('Guardrail wording', () => {
     ])
     // A management account's note is part of the "missing" words, not a partial note.
     expect(caveatText(check({ caveats: ['org_members'] }))).toEqual([])
+  })
+
+  it('GRD-AC1 a budget on a cost measure Cloudoptics does not know says it may watch only part of the spend', () => {
+    // Final-round nit 2: a metric outside the known whole-account ones is partial, never silently whole.
+    expect(caveatText(check({ status: 'ok', reason: 'alert', caveats: ['partial_metric'] }))).toEqual([
+      "AWS account 123456789012: the budget with that alert may watch only part of the spend: it uses a cost measure Cloudoptics doesn't know yet.",
+    ])
+    // With something known to be left out as well, it does watch only part.
+    expect(caveatText(check({ status: 'ok', reason: 'action', caveats: ['partial_filter', 'partial_metric'] }))).toEqual([
+      "AWS account 123456789012: the budget with the budget action only watches part of the spend: it is filtered, by service, tag, account or similar; it uses a cost measure Cloudoptics doesn't know yet.",
+    ])
   })
 
   it('GRD-AC6 the unhealthy-budget fix names every reason AWS documents, in plain words', () => {

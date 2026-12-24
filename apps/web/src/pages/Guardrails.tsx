@@ -83,9 +83,11 @@ export function couldntCheckHeading(check: GuardrailCheck): string {
     case 'org_unreadable':
       return `No budget alert found on ${account(check)}; AWS Organization not checked`
     case 'budget_unhealthy':
-      return `Budget alert found on ${account(check)}, but AWS marks its budget unhealthy`
+      return `Budget alert or budget action found on ${account(check)}, but AWS marks its budget unhealthy`
     case 'budget_list_not_found':
       return `Couldn't read the budget list for ${account(check)}`
+    case 'action_type_unknown':
+      return `Budget action of an unknown kind found on ${account(check)}`
     case 'not_checked_yet':
       return `Budget alerts on ${account(check)} not checked yet`
     case 'stale':
@@ -114,6 +116,8 @@ export function couldntCheckText(check: GuardrailCheck): string {
       return `Every budget alert or budget action Cloudoptics found on ${account(check)} belongs to a budget that AWS Budgets marks as unhealthy. AWS may not be updating that budget, so its alert may never come, and Cloudoptics doesn't count it. ${UNHEALTHY_FIX}`
     case 'budget_list_not_found':
       return "AWS Budgets answered \"not found\" when Cloudoptics asked for this account's budgets. AWS doesn't document when it gives that answer, so Cloudoptics doesn't take it to mean there are none. If the Budgets page in the AWS console shows no budget for this account, the guide below sets one up. The check runs again tomorrow."
+    case 'action_type_unknown':
+      return "Cloudoptics read your budgets and found no alert with an email recipient or an SNS topic. It found a budget action of a kind it doesn't know yet, so it can't say whether that action guards your spending. Check the budget actions on the Budgets page in the AWS console, or add a budget alert (the guide below). The check runs again tomorrow."
     case 'not_connected':
       return 'The connection to this account is not working, so Cloudoptics could not read its budgets.'
     case 'not_checked_yet':
@@ -139,6 +143,7 @@ export const UNHEALTHY_FIX =
 const PARTIAL: Partial<Record<GuardrailCaveat, string>> = {
   partial_filter: 'it is filtered, by service, tag, account or similar',
   partial_ai: 'it is an AI cost budget, which counts only Amazon Bedrock, Kiro and AWS Quick usage',
+  partial_metric: "it uses a cost measure Cloudoptics doesn't know yet",
   partial_people:
     'it counts only the spend of the people or roles it is assigned to (IAM Identity Center users or IAM principals), and may give each of them their own limit',
   partial_view: "it uses a billing view other than this account's own, so it counts a different set of costs",
@@ -150,7 +155,10 @@ export function caveatText(check: GuardrailCheck): string[] {
   const parts = check.caveats.flatMap((c) => PARTIAL[c] ?? [])
   if (parts.length > 0) {
     const which = check.reason === 'action' ? 'with the budget action' : 'with that alert'
-    notes.push(`${account(check)}: the budget ${which} only watches part of the spend: ${parts.join('; ')}.`)
+    // An unknown cost measure may cover everything: say "may" unless something else is known to be left out.
+    const known = check.caveats.some((c) => c !== 'partial_metric' && PARTIAL[c] !== undefined)
+    const watches = known ? 'only watches' : 'may watch only'
+    notes.push(`${account(check)}: the budget ${which} ${watches} part of the spend: ${parts.join('; ')}.`)
   }
   if (check.caveats.includes('forecast_alert')) {
     notes.push(
@@ -304,6 +312,7 @@ const WITH_GUIDE: ReadonlySet<GuardrailReason> = new Set([
   'org_unreadable',
   'budget_unhealthy',
   'budget_list_not_found',
+  'action_type_unknown',
 ])
 
 function CouldntCheck({ check }: { check: GuardrailCheck }) {

@@ -1052,6 +1052,8 @@ export type GuardrailReason =
   | 'budget_unhealthy'
   /** The budget list answered "not found", which AWS doesn't document as "no budgets". */
   | 'budget_list_not_found'
+  /** A budget action of a type Cloudoptics doesn't know: it can't say whether it guards spending. */
+  | 'action_type_unknown'
   | 'not_connected'
   /** No check stored yet for this connection. */
   | 'not_checked_yet'
@@ -1063,7 +1065,8 @@ export type GuardrailReason =
  * Notes on an answer: `org_members` (a management account: budgets its member accounts set for
  * themselves are not visible from it), `forecast_alert` (the alert the answer rests on is a forecast
  * alert), and what the budget the answer rests on leaves out: `partial_filter` (a filter),
- * `partial_ai` (an AI cost budget: Amazon Bedrock, Kiro and AWS Quick only), `partial_people` (spend of
+ * `partial_ai` (an AI cost budget: Amazon Bedrock, Kiro and AWS Quick only), `partial_metric` (a cost
+ * measure Cloudoptics doesn't know to count the whole account), `partial_people` (spend of
  * chosen people or roles, maybe each with a limit), `partial_view` (a billing view other than the account's own).
  */
 export type GuardrailCaveat =
@@ -1071,6 +1074,7 @@ export type GuardrailCaveat =
   | 'forecast_alert'
   | 'partial_filter'
   | 'partial_ai'
+  | 'partial_metric'
   | 'partial_people'
   | 'partial_view'
 
@@ -1090,7 +1094,8 @@ export interface GuardrailCheck {
   alerting: boolean | null
   /**
    * A budget action that counts exists (on a healthy cost or usage budget, not only a Bedrock block);
-   * null when not read (access template older than 2.4.0, or a failure).
+   * null when not read (access template older than 2.4.0, or a failure), or when the only budget
+   * actions found are of a type Cloudoptics doesn't know.
    */
   hasAction: boolean | null
   caveats: GuardrailCaveat[]

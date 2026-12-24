@@ -712,6 +712,90 @@ def test_grd_ac1_forecast_alerts_prefer_a_whole_account_budget_too(
     assert (got.status, got.reason, got.caveats) == ("ok", "alert", ("forecast_alert",))
 
 
+# Between two partial budgets (final review, nit 1): the one that leaves out fewer kinds of
+# spending, and on a tie the first AWS lists, so the note names what the kept budget leaves out.
+AI_PER_USER = {**AI, **PER_PRINCIPAL}
+SHAPES: dict[str, dict[str, Any]] = {"ec2": EC2, "ai": AI, "ai-per-user": AI_PER_USER, "all": {}}
+
+
+@pytest.mark.parametrize("names", [("ec2", "ai-per-user"), ("ai-per-user", "ec2")])
+def test_grd_ac1_the_alert_whose_budget_leaves_out_less_is_kept(
+    session: Any, names: tuple[str, str]
+) -> None:
+    given_budgets(session, [budget(n, **SHAPES[n]) for n in names])
+    given_actions(session, 0)
+    for name in names:
+        alert(session, name)
+    got = run(session)
+    assert (got.status, got.reason, got.caveats) == ("ok", "alert", ("partial_filter",))
+
+
+@pytest.mark.parametrize(
+    ("names", "caveats"),
+    [(("ec2", "ai"), ("partial_filter",)), (("ai", "ec2"), ("partial_ai",))],
+)
+def test_grd_ac1_between_two_equally_partial_alerts_the_first_listed_is_kept(
+    session: Any, names: tuple[str, str], caveats: tuple[str, ...]
+) -> None:
+    given_budgets(session, [budget(n, **SHAPES[n]) for n in names])
+    given_actions(session, 0)
+    for name in names:
+        alert(session, name)
+    got = run(session)
+    assert (got.status, got.reason, got.caveats) == ("ok", "alert", caveats)
+
+
+# Budget.Metrics (final review, nit 2) is an allow-list. These are the values the API reference
+# documents (Budget, read 24 Dec 2026), the same as botocore's Metric enum.
+DOCUMENTED_METRICS = {
+    "BlendedCost",
+    "UnblendedCost",
+    "AmortizedCost",
+    "NetUnblendedCost",
+    "NetAmortizedCost",
+    "UsageQuantity",
+    "NormalizedUsageAmount",
+    "Hours",
+    "PublicOnDemandCost",
+    "EstimatedContractedCost",
+}
+
+
+def test_grd_ac1_every_documented_metric_is_whole_account_or_ai() -> None:
+    model = StubSession().budgets.meta.service_model
+    assert set(model.shape_for("Metric").enum) == DOCUMENTED_METRICS
+    assert aws.WHOLE_METRICS | aws.AI_METRICS == DOCUMENTED_METRICS
+    assert not aws.WHOLE_METRICS & aws.AI_METRICS
+    assert {"PublicOnDemandCost", "EstimatedContractedCost"} == aws.AI_METRICS
+
+
+@pytest.mark.parametrize("metric", sorted(aws.WHOLE_METRICS))
+def test_grd_ac1_a_budget_on_each_whole_account_metric_has_no_note(
+    session: Any, metric: str
+) -> None:
+    got = alert_on(session, budget("everything", Metrics=[metric]))
+    assert (got.status, got.reason, got.caveats) == ("ok", "alert", ())
+
+
+@pytest.mark.parametrize("metric", ["SomeFutureAiMetric", "unblendedcost"])
+def test_grd_ac1_a_metric_not_known_to_be_whole_account_is_partial(
+    session: Any, metric: str
+) -> None:
+    # Reviewer probe F3: a metric AWS adds later may count only part of the spending, as the AI
+    # cost metrics do, so it is never taken as whole-account.
+    got = alert_on(session, budget("future", Metrics=[metric]))
+    assert (got.status, got.reason, got.caveats) == ("ok", "alert", ("partial_metric",))
+
+
+def test_grd_ac1_an_unknown_metric_loses_to_a_whole_account_alert(session: Any) -> None:
+    given_budgets(session, [budget("future", Metrics=["SomeFutureAiMetric"]), budget("all")])
+    given_actions(session, 0)
+    alert(session, "future")
+    alert(session, "all")
+    got = run(session)
+    assert (got.status, got.reason, got.caveats) == ("ok", "alert", ())
+
+
 # A budget AWS marks UNHEALTHY is not being updated (API reference, HealthStatus): its alerts are
 # not counted (BLOCKER 1 of the second review). The reason AWS gives stays in memory, for the log.
 HEALTH_REASONS = (
@@ -919,6 +1003,199 @@ def test_grd_ac6_an_action_only_on_an_unhealthy_budget_is_couldnt_check(session:
         False,
         "BILLING_VIEW_NO_ACCESS",
     )
+
+
+@pytest.mark.parametrize(
+    ("names", "caveats"),
+    [(("ec2", "ai"), ("partial_filter",)), (("ai", "ec2"), ("partial_ai",))],
+)
+def test_grd_ac1_between_two_equally_partial_actions_the_first_listed_is_kept(
+    session: Any, names: tuple[str, str], caveats: tuple[str, ...]
+) -> None:
+    # Reviewer probe E1 (final review, nit 1): keeping the last partial action instead of the
+    # first changes the note, so the tie-break is explicit: the first action AWS lists.
+    given_budgets(session, [budget("ec2", **EC2), budget("ai", **AI)])
+    given_actions(session, *[action(n) for n in names])
+    given_notifications(session, "ec2", [])
+    given_notifications(session, "ai", [])
+    got = run(session)
+    assert (got.status, got.reason, got.has_action, got.caveats) == ("ok", "action", True, caveats)
+
+
+@pytest.mark.parametrize("names", [("ec2", "ai-per-user"), ("ai-per-user", "ec2")])
+def test_grd_ac1_the_action_whose_budget_leaves_out_less_is_kept(
+    session: Any, names: tuple[str, str]
+) -> None:
+    given_budgets(session, [budget("ec2", **EC2), budget("ai-per-user", **AI_PER_USER)])
+    given_actions(session, *[action(n) for n in names])
+    given_notifications(session, "ec2", [])
+    given_notifications(session, "ai-per-user", [])
+    got = run(session)
+    assert (got.status, got.reason, got.caveats) == ("ok", "action", ("partial_filter",))
+
+
+# A whole-account action beats a partial or forecast alert (final review, nit 4; reviewer probe
+# G1): the answer rests on the action, with no note. Without one, the alert's notes stay.
+@pytest.mark.parametrize("names", [("ec2", "all"), ("all", "ec2")])
+@pytest.mark.parametrize("forecast", [False, True])
+def test_grd_ac1_a_whole_account_action_beats_a_partial_or_forecast_alert(
+    session: Any, names: tuple[str, str], forecast: bool
+) -> None:
+    given_budgets(session, [budget(n, **SHAPES[n]) for n in names])
+    given_actions(session, action("all"))
+    for name in names:
+        if name == "ec2":
+            alert(session, "ec2", "FORECASTED" if forecast else "ACTUAL")
+        else:
+            given_notifications(session, "all", [])
+    got = run(session)
+    assert (got.status, got.reason, got.alerting, got.has_action, got.caveats) == (
+        "ok",
+        "action",
+        True,
+        True,
+        (),
+    )
+
+
+def test_grd_ac1_a_whole_account_action_beats_a_forecast_whole_account_alert(
+    session: Any,
+) -> None:
+    given_budgets(session, [budget("all")])
+    given_actions(session, action("all"))
+    alert(session, "all", "FORECASTED")
+    got = run(session)
+    assert (got.status, got.reason, got.caveats) == ("ok", "action", ())
+
+
+@pytest.mark.parametrize("forecast", [False, True])
+def test_grd_ac1_a_partial_alert_keeps_its_notes_beside_a_partial_action(
+    session: Any, forecast: bool
+) -> None:
+    given_budgets(session, [budget("ec2", **EC2), budget("ai", **AI)])
+    given_actions(session, action("ai"))
+    alert(session, "ec2", "FORECASTED" if forecast else "ACTUAL")
+    given_notifications(session, "ai", [])
+    got = run(session)
+    notes = ("partial_filter", "forecast_alert") if forecast else ("partial_filter",)
+    assert (got.status, got.reason, got.has_action, got.caveats) == ("ok", "alert", True, notes)
+
+
+def test_grd_ac1_an_actual_whole_account_alert_still_comes_first(session: Any) -> None:
+    given_budgets(session, [budget("all")])
+    given_actions(session, action("all"))
+    alert(session, "all")
+    got = run(session)
+    assert (got.status, got.reason, got.has_action, got.caveats) == ("ok", "alert", True, ())
+
+
+# A budget action of a type this code does not know (final review, nit 3; ADR-026 fail closed):
+# never counted, never read as "no action". The record keeps a documented Definition so the
+# Stubber accepts it; only ActionType is new.
+def unknown_action(name: str = "monthly", kind: str = "SOME_FUTURE_TYPE") -> dict[str, Any]:
+    record = action(name)
+    record["ActionType"] = kind
+    return record
+
+
+def test_grd_ac6_an_unknown_action_type_alone_is_couldnt_check(session: Any) -> None:
+    given_budgets(session, [budget("monthly")])
+    given_actions(session, unknown_action())
+    given_notifications(session, "monthly", [])
+    got = run(session)
+    assert (got.status, got.reason, got.alerting, got.has_action, got.error_code) == (
+        "couldnt_check",
+        "action_type_unknown",
+        False,
+        None,
+        "SOME_FUTURE_TYPE",
+    )
+    assert got.caveats == ()
+    assert "DescribeOrganization" not in session.calls
+
+
+@pytest.mark.parametrize("kind", ["some future type", "block_service", "X" * 65])
+def test_grd_ac6_an_action_type_that_is_not_an_enum_value_is_logged_as_unknown(
+    session: Any, kind: str
+) -> None:
+    given_budgets(session, [budget("monthly")])
+    given_actions(session, unknown_action(kind=kind))
+    given_notifications(session, "monthly", [])
+    got = run(session)
+    assert (got.reason, got.has_action, got.error_code) == ("action_type_unknown", None, "UNKNOWN")
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_grd_ac1_an_unknown_action_type_beside_one_that_counts_is_ok(
+    session: Any, first: bool
+) -> None:
+    # The counted action on a whole-account budget ends the read either way.
+    given_budgets(session, [budget("monthly")])
+    if first:
+        given_actions(session, unknown_action(), action())
+    else:
+        given_actions(session, action(), more=True)
+    given_notifications(session, "monthly", [])
+    got = run(session)
+    assert (got.status, got.reason, got.has_action, got.caveats) == ("ok", "action", True, ())
+
+
+def test_grd_ac1_an_unknown_action_type_does_not_hide_an_alert(session: Any) -> None:
+    given_budgets(session, [budget("monthly")])
+    given_actions(session, unknown_action())
+    alert(session, "monthly")
+    got = run(session)
+    assert (got.status, got.reason, got.alerting, got.has_action) == ("ok", "alert", True, None)
+
+
+def test_grd_ac6_an_unknown_action_type_on_an_unhealthy_budget_is_unhealthy(
+    session: Any,
+) -> None:
+    given_budgets(session, [budget("monthly", **sick("FILTER_INVALID"))])
+    given_actions(session, unknown_action())
+    given_notifications(session, "monthly", [])
+    got = run(session)
+    assert (got.status, got.reason, got.has_action, got.error_code) == (
+        "couldnt_check",
+        "budget_unhealthy",
+        False,
+        "FILTER_INVALID",
+    )
+
+
+def test_grd_ac6_an_unhealthy_budget_is_named_before_an_unknown_action_type(
+    session: Any,
+) -> None:
+    # Both are "couldn't check" and nothing is counted either way; the unhealthy budget comes
+    # first, since fixing it in AWS is a step the user can take.
+    given_budgets(session, [budget("sick", **sick("FILTER_INVALID")), budget("monthly")])
+    given_actions(session, action("sick"), unknown_action("monthly"))
+    given_notifications(session, "sick", [])
+    given_notifications(session, "monthly", [])
+    got = run(session)
+    assert (got.status, got.reason, got.has_action) == ("couldnt_check", "budget_unhealthy", None)
+
+
+def test_grd_ac1_an_unknown_action_type_on_a_budget_not_listed_does_not_count(
+    session: Any,
+) -> None:
+    given_budgets(session, [budget("ri", "RI_COVERAGE")])
+    given_actions(session, unknown_action())
+    no_org(session)
+    got = run(session)
+    assert (got.status, got.reason, got.has_action) == ("missing", "no_budget", False)
+
+
+def test_grd_ac6_an_unknown_action_type_then_unfinished_pages_is_couldnt_check(
+    session: Any,
+) -> None:
+    given_budgets(session, [budget("monthly")])
+    given_actions(session, unknown_action(), *([0] * (aws.ACTION_PAGES - 1)), more=True)
+    given_notifications(session, "monthly", [])
+    no_org(session)
+    got = run(session)
+    assert (got.status, got.reason, got.has_action) == ("couldnt_check", "error", None)
+    assert got.error_code == "PagesUnfinishedError"
 
 
 def test_grd_ac1_an_action_on_a_budget_not_listed_does_not_count(session: Any) -> None:
@@ -1311,6 +1588,7 @@ def test_grd_ac6_every_couldnt_check_reason_is_known() -> None:
         "org_unreadable",
         "budget_unhealthy",
         "budget_list_not_found",
+        "action_type_unknown",
         "not_connected",
         "error",
     }
@@ -1322,6 +1600,7 @@ def test_grd_ac6_every_couldnt_check_reason_is_known() -> None:
         "forecast_alert",
         "partial_filter",
         "partial_ai",
+        "partial_metric",
         "partial_people",
         "partial_view",
     }

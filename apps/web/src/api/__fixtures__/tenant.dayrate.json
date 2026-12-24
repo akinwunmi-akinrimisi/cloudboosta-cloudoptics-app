@@ -5,6 +5,7 @@
   "displayCurrency": "NGN",
   "engineerDayCost": "400000.00",
   "engineerDayCurrency": "NGN",
+  "guardrailCheck": false,
   "id": "00000000-0000-4000-8000-000000000001",
   "mfaRequired": false,
   "name": "Rate",

@@ -26,6 +26,7 @@ from test_guardrails_aws import (
     no_org,
     notification,
     org_accounts,
+    unknown_action,
 )
 from test_ingestion import connected
 
@@ -478,6 +479,47 @@ async def test_grd_ac6_a_budget_list_not_found_is_stored_with_its_own_reason(  #
     assert await run(tenant, connection) == "couldnt_check"
     [check] = (await listed(client, tenant, headers))["checks"]
     assert (check["status"], check["reason"]) == ("couldnt_check", "budget_list_not_found")
+
+
+async def test_grd_ac6_an_unknown_action_type_is_stored_with_its_own_reason(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, budgets: StubFactory, caplog
+) -> None:
+    # Final review, nit 3: an action type this code does not know is neither counted nor "no
+    # budget action": has_action stays NULL, and the type goes to the log only.
+    tenant, connection, headers, acct = await aws_connection(
+        client, login, owner_sql, name="cloudoptics-access", version="2.4.0"
+    )
+    given_budgets(budgets.session, [budget("payroll")], account=acct)
+    given_actions(budgets.session, unknown_action("payroll"), account=acct)
+    given_notifications(budgets.session, "payroll", [], account=acct)
+    with caplog.at_level("INFO", logger="cloudoptics.guardrails.service"):
+        assert await run(tenant, connection) == "couldnt_check"
+    [row] = stored(owner_sql, connection)
+    assert row[:5] == ("couldnt_check", "action_type_unknown", 1, False, None)
+    [check] = (await listed(client, tenant, headers))["checks"]
+    assert (check["status"], check["reason"], check["hasAction"], check["caveats"]) == (
+        "couldnt_check",
+        "action_type_unknown",
+        None,
+        [],
+    )
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert "action_type_unknown, SOME_FUTURE_TYPE" in logged and "payroll" not in logged
+    dumped = owner_sql("SELECT row_to_json(g)::text FROM guardrail_check g")[0][0]
+    assert "SOME_FUTURE_TYPE" not in dumped and "payroll" not in dumped
+
+
+async def test_grd_ac1_an_unknown_metric_is_stored_as_partial(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, budgets: StubFactory
+) -> None:
+    tenant, connection, headers, acct = await aws_connection(client, login, owner_sql)
+    given_budgets(budgets.session, [budget("future", Metrics=["SomeFutureAiMetric"])], account=acct)
+    n = notification()
+    given_notifications(budgets.session, "future", [n], account=acct)
+    given_subscribers(budgets.session, "future", n, account=acct)
+    assert await run(tenant, connection) == "ok"
+    [check] = (await listed(client, tenant, headers))["checks"]
+    assert (check["reason"], check["caveats"]) == ("alert", ["partial_metric"])
 
 
 def test_grd_ac6_the_route_names_every_caveat_the_collector_makes() -> None:
