@@ -1,4 +1,4 @@
-// k6 scenarios for PRD v2 3a-2 and the §8 performance bar (ADR-026, docs/11g RB-24):
+// k6 scenarios for PRD v2 3a-2 and the §8 performance bar (ADR-028, docs/11g RB-24):
 // "Overview loads in under 2 seconds for 13 months of data at 3 times expected volume".
 //
 //   SCENARIO=load-3x   the model's 3x peak minute (workload.json), ramped up, held, ramped down

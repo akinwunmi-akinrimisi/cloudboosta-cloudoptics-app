@@ -1,4 +1,4 @@
-"""The soak verdict (ADR-026 §5): latency drift, the connection pool, memory, restarts and dropped
+"""The soak verdict (ADR-028 §5): latency drift, the connection pool, memory, restarts and dropped
 iterations, each with a case that passes, one that fails, and one we could not check (which is
 never a pass). A 24-hour soak runs as several legs on GitHub-hosted runners (6-hour job limit):
 the first hour comes from the first leg and the last hour from the last."""

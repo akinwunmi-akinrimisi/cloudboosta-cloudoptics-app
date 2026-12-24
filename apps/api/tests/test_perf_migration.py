@@ -1,4 +1,4 @@
-"""Migration 0080 (ADR-026): cost_daily's service, region and usage-type groups counted together,
+"""Migration 0080 (ADR-028): cost_daily's service, region and usage-type groups counted together,
 so the planner hashes "what changed" instead of sorting it on disk."""
 
 from __future__ import annotations

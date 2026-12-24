@@ -1,4 +1,4 @@
-"""The load-test seeder (ADR-026 §3): realistic, deterministic, inside its workspaces, written
+"""The load-test seeder (ADR-028 §3): realistic, deterministic, inside its workspaces, written
 through the ingestion tables, and refusing databases that are not on this machine."""
 
 from __future__ import annotations
@@ -276,6 +276,16 @@ def test_3a_2_seed_writes_13_months_into_the_ingestion_tables(
     # No job ever calls AWS for the seeded connection, and no email goes out.
     conn = _scoped(app_conn, t, "SELECT status, cur_bucket FROM cloud_connection")
     assert conn == [("disconnected", None)]
+    # Its External ID is encrypted like the app's own (the re-encryption job can rewrite it,
+    # and the setup page can read it), for this workspace only.
+    from cryptography.exceptions import InvalidTag
+
+    from cloudoptics.connectors import crypto
+
+    [(stored,)] = _scoped(app_conn, t, "SELECT external_id_enc FROM cloud_connection")
+    assert crypto.get_encryptor().decrypt(bytes(stored), t) == s.external_id(w)
+    with pytest.raises(InvalidTag):  # the local key binds it to the workspace (AES-GCM AAD)
+        crypto.get_encryptor().decrypt(bytes(stored), uuid.uuid4())
     prefs = _scoped(app_conn, t, "SELECT kind, email FROM notification_preference ORDER BY 1")
     assert prefs == [("anomaly_alert", False), ("weekly_digest", False)]
     # Members sign in through the dev subject that /v1/dev/token gives the email.

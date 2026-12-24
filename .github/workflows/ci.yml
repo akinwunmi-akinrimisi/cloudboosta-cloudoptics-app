@@ -55,7 +55,7 @@ jobs:
       - run: uv run pip-audit --skip-editable --progress-spinner off
 
   perf-gate:
-    # PRD v2 §8 and 3a-2 (ADR-026 §4): the Overview's own SQL at 13 months, on a seeded
+    # PRD v2 §8 and 3a-2 (ADR-028 §4): the Overview's own SQL at 13 months, on a seeded
     # dataset (every tier and the XL workspace, three times the largest customer), explained
     # warm and then cold, and failed if a cost_daily scan loses the workspace or date from its
     # Index Cond or the database time goes over the budget taken from the 2-second bar.
@@ -93,7 +93,7 @@ jobs:
           echo "::add-mask::$pw"
           docker exec "$PG" psql -q -U postgres -c "ALTER ROLE cloudoptics_app LOGIN PASSWORD '$pw'"
           echo "APP_URL=postgresql://cloudoptics_app:$pw@localhost:5432/perf" >> "$GITHUB_ENV"
-      - name: Seed 13 months (scaled; ADR-026 §3)
+      - name: Seed 13 months (scaled; ADR-028 §3)
         run: |
           uv run python -m cloudoptics.perf.seed --database-url "$APP_URL" --scale 0.02 \
             --jobs 4 --manifest perf-seed.json

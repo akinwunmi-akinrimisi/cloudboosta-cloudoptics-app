@@ -38,6 +38,12 @@ class Settings(BaseSettings):
     # Migrations run as the schema owner; the app connects as a role without BYPASSRLS.
     database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/cloudoptics"
     app_database_url: str = "postgresql+psycopg://cloudoptics_app:app@localhost:5432/cloudoptics"
+    # PostgreSQL's JIT compiler for the app's connections. Off: the requests' statements run in
+    # milliseconds to a few hundred, and compiling them took longer than it saved (30 ms for a
+    # three-block lookup, 200 ms of a 270 ms statement; ADR-028 §6.3). PostgreSQL docs: "For
+    # short queries the added overhead of performing JIT compilation will often be higher than
+    # the time it can save."
+    db_jit: bool = False
 
     # "oidc" in staging/production (WorkOS AuthKit or Keycloak, ADR-006); "dev" signs local
     # tokens with a shared secret and is refused in production.

@@ -230,7 +230,7 @@ async def test_forecast_with_monthly_charges_trend_rate_and_fx_split(
 async def test_3a_2_change_rows_and_monthly_charges_read_each_day_once(
     client: AsyncClient, login, owner_sql
 ) -> None:
-    """The Overview's two rewritten reads (ADR-026 §6) give what the earlier forms gave: a day
+    """The Overview's two rewritten reads (ADR-028 §6) give what the earlier forms gave: a day
     in both periods counts in the current one only, and a charge is "monthly" only when last
     month billed it on the 1st and on no other day."""
     tenant, _, connection = await workspace(client, login, owner_sql)

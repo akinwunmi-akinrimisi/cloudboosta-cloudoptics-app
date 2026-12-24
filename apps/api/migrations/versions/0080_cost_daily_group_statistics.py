@@ -1,4 +1,4 @@
-"""PRD v2 stage 3a (ADR-026): how many service, region and usage-type groups cost_daily has.
+"""PRD v2 stage 3a (ADR-028): how many service, region and usage-type groups cost_daily has.
 
 The planner estimates the groups of ``GROUP BY service_code, region_id, usage_type`` by
 multiplying each column's distinct values: about 31,000 for one month of the largest workspace

@@ -1,4 +1,4 @@
-"""The CI performance gate (ADR-026 §4): plan-shape rules read the Index Cond and Filter of each
+"""The CI performance gate (ADR-028 §4): plan-shape rules read the Index Cond and Filter of each
 scan node, and the budget follows from the 2 s bar. Each rule has a case that passes and one
 that must fail."""
 
@@ -128,7 +128,7 @@ def test_dates_filtered_above_a_bitmap_index_scan_fail() -> None:
 
 def test_workspace_rechecked_on_every_row_fails() -> None:
     """Under row-level security the workspace is current_setting(...)::uuid: in a Filter it is
-    worked out again for every row (10 us a row on the 3x dataset, ADR-026 §6). An OR of two
+    worked out again for every row (10 us a row on the 3x dataset, ADR-028 §6). An OR of two
     date ranges puts it there under a BitmapOr."""
     arm = {
         "Node Type": "Bitmap Index Scan",
@@ -145,7 +145,7 @@ def test_workspace_rechecked_on_every_row_fails() -> None:
 
 def test_a_sort_or_hash_that_went_to_disk_fails() -> None:
     """Past work_mem (4 MB) a sort or a hash table is written to temporary files: the largest
-    workspace's changes and monthly charges took seconds that way (ADR-026 §6)."""
+    workspace's changes and monthly charges took seconds that way (ADR-028 §6)."""
     under = scan("Index Scan", **{"Index Cond": f"({TENANT} AND {DATES})"})
     on_disk = {"Node Type": "Sort", "Sort Method": "external merge", "Sort Space Type": "Disk",
                "Sort Space Used": 20392, "Plans": [under]}  # fmt: skip
@@ -262,7 +262,35 @@ def test_saved_statements_keep_their_parameter_types(tmp_path: Any) -> None:
         g.save_capture(tmp_path / "bad.json", {"xl": [g.Captured("me", "x", {"o": object()}, {})]})
 
 
+def test_3a_2_the_replay_runs_with_the_apps_jit_setting() -> None:
+    """The app's connections run without JIT (``db_jit`` off): the gate explains each statement
+    the same way, or CI would time compiling that production never does (ADR-028 §6.3)."""
+    assert g.replay_settings(jit=False, no_seqscan=False) == ["SET LOCAL jit = off"]
+    assert g.replay_settings(jit=True, no_seqscan=False) == []
+    assert g.replay_settings(jit=False, no_seqscan=True) == [
+        "SET LOCAL jit = off",
+        "SET LOCAL enable_seqscan = off",
+    ]
+
+
 # --- against the database: the real routes, the real SQL ---------------------------------------
+
+
+async def test_3a_2_app_connections_run_without_jit(app: Any) -> None:
+    """JIT compiling costs more than it saves on the Overview's statements: 30 ms for a lookup
+    of three blocks, 200 ms of a 270 ms statement, on the CI runner (ADR-028 §6.3; PostgreSQL
+    docs, "When to JIT?"). Both of the app's pools connect with it off unless the setting
+    turns it back on."""
+    from sqlalchemy import text
+
+    from cloudoptics.platform.db import get_sessionmaker, get_side_engine
+    from cloudoptics.platform.settings import get_settings
+
+    assert get_settings().db_jit is False
+    async with get_sessionmaker()() as session:
+        assert (await session.execute(text("SHOW jit"))).scalar() == "off"
+    async with get_side_engine().connect() as conn:
+        assert (await conn.execute(text("SHOW jit"))).scalar() == "off"
 
 
 @pytest.fixture

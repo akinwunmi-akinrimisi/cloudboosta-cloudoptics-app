@@ -271,11 +271,11 @@ items:
       - "apps/api/tests/test_trends.py::test_3a_2_change_rows_and_monthly_charges_read_each_day_once"
       - "apps/api/tests/test_perf_migration.py::test_3a_2_0080_counts_the_groups_together_as_a_plain_owner"
     evidence:
-      - "docs/adr/026-load-and-soak-testing.md"
+      - "docs/adr/028-load-and-soak-testing.md"
       - "apps/e2e/load/scenarios.js"
       - ".github/workflows/load-soak.yml"
       - ".github/workflows/ci.yml"
-    note: "Built: the workload model (ADR-026 §2), the 13-month seeder, the k6 scenarios load-3x, soak-24h and spike, the manual load-soak workflow, the CI performance gate (perf-gate job) that holds the Overview's SQL to the PRD §8 bar (\"Overview loads in under 2 seconds for 13 months of data at 3 times expected volume\"; §8 is a quality bar, not an acceptance criterion, so it is traced here), and the Overview fixes the gate found (two reads rewritten, migration 0080). Missing: the two staging runs, which only the owner may start (docs/11g RB-24)."
+    note: "Built: the workload model (ADR-028 §2), the 13-month seeder, the k6 scenarios load-3x, soak-24h and spike, the manual load-soak workflow, the CI performance gate (perf-gate job) that holds the Overview's SQL to the PRD §8 bar (\"Overview loads in under 2 seconds for 13 months of data at 3 times expected volume\"; §8 is a quality bar, not an acceptance criterion, so it is traced here), and the Overview fixes the gate found (two reads rewritten, migration 0080). Missing: the two staging runs, which only the owner may start (docs/11g RB-24)."
     owner_action: "Run load-3x and then soak-24h against staging with the load-soak workflow (docs/11g RB-24), then record the k6 summaries and the soak verdict in the release notes."
   - id: 3a-3
     text: "Operational readiness: runbooks, alerts, backups restored once"

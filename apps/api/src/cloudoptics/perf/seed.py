@@ -1,4 +1,4 @@
-"""Seed workspaces with 13 months of synthetic FOCUS cost rows (ADR-026 §3).
+"""Seed workspaces with 13 months of synthetic FOCUS cost rows (ADR-028 §3).
 
     uv run python -m cloudoptics.perf.seed --database-url postgresql://... [options]
 
@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.ingestion.aggregate import tag_hash
 from cloudoptics.ingestion.focus import MAPPING_VERSION, SERVICE_CATEGORY
 from cloudoptics.perf import workload
@@ -54,7 +55,7 @@ NAME_PREFIX = "Load test"
 #: Hosts that are this machine.
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", ""})
 #: Bytes on disk per ``cost_daily`` row with its four indexes: 12,885,852,160 bytes for
-#: 37,800,279 rows after the full 3x seed on PostgreSQL 16 (ADR-026 §6, 24 Dec 2026). Used by
+#: 37,800,279 rows after the full 3x seed on PostgreSQL 16 (ADR-028 §6, 24 Dec 2026). Used by
 #: --dry-run to estimate the size before anything is written.
 ROW_BYTES = 341
 #: Monthly growth of spend, weekend dip and day-to-day noise: the shape, not the volume.
@@ -247,9 +248,15 @@ class Workspace:
         )
 
 
+def external_id(ws: Workspace) -> str:
+    """The seeded connection's External ID: never used with AWS (the connection stays
+    disconnected), stored encrypted like the app's own."""
+    return f"cloudoptics-load-test-{uuid.uuid5(NAMESPACE, f'{ws.seed}:external:{ws.index}')}"
+
+
 def plan(seed: int, *, scale: float = 1.0, factor: int = 3, xl: int = 1) -> list[Workspace]:
     """The workspaces of ``factor`` times expected volume, each tier scaled by ``scale``
-    (at least one per tier when ``scale`` > 0), plus ``xl`` XL workspaces (ADR-026 §2)."""
+    (at least one per tier when ``scale`` > 0), plus ``xl`` XL workspaces (ADR-028 §2)."""
     if scale < 0 or factor < 1 or xl < 0:
         raise ValueError("scale must be >= 0, factor >= 1 and xl >= 0")
     per_tier = workload.expected_workspaces() * factor // workload.TIERS
@@ -607,7 +614,9 @@ def _seed_header(
                 "acct": accounts[0],
                 "type": "management" if len(accounts) > 1 else "standalone",
                 "arn": f"arn:aws:iam::{accounts[0]}:role/CloudopticsReadOnly",
-                "secret": b"load-test-seed: not a real External ID",
+                # The app's encryptor: the local key here and in CI, KMS on staging. The
+                # re-encryption job and the setup page then treat it like any other.
+                "secret": get_encryptor().encrypt(external_id(ws), ws.tenant_id),
                 "status": connection_status,
                 "error": json.dumps({"code": "load_test_seed"}),
             },
@@ -789,7 +798,7 @@ def _psycopg_url(url: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m cloudoptics.perf.seed",
-        description="Seed load-test workspaces with 13 months of cost rows (ADR-026).",
+        description="Seed load-test workspaces with 13 months of cost rows (ADR-028).",
     )
     parser.add_argument("--database-url", required=True, help="where to write (a local DB)")
     parser.add_argument("--allow-host", help="the exact host of a staging-like database")

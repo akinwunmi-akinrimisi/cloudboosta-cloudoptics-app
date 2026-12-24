@@ -247,7 +247,7 @@ class MonthlyCharge:
 # The charges of the 1st are grouped (one day of bills), the groups with a bill later in the
 # month are dropped (NOT EXISTS), and this month's bills are summed for the few left (LATERAL).
 # The earlier form grouped two whole months and counted the distinct days, a sort that went to
-# disk: 3 to 5 seconds for the largest workspace at 3x volume (ADR-026 §6).
+# disk: 3 to 5 seconds for the largest workspace at 3x volume (ADR-028 §6).
 _MONTHLY_CHARGES = """
 WITH firsts AS (
     SELECT provider_account_id, service_code, max(service_name) AS service_name,
@@ -912,7 +912,7 @@ async def change_rows(
     One date range and one grouping per period, not ``a OR b`` grouped together: under
     row-level security an OR of ranges is read through a BitmapOr that checks the workspace
     again on every row, and grouping both periods at once sorts them on disk; ten times slower
-    for the largest workspace on the 3x dataset (ADR-026 §6)."""
+    for the largest workspace on the 3x dataset (ADR-028 §6)."""
     rows = await session.execute(
         text(
             "SELECT true AS current, service_code, max(service_name) AS service_name, "

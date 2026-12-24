@@ -1,5 +1,5 @@
 """The CI performance gate for PRD v2 §8: "Overview loads in under 2 seconds for 13 months of
-data at 3 times expected volume" (ADR-026 §4).
+data at 3 times expected volume" (ADR-028 §4).
 
     uv run python -m cloudoptics.perf.gate --database-url <app role URL> --manifest seed.json
 
@@ -15,7 +15,7 @@ data at 3 times expected volume" (ADR-026 §4).
    row-level security), all read from the plan's Index Cond and Filter expressions rather than
    its text; or when the Overview's database time is over the budget below.
 
-Budget (ADR-026 §4.2): the bar is 2,000 ms from the first request to the last answer. The
+Budget (ADR-028 §4.2): the bar is 2,000 ms from the first request to the last answer. The
 Overview sends three waves of requests, each waiting for the one before (``workload.PAGES``).
 Take off a network round trip per wave (A9: 150 ms, Lagos to London) and the app's own work
 per wave (50 ms: sign-in check, membership, rate limit, JSON), and 1,400 ms is left for the
@@ -309,7 +309,7 @@ def summary_markdown(
         "",
         f"Budget: {WARM_BUDGET_MS:.0f} ms warm"
         + (f", {COLD_BUDGET_MS:.0f} ms cold" if cold else "")
-        + f" of database time per Overview (ADR-026 §4.2, from the {workload.OVERVIEW_BAR_MS} ms"
+        + f" of database time per Overview (ADR-028 §4.2, from the {workload.OVERVIEW_BAR_MS} ms"
         " bar)."
         + (" Planned with sequential scans off (scaled dataset, §4.3)." if no_seqscan else ""),
         "",
@@ -484,14 +484,22 @@ SET_SCOPE = (
 # A scaled-down dataset makes the XL workspace most of cost_daily, where reading the whole table
 # is the planner's right choice; at 3x volume it is about 5% of the table and is read by index.
 # With sequential scans off the plans are the 3x volume's plans, and a statement that cannot use
-# an index at all still shows a Seq Scan (ADR-026 §4.3).
+# an index at all still shows a Seq Scan (ADR-028 §4.3).
 NO_SEQSCAN = "SET LOCAL enable_seqscan = off"
+NO_JIT = "SET LOCAL jit = off"
+
+
+def replay_settings(*, jit: bool, no_seqscan: bool) -> list[str]:
+    """What runs before each statement's EXPLAIN, after the scope: the app's JIT setting (its
+    connections open with JIT off unless ``db_jit``), then sequential scans off if asked."""
+    return ([] if jit else [NO_JIT]) + ([NO_SEQSCAN] if no_seqscan else [])
 
 
 def explain(
-    conn: Any, captured: list[Captured], runs: int, *, no_seqscan: bool = False
+    conn: Any, captured: list[Captured], runs: int, *, settings: list[str]
 ) -> list[StatementResult]:
-    """Each statement ``runs`` times under its own scope, rolled back every time."""
+    """Each statement ``runs`` times under its own scope and ``settings`` (replay_settings),
+    rolled back every time."""
     out: list[StatementResult] = []
     for i, cap in enumerate(captured):
         times: list[float] = []
@@ -499,8 +507,8 @@ def explain(
         for _ in range(runs):
             with conn.transaction(force_rollback=True), conn.cursor() as cur:
                 cur.execute(SET_SCOPE, {"u": cap.scope.get("u", ""), "t": cap.scope.get("t", "")})
-                if no_seqscan:
-                    cur.execute(NO_SEQSCAN)
+                for setting in settings:
+                    cur.execute(setting)
                 cur.execute(EXPLAIN + cap.sql, cap.params)
                 row = cur.fetchone()
                 last = row[0] if isinstance(row[0], list) else json.loads(row[0])
@@ -527,10 +535,13 @@ def check_workspace(
 ) -> WorkspaceResult:
     import psycopg
 
+    from cloudoptics.platform.settings import get_settings
+
+    settings = replay_settings(jit=get_settings().db_jit, no_seqscan=no_seqscan)
     url = database_url.replace("postgresql+psycopg://", "postgresql://", 1)
     with psycopg.connect(url) as conn:
         index_tables: dict[str, str] = dict(conn.execute(INDEX_TABLES_SQL).fetchall())
-        statements = explain(conn, captured, runs, no_seqscan=no_seqscan)
+        statements = explain(conn, captured, runs, settings=settings)
     result = WorkspaceResult(tenant_id, tier, statements)
     for s in statements:
         result.findings += shape_findings(s.request, s.index, s.plan["Plan"], index_tables)
@@ -553,7 +564,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--no-seqscan",
         action="store_true",
-        help="plan as at full volume on a scaled-down dataset (CI; ADR-026 §4.3)",
+        help="plan as at full volume on a scaled-down dataset (CI; ADR-028 §4.3)",
     )
     parser.add_argument("--report", type=Path, help="write the plans and timings (JSON)")
     parser.add_argument("--summary", type=Path, help="append the Markdown summary here")

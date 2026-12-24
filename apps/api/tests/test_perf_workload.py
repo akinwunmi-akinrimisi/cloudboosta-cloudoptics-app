@@ -1,4 +1,4 @@
-"""The workload model (ADR-026 §2): every derived number follows from the quoted ones."""
+"""The workload model (ADR-028 §2): every derived number follows from the quoted ones."""
 
 from __future__ import annotations
 

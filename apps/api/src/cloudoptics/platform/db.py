@@ -23,9 +23,17 @@ from sqlalchemy.ext.asyncio import (
 from cloudoptics.platform.settings import get_settings
 
 
+def _connect_args() -> dict[str, str]:
+    """Session settings sent when a connection opens (libpq ``options``): JIT off unless
+    ``db_jit`` turns it on (settings, ADR-028 §6.3)."""
+    return {} if get_settings().db_jit else {"options": "-c jit=off"}
+
+
 @lru_cache
 def get_engine() -> AsyncEngine:
-    return create_async_engine(get_settings().app_database_url, pool_pre_ping=True)
+    return create_async_engine(
+        get_settings().app_database_url, pool_pre_ping=True, connect_args=_connect_args()
+    )
 
 
 @lru_cache
@@ -40,6 +48,7 @@ def get_side_engine() -> AsyncEngine:
     return create_async_engine(
         get_settings().app_database_url,
         pool_pre_ping=True,
+        connect_args=_connect_args(),
         pool_size=2,
         max_overflow=2,
         pool_timeout=2,

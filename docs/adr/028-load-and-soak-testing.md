@@ -1,4 +1,4 @@
-# ADR-026: Load and soak testing: a written workload model, 13 months of seeded bills, a CI performance gate, owner-run staging tests
+# ADR-028: Load and soak testing: a written workload model, 13 months of seeded bills, a CI performance gate, owner-run staging tests
 
 **Status:** Proposed 24 Dec 2026 (PRD v2 stage 3a, item 3a-2, and the §8 performance bar). The founder confirms or corrects the assumptions A1 to A11 in §2.3; the owner runs the staging tests (docs/11g RB-24).
 

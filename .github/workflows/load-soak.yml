@@ -1,4 +1,4 @@
-# Load and soak tests (PRD v2 3a-2 and the §8 performance bar; ADR-026, docs/11g RB-24).
+# Load and soak tests (PRD v2 3a-2 and the §8 performance bar; ADR-028, docs/11g RB-24).
 # Manual only: it never runs on a push or a pull request.
 #
 #   target: runner   a seeded copy of the app on the runner itself (free; rehearses the script)
@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       scenario:
-        description: What to run (ADR-026 §5)
+        description: What to run (ADR-028 §5)
         type: choice
         options: [load-3x, soak-24h, spike, smoke, signin]
         default: load-3x
@@ -111,7 +111,7 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --all-packages --locked
-      - name: Database (migrated) and 13 months of seeded bills (ADR-026 §3)
+      - name: Database (migrated) and 13 months of seeded bills (ADR-028 §3)
         run: |
           docker exec "$PG" psql -q -U postgres -c "CREATE DATABASE perf"
           CLOUDOPTICS_DATABASE_URL="$OWNER_URL" uv run alembic -c apps/api/alembic.ini upgrade head

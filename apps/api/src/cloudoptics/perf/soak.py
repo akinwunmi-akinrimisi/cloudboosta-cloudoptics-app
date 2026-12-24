@@ -1,4 +1,4 @@
-"""The verdict on a 24-hour soak (ADR-026 §5): what k6's thresholds cannot compare.
+"""The verdict on a 24-hour soak (ADR-028 §5): what k6's thresholds cannot compare.
 
     uv run python -m cloudoptics.perf.soak --k6 leg-1.json [--k6 leg-2.json ...]
         [--memory m.json] [--restarts r.json] [--summary $GITHUB_STEP_SUMMARY]

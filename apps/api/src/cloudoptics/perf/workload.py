@@ -1,7 +1,7 @@
-"""The workload model for the stage 3a load test (ADR-026 §2, with the arithmetic and sources).
+"""The workload model for the stage 3a load test (ADR-028 §2, with the arithmetic and sources).
 
 Every number here is either quoted from a document (``Source``) or an assumption the founder
-is asked to confirm (``Assumption``, ids A1 to A8 in ADR-026). ``model()`` derives expected
+is asked to confirm (``Assumption``, ids A1 to A8 in ADR-028). ``model()`` derives expected
 volume (E) and 3 times expected volume (3x) from them; ``k6_workload()`` is what the k6
 scenarios read (``apps/e2e/load/workload.json``, checked in CI to equal this module).
 """
@@ -27,7 +27,7 @@ MONTHS = 13
 VOLUME_FACTOR = 3
 OVERVIEW_BAR_MS = 2_000
 
-# --- assumptions for the founder to confirm (ADR-026 §2.3) ------------------------------------
+# --- assumptions for the founder to confirm (ADR-028 §2.3) ------------------------------------
 #: A1: spend is spread evenly on a log scale between $500 and $50,000 (as many $500-$5,000
 #: workspaces as $5,000-$50,000 ones). Five tiers, one per fifth of that range.
 TIERS = 5
@@ -229,7 +229,7 @@ def k6_workload() -> dict[str, Any]:
     integers) so the test never runs below the model."""
     e, x3 = volume(1), volume(VOLUME_FACTOR)
     return {
-        "source": "apps/api/src/cloudoptics/perf/workload.py (ADR-026); regenerate with "
+        "source": "apps/api/src/cloudoptics/perf/workload.py (ADR-028); regenerate with "
         "`uv run python -m cloudoptics.perf.workload --write`",
         "overviewBarMs": OVERVIEW_BAR_MS,
         "pageMix": PAGE_MIX,

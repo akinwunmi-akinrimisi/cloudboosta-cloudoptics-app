@@ -1,6 +1,6 @@
 # Load tests (k6)
 
-## Stage 3a: 3x volume, 24-hour soak, the Overview bar (`scenarios.js`, ADR-026)
+## Stage 3a: 3x volume, 24-hour soak, the Overview bar (`scenarios.js`, ADR-028)
 
 `scenarios.js` is the PRD v2 3a-2 load test. Its page views follow the workload model
 (`apps/api/src/cloudoptics/perf/workload.py`, written to `workload.json`; a test keeps the two

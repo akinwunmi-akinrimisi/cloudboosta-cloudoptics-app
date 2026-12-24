@@ -1,7 +1,7 @@
-"""Performance testing for PRD v2 stage 3a and the §8 performance bar (ADR-026).
+"""Performance testing for PRD v2 stage 3a and the §8 performance bar (ADR-028).
 
 - ``workload``: the workload model (expected volume, 3 times expected, route mix), as code so
-  the seeder, the k6 scenarios (``apps/e2e/load/workload.json``) and ADR-026 cannot disagree.
+  the seeder, the k6 scenarios (``apps/e2e/load/workload.json``) and ADR-028 cannot disagree.
 - ``seed``: 13 months of synthetic FOCUS cost rows for many workspaces, written to the real
   ingestion tables under row-level security. Refuses any database that is not local unless
   told the exact host; never run by the app.
