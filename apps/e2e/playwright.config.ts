@@ -70,7 +70,11 @@ export default defineConfig({
   webServer: [
     {
       // Test-only API: refuses to start without CLOUDOPTICS_E2E=1 and outside the test environment.
-      command: 'uv run python apps/e2e/server/serve.py',
+      // In CI its output goes to e2e-api.log, never to the public Actions log; the workflow
+      // prints only exception classes and our own frames from it (scripts/app-log-summary.sh).
+      command: CI
+        ? 'uv run python apps/e2e/server/serve.py > e2e-api.log 2>&1'
+        : 'uv run python apps/e2e/server/serve.py',
       cwd: '../..',
       url: `${API_URL}/readyz`,
       env: {
@@ -82,8 +86,8 @@ export default defineConfig({
       },
       reuseExistingServer: !CI,
       timeout: 180_000,
-      stdout: 'pipe',
-      stderr: 'pipe',
+      stdout: CI ? 'ignore' : 'pipe',
+      stderr: CI ? 'ignore' : 'pipe',
     },
     {
       command:
