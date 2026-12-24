@@ -22,6 +22,20 @@ workload) are read in that workspace's own scope, and every read is audited in i
   goes in the platform chain only (#192 review). Approving queues the report again
   (``defer_once``), and that report shows the figures (``deploy_reviews`` step 4).
 
+**Build requests (plan Task 28; X6, FQ3 = a).** The same staff dependency and the same rules
+for names and audit. Staff hear of each new request by a link-only email
+(``jobs.build_request_email_after_commit``) and work from these routes:
+
+- ``GET   /build-requests?status=``: oldest first; without ``status``, the open and contacted
+  ones. Each row names the workspace, the application, the workload and the item, who asked
+  (their sign-in email, read in the workspace's scope) and whether the advice moved since
+  (``changed``). Each workspace listed gets ``costmap.build_requests_listed``.
+- ``GET   /build-requests/{id}``: one request (the staff link of the email).
+  ``costmap.build_request_viewed`` in the workspace's chain and the platform's.
+- ``PATCH /build-requests/{id}`` ``{status: contacted | closed}``: open to contacted or closed,
+  contacted to closed; anything else 409. ``costmap.build_request_updated`` with before and
+  after, in both chains. A closed request stays closed: the team may ask again, as a new one.
+
 ``GET /v1/admin/costmap/acceptance``: the acceptance page's figures. Cloudoptics staff only
 (platform-admin allowlist) with an MFA session, through the analytics read scope, exactly as the
 stage 5a exit gate: a non-staff user gets 403 and staff without MFA the MFA problem. Every row it
@@ -71,9 +85,11 @@ from cloudoptics.costmap.deploy.judges import CO_CHECKS, CO_REASONS, JudgeStatus
 from cloudoptics.costmap.deploy_routes import not_available
 from cloudoptics.costmap.deploy_views import Gate, gate_view
 from cloudoptics.costmap.group_routes import short_id
+from cloudoptics.costmap.moves.catalogue import load_moves
 from cloudoptics.costmap.options.catalogue import load_catalogue
 from cloudoptics.costmap.report.copy import (
     BACKTEST_MONTH_REASON,
+    BUILD_REQUEST_STATUS,
     REJECTED_LABEL,
     REVIEW_DECIDED,
     REVIEW_NOTE_NEEDED,
@@ -604,6 +620,7 @@ async def _audit_both(
     before: dict[str, Any] | None,
     after: dict[str, Any],
     staff_only: dict[str, Any] | None = None,
+    target_type: str = "map_review",
 ) -> None:
     """The workspace's chain (the tenant sees it), then the platform chain, as support access.
     Always in that order: two requests take the chains' locks in the same order.
@@ -615,7 +632,7 @@ async def _audit_both(
             tenant_id=chain,
             actor=staff.actor,
             action=action,
-            target_type="map_review",
+            target_type=target_type,
             target_id=target_id,
             before=before,
             after={**after, **extra},
@@ -828,6 +845,208 @@ async def decide_review(
     if body.decision == "approved":
         costmap_jobs.report_after_commit(session, review.tenant_id, review.group_id)
     return Decided(review_id=str(review.id), status=body.decision, decided_at=decided_at)
+
+
+# --- Build requests (plan Task 28; X6, FQ3) ---------------------------------------------------
+
+# The working list oldest first (the longest waiting first); closed requests newest first, so
+# the latest aren't crowded out past the limit (#199 review 5).
+BUILD_REQUESTS = text(
+    "SELECT id, tenant_id, group_id, workload_id, item_id, kind, status, requested_at, "
+    "changed_at, requested_by FROM map_build_request WHERE status = ANY(:statuses) "
+    "ORDER BY requested_at, id LIMIT 500"
+)
+CLOSED_BUILD_REQUESTS = text(
+    "SELECT id, tenant_id, group_id, workload_id, item_id, kind, status, requested_at, "
+    "changed_at, requested_by FROM map_build_request WHERE status = 'closed' "
+    "ORDER BY requested_at DESC, id DESC LIMIT 500"
+)
+BUILD_REQUEST = text(
+    "SELECT id, tenant_id, group_id, workload_id, item_id, kind, status, requested_at, "
+    "changed_at, requested_by FROM map_build_request WHERE id = :id"
+)
+BUILD_REQUEST_FOR_UPDATE = text(
+    "SELECT status FROM map_build_request WHERE id = :id AND tenant_id = :t FOR UPDATE"
+)
+SET_BUILD_STATUS = text(
+    "UPDATE map_build_request SET status = :status WHERE id = :id AND tenant_id = :t "
+    "AND status = :was"
+)
+# Read in the workspace's scope: a member, or someone with an audit row there (0041).
+REQUESTERS = text("SELECT id, email FROM app_user WHERE id = ANY(:ids)")
+BUILD_REQUEST_NOT_FOUND = "Build request not found"
+#: The working list: what staff still have to act on.
+WORKING = ("open", "contacted")
+#: The status changes staff may make; a closed request stays closed.
+BUILD_MOVES = frozenset({("open", "contacted"), ("open", "closed"), ("contacted", "closed")})
+
+
+class BuildRequestRow(ApiModel):
+    #: The request's id, as the customer's ``BuildRequestOut.id`` (#199 review 3).
+    id: str
+    workspace_name: str
+    application_name: str
+    group_id: str
+    workload_id: str
+    workload_label: str
+    item_id: str
+    kind: Literal["option", "move"]
+    item_title: str
+    status: Literal["open", "contacted", "closed"]
+    requested_at: datetime
+    #: Who asked: their sign-in email, for staff to contact (None once the user is gone).
+    requested_by_email: str | None
+    #: The advice moved after the request (the report job set ``changed_at``).
+    changed: bool
+    changed_at: datetime | None
+
+
+class BuildStatusBody(ApiModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
+
+    status: Literal["contacted", "closed"]
+
+
+def _item_title(kind: str, item_id: str) -> str:
+    if kind == "move":
+        move = load_moves().moves.get(item_id)
+        return move.title if move is not None else item_id
+    option = load_catalogue().options.get(item_id.split("/", 1)[0])
+    return option.title if option is not None else item_id
+
+
+def _build_row(r: Any, names: _Names, emails: Mapping[uuid.UUID, str]) -> BuildRequestRow:
+    return BuildRequestRow(
+        id=str(r.id),
+        workspace_name=names.workspace,
+        application_name=names.application,
+        group_id=str(r.group_id),
+        workload_id=r.workload_id,
+        workload_label=names.labels.get(r.workload_id, short_id(r.workload_id)),
+        item_id=r.item_id,
+        kind=r.kind,
+        item_title=_item_title(r.kind, r.item_id),
+        status=r.status,
+        requested_at=r.requested_at,
+        requested_by_email=emails.get(r.requested_by) if r.requested_by is not None else None,
+        changed=r.changed_at is not None,
+        changed_at=r.changed_at,
+    )
+
+
+async def _requesters(session: AsyncSession, rows: list[Any]) -> dict[uuid.UUID, str]:
+    """The requesters' emails; call in the requests' workspace scope (``_names``)."""
+    ids = sorted({r.requested_by for r in rows if r.requested_by is not None})
+    if not ids:
+        return {}
+    return {u.id: str(u.email) for u in await session.execute(REQUESTERS, {"ids": ids})}
+
+
+def _about(r: Any) -> dict[str, Any]:
+    return {"groupId": str(r.group_id), "workloadId": r.workload_id, "itemId": r.item_id}
+
+
+@router.get("/build-requests", response_model=list[BuildRequestRow])
+async def build_request_list(
+    staff: Reviewer,
+    session: Session,
+    status_: Annotated[Literal["open", "contacted", "closed"] | None, Query(alias="status")] = None,
+) -> list[BuildRequestRow] | JSONResponse:
+    """Build requests: the working list (without ``status``) or one status, oldest first; closed
+    ones newest first. Each workspace listed gets an audit entry."""
+    if not get_settings().costmap_deploy:
+        return not_available()
+    statuses = [status_] if status_ is not None else list(WORKING)
+    if status_ == "closed":
+        rows = (await session.execute(CLOSED_BUILD_REQUESTS)).all()
+    else:
+        rows = (await session.execute(BUILD_REQUESTS, {"statuses": statuses})).all()
+    by_tenant: dict[uuid.UUID, list[Any]] = defaultdict(list)
+    for r in rows:
+        by_tenant[r.tenant_id].append(r)
+    out: dict[uuid.UUID, BuildRequestRow] = {}
+    tenants = sorted(by_tenant.items())
+    # Every read first, a fixed number of queries per workspace in its own scope, then the
+    # audit rows in workspace id order (as the review queue).
+    for tenant_id, listed in tenants:
+        names = await _names_for(session, staff, tenant_id, sorted({r.group_id for r in listed}))
+        emails = await _requesters(session, listed)
+        for r in listed:
+            out[r.id] = _build_row(r, names[r.group_id], emails)
+    await _audit_listed(
+        session,
+        staff,
+        tenants,
+        "costmap.build_requests_listed",
+        "map_build_request",
+        {"statuses": statuses},
+        "requestIds",
+    )
+    return [out[r.id] for r in rows]
+
+
+@router.get("/build-requests/{request_id}", response_model=BuildRequestRow)
+async def build_request_detail(
+    request_id: uuid.UUID, staff: Reviewer, session: Session
+) -> BuildRequestRow | JSONResponse:
+    """One build request (the email's staff link). Audited in the workspace's log and the
+    platform's."""
+    if not get_settings().costmap_deploy:
+        return not_available()
+    r = (await session.execute(BUILD_REQUEST, {"id": request_id})).first()
+    if r is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, BUILD_REQUEST_NOT_FOUND)
+    names = await _names(session, staff, r.tenant_id, r.group_id)
+    emails = await _requesters(session, [r])
+    await _audit_both(
+        session,
+        staff,
+        r.tenant_id,
+        "costmap.build_request_viewed",
+        str(r.id),
+        None,
+        _about(r),
+        target_type="map_build_request",
+    )
+    return _build_row(r, names, emails)
+
+
+@router.patch("/build-requests/{request_id}", response_model=BuildRequestRow)
+async def update_build_request(
+    request_id: uuid.UUID, body: BuildStatusBody, staff: Reviewer, session: Session
+) -> BuildRequestRow | JSONResponse:
+    """Contacted or closed. Audited with before and after in both chains."""
+    if not get_settings().costmap_deploy:
+        return not_available()
+    r = (await session.execute(BUILD_REQUEST, {"id": request_id})).first()
+    if r is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, BUILD_REQUEST_NOT_FOUND)
+    names = await _names(session, staff, r.tenant_id, r.group_id)
+    locked = (
+        await session.execute(BUILD_REQUEST_FOR_UPDATE, {"id": request_id, "t": r.tenant_id})
+    ).first()
+    if locked is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, BUILD_REQUEST_NOT_FOUND)
+    if (locked.status, body.status) not in BUILD_MOVES:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, BUILD_REQUEST_STATUS.format(status=locked.status)
+        )
+    await session.execute(
+        SET_BUILD_STATUS,
+        {"id": request_id, "t": r.tenant_id, "status": body.status, "was": locked.status},
+    )
+    await _audit_both(
+        session,
+        staff,
+        r.tenant_id,
+        "costmap.build_request_updated",
+        str(r.id),
+        {"status": locked.status},
+        {"status": body.status, **_about(r)},
+        target_type="map_build_request",
+    )
+    now = (await session.execute(BUILD_REQUEST, {"id": request_id})).one()
+    return _build_row(now, names, await _requesters(session, [now]))
 
 
 __all__ = ["DeployStaff", "deploy_staff", "router"]

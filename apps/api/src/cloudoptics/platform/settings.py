@@ -217,6 +217,10 @@ class Settings(BaseSettings):
     # numbers (S47, X5; plan Tasks 25 and 27). The report job marks them ``review_needed`` while
     # this is on. Env CLOUDOPTICS_COSTMAP_DEPLOY_REVIEW.
     costmap_deploy_review: bool = True
+    # "Ask Cloudboosta to build this" (plan Task 28, FQ3 = a): each new request emails every
+    # ``platform_admin_emails`` address a link to it and nothing else (S48). Off, requests are
+    # recorded and listed for staff only. Env CLOUDOPTICS_COSTMAP_BUILD_REQUEST_EMAIL.
+    costmap_build_request_email: bool = True
     # The report's wording by Claude (plan Task 26, Q7 = A, X2): off until the owner turns it on
     # (O11). Off, or without a key, every section is template text and nothing is sent. The
     # model writes from the customer evidence pack only (labels, never real names); its text is

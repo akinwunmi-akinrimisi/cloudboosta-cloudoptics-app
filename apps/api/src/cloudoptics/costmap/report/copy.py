@@ -964,6 +964,24 @@ REVIEW_STALE = (
 REVIEW_DECIDED = "This review has already been decided or replaced."
 REVIEW_NOTE_NEEDED = "A rejection needs a note."
 
+# "Ask Cloudboosta to build this" (plan Task 28, X6, FQ3).
+BUILD_ITEM_NOT_FOUND = "Item not found"
+BUILD_NOT_ADVISED = (
+    "Cloudboosta can only build what we advise now: this isn't recommended or listed in the "
+    "latest report."
+)
+BUILD_REQUEST_STATUS = "This request is already {status}."
+#: A build request for an option Cloudboosta rejected under its current key (#199 review).
+BUILD_REJECTED = "Cloudboosta reviewed this and doesn't recommend it, so we won't build it."
+#: A request whose item's open request was closed while it was being made (not under the lock).
+BUILD_REQUEST_RACE = "A request for this changed just now. Try again."
+#: A build request for an option the daily drift check withdrew (``rank.TRAFFIC_CHANGED``): the
+#: customer reads it listed with the "traffic_changed" reason above, so the answer says the same.
+BUILD_WITHDRAWN = (
+    "This app's traffic has changed and this no longer saves money, so we no longer recommend "
+    "it. Cloudboosta can talk it through with you."
+)
+
 
 def plain_labels(text: str, pack: Pack) -> str:
     """``text`` with each ``[[label]]`` marker of the pack's labels as the plain label."""

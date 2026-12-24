@@ -20,8 +20,9 @@ After the report job saves a plan, in the same scoped transaction:
    review": step 4 writes ``review = rejected`` and the pack leaves it out); a new key queues
    it again.
 2. **Build requests.** An open or contacted ``map_build_request`` whose item is gone (no longer
-   in the plan, or there but neither recommended nor listed) or whose decision moved gets
-   ``changed_at`` (once), so the team sees the advice it asked about moved. The decision moved
+   in the plan, or there but neither recommended nor listed), whose option Cloudboosta's
+   rejection now stands on (step 1; #199 review), or whose decision moved gets ``changed_at``
+   (once), so the team sees the advice it asked about moved. The decision moved
    when the request's ``decision_key`` matches the item's key neither as recommended nor as
    listed: a listed/recommended flap is not a change, an answer or catalogue change is. With
    no workload context at all every open request's item is gone. ``changed_at`` is never
@@ -50,7 +51,9 @@ option needs review).
    customer routes read it, so they hide exactly what the pack hides, and the staff route
    refuses an approval whose key no longer matches the latest report's row. The label legend
    (label and the id it stands for) is stored on ``map_report.legend`` for the report's own
-   rendering; the model never reads it.
+   rendering; the model never reads it. Each tune move row gets its ``decision_key`` too, in
+   one statement (plan Task 28, migration 0077): a build request for a move keeps it, as one
+   for an option keeps the option row's (step 2 compares them).
 
 SQL is module-level (semgrep: never an f-string in ``text()``); the arrays are bare
 parameters (PG 16.16 plans a leaky function of a parameter as a filter under FORCE RLS).
@@ -130,6 +133,12 @@ SET_OPTION_REVIEWS = text(
     "CAST(:key AS bytea[]), CAST(:review AS text[])) AS v(workload_id, option_id, variant, key, "
     "review) WHERE e.report_id = :r AND e.workload_id = v.workload_id "
     "AND e.option_id = v.option_id AND e.variant = v.variant"
+)
+SET_MOVE_KEYS = text(
+    "UPDATE map_move_eval e SET decision_key = v.key "
+    "FROM unnest(CAST(:w AS text[]), CAST(:m AS text[]), CAST(:key AS bytea[])) "
+    "AS v(workload_id, move_id, key) "
+    "WHERE e.report_id = :r AND e.workload_id = v.workload_id AND e.move_id = v.move_id"
 )
 
 #: An item a build request can stay on: still advised. A request's key may match the item's
@@ -286,17 +295,30 @@ async def sync_report(
             withdrawn += 1
     changed = 0
     current = item_keys(plan, answers, versions)
+    # Options the drift check withdrew (plan Task 37) or Cloudboosta rejected under their current
+    # key (step 1): no longer advice.
     traffic = {
         (e.workload_id, item_id(e))
         for wp in plan.workloads
         for e in wp.options
         if e.reason_key == TRAFFIC_CHANGED
     }
+    refused_items = {
+        (e.workload_id, item_id(e))
+        for wp in plan.workloads
+        for e in wp.options
+        if (e.workload_id, e.option_id, e.variant) in refused_now
+    }
     for r in await db.execute(OPEN_REQUESTS, {"g": group_id}):
         if r.workload_id in paused:
             continue
         now = current.get((r.workload_id, r.item_id))
-        moved = now is None or now[0] not in STILL_ADVISED or (r.workload_id, r.item_id) in traffic
+        moved = (
+            now is None
+            or now[0] not in STILL_ADVISED
+            or (r.workload_id, r.item_id) in traffic
+            or (r.workload_id, r.item_id) in refused_items
+        )
         if not moved and now is not None and r.decision_key is not None and now[1] is not None:
             moved = bytes(r.decision_key) not in now[1]
         if moved:
@@ -346,6 +368,22 @@ async def sync_report(
                 "variant": [k[2] for k in keys],
                 "key": [stored[k][0] for k in keys],
                 "review": [stored[k][1] for k in keys],
+            },
+        )
+    move_keys = {
+        (m.workload_id, m.move_id): None if answers is None else decision_key(m, answers, versions)
+        for wp in plan.workloads
+        for m in wp.tune
+    }
+    if move_keys:
+        ids = sorted(move_keys)
+        await db.execute(
+            SET_MOVE_KEYS,
+            {
+                "r": report_id,
+                "w": [k[0] for k in ids],
+                "m": [k[1] for k in ids],
+                "key": [move_keys[k] for k in ids],
             },
         )
     return Synced(created, superseded, kept, changed, pack, withdrawn)
