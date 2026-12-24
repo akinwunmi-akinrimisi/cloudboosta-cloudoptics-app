@@ -9,13 +9,14 @@
 // A browser-based axe pass (Playwright) with real layout belongs to the E2E work (SITE-18).
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { JSDOM, VirtualConsole } from 'jsdom'
 import { htmlFiles } from './strip-html-comments.mjs'
 
 const require = createRequire(import.meta.url)
 const axeSource = readFileSync(require.resolve('axe-core/axe.min.js'), 'utf8')
-const dist = join(import.meta.dirname, '..', 'dist')
+// SITE_DIST checks another build (tests/legal-pages.test.mjs builds the site with the legal pages on).
+const dist = process.env.SITE_DIST ? resolve(process.env.SITE_DIST) : join(import.meta.dirname, '..', 'dist')
 const problems = []
 // jsdom has no canvas; axe probes for one and the 'not implemented' notice is noise.
 const virtualConsole = new VirtualConsole()

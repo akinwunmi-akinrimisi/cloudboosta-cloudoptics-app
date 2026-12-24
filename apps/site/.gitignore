@@ -1,3 +1,5 @@
 src/generated/
 .astro/
 public/cfn/
+# Builds made by tests/legal-pages.test.mjs (removed when the test ends).
+.test-builds/

@@ -1,0 +1,248 @@
+---
+// Data processing agreement (PRD v2 §8 stage 3a, ADR-025): UK GDPR Art 28(3)(a)-(h) and 28(2)
+// and (4), Art 32-33; Nigeria Data Protection Act 2023 s.29 and s.40 with GAID 2025 Art 34(2)(a)-(t).
+// The security schedule lists only what the code does today; periods come from src/data/legal.json.
+import Blank from '../components/legal/Blank.astro'
+import LegalSection from '../components/legal/LegalSection.astro'
+import { claims, legal, sessionHours } from '../config'
+import legalData from '../data/legal.json'
+import LegalPage from '../layouts/LegalPage.astro'
+import { numbered } from './sections'
+
+const f = Object.fromEntries(Object.entries(legalData.facts).map(([k, v]) => [k, v.value])) as Record<keyof typeof legalData.facts, string | number>
+const hours = sessionHours === 1 ? 'one hour' : `${sessionHours} hours`
+const sections = [
+  { id: 'parties', label: 'Parties and purpose', kicker: 'Parties' },
+  { id: 'details', label: 'What we process', kicker: 'Annex 1' },
+  { id: 'duties', label: 'Our duties as processor', kicker: 'Duties' },
+  { id: 'your-duties', label: 'Your duties as controller', kicker: 'Controller' },
+  { id: 'subprocessors', label: 'Sub-processors', kicker: 'Sub-processors' },
+  { id: 'breach', label: 'Personal data breaches', kicker: 'Breaches' },
+  { id: 'transfers', label: 'Transfers', kicker: 'Transfers' },
+  { id: 'support', label: 'Support access by our staff', kicker: 'Support' },
+  { id: 'end', label: 'Deletion and return at the end', kicker: 'End' },
+  { id: 'audits', label: 'Information and audits', kicker: 'Audits' },
+  { id: 'nigeria', label: 'Nigeria Data Protection Act', kicker: 'Nigeria' },
+  { id: 'security', label: 'Security measures', kicker: 'Annex 2' },
+  { id: 'general', label: 'Term, liability and disputes', kicker: 'General' },
+]
+const s = numbered(sections)
+---
+
+<LegalPage
+  title="Data processing agreement | Cloudoptics"
+  description="How Cloudoptics processes personal data for its customers: instructions, security, sub-processors, breach notice, transfers, deletion and audits."
+  kicker="Data processing agreement"
+  heading="How we process data for you"
+  intro="The agreement that covers personal data we process on your business's behalf. It forms part of our terms of service and meets UK GDPR Article 28 and section 29 of Nigeria's Data Protection Act."
+  sections={sections}
+>
+  <LegalSection {...s('parties')}>
+    <ul>
+      <li><strong>You</strong>: the business that uses Cloudoptics under our <a href="/terms">terms of service</a>. You are the controller.</li>
+      <li>
+        <strong>We</strong>: <Blank id="D1" />, of <Blank id="D2" /> (company number and register: <Blank id="D3" />). We are the processor.
+      </li>
+    </ul>
+    <p>
+      You use Cloudoptics to understand and reduce your cloud spending. To provide it we read and keep data from your cloud accounts, some of
+      which can be personal data. This agreement sets out how we handle that data. If it conflicts with the terms of service on data
+      protection, this agreement wins.
+    </p>
+  </LegalSection>
+
+  <LegalSection {...s('details')}>
+    <table class="dtable">
+      <caption>Details of the processing</caption>
+      <tbody>
+        <tr>
+          <th scope="row">Subject and purpose</th>
+          <td>
+            Providing Cloudoptics: reading cloud billing and resource data, showing costs and changes, recommending savings, drawing application
+            maps, writing reports, and sending the emails you set up.
+          </td>
+        </tr>
+        <tr>
+          <th scope="row">Nature</th>
+          <td>Reading, storing, combining, analysing, reporting, emailing and deleting.</td>
+        </tr>
+        <tr>
+          <th scope="row">Types of personal data</th>
+          <td>
+            Whatever personal data your cloud accounts hold in what Cloudoptics reads: names or email addresses in resource names, tags and
+            account names; your answers to report questions; the email address of anyone you invite to connect an account.
+          </td>
+        </tr>
+        <tr>
+          <th scope="row">People concerned</th>
+          <td>Your staff and contractors, and anyone named in your cloud resource names or tags.</td>
+        </tr>
+        <tr>
+          <th scope="row">Special categories</th>
+          <td>None expected. Do not put them in resource names or tags.</td>
+        </tr>
+        <tr>
+          <th scope="row">Where</th>
+          <td>
+            Stored in {claims.hosting}; also processed by the <a href="/subprocessors">sub-processors</a> listed, some in the United States.
+          </td>
+        </tr>
+        <tr>
+          <th scope="row">How long</th>
+          <td>
+            While you use Cloudoptics, then until deleted as <a href="#end">Deletion and return at the end</a> describes.
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </LegalSection>
+
+  <LegalSection {...s('duties')}>
+    <ol>
+      <li>
+        <strong>Your instructions.</strong> We process the data only on your documented instructions: this agreement, the terms of service and
+        the settings you choose in Cloudoptics, including for transfers. If the law requires other processing, we tell you first unless the law
+        forbids it. We tell you at once if we think an instruction breaks data protection law.
+      </li>
+      <li><strong>Confidentiality.</strong> Everyone we allow to process the data is bound to keep it confidential.</li>
+      <li><strong>Security.</strong> We keep the measures in <a href="#security">Security measures</a> in place, and improve them as risks change.</li>
+      <li><strong>Sub-processors.</strong> We use other processors only as <a href="#subprocessors">Sub-processors</a> describes.</li>
+      <li>
+        <strong>Requests from people.</strong> We help you answer requests from people exercising their rights, using the tools in Cloudoptics
+        (exports and deletion) and our support, and pass on any request we receive about your data.
+      </li>
+      <li>
+        <strong>Your other duties.</strong> We help you with security, breach notification, data protection impact assessments and consultation
+        with a regulator, as far as the information we hold allows.
+      </li>
+      <li><strong>The end.</strong> We delete or return the data as <a href="#end">Deletion and return at the end</a> describes.</li>
+      <li><strong>Proof.</strong> We give you the information you need to show that these duties are met, and allow audits (<a href="#audits">Information and audits</a>).</li>
+    </ol>
+  </LegalSection>
+
+  <LegalSection {...s('your-duties')}>
+    <ul>
+      <li>You have a lawful basis for the processing you ask us to do, and have told the people concerned what they need to know.</li>
+      <li>You decide which cloud accounts to connect and who in your business may use Cloudoptics.</li>
+      <li>You assess whether your use of Cloudoptics needs a data protection impact assessment; we have not done one for your processing.</li>
+    </ul>
+  </LegalSection>
+
+  <LegalSection {...s('subprocessors')}>
+    <ul>
+      <li>You authorise the sub-processors on our <a href="/subprocessors">sub-processor list</a>.</li>
+      <li>
+        We give workspace admins <Blank id="D16" /> of notice by email before we add or replace one. You can object on reasonable data protection
+        grounds; if we cannot resolve the objection, you can stop using the affected part of Cloudoptics or end the agreement.
+      </li>
+      <li>
+        Each sub-processor is bound by a written contract with data protection duties at least as strict as ours. We remain responsible to you
+        for what they do.
+      </li>
+      <li>
+        Report wording by Anthropic is off unless a workspace admin turns it on. While it is off, no data from your workspace goes to Anthropic.
+      </li>
+    </ul>
+  </LegalSection>
+
+  <LegalSection {...s('breach')}>
+    <p>
+      If a personal data breach affects your data, we tell you <Blank id="D11" />, so you can meet your own deadline to tell the regulator (72
+      hours under both the UK GDPR and the Nigeria Data Protection Act). We tell you, as far as we know them:
+    </p>
+    <ul>
+      <li>what happened, the kinds of data and roughly how many people and records are affected;</li>
+      <li>the likely consequences;</li>
+      <li>what we have done or will do about it, including to limit the harm;</li>
+      <li>who to contact for more information.</li>
+    </ul>
+    <p>Where we cannot give everything at once we send it in stages, without further undue delay, and answer your questions.</p>
+  </LegalSection>
+
+  <LegalSection {...s('transfers')}>
+    <ul>
+      <li>You authorise the transfers to the sub-processors on our list, some of them in the United States.</li>
+      <li>
+        <strong>UK data:</strong> each sub-processor relies on the UK Extension to the EU-US Data Privacy Framework, or on the EU standard
+        contractual clauses with the UK Addendum issued by the Information Commission, as its own data processing agreement states.
+      </li>
+      <li>
+        <strong>Data of people in Nigeria:</strong> <Blank id="D12" />. We record the basis for each transfer, as section 41(2) of the Act requires.
+      </li>
+      <li>We send you copies of the safeguards on request.</li>
+    </ul>
+  </LegalSection>
+
+  <LegalSection {...s('support')}>
+    <p>
+      Our staff can open your workspace only to give support or investigate a fault. Each time, a named staff member with a verified email and
+      multi-factor authentication records a written reason and a ticket reference. Access is read-only, lasts {f.supportDefaultMinutes} minutes
+      by default and at most {f.supportMaxMinutes}, your admins are emailed when it starts, the access shows in your audit log, and every page viewed is recorded.
+    </p>
+  </LegalSection>
+
+  <LegalSection {...s('end')}>
+    <ul>
+      <li>While your workspace exists you can export your data and delete connections in the app.</li>
+      <li>
+        When an admin asks us to delete the workspace, its data is deleted <Blank id="R1" /> (today: {f.graceDays} days after the request).
+        Database backups roll off {f.backupDays} days later.
+      </li>
+      <li>
+        We keep the audit log, which records who did what, and the record of the deletion, for <Blank id="R4" />, to show what happened and
+        meet legal duties. Everything else is deleted.
+      </li>
+    </ul>
+  </LegalSection>
+
+  <LegalSection {...s('audits')}>
+    <p>
+      We answer reasonable questions about how we protect your data and share our security documentation. If that is not enough, you or an
+      independent auditor bound by confidentiality may audit us once a year with 30 days' notice, or sooner after a breach or when a regulator
+      requires it. Each side bears its own costs.
+    </p>
+  </LegalSection>
+
+  <LegalSection {...s('nigeria')}>
+    <p>Where the Nigeria Data Protection Act 2023 applies, these points also apply.</p>
+    <ul>
+      <li>We meet the duties of a data processor in section 29 of the Act and section 34 of the 2025 General Application and Implementation Directive.</li>
+      <li>Our registration with the Nigeria Data Protection Commission: <Blank id="D7" />.</li>
+      <li>
+        <strong>Risks</strong> we manage: someone reaching your cloud data, personal data in resource names or tags, transfers outside Nigeria,
+        and AI-written report text. <a href="#security">Security measures</a> sets out how.
+      </li>
+      <li><strong>Indemnity:</strong> <Blank id="D19" />.</li>
+      <li><strong>Insurance:</strong> <Blank id="D20" />.</li>
+      <li><strong>Force majeure:</strong> <Blank id="D21" />.</li>
+      <li>You keep the right to take a complaint to the Commission, and so does anyone whose data we process.</li>
+    </ul>
+  </LegalSection>
+
+  <LegalSection {...s('security')}>
+    <ul>
+      <li>
+        <strong>Read-only access.</strong> Cloudoptics reaches your AWS accounts only through roles you create, which allow read actions only,
+        trust only Cloudoptics with your workspace's ExternalId, and give sessions of at most {hours}. We hold no access keys.
+      </li>
+      <li><strong>Encryption.</strong> Connection secrets are encrypted with keys in AWS KMS in London ({f.kmsRegion}). All traffic uses HTTPS.</li>
+      <li><strong>Separation.</strong> PostgreSQL row-level security keeps each workspace's data apart on every query.</li>
+      <li><strong>Sign-in.</strong> Through WorkOS; we never hold passwords. Admins can require multi-factor authentication.</li>
+      <li><strong>Roles.</strong> Admin, member and viewer roles; connecting accounts and changing settings need an admin.</li>
+      <li><strong>Audit log.</strong> An append-only, hash-chained record of changes, readable by admins.</li>
+      <li><strong>Backups.</strong> Daily database backups, kept {f.backupDays} days, with restore to a point in time.</li>
+      <li><strong>Deletion checks.</strong> Deletion counts the data before and after, and undoes itself if anything is left.</li>
+      <li><strong>Building safely.</strong> Secret scanning, static analysis and dependency scanning on every change.</li>
+      <li><strong>Staff access.</strong> As <a href="#support">Support access by our staff</a> describes.</li>
+    </ul>
+  </LegalSection>
+
+  <LegalSection {...s('general')}>
+    <ul>
+      <li>This agreement lasts as long as we process your data, and its duties continue until the data is deleted.</li>
+      <li>Liability under it is subject to the limit in the terms of service: <Blank id="D10" />.</li>
+      <li>It is governed by <Blank id="D8" />, and disputes go to <Blank id="D9" />.</li>
+      <li>Questions: <Blank id="D4" />.{legal.draft && ' This page is a draft and is not yet in force.'}</li>
+    </ul>
+  </LegalSection>
+</LegalPage>

@@ -1,0 +1,22 @@
+---
+// One numbered section of a legal page, in the same grid as /security. Its heading is the
+// label the page's table of contents uses, so the two cannot drift (WCAG 2.2 SC 2.4.6).
+interface Props {
+  id: string
+  label: string
+  kicker: string
+  n: number
+}
+const { id, label, kicker, n } = Astro.props
+const ROMAN = ['i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x', 'xi', 'xii', 'xiii', 'xiv', 'xv', 'xvi', 'xvii', 'xviii']
+---
+
+<section id={id} class="sec sec-tight" aria-labelledby={`${id}-title`}>
+  <div class="wrap sec-grid">
+    <div class="margin"><span class="no" aria-hidden="true">{ROMAN[n - 1]}.</span><span class="kicker">{kicker}</span></div>
+    <div>
+      <h2 id={`${id}-title`}>{label}</h2>
+      <div class="legal-copy"><slot /></div>
+    </div>
+  </div>
+</section>

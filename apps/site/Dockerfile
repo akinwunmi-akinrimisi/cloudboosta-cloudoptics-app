@@ -5,6 +5,11 @@
 FROM node:22.23.5-slim
 ARG SITE_URL=https://cloudoptics.cloudboosta.com
 ENV SITE_URL=$SITE_URL
+# The legal pages stay out until the PM approves them (ADR-025): App Platform passes the
+# BUILD_TIME values from infra/digitalocean/app.yaml as build arguments.
+ARG SITE_LEGAL_PAGES=off
+ARG SITE_LEGAL_APPROVED=off
+ENV SITE_LEGAL_PAGES=$SITE_LEGAL_PAGES SITE_LEGAL_APPROVED=$SITE_LEGAL_APPROVED
 RUN corepack enable && mkdir /src && chown node:node /src
 USER node
 WORKDIR /src

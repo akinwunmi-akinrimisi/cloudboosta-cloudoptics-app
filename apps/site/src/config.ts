@@ -2,8 +2,16 @@
 // at /, the app under /app and the demo under /demo, on one origin.
 import claimsJson from './data/claims.json'
 import permissionsJson from './generated/permissions.json'
+import { LEGAL_PAGES, legalSwitches } from './legal/switch.mjs'
 
 const env = import.meta.env as Record<string, string | undefined>
+
+// The legal pages (ADR-025): built and linked from the footer only with SITE_LEGAL_PAGES=on, and
+// a draft (banner, noindex, not in the sitemap) until SITE_LEGAL_APPROVED=on as well.
+// Each key is named here on purpose: at build time Astro copies into import.meta.env only the
+// private variables whose names appear in the file that reads it.
+export const legal = legalSwitches({ SITE_LEGAL_PAGES: env.SITE_LEGAL_PAGES, SITE_LEGAL_APPROVED: env.SITE_LEGAL_APPROVED })
+export const legalLinks = legal.pages ? LEGAL_PAGES : []
 
 export const APP_PATH = (env.SITE_APP_PATH ?? '/app').replace(/\/$/, '')
 export const SIGN_IN_URL = `${APP_PATH}/sign-in`

@@ -28,3 +28,4 @@ Format: context, decision, consequences, alternatives. Source of truth for the d
 | [ADR-022](022-connect-invites-for-the-cloud-admin.md) | "Send this to my cloud admin": connect invites with a token-only guest session, role pre-checks | Decided 20 Nov 2026 |
 | [ADR-023](023-aws-application-cost-map.md) | Application cost map on AWS: opt-in map role, provenance graph, confirmed groups, AWS-icon diagrams, move catalogue, reproducible architecture report | Proposed 15 Dec 2026 |
 | [ADR-024](024-aws-deployment-model-recommendations.md) | Deployment-model recommendations on AWS: workload profile, deployment-option catalogue, cost models and break-even (cost-map stage S5b) | Accepted 15 Dec 2026 |
+| [ADR-025](025-legal-pages-behind-build-switches.md) | Legal pages (privacy notice, terms, DPA, sub-processors) behind two build switches, with their facts checked against the code | Proposed 24 Dec 2026 |

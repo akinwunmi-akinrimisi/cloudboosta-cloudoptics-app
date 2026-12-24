@@ -1,0 +1,96 @@
+---
+// Sub-processors (PRD v2 §8 stage 3a and ARC AC9, ADR-025; UK GDPR Art 28(2) and (4), GAID 2025
+// Art 34). Rendered from src/data/legal.json, where each entry is evidenced in the code or the
+// infrastructure; tests/legal-pages.test.mjs fails if the API calls a service, or ships an SDK,
+// that is not classified there.
+import Blank from '../components/legal/Blank.astro'
+import LegalSection from '../components/legal/LegalSection.astro'
+import legalData from '../data/legal.json'
+import LegalPage from '../layouts/LegalPage.astro'
+import { numbered } from './sections'
+
+const sections = [
+  { id: 'current', label: 'Current sub-processors', kicker: 'List' },
+  { id: 'not-listed', label: 'Services that are not sub-processors', kicker: 'Not listed' },
+  { id: 'unconfirmed', label: "What we couldn't confirm", kicker: 'Open' },
+  { id: 'changes', label: 'How we tell you about changes', kicker: 'Changes' },
+]
+const s = numbered(sections)
+const listed = legalData.subprocessors.filter((p) => p.list)
+---
+
+<LegalPage
+  title="Sub-processors | Cloudoptics"
+  description="The companies that process personal data for Cloudoptics: what each does, what data it receives, where, and on what transfer terms."
+  kicker="Sub-processors"
+  heading="Who processes data for us"
+  intro="The companies that help us run Cloudoptics and may receive personal data, including data from your cloud accounts. This list is part of our data processing agreement."
+  sections={sections}
+>
+  <LegalSection {...s('current')}>
+    <table class="dtable">
+      <caption>Sub-processors and what they receive</caption>
+      <thead>
+        <tr>
+          <th scope="col">Company</th>
+          <th scope="col">What it does for us</th>
+          <th scope="col">Data it receives</th>
+          <th scope="col">Where</th>
+          <th scope="col">Transfer safeguard</th>
+          <th scope="col">Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        {
+          legalData.subprocessors.map((p) => (
+            <tr>
+              <th scope="row">{p.name}</th>
+              <td data-label="What it does for us">
+                {p.purpose} <span class="muted">{p.entity}.</span>
+              </td>
+              <td data-label="Data it receives">{p.data}</td>
+              <td data-label="Where">{p.location}</td>
+              <td data-label="Transfer safeguard">
+                {p.transfer} <a href={p.terms}>{p.name}'s terms</a>
+              </td>
+              <td data-label="Status">{p.status}</td>
+            </tr>
+          ))
+        }
+      </tbody>
+    </table>
+    <p>
+      Each of these companies has its own sub-processors. Their lists:
+      {
+        listed.map((p, i) => (
+          <>
+            {i > 0 && ', '}
+            <a href={p.list!}>{p.name}</a>
+          </>
+        ))
+      }. Anthropic publishes its list through its Trust Center.
+    </p>
+  </LegalSection>
+
+  <LegalSection {...s('not-listed')}>
+    <p>Cloudoptics also talks to these services. They are not sub-processors because they receive no personal data from us, or are not in use.</p>
+    <ul>{legalData.notSubprocessors.map((n) => <li><strong>{n.name}</strong>: {n.why}</li>)}</ul>
+  </LegalSection>
+
+  <LegalSection {...s('unconfirmed')}>
+    <ul>
+      <li>Where DigitalOcean keeps database backups, and how long it keeps server logs: its documents do not say.</li>
+      <li>Which version of Postmark's data processing agreement our account has accepted, and its retention setting: couldn't be checked from our records.</li>
+      <li>Which AWS company we contract with: couldn't be confirmed from our records.</li>
+      <li>Anthropic's own list of sub-processors: the address we had no longer works, and we couldn't read the Trust Center copy.</li>
+    </ul>
+  </LegalSection>
+
+  <LegalSection {...s('changes')}>
+    <p>
+      Before we add or replace a sub-processor we email the admins of every workspace and update this page, giving <Blank id="D16" /> of notice.
+      A customer can object on reasonable data protection grounds; if we cannot resolve the objection, the customer can stop using the affected
+      part of the service or end the agreement.
+    </p>
+  </LegalSection>
+</LegalPage>

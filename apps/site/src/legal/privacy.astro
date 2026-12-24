@@ -1,0 +1,396 @@
+---
+// Privacy notice (PRD v2 §8 stage 3a, ADR-025): UK GDPR Art 13 and 14, DPA 2018 s.164A, PECR
+// Schedule A1 and the Nigeria Data Protection Act 2023 s.27 with GAID 2025 Art 27. Every period
+// and setting quoted comes from src/data/legal.json, whose facts are checked against the code by
+// tests/legal-pages.test.mjs; open decisions render as marked blanks until the PM fills them.
+import Blank from '../components/legal/Blank.astro'
+import LegalSection from '../components/legal/LegalSection.astro'
+import { billingRole, claims, legal, resourceRole, sessionHours } from '../config'
+import { never, readActionCount, reads } from '../data/access'
+import legalData from '../data/legal.json'
+import LegalPage from '../layouts/LegalPage.astro'
+import { numbered } from './sections'
+
+const f = Object.fromEntries(Object.entries(legalData.facts).map(([k, v]) => [k, v.value])) as Record<keyof typeof legalData.facts, string | number>
+const anthropic = legalData.subprocessors.find((s) => s.name === 'Anthropic')!
+const hours = sessionHours === 1 ? 'one hour' : `${sessionHours} hours`
+const sections = [
+  { id: 'summary', label: 'In short', kicker: 'Summary' },
+  { id: 'who', label: 'Who we are and how to reach us', kicker: 'Contact' },
+  { id: 'roles', label: 'Our two roles', kicker: 'Roles' },
+  { id: 'what', label: 'What we use, why, and on what basis', kicker: 'Data' },
+  { id: 'cloud', label: 'What Cloudoptics reads from your cloud accounts', kicker: 'Cloud data' },
+  { id: 'wording', label: 'Report wording by Claude (Anthropic)', kicker: 'AI' },
+  { id: 'sharing', label: 'Who we share it with', kicker: 'Recipients' },
+  { id: 'transfers', label: 'Transfers outside the UK and Nigeria', kicker: 'Transfers' },
+  { id: 'retention', label: 'How long we keep it', kicker: 'Retention' },
+  { id: 'rights', label: 'Your rights', kicker: 'Rights' },
+  { id: 'complaints', label: 'Complaints', kicker: 'Complaints' },
+  { id: 'storage', label: 'Cookies and browser storage', kicker: 'Browser' },
+  { id: 'security', label: 'How we protect it', kicker: 'Security' },
+  { id: 'other', label: 'Children, decisions and changes', kicker: 'Other' },
+]
+const s = numbered(sections)
+---
+
+<LegalPage
+  title="Privacy notice | Cloudoptics"
+  description="What personal data Cloudoptics uses and why, who receives it, where it goes, how long we keep it, and your rights under UK and Nigerian law."
+  kicker="Privacy notice"
+  heading="How we use personal data"
+  intro="For anyone who uses Cloudoptics, is invited to it, or visits this site. Plain language first; the legal detail is in the tables."
+  sections={sections}
+>
+  <LegalSection {...s('summary')}>
+    <ul>
+      <li>Cloudoptics shows a company what its cloud costs and how to spend less. It reads cloud accounts with read-only access that the company controls.</li>
+      <li>
+        For the data in your company's cloud accounts we act on your company's instructions: we are its <strong>processor</strong>. For your own
+        account, this website and the emails we send, we decide how data is used: we are the <strong>controller</strong>.
+      </li>
+      <li>No advertising, no third-party trackers, no cookies on this site. We do not sell personal data.</li>
+      <li>
+        Report wording by Claude (Anthropic) is off unless a workspace admin turns it on, and it never receives resource names, IDs, tags or
+        account IDs.
+      </li>
+      <li>Data is stored in London. Some of our providers are in the United States; <a href="#transfers">Transfers</a> explains the safeguards.</li>
+    </ul>
+  </LegalSection>
+
+  <LegalSection {...s('who')}>
+    <p>
+      Cloudoptics is a Cloudboosta product, run by <Blank id="D1" />, registered at <Blank id="D2" /> (company number and register:
+      <Blank id="D3" />).
+    </p>
+    <ul>
+      <li>Privacy questions, requests and complaints: <Blank id="D4" /></li>
+      <li>Privacy lead: <Blank id="D5" /></li>
+      <li>Registration with the UK Information Commission: <Blank id="D6" /></li>
+      <li>Registration with the Nigeria Data Protection Commission: <Blank id="D7" /></li>
+    </ul>
+    <p>
+      The UK GDPR and the Data Protection Act 2018 apply to what we do. For people in Nigeria, the Nigeria Data Protection Act 2023 applies as
+      well.
+    </p>
+  </LegalSection>
+
+  <LegalSection {...s('roles')}>
+    <h3>Where we are the controller</h3>
+    <p>
+      Your Cloudoptics account and sign-in, workspace memberships and invitations, the audit log, the emails we send, support access, security
+      logs, anonymous visit counts on this site, and which campaign brought a new workspace to us.
+    </p>
+    <h3>Where we are a processor</h3>
+    <p>
+      The data Cloudoptics reads from your company's cloud accounts (bills, resource settings and tags, usage metrics) and the reports made from
+      it. Your company, our customer, is the controller of that data, and our <a href="/dpa">data processing agreement</a> governs how we handle
+      it. Cloud data is mostly about systems, not people, but resource names and tags can hold names or email addresses, so we treat all of it
+      as personal data. If you ask us about it, we pass your request to your company and help it reply.
+    </p>
+  </LegalSection>
+
+  <LegalSection {...s('what')}>
+    <p>
+      You need to give your name and email address to have an account; without them we cannot provide the service. Everything else below comes
+      from using Cloudoptics.
+    </p>
+    <table class="dtable">
+      <caption>Personal data we control</caption>
+      <thead>
+        <tr>
+          <th scope="col">Data</th>
+          <th scope="col">Where it comes from</th>
+          <th scope="col">What we use it for</th>
+          <th scope="col">Legal basis</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">Account: name, email address, sign-in ID, workspaces and role, whether you use multi-factor authentication</th>
+          <td data-label="Where it comes from">You, when you sign up, or the admin who invites you</td>
+          <td data-label="What we use it for">Creating and running your account, signing you in, deciding what you can see and change</td>
+          <td data-label="Legal basis">Contract (UK GDPR Art 6(1)(b); NDPA s.25(1)(b)(i))</td>
+        </tr>
+        <tr>
+          <th scope="row">Invitation to connect a cloud account: the email address of the person asked to connect it</th>
+          <td data-label="Where it comes from">The workspace admin who sends the invitation, not that person</td>
+          <td data-label="What we use it for">
+            Sending a link that lets that person connect the account; the link expires after {f.connectInviteDays} days
+          </td>
+          <td data-label="Legal basis">Legitimate interests: helping our customer connect its account (Art 6(1)(f); s.25(1)(b)(v))</td>
+        </tr>
+        <tr>
+          <th scope="row">Audit log: who changed what and when, with the IP address and browser of the request and the values before and after</th>
+          <td data-label="Where it comes from">Your use of Cloudoptics</td>
+          <td data-label="What we use it for">Showing admins what changed, investigating problems and misuse, keeping a reliable record</td>
+          <td data-label="Legal basis">Legitimate interests: security and accountability (Art 6(1)(f); s.25(1)(b)(v))</td>
+        </tr>
+        <tr>
+          <th scope="row">Emails we send: recipient, subject, content, delivery and bounce records</th>
+          <td data-label="Where it comes from">Your account and your workspace's settings</td>
+          <td data-label="What we use it for">Invitations, alerts, reports, and notices about deletion and support access</td>
+          <td data-label="Legal basis">Contract; legitimate interests for service and security notices</td>
+        </tr>
+        <tr>
+          <th scope="row">Support access: which staff member opened a workspace, why, the ticket reference, and each page they viewed</th>
+          <td data-label="Where it comes from">Our staff, when you ask for help</td>
+          <td data-label="What we use it for">
+            Helping you, with read-only access for {f.supportDefaultMinutes} minutes by default and at most {f.supportMaxMinutes}; the workspace's
+            admins are emailed, and the access shows in the workspace's audit log
+          </td>
+          <td data-label="Legal basis">Legitimate interests: support and security (Art 6(1)(f); s.25(1)(b)(v))</td>
+        </tr>
+        <tr>
+          <th scope="row">Visits to this site: the page, the site you came from, any campaign tag, and the hour</th>
+          <td data-label="Where it comes from">Your browser, unless it sends Do Not Track or Global Privacy Control</td>
+          <td data-label="What we use it for">Counting which pages help people; no cookies, no IP address, no identifier is stored</td>
+          <td data-label="Legal basis">Legitimate interests (Art 6(1)(f); s.25(1)(b)(v)); statistical purposes under PECR Schedule A1</td>
+        </tr>
+        <tr>
+          <th scope="row">Rate limiting: a one-way hash of your IP address</th>
+          <td data-label="Where it comes from">Each request to our servers</td>
+          <td data-label="What we use it for">Stopping abuse; counters older than {f.rateLimitMinutes} minutes are deleted</td>
+          <td data-label="Legal basis">Legitimate interests: security (Art 6(1)(f); s.25(1)(b)(v))</td>
+        </tr>
+        <tr>
+          <th scope="row">Sign-up source: the campaign or site that brought you, at sign-up</th>
+          <td data-label="Where it comes from">Your browser keeps it until you sign up, then we keep it with your workspace</td>
+          <td data-label="What we use it for">Knowing which campaigns work</td>
+          <td data-label="Legal basis">Legitimate interests: marketing measurement (Art 6(1)(f); s.25(1)(b)(v))</td>
+        </tr>
+        <tr>
+          <th scope="row">Server logs: IP address, time and address of each request</th>
+          <td data-label="Where it comes from">Each request to our servers, recorded by our host</td>
+          <td data-label="What we use it for">Keeping the service secure and fixing faults</td>
+          <td data-label="Legal basis">Legitimate interests: security (Art 6(1)(f); s.25(1)(b)(v))</td>
+        </tr>
+      </tbody>
+    </table>
+    <p class="muted small">
+      Where we rely on legitimate interests you can object (see <a href="#rights">Your rights</a>). We do not use special categories of data, such as health data, and we
+      do not ask for them.
+    </p>
+  </LegalSection>
+
+  <LegalSection {...s('cloud')}>
+    <p>
+      An admin connects an AWS account by deploying our template. It creates two IAM roles, <code>{billingRole.roleName}</code> and
+      <code>{resourceRole.roleName}</code>, that allow only reads ({readActionCount} read actions in all), each for sessions of at most {hours}.
+      Cloudoptics holds no access keys. Delete the stack and the access ends.
+    </p>
+    <ul>{reads.map((r) => <li>{r.label}</li>)}</ul>
+    <p>Cloudoptics can never:</p>
+    <ul>{never.map((n) => <li>{n.replace(/\.$/, '')}</li>)}</ul>
+    <p>Every permission is listed on our <a href="/security#permissions">security page</a>, generated from the template you deploy.</p>
+  </LegalSection>
+
+  <LegalSection {...s('wording')}>
+    <p>
+      Application-map reports can have their wording written by Claude, a model made by Anthropic. This is
+      <strong>off unless a workspace admin turns it on</strong>, and it is also off for every workspace until we turn on the service-wide switch.
+      When it is off, reports use our own fixed wording.
+    </p>
+    <p><strong>What is sent:</strong> {anthropic.data}</p>
+    <p>
+      Anthropic acts as our processor. Under its commercial terms it does not train its models on this content. It stores data in the United
+      States, may process requests in the US, Europe, Asia or Australia, and says it deletes API inputs and outputs within 30 days, or keeps them
+      longer if they are flagged for breaking its usage policy.
+    </p>
+  </LegalSection>
+
+  <LegalSection {...s('sharing')}>
+    <p>
+      We share personal data only with the providers that help us run Cloudoptics (our sub-processors), and only what each needs. The full list,
+      with what each receives and where, is on our <a href="/subprocessors">sub-processor page</a>.
+    </p>
+    <ul>{legalData.subprocessors.map((p) => <li><strong>{p.name}</strong>: {p.purpose}</li>)}</ul>
+    <p>
+      We may also share data with our professional advisers under a duty of confidence, with authorities when the law requires it, and with a
+      buyer of the business, after telling you. We do not sell personal data or share it for advertising.
+    </p>
+  </LegalSection>
+
+  <LegalSection {...s('transfers')}>
+    <p>
+      Cloudoptics runs in {claims.hosting}. WorkOS, Postmark and Anthropic are in the United States, and DigitalOcean is a US company.
+    </p>
+    <ul>
+      <li>
+        <strong>From the UK:</strong> each of these providers relies on the UK Extension to the EU-US Data Privacy Framework, or on the EU
+        standard contractual clauses with the UK Addendum issued by the Information Commission, as its data processing agreement states.
+      </li>
+      <li><strong>From Nigeria:</strong> <Blank id="D12" />. We record the basis for each transfer, as the Nigeria Data Protection Act requires.</li>
+    </ul>
+    <p>Ask us (see <a href="#who">contact details</a>) for a copy of the safeguards that apply.</p>
+  </LegalSection>
+
+  <LegalSection {...s('retention')}>
+    <p>
+      We keep personal data only as long as we need it. The table shows how long we keep each kind of data and how it is removed today. Database
+      backups are kept {f.backupDays} days, so deleted data is gone from them {f.backupDays} days later.
+    </p>
+    <table class="dtable">
+      <caption>How long we keep data</caption>
+      <thead>
+        <tr>
+          <th scope="col">Data</th>
+          <th scope="col">Kept for</th>
+          <th scope="col">How it is removed today</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">Workspace data after an admin asks us to delete the workspace</th>
+          <td data-label="Kept for"><Blank id="R1" /></td>
+          <td data-label="How it is removed today">
+            Deleted automatically {f.graceDays} days after the request (checked every {f.deletionPollMinutes} minutes); admins are emailed. The
+            audit log and the record of the deletion are kept.
+          </td>
+        </tr>
+        <tr>
+          <th scope="row">A cloud connection's data, after it is disconnected and deletion is requested</th>
+          <td data-label="Kept for"><Blank id="R2" /></td>
+          <td data-label="How it is removed today">Deleted at the next check, within {f.deletionPollMinutes} minutes.</td>
+        </tr>
+        <tr>
+          <th scope="row">Cost and resource data while a workspace is in use</th>
+          <td data-label="Kept for"><Blank id="R3" /></td>
+          <td data-label="How it is removed today">
+            Kept while the workspace exists. Usage metrics are kept {f.metricDays} days, the last {f.mapSnapshots} application maps, and data
+            exports {f.exportDays} days.
+          </td>
+        </tr>
+        <tr>
+          <th scope="row">Audit log (with IP addresses and browser details)</th>
+          <td data-label="Kept for"><Blank id="R4" /></td>
+          <td data-label="How it is removed today">Not deleted yet, including after a workspace is deleted.</td>
+        </tr>
+        <tr>
+          <th scope="row">Your Cloudoptics account</th>
+          <td data-label="Kept for"><Blank id="R5" /></td>
+          <td data-label="How it is removed today">No automatic deletion yet: ask us and we will delete it.</td>
+        </tr>
+        <tr>
+          <th scope="row">Anonymous visit counts on this site</th>
+          <td data-label="Kept for"><Blank id="R6" /></td>
+          <td data-label="How it is removed today">Deleted automatically after {f.siteVisitDays} days.</td>
+        </tr>
+        <tr>
+          <th scope="row">Rate-limit counters (hashed IP address)</th>
+          <td data-label="Kept for"><Blank id="R7" /></td>
+          <td data-label="How it is removed today">Counters older than {f.rateLimitMinutes} minutes are deleted as new requests arrive.</td>
+        </tr>
+        <tr>
+          <th scope="row">Our record of emails sent (recipient and subject)</th>
+          <td data-label="Kept for"><Blank id="R8" /></td>
+          <td data-label="How it is removed today">Kept while the workspace exists; deleted with it.</td>
+        </tr>
+        <tr>
+          <th scope="row">Copies of emails held by Postmark</th>
+          <td data-label="Kept for"><Blank id="R9" /></td>
+          <td data-label="How it is removed today">Postmark's setting for our account couldn't be checked; its default is 45 days.</td>
+        </tr>
+        <tr>
+          <th scope="row">Server logs at our host</th>
+          <td data-label="Kept for"><Blank id="R10" /></td>
+          <td data-label="How it is removed today">DigitalOcean does not publish how long it keeps them; we couldn't confirm it.</td>
+        </tr>
+        <tr>
+          <th scope="row">Invitations to a workspace or to connect a cloud account</th>
+          <td data-label="Kept for"><Blank id="R11" /></td>
+          <td data-label="How it is removed today">
+            Links expire after {f.inviteDays} days; the invitation is kept while the workspace exists.
+          </td>
+        </tr>
+        <tr>
+          <th scope="row">Sign-up source</th>
+          <td data-label="Kept for"><Blank id="R12" /></td>
+          <td data-label="How it is removed today">Deleted with the workspace; the sign-up record linked to your account is not deleted yet.</td>
+        </tr>
+      </tbody>
+    </table>
+  </LegalSection>
+
+  <LegalSection {...s('rights')}>
+    <p>You can ask us to:</p>
+    <ul>
+      <li>tell you whether we hold data about you, and give you a copy;</li>
+      <li>correct data that is wrong or incomplete;</li>
+      <li>delete your data, or limit how we use it;</li>
+      <li>stop using your data where we rely on legitimate interests, unless we have strong reasons to continue or need it for a legal claim;</li>
+      <li>give you the data you gave us in a common machine-readable format, or send it to another provider;</li>
+      <li>ask for a person to review any decision made about you only by automated means (we make none; see <a href="#other">Automated decisions</a>).</li>
+    </ul>
+    <p>
+      Email <Blank id="D4" />. We may need to check who you are first. We reply without undue delay and within one month; for complex requests
+      we may need up to two more months, and will tell you why. If your request is about data in your company's cloud accounts, we will pass it
+      to your company, which decides.
+    </p>
+  </LegalSection>
+
+  <LegalSection {...s('complaints')}>
+    <ul>
+      <li>
+        <strong>Tell us first</strong> at <Blank id="D4" />. We acknowledge complaints within 30 days, look into them without undue delay and tell
+        you the outcome.
+      </li>
+      <li>
+        <strong>In the UK</strong> you can complain to the Information Commission (the regulator formerly called the ICO) at
+        <a href="https://ico.org.uk/make-a-complaint/">ico.org.uk</a>.
+      </li>
+      <li>
+        <strong>In Nigeria</strong> you can complain to the Nigeria Data Protection Commission at <a href="https://ndpc.gov.ng/">ndpc.gov.ng</a>,
+        and you keep the right to go to court.
+      </li>
+    </ul>
+  </LegalSection>
+
+  <LegalSection {...s('storage')}>
+    <p><strong>This website</strong> sets no cookies and loads nothing from other websites.</p>
+    <ul>
+      <li>
+        If you choose the light or dark theme, your choice is saved in your browser as <code>{f.themeKey}</code> so the site looks the way you
+        asked. Clear this site's data in your browser to remove it.
+      </li>
+      <li>Visit counting stores nothing in your browser.</li>
+    </ul>
+    <p><strong>The Cloudoptics app</strong> keeps what it needs to work in your browser:</p>
+    <ul>
+      <li>
+        your sign-in session, kept by WorkOS's sign-in library in the browser's {f.refreshTokenStorage} (because Cloudoptics does not yet have its
+        own sign-in domain), and your chosen workspace;
+      </li>
+      <li>the campaign that first brought you, in session storage, which your browser deletes when you close the tab.</li>
+    </ul>
+    <p>
+      WorkOS's sign-in pages may set cookies of their own that sign-in needs; we couldn't confirm which. None of this is used for advertising.
+    </p>
+  </LegalSection>
+
+  <LegalSection {...s('security')}>
+    <ul>
+      <li>Read-only access to your cloud accounts, through roles you create and can delete; no access keys held.</li>
+      <li>Connection secrets encrypted with keys held in AWS KMS in London.</li>
+      <li>Each workspace's data kept apart by the database on every query (PostgreSQL row-level security).</li>
+      <li>Optional multi-factor authentication for every member, set by the workspace admin.</li>
+      <li>An append-only, hash-chained audit log that admins can read.</li>
+      <li>Staff support access only on request, read-only, time-limited and visible to admins.</li>
+    </ul>
+    <p>More on our <a href="/security">security page</a>.</p>
+  </LegalSection>
+
+  <LegalSection {...s('other')}>
+    <h3>Children</h3>
+    <p>Cloudoptics is a service for businesses. It is not meant for anyone under <Blank id="D13" />, and we do not knowingly collect their data.</p>
+    <h3>Automated decisions</h3>
+    <p>
+      We make no decisions about people by automated means that have legal or similarly significant effects. Our recommendations are advice to
+      your company about its cloud spending.
+    </p>
+    <h3>Changes to this notice</h3>
+    <p>
+      We will publish changes here with a new date, and email workspace admins before any change that affects how we use their data.
+      {legal.draft && ' This page is a draft and is not yet in force.'}
+    </p>
+  </LegalSection>
+</LegalPage>

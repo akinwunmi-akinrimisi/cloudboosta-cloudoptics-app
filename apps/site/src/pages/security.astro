@@ -6,7 +6,7 @@
 import Faq from '../components/Faq.astro'
 import Icon from '../components/Icon.astro'
 import PermissionTable from '../components/PermissionTable.astro'
-import { START_URL, TEMPLATE_URL, billingRole, claims, facts, mapRole, resourceRole, sessionHours, setupRole } from '../config'
+import { START_URL, TEMPLATE_URL, billingRole, claims, facts, legal, mapRole, resourceRole, sessionHours, setupRole } from '../config'
 import { never, readActionCount, reads } from '../data/access'
 import { SECURITY_FAQ } from '../data/faq'
 import Base from '../layouts/Base.astro'
@@ -163,7 +163,18 @@ const sections = [
           </div>
           <div>
             <dt>Retention and sub-processors</dt>
-            <dd>Will be set out in our privacy notice, which is being prepared.</dd>
+            <dd>
+              {
+                legal.pages ? (
+                  <>
+                    Set out in our <a href="/privacy#retention">privacy notice</a> and our <a href="/subprocessors">list of sub-processors</a>
+                    {legal.draft && ' (drafts, not yet in force)'}.
+                  </>
+                ) : (
+                  'Will be set out in our privacy notice, which is being prepared.'
+                )
+              }
+            </dd>
           </div>
         </dl>
         <p class="muted small mt-s">

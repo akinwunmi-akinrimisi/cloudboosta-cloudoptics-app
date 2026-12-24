@@ -1,7 +1,7 @@
 // The FAQ shared by the landing page, /how-it-works and /security (docs/14 §5.3). Answers are
 // plain text so the FAQPage JSON-LD says exactly what the page shows. Times, names and limits
 // come from the claims file and the generated permission data, never typed here twice.
-import { billingRole, claims, facts, mapRole, resourceRole, sessionHours } from '../config'
+import { billingRole, claims, facts, legal, mapRole, resourceRole, sessionHours } from '../config'
 
 export interface FaqItem {
   id: string
@@ -40,7 +40,9 @@ export const FAQ: Record<string, FaqItem> = {
     q: 'Where is my data stored?',
     a: [
       `Cloudoptics runs on ${claims.hosting}. Your browser and AWS talk to it over HTTPS.`,
-      'How long we keep data after you delete a workspace will be set out in our privacy notice, which is being prepared.',
+      legal.approved
+        ? 'How long we keep data, including after you delete a workspace, is set out in our privacy notice at /privacy.'
+        : 'How long we keep data after you delete a workspace will be set out in our privacy notice, which is being prepared.',
     ],
   },
   time: {

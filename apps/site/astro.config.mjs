@@ -2,6 +2,7 @@
 // JavaScript by default, Tailwind v4 reading the tokens shared with apps/web.
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'astro/config'
+import legalPages from './scripts/legal-pages.mjs'
 import stripHtmlComments from './scripts/strip-html-comments.mjs'
 
 export default defineConfig({
@@ -13,7 +14,8 @@ export default defineConfig({
   build: { format: 'directory', inlineStylesheets: 'never' },
   compressHTML: true,
   devToolbar: { enabled: false },
-  integrations: [stripHtmlComments()],
+  // The legal pages are added only with SITE_LEGAL_PAGES=on (ADR-025).
+  integrations: [legalPages(), stripHtmlComments()],
   vite: {
     plugins: [tailwindcss()],
     // Scripts and styles ship as files, never inline, so the page CSP can stay at 'self'.

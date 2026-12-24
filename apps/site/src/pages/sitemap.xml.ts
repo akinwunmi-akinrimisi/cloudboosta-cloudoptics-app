@@ -1,9 +1,10 @@
 // sitemap.xml with lastmod from git (docs/14 §8.5): each URL's date is the last commit that
 // touched its page or the data it is built from. Without git history the lastmod is left out.
 // Every .astro page is listed except 404 and pages marked noindex, so a new page cannot be
-// forgotten here.
+// forgotten here. The legal pages (src/legal, ADR-025) are listed once approved; drafts are noindex.
 import { execFileSync } from 'node:child_process'
 import type { APIRoute } from 'astro'
+import { legal, legalLinks } from '../config'
 
 // Each page's source text, to read its noindex flag.
 const pageSources = import.meta.glob<string>('./**/*.astro', { query: '?raw', import: 'default', eager: true })
@@ -32,6 +33,8 @@ function lastmod(paths: string[]): string | null {
   }
 }
 
+const legalPages = legal.approved ? legalLinks.map((p): [string, string[]] => [p.path, [`src/legal/${p.file}`, 'src/data']]) : []
+
 const PAGES: Record<string, string[]> = Object.fromEntries(
   Object.entries(pageSources)
     .filter(indexable)
@@ -39,6 +42,7 @@ const PAGES: Record<string, string[]> = Object.fromEntries(
       const path = urlPath(file)
       return [path, [`src/pages/${file.slice(2)}`, 'src/data', ...(EXTRA_SOURCES[path] ?? [])]]
     })
+    .concat(legalPages)
     .sort(([a], [b]) => (a === '/' ? -1 : b === '/' ? 1 : a.localeCompare(b))),
 )
 

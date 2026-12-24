@@ -1,0 +1,167 @@
+---
+// Terms of service for the beta (PRD v2 §8 stage 3a and §10: "advisory only" in the terms, the
+// implementation service under its own agreement; ADR-025). Business customers only. Open
+// commercial and legal choices render as marked blanks (docs/legal/decisions-for-pm.md).
+import Blank from '../components/legal/Blank.astro'
+import LegalSection from '../components/legal/LegalSection.astro'
+import { claims, legal } from '../config'
+import legalData from '../data/legal.json'
+import LegalPage from '../layouts/LegalPage.astro'
+import { numbered } from './sections'
+
+const f = legalData.facts
+const sections = [
+  { id: 'about', label: 'About these terms', kicker: 'Agreement' },
+  { id: 'service', label: 'What Cloudoptics does', kicker: 'Service' },
+  { id: 'access', label: 'Read-only access, and how to end it', kicker: 'Access' },
+  { id: 'advice', label: 'Advice, not a guarantee', kicker: 'Advice' },
+  { id: 'price', label: 'Price', kicker: 'Price' },
+  { id: 'accounts', label: 'Accounts and security', kicker: 'Accounts' },
+  { id: 'use', label: 'Fair use', kicker: 'Use' },
+  { id: 'data', label: 'Your data', kicker: 'Data' },
+  { id: 'beta', label: 'A service in beta', kicker: 'Beta' },
+  { id: 'liability', label: 'Liability', kicker: 'Liability' },
+  { id: 'ending', label: 'Ending the agreement', kicker: 'Ending' },
+  { id: 'changes', label: 'Changes to these terms', kicker: 'Changes' },
+  { id: 'law', label: 'Law and disputes', kicker: 'Law' },
+]
+const s = numbered(sections)
+---
+
+<LegalPage
+  title="Terms of service | Cloudoptics"
+  description="The terms for using Cloudoptics during the beta: read-only access, advice rather than guarantees, your data, liability and how to end the agreement."
+  kicker="Terms of service"
+  heading="The terms for using Cloudoptics"
+  intro="An agreement between your business and us. We have kept it short and plain; the data processing agreement and privacy notice sit alongside it."
+  sections={sections}
+>
+  <LegalSection {...s('about')}>
+    <p>
+      These terms are an agreement between the business that opens a Cloudoptics workspace (<strong>you</strong>) and <Blank id="D1" />, of
+      <Blank id="D2" /> (company number and register: <Blank id="D3" />) (<strong>we</strong>, <strong>us</strong>).
+    </p>
+    <ul>
+      <li>You accept them when you create a workspace or use Cloudoptics. The person who accepts confirms they may bind the business.</li>
+      <li>Cloudoptics is for businesses, not consumers. Every user must be at least <Blank id="D13" />.</li>
+      <li>
+        Our <a href="/dpa">data processing agreement</a> forms part of these terms. Our <a href="/privacy">privacy notice</a> explains how we use
+        personal data as a controller.
+      </li>
+      <li>If a translation of these terms differs from the original, the <Blank id="D14" /> version governs.</li>
+    </ul>
+  </LegalSection>
+
+  <LegalSection {...s('service')}>
+    <p>
+      Cloudoptics reads your cloud billing and resource data and shows what you spend, what changed, and where you could spend less. It produces
+      recommendations, application maps and reports. During the pilot it works with AWS only.
+    </p>
+  </LegalSection>
+
+  <LegalSection {...s('access')}>
+    <ul>
+      <li>
+        You connect an AWS account by deploying our template in that account. It creates read-only roles that only Cloudoptics can use, with your
+        workspace's unique ExternalId. Every permission is listed on our <a href="/security#permissions">security page</a>.
+      </li>
+      <li>Cloudoptics never changes anything in your cloud accounts.</li>
+      <li>
+        You can end our access at any time by deleting the <code>{claims.stackName}</code> stack. You are responsible for deciding who in your
+        business may deploy it.
+      </li>
+    </ul>
+  </LegalSection>
+
+  <LegalSection {...s('advice')}>
+    <ul>
+      <li>
+        Our recommendations, maps and reports are <strong>advice</strong>. Figures are estimates based on your data and the cloud provider's
+        published prices on the dates shown; actual bills can differ.
+      </li>
+      <li>You decide whether to act on them, and you make any change in your own accounts. Check a recommendation before you act on it.</li>
+      <li>
+        If we help you make changes (our implementation service), that work is covered by a separate written agreement, not by these terms.
+      </li>
+      <li>
+        If a workspace admin turns on report wording by Claude (off unless a workspace admin turns it on), parts of a report are written by an AI
+        model. Cloudoptics checks each part against the report's figures and uses fixed wording when the check fails, but AI-written text can
+        still be wrong.
+      </li>
+    </ul>
+  </LegalSection>
+
+  <LegalSection {...s('price')}>
+    <p>{claims.pricing.headline}. {claims.pricing.after}</p>
+  </LegalSection>
+
+  <LegalSection {...s('accounts')}>
+    <ul>
+      <li>Keep sign-in details safe. Workspace admins decide who is a member, what role each has, and whether multi-factor authentication is required.</li>
+      <li>Tell us at once if you think someone has used your workspace without permission: <Blank id="D4" />.</li>
+      <li>You are responsible for what happens in your workspace under your members' accounts.</li>
+    </ul>
+  </LegalSection>
+
+  <LegalSection {...s('use')}>
+    <p>Do not:</p>
+    <ul>
+      <li>connect a cloud account you are not allowed to connect;</li>
+      <li>break the law, or anyone's rights, through Cloudoptics;</li>
+      <li>try to get into another workspace, overload the service, or test its security without our written agreement;</li>
+      <li>copy, resell or rent the service, or take it apart beyond what the law allows;</li>
+      <li>put special categories of personal data, such as health data, in cloud resource names or tags that Cloudoptics reads.</li>
+    </ul>
+    <p>We may suspend access to stop serious misuse or a security threat, and will tell you why.</p>
+  </LegalSection>
+
+  <LegalSection {...s('data')}>
+    <ul>
+      <li>Your data stays yours. We use it only to provide Cloudoptics to you, as the data processing agreement describes.</li>
+      <li>You can export reports and data while your workspace exists, and delete connections or the whole workspace in the app.</li>
+      <li>
+        After an admin asks to delete the workspace, it is deleted as our <a href="/privacy#retention">privacy notice</a> sets out; today that is
+        {f.graceDays.value} days later.
+      </li>
+    </ul>
+  </LegalSection>
+
+  <LegalSection {...s('beta')}>
+    <p>
+      Cloudoptics is in beta. Features may change, and we do not promise a level of availability. Where we can, we will tell workspace admins
+      before we remove something you rely on. We provide the service as it is, without promises beyond those in these terms and those the law
+      does not let us exclude.
+    </p>
+  </LegalSection>
+
+  <LegalSection {...s('liability')}>
+    <ul>
+      <li>Each party's total liability under these terms is limited to <Blank id="D10" />.</li>
+      <li>Neither party is liable for loss of profit or for indirect loss.</li>
+      <li>Nothing in these terms limits liability that the law does not allow to be limited, such as liability for fraud.</li>
+      <li>We are not responsible for changes you make in your own accounts; you decide whether and how to act on our advice.</li>
+    </ul>
+  </LegalSection>
+
+  <LegalSection {...s('ending')}>
+    <ul>
+      <li>You can stop at any time: delete the stack, disconnect the account, or delete the workspace.</li>
+      <li>We may end the beta, or your use of it, by giving workspace admins <Blank id="D18" />, or at once for serious misuse.</li>
+      <li>When the agreement ends we delete your data as the data processing agreement says.</li>
+    </ul>
+  </LegalSection>
+
+  <LegalSection {...s('changes')}>
+    <p>
+      We give <Blank id="D18" /> before we change these terms. If you do not agree, you can stop using Cloudoptics before the change takes
+      effect.{legal.draft && ' This page is a draft and is not yet in force.'}
+    </p>
+  </LegalSection>
+
+  <LegalSection {...s('law')}>
+    <p>
+      These terms are governed by <Blank id="D8" />, and disputes go to <Blank id="D9" />. This does not take away anyone's right to complain
+      to a data protection regulator or to go to their own courts where the law gives them that right. Questions: <Blank id="D17" />.
+    </p>
+  </LegalSection>
+</LegalPage>

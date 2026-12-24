@@ -1,0 +1,395 @@
+{
+  "$comment": "Source data for the legal pages (ADR-025): the PM's open decisions, the facts the pages quote (each checked against its file by tests/legal-pages.test.mjs), the sub-processors and the outside services the code talks to. A decision's value stays null until the PM decides (docs/legal/decisions-for-pm.md); an approved build fails while any is null. Vendor facts were read from each vendor's own pages on 24 Dec 2026 (docs/legal/sources.md).",
+  "decisions": {
+    "D1": {
+      "label": "legal name of the company that runs Cloudoptics",
+      "recommended": "the exact name on the Companies House register",
+      "source": "UK GDPR Art 13(1)(a), 14(1)(a); NDPA 2023 s.27(1)(a); GAID 2025 Art 27(a) and Art 34(b)",
+      "value": null
+    },
+    "D2": {
+      "label": "registered office address",
+      "recommended": "the registered office address",
+      "source": "UK GDPR Art 13(1)(a); GAID 2025 Art 34(c)",
+      "value": null
+    },
+    "D3": {
+      "label": "company number and where the company is registered",
+      "recommended": "the Companies House number and its jurisdiction",
+      "source": "Identifies the contracting party in the terms and the DPA (UK GDPR Art 28(3); GAID 2025 Art 34(b))",
+      "value": null
+    },
+    "D4": {
+      "label": "email address for privacy questions, requests and complaints",
+      "recommended": "a role address such as privacy@cloudboosta.com, read every working day",
+      "source": "UK GDPR Art 13(1)(a); DPA 2018 s.164A (complaints, electronic form); NDPA 2023 s.27(1)(a); GAID 2025 Art 27(h)",
+      "value": null
+    },
+    "D5": {
+      "label": "data protection officer or privacy lead",
+      "recommended": "a named privacy lead; no statutory DPO is needed today",
+      "source": "UK GDPR Art 37(1) (no large-scale monitoring or special-category data); NDPA 2023 s.32 (DPO only for a data controller of major importance, see D7)",
+      "value": null
+    },
+    "D6": {
+      "label": "registration number with the Information Commission (data protection fee)",
+      "recommended": "pay the fee and show the registration number",
+      "source": "Data Protection (Charges and Information) Regulations 2018 (not re-read in this task; ICO pages could not be read)",
+      "value": null
+    },
+    "D7": {
+      "label": "Nigeria: whether Cloudboosta is a data controller of major importance, and its NDPC registration",
+      "recommended": "not yet; register before processing data of more than 200 people in Nigeria in six months",
+      "source": "NDPA 2023 s.44 and s.65; GAID 2025 Art 8(2) and Schedule 7 (ordinary level: more than 200 data subjects in six months)",
+      "value": null
+    },
+    "D8": {
+      "label": "law that governs the terms and the DPA",
+      "recommended": "the law of England and Wales",
+      "source": "Commercial choice; the DPA must still meet UK GDPR Art 28(3) and NDPA 2023 s.29",
+      "value": null
+    },
+    "D9": {
+      "label": "courts that hear disputes",
+      "recommended": "the courts of England and Wales, without taking away anyone's right to complain to a regulator or go to their own courts",
+      "source": "Commercial choice; GAID 2025 Art 47(2) keeps a Nigerian data subject's right to go to the nearest Federal or State High Court",
+      "value": null
+    },
+    "D10": {
+      "label": "limit on each side's liability",
+      "recommended": "the fees paid in the 12 months before the claim, with a fixed minimum during the free beta; a lawyer to set the amount",
+      "source": "Commercial and legal choice; needs a lawyer (the Unfair Contract Terms Act 1977 test was not read in this task)",
+      "value": null
+    },
+    "D11": {
+      "label": "how fast we tell a customer about a personal data breach affecting their data",
+      "recommended": "without undue delay and within 48 hours of becoming aware",
+      "source": "UK GDPR Art 33(1)-(2) (the customer has 72 hours to tell the regulator); NDPA 2023 s.40(1)-(2); docs/10 A7 plans 72 hours, which leaves the customer no time",
+      "value": null
+    },
+    "D12": {
+      "label": "lawful basis for sending personal data of people in Nigeria to the UK and the US",
+      "recommended": "the vendors' standard contractual clauses (NDPA s.41(1)(a)) recorded under s.41(2), with contract necessity (s.43(1)(b)) as a fallback; confirm with a Nigerian lawyer",
+      "source": "NDPA 2023 s.41-43; GAID 2025 Art 45 and Schedule 5",
+      "value": null
+    },
+    "D13": {
+      "label": "minimum age to use Cloudoptics",
+      "recommended": "18",
+      "source": "Business service; NDPA 2023 s.31 needs parental consent under 18 (Child's Right Act 2003); UK GDPR Art 8(1) uses 13 for consent-based online services",
+      "value": null
+    },
+    "D14": {
+      "label": "language that governs if a translation differs",
+      "recommended": "English",
+      "source": "Commercial choice",
+      "value": null
+    },
+    "D15": {
+      "label": "date the documents come into force",
+      "recommended": "the date the PM approves and publishes them",
+      "source": "UK GDPR Art 13(3) and NDPA 2023 s.27 (information when data is collected); version control for the DPA",
+      "value": null
+    },
+    "D16": {
+      "label": "notice we give customers before adding or replacing a sub-processor",
+      "recommended": "30 days, with the right to object",
+      "source": "UK GDPR Art 28(2); GAID 2025 Art 34; DigitalOcean and AWS give 30 days, WorkOS 14 days, Anthropic 15 days, Postmark 7 days",
+      "value": null
+    },
+    "D17": {
+      "label": "support contact",
+      "recommended": "the support channel chosen for docs/14 §11 Q10",
+      "source": "docs/14 §11 Q10 (open); WCAG 2.2 SC 3.2.6 consistent help",
+      "value": null
+    },
+    "D18": {
+      "label": "notice we give before changing the terms",
+      "recommended": "30 days by email to workspace admins, except changes the law requires sooner",
+      "source": "Commercial choice; fairness of changes to terms",
+      "value": null
+    },
+    "D19": {
+      "label": "indemnity between the parties under the DPA",
+      "recommended": "each party covers losses from its own breach of data protection law, within the liability limit (D10); a lawyer to confirm",
+      "source": "GAID 2025 Art 34(2)(q)",
+      "value": null
+    },
+    "D20": {
+      "label": "insurance we hold that covers data protection claims",
+      "recommended": "name the cyber or professional indemnity cover held, or say there is none yet",
+      "source": "GAID 2025 Art 34(2)(r)",
+      "value": null
+    },
+    "D21": {
+      "label": "force majeure (events outside either party's control)",
+      "recommended": "neither party is liable for delays caused by events outside its reasonable control, but security and breach-notice duties continue",
+      "source": "GAID 2025 Art 34(2)(s); UK GDPR Art 32-33 duties cannot be paused",
+      "value": null
+    },
+    "R1": {
+      "label": "how long workspace data is kept after an admin asks to delete the workspace",
+      "recommended": "deleted 7 days after the request; gone from backups 7 days after that",
+      "source": "UK GDPR Art 5(1)(e), 17 and 28(3)(g); NDPA 2023 s.24(1)(d), s.34; GAID 2025 Art 38; PRD §10 Q6",
+      "value": null
+    },
+    "R2": {
+      "label": "how long a cloud connection's data is kept after the customer disconnects it and asks for its data to be deleted",
+      "recommended": "deleted within 15 minutes of the request, as today; gone from backups within 7 days",
+      "source": "UK GDPR Art 28(3)(g); PRD §10 Q6",
+      "value": null
+    },
+    "R3": {
+      "label": "how long cost and resource data is kept while a workspace is in use",
+      "recommended": "while the workspace exists; the customer can delete it at any time (docs/09 §2.4 plans 25 months for cost history)",
+      "source": "UK GDPR Art 28(3)(g) (the customer decides); docs/09 §2.4; PRD §10 Q6",
+      "value": null
+    },
+    "R4": {
+      "label": "how long the audit log is kept",
+      "recommended": "12 months online, then 3 years in an archive, then deleted (docs/09 §2.4); needs a purge job first",
+      "source": "UK GDPR Art 5(1)(e); ADR-015; docs/09 §2.4; PRD §10 Q6",
+      "value": null
+    },
+    "R5": {
+      "label": "how long a person's Cloudoptics account is kept",
+      "recommended": "deleted 30 days after the person leaves their last workspace or asks; needs building first",
+      "source": "UK GDPR Art 5(1)(e) and 17; NDPA 2023 s.34(1)(d); PRD §10 Q6",
+      "value": null
+    },
+    "R6": {
+      "label": "how long anonymous site-visit counts are kept",
+      "recommended": "400 days, as today",
+      "source": "UK GDPR Art 5(1)(e); PECR Schedule A1 para 5; the counts hold no identifier",
+      "value": null
+    },
+    "R7": {
+      "label": "how long rate-limit counters (a hash of the IP address) are kept",
+      "recommended": "about 10 minutes, as today",
+      "source": "UK GDPR Art 5(1)(c) and (e)",
+      "value": null
+    },
+    "R8": {
+      "label": "how long the record of emails we sent (recipient and subject) is kept",
+      "recommended": "90 days (docs/09 §2.4); needs a purge job first",
+      "source": "UK GDPR Art 5(1)(e); docs/09 §2.4",
+      "value": null
+    },
+    "R9": {
+      "label": "how long Postmark keeps the emails it sent for us",
+      "recommended": "the shortest period the Postmark plan allows (7 days with its retention add-on; 45 days by default)",
+      "source": "Postmark privacy and retention pages (docs/legal/sources.md); the account's setting couldn't be checked",
+      "value": null
+    },
+    "R10": {
+      "label": "how long server logs at DigitalOcean (which can show IP addresses) are kept",
+      "recommended": "confirm with DigitalOcean, then state it; switch off access logs we do not use",
+      "source": "UK GDPR Art 5(1)(e); DigitalOcean does not document runtime log retention (docs/legal/sources.md)",
+      "value": null
+    },
+    "R11": {
+      "label": "how long invitations (to a workspace, or to a cloud admin to connect an account) are kept after they expire or are used",
+      "recommended": "30 days after they expire or are used; needs a purge job first",
+      "source": "UK GDPR Art 5(1)(e) and 14 (the cloud admin did not give us their address)",
+      "value": null
+    },
+    "R12": {
+      "label": "how long sign-up and campaign records (which campaign brought a new workspace) are kept",
+      "recommended": "13 months, then kept only as totals; needs a purge job first",
+      "source": "UK GDPR Art 5(1)(e); migration 0038",
+      "value": null
+    }
+  },
+  "facts": {
+    "appRegion": { "value": "lon", "file": "infra/digitalocean/app.yaml", "pattern": "^region: (\\w+)" },
+    "databaseRegion": { "value": "lon1", "file": "infra/digitalocean/provision.py", "pattern": "^REGION = \"([a-z0-9]+)\"" },
+    "awsRegion": { "value": "eu-west-2", "file": "infra/aws/bootstrap.py", "pattern": "^REGION = \"([a-z0-9-]+)\"" },
+    "kmsRegion": { "value": "eu-west-2", "file": "apps/api/src/cloudoptics/platform/settings.py", "pattern": "kms_region: str = \"([a-z0-9-]+)\"" },
+    "graceDays": { "value": 7, "file": "apps/api/src/cloudoptics/platform/settings.py", "pattern": "tenant_deletion_grace_days: int = Field\\(default=(\\d+)" },
+    "deletionPollMinutes": { "value": 15, "file": "apps/api/src/cloudoptics/privacy/jobs.py", "pattern": "cron=\"\\*/(\\d+) \\* \\* \\* \\*\"" },
+    "auditLogKept": { "value": "audit_log", "file": "apps/api/src/cloudoptics/privacy/deletion.py", "pattern": "^    \"(audit_log)\": \"append-only" },
+    "accountsNotWorkspaceData": { "value": "app_user", "file": "apps/api/src/cloudoptics/privacy/deletion.py", "pattern": "User accounts \\(``(app_user)``\\) are not workspace data" },
+    "auditLogStoresIp": { "value": "inet", "file": "apps/api/migrations/versions/0001_tenancy_identity_connections_audit.py", "pattern": "^\\s+ip\\s+(inet),$" },
+    "siteVisitDays": { "value": 400, "file": "apps/api/src/cloudoptics/analytics/site.py", "pattern": "DELETE FROM site_event WHERE occurred_at < now\\(\\) - interval '(\\d+) days'" },
+    "rateLimitMinutes": { "value": 10, "file": "apps/api/src/cloudoptics/platform/ratelimit.py", "pattern": "^_KEEP = \"(\\d+) minutes\"" },
+    "beaconHonoursGpc": { "value": "globalPrivacyControl", "file": "apps/site/src/scripts/beacon.mjs", "pattern": "nav\\.(globalPrivacyControl) === true" },
+    "exportDays": { "value": 7, "file": "apps/api/src/cloudoptics/exports/service.py", "pattern": "^KEEP_DAYS = (\\d+)" },
+    "metricDays": { "value": 40, "file": "apps/api/src/cloudoptics/metrics/puller.py", "pattern": "^KEEP_DAYS = (\\d+)" },
+    "mapSnapshots": { "value": 3, "file": "apps/api/src/cloudoptics/costmap/snapshots.py", "pattern": "^KEEP_SNAPSHOTS = (\\d+)" },
+    "supportDefaultMinutes": { "value": 60, "file": "apps/api/src/cloudoptics/support/service.py", "pattern": "^DEFAULT_MINUTES = (\\d+)" },
+    "supportMaxMinutes": { "value": 120, "file": "apps/api/src/cloudoptics/support/service.py", "pattern": "^MAX_MINUTES = (\\d+)" },
+    "supportReadOnly": { "value": "GET", "file": "apps/api/src/cloudoptics/support/service.py", "pattern": "^SAFE_METHODS = frozenset\\(\\{\"(GET)\", \"HEAD\"\\}\\)" },
+    "inviteDays": { "value": 7, "file": "apps/api/src/cloudoptics/identity/invites.py", "pattern": "^INVITE_DAYS = (\\d+)" },
+    "connectInviteDays": { "value": 7, "file": "apps/api/src/cloudoptics/connectors/handoff.py", "pattern": "^INVITE_DAYS = (\\d+)" },
+    "backupDays": { "value": 7, "file": "docs/11g_runbooks_and_operational_readiness.md", "pattern": "Daily automatic backups kept (\\d+) days" },
+    "narrativeEnabled": { "value": "False", "file": "apps/api/src/cloudoptics/platform/settings.py", "pattern": "narrative_enabled: bool = (\\w+)" },
+    "narrativeModel": { "value": "claude-opus-5-5", "file": "apps/api/src/cloudoptics/platform/settings.py", "pattern": "narrative_model: str = \"([^\"]+)\"" },
+    "workspaceNarrativeDefault": { "value": "false", "file": "apps/api/migrations/versions/0072_narrative_opt_in.py", "pattern": "^ALTER TABLE tenant ALTER COLUMN narrative_enabled SET DEFAULT (\\w+);" },
+    "realNamesDefault": { "value": "false", "file": "apps/api/migrations/versions/0071_deploy_review_requests.py", "pattern": "ADD COLUMN narrative_real_names boolean NOT NULL DEFAULT (\\w+)" },
+    "postmarkHost": { "value": "api.postmarkapp.com", "file": "apps/api/src/cloudoptics/notifications/email.py", "pattern": "^POSTMARK_URL = \"https://([^/\"]+)" },
+    "workosHost": { "value": "api.workos.com", "file": "apps/api/src/cloudoptics/platform/settings.py", "pattern": "workos_api_base: str = \"https://([^\"]+)\"" },
+    "themeKey": { "value": "cloudoptics-theme", "file": "apps/site/public/theme.js", "pattern": "var KEY = '([^']+)'" },
+    "refreshTokenStorage": { "value": "local storage", "file": "apps/web/src/app/AuthGate.tsx", "pattern": "refresh token lives in (local storage)" },
+    "fxFeedDefault": { "value": "", "file": "apps/api/src/cloudoptics/platform/settings.py", "pattern": "fx_feed_url: str = \"([^\"]*)\"" }
+  },
+  "subprocessors": [
+    {
+      "name": "DigitalOcean",
+      "entity": "DigitalOcean, LLC (United States)",
+      "purpose": "Runs Cloudoptics: the app, the API, the background workers and the database.",
+      "data": "Everything Cloudoptics stores: accounts, workspace settings, the cost and resource data read from your cloud accounts, reports, the audit log (with IP addresses), the record of emails sent, and server logs.",
+      "location": "London, United Kingdom (App Platform region lon, database region lon1). Pages are delivered through a content delivery network that DigitalOcean runs with Cloudflare. Daily database backups are kept 7 days; DigitalOcean does not say where.",
+      "transfer": "Stored in the UK. DigitalOcean is a US company: its DPA relies on the EU-US Data Privacy Framework and its UK Extension, with the EU standard contractual clauses and the UK Addendum as a fallback.",
+      "status": "In use",
+      "onByDefault": true,
+      "terms": "https://www.digitalocean.com/legal/data-processing-agreement",
+      "list": "https://www.digitalocean.com/trust/subprocessors",
+      "evidence": [
+        { "file": "infra/digitalocean/app.yaml", "contains": "region: lon" },
+        { "file": "infra/digitalocean/provision.py", "contains": "REGION = \"lon1\"" }
+      ]
+    },
+    {
+      "name": "WorkOS",
+      "entity": "WorkOS, Inc. (United States)",
+      "purpose": "Sign-in (AuthKit): passwords, multi-factor authentication, single sign-on and sign-in sessions. Cloudoptics never sees your password.",
+      "data": "Name, email address, password and second factors (held by WorkOS), and the IP address and browser details of each sign-in.",
+      "location": "United States. WorkOS makes no data-location commitment; most of its own sub-processors are in the US.",
+      "transfer": "WorkOS's DPA: EU standard contractual clauses with the UK Addendum.",
+      "status": "In use",
+      "onByDefault": true,
+      "terms": "https://workos.com/legal/dpa",
+      "list": "https://trust.workos.com/subprocessors",
+      "evidence": [
+        { "file": "apps/api/src/cloudoptics/platform/settings.py", "contains": "workos_api_base: str = \"https://api.workos.com\"" },
+        { "file": "apps/web/package.json", "contains": "\"@workos-inc/authkit-react\"" }
+      ]
+    },
+    {
+      "name": "Postmark",
+      "entity": "AC PM LLC, trading as Postmark (United States)",
+      "purpose": "Sends Cloudoptics' emails: invitations, alerts, reports, deletion notices and support-access notices.",
+      "data": "Recipients' names and email addresses, and each email's content, which can include cost figures and service names from your workspace; delivery and bounce records.",
+      "location": "United States. Postmark keeps sent emails 45 days by default.",
+      "transfer": "Postmark's DPA: the EU-US Data Privacy Framework and its UK Extension, and EU standard contractual clauses with the UK Addendum.",
+      "status": "In use",
+      "onByDefault": true,
+      "terms": "https://postmarkapp.com/dpa",
+      "list": "https://postmarkapp.com/eu-privacy#sub-processors",
+      "evidence": [{ "file": "apps/api/src/cloudoptics/notifications/email.py", "contains": "POSTMARK_URL = \"https://api.postmarkapp.com/email\"" }]
+    },
+    {
+      "name": "Amazon Web Services",
+      "entity": "Amazon Web Services (the contracting AWS company couldn't be confirmed from our records)",
+      "purpose": "Cloudoptics' own AWS account: the keys that encrypt stored connection secrets (KMS), the identity Cloudoptics uses to ask your AWS account for a read-only session (IAM, STS and IAM Roles Anywhere), and the public bucket that serves the setup templates.",
+      "data": "Workspace and connection identifiers, your AWS account IDs and role names, and connection secrets while they are encrypted or decrypted. AWS records these requests in our CloudTrail logs. No cost data is stored there.",
+      "location": "London, United Kingdom (eu-west-2).",
+      "transfer": "AWS's DPA, which the AWS Service Terms include, with the EU standard contractual clauses and the AWS UK GDPR Addendum.",
+      "status": "In use",
+      "onByDefault": true,
+      "terms": "https://aws.amazon.com/service-terms/",
+      "list": "https://aws.amazon.com/compliance/sub-processors/",
+      "evidence": [
+        { "file": "infra/aws/bootstrap.py", "contains": "REGION = \"eu-west-2\"" },
+        { "file": "apps/api/src/cloudoptics/platform/settings.py", "contains": "kms_region: str = \"eu-west-2\"" }
+      ]
+    },
+    {
+      "name": "Anthropic",
+      "entity": "Anthropic, PBC (United States)",
+      "purpose": "Writes the wording of application-map reports with Claude, when switched on.",
+      "data": "The report's evidence: cost figures, workload features, your answers to the report's questions, price-list versions, commitments, and stand-in labels such as \"web service 1\". Never resource names, ARNs, IDs, tags or account IDs. If an admin chooses real names in reports, Cloudoptics puts them back in after the text comes back; they are not sent.",
+      "location": "United States. Anthropic stores data in the US and may process requests in the US, Europe, Asia or Australia.",
+      "transfer": "Anthropic's DPA: EU standard contractual clauses with the UK Addendum.",
+      "status": "Off unless a workspace admin turns it on. It is also off for every workspace until Cloudoptics turns on the service-wide switch.",
+      "onByDefault": false,
+      "terms": "https://www.anthropic.com/legal/data-processing-addendum",
+      "list": null,
+      "evidence": [
+        { "file": "apps/api/src/cloudoptics/costmap/report/narrative.py", "contains": "import anthropic" },
+        { "file": "apps/api/src/cloudoptics/platform/settings.py", "contains": "narrative_enabled: bool = False" }
+      ]
+    }
+  ],
+  "notSubprocessors": [
+    {
+      "name": "Your own cloud accounts",
+      "why": "Cloudoptics reads cost and resource data from your AWS accounts with the read-only roles you create. Your cloud provider works for you, not for us. During the pilot this is AWS only."
+    },
+    {
+      "name": "AWS Price List API",
+      "why": "Public price lists that Cloudoptics downloads. We send no customer data, only which price files we need."
+    },
+    {
+      "name": "GitHub",
+      "why": "Holds Cloudoptics' source code and runs its build checks. No customer or user data goes there."
+    },
+    {
+      "name": "Exchange-rate feed",
+      "why": "Not set up. If one is added, Cloudoptics would download rates and send no customer data."
+    },
+    {
+      "name": "Google Cloud (not offered)",
+      "why": "A Google Cloud connector exists in the code but is not offered during the AWS-only pilot. It uses a Google Cloud project that Cloudoptics owns, so Google would become a sub-processor. We would add it here, with notice, before offering it."
+    },
+    {
+      "name": "Microsoft Azure (not offered)",
+      "why": "An Azure connector exists in the code but is not offered during the AWS-only pilot. We would check whether it makes Microsoft a sub-processor, and list it with notice if so, before offering it."
+    }
+  ],
+  "hosts": {
+    "api.workos.com": "WorkOS",
+    "api.postmarkapp.com": "Postmark",
+    "pricing.us-east-1.amazonaws.com": "AWS Price List API",
+    "api.digitalocean.com": "Your own cloud accounts",
+    "cloud.digitalocean.com": "Your own cloud accounts",
+    "login.microsoftonline.com": "Microsoft Azure (not offered)",
+    "management.azure.com": "Microsoft Azure (not offered)",
+    "storage.azure.com": "Microsoft Azure (not offered)",
+    "bigquery.googleapis.com": "Google Cloud (not offered)",
+    "cloudresourcemanager.googleapis.com": "Google Cloud (not offered)",
+    "compute.googleapis.com": "Google Cloud (not offered)",
+    "iam.googleapis.com": "Google Cloud (not offered)",
+    "iamcredentials.googleapis.com": "Google Cloud (not offered)",
+    "monitoring.googleapis.com": "Google Cloud (not offered)",
+    "recommender.googleapis.com": "Google Cloud (not offered)",
+    "sqladmin.googleapis.com": "Google Cloud (not offered)",
+    "sts.googleapis.com": "Google Cloud (not offered)",
+    "www.googleapis.com": "Google Cloud (not offered)",
+    "console.aws.amazon.com": "link",
+    "console.cloud.google.com": "link",
+    "learn.microsoft.com": "link",
+    "portal.azure.com": "link",
+    "cloudoptics-templates.invalid": "placeholder"
+  },
+  "dependencies": {
+    "alembic": "library",
+    "anthropic": "Anthropic",
+    "boto3": "Amazon Web Services",
+    "cryptography": "library",
+    "email-validator": "library",
+    "fastapi": "library",
+    "httpx": "library",
+    "procrastinate": "library",
+    "pyarrow": "library",
+    "psycopg": "library",
+    "numpy": "library",
+    "pydantic": "library",
+    "pydantic-settings": "library",
+    "pyjwt": "library",
+    "pyyaml": "library",
+    "regex": "library",
+    "sqlalchemy": "library",
+    "structlog": "library",
+    "uvicorn": "library",
+    "tzdata": "library",
+    "@cloudoptics/design-tokens": "library",
+    "@tanstack/react-query": "library",
+    "@tanstack/react-router": "library",
+    "@workos-inc/authkit-react": "WorkOS",
+    "elkjs": "library",
+    "lucide-react": "library",
+    "react": "library",
+    "react-dom": "library"
+  }
+}
