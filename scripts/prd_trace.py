@@ -20,7 +20,8 @@ What counts as a test (so a skipped or never-collected test is never proof):
     `Test*` classes without `__init__` (pytest's good-practices rules), read with `ast`.
     Skip, skipif and xfail marks on the function or its class, or in a module or class
     `pytestmark`, rule it out.
-  * TypeScript: `it`/`test`/`describe`/`suite` calls in *.test.ts(x) and *.spec.ts(x), read after
+  * TypeScript and JavaScript: `it`/`test`/`describe`/`suite` calls in *.test.ts(x), *.spec.ts(x)
+    and the public site's node:test files (apps/site/tests/*.test.mjs), read after
     comments and string contents are masked. `.skip`, `.skipIf`, `.runIf`, `.todo`, `.fixme`,
     `.fails`, an options object with `skip`/`todo`/`fails`/`fixme: true`, a test with no body,
     and anything inside a `describe` with those rule it out.
@@ -51,9 +52,15 @@ NEEDS_TEST = ("done", "partial", "gated")
 NEEDS_NOTE = ("partial", "gated")
 OPEN_OK = ("owner", "phase7")  # --require-complete does not ask for these
 PREFIXES = ("CUR", "FXT", "GRD", "CRD", "REV", "ALR", "CLW", "MAP", "ARC", "LOC")
-TEST_ROOTS = ("apps/api/tests", "tools/cur-fixture/tests", "apps/web/src", "apps/e2e")
+TEST_ROOTS = (
+    "apps/api/tests",
+    "tools/cur-fixture/tests",
+    "apps/web/src",
+    "apps/e2e",
+    "apps/site/tests",
+)
 SKIP_DIRS = {"node_modules", "__pycache__", ".venv", "dist"}
-TS_SUFFIXES = (".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx")
+TS_SUFFIXES = (".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx", ".test.mjs")
 
 # `owner` hides an item from --require-complete, so only these may use it. Each is a business
 # action or a measurement by people, not code. Adding to this list is a reviewed decision.

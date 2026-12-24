@@ -1,28 +1,28 @@
 {
-  "$comment": "Source data for the legal pages (ADR-025): the PM's open decisions, the facts the pages quote (each checked against its file by tests/legal-pages.test.mjs), the sub-processors and the outside services the code talks to. A decision's value stays null until the PM decides (docs/legal/decisions-for-pm.md); an approved build fails while any is null. Vendor facts were read from each vendor's own pages on 24 Dec 2026 (docs/legal/sources.md).",
+  "$comment": "Source data for the legal pages (ADR-025): the PM's open decisions, the facts the pages quote (each checked against its file by tests/legal-pages.test.mjs), the sub-processors and the outside services the code talks to. hosts, dynamicHosts, awsServices and dependencies classify everything tests/vendor-scan.mjs finds, as a sub-processor or outside service named below, or as link (a page people open), placeholder, local (development) or own (our domain). code lists what the pages say the code does not do. A decision's value stays null until the PM decides (docs/legal/decisions-for-pm.md); an approved build fails while any is null. Vendor facts were read from each vendor's own pages on 24 Dec 2026 (docs/legal/sources.md).",
   "decisions": {
     "D1": {
       "label": "legal name of the company that runs Cloudoptics",
       "recommended": "the exact name on the Companies House register",
-      "source": "UK GDPR Art 13(1)(a), 14(1)(a); NDPA 2023 s.27(1)(a); GAID 2025 Art 27(a) and Art 34(b)",
+      "source": "UK GDPR Art 13(1)(a), 14(1)(a); NDPA 2023 s.27(1)(a); GAID 2025 Art 27(3)(a) and Art 34(2)(b)",
       "value": null
     },
     "D2": {
       "label": "registered office address",
       "recommended": "the registered office address",
-      "source": "UK GDPR Art 13(1)(a); GAID 2025 Art 34(c)",
+      "source": "UK GDPR Art 13(1)(a); GAID 2025 Art 34(2)(c)",
       "value": null
     },
     "D3": {
       "label": "company number and where the company is registered",
       "recommended": "the Companies House number and its jurisdiction",
-      "source": "Identifies the contracting party in the terms and the DPA (UK GDPR Art 28(3); GAID 2025 Art 34(b))",
+      "source": "Identifies the contracting party in the terms and the DPA (UK GDPR Art 28(3); GAID 2025 Art 34(2)(b))",
       "value": null
     },
     "D4": {
       "label": "email address for privacy questions, requests and complaints",
       "recommended": "a role address such as privacy@cloudboosta.com, read every working day",
-      "source": "UK GDPR Art 13(1)(a); DPA 2018 s.164A (complaints, electronic form); NDPA 2023 s.27(1)(a); GAID 2025 Art 27(h)",
+      "source": "UK GDPR Art 13(1)(a); DPA 2018 s.164A (complaints, electronic form); NDPA 2023 s.27(1)(a); GAID 2025 Art 27(3)(i) (a contact for prompt internal remediation) and (j) (the right to complain to the NDPC)",
       "value": null
     },
     "D5": {
@@ -40,7 +40,7 @@
     "D7": {
       "label": "Nigeria: whether Cloudboosta is a data controller of major importance, and its NDPC registration",
       "recommended": "not yet; register before processing data of more than 200 people in Nigeria in six months",
-      "source": "NDPA 2023 s.44 and s.65; GAID 2025 Art 8(2) and Schedule 7 (ordinary level: more than 200 data subjects in six months)",
+      "source": "NDPA 2023 s.44(1) and s.65; GAID 2025 Art 8(2) (operating in Nigeria includes targeting people there) and Schedule 7 para 1(1)(a) (more than 200 data subjects in six months); whether the sector list in para 1(1)(c) also applies is to be verified by a Nigerian lawyer",
       "value": null
     },
     "D8": {
@@ -76,7 +76,7 @@
     "D13": {
       "label": "minimum age to use Cloudoptics",
       "recommended": "18",
-      "source": "Business service; NDPA 2023 s.31 needs parental consent under 18 (Child's Right Act 2003); UK GDPR Art 8(1) uses 13 for consent-based online services",
+      "source": "Business service. NDPA 2023 s.31(1) needs a parent's or guardian's consent only where a controller relies on consent for a child's data, which we do not; s.31(5) leaves services that children of 13 and over ask for to future NDPC regulations; s.65 takes the meaning of child from the Child's Right Act 2003 (under 18: to be verified by a Nigerian lawyer, that Act was not read). UK GDPR Art 8(1) uses 13 for consent-based online services",
       "value": null
     },
     "D14": {
@@ -94,7 +94,7 @@
     "D16": {
       "label": "notice we give customers before adding or replacing a sub-processor",
       "recommended": "30 days, with the right to object",
-      "source": "UK GDPR Art 28(2); GAID 2025 Art 34; DigitalOcean and AWS give 30 days, WorkOS 14 days, Anthropic 15 days, Postmark 7 days",
+      "source": "UK GDPR Art 28(2) and (4); NDPA 2023 s.29(1)(e) (tell the controller when a new processor is engaged) and s.29(2) (a written agreement); DigitalOcean and AWS give 30 days, WorkOS 14 days, Anthropic 15 days, Postmark 7 days",
       "value": null
     },
     "D17": {
@@ -127,6 +127,12 @@
       "source": "GAID 2025 Art 34(2)(s); UK GDPR Art 32-33 duties cannot be paused",
       "value": null
     },
+    "D22": {
+      "label": "how long a customer has, after the agreement ends, to ask for its data back before we delete it",
+      "recommended": "30 days, the same window WorkOS gives us; we make the export before anything is deleted",
+      "source": "UK GDPR Art 28(3)(g): at the end the processor deletes or returns the data, at the controller's choice; WorkOS DPA (docs/legal/sources.md). Today only a workspace admin can start a deletion",
+      "value": null
+    },
     "R1": {
       "label": "how long workspace data is kept after an admin asks to delete the workspace",
       "recommended": "deleted 7 days after the request; gone from backups 7 days after that",
@@ -147,8 +153,8 @@
     },
     "R4": {
       "label": "how long the audit log is kept",
-      "recommended": "12 months online, then 3 years in an archive, then deleted (docs/09 §2.4); needs a purge job first",
-      "source": "UK GDPR Art 5(1)(e); ADR-015; docs/09 §2.4; PRD §10 Q6",
+      "recommended": "12 months, then deleted; needs a scheduled purge job first (today it is never deleted)",
+      "source": "UK GDPR Art 5(1)(c) and (e). Kept for security and accountability (ADR-015); no law sets a period for it. docs/09 §2.4 plans 12 months online and 3 years archived, which no law we read requires; PRD §10 Q6",
       "value": null
     },
     "R5": {
@@ -164,9 +170,9 @@
       "value": null
     },
     "R7": {
-      "label": "how long rate-limit counters (a hash of the IP address) are kept",
-      "recommended": "about 10 minutes, as today",
-      "source": "UK GDPR Art 5(1)(c) and (e)",
+      "label": "how long rate-limit counters (an unsalted hash of the IP address or sign-in ID) are kept",
+      "recommended": "10 minutes, enforced by a scheduled purge; needs a scheduled purge job first (today old counters are deleted only by about 1 in 100 later requests, so they stay while traffic stops)",
+      "source": "UK GDPR Art 5(1)(c) and (e); platform/ratelimit.py (_KEEP, _CLEANUP_SHARE)",
       "value": null
     },
     "R8": {
@@ -212,6 +218,19 @@
     "auditLogStoresIp": { "value": "inet", "file": "apps/api/migrations/versions/0001_tenancy_identity_connections_audit.py", "pattern": "^\\s+ip\\s+(inet),$" },
     "siteVisitDays": { "value": 400, "file": "apps/api/src/cloudoptics/analytics/site.py", "pattern": "DELETE FROM site_event WHERE occurred_at < now\\(\\) - interval '(\\d+) days'" },
     "rateLimitMinutes": { "value": 10, "file": "apps/api/src/cloudoptics/platform/ratelimit.py", "pattern": "^_KEEP = \"(\\d+) minutes\"" },
+    "rateLimitCleanupShare": { "value": 0.01, "file": "apps/api/src/cloudoptics/platform/ratelimit.py", "pattern": "^_CLEANUP_SHARE = ([0-9.]+)$" },
+    "rateLimitCleanupOnHit": { "value": "_CLEANUP_SHARE", "file": "apps/api/src/cloudoptics/platform/ratelimit.py", "pattern": "^            if random\\.random\\(\\) < (_CLEANUP_SHARE):" },
+    "rateLimitIpHash": { "value": "sha256", "file": "apps/api/src/cloudoptics/platform/ratelimit.py", "pattern": "^    return hashlib\\.(\\w+)\\(raw\\.encode\\(\\)\\)\\.hexdigest\\(\\)\\[:32\\]$" },
+    "rateLimitIpv6Prefix": { "value": 64, "file": "apps/api/src/cloudoptics/platform/ratelimit.py", "pattern": "ip_network\\(f\"\\{addr\\}/(\\d+)\"" },
+    "rateLimitUserHash": { "value": "sha256", "file": "apps/api/src/cloudoptics/platform/ratelimit.py", "pattern": "^    key = hashlib\\.(\\w+)\\(subject\\.encode\\(\\)\\)\\.hexdigest\\(\\)\\[:32\\]$" },
+    "beaconRateLimited": { "value": "site", "file": "apps/api/src/cloudoptics/analytics/site.py", "pattern": "Depends\\(per_ip\\(\"(site)\"" },
+    "emailLogDeletedWithWorkspace": { "value": "notification", "file": "apps/api/src/cloudoptics/privacy/deletion.py", "pattern": "^    \"(notification)\": TenantTable\\(None\\)," },
+    "invitesDeletedWithWorkspace": { "value": "invite", "file": "apps/api/src/cloudoptics/privacy/deletion.py", "pattern": "^    \"(invite)\": TenantTable\\(None\\)," },
+    "connectInvitesDeletedWithConnection": { "value": "connect_invite", "file": "apps/api/src/cloudoptics/privacy/deletion.py", "pattern": "^    \"(connect_invite)\": TenantTable\\(\"connection_id\"\\)," },
+    "signupSourceDeletedWithWorkspace": { "value": "funnel_event", "file": "apps/api/src/cloudoptics/privacy/deletion.py", "pattern": "^    \"(funnel_event)\": TenantTable\\(None\\)," },
+    "supportRequestsDeletedWithWorkspace": { "value": "support_access_request", "file": "apps/api/src/cloudoptics/privacy/deletion.py", "pattern": "^    \"(support_access_request)\": TenantTable\\(None\\)," },
+    "exportsDeletedWithWorkspace": { "value": "export_job", "file": "apps/api/src/cloudoptics/privacy/deletion.py", "pattern": "^    \"(export_job)\": TenantTable\\(None\\)," },
+    "deletionAdminOnly": { "value": "AdminAccess", "file": "apps/api/src/cloudoptics/privacy/routes.py", "pattern": "^    body: TenantDeleteBody, request: Request, access: (AdminAccess), session: Session$" },
     "beaconHonoursGpc": { "value": "globalPrivacyControl", "file": "apps/site/src/scripts/beacon.mjs", "pattern": "nav\\.(globalPrivacyControl) === true" },
     "exportDays": { "value": 7, "file": "apps/api/src/cloudoptics/exports/service.py", "pattern": "^KEEP_DAYS = (\\d+)" },
     "metricDays": { "value": 40, "file": "apps/api/src/cloudoptics/metrics/puller.py", "pattern": "^KEEP_DAYS = (\\d+)" },
@@ -281,7 +300,7 @@
     {
       "name": "Amazon Web Services",
       "entity": "Amazon Web Services (the contracting AWS company couldn't be confirmed from our records)",
-      "purpose": "Cloudoptics' own AWS account: the keys that encrypt stored connection secrets (KMS), the identity Cloudoptics uses to ask your AWS account for a read-only session (IAM, STS and IAM Roles Anywhere), and the public bucket that serves the setup templates.",
+      "purpose": "Cloudoptics' own AWS account: the keys that encrypt stored connection secrets (KMS), the identity Cloudoptics uses to ask your AWS account for a read-only session (IAM, STS and IAM Roles Anywhere), and the public bucket that holds the published setup templates.",
       "data": "Workspace and connection identifiers, your AWS account IDs and role names, and connection secrets while they are encrypted or decrypted. AWS records these requests in our CloudTrail logs. No cost data is stored there.",
       "location": "London, United Kingdom (eu-west-2).",
       "transfer": "AWS's DPA, which the AWS Service Terms include, with the EU standard contractual clauses and the AWS UK GDPR Addendum.",
@@ -322,7 +341,7 @@
     },
     {
       "name": "GitHub",
-      "why": "Holds Cloudoptics' source code and runs its build checks. No customer or user data goes there."
+      "why": "Holds Cloudoptics' source code and runs its build checks; DigitalOcean builds the service from it. Some setup templates are also published there as public files. No customer or user data goes there."
     },
     {
       "name": "Exchange-rate feed",
@@ -360,7 +379,88 @@
     "console.cloud.google.com": "link",
     "learn.microsoft.com": "link",
     "portal.azure.com": "link",
-    "cloudoptics-templates.invalid": "placeholder"
+    "cloudoptics-templates.invalid": "placeholder",
+    "*.authkit.app": "WorkOS",
+    "cloudoptics-public-*.s3.*": "Amazon Web Services",
+    "*.*": "Microsoft Azure (not offered)",
+    "github.com": "GitHub",
+    "raw.githubusercontent.com": "GitHub",
+    "cloudoptics.cloudboosta.com": "own",
+    "localhost": "local",
+    "*.console.aws.amazon.com": "link",
+    "aws.amazon.com": "link",
+    "docs.aws.amazon.com": "link",
+    "docs.digitalocean.com": "link",
+    "platform.claude.com": "link",
+    "docs.python.org": "link",
+    "en.wikipedia.org": "link",
+    "pydantic.dev": "link",
+    "cae.economics.cornell.edu": "link",
+    "eclipse.dev": "link",
+    "www.w3.org": "link",
+    "cloudoptics.example": "placeholder",
+    "host": "placeholder"
+  },
+  "dynamicHosts": {
+    "apps/api/src/cloudoptics/connectors/rolesanywhere.py": "Amazon Web Services",
+    "apps/api/src/cloudoptics/providers/gcp/client.py": "Google Cloud (not offered)"
+  },
+  "awsServices": {
+    "kms": "Amazon Web Services",
+    "sts": "Amazon Web Services",
+    "pricing": "AWS Price List API",
+    "application-autoscaling": "Your own cloud accounts",
+    "autoscaling": "Your own cloud accounts",
+    "bcm-data-exports": "Your own cloud accounts",
+    "ce": "Your own cloud accounts",
+    "cloudformation": "Your own cloud accounts",
+    "cloudwatch": "Your own cloud accounts",
+    "compute-optimizer": "Your own cloud accounts",
+    "ec2": "Your own cloud accounts",
+    "elb": "Your own cloud accounts",
+    "elbv2": "Your own cloud accounts",
+    "lambda": "Your own cloud accounts",
+    "organizations": "Your own cloud accounts",
+    "rds": "Your own cloud accounts",
+    "s3": "Your own cloud accounts",
+    "savingsplans": "Your own cloud accounts",
+    "ecs": "Your own cloud accounts",
+    "eks": "Your own cloud accounts",
+    "elasticache": "Your own cloud accounts",
+    "dynamodb": "Your own cloud accounts",
+    "sqs": "Your own cloud accounts",
+    "sns": "Your own cloud accounts",
+    "apigateway": "Your own cloud accounts",
+    "apigatewayv2": "Your own cloud accounts",
+    "resourcegroupstaggingapi": "Your own cloud accounts",
+    "servicecatalog-appregistry": "Your own cloud accounts",
+    "route53": "Your own cloud accounts",
+    "resource-explorer-2": "Your own cloud accounts"
+  },
+  "awsClientWrappers": {
+    "apps/api/src/cloudoptics/connectors/aws.py": { "why": "the session wrapper: its callers name the service", "constants": [] },
+    "apps/api/src/cloudoptics/costmap/discovery.py": {
+      "why": "map discovery asks for the services in these constants",
+      "constants": ["REGIONAL_SERVICES", "ACCOUNT_REGIONAL_CLIENTS", "ACCOUNT_GLOBAL_CLIENTS"]
+    }
+  },
+  "code": {
+    "keptOnWorkspaceDeletion": ["audit_log", "data_deletion", "tenant_data_version", "data_version_pending"],
+    "absent": [
+      { "pattern": "DELETE\\s+FROM\\s+audit_log\\b", "claim": "the audit log is not deleted automatically yet (R4)" },
+      { "pattern": "DELETE\\s+FROM\\s+app_user\\b", "claim": "accounts are not deleted automatically yet (R5)" },
+      { "pattern": "DELETE\\s+FROM\\s+notification\\b", "claim": "the email log is kept while the workspace exists (R8)" },
+      { "pattern": "DELETE\\s+FROM\\s+invite\\b", "claim": "workspace invitations are kept while the workspace exists (R11)" },
+      { "pattern": "DELETE\\s+FROM\\s+connect_invite\\b", "claim": "connect invitations are kept until the workspace or their connection is deleted (R11)" },
+      { "pattern": "DELETE\\s+FROM\\s+funnel_event\\b", "claim": "sign-up records are not deleted automatically yet (R12)" }
+    ],
+    "onlyIn": [
+      {
+        "pattern": "DELETE\\s+FROM\\s+rate_limit_counter|\\bCLEANUP\\b",
+        "files": ["apps/api/src/cloudoptics/platform/ratelimit.py"],
+        "claim": "rate-limit counters are cleared only by the limiter itself, with no scheduled clean-up (R7)"
+      }
+    ]
   },
   "dependencies": {
     "alembic": "library",

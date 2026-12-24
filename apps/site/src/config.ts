@@ -2,15 +2,20 @@
 // at /, the app under /app and the demo under /demo, on one origin.
 import claimsJson from './data/claims.json'
 import permissionsJson from './generated/permissions.json'
-import { LEGAL_PAGES, legalSwitches } from './legal/switch.mjs'
+import { LEGAL_PAGES } from './legal/switch.mjs'
 
 const env = import.meta.env as Record<string, string | undefined>
 
 // The legal pages (ADR-025): built and linked from the footer only with SITE_LEGAL_PAGES=on, and
-// a draft (banner, noindex, not in the sitemap) until SITE_LEGAL_APPROVED=on as well.
-// Each key is named here on purpose: at build time Astro copies into import.meta.env only the
-// private variables whose names appear in the file that reads it.
-export const legal = legalSwitches({ SITE_LEGAL_PAGES: env.SITE_LEGAL_PAGES, SITE_LEGAL_APPROVED: env.SITE_LEGAL_APPROVED })
+// a draft (banner, noindex, not in the sitemap) until SITE_LEGAL_APPROVED=on as well. The
+// switches are not read here: scripts/legal-pages.mjs resolves them once, from the build's
+// environment, and passes the result in as this constant (a Vite define). One source, so the
+// routes and everything that links to them always agree, and a .env file cannot turn them on.
+declare const __CLOUDOPTICS_LEGAL__: { pages: boolean; approved: boolean; draft: boolean } | undefined
+if (typeof __CLOUDOPTICS_LEGAL__ !== 'object' || __CLOUDOPTICS_LEGAL__ === null) {
+  throw new Error('The legal switches are missing: astro.config.mjs must include the legal-pages integration.')
+}
+export const legal = __CLOUDOPTICS_LEGAL__
 export const legalLinks = legal.pages ? LEGAL_PAGES : []
 
 export const APP_PATH = (env.SITE_APP_PATH ?? '/app').replace(/\/$/, '')

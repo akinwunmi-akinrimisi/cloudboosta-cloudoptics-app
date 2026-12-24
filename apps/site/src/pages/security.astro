@@ -179,8 +179,9 @@ const sections = [
         </dl>
         <p class="muted small mt-s">
           This public site sets no cookies and loads nothing from other websites. It counts page visits itself (first-party, no cookies): the
-          page, the site you came from and any campaign tag, never your IP address or an identifier. It sends nothing if your browser asks not
-          to be tracked.
+          visit record holds the page, the site you came from and any campaign tag, with no IP address or identifier. The request passes our
+          rate limit, which keeps an unsalted hash of your IP address for a short time. It sends nothing if your browser asks not to be
+          tracked.
         </p>
       </div>
     </div>

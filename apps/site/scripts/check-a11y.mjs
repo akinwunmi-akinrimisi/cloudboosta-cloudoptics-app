@@ -6,11 +6,15 @@
 //   3. Every pair in clear-ledger-contrast-pairs.json, in the light and the dark appearance of
 //      clear-ledger.css: the theme the site itself is drawn in. The OS-dark block and the print
 //      block must carry the same values as the explicit blocks, or the check fails.
+//   4. The colours the site's own CSS gives text on its own background (the highlight, the
+//      blanks on the draft legal pages, the draft banner) must be one of those checked pairs,
+//      at 4.5:1 or more, so a change to the rule cannot slip past check 3.
 // A browser-based axe pass (Playwright) with real layout belongs to the E2E work (SITE-18).
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, resolve } from 'node:path'
 import { JSDOM, VirtualConsole } from 'jsdom'
+import { colours, LEGAL_TEXT } from './css-colours.mjs'
 import { htmlFiles } from './strip-html-comments.mjs'
 
 const require = createRequire(import.meta.url)
@@ -97,6 +101,16 @@ for (const [theme, vars] of [['light', clLight], ['dark', clDark]]) {
   }
 }
 console.log(`clear-ledger contrast: ${clPairs.pairs.length} pairs checked in light and dark`)
+
+// 4. Text the site's CSS draws on its own background
+const siteCss = readFileSync(join(import.meta.dirname, '..', 'src', 'styles', 'global.css'), 'utf8')
+for (const t of LEGAL_TEXT) {
+  const { fg, bg } = colours(siteCss, t.selector, t.from)
+  const pair = clPairs.pairs.find((p) => p.fg === fg && p.bg === bg)
+  if (!fg || !bg) problems.push(`css: ${t.selector} (${t.use}) does not set both colour and background from tokens`)
+  else if (!pair || pair.min < 4.5) problems.push(`css: ${t.selector} (${t.use}) uses ${fg} on ${bg}, which is not a checked 4.5:1 text pair`)
+  else console.log(`css: ${t.selector} is ${fg} on ${bg}: ${ratio(clLight[fg], clLight[bg]).toFixed(2)}:1 light, ${ratio(clDark[fg], clDark[bg]).toFixed(2)}:1 dark`)
+}
 
 if (problems.length) {
   console.error(`\n${problems.length} accessibility problem(s):`)

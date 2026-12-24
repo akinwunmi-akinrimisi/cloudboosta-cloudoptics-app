@@ -1,8 +1,9 @@
 ---
-// Sub-processors (PRD v2 §8 stage 3a and ARC AC9, ADR-025; UK GDPR Art 28(2) and (4), GAID 2025
-// Art 34). Rendered from src/data/legal.json, where each entry is evidenced in the code or the
-// infrastructure; tests/legal-pages.test.mjs fails if the API calls a service, or ships an SDK,
-// that is not classified there.
+// Sub-processors (PRD v2 §8 stage 3a and ARC AC9, ADR-025; UK GDPR Art 28(2) and (4), NDPA 2023
+// s.29(1)(e) and (2)). Rendered from src/data/legal.json, where each entry is evidenced in the code
+// or the infrastructure; tests/legal-pages.test.mjs fails if the API, the app or the App Platform
+// spec names a host, the API asks for an AWS service, or a runtime dependency appears, that is not
+// classified there (tests/vendor-scan.mjs).
 import Blank from '../components/legal/Blank.astro'
 import LegalSection from '../components/legal/LegalSection.astro'
 import legalData from '../data/legal.json'

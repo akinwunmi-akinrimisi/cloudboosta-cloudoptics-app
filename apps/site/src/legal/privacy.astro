@@ -1,6 +1,8 @@
 ---
 // Privacy notice (PRD v2 §8 stage 3a, ADR-025): UK GDPR Art 13 and 14, DPA 2018 s.164A, PECR
-// Schedule A1 and the Nigeria Data Protection Act 2023 s.27 with GAID 2025 Art 27. Every period
+// Schedule A1 and the Nigeria Data Protection Act 2023 s.27 with GAID 2025 Art 27(3). Nigerian
+// citations were checked in the official NDPC copies (docs/legal/sources.md); what is still to be
+// verified by a Nigerian lawyer is listed at the end of docs/legal/decisions-for-pm.md. Every period
 // and setting quoted comes from src/data/legal.json, whose facts are checked against the code by
 // tests/legal-pages.test.mjs; open decisions render as marked blanks until the PM fills them.
 import Blank from '../components/legal/Blank.astro'
@@ -14,6 +16,8 @@ import { numbered } from './sections'
 const f = Object.fromEntries(Object.entries(legalData.facts).map(([k, v]) => [k, v.value])) as Record<keyof typeof legalData.facts, string | number>
 const anthropic = legalData.subprocessors.find((s) => s.name === 'Anthropic')!
 const hours = sessionHours === 1 ? 'one hour' : `${sessionHours} hours`
+// The rate limiter clears old counters on about one request in this many (platform/ratelimit.py).
+const cleanupOneIn = Math.round(1 / Number(f.rateLimitCleanupShare))
 const sections = [
   { id: 'summary', label: 'In short', kicker: 'Summary' },
   { id: 'who', label: 'Who we are and how to reach us', kicker: 'Contact' },
@@ -143,13 +147,23 @@ const s = numbered(sections)
         <tr>
           <th scope="row">Visits to this site: the page, the site you came from, any campaign tag, and the hour</th>
           <td data-label="Where it comes from">Your browser, unless it sends Do Not Track or Global Privacy Control</td>
-          <td data-label="What we use it for">Counting which pages help people; no cookies, no IP address, no identifier is stored</td>
+          <td data-label="What we use it for">
+            Counting which pages help people. No cookies, and the visit record holds no IP address or identifier. The request itself passes our
+            rate limit, which keeps a hash of your IP address for a short time (next row).
+          </td>
           <td data-label="Legal basis">Legitimate interests (Art 6(1)(f); s.25(1)(b)(v)); statistical purposes under PECR Schedule A1</td>
         </tr>
         <tr>
-          <th scope="row">Rate limiting: a one-way hash of your IP address</th>
-          <td data-label="Where it comes from">Each request to our servers</td>
-          <td data-label="What we use it for">Stopping abuse; counters older than {f.rateLimitMinutes} minutes are deleted</td>
+          <th scope="row">
+            Rate limiting: a hash of your IP address (for IPv6, of its /64 network) or, when you are signed in, of your sign-in ID, with a count of
+            requests per minute
+          </th>
+          <td data-label="Where it comes from">Requests to our public addresses, including this site's visit counter, and every signed-in request</td>
+          <td data-label="What we use it for">
+            Stopping abuse. The hash is plain SHA-256, not salted or keyed, so an IPv4
+            address can be worked out from it: we treat it as personal data. Counters are kept briefly; <a href="#retention">How long we keep it</a>
+            says how they are removed.
+          </td>
           <td data-label="Legal basis">Legitimate interests: security (Art 6(1)(f); s.25(1)(b)(v))</td>
         </tr>
         <tr>
@@ -167,8 +181,8 @@ const s = numbered(sections)
       </tbody>
     </table>
     <p class="muted small">
-      Where we rely on legitimate interests you can object (see <a href="#rights">Your rights</a>). We do not use special categories of data, such as health data, and we
-      do not ask for them.
+      None of this relies on your consent, so there is no consent to withdraw. Where we rely on legitimate interests you can object (see
+      <a href="#rights">Your rights</a>). We do not use special categories of data, such as health data, and we do not ask for them.
     </p>
   </LegalSection>
 
@@ -276,9 +290,12 @@ const s = numbered(sections)
           <td data-label="How it is removed today">Deleted automatically after {f.siteVisitDays} days.</td>
         </tr>
         <tr>
-          <th scope="row">Rate-limit counters (hashed IP address)</th>
+          <th scope="row">Rate-limit counters (a hash of the IP address or sign-in ID)</th>
           <td data-label="Kept for"><Blank id="R7" /></td>
-          <td data-label="How it is removed today">Counters older than {f.rateLimitMinutes} minutes are deleted as new requests arrive.</td>
+          <td data-label="How it is removed today">
+            About one request in {cleanupOneIn} deletes the counters that are more than {f.rateLimitMinutes} minutes old. There is no scheduled
+            clean-up yet, so when requests stop, for example overnight, old counters stay until requests resume.
+          </td>
         </tr>
         <tr>
           <th scope="row">Our record of emails sent (recipient and subject)</th>
@@ -299,7 +316,7 @@ const s = numbered(sections)
           <th scope="row">Invitations to a workspace or to connect a cloud account</th>
           <td data-label="Kept for"><Blank id="R11" /></td>
           <td data-label="How it is removed today">
-            Links expire after {f.inviteDays} days; the invitation is kept while the workspace exists.
+            Links expire after {f.inviteDays} days; the invitation is kept until the workspace, or the cloud connection it set up, is deleted.
           </td>
         </tr>
         <tr>

@@ -1,6 +1,8 @@
 ---
 // Data processing agreement (PRD v2 §8 stage 3a, ADR-025): UK GDPR Art 28(3)(a)-(h) and 28(2)
 // and (4), Art 32-33; Nigeria Data Protection Act 2023 s.29 and s.40 with GAID 2025 Art 34(2)(a)-(t).
+// Nigerian citations were checked in the official NDPC copies (docs/legal/sources.md); what is still
+// to be verified by a Nigerian lawyer is listed at the end of docs/legal/decisions-for-pm.md.
 // The security schedule lists only what the code does today; periods come from src/data/legal.json.
 import Blank from '../components/legal/Blank.astro'
 import LegalSection from '../components/legal/LegalSection.astro'
@@ -115,7 +117,7 @@ const s = numbered(sections)
         <strong>Your other duties.</strong> We help you with security, breach notification, data protection impact assessments and consultation
         with a regulator, as far as the information we hold allows.
       </li>
-      <li><strong>The end.</strong> We delete or return the data as <a href="#end">Deletion and return at the end</a> describes.</li>
+      <li><strong>The end.</strong> We delete the data or return it, as you choose, as <a href="#end">Deletion and return at the end</a> describes.</li>
       <li><strong>Proof.</strong> We give you the information you need to show that these duties are met, and allow audits (<a href="#audits">Information and audits</a>).</li>
     </ol>
   </LegalSection>
@@ -182,15 +184,39 @@ const s = numbered(sections)
   </LegalSection>
 
   <LegalSection {...s('end')}>
+    <p>When you stop using Cloudoptics, or whenever you ask, you choose whether we delete your data or return it to you first.</p>
     <ul>
-      <li>While your workspace exists you can export your data and delete connections in the app.</li>
       <li>
-        When an admin asks us to delete the workspace, its data is deleted <Blank id="R1" /> (today: {f.graceDays} days after the request).
-        Database backups roll off {f.backupDays} days later.
+        <strong>Return.</strong> Admins can export the workspace's data from Cloudoptics at any time; each export file is kept {f.exportDays}
+        days. If you cannot, ask us before you ask for deletion and we make the export for you before anything is deleted.
       </li>
       <li>
-        We keep the audit log, which records who did what, and the record of the deletion, for <Blank id="R4" />, to show what happened and
-        meet legal duties. Everything else is deleted.
+        <strong>Deletion.</strong> When an admin asks us to delete the workspace, its data is deleted <Blank id="R1" /> (today: {f.graceDays}
+        days after the request). Database backups roll off {f.backupDays} days later.
+      </li>
+      <li>
+        <strong>If this agreement ends</strong> and no admin has asked for deletion, you have <Blank id="D22" /> to ask for your data back;
+        after that we delete it. Today only a workspace admin can start a deletion in the app, so until we can start one ourselves we ask an
+        admin to do it.
+      </li>
+    </ul>
+    <p>Some data is not deleted with the workspace, or is not in our hands to delete:</p>
+    <ul>
+      <li>
+        <strong>The audit log</strong>, which records who did what, with the IP address and browser of each request and the values before and
+        after each change. We keep it for security and accountability, to show what happened and to investigate misuse; no law requires us to
+        keep it. Kept for <Blank id="R4" />. It is not deleted automatically yet: a scheduled purge has to be built before that period can apply.
+      </li>
+      <li><strong>The record of the deletion</strong>: what was deleted, when, at whose request, and how many rows, so we can show it happened.</li>
+      <li>
+        <strong>People's Cloudoptics accounts</strong> (name, email address and sign-in ID), because a person can belong to other workspaces.
+        Accounts are not deleted automatically yet; anyone can ask us to delete theirs (<Blank id="R5" />).
+      </li>
+      <li><strong>Sign-up records</strong> that hold only a person's account ID (<Blank id="R12" />).</li>
+      <li><strong>Copies of emails at Postmark</strong>, our email provider: <Blank id="R9" /> (Postmark's default is 45 days).</li>
+      <li>
+        <strong>Server logs at DigitalOcean</strong>, our host, which can show IP addresses: <Blank id="R10" />. DigitalOcean does not say how
+        long it keeps them, and we couldn't confirm it.
       </li>
     </ul>
   </LegalSection>
@@ -206,7 +232,7 @@ const s = numbered(sections)
   <LegalSection {...s('nigeria')}>
     <p>Where the Nigeria Data Protection Act 2023 applies, these points also apply.</p>
     <ul>
-      <li>We meet the duties of a data processor in section 29 of the Act and section 34 of the 2025 General Application and Implementation Directive.</li>
+      <li>We meet the duties of a data processor in section 29 of the Act and Article 34 of the 2025 General Application and Implementation Directive.</li>
       <li>Our registration with the Nigeria Data Protection Commission: <Blank id="D7" />.</li>
       <li>
         <strong>Risks</strong> we manage: someone reaching your cloud data, personal data in resource names or tags, transfers outside Nigeria,

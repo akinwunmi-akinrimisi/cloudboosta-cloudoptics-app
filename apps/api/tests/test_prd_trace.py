@@ -750,6 +750,35 @@ def test_playwright_spec_files_in_e2e_are_scanned_with_the_same_rules(repo: Path
     assert has(errors(repo), "3b-1", "no test with that name")
 
 
+def test_the_site_node_test_files_are_scanned_with_the_same_rules(repo: Path) -> None:
+    d = repo / "apps/site/tests"
+    d.mkdir(parents=True)
+    (d / "legal.test.mjs").write_text(
+        lines(
+            "test('the switch is off by default', () => {})",
+            "describe('built', { timeout: 900_000 }, () => {",
+            "  test('the draft has a banner', () => {})",
+            "})",
+            "test.skip('not yet', () => {})",
+        ),
+        encoding="utf-8",
+    )
+    (d / "helpers.mjs").write_text(
+        "test('a helper, not a test file', () => {})\n", encoding="utf-8"
+    )
+    m = good_manifest()
+    for title in ("the switch is off by default", "the draft has a banner"):
+        m[0]["tests"] = [f"apps/site/tests/legal.test.mjs::{title}"]
+        write_manifest(repo, m)
+        assert errors(repo) == []
+    m[0]["tests"] = ["apps/site/tests/legal.test.mjs::not yet"]
+    write_manifest(repo, m)
+    assert has(errors(repo), "3b-1", "skipped")
+    m[0]["tests"] = ["apps/site/tests/helpers.mjs::a helper"]
+    write_manifest(repo, m)
+    assert has(errors(repo), "3b-1", "no test with that name")
+
+
 # 2. references must name one test
 
 

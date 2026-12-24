@@ -5,20 +5,22 @@
 // site three ways (off, draft, approved) and checks what each one publishes.
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, sep } from 'node:path'
+import { dirname, join, relative, sep } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { JSDOM } from 'jsdom'
 import legalPages from '../scripts/legal-pages.mjs'
 import { htmlFiles } from '../scripts/strip-html-comments.mjs'
-import { LEGAL_PAGES, legalSwitches, unresolved } from '../src/legal/switch.mjs'
+import { DEFINE, LEGAL_PAGES, legalSwitches, unresolved } from '../src/legal/switch.mjs'
+import { files, scan } from './vendor-scan.mjs'
 
 const SITE = join(import.meta.dirname, '..')
 const REPO = join(SITE, '..', '..')
 // Windows checkouts may have CRLF line ends; every pattern below is written for LF.
 const read = (rel) => readFileSync(join(REPO, rel), 'utf8').replace(/\r\n/g, '\n')
+const repoPath = (abs) => relative(REPO, abs).replaceAll('\\', '/')
 const legal = JSON.parse(read('apps/site/src/data/legal.json'))
 const BANNER = 'Draft — not yet in force'
 const PATHS = ['/privacy', '/terms', '/dpa', '/subprocessors']
@@ -44,19 +46,27 @@ test('unresolved names every decision that has no value yet', () => {
   assert.deepEqual(unresolved(legal.decisions), ids)
 })
 
-function runHook(env, decisions = legal.decisions) {
+function hook(env, decisions = legal.decisions, plant = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'legal-hook-'))
   mkdirSync(join(dir, 'src', 'data'), { recursive: true })
   writeFileSync(join(dir, 'src', 'data', 'legal.json'), JSON.stringify({ ...legal, decisions }))
+  for (const [name, text] of Object.entries(plant)) writeFileSync(join(dir, name), text)
   const routes = []
+  const define = {}
   const logger = { info: () => {}, warn: () => {} }
   try {
-    legalPages(env).hooks['astro:config:setup']({ config: { root: pathToFileURL(dir + sep) }, injectRoute: (r) => routes.push(r), logger })
+    legalPages(env).hooks['astro:config:setup']({
+      config: { root: pathToFileURL(dir + sep) },
+      injectRoute: (r) => routes.push(r),
+      updateConfig: (c) => Object.assign(define, c.vite?.define),
+      logger,
+    })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
-  return routes
+  return { routes, define }
 }
+const runHook = (env, decisions) => hook(env, decisions).routes
 const filled = () => Object.fromEntries(Object.entries(legal.decisions).map(([id, d]) => [id, { ...d, value: `Test value ${id}` }]))
 
 test('the integration adds no route when the switch is off', () => {
@@ -86,6 +96,50 @@ test('an approved build refuses to run while any decision is blank', () => {
   assert.deepEqual(runHook(env, filled()).map((r) => r.pattern), PATHS)
 })
 
+// Comments are not reads: strip them before looking for the switch names.
+const code = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/<!--[\s\S]*?-->/g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+
+test('the switches have one source: the integration hands them to config.ts, and a .env file cannot set them', () => {
+  const off = { pages: false, approved: false, draft: false }
+  assert.deepEqual(JSON.parse(hook({}).define[DEFINE]), off)
+  assert.deepEqual(JSON.parse(hook({ SITE_LEGAL_APPROVED: 'on' }).define[DEFINE]), off)
+  assert.deepEqual(JSON.parse(hook({ SITE_LEGAL_PAGES: 'on' }).define[DEFINE]), { pages: true, approved: false, draft: true })
+  const approved = { SITE_LEGAL_PAGES: 'on', SITE_LEGAL_APPROVED: 'on' }
+  assert.deepEqual(JSON.parse(hook(approved, filled()).define[DEFINE]), { pages: true, approved: true, draft: false })
+  // Vite would load any of these into import.meta.env; each one that sets a switch stops the build.
+  for (const name of ['.env', '.env.local', '.env.production', '.env.production.local']) {
+    assert.throws(() => hook({}, legal.decisions, { [name]: 'SITE_LEGAL_APPROVED=on\n' }), (e) => e.message.startsWith(`${name} in apps/site sets SITE_LEGAL_*`), name)
+  }
+  assert.throws(() => hook({}, legal.decisions, { '.env': 'SITE_URL=x\n  export SITE_LEGAL_PAGES = off\n' }), /sets SITE_LEGAL_/)
+  // Other settings, and .env.example (never loaded), are left alone.
+  assert.deepEqual(hook({}, legal.decisions, { '.env': 'SITE_URL=https://example.test\n', '.env.example': 'SITE_LEGAL_PAGES=on\n' }).routes, [])
+  // Only switch.mjs reads the switches; config.ts takes the define and never import.meta.env.
+  const readers = files(join(SITE, 'src'), (n) => /\.(ts|mjs|js|astro)$/.test(n)).filter((f) => code(readFileSync(f, 'utf8')).includes('SITE_LEGAL_'))
+  assert.deepEqual(readers.map(repoPath), ['apps/site/src/legal/switch.mjs'])
+  const config = read('apps/site/src/config.ts')
+  assert.match(config, new RegExp(`^declare const ${DEFINE}: `, 'm'))
+  assert.match(config, new RegExp(`^export const legal = ${DEFINE}$`, 'm'))
+  assert.doesNotMatch(code(config), /legalSwitches|SITE_LEGAL/)
+})
+
+test('a .env file never reaches an image: the root .dockerignore covers every build context', () => {
+  const rules = read('.dockerignore').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'))
+  assert.deepEqual(rules, ['**/.env', '**/.env.*', '!**/.env.example'])
+  // Docker reads .dockerignore from the root of the build context, and both builds use the
+  // repository root: the image workflow passes ".", and App Platform has no source_dir.
+  assert.match(read('.github/workflows/static-images.yml'), /docker build [^\n]*-f \$\{\{ matrix\.file \}\}[^\n]* \.$/m)
+  const site = read('infra/digitalocean/app.yaml').match(/^  - name: site\n([\s\S]*?)^  - name: /m)[1]
+  assert.match(site, /dockerfile_path: apps\/site\/Dockerfile/)
+  assert.doesNotMatch(site, /source_dir/)
+  // A Dockerfile-specific ignore file would replace the root one; one in apps/ would be ignored.
+  for (const app of ['api', 'site', 'web']) {
+    for (const f of ['.dockerignore', 'Dockerfile.dockerignore']) assert.ok(!existsSync(join(REPO, 'apps', app, f)), `apps/${app}/${f}`)
+  }
+  const tracked = execFileSync('git', ['ls-files'], { cwd: REPO, encoding: 'utf8' }).split('\n')
+  assert.ok(tracked.includes('apps/site/Dockerfile'), 'git ls-files listed nothing')
+  assert.deepEqual(tracked.filter((f) => /(^|\/)\.env(\.|$)/.test(f) && !f.endsWith('.env.example')), [])
+})
+
 test('every fact the pages quote matches the file it comes from', () => {
   const facts = Object.entries(legal.facts)
   assert.ok(facts.length >= 20, `only ${facts.length} facts`)
@@ -97,41 +151,85 @@ test('every fact the pages quote matches the file it comes from', () => {
   }
 })
 
-function pyFiles(dir) {
-  return readdirSync(dir).flatMap((name) => {
-    const p = join(dir, name)
-    if (statSync(p).isDirectory()) return pyFiles(p)
-    return name.endsWith('.py') ? [p] : []
-  })
-}
+test('what the pages say the code does not do yet is still not done', () => {
+  const py = files(join(REPO, 'apps', 'api', 'src'), (n) => n.endsWith('.py'))
+  assert.ok(py.length > 100, 'found no API code')
+  const hits = (re) => py.filter((f) => re.test(readFileSync(f, 'utf8'))).map(repoPath).sort()
+  for (const a of legal.code.absent) {
+    const re = new RegExp(a.pattern, 'i')
+    const table = a.pattern.match(/FROM\\s\+(\w+)/)[1]
+    assert.match(`DELETE FROM ${table} WHERE true`, re, `${a.pattern} cannot match a delete`)
+    assert.deepEqual(hits(re), [], `${a.claim}, but /${a.pattern}/ is now in the code: update the pages`)
+  }
+  for (const o of legal.code.onlyIn) assert.deepEqual(hits(new RegExp(o.pattern)), o.files, o.claim)
+  // A workspace deletion keeps exactly these tables (privacy/deletion.py KEPT); the email log,
+  // invitations, sign-up source, support requests and exports go with the workspace.
+  const kept = read('apps/api/src/cloudoptics/privacy/deletion.py').match(/^KEPT: dict\[str, str\] = \{\n([\s\S]*?)^\}/m)[1]
+  assert.deepEqual([...kept.matchAll(/^    "(\w+)":/gm)].map((m) => m[1]).sort(), [...legal.code.keptOnWorkspaceDeletion].sort())
+  for (const t of ['notification', 'invite', 'connect_invite', 'funnel_event', 'support_access_request', 'export_job']) {
+    assert.ok(!legal.code.keptOnWorkspaceDeletion.includes(t), t)
+  }
+})
 
 test('every outside service the code calls or ships an SDK for is classified', () => {
   const subprocessors = new Set(legal.subprocessors.map((s) => s.name))
   const others = new Set(legal.notSubprocessors.map((s) => s.name))
-  const known = (v) => subprocessors.has(v) || others.has(v) || v === 'link' || v === 'placeholder'
-  // URL constants in the API (NAME = "https://host..." or name: str = "https://host...").
-  const hosts = new Set()
-  for (const file of pyFiles(join(REPO, 'apps', 'api', 'src'))) {
-    for (const line of readFileSync(file, 'utf8').split('\n')) {
-      const m = line.match(/^\s*[A-Za-z_]\w*\s*(?::\s*[\w |[\]]+)?=\s*f?"https:\/\/([a-z0-9.-]+)/i)
-      if (m) hosts.add(m[1])
-    }
+  const service = (v) => subprocessors.has(v) || others.has(v)
+  const { hosts, services, problems } = scan(REPO, legal)
+  assert.deepEqual(problems, [])
+  // The scans find what is there, so the empty list above means something.
+  for (const h of ['api.postmarkapp.com', 'api.workos.com', '*.authkit.app', 'pricing.us-east-1.amazonaws.com', 'cloudoptics-public-*.s3.*']) {
+    assert.ok(hosts.has(h), `the host scan missed ${h}`)
   }
-  assert.ok(hosts.has('api.postmarkapp.com') && hosts.has('api.workos.com'), 'the host scan found nothing')
-  for (const h of hosts) assert.ok(h in legal.hosts, `${h} is called by the API but not classified in legal.json "hosts"`)
-  for (const [h, v] of Object.entries(legal.hosts)) assert.ok(known(v), `${h}: "${v}" is not a listed sub-processor or outside service`)
-  // Runtime dependencies: a new vendor SDK must be reviewed before it ships.
-  const py = read('apps/api/pyproject.toml').match(/^dependencies = \[\n([\s\S]*?)\n\]/m)[1]
-  const deps = [...py.matchAll(/^\s*"([A-Za-z0-9_.-]+)/gm)].map((m) => m[1])
-  for (const app of ['web', 'site']) deps.push(...Object.keys(JSON.parse(read(`apps/${app}/package.json`)).dependencies ?? {}))
-  assert.ok(deps.includes('anthropic') && deps.includes('@workos-inc/authkit-react'), 'the dependency scan found nothing')
-  for (const d of deps) assert.ok(d in legal.dependencies, `${d} is a runtime dependency but not classified in legal.json "dependencies"`)
-  for (const [d, v] of Object.entries(legal.dependencies)) assert.ok(v === 'library' || known(v), `${d}: "${v}" is not a listed service`)
+  for (const s of ['kms', 'sts', 'ce', 's3', 'pricing', 'resource-explorer-2', 'compute-optimizer']) assert.ok(services.has(s), `the AWS scan missed ${s}`)
+  for (const [h, v] of Object.entries(legal.hosts)) assert.ok(service(v) || ['link', 'placeholder', 'local', 'own'].includes(v), `${h}: "${v}"`)
+  for (const [f, v] of Object.entries(legal.dynamicHosts)) assert.ok(service(v) && existsSync(join(REPO, f)), `${f}: "${v}"`)
+  for (const [s, v] of Object.entries(legal.awsServices)) assert.ok(service(v), `${s}: "${v}"`)
+  for (const [d, v] of Object.entries(legal.dependencies)) assert.ok(v === 'library' || service(v), `${d}: "${v}"`)
+  // Our own AWS account is a sub-processor through these services only, each named.
+  const ours = Object.entries(legal.awsServices).filter(([, v]) => v === 'Amazon Web Services').map(([k]) => k)
+  assert.deepEqual(ours.sort(), ['kms', 'sts'])
   // Each sub-processor is evidenced in the code or infrastructure, so the list cannot drift.
   for (const s of legal.subprocessors) {
     assert.ok(s.evidence.length > 0, `${s.name} has no evidence`)
     for (const e of s.evidence) assert.ok(read(e.file).includes(e.contains), `${s.name}: "${e.contains}" not in ${e.file}`)
     for (const k of ['entity', 'purpose', 'data', 'location', 'transfer', 'terms']) assert.ok(s[k], `${s.name} has no ${k}`)
+  }
+})
+
+test('the scans catch a vendor planted in the code', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'legal-scan-'))
+  const copy = (f) => {
+    mkdirSync(dirname(join(dir, f)), { recursive: true })
+    cpSync(join(REPO, f), join(dir, f))
+  }
+  try {
+    for (const f of ['apps/api/pyproject.toml', 'apps/web/package.json', 'apps/site/package.json', 'infra/digitalocean/app.yaml']) copy(f)
+    mkdirSync(join(dir, 'apps', 'api', 'src', 'cloudoptics'), { recursive: true })
+    mkdirSync(join(dir, 'apps', 'web', 'src'), { recursive: true })
+    assert.deepEqual(scan(dir, legal).problems, [])
+    const plant = (f, text) => writeFileSync(join(dir, f), text)
+    plant('apps/api/src/cloudoptics/telemetry.py', [
+      'import boto3',
+      "SENTRY = 'https://o12.ingest.sentry.io/api/34/store/'",
+      'BEDROCK = boto3.client("bedrock-runtime")',
+      'def send(region: str) -> str:',
+      '    return f"https://{region}.vendor.example/collect"',
+      'def relay(region: str) -> str:',
+      '    return f"https://collector.{region}/v1"',
+      'def any_client(name: str):',
+      '    return boto3.client(name)',
+    ].join('\n'))
+    plant('apps/web/src/track.ts', "export const track = (h: string) => fetch(`https://${h}/e`).then(() => fetch('https://api.segment.io/v1/t'))\n")
+    const web = JSON.parse(readFileSync(join(dir, 'apps/web/package.json'), 'utf8'))
+    plant('apps/web/package.json', JSON.stringify({ ...web, dependencies: { ...web.dependencies, 'posthog-js': '1.0.0' } }))
+    plant('apps/api/pyproject.toml', readFileSync(join(dir, 'apps/api/pyproject.toml'), 'utf8').replace(/^dependencies = \[\r?\n/m, '$&    "sentry-sdk>=2",\n'))
+    const { problems } = scan(dir, legal)
+    const expected = [/^o12\.ingest\.sentry\.io /, /^\*\.vendor\.example /, /^collector\.\* /, /"bedrock-runtime"/, /telemetry\.py: client\(name/, /track\.ts builds a URL from a variable host/, /^api\.segment\.io /, /^posthog-js /, /^sentry-sdk /]
+    for (const re of expected) assert.ok(problems.some((p) => re.test(p)), `${re} not reported:\n${problems.join('\n')}`)
+    assert.equal(problems.length, expected.length, problems.join('\n'))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })
 
@@ -272,6 +370,28 @@ describe('the site built three ways', { timeout: 900_000 }, () => {
     assert.match(text, /recommendations, maps and reports are advice/i)
     assert.match(text, /covered by a separate written agreement/)
     assert.match(text, /Cloudoptics never changes anything in your cloud accounts/)
+  })
+
+  test('the pages say what the code does with IP hashes, counters, consent and deletion', () => {
+    const text = (p) => builds.draft.pages.get(p).body.textContent.replace(/\s+/g, ' ')
+    const privacy = text('/privacy')
+    assert.match(privacy, /The hash is plain SHA-256, not salted or keyed, so an IPv4 address can be worked out from it: we treat it as personal data/)
+    assert.match(privacy, /the visit record holds no IP address or identifier\. The request itself passes our rate limit/)
+    assert.match(privacy, /About one request in 100 deletes the counters that are more than 10 minutes old\. There is no scheduled clean-up yet/)
+    assert.match(privacy, /None of this relies on your consent, so there is no consent to withdraw/)
+    assert.doesNotMatch(privacy, /one-way hash|no IP address, no identifier is stored|older than \d+ minutes are deleted/i)
+    const security = text('/security')
+    assert.match(security, /rate limit, which keeps an unsalted hash of your IP address for a short time/)
+    assert.doesNotMatch(security, /never your IP address/)
+    // UK GDPR Art 28(3)(g): the customer chooses deletion or return, and every exception is named.
+    const end = builds.draft.pages.get('/dpa').getElementById('end').textContent.replace(/\s+/g, ' ')
+    assert.match(end, /you choose whether we delete your data or return it to you first/)
+    assert.match(end, /We keep it for security and accountability, to show what happened and to investigate misuse; no law requires us to keep it/)
+    for (const s of ['The audit log', 'The record of the deletion', "People's Cloudoptics accounts", 'Sign-up records', 'Copies of emails at Postmark', 'Server logs at DigitalOcean']) {
+      assert.ok(end.includes(s), `the DPA does not name: ${s}`)
+    }
+    for (const id of ['R1', 'R4', 'R5', 'R9', 'R10', 'R12', 'D22']) assert.ok(end.includes(`To be decided (${id})`), id)
+    assert.doesNotMatch(text('/dpa'), /Everything else is deleted|meet legal duties/)
   })
 
   test('the sub-processor page lists every sub-processor and outside service from legal.json', () => {
