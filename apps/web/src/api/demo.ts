@@ -42,24 +42,40 @@ import {
   demoBreakEven,
   demoBuildRequest,
   demoCloudWatch,
-  demoDrift,
   demoMoves,
   demoOptionDetail,
   demoOptions,
   demoProfile,
-  demoReport,
   emptyDeployState,
 } from './demoDeploy'
+import {
+  type DemoStaffState,
+  demoAcceptance,
+  demoDecideReview,
+  demoReview,
+  demoReviews,
+  demoSetBuildStatus,
+  demoStaffBuilds,
+  emptyStaffState,
+} from './demoStaff'
+import { breakEvenFor, driftFor, reportFor, withDetailParts } from './demoDeployScreens'
 import type {
+  Acceptance,
   BreakEvenView,
   BuildRequest,
   CloudWatchOptIn,
+  Decided,
   DriftView,
   MovesView,
   OptionDetail,
   OptionsView,
   ProfileView,
   ReportView,
+  ReviewDecision,
+  ReviewDetail,
+  ReviewStatus,
+  ReviewSummary,
+  StaffBuildRequest,
 } from './deploy'
 import type { Provider } from '../lib/providers'
 import { connectionKind, connectionLabel, providerOf } from '../lib/providers'
@@ -245,6 +261,8 @@ interface State {
   mapSettings?: Record<string, MapSettings>
   /** Deployment advice: the CloudWatch opt-in, moves marked done and build requests. */
   deploy?: DemoDeployState
+  /** Cloudboosta's staff screens in the demo: review decisions and build-request statuses. */
+  deployStaff?: DemoStaffState
   /** deletionId -> the deleted connection's provider (its audit entry names it, as the API's). */
   deletionProviders?: Record<string, Provider>
   /** "Connect DigitalOcean" sign-ins in progress: state -> the workspace that started it. */
@@ -1175,7 +1193,7 @@ export class DemoApi implements Api {
 
   async getTenant(tenantId: string): Promise<Tenant> {
     await this.tick()
-    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, ...this.tenant(tenantId) })
+    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, narrativeEnabled: false, narrativeRealNames: false, ...this.tenant(tenantId) })
   }
 
   async updateTenant(tenantId: string, change: TenantChange): Promise<Tenant> {
@@ -1194,7 +1212,7 @@ export class DemoApi implements Api {
     }
     Object.assign(tenant, change)
     this.save()
-    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, ...tenant })
+    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, narrativeEnabled: false, narrativeRealNames: false, ...tenant })
   }
 
   async listMembers(tenantId: string): Promise<Member[]> {
@@ -1701,17 +1719,19 @@ export class DemoApi implements Api {
 
   async getOptionDetail(tenantId: string, groupId: string, workloadId: string, optionId: string, variant: string | null): Promise<OptionDetail> {
     await this.tick()
-    return structuredClone(demoOptionDetail(this.deployApp(tenantId, groupId), workloadId, optionId, variant))
+    return structuredClone(withDetailParts(demoOptionDetail(this.deployApp(tenantId, groupId), workloadId, optionId, variant)))
   }
 
-  async getBreakEven(tenantId: string, groupId: string, workloadId: string, optionId: string): Promise<BreakEvenView> {
+  async getBreakEven(tenantId: string, groupId: string, workloadId: string, optionId: string, _variant?: string | null): Promise<BreakEvenView> {
     await this.tick()
-    return structuredClone(demoBreakEven(this.deployApp(tenantId, groupId), workloadId, optionId))
+    // Answers 404 for an option still being checked (S47), then the PR 10b curves.
+    demoBreakEven(this.deployApp(tenantId, groupId), workloadId, optionId)
+    return structuredClone(breakEvenFor(optionId))
   }
 
   async getDeployReport(tenantId: string, groupId: string): Promise<ReportView> {
     await this.tick()
-    return structuredClone(demoReport(this.deployApp(tenantId, groupId)))
+    return structuredClone(reportFor(this.deployApp(tenantId, groupId)))
   }
 
   async runDeployReport(tenantId: string, groupId: string): Promise<void> {
@@ -1739,8 +1759,44 @@ export class DemoApi implements Api {
 
   async getDrift(tenantId: string, groupId: string): Promise<DriftView> {
     await this.tick()
-    this.deployApp(tenantId, groupId)
-    return demoDrift()
+    return driftFor(this.deployApp(tenantId, groupId))
+  }
+
+  private get staffState(): DemoStaffState {
+    return (this.state.deployStaff ??= emptyStaffState())
+  }
+
+  async listDeployReviews(status: ReviewStatus): Promise<ReviewSummary[]> {
+    await this.tick()
+    return structuredClone(demoReviews(status, this.staffState))
+  }
+
+  async getDeployReview(reviewId: string): Promise<ReviewDetail> {
+    await this.tick()
+    return structuredClone(demoReview(reviewId, this.staffState))
+  }
+
+  async decideDeployReview(reviewId: string, body: ReviewDecision): Promise<Decided> {
+    await this.tick()
+    const decided = demoDecideReview(reviewId, body, this.staffState)
+    this.save()
+    return decided
+  }
+
+  async listStaffBuildRequests(): Promise<StaffBuildRequest[]> {
+    await this.tick()
+    return structuredClone(demoStaffBuilds(this.staffState))
+  }
+
+  async setBuildRequestStatus(requestId: string, status: 'contacted' | 'closed'): Promise<void> {
+    await this.tick()
+    demoSetBuildStatus(requestId, status, this.staffState)
+    this.save()
+  }
+
+  async getAcceptance(): Promise<Acceptance> {
+    await this.tick()
+    return demoAcceptance()
   }
 
   async listMapCosts(tenantId: string): Promise<MapCosts[]> {

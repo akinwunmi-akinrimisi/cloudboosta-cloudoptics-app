@@ -23,15 +23,22 @@ import type {
 } from './costmap'
 import {
   deployPath,
+  type Acceptance,
   type BreakEvenView,
   type BuildRequest,
   type CloudWatchOptIn,
+  type Decided,
   type DriftView,
   type MovesView,
   type OptionDetail,
   type OptionsView,
   type ProfileView,
   type ReportView,
+  type ReviewDecision,
+  type ReviewDetail,
+  type ReviewStatus,
+  type ReviewSummary,
+  type StaffBuildRequest,
 } from './deploy'
 import type {
   AccountList,
@@ -477,6 +484,32 @@ export class HttpApi implements Api {
 
   getDrift(tenantId: string, groupId: string): Promise<DriftView> {
     return this.request('GET', deployPath.drift(tenantId, groupId))
+  }
+
+  // Staff screens for deployment advice (platform admins with MFA; audited in each tenant's log).
+
+  listDeployReviews(status: ReviewStatus): Promise<ReviewSummary[]> {
+    return this.request('GET', deployPath.reviews(status))
+  }
+
+  getDeployReview(reviewId: string): Promise<ReviewDetail> {
+    return this.request('GET', deployPath.review(reviewId))
+  }
+
+  decideDeployReview(reviewId: string, body: ReviewDecision): Promise<Decided> {
+    return this.request('POST', deployPath.review(reviewId), body)
+  }
+
+  listStaffBuildRequests(): Promise<StaffBuildRequest[]> {
+    return this.request('GET', deployPath.staffBuildRequests())
+  }
+
+  setBuildRequestStatus(requestId: string, status: 'contacted' | 'closed'): Promise<void> {
+    return this.request('PATCH', deployPath.staffBuildRequest(requestId), { status })
+  }
+
+  getAcceptance(): Promise<Acceptance> {
+    return this.request('GET', deployPath.acceptance())
   }
 
   listMapCosts(tenantId: string): Promise<MapCosts[]> {

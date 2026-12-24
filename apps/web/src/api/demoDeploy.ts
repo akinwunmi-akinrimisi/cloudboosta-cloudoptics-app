@@ -375,6 +375,23 @@ function options(app: DemoApp, requested: (id: string) => boolean): OptionRow[] 
         ...BLANK_ROW,
         reason: "Not possible here: a running copy can't be replaced at any moment without losing data (question 5).",
       },
+      // PR #192's fix round: a recommendation Cloudboosta's review turned down. It stays
+      // "recommended" in the plan, as the API sends it: the review withholds it. No numbers, plan
+      // or wording, and its reason is the label.
+      {
+        itemId: 'ecs_express_mode',
+        optionId: 'ecs_express_mode',
+        title: 'ECS Express Mode',
+        moveId: 'M24',
+        variant: null,
+        status: 'recommended',
+        review: 'rejected',
+        listMonthUsd: null,
+        effectiveMonthUsd: null,
+        saving: null,
+        ...BLANK_ROW,
+        reason: "Not recommended after Cloudboosta's review",
+      },
     ]
   }
   if (app === 'orders') {
@@ -392,6 +409,25 @@ function options(app: DemoApp, requested: (id: string) => boolean): OptionRow[] 
         saving: null,
         ...BLANK_ROW,
         reason: null,
+      },
+      // PR 10b: a listed row that costs more and doesn't pay back (sorts after the recommendation).
+      {
+        itemId: 'lambda_managed_instances',
+        optionId: 'lambda_managed_instances',
+        title: 'Lambda Managed Instances',
+        moveId: 'M27',
+        variant: null,
+        status: 'listed',
+        review: null,
+        listMonthUsd: '150.00',
+        effectiveMonthUsd: '150.00',
+        saving: r(-45, -30, -12),
+        oneOff: r(300, 500, 900),
+        payback: { p10: null, p50: null, p90: null },
+        effortDays: [2, 3, 6],
+        confidence: 'medium',
+        reason: "At today's traffic this costs more than how the app runs now.",
+        beforeYouMove: ['Check that your function can safely handle several requests at once in one environment.'],
       },
     ]
   }
@@ -451,6 +487,7 @@ export function demoOptions(app: DemoApp): OptionsView {
     known: [
       { title: 'AWS Elastic Beanstalk', whyNot: 'Not assessed: it adds a management layer over services we already compare.' },
       { title: 'Amazon Lightsail', whyNot: 'Not assessed: it is built for small single-server sites, not an application like this.' },
+      { title: 'Fargate Spot', whyNot: 'Not assessed: we have no confirmed source for its price.' },
     ],
   }
 }

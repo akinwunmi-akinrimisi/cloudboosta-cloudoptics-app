@@ -14,6 +14,7 @@ import { useCostMoney, useMapCosts } from './CostSummary'
 import { FourQuestions } from './FourQuestions'
 import { HowItRuns } from './HowItRuns'
 import { TuneMoves } from './TuneMoves'
+import { OtherWays } from './OtherWays'
 import { applicationsKey, useApplications } from './GroupList'
 import { STATUS_LABEL, groupProblem, kindLabel, nodeName, plural, sourceLine, where } from './words'
 
@@ -466,6 +467,10 @@ function Review({ tenantId, group: g, canWrite, role }: { tenantId: string; grou
           canWrite={canWrite}
           hasDayRate={tenant.data?.engineerDayCost != null}
         />
+      )}
+
+      {g.status === 'confirmed' && !g.shared && (
+        <OtherWays tenantId={tenantId} groupId={g.id} connectionId={g.connectionId} hasDayRate={tenant.data?.engineerDayCost != null} />
       )}
 
       {g.status === 'confirmed' && !g.shared && (

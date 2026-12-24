@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 
 import { useApi } from '../app/context'
 import type {
@@ -17,6 +17,7 @@ import { ApiError } from '../api/types'
 import { Alert, Button, Card, Field } from '../components/ui'
 import { DAY_RATE_CURRENCIES, type DayRateCurrency } from '../api/deploy'
 import { DEPLOY } from './applications/words'
+import { WORDING } from './applications/screenWords'
 import { formatMoney } from '../lib/currency'
 import { PROVIDER_LABEL, accountLabel, asProvider } from '../lib/providers'
 import { RULES } from '../lib/rules'
@@ -101,6 +102,95 @@ function WorkspaceSettings({ tenant }: { tenant: Tenant }) {
       </div>
       {save.error && <Alert tone="error">Could not save. Try again.</Alert>}
       {saved && !save.isPending && !save.error && <p className="text-xs text-good-ink">Saved.</p>}
+    </Card>
+  )
+}
+
+/**
+ * The report's wording settings (plan Tasks 26 and 34, X2): Claude drafts the wording from our
+ * figures only when the admin turns it on, and sees real resource names only when the admin allows
+ * it (both off by default). Admins change them; everyone else reads them.
+ */
+function WordingCard({ tenant, isAdmin }: { tenant: Tenant; isAdmin: boolean }) {
+  const api = useApi()
+  const qc = useQueryClient()
+  const noteId = useId()
+  const [saved, setSaved] = useState('')
+  const on = tenant.narrativeEnabled === true
+  const names = tenant.narrativeRealNames === true
+  const save = useMutation({
+    mutationFn: (change: { narrativeEnabled: boolean } | { narrativeRealNames: boolean }) => api.updateTenant(tenant.id, change),
+    onSuccess: (updated) => {
+      qc.setQueryData(['tenant', tenant.id], updated)
+      void qc.invalidateQueries({ queryKey: ['audit-log', tenant.id] })
+      setSaved(WORDING.saved)
+    },
+  })
+  const box = 'mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent)]'
+  return (
+    <Card className="flex flex-col gap-4">
+      <section aria-labelledby="wording-title" className="flex flex-col gap-4 text-sm">
+        <div>
+          <h2 id="wording-title" className="text-base font-semibold">
+            {WORDING.title}
+          </h2>
+          <p className="mt-1 text-secondary">{WORDING.intro}</p>
+        </div>
+        {isAdmin ? (
+          <div className="flex flex-col gap-3">
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                className={box}
+                checked={on}
+                disabled={save.isPending}
+                onChange={(e) => {
+                  setSaved('')
+                  save.mutate({ narrativeEnabled: e.target.checked })
+                }}
+              />
+              <span className="font-medium">{WORDING.on}</span>
+            </label>
+            <div className="flex flex-col gap-1">
+              <label className="flex items-start gap-2">
+                <input
+                  type="checkbox"
+                  className={box}
+                  checked={names}
+                  disabled={!on || save.isPending}
+                  aria-describedby={noteId}
+                  onChange={(e) => {
+                    setSaved('')
+                    save.mutate({ narrativeRealNames: e.target.checked })
+                  }}
+                />
+                <span className="font-medium">{WORDING.realNames}</span>
+              </label>
+              <p id={noteId} className="pl-6 text-secondary">
+                {WORDING.realNamesNote}
+                {!on && <span className="block">{WORDING.realNamesNeedsWording}</span>}
+              </p>
+            </div>
+            <span aria-live="polite" className="text-xs text-good-ink">
+              {saved}
+            </span>
+            {save.error && <Alert tone="error">{save.error instanceof ApiError ? save.error.message : DEPLOY.saveFailed}</Alert>}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-2">
+            <p>
+              <span className="font-medium">{WORDING.on}</span>: <span>{on ? WORDING.stateOn : WORDING.stateOff}</span>
+            </p>
+            <div>
+              <p>
+                <span className="font-medium">{WORDING.realNames}</span>: <span>{names ? WORDING.stateOn : WORDING.stateOff}</span>
+              </p>
+              <p className="text-secondary">{WORDING.realNamesNote}</p>
+            </div>
+            <p className="text-secondary">{WORDING.adminOnly}</p>
+          </div>
+        )}
+      </section>
     </Card>
   )
 }
@@ -789,6 +879,7 @@ export function Settings({ section }: { section?: SettingsSection } = {}) {
             <SectionHeading id="preferences">{LABEL.preferences}</SectionHeading>
             {isAdmin && tenant.data && <WorkspaceSettings tenant={tenant.data} />}
             {tenant.data?.deployAdvice === true && tenant.data.engineerDayCost !== undefined && <DayRateCard tenant={tenant.data} isAdmin={isAdmin} />}
+            {tenant.data?.deployAdvice === true && tenant.data.narrativeEnabled !== undefined && <WordingCard tenant={tenant.data} isAdmin={isAdmin} />}
             <RuleSettingsCard tenantId={tenantId} canEdit={isAdmin} />
           </>
         )}

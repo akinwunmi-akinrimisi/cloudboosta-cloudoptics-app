@@ -1,11 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useNavigate } from '@tanstack/react-router'
-import { useState } from 'react'
+import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
+import { useRef, useState } from 'react'
 
 import { rememberTenant, useApi, useMe } from '../app/context'
+import { useRouteFocus } from '../app/routeFocus'
 import type { SupportGrant, SupportSession } from '../api/types'
 import { ApiError } from '../api/types'
 import { Alert, Button, Card, Field, Logo } from '../components/ui'
+import { STAFF_NAV as STAFF } from './staff/navWords'
 
 // Staff break-glass tool (WBS ADM-6, docs/11b §7.4): internal, for Cloudoptics staff only
 // (the API refuses everyone else). Access is read-only, time-boxed, and the workspace's
@@ -191,6 +193,10 @@ function GrantList() {
 /** /staff: hidden route for Cloudoptics staff (the router sends everyone else away). */
 export function Staff() {
   const { data: me } = useMe()
+  // Outside the app shell: the same tab title and focus move as the app's pages.
+  const mainRef = useRef<HTMLElement>(null)
+  const pathname = useRouterState({ select: (state) => (state.resolvedLocation ?? state.location).pathname })
+  useRouteFocus(pathname, mainRef)
   return (
     <div className="min-h-screen bg-surface-2">
       <header className="flex h-14 items-center justify-between gap-3 bg-brand-navy px-4 text-white">
@@ -203,8 +209,27 @@ export function Staff() {
           </Link>
         ) : null}
       </header>
-      <main className="mx-auto max-w-4xl space-y-6 px-4 py-6">
+      <main ref={mainRef} className="mx-auto max-w-4xl space-y-6 px-4 py-6">
         <h1 className="text-xl font-semibold">Support access</h1>
+        <nav aria-label={STAFF.nav}>
+          <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+            <li>
+              <Link to="/staff/reviews" className="text-link underline">
+                {STAFF.reviews}
+              </Link>
+            </li>
+            <li>
+              <Link to="/staff/build-requests" className="text-link underline">
+                {STAFF.builds}
+              </Link>
+            </li>
+            <li>
+              <Link to="/staff/acceptance" className="text-link underline">
+                {STAFF.acceptance}
+              </Link>
+            </li>
+          </ul>
+        </nav>
         <RequestForm />
         <GrantList />
       </main>

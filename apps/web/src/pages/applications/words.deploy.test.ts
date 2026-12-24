@@ -5,19 +5,14 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { BANNED, bannedIn } from '../../../scripts/check-bundle-size.mjs'
-import {
-  DEPLOY,
-  EXTRA_QUESTIONS,
-  HOW,
-  OPT_IN,
-  TUNE,
-  busyWords,
-  paybackText,
-  savingText,
-} from './words'
+import { DEPLOY, EXTRA_QUESTIONS, HOW, OPT_IN, TUNE, busyWords, paybackText, savingText } from './words'
+import { CHART, DETAIL, OTHER, REPORT, VETO_OUTCOME, WORDING, plainWording, trafficTimes } from './screenWords'
+import { BUILD_STATUS, JUDGE_STATUS, REVIEW_STATUS, STAFF } from '../staff/words'
 import { rangeTable } from '../../api/deploy'
 
-const SOURCE = readFileSync(join(import.meta.dirname, 'words.ts'), 'utf8')
+// The screen words and the staff link names live in their own files (bundle headroom): one scan.
+const SOURCE = ['words.ts', 'screenWords.ts'].map((f) => readFileSync(join(import.meta.dirname, f), 'utf8')).join('\n')
+const STAFF_SOURCE = ['words.ts', 'navWords.ts'].map((f) => readFileSync(join(import.meta.dirname, '..', 'staff', f), 'utf8')).join('\n')
 
 describe('customer words', () => {
   it('no banned word in words.ts', () => {
@@ -82,5 +77,68 @@ describe('customer words', () => {
     expect(paybackText({ p10: '2.2', p50: '5.1', p90: '9' })).toBe('Likely pays back in about 5.1 months (between 2.2 and 9 months).')
     expect(busyWords(0.34)).toBe('busy about a third of the time')
     expect(busyWords(0.97)).toBe('busy nearly all of the time')
+  })
+})
+
+// PR 10b (plan Tasks 33-35): the new screens' words, the exact lines the plan names, and the scan.
+describe('PR 10b words', () => {
+  it('the lines the plan names are exact', () => {
+    expect(DETAIL.notComputed).toBe('Break-even not worked out for this option in this report')
+    expect(CHART.vetoed('a task would need more than the largest Fargate size')).toBe(
+      'not possible at this traffic: a task would need more than the largest Fargate size',
+    )
+    expect(CHART.today).toBe('your traffic today')
+    expect(OTHER.knownTitle).toBe('Other AWS options we know about')
+    expect(OTHER.trafficChanged).toBe('Traffic changed')
+    expect(REPORT.wordingClaude).toBe('Wording drafted by Claude from our figures')
+    expect(REPORT.wordingPlain).toBe('Plain wording')
+    expect(REPORT.print).toBe('Print or save as PDF')
+    expect(REPORT.seeDiagram).toBe('See the diagram')
+    expect(REPORT.howToSeeMore).toBe('How to let us see more')
+    expect(REPORT.simulated(2000)).toBe('2,000 simulated months per option')
+    expect(WORDING.title).toBe('Report wording by Claude')
+    expect(WORDING.realNames).toBe('Send real resource names to Claude')
+    expect(WORDING.realNamesNote).toBe("Names are replaced by labels such as 'web service' unless you turn this on. Anthropic (US) processes the text.")
+    expect(STAFF.audit).toBe("Each view is recorded in that workspace's audit log.")
+    expect(STAFF.priceFailed).toBe('Price check failed')
+    expect(JUDGE_STATUS.not_yet_passed).toBe('not yet passed')
+    // The coordinator's lines for the Task 27 API (PR #192): no report yet, and a refused decision.
+    expect(REPORT.notYet).toBe('Not available yet')
+    // A recommendation Cloudboosta's review turned down (PR #192's fix round).
+    expect(DEPLOY.notRecommended).toBe("Not recommended after Cloudboosta's review")
+    // The page reads the review again on a 409, so nobody needs to reload it.
+    expect(STAFF.conflict).toBe('This recommendation changed or was already decided. The page now shows its latest state.')
+    expect(STAFF.conflict).not.toMatch(/reload/i)
+  })
+
+  it('every new string passes the scan', () => {
+    expect(bannedIn(STAFF_SOURCE)).toEqual([])
+    const strings: string[] = []
+    const walk = (v: unknown) => {
+      if (typeof v === 'string') strings.push(v)
+      else if (typeof v === 'function') strings.push(String((v as (...x: never[]) => string)(...([3, 2, 1, 4] as never[]))))
+      else if (v && typeof v === 'object') Object.values(v).forEach(walk)
+    }
+    ;[OTHER, DETAIL, VETO_OUTCOME, CHART, REPORT, WORDING, STAFF, REVIEW_STATUS, BUILD_STATUS, JUDGE_STATUS].forEach(walk)
+    expect(strings.length).toBeGreaterThan(150)
+    expect(bannedIn(strings.join('\n'))).toEqual([])
+    // Only a recommendation under review says Cloudboosta is checking it (PR #193): a page that
+    // can't tell why an option is missing (a 404, a rejected option) doesn't say so.
+    const checking = /Cloudboosta is (still )?checking|being checked by Cloudboosta/i
+    strings.length = 0
+    ;[DEPLOY, TUNE, OTHER, DETAIL, VETO_OUTCOME, CHART, REPORT, WORDING].forEach(walk)
+    expect(strings.filter((s) => checking.test(s))).toEqual([DEPLOY.beingChecked])
+  })
+
+  it('traffic in words', () => {
+    expect(trafficTimes(1)).toBe("today's traffic")
+    expect(trafficTimes(2.4371)).toBe("2.4 times today's traffic")
+    expect(trafficTimes(0.0512)).toBe("0.05 times today's traffic")
+    expect(trafficTimes(12.3)).toBe("12 times today's traffic")
+  })
+
+  it('the wording is shown without the ids the checker reads', () => {
+    expect(plainWording('Fargate likely saves $70.00 a month [F-cost-1] [P-x-M24].')).toBe('Fargate likely saves $70.00 a month.')
+    expect(plainWording('The [[web service 1]] runs all day [F-a], [F-b].')).toBe('The web service 1 runs all day.')
   })
 })

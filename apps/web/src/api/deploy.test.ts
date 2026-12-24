@@ -12,42 +12,11 @@ import cloudwatch from './__fixtures__/deploy.cloudwatch.json'
 import done from './__fixtures__/deploy.done.json'
 import profile from './__fixtures__/deploy.profile.json'
 import tenantDayRate from './__fixtures__/tenant.dayrate.json'
+import { mismatch, type Shape } from './captureShape'
 import { DemoApi } from './demo'
 import { DAY_RATE_CURRENCIES, deployPath, minorText, rangeTable, type DisplayRange, type Range } from './deploy'
 import { HttpApi } from './http'
 import { ApiError } from './types'
-
-type Shape = string | Shape[] | { [k: string]: Shape } | { either: Shape[] }
-
-/** Does `value` have exactly this shape (no field missing, none extra)? Returns the first problem. */
-function mismatch(value: unknown, shape: Shape, at = '$'): string | null {
-  if (typeof shape === 'string') {
-    const kinds = shape.split('|')
-    const kind = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value
-    return kinds.includes(kind) ? null : `${at}: ${kind} is not ${shape}`
-  }
-  if ('either' in shape && Array.isArray((shape as { either: Shape[] }).either)) {
-    const options = (shape as { either: Shape[] }).either
-    return options.some((s) => mismatch(value, s, at) === null) ? null : `${at}: matches none`
-  }
-  if (Array.isArray(shape)) {
-    if (!Array.isArray(value)) return `${at}: not an array`
-    for (const [i, v] of value.entries()) {
-      const bad = mismatch(v, shape[0]!, `${at}[${i}]`)
-      if (bad) return bad
-    }
-    return null
-  }
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return `${at}: not an object`
-  const obj = value as Record<string, unknown>
-  for (const k of Object.keys(obj)) if (!(k in shape)) return `${at}.${k}: not in the declared type`
-  for (const [k, s] of Object.entries(shape)) {
-    if (!(k in obj)) return `${at}.${k}: missing`
-    const bad = mismatch(obj[k], s as Shape, `${at}.${k}`)
-    if (bad) return bad
-  }
-  return null
-}
 
 const COUNT_OR_NULL = 'number|null'
 const PROFILE_SHAPE: Shape = {
@@ -158,9 +127,10 @@ describe('rangeTable', () => {
       for (const mode of ['usd', 'local', 'both'] as const) {
         const t = rangeTable(rows, total, mode, NGN)
         for (const r of [...t.rows, t.total!]) expect(ordered(r)).toBe(true)
-        // Each row is its own rounding: no share-out against the total moves a row.
+        // Each row is its own rounding: no share-out against the total moves a row more than half
+        // a minor unit from its own amount.
         t.rows.forEach((row, i) => {
-          expect(row.minor[0]!.p50).toBe(Math.sign(Number(rows[i]!.p50)) * Math.round(Math.abs(Number(rows[i]!.p50) * (mode === 'local' ? NGN.rate : 1) * 100)))
+          expect(Math.abs(row.minor[0]!.p50 - Number(rows[i]!.p50) * (mode === 'local' ? NGN.rate : 1) * 100)).toBeLessThanOrEqual(0.5 + 1e-6)
         })
       }
     }
@@ -186,6 +156,25 @@ describe('rangeTable', () => {
     expect(minorText(rangeTable(rows, null, 'both', NGN).rows[0]!, 'p50')).toBe('$2.00 · ₦3,224.74')
     expect(minorText(rangeTable(rows, null, 'both').rows[0]!, 'p50')).toBe('$2.00')
     expect(minorText(rangeTable(rows, null, 'local', { ...NGN, estimated: true }).rows[0]!, 'p50')).toBe('≈₦3,224.74')
+  })
+
+  it('money rounds half to even from the decimal digits, never through a float', () => {
+    const likely = (p50: string, mode: 'usd' | 'local' = 'usd') => rangeTable([{ p10: p50, p50, p90: p50 }], null, mode, NGN).rows[0]!.minor[0]!.p50
+    // Through a float, 2.675 × 100 is 267.49999… and 0.125 × 100 rounds away: both wrong.
+    expect(likely('1.005000')).toBe(100)
+    expect(likely('2.675')).toBe(268)
+    expect(likely('0.125')).toBe(12)
+    expect(likely('0.135')).toBe(14)
+    expect(likely('-1.005')).toBe(-100)
+    expect(likely('-2.675')).toBe(-268)
+    expect(likely('-0.125')).toBe(-12)
+    expect(likely('-0.135')).toBe(-14)
+    expect(likely('-0.004')).toBe(0)
+    expect(Object.is(likely('-0.004'), -0)).toBe(false)
+    expect(minorText(rangeTable([{ p10: '1.005', p50: '2.675', p90: '3.125' }], null, 'usd').rows[0]!, 'p50')).toBe('$2.68')
+    // The rate too: 0.5 × 1,612.37 = 806.185 naira, half to even: ₦806.18.
+    expect(likely('0.5', 'local')).toBe(80618)
+    expect(likely('0.500001', 'local')).toBe(80619)
   })
 
   it('a negative saving stays ordered and keeps its sign', () => {

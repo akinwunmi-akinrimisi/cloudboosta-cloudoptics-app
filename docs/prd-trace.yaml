@@ -386,7 +386,9 @@ items:
       - "apps/api/tests/test_deploy_replatform.py::test_four_answers_required"
       - "apps/api/tests/test_moves_catalogue.py::test_all_moves_load"
       - "apps/api/tests/test_deploy_routes_read.py::test_options_lists_known_options_with_reasons"
-    note: "M24 to M29, M31, M32, M35 and M36 are calculated and served by the options route (Task 27). M30, M33 and M34 are left out on purpose (see test_all_moves_load). The page that shows them is not built (PR 10b, Task 33)."
+      - "apps/web/src/pages/applications/OtherWays.test.tsx::sorting: recommended first, then by payback, never last"
+      - "apps/web/src/pages/applications/OtherWays.test.tsx::known options listed with reasons"
+    note: "M24 to M29, M31, M32, M35 and M36 are calculated and served by the options route (Task 27). M30, M33 and M34 are left out on purpose (see test_all_moves_load). The Other ways to run it page and the option detail page show them (PR 10b, Task 33); deployment advice is off until the pilot."
   - id: 3d-4
     text: "Each with a plan and analysis: saving range (P10 to P90), effort, payback, break-even traffic, Well-Architected effects, checks before moving, rollback and migration steps with dated sources"
     status: partial
@@ -398,7 +400,9 @@ items:
       - "apps/api/tests/test_moves_catalogue.py::test_pillars_six_in_order"
       - "apps/api/tests/test_deploy_routes_read.py::test_option_detail_has_ac2_fields"
       - "apps/api/tests/test_deploy_routes_read.py::test_break_even_404_for_pending"
-    note: "The analysis is calculated and served by the option detail and break-even routes (Task 27). The page is not built (PR 10b, Task 33), and the break-even view's 12-week traffic range has no data source yet (always null)."
+      - "apps/web/src/pages/applications/OptionDetail.test.tsx::detail shows pillars, WA ids, steps, rollback and move id"
+      - "apps/web/src/pages/applications/BreakEvenChart.test.tsx::chart has a table alternative"
+    note: "The analysis is calculated and served by the option detail and break-even routes (Task 27), and the option detail page shows it with the break-even chart and its table (PR 10b, Task 33). The break-even view's 12-week traffic range has no data source yet (always null)."
   - id: 3d-5
     text: "Two paths for every recommendation: advisory (the client's team builds it from our plan) or implementation (\"Ask Cloudboosta to build this\", a separate paid project)"
     status: partial
@@ -408,7 +412,9 @@ items:
       - "apps/api/tests/test_deploy_reviews.py::test_report_job_marks_changed_build_requests"
       - "apps/api/tests/test_deploy_build_requests.py::test_request_recorded_and_staff_emailed"
       - "apps/api/tests/test_deploy_build_requests.py::test_staff_list_view_and_update_are_audited"
-    note: "The advisory path (mark done, day rate) and the Ask Cloudboosta API (the request, the staff list and status, the link-only staff email; Task 28) are built behind the deployment flags. The web button and the staff build-requests page are not (PR 10b, Tasks 33 and 35)."
+      - "apps/web/src/pages/applications/OptionDetail.test.tsx::ask Cloudboosta records once and shows the date"
+      - "apps/web/src/pages/staff/BuildRequests.test.tsx::changed badge on build requests"
+    note: "The advisory path (mark done, day rate) and Ask Cloudboosta are built behind the deployment flags: the API (the request, the staff list and status, the link-only staff email; Task 28) and the web button and the staff build-requests page (PR 10b, Tasks 33 and 35)."
   - id: 3d-6
     text: "Cloudboosta review gate: every re-platform recommendation waits for approval by Cloudboosta's technical lead before the client sees its numbers (\"Being checked by Cloudboosta\", then \"Reviewed by Cloudboosta\")"
     status: partial
@@ -421,7 +427,9 @@ items:
       - "apps/api/tests/test_deploy_routes_read.py::test_approved_recommendation_shows_reviewed"
       - "apps/api/tests/test_deploy_review.py::test_staff_routes_need_admin_and_mfa"
       - "apps/api/tests/test_deploy_review.py::test_approve_records_audits_and_requeues"
-    note: "Review storage, re-approval rules, the customer routes' hiding (being checked, then reviewed) and the staff review API (queue, detail, approve or reject) are built behind the deployment flags (Task 27). The client wording on the pages and the staff screen are not (PR 10b, Tasks 33 and 35)."
+      - "apps/web/src/pages/applications/OtherWays.test.tsx::pending rows show no numbers; approved rows say reviewed"
+      - "apps/web/src/pages/staff/DeployReview.test.tsx::approve and reject with note"
+    note: "Review storage, re-approval rules, the customer routes' hiding (being checked, then reviewed, or not recommended after review) and the staff review API (queue, detail, approve or reject) are built behind the deployment flags (Task 27), with the client wording and the staff review screen (PR 10b, Tasks 33 and 35)."
   - id: 3d-7
     text: "A report page with a print layout; Claude writes its summary and \"why\" paragraphs from our calculated results only, names hidden by default, with template text as the fallback (ADR-023 Q7 = A)"
     status: partial
@@ -434,7 +442,10 @@ items:
       - "apps/api/tests/test_deploy_narrative_job.py::test_report_job_keeps_template_when_wording_fails"
       - "apps/api/tests/test_deploy_routes_read.py::test_report_rerender_makes_no_model_call"
       - "apps/api/tests/test_deploy_routes_read.py::test_report_without_stored_wording_gets_template_text"
-    note: "Wording, checker, template fallback and the report route (stored wording, no model call; Task 27) are built. The report page and its print layout are not (PR 10b, Task 34)."
+      - "apps/web/src/pages/applications/Report.test.tsx::wording source line per section"
+      - "apps/web/src/pages/applications/Report.test.tsx::print stylesheet hides navigation; the print button prints"
+      - "apps/web/src/api/deployCaptures.test.ts::captures parse as the declared types"
+    note: "Wording, checker, template fallback and the report route (stored wording, no model call; Task 27) are built, with the report page and its print layout (PR 10b, Task 34). Deployment advice is off until the pilot."
   - id: 3d-8
     text: "\"What we couldn't see\" rows for deployment advice (ADR-024 §11)"
     status: partial
@@ -443,7 +454,9 @@ items:
       - "apps/api/tests/test_deploy_couldnt_see.py::test_rows_in_adr_section_11_order"
       - "apps/api/tests/test_deploy_couldnt_see.py::test_every_line_says_how_to_see_more"
       - "apps/web/src/diagram/CouldntSeePanel.test.tsx::deployment advice lines link to where the customer lets us see more (ADR-024 section 11)"
-    note: "The rows are built and tested on the map and on How it runs (off with the deployment setting). The report page that should repeat them is not built."
+      - "apps/web/src/pages/applications/Report.test.tsx::couldn't-see rows each have how to let us see more"
+      - "apps/web/src/pages/applications/Report.test.tsx::renders #192's captured report"
+    note: "The rows are built and tested on the map, on How it runs and on the report page, which matches each row the report route sends (Task 27) by its stable key. All of it is off with the deployment setting."
   - id: 3d-9
     text: "Daily drift check when traffic changes enough to change the advice"
     status: partial

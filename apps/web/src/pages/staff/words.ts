@@ -1,0 +1,130 @@
+// Plain words for Cloudboosta's staff pages of deployment advice (plan Task 35). They load with
+// those lazy pages; Staff.tsx (in the first bundle for the support banner) uses only the link names
+// in navWords.ts. The same scan of words we never use covers both files (words.deploy.test.ts,
+// npm run size).
+
+import { STAFF_NAV } from './navWords'
+
+/** Counts use the same locale as the money formatter (lib/currency.ts). */
+const num = (n: number) => n.toLocaleString('en')
+
+export const STAFF = {
+  ...STAFF_NAV,
+  brand: 'Cloudoptics staff',
+  figures: (title: string) => `${title}: figures`,
+  audit: "Each view is recorded in that workspace's audit log.",
+  loading: 'Loading…',
+  problem: 'Something went wrong. Try again.',
+  // Review queue
+  reviewsTitle: 'Other ways to run it: reviews',
+  reviewsIntro: 'A re-platform option reaches the customer only after a Cloudboosta technical lead approves it.',
+  statusFilter: 'Show',
+  noReviews: 'Nothing here.',
+  colWorkspace: 'Workspace',
+  colApplication: 'Application',
+  colPart: 'Part',
+  colOption: 'Option',
+  colAsked: 'Asked on',
+  colStatus: 'Status',
+  openReview: (option: string, app: string) => `Open the review of ${option} for ${app}`,
+  backToReviews: 'Back to the reviews',
+  reviewTitle: (option: string, app: string) => `${option} for ${app}`,
+  optionTitle: 'The option',
+  profileTitle: 'How it runs',
+  gateTitle: 'Model check',
+  factsTitle: 'Figures the wording may use',
+  narrativeTitle: 'Wording the customer will see',
+  noNarrative: 'No stored wording for this option: the customer sees plain wording.',
+  beforeTitle: 'Before you move',
+  noProfile: 'No profile for this part yet.',
+  approve: 'Approve',
+  reject: 'Reject',
+  note: 'Note',
+  noteHint: 'Say why. A rejection needs a note; the note stays with the review.',
+  noteRequired: 'A rejection needs a note.',
+  approved: 'Approved. The customer now sees this option.',
+  rejected: 'Rejected. The customer will not see this option.',
+  decided: (decision: string, by: string, day: string) => `${decision} by ${by} on ${day}.`,
+  // The page reads the review again on a 409, so nobody needs to reload it.
+  conflict: 'This recommendation changed or was already decided. The page now shows its latest state.',
+  stale: 'The latest report no longer has this recommendation as it was queued, so a decision can’t be recorded. It comes back to the queue under its new figures.',
+  colFact: 'Fact',
+  colValue: 'Value',
+  noOption: 'The option is not in the latest report.',
+  // Build requests
+  buildsTitle: 'Build requests',
+  buildsIntro: 'Customers who asked Cloudboosta to build an option or a move. Contact them, then close the request.',
+  noBuilds: 'No build requests.',
+  colItem: 'Asked for',
+  colChange: 'Set status',
+  changed: 'Changed',
+  changedNote: 'The recommendation changed after the customer asked.',
+  fromEmail: 'The request from the email',
+  setStatus: (item: string, workspace: string) => `Status of the request for ${item} from ${workspace}`,
+  save: 'Save',
+  statusSaved: (status: string) => `Saved: ${status}.`,
+  // Acceptance
+  acceptanceTitle: 'Acceptance',
+  acceptanceIntro: 'Counts only: no workspace, application or resource is named here.',
+  judgeA: 'Judge (a): our model against the bill',
+  judgeACounts: (within: number, judged: number, confirmed: number) =>
+    `${num(within)} of ${num(judged)} judged applications within 5% of the bill (${num(confirmed)} confirmed).`,
+  judgeANeeds: 'Passes only when at least 20 applications are judged.',
+  judgeA2: 'Judge (a2): staging round trips',
+  noRoundtrips: 'No round trips run yet.',
+  colPair: 'Pair',
+  colMove: 'Move',
+  colPassed: 'Result',
+  colError: 'Error share',
+  colRun: 'Run on',
+  passedYes: 'Passed',
+  passedNo: 'Failed',
+  passedNone: 'Not run',
+  judgeB: 'Judge (b): back-test against later bills',
+  judgeBCounts: (reported: number, inBand: number, banded: number, mae: string) =>
+    `${num(reported)} reported. ${num(inBand)} of ${num(banded)} billed months inside the range. Mean error ${mae}.`,
+  judgeBHolds: (still: number, notNow: number) => `${num(still)} still hold, ${num(notNow)} no longer hold.`,
+  judgeBSkipped: (history: number, notComparable: number, other: number) =>
+    `Not judged: ${num(history)} without enough history, ${num(notComparable)} not comparable, ${num(other)} other.`,
+  judgeC: 'Judge (c): AWS Compute Optimizer',
+  judgeCCounts: (agree: number, compared: number, workloads: number) =>
+    `Agreed on ${num(agree)} of ${num(compared)} comparisons across ${num(workloads)} parts.`,
+  judgeCSkipped: (notOptedIn: number, unread: number) => `${num(notOptedIn)} accounts not opted in; ${num(unread)} not read.`,
+  judgeD: 'Judge (d): checks in CI',
+  judgeDLink: 'See the CI runs',
+  newTab: '(opens in a new tab)',
+  priceTitle: 'Weekly price checks',
+  priceNone: 'No price check failed in the last run.',
+  priceFailed: 'Price check failed',
+  colRegion: 'Region',
+  colReason: 'Why',
+  effortTitle: 'C1: effort estimates against actual days',
+  noEffort: 'No effort reports yet.',
+  colEstimate: 'Our estimate (days)',
+  colActual: 'Actual (days)',
+  estimate: (low: string, likely: string, high: string) => `${likely} (between ${low} and ${high})`,
+  noEstimate: 'No estimate',
+  noValue: '—',
+}
+
+export const REVIEW_STATUS: Record<'pending' | 'approved' | 'rejected' | 'superseded', string> = {
+  pending: 'Waiting',
+  approved: 'Approved',
+  rejected: 'Rejected',
+  superseded: 'Replaced by a newer report',
+}
+
+export const BUILD_STATUS: Record<'open' | 'contacted' | 'closed', string> = {
+  open: 'Open',
+  contacted: 'Contacted',
+  closed: 'Closed',
+}
+
+export const JUDGE_STATUS: Record<'passed' | 'not_yet_passed' | 'failed', string> = {
+  passed: 'Passed',
+  not_yet_passed: 'not yet passed',
+  failed: 'Failed',
+}
+
+/** Judge (a) passes only on 20 or more judged applications (Task 38); below that it reads "not yet passed". */
+export const JUDGE_A_MINIMUM = 20

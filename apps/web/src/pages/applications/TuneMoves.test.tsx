@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { demoMoves } from '../../api/demoDeploy'
 import type { MovesView } from '../../api/deploy'
 import { ApiError } from '../../api/types'
-import { detailFor, open, workspace } from './testing'
+import { detailFor, expectThemeColours, open, workspace } from './testing'
 
 // Plan Task 31: "Tune what you have". The data is the Shop sample (M14, M18, M17) until PR 9's
 // capture exists.
@@ -192,6 +192,13 @@ describe('Tune what you have', () => {
     const clear = vi.spyOn(globalThis, 'clearTimeout')
     cleanup()
     expect(clear).toHaveBeenCalledWith(timerId)
+  })
+
+  it('the template block uses the code colours the theme defines', async () => {
+    const m = await mount(SHOP())
+    const card = (await within(await panel()).findAllByRole('article'))[0]!
+    await m.user.click(within(card).getByText('Show the details'))
+    expectThemeColours(card.querySelector('pre')!)
   })
 
   it('details: six pillars with reasons, WA ids, steps, rollback and sources with dates', async () => {
