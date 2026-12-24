@@ -1536,6 +1536,12 @@ mark.blank {
 .legal-copy ol {
   padding-left: 1.3em;
 }
+.legal-copy ul {
+  list-style: disc;
+}
+.legal-copy ol {
+  list-style: decimal;
+}
 .legal-copy li + li {
   margin-top: 6px;
 }
