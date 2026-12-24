@@ -8,9 +8,9 @@ Caveat: the number after each item is how many tests the manifest cites, not a m
 
 ## All items
 
-done 35, gated 2, partial 45, todo 57, owner 11, phase7 12
+done 35, gated 3, partial 45, todo 56, owner 11, phase7 12
 
-Stages 3a to 6c: done 5, gated 2, partial 18, todo 30, owner 8, phase7 0
+Stages 3a to 6c: done 5, gated 3, partial 18, todo 29, owner 8, phase7 0
 
 Items proven only by samples: 9
 
@@ -79,12 +79,12 @@ done 2, gated 0, partial 0, todo 0, owner 1, phase7 2
 
 ## Stage 3a · Hardening
 
-done 0, gated 0, partial 1, todo 4, owner 0, phase7 0
+done 0, gated 1, partial 1, todo 3, owner 0, phase7 0
 
 - `3a-1` todo (0 tests): Second security audit, focused on the AWS connect and sign-in flows and everything built since the first audit (the Google Cloud, Azure and DigitalOcean connectors are audited again in 7a, before they are offered)
 - `3a-2` todo (0 tests): Load test at 3 times expected volume, plus a 24-hour soak
 - `3a-3` partial (4 tests): Operational readiness: runbooks, alerts, backups restored once
-- `3a-4` todo (0 tests): Privacy notice, terms, data processing agreement, sub-processor list
+- `3a-4` gated (12 tests): Privacy notice, terms, data processing agreement, sub-processor list
 - `3a-gate` todo (0 tests): No open high-severity findings; restore tested; legal pages live.
 
 ## Stage 3b · Beta features
@@ -330,7 +330,7 @@ done 4, gated 0, partial 5, todo 1, owner 0, phase7 0
 - `ARC-AC6` todo (0 tests): A daily drift check updates the advice when traffic changes, without flapping.
 - `ARC-AC7` partial (5 tests): During the pilot, a re-platform recommendation shows its numbers, plan, chart and wording only after Cloudboosta's technical lead approves it on a staff screen. Until then the client sees "Being checked by Cloudboosta", and after approval "Reviewed by Cloudboosta". The gate stays on until ADR-024 judges (a) and (a2) both pass. An approval holds through daily and weekly data refreshes. It needs renewing when the decision changes: a different option, a changed answer, a new catalogue version, a change of status, or a likely monthly saving that moves by more than 25% or $50 (whichever is larger), or whose low estimate crosses zero. Tune moves (M13 to M23) are not gated. Staff views are written to the workspace's audit log, and pilot agreements say that Cloudboosta staff see these figures. (Proposed: ADR-024 amendments X5 and X13, pending the founder's answer.)
 - `ARC-AC8` partial (2 tests): The client can ask Cloudboosta to build it ("Ask Cloudboosta to build this"). The request is recorded and listed for staff, and staff get an email that carries only a request number and a link, with no workspace, application, resource name or amount. If the recommendation changes after the request, the request stays and is marked as changed. Cloudoptics itself never applies a change (MAP AC8).
-- `ARC-AC9` partial (9 tests): Every number, choice and ranking comes from fixed calculations. Claude writes only the report's summary and "why" paragraphs, from the calculated results only (ADR-023 Q7 = A, 17 Dec 2026). A checker rejects any text whose figures, ids or names don't match those results exactly, and that section falls back to template text built from the same results. The same happens when the model refuses, runs out of room or times out. Resource names are replaced by generic labels such as "web service" or "database 1" before anything is sent, unless a workspace admin turns real names on (off by default). A workspace can also turn the written explanation off and get template text only. A recommendation still being checked by Cloudboosta is never described with numbers. The model that wrote each report is stored with it, and re-showing a report never calls the model again. Anthropic is on the sub-processor list and in the privacy notice before the first pilot report with this wording.
+- `ARC-AC9` partial (11 tests): Every number, choice and ranking comes from fixed calculations. Claude writes only the report's summary and "why" paragraphs, from the calculated results only (ADR-023 Q7 = A, 17 Dec 2026). A checker rejects any text whose figures, ids or names don't match those results exactly, and that section falls back to template text built from the same results. The same happens when the model refuses, runs out of room or times out. Resource names are replaced by generic labels such as "web service" or "database 1" before anything is sent, unless a workspace admin turns real names on (off by default). A workspace can also turn the written explanation off and get template text only. A recommendation still being checked by Cloudboosta is never described with numbers. The model that wrote each report is stored with it, and re-showing a report never calls the model again. Anthropic is on the sub-processor list and in the privacy notice before the first pilot report with this wording.
 - `ARC-AC10` partial (5 tests): Shows the customer's CloudWatch charge before the first run, keeps reads under a monthly limit an admin can raise, and lists what it couldn't see for deployment advice. Each row says how to let us see more, on "How it runs" and in the report, beside the map's own rows (MAP AC7). The rows: scaling settings, ECS schedules, Lambda Managed Instances limits and server start-up time (each needs template 2.3.0 with the map on); profiles paused for the month (raise the limit); parts of the application beyond the 50 we profile; Lambda memory, runtime and timeout (worked out from the bill); Kubernetes autoscaling; server memory use and ECS task sizes (CloudWatch agent or Container Insights, at extra AWS cost); largest request size and connection lifetimes (checked before moving); and the AWS Compute Optimizer second opinion (the customer turns it on).
 
 ## Spec LOC — Data-location map (stage 6a)

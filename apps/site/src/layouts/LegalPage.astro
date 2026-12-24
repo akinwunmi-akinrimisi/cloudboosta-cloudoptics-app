@@ -1,0 +1,49 @@
+---
+// The frame of the four legal pages (ADR-025). While SITE_LEGAL_APPROVED is off the page is a
+// draft: it shows the "Draft — not yet in force" banner and is kept out of search (noindex) and
+// out of the sitemap. Built only when SITE_LEGAL_PAGES=on (scripts/legal-pages.mjs).
+import Blank from '../components/legal/Blank.astro'
+import { legal } from '../config'
+import type { Section } from '../legal/sections'
+import Base from './Base.astro'
+
+interface Props {
+  title: string
+  description: string
+  kicker: string
+  heading: string
+  intro: string
+  sections: Section[]
+}
+const { title, description, kicker, heading, intro, sections } = Astro.props
+---
+
+<Base title={title} description={description} noindex={legal.draft}>
+  {
+    legal.draft && (
+      <div class="draft-banner" role="note">
+        <div class="wrap">
+          <p>
+            <strong>Draft — not yet in force.</strong> This text is published for review only and does not apply to anyone yet. Highlighted
+            gaps are decisions still to be made.
+          </p>
+        </div>
+      </div>
+    )
+  }
+  <section class="page-hero legal-hero" aria-labelledby="h1">
+    <div class="wrap">
+      <div>
+        <span class="kicker">{kicker}</span>
+        <h1 id="h1">{heading}</h1>
+        <p class="intro">{intro}</p>
+        <p class="muted small mt-s">In force from: <Blank id="D15" /></p>
+      </div>
+      <nav class="toc" aria-labelledby="on-this-page">
+        <h2 id="on-this-page" class="sr-only">On this page</h2>
+        <ol>{sections.map((s) => <li><a href={`#${s.id}`}>{s.label}</a></li>)}</ol>
+      </nav>
+    </div>
+  </section>
+  <slot />
+</Base>

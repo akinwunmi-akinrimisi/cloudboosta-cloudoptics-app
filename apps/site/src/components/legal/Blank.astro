@@ -1,0 +1,18 @@
+---
+// One of the PM's open decisions (src/data/legal.json, docs/legal/decisions-for-pm.md). Shows the
+// decided value; while it is blank, shows a marked gap with the recommended default. An approved
+// build cannot have a blank: scripts/legal-pages.mjs stops it first, and this is the backstop.
+import { legal } from '../../config'
+import legalData from '../../data/legal.json'
+
+type Id = keyof typeof legalData.decisions
+interface Props {
+  id: Id
+}
+const { id } = Astro.props
+const d = legalData.decisions[id] as { label: string; recommended: string; value: string | null }
+const value = (d.value ?? '').trim()
+if (!value && legal.approved) throw new Error(`Legal decision ${id} is blank in an approved build`)
+---
+
+{value ? <>{value}</> : <mark class="blank">[To be decided ({id}): {d.label}. Recommended: {d.recommended}]</mark>}

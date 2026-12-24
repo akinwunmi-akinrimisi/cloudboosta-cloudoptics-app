@@ -121,6 +121,15 @@ static_sites:
       - key: SITE_URL
         value: https://cloudoptics.cloudboosta.com
         scope: BUILD_TIME
+      # The privacy notice, terms, DPA and sub-processor list (ADR-025). "on" builds them as
+      # drafts with a banner; SITE_LEGAL_APPROVED "on" publishes them once the PM approves the
+      # text and every decision in docs/legal/decisions-for-pm.md is filled in.
+      - key: SITE_LEGAL_PAGES
+        value: "off"
+        scope: BUILD_TIME
+      - key: SITE_LEGAL_APPROVED
+        value: "off"
+        scope: BUILD_TIME
   # The app at /app: every path that is not a file gets index.html (client-side routes).
   - name: web
     git: *git

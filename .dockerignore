@@ -1,0 +1,7 @@
+# Every Dockerfile here is built with the repository root as its context
+# (.github/workflows/static-images.yml, infra/digitalocean/app.yaml), so this is the file
+# Docker reads; a .dockerignore inside apps/ would be ignored. Local environment files never
+# go into an image: a stray apps/site/.env must not reach a build (ADR-025).
+**/.env
+**/.env.*
+!**/.env.example

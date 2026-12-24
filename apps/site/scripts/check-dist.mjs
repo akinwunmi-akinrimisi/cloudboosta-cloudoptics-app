@@ -11,12 +11,13 @@
 //     indexable page in sitemap.xml; robots.txt keeping out /app/, /demo/ and /api/
 //   - analytics that is not first-party: a script, image or beacon URL on another host
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { JSDOM } from 'jsdom'
 import { COMMENT, htmlFiles } from './strip-html-comments.mjs'
 
-const dist = join(import.meta.dirname, '..', 'dist')
+// SITE_DIST checks another build (tests/legal-pages.test.mjs builds the site with the legal pages on).
+const dist = process.env.SITE_DIST ? resolve(process.env.SITE_DIST) : join(import.meta.dirname, '..', 'dist')
 const APP_PATH = (process.env.SITE_APP_PATH ?? '/app').replace(/\/$/, '')
 const KB = 1024
 const BUDGET = { critical: 60 * KB, js: 10 * KB, beacon: 1.5 * KB, image: 100 * KB, landing: 500 * KB }

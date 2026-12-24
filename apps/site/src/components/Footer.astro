@@ -1,7 +1,8 @@
 ---
 // Footer (docs/14 §4.2): the same links on every page, a support line in the same place once the
 // channel is decided (WCAG 3.2.6; docs/14 §11 Q10), and the AWS trademark notice.
-import { DEMO_URL, SIGN_IN_URL, START_URL, TEMPLATE_URL, claims } from '../config'
+// The legal pages get their own list once SITE_LEGAL_PAGES=on (ADR-025).
+import { DEMO_URL, SIGN_IN_URL, START_URL, TEMPLATE_URL, claims, legalLinks } from '../config'
 import Logo from './Logo.astro'
 
 const support = claims.support as { label: string; href: string; hours?: string } | null
@@ -22,6 +23,15 @@ const year = new Date().getFullYear()
       <a href={START_URL}>Start free</a>
       <a href={SIGN_IN_URL}>Sign in</a>
     </nav>
+    {
+      legalLinks.length > 0 && (
+        <nav aria-label="Legal" class="foot-legal">
+          {legalLinks.map((p) => (
+            <a href={p.path}>{p.label}</a>
+          ))}
+        </nav>
+      )
+    }
     <div class="legal">
       {
         support && (

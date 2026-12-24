@@ -1491,6 +1491,74 @@ mark {
 .foot .legal p + p {
   margin-top: 4px;
 }
+.foot .foot-legal {
+  font-size: 13px;
+}
+
+/* Legal pages (ADR-025): the draft banner, open decisions and long-form text */
+.draft-banner {
+  background: var(--hot);
+  color: var(--on-hot);
+  border-bottom: 1px solid var(--bd);
+  padding: 14px 0;
+}
+.draft-banner p {
+  margin: 0;
+  max-width: 72ch;
+}
+.legal-hero .wrap {
+  align-items: start;
+}
+.draft-banner strong {
+  font-weight: 700;
+}
+mark.blank {
+  padding: 0 4px;
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.legal-copy {
+  margin-top: 20px;
+}
+.legal-copy > :not(table) {
+  max-width: 68ch;
+}
+.legal-copy > * + * {
+  margin-top: 14px;
+}
+.legal-copy h3 {
+  font-size: 21px;
+  line-height: 1.25;
+  margin-top: 32px;
+}
+.legal-copy ul,
+.legal-copy ol {
+  padding-left: 1.3em;
+}
+.legal-copy ul {
+  list-style: disc;
+}
+.legal-copy ol {
+  list-style: decimal;
+}
+.legal-copy li + li {
+  margin-top: 6px;
+}
+.legal-copy .dtable {
+  margin-top: 20px;
+}
+.legal-copy .dtable caption {
+  padding-bottom: 8px;
+  font-weight: 600;
+}
+.legal-copy .dtable td,
+.legal-copy .dtable tbody th {
+  font-size: 15px;
+}
+.legal-copy .dtable a {
+  overflow-wrap: anywhere;
+}
 
 /* Responsive */
 @media (max-width: 1100px) {

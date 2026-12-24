@@ -275,14 +275,26 @@ items:
     note: "Restore script, alert rules and runbooks RB-01 to RB-16 exist. No recorded restore run, and runbooks listed in RB-07 are still to write."
   - id: 3a-4
     text: "Privacy notice, terms, data processing agreement, sub-processor list"
-    status: todo
-    tests: []
-    note: "Legal pages are not on main yet."
+    status: gated
+    tests:
+      - "apps/site/tests/legal-pages.test.mjs::off: no legal page, no footer link, nothing in the sitemap"
+      - "apps/site/tests/legal-pages.test.mjs::draft: four pages with the banner"
+      - "apps/site/tests/legal-pages.test.mjs::approved: no banner, no blanks"
+      - "apps/site/tests/legal-pages.test.mjs::an approved build refuses to run while any decision is blank"
+      - "apps/site/tests/legal-pages.test.mjs::the switches have one source"
+      - "apps/site/tests/legal-pages.test.mjs::a .env file never reaches an image"
+      - "apps/site/tests/legal-pages.test.mjs::every fact the pages quote matches the file it comes from"
+      - "apps/site/tests/legal-pages.test.mjs::what the pages say the code does not do yet is still not done"
+      - "apps/site/tests/legal-pages.test.mjs::every outside service the code calls or ships an SDK for is classified"
+      - "apps/site/tests/legal-pages.test.mjs::the scans catch a vendor planted in the code"
+      - "apps/site/tests/legal-pages.test.mjs::the pages say what the code does with IP hashes"
+      - "apps/site/tests/legal-pages.test.mjs::production builds leave the legal pages out"
+    note: "Built as drafts behind build switches (ADR-025), off until the PM approves: SITE_LEGAL_PAGES=on builds the four pages with a draft banner and noindex; SITE_LEGAL_APPROVED=on publishes them, and that build fails while any of the 34 decisions in docs/legal/decisions-for-pm.md is blank. Some recommended retention periods need purge jobs first (decisions-for-pm.md, Before approval)."
   - id: 3a-gate
     text: "No open high-severity findings; restore tested; legal pages live."
     status: todo
     tests: []
-    note: "Second audit, restore record and legal pages are all open."
+    note: "Second audit and restore record are open. The legal pages are built behind switches (3a-4) and not live until the PM approves them."
   - id: 3b-1
     text: "Currency switch: USD, NGN, GBP, default USD (CUR)"
     status: partial
@@ -1027,7 +1039,9 @@ items:
       - "apps/api/tests/test_report_validate.py::test_template_text_always_validates"
       - "apps/api/tests/test_report_pack.py::test_pack_without_real_names_has_no_names_or_ids"
       - "apps/api/tests/test_deploy_narrative_job.py::test_tenant_narrative_settings_admin_only_and_audited"
-    note: "Wording, checker, labels and template fallback are built and tested, and the wording stays off until Anthropic is on the sub-processor list and in the privacy notice (3a-4). Not yet built or tested: re-showing a report never calling the model again (no report route), and a pending item never being described with numbers in the model-written text. Not a gate-only item."
+      - "apps/site/tests/legal-pages.test.mjs::ARC-AC9 Anthropic is a listed sub-processor"
+      - "apps/site/tests/legal-pages.test.mjs::ARC-AC9 the built privacy notice and sub-processor list name Anthropic"
+    note: "Wording, checker, labels and template fallback are built and tested, and the wording stays off until Anthropic is on the sub-processor list and in the privacy notice (3a-4: both list it as off unless a workspace admin turns it on, in drafts behind the legal-pages switch). Not yet built or tested: re-showing a report never calling the model again (no report route), and a pending item never being described with numbers in the model-written text. Not a gate-only item."
   - id: ARC-AC10
     text: "Shows the customer's CloudWatch charge before the first run, keeps reads under a monthly limit an admin can raise, and lists what it couldn't see for deployment advice. Each row says how to let us see more, on \"How it runs\" and in the report, beside the map's own rows (MAP AC7). The rows: scaling settings, ECS schedules, Lambda Managed Instances limits and server start-up time (each needs template 2.3.0 with the map on); profiles paused for the month (raise the limit); parts of the application beyond the 50 we profile; Lambda memory, runtime and timeout (worked out from the bill); Kubernetes autoscaling; server memory use and ECS task sizes (CloudWatch agent or Container Insights, at extra AWS cost); largest request size and connection lifetimes (checked before moving); and the AWS Compute Optimizer second opinion (the customer turns it on)."
     status: partial
