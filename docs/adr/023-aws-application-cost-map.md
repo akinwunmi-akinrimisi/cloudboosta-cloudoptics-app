@@ -1,6 +1,6 @@
 # ADR-023: Application cost map on AWS: an opt-in map role, a provenance graph, customer-confirmed groups, AWS-icon diagrams, a fixed move catalogue and a reproducible architecture report
 
-**Status:** Accepted 15 Dec 2026 (founder: "start cost map stage 1 on AWS"; other clouds are labelled "Incoming feature" until AWS is complete end to end). Decisions and amendments are under "Decisions at acceptance" below. Implements PRD v2 spec **MAP** (docs/15_prd_v2.md §6, stages 5a and 5b on AWS). DigitalOcean (5a) and Google Cloud / Azure (5c) get their own ADRs and reuse the graph, grouping, cost join, diagram and report described here.
+**Status:** Accepted 15 Dec 2026 (founder: "start cost map stage 1 on AWS"; other clouds are labelled "Incoming feature" until AWS is complete end to end). Decisions and amendments are under "Decisions at acceptance" below; the parts ADR-024 stage S5b builds early, and founder decision Q7 = A, are under "Decisions for S5b (17 Dec 2026; amendments proposed 20 Dec 2026)". Implements PRD v2 spec **MAP** (docs/15_prd_v2.md §6, stages 5a and 5b on AWS). DigitalOcean (5a) and Google Cloud / Azure (5c) get their own ADRs and reuse the graph, grouping, cost join, diagram and report described here.
 
 ## Context
 
@@ -913,6 +913,26 @@ Built from `map_snapshot.coverage` and the cost join, on every map and report:
   - Demo-build E2E (`apps/e2e/playwright.demo.config.ts`, Chromium and WebKit): axe at 1280 and 390 px in light and dark with the computed colours checked, keyboard through every resource, no sideways scroll at 390 px, the three downloads, and icons and worker under `/demo/`.
   - Owner test **T13**: open the `.drawio` and `.drawio.png` exports in diagrams.net (web and desktop) and check native AWS shapes, nested groups, deletable costs, edges and the header; open the SVG in a browser; repeat once with `costmap_aws_icons` off.
 - **Accessibility found by the E2E.** Resource buttons hold no visible text: the wrapped label and the cost are drawn beside the button and hidden from assistive technology, and the button's name starts with the full label (WCAG 2.5.3 Label in Name).
+
+## Decisions for S5b (17 Dec 2026; amendments proposed 20 Dec 2026)
+
+ADR-024 stage S5b (deployment-model recommendations) moved into the January 2027 client pilot (PRD v2 stage 3d, founder, 17 Dec 2026). It is now built before this ADR's S5 and S6, so it changes parts of them. The S5b implementation plan proposes the changes; ADR-024 "Amendments (proposed, 20 Dec 2026)" records them in full. Only Q7 below is a decision already taken. Everything else is **PROPOSED** until the founder accepts the ADR-024 amendment set.
+
+- **Q7 = A (17 Dec 2026, founder).** The report wording is written by Claude exactly as §10.4 designs it. Claude writes only the summary and the "why" paragraphs, from the evidence pack only. The deterministic planner decides, chooses, ranks and prices everything. The validator (with ADR-024 A9) rejects any section whose numbers, ids or names differ from the pack, and that section gets template text. The model id is stored per report. The conditions of the decision:
+  - only the evidence pack is sent: no snapshot, tags or bill lines;
+  - names are redacted by default;
+  - the validator and the template fallback are tested with altered-number cases;
+  - Anthropic is on the sub-processor list and in the privacy notice before the first pilot report.
+
+  F1 still holds: nothing sends names to a model to name or merge groups. Q7 is therefore decided in S5b, not S6 as "Decisions at acceptance" said.
+- **§10.4 redaction default — PROPOSED (ADR-024 X2; follows Q7 = A).** "Redact names sent to AI" becomes the workspace setting `narrative_real_names`, off by default for **every** workspace, not only those with a sensitive answer. Names and ids become generic labels ("web service", "database 1"). They are mapped back after validation only when an admin turns real names on; otherwise the screen shows a legend that we render. "A workspace can turn the narrative off" becomes the setting `narrative_enabled` (default on). §10.5's `model_id` is the model that served the request. Whether a server-side refusal fallback may serve it is the founder's question FQ10, **pending**.
+- **Sub-processor timing.** S6's acceptance criteria list the sub-processor entry. It now lands before the first pilot report with wording (S5b owner action O11), and until then every report uses template text.
+- **Q4 (which plan includes the report narrative).** For the S5b report, ADR-024 Q17 already puts S5b in Starter, and PRD v2 §7 lists the application cost map and deployment-model recommendations under Starter. Q4 stays open for the full S6 report only.
+- **S5 and S6 pieces built early — PROPOSED (ADR-024 X4).**
+  - From S5: the move-catalogue schema and loader, and `wa_ids.yaml` (§6, §10.2), **without** the M1–M12 entries, which stay in S5 with their CloudWatch and Price List facts and move cards.
+  - From S6: the planner (§10.3), with the §10.3 conflict order as a fixed list that stays empty until S5; `map_report` (§8, §10.5) with ADR-024 A4's columns; the evidence pack, validator, Claude narrative and template fallback (§10.4); and the report page with a print layout and §10.6 sections 1 (summary), 4a–4c (ADR-024 A10), 5 (what we couldn't see) and 6 (appendix).
+- **Stays in S6.** The current and optimised diagrams in the report (§10.6 items 2 and 3), the target graph and diff, the PDF "with both diagrams", and ADR-024's "re-platform move drawn in the optimised diagram as a graph transform". Until then the report links to the S4 diagram page.
+- **§10.1 prices — PROPOSED (ADR-024 X3, X12).** "Price List from our account" needs the IAM Roles Anywhere broker role to gain three Price List reads and `ec2:DescribeSpotPriceHistory` (FQ9, **pending**). Prices are cached in new global tables `aws_price_rate` and `aws_spot_price`, which carry the Price List version and dates, not in the existing `price_catalog`.
 
 ## Open questions for the founder (as raised)
 
