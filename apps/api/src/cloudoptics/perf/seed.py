@@ -16,7 +16,10 @@ _store``) and the ones the Overview reads, as the connecting role under row-leve
   and workspace defaults that turn the weekly digest and anomaly emails off.
 
 Determinism: ids, accounts, cost lines and amounts follow from ``--seed`` alone (amounts vary by
-day through md5 of seed, line and day inside PostgreSQL), so two runs write the same rows.
+day through md5 of seed, line and day inside PostgreSQL), so two runs write the same rows. One
+connection writes every ``cost_daily`` row, month by month in a fixed order (the XL workspace
+first; ``--jobs`` connections only make the months), so two runs also lay the table out the same
+way on disk and the perf gate's blocks repeat (3a-2c, ADR-028 §4.2).
 
 Safety (ADR-028 §3):
 
@@ -26,7 +29,7 @@ Safety (ADR-028 §3):
   reads every ``host`` and ``hostaddr`` libpq would use (lists, the query string, PGHOST and
   PGHOSTADDR when the URL leaves them out; a ``service`` is refused), and after connecting
   checks the server it actually reached (``conn.info``);
-- a remote seed must say its ``--scale``, writes one month at a time unless ``--jobs`` says
+- a remote seed must say its ``--scale``, makes one month at a time unless ``--jobs`` says
   otherwise, and a plan over 16 million rows needs an explicit ``--max-rows``;
 - seeded connections are always ``disconnected``: no job ever calls AWS for them.
 
@@ -47,10 +50,12 @@ import queue
 import random
 import sys
 import uuid
+from collections import deque
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -511,8 +516,9 @@ def connect_checked(url: str, allow_host: str | None) -> Any:
 
 
 def plan_jobs(jobs: int | None, *, local: bool) -> int:
-    """Months written at once: as given, else up to 4 on this machine and 1 elsewhere
-    (``os.cpu_count()`` counts the system's CPUs, in a container the host's: Python docs)."""
+    """Months made at once (one connection writes them all): as given, else up to 4 on this
+    machine and 1 elsewhere (``os.cpu_count()`` counts the system's CPUs, in a container the
+    host's: Python docs)."""
     if jobs is not None:
         return jobs
     return min(LOCAL_JOBS_MAX, os.cpu_count() or 1) if local else 1
@@ -574,13 +580,25 @@ COPY_LINES = (
     "usage_type, charge_category, tag_hash, base, cadence, weekday, eff_ratio, list_ratio, "
     "unit_price) FROM STDIN"
 )
+# A month's cost rows are made in a temporary table with cost_daily's own column types, on
+# whichever connection makes them (a job's, or the writer's with one job), and only the writing
+# connection copies them into cost_daily (INSERT_COST_DAILY), so the table's layout never
+# depends on timing (3a-2c).
+CREATE_MONTH = """
+CREATE TEMP TABLE IF NOT EXISTS seed_cost ON COMMIT DELETE ROWS AS
+SELECT tenant_id, connection_id, provider, usage_date, billing_period, provider_account_id,
+       service_code, service_name, service_category, region_id, usage_type, charge_category,
+       tag_set_hash, billed_cost_usd, effective_cost_usd, net_cost_usd, list_cost_usd,
+       usage_quantity, data_version
+FROM cost_daily WITH NO DATA
+"""
 # One month of rows from the lines: daily lines every day up to the last, monthly ones on the
 # 1st. Two 32-bit numbers from md5(seed, line, day) give the day's noise and the rare spike.
 # The day's amount is worked out once per row in the inner query (OFFSET 0 stops the planner
 # from copying the expression into each column that uses it, which made seeding 3-5x slower),
 # in double precision, and rounded once to numeric.
-INSERT_COST_DAILY = """
-INSERT INTO cost_daily (tenant_id, connection_id, provider, usage_date, billing_period,
+MAKE_MONTH = """
+INSERT INTO seed_cost (tenant_id, connection_id, provider, usage_date, billing_period,
     provider_account_id, service_code, service_name, service_category, region_id, usage_type,
     charge_category, tag_set_hash, billed_cost_usd, effective_cost_usd, net_cost_usd,
     list_cost_usd, usage_quantity, data_version)
@@ -612,6 +630,25 @@ FROM (
     WHERE k.cadence = 'daily' OR d.day = CAST(%(p)s AS date)
     OFFSET 0
 ) x
+"""
+# A made month leaves a job's connection and reaches the writer's in COPY's binary format: both
+# ends are seed_cost, made by CREATE_MONTH on the same server, so the types match exactly, as
+# binary COPY needs, and the writer reads it 4-5 times faster than text (local, one XL month).
+COPY_MONTH_OUT = "COPY seed_cost TO STDOUT (FORMAT binary)"
+COPY_MONTH_IN = "COPY seed_cost FROM STDIN (FORMAT binary)"
+# The same columns as ingestion/service.py _store (test_perf_seed checks they stay the same).
+# seed_cost, just filled by this session, is scanned in the order it was written, and cost_daily
+# is written by this statement only, on one connection.
+INSERT_COST_DAILY = """
+INSERT INTO cost_daily (tenant_id, connection_id, provider, usage_date, billing_period,
+    provider_account_id, service_code, service_name, service_category, region_id, usage_type,
+    charge_category, tag_set_hash, billed_cost_usd, effective_cost_usd, net_cost_usd,
+    list_cost_usd, usage_quantity, data_version)
+SELECT tenant_id, connection_id, provider, usage_date, billing_period, provider_account_id,
+       service_code, service_name, service_category, region_id, usage_type, charge_category,
+       tag_set_hash, billed_cost_usd, effective_cost_usd, net_cost_usd, list_cost_usd,
+       usage_quantity, data_version
+FROM seed_cost
 """
 INSERT_RECONCILIATION = """
 INSERT INTO cost_reconciliation (tenant_id, connection_id, billing_period, export_version,
@@ -747,24 +784,68 @@ def _seed_header(
     return True
 
 
-def _seed_month(
+def _month(ws: Workspace, today: date, i: int) -> tuple[date, date, str, uuid.UUID]:
+    """Month ``i``'s first and last day (today, in the current month), data version and batch."""
+    first = month_starts(today)[i]
+    version = f"seed-{ws.seed}-{first:%Y%m}"
+    return (
+        first,
+        min(month_end(first), today),
+        version,
+        uuid.uuid5(NAMESPACE, f"{ws.tenant_id}:batch:{first}"),
+    )
+
+
+def _fill_month(
+    cur: Any, ws: Workspace, all_lines: list[Line], today: date, i: int, months: int
+) -> None:
+    """Make month ``i``'s cost rows in this connection's ``seed_cost`` (emptied at commit)."""
+    first, last, version, _ = _month(ws, today, i)
+    cur.execute(CREATE_LINES)
+    _copy_lines(cur, all_lines)
+    cur.execute(CREATE_MONTH)
+    cur.execute(
+        MAKE_MONTH,
+        {"t": str(ws.tenant_id), "c": str(ws.connection_id), "p": first, "last": last,
+         "v": version, "seed": str(ws.seed), "trend": trend(i, months),
+         "weekend": WEEKEND_FACTOR, "noise": NOISE, "spike": SPIKE_SHARE},
+    )  # fmt: skip
+
+
+def _make_month(
     conn: Any, ws: Workspace, all_lines: list[Line], today: date, i: int, months: int
+) -> list[bytes] | None:
+    """Month ``i``'s cost rows made on a job's connection and copied out (binary COPY) for the
+    writer, or None if that month is already there. Nothing is written here."""
+    *_, batch = _month(ws, today, i)
+    with conn.transaction(), conn.cursor() as cur:
+        cur.execute(SCOPE, {"t": str(ws.tenant_id)})
+        if cur.execute(BATCH_EXISTS, {"b": batch}).fetchone()[0]:
+            return None
+        _fill_month(cur, ws, all_lines, today, i, months)
+        with cur.copy(COPY_MONTH_OUT) as copy:
+            return [bytes(chunk) for chunk in copy]
+
+
+def _seed_month(
+    conn: Any,
+    ws: Workspace,
+    all_lines: list[Line],
+    today: date,
+    i: int,
+    months: int,
+    made: list[bytes] | None = None,
 ) -> int:
-    """One month's bill (batch, file, ``cost_daily`` rows, reconciliation) in one transaction;
-    returns the rows written, 0 if that month is already there. A month depends only on the
-    seed, the line and the day, so months can be written in any order or in parallel."""
+    """One month's bill (batch, file, ``cost_daily`` rows, reconciliation) in one transaction
+    on the writing connection; returns the rows written, 0 if that month is already there.
+    ``made`` is the month a job made (``_make_month``); without it the month is made here."""
     t = str(ws.tenant_id)
     c = str(ws.connection_id)
-    first = month_starts(today)[i]
-    last = min(month_end(first), today)
-    version = f"seed-{ws.seed}-{first:%Y%m}"
-    batch = uuid.uuid5(NAMESPACE, f"{t}:batch:{first}")
+    first, last, version, batch = _month(ws, today, i)
     with conn.transaction(), conn.cursor() as cur:
         cur.execute(SCOPE, {"t": t})
         if cur.execute(BATCH_EXISTS, {"b": batch}).fetchone()[0]:
             return 0
-        cur.execute(CREATE_LINES)
-        _copy_lines(cur, all_lines)
         days = (last - first).days + 1
         n = len([ln for ln in all_lines if ln.cadence == "daily"]) * days + sum(
             1 for ln in all_lines if ln.cadence == "monthly"
@@ -782,15 +863,24 @@ def _seed_month(
              "sha": hashlib.sha256(key.encode()).hexdigest(), "size": n * 120,
              "rows": n * 8},
         )  # fmt: skip
-        cur.execute(
-            INSERT_COST_DAILY,
-            {"t": t, "c": c, "p": first, "last": last, "v": version, "seed": str(ws.seed),
-             "trend": trend(i, months), "weekend": WEEKEND_FACTOR, "noise": NOISE,
-             "spike": SPIKE_SHARE},
-        )  # fmt: skip
+        if made is None:
+            _fill_month(cur, ws, all_lines, today, i, months)
+        else:
+            cur.execute(CREATE_MONTH)
+            with cur.copy(COPY_MONTH_IN) as copy:
+                for chunk in made:
+                    copy.write(chunk)
+        cur.execute(INSERT_COST_DAILY)
         rows = int(cur.rowcount)
         cur.execute(INSERT_RECONCILIATION, {"t": t, "c": c, "p": first, "v": version, "last": last})
     return rows
+
+
+def write_order(workspaces: Sequence[Workspace]) -> list[Workspace]:
+    """The XL workspaces first, then the plan's order. On staging the XL workspace is then the
+    oldest data written, so the gigabytes written after it most likely push it out of the
+    database's memory before RB-24 step 9 reads it cold (ADR-028 §7.3)."""
+    return sorted(workspaces, key=lambda ws: ws.tier.name != "xl")
 
 
 def seed(
@@ -804,14 +894,17 @@ def seed(
     connect: Callable[[], Any] | None = None,
     jobs: int = 1,
 ) -> Result:
-    """Write the workspaces through ``conn``. With ``connect`` and ``jobs`` > 1 the months
-    are written on that many extra connections at once (each month is its own transaction).
-    Whatever already exists is left alone, so an interrupted seed can be re-run."""
+    """Write the workspaces through ``conn``, in ``write_order``, a month at a time (each its
+    own transaction). With ``connect`` and ``jobs`` > 1 the months are made on that many extra
+    connections at once, at most ``2 * jobs`` ahead, and still written by ``conn`` alone in the
+    same order: one connection writing in a fixed order lays ``cost_daily`` out the same way on
+    every seed, where four writing at once did not (3a-2c). Whatever already exists is left
+    alone, so an interrupted seed can be re-run."""
     result = Result()
     months = len(month_starts(today))
     work: list[tuple[Workspace, list[Line], int]] = []
     created: dict[uuid.UUID, bool] = {}
-    for ws in workspaces:
+    for ws in write_order(workspaces):
         all_lines = lines(ws)
         created[ws.tenant_id] = _seed_header(
             conn, ws, all_lines, today,
@@ -843,18 +936,27 @@ def seed(
         for extra in opened:
             spare.put(extra)
 
-        def one(ws: Workspace, all_lines: list[Line], i: int) -> tuple[uuid.UUID, int]:
+        def make(unit: tuple[Workspace, list[Line], int]) -> list[bytes] | None:
             extra = spare.get()
             try:
-                return ws.tenant_id, _seed_month(extra, ws, all_lines, today, i, months)
+                return _make_month(extra, unit[0], unit[1], today, unit[2], months)
             finally:
                 spare.put(extra)
 
+        units = iter(work)
         try:
             with ThreadPoolExecutor(max_workers=jobs) as pool:
-                # map() hands results back in order, so workspaces are reported in plan order.
-                for tenant_id, rows in pool.map(lambda unit: one(*unit), work):
-                    done(tenant_id, rows)
+                ahead = deque((u, pool.submit(make, u)) for u in islice(units, 2 * jobs))
+                try:
+                    while ahead:
+                        (ws, all_lines, i), making = ahead.popleft()
+                        rows = _seed_month(conn, ws, all_lines, today, i, months, making.result())
+                        done(ws.tenant_id, rows)
+                        ahead.extend((u, pool.submit(make, u)) for u in islice(units, 1))
+                except BaseException:
+                    for _, making in ahead:
+                        making.cancel()
+                    raise
         finally:
             for extra in opened:
                 extra.close()
@@ -921,7 +1023,7 @@ def main(argv: list[str] | None = None) -> int:
         "--max-rows", type=int, help=f"refuse above this (default {MAX_ROWS_DEFAULT:,})"
     )
     parser.add_argument(
-        "--jobs", type=int, help="months written at once (default: up to 4 locally, 1 elsewhere)"
+        "--jobs", type=int, help="months made at once (default: up to 4 locally, 1 elsewhere)"
     )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--purge", action="store_true")

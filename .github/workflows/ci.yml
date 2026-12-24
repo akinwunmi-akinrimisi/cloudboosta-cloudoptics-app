@@ -82,9 +82,8 @@ jobs:
     env:
       OWNER_URL: postgresql+psycopg://postgres@localhost:5432/perf
       # One fixed calendar for the seed and the Overview's cost requests, so every run reads the
-      # same windows and the XL blocks vary only by ~8% (row order, ANALYZE's sample; the ceiling
-      # is ~9% over the most measured): the day the founder's decision (a) and the ceiling were
-      # measured (ADR-028 §4.2).
+      # same windows (and the seed step lays cost_daily out the same way, 3a-2c): the day the
+      # founder's decision (a) and the 62,000-block ceiling were measured (ADR-028 §4.2).
       PERF_TODAY: "2026-12-24"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -103,10 +102,18 @@ jobs:
           docker exec "$PG" psql -q -U postgres -c "ALTER ROLE cloudoptics_app LOGIN PASSWORD '$pw'"
           echo "APP_URL=postgresql://cloudoptics_app:$pw@localhost:5432/perf" >> "$GITHUB_ENV"
       - name: Seed 13 months (scaled; ADR-028 §3)
+        # One connection writes cost_daily in a fixed order (the jobs only make the months), so
+        # every run lays the table out the same way (3a-2c). Autovacuum leaves cost_daily alone
+        # until the seed is done: a vacuum part-way through records free space on pages already
+        # written, which the writer may then fill, at a moment that differs from run to run.
         run: |
+          docker exec "$PG" psql -q -U postgres -d perf \
+            -c "ALTER TABLE cost_daily SET (autovacuum_enabled = false)"
           uv run python -m cloudoptics.perf.seed --database-url "$APP_URL" --scale 0.02 \
             --jobs 4 --today "$PERF_TODAY" --manifest perf-seed.json
           docker exec "$PG" psql -q -U postgres -d perf -c "VACUUM ANALYZE"
+          docker exec "$PG" psql -q -U postgres -d perf \
+            -c "ALTER TABLE cost_daily RESET (autovacuum_enabled)"
       - name: Gate, warm (median of 3 runs)
         run: |
           uv run python -m cloudoptics.perf.gate --database-url "$APP_URL" --manifest perf-seed.json \

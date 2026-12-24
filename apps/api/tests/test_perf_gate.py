@@ -314,8 +314,8 @@ def test_3a_2_xl_cold_blocks_are_held_to_a_ceiling() -> None:
     """Blocks read do not change with the runner the way time does: on 24 Dec 2026 the same SQL
     read 52,642 to 56,943 blocks cold in twelve CI runs while its time went from 1,019 to
     4,700 ms. With the calendar pinned (``--today``), the XL Overview's blocks spread by about
-    8% (most likely the seed's row order and ANALYZE's random sample), and 62,000 is about 9%
-    over the most measured. A plan that reads more fails on any runner, on the first run
+    8% (the seed's four jobs writing cost_daily at once; one writer since 3a-2c), and 62,000 is
+    about 9% over the most measured. A plan that reads more fails on any runner, on the first run
     (ADR-028 §4.2)."""
     assert g.COLD_BLOCK_CEILING == {"xl": 62_000}
     assert g.verdict([blocks_result(62_000)], cold=True).ok
@@ -388,6 +388,22 @@ def test_3a_2_cold_time_becomes_a_warning_annotation() -> None:
     assert g.warning_commands(fine) == []
     warm = g.verdict([result(ten(g.WARM_BUDGET_MS / n + 0.01))])
     assert g.warning_commands(warm) == []
+
+
+def test_3a_2_a_warning_message_is_escaped_as_the_actions_toolkit_does() -> None:
+    """The runner reads a workflow command up to the end of its line, so a message must not
+    carry a raw newline: the message is escaped as actions/toolkit's ``escapeData`` does
+    (``%`` to ``%25``, carriage return to ``%0D``, line feed to ``%0A``, in that order, so an
+    escape already in the text is not read back as a newline). The title is a fixed property
+    with none of those and no ``:`` or ``,`` (``escapeProperty`` would escape those too)."""
+    assert g.escape_data("a%0Ab\r\nc%") == "a%250Ab%0D%0Ac%25"
+    v = g.Verdict(True, [], timing=["xl: 100% slower\nsecond line\r"])
+    (line,) = g.warning_commands(v)
+    assert "\n" not in line and "\r" not in line
+    assert line.split("::", 2)[2].startswith("xl: 100%25 slower%0Asecond line%0D. Cold time")
+    title = "Performance gate (advisory)"
+    assert f"::warning title={title}::" in line
+    assert not any(c in title for c in "%\r\n:,")
 
 
 def test_3a_2_the_gate_pins_the_calendar_of_the_cost_requests() -> None:
@@ -554,6 +570,25 @@ def test_3a_2_ci_pins_the_perf_gates_calendar() -> None:
         "perf-gate-warm.json",
         "perf-gate-cold.json",
     ]
+
+
+def test_3a_2c_ci_seeds_with_autovacuum_off_for_cost_daily() -> None:
+    """Autovacuum leaves cost_daily alone from before the seed until VACUUM ANALYZE has run, and
+    gets its default back after: a vacuum part-way through the seed records free space that
+    the writer may then fill, at a moment that differs from run to run (3a-2c)."""
+    flow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    steps = flow["jobs"]["perf-gate"]["steps"]
+    seed = next(s for s in steps if s.get("name", "").startswith("Seed 13 months"))
+    lines = seed["run"].replace("\\\n", " ").splitlines()
+
+    def at(text: str) -> int:
+        [i] = [k for k, line in enumerate(lines) if text in line]
+        return i
+
+    off = at('ALTER TABLE cost_daily SET (autovacuum_enabled = false)"')
+    assert off < at("cloudoptics.perf.seed") < at('-c "VACUUM ANALYZE"')
+    assert at('-c "VACUUM ANALYZE"') < at('ALTER TABLE cost_daily RESET (autovacuum_enabled)"')
+    assert all(line.strip().startswith(("docker exec", "uv run")) for line in lines if line)
 
 
 def test_the_cold_summary_shows_the_first_run_not_the_median() -> None:

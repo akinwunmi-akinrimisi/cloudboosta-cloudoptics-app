@@ -3,8 +3,11 @@ through the ingestion tables, and refusing databases that are not on this machin
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
+import threading
+import time
 import uuid
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -457,6 +460,157 @@ async def test_seed_writes_the_same_columns_as_the_bill_load(monkeypatch: Any) -
         assert _insert_columns(" ".join(ours.split()), table) == theirs, table
 
 
+# --- one writer, in a fixed order (3a-2c) ---------------------------------------------------------
+
+
+def _one_line(sql: Any) -> str:
+    return " ".join(str(sql).split())
+
+
+class _Shared:
+    """What the fake connections share: the log, and how many made months wait unwritten."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.log: list[tuple[str, str, Any]] = []
+        self.waiting = 0
+        self.most_waiting = 0
+
+
+class _FakeCopy:
+    def __init__(self, conn: _SeedConn, sql: str) -> None:
+        self.conn, self.sql, self.written = conn, sql, b""
+
+    def __enter__(self) -> _FakeCopy:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        if self.sql == _one_line(s.COPY_MONTH_IN):
+            time.sleep(0.004)  # the writer is the slow side, so made months could pile up
+            with self.conn.shared.lock:
+                self.conn.shared.log.append((self.conn.name, "copied in", self.written))
+                self.conn.shared.waiting -= 1
+
+    def write_row(self, row: Any) -> None:
+        return None
+
+    def write(self, data: Any) -> None:
+        self.written += bytes(data)
+
+    def __iter__(self) -> Iterator[bytes]:
+        t, p = self.conn.made
+        yield f"{t}|{p}\n".encode()
+        with self.conn.shared.lock:
+            self.conn.shared.waiting += 1
+            self.conn.shared.most_waiting = max(
+                self.conn.shared.most_waiting, self.conn.shared.waiting
+            )
+
+
+class _FakeCursor:
+    def __init__(self, conn: _SeedConn) -> None:
+        self.conn = conn
+        self.rowcount = 0
+
+    def __enter__(self) -> _FakeCursor:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def execute(self, sql: Any, params: Any = None) -> _FakeCursor:
+        text = _one_line(sql)
+        with self.conn.shared.lock:
+            self.conn.shared.log.append((self.conn.name, text, params))
+        if text == _one_line(s.MAKE_MONTH):
+            self.conn.made = (params["t"], params["p"])
+            # Earlier months take longer, so the jobs finish them out of order.
+            time.sleep(0.0004 * (13 - s.month_starts(TODAY).index(params["p"])))
+        self.rowcount = 3
+        return self
+
+    def fetchone(self) -> tuple[Any, ...]:
+        return (False,)  # no workspace or month is there yet
+
+    def copy(self, sql: Any, params: Any = None) -> _FakeCopy:
+        text = _one_line(sql)
+        with self.conn.shared.lock:
+            self.conn.shared.log.append((self.conn.name, text, params))
+        return _FakeCopy(self.conn, text)
+
+
+class _SeedConn:
+    def __init__(self, name: str, shared: _Shared) -> None:
+        self.name, self.shared, self.closed = name, shared, False
+        self.made: tuple[str, date] = ("", TODAY)
+
+    def transaction(self) -> Any:
+        return contextlib.nullcontext()
+
+    def cursor(self) -> _FakeCursor:
+        return _FakeCursor(self)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _NoKey:
+    def encrypt(self, value: str, tenant: uuid.UUID) -> bytes:
+        return b"sealed"
+
+
+def _xl_first(monkeypatch: pytest.MonkeyPatch) -> tuple[list[s.Workspace], list[tuple[str, date]]]:
+    monkeypatch.setattr(s, "get_encryptor", lambda: _NoKey())
+    planned = [ws("t1", index=0), ws("t2", index=1), ws("xl", index=2)]  # plan() puts XL last
+    written = [planned[2], planned[0], planned[1]]
+    return planned, [(str(w.tenant_id), m) for w in written for m in s.month_starts(TODAY)]
+
+
+def test_3a_2c_one_connection_writes_every_cost_row_in_a_fixed_order_xl_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Four jobs writing cost_daily at once laid the rows out differently on every seed, so the
+    XL workspace's Overview read 52,642 to 57,367 blocks over 13 CI runs. The jobs now only make
+    the months; one connection writes them all, month by month in a fixed order (the XL
+    workspace first, ADR-028 §7.3), so every seed lays cost_daily out the same way."""
+    planned, expected = _xl_first(monkeypatch)
+    shared = _Shared()
+    writer = _SeedConn("writer", shared)
+    extras: list[_SeedConn] = []
+
+    def connect() -> _SeedConn:
+        extras.append(_SeedConn(f"job{len(extras)}", shared))
+        return extras[-1]
+
+    result = s.seed(writer, planned, TODAY, users=False, connect=connect, jobs=3)
+    assert result.seeded == [planned[2], planned[0], planned[1]]
+    assert len(extras) == 3 and all(c.closed for c in extras)
+    writes = [(name, sql) for name, sql, _ in shared.log if "INSERT INTO cost_daily" in sql]
+    assert writes == [("writer", _one_line(s.INSERT_COST_DAILY))] * len(expected)
+    # Each month the writer copies in is the one a job made for that place in the order.
+    copied = [data for name, sql, data in shared.log if sql == "copied in"]
+    assert copied == [f"{t}|{p}\n".encode() for t, p in expected]
+    made = [(name, p["t"], p["p"]) for name, sql, p in shared.log if sql == _one_line(s.MAKE_MONTH)]
+    assert sorted((t, p) for _, t, p in made) == sorted(expected)
+    assert all(name.startswith("job") for name, _, _ in made)
+    # Made months wait for the writer in a bounded queue (an XL month is about 30 MB).
+    assert 1 <= shared.most_waiting <= 2 * 3
+
+
+def test_3a_2c_one_job_makes_and_writes_the_months_in_the_same_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Staging seeds with one job: the same order, and the same statement writes cost_daily."""
+    planned, expected = _xl_first(monkeypatch)
+    shared = _Shared()
+    s.seed(_SeedConn("writer", shared), planned, TODAY, users=False)
+    made = [(p["t"], p["p"]) for _, sql, p in shared.log if sql == _one_line(s.MAKE_MONTH)]
+    assert made == expected
+    writes = [sql for _, sql, _ in shared.log if "INSERT INTO cost_daily" in sql]
+    assert writes == [_one_line(s.INSERT_COST_DAILY)] * len(expected)
+    assert {name for name, _, _ in shared.log} == {"writer"}
+
+
 # --- writing (database) ---------------------------------------------------------------------------
 
 
@@ -558,6 +712,31 @@ def test_seed_is_deterministic_and_reruns_skip_existing_workspaces(
     second = s.seed(app_conn, [w], TODAY)
     assert second.rows == first.rows
     assert _scoped(app_conn, w.tenant_id, CHECKSUM) == before
+
+
+WHOLE_ROWS = (
+    "SELECT md5(string_agg(r, ',' ORDER BY r)), count(*) "
+    "FROM (SELECT CAST(c AS text) AS r FROM cost_daily c) x"
+)
+
+
+def test_3a_2c_months_made_by_jobs_reach_cost_daily_exactly(
+    app_conn: psycopg.Connection[Any], database: dict[str, str]
+) -> None:
+    """A month a job makes reaches the writer through binary COPY: every column of every row
+    (the native-currency ones the table fills in too) comes out as one job writing it alone."""
+    w = ws("t2", index=911, seed=109, credits=True)
+    one = s.seed(app_conn, [w], TODAY)
+    before = _scoped(app_conn, w.tenant_id, WHOLE_ROWS)
+    owner_url = database["owner"].replace("postgresql+psycopg://", "postgresql://")
+    with psycopg.connect(owner_url, autocommit=True) as owner:
+        assert s.purge(owner, [w]) == 1
+    app_url = database["app"].replace("postgresql+psycopg://", "postgresql://")
+    three = s.seed(
+        app_conn, [w], TODAY, connect=lambda: psycopg.connect(app_url, autocommit=True), jobs=3
+    )
+    assert three.rows == one.rows == before[0][1] > 0
+    assert _scoped(app_conn, w.tenant_id, WHOLE_ROWS) == before
 
 
 def test_3a_2_seeded_rows_stay_inside_their_workspace(app_conn: psycopg.Connection[Any]) -> None:

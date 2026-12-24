@@ -27,6 +27,14 @@ TCP connect only reaches the nearest edge, while the time to first byte of setup
 requests goes on to the app in London. Its min is the runner's round trip plus a little of the
 app's own time (A12, RB-24 step 9).
 
+Before any load starts, `setup()` loads the XL workspace's Overview twice
+(`xl_setup_overview_ms{view:first}` and `{view:second}`): the first read of its data in the run,
+then the same data warm. In `load-3x` the first view must stay under `xlFirstBarMs` (2,760 ms in
+`workload.json`: the founder's accepted ~2.4 s of database time plus three waves of round trip
+and app time; ADR-028 §7.3); elsewhere 60 s only puts both lines in the summary. RB-24 step 9
+runs `load-3x` first after the seed, so that first view is as cold as staging allows, and reads
+the cold first load from it, not from `overview_ms{tier:xl}`'s max under load.
+
 Local run against a seeded database (no staging):
 
 ```sh

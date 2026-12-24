@@ -41,6 +41,8 @@ const XL = WORKSPACES.filter((w) => w.tier === 'xl')
 const EMAILS = [...new Set(WORKSPACES.flatMap((w) => w.emails))]
 
 const overviewMs = new Trend('overview_ms', true)
+// The XL workspace's Overview loaded twice in setup(), before any load (RB-24 step 9).
+const xlSetupMs = new Trend('xl_setup_overview_ms', true)
 const pageMs = new Trend('page_ms', true)
 const probeMs = new Trend('probe_ms', true)
 const probeFailed = new Rate('probe_failed')
@@ -161,6 +163,7 @@ function planned() {
 // runnerBarMs; ADR-028 §5, A9 and A12).
 const RUNNER_BAR = MODEL.runnerBarMs
 if (!RUNNER_BAR) throw new Error('workload.json has no runnerBarMs: regenerate it')
+if (!MODEL.xlFirstBarMs) throw new Error('workload.json has no xlFirstBarMs: regenerate it')
 
 const thresholds = {
   overview_ms: [`p(95)<${RUNNER_BAR}`],
@@ -188,6 +191,16 @@ if (SCENARIO !== 'signin') {
   thresholds.probe_failed = ['rate<0.001']
 }
 if (XL.length && SCENARIO !== 'spike' && SCENARIO !== 'signin') thresholds['overview_ms{tier:xl}'] = [`p(95)<${RUNNER_BAR}`]
+if (XL.length && SCENARIO !== 'signin') {
+  // The XL workspace's cold first load (founder decision 24 Dec 2026: up to about 2.4 s of
+  // database time; ADR-028 §7.3, RB-24 step 9). setup() loads its Overview before any load:
+  // the first view is the first read of its data in this run, the second the same data warm.
+  // Each is end to end from the runner, so the first is held to the accepted 2.4 s plus the
+  // Overview's three waves of round trip and app time (workload.json xlFirstBarMs). Only
+  // load-3x judges it; elsewhere 60 s only puts the line in the summary.
+  thresholds['xl_setup_overview_ms{view:first}'] = [SCENARIO === 'load-3x' ? `max<${MODEL.xlFirstBarMs}` : 'max<60000']
+  thresholds['xl_setup_overview_ms{view:second}'] = ['max<60000']
+}
 if (SCENARIO === 'soak-24h') {
   // Sub-metrics only appear in the summary when a threshold names them; the soak verdict
   // (python -m cloudoptics.perf.soak) compares the two windows.
@@ -280,6 +293,13 @@ export function setup() {
     if (me.status !== 200) fail(`GET /v1/me answered ${me.status} for a test user`)
     sessions[email] = session
   }
+  // The XL workspace's Overview, twice, before any load starts and before anything else in this
+  // run reads its data: the first view is as cold as the database has it, the second is warm.
+  if (XL.length && SCENARIO !== 'signin') {
+    const headers = { authorization: `Bearer ${sessions[XL[0].emails[0]].token}` }
+    xlSetupMs.add(loadPage(headers, 'overview', XL[0]), { view: 'first' })
+    xlSetupMs.add(loadPage(headers, 'overview', XL[0]), { view: 'second' })
+  }
   return { sessions }
 }
 
@@ -316,9 +336,9 @@ function windowNow() {
   return 'mid'
 }
 
-function view(data, page, ws) {
-  const email = pick(ws.emails)
-  const headers = { authorization: `Bearer ${tokenFor(data, email)}` }
+/** One page of one workspace, its requests in the waves the web app sends them; the time from
+ * the first request to the last answer. */
+function loadPage(headers, page, ws) {
   const tenant = `${BASE}/v1/tenants/${ws.tenantId}`
   const started = Date.now()
   for (const wave of MODEL.pages[page]) {
@@ -327,7 +347,12 @@ function view(data, page, ws) {
     )
     responses.forEach((res, i) => check(res, { [`${page} ${wave[i].name} 200`]: (x) => x.status === 200 }))
   }
-  const ms = Date.now() - started
+  return Date.now() - started
+}
+
+function view(data, page, ws) {
+  const email = pick(ws.emails)
+  const ms = loadPage({ authorization: `Bearer ${tokenFor(data, email)}` }, page, ws)
   pageMs.add(ms, { page, tier: ws.tier })
   if (page === 'overview') overviewMs.add(ms, { tier: ws.tier, window: windowNow() })
 }

@@ -233,6 +233,12 @@ LAGOS_RTT_MS = 150
 #: over-estimate, since it includes the request's own time in the app. A TCP connect ends at the
 #: edge, so ``http_req_connecting`` cannot show it.
 RUNNER_RTT_MS = 70
+#: The app's own work per wave of the Overview (sign-in check, membership, rate limit, JSON;
+#: ADR-028 §4.2).
+APP_MS_PER_WAVE = 50
+#: Founder decision 24 Dec 2026 (ADR-028 §7.3): the XL workspace's cold first Overview may take up
+#: to about 2.4 s of database time.
+XL_COLD_ACCEPTED_MS = 2_400
 
 
 def runner_bar_ms() -> int:
@@ -241,6 +247,14 @@ def runner_bar_ms() -> int:
     waves = len(PAGES["overview"])
     bar = OVERVIEW_BAR_MS - waves * (LAGOS_RTT_MS - RUNNER_RTT_MS)
     return bar // 50 * 50
+
+
+def xl_first_bar_ms() -> int:
+    """The XL workspace's cold first Overview as k6 measures it from a runner (RB-24 step 9):
+    the accepted 2.4 s of database time plus, per wave, the runner's round trip and the app's
+    own work (2,760 ms). End to end it can only be longer than the database's share, so a
+    first view within this bar keeps the database within the accepted figure."""
+    return XL_COLD_ACCEPTED_MS + len(PAGES["overview"]) * (RUNNER_RTT_MS + APP_MS_PER_WAVE)
 
 
 def k6_workload() -> dict[str, Any]:
@@ -253,6 +267,7 @@ def k6_workload() -> dict[str, Any]:
         "`uv run python -m cloudoptics.perf.workload --write`",
         "overviewBarMs": OVERVIEW_BAR_MS,
         "runnerBarMs": runner_bar_ms(),
+        "xlFirstBarMs": xl_first_bar_ms(),
         "pageMix": PAGE_MIX,
         "pages": {
             page: [[{"name": n, "path": p, "kind": k} for n, p, k in wave] for wave in waves]

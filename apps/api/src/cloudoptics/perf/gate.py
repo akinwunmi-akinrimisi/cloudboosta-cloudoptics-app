@@ -39,9 +39,10 @@ Overview after a restart may take up to about 2.4 s, so its cold time is reporte
 3,000 ms (2.4 s plus about 25%), and its cold Overview is held to 62,000 blocks read (shared hit
 plus read, every statement), about 9% over the most measured (52,642 to 56,943 in twelve cold
 CI runs on 24 Dec 2026). With the calendar pinned (``--today``: the seed and the Overview's cost
-requests use one fixed day) blocks follow the plans and the data, not the runner's disk; their
-spread of about 8% most likely comes from the order the seed jobs write rows in and ANALYZE's
-random sample. The block ceiling fails at once.
+requests use one fixed day) blocks follow the plans and the data, not the runner's disk. Their
+spread of about 8% came from the seed's four jobs writing ``cost_daily`` at once; since 3a-2c one
+connection writes it in a fixed order, and five local seeds read the same blocks to within one
+catalog statement's 20 (ADR-028 §4.2). The block ceiling fails at once.
 
 A warm run also replays each statement once as a generic plan (``plan_cache_mode`` =
 ``force_generic_plan``, through PREPARE and EXPLAIN EXECUTE): psycopg prepares a statement on a
@@ -70,23 +71,21 @@ from typing import Any
 from cloudoptics.perf import workload
 
 NETWORK_RTT_MS = workload.LAGOS_RTT_MS  # A9: one round trip, Lagos to the London region
-APP_MS_PER_WAVE = 50
+APP_MS_PER_WAVE = workload.APP_MS_PER_WAVE
 WAVES = len(workload.PAGES["overview"])
 DB_BUDGET_MS = workload.OVERVIEW_BAR_MS - WAVES * (NETWORK_RTT_MS + APP_MS_PER_WAVE)
 CI_SPEEDUP = 2
 WARM_BUDGET_MS = DB_BUDGET_MS / CI_SPEEDUP
 COLD_BUDGET_MS = DB_BUDGET_MS
-#: Founder decision 24 Dec 2026 (ADR-028 §7.3): the XL workspace's cold first Overview may take up
-#: to about 2.4 s of database time.
-XL_COLD_ACCEPTED_MS = 2_400
+XL_COLD_ACCEPTED_MS = workload.XL_COLD_ACCEPTED_MS  # founder decision 24 Dec 2026, ADR-028 §7.3
 #: The cold time per tier above which it is reported, where that is not COLD_BUDGET_MS: the
 #: accepted 2.4 s plus about 25%. Cold time never fails the gate: it measures the runner's disk
 #: (ADR-028 §4.2, §6.3).
 COLD_CEILING_MS: dict[str, float] = {"xl": 3_000.0}
 #: Blocks one cold Overview may read (shared hit plus read, every statement), per tier: about 9%
 #: over the most measured with the calendar pinned (52,642 to 56,943 in twelve cold CI runs on
-#: 24 Dec 2026). The runner's disk does not change them; the spread of about 8% most likely
-#: comes from the seed's row order and ANALYZE's random sample (ADR-028 §4.2).
+#: 24 Dec 2026). The runner's disk does not change them; the spread of about 8% came from the
+#: seed's four jobs writing cost_daily at once, which one writer ended (3a-2c, ADR-028 §4.2).
 COLD_BLOCK_CEILING: dict[str, int] = {"xl": 62_000}
 OVERVIEW_REQUESTS: tuple[str, ...] = tuple(name for name, _, _ in workload.OVERVIEW)
 
@@ -390,11 +389,20 @@ ADVISORY = (
 )
 
 
+def escape_data(text: str) -> str:
+    """A workflow command's message escaped as actions/toolkit's ``escapeData`` does: ``%``
+    first, then carriage return and line feed, so the runner reads one line and decodes it."""
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
 def warning_commands(v: Verdict) -> list[str]:
     """One GitHub ``::warning::`` workflow command per cold time over its budget or ceiling
     (GitHub docs, "Workflow commands for GitHub Actions": "Creates a warning message and prints
-    the message to the log"). The messages are the gate's own, one line each."""
-    return [f"::warning title=Performance gate (advisory)::{t}. {ADVISORY}" for t in v.timing]
+    the message to the log"), its message escaped (``escape_data``)."""
+    return [
+        f"::warning title=Performance gate (advisory)::{escape_data(f'{t}. {ADVISORY}')}"
+        for t in v.timing
+    ]
 
 
 def summary_markdown(

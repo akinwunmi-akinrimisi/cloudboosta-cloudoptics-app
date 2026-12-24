@@ -132,3 +132,54 @@ def test_3a_2_rb_24_runs_load_3x_at_a_months_end_once() -> None:
     step9 = runbook.split("\n9. **Load test, then spike.**", 1)[1].split("\n10. ", 1)[0]
     assert "**Record the day of the month** next to `overview_ms{tier:xl}`" in step9
     assert "in a month's last 3 days at least once before the pilot" in step9
+
+
+def test_3a_2c_k6_loads_the_xl_overview_on_its_own_before_any_load() -> None:
+    """RB-24 judges the XL workspace's cold first load on staging (founder decision 24 Dec 2026:
+    up to about 2.4 s of database time). ``overview_ms{tier:xl}`` under load is end to end and
+    queued behind other requests, and its first iteration need not be the first read of the XL
+    data. So setup() loads the XL Overview twice once every user is signed in and before any
+    load: ``view:first`` and ``view:second`` (the same data warm, for comparison). load-3x holds
+    the first to 2,400 ms plus three waves of the runner's round trip and the app's own time
+    (review of PR #205, nit 1)."""
+    from cloudoptics.perf import gate as g
+
+    waves = len(w.PAGES["overview"])
+    assert w.XL_COLD_ACCEPTED_MS == g.XL_COLD_ACCEPTED_MS == 2_400
+    assert w.APP_MS_PER_WAVE == g.APP_MS_PER_WAVE == 50
+    assert w.xl_first_bar_ms() == 2_400 + waves * (w.RUNNER_RTT_MS + w.APP_MS_PER_WAVE) == 2_760
+    assert w.k6_workload()["xlFirstBarMs"] == w.xl_first_bar_ms()
+    script = (ROOT / "apps/e2e/load/scenarios.js").read_text(encoding="utf-8")
+    setup = script.split("export function setup() {", 1)[1].split("\n}\n", 1)[0]
+    signed_in = setup.index("sessions[email] = session")
+    first, second = setup.index("{ view: 'first' }"), setup.index("{ view: 'second' }")
+    assert signed_in < first < second < setup.index("return { sessions }")
+    assert setup.count("xlSetupMs.add(loadPage(headers, 'overview', XL[0])") == 2
+    assert (
+        "thresholds['xl_setup_overview_ms{view:first}'] = [SCENARIO === 'load-3x' ? "
+        "`max<${MODEL.xlFirstBarMs}` : 'max<60000']" in script
+    )
+    assert "thresholds['xl_setup_overview_ms{view:second}'] = ['max<60000']" in script
+    # The two setup views stay out of overview_ms: only the load's own page views go there.
+    assert script.count("overviewMs.add(") == 1
+    view = script.split("function view(data, page, ws) {", 1)[1].split("\n}\n", 1)[0]
+    assert "overviewMs.add(" in view
+
+
+def test_3a_2c_rb_24_reads_the_xl_cold_first_load_from_setups_first_view() -> None:
+    """RB-24 step 9 makes load-3x the first run that reads the XL workspace after the seed and
+    reads its cold first load from ``xl_setup_overview_ms{view:first}`` next to the warm
+    second view; step 11.5 and ADR-028 call ``overview_ms{tier:xl}``'s max under load what it
+    is, end to end with network and queueing, a conservative upper bound (review of PR #205)."""
+    runbook = (ROOT / "docs/11g_runbooks_and_operational_readiness.md").read_text(encoding="utf-8")
+    step7 = runbook.split("\n7. **Seed staging**", 1)[1].split("\n8. ", 1)[0]
+    assert "writes the XL workspace first" in step7
+    step9 = runbook.split("\n9. **Load test, then spike.**", 1)[1].split("\n10. ", 1)[0]
+    assert "the first run after step 7" in step9
+    assert "`xl_setup_overview_ms{view:first}`" in step9
+    assert "`xl_setup_overview_ms{view:second}`" in step9
+    done = runbook.split("5. **3a-2 is done only when both hold:**", 1)[1].split("\n", 1)[0]
+    assert "`xl_setup_overview_ms{view:first}`" in done and "conservative upper bound" in done
+    adr = (ROOT / "docs/adr/028-load-and-soak-testing.md").read_text(encoding="utf-8")
+    cold = adr.split("#### 7.3 The XL workspace, cold (decided)", 1)[1].split("\n####", 1)[0]
+    assert "`xl_setup_overview_ms{view:first}`" in cold and "conservative upper bound" in cold
