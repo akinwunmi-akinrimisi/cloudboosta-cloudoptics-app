@@ -4,6 +4,8 @@ that must fail."""
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
 
 import pytest
@@ -161,6 +163,33 @@ def test_a_sort_or_hash_that_went_to_disk_fails() -> None:
     assert findings({**join, "Hash Batches": 1, "Original Hash Batches": 1}) == []
 
 
+def test_3a_2_a_sort_or_hash_that_went_to_disk_in_a_parallel_worker_fails() -> None:
+    """Under a Gather Merge each worker sorts its share: EXPLAIN ANALYZE reports the leader's
+    sort on the node and each worker's in ``Workers`` (PostgreSQL 16, FORMAT JSON). A worker
+    that wrote to disk is a sort on disk even when the leader's stayed in memory, or when the
+    leader did not sort at all (review N5)."""
+    under = scan("Index Scan", **{"Index Cond": f"({TENANT} AND {DATES})"})
+    worker_disk = {"Worker Number": 0, "Sort Method": "external merge", "Sort Space Used": 9000,
+                   "Sort Space Type": "Disk"}  # fmt: skip
+    worker_mem = {"Worker Number": 1, "Sort Method": "quicksort", "Sort Space Used": 900,
+                  "Sort Space Type": "Memory"}  # fmt: skip
+    leader_mem = {"Node Type": "Sort", "Sort Method": "quicksort", "Sort Space Type": "Memory",
+                  "Sort Space Used": 900, "Plans": [under]}  # fmt: skip
+    gather = {"Node Type": "Gather Merge", "Plans": []}
+    both = {**leader_mem, "Workers": [worker_mem, worker_disk]}
+    assert findings({**gather, "Plans": [both]}) == ["sorted on disk"]
+    no_leader = {"Node Type": "Sort", "Plans": [under], "Workers": [worker_disk]}
+    assert findings({**gather, "Plans": [no_leader]}) == ["sorted on disk"]
+    assert findings({**gather, "Plans": [{**leader_mem, "Workers": [worker_mem]}]}) == []
+    hashed = {"Node Type": "Aggregate", "Strategy": "Hashed", "Plans": [under],
+              "HashAgg Batches": 1, "Disk Usage": 0}  # fmt: skip
+    spilled = {**hashed, "Workers": [{"Worker Number": 0, "HashAgg Batches": 4,
+                                      "Disk Usage": 4096}]}  # fmt: skip
+    assert findings(spilled) == ["hashed on disk"]
+    calm = {**hashed, "Workers": [{"Worker Number": 0, "HashAgg Batches": 1, "Disk Usage": 0}]}
+    assert findings(calm) == []
+
+
 def test_other_tables_are_not_held_to_the_rule() -> None:
     plan = {"Node Type": "Seq Scan", "Relation Name": "recommendation"}
     assert findings(plan) == []
@@ -184,13 +213,15 @@ def test_timing_adds_planning_and_execution() -> None:
     assert g.buffers({"Shared Hit Blocks": 7, "Shared Read Blocks": 3}) == 10
 
 
-def result(ms: list[list[float]], requests: list[str] | None = None) -> g.WorkspaceResult:
+def result(
+    ms: list[list[float]], requests: list[str] | None = None, tier: str = "t5"
+) -> g.WorkspaceResult:
     names = requests or [n for n, _, _ in workload.OVERVIEW]
     statements = [
         g.StatementResult(names[i % len(names)], i, "SELECT 1", runs, 1, {"Plan": {}})
         for i, runs in enumerate(ms)
     ]
-    return g.WorkspaceResult("t", "xl", statements)
+    return g.WorkspaceResult("t", tier, statements)
 
 
 def ten(per_statement: float, runs: int = 3) -> list[list[float]]:
@@ -230,28 +261,30 @@ def test_a_cold_run_is_judged_by_the_cold_budget_only() -> None:
     assert g.verdict([result(once)], cold=True).ok
 
 
-def test_an_advisory_tier_over_budget_is_reported_not_failed() -> None:
-    """ADR-028 §7: the XL workspace's cold Overview is reported for the founder to decide, not
-    blocking; its plan rules still fail it, and other tiers are not affected."""
+def test_3a_2_xl_cold_is_held_to_the_accepted_ceiling() -> None:
+    """Founder decision 24 Dec 2026: the XL workspace's cold first Overview may take up to
+    about 2.4 s (CI measured 2,404 ms of database time, run 51588978624). The gate holds it to
+    3,000 ms (2.4 s plus about 25% for a CI runner's disk): above that CI fails. Every other
+    tier keeps the 1,400 ms cold budget, XL keeps the 700 ms warm budget and its plan rules."""
+    assert g.XL_COLD_ACCEPTED_MS == 2_400
+    assert g.COLD_CEILING_MS == {"xl": 3_000.0}
     n = len(workload.OVERVIEW)
-    slow = [[g.COLD_BUDGET_MS / n + 1] for _ in range(n)]
-    xl = frozenset({"xl"})
-    v = g.verdict([result(slow)], cold=True, advisory=xl)
+    measured = [[2404.2 / n] for _ in range(n)]
+    v = g.verdict([result(measured, tier="xl")], cold=True)
     assert v.ok and v.problems == []
-    assert len(v.notes) == 1 and "xl: cold Overview SQL" in v.notes[0]
-    assert "not blocking" in g.summary_markdown([result(slow)], v, cold=True)
-    assert not g.verdict([result(slow)], cold=True).ok
-    shape = result(slow)
+    assert len(v.notes) == 1 and "3000 ms" in v.notes[0] and "24 Dec 2026" in v.notes[0]
+    assert g.verdict([result([[3000.0 / n] for _ in range(n)], tier="xl")], cold=True).ok
+    over = g.verdict([result([[3000.0 / n + 0.01] for _ in range(n)], tier="xl")], cold=True)
+    assert not over.ok and "xl: cold Overview SQL" in over.problems[0]
+    assert "3000 ms" in over.problems[0]
+    # Every other tier: 1,400 ms cold.
+    assert not g.verdict([result(measured, tier="t5")], cold=True).ok
+    # Warm: 700 ms for XL too.
+    assert not g.verdict([result(ten(g.WARM_BUDGET_MS / n + 0.01), tier="xl")]).ok
+    # Its plan rules still fail it.
+    shape = result(measured, tier="xl")
     shape.findings.append(g.Finding("daily", 3, "cost_daily", "Seq Scan", "reads the whole table"))
-    assert not g.verdict([shape], cold=True, advisory=xl).ok
-    t5 = g.WorkspaceResult("t", "t5", result(slow).statements)
-    assert not g.verdict([t5], cold=True, advisory=xl).ok
-
-
-def test_advisory_tiers_are_read_from_a_comma_list() -> None:
-    assert g.advisory_tiers("xl") == frozenset({"xl"})
-    assert g.advisory_tiers("xl, t5") == frozenset({"xl", "t5"})
-    assert g.advisory_tiers("") == frozenset()
+    assert not g.verdict([shape], cold=True).ok
 
 
 def test_the_cold_summary_shows_the_first_run_not_the_median() -> None:
@@ -313,6 +346,62 @@ def test_3a_2_the_replay_runs_with_the_apps_jit_setting() -> None:
     ]
 
 
+def test_statements_are_rewritten_with_numbered_parameters_for_prepare() -> None:
+    """PREPARE takes $1, $2, ...: each named parameter gets one number however often it is
+    used, ``%%`` is a literal percent sign, and positional ``%s`` count in order."""
+    text, values = g.to_positional(
+        "SELECT a FROM t WHERE x = %(x)s AND y LIKE 'a%%' AND (z = %(x)s OR w = %(w)s)",
+        {"x": 1, "w": "b", "unused": 3},
+    )
+    assert text == "SELECT a FROM t WHERE x = $1 AND y LIKE 'a%' AND (z = $1 OR w = $2)"
+    assert values == [1, "b"]
+    assert g.to_positional("SELECT %s, %s", (5, 6)) == ("SELECT $1, $2", [5, 6])
+    assert g.to_positional("SELECT 1", None) == ("SELECT 1", [])
+
+
+def test_3a_2_the_generic_replay_forces_a_generic_plan() -> None:
+    """psycopg prepares a statement after 5 executions on a connection (prepare_threshold), and
+    PostgreSQL may then run it with a generic plan, made without the parameters' values
+    (PREPARE docs). The gate replays each statement once that way (review N5)."""
+    assert g.replay_settings(jit=False, no_seqscan=True, generic=True) == [
+        "SET LOCAL jit = off",
+        "SET LOCAL enable_seqscan = off",
+        "SET LOCAL plan_cache_mode = force_generic_plan",
+    ]
+    assert g.GENERIC not in g.replay_settings(jit=False, no_seqscan=True)
+
+
+def test_3a_2_a_finding_in_a_generic_plan_fails_the_gate() -> None:
+    r = result(ten(1.0))
+    r.findings.append(
+        g.Finding("daily", 3, "cost_daily", "Seq Scan", "reads the whole table (generic plan)")
+    )
+    v = g.verdict([r])
+    assert not v.ok and "generic plan" in v.problems[0]
+
+
+def test_3a_2_an_unexpected_error_prints_its_type_only(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    """CI logs are public: a psycopg error carries the SQL and its parameters (review N7)."""
+
+    def boom(argv: Any = None) -> int:
+        raise RuntimeError("SELECT * FROM cost_daily WHERE tenant_id = 'secret-tenant'")
+
+    monkeypatch.setattr(g, "main", boom)
+    assert g.cli([]) == 1
+    out = capsys.readouterr()
+    assert "RuntimeError" in out.err and "secret-tenant" not in out.err + out.out
+
+    # The gate's own messages are shown.
+    def own(argv: Any = None) -> int:
+        raise g.GateError("me answered 500")
+
+    monkeypatch.setattr(g, "main", own)
+    assert g.cli([]) == 1
+    assert "me answered 500" in capsys.readouterr().err
+
+
 # --- against the database: the real routes, the real SQL ---------------------------------------
 
 
@@ -331,6 +420,43 @@ async def test_3a_2_app_connections_run_without_jit(app: Any) -> None:
         assert (await session.execute(text("SHOW jit"))).scalar() == "off"
     async with get_side_engine().connect() as conn:
         assert (await conn.execute(text("SHOW jit"))).scalar() == "off"
+
+
+def test_3a_2_the_jit_startup_parameter_needs_a_direct_database_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The app turns JIT off with libpq's ``options`` startup parameter. PgBouncer (behind
+    DigitalOcean's connection pools) "allows only parameters it can keep track of in startup
+    packets... All other parameters will raise an error" (pgbouncer.org, config), and jit is
+    not one of them. So staging's database URLs must stay the cluster's own connection, never a
+    pool's, until JIT is turned off another way first (ADR-028 §6.3 and §7.2): this test fails
+    when provision.py builds the app's URL from anything but the cluster's connection."""
+    import importlib.util
+    from pathlib import Path
+
+    from cloudoptics.platform import db
+    from cloudoptics.platform.settings import get_settings
+
+    assert get_settings().db_jit is False
+    assert db._connect_args() == {"options": "-c jit=off"}
+    path = Path(__file__).resolve().parents[3] / "infra" / "digitalocean" / "provision.py"
+    spec = importlib.util.spec_from_file_location("provision_jit", path)
+    assert spec and spec.loader
+    provision = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(provision)
+    paths: list[str] = []
+
+    def call(method: str, url: str, body: Any = None) -> dict[str, Any]:
+        paths.append(url)
+        users = [{"name": n, "password": f"pw-{n}"} for n in ("doadmin", "cloudoptics_app")]
+        return {"users": users}
+
+    monkeypatch.setattr(provision, "call", call)
+    cluster = {"id": "c1", "connection": {"host": "db-direct.example.com", "port": 25060}}
+    urls = provision.app_secrets(cluster)
+    for key in ("APP_DATABASE_URL", "OWNER_DATABASE_URL"):
+        assert "@db-direct.example.com:25060/" in urls[key], key
+    assert not any("/pools" in u for u in paths)
 
 
 @pytest.fixture
@@ -380,10 +506,16 @@ def test_3a_2_the_gate_reads_the_overviews_own_sql_and_its_indexes(
     # Sign-in runs before a request sets the workspace: no scope is carried over.
     assert all(c.scope.get("t", "") == "" for c in captured if "app_user_sign_in" in c.sql)
     result = g.check_workspace(
-        database["app"], str(w.tenant_id), "t2", captured, 2, no_seqscan=True
+        database["app"], str(w.tenant_id), "t2", captured, 2, no_seqscan=True, generic=True
     )
     assert len(result.statements) == len(captured)
     assert result.findings == []
+    # Each statement once more as a generic plan: its parameters stay $n in the plan.
+    assert len(result.generic) == len(captured)
+    with_params = [x for x in result.generic if "%(" in x.sql and "cost_daily" in x.sql]
+    assert with_params, "the Overview's statements take parameters"
+    assert all(re.search(r"\$\d", json.dumps(x.plan)) for x in with_params)
+    assert all(len(x.runs_ms) == 1 for x in result.generic)
     v = g.verdict([result])
     assert v.ok, v.problems
     with psycopg.connect(url, autocommit=True) as conn, conn.transaction(), conn.cursor() as cur:

@@ -146,6 +146,128 @@ def test_main_refuses_before_connecting() -> None:
         s.main(["--database-url", "postgresql://u:p@staging.example.com/db", "--dry-run"])
 
 
+# --- the host guard reads every host libpq would use (review S3) ------------------------------
+
+
+@pytest.fixture
+def no_pg_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    for name in ("PGHOST", "PGHOSTADDR", "PGSERVICE", "PGSERVICEFILE"):
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # libpq connects to hostaddr when it is given; host is then only a name.
+        "postgresql://u:p@localhost/db?hostaddr=10.1.2.3",
+        "postgresql://u:p@localhost/db?hostaddr=127.0.0.1,10.1.2.3",
+        # An empty host in the URL with host= in the query string.
+        "postgresql:///db?host=db-prod.example.com",
+        "postgresql://u:p@localhost/db?host=db-prod.example.com",
+        # Every host of a list is tried in turn.
+        "postgresql://u:p@localhost,db-prod.example.com/db",
+        "host=localhost,db-prod.example.com dbname=db",
+        "host=localhost hostaddr=10.1.2.3 dbname=db",
+        # A service file can name any host or address.
+        "postgresql://u:p@localhost/db?service=prod",
+    ],
+)
+def test_3a_2_every_host_and_hostaddr_is_checked(url: str, no_pg_env: Any) -> None:
+    with pytest.raises(s.RefusedError):
+        s.check_target(url, None)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql://u:p@localhost/db?hostaddr=127.0.0.1",
+        "host=localhost hostaddr=::1 dbname=db",
+        "postgresql:///db",
+        "postgresql://u:p@/db?host=/var/run/postgresql",
+        "dbname=db",
+    ],
+)
+def test_local_forms_are_allowed(url: str, no_pg_env: Any) -> None:
+    s.check_target(url, None)
+
+
+def test_3a_2_an_empty_host_is_local_only_without_pghost_and_pghostaddr(
+    no_pg_env: pytest.MonkeyPatch,
+) -> None:
+    """With no host in the URL libpq uses PGHOST (and PGHOSTADDR whenever no hostaddr is
+    given), so the guard reads them too (PostgreSQL docs 34.15)."""
+    s.check_target("postgresql:///db", None)
+    no_pg_env.setenv("PGHOST", "db-prod.example.com")
+    with pytest.raises(s.RefusedError):
+        s.check_target("postgresql:///db", None)
+    no_pg_env.delenv("PGHOST")
+    no_pg_env.setenv("PGHOSTADDR", "10.1.2.3")
+    for url in ("postgresql:///db", "postgresql://u:p@localhost/db"):
+        with pytest.raises(s.RefusedError):
+            s.check_target(url, None)
+    no_pg_env.delenv("PGHOSTADDR")
+    no_pg_env.setenv("PGSERVICE", "prod")
+    with pytest.raises(s.RefusedError):
+        s.check_target("postgresql://u:p@localhost/db", None)
+
+
+def test_allow_host_names_exactly_one_host_and_no_other_address(no_pg_env: Any) -> None:
+    host = "db-postgresql-lon1-1.b.db.ondigitalocean.com"
+    assert s.check_target(f"postgresql://u:p@{host}:25060/db?sslmode=require", host) == host
+    for url in (
+        f"postgresql://u:p@{host}/db?hostaddr=10.1.2.3",
+        f"postgresql://u:p@{host},db-prod.example.com/db",
+        f"postgresql://u:p@{host}/db?host=db-prod.example.com",
+    ):
+        with pytest.raises(s.RefusedError):
+            s.check_target(url, host)
+
+
+class _Info:
+    def __init__(self, host: str, hostaddr: str) -> None:
+        self.host, self.hostaddr = host, hostaddr
+
+
+@pytest.mark.parametrize(
+    ("host", "hostaddr", "allow", "ok"),
+    [
+        ("localhost", "127.0.0.1", None, True),
+        ("localhost", "::1", None, True),
+        ("/var/run/postgresql", "", None, True),
+        ("localhost", "10.1.2.3", None, False),  # the name was local, the address was not
+        ("db-prod.example.com", "10.1.2.3", None, False),
+        ("staging-db.example.com", "10.1.2.3", "staging-db.example.com", True),
+        ("db-prod.example.com", "10.1.2.3", "staging-db.example.com", False),
+    ],
+)
+def test_3a_2_the_connection_itself_is_checked(
+    host: str, hostaddr: str, allow: str | None, ok: bool
+) -> None:
+    """After connecting, the server libpq actually reached (``conn.info``) is checked again:
+    whatever the URL said, a local seed must have reached a loopback address or a socket."""
+    if ok:
+        s.check_connected(_Info(host, hostaddr), allow)
+    else:
+        with pytest.raises(s.RefusedError):
+            s.check_connected(_Info(host, hostaddr), allow)
+
+
+def test_3a_2_never_in_production(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not even with --allow-host: the seeder refuses where CLOUDOPTICS_ENVIRONMENT is
+    production (the API and worker settings), before it reads anything else."""
+    monkeypatch.setattr(s, "_environment", lambda: "production")
+    host = "db.example.com"
+    with pytest.raises(s.RefusedError, match="production"):
+        s.main(["--database-url", f"postgresql://u:p@{host}/db", "--allow-host", host,
+                "--scale", "0.33", "--dry-run"])  # fmt: skip
+    with pytest.raises(s.RefusedError, match="production"):
+        s.main(["--database-url", "postgresql://u:p@localhost/db", "--dry-run"])
+    monkeypatch.setattr(s, "_environment", lambda: "staging")
+    assert s.main(["--database-url", f"postgresql://u:p@{host}/db", "--allow-host", host,
+                   "--scale", "0.33", "--dry-run"]) == 0  # fmt: skip
+
+
 def test_dry_run_writes_only_the_manifest(tmp_path: Any, capsys: Any) -> None:
     out = tmp_path / "m.json"
     url = "postgresql://nobody:x@localhost:1/none"  # nothing listens: a write would fail
@@ -161,6 +283,118 @@ def test_max_rows_refuses_a_seed_too_big() -> None:
     url = "postgresql://nobody:x@localhost:1/none"
     with pytest.raises(s.RefusedError):
         s.main(["--database-url", url, "--max-rows", "10"])
+
+
+# --- the size of a remote seed (review S4) -----------------------------------------------------
+
+
+def test_3a_2_a_remote_seed_needs_an_explicit_scale() -> None:
+    """The defaults (scale 1.0, factor 3) are 241 workspaces and 37.8 million rows, about
+    12.9 GB: more than staging's 10 GiB disk. A remote seed must say its scale."""
+    host = "db.example.com"
+    url = f"postgresql://u:p@{host}/db"
+    with pytest.raises(s.RefusedError, match="--scale"):
+        s.main(["--database-url", url, "--allow-host", host, "--dry-run"])
+    assert s.main(["--database-url", url, "--allow-host", host, "--scale", "0.33",
+                   "--dry-run"]) == 0  # fmt: skip
+
+
+def test_3a_2_more_than_16_million_rows_needs_an_explicit_max_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url = "postgresql://nobody:x@localhost:1/none"
+    with pytest.raises(s.RefusedError, match="--max-rows"):
+        s.main(["--database-url", url, "--today", "2026-12-24"])  # 37.8 M rows
+    assert s.MAX_ROWS_DEFAULT == 16_000_000
+    # 0.33 of every tier (81 workspaces, about 13.9 M rows) is under it.
+    w = s.plan(7, scale=0.33)
+    assert s.estimated_rows(w, TODAY) < s.MAX_ROWS_DEFAULT < s.estimated_rows(s.plan(7), TODAY)
+
+    def no_connection(*args: Any, **kwargs: Any) -> Any:
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(psycopg, "connect", no_connection)
+    # Said explicitly, the limit is the one given: the seed goes on to connect.
+    with pytest.raises(ConnectionRefusedError):
+        s.main(["--database-url", url, "--today", "2026-12-24", "--max-rows", "60000000"])
+
+
+def test_3a_2_jobs_default_to_one_away_from_this_machine() -> None:
+    """os.cpu_count() is the system's CPUs, not the process's (Python docs): in a container
+    it is the host's. Away from this machine the seed writes one month at a time."""
+    assert s.plan_jobs(None, local=False) == 1
+    assert s.plan_jobs(None, local=True) == min(4, __import__("os").cpu_count() or 1)
+    assert s.plan_jobs(3, local=False) == 3
+
+
+class _FakeConn:
+    def __init__(self, host: str, hostaddr: str) -> None:
+        self.info = _Info(host, hostaddr)
+        self.closed = False
+
+    def __enter__(self) -> _FakeConn:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.closed = True
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_main_seeds_a_named_host_with_one_job_and_checks_where_it_connected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = "db.example.com"
+    seen: dict[str, Any] = {}
+
+    def fake_seed(conn: Any, workspaces: Any, today: date, **kw: Any) -> s.Result:
+        seen.update(kw, conn=conn)
+        return s.Result()
+
+    monkeypatch.setattr(s, "seed", fake_seed)
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **k: _FakeConn(host, "10.0.0.5"))
+    args = ["--database-url", f"postgresql://u:p@{host}/db", "--allow-host", host]
+    assert s.main([*args, "--scale", "0.02", "--no-users"]) == 0
+    assert seen["jobs"] == 1
+    assert "connection_status" not in seen
+    # Connected somewhere else than the URL said: refused before anything is written.
+    seen.clear()
+    elsewhere = _FakeConn("db-prod.example.com", "10.9.9.9")
+    monkeypatch.setattr(psycopg, "connect", lambda *a, **k: elsewhere)
+    with pytest.raises(s.RefusedError):
+        s.main([*args, "--scale", "0.02", "--no-users"])
+    assert seen == {}
+
+
+def test_3a_2_seeded_connections_are_always_disconnected() -> None:
+    """A "healthy" or "failed" seeded connection would be re-checked by the worker's health
+    job (connectors/jobs.py: every status but disconnected and validating), which assumes the
+    role in a random 12-digit account: possibly someone else's (review N3)."""
+    with pytest.raises(SystemExit):
+        s.main(["--database-url", "postgresql://u:p@localhost/db", "--dry-run",
+                "--connection-status", "healthy"])  # fmt: skip
+    assert "'disconnected'" in s.INSERT_CONNECTION
+
+
+# --- what reaches a public log (review N7) ----------------------------------------------------
+
+
+def test_3a_2_an_unexpected_error_prints_its_type_only(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    def boom(argv: Any = None) -> int:
+        raise RuntimeError("INSERT INTO cost_daily ... params {'t': 'secret-tenant'}")
+
+    monkeypatch.setattr(s, "main", boom)
+    assert s.cli([]) == 1
+    out = capsys.readouterr()
+    assert "RuntimeError" in out.err
+    assert "secret-tenant" not in out.err + out.out and "INSERT" not in out.err + out.out
+    # Its own refusals are plain sentences and are shown.
+    monkeypatch.setattr(s, "main", lambda argv=None: (_ for _ in ()).throw(s.RefusedError("no")))
+    with pytest.raises(s.RefusedError):
+        s.cli([])
 
 
 # --- same columns as the bill load ----------------------------------------------------------------
@@ -357,6 +591,57 @@ def test_purge_deletes_only_the_seeded_workspaces(
     with psycopg.connect(url, autocommit=True) as owner:
         assert s.purge(owner, [keep]) == 0
     assert owner_sql("SELECT count(*) FROM tenant WHERE id = %s", keep.tenant_id) == [(1,)]
+
+
+LEFT_AFTER_PURGE = {
+    "tenant": "SELECT count(*) FROM tenant WHERE id = %s",
+    "cost_daily": "SELECT count(*) FROM cost_daily WHERE tenant_id = %s",
+    "cloud_connection": "SELECT count(*) FROM cloud_connection WHERE tenant_id = %s",
+    "ingest_batch": "SELECT count(*) FROM ingest_batch WHERE tenant_id = %s",
+    "recommendation": "SELECT count(*) FROM recommendation WHERE tenant_id = %s",
+}
+
+
+def test_3a_2_purge_as_the_app_role_the_rb_24_path(
+    app_conn: psycopg.Connection[Any], owner_sql: Callable[..., list[tuple[Any, ...]]]
+) -> None:
+    """RB-24 purges from the worker console with the app role's URL: row-level security
+    applies, and the workspace and everything in it still goes. The app role may not delete
+    users, and staging's seed makes none (--no-users), so it leaves users alone."""
+    w = ws("t1", index=909, seed=107)
+    s.seed(app_conn, [w], TODAY, users=False)
+    assert owner_sql("SELECT count(*) FROM cost_daily WHERE tenant_id = %s", w.tenant_id)[0][0] > 0
+    assert s.purge(app_conn, [w]) == 1
+    for table, sql in LEFT_AFTER_PURGE.items():
+        assert owner_sql(sql, w.tenant_id) == [(0,)], table
+    assert s.purge_users(app_conn, [w]) is None
+
+
+def test_3a_2_purge_removes_the_seeds_own_sign_in_users(
+    app_conn: psycopg.Connection[Any],
+    database: dict[str, str],
+    owner_sql: Callable[..., list[tuple[Any, ...]]],
+) -> None:
+    """Local and CI seeds sign their users in as ``dev|<email>``; a purge by a role that may
+    delete users removes them too, and only them (review N6)."""
+    w = ws("t1", index=910, seed=108)
+    s.seed(app_conn, [w], TODAY)
+    owner_sql(
+        "SELECT id FROM app_user_sign_in(gen_random_uuid(), %s, %s, 'Keep', true)",
+        "dev|keep-910@example.com",
+        "keep-910@example.com",
+    )
+    emails = list(w.users)
+    assert owner_sql("SELECT count(*) FROM app_user WHERE email = ANY(%s)", emails) == [
+        (len(emails),)
+    ]
+    url = database["owner"].replace("postgresql+psycopg://", "postgresql://")
+    with psycopg.connect(url, autocommit=True) as owner:
+        assert s.purge(owner, [w]) == 1
+        assert s.purge_users(owner, [w]) == len(emails)
+        assert s.purge_users(owner, [w]) == 0
+    assert owner_sql("SELECT count(*) FROM app_user WHERE email = ANY(%s)", emails) == [(0,)]
+    assert owner_sql("SELECT count(*) FROM app_user WHERE email = 'keep-910@example.com'") == [(1,)]
 
 
 def test_member_email_must_have_signed_in(app_conn: psycopg.Connection[Any]) -> None:

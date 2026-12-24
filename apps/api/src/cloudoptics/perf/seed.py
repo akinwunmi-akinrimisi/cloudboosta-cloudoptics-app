@@ -18,16 +18,29 @@ _store``) and the ones the Overview reads, as the connecting role under row-leve
 Determinism: ids, accounts, cost lines and amounts follow from ``--seed`` alone (amounts vary by
 day through md5 of seed, line and day inside PostgreSQL), so two runs write the same rows.
 
-Safety: it refuses any database host other than this machine unless ``--allow-host`` names
-that exact host, and it never runs on its own (nothing in the API or the worker imports it).
+Safety (ADR-028 §3):
+
+- it never runs where ``CLOUDOPTICS_ENVIRONMENT`` is production, and never on its own (nothing
+  in the API or the worker imports it);
+- it refuses any database but this machine's unless ``--allow-host`` names that exact host. It
+  reads every ``host`` and ``hostaddr`` libpq would use (lists, the query string, PGHOST and
+  PGHOSTADDR when the URL leaves them out; a ``service`` is refused), and after connecting
+  checks the server it actually reached (``conn.info``);
+- a remote seed must say its ``--scale``, writes one month at a time unless ``--jobs`` says
+  otherwise, and a plan over 16 million rows needs an explicit ``--max-rows``;
+- seeded connections are always ``disconnected``: no job ever calls AWS for them.
+
 ``--dry-run`` prints the plan and the estimated size and writes nothing; ``--purge`` deletes the
-workspaces this seed made (needs a role that may delete workspaces).
+workspaces this seed made (row-level security applies: the app role may run it) and, where the
+role may delete users, the seed's own sign-in users. An unexpected error prints its type only
+(CI logs are public).
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 import queue
@@ -40,13 +53,13 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.ingestion.aggregate import tag_hash
 from cloudoptics.ingestion.focus import MAPPING_VERSION, SERVICE_CATEGORY
 from cloudoptics.perf import workload
 from cloudoptics.perf.workload import Tier
+from cloudoptics.platform.settings import get_settings
 
 #: Fixed namespace for the seed's ids (uuid5), so a seed always names the same workspaces.
 NAMESPACE = uuid.UUID("6f1d7a52-3c1e-4c5e-9a4b-0c0ad0a3a3a3")
@@ -54,6 +67,11 @@ NAMESPACE = uuid.UUID("6f1d7a52-3c1e-4c5e-9a4b-0c0ad0a3a3a3")
 NAME_PREFIX = "Load test"
 #: Hosts that are this machine.
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", ""})
+#: Rows a plan may have without an explicit --max-rows: 0.33 of every tier (about 13.9 million,
+#: RB-24's staging seed) fits, the default 3x plan (37.8 million, about 12.9 GB) does not.
+MAX_ROWS_DEFAULT = 16_000_000
+#: Months written at once on this machine (each on its own connection).
+LOCAL_JOBS_MAX = 4
 #: Bytes on disk per ``cost_daily`` row with its four indexes: 12,885,852,160 bytes for
 #: 37,800,279 rows after the full 3x seed on PostgreSQL 16 (ADR-028 §6, 24 Dec 2026). Used by
 #: --dry-run to estimate the size before anything is written.
@@ -409,17 +427,95 @@ class RefusedError(SystemExit):
     pass
 
 
+def _environment() -> str:
+    return get_settings().environment
+
+
+def _split(value: str | None) -> list[str]:
+    """libpq's comma-separated list of hosts or addresses (one empty item when unset)."""
+    return [item.strip() for item in (value or "").split(",")]
+
+
+def _is_local_address(addr: str) -> bool:
+    try:
+        return ipaddress.ip_address(addr).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_socket(host: str) -> bool:
+    """A Unix-domain socket directory (or an abstract socket), as libpq reads ``host``."""
+    return host.startswith(("/", "@"))
+
+
 def check_target(url: str, allow_host: str | None) -> str:
-    """The database host, if seeding it is allowed: this machine, or exactly ``allow_host``."""
-    host = urlsplit(url.replace("postgresql+psycopg://", "postgresql://")).hostname or ""
-    if host in LOCAL_HOSTS:
-        return host
-    if allow_host is not None and host == allow_host:
-        return host
-    raise RefusedError(
+    """The database host, if seeding it is allowed: this machine, or exactly ``allow_host``.
+
+    Reads the URL as libpq does (psycopg ``conninfo_to_dict``): every item of ``host`` and of
+    ``hostaddr`` (libpq connects to ``hostaddr`` when it is set; ``host`` is then only a name),
+    and PGHOST and PGHOSTADDR where the URL leaves them out, since libpq fills unset
+    parameters from them (PostgreSQL docs 34.1, 34.15). A ``service`` (or PGSERVICE) can name
+    any host, so it is refused."""
+    from psycopg.conninfo import conninfo_to_dict
+
+    refuse = (
         "refusing to seed a database that is not on this machine; pass --allow-host with "
         "the exact host to seed a staging-like database (docs/11g RB-24)"
     )
+    try:
+        params = conninfo_to_dict(_psycopg_url(url))
+    except Exception as exc:  # psycopg.ProgrammingError: not a connection string
+        raise RefusedError("refusing: the database URL is not a valid connection string") from exc
+    if params.get("service") or os.environ.get("PGSERVICE"):
+        raise RefusedError("refusing: a service file can name any host; give the host itself")
+    host_value = str(params.get("host") or os.environ.get("PGHOST") or "")
+    addr_value = str(params.get("hostaddr") or os.environ.get("PGHOSTADDR") or "")
+    hosts, addrs = _split(host_value), _split(addr_value)
+    allowed = {allow_host} if allow_host else set()
+    for host in hosts:
+        if host in LOCAL_HOSTS or _is_socket(host) or host in allowed:
+            continue
+        raise RefusedError(refuse)
+    for addr in addrs:
+        if addr == "" or _is_local_address(addr) or addr in allowed:
+            continue
+        raise RefusedError(refuse)
+    named = [h for h in hosts if h]
+    return named[0] if named else ""
+
+
+def check_connected(info: Any, allow_host: str | None) -> None:
+    """The server libpq actually reached (``conn.info``; ``host`` is the name it was given,
+    ``hostaddr`` the address it connected to, empty for a Unix-domain socket). Without
+    ``--allow-host`` that is a loopback address or a socket; with it, the named host."""
+    host, addr = str(info.host or ""), str(info.hostaddr or "")
+    if allow_host is not None:
+        if host == allow_host:
+            return
+    elif _is_local_address(addr) or (addr == "" and _is_socket(host)):
+        return
+    raise RefusedError("refusing: the connection reached a server that is not the one allowed")
+
+
+def connect_checked(url: str, allow_host: str | None) -> Any:
+    """A connection (autocommit) that ``check_connected`` has passed; closed otherwise."""
+    import psycopg
+
+    conn = psycopg.connect(_psycopg_url(url), autocommit=True)
+    try:
+        check_connected(conn.info, allow_host)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def plan_jobs(jobs: int | None, *, local: bool) -> int:
+    """Months written at once: as given, else up to 4 on this machine and 1 elsewhere
+    (``os.cpu_count()`` counts the system's CPUs, in a container the host's: Python docs)."""
+    if jobs is not None:
+        return jobs
+    return min(LOCAL_JOBS_MAX, os.cpu_count() or 1) if local else 1
 
 
 # --- writing ------------------------------------------------------------------------------------
@@ -445,7 +541,7 @@ INSERT_CONNECTION = (
     "INSERT INTO cloud_connection (id, tenant_id, provider, provider_account_id, account_type, "
     "role_arn, external_id_enc, stack_name, create_cur_export, status, last_error) "
     "VALUES (%(c)s, %(t)s, 'aws', %(acct)s, %(type)s, %(arn)s, %(secret)s, "
-    "'cloudoptics-access', false, %(status)s, %(error)s)"
+    "'cloudoptics-access', false, 'disconnected', %(error)s)"
 )
 # The same columns as ingestion/service.py _store (test_perf_seed checks they stay the same).
 INSERT_ACCOUNT = (
@@ -545,6 +641,10 @@ INSERT_CREDIT_BALANCE = (
 # Only a workspace the seeder named: its id comes from the seed (uuid5), and the name is checked
 # too, so a purge can never take a real workspace.
 DELETE_TENANT = "DELETE FROM tenant WHERE id = %(t)s AND name = %(name)s"
+# Only the seed's own sign-in users: an email of the seeder's (seed, workspace and user number
+# at example.com) signed in through the dev subject that email gives.
+DELETE_USER = "DELETE FROM app_user WHERE email = %(email)s AND auth_subject = %(sub)s"
+MAY_DELETE_USERS = "SELECT has_table_privilege('app_user', 'DELETE')"
 
 
 @dataclass
@@ -574,7 +674,6 @@ def _seed_header(
     *,
     users: bool,
     members: Sequence[str],
-    connection_status: str,
 ) -> bool:
     """The workspace, its people, connection, accounts, tag sets, recommendations and credit
     balance, in one transaction. False (and nothing written) if the workspace exists."""
@@ -617,7 +716,6 @@ def _seed_header(
                 # The app's encryptor: the local key here and in CI, KMS on staging. The
                 # re-encryption job and the setup page then treat it like any other.
                 "secret": get_encryptor().encrypt(external_id(ws), ws.tenant_id),
-                "status": connection_status,
                 "error": json.dumps({"code": "load_test_seed"}),
             },
         )
@@ -706,7 +804,6 @@ def seed(
     *,
     users: bool = True,
     members: Sequence[str] = (),
-    connection_status: str = "disconnected",
     progress: Callable[[Workspace, int], None] | None = None,
     connect: Callable[[], Any] | None = None,
     jobs: int = 1,
@@ -722,7 +819,7 @@ def seed(
         all_lines = lines(ws)
         created[ws.tenant_id] = _seed_header(
             conn, ws, all_lines, today,
-            users=users, members=members, connection_status=connection_status,
+            users=users, members=members,
         )  # fmt: skip
         work += [(ws, all_lines, i) for i in range(months)]
     written: dict[uuid.UUID, int] = dict.fromkeys(created, 0)
@@ -779,6 +876,20 @@ def purge(conn: Any, workspaces: Sequence[Workspace]) -> int:
     return deleted
 
 
+def purge_users(conn: Any, workspaces: Sequence[Workspace]) -> int | None:
+    """Delete the seed's own sign-in users (local and CI seeds; staging's uses --no-users).
+    None when the role may not delete users (the app role may not, by design: 0041)."""
+    with conn.transaction(), conn.cursor() as cur:
+        if not cur.execute(MAY_DELETE_USERS).fetchone()[0]:
+            return None
+        deleted = 0
+        for ws in workspaces:
+            for email in ws.users:
+                cur.execute(DELETE_USER, {"email": email, "sub": f"dev|{email}"})
+                deleted += cur.rowcount
+    return deleted
+
+
 def manifest(workspaces: Sequence[Workspace], members: Sequence[str] = ()) -> list[dict[str, Any]]:
     """What k6 reads (``WORKSPACES_FILE``): each workspace's id, tier and who may sign in."""
     return [
@@ -803,25 +914,37 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--database-url", required=True, help="where to write (a local DB)")
     parser.add_argument("--allow-host", help="the exact host of a staging-like database")
     parser.add_argument("--seed", type=int, default=7)
-    parser.add_argument("--scale", type=float, default=1.0, help="share of each tier (CI: 0.05)")
+    parser.add_argument(
+        "--scale", type=float, help="share of each tier (default 1.0; required with --allow-host)"
+    )
     parser.add_argument("--factor", type=int, default=3, help="times expected volume (3)")
     parser.add_argument("--xl", type=int, default=1, help="XL workspaces (3x the largest)")
     parser.add_argument("--today", type=date.fromisoformat, help="default: today (UTC)")
     parser.add_argument("--manifest", type=Path, help="write the k6 workspace list here")
     parser.add_argument("--no-users", action="store_true", help="no dev sign-in users")
     parser.add_argument("--member-email", action="append", default=[], help="existing user")
-    parser.add_argument("--connection-status", default="disconnected",
-                        choices=("disconnected", "failed", "healthy"))  # fmt: skip
-    parser.add_argument("--max-rows", type=int, default=60_000_000, help="refuse above this")
-    parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1),
-                        help="months written at once, each on its own connection")  # fmt: skip
+    parser.add_argument(
+        "--max-rows", type=int, help=f"refuse above this (default {MAX_ROWS_DEFAULT:,})"
+    )
+    parser.add_argument(
+        "--jobs", type=int, help="months written at once (default: up to 4 locally, 1 elsewhere)"
+    )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--purge", action="store_true")
     args = parser.parse_args(argv)
 
-    check_target(args.database_url, args.allow_host)
+    if _environment() == "production":
+        raise RefusedError("refusing: this is production (CLOUDOPTICS_ENVIRONMENT)")
+    host = check_target(args.database_url, args.allow_host)
+    local = args.allow_host is None
+    if not local and args.scale is None:
+        raise RefusedError(
+            "refusing: a seed away from this machine needs --scale (the default 3x plan is about "
+            "12.9 GB; RB-24 uses --scale 0.33)"
+        )
+    scale = 1.0 if args.scale is None else args.scale
     today = args.today or datetime.now(UTC).date()
-    workspaces = plan(args.seed, scale=args.scale, factor=args.factor, xl=args.xl)
+    workspaces = plan(args.seed, scale=scale, factor=args.factor, xl=args.xl)
     rows = estimated_rows(workspaces, today)
     gib = rows * ROW_BYTES / 2**30
     by_tier: dict[str, int] = {}
@@ -834,15 +957,22 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.dry_run:
         return 0
-    if rows > args.max_rows and not args.purge:
-        raise RefusedError(f"refusing: {rows:,} rows is over --max-rows {args.max_rows:,}")
+    limit = MAX_ROWS_DEFAULT if args.max_rows is None else args.max_rows
+    if rows > limit and not args.purge:
+        said = "--max-rows" if args.max_rows is not None else "the default --max-rows"
+        raise RefusedError(f"refusing: {rows:,} rows is over {said} {limit:,}")
+    jobs = plan_jobs(args.jobs, local=local)
 
-    import psycopg
-
-    url = _psycopg_url(args.database_url)
-    with psycopg.connect(url, autocommit=True) as conn:
+    with connect_checked(args.database_url, args.allow_host) as conn:
         if args.purge:
             print(f"deleted {purge(conn, workspaces)} workspaces")
+            if not args.no_users:
+                users = purge_users(conn, workspaces)
+                print(
+                    "this role may not delete users: the seed's sign-in users are left"
+                    if users is None
+                    else f"deleted {users} sign-in users"
+                )
             return 0
         started = datetime.now(UTC)
 
@@ -855,18 +985,30 @@ def main(argv: list[str] | None = None) -> int:
             today,
             users=not args.no_users,
             members=args.member_email,
-            connection_status=args.connection_status,
             progress=progress,
-            connect=lambda: psycopg.connect(url, autocommit=True),
-            jobs=args.jobs,
+            connect=lambda: connect_checked(args.database_url, args.allow_host),
+            jobs=jobs,
         )
     took = (datetime.now(UTC) - started).total_seconds()
     print(
-        f"seeded {len(result.seeded)} workspaces ({len(result.skipped)} already there), "
-        f"{result.rows:,} cost rows in {took:.0f} s"
+        f"seeded {len(result.seeded)} workspaces ({len(result.skipped)} already there) on "
+        f"{host or 'this machine'}, {result.rows:,} cost rows in {took:.0f} s"
     )
     return 0
 
 
+def cli(argv: list[str] | None = None) -> int:
+    """``main`` for a console or a CI log, which may be public: an unexpected error prints its
+    type only (a psycopg error carries SQL, parameters and hosts). Refusals are our own words
+    and stop the program with them."""
+    try:
+        return main(argv)
+    except SystemExit:
+        raise
+    except Exception as exc:
+        print(f"the seed stopped: {type(exc).__name__} (details withheld)", file=sys.stderr)
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cli())

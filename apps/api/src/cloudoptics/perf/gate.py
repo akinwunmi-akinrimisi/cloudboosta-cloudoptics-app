@@ -24,6 +24,16 @@ another at worst: the gate adds up every statement's planning and execution time
 is faster than that database and has the data in memory, so the gate allows half (700 ms) on a
 warm run, and the full 1,400 ms on a cold run (caches dropped first, ``--cold``). The staging
 load test (RB-24) measures the real p95 and is how the factor of 2 gets checked.
+
+The XL workspace (three times the largest customer) is the one exception, cold only: founder
+decision 24 Dec 2026, its first Overview after a restart may take up to about 2.4 s (CI measured
+2,404 ms of database time). The gate holds it to a 3,000 ms ceiling (2.4 s plus about 25% for a
+CI runner's disk), so it is a regression guard, not a free pass.
+
+A warm run also replays each statement once as a generic plan (``plan_cache_mode`` =
+``force_generic_plan``, through PREPARE and EXPLAIN EXECUTE): psycopg prepares a statement on a
+connection after 5 executions, and PostgreSQL may then switch it to a generic plan, which is
+planned without the parameters' values. The plan rules apply to that plan too.
 """
 
 from __future__ import annotations
@@ -38,7 +48,7 @@ import statistics
 import sys
 import uuid
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -46,13 +56,19 @@ from typing import Any
 
 from cloudoptics.perf import workload
 
-NETWORK_RTT_MS = 150  # A9: one round trip, Lagos to the London region
+NETWORK_RTT_MS = workload.LAGOS_RTT_MS  # A9: one round trip, Lagos to the London region
 APP_MS_PER_WAVE = 50
 WAVES = len(workload.PAGES["overview"])
 DB_BUDGET_MS = workload.OVERVIEW_BAR_MS - WAVES * (NETWORK_RTT_MS + APP_MS_PER_WAVE)
 CI_SPEEDUP = 2
 WARM_BUDGET_MS = DB_BUDGET_MS / CI_SPEEDUP
 COLD_BUDGET_MS = DB_BUDGET_MS
+#: Founder decision 24 Dec 2026 (ADR-028 §7.3): the XL workspace's cold first Overview may take up
+#: to about 2.4 s of database time (CI run 51588978624: 2,404 ms).
+XL_COLD_ACCEPTED_MS = 2_400
+#: The cold ceiling per tier where it is not COLD_BUDGET_MS: the accepted 2.4 s plus about 25%
+#: for a CI runner's disk (cold XL took 1,057 to 2,404 ms on the same SQL on different runners).
+COLD_CEILING_MS: dict[str, float] = {"xl": 3_000.0}
 OVERVIEW_REQUESTS: tuple[str, ...] = tuple(name for name, _, _ in workload.OVERVIEW)
 
 #: Tables whose scans must use the workspace's index (they grow with volume).
@@ -153,11 +169,15 @@ def node_name(node: dict[str, Any]) -> str:
 def spilled(node: dict[str, Any]) -> str | None:
     """Whether a sort or a hash table outgrew work_mem and was written to temporary files:
     EXPLAIN ANALYZE reports a sort's space as "Disk", a hashed aggregate's "Disk Usage" (its
-    batches past the first are what it wrote), a hash join's table in more than one batch."""
+    batches past the first are what it wrote), a hash join's table in more than one batch.
+    Under a Gather (Merge) each parallel worker reports its own sort or hashed aggregate in
+    ``Workers``; any one of them on disk counts, whatever the leader did."""
     kind = str(node.get("Node Type"))
-    if kind == "Sort" and node.get("Sort Space Type") == "Disk":
+    workers = [w for w in node.get("Workers", []) if isinstance(w, dict)]
+    each = [node, *workers]
+    if kind == "Sort" and any(part.get("Sort Space Type") == "Disk" for part in each):
         return "sorted on disk"
-    if kind == "Aggregate" and int(node.get("Disk Usage", 0)) > 0:
+    if kind == "Aggregate" and any(int(part.get("Disk Usage", 0)) > 0 for part in each):
         return "hashed on disk"
     if kind == "Hash" and int(node.get("Hash Batches", 1)) > 1:
         return "hashed on disk"
@@ -249,6 +269,7 @@ class WorkspaceResult:
     tier: str
     statements: list[StatementResult] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
+    generic: list[StatementResult] = field(default_factory=list)  # once each, generic plans
 
     def total_ms(self, run: int | None = None) -> float:
         """Database time of one Overview: every statement's median, or run ``run``'s time."""
@@ -269,7 +290,7 @@ class WorkspaceResult:
 class Verdict:
     ok: bool
     problems: list[str]
-    notes: list[str] = field(default_factory=list)  # over budget in an advisory tier
+    notes: list[str] = field(default_factory=list)  # cold over budget, within its ceiling
 
 
 def verdict(
@@ -279,18 +300,19 @@ def verdict(
     cold_budget_ms: float = COLD_BUDGET_MS,
     cold: bool = False,
     expected_requests: tuple[str, ...] = OVERVIEW_REQUESTS,
-    advisory: frozenset[str] = frozenset(),
+    cold_ceilings: dict[str, float] | None = None,
 ) -> Verdict:
     """Fail on any plan-shape finding, on an Overview over budget, or when the routes ran no
     SQL for a request that should have (an empty capture would pass everything).
 
-    A cold run (one run right after the restart) is judged by the cold budget only. For the
-    tiers in ``advisory`` an Overview over budget is a note for the founder, not a failure
-    (ADR-028 §7); their plan rules still fail."""
+    A cold run (one run right after the restart) is judged by the cold budget only, or by the
+    tier's ceiling in ``cold_ceilings`` (default ``COLD_CEILING_MS``: the XL workspace, a
+    founder decision, ADR-028 §7.3); a cold time over the budget but within its ceiling is a
+    note in the summary, over the ceiling it fails."""
+    ceilings = COLD_CEILING_MS if cold_ceilings is None else cold_ceilings
     problems: list[str] = []
     notes: list[str] = []
     for r in results:
-        over = notes if r.tier in advisory else problems
         for f in r.findings:
             problems.append(
                 f"{r.tier}: {f.request} statement {f.statement}: {f.table} {f.node}: {f.problem}"
@@ -302,17 +324,26 @@ def verdict(
         if not cold:
             warm = r.total_ms()
             if warm > warm_budget_ms:
-                over.append(f"{r.tier}: Overview SQL {warm:.0f} ms > {warm_budget_ms:.0f} ms")
+                problems.append(f"{r.tier}: Overview SQL {warm:.0f} ms > {warm_budget_ms:.0f} ms")
         elif r.statements:
             first = r.total_ms(0)
-            if first > cold_budget_ms:
-                over.append(f"{r.tier}: cold Overview SQL {first:.0f} ms > {cold_budget_ms:.0f} ms")
+            ceiling = ceilings.get(r.tier)
+            if ceiling is not None and first > ceiling:
+                problems.append(
+                    f"{r.tier}: cold Overview SQL {first:.0f} ms > its {ceiling:.0f} ms ceiling "
+                    f"(founder decision 24 Dec 2026: up to about {XL_COLD_ACCEPTED_MS:,} ms)"
+                )
+            elif ceiling is not None and first > cold_budget_ms:
+                notes.append(
+                    f"{r.tier}: cold Overview SQL {first:.0f} ms, over {cold_budget_ms:.0f} ms and "
+                    f"within its {ceiling:.0f} ms ceiling (founder decision 24 Dec 2026: up to "
+                    f"about {XL_COLD_ACCEPTED_MS:,} ms accepted)"
+                )
+            elif ceiling is None and first > cold_budget_ms:
+                problems.append(
+                    f"{r.tier}: cold Overview SQL {first:.0f} ms > {cold_budget_ms:.0f} ms"
+                )
     return Verdict(ok=not problems, problems=problems, notes=notes)
-
-
-def advisory_tiers(text: str) -> frozenset[str]:
-    """``--advisory xl,t5``: the tiers whose Overview over budget is a note, not a failure."""
-    return frozenset(t.strip() for t in text.split(",") if t.strip())
 
 
 def summary_markdown(
@@ -340,10 +371,14 @@ def summary_markdown(
             f"| {r.tier} | {len(r.statements)} | {total:.1f} | "
             f"{sum(s.blocks for s in r.statements)} | {slow[0]} ({slow[1]:.1f} ms) |"
         )
+    generic = [r for r in results if r.generic]
+    if generic:
+        each = ", ".join(f"{r.tier} {sum(s.runs_ms[0] for s in r.generic):.1f} ms" for r in generic)
+        lines += ["", f"Generic plans (plan_cache_mode force_generic_plan, one run each): {each}."]
     if v.problems:
         lines += ["", "Problems:", ""] + [f"- {p}" for p in v.problems]
     if v.notes:
-        lines += ["", "Over budget, not blocking (ADR-028 §7, for the founder to decide):", ""]
+        lines += ["", "Within an accepted ceiling (ADR-028 §7.3):", ""]
         lines += [f"- {n}" for n in v.notes]
     return "\n".join(lines) + "\n"
 
@@ -478,7 +513,7 @@ async def capture(email: str, tenant_id: str) -> list[Captured]:
                     finally:
                         _request.reset(token)
                     if resp.status_code != 200:
-                        raise RuntimeError(f"{name} answered {resp.status_code}")
+                        raise GateError(f"{name} answered {resp.status_code}")
     finally:
         event.remove(engine.sync_engine, "before_cursor_execute", before)
         event.remove(engine.sync_engine, "commit", ended)
@@ -505,12 +540,50 @@ SET_SCOPE = (
 # an index at all still shows a Seq Scan (ADR-028 §4.3).
 NO_SEQSCAN = "SET LOCAL enable_seqscan = off"
 NO_JIT = "SET LOCAL jit = off"
+# "This setting is considered when a cached plan is to be executed" (PostgreSQL docs,
+# plan_cache_mode): the replay PREPAREs each statement and runs EXPLAIN EXECUTE on it.
+GENERIC = "SET LOCAL plan_cache_mode = force_generic_plan"
+PREPARED_NAME = "perf_gate_generic"
+_PLACEHOLDER = re.compile(r"%\((\w+)\)s|%s|%%")
 
 
-def replay_settings(*, jit: bool, no_seqscan: bool) -> list[str]:
+class GateError(RuntimeError):
+    """A failure the gate words itself (no SQL, parameters or app output in it)."""
+
+
+def replay_settings(*, jit: bool, no_seqscan: bool, generic: bool = False) -> list[str]:
     """What runs before each statement's EXPLAIN, after the scope: the app's JIT setting (its
-    connections open with JIT off unless ``db_jit``), then sequential scans off if asked."""
-    return ([] if jit else [NO_JIT]) + ([NO_SEQSCAN] if no_seqscan else [])
+    connections open with JIT off unless ``db_jit``), sequential scans off if asked, and for
+    the generic replay a generic plan."""
+    return (
+        ([] if jit else [NO_JIT])
+        + ([NO_SEQSCAN] if no_seqscan else [])
+        + ([GENERIC] if generic else [])
+    )
+
+
+def to_positional(text: str, params: Any) -> tuple[str, list[Any]]:
+    """The driver's statement (``%(name)s``, ``%s``, ``%%``) with PREPARE's ``$1, $2, ...``,
+    and the values in that order: one number per named parameter however often it is used."""
+    numbers: dict[str, int] = {}
+    values: list[Any] = []
+    positional = iter(params) if isinstance(params, list | tuple) else None
+
+    def number(m: re.Match[str]) -> str:
+        if m.group(0) == "%%":
+            return "%"
+        if m.group(1) is None:
+            if positional is None:
+                raise GateError("a positional parameter without positional values")
+            values.append(next(positional))
+            return f"${len(values)}"
+        name = m.group(1)
+        if name not in numbers:
+            values.append(params[name])
+            numbers[name] = len(values)
+        return f"${numbers[name]}"
+
+    return _PLACEHOLDER.sub(number, text), values
 
 
 def explain(
@@ -537,6 +610,49 @@ def explain(
     return out
 
 
+def explain_generic(
+    conn: Any, captured: list[Captured], *, settings: list[str]
+) -> list[StatementResult]:
+    """Each statement once as a generic plan: PREPAREd with ``$n`` parameters under the
+    statement's scope and ``settings`` (which end with GENERIC), then EXPLAIN EXECUTE with the
+    captured values as literals, rolled back and deallocated."""
+    from psycopg import sql
+
+    out: list[StatementResult] = []
+    for i, cap in enumerate(captured):
+        text, values = to_positional(cap.sql, cap.params)
+        args = sql.SQL(", ").join(sql.Literal(v) for v in values)
+        execute = sql.SQL("EXECUTE {}").format(sql.Identifier(PREPARED_NAME))
+        if values:
+            execute = execute + sql.SQL("(") + args + sql.SQL(")")
+        prepared = False
+        try:
+            with conn.transaction(force_rollback=True), conn.cursor() as cur:
+                cur.execute(SET_SCOPE, {"u": cap.scope.get("u", ""), "t": cap.scope.get("t", "")})
+                for setting in settings:
+                    cur.execute(setting)
+                prepare = sql.SQL("PREPARE {} AS ").format(sql.Identifier(PREPARED_NAME))
+                cur.execute(prepare + sql.SQL(text))
+                prepared = True
+                cur.execute(sql.SQL(EXPLAIN) + execute)
+                row = cur.fetchone()
+                plan = row[0] if isinstance(row[0], list) else json.loads(row[0])
+        except Exception as exc:
+            raise GateError(
+                f"{cap.request} statement {i}: the generic replay failed ({type(exc).__name__})"
+            ) from exc
+        finally:
+            # A prepared statement belongs to the session, not the transaction it was made in.
+            if prepared:
+                with conn.transaction():
+                    conn.execute(sql.SQL("DEALLOCATE {}").format(sql.Identifier(PREPARED_NAME)))
+        out.append(
+            StatementResult(cap.request, i, cap.sql, [timing_ms(plan)], buffers(plan[0]["Plan"]),
+                            plan[0])
+        )  # fmt: skip
+    return out
+
+
 def capture_workspace(email: str, tenant_id: str) -> list[Captured]:
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     return asyncio.run(capture(email, tenant_id), loop_factory=loop_factory)
@@ -550,19 +666,36 @@ def check_workspace(
     runs: int,
     *,
     no_seqscan: bool = False,
+    generic: bool = False,
 ) -> WorkspaceResult:
+    """Explain the captured statements ``runs`` times each and, with ``generic``, once more
+    each as a generic plan; the plan rules apply to both."""
     import psycopg
 
     from cloudoptics.platform.settings import get_settings
 
-    settings = replay_settings(jit=get_settings().db_jit, no_seqscan=no_seqscan)
+    jit = get_settings().db_jit
+    settings = replay_settings(jit=jit, no_seqscan=no_seqscan)
     url = database_url.replace("postgresql+psycopg://", "postgresql://", 1)
-    with psycopg.connect(url) as conn:
+    # No prepared statements of psycopg's own (prepare_threshold): only the replay's.
+    with psycopg.connect(url, prepare_threshold=None) as conn:
         index_tables: dict[str, str] = dict(conn.execute(INDEX_TABLES_SQL).fetchall())
         statements = explain(conn, captured, runs, settings=settings)
-    result = WorkspaceResult(tenant_id, tier, statements)
+        generic_plans = (
+            explain_generic(
+                conn,
+                captured,
+                settings=replay_settings(jit=jit, no_seqscan=no_seqscan, generic=True),
+            )
+            if generic
+            else []
+        )
+    result = WorkspaceResult(tenant_id, tier, statements, generic=generic_plans)
     for s in statements:
         result.findings += shape_findings(s.request, s.index, s.plan["Plan"], index_tables)
+    for s in generic_plans:
+        for f in shape_findings(s.request, s.index, s.plan["Plan"], index_tables):
+            result.findings.append(replace(f, problem=f"{f.problem} (generic plan)"))
     return result
 
 
@@ -583,11 +716,6 @@ def main(argv: list[str] | None = None) -> int:
         "--no-seqscan",
         action="store_true",
         help="plan as at full volume on a scaled-down dataset (CI; ADR-028 §4.3)",
-    )
-    parser.add_argument(
-        "--advisory",
-        default="",
-        help="tiers whose Overview over budget is reported, not failed (ADR-028 §7)",
     )
     parser.add_argument("--report", type=Path, help="write the plans and timings (JSON)")
     parser.add_argument("--summary", type=Path, help="append the Markdown summary here")
@@ -622,10 +750,11 @@ def main(argv: list[str] | None = None) -> int:
             captured.get(tier, []),
             args.runs,
             no_seqscan=args.no_seqscan,
+            generic=not args.cold,
         )
         for tier, t in chosen.items()
     ]
-    v = verdict(results, cold=args.cold, advisory=advisory_tiers(args.advisory))
+    v = verdict(results, cold=args.cold)
     text = summary_markdown(results, v, args.cold, no_seqscan=args.no_seqscan)
     print(text)
     if args.summary:
@@ -651,6 +780,10 @@ def main(argv: list[str] | None = None) -> int:
                                  "blocks": s.blocks, "plan": s.plan}
                                 for s in r.statements
                             ],
+                            "generic": [
+                                {"request": s.request, "ms": s.runs_ms[0], "plan": s.plan}
+                                for s in r.generic
+                            ],
                         }
                         for r in results
                     ],
@@ -663,5 +796,20 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if v.ok else 1
 
 
+def cli(argv: list[str] | None = None) -> int:
+    """``main`` for a CI log, which is public: an unexpected error prints its type only (a
+    psycopg error carries the SQL and its parameters); the gate's own errors are shown."""
+    try:
+        return main(argv)
+    except SystemExit:
+        raise
+    except GateError as exc:
+        print(f"the gate stopped: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        print(f"the gate stopped: {type(exc).__name__} (details withheld)", file=sys.stderr)
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(cli())

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from datetime import date, timedelta
 from typing import Any
 
 import pytest
 from httpx import AsyncClient
-from test_budgets import ACCOUNT, workspace
+from test_budgets import ACCOUNT, OTHER, workspace
 from test_digest import member
 
 from cloudoptics.ingestion import queries
@@ -21,13 +22,14 @@ NAMES = {
     "AmazonS3": "Amazon S3",
     "AWSSupportBusiness": "AWS Support (Business)",
     "AmazonRoute53": "Amazon Route 53",
+    "AWSLambda": "AWS Lambda",
 }
 
 
 def bill(
     owner_sql, tenant: dict[str, Any], connection: str, day: date, usd: float,
     service: str = "AmazonEC2", usage_type: str | None = "EUW2-BoxUsage:t3.micro",
-    region: str | None = "eu-west-2", category: str = "Usage",
+    region: str | None = "eu-west-2", category: str = "Usage", account: str = ACCOUNT,
 ) -> None:  # fmt: skip
     owner_sql(
         "INSERT INTO cost_daily (tenant_id, connection_id, usage_date, billing_period, "
@@ -38,7 +40,7 @@ def bill(
         connection,
         day,
         day.replace(day=1),
-        ACCOUNT,
+        account,
         service,
         NAMES[service],
         region,
@@ -227,34 +229,172 @@ async def test_forecast_with_monthly_charges_trend_rate_and_fx_split(
     assert (await client.get(url, headers=stranger)).status_code in (403, 404)
 
 
+# main's forms of the two reads ADR-028 §6 rewrote, kept here as the oracle the rewrites must
+# match on every input (they grouped two whole months, and an OR of date ranges).
+MAIN_CHANGE_ROWS = (
+    "SELECT usage_date >= :cur_first AS current, service_code, "
+    "max(service_name) AS service_name, region_id, usage_type, "
+    "sum(effective_cost_usd) AS amount FROM cost_daily "
+    "WHERE (usage_date BETWEEN :cur_first AND :cur_last "
+    "OR usage_date BETWEEN :prev_first AND :prev_last) "
+    "AND charge_category IN ('Usage', 'Purchase') "
+    "GROUP BY usage_date >= :cur_first, service_code, region_id, usage_type"
+)
+MAIN_MONTHLY_CHARGES = """
+WITH monthly AS (
+    SELECT provider_account_id, service_code, max(service_name) AS service_name,
+           coalesce(usage_type, '') AS usage_type, charge_category,
+           sum(effective_cost_usd) AS amount
+    FROM cost_daily
+    WHERE usage_date >= :prev AND usage_date < :start
+      AND charge_category NOT IN ('Tax', 'Credit')
+      AND (CAST(:accounts AS text[]) IS NULL
+           OR provider_account_id = ANY(CAST(:accounts AS text[])))
+    GROUP BY provider_account_id, service_code, coalesce(usage_type, ''), charge_category
+    HAVING count(DISTINCT usage_date) = 1 AND min(usage_date) = :prev
+       AND abs(sum(effective_cost_usd)) >= :min
+), cur AS (
+    SELECT provider_account_id, service_code, coalesce(usage_type, '') AS usage_type,
+           charge_category, sum(effective_cost_usd) AS amount,
+           coalesce(sum(effective_cost_usd) FILTER (WHERE usage_date >= :window), 0)
+               AS in_window
+    FROM cost_daily
+    WHERE usage_date >= :start AND usage_date <= :last
+      AND (CAST(:accounts AS text[]) IS NULL
+           OR provider_account_id = ANY(CAST(:accounts AS text[])))
+    GROUP BY provider_account_id, service_code, coalesce(usage_type, ''), charge_category
+)
+SELECT m.service_name, m.usage_type, m.amount AS expected, c.amount IS NOT NULL AS billed,
+       coalesce(c.in_window, 0) AS in_window
+FROM monthly m LEFT JOIN cur c
+  ON c.provider_account_id = m.provider_account_id AND c.service_code = m.service_code
+ AND c.usage_type = m.usage_type AND c.charge_category = m.charge_category
+ORDER BY m.amount DESC
+"""
+
+
 async def test_3a_2_change_rows_and_monthly_charges_read_each_day_once(
     client: AsyncClient, login, owner_sql
 ) -> None:
-    """The Overview's two rewritten reads (ADR-028 §6) give what the earlier forms gave: a day
-    in both periods counts in the current one only, and a charge is "monthly" only when last
-    month billed it on the 1st and on no other day."""
+    """The Overview's two rewritten reads (ADR-028 §6) give what main's forms gave, on bills
+    with every charge category, negative and sub-dollar amounts, NULL and empty usage types,
+    two accounts and the last day of a month: a day in both periods counts in the current one
+    only, and a charge is "monthly" only when last month billed it on the 1st and on no other
+    day, is not tax or credit, and is at least USD 1 either way."""
+    from sqlalchemy import text
+
     tenant, _, connection = await workspace(client, login, owner_sql)
+    b = OTHER
+
+    def put(day: date, usd: float, service: str, usage: str | None, category: str = "Usage",
+            account: str = ACCOUNT, region: str | None = None) -> None:  # fmt: skip
+        bill(owner_sql, tenant, connection, day, usd, service, usage, region, category, account)
+
     for day in days(date(2026, 9, 1), date(2026, 10, 10)):
         bill(owner_sql, tenant, connection, day, 10)
-    support(owner_sql, tenant, connection, date(2026, 9, 1))
-    support(owner_sql, tenant, connection, date(2026, 10, 5))  # late, inside the 7-day window
+    # Last month's 1st (September): what is, and is not, a monthly charge.
+    first = date(2026, 9, 1)
+    support(owner_sql, tenant, connection, first)  # monthly, billed again on 5 October
+    put(first, 100, "AWSSupportBusiness", "Business", account=b)  # monthly, not billed yet
+    put(first, 9, "AmazonEC2", "Tax", "Tax")  # tax: never a monthly charge
+    put(first, -40, "AmazonEC2", None, "Credit")  # credit: never
+    put(first, 0.5, "AmazonRoute53", "DNS-Queries")  # under USD 1
+    put(first, -3, "AmazonRoute53", "HostedZone", "Purchase")  # a refund of USD 3: monthly
+    put(first, 7, "AmazonS3", "Requests", account=b)  # also billed on the last day: not monthly
+    put(date(2026, 9, 30), 7, "AmazonS3", "Requests", account=b)
+    put(first, 5, "AWSLambda", None, "Adjustment", account=b)  # NULL and "" are one usage
+    put(first, -4.5, "AWSLambda", "", "Adjustment", account=b)  # type: 0.50 together, under 1
+    put(date(2026, 9, 30), 2, "AmazonEC2", "BoxUsage", account=b)  # last day only: not monthly
     # On the 1st and again on the 20th: not a monthly charge.
-    for day in (date(2026, 9, 1), date(2026, 9, 20)):
+    for day in (first, date(2026, 9, 20)):
         bill(owner_sql, tenant, connection, day, 30, "AmazonRoute53", "HostedZone", None)
+    # This month (October): bills the change periods and the monthly charges see.
+    support(owner_sql, tenant, connection, date(2026, 10, 5))  # late, inside the 7-day window
+    put(date(2026, 10, 1), -3, "AmazonRoute53", "HostedZone", "Purchase")
+    eighth = date(2026, 9, 8)
+    for day, usd, category in (
+        (eighth, 9, "Tax"),
+        (eighth, -40, "Credit"),
+        (eighth, 5, "Adjustment"),
+        (eighth, 3, "Purchase"),
+        (date(2026, 9, 3), -2, "Usage"),
+        (date(2026, 9, 9), 0.3, "Usage"),
+    ):
+        put(day, usd, "AmazonS3", "TimedStorage", category, region="eu-west-2")  # fmt: skip
+    put(date(2026, 9, 8), 4, "AmazonS3", None, region="eu-west-2")
+    put(date(2026, 9, 8), 6, "AmazonS3", "", region="eu-west-2")
+
     tid = uuid.UUID(tenant["id"])
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=tid)
         rows = await queries.change_rows(
             session, (date(2026, 9, 6), date(2026, 9, 10)), (date(2026, 9, 2), date(2026, 9, 7))
         )
+        ec2 = {r.current: r.amount for r in rows if r.service_code == "AmazonEC2"}
+        assert ec2 == {True: 50, False: 40}  # 6-10 Sept current; 2-5 Sept before it
+        s3 = {(r.current, r.usage_type): r.amount for r in rows if r.service_code == "AmazonS3"}
+        # Usage and purchases only; NULL and "" usage types stay apart, as in main's form.
+        assert s3 == {(True, "TimedStorage"): pytest.approx(3.3), (True, None): 4, (True, ""): 6,
+                      (False, "TimedStorage"): -2}  # fmt: skip
+
+        def charges(found: list[queries.MonthlyCharge]) -> list[tuple[Any, ...]]:
+            return sorted((m.service_name, m.usage_type, m.expected, m.billed, m.in_window)
+                          for m in found)  # fmt: skip
+
         found = await queries.monthly_charges(
             session, date(2026, 10, 1), date(2026, 10, 10), date(2026, 10, 4)
         )
-    ec2 = {r.current: r.amount for r in rows if r.service_code == "AmazonEC2"}
-    assert ec2 == {True: 50, False: 40}  # 6-10 Sept current; 2-5 Sept before it
-    assert [(m.service_name, m.expected, m.billed, m.in_window) for m in found] == [
-        ("AWS Support (Business)", 100, True, 100)
-    ]
+        assert charges(found) == [
+            ("AWS Support (Business)", "Business", 100, False, 0),  # the second account's
+            ("AWS Support (Business)", "Business", 100, True, 100),
+            ("Amazon Route 53", "HostedZone", -3, True, 0),
+        ]
+        mine = await queries.monthly_charges(
+            session, date(2026, 10, 1), date(2026, 10, 10), date(2026, 10, 4), [ACCOUNT]
+        )
+        assert charges(mine) == [
+            ("AWS Support (Business)", "Business", 100, True, 100),
+            ("Amazon Route 53", "HostedZone", -3, True, 0),
+        ]
+        assert (
+            await queries.monthly_charges(
+                session, date(2026, 10, 1), date(2026, 10, 10), date(2026, 10, 4), []
+            )
+            == []
+        )
+
+        # Every combination against main's forms, as multisets.
+        compared = 0
+        pairs = [changes.periods(d) for d in days(date(2026, 9, 1), date(2026, 10, 10))]
+        pairs += [changes.whole_months(date(2026, 9, 1)), changes.whole_months(date(2026, 10, 1))]
+        for cur, prev in pairs:
+            ours = await queries.change_rows(session, cur, prev)
+            theirs = (await session.execute(text(MAIN_CHANGE_ROWS), {
+                "cur_first": cur[0], "cur_last": cur[1], "prev_first": prev[0],
+                "prev_last": prev[1]})).all()  # fmt: skip
+            assert Counter(
+                (r.current, r.service_code, r.service_name, r.region, r.usage_type, r.amount)
+                for r in ours
+            ) == Counter(
+                (bool(r.current), r.service_code, r.service_name, r.region_id, r.usage_type,
+                 float(r.amount)) for r in theirs
+            ), (cur, prev)  # fmt: skip
+            compared += 1
+        start = date(2026, 10, 1)
+        for last in (start, date(2026, 10, 4), date(2026, 10, 10), date(2026, 10, 31)):
+            for window in (start, date(2026, 10, 4), last):
+                for accounts in (None, [ACCOUNT], [b], [ACCOUNT, b], []):
+                    ours_m = await queries.monthly_charges(session, start, last, window, accounts)
+                    theirs_m = (await session.execute(text(MAIN_MONTHLY_CHARGES), {
+                        "prev": date(2026, 9, 1), "start": start, "last": last,
+                        "window": window, "accounts": accounts,
+                        "min": queries.MONTHLY_CHARGE_MIN_USD})).all()  # fmt: skip
+                    assert charges(ours_m) == sorted(
+                        (r.service_name, r.usage_type, float(r.expected), bool(r.billed),
+                         float(r.in_window)) for r in theirs_m
+                    ), (last, window, accounts)  # fmt: skip
+                    compared += 1
+        assert compared == len(pairs) + 4 * 3 * 5
 
 
 async def test_a_short_history_carries_the_run_rate_on(

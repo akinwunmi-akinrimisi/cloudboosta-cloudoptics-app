@@ -1,51 +1,66 @@
 """The verdict on a 24-hour soak (ADR-028 §5): what k6's thresholds cannot compare.
 
-    uv run python -m cloudoptics.perf.soak --k6 leg-1.json [--k6 leg-2.json ...]
-        [--memory m.json] [--restarts r.json] [--summary $GITHUB_STEP_SUMMARY]
+    uv run python -m cloudoptics.perf.soak --legs-dir legs --expected-legs '[1,2,3,4,5]'
+        [--memory m.json] [--restarts r.json] [--run-result success] [--summary FILE]
+    uv run python -m cloudoptics.perf.soak --k6 k6-summary.json [...]     (one run, no legs)
 
 k6 checks each threshold on its own; a soak also has to show that nothing got worse over the
 day (the k6 soak-testing guide: "response time degradation, memory or other resource leaks").
 This compares the first hour after warm-up with the last hour:
 
 - latency drift: the Overview's p95 in the last hour is at most ``DRIFT_MAX`` times the first
-  hour's, and both are under the 2 s bar;
+  hour's, and both are under the bar k6 checks from a runner (``workload.runner_bar_ms``);
 - the connection pool: ``/readyz`` (which checks out a connection from the API's own pool) was
   probed every 10 s; a pool that leaks or saturates makes it wait for the 30 s pool timeout;
 - memory: the API's memory use from the DigitalOcean monitoring API (percentage of the
   instance), last hour against first hour, and never at the 85% alert;
-- restarts: none during the run (an out-of-memory kill restarts the container);
+- restarts: every reading of DigitalOcean's ``restart_count`` is 0, for every instance;
 - dropped iterations: k6 could start what the model asked for.
 
-A fact we could not read (no DigitalOcean token, an empty series) is reported as "couldn't
-check", never as a pass (PRD principle 4); the run then ends "incomplete" (exit code 3).
+A fact we could not read is "couldn't check", never a pass (PRD principle 4), and the run then
+ends "incomplete" (exit code 3). That covers: a leg the plan expected that left no summary, a
+run whose staging legs did not all succeed (``--run-result``), no DigitalOcean token, a series
+that is empty, not in the documented shape, holds a value that is not a finite number (NaN
+compares false with everything, so it would pass both memory limits), or does not reach from
+the run's start to its end. ``restart_count`` passes only as all zeros: whether DigitalOcean
+counts restarts per interval or since the instance started is not documented, so a growth test
+(last minus first) could read a restart as none. Until that is checked against a known restart,
+any other value is "couldn't check".
 
 A GitHub-hosted runner stops a job after 6 hours, so the workflow runs a 24-hour soak as legs
-one after another (.github/workflows/load-soak.yml). Give the legs' k6 summaries in order: the
-first hour comes from the first leg, the last hour from the last, the probe's worst leg counts,
-and iterations are added up.
+one after another (.github/workflows/load-soak.yml). The first hour comes from the first leg,
+the last hour from the last, the probe's worst leg counts, and iterations are added up.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from cloudoptics.perf import workload
+
 DRIFT_MAX = 1.25
-BAR_MS = 2_000.0
+BAR_MS = float(workload.runner_bar_ms())
 PROBE_P99_MS = 1_000.0
 MEMORY_GROWTH_MAX = 10.0  # percentage points of the instance's memory
 MEMORY_ALERT = 85.0  # infra/digitalocean/app.yaml MEM_UTILIZATION alert
 DROPPED_MAX = 0.01
 WINDOW_SECONDS = 3_600
+#: How far a DigitalOcean series may start after the run did, or end before it (it reads about
+#: every 2 minutes: the API reference's example is 120 s apart).
+COVERAGE_SLACK_SECONDS = 600
 
 FIRST = "overview_ms{window:first}"
 LAST = "overview_ms{window:last}"
 PROBE = "probe_ms"
 PROBE_FAILED = "probe_failed"
+
+Points = list[tuple[float, float]]
 
 
 @dataclass
@@ -69,24 +84,71 @@ class SoakVerdict:
         return {"passed": 0, "failed": 1, "incomplete": 3}[self.status]
 
 
+class UnreadableError(ValueError):
+    """A DigitalOcean answer that is not in the documented shape, or a value that is not a
+    finite number."""
+
+
 def _metric(k6: dict[str, Any], name: str) -> dict[str, Any] | None:
     found = k6.get("metrics", {}).get(name)
     return found if isinstance(found, dict) else None
 
 
-def _series(do: dict[str, Any] | None) -> list[tuple[float, float]]:
-    """``[(unix seconds, value)]`` of every series in a DigitalOcean monitoring answer
-    (``data.result[].values``: ``[timestamp, "value"]``)."""
+def _number(value: Any) -> float:
+    try:
+        out = float(value)
+    except (TypeError, ValueError) as exc:
+        raise UnreadableError from exc
+    if not math.isfinite(out):
+        raise UnreadableError
+    return out
+
+
+def _series(do: dict[str, Any] | None) -> list[Points]:
+    """Each series of a DigitalOcean monitoring answer (``data.result[].values``:
+    ``[timestamp, "value"]``, one series per instance), sorted by time. Raises
+    ``UnreadableError`` for any other shape and for a value that is not a finite number."""
     if not do:
         return []
-    out: list[tuple[float, float]] = []
-    for series in do.get("data", {}).get("result", []):
-        for ts, value in series.get("values", []):
-            out.append((float(ts), float(value)))
-    return sorted(out)
+    result = do.get("data", {}).get("result") if isinstance(do.get("data"), dict) else None
+    if not isinstance(result, list):
+        raise UnreadableError
+    out: list[Points] = []
+    for one in result:
+        values = one.get("values") if isinstance(one, dict) else None
+        if not isinstance(values, list):
+            raise UnreadableError
+        points: Points = []
+        for pair in values:
+            if not isinstance(pair, list | tuple) or len(pair) != 2:
+                raise UnreadableError
+            points.append((_number(pair[0]), _number(pair[1])))
+        out.append(sorted(points))
+    return out
 
 
-def _window_mean(points: list[tuple[float, float]], start: float, end: float) -> float | None:
+def _read(name: str, do: dict[str, Any] | None, run: tuple[float, float] | None) -> Points | str:
+    """Every point of every series, or why the series cannot be judged."""
+    try:
+        found = _series(do)
+    except UnreadableError:
+        return (
+            f"{name}: DigitalOcean's answer is not in the documented shape or a value is not "
+            "a number"
+        )
+    points = sorted(p for one in found for p in one)
+    if not points:
+        return f"{name}: no DigitalOcean series (token or app id missing)"
+    if run is None:
+        return f"{name}: the run's start and end were not recorded, so it cannot be placed"
+    start, end = run
+    slack = COVERAGE_SLACK_SECONDS
+    if points[0][0] > start + slack or points[-1][0] < end - slack:
+        return f"{name}: DigitalOcean's series does not cover the run from start to end"
+    return points
+
+
+def _window_mean(points: Points, start: float, end: float) -> float | None:
     vals = [v for t, v in points if start <= t < end]
     return sum(vals) / len(vals) if vals else None
 
@@ -96,9 +158,19 @@ def judge(
     memory: dict[str, Any] | None = None,
     restarts: dict[str, Any] | None = None,
     warmup_seconds: float = 600,
+    *,
+    run: tuple[float, float] | None = None,
+    run_result: str | None = None,
 ) -> SoakVerdict:
-    """``legs``: the k6 summaries in the order they ran (one for a run shorter than 6 hours)."""
+    """``legs``: the k6 summaries in the order they ran (one for a run shorter than 6 hours).
+    ``run``: the first leg's start and the last leg's end (unix seconds). ``run_result``: the
+    staging legs' result (``needs.staging.result``), when they ran as a matrix."""
     v = SoakVerdict()
+    if run_result is not None and run_result != "success":
+        v.unchecked.append(
+            f"the run: the staging legs ended '{run_result or 'unknown'}', so the day was not "
+            "run to the end"
+        )
     first = _metric(legs[0], FIRST) if legs else None
     last = _metric(legs[-1], LAST) if legs else None
     if first is None or last is None or "p(95)" not in first or "p(95)" not in last:
@@ -106,10 +178,12 @@ def judge(
     else:
         f95, l95 = float(first["p(95)"]), float(last["p(95)"])
         text = f"Overview p95 first hour {f95:.0f} ms, last hour {l95:.0f} ms"
-        if l95 > f95 * DRIFT_MAX:
+        if not (math.isfinite(f95) and math.isfinite(l95)):
+            v.unchecked.append("latency drift: k6's p95 is not a number")
+        elif l95 > f95 * DRIFT_MAX:
             v.failed.append(f"latency drift: {text} (more than {DRIFT_MAX}x)")
         elif max(f95, l95) >= BAR_MS:
-            v.failed.append(f"latency: {text} (bar {BAR_MS:.0f} ms)")
+            v.failed.append(f"latency: {text} (bar {BAR_MS:.0f} ms from a runner)")
         else:
             v.passed.append(f"latency drift: {text}")
 
@@ -125,29 +199,39 @@ def judge(
         else:
             v.passed.append(f"connection pool: {text}")
 
-    points = _series(memory)
-    if not points:
-        v.unchecked.append("memory: no DigitalOcean memory series (token or app id missing)")
+    points = _read("memory", memory, run)
+    if isinstance(points, str):
+        v.unchecked.append(points)
     else:
-        start, end = points[0][0] + warmup_seconds, points[-1][0]
+        assert run is not None  # _read needs the run to cover it
+        start, end = run[0] + warmup_seconds, run[1]
         early = _window_mean(points, start, start + WINDOW_SECONDS)
-        late = _window_mean(points, end - WINDOW_SECONDS, end + 1)
-        peak = max(p for _, p in points)
-        if early is None or late is None or end - start < 2 * WINDOW_SECONDS:
+        late = _window_mean(points, end - WINDOW_SECONDS, end + COVERAGE_SLACK_SECONDS)
+        inside = [p for t, p in points if run[0] <= t <= end + COVERAGE_SLACK_SECONDS]
+        if early is None or late is None or not inside or end - start < 2 * WINDOW_SECONDS:
             v.unchecked.append("memory: the series is shorter than two hours after warm-up")
         else:
+            peak = max(inside)
             text = f"API memory {early:.1f}% first hour, {late:.1f}% last hour, peak {peak:.1f}%"
             if late - early > MEMORY_GROWTH_MAX or peak >= MEMORY_ALERT:
                 v.failed.append(f"memory: {text}")
             else:
                 v.passed.append(f"memory: {text}")
 
-    restart_points = _series(restarts)
-    if not restart_points:
-        v.unchecked.append("restarts: no DigitalOcean restart series")
+    restart_points = _read("restarts", restarts, run)
+    if isinstance(restart_points, str):
+        v.unchecked.append(restart_points)
     else:
-        grew = max(p for _, p in restart_points) - restart_points[0][1]
-        (v.failed if grew > 0 else v.passed).append(f"restarts: {grew:.0f} during the run")
+        top = max(p for _, p in restart_points)
+        instances = len(_series(restarts))
+        if all(p == 0 for _, p in restart_points):
+            v.passed.append(f"restarts: 0 in every reading ({instances} instance series)")
+        else:
+            v.unchecked.append(
+                f"restarts: DigitalOcean reported up to {top:g}; whether restart_count counts "
+                "per interval or since the instance started is not documented, so this is "
+                "not judged (check the API's restarts in the app's Insights)"
+            )
 
     started = sum(float((_metric(leg, "iterations") or {}).get("count", 0)) for leg in legs)
     lost = sum(float((_metric(leg, "dropped_iterations") or {}).get("count", 0)) for leg in legs)
@@ -173,30 +257,83 @@ def _load(path: Path | None) -> dict[str, Any] | None:
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, UnicodeDecodeError):
         return None
     return data if isinstance(data, dict) else None
 
 
+def _seconds(paths: list[Path]) -> list[float]:
+    out: list[float] = []
+    for path in paths:
+        try:
+            out.append(_number(path.read_text(encoding="utf-8").strip()))
+        except (OSError, UnreadableError):
+            continue
+    return out
+
+
+def leg_files(legs_dir: Path, expected: str) -> tuple[list[Path], tuple[float, float] | None]:
+    """Every k6 summary the plan expected (``[1, 2, ...]``, the plan job's output), as
+    ``load-staging-leg-<n>/k6-leg-<n>.json`` under ``legs_dir`` (actions/download-artifact puts
+    each artifact in its own folder), whether or not it is there; and the run's start (the
+    earliest ``started.txt``) and end (the latest ``ended.txt``) when every leg recorded both."""
+    numbers = json.loads(expected)
+    if not isinstance(numbers, list) or not numbers or not all(isinstance(n, int) for n in numbers):
+        raise ValueError("--expected-legs must be a JSON list of leg numbers")
+    folders = [legs_dir / f"load-staging-leg-{n}" for n in numbers]
+    files = [folder / f"k6-leg-{n}.json" for folder, n in zip(folders, numbers, strict=True)]
+    starts = _seconds([f / "started.txt" for f in folders])
+    ends = _seconds([f / "ended.txt" for f in folders])
+    run = (min(starts), max(ends)) if len(starts) == len(ends) == len(folders) else None
+    return files, run
+
+
+def _write(text: str, summary: Path | None) -> None:
+    print(text)
+    if summary:
+        with summary.open("a", encoding="utf-8") as fh:
+            fh.write(text)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m cloudoptics.perf.soak", description=__doc__)
-    parser.add_argument(
-        "--k6", type=Path, action="append", required=True, help="k6 --summary-export, per leg"
-    )
+    parser.add_argument("--k6", type=Path, action="append", default=[], help="k6 summary, per leg")
+    parser.add_argument("--legs-dir", type=Path, help="the downloaded leg artifacts")
+    parser.add_argument("--expected-legs", help="the legs the plan made, as a JSON list")
     parser.add_argument("--memory", type=Path, help="DigitalOcean memory_percentage answer")
     parser.add_argument("--restarts", type=Path, help="DigitalOcean restart_count answer")
+    parser.add_argument("--started", type=float, help="the run's start (unix seconds)")
+    parser.add_argument("--ended", type=float, help="the run's end (unix seconds)")
+    parser.add_argument("--run-result", help="the staging legs' result (needs.staging.result)")
     parser.add_argument("--summary", type=Path, help="append the Markdown verdict here")
     args = parser.parse_args(argv)
-    legs = [_load(path) for path in args.k6]
-    if not legs or any(leg is None for leg in legs):
-        print("a k6 summary is missing or unreadable", file=sys.stderr)
-        return 3
-    v = judge([leg for leg in legs if leg is not None], _load(args.memory), _load(args.restarts))
-    text = markdown(v)
-    print(text)
-    if args.summary:
-        with args.summary.open("a", encoding="utf-8") as fh:
-            fh.write(text)
+    paths: list[Path] = list(args.k6)
+    run = (args.started, args.ended) if args.started is not None and args.ended else None
+    if args.legs_dir is not None or args.expected_legs is not None:
+        if args.legs_dir is None or args.expected_legs is None:
+            parser.error("--legs-dir and --expected-legs go together")
+        found, run = leg_files(args.legs_dir, args.expected_legs)
+        paths += found
+    if not paths:
+        parser.error("give --k6 or --legs-dir with --expected-legs")
+    legs = [_load(path) for path in paths]
+    missing = [n for n, leg in enumerate(legs, start=1) if leg is None]
+    if missing:
+        v = SoakVerdict(
+            unchecked=[
+                f"leg {n}: no readable k6 summary, so the day is not judged" for n in missing
+            ]
+        )
+        _write(markdown(v), args.summary)
+        return v.exit_code
+    v = judge(
+        [leg for leg in legs if leg is not None],
+        _load(args.memory),
+        _load(args.restarts),
+        run=run,
+        run_result=args.run_result,
+    )
+    _write(markdown(v), args.summary)
     return v.exit_code
 
 

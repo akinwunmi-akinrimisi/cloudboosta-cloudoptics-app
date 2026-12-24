@@ -222,6 +222,23 @@ PAGES: dict[str, list[list[Request]]] = {
 #: The requests whose SQL the performance gate times: one Overview, as a browser loads it.
 OVERVIEW: list[Request] = [r for wave in PAGES["overview"] for r in wave]
 
+#: A9: one network round trip from Lagos to the London region (staging and production run in
+#: DigitalOcean's lon region), per wave of the Overview's requests.
+LAGOS_RTT_MS = 150
+#: A12: one round trip from the runner k6 runs on to London. A GitHub-hosted runner's log says
+#: "Cloud: Azure, Region: eastus2" (CI run 51588978624); about 70 ms to London (review of PR
+#: #201). GitHub's docs name no region, so RB-24 reads it back from k6's own
+#: ``http_req_connecting`` median (one TCP handshake: one round trip).
+RUNNER_RTT_MS = 70
+
+
+def runner_bar_ms() -> int:
+    """The Overview bar as k6 measures it from a runner: 2 s less the extra round trips a
+    Lagos user waits for over the Overview's waves, rounded down to 50 ms (1,750 ms)."""
+    waves = len(PAGES["overview"])
+    bar = OVERVIEW_BAR_MS - waves * (LAGOS_RTT_MS - RUNNER_RTT_MS)
+    return bar // 50 * 50
+
 
 def k6_workload() -> dict[str, Any]:
     """What ``apps/e2e/load/scenarios.js`` reads: rates per minute for each scenario, the page
@@ -232,6 +249,7 @@ def k6_workload() -> dict[str, Any]:
         "source": "apps/api/src/cloudoptics/perf/workload.py (ADR-028); regenerate with "
         "`uv run python -m cloudoptics.perf.workload --write`",
         "overviewBarMs": OVERVIEW_BAR_MS,
+        "runnerBarMs": runner_bar_ms(),
         "pageMix": PAGE_MIX,
         "pages": {
             page: [[{"name": n, "path": p, "kind": k} for n, p, k in wave] for wave in waves]

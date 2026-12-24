@@ -5,7 +5,9 @@
 #   target: staging  the staging app, with the load-test workspaces seeded there (RB-24). Owner
 #                    action: needs "load staging" typed in confirm and the staging environment's
 #                    secrets LOAD_TEST_WORKSPACES, LOAD_TEST_PASSWORD, WORKOS_API_KEY,
-#                    WORKOS_CLIENT_ID (secret or variable) and DIGITALOCEAN_TOKEN.
+#                    WORKOS_CLIENT_ID (secret or variable) and DIGITALOCEAN_MONITORING_TOKEN (a
+#                    token with only the monitoring:read scope; never the repository's
+#                    DIGITALOCEAN_TOKEN, which deploys staging).
 #
 # A GitHub-hosted runner stops a job after 6 hours, so a run longer than 5 hours goes in legs
 # of at most 5 hours, one after another (a matrix with max-parallel 1); the soak verdict job
@@ -236,9 +238,10 @@ jobs:
           path: legs
       - name: The API's memory and restarts during the run (DigitalOcean monitoring API)
         env:
-          TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
+          # Read-only (monitoring:read), from the staging environment (RB-24 step 5).
+          TOKEN: ${{ secrets.DIGITALOCEAN_MONITORING_TOKEN }}
         run: |
-          if [ -z "$TOKEN" ]; then echo "No DIGITALOCEAN_TOKEN: memory and restarts are not checked."; exit 0; fi
+          if [ -z "$TOKEN" ]; then echo "No DIGITALOCEAN_MONITORING_TOKEN: memory and restarts are not checked."; exit 0; fi
           start=$(cat legs/*/started.txt 2>/dev/null | sort -n | head -1)
           end=$(cat legs/*/ended.txt 2>/dev/null | sort -n | tail -1)
           if [ -z "$start" ] || [ -z "$end" ]; then echo "No leg recorded its times."; exit 0; fi
@@ -250,14 +253,12 @@ jobs:
       - name: Verdict
         env:
           LEGS: ${{ needs.plan.outputs.legs }}
+          RUN_RESULT: ${{ needs.staging.result }}
         run: |
-          # The legs in the order they ran: the first hour is the first leg's, the last the last's.
-          args=()
-          for n in $(jq -r '.[]' <<< "$LEGS"); do
-            f="legs/load-staging-leg-$n/k6-leg-$n.json"
-            [ -f "$f" ] && args+=(--k6 "$f")
-          done
-          if [ "${#args[@]}" -eq 0 ]; then echo "::error::no leg left a k6 summary"; exit 1; fi
-          [ -f memory_percentage.json ] && args+=(--memory memory_percentage.json)
-          [ -f restart_count.json ] && args+=(--restarts restart_count.json)
-          uv run python -m cloudoptics.perf.soak "${args[@]}" --summary "$GITHUB_STEP_SUMMARY"
+          # soak.py reads every leg the plan made, in order (the first hour is the first leg's,
+          # the last the last's). A leg with no summary, a staging result other than success
+          # (a failed or cancelled leg stops the rest) or a DigitalOcean answer that was not
+          # fetched is "incomplete", never skipped or passed (exit code 3).
+          uv run python -m cloudoptics.perf.soak --legs-dir legs --expected-legs "$LEGS" \
+            --run-result "$RUN_RESULT" --memory memory_percentage.json \
+            --restarts restart_count.json --summary "$GITHUB_STEP_SUMMARY"

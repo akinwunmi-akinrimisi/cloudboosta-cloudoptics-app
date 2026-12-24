@@ -123,6 +123,7 @@
     "expectedPeakMinute": 10,
     "load3xPeakMinute": 30
   },
+  "runnerBarMs": 1750,
   "source": "apps/api/src/cloudoptics/perf/workload.py (ADR-028); regenerate with `uv run python -m cloudoptics.perf.workload --write`",
   "tiers": [
     {

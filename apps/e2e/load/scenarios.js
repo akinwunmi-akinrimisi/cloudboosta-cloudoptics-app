@@ -155,9 +155,15 @@ function planned() {
   return Math.ceil(rate(peak) * minutes + 2 * minutes + 6 * minutes)
 }
 
+// PRD v2 §8: the whole Overview (three waves of requests) in under 2 seconds, for a user in
+// Lagos. k6 runs on a GitHub-hosted runner about 70 ms from London instead of 150 ms, so a
+// Lagos user waits about 240 ms more over the three waves: k6 checks 1,750 ms (workload.json
+// runnerBarMs; ADR-028 §5, A9 and A12).
+const RUNNER_BAR = MODEL.runnerBarMs
+if (!RUNNER_BAR) throw new Error('workload.json has no runnerBarMs: regenerate it')
+
 const thresholds = {
-  // PRD v2 §8: the whole Overview (three waves of requests) in under 2 seconds.
-  overview_ms: ['p(95)<2000'],
+  overview_ms: [`p(95)<${RUNNER_BAR}`],
   // docs/06 NFR-PERF-01 and NFR-PERF-02.
   'http_req_duration{kind:cost}': ['p(95)<2000', 'p(99)<4000'],
   'http_req_duration{kind:api}': ['p(95)<500'],
@@ -173,12 +179,12 @@ if (SCENARIO !== 'signin') {
   thresholds.probe_ms = ['p(99)<1000']
   thresholds.probe_failed = ['rate<0.001']
 }
-if (XL.length && SCENARIO !== 'spike' && SCENARIO !== 'signin') thresholds['overview_ms{tier:xl}'] = ['p(95)<2000']
+if (XL.length && SCENARIO !== 'spike' && SCENARIO !== 'signin') thresholds['overview_ms{tier:xl}'] = [`p(95)<${RUNNER_BAR}`]
 if (SCENARIO === 'soak-24h') {
   // Sub-metrics only appear in the summary when a threshold names them; the soak verdict
   // (python -m cloudoptics.perf.soak) compares the two windows.
-  thresholds['overview_ms{window:first}'] = ['p(95)<2000']
-  thresholds['overview_ms{window:last}'] = ['p(95)<2000']
+  thresholds['overview_ms{window:first}'] = [`p(95)<${RUNNER_BAR}`]
+  thresholds['overview_ms{window:last}'] = [`p(95)<${RUNNER_BAR}`]
 }
 
 export const options = {

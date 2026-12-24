@@ -17,9 +17,11 @@ of bills; its `--manifest` file is the `WORKSPACES_FILE`).
 
 Beside the page views, every scenario but `spike` opens the XL workspace's Overview twice a
 minute (`overview_ms{tier:xl}`), and probes `/readyz` every 10 s (`probe_ms`, `probe_failed`:
-the API's connection pool). Thresholds: the whole Overview (three waves) p95 < 2 s
-(`overview_ms`, PRD v2 §8), cost requests p95 < 2 s and p99 < 4 s, other requests p95 < 500 ms,
-errors < 1%, checks > 99%, dropped iterations < 1%, `/readyz` p99 < 1 s.
+the API's connection pool). Thresholds: the whole Overview (three waves) p95 < 1,750 ms
+(`overview_ms`; PRD v2 §8's 2 s for a user in Lagos, less three waves' shorter round trip from
+the GitHub-hosted runner: `runnerBarMs` in `workload.json`, ADR-028 §5), cost requests p95 < 2 s
+and p99 < 4 s, other requests p95 < 500 ms, errors < 1%, checks > 99%, dropped iterations < 1%,
+`/readyz` p99 < 1 s.
 
 Local run against a seeded database (no staging):
 

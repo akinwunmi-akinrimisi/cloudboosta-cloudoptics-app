@@ -77,3 +77,18 @@ def test_k6_rates_never_fall_below_the_model() -> None:
     assert rates["load3xPeakMinute"] >= w.volume(3).peak_minute_page_views
     assert rates["expectedPeakMinute"] >= w.volume(1).peak_minute_page_views
     assert rates["expectedPeakHour"] * 60 >= w.volume(1).peak_hour_page_views
+
+
+def test_3a_2_k6_checks_the_bar_less_a_lagos_users_extra_round_trips() -> None:
+    """k6 runs on a GitHub-hosted runner (the runner's log: Azure, eastus2), about 70 ms from
+    London, not 150 ms as from Lagos (A9). Over the Overview's three waves a Lagos user waits
+    about 240 ms more, so k6 checks the Overview against 1,750 ms, not 2,000 (review N2)."""
+    waves = len(w.PAGES["overview"])
+    assert w.runner_bar_ms() == 1_750
+    assert w.runner_bar_ms() <= w.OVERVIEW_BAR_MS - waves * (w.LAGOS_RTT_MS - w.RUNNER_RTT_MS)
+    assert w.k6_workload()["runnerBarMs"] == w.runner_bar_ms()
+    script = (ROOT / "apps/e2e/load/scenarios.js").read_text(encoding="utf-8")
+    overview = [ln for ln in script.splitlines() if "overview_ms" in ln and "p(95)" in ln]
+    assert len(overview) == 4, overview  # all, XL, and the soak's first and last hour
+    assert all("RUNNER_BAR" in ln and "2000" not in ln for ln in overview), overview
+    assert "const RUNNER_BAR = MODEL.runnerBarMs" in script
