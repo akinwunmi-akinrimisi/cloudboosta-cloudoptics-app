@@ -632,6 +632,7 @@ _TYPES: dict[str, Any] = {
     "date": date.fromisoformat,
     "datetime": datetime.fromisoformat,
     "decimal": Decimal,
+    "bytes": bytes.fromhex,
 }
 
 
@@ -645,6 +646,9 @@ def _encode(value: Any) -> Any:
         return {"$": "date", "v": value.isoformat()}
     if isinstance(value, Decimal):
         return {"$": "decimal", "v": str(value)}
+    if isinstance(value, bytes):
+        # bytea, e.g. the sign-in's keyed subject hash (0079).
+        return {"$": "bytes", "v": value.hex()}
     if isinstance(value, dict):
         return {"$": "dict", "v": {k: _encode(v) for k, v in value.items()}}
     if isinstance(value, list | tuple):
