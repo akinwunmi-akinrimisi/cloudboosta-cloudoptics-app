@@ -653,11 +653,16 @@ async def test_tick_queues_due_accepted_connections(  # type: ignore[no-untyped-
 ) -> None:
     w = await profiled_workspace(client, login, owner_sql, monkeypatch)
     queued: list[tuple[str, str]] = []
+    drifts: list[tuple[str, str, datetime]] = []
 
     async def fake_defer(app: Any, tenant_id: str, connection_id: str) -> None:
         queued.append((tenant_id, connection_id))
 
+    async def fake_drift(app: Any, tenant_id: str, connection_id: str, at: datetime) -> None:
+        drifts.append((tenant_id, connection_id, at))
+
     monkeypatch.setattr(costmap_jobs, "defer_profile", fake_defer)
+    monkeypatch.setattr(costmap_jobs, "defer_drift", fake_drift)
     monkeypatch.setattr("cloudoptics.platform.jobs.get_job_app", lambda: object())
     slot = plan.slot_minute(uuid.UUID(w.connection))
     due = DAY1.replace(hour=4, minute=0) + timedelta(minutes=slot)
@@ -666,10 +671,14 @@ async def test_tick_queues_due_accepted_connections(  # type: ignore[no-untyped-
     accept(owner_sql, w)
     assert await costmap_jobs.profile_tick(stamp) == 1
     assert (w.tenant, w.connection) in queued
+    # X8: the drift check 20 minutes after the slot (plan Task 37).
+    assert (w.tenant, w.connection, due + timedelta(minutes=20)) in drifts
     later = int((due + timedelta(minutes=10)).timestamp())
     queued.clear()
+    drifts.clear()
     await costmap_jobs.profile_tick(later)
     assert (w.tenant, w.connection) not in queued
+    assert [d for d in drifts if d[1] == w.connection] == []
 
 
 async def test_new_application_gets_tier_h_for_its_workloads_only(  # type: ignore[no-untyped-def]

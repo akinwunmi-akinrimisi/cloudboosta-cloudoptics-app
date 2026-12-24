@@ -63,7 +63,7 @@ from cloudoptics.costmap.deploy.draws import (
     to_range,
 )
 from cloudoptics.costmap.deploy.gate import GateResult
-from cloudoptics.costmap.deploy.rank import order, recommend
+from cloudoptics.costmap.deploy.rank import NO_BOUNDARY, Boundary, order, recommend
 from cloudoptics.costmap.deploy.replatform import OptionEval, evaluate_replatform
 from cloudoptics.costmap.deploy.simulate import SIMULATOR_VERSION
 from cloudoptics.costmap.deploy.tune import (
@@ -75,6 +75,7 @@ from cloudoptics.costmap.deploy.tune import (
 )
 from cloudoptics.costmap.deploy.types import (
     Answers,
+    CouldntCheck,
     DeployContext,
     Held,
     History,
@@ -98,8 +99,10 @@ __all__ = [
     "facts_hash",
     "make_plan",
     "needs_regate",
+    "normalised",
     "plan_bytes",
     "present_month",
+    "shared_for",
     "total_range",
 ]
 
@@ -401,9 +404,30 @@ def present_month(contexts: Sequence[DeployContext], period_days: int | None) ->
     return (billed * HOURS_PER_MONTH / Decimal(period_days * 24)).quantize(Decimal("0.000001"))
 
 
-def _normalised(ctx: DeployContext) -> DeployContext:
+def normalised(ctx: DeployContext) -> DeployContext:
     """The context with its order-free inputs sorted (S49)."""
     return replace(ctx, held=tuple(sorted(ctx.held, key=lambda h: h.commitment_id)))
+
+
+def shared_for(
+    ctx: DeployContext, gate: GateResult, *, running: bool = True, n: int = N_DRAWS
+) -> SharedDraws | CouldntCheck:
+    """Step 1: the workload's shared draws from its ``History`` (stable seeds, X10), or why
+    there are none. The report and the daily drift check (``drift.readings``) both draw here,
+    so on the same data they read the same numbers (S49)."""
+    eps_abs = abs(float(gate.eps)) if gate.eps is not None else 0.0
+    hist = _history(ctx)
+    return draws_or_reason(
+        ctx.workload.workload_id,
+        hist.demand_h,
+        hist.weekday_h,
+        hist.local_hour,
+        ctx.calib,
+        eps_abs,
+        running=running,
+        over_limit=False,
+        n=n,
+    )
 
 
 def make_plan(
@@ -420,6 +444,7 @@ def make_plan(
     period_days: int | None = None,
     stop_at: float | None = None,
     n: int = N_DRAWS,
+    boundary: Boundary = NO_BOUNDARY,
 ) -> Plan:
     """The application's plan (module docstring). ``deadline`` is the report's break-even
     deadline on ``clock`` (default: ``clock()`` now plus ``BREAKEVEN_BUDGET_S``); ``running``
@@ -428,7 +453,9 @@ def make_plan(
     couldn't see" keys (Task 41). An ``over_limit`` workload is never profiled again, so it has
     no plan, only ``profile_outdated_over_limit`` (a listed id with no context too: the report
     reads no lines for it). ``stop_at`` (``clock`` time) is the report job's own timeout:
-    passed it, the planner stops at its next step with ``PlanTimeoutError``."""
+    passed it, the planner stops at its next step with ``PlanTimeoutError``. ``boundary``:
+    what the report carries over from the previous ready report and the daily drift check
+    (``rank.recommend``)."""
 
     def in_time() -> None:
         if stop_at is not None and clock() >= stop_at:
@@ -437,8 +464,7 @@ def make_plan(
     when = deadline if deadline is not None else clock() + BREAKEVEN_BUDGET_S
     if stop_at is not None:
         when = min(when, stop_at)  # the break-even curves stop in time too
-    ordered = [_normalised(c) for c in sorted(contexts, key=lambda c: c.workload.workload_id)]
-    eps_abs = abs(float(gate.eps)) if gate.eps is not None else 0.0
+    ordered = [normalised(c) for c in sorted(contexts, key=lambda c: c.workload.workload_id)]
     day_rate_set = any(c.day_rate_usd is not None for c in ordered)
     staged: list[tuple[DeployContext, list[MoveEval], list[OptionEval], Decimal | None, str | None]]
     staged = []
@@ -449,18 +475,7 @@ def make_plan(
         if wid in over_limit:
             staged.append((ctx, [], [], None, PROFILE_OUTDATED_OVER_LIMIT))
             continue
-        hist = _history(ctx)
-        shared = draws_or_reason(
-            wid,
-            hist.demand_h,
-            hist.weekday_h,
-            hist.local_hour,
-            ctx.calib,
-            eps_abs,
-            running=running,
-            over_limit=False,
-            n=n,
-        )
+        shared = shared_for(ctx, gate, running=running, n=n)
         in_time()
         tune = evaluate_tune(ctx, shared, gate=gate)
         in_time()
@@ -490,7 +505,11 @@ def make_plan(
         staged.append((ctx, tune, options, tuned_month, None))
     in_time()
     ranked = recommend(
-        [e for _, _, options, _, _ in staged for e in options], gate, day_rate_set, review_on
+        [e for _, _, options, _, _ in staged for e in options],
+        gate,
+        day_rate_set,
+        review_on,
+        boundary=boundary,
     )
     by_workload: dict[str, list[OptionEval]] = {}
     for e in ranked:

@@ -26,6 +26,10 @@ After the report job saves a plan, in the same scoped transaction:
    listed: a listed/recommended flap is not a change, an answer or catalogue change is. With
    no workload context at all every open request's item is gone. ``changed_at`` is never
    cleared when an item comes back: it says the advice moved once, which the team should see.
+   **Withdrawn by the drift check** (plan Task 37): an option the daily drift check withdrew
+   (``rank.TRAFFIC_CHANGED``, 14 days in a row at or below zero while shown) is a change: the
+   request on it is kept and marked. Its review rows stay live, since the option is still in
+   the plan, so an approval comes back under the same key when the option is reinstated.
 
 **Paused workloads (#185 fix rounds 2 and 3).** A workload whose plan has a ``reason_key``
 (profile outdated, over the profiling limit, not enough history, ...) has no options this run,
@@ -69,6 +73,7 @@ from cloudoptics.costmap.deploy.plan import (
     decision_key,
     needs_regate,
 )
+from cloudoptics.costmap.deploy.rank import TRAFFIC_CHANGED
 from cloudoptics.costmap.report.labels import make_labels
 from cloudoptics.costmap.report.pack import Pack, build_pack, pack_json, plan_item_id
 
@@ -281,11 +286,17 @@ async def sync_report(
             withdrawn += 1
     changed = 0
     current = item_keys(plan, answers, versions)
+    traffic = {
+        (e.workload_id, item_id(e))
+        for wp in plan.workloads
+        for e in wp.options
+        if e.reason_key == TRAFFIC_CHANGED
+    }
     for r in await db.execute(OPEN_REQUESTS, {"g": group_id}):
         if r.workload_id in paused:
             continue
         now = current.get((r.workload_id, r.item_id))
-        moved = now is None or now[0] not in STILL_ADVISED
+        moved = now is None or now[0] not in STILL_ADVISED or (r.workload_id, r.item_id) in traffic
         if not moved and now is not None and r.decision_key is not None and now[1] is not None:
             moved = bytes(r.decision_key) not in now[1]
         if moved:

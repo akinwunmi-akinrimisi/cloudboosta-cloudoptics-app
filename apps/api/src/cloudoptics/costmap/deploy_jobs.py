@@ -56,7 +56,7 @@ from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.service import get_session_factory
 from cloudoptics.costmap import build, costs, cw_reader, instance_facts, price_source, profile_jobs
 from cloudoptics.costmap.cw_reader import month_of
-from cloudoptics.costmap.deploy import roundtrip
+from cloudoptics.costmap.deploy import drift, roundtrip
 from cloudoptics.costmap.deploy.breakeven import BREAKEVEN_BUDGET_S
 from cloudoptics.costmap.deploy.commitments import held_from_rows
 from cloudoptics.costmap.deploy.gate import (
@@ -87,6 +87,7 @@ from cloudoptics.costmap.deploy.judges import (
 )
 from cloudoptics.costmap.deploy.plan import Plan, canonical, make_plan
 from cloudoptics.costmap.deploy.plan import facts_hash as plan_facts_hash
+from cloudoptics.costmap.deploy.rank import NO_BOUNDARY, Boundary
 from cloudoptics.costmap.deploy.replatform import OptionEval
 from cloudoptics.costmap.deploy.simulate import (
     SIMULATOR_VERSION,
@@ -637,6 +638,20 @@ TRIM_REPORTS = text(
 CONFIRMED_GROUPS = text(
     "SELECT id FROM map_group WHERE connection_id = :c AND status = 'confirmed' ORDER BY id"
 )
+# The report boundary (plan Task 37, PR 11 fix round 1: ``rank.Boundary``): the previous ready
+# report's plan and the daily drift check's state of the application's workloads.
+# The report boundary's previous report (X16, S8): the latest ready one whose gate passed; a
+# report whose gate failed recommends nothing and advises on nothing, so it carries nothing.
+PREVIOUS_PLAN = text(
+    "SELECT plan FROM map_report WHERE group_id = :g AND status = 'ready' "
+    "AND plan->'gate'->>'status' = 'pass' "
+    "ORDER BY created_at DESC, id DESC LIMIT 1"
+)
+BOUNDARY_ROWS = text(
+    "SELECT workload_id, option_id, state, days_in_state, last_margin, since, shown, "
+    "withdraw_days FROM map_drift_state WHERE connection_id = :c AND workload_id = ANY(:w) "
+    "ORDER BY workload_id, option_id"
+)
 # The report's wording (plan Task 26): template text is stored with the report, then Claude's
 # validated text replaces it when the wording step is on for the workspace.
 TENANT_NARRATIVE = text("SELECT narrative_enabled FROM tenant WHERE id = :t")
@@ -825,6 +840,9 @@ class _Read:
     deploy: DeployFacts | None = None
     #: The application's workloads stored over the profiling limit (fix round 1, 7).
     over_limit: tuple[str, ...] = ()
+    #: What the report carries over from the previous ready report and the daily drift check
+    #: (plan Task 37, ``rank.Boundary``).
+    boundary: Boundary = NO_BOUNDARY
 
 
 def _decimal(value: Any) -> Decimal | None:
@@ -1109,6 +1127,22 @@ async def _read_application(
         and conn.cw_accepted_at is not None
     )
     facts = await deploy_facts(db, group_id, connection_id, snapshot_id=snapshot, now=now)
+    previous = (await db.execute(PREVIOUS_PLAN, {"g": group_id})).scalar_one_or_none()
+    states = [
+        (
+            str(r.workload_id),
+            str(r.option_id),
+            drift.DriftState(
+                r.state,
+                int(r.days_in_state),
+                Decimal(str(r.last_margin)),
+                r.since,
+                bool(r.shown),
+                int(r.withdraw_days),
+            ),
+        )
+        for r in await db.execute(BOUNDARY_ROWS, {"c": connection_id, "w": ids})
+    ]
     lines: dict[str, list[PricedLine]] = {}
     series: dict[str, Series | None] = {}
     for w in workloads:
@@ -1152,6 +1186,7 @@ async def _read_application(
         running=running,
         deploy=facts,
         over_limit=over_limit,
+        boundary=drift.boundary(previous, states),
     )
 
 
@@ -1803,6 +1838,8 @@ def report_rows(
             np.__version__,
             day_rate,
             contexts,
+            # The report boundary changes the plan; an empty one leaves the hash as it was.
+            *([read.boundary.as_json()] if not read.boundary.is_empty() else []),
         ),
         gate=gate_json(got),
         plan=canonical(plan) if plan is not None else {},
@@ -1834,6 +1871,7 @@ def plan_for(read: _Read, got: Assembled, deadline: float, stop_at: float | None
         day_rate_reason=day_rate_reason,
         # The present is the bill period's cost: a 730-hour month by its days (fix round 1, 1).
         period_days=(read.period[1] - read.period[0]).days + 1,
+        boundary=read.boundary,
     )
     if read.deploy is None:
         return plan
@@ -2077,6 +2115,16 @@ async def report(tenant_id: str, group_id: str, requested_by: str | None = None)
         uuid.UUID(group_id),
         uuid.UUID(requested_by) if requested_by else None,
     )
+
+
+@blueprint.task(name="costmap.drift", queue=QUEUE, retry=0)
+async def drift_check(tenant_id: str, connection_id: str) -> str:
+    """The daily drift check (``drift_jobs``; plan Task 37). Not retried: the next day's run
+    reads again, and a day without a reading leaves every state as it is."""
+    from cloudoptics.costmap import drift_jobs
+
+    got = await drift_jobs.drift_run(uuid.UUID(tenant_id), uuid.UUID(connection_id))
+    return got.status
 
 
 # --- What we couldn't see for deployment advice (ADR-024 section 11, plan Task 41) -------------

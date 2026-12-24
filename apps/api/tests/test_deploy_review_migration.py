@@ -172,7 +172,9 @@ def test_0072_turns_wording_off_for_every_workspace_as_a_plain_owner() -> None:
             conn.execute(OWN_ALL)
         host = url.split("@", 1)[1]
         cfg.set_main_option("sqlalchemy.url", f"postgresql+psycopg://{owner}:{password}@{host}")
-        command.upgrade(cfg, "head")
+        # 0072 itself: this owner has no CREATE on schema public, which later migrations that
+        # add a table need (test_drift_migration.py runs 0073 as an owner that has it).
+        command.upgrade(cfg, "0072")
         new = secrets.token_hex(8)
         with psycopg.connect(_with_db(ADMIN_URL, name), autocommit=True) as conn:
             row = conn.execute(INSERT_TENANT, (new,)).fetchone()

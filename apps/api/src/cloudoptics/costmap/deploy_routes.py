@@ -18,6 +18,12 @@ workspace."}``, after the membership check, so a non-member learns nothing eithe
   latest ready report as done for one workload, or not done; it records only and changes
   nothing in AWS (AC8; plan Task 20). Audited when it changes something. With done, an optional
   ``actualEngineerDays`` (0-365, two decimals) records what the move took (C1, plan Task 38).
+- ``GET  /map/applications/{g}/drift`` (viewer): the daily drift check's state of each item it
+  follows for the application's current workloads (plan Task 37): state, since when, and the
+  last margin in percent. The margin of an item the customer read routes hide is null: the
+  same rule (``deploy_views.is_hidden`` with ``costmap_deploy_review`` now, through
+  ``drift_digest.item_view``), so a pending or rejected option, or one the gate hides since
+  review was turned on, shows none (S47).
 
 Plan Task 27 (viewer unless said; ``deploy_views`` builds the answers): every route reads the
 application's latest ready report, and the workload and option must be in it (404 otherwise).
@@ -42,7 +48,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -56,6 +62,7 @@ from cloudoptics.audit import log as audit
 from cloudoptics.costmap import build, profile_jobs
 from cloudoptics.costmap import deploy_views as views
 from cloudoptics.costmap import jobs as costmap_jobs
+from cloudoptics.costmap.drift_digest import item_view, latest_stored
 from cloudoptics.costmap.group_routes import CONNECTION, ONE_GROUP, short_id
 from cloudoptics.costmap.report.copy import ACTUAL_DAYS_ONLY_DONE, REASON_TEXT
 from cloudoptics.identity.deps import AdminAccess, MemberAccess, Session, ViewerAccess
@@ -113,6 +120,12 @@ LATEST_PROFILES = text(
     "ORDER BY workload_id, computed_at DESC, id DESC"
 )
 ACCEPTED = text("SELECT cw_accepted_at FROM cloud_connection WHERE id = :c")
+# The drift check's rows for the application's current workloads (primary key order, S14).
+DRIFT_VIEW = text(
+    "SELECT workload_id, option_id, state, since, last_margin FROM map_drift_state "
+    "WHERE connection_id = :c AND workload_id = ANY(:w) ORDER BY workload_id, option_id"
+)
+PCT_STEP = Decimal("0.001")
 ACCEPT = text(
     "UPDATE cloud_connection SET cw_accepted_at = now(), cw_accepted_by = :u "
     "WHERE id = :c AND cw_accepted_at IS NULL RETURNING cw_accepted_at"
@@ -248,6 +261,20 @@ class ProfileView(ApiModel):
     cloudwatch: CloudWatchMonth
 
 
+class DriftRow(ApiModel):
+    workload_id: str
+    option_id: str
+    state: Literal["clear", "watching", "crossed"]
+    since_date: date
+    #: The last margin, (C_present - C_alt) / C_present, in percent; null for an option the
+    #: customer read routes hide (pending, rejected or gated since review was turned on; S47).
+    margin_pct: Decimal | None
+
+
+class DriftView(ApiModel):
+    workloads: list[DriftRow]
+
+
 class CloudWatchOptIn(ApiModel):
     accepted: bool
     accepted_at: datetime | None
@@ -354,6 +381,38 @@ async def application_profile(
             )
         )
     return ProfileView(workloads=out, cloudwatch=await _month(session, group.connection_id))
+
+
+@router.get("/map/applications/{group_id}/drift", response_model=DriftView)
+async def application_drift(
+    group_id: uuid.UUID, access: ViewerAccess, session: Session
+) -> DriftView:
+    group = (await session.execute(ONE_GROUP, {"t": access.tenant_id, "g": group_id})).first()
+    if group is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found")
+    snapshot = (await session.execute(GROUP_SNAPSHOT, {"g": group_id})).scalar_one_or_none()
+    if snapshot is None:
+        return DriftView(workloads=[])
+    ids = [
+        r.workload_id
+        for r in await session.execute(GROUP_WORKLOADS, {"s": snapshot, "g": group_id})
+    ]
+    stored = await latest_stored(session, group_id, review_on=get_settings().costmap_deploy_review)
+    view = item_view(stored)
+    out: list[DriftRow] = []
+    for r in await session.execute(DRIFT_VIEW, {"c": group.connection_id, "w": ids}):
+        out.append(
+            DriftRow(
+                workload_id=r.workload_id,
+                option_id=r.option_id,
+                state=r.state,
+                since_date=r.since,
+                margin_pct=None
+                if view(r.workload_id, r.option_id)[0]
+                else (Decimal(str(r.last_margin)) * 100).quantize(PCT_STEP, ROUND_HALF_EVEN),
+            )
+        )
+    return DriftView(workloads=out)
 
 
 async def _connection(

@@ -25,8 +25,9 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from functools import lru_cache
-from typing import Any
+from typing import Any, Literal
 
 import procrastinate
 from procrastinate.exceptions import AlreadyEnqueued, AppNotOpen, UniqueViolation
@@ -83,6 +84,10 @@ TASK_TIMEOUTS: dict[str, int] = {
     # JUDGE_DEADLINE_S, #180 review I1). The monthly tick only lists connections and queues them.
     "costmap:costmap.judge": 20 * 60,
     "costmap:costmap.judge_month": 5 * 60,
+    # S5b.9 (plan Task 37): one connection's daily drift check, from what the profile job
+    # stored (no AWS calls). The work stops itself at 240 s (drift_jobs.DRIFT_TIMEOUT_S, S50);
+    # this leaves room for the reads before it and the write after it.
+    "costmap:costmap.drift": 10 * 60,
 }
 #: A worker with no heartbeat for this long is gone (it beats every 10 s).
 STALLED_AFTER_SECONDS = 120
@@ -190,14 +195,30 @@ def get_job_app() -> procrastinate.App:
 
 
 async def defer_once(
-    app: procrastinate.App, name: str, lock: str, run_lock: str | None = None, **kwargs: str
+    app: procrastinate.App,
+    name: str,
+    lock: str,
+    run_lock: str | None = None,
+    *,
+    schedule_at: datetime | None = None,
+    lock_mode: Literal["ordered", "mutex"] | None = None,
+    **kwargs: str,
 ) -> None:
     """Queue a task once; a second request while one is queued is a no-op. Jobs with the
     same ``run_lock`` (default ``lock``) run one at a time.
 
+    ``schedule_at`` (timezone-aware) runs it at the first opportunity after that time.
+    ``lock_mode`` "mutex" makes a job scheduled for later step aside until it is due, instead
+    of holding the run lock while it waits (Procrastinate's "ordered", the default).
+
     Works from a worker (the app is open) and from anywhere else (opened for the call).
     """
-    task = app.configure_task(name, queueing_lock=lock, lock=run_lock or lock)
+    options: dict[str, Any] = {"queueing_lock": lock, "lock": run_lock or lock}
+    if schedule_at is not None:
+        options["schedule_at"] = schedule_at
+    if lock_mode is not None:
+        options["lock_mode"] = lock_mode
+    task = app.configure_task(name, **options)
     with contextlib.suppress(AlreadyEnqueued):
         try:
             await task.defer_async(**kwargs)

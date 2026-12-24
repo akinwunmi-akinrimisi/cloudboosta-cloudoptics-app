@@ -8,9 +8,9 @@ Caveat: the number after each item is how many tests the manifest cites, not a m
 
 ## All items
 
-done 35, gated 4, partial 44, todo 56, owner 11, phase7 12
+done 35, gated 4, partial 46, todo 54, owner 11, phase7 12
 
-Stages 3a to 6c: done 5, gated 4, partial 17, todo 29, owner 8, phase7 0
+Stages 3a to 6c: done 5, gated 4, partial 18, todo 28, owner 8, phase7 0
 
 Items proven only by samples: 9
 
@@ -109,7 +109,7 @@ done 0, gated 0, partial 1, todo 0, owner 3, phase7 0
 
 ## Stage 3d · Deployment-model and architecture-change recommendations
 
-done 0, gated 3, partial 7, todo 1, owner 0, phase7 0
+done 0, gated 3, partial 8, todo 0, owner 0, phase7 0
 
 - `3d-1` gated (3 tests): How each application runs today, from hourly and per-minute CloudWatch metrics and the bill ("How it runs")
 - `3d-2` gated (5 tests): Tune what you have first: scaling settings, schedules, warm pools, Spot, Graviton, EKS extended support, Aurora storage type (M13 to M23)
@@ -119,7 +119,7 @@ done 0, gated 3, partial 7, todo 1, owner 0, phase7 0
 - `3d-6` partial (8 tests): Cloudboosta review gate: every re-platform recommendation waits for approval by Cloudboosta's technical lead before the client sees its numbers ("Being checked by Cloudboosta", then "Reviewed by Cloudboosta")
 - `3d-7` partial (8 tests): A report page with a print layout; Claude writes its summary and "why" paragraphs from our calculated results only, names hidden by default, with template text as the fallback (ADR-023 Q7 = A)
 - `3d-8` partial (4 tests): "What we couldn't see" rows for deployment advice (ADR-024 §11)
-- `3d-9` todo (0 tests): Daily drift check when traffic changes enough to change the advice
+- `3d-9` partial (24 tests): Daily drift check when traffic changes enough to change the advice
 - `3d-10` gated (7 tests): Scaling-setting reads on the opt-in map role (template 2.3.0); the CloudWatch charge is shown before the first run
 - `3d-gate` partial (4 tests): ADR-024 judges (a), (a2) and (d) as written: (d) passes in CI; (a2) passes on staging; (a) is reported as "not yet passed" until 20 applications are judged. With 3 to 5 pilot clients, (a) will most likely still read "not yet passed" at week 8, so the review gate stays on for the whole pilot.
 
@@ -320,14 +320,14 @@ done 6, gated 0, partial 2, todo 0, owner 0, phase7 0
 
 ## Spec ARC — Deployment-model and architecture-change recommendations (stage 3d)
 
-done 4, gated 0, partial 5, todo 1, owner 0, phase7 0
+done 4, gated 0, partial 6, todo 0, owner 0, phase7 0
 
 - `ARC-AC1` done (5 tests): Recommends only from a fixed, reviewed, versioned catalogue of deployment options and moves (ADR-024 §3, M13 to M36), with dated official sources and prices from AWS at run time.
 - `ARC-AC2` partial (6 tests): Each recommendation shows the saving as a range (P10 to P90), effort in engineer-days (our estimate), payback, the traffic at which it stops paying, the effect on each Well-Architected pillar, confidence, checks before moving, rollback and migration steps. Payback appears only once the team's day rate is entered; there is no default rate (ADR-024 Q11).
 - `ARC-AC3` done (3 tests): Tuning what the application already uses is shown before re-platforming, and re-platform moves are compared with the tuned setup.
 - `ARC-AC4` done (3 tests): Recommends a re-platform move only if Cloudoptics prices today's setup within 5% of the bill for that application. Otherwise it says it couldn't check.
 - `ARC-AC5` done (6 tests): Never recommends a move that breaks a hard limit (for example the Lambda run-time limit) at today's traffic or at the break-even point. Re-platform moves need the four answers; some also need the two new ones (can any copy be replaced at any moment; can users wait about a second after a quiet spell).
-- `ARC-AC6` todo (0 tests): A daily drift check updates the advice when traffic changes, without flapping.
+- `ARC-AC6` partial (27 tests): A daily drift check updates the advice when traffic changes, without flapping.
 - `ARC-AC7` partial (11 tests): During the pilot, a re-platform recommendation shows its numbers, plan, chart and wording only after Cloudboosta's technical lead approves it on a staff screen. Until then the client sees "Being checked by Cloudboosta", and after approval "Reviewed by Cloudboosta". The gate stays on until ADR-024 judges (a) and (a2) both pass. An approval holds through daily and weekly data refreshes. It needs renewing when the decision changes: a different option, a changed answer, a new catalogue version, a change of status, or a likely monthly saving that moves by more than 25% or $50 (whichever is larger), or whose low estimate crosses zero. Tune moves (M13 to M23) are not gated. Staff views are written to the workspace's audit log, and pilot agreements say that Cloudboosta staff see these figures. (Proposed: ADR-024 amendments X5 and X13, pending the founder's answer.)
 - `ARC-AC8` partial (2 tests): The client can ask Cloudboosta to build it ("Ask Cloudboosta to build this"). The request is recorded and listed for staff, and staff get an email that carries only a request number and a link, with no workspace, application, resource name or amount. If the recommendation changes after the request, the request stays and is marked as changed. Cloudoptics itself never applies a change (MAP AC8).
 - `ARC-AC9` partial (14 tests): Every number, choice and ranking comes from fixed calculations. Claude writes only the report's summary and "why" paragraphs, from the calculated results only (ADR-023 Q7 = A, 17 Dec 2026). A checker rejects any text whose figures, ids or names don't match those results exactly, and that section falls back to template text built from the same results. The same happens when the model refuses, runs out of room or times out. Resource names are replaced by generic labels such as "web service" or "database 1" before anything is sent, unless a workspace admin turns real names on (off by default). A workspace can also turn the written explanation off and get template text only. A recommendation still being checked by Cloudboosta is never described with numbers. The model that wrote each report is stored with it, and re-showing a report never calls the model again. Anthropic is on the sub-processor list and in the privacy notice before the first pilot report with this wording.

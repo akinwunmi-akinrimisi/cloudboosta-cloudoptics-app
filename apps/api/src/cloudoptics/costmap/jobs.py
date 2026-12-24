@@ -1,8 +1,9 @@
 """Background jobs for the application map (ADR-023): one discovery per connection, daily,
 then one build of the snapshot it stored (stage 2), then its costs (stage 3) and, where S5b
 deployment advice is on, its scaling settings (ADR-024 S5b.1) and, once an admin accepted the
-CloudWatch charge, its daily workload profile (S5b.2, ``costmap/profile_jobs.py``), and an hourly
-re-check of unbuilt and out-of-date snapshots.
+CloudWatch charge, its daily workload profile (S5b.2, ``costmap/profile_jobs.py``) followed
+20 minutes after its slot by the daily drift check (S5b.9, ``costmap/drift_jobs.py``), and an
+hourly re-check of unbuilt and out-of-date snapshots.
 
 Both tasks run on the ``costmap`` queue, which the worker serves (``cloudoptics.worker``). A
 deferred job on a queue nobody serves would wait forever holding its ``costmap:<connection>``
@@ -16,7 +17,7 @@ import logging
 import os
 import uuid
 from collections.abc import Callable, Coroutine
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 import procrastinate
@@ -42,6 +43,10 @@ COST_TASK = "costmap:costmap.cost"
 ALB_TASK = "costmap:costmap.alb_requests"
 SCALING_TASK = "costmap:costmap.scaling"
 PROFILE_TASK = "costmap:costmap.profile"
+DRIFT_TASK = "costmap:costmap.drift"
+#: X8: the drift check runs this long after the connection's profile slot, so it reads what
+#: the day's profile wrote.
+DRIFT_AFTER_SLOT = timedelta(minutes=20)
 QUEUE = "costmap"
 MAPPED_CONNECTIONS = text(
     "SELECT tenant_id, id FROM cloud_connection WHERE provider = 'aws' "
@@ -275,6 +280,33 @@ async def profile_run(tenant_id: str, connection_id: str) -> str:
     return status
 
 
+def drift_at(connection_id: uuid.UUID, day: date) -> datetime:
+    """When ``day``'s drift check runs: 04:00 UTC plus the connection's slot plus 20 minutes
+    (X8; ADR-024 §10)."""
+    start = datetime.combine(day, time(plan.SLOT_START_HOUR), UTC)
+    return start + timedelta(minutes=plan.slot_minute(connection_id)) + DRIFT_AFTER_SLOT
+
+
+async def defer_drift(
+    app: procrastinate.App, tenant_id: str, connection_id: str, at: datetime
+) -> None:
+    """Queue the connection's drift check for ``at`` (queued twice: once). It shares the
+    profile's run lock, so it waits while that connection's profile runs; as a ``mutex`` job
+    it holds nothing while it waits for its time (a profile queued meanwhile runs first).
+    ``at`` is read in UTC; a naive time is UTC (N1)."""
+    at = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
+    await defer_once(
+        app,
+        DRIFT_TASK,
+        f"costmap-drift:{connection_id}",
+        f"costmap-profile:{connection_id}",
+        schedule_at=at,
+        lock_mode="mutex",
+        tenant_id=tenant_id,
+        connection_id=connection_id,
+    )
+
+
 def due_now(connection_id: uuid.UUID, now: datetime) -> bool:
     """The tick (every 10 minutes, 04:00-07:59 UTC) whose 10 minutes hold the connection's slot."""
     minute = (now.hour - plan.SLOT_START_HOUR) * 60 + now.minute
@@ -284,7 +316,8 @@ def due_now(connection_id: uuid.UUID, now: datetime) -> bool:
 @blueprint.periodic(cron="*/10 4-7 * * *")
 @blueprint.task(name="costmap.profile_tick", queue=QUEUE, queueing_lock="costmap.profile_tick")
 async def profile_tick(timestamp: int) -> int:
-    """Queue the profile of every connection whose slot falls in these ten minutes."""
+    """Queue the profile of every connection whose slot falls in these ten minutes, and its
+    drift check 20 minutes after the slot (X8)."""
     now = datetime.fromtimestamp(timestamp, UTC)
     async with get_sessionmaker()() as session, session.begin():
         await scheduler_scope(session)
@@ -297,6 +330,8 @@ async def profile_tick(timestamp: int) -> int:
     app = get_job_app()
     for tenant_id, connection_id in due:
         await defer_profile(app, str(tenant_id), str(connection_id))
+        at = drift_at(connection_id, now.date())
+        await defer_drift(app, str(tenant_id), str(connection_id), at)
     return len(due)
 
 
