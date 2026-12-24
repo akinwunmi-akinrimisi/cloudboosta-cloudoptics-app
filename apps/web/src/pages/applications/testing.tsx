@@ -1,11 +1,14 @@
 // Shared set-up for the application screens' tests: a demo workspace with one AWS connection
 // whose map is on, the server's captured JSON as the starting data, and the real router.
 
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory, RouterProvider } from '@tanstack/react-router'
 import { render } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { vi } from 'vitest'
+import { expect, vi } from 'vitest'
 
 import capturedAppCosts from '../../api/__fixtures__/costmap-application-costs.json'
 import capturedDetail from '../../api/__fixtures__/costmap-application.json'
@@ -134,3 +137,31 @@ export function open(api: DemoApi, path: string) {
   )
   return { user: userEvent.setup(), router, queryClient }
 }
+
+const TOKENS = readFileSync(join(import.meta.dirname, '../../../../../packages/design-tokens/tokens.css'), 'utf8')
+const NOT_COLOUR = /^text-(xs|sm|base|lg|xl|\d?xl|left|right|center|wrap|nowrap|balance|ellipsis|clip)$/
+
+/** Every bg-* and text-* colour class on the element is a colour the theme defines (jsdom has no
+ *  Tailwind, so an unknown class would silently paint nothing: axe found `bg-code-bg` that way). */
+export function expectThemeColours(el: Element) {
+  const classes = [...el.classList].filter((c) => /^(bg|text)-/.test(c) && !NOT_COLOUR.test(c))
+  expect(classes.length).toBeGreaterThan(0)
+  for (const c of classes) expect(TOKENS, c).toContain(`--color-${c.replace(/^(bg|text)-/, '')}:`)
+}
+
+/**
+ * The API's sentences for an option's reason after the daily drift check (PR #193, head 8c3ebae:
+ * `report/copy.py` REASON_TEXT, keyed as in `deploy/rank.py`). The options route sends the
+ * sentence, not the key, in `OptionRow.reason`; the web shows it as text.
+ */
+export const DRIFT_REASON = {
+  // A held recommendation today's rank would have demoted: still recommended, with this note.
+  trafficRechecking: "Traffic has changed; we're re-checking this recommendation.",
+  // Listed: another option is already recommended and stays until the check withdraws it.
+  keepsCurrent:
+    'We already recommend another way of running this app, and we keep that until our daily check shows it has stopped saving money. We check this one every day too.',
+  // Listed: waiting for its saving to hold for 7 days in a row.
+  savingNotSteady: 'This could save money. We recommend it once the saving has held for 7 days in a row; we check it every day.',
+  // Listed: withdrawn after 14 days in a row at or below zero.
+  trafficChanged: "This app's traffic has changed and this no longer saves money, so we no longer recommend it. We keep checking it every day.",
+} as const

@@ -299,7 +299,7 @@ function Move({
                     {TUNE.copy}
                   </Button>
                 </div>
-                <pre className="mt-1 max-w-full overflow-x-auto rounded-sm bg-code-bg p-3 text-xs text-code-text" tabIndex={0}>
+                <pre className="mt-1 max-w-full overflow-x-auto rounded-sm bg-code p-3 text-xs text-code-text" tabIndex={0}>
                   {m.iac}
                 </pre>
                 <p aria-live="polite" className="min-h-5 text-secondary">

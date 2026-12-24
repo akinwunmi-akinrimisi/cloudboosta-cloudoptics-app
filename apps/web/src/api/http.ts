@@ -23,15 +23,22 @@ import type {
 } from './costmap'
 import {
   deployPath,
+  type Acceptance,
   type BreakEvenView,
   type BuildRequest,
   type CloudWatchOptIn,
+  type Decided,
   type DriftView,
   type MovesView,
   type OptionDetail,
   type OptionsView,
   type ProfileView,
   type ReportView,
+  type ReviewDecision,
+  type ReviewDetail,
+  type ReviewStatus,
+  type ReviewSummary,
+  type StaffBuildRequest,
 } from './deploy'
 import type {
   AccountList,
@@ -109,7 +116,7 @@ import type {
   Tenant,
   TenantDeletion,
 } from './types'
-import { ApiError, MFA_REQUIRED_MESSAGE, rateLimitedMessage } from './types'
+import { ApiError, MFA_REQUIRED_MESSAGE, rateLimitedMessage, untitled } from './types'
 
 const TOKEN_KEY = 'co.token'
 // lib/attribution's session key: forgotten once a workspace has been created with it.
@@ -479,6 +486,32 @@ export class HttpApi implements Api {
     return this.request('GET', deployPath.drift(tenantId, groupId))
   }
 
+  // Staff screens for deployment advice (platform admins with MFA; audited in each tenant's log).
+
+  listDeployReviews(status: ReviewStatus): Promise<ReviewSummary[]> {
+    return this.request('GET', deployPath.reviews(status))
+  }
+
+  getDeployReview(reviewId: string): Promise<ReviewDetail> {
+    return this.request('GET', deployPath.review(reviewId))
+  }
+
+  decideDeployReview(reviewId: string, body: ReviewDecision): Promise<Decided> {
+    return this.request('POST', deployPath.review(reviewId), body)
+  }
+
+  listStaffBuildRequests(): Promise<StaffBuildRequest[]> {
+    return this.request('GET', deployPath.staffBuildRequests())
+  }
+
+  setBuildRequestStatus(requestId: string, status: 'contacted' | 'closed'): Promise<void> {
+    return this.request('PATCH', deployPath.staffBuildRequest(requestId), { status })
+  }
+
+  getAcceptance(): Promise<Acceptance> {
+    return this.request('GET', deployPath.acceptance())
+  }
+
   listMapCosts(tenantId: string): Promise<MapCosts[]> {
     return this.request('GET', `/v1/tenants/${tenantId}/map/costs`)
   }
@@ -772,6 +805,8 @@ export class HttpApi implements Api {
     if (!res.ok) {
       const problem = (await res.json().catch(() => ({}))) as {
         title?: string
+        /** The S5b-off 404 is only `{"detail": "Not available for this workspace."}` (deploy_routes). */
+        detail?: unknown
         code?: string
         errors?: { field: string; message: string }[]
       }
@@ -785,7 +820,8 @@ export class HttpApi implements Api {
         throw new ApiError(429, rateLimitedMessage(retryAfter), [], problem.code ?? 'rate_limited', retryAfter)
       }
       if (res.status === 401 && !this.provider && auth === true) this.signOut()
-      throw new ApiError(res.status, problem.title ?? `Request failed (${res.status})`, problem.errors, problem.code)
+      const said = problem.title ?? (typeof problem.detail === 'string' ? problem.detail : undefined)
+      throw new ApiError(res.status, said ?? untitled(res.status), problem.errors, problem.code)
     }
     return res
   }

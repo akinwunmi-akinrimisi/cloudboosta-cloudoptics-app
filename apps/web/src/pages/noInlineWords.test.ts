@@ -9,10 +9,19 @@ const FILES = [
   'applications/TuneMoves.tsx',
   'applications/CloudWatchOptIn.tsx',
   'applications/FixLink.tsx',
+  'applications/OtherWays.tsx',
+  'applications/OptionDetail.tsx',
+  'applications/BreakEvenChart.tsx',
+  'applications/Report.tsx',
+  'staff/StaffLayout.tsx',
+  'staff/DeployReview.tsx',
+  'staff/BuildRequests.tsx',
+  'staff/Acceptance.tsx',
 ]
 // Older screens that S5b added to: the S5b strings are named here and must not come back.
 const ADDED_TO: Record<string, string[]> = {
-  'Settings.tsx': ['Cleared.', 'Enter an amount above zero.'],
+  'Settings.tsx': ['Cleared.', 'Enter an amount above zero.', 'Report wording by Claude', 'Send real resource names to Claude'],
+  'Staff.tsx': ['Build requests', 'Acceptance'],
   'applications/FourQuestions.tsx': ['Not answered yet'],
 }
 
@@ -54,7 +63,7 @@ describe('no customer strings in S5b components (review I5)', () => {
       for (const text of banned) expect(src).not.toContain(text)
     })
   }
-  for (const f of [...FILES, ...Object.keys(ADDED_TO), 'applications/words.ts']) {
+  for (const f of [...FILES, ...Object.keys(ADDED_TO), 'applications/words.ts', 'staff/words.ts']) {
     it(`${f}: every number and date format names its locale (M4)`, () => {
       const src = strip(readFileSync(`src/pages/${f}`, 'utf8'))
       // Settings.tsx has older code with local dates; only S5b's money and counts are held to this.

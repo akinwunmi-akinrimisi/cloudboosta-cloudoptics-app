@@ -200,6 +200,12 @@ export interface OptionRow {
   payback: PaybackRange | null
   effortDays: [number, number, number] | null
   confidence: Confidence | null
+  /**
+   * Why, in the API's own sentence (`report/copy.py`), shown as text. After the daily drift check
+   * (PR #193) a recommended row may carry "Traffic has changed; we're re-checking this
+   * recommendation.", and a listed one why it waits (`keeps_current`, `saving_not_steady`) or was
+   * withdrawn (`traffic_changed`).
+   */
   reason: string | null
   beforeYouMove: string[]
 }
@@ -245,7 +251,8 @@ export interface BreakEvenView {
 }
 
 /** One "What we couldn't see" row of a report. `key` is the row's stable key (ADR-024 §11), the
- *  same as the live `CouldntSee.key`, never a wording variant: match the live row by key. */
+ *  same as the live `CouldntSee.key`, never a wording variant. A key can have two rows
+ *  (ecs_schedules and its old-ARN line): match the live row by key and item text, then by key. */
 export interface ReportCouldntSee {
   key: string
   item: string
@@ -286,7 +293,143 @@ export interface BuildRequest {
 }
 
 export interface DriftView {
-  workloads: { workloadId: string; optionId: string; state: 'clear' | 'watching' | 'crossed'; sinceDate: string; marginPct: Decimal }[]
+  workloads: {
+    workloadId: string
+    /** The plan item id the check follows: the option id, or `option/variant` (PR #193). */
+    optionId: string
+    state: 'clear' | 'watching' | 'crossed'
+    sinceDate: string
+    /**
+     * The last margin in percent, a decimal string already rounded by the API (half even, PR #193);
+     * null while the recommendation is being checked by Cloudboosta (S47). Never re-rounded, and
+     * the screens show no number from it (the badge says only that traffic changed).
+     */
+    marginPct: Decimal | null
+  }[]
+}
+
+// --- Staff (Tasks 27, 28, 38): Cloudoptics staff with MFA; every read is in the tenant's audit log
+
+export type ReviewStatus = 'pending' | 'approved' | 'rejected' | 'superseded'
+
+/** One row of the review queue (`GET /v1/admin/costmap/reviews?status=`, oldest first). */
+export interface ReviewSummary {
+  reviewId: string
+  workspaceName: string
+  applicationName: string
+  workloadId: string
+  workloadLabel: string
+  optionId: string
+  optionTitle: string
+  variant: string | null
+  /** The plan item id (`report.pack.plan_item_id`), shared with build requests. */
+  itemId: string
+  createdAt: string
+}
+
+/** The option as the planner worked it out (staff see every number); the fields this page reads. */
+export interface ReviewOption {
+  optionId: string
+  variant: string | null
+  status: string
+  listMonthUsd: Decimal | null
+  effectiveMonthUsd: Decimal | null
+  saving: Range | null
+  oneOff: Range | null
+  effortDays: [Decimal, Decimal, Decimal] | null
+  confidence: string | null
+  beforeYouMove: string[]
+}
+
+/**
+ * One review (`GET /v1/admin/costmap/reviews/{id}`): the option, the workload's profile, the gate,
+ * the customer pack's facts the wording may cite and the stored wording, as the customer will see
+ * them once approved. `current` is false when the latest report no longer has this decision key:
+ * a decision would be refused (409).
+ */
+export interface ReviewDetail extends ReviewSummary {
+  status: ReviewStatus
+  reportId: string | null
+  current: boolean
+  decidedByEmail: string | null
+  decidedAt: string | null
+  note: string | null
+  gate: Gate
+  option: ReviewOption | null
+  /** The workload's latest measured profile (`map_profile.features`). */
+  profile: Record<string, unknown> | null
+  /** Fact id to value: a string, or a small object for a curve or a crossing. */
+  facts: Record<string, unknown>
+  /** Wording section id ("summary", "why:P-…") to its stored text. */
+  narrative: Record<string, string>
+}
+
+export interface ReviewDecision {
+  decision: 'approved' | 'rejected'
+  /** Required, and not only spaces, for a rejection. */
+  note: string | null
+}
+
+/** What `POST /v1/admin/costmap/reviews/{id}` answers. */
+export interface Decided {
+  reviewId: string
+  status: 'approved' | 'rejected'
+  decidedAt: string
+}
+
+/** A build request on the staff list (`GET /v1/admin/costmap/build-requests`, #199's
+ *  review_routes `BuildRequestRow`, on main as 0297a64). */
+export interface StaffBuildRequest {
+  id: string
+  workspaceName: string
+  applicationName: string
+  groupId: string
+  workloadId: string
+  workloadLabel: string
+  itemId: string
+  kind: 'option' | 'move'
+  /** The catalogue's title, or the item id when the catalogue no longer has it. */
+  itemTitle: string
+  status: BuildRequest['status']
+  requestedAt: string
+  /** Who asked; null once that user is gone. */
+  requestedByEmail: string | null
+  changed: boolean
+  changedAt: string | null
+}
+
+export type JudgeStatus = 'passed' | 'not_yet_passed' | 'failed'
+
+/** `GET /v1/admin/costmap/acceptance` (Task 38, review_routes.Acceptance): counts only. */
+export interface Acceptance {
+  judgeA: { confirmed: number; judged: number; within: number; status: JudgeStatus }
+  roundtrip: { pair: string; move: string | null; option: string | null; passed: boolean | null; errorShare: Decimal | null; runAt: string }[]
+  backtest: {
+    reported: number
+    notEnoughHistory: number
+    notComparable: number
+    notComparableByReason: Record<string, number>
+    other: number
+    monthsBilled: number
+    monthsBanded: number
+    monthsInBand: number
+    meanAbsError: Decimal | null
+    stillHolds: number
+    noLongerHolds: number
+  }
+  computeOptimizer: {
+    compared: number
+    comparedWorkloads: number
+    agree: number
+    byReason: Record<string, number>
+    notCheckable: Record<string, number>
+    skippedNotOptedIn: number
+    unread: number
+    unreadByReason: Record<string, number>
+  }
+  judgeD: { ciUrl: string }
+  priceChecks: { optionId: string; region: string; runAt: string; reason: string }[]
+  effortReports: { moveId: string; estimate: { low: Decimal; likely: Decimal; high: Decimal } | null; actualDays: Decimal }[]
 }
 
 // --- Questions 5 and 6 (Task 22) --------------------------------------------------------------
@@ -334,6 +477,14 @@ export interface DeployApi {
   requestBuild(tenantId: string, groupId: string, workloadId: string, itemId: string): Promise<BuildRequest>
   listBuildRequests(tenantId: string, groupId: string): Promise<BuildRequest[]>
   getDrift(tenantId: string, groupId: string): Promise<DriftView>
+  // Staff only (platform admins with MFA).
+  listDeployReviews(status: ReviewStatus): Promise<ReviewSummary[]>
+  getDeployReview(reviewId: string): Promise<ReviewDetail>
+  /** 409 when the review was already decided or its recommendation changed. */
+  decideDeployReview(reviewId: string, body: ReviewDecision): Promise<Decided>
+  listStaffBuildRequests(): Promise<StaffBuildRequest[]>
+  setBuildRequestStatus(requestId: string, status: 'contacted' | 'closed'): Promise<void>
+  getAcceptance(): Promise<Acceptance>
 }
 
 /** The routes' path pieces, in one place so the demo and the HTTP client agree. */
@@ -353,6 +504,11 @@ export const deployPath = {
   reportRun: (t: string, g: string) => `/v1/tenants/${t}/map/applications/${g}/report/run`,
   buildRequests: (t: string, g: string) => `/v1/tenants/${t}/map/applications/${g}/build-requests`,
   drift: (t: string, g: string) => `/v1/tenants/${t}/map/applications/${g}/drift`,
+  reviews: (status: string) => `/v1/admin/costmap/reviews?status=${encodeURIComponent(status)}`,
+  review: (id: string) => `/v1/admin/costmap/reviews/${encodeURIComponent(id)}`,
+  staffBuildRequests: () => '/v1/admin/costmap/build-requests',
+  staffBuildRequest: (id: string) => `/v1/admin/costmap/build-requests/${encodeURIComponent(id)}`,
+  acceptance: () => '/v1/admin/costmap/acceptance',
 }
 
 /**
@@ -363,6 +519,21 @@ export const deployPath = {
  */
 export function notAvailable(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404
+}
+
+/** The 404 an application gets before its first report (PR #192 `REPORT_NOT_FOUND`): "Not available yet". */
+export function reportNotYet(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404 && error.message === 'Report not found'
+}
+
+/** The 404 for an application that is no longer in the cost map (PR #192 deploy_routes). */
+export function groupGone(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404 && error.message === 'Group not found'
+}
+
+/** The 404 every deployment route gives while deployment advice is off (PR #192 `NOT_AVAILABLE`). */
+export function adviceOff(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404 && error.message === 'Not available for this workspace.'
 }
 
 // --- Ranges for display (S44) -----------------------------------------------------------------
@@ -388,11 +559,36 @@ export interface DisplayTable {
   total: DisplayRange | null
 }
 
-const roundHalfAway = (x: number) => Math.sign(x) * Math.round(Math.abs(x))
+/** A decimal's exact digits: "1.005000" is 1005000 × 10^-6. Numbers are read by their shortest text. */
+function exactDecimal(x: Decimal | number): { m: bigint; s: number } | null {
+  const match = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(String(x).trim())
+  if (!match || match[2]! + (match[3] ?? '') === '') return null
+  let s = (match[3] ?? '').length - Number(match[4] ?? 0)
+  let m = BigInt(match[2]! + (match[3] ?? ''))
+  if (s < 0) {
+    m *= 10n ** BigInt(-s)
+    s = 0
+  }
+  return { m: match[1] === '-' ? -m : m, s }
+}
 
-/** Each of P10 and P90 rounded alone, then held to the displayed P50 (S44). */
-function clamp(p10: number, p50: number, p90: number): [number, number, number] {
-  return [Math.min(roundHalfAway(p10), p50), p50, Math.max(roundHalfAway(p90), p50)]
+/**
+ * `amount × rate` in whole minor units (× 100), rounded half to even on the exact decimal digits:
+ * never through a float, where 2.675 × 100 is 267.49999… ("$2.67"). Half to even is how the API
+ * quantises (Python's Decimal default), so a figure reads the same on both sides.
+ */
+export function toMinor(amount: Decimal | number, rate: Decimal | number = 1): number {
+  const a = exactDecimal(amount)
+  const r = exactDecimal(rate)
+  if (!a || !r) return Math.round(Number(amount) * Number(rate) * 100)
+  const scaled = a.m * r.m * 100n
+  const d = 10n ** BigInt(a.s + r.s)
+  const abs = scaled < 0n ? -scaled : scaled
+  let q = abs / d
+  const twice = (abs % d) * 2n
+  if (twice > d || (twice === d && q % 2n === 1n)) q += 1n
+  if (q === 0n) return 0
+  return Number(scaled < 0n ? -q : q)
 }
 
 function currencies(mode: CurrencyMode, fx: FxRate | null): { currency: string; rate: number; approx: boolean }[] {
@@ -417,11 +613,11 @@ function currencies(mode: CurrencyMode, fx: FxRate | null): { currency: string; 
  */
 export function rangeTable(rows: Range[], total: Range | null, mode: CurrencyMode, fx: FxRate | null = null): DisplayTable {
   const shown = currencies(mode, fx)
+  // Each of P10, P50 and P90 rounded alone, then low and high held to the displayed likely (S44).
   const one = (r: Range): DisplayRange => ({
     minor: shown.map((c) => {
-      const scale = c.rate * 100
-      const [p10, p50, p90] = clamp(Number(r.p10) * scale, roundHalfAway(Number(r.p50) * scale), Number(r.p90) * scale)
-      return { currency: c.currency, approx: c.approx, p10, p50, p90 }
+      const p50 = toMinor(r.p50, c.rate)
+      return { currency: c.currency, approx: c.approx, p10: Math.min(toMinor(r.p10, c.rate), p50), p50, p90: Math.max(toMinor(r.p90, c.rate), p50) }
     }),
   })
   return { rows: rows.map(one), total: total ? one(total) : null }

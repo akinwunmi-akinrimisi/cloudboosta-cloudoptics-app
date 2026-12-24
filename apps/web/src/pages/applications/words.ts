@@ -199,6 +199,8 @@ export const DEPLOY = {
 
   // Review gate (S47)
   beingChecked: 'Being checked by Cloudboosta',
+  /** A recommendation Cloudboosta's review turned down: no numbers, plan or chart (PR #192). */
+  notRecommended: "Not recommended after Cloudboosta's review",
   reviewed: 'Reviewed by Cloudboosta',
 
   // Advisory and build (AC8)

@@ -30,6 +30,10 @@ const RecommendationDetail = lazyRouteComponent(() => import('../pages/Recommend
 const Reports = lazyRouteComponent(() => import('../pages/Reports'), 'Reports')
 const Settings = lazyRouteComponent(() => import('../pages/Settings'), 'Settings')
 const Staff = lazyRouteComponent(() => import('../pages/Staff'), 'Staff')
+const StaffReviews = lazyRouteComponent(() => import('../pages/staff/DeployReview'), 'DeployReviews')
+const StaffReview = lazyRouteComponent(() => import('../pages/staff/DeployReview'), 'DeployReviewDetail')
+const StaffBuildRequests = lazyRouteComponent(() => import('../pages/staff/BuildRequests'), 'BuildRequests')
+const StaffAcceptance = lazyRouteComponent(() => import('../pages/staff/Acceptance'), 'Acceptance')
 const Anomalies = lazyRouteComponent(() => import('../pages/Anomalies'), 'Anomalies')
 const Budgets = lazyRouteComponent(() => import('../pages/Budgets'), 'Budgets')
 const Commitments = lazyRouteComponent(() => import('../pages/Commitments'), 'Commitments')
@@ -38,6 +42,8 @@ const GroupReview = lazyRouteComponent(() => import('../pages/applications/Group
 const SplitData = lazyRouteComponent(() => import('../pages/applications/SplitData'), 'SplitData')
 // The diagram page is its own chunk; the ELK worker it starts is fetched only from there.
 const ApplicationDiagram = lazyRouteComponent(() => import('../pages/applications/ApplicationDiagram'), 'ApplicationDiagram')
+const OptionDetail = lazyRouteComponent(() => import('../pages/applications/OptionDetail'), 'OptionDetail')
+const DeployReport = lazyRouteComponent(() => import('../pages/applications/Report'), 'Report')
 
 /** For routes whose component wraps a lazy page: load the page's chunk with the route. */
 const preload = (page: { preload?: () => Promise<void> | undefined }) => async () => {
@@ -91,6 +97,60 @@ const staff = createRoute({
     if (!me.staff) throw redirect({ to: '/' })
   },
   component: Staff,
+})
+
+// Staff pages for deployment advice (plan Task 35). Staff only (the API also refuses everyone
+// else, and asks for MFA); the static demo opens them by URL with its sample data, for its E2E.
+async function staffOnly({ context }: { context: RouterContext }) {
+  const me = await loadMe(context)
+  if (!me.staff && import.meta.env.VITE_API_MODE !== 'demo') throw redirect({ to: '/' })
+}
+const REVIEW_STATUSES = ['pending', 'approved', 'rejected', 'superseded'] as const
+type ReviewFilter = (typeof REVIEW_STATUSES)[number]
+const staffReviews = createRoute({
+  getParentRoute: () => root,
+  path: '/staff/reviews',
+  validateSearch: (search: Record<string, unknown>): { status?: ReviewFilter } =>
+    REVIEW_STATUSES.includes(search.status as ReviewFilter) ? { status: search.status as ReviewFilter } : {},
+  beforeLoad: staffOnly,
+  loader: preload(StaffReviews),
+  component: function StaffReviewsRoute() {
+    const { status } = staffReviews.useSearch()
+    return <StaffReviews status={status ?? 'pending'} />
+  },
+})
+const staffReview = createRoute({
+  getParentRoute: () => root,
+  path: '/staff/reviews/$reviewId',
+  beforeLoad: staffOnly,
+  loader: preload(StaffReview),
+  component: function StaffReviewRoute() {
+    const { reviewId } = staffReview.useParams()
+    return <StaffReview reviewId={reviewId} />
+  },
+})
+const staffBuildRequests = createRoute({
+  getParentRoute: () => root,
+  path: '/staff/build-requests',
+  beforeLoad: staffOnly,
+  component: StaffBuildRequests,
+})
+// The link in the "New build request" email (Task 28, S48): the list with that request marked.
+const staffBuildRequest = createRoute({
+  getParentRoute: () => root,
+  path: '/staff/build-requests/$requestId',
+  beforeLoad: staffOnly,
+  loader: preload(StaffBuildRequests),
+  component: function StaffBuildRequestRoute() {
+    const { requestId } = staffBuildRequest.useParams()
+    return <StaffBuildRequests requestId={requestId} />
+  },
+})
+const staffAcceptance = createRoute({
+  getParentRoute: () => root,
+  path: '/staff/acceptance',
+  beforeLoad: staffOnly,
+  component: StaffAcceptance,
 })
 
 const onboarding = createRoute({
@@ -264,6 +324,28 @@ const applicationDiagram = createRoute({
     return <ApplicationDiagram groupId={groupId} view={view ?? 'diagram'} />
   },
 })
+// Deployment advice (plan Tasks 33 and 34): one option of "Other ways to run it", and the report.
+const applicationOption = createRoute({
+  getParentRoute: () => app,
+  path: '/applications/$groupId/options/$workloadId/$optionId',
+  validateSearch: (search: Record<string, unknown>): { variant?: string } =>
+    typeof search.variant === 'string' && search.variant ? { variant: search.variant } : {},
+  loader: preload(OptionDetail),
+  component: function ApplicationOptionRoute() {
+    const { groupId, workloadId, optionId } = applicationOption.useParams()
+    const { variant } = applicationOption.useSearch()
+    return <OptionDetail groupId={groupId} workloadId={workloadId} optionId={optionId} variant={variant ?? null} />
+  },
+})
+const applicationReport = createRoute({
+  getParentRoute: () => app,
+  path: '/applications/$groupId/report',
+  loader: preload(DeployReport),
+  component: function ApplicationReportRoute() {
+    const { groupId } = applicationReport.useParams()
+    return <DeployReport groupId={groupId} />
+  },
+})
 const applicationGroup = createRoute({
   getParentRoute: () => app,
   path: '/applications/$groupId',
@@ -300,6 +382,11 @@ const routeTree = root.addChildren([
   signIn,
   index,
   staff,
+  staffReviews,
+  staffReview,
+  staffBuildRequests,
+  staffBuildRequest,
+  staffAcceptance,
   onboarding,
   doCallback,
   connectInvite,
@@ -316,6 +403,8 @@ const routeTree = root.addChildren([
     applications,
     applicationSplitData,
     applicationDiagram,
+    applicationOption,
+    applicationReport,
     applicationGroup,
     reports,
     settings,

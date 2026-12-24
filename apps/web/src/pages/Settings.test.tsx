@@ -5,9 +5,11 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DemoApi } from '../api/demo'
+import type { Tenant } from '../api/types'
 import { demoCloudWatch } from '../api/demoDeploy'
 import { ApiProvider } from '../app/context'
 import { createAppRouter } from '../app/router'
+import { WORDING } from './applications/screenWords'
 
 const ACCOUNT = '565656565656'
 
@@ -204,5 +206,66 @@ describe('Settings: team day rate', () => {
     await mount('admin', false)
     await waitFor(() => expect(screen.queryByText('Loading…')).toBeNull())
     expect(screen.queryByRole('heading', { name: 'Team day rate' })).toBeNull()
+  })
+})
+
+// Plan Task 34: the report's wording settings (Task 26's tenant fields; both off by default).
+describe('Settings: report wording by Claude', () => {
+  beforeEach(() => localStorage.clear())
+
+  async function mount(role: 'admin' | 'member', extra: Partial<Tenant> = {}) {
+    const api = new DemoApi(0)
+    await api.signIn('grace@example.com')
+    const tenant = await api.createTenant({ name: 'Kampala Kloud', countryCode: 'UG' })
+    const tenantNow = api.getTenant.bind(api)
+    vi.spyOn(api, 'getTenant').mockImplementation(async (t) => ({ ...(await tenantNow(t)), deployAdvice: true, ...extra }))
+    const me = await api.me()
+    vi.spyOn(api, 'me').mockResolvedValue({ ...me, memberships: me.memberships.map((m) => ({ ...m, role })) })
+    const update = vi.spyOn(api, 'updateTenant')
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const router = createAppRouter({ api, queryClient }, createMemoryHistory({ initialEntries: ['/settings?section=preferences'] }))
+    render(
+      <ApiProvider api={api}>
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>
+      </ApiProvider>,
+    )
+    const card = (await screen.findByRole('heading', { name: WORDING.title })).closest('section')!
+    return { api, tenant, update, card, user: userEvent.setup() }
+  }
+
+  it('wording settings admin only, real names off by default', async () => {
+    const { card, update, user, tenant, api } = await mount('admin')
+    const wording = within(card).getByRole('checkbox', { name: WORDING.on }) as HTMLInputElement
+    const names = within(card).getByRole('checkbox', { name: WORDING.realNames }) as HTMLInputElement
+    expect(wording.checked).toBe(false)
+    expect(names.checked).toBe(false)
+    // Real names need the wording on first.
+    expect(names.disabled).toBe(true)
+    expect(within(card).getByText(WORDING.realNamesNote)).toBeTruthy()
+    expect(names.getAttribute('aria-describedby')).toBeTruthy()
+    await user.click(wording)
+    expect(update).toHaveBeenCalledWith(tenant.id, { narrativeEnabled: true })
+    await waitFor(() => expect(names.disabled).toBe(false))
+    expect(names.checked).toBe(false)
+    await user.click(names)
+    expect(update).toHaveBeenLastCalledWith(tenant.id, { narrativeRealNames: true })
+    await waitFor(async () => expect((await api.getTenant(tenant.id)).narrativeRealNames).toBe(true))
+  })
+
+  it('real names read off when the API does not say (fails closed)', async () => {
+    const { card } = await mount('admin', { narrativeEnabled: true, narrativeRealNames: undefined })
+    const names = within(card).getByRole('checkbox', { name: WORDING.realNames }) as HTMLInputElement
+    expect(names.disabled).toBe(false)
+    expect(names.checked).toBe(false)
+  })
+
+  it('members see the wording settings, read-only', async () => {
+    const { card } = await mount('member')
+    expect(within(card).queryByRole('checkbox')).toBeNull()
+    expect(within(card).getByText(WORDING.adminOnly)).toBeTruthy()
+    expect(within(card).getAllByText(WORDING.stateOff)).toHaveLength(2)
+    expect(within(card).getByText(WORDING.realNamesNote)).toBeTruthy()
   })
 })
