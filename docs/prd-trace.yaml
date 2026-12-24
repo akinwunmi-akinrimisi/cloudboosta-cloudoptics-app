@@ -461,7 +461,10 @@ items:
       - "apps/web/src/pages/applications/OptionDetail.test.tsx::ask Cloudboosta records once and shows the date"
       - "apps/web/src/pages/staff/BuildRequests.test.tsx::changed badge on build requests"
       - "apps/web/src/api/deployCaptures.test.ts::the customer's build request parses as BuildRequest"
-    note: "The advisory path (mark done, day rate) and Ask Cloudboosta are built behind the deployment flags: the API (the request, the staff list and status, the link-only staff email; Task 28) and the web button and the staff build-requests page (PR 10b, Tasks 33 and 35)."
+      - "apps/api/tests/test_deploy_build_requests.py::test_options_capture_with_a_withdrawn_option"
+      - "apps/web/src/api/deployCaptures.test.ts::askable reads the API's own rows"
+      - "apps/web/src/pages/staff/BuildRequests.test.tsx::a closed request is shown closed"
+    note: "The advisory path (mark done, day rate) and Ask Cloudboosta are built behind the deployment flags: the API (the request, the staff list and status, the link-only staff email; Task 28) and the web button and the staff build-requests page (PR 10b, Tasks 33 and 35). 3d-10c: the button's rule for an option the drift check withdrew is checked against a real API capture, and the email's link to a request closed since shows it."
   - id: 3d-6
     text: "Cloudboosta review gate: every re-platform recommendation waits for approval by Cloudboosta's technical lead before the client sees its numbers (\"Being checked by Cloudboosta\", then \"Reviewed by Cloudboosta\")"
     status: partial

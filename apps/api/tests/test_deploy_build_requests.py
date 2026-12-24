@@ -17,12 +17,16 @@
 - Nothing is changed in AWS (AC8).
 
 The captures ``apps/web/src/api/__fixtures__/deploy.buildrequest.json`` (the customer's) and
-``deploy.buildrequests.staff.json`` (the staff list) are written here.
+``deploy.buildrequests.staff.json`` (the staff list) are written here, and (3d-10c)
+``deploy.options.withdrawn.json`` (the options answer with an option the drift check withdrew) and
+``deploy.buildrequest.staff.closed.json`` (the staff answer for one closed request, and the 404
+and 422 of that route).
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -33,6 +37,7 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 from test_analytics import staff_email  # noqa: F401 - pytest fixture
+from test_costmap_group_routes import WEB_FIXTURES
 from test_costmap_routes import as_role
 from test_deploy_review import audits
 from test_deploy_routes_done import _write, stub_aws
@@ -42,6 +47,7 @@ from test_deploy_routes_read import (
     app_with_report,
     option_of,
     path,
+    row_of,
     web_workload,
     write_report,
 )
@@ -59,7 +65,9 @@ from cloudoptics.costmap.report.copy import (
     BUILD_REJECTED,
     BUILD_REQUEST_RACE,
     BUILD_WITHDRAWN,
+    REASON_TEXT,
 )
+from cloudoptics.costmap.review_routes import BUILD_REQUEST_NOT_FOUND
 from cloudoptics.notifications.email import Email, set_mailer
 from cloudoptics.platform.settings import get_settings
 
@@ -67,6 +75,8 @@ __all__ = ["cw"]  # the CloudWatch fixture, used by name
 
 STAFF = "/v1/admin/costmap/build-requests"
 MOVE = "M14"
+#: The email's link cut short: not a request id (fixed, so the capture is the same each run).
+CUT_LINK_ID = "8f14e45f-ceea"
 
 
 class Outbox:
@@ -366,6 +376,59 @@ async def test_an_option_the_drift_check_withdrew_is_not_advised(  # type: ignor
         # Its own reason, in the words the customer reads on the row (not "not advised").
         assert (r.json()["code"], r.json()["title"]) == ("build_withdrawn", BUILD_WITHDRAWN)
         assert requests(owner_sql, group) == []
+    finally:
+        clear(owner_sql, w)
+
+
+WITHDRAWN_CAPTURE = "deploy.options.withdrawn.json"
+
+
+def committed_withdrawn_reason() -> str | None:
+    """The withdrawn row's reason in the committed capture (None before the first run)."""
+    capture = WEB_FIXTURES / WITHDRAWN_CAPTURE
+    if not capture.exists():
+        return None
+    body = json.loads(capture.read_text(encoding="utf-8"))
+    rows = [o for wl in body["workloads"] for o in wl["options"]]
+    [reason] = [o["reason"] for o in rows if o["itemId"] == "ecs_fargate/x86_64"]
+    return str(reason)
+
+
+async def test_options_capture_with_a_withdrawn_option(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw, outbox: Outbox
+) -> None:
+    """3d-10c: the options answer with an option the daily drift check withdrew, captured for the
+    web. The row is listed with ``TRAFFIC_CHANGED``'s sentence, the only thing that tells it apart
+    from a listed option that may be asked for; the web hides "Ask Cloudboosta to build this" on it
+    by that sentence (screenWords ``askable``), checked against this capture
+    (deployCaptures.test.ts). So the committed capture must hold the API's words: if they change,
+    this run rewrites the capture and fails until the rewritten file is committed."""
+    w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        withdrawn = with_fargate(
+            plan,
+            lambda o: replace(o, status="listed", reason_key=TRAFFIC_CHANGED, review_needed=False),
+        )
+        await write_report(w.tenant, group, withdrawn, contexts, at=DAY1 + timedelta(hours=2))
+        r = await client.get(path(w.tenant, group, "/options"), headers=w.headers)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        row = row_of(body, wl, FARGATE)
+        assert (row["status"], row["reason"]) == ("listed", REASON_TEXT[TRAFFIC_CHANGED])
+        # Another listed row of the same answer, with another reason, may be asked for.
+        lam = row_of(body, wl, ("lambda_event", "x86_64"))
+        assert lam["status"] == "listed" and lam["reason"] != row["reason"]
+        assert (await ask(client, w.headers, w.tenant, group, wl, lam["itemId"])).status_code == 201
+        # The row the capture shows withdrawn is the one the API refuses as withdrawn.
+        r = await ask(client, w.headers, w.tenant, group, wl, row["itemId"])
+        assert (r.status_code, r.json()["code"]) == (409, "build_withdrawn")
+        before = committed_withdrawn_reason()
+        _write(WITHDRAWN_CAPTURE, body, {})
+        assert before in (None, row["reason"]), (
+            f"The API's withdrawn reason changed: commit the rewritten {WITHDRAWN_CAPTURE}, and "
+            "update WITHDRAWN_REASON in apps/web/src/pages/applications/screenWords.ts to match"
+        )
     finally:
         clear(owner_sql, w)
 
@@ -1147,6 +1210,27 @@ async def test_staff_list_view_and_update_are_audited(  # type: ignore[no-untype
         assert rid not in {x["id"] for x in r.json()}
         r = await client.get(STAFF, headers=staff, params={"status": "closed"})
         assert rid in {x["id"] for x in r.json()}
+        # The email's link still opens it by id, closed (3d-10c: the staff page reads it so when
+        # it is not in the working list); a request that is gone is a 404, a cut id a 422.
+        closed = await client.get(f"{STAFF}/{rid}", headers=staff)
+        assert closed.status_code == 200 and closed.json() == {**row, "status": "closed"}
+        gone = await client.get(f"{STAFF}/{uuid.uuid4()}", headers=staff)
+        assert (gone.status_code, gone.json()["title"]) == (404, BUILD_REQUEST_NOT_FOUND)
+        cut = await client.get(f"{STAFF}/{CUT_LINK_ID}", headers=staff)
+        assert cut.status_code == 422
+        _write(
+            "deploy.buildrequest.staff.closed.json",
+            {
+                "closed": {
+                    **closed.json(),
+                    "workspaceName": "Example workspace",
+                    "requestedByEmail": "ada@example.com",
+                },
+                "notFound": {"status": gone.status_code, "body": gone.json()},
+                "badId": {"status": cut.status_code, "body": cut.json()},
+            },
+            {rid: "00000000-0000-4000-8000-000000000b01"},
+        )
         # The customer sees the status.
         mine = (
             await client.get(path(w.tenant, group, "/build-requests"), headers=w.headers)

@@ -278,6 +278,11 @@ test.describe('deployment advice (demo build)', () => {
       await page.goto('./#/staff/build-requests/br-0002')
       await expect(page.getByRole('table', { name: 'Build requests' })).toBeVisible()
       results.push(await audit(page, `build requests, ${label}`))
+      // The email's link to a request closed since (3d-10c): read by id and shown closed.
+      await page.goto('./#/staff/build-requests/br-0003')
+      await expect(page.getByRole('region', { name: 'The request from the email' })).toBeVisible()
+      results.push(await audit(page, `build requests, closed request from the email, ${label}`))
+      await noPageScroll(page)
       await page.goto('./#/staff/acceptance')
       await expect(page.getByRole('region', { name: 'Weekly price checks', exact: true })).toBeVisible()
       results.push(await audit(page, `acceptance, ${label}`))

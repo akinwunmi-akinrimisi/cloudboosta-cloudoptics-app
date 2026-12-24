@@ -13,6 +13,7 @@ import type {
   ReviewSummary,
   StaffBuildRequest,
 } from './deploy'
+import { BUILD_REQUEST_NOT_FOUND } from './deploy'
 import { ApiError } from './types'
 
 const r = (p10: number, p50: number, p90: number): Range => ({ p10: p10.toFixed(2), p50: p50.toFixed(2), p90: p90.toFixed(2) })
@@ -249,9 +250,18 @@ const STAFF_BUILDS: StaffBuildRequest[] = [
   },
 ]
 
+const withStatus = (b: StaffBuildRequest, staff: DemoStaffState): StaffBuildRequest => ({ ...b, status: staff.builds[b.id] ?? b.status })
+
 /** The working list, as #199 sends it without a status: open and contacted, not closed. */
 export function demoStaffBuilds(staff: DemoStaffState): StaffBuildRequest[] {
-  return STAFF_BUILDS.map((b) => ({ ...b, status: staff.builds[b.id] ?? b.status })).filter((b) => b.status !== 'closed')
+  return STAFF_BUILDS.map((b) => withStatus(b, staff)).filter((b) => b.status !== 'closed')
+}
+
+/** One request by id, closed ones too (the email's link), or the API's 404 for an unknown id. */
+export function demoStaffBuild(id: string, staff: DemoStaffState): StaffBuildRequest {
+  const b = STAFF_BUILDS.find((x) => x.id === id)
+  if (!b) throw new ApiError(404, BUILD_REQUEST_NOT_FOUND)
+  return withStatus(b, staff)
 }
 
 export function demoSetBuildStatus(id: string, status: 'contacted' | 'closed', staff: DemoStaffState): void {

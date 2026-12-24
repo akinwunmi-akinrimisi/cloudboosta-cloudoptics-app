@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mismatch } from './captureShape'
 import { DemoApi } from './demo'
 import { BREAK_EVEN, BUILD_REQUEST, MOVES, OPTION_DETAIL, OPTIONS, REPORT, REVIEW_DETAIL, REVIEW_SUMMARY, STAFF_BUILD_REQUEST } from './deployShapes'
-import { deployPath, type OptionRow } from './deploy'
+import { buildRequestGone, deployPath, type OptionRow } from './deploy'
 import { HttpApi } from './http'
 import { ApiError } from './types'
 
@@ -29,6 +29,7 @@ describe('HttpApi: PR 10b calls', () => {
     await api.listStaffBuildRequests()
     await api.setBuildRequestStatus('br-1', 'contacted')
     await api.getAcceptance()
+    await api.getStaffBuildRequest('br 1')
     expect(calls.map(([m, u]) => `${m} ${u.replace('/api', '')}`)).toEqual([
       'GET /v1/tenants/t/map/applications/g/options/w1/asg_lambda/break-even?variant=arm64',
       'GET /v1/tenants/t/map/applications/g/options/w1/ecs_fargate/break-even',
@@ -38,6 +39,7 @@ describe('HttpApi: PR 10b calls', () => {
       'GET /v1/admin/costmap/build-requests',
       'PATCH /v1/admin/costmap/build-requests/br-1',
       'GET /v1/admin/costmap/acceptance',
+      'GET /v1/admin/costmap/build-requests/br%201',
     ])
     expect(calls[4]![2]).toEqual({ decision: 'rejected', note: 'Wrong traffic.' })
     expect(calls[6]![2]).toEqual({ status: 'contacted' })
@@ -239,6 +241,12 @@ describe('demo: PR 10b screens', () => {
     expect((await api.listStaffBuildRequests()).find((b) => b.id === open.id)!.status).toBe('contacted')
     await api.setBuildRequestStatus(open.id, 'closed')
     expect((await api.listStaffBuildRequests()).map((b) => b.id)).not.toContain(open.id)
+    // The email's link still reads it by id, closed (3d-10c), in the API's shape; an unknown id is
+    // the API's 404.
+    const closed = await api.getStaffBuildRequest(open.id)
+    expect(closed.status).toBe('closed')
+    expect(mismatch(closed, STAFF_BUILD_REQUEST)).toBeNull()
+    expect(buildRequestGone(await api.getStaffBuildRequest('br-9999').catch((e: unknown) => e))).toBe(true)
     const acceptance = await api.getAcceptance()
     expect(acceptance.judgeA.judged).toBeLessThan(20)
     expect(acceptance.priceChecks.length).toBeGreaterThan(0)

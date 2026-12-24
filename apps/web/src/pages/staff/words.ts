@@ -3,6 +3,8 @@
 // in navWords.ts. The same scan of words we never use covers both files (words.deploy.test.ts,
 // npm run size).
 
+import { buildRequestGone } from '../../api/deploy'
+import { ApiError } from '../../api/types'
 import { STAFF_NAV } from './navWords'
 
 /** Counts use the same locale as the money formatter (lib/currency.ts). */
@@ -66,6 +68,11 @@ export const STAFF = {
   statusSaved: (status: string) => `Saved: ${status}.`,
   /** #199 leaves closed requests out of the working list, so the row goes. */
   closedGone: (item: string, workspace: string) => `Closed the request for ${item} from ${workspace}. Closed requests leave this list.`,
+  // The email's link to a request not in the list (3d-10c): closed since, or gone.
+  emailNotListed: (item: string, workspace: string, status: string) =>
+    `The request from the email, for ${item} from ${workspace}, is not in this list. Its status: ${status}.`,
+  emailGone: 'The request from the email no longer exists.',
+  emailBadLink: 'The link from the email does not name a request. Check that the whole link was copied.',
   // Acceptance
   acceptanceTitle: 'Acceptance',
   acceptanceIntro: 'Counts only: no workspace, application or resource is named here.',
@@ -121,6 +128,19 @@ export const BUILD_STATUS: Record<'open' | 'contacted' | 'closed', string> = {
   open: 'Open',
   contacted: 'Contacted',
   closed: 'Closed',
+}
+
+/**
+ * What to say when the email's request can't be read, by the staff route's answer
+ * (review_routes `build_request_detail`, read 24 Dec 2026): a 404 "Build request not found" once
+ * it is gone (deleted with its workspace or application), a 422 for an id that is not one (a cut
+ * link). Null for any other refusal (403 "Cloudoptics staff only", 401 MFA, deployment advice
+ * off), which the page gives in the API's own words (`staffProblem`).
+ */
+export function emailLinkProblem(error: unknown): string | null {
+  if (buildRequestGone(error)) return STAFF.emailGone
+  if (error instanceof ApiError && error.status === 422) return STAFF.emailBadLink
+  return null
 }
 
 export const JUDGE_STATUS: Record<'passed' | 'not_yet_passed' | 'failed', string> = {

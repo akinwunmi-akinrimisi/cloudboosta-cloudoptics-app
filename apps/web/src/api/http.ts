@@ -509,6 +509,10 @@ export class HttpApi implements Api {
     return this.request('GET', deployPath.staffBuildRequests())
   }
 
+  getStaffBuildRequest(requestId: string): Promise<StaffBuildRequest> {
+    return this.request('GET', deployPath.staffBuildRequest(requestId))
+  }
+
   setBuildRequestStatus(requestId: string, status: 'contacted' | 'closed'): Promise<void> {
     return this.request('PATCH', deployPath.staffBuildRequest(requestId), { status })
   }

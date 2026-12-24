@@ -483,6 +483,9 @@ export interface DeployApi {
   /** 409 when the review was already decided or its recommendation changed. */
   decideDeployReview(reviewId: string, body: ReviewDecision): Promise<Decided>
   listStaffBuildRequests(): Promise<StaffBuildRequest[]>
+  /** One request by id, closed ones too (the email's link; review_routes `build_request_detail`).
+   *  404 `BUILD_REQUEST_NOT_FOUND` once it is gone; 422 for an id that is not a request id. */
+  getStaffBuildRequest(requestId: string): Promise<StaffBuildRequest>
   setBuildRequestStatus(requestId: string, status: 'contacted' | 'closed'): Promise<void>
   getAcceptance(): Promise<Acceptance>
 }
@@ -529,6 +532,15 @@ export function reportNotYet(error: unknown): boolean {
 /** The 404 for an application that is no longer in the cost map (PR #192 deploy_routes). */
 export function groupGone(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.message === 'Group not found'
+}
+
+/** The staff route's title for a request id it has no request for (review_routes
+ *  `BUILD_REQUEST_NOT_FOUND`, read 24 Dec 2026): deleted with its workspace or application. */
+export const BUILD_REQUEST_NOT_FOUND = 'Build request not found'
+
+/** The 404 for a build request that no longer exists (not the 404 of deployment advice off). */
+export function buildRequestGone(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404 && error.message === BUILD_REQUEST_NOT_FOUND
 }
 
 /** The 404 every deployment route gives while deployment advice is off (PR #192 `NOT_AVAILABLE`). */
