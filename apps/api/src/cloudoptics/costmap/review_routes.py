@@ -849,10 +849,17 @@ async def decide_review(
 
 # --- Build requests (plan Task 28; X6, FQ3) ---------------------------------------------------
 
+# The working list oldest first (the longest waiting first); closed requests newest first, so
+# the latest aren't crowded out past the limit (#199 review 5).
 BUILD_REQUESTS = text(
     "SELECT id, tenant_id, group_id, workload_id, item_id, kind, status, requested_at, "
     "changed_at, requested_by FROM map_build_request WHERE status = ANY(:statuses) "
     "ORDER BY requested_at, id LIMIT 500"
+)
+CLOSED_BUILD_REQUESTS = text(
+    "SELECT id, tenant_id, group_id, workload_id, item_id, kind, status, requested_at, "
+    "changed_at, requested_by FROM map_build_request WHERE status = 'closed' "
+    "ORDER BY requested_at DESC, id DESC LIMIT 500"
 )
 BUILD_REQUEST = text(
     "SELECT id, tenant_id, group_id, workload_id, item_id, kind, status, requested_at, "
@@ -875,7 +882,8 @@ BUILD_MOVES = frozenset({("open", "contacted"), ("open", "closed"), ("contacted"
 
 
 class BuildRequestRow(ApiModel):
-    request_id: str
+    #: The request's id, as the customer's ``BuildRequestOut.id`` (#199 review 3).
+    id: str
     workspace_name: str
     application_name: str
     group_id: str
@@ -909,7 +917,7 @@ def _item_title(kind: str, item_id: str) -> str:
 
 def _build_row(r: Any, names: _Names, emails: Mapping[uuid.UUID, str]) -> BuildRequestRow:
     return BuildRequestRow(
-        request_id=str(r.id),
+        id=str(r.id),
         workspace_name=names.workspace,
         application_name=names.application,
         group_id=str(r.group_id),
@@ -944,12 +952,15 @@ async def build_request_list(
     session: Session,
     status_: Annotated[Literal["open", "contacted", "closed"] | None, Query(alias="status")] = None,
 ) -> list[BuildRequestRow] | JSONResponse:
-    """Build requests oldest first (the working list without ``status``). Each workspace listed
-    gets an audit entry."""
+    """Build requests: the working list (without ``status``) or one status, oldest first; closed
+    ones newest first. Each workspace listed gets an audit entry."""
     if not get_settings().costmap_deploy:
         return not_available()
     statuses = [status_] if status_ is not None else list(WORKING)
-    rows = (await session.execute(BUILD_REQUESTS, {"statuses": statuses})).all()
+    if status_ == "closed":
+        rows = (await session.execute(CLOSED_BUILD_REQUESTS)).all()
+    else:
+        rows = (await session.execute(BUILD_REQUESTS, {"statuses": statuses})).all()
     by_tenant: dict[uuid.UUID, list[Any]] = defaultdict(list)
     for r in rows:
         by_tenant[r.tenant_id].append(r)

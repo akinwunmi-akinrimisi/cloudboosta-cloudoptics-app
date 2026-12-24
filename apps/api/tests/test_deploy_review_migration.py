@@ -135,16 +135,24 @@ def move_key_state(conn: psycopg.Connection) -> dict[str, object]:
             "FROM information_schema.column_privileges WHERE table_name = 'map_move_eval' "
             "AND grantee = 'cloudoptics_app' AND privilege_type = 'UPDATE'"
         ),
+        "one_open": one(
+            "SELECT indexdef FROM pg_indexes WHERE indexname = 'map_build_request_one_open'"
+        ),
     }
 
 
 def test_0077_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
-    """The app role may update a move row's key only (plan Task 28)."""
+    """The app role may update a move row's key only, and an item has one request that isn't
+    closed (plan Task 28; the route's dedupe rule)."""
     cfg, conn = migrated
     up = move_key_state(conn)
-    assert up == {"column": "bytea", "update": "decision_key"}
+    assert (up["column"], up["update"]) == ("bytea", "decision_key")
+    one_open = str(up["one_open"])
+    assert "UNIQUE INDEX map_build_request_one_open" in one_open
+    assert "(tenant_id, group_id, workload_id, item_id)" in one_open
+    assert "WHERE (status <> 'closed'::text)" in one_open
     command.downgrade(cfg, "0074")
-    assert move_key_state(conn) == {"column": None, "update": None}
+    assert move_key_state(conn) == {"column": None, "update": None, "one_open": None}
     command.upgrade(cfg, "head")
     assert move_key_state(conn) == up
 

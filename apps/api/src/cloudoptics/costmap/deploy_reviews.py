@@ -20,8 +20,9 @@ After the report job saves a plan, in the same scoped transaction:
    review": step 4 writes ``review = rejected`` and the pack leaves it out); a new key queues
    it again.
 2. **Build requests.** An open or contacted ``map_build_request`` whose item is gone (no longer
-   in the plan, or there but neither recommended nor listed) or whose decision moved gets
-   ``changed_at`` (once), so the team sees the advice it asked about moved. The decision moved
+   in the plan, or there but neither recommended nor listed), whose option Cloudboosta's
+   rejection now stands on (step 1; #199 review), or whose decision moved gets ``changed_at``
+   (once), so the team sees the advice it asked about moved. The decision moved
    when the request's ``decision_key`` matches the item's key neither as recommended nor as
    listed: a listed/recommended flap is not a change, an answer or catalogue change is. With
    no workload context at all every open request's item is gone. ``changed_at`` is never
@@ -294,17 +295,30 @@ async def sync_report(
             withdrawn += 1
     changed = 0
     current = item_keys(plan, answers, versions)
+    # Options the drift check withdrew (plan Task 37) or Cloudboosta rejected under their current
+    # key (step 1): no longer advice.
     traffic = {
         (e.workload_id, item_id(e))
         for wp in plan.workloads
         for e in wp.options
         if e.reason_key == TRAFFIC_CHANGED
     }
+    refused_items = {
+        (e.workload_id, item_id(e))
+        for wp in plan.workloads
+        for e in wp.options
+        if (e.workload_id, e.option_id, e.variant) in refused_now
+    }
     for r in await db.execute(OPEN_REQUESTS, {"g": group_id}):
         if r.workload_id in paused:
             continue
         now = current.get((r.workload_id, r.item_id))
-        moved = now is None or now[0] not in STILL_ADVISED or (r.workload_id, r.item_id) in traffic
+        moved = (
+            now is None
+            or now[0] not in STILL_ADVISED
+            or (r.workload_id, r.item_id) in traffic
+            or (r.workload_id, r.item_id) in refused_items
+        )
         if not moved and now is not None and r.decision_key is not None and now[1] is not None:
             moved = bytes(r.decision_key) not in now[1]
         if moved:

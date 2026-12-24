@@ -971,6 +971,10 @@ BUILD_NOT_ADVISED = (
     "latest report."
 )
 BUILD_REQUEST_STATUS = "This request is already {status}."
+#: A build request for an option Cloudboosta rejected under its current key (#199 review).
+BUILD_REJECTED = "Cloudboosta reviewed this and doesn't recommend it, so we won't build it."
+#: A request whose item's open request was closed while it was being made (not under the lock).
+BUILD_REQUEST_RACE = "A request for this changed just now. Try again."
 
 
 def plain_labels(text: str, pack: Pack) -> str:

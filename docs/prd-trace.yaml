@@ -1099,6 +1099,8 @@ items:
       - "apps/api/tests/test_deploy_build_requests.py::test_request_recorded_and_staff_emailed"
       - "apps/api/tests/test_deploy_build_requests.py::test_email_leaks_nothing"
       - "apps/api/tests/test_deploy_build_requests.py::test_build_request_survives_withdrawal_and_is_flagged"
+      - "apps/api/tests/test_deploy_build_requests.py::test_open_request_marked_changed_when_its_option_is_rejected"
+      - "apps/api/tests/test_deploy_build_requests.py::test_requests_at_once_make_one_request"
       - "apps/api/tests/test_deploy_build_requests.py::test_request_changes_nothing_in_aws"
       - "apps/api/tests/test_deploy_build_requests.py::test_staff_list_view_and_update_are_audited"
     note: "The request route, its changed marking, the staff list and the link-only email are built and tested behind the deployment flags (Task 28). The web button and the staff build-requests page are not (PR 10b, Tasks 33 and 35)."
