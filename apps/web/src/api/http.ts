@@ -826,7 +826,9 @@ export class HttpApi implements Api {
       }
       if (res.status === 401 && !this.provider && auth === true) this.signOut()
       const said = problem.title ?? (typeof problem.detail === 'string' ? problem.detail : undefined)
-      throw new ApiError(res.status, said ?? untitled(res.status), problem.errors, problem.code)
+      // 503 busy (ADR-029 §4): the API says when to try again, as on a 429.
+      const retryAfter = res.status === 503 ? parseRetryAfter(res.headers.get('retry-after')) : undefined
+      throw new ApiError(res.status, said ?? untitled(res.status), problem.errors, problem.code, retryAfter)
     }
     return res
   }

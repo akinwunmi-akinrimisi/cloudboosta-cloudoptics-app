@@ -1,17 +1,30 @@
 import asyncio
+import logging
+import re
+import secrets
 import time
 from collections.abc import AsyncIterator
+from typing import Any
 
+import psycopg
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
+from psycopg import sql
+from sqlalchemy.ext.asyncio import AsyncConnection, async_sessionmaker, create_async_engine
 
+from cloudoptics import main
 from cloudoptics.main import PROBLEM_JSON, create_app
 from cloudoptics.platform import db
 
 
 def client() -> AsyncClient:
     return AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://test")
+
+
+@pytest.fixture
+def every_readyz_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No reused answer: each /readyz call queries (for tests about what one check sees)."""
+    monkeypatch.setattr(main, "READY_CACHE_S", 0.0)
 
 
 async def test_healthz() -> None:
@@ -29,8 +42,6 @@ async def test_readyz_checks_the_database(app) -> None:  # type: ignore[no-untyp
 
 
 async def test_readyz_reports_an_unreachable_database(monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    from cloudoptics import main
-
     dead = create_async_engine(
         "postgresql+psycopg://nobody@127.0.0.1:1/none", **db.pool_settings("probe")
     )
@@ -63,7 +74,9 @@ async def _hold(engine_count: int) -> list[AsyncConnection]:
     return held
 
 
-async def test_3a_3_readyz_stays_ready_while_every_request_connection_is_busy(app) -> None:  # type: ignore[no-untyped-def]
+async def test_3a_3_readyz_stays_ready_while_every_request_connection_is_busy(
+    app, every_readyz_checks
+) -> None:  # type: ignore[no-untyped-def]
     """A full request pool is load, not an outage: /readyz answers from its own connection,
     so App Platform keeps sending traffic (a failing readiness check stops it)."""
     from cloudoptics.platform.settings import get_settings
@@ -100,9 +113,8 @@ async def black_hole() -> AsyncIterator[str]:
 
 
 async def test_3a_3_readyz_answers_503_within_its_timeout_when_the_database_hangs(
-    monkeypatch, black_hole
+    monkeypatch, black_hole, every_readyz_checks
 ) -> None:  # type: ignore[no-untyped-def]
-    from cloudoptics import main
     from cloudoptics.platform.settings import get_settings
 
     settings = get_settings()
@@ -183,3 +195,159 @@ async def test_3a_3_a_full_job_queue_answers_503_busy(app, login, monkeypatch) -
     assert response.status_code == 503
     assert response.json()["code"] == "busy"
     assert response.headers["retry-after"] == "5"
+
+
+# --- /readyz under a flood (ADR-029 §5) ----------------------------------------------------
+
+
+async def test_3a_3_a_flood_of_readyz_calls_runs_one_query_a_second(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """/api/readyz is public: 50 calls at once run one check, and its answer serves them all
+    for ``READY_CACHE_S``, so a flood cannot crowd out App Platform's own check."""
+    real = db.get_probe_engine()
+    checks = 0
+
+    class Counting:
+        def connect(self) -> Any:
+            nonlocal checks
+            checks += 1
+            return real.connect()
+
+    monkeypatch.setattr(main, "get_probe_engine", Counting)
+    monkeypatch.setattr(main, "READY_CACHE_S", 0.5)
+    async with client() as c:
+        first = await asyncio.gather(*(c.get("/readyz") for _ in range(50)))
+        assert {r.status_code for r in first} == {200}
+        assert checks == 1
+        await asyncio.sleep(0.6)  # the answer is old now: the next call checks again
+        assert (await c.get("/readyz")).status_code == 200
+        assert checks == 2
+
+
+# --- the wait for a connection is visible (ADR-029 §9) -------------------------------------
+
+DB_WAIT = re.compile(r"^db-wait;dur=(\d+\.\d)$")
+
+
+async def test_3a_3_every_request_says_how_long_it_waited_for_its_connection(
+    app, login, caplog
+) -> None:  # type: ignore[no-untyped-def]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        headers = await login()
+        with caplog.at_level(logging.WARNING, logger="cloudoptics.platform.db"):
+            response = await c.get("/v1/me", headers=headers)
+        healthz = await c.get("/healthz")
+    assert response.status_code == 200
+    match = DB_WAIT.match(response.headers["server-timing"])
+    assert match is not None, response.headers["server-timing"]
+    assert float(match.group(1)) < 250
+    assert not [r for r in caplog.records if r.getMessage().startswith("db wait")]
+    assert "server-timing" not in healthz.headers  # no connection, no timing
+
+
+async def test_3a_3_a_long_wait_for_a_connection_is_timed_and_logged_with_the_route(
+    app, login, caplog
+) -> None:  # type: ignore[no-untyped-def]
+    """Every request connection taken for 0.4 s: the next request waits for one, says so in
+    Server-Timing and leaves a warning naming its route (not a 503: the pool's timeout is
+    5 s)."""
+    from cloudoptics.platform.settings import get_settings
+
+    settings = get_settings()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        headers = await login()
+        held = await _hold(settings.db_pool_size + settings.db_max_overflow)
+
+        async def release() -> None:
+            await asyncio.sleep(0.4)
+            for conn in held:
+                await conn.close()
+
+        with caplog.at_level(logging.WARNING, logger="cloudoptics.platform.db"):
+            response, _ = await asyncio.gather(c.get("/v1/me", headers=headers), release())
+    assert response.status_code == 200
+    match = DB_WAIT.match(response.headers["server-timing"])
+    assert match is not None and float(match.group(1)) >= 300, response.headers["server-timing"]
+    waits = [r.getMessage() for r in caplog.records if r.getMessage().startswith("db wait")]
+    assert len(waits) == 1 and waits[0].endswith("ms on GET /v1/me"), waits
+
+
+# --- PostgreSQL out of connections is "busy" too (ADR-029 §4) -------------------------------
+
+
+@pytest.fixture
+def refused_role(database: dict[str, str]) -> Any:
+    """A role PostgreSQL refuses for "too many connections" (SQLSTATE 53300): its limit is 0."""
+    from conftest import ADMIN_URL, _with_db
+
+    role, password = f"conn_limit_{secrets.token_hex(4)}", secrets.token_hex(12)
+    with psycopg.connect(_with_db(ADMIN_URL, database["name"]), autocommit=True) as admin:
+        admin.execute(
+            sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} CONNECTION LIMIT 0").format(
+                sql.Identifier(role), sql.Literal(password)
+            )
+        )
+    host = database["app"].split("@", 1)[1]
+    yield f"postgresql+psycopg://{role}:{password}@{host}"
+    with psycopg.connect(_with_db(ADMIN_URL, database["name"]), autocommit=True) as admin:
+        admin.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
+
+
+async def test_3a_3_postgresql_out_of_connections_answers_503_busy_not_500(
+    app, login, monkeypatch, refused_role
+) -> None:  # type: ignore[no-untyped-def]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        headers = await login()
+        refused = create_async_engine(refused_role, **db.pool_settings("main"))
+        monkeypatch.setattr(
+            db, "get_sessionmaker", lambda: async_sessionmaker(refused, expire_on_commit=False)
+        )
+        try:
+            response = await c.get("/v1/me", headers=headers)
+        finally:
+            await refused.dispose()
+    assert response.status_code == 503, response.text
+    assert response.json()["code"] == "busy"
+    assert response.headers["retry-after"] == "5"
+    assert "too many" not in response.text  # the cause stays in the server's log
+
+
+async def test_3a_3_other_database_errors_stay_500(app, login, monkeypatch, database) -> None:  # type: ignore[no-untyped-def]
+    # A database that does not exist (3D000): refused under any auth method, CI's trust too.
+    wrong = database["app"].rsplit("/", 1)[0] + f"/no_such_db_{secrets.token_hex(4)}"
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        headers = await login()
+        refused = create_async_engine(wrong, **db.pool_settings("main"))
+        monkeypatch.setattr(
+            db, "get_sessionmaker", lambda: async_sessionmaker(refused, expire_on_commit=False)
+        )
+        try:
+            response = await c.get("/v1/me", headers=headers)
+        finally:
+            await refused.dispose()
+    assert response.status_code == 500
+
+
+def test_3a_3_too_many_connections_is_read_from_the_sqlstate_or_the_message() -> None:
+    class RefusedError(Exception):
+        sqlstate = "53300"
+
+    class WrappedError(Exception):
+        orig = Exception("connection failed: FATAL:  sorry, too many clients already")
+
+    assert db.too_many_connections(RefusedError())
+    assert db.too_many_connections(WrappedError())
+    assert db.too_many_connections(Exception("remaining connection slots are reserved for x"))
+    assert not db.too_many_connections(Exception("password authentication failed"))
+
+
+# --- shutdown closes every connection (ADR-029 §7) -----------------------------------------
+
+
+async def test_3a_3_shutdown_closes_the_engines(app) -> None:  # type: ignore[no-untyped-def]
+    held = await db.get_engine().connect()
+    await held.close()  # one connection now kept in the pool
+    assert db.get_engine().pool.checkedin() >= 1
+    async with app.router.lifespan_context(app):
+        pass
+    assert db.get_engine().pool.checkedin() == 0

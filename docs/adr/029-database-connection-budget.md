@@ -1,6 +1,6 @@
 # ADR-029: Database connection budget: explicit pool sizes, the job queue opened once, /readyz on its own connection
 
-**Status:** Proposed 24 Dec 2026 (PRD v2 stage 3a, items 3a-2 and 3a-3; founder approval of the package 24 Dec 2026). The owner applies the spec and checks one deploy (§8).
+**Status:** Proposed 24 Dec 2026 (PRD v2 stage 3a, items 3a-2 and 3a-3; founder approval of the package 24 Dec 2026), revised the same day after the review of PR #203 (fix round 1: the sign-in row lock, 2 connections spare, the MFA lookup bounded, the wait made visible). The owner applies the spec and checks one deploy (§10).
 
 ## Context
 
@@ -24,7 +24,7 @@ Each job the API queued opened a psycopg_pool `AsyncConnectionPool` whose `min_s
 
 ### 1. Every pool is a setting, built in one place
 
-`platform/settings.py` holds every size and wait; `platform/db.py pool_settings()` turns them into SQLAlchemy arguments and `_engine()` builds every engine (`pool_pre_ping` kept). `platform/jobs.py job_pool_kwargs()` and `worker_pool_kwargs()` do the same for Procrastinate's psycopg pool. PR #201 (JIT off for the app's connections) then adds its `connect_args` in `_engine()` only.
+`platform/settings.py` holds every size and wait; `platform/db.py pool_settings()` turns them into SQLAlchemy arguments and `_engine()` builds every engine (`pool_pre_ping` kept). `platform/jobs.py job_pool_kwargs()` and `worker_pool_kwargs()` do the same for Procrastinate's psycopg pool. Every connection gets `db._connect_args()`, one dict: PR #201's `options: -c jit=off` (ADR-028 §6.3) and libpq's `connect_timeout` of 3 s ("Maximum time to wait while connecting, in seconds … The minimum allowed timeout is 2 seconds", libpq docs), so a dead network fails a new connection before the pool's own wait runs out; psycopg_pool passes the same `kwargs` to its LISTEN connection. A test checks both options on a real connection of every engine and of the job queue.
 
 | Setting (env `CLOUDOPTICS_…`) | Default (the API's) | Used by |
 |---|---|---|
@@ -32,13 +32,13 @@ Each job the API queued opened a psycopg_pool `AsyncConnectionPool` whose `min_s
 | `DB_SIDE_POOL_SIZE`, `DB_SIDE_MAX_OVERFLOW`, `DB_SIDE_POOL_TIMEOUT` | 1, 0, 2 s | rate-limit counters, the support-access log |
 | `JOBS_POOL_MIN_SIZE`, `JOBS_POOL_MAX_SIZE`, `JOBS_POOL_TIMEOUT` | 0, 1, 5 s | queueing jobs from the API and scripts |
 | `READYZ_TIMEOUT_S` | 1.5 s | `/readyz` (its pool is always 1 + 0) |
-| `WORKER_CONCURRENCY` (existing) | 2 | the worker's Procrastinate pool: concurrency + 1 |
+| `WORKER_CONCURRENCY` (existing) | 2 | the worker's Procrastinate pool: the concurrency |
 
 The settings refuse a pool size of 0 and an overflow of -1 (SQLAlchemy reads them as "no limit") and a job pool whose minimum is above its maximum (psycopg_pool refuses it).
 
 ### 2. The budget
 
-Most connections each process can hold, with staging's spec (infra/digitalocean/app.yaml). `apps/api/tests/test_connection_budget.py` computes this table from the settings' defaults, the spec's env, `instance_count`s and jobs, and the database size in provision.py; CI fails when the sum passes the database's limit.
+Most connections each process can hold, with staging's spec (infra/digitalocean/app.yaml). `apps/api/tests/test_connection_budget.py` computes this table from the settings' defaults, the spec's env, `instance_count`s and jobs, and the database size in provision.py; CI fails when the sum passes the database's limit less 2 spare (a one-off console command, a connection slow to close). A second test lists every place in the repository that opens a connection outside `db.py` and `jobs.py` (the migrate job, the E2E harness, the restore drill, PR #201's CI performance gate and its load-test seed), so a new one fails CI until it is counted.
 
 | Process | Pool | Most |
 |---|---|---|
@@ -48,26 +48,32 @@ Most connections each process can hold, with staging's spec (infra/digitalocean/
 | API | queueing jobs (psycopg_pool, min 0, max 1) | 1 |
 | **API instance** | | **6** |
 | **API during a deploy** (old and new instance, §3) | 2 × 6 | **12** |
-| Worker | Procrastinate's pool (concurrency 2 + 1) | 3 |
+| Worker | Procrastinate's pool (concurrency 2) | 2 |
 | Worker | Procrastinate's LISTEN connection (outside the pool) | 1 |
 | Worker | jobs' queries (main pool, 3 + 0) | 3 |
-| Worker | side pool (1 + 0; no worker code path uses it today, counted anyway) | 1 |
-| **Worker** | | **8** |
+| Worker | side pool: never built (no job reaches it, a test walks the jobs' calls) | 0 |
+| **Worker** | | **6** |
 | migrate job | `alembic upgrade head`, NullPool | 1 |
 | One admin session | psql by the owner (a runbook check, a restore test) | 1 |
-| **Sum** | | **22 of 22** |
+| **Sum** | | **20 of 22 (2 spare)** |
 
-The sum counts everything at once. The worst real moment of a deploy is one lower: the `migrate` job is PRE_DEPLOY ("a job that runs before an app deployment", app spec reference) and ends before the new instances start (docs/11g, normal deploy), so it never meets the second API instance: 12 + 8 + 1 = 21.
+The sum counts everything at once. The worst real moment of a deploy is one lower: the `migrate` job is PRE_DEPLOY ("a job that runs before an app deployment", app spec reference) and ends before the new instances start (docs/11g, normal deploy), so it never meets the second API instance: 12 + 6 + 1 = 19.
 
-**Why these sizes are enough (Little's law, L = λW).** ADR-028 §2.2 (PR #201) sets the load: at 3 times expected volume the busiest minute carries 171 requests (2.9 a second), and the spike is 60 Overviews a minute arriving in the web app's waves of up to 6 requests at once. A request holds a connection for its transaction; at 0.1 to 0.3 s each, the busiest minute keeps 2.9 × 0.3 ≈ 0.9 connections busy on average, so 3 leaves room for bursts. In the spike, a wave of 6 asks for 6 at the same instant: 3 start and 3 wait one request's time (0.1 to 0.3 s) against the Overview's 2-second bar. The database has one vCPU; six statements at once would not finish sooner than three and three, and the PostgreSQL wiki puts a server's useful active connections near (cores × 2) + disks, about 3 here. Waiting in the app's queue costs nothing a seventh connection would save.
+**Why these sizes are enough (Little's law, L = λW).** ADR-028 §2.2 (PR #201) sets the load: at 3 times expected volume the busiest minute carries 171 requests (2.9 a second), and the spike is 60 Overviews a minute arriving in the web app's waves of up to 6 requests at once. A request holds a connection for its transaction; at 0.1 to 0.3 s each, the busiest minute keeps 2.9 × 0.3 ≈ 0.9 connections busy on average, so 3 leaves room for bursts. In the spike, a wave of 6 asks for 6 at the same instant: 3 start and 3 wait one request's time (0.1 to 0.3 s) against the Overview's 2-second bar. That holds only since migration 0081 (§2a): before it, one person's 6 requests ran one at a time on their sign-in row lock, so the wave took six request times while holding up to 3 connections, and other workspaces waited behind it (the first version of this ADR said "3 start and 3 wait one request's time", which was wrong then). The database has one vCPU; six statements at once would not finish sooner than three and three, and the PostgreSQL wiki puts a server's useful active connections near (cores × 2) + disks, about 3 here. Waiting in the app's queue costs nothing a seventh connection would save.
 
-**The worker.** Procrastinate's docs: "Procrastinate will use one connection to listen to server-side NOTIFY calls … That connection is not counted in the pool which is only is used for sub-workers", and "The shorter your average job execution time, the more your pool will need to contain as many connections as your concurrency (plus one)". The pool is therefore `worker_concurrency + 1` (one per job slot, one to fetch the next job and record finished ones, heartbeats and periodic jobs), with `min_size` 1 because the worker uses it every few seconds. The jobs' own queries go through SQLAlchemy's main pool, sized at least concurrency + 1 too: a job may hold a second connection (a progress write, the scan's reporter), and with one more connection than jobs one is always free, so no job waits on another (the test checks this lower bound). The worker opens its pool through `App.replace_connector` (Procrastinate's API for a different connector), so the cached job app and every task stay the same objects.
+**The worker.** Procrastinate's docs: "Procrastinate will use one connection to listen to server-side NOTIFY calls … That connection is not counted in the pool which is only is used for sub-workers", "The shorter your average job execution time, the more your pool will need to contain as many connections as your concurrency (plus one)", and "the longer your job time, the smaller your pool may be". The pool is `worker_concurrency` (2), with `min_size` 1 because the worker uses it every few seconds. That is safe here: each of Procrastinate's calls (fetch a job, finish or retry one, the heartbeat every 10 s, abort polling, periodic defers, a job queueing another) holds a pool connection for one statement, and no job holds one while it runs (Procrastinate 3.12 `worker.py`; the jobs' own queries use SQLAlchemy's pool). Our jobs run for seconds to minutes (bill loads, scans, reports), so two fetches and a heartbeat meeting is a wait of milliseconds against the pool's 30 s; the plus one would buy nothing measurable for a connection the budget needs. The jobs' own queries go through SQLAlchemy's main pool, sized at least concurrency + 1 too: a job may hold a second connection (a progress write, the scan's reporter), and with one more connection than jobs one is always free, so no job waits on another (the test checks this lower bound). The worker opens its pool through `App.replace_connector` (Procrastinate's API for a different connector), so the cached job app and every task stay the same objects. The side pool (rate limits, the support-access log) is the API's: a test follows every call from each task the job app registers, through module aliases and imports, and fails if one reaches `get_side_engine`, `ratelimit.hit` or `support.record_request`, so the worker's row counts none.
+
+### 2a. Sign-in takes no row lock for an unchanged user (migration 0081)
+
+Every signed-in request calls `app_user_sign_in()` (identity/deps.py), which ran `INSERT … ON CONFLICT (auth_subject) DO UPDATE` each time. PostgreSQL locks the row even when the update writes the same values: "all rows will be locked when the ON CONFLICT DO UPDATE action is taken" (INSERT), an UPDATE takes `FOR NO KEY UPDATE` ("acquired by any UPDATE that does not acquire a FOR UPDATE lock") and "Row-level locks are released at transaction end" (explicit locking; both PostgreSQL 16 docs, read 24 Dec 2026). A request's transaction ends after its response, so one person's parallel requests ran one at a time, each holding a pooled connection while it waited. The reviewer measured another workspace's single request at 1.66 s with a pool of 3 against 0.53 s with 15; a bigger pool does not remove the queue, it only hides it.
+
+Migration 0081 makes the function read the subject's row first and return it as it is when the email (exactly), the verified flag and the token's name (or none) already match: no write, no lock. Anything that changed takes 0041's path unchanged (the collision policy, the release, the upsert). SECURITY DEFINER, the fixed `search_path`, the table owner as owner and EXECUTE for the app role only are restated, and the downgrade restores 0041's function word for word (a test runs the round trip as a plain owner). A test repeats the reviewer's experiment: six requests from one person and another's 50 ms later; no request waits on a lock, the wave takes what six people's requests take, and an unchanged sign-in leaves no transaction ID in `pg_locks`.
 
 ### 3. Deploys: old and new API instances overlap
 
 App Platform's docs do not say whether the old instance stops before the new one starts. What they say points the other way: a container chosen for termination first has its requests drained (`drain_seconds`, default 15 s), then gets SIGTERM and up to `grace_period_seconds` (default 120 s) before SIGKILL (termination page); a deployment whose health check fails "rolls back to the last healthy deployment" (support page). The budget therefore counts every API instance twice.
 
-**Not counted: the worker overlapping.** Workers have `grace_period_seconds` but no drain. If App Platform also starts the new worker before the old one exits (the old one finishes its running jobs after SIGTERM), a deploy could ask for 12 + 2 × 8 + 1 = 29. The docs do not settle it; it couldn't be checked from here. PGAPPNAME (below) makes it visible on the database; the owner checks one deploy (§8). If they overlap, the options are a 2 GiB node (47 connections), the worker's LISTEN off (one fewer, jobs then wait up to the 5-second poll), or a pooler for the worker's SQLAlchemy queries (§6).
+**Not counted: the worker overlapping.** Workers get `grace_period_seconds` (default 120 s) after SIGTERM and no drain, and App Platform checks them with liveness only; a deployment whose check fails "rolls back to the last healthy deployment" (support page), which means the old deployment is kept running while the new one starts. The docs read together imply the old worker can keep running beside the new one for up to two minutes; they do not say it outright, and it couldn't be checked from here. Counted, a deploy would ask for 20 + 6 = 26: more than the 1 GiB node's 22, well inside the 2 GiB node's 47 (a test states this sum). PGAPPNAME (below) makes it visible on the database; the owner checks one deploy (§10). If it shows old and new workers together, the 2 GiB node is the answer; it costs money, so it is a founder decision. The worker's LISTEN off (one fewer) or a lower concurrency would not close a gap of 4.
 
 Each component now names its connections (`PGAPPNAME`, which libpq "behaves the same as the application_name connection parameter"): `cloudoptics-api`, `cloudoptics-worker`, `cloudoptics-migrate`. On the database:
 
@@ -82,13 +88,13 @@ A burst waits in the app, never at the database: every pool has a cap, so the da
 
 | Pool | Wait | Then |
 |---|---|---|
-| API requests | 5 s | 503 problem (below) |
+| API requests | 5 s (a new connection: 3 s, `connect_timeout`) | 503 problem (below) |
 | API side pool | 2 s | rate limit not counted for that request (logged), as before; the support-access log refuses the request with 503 (no unrecorded access) |
 | API job queue | 5 s | 503 problem (below) |
 | `/readyz` | 1.5 s | 503 "Database unavailable" |
 | worker (both pools) | 30 s | the job fails and its retry applies |
 
-5 s is more than ten times the wait the spike above should cause: a request that waited that long is not behind a burst but behind something stuck, and an answer frees the person. The answer (main.py) is `503` with `Retry-After: 5` and `application/problem+json`: title "The service is busy. Try again in a few seconds.", `code` "busy". The log line has the exception's class and the route's template, nothing else. The web app retries a failed read once after a second (apps/web/src/api/retry.ts) and then shows the title; an action (a POST) shows the title at once. Before this change the same moment was a database refusal or a pool timeout: a 500 with no explanation.
+5 s is more than ten times the wait the spike above should cause: a request that waited that long is not behind a burst but behind something stuck, and an answer frees the person. The answer (main.py) is `503` with `Retry-After: 5` and `application/problem+json`: title "The service is busy. Try again in a few seconds.", `code` "busy". The log line has the exception's class and the route's template, nothing else. PostgreSQL refusing a connection because it has no slot left (SQLSTATE 53300, "too many connections") gets the same answer instead of a 500; psycopg reports no SQLSTATE for a refused connection (there is no result to read it from), so the server's messages for 53300 are matched as well, and any other database error stays a 500. The web app reads `Retry-After` on a 503 as on a 429: it retries a failed read once after that wait (at most 30 s, apps/web/src/api/retry.ts) and then shows the title; an action (a POST) shows the title at once. Before this change the same moment was a database refusal or a pool timeout: a 500 with no explanation.
 
 ### 5. /readyz
 
@@ -98,7 +104,9 @@ So `/readyz` runs `SELECT 1` as the app's runtime role on its own one-connection
 
 The side pool was the other candidate (the brief offered it). It is the rate limits' pool, hit on every signed-in request, so under load the check would queue behind those writes; one more connection buys a check that only the database's own state can fail.
 
-ADR-028 §5 says k6 probes `/readyz` because "it checks a connection out of the API's pool, so a leak or a saturated pool shows there first". After this change a saturated pool shows as 503 "busy" answers (k6's error rate) and in the requests' latency; `/readyz` shows the database.
+`/api/readyz` is public, so a flood of calls could crowd out App Platform's own check on the one probe connection. One check runs at a time and its answer serves every call for 1 s (`READY_CACHE_S`): at most one query a second, whatever the traffic.
+
+ADR-028 §5 says k6 probes `/readyz` because "it checks a connection out of the API's pool, so a leak or a saturated pool shows there first". After this change it does not, by design: a saturated pool shows in the requests' `db-wait` (§9) long before anyone gets a 503 "busy", which only comes after 5 s.
 
 ### 6. A connection pooler: not now
 
@@ -106,29 +114,43 @@ DigitalOcean's pooler is PgBouncer: "Transaction mode is the most common option 
 
 - the worker LISTENs (Procrastinate), so it needs a direct connection whatever happens;
 - psycopg prepares a statement on the server after it runs 5 times on a connection (`prepare_threshold`, default 5); through PgBouncer that needs PgBouncer 1.22+ with `max_prepared_statements` above 0 and libpq 17+, or `prepare_threshold=None` (psycopg docs);
-- PR #201 starts each connection with `-c jit=off` (a startup option), which a transaction pooler does not carry per client; it would have to become `ALTER ROLE … SET jit = off` (which #201 may move into migration 0080);
+- PR #201 starts each connection with `-c jit=off` (libpq `options`, a startup parameter), which PgBouncer refuses ("By default, PgBouncer allows only parameters it can keep track of in startup packets … All other parameters will raise an error", PgBouncer configuration, `ignore_startup_parameters`; `connect_timeout` is libpq's own and never reaches the server); it would have to become `ALTER ROLE … SET jit = off` first (ADR-028 §6.3 and §7.2; a #201 test fails if staging's URLs point at a pool);
 - the RLS scope (`set_config(..., true)`) and the audit chain's lock (`pg_advisory_xact_lock`) are transaction-scoped and would work.
 
-With one API instance the app's own pools already do what the pooler would. It becomes worth it with a second API instance (2 × 2 × 6 = 24 for the API alone) or more workers, unless the node grows first: 2 GiB gives 47 connections (limits page), which fits a second API instance with these pools (24 + 8 + 2 = 34) and is the simpler step.
+With one API instance the app's own pools already do what the pooler would. It becomes worth it with a second API instance (2 × 2 × 6 = 24 for the API alone) or more workers, unless the node grows first: 2 GiB gives 47 connections (limits page), which fits a second API instance with these pools (24 + 6 + 2 = 32) and is the simpler step.
 
 ### 7. Job queueing from the API and scripts
 
-The API opens the job app once, in a FastAPI lifespan (main.py `lifespan`, "the code before `yield` … at startup", after it "when the app shuts down", FastAPI docs), only when `jobs_mode` is "queue", and closes it at shutdown. Its pool keeps 0 connections (psycopg_pool allows `min_size` 0 when `max_size` is above 0: it refuses only both at 0, release 3.0.3; with 0, `open(wait=True)` has nothing to wait for, so the API starts even while the database is briefly unreachable, and an idle API holds no job connection after `max_idle`, 10 minutes) and at most 1: queueing is one statement. Every call site (`defer_once`, `defer_removal_check`, `start_validation`) goes through `platform/jobs.py defer_task`, which uses the open pool. A process that never opened the app (a script, a CLI, the test suite) gets one pool of the same size, opened for the first job queued at a given moment and closed after the last, shared by those queued meanwhile; the count of callers rises before the pool opens, so a caller never uses a pool another is about to close. A pool that stays full past `jobs_pool_timeout` raises `JobQueueBusyError` (Procrastinate wraps psycopg_pool's `PoolTimeout` in `ConnectorException`), which the API answers with the 503 above. Inline jobs (local, tests, demo) open nothing.
+The API opens the job app once, in a FastAPI lifespan (main.py `lifespan`, "the code before `yield` … at startup", after it "when the app shuts down", FastAPI docs), only when `jobs_mode` is "queue", and closes it at shutdown. Its pool keeps 0 connections (psycopg_pool allows `min_size` 0 when `max_size` is above 0: it refuses only both at 0, release 3.0.3; with 0, `open(wait=True)` has nothing to wait for, so the API starts even while the database is briefly unreachable, and an idle API holds no job connection after `max_idle`, 10 minutes) and at most 1: queueing is one statement. Every call site (`defer_once`, `defer_removal_check`, `start_validation`) goes through `platform/jobs.py defer_task`, which uses the open pool. A process that never opened the app (a script, a CLI, the test suite) gets one pool of the same size, opened for the first job queued at a given moment and closed after the last, shared by those queued meanwhile; the count of callers rises before the pool opens, so a caller never uses a pool another is about to close. A pool that stays full past `jobs_pool_timeout` raises `JobQueueBusyError` (Procrastinate wraps psycopg_pool's `PoolTimeout` in `ConnectorException`), which the API answers with the 503 above. Inline jobs (local, tests, demo) open nothing. At shutdown the lifespan also disposes every engine the process built, so a stopping instance gives its connections back at once rather than when the process ends. A pool closed under the app (not by Procrastinate, which drops its own) counts as not open and is replaced before the next job, since psycopg_pool cannot reopen a closed pool.
 
-### 8. Owner actions
+**Queueing on the request's own connection: not now.** Procrastinate 3.12 can run a job's INSERT on a connection the caller passes (`configure_task(connection=...)`: "the job INSERT will run on this connection instead of the connector's pool, allowing atomic deferral within a user-managed transaction"). On the request's connection inside a savepoint (so an `AlreadyEnqueued` does not abort the request), it would free the job pool (18 instead of 20) and make a job commit with the request or not at all. It is not done here: the request's session would have to reach 35 call sites in 18 modules, half of them in worker jobs that have no request transaction, and each site's behaviour changes (a job is visible only after the request commits), which every one of their tests would need to cover. A later package can take it; the job pool of 1 stays.
+
+### 8. Work done while a connection is held
+
+A request holds its connection for its whole transaction, so anything slow inside it holds a third of the API's pool. Known holders:
+
+- **The MFA check for a workspace that requires it** (identity/deps.py, after the membership query): WorkOS's factor lookup had httpx's 10 s timeout, a 60 s cache and no limit on parallel lookups, so a slow WorkOS could make every workspace answer 503 "busy". Now (identity/auth.py) one lookup per user runs at a time (the others wait for its answer), it gives up after 2 s, and on failure or timeout the last answer from the past hour stands in; with none, the check fails closed as before (503, never access without the check).
+- **The scan check's AWS STS calls** (connectors/routes.py, sequential, inside the request) and **the invite emails sent through Postmark under the audit lock** (identity/invites.py, connectors/handoff.py): left to package **3a-HOLD**, which moves them out of the transaction.
+
+### 9. The wait for a connection is visible
+
+`/readyz` no longer shows a full pool, and a "busy" 503 appears only after 5 s, so the wait is measured where it happens. `session_dependency` (platform/db.py) takes the request's connection before the handler runs and times the wait: every response of a request that took one carries `Server-Timing: db-wait;dur=<ms>` (W3C Server Timing; the CORS settings expose it to the web app), and a wait over 250 ms is logged as a warning with the method and the route's template. The staging load test can then fail on the wait itself: a k6 Trend on `db-wait` (p95 below 250 ms) and no `code: busy` answer at all belong in apps/e2e/load/scenarios.js, which PR #201 added (merged after this section was written; the coordinator adds them there, and ADR-028 §5's text with them).
+
+### 10. Owner actions
 
 1. Apply the spec (Staging setup, or `provision.py app`; a plain deploy redeploys the spec already on App Platform, docs/11g). Until then the API and the worker run on the code's defaults, which fit the budget (the worker's Procrastinate pool already follows its concurrency); the worker's 30-second wait, PGAPPNAME and the explicit health-check values arrive with the spec.
-2. During the next deploy, run the query in §3 a few times as `doadmin` and note whether old and new API instances, and old and new workers, show at once. Record the answer here; if workers overlap, choose an option from §3.
+2. During the next deploy, run the query in §3 a few times as `doadmin` and note whether old and new API instances, and old and new workers, show at once. Record the answer here. If old and new workers show together (26 with these sizes), the answer is the 2 GiB node: a founder decision, since it costs money.
 3. Before a second API instance, a higher `CLOUDOPTICS_WORKER_CONCURRENCY` or a second worker: resize the database to 2 GiB (or decide the pooler, §6). CI fails until the budget fits.
-4. A one-off console command (a seed, a backfill) counts against the admin row: run it with one connection (PR #201's staging seed has `--jobs`: 1 on staging, or after hours).
+4. A one-off console command (a seed, a backfill) counts against the admin row: run it with one connection (PR #201's seed, `cloudoptics.perf.seed`: leave `--jobs` out on staging, as RB-24 says, or run it after hours).
 
 ## Consequences
 
-- The database never sees more than 22 connections from the app in normal running and in a deploy that overlaps API instances (21 at the worst real moment). A burst waits in the app; a person sees "busy, try again" with Retry-After, not a 500.
+- The database never sees more than 20 connections from the app in normal running and in a deploy that overlaps API instances (19 at the worst real moment), leaving 2 spare. A burst waits in the app; a person sees "busy, try again" with Retry-After, not a 500, also when PostgreSQL itself is out of connections.
+- One person's parallel requests no longer queue on their own sign-in row, so a wave from one browser no longer holds every connection.
 - Queueing a job from the API costs one statement on an open connection, not four connections and four TLS handshakes; the leaked pool is gone.
 - `/readyz` reports the database, not the pool; it can no longer take traffic away because requests are busy.
 - A request that needs the database waits when three are already running. At the modelled load that is a fraction of a second in the spike; the owner's staging load test (ADR-028, RB-24) measures it.
-- The budget is full: any new pool or instance needs room first (CI says so).
+- Two connections are spare and the rest is spoken for: any new pool or instance needs room first (CI says so). An old worker running beside the new one during a deploy (26) would not fit (§3).
 
 ## Alternatives considered
 
@@ -138,7 +160,9 @@ The API opens the job app once, in a FastAPI lifespan (main.py `lifespan`, "the 
 - **`/readyz` on the side pool:** it queues behind every request's rate-limit write (§5).
 - **A liveness check on `/readyz`:** restarting the API does not fix the database, and a restart loop adds reconnects while it recovers.
 - **PgBouncer now:** §6.
-- **The worker's LISTEN off** (one connection fewer): new jobs would wait up to the 5-second poll; kept as an option if workers overlap (§3).
+- **The worker's LISTEN off** (one connection fewer): new jobs would wait up to the 5-second poll, and it would not close the gap if workers overlap (§3).
+- **A bigger API pool instead of 0081:** the queue on the sign-in row would stay; the reviewer's measurement shows the pool only hides it.
+- **Procrastinate's pool at concurrency + 1:** one more connection for waits of milliseconds (§2).
 
 ## Where the documents disagree
 
@@ -149,6 +173,13 @@ The API opens the job app once, in a FastAPI lifespan (main.py `lifespan`, "the 
 
 ## Sources (read 24 Dec 2026)
 
+- PostgreSQL 16, INSERT (ON CONFLICT DO UPDATE locks the rows): https://www.postgresql.org/docs/16/sql-insert.html
+- PostgreSQL 16, explicit locking (row-level lock modes, held to transaction end): https://www.postgresql.org/docs/16/explicit-locking.html
+- PostgreSQL 16, libpq connection parameters (`connect_timeout`): https://www.postgresql.org/docs/16/libpq-connect.html
+- PostgreSQL 16, appendix A error codes (53300 too_many_connections): https://www.postgresql.org/docs/16/errcodes-appendix.html
+- Procrastinate 3.12.0, `configure_task(connection=...)` (tasks.py, installed package) and the worker's calls (worker.py)
+- W3C, Server Timing: https://www.w3.org/TR/server-timing/
+
 - DigitalOcean, PostgreSQL limits (available backend connections: 22 at 1 GiB, 47 at 2 GiB; last verified 22 Dec 2026): https://docs.digitalocean.com/products/databases/postgresql/details/limits/
 - DigitalOcean, manage connection pools (25 per GiB, 3 reserved, PgBouncer, transaction mode default; last verified 18 Nov 2026): https://docs.digitalocean.com/products/databases/postgresql/how-to/manage-connection-pools/
 - DigitalOcean App Platform, health checks (readiness stops traffic, liveness restarts; last verified 6 May 2026): https://docs.digitalocean.com/products/app-platform/how-to/manage-health-checks/
@@ -157,6 +188,7 @@ The API opens the job app once, in a FastAPI lifespan (main.py `lifespan`, "the 
 - DigitalOcean, "My app deployment failed because of a health check" (rolls back to the last healthy deployment; 2 Jul 2024): https://docs.digitalocean.com/support/my-app-deployment-failed-because-of-a-health-check/
 - DigitalOcean App Platform, manage deployments and limits (no statement on overlap; 25 Mar and 17 Nov 2026): https://docs.digitalocean.com/products/app-platform/how-to/manage-deployments/ and https://docs.digitalocean.com/products/app-platform/details/limits/
 - PgBouncer, features (pooling modes, SQL feature map): https://www.pgbouncer.org/features.html
+- PgBouncer, configuration (`ignore_startup_parameters`: only tracked startup parameters are allowed): https://www.pgbouncer.org/config.html
 - Procrastinate 3.12.0, discussions ("Mind the size of your PostgreSQL pool", "How polling works"): https://github.com/procrastinate-org/procrastinate/blob/3.12.0/docs/discussions.md and https://procrastinate.readthedocs.io/en/stable/discussions.html
 - Procrastinate 3.12.0, limit the number of opened connections: https://procrastinate.readthedocs.io/en/stable/howto/production/connections.html
 - Procrastinate 3.12.0 source, `PsycopgConnector.open_async`, `_get_standalone_connection`, `App.replace_connector` (installed package, uv.lock)

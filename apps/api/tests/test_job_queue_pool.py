@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from procrastinate.exceptions import AppNotOpen
 
 from cloudoptics import worker
-from cloudoptics.platform import jobs
+from cloudoptics.platform import db, jobs
 from cloudoptics.platform.settings import Settings, get_settings
 
 CLIENT = ("127.0.0.1", 50000)
@@ -171,6 +171,32 @@ async def test_3a_3_a_full_job_pool_is_a_busy_error_not_a_database_error(
             await jobs.defer_task(bare, example)
 
 
+async def test_3a_3_a_pool_closed_under_the_app_is_not_open_and_is_replaced(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    """A pool someone closed without Procrastinate knowing still sits on the connector:
+    it is not open, and the next job gets a new pool rather than ``PoolClosed``."""
+    settings = get_settings()
+    connector = procrastinate.PsycopgConnector(
+        conninfo=jobs._conninfo(settings.app_database_url), min_size=0, max_size=1
+    )
+    bare = procrastinate.App(connector=connector)
+    lock = f"closed-pool-{secrets.token_hex(4)}"
+    task = bare.configure_task("platform:jobs.recover_stalled", queueing_lock=lock)
+
+    await bare.open_async()
+    closed = connector.pool
+    await closed.close()
+    assert jobs._is_open(bare) is False
+    try:
+        await jobs.defer_task(bare, task, timestamp="0")
+        # Queued through a new pool, which the lease closed again after the job.
+        assert not is_open(bare)
+        queued = owner_sql("SELECT count(*) FROM procrastinate_jobs WHERE queueing_lock = %s", lock)
+        assert queued == [(1,)]
+    finally:
+        owner_sql("DELETE FROM procrastinate_jobs WHERE queueing_lock = %s", lock)
+        await bare.close_async()
+
+
 # --- the worker ----------------------------------------------------------------------------
 
 
@@ -199,14 +225,38 @@ async def test_3a_3_the_worker_opens_a_pool_sized_to_its_concurrency(monkeypatch
     connector = seen["opened_with"]
     assert isinstance(connector, procrastinate.PsycopgConnector)
     assert seen["concurrency"] == 4
-    assert jobs.worker_pool_kwargs(settings)["max_size"] == 5
+    assert jobs.worker_pool_kwargs(settings)["max_size"] == 4
 
 
-async def test_3a_3_the_worker_pool_really_holds_concurrency_plus_one(app) -> None:  # type: ignore[no-untyped-def]
+async def test_3a_3_the_worker_pool_really_holds_its_concurrency(app) -> None:  # type: ignore[no-untyped-def]
     settings = get_settings()
     connector = jobs.worker_connector()
     bare = procrastinate.App(connector=connector)
     async with bare.open_async():
         pool = connector.pool
-        assert (pool.min_size, pool.max_size) == (1, settings.worker_concurrency + 1)
+        assert (pool.min_size, pool.max_size) == (1, settings.worker_concurrency)
         assert pool.timeout == jobs.WORKER_POOL_TIMEOUT_S
+        assert pool.kwargs["connect_timeout"] == db.CONNECT_TIMEOUT_S
+
+
+async def test_3a_3_every_pool_connects_with_jit_off_and_the_connect_timeout(app) -> None:  # type: ignore[no-untyped-def]
+    """Both sets of options reach real connections, the engines' and the job queue's: PR
+    #201's JIT off (ADR-028 §6.3) and the connect timeout (ADR-029 §4)."""
+    from sqlalchemy import text
+
+    want = {"connect_timeout": str(db.CONNECT_TIMEOUT_S), "options": "-c jit=off"}
+    for engine in (db.get_engine(), db.get_side_engine(), db.get_probe_engine()):
+        async with engine.connect() as conn:
+            raw = await conn.get_raw_connection()
+            assert raw.driver_connection is not None
+            params = raw.driver_connection.info.get_parameters()
+            assert {key: params.get(key) for key in want} == want
+            assert (await conn.execute(text("SHOW jit"))).scalar() == "off"
+    connector = jobs.worker_connector()
+    async with (
+        procrastinate.App(connector=connector).open_async(),
+        connector.pool.connection() as pooled,
+    ):
+        params = pooled.info.get_parameters()
+        assert {key: params.get(key) for key in want} == want
+        assert await (await pooled.execute("SHOW jit")).fetchone() == ("off",)

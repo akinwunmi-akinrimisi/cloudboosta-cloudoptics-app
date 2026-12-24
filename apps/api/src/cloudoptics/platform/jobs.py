@@ -41,6 +41,7 @@ from procrastinate.exceptions import (
 from procrastinate.jobs import Status
 from psycopg_pool import PoolTimeout
 
+from cloudoptics.platform.db import _connect_args
 from cloudoptics.platform.settings import Settings, get_settings
 
 log = logging.getLogger(__name__)
@@ -170,17 +171,26 @@ def job_pool_kwargs(settings: Settings) -> dict[str, Any]:
         "min_size": settings.jobs_pool_min_size,
         "max_size": settings.jobs_pool_max_size,
         "timeout": settings.jobs_pool_timeout,
+        "kwargs": _connect_args(),
     }
 
 
 def worker_pool_kwargs(settings: Settings) -> dict[str, Any]:
-    """The worker's pool: one connection per job slot plus one to fetch the next job and
-    record finished ones, heartbeats and periodic jobs (Procrastinate docs: "as many
-    connections as your concurrency (plus one)"). Its LISTEN connection is outside the pool."""
+    """The worker's Procrastinate pool: one connection per job slot (ADR-029 §2).
+
+    Procrastinate's docs size it by job length: "The shorter your average job execution time,
+    the more your pool will need to contain as many connections as your concurrency (plus
+    one)" and "the longer your job time, the smaller your pool may be". Each of its calls
+    (fetch a job, finish or retry one, the 10 s heartbeat, abort polling, periodic defers, a
+    job queueing another) holds a connection for one statement; no job holds one while it
+    runs (jobs' own queries use the main pool). Our jobs run for seconds to minutes, so the
+    plus one only shortens rare waits of milliseconds, and a wait has 30 s. The LISTEN
+    connection is outside the pool."""
     return {
         "min_size": 1,
-        "max_size": settings.worker_concurrency + 1,
+        "max_size": settings.worker_concurrency,
         "timeout": WORKER_POOL_TIMEOUT_S,
+        "kwargs": _connect_args(),
     }
 
 
@@ -264,15 +274,26 @@ def _lease() -> _Lease:
     return lease
 
 
-def _is_open(app: procrastinate.App) -> bool:
+def _pool(app: procrastinate.App) -> Any:
+    """The app's psycopg pool, or None (another connector, or not opened)."""
     connector = app.connector
     if not isinstance(connector, procrastinate.PsycopgConnector):
-        return False
+        return None
     try:
-        connector.pool  # noqa: B018 - raises AppNotOpen until the app is opened
+        return connector.pool  # raises AppNotOpen until the app is opened
     except AppNotOpen:
-        return False
-    return True
+        return None
+
+
+def _is_open(app: procrastinate.App) -> bool:
+    pool = _pool(app)
+    return pool is not None and not pool.closed
+
+
+def _closed_pool(app: procrastinate.App) -> bool:
+    """A pool closed under the app (Procrastinate drops its own when it closes it)."""
+    pool = _pool(app)
+    return pool is not None and pool.closed
 
 
 async def _defer_or_busy(task: Any, **kwargs: Any) -> None:
@@ -295,7 +316,7 @@ async def defer_task(app: procrastinate.App, task: Any, **kwargs: Any) -> None:
     lease = _lease()
     # While a pool of ours is open, opening or closing (users > 0), go through the lease:
     # otherwise the pool is the process's own, or there is none (AppNotOpen).
-    if not lease.users:
+    if not lease.users and not _closed_pool(app):
         try:
             await _defer_or_busy(task, **kwargs)
             return
@@ -305,6 +326,8 @@ async def defer_task(app: procrastinate.App, task: Any, **kwargs: Any) -> None:
         lease.users += 1  # before opening: a caller arriving meanwhile waits for this pool
         if lease.users == 1 and not _is_open(app):
             try:
+                if _closed_pool(app):
+                    await app.close_async()  # psycopg_pool cannot reopen a closed pool
                 await app.open_async()
             except BaseException:
                 lease.users -= 1

@@ -1685,7 +1685,7 @@ export class ApiError extends Error {
   readonly fieldErrors: { field: string; message: string }[]
   /** Machine-readable problem code (docs/09 §3.4), e.g. 'mfa_required'. */
   readonly code: string | undefined
-  /** Seconds to wait before trying again (429 ``Retry-After``). */
+  /** Seconds to wait before trying again (``Retry-After`` on a 429 or a 503). */
   readonly retryAfter: number | undefined
 
   constructor(

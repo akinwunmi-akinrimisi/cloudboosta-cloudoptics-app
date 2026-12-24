@@ -1,5 +1,6 @@
 """Tenant MFA policy (docs/06 FR-SEC-05, docs/10 T5): 401 mfa_required for sessions without MFA."""
 
+import asyncio
 import time
 import uuid
 from typing import Any
@@ -12,11 +13,13 @@ from test_identity import create_tenant
 from test_workos_auth import token as workos_token
 from test_workos_auth import verifier as workos_verifier
 
+from cloudoptics.identity import auth as auth_module
 from cloudoptics.identity.auth import (
     Claims,
     DevVerifier,
     OidcVerifier,
     ProviderError,
+    WorkOSVerifier,
     amr_has_mfa,
 )
 
@@ -242,3 +245,134 @@ async def test_workos_factor_lookup_failure_is_a_provider_error() -> None:
     v = workos_verifier(lambda _r: httpx.Response(500, json={}))
     with pytest.raises(ProviderError):
         await v.mfa_enrolled("workos|user_01ABC")
+
+
+# --- the WorkOS factor lookup is bounded (ADR-029 §8) -------------------------------------
+# It runs while the request holds a database connection, so a slow WorkOS must not hold the
+# pool: one lookup per user at a time, a time limit, the last known answer, else fail closed.
+
+USER = "workos|user_01ABC"
+TOTP = {"data": [{"id": "auth_factor_1", "type": "totp"}], "list_metadata": {}}
+
+
+def _answer_is_old(v: Any, enrolled: bool, age: float) -> None:
+    """The cached answer was read ``age`` seconds ago (so past its 60 s when age > 60)."""
+    known_at = time.monotonic() - age
+    v._factors["user_01ABC"] = (known_at + auth_module.FACTOR_TTL_SECONDS, enrolled)
+
+
+async def test_3a_3_one_factor_lookup_per_user_at_a_time() -> None:
+    calls: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        await asyncio.sleep(0.2)
+        return httpx.Response(200, json=TOTP)
+
+    v = workos_verifier(handler)
+    answers = await asyncio.gather(*(v.mfa_enrolled(USER) for _ in range(10)))
+    assert answers == [True] * 10
+    assert len(calls) == 1
+    assert v._lookups == {}  # nothing left in flight
+
+
+async def test_3a_3_a_slow_factor_lookup_gives_up_and_fails_closed(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(auth_module, "FACTOR_LOOKUP_TIMEOUT_S", 0.2)
+
+    async def slow(_r: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(5)
+        return httpx.Response(200, json=TOTP)
+
+    v = workos_verifier(slow)
+    started = time.monotonic()
+    with pytest.raises(ProviderError):
+        await v.mfa_enrolled(USER)  # no answer known: closed
+    assert time.monotonic() - started < 2
+
+
+async def test_3a_3_a_network_error_is_a_provider_error_not_a_crash() -> None:
+    def refused(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    with pytest.raises(ProviderError):
+        await workos_verifier(refused).mfa_enrolled(USER)
+
+
+@pytest.mark.parametrize("failure", ["server error", "slow", "network"])
+@pytest.mark.parametrize("enrolled", [True, False])
+async def test_3a_3_when_workos_fails_the_last_answer_stands_in(
+    monkeypatch, failure: str, enrolled: bool
+) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(auth_module, "FACTOR_LOOKUP_TIMEOUT_S", 0.2)
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(200, json=TOTP if enrolled else {"data": []})
+        if failure == "slow":
+            await asyncio.sleep(5)
+        if failure == "network":
+            raise httpx.ConnectError("refused", request=request)
+        return httpx.Response(500, json={})
+
+    v = workos_verifier(handler)
+    assert await v.mfa_enrolled(USER) is enrolled
+    _answer_is_old(v, enrolled, age=120)  # past its 60 s: WorkOS is asked again, and fails
+    assert await v.mfa_enrolled(USER) is enrolled
+    assert calls == 2
+    # Older than FACTOR_STALE_SECONDS it no longer counts: closed.
+    _answer_is_old(v, enrolled, age=auth_module.FACTOR_STALE_SECONDS + 10)
+    with pytest.raises(ProviderError):
+        await v.mfa_enrolled(USER)
+
+
+async def test_3a_3_a_workspace_requiring_mfa_answers_503_quickly_when_workos_hangs(
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """Through the API: with no known answer the request fails closed (503) after the
+    lookup's limit, not after httpx's 10 s; with a known one it goes on (200)."""
+    from cloudoptics.identity import auth, deps
+
+    monkeypatch.setattr(auth_module, "FACTOR_LOOKUP_TIMEOUT_S", 0.3)
+    hang = {"on": True}
+
+    async def handler(_r: httpx.Request) -> httpx.Response:
+        if hang["on"]:
+            await asyncio.sleep(10)
+        return httpx.Response(200, json=TOTP)
+
+    class SlowWorkOS(WorkOSVerifier):
+        async def verify(self, token: str) -> Claims:
+            return Claims(
+                subject=f"workos|{token}", email=f"{token}@example.com", name=None, mfa=None
+            )
+
+    workos = SlowWorkOS(
+        "client_x", "sk_test_key", http=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    admin = await login(mfa=True)
+    tenant = await create_tenant(client, admin)
+    await client.patch(f"/v1/tenants/{tenant['id']}", json={"mfaRequired": True}, headers=admin)
+    monkeypatch.setattr(auth, "get_verifier", lambda: workos)
+    monkeypatch.setattr(deps, "get_verifier", lambda: workos)
+    user = f"user_{uuid.uuid4().hex[:8]}"
+    headers = {"Authorization": f"Bearer {user}"}
+    assert (await client.get("/v1/me", headers=headers)).status_code == 200
+    owner_sql(
+        "INSERT INTO membership (tenant_id, user_id, role) "
+        "SELECT %s, id, 'viewer' FROM app_user WHERE auth_subject = %s",
+        tenant["id"],
+        f"workos|{user}",
+    )
+    path = f"/v1/tenants/{tenant['id']}"
+    started = time.monotonic()
+    r = await client.get(path, headers=headers)
+    assert r.status_code == 503, r.text
+    assert time.monotonic() - started < 3
+    hang["on"] = False
+    assert (await client.get(path, headers=headers)).status_code == 200  # now known
+    hang["on"] = True
+    workos._factors[user] = (time.monotonic() - 1, True)  # past its 60 s, WorkOS hangs
+    assert (await client.get(path, headers=headers)).status_code == 200  # the known answer

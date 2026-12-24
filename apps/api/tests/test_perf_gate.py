@@ -716,7 +716,7 @@ def test_3a_2_the_jit_startup_parameter_needs_a_direct_database_connection(
     from cloudoptics.platform.settings import get_settings
 
     assert get_settings().db_jit is False
-    assert db._connect_args() == {"options": "-c jit=off"}
+    assert db._connect_args()["options"] == "-c jit=off"  # beside connect_timeout (ADR-029)
     path = Path(__file__).resolve().parents[3] / "infra" / "digitalocean" / "provision.py"
     spec = importlib.util.spec_from_file_location("provision_jit", path)
     assert spec and spec.loader

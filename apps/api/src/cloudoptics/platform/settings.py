@@ -57,6 +57,8 @@ class Settings(BaseSettings):
     db_pool_timeout: float = Field(default=5.0, gt=0, le=120)
     # Short writes made while a request holds its connection (rate-limit counters, the support
     # access log, platform/db.py get_side_engine). Rate limits let a request through after 2 s.
+    # API only: no worker job reaches it (a test walks the jobs' calls), so the worker's
+    # budget counts none.
     db_side_pool_size: int = Field(default=1, ge=1, le=10)
     db_side_max_overflow: int = Field(default=0, ge=0, le=10)
     db_side_pool_timeout: float = Field(default=2.0, gt=0, le=30)

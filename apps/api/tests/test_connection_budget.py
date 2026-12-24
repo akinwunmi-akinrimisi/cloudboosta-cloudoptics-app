@@ -4,13 +4,14 @@ added up, fit the database.
 DigitalOcean's managed PostgreSQL gives a 1 GiB node 22 connections for clients ("Clusters provide
 25 connections per 1 GiB of RAM", "3 connections per cluster are reserved for maintenance", and
 the limits page lists 22; read 24 Dec 2026). The API (twice while a deploy replaces it), the
-worker, the migrate job and one admin session share them. These tests read the code's defaults
-and infra/digitalocean/app.yaml as App Platform gets it, so a bigger pool, a higher worker
-concurrency or another instance fails CI until the budget makes room for it.
+worker, the migrate job and one admin session share them, and 2 stay spare. These tests read
+the code's defaults and infra/digitalocean/app.yaml as App Platform gets it, so a bigger pool, a
+higher worker concurrency or another instance fails CI until the budget makes room for it.
 """
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import os
 import re
@@ -18,6 +19,7 @@ import secrets
 import subprocess
 import sys
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +49,8 @@ DEPLOY_OVERLAP = 2
 #: The worker's LISTEN connection, outside its pool (Procrastinate docs, "Mind the size of your
 #: PostgreSQL pool").
 LISTEN = 1
+#: Connections kept spare (review of PR #203): a one-off console command, a slow disconnect.
+HEADROOM = 2
 
 POOL_FIELDS = (
     "db_pool_size",
@@ -106,7 +110,8 @@ def worker_connections(s: Settings) -> dict[str, int]:
         "job queue (pool)": int(jobs.worker_pool_kwargs(s)["max_size"]),
         "job queue (LISTEN)": LISTEN,
         "jobs' queries (main pool)": most(db.pool_settings("main", s)),
-        "short writes (side pool)": most(db.pool_settings("side", s)),
+        # No job reaches the side engine (test_3a_3_no_worker_job_builds_the_side_pool).
+        "short writes (side pool)": 0,
     }
 
 
@@ -140,7 +145,8 @@ def budget(app: dict[str, Any]) -> dict[str, int]:
 def test_3a_3_every_pool_added_up_fits_the_database_even_while_a_deploy_overlaps() -> None:
     rows = budget(spec())
     total = sum(rows.values())
-    assert total <= database_limit(), f"{total} connections > {database_limit()}: {rows}"
+    room = database_limit() - HEADROOM
+    assert total <= room, f"{total} connections > {room} ({database_limit()} less spare): {rows}"
     # The figures ADR-029's table states (a change to a pool must change the ADR too).
     api = component("services", "api")
     worker = component("workers", "worker")
@@ -151,12 +157,24 @@ def test_3a_3_every_pool_added_up_fits_the_database_even_while_a_deploy_overlaps
         "queueing jobs (job pool)": 1,
     }
     assert worker_connections(settings_for(worker)) == {
-        "job queue (pool)": 3,
+        "job queue (pool)": 2,
         "job queue (LISTEN)": 1,
         "jobs' queries (main pool)": 3,
-        "short writes (side pool)": 1,
+        "short writes (side pool)": 0,
     }
-    assert rows == {"api": 12, "worker": 8, "jobs": 1, "admin": 1}
+    assert rows == {"api": 12, "worker": 6, "jobs": 1, "admin": 1}  # 20 of 22
+
+
+def test_3a_3_an_old_worker_still_running_during_a_deploy_needs_the_2_gib_node() -> None:
+    """App Platform gives a worker grace_period_seconds (default 120 s) to stop after SIGTERM,
+    and checks workers with liveness only, so the old worker may run beside the new one for up
+    to two minutes (ADR-029 §3). Counted, that is 26: more than the 1 GiB node's 22, within the
+    2 GiB node's 47. Resizing costs money, so it waits for the deploy check (ADR-029 §10)."""
+    rows = budget(spec())
+    with_old_worker = sum(rows.values()) + rows["worker"]
+    assert with_old_worker == 26
+    assert with_old_worker > CLIENT_CONNECTIONS["db-s-1vcpu-1gb"]
+    assert with_old_worker + HEADROOM <= CLIENT_CONNECTIONS["db-s-1vcpu-2gb"]
 
 
 @pytest.mark.parametrize(
@@ -186,7 +204,7 @@ def test_3a_3_one_more_connection_anywhere_breaks_the_budget(
         comp["envs"].append({"key": key, "value": value})
     if change.get("copy"):
         app["jobs"].append({**comp, "name": "another"})
-    assert sum(budget(app).values()) > database_limit()
+    assert sum(budget(app).values()) > database_limit() - HEADROOM
 
 
 def test_3a_3_a_larger_database_raises_the_limit_from_digitaloceans_table() -> None:
@@ -202,18 +220,34 @@ def test_3a_3_the_migrate_job_holds_one_connection() -> None:
     assert [j["name"] for j in spec()["jobs"]] == ["migrate"]
 
 
+#: What every connection of the app passes to psycopg with the default settings: JIT off
+#: (ADR-028 §6.3, PR #201) and libpq's connect timeout (ADR-029 §4).
+APP_CONNECT_ARGS = {"options": "-c jit=off", "connect_timeout": db.CONNECT_TIMEOUT_S}
+
+
+def test_3a_3_the_connect_options_keep_jit_off_and_add_the_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert db._connect_args() == APP_CONNECT_ARGS
+    monkeypatch.setattr(db, "get_settings", lambda: Settings(db_jit=True))
+    assert db._connect_args() == {"connect_timeout": db.CONNECT_TIMEOUT_S}
+
+
 def test_3a_3_the_worker_has_enough_connections_for_its_concurrency() -> None:
     """Each running job may hold a second connection (a progress write, a nested session), so
     with one connection more than its jobs the worker always has one free: no job waits for
-    another to finish. Procrastinate's pool is concurrency plus one (fetching and finishing)."""
+    another to finish. Procrastinate's pool is the concurrency: its calls hold a connection
+    for one statement and our jobs are long (Procrastinate docs: "the longer your job time,
+    the smaller your pool may be")."""
     worker = settings_for(component("workers", "worker"))
     assert most(db.pool_settings("main", worker)) >= worker.worker_concurrency + 1
     assert jobs.worker_pool_kwargs(worker) == {
         "min_size": 1,
-        "max_size": worker.worker_concurrency + 1,
+        "max_size": worker.worker_concurrency,
         "timeout": jobs.WORKER_POOL_TIMEOUT_S,
+        "kwargs": APP_CONNECT_ARGS,
     }
-    assert jobs.worker_pool_kwargs(Settings(worker_concurrency=5))["max_size"] == 6
+    assert jobs.worker_pool_kwargs(Settings(worker_concurrency=5))["max_size"] == 5
     # Jobs may wait longer for a connection than a person's request does.
     assert worker.db_pool_timeout >= 30
 
@@ -238,7 +272,12 @@ def test_3a_3_the_code_defaults_are_the_apis_budget() -> None:
         "max_overflow": 0,
         "pool_timeout": 1.5,
     }
-    assert jobs.job_pool_kwargs(defaults) == {"min_size": 0, "max_size": 1, "timeout": 5.0}
+    assert jobs.job_pool_kwargs(defaults) == {
+        "min_size": 0,
+        "max_size": 1,
+        "timeout": 5.0,
+        "kwargs": APP_CONNECT_ARGS,
+    }
     api = component("services", "api")
     set_by_spec = {e["key"] for e in api.get("envs", [])}
     assert not {f"CLOUDOPTICS_{name.upper()}" for name in POOL_FIELDS} & set_by_spec
@@ -273,7 +312,12 @@ def test_3a_3_every_engine_is_built_with_its_pool_settings(monkeypatch: pytest.M
         (db.get_probe_engine, "probe"),
     ):
         factory.__wrapped__()
-        assert built.pop() == {"pool_pre_ping": True, **db.pool_settings(pool)}
+        kwargs = built.pop()
+        # Both sets of options: PR #201's JIT off and ADR-029's connect timeout.
+        assert kwargs.pop("connect_args") == APP_CONNECT_ARGS
+        assert db.CONNECT_TIMEOUT_S >= 2  # libpq's least
+        assert db.pool_settings("main")["pool_timeout"] > db.CONNECT_TIMEOUT_S
+        assert kwargs == {"pool_pre_ping": True, **db.pool_settings(pool)}
 
 
 def test_3a_3_only_the_api_opens_the_readyz_connection() -> None:
@@ -293,6 +337,135 @@ def test_3a_3_only_the_api_opens_the_readyz_connection() -> None:
         [sys.executable, "-c", code], capture_output=True, text=True, check=True, timeout=600
     )
     assert out.stdout.strip() == "False"
+
+
+def _module_name(path: Path) -> str:
+    parts = ["cloudoptics", *path.relative_to(SRC).with_suffix("").parts]
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+def _reachable_from_jobs() -> set[tuple[str, str]]:
+    """Every function of the package a worker job can call: from each task the job app
+    registers, follow the calls (and functions passed along) that name a function of the
+    package, directly, through a module alias (``ratelimit.hit``) or ``from x import f``."""
+    trees = {_module_name(p): ast.parse(p.read_text(encoding="utf-8")) for p in SRC.rglob("*.py")}
+    functions: dict[tuple[str, str], list[ast.AST]] = {}
+    imports: dict[str, dict[str, tuple[str, Any]]] = {}
+    for module, tree in trees.items():
+        table: dict[str, tuple[str, Any]] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                functions.setdefault((module, node.name), []).append(node)
+            elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("cloudoptics"):
+                for alias in node.names:
+                    full = f"{node.module}.{alias.name}"
+                    found = (
+                        ("module", full)
+                        if full in trees
+                        else ("function", (node.module, alias.name))
+                    )
+                    table[alias.asname or alias.name] = found
+            elif isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.startswith("cloudoptics") and alias.asname:
+                        table[alias.asname] = ("module", alias.name)
+        imports[module] = table
+
+    def called(module: str, node: ast.AST) -> set[tuple[str, str]]:
+        table, out = imports[module], set()
+        for n in ast.walk(node):
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+                kind, target = table.get(n.id, ("", None))
+                out.add(target if kind == "function" else (module, n.id))
+            elif isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name):
+                kind, target = table.get(n.value.id, ("", None))
+                if kind == "module":
+                    out.add((target, n.attr))
+                elif n.value.id in ("self", "cls"):
+                    out.add((module, n.attr))
+        return {f for f in out if f in functions}
+
+    from cloudoptics.platform.jobs import get_job_app
+
+    starts = {(t.func.__module__, t.func.__name__) for t in get_job_app().tasks.values()}
+    outside = {s for s in starts if s not in functions}
+    assert outside == {("procrastinate.builtin_tasks", "remove_old_jobs")}, outside
+    seen, queue = set(starts), deque(starts)
+    while queue:
+        current = queue.popleft()
+        for node in functions.get(current, []):
+            for f in called(current[0], node) - seen:
+                seen.add(f)
+                queue.append(f)
+    return seen
+
+
+def test_3a_3_no_worker_job_builds_the_side_pool(app) -> None:  # type: ignore[no-untyped-def]
+    """The side pool is the API's (rate limits, the support-access log): the worker's budget
+    counts none, so no job may reach ``get_side_engine`` or the functions that use it. (``app``
+    first: the job app it reads is cached, and must not be built before the test database.)"""
+    users = sorted(
+        str(p.relative_to(SRC)).replace(os.sep, "/")
+        for p in SRC.rglob("*.py")
+        if "get_side_engine(" in p.read_text(encoding="utf-8")
+    )
+    assert users == ["platform/db.py", "platform/ratelimit.py", "support/service.py"]
+    reachable = _reachable_from_jobs()
+    # Not vacuous: jobs reach the main pool through the session factory.
+    assert ("cloudoptics.platform.db", "get_engine") in reachable
+    assert ("cloudoptics.reporting.jobs", "weekly") in reachable
+    for api_only in (
+        ("cloudoptics.platform.db", "get_side_engine"),
+        ("cloudoptics.platform.db", "get_probe_engine"),
+        ("cloudoptics.platform.ratelimit", "hit"),
+        ("cloudoptics.support.service", "record_request"),
+    ):
+        assert api_only not in reachable, f"a worker job reaches {'.'.join(api_only)}"
+
+
+#: Where the repository opens database connections outside platform/db.py and
+#: platform/jobs.py, and how each is counted (ADR-029 §2).
+CONNECTION_OPENERS = {
+    # the migrate job: one connection (NullPool), its own row in the budget
+    "apps/api/migrations/env.py",
+    # the E2E harness's server setup, run in CI and locally only, never deployed
+    "apps/e2e/server/serve.py",
+    # the CI performance gate (ADR-028 §4): CI's own database only
+    "apps/api/src/cloudoptics/perf/gate.py",
+    # the load-test seed (RB-24), run by the owner from a console: the admin row, one
+    # connection while --jobs is left out on staging (its default away from this machine)
+    "apps/api/src/cloudoptics/perf/seed.py",
+    # the restore drill: its own restored cluster (RB-03); on the live one, the admin session
+    "infra/digitalocean/restore_test.py",
+}
+OPENS_A_CONNECTION = re.compile(
+    r"create_async_engine\(|create_engine\(|engine_from_config\(|PsycopgConnector\(|"
+    r"psycopg\.connect\(|psycopg\.AsyncConnection\.connect\(|ConnectionPool\("
+)
+
+
+def test_3a_3_every_place_that_opens_a_database_connection_is_counted() -> None:
+    """A new engine, pool or connection outside db.py and jobs.py would sit outside the
+    budget: it fails here until it is counted (the list above, ADR-029)."""
+    tracked = subprocess.run(
+        ["git", "ls-files", "*.py"],  # noqa: S607 - git on PATH, as in CI
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=60,
+    ).stdout.split()
+    openers = {
+        path
+        for path in tracked
+        if not path.startswith("apps/api/tests/")
+        and OPENS_A_CONNECTION.search((ROOT / path).read_text(encoding="utf-8"))
+    }
+    assert openers == {
+        "apps/api/src/cloudoptics/platform/db.py",
+        "apps/api/src/cloudoptics/platform/jobs.py",
+        *CONNECTION_OPENERS,
+    }
 
 
 def test_3a_3_readyz_answers_before_app_platform_gives_up_on_it() -> None:
@@ -385,7 +558,12 @@ async def test_3a_3_the_api_stays_inside_its_budget_while_it_serves_and_queues_a
             elapsed = time.monotonic() - started
             await asyncio.sleep(0.05)
             open_while_serving = await _api_connections(admin, name)
-        after_shutdown = await _api_connections(admin, name)
+        # A closed connection's server process ends a moment later.
+        deadline = time.monotonic() + 5
+        while (after_shutdown := await _api_connections(admin, name)) and (
+            time.monotonic() < deadline
+        ):
+            await asyncio.sleep(0.05)
         queued = owner_sql(
             "SELECT count(*) FROM procrastinate_jobs WHERE status = 'todo'"
             " AND task_name = 'connectors:connection.validate'"
@@ -404,5 +582,6 @@ async def test_3a_3_the_api_stays_inside_its_budget_while_it_serves_and_queues_a
     # Not vacuous: the requests filled the main pool, and the job pool, /readyz and the rate
     # limits each held one too.
     assert peak >= settings.db_pool_size + 2, peak
-    # Shutdown closed the job queue's pool (the engines stay until the process ends).
-    assert after_shutdown < open_while_serving
+    # Shutdown closed the job queue's pool and every engine: the API holds none.
+    assert open_while_serving > 0
+    assert after_shutdown == 0
