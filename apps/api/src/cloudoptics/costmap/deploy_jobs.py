@@ -649,8 +649,8 @@ PREVIOUS_PLAN = text(
 )
 BOUNDARY_ROWS = text(
     "SELECT workload_id, option_id, state, days_in_state, last_margin, since, shown, "
-    "withdraw_days FROM map_drift_state WHERE connection_id = :c AND workload_id = ANY(:w) "
-    "ORDER BY workload_id, option_id"
+    "withdraw_days, margins FROM map_drift_state WHERE connection_id = :c "
+    "AND workload_id = ANY(:w) ORDER BY workload_id, option_id"
 )
 # The report's wording (plan Task 26): template text is stored with the report, then Claude's
 # validated text replaces it when the wording step is on for the workspace.
@@ -1139,6 +1139,7 @@ async def _read_application(
                 r.since,
                 bool(r.shown),
                 int(r.withdraw_days),
+                margins=tuple(Decimal(str(m)) for m in r.margins),
             ),
         )
         for r in await db.execute(BOUNDARY_ROWS, {"c": connection_id, "w": ids})

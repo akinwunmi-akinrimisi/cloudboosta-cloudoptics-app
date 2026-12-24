@@ -1,0 +1,46 @@
+"""Cost map S5b PR 11b (3d-37b): each drift row keeps its last seven margins.
+
+- ``map_drift_state.margins``: the margins of the item's last readings, oldest first, at most
+  seven (``rank.SWAP_WINDOW``; ``drift.step`` keeps them, a run restart empties them first).
+  Two crossed options swap at the report boundary only when the rival's mean over these seven
+  beats the incumbent's by ``rank.SWAP_GAP`` (ADR-024 X16 1(d), round 5): a weekly traffic
+  cycle averages out over a week of readings, where the last margin alone flipped the
+  recommendation twice a week. ``last_margin`` stays (the route shows it) and is the window's
+  last element.
+- ``numeric(8, 5)[]`` like ``last_margin``; the CHECK holds the window's length and refuses a
+  NULL element (``array_position`` finds NULL: it compares with IS NOT DISTINCT FROM).
+
+No backfill: a row written before this has an empty window, so a crossed rival can't replace a
+crossed incumbent until both have seven new readings (fail closed: the incumbent stays). A
+constant default adds the column without rewriting the table (PostgreSQL 11 and later). The
+app role already has UPDATE on the whole table (0073).
+
+Revision ID: 0082
+Revises: 0078 (main's head at 538e902, #194: 0077 -> 0080 -> 0078)
+"""
+
+from cloudoptics.platform.migration_sql import run_sql
+
+revision = "0082"
+down_revision = "0078"
+branch_labels = None
+depends_on = None
+
+UPGRADE = """
+ALTER TABLE map_drift_state
+  ADD COLUMN margins numeric(8, 5)[] NOT NULL DEFAULT '{}'
+    CONSTRAINT map_drift_state_margins_window
+    CHECK (cardinality(margins) <= 7 AND array_position(margins, NULL) IS NULL);
+"""
+
+DOWNGRADE = """
+ALTER TABLE map_drift_state DROP COLUMN IF EXISTS margins;
+"""
+
+
+def upgrade() -> None:
+    run_sql(UPGRADE)
+
+
+def downgrade() -> None:
+    run_sql(DOWNGRADE)

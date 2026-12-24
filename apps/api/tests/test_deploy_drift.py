@@ -22,6 +22,7 @@ from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import ROUND_DOWN, Decimal, InvalidOperation, localcontext
 from typing import Any
 
+import psycopg
 import pytest
 from httpx import AsyncClient
 from structlog.testing import capture_logs
@@ -572,6 +573,16 @@ async def run_day(  # type: ignore[no-untyped-def]
     return await drift_jobs.drift_run(uuid.UUID(w.tenant), uuid.UUID(w.connection), now=at_day(k))
 
 
+def window(owner_sql, w: W, item: str) -> list[Decimal]:  # type: ignore[no-untyped-def]
+    """The item's stored margin window (0082), oldest first."""
+    [(margins,)] = owner_sql(
+        "SELECT margins FROM map_drift_state WHERE connection_id = %s AND option_id = %s",
+        w.connection,
+        item,
+    )
+    return list(margins)
+
+
 def states(owner_sql, w: W) -> dict[str, tuple[Any, ...]]:  # type: ignore[no-untyped-def]
     rows = owner_sql(
         "SELECT option_id, state, days_in_state, last_margin, since, shown, withdraw_days, "
@@ -710,11 +721,49 @@ async def test_a_run_on_stale_targets_changes_nothing(  # type: ignore[no-untype
                         "withdraw": 0,
                         "at": at_day(1),
                         "data_end": data_end,
+                        "margins": [P],
                         "day_start": day_start,
                     },
                 )
                 assert done.rowcount == 0  # type: ignore[attr-defined]
         assert states(owner_sql, w) == before
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_the_job_keeps_each_items_margin_window(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """3d-37b (0082): each step stores the item's last 7 margins, oldest first; the next step
+    reads them back and the report's boundary carries a crossed item's window. More than two
+    days without a step restart the window with the day's margin. The column refuses more
+    than 7 margins or a NULL one."""
+    w, group, wid, feed, _ = await _drift_app(client, login, owner_sql, monkeypatch)
+    try:
+        days = [Decimal(f"0.{k}") for k in range(11, 20)]  # all passing: crossed on day 6
+        for k, m in enumerate(days):
+            feed.today = {wid: [(FARGATE, m, True)]}
+            await run_day(owner_sql, w, k)
+            assert window(owner_sql, w, FARGATE) == days[max(0, k - 6) : k + 1]
+        assert states(owner_sql, w)[FARGATE][:3] == ("crossed", 0, days[-1])
+        async with get_sessionmaker()() as db:
+            read, _ = await deploy_jobs._assemble(
+                db, uuid.UUID(w.tenant), uuid.UUID(group), now=at_day(len(days))
+            )
+        fargate = (wid, "ecs_fargate", "x86_64")
+        assert read.boundary.crossed_margins == {fargate: tuple(days[2:])}
+        # Days 9-11 without a step, then day 12: the run and its window restart.
+        feed.today = {wid: [(FARGATE, P, True)]}
+        await run_day(owner_sql, w, len(days) + 3)
+        assert window(owner_sql, w, FARGATE) == [P]
+        for bad in ("{0.1,0.1,0.1,0.1,0.1,0.1,0.1,0.1}", "{0.1,NULL}"):
+            with pytest.raises(psycopg.errors.CheckViolation, match="margins_window"):
+                owner_sql(
+                    "UPDATE map_drift_state SET margins = %s::numeric[] WHERE connection_id = %s",
+                    bad,
+                    w.connection,
+                )
+        assert window(owner_sql, w, FARGATE) == [P]
     finally:
         clear(owner_sql, w)
 
@@ -1033,6 +1082,9 @@ async def test_an_item_no_longer_advised_has_to_cross_again(  # type: ignore[no-
         assert s[FARGATE][:2] + s[FARGATE][3:6] == ("clear", 0, at_day(WATCH_DAYS).date(), False, 0)
         assert s[LAMBDA][:2] + s[LAMBDA][4:6] == ("clear", 0, False, WITHDRAW_DAYS)
         assert s[EXPRESS][0] == "crossed" and got.reset == 2  # Express Mode: still advised
+        # The reset empties the margin window too (3d-37b); Express Mode keeps its week.
+        assert window(owner_sql, w, FARGATE) == window(owner_sql, w, LAMBDA) == []
+        assert window(owner_sql, w, EXPRESS) == [P] * SWAP_WINDOW
         again = await run_day(owner_sql, w, WATCH_DAYS + 1)  # already reset: nothing more
         assert again.reset == 0
         async with get_sessionmaker()() as db:
@@ -1042,6 +1094,7 @@ async def test_an_item_no_longer_advised_has_to_cross_again(  # type: ignore[no-
         fargate = (wid, "ecs_fargate", "x86_64")
         b = read.boundary
         assert fargate not in b.held | b.shown | b.crossed and wid in b.seen
+        assert b.crossed_margins == {(wid, "ecs_express_mode", "x86_64"): (P,) * SWAP_WINDOW}
         unblocked = ev("ecs_fargate", workload_id=wid, status="recommended")
         [e] = recommend([unblocked], PASS, False, False, boundary=b)
         assert (e.status, e.reason_key) == ("listed", SAVING_NOT_STEADY)

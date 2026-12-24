@@ -13,8 +13,9 @@ connection runs, but as a ``mutex`` job it holds nothing while it waits for its 
    or whose workload's plan no longer holds the option, go, so a returning id can't inherit old
    state. Nothing else is ever deleted: a day the gate fails, or an item that drops out of the
    top three, keeps its state. A row whose item those plans still hold but no longer advise
-   (blocked, couldn't price or check: ``drift.not_advised``) loses ``shown`` and its run, so
-   when it is advised again it has to cross before it is recommended (N5); a withdrawal stays.
+   (blocked, couldn't price or check: ``drift.not_advised``) loses ``shown``, its run and its
+   margin window, so when it is advised again it has to cross before it is recommended (N5); a
+   withdrawal stays.
 
 For each confirmed application with a ready report:
 
@@ -125,28 +126,30 @@ DROP_ROW = text(
     "DELETE FROM map_drift_state WHERE connection_id = :c AND workload_id = :w "
     "AND option_id = :item"
 )
-# N5: an item no longer advised loses ``shown`` and its run; a withdrawal is kept.
+# N5: an item no longer advised loses ``shown`` and its run (its margin window too); a
+# withdrawal is kept.
 RESET_ROW = text(
     "UPDATE map_drift_state SET state = 'clear', days_in_state = 0, shown = false, "
-    "since = :today, withdraw_days = CASE WHEN withdraw_days >= :withdrawn "
+    "margins = '{}', since = :today, withdraw_days = CASE WHEN withdraw_days >= :withdrawn "
     "THEN withdraw_days ELSE 0 END "
     "WHERE connection_id = :c AND workload_id = :w AND option_id = :item "
     "AND (state <> 'clear' OR shown)"
 )
 DRIFT_ROWS = text(
     "SELECT workload_id, option_id, state, days_in_state, last_margin, since, shown, "
-    "withdraw_days, updated_at, data_end FROM map_drift_state "
+    "withdraw_days, updated_at, data_end, margins FROM map_drift_state "
     "WHERE connection_id = :c AND workload_id = ANY(:w) ORDER BY workload_id, option_id"
 )
 UPSERT_DRIFT = text(
     "INSERT INTO map_drift_state (tenant_id, connection_id, workload_id, option_id, state, "
-    "days_in_state, last_margin, since, shown, withdraw_days, updated_at, data_end) VALUES "
-    "(:t, :c, :w, :item, :state, :days, :margin, :since, :shown, :withdraw, :at, :data_end) "
+    "days_in_state, last_margin, since, shown, withdraw_days, updated_at, data_end, margins) "
+    "VALUES (:t, :c, :w, :item, :state, :days, :margin, :since, :shown, :withdraw, :at, "
+    ":data_end, CAST(:margins AS numeric(8, 5)[])) "
     "ON CONFLICT (tenant_id, connection_id, workload_id, option_id) DO UPDATE SET "
     "state = EXCLUDED.state, days_in_state = EXCLUDED.days_in_state, "
     "last_margin = EXCLUDED.last_margin, since = EXCLUDED.since, shown = EXCLUDED.shown, "
     "withdraw_days = EXCLUDED.withdraw_days, updated_at = EXCLUDED.updated_at, "
-    "data_end = EXCLUDED.data_end "
+    "data_end = EXCLUDED.data_end, margins = EXCLUDED.margins "
     "WHERE map_drift_state.updated_at < :day_start "
     "AND map_drift_state.data_end < EXCLUDED.data_end"
 )
@@ -209,6 +212,7 @@ def _state(r: Any) -> DriftState:
         shown=bool(r.shown),
         withdraw_days=int(r.withdraw_days),
         updated=utc(r.updated_at).date(),
+        margins=tuple(Decimal(str(m)) for m in r.margins),
     )
 
 
@@ -312,6 +316,7 @@ async def _write(
                     "withdraw": after.withdraw_days,
                     "at": now,
                     "data_end": end,
+                    "margins": list(after.margins),
                     "day_start": day_start,
                 },
             )
