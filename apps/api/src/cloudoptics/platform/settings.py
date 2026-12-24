@@ -191,9 +191,10 @@ class Settings(BaseSettings):
     # The newest cloudoptics-access template version customers can get: the one hosted at
     # cfn_access_template_url and served under /cfn (infra/cloudformation/published). The app
     # never shows or offers a newer version than this, so a template merged before the owner
-    # publishes it (owner action O1 for 2.3.0) stays invisible. Env
-    # CLOUDOPTICS_ACCESS_TEMPLATE_PUBLISHED.
-    access_template_published: str = "2.2.0"
+    # publishes it (infra/cloudformation/published/README.md, steps 2 and 3) stays invisible.
+    # Env CLOUDOPTICS_ACCESS_TEMPLATE_PUBLISHED. The default matches infra/digitalocean/app.yaml
+    # (test_access_template_published): 2.3.0 since the founder approved O1 on 24 Dec 2026.
+    access_template_published: str = "2.3.0"
     # The application diagram's AWS Architecture Icons (ADR-023 section 7, Q6). On during the
     # beta (founder S4-F3, 16 Dec 2026); false swaps every AWS icon for a neutral glyph on screen
     # and in every export, if counsel says no. Env CLOUDOPTICS_COSTMAP_AWS_ICONS.

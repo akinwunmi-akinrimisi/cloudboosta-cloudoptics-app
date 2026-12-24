@@ -3847,9 +3847,11 @@ export class DemoApi implements Api {
       accessTemplateDownloadUrl: `${base}/cloudoptics-access.yaml`,
       callbackUrl: 'https://cloudoptics.example/api/v1/cfn/callback',
       connectionRef: `c:${conn.id}`,
-      latestStackVersion: '2.2.0',
-      // As the API with the split cost data offer on (the demo shows the opt-in): 2.1.0 -> 2.2.0
-      // only adds that optional data, so it is offered as optional.
+      latestStackVersion: '2.3.0',
+      // As the API with the split cost data offer on (the demo shows the opt-in) and 2.3.0
+      // published: a 2.1.0 stack is offered the update as optional (it adds the split data); a
+      // 2.2.0 stack is offered nothing, because 2.3.0 only adds the map's scaling reads, offered
+      // when deployment advice is on.
       updateAvailable: conn.stackName !== 'cloudoptics-access' || conn.stackVersion !== '2.2.0',
       updateOptional: conn.stackName === 'cloudoptics-access' && conn.stackVersion === '2.1.0',
       updateNote:

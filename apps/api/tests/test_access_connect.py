@@ -234,7 +234,7 @@ async def test_the_230_update_is_not_offered_for_split_data(  # type: ignore[no-
     """2.3.0 only adds scaling reads to the optional map role (ADR-024 section 1). A 2.2.0 stack
     already has the split data switch, so the split data offer does not ask it to update: until
     the template is published (owner action O1), Update would apply the hosted 2.2.0 copy and
-    the banner would never clear."""
+    the banner would never clear. The test sets the version as it was before O1."""
     acct = account()
     tenant, headers = await workspace(client, login)
     params = link_params((await new_link(client, tenant, headers))["quickCreateUrl"])
@@ -242,6 +242,7 @@ async def test_the_230_update_is_not_offered_for_split_data(  # type: ignore[no-
     r = await client.post("/v1/cfn/callback", json=callback_body(params, acct))
     connection_id = r.json()["connectionId"]
     monkeypatch.setattr(get_settings(), "costmap_split_offer", True)
+    monkeypatch.setattr(get_settings(), "access_template_published", "2.2.0")  # before O1
     owner_sql("UPDATE cloud_connection SET stack_version = '2.2.0' WHERE id = %s", connection_id)
     got = await client.get(
         f"/v1/tenants/{tenant}/connections/{connection_id}/setup", headers=headers
@@ -261,7 +262,8 @@ async def test_only_the_published_template_version_is_shown(  # type: ignore[no-
     """Review I3 of #164: until the owner publishes 2.3.0 (O1) and sets
     CLOUDOPTICS_ACCESS_TEMPLATE_PUBLISHED, every customer sees 2.2.0 as the latest version and
     is offered nothing that needs 2.3.0. The split data note says what the update adds, and
-    mentions the map's scaling reads when the update also brings them."""
+    mentions the map's scaling reads when the update also brings them. The test replays the
+    window before O1 (done 24 Dec 2026) by setting the version back to 2.2.0."""
     acct = account()
     tenant, headers = await workspace(client, login)
     params = link_params((await new_link(client, tenant, headers))["quickCreateUrl"])
@@ -269,7 +271,7 @@ async def test_only_the_published_template_version_is_shown(  # type: ignore[no-
     r = await client.post("/v1/cfn/callback", json=callback_body(params, acct))
     connection_id = r.json()["connectionId"]
     settings = get_settings()
-    assert settings.access_template_published == "2.2.0"
+    monkeypatch.setattr(settings, "access_template_published", "2.2.0")  # before O1
     monkeypatch.setattr(settings, "costmap_deploy", True)
     monkeypatch.setattr(settings, "costmap_deploy_workspaces", str(tenant))
     monkeypatch.setattr(settings, "costmap_split_offer", True)

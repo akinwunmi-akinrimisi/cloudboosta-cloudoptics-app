@@ -17,7 +17,7 @@ The copies customers can get today. Everything customer-facing uses these, never
 | `resource-role.yaml` | 1.2.0 |
 | `resource-stackset.yaml` | 1.2.0 |
 
-## Publishing a new version (owner action O1: access 2.3.0, resource role 1.2.0)
+## Publishing a new version (the owner action; last done for access 2.3.0, resource role 1.2.0, O1)
 
 **The order is mandatory, and the three steps belong in one sitting.** Any other order leaves a
 window where customers see one version and get another:
@@ -33,7 +33,7 @@ window where customers see one version and get another:
 |---|---|---|---|
 | 1 | Developer, reviewed PR | Copy the three files from `infra/cloudformation` over these, run `pnpm --filter @cloudoptics/site permissions`, commit `apps/web/src/data/permissions.json` and this table | Nothing until it deploys. On deploy: `/cfn` downloads, the security page and the app panel show 2.3.0 and the scaling reads. The bucket, the quick-create links, the Update URL and the app's version number are still 2.2.0 |
 | 2 | Owner, right after step 1 deploys | Run Staging setup (`staging-setup.yml`, `infra/aws/bootstrap.py`); it uploads these copies | The bucket serves 2.3.0: new quick-create stacks are 2.3.0 and report it (shown as up to date). The app still offers no update to existing stacks |
-| 3 | Owner, right after step 2 | Set `CLOUDOPTICS_ACCESS_TEMPLATE_PUBLISHED=2.3.0` on the API and worker, restart them | The app shows 2.3.0 as the latest version; 2.2.0 stacks in workspaces with deployment advice on and the map on are offered the optional update, which now applies 2.3.0 |
+| 3 | Developer PR, then the owner reruns Staging setup | A reviewed PR raises `CLOUDOPTICS_ACCESS_TEMPLATE_PUBLISHED` in `infra/digitalocean/app.yaml` and the `access_template_published` default in `apps/api/src/cloudoptics/platform/settings.py` together (`test_access_template_published` fails if they differ, or if either is newer than this folder); the owner then reruns Staging setup, which uploads these copies again and applies the spec. Do not set the variable in the DigitalOcean console: the next Staging setup run puts back the `app.yaml` value | The app shows the new version as the latest; older stacks are offered the update the API's rules allow (for 2.3.0: 2.2.0 stacks with deployment advice and the map on get the optional update) |
 
 Between steps 1 and 2 the pages describe more permissions than a quick-create stack gets (2.3.0 is
 2.2.0 plus the map role's scaling reads), the safe direction; keep that window to minutes.
