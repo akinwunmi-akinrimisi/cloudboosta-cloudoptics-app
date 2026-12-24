@@ -17,13 +17,13 @@ The app role may update that column only. No backfill: a report made before this
 and a request on it records none (the item's presence and status still mark it).
 
 Revision ID: 0077
-Revises: 0074 (0075 and 0076 are the other session's; plan Task 28 takes 0077)
+Revises: 0073 (#193, plan Task 37, merged first; 0075 and 0076 are the other session's)
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0077"
-down_revision = "0074"
+down_revision = "0073"
 branch_labels = None
 depends_on = None
 

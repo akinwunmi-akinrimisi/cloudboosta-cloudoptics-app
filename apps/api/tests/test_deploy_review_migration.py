@@ -151,7 +151,7 @@ def test_0077_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
     assert "UNIQUE INDEX map_build_request_one_open" in one_open
     assert "(tenant_id, group_id, workload_id, item_id)" in one_open
     assert "WHERE (status <> 'closed'::text)" in one_open
-    command.downgrade(cfg, "0074")
+    command.downgrade(cfg, "0073")
     assert move_key_state(conn) == {"column": None, "update": None, "one_open": None}
     command.upgrade(cfg, "head")
     assert move_key_state(conn) == up

@@ -50,10 +50,11 @@ from test_profile_job import DAY1, clear, cw
 from cloudoptics.costmap import build, deploy_jobs, deploy_routes
 from cloudoptics.costmap import jobs as costmap_jobs
 from cloudoptics.costmap.deploy.plan import Plan
+from cloudoptics.costmap.deploy.rank import TRAFFIC_CHANGED
 from cloudoptics.costmap.deploy_jobs import OptionEvalRow
 from cloudoptics.costmap.moves.catalogue import load_moves
 from cloudoptics.costmap.options.catalogue import load_catalogue
-from cloudoptics.costmap.report.copy import BUILD_REJECTED, BUILD_REQUEST_RACE
+from cloudoptics.costmap.report.copy import BUILD_NOT_ADVISED, BUILD_REJECTED, BUILD_REQUEST_RACE
 from cloudoptics.notifications.email import Email, set_mailer
 from cloudoptics.platform.settings import get_settings
 
@@ -337,6 +338,39 @@ async def test_only_advised_items_of_the_latest_report(  # type: ignore[no-untyp
         assert r.status_code == 422
         r = await ask(client, w.headers, w.tenant, group, "web", "ecs_fargate/x86_64")
         assert r.status_code == 422
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_an_option_the_drift_check_withdrew_is_not_advised(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """The daily drift check withdrew the option (plan Task 37): it stays in the plan as listed
+    with ``TRAFFIC_CHANGED``, and the report job marks a request on it changed (``deploy_reviews``
+    step 2), so it can't be asked for now, as any item that isn't advice."""
+    w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        withdrawn = replace(
+            plan,
+            workloads=tuple(
+                replace(
+                    wp,
+                    options=tuple(
+                        replace(o, status="listed", reason_key=TRAFFIC_CHANGED, review_needed=False)
+                        if (o.option_id, o.variant) == FARGATE
+                        else o
+                        for o in wp.options
+                    ),
+                )
+                for wp in plan.workloads
+            ),
+        )
+        await write_report(w.tenant, group, withdrawn, contexts, at=DAY1 + timedelta(hours=2))
+        r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert r.status_code == 409, r.text
+        assert r.json()["title"] == BUILD_NOT_ADVISED
+        assert requests(owner_sql, group) == []
     finally:
         clear(owner_sql, w)
 
