@@ -896,3 +896,104 @@ def template_text(section_id: str, pack: Pack) -> str:
     if section_id == SUMMARY:
         return _summary(pack)
     return _why(pack, section_id.removeprefix(WHY))
+
+
+# --- The report and review screens (plan Task 27) ------------------------------------------------
+
+#: The gate line on the moves and options screens, by ``gate.status`` (``{eps}`` a percentage).
+GATE_TEXT: Mapping[str, str] = MappingProxyType(
+    {
+        "pass": "Our model of how this application runs today is within {eps} of its bill.",
+        "fail": SHARED_REASON["gate_failed"],
+        "not_judged": (
+            "We couldn't yet check our model of how this application runs against its bill, so "
+            "we don't recommend a change from it yet. Changes worked out from the bill alone "
+            "still show."
+        ),
+    }
+)
+#: What a recommended option that needs our review says, before and after (FQ1).
+BEING_CHECKED_LABEL = "Being checked by Cloudboosta"
+REVIEWED_LABEL = "Reviewed by Cloudboosta"
+#: The report's legend: how to read a range, then what each label stands for (names off).
+RANGE_LEGEND = (
+    "Each range shows a low, a likely and a high amount: our estimate is likely to fall "
+    "between the low and the high."
+)
+LABEL_LEGEND = "{label} is {name}."
+NO_TUNE = "We have no change to recommend to how this application runs today."
+NO_OTHER_WAYS = "We have no other way of running this application to recommend yet."
+NOTHING_UNSEEN = "We could see everything we needed for this report."
+APPENDIX_PRICE = "Prices for {service} are from the AWS Price List, version {version}."
+APPENDIX_ANSWER = "Your answer to {question}: {answer}."
+#: A staff decision the latest report no longer supports (plan Task 27, a stale approval).
+REVIEW_STALE = (
+    "This recommendation changed after it was queued for review, so this decision was not "
+    "recorded. It will be in the queue again under its new figures."
+)
+REVIEW_DECIDED = "This review has already been decided or replaced."
+REVIEW_NOTE_NEEDED = "A rejection needs a note."
+
+
+def plain_labels(text: str, pack: Pack) -> str:
+    """``text`` with each ``[[label]]`` marker of the pack's labels as the plain label."""
+    from cloudoptics.costmap.report.labels import MARKER
+
+    known = {*pack.labels.by_id.values(), *(lb for lb, _ in pack.labels.legend)}
+    return MARKER.sub(lambda m: m.group(1) if m.group(1) in known else m.group(0), text)
+
+
+def how_it_runs_text(pack: Pack) -> str:
+    """Each part's measured profile and cost, from the pack's facts, in label order."""
+    lines: list[str] = []
+    for label in sorted({lb for lb, _ in pack.labels.legend}):
+        part = _profile_lines(pack, slug(label))
+        if part:
+            lines.append(f"{marker(label)}:")
+            lines += part
+    return " ".join(lines)
+
+
+def tune_text(pack: Pack) -> str:
+    """The recommended changes to how the application runs today, with their savings."""
+    lines: list[str] = []
+    for pid, raw in sorted(pack.items.items()):
+        if not isinstance(raw, Mapping) or raw.get("kind") != "move":
+            continue
+        if raw.get("status") != "recommended":
+            continue
+        named = _owner(pid, pack)
+        if named is None:
+            continue
+        title = _str(raw.get("title")) or "a change to how it runs"
+        lines.append(f"For {marker(named[0])}, we recommend {title} [{pid}].")
+        saving = _text_of(raw, "saving_month")
+        if saving is not None:
+            lines.append(f"This could save {saving} [{pid}].")
+    return " ".join(lines) if lines else NO_TUNE
+
+
+def being_checked_lines(pack: Pack) -> list[str]:
+    """One line for each recommended option the customer can't see yet: named, no number."""
+    out: list[str] = []
+    for pid, raw in sorted(pack.items.items()):
+        if not isinstance(raw, Mapping) or raw.get("status") != BEING_CHECKED:
+            continue
+        named = _owner(pid, pack)
+        if named is not None:
+            out.append(BEING_CHECKED_TEXT.format(label=marker(named[0]), pid=pid))
+    return out
+
+
+def appendix_text(pack: Pack) -> str:
+    """The Price List versions the report used, then the application's answers."""
+    lines: list[str] = []
+    for fid, value in sorted(pack.facts.items()):
+        if fid.startswith("F-price-") and isinstance(value, str):
+            service = fid.removeprefix("F-price-")
+            lines.append(APPENDIX_PRICE.format(service=service, version=value))
+    for fid, value in sorted(pack.facts.items()):
+        if fid.startswith("F-answer-") and isinstance(value, str):
+            question = fid.removeprefix("F-answer-").replace("-", " ")
+            lines.append(APPENDIX_ANSWER.format(question=question, answer=value))
+    return " ".join(lines)

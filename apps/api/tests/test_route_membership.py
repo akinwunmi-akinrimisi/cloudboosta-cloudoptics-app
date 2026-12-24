@@ -29,6 +29,8 @@ ROLE_RANK = {"viewer": 0, "member": 1, "admin": 2}
 MINIMUM_ROLE: dict[tuple[str, str], str] = {
     # S5b.5 (plan Task 20): "Mark as done" records only, for members and admins.
     ("POST", "/v1/tenants/{tenant_id}/map/applications/{group_id}/moves/{move_id}/done"): "member",
+    # S5b.8 (plan Task 27): queuing the report again is for members and admins.
+    ("POST", "/v1/tenants/{tenant_id}/map/applications/{group_id}/report/run"): "member",
     # X11: the team day rate is set on the workspace, by an admin.
     ("PATCH", "/v1/tenants/{tenant_id}"): "admin",
 }

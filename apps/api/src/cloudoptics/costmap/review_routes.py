@@ -1,5 +1,22 @@
 """Staff routes for deployment advice (ADR-024 §8; plan Task 38; Task 27 adds the review queue).
 
+**The review queue (plan Task 27; S47, X5, FQ1).** Every route depends on ``deploy_staff``:
+``analytics_staff`` (platform-admin allowlist with an MFA session; customers get 403), then the
+``app.deploy_review`` scope that 0071's reviewer policies read. Names (workspace, application,
+workload) are read in that workspace's own scope, and every read is audited in its log:
+
+- ``GET  /reviews?status=pending``: the reviews in one status, oldest first. Pending rows whose
+  option isn't recommended in the application's latest ready report are left out (they stay
+  live). Each workspace listed gets ``costmap.reviews_listed``.
+- ``GET  /reviews/{id}``: the option as worked out, every number, the workload's profile, the
+  gate, the customer pack's facts and the stored wording. ``costmap.review_viewed`` in the
+  workspace's chain and the platform's.
+- ``POST /reviews/{id}`` ``{decision, note}`` (a note is required to reject): recorded only while
+  the review is pending and the latest ready report recommends the option under the review's
+  ``decision_key`` (0074), else 409 and nothing changes. ``costmap.review_decided`` with before,
+  after and the note, in both chains. Approving queues the report again (``defer_once``), and
+  that report shows the figures (``deploy_reviews`` step 4).
+
 ``GET /v1/admin/costmap/acceptance``: the acceptance page's figures. Cloudoptics staff only
 (platform-admin allowlist) with an MFA session, through the analytics read scope, exactly as the
 stage 5a exit gate: a non-staff user gets 403 and staff without MFA the MFA problem. Every row it
@@ -25,22 +42,40 @@ connection counts once, by its newest run of each kind in the last 45 days.
 
 from __future__ import annotations
 
+import uuid
 from collections import defaultdict
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
+from pydantic import ConfigDict, Field, model_validator
+from pydantic.alias_generators import to_camel
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.analytics.routes import Staff
+from cloudoptics.audit import log as audit
+from cloudoptics.audit.log import Actor
+from cloudoptics.costmap import build
+from cloudoptics.costmap import jobs as costmap_jobs
 from cloudoptics.costmap.deploy.judges import CO_CHECKS, CO_REASONS, JudgeStatus, judge_a_counts
-from cloudoptics.costmap.deploy_routes import not_available
-from cloudoptics.costmap.report.copy import BACKTEST_MONTH_REASON
-from cloudoptics.identity.deps import Session
-from cloudoptics.platform.api import ApiModel
+from cloudoptics.costmap.deploy_routes import GROUP_SNAPSHOT, GROUP_WORKLOADS, not_available
+from cloudoptics.costmap.deploy_views import Gate, gate_view
+from cloudoptics.costmap.group_routes import short_id
+from cloudoptics.costmap.options.catalogue import load_catalogue
+from cloudoptics.costmap.report.copy import (
+    BACKTEST_MONTH_REASON,
+    REVIEW_DECIDED,
+    REVIEW_NOTE_NEEDED,
+    REVIEW_STALE,
+)
+from cloudoptics.identity.deps import CurrentUser, Session
+from cloudoptics.platform.api import ApiModel, client_ip
+from cloudoptics.platform.db import scope
 from cloudoptics.platform.settings import get_settings
 
 router = APIRouter(prefix="/v1/admin/costmap", tags=["deploy-staff"])
@@ -343,4 +378,387 @@ async def acceptance(_: Staff, session: Session) -> Acceptance | JSONResponse:
     )
 
 
-__all__ = ["router"]
+# --- The review queue (plan Task 27; S47, X5, FQ1) -------------------------------------------
+
+#: Lets the request read every workspace's reviews and the reports they rest on (0071), and
+#: update reviews; set only after the staff check (platform admin with MFA).
+DEPLOY_REVIEW_SCOPE = text("SELECT set_config('app.deploy_review', 'on', true)")
+# Pending rows whose option isn't recommended in the application's latest ready report are left
+# out (they stay live: the option is still listed, so its review keeps its row).
+REVIEWS = text(
+    "SELECT v.id, v.tenant_id, v.group_id, v.workload_id, v.option_id, v.variant, v.created_at "
+    "FROM map_review v WHERE v.status = :status AND (v.status <> 'pending' OR EXISTS ("
+    "SELECT 1 FROM map_option_eval e WHERE e.tenant_id = v.tenant_id AND e.report_id = ("
+    "SELECT r.id FROM map_report r WHERE r.tenant_id = v.tenant_id AND r.group_id = v.group_id "
+    "AND r.status = 'ready' ORDER BY r.created_at DESC, r.id DESC LIMIT 1) "
+    "AND e.workload_id = v.workload_id AND e.option_id = v.option_id "
+    "AND e.variant = v.variant AND e.status = 'recommended')) "
+    "ORDER BY v.created_at, v.id LIMIT 500"
+)
+REVIEW = text(
+    "SELECT id, tenant_id, group_id, report_id, workload_id, option_id, variant, decision_key, "
+    "status, decided_by_email, decided_at, note, created_at FROM map_review WHERE id = :id"
+)
+REVIEW_FOR_UPDATE = text(
+    "SELECT status, decision_key FROM map_review WHERE id = :id AND tenant_id = :t FOR UPDATE"
+)
+DECIDE = text(
+    "UPDATE map_review SET status = :status, decided_by_email = :email, decided_at = now(), "
+    "note = :note WHERE id = :id AND tenant_id = :t AND status = 'pending' RETURNING decided_at"
+)
+TENANT_NAME = text("SELECT name FROM tenant WHERE id = :t")
+GROUP_ROW = text("SELECT name, connection_id FROM map_group WHERE id = :g")
+LATEST_REPORT = text(
+    "SELECT id, created_at, plan, pack, narrative FROM map_report WHERE group_id = :g "
+    "AND status = 'ready' ORDER BY created_at DESC, id DESC LIMIT 1"
+)
+# The review's option row in the latest ready report (0074: its key and review).
+CURRENT_ROW = text(
+    "SELECT status, review_needed, decision_key FROM map_option_eval WHERE report_id = :r "
+    "AND workload_id = :w AND option_id = :option AND variant = :variant"
+)
+PROFILE = text(
+    "SELECT features FROM map_profile WHERE connection_id = :c AND workload_id = :w "
+    "ORDER BY computed_at DESC, id DESC LIMIT 1"
+)
+REVIEW_NOT_FOUND = "Review not found"
+
+
+@dataclass(frozen=True)
+class DeployStaff:
+    user: CurrentUser
+    actor: Actor
+
+
+async def deploy_staff(user: Staff, request: Request, session: Session) -> DeployStaff:
+    """Cloudoptics staff with a multi-factor session (``analytics_staff``: platform admin, MFA,
+    the analytics read scope), then the deployment review scope (0071)."""
+    await session.execute(DEPLOY_REVIEW_SCOPE)
+    actor = Actor(
+        type="staff",
+        id=user.id,
+        ip=client_ip(request),
+        user_agent=request.headers.get("user-agent"),
+    )
+    return DeployStaff(user=user, actor=actor)
+
+
+Reviewer = Annotated[DeployStaff, Depends(deploy_staff)]
+
+
+class ReviewRow(ApiModel):
+    review_id: str
+    workspace_name: str
+    application_name: str
+    workload_id: str
+    workload_label: str
+    option_id: str
+    option_title: str
+    variant: str | None
+    item_id: str
+    created_at: datetime
+
+
+class ReviewDetail(ReviewRow):
+    status: str
+    report_id: str | None
+    #: The review's decision key is the latest report's: a decision can be recorded.
+    current: bool
+    decided_by_email: str | None
+    decided_at: datetime | None
+    note: str | None
+    gate: Gate
+    #: The option as the planner worked it out, every number (staff see the figures).
+    option: dict[str, Any] | None
+    #: The workload's latest measured profile (``map_profile.features``).
+    profile: dict[str, Any] | None
+    #: The customer pack's facts the wording may cite, and the stored wording.
+    facts: dict[str, Any]
+    narrative: dict[str, str]
+
+
+class DecisionBody(ApiModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
+
+    decision: Literal["approved", "rejected"]
+    note: str | None = Field(None, max_length=2000)
+
+    @model_validator(mode="after")
+    def _note_for_rejection(self) -> DecisionBody:
+        if self.decision == "rejected" and not (self.note or "").strip():
+            raise ValueError(REVIEW_NOTE_NEEDED)
+        return self
+
+
+class Decided(ApiModel):
+    review_id: str
+    status: str
+    decided_at: datetime
+
+
+@dataclass(frozen=True)
+class _Names:
+    workspace: str
+    application: str
+    connection_id: uuid.UUID | None
+    labels: dict[str, str]
+
+
+async def _names(
+    session: AsyncSession, staff: DeployStaff, tenant_id: uuid.UUID, group_id: uuid.UUID
+) -> _Names:
+    """The workspace, application and workload names, read in that workspace's scope (the
+    tenant and node tables have no reviewer policy): the read is audited by the caller."""
+    await scope(session, user_id=staff.user.id, tenant_id=tenant_id)
+    workspace = (await session.execute(TENANT_NAME, {"t": tenant_id})).scalar_one_or_none()
+    group = (await session.execute(GROUP_ROW, {"g": group_id})).first()
+    labels: dict[str, str] = {}
+    snapshot = (await session.execute(GROUP_SNAPSHOT, {"g": group_id})).scalar_one_or_none()
+    if snapshot is not None:
+        for r in await session.execute(GROUP_WORKLOADS, {"s": snapshot, "g": group_id}):
+            labels[r.workload_id] = r.name or short_id(r.native_id or r.workload_id)
+    return _Names(
+        workspace=str(workspace or ""),
+        application=str(group.name)
+        if group is not None and group.name
+        else short_id(str(group_id)),
+        connection_id=None if group is None else group.connection_id,
+        labels=labels,
+    )
+
+
+def _camel(value: Any) -> Any:
+    """Stored JSON (the plan's option, the profile's features) with camelCase keys, as every
+    API answer has (docs/09 §3.1)."""
+    if isinstance(value, Mapping):
+        return {to_camel(str(k)): _camel(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_camel(v) for v in value]
+    return value
+
+
+def _row(r: Any, names: _Names) -> dict[str, Any]:
+    option = load_catalogue().options.get(r.option_id)
+    variant = r.variant or ""
+    return {
+        "review_id": str(r.id),
+        "workspace_name": names.workspace,
+        "application_name": names.application,
+        "workload_id": r.workload_id,
+        "workload_label": names.labels.get(r.workload_id, short_id(r.workload_id)),
+        "option_id": r.option_id,
+        "option_title": option.title if option is not None else r.option_id,
+        "variant": variant or None,
+        "item_id": f"{r.option_id}/{variant}" if variant else r.option_id,
+        "created_at": r.created_at,
+    }
+
+
+async def _audit_both(
+    session: AsyncSession,
+    staff: DeployStaff,
+    tenant_id: uuid.UUID,
+    action: str,
+    target_id: str,
+    before: dict[str, Any] | None,
+    after: dict[str, Any],
+) -> None:
+    """The workspace's chain (the tenant sees it), then the platform chain, as support access."""
+    for chain, extra in ((tenant_id, {}), (None, {"tenantId": str(tenant_id)})):
+        await audit.record(
+            session,
+            tenant_id=chain,
+            actor=staff.actor,
+            action=action,
+            target_type="map_review",
+            target_id=target_id,
+            before=before,
+            after={**after, **extra},
+        )
+
+
+@router.get("/reviews", response_model=list[ReviewRow])
+async def review_queue(
+    staff: Reviewer,
+    session: Session,
+    status_: Annotated[
+        Literal["pending", "approved", "rejected", "superseded"], Query(alias="status")
+    ] = "pending",
+) -> list[ReviewRow] | JSONResponse:
+    """The reviews in one status, oldest first. Each workspace listed gets an audit entry."""
+    if not get_settings().costmap_deploy:
+        return not_available()
+    rows = (await session.execute(REVIEWS, {"status": status_})).all()
+    by_tenant: dict[uuid.UUID, list[Any]] = defaultdict(list)
+    for r in rows:
+        by_tenant[r.tenant_id].append(r)
+    out: dict[uuid.UUID, ReviewRow] = {}
+    # One workspace's chain at a time, in id order: two requests take the audit locks in the
+    # same order, so they never deadlock.
+    for tenant_id, listed in sorted(by_tenant.items()):
+        for group_id in sorted({r.group_id for r in listed}):
+            names = await _names(session, staff, tenant_id, group_id)
+            for r in listed:
+                if r.group_id == group_id:
+                    out[r.id] = ReviewRow(**_row(r, names))
+        await audit.record(
+            session,
+            tenant_id=tenant_id,
+            actor=staff.actor,
+            action="costmap.reviews_listed",
+            target_type="map_review",
+            after={"status": status_, "reviewIds": [str(r.id) for r in listed]},
+        )
+    return [out[r.id] for r in rows]
+
+
+async def _current(session: AsyncSession, review: Any) -> tuple[Any | None, Any | None]:
+    """The application's latest ready report and the review's option row in it."""
+    report = (await session.execute(LATEST_REPORT, {"g": review.group_id})).first()
+    if report is None:
+        return None, None
+    row = (
+        await session.execute(
+            CURRENT_ROW,
+            {
+                "r": report.id,
+                "w": review.workload_id,
+                "option": review.option_id,
+                "variant": review.variant,
+            },
+        )
+    ).first()
+    return report, row
+
+
+def _is_current(review_key: bytes, row: Any | None) -> bool:
+    """The latest report recommends the option under the review's decision key."""
+    return (
+        row is not None
+        and row.status == "recommended"
+        and bool(row.review_needed)
+        and row.decision_key is not None
+        and bytes(row.decision_key) == bytes(review_key)
+    )
+
+
+@router.get("/reviews/{review_id}", response_model=ReviewDetail)
+async def review_detail(
+    review_id: uuid.UUID, staff: Reviewer, session: Session
+) -> ReviewDetail | JSONResponse:
+    """One review with what it rests on. Audited in the workspace's log (and the platform's)."""
+    if not get_settings().costmap_deploy:
+        return not_available()
+    review = (await session.execute(REVIEW, {"id": review_id})).first()
+    if review is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, REVIEW_NOT_FOUND)
+    names = await _names(session, staff, review.tenant_id, review.group_id)
+    report, row = await _current(session, review)
+    plan: dict[str, Any] = dict(report.plan or {}) if report is not None else {}
+    option = None
+    for wp in plan.get("workloads") or []:
+        if wp.get("workload_id") != review.workload_id:
+            continue
+        option = next(
+            (
+                o
+                for o in wp.get("options") or []
+                if o.get("option_id") == review.option_id
+                and (o.get("variant") or "") == review.variant
+            ),
+            None,
+        )
+    profile = None
+    if names.connection_id is not None:
+        found = (
+            await session.execute(PROFILE, {"c": names.connection_id, "w": review.workload_id})
+        ).first()
+        profile = dict(found.features) if found is not None and found.features else None
+    pack = dict(report.pack or {}) if report is not None else {}
+    await _audit_both(
+        session,
+        staff,
+        review.tenant_id,
+        "costmap.review_viewed",
+        str(review.id),
+        None,
+        {"groupId": str(review.group_id), "workloadId": review.workload_id},
+    )
+    return ReviewDetail(
+        **_row(review, names),
+        status=review.status,
+        report_id=None if report is None else str(report.id),
+        current=_is_current(review.decision_key, row),
+        decided_by_email=review.decided_by_email,
+        decided_at=review.decided_at,
+        note=review.note,
+        gate=gate_view(plan.get("gate")),
+        option=_camel(option),
+        profile=_camel(profile),
+        facts=dict(pack.get("facts") or {}),
+        narrative={str(k): str(v) for k, v in dict(report.narrative or {}).items()}
+        if report is not None
+        else {},
+    )
+
+
+@router.post("/reviews/{review_id}", response_model=Decided)
+async def decide_review(
+    review_id: uuid.UUID, body: DecisionBody, staff: Reviewer, session: Session
+) -> Decided | JSONResponse:
+    """Approve or reject a pending review, only while the latest report still recommends the
+    option under the review's decision key (a stale decision is refused with 409 and changes
+    nothing). Approving queues the report again so the customer sees the figures. Audited with
+    the note, before and after."""
+    if not get_settings().costmap_deploy:
+        return not_available()
+    review = (await session.execute(REVIEW, {"id": review_id})).first()
+    if review is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, REVIEW_NOT_FOUND)
+    names = await _names(session, staff, review.tenant_id, review.group_id)
+    # The group lock first, as the report job takes it, so a report being saved is either
+    # read whole here or waits for this decision.
+    if names.connection_id is not None:
+        await build.lock_connection(session, names.connection_id)
+    locked = (
+        await session.execute(REVIEW_FOR_UPDATE, {"id": review_id, "t": review.tenant_id})
+    ).first()
+    if locked is None or locked.status != "pending":
+        raise HTTPException(status.HTTP_409_CONFLICT, REVIEW_DECIDED)
+    _, row = await _current(session, review)
+    if not _is_current(locked.decision_key, row):
+        raise HTTPException(status.HTTP_409_CONFLICT, REVIEW_STALE)
+    note = (body.note or "").strip() or None
+    decided_at = (
+        await session.execute(
+            DECIDE,
+            {
+                "id": review_id,
+                "t": review.tenant_id,
+                "status": body.decision,
+                "email": staff.user.email,
+                "note": note,
+            },
+        )
+    ).scalar_one()
+    await _audit_both(
+        session,
+        staff,
+        review.tenant_id,
+        "costmap.review_decided",
+        str(review.id),
+        {"status": "pending"},
+        {
+            "status": body.decision,
+            "note": note,
+            "groupId": str(review.group_id),
+            "workloadId": review.workload_id,
+            "itemId": _row(review, names)["item_id"],
+        },
+    )
+    if body.decision == "approved":
+        costmap_jobs.report_after_commit(session, review.tenant_id, review.group_id)
+    return Decided(review_id=str(review.id), status=body.decision, decided_at=decided_at)
+
+
+__all__ = ["DeployStaff", "deploy_staff", "router"]

@@ -160,3 +160,10 @@ def requirement_kinds(move: Move) -> dict[str, list[str]]:
         else:
             out["vetoes"].append(req)
     return out
+
+
+@lru_cache
+def wa_pages(root: Path = MOVES_DIR) -> Mapping[str, tuple[str, str]]:
+    """Each Well-Architected best-practice id of ``wa_ids.yaml``: its title and its page."""
+    raw = _read(root / WA_FILE)
+    return {str(item["id"]): (str(item["title"]), str(item["url"])) for item in raw["ids"]}

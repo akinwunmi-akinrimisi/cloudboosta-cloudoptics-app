@@ -144,6 +144,8 @@ export interface SourceLine {
 export type MoveStatus = 'recommended' | 'listed' | 'blocked' | 'couldnt_check' | 'couldnt_price'
 
 export interface MoveCard {
+  /** The plan item id a build request is keyed on: the move id. */
+  itemId: string
   moveId: string
   title: string
   status: MoveStatus
@@ -181,6 +183,8 @@ export interface MovesView {
 export type OptionStatus = 'recommended' | 'listed' | 'blocked' | 'couldnt_check' | 'couldnt_price'
 
 export interface OptionRow {
+  /** The plan item id a build request and a review are keyed on: the option id, or `option/variant`. */
+  itemId: string
   optionId: string
   title: string
   moveId: string | null
@@ -233,8 +237,10 @@ export interface BreakEvenView {
   alwaysCheaper: 'alt' | 'present' | null
   vetoed: { kLo: number; kHi: number; vetoId: string; reason: string }[]
   today: number
-  range12w: [number, number]
-  trend6m: number
+  /** The last 12 weeks' traffic as multiples of today's; null until the API stores it. */
+  range12w: [number, number] | null
+  /** Traffic in six months at the measured trend, as a multiple of today's; null when unknown. */
+  trend6m: number | null
 }
 
 export interface ReportView {

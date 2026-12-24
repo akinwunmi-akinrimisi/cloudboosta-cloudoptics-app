@@ -14,7 +14,9 @@ After the report job saves a plan, in the same scoped transaction:
    report through retention, and the option is reviewed again if it comes back. An option
    still in the plan but ``listed`` (or blocked) keeps its row live: ``decision_key`` includes
    the status, so the approval takes effect again only under the same key. Approving is Task
-   27's.
+   27's. A **rejection** (Task 27) stands under its key the same way: while a rejected row has
+   the option's key and ``needs_regate`` is false for it, no new pending row is made (the
+   option stays hidden and out of the queue); a new key queues it again.
 2. **Build requests.** An open or contacted ``map_build_request`` whose item is gone (no longer
    in the plan, or there but neither recommended nor listed) or whose decision moved gets
    ``changed_at`` (once), so the team sees the advice it asked about moved. The decision moved
@@ -35,6 +37,13 @@ option needs review).
 3. **The customer pack (review I5).** ``report/pack.build_pack`` with ``visible`` true for every
    option when review is off, else only for an option whose review is approved under its
    current key. Stored on ``map_report.pack``; the staff pack is built on the review screen.
+4. **Each option row's review (plan Task 27, migration 0074).** The same ``visible`` decision
+   is written on the report's ``map_option_eval`` rows, with each option's ``decision_key``:
+   ``review`` is ``approved`` or ``pending`` for a recommended option that needs review, NULL
+   for every other row. The customer routes read it, so they hide exactly what the pack hides,
+   and the staff route refuses an approval whose key no longer matches the latest report's
+   row. The label legend (label and the id it stands for) is stored on ``map_report.legend``
+   for the report's own rendering; the model never reads it.
 
 SQL is module-level (semgrep: never an f-string in ``text()``); the arrays are bare
 parameters (PG 16.16 plans a leaky function of a parameter as a filter under FORCE RLS).
@@ -42,8 +51,9 @@ parameters (PG 16.16 plans a leaky function of a parameter as a filter under FOR
 
 from __future__ import annotations
 
+import json
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal
@@ -72,6 +82,7 @@ __all__ = [
     "Synced",
     "item_id",
     "item_keys",
+    "option_review",
     "sync_report",
 ]
 
@@ -97,8 +108,17 @@ OPEN_REQUESTS = text(
 MARK_REQUEST = text(
     "UPDATE map_build_request SET changed_at = :at WHERE id = :id AND changed_at IS NULL"
 )
+REJECTED_REVIEWS = text(
+    "SELECT workload_id, option_id, variant, decision_key, approved_saving_p50, "
+    "approved_saving_p10 FROM map_review WHERE group_id = :g AND status = 'rejected'"
+)
 NARRATIVE_NAMES = text("SELECT narrative_real_names FROM tenant WHERE id = :t")
 SET_PACK = text("UPDATE map_report SET pack = CAST(:pack AS jsonb) WHERE id = :id")
+SET_LEGEND = text("UPDATE map_report SET legend = CAST(:legend AS jsonb) WHERE id = :id")
+SET_OPTION_REVIEW = text(
+    "UPDATE map_option_eval SET decision_key = :key, review = :review WHERE report_id = :r "
+    "AND workload_id = :w AND option_id = :option AND variant = :variant"
+)
 
 #: An item a build request can stay on: still advised. A request's key may match the item's
 #: key under either status (a listed/recommended flap is not a change).
@@ -145,6 +165,16 @@ def item_keys(
     return out
 
 
+def option_review(
+    e: OptionEval, *, review_on: bool, visible: Callable[[OptionEval], bool]
+) -> Literal["pending", "approved"] | None:
+    """A report row's ``review`` (step 4): approved or pending for a recommended option that
+    needs review, by the pack's own ``visible``; None for every other row."""
+    if not review_on or e.status != "recommended" or not e.review_needed:
+        return None
+    return "approved" if visible(e) else "pending"
+
+
 def _versions(plan: Plan) -> dict[str, str]:
     return {k: str(plan.method[k]) for k in ("options", "vetoes", "moves") if k in plan.method}
 
@@ -163,13 +193,17 @@ async def sync_report(
     review_on: bool,
     at: datetime,
 ) -> Synced:
-    """Steps 1 to 3 of the module docstring, inside the caller's scoped transaction."""
+    """Steps 1 to 4 of the module docstring, inside the caller's scoped transaction."""
     answers = contexts[0].answers if contexts else None
     versions = _versions(plan)
     live: dict[tuple[str, str, str], list[tuple[uuid.UUID, ReviewRow, str]]] = {}
     for r in await db.execute(LIVE_REVIEWS, {"g": group_id}):
         row = ReviewRow(bytes(r.decision_key), r.approved_saving_p50, r.approved_saving_p10)
         live.setdefault((r.workload_id, r.option_id, r.variant), []).append((r.id, row, r.status))
+    rejected: dict[tuple[str, str, str], list[ReviewRow]] = {}
+    for r in await db.execute(REJECTED_REVIEWS, {"g": group_id}):
+        row = ReviewRow(bytes(r.decision_key), r.approved_saving_p50, r.approved_saving_p10)
+        rejected.setdefault((r.workload_id, r.option_id, r.variant), []).append(row)
     created = superseded = kept = withdrawn = 0
     approved: set[tuple[str, str, str, bytes]] = set()
     wanted: set[tuple[str, str, str]] = set()
@@ -196,6 +230,11 @@ async def sync_report(
             for rid, _, _ in rows:
                 await db.execute(SUPERSEDE_REVIEW, {"id": rid, "why": "changed"})
                 superseded += 1
+            live[(e.workload_id, e.option_id, e.variant)] = []
+            refused = rejected.get((e.workload_id, e.option_id, e.variant), [])
+            if any(not needs_regate(row, e, key) for row in refused):
+                kept += 1  # rejected under this key: it stays hidden, not queued again
+                continue
             saving = e.saving
             await db.execute(
                 INSERT_REVIEW,
@@ -249,4 +288,25 @@ async def sync_report(
     )
     pack = build_pack(plan, contexts, labels, real_names=real_names, visible=visible)
     await db.execute(SET_PACK, {"id": report_id, "pack": pack_json(pack)})
+    await db.execute(
+        SET_LEGEND, {"id": report_id, "legend": json.dumps([list(p) for p in labels.legend])}
+    )
+    seen: set[tuple[str, str, str]] = set()
+    for wp in plan.workloads:
+        for e in wp.options:
+            k = (e.workload_id, e.option_id, e.variant)
+            if k in seen:  # the row holds the first of the plan's order (``plan_rows``)
+                continue
+            seen.add(k)
+            await db.execute(
+                SET_OPTION_REVIEW,
+                {
+                    "r": report_id,
+                    "w": e.workload_id,
+                    "option": e.option_id,
+                    "variant": e.variant,
+                    "key": None if answers is None else decision_key(e, answers, versions),
+                    "review": option_review(e, review_on=review_on, visible=visible),
+                },
+            )
     return Synced(created, superseded, kept, changed, pack, withdrawn)

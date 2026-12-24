@@ -1,5 +1,6 @@
-"""Migrations 0071 and 0072 round trip: reviews, build requests, the pack and the narrative
-switches (0072: Claude's wording is opt-in)."""
+"""Migrations 0071, 0072 and 0074 round trip: reviews, build requests, the pack and the
+narrative switches (0072: Claude's wording is opt-in), each option row's review and the report's
+label legend (0074)."""
 
 from __future__ import annotations
 
@@ -83,6 +84,40 @@ def test_0071_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
     }
     command.upgrade(cfg, "head")
     assert state(conn) == up
+
+
+def option_review_state(conn: psycopg.Connection) -> dict[str, object]:
+    def one(query: str) -> object:
+        row = conn.execute(query).fetchone()
+        return None if row is None else row[0]
+
+    return {
+        "columns": one(
+            "SELECT string_agg(column_name || ' ' || data_type, ', ' ORDER BY column_name) "
+            "FROM information_schema.columns WHERE (table_name = 'map_option_eval' "
+            "AND column_name IN ('decision_key', 'review')) OR (table_name = 'map_report' "
+            "AND column_name = 'legend')"
+        ),
+        "update": one(
+            "SELECT string_agg(column_name, ', ' ORDER BY column_name) "
+            "FROM information_schema.column_privileges WHERE table_name = 'map_option_eval' "
+            "AND grantee = 'cloudoptics_app' AND privilege_type = 'UPDATE'"
+        ),
+    }
+
+
+def test_0074_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
+    """The app role may update a report row's review and key only (no other column)."""
+    cfg, conn = migrated
+    up = option_review_state(conn)
+    assert up == {
+        "columns": "decision_key bytea, legend jsonb, review text",
+        "update": "decision_key, review",
+    }
+    command.downgrade(cfg, "0072")
+    assert option_review_state(conn) == {"columns": None, "update": None}
+    command.upgrade(cfg, "head")
+    assert option_review_state(conn) == up
 
 
 OWN_ALL = """

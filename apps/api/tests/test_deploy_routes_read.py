@@ -1,0 +1,556 @@
+"""The deployment advice read routes (plan Task 27; ADR-024 §10, S47, X5, AC2).
+
+Moves, options, one option, its break-even and the report, all from the application's latest
+ready report, behind the Cloudboosta review gate: a recommended option that needs review shows
+no number, plan or narrative until approved under its current decision key. Reports here are
+written by the report job's own steps (``save_report``, ``sync_report``, the template wording)
+from a planner plan, so the routes read what a real report stores.
+
+The captures ``apps/web/src/api/__fixtures__/deploy.{moves,options,optiondetail,breakeven,
+report}.json`` are written here from real responses.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import replace
+from datetime import datetime, timedelta
+from typing import Any
+
+from httpx import AsyncClient
+from sqlalchemy import text
+from test_costmap_routes import as_role
+from test_deploy_plan import plan_of, two_workloads
+from test_deploy_report_job import profiled, report
+from test_deploy_routes_done import _write
+from test_identity import create_tenant
+from test_profile_job import DAY1, clear, cw
+
+from cloudoptics.costmap import deploy_jobs
+from cloudoptics.costmap.deploy.plan import Plan, canonical
+from cloudoptics.costmap.deploy.replatform import OptionEval
+from cloudoptics.costmap.deploy.types import DeployContext
+from cloudoptics.costmap.deploy_jobs import ReportRows
+from cloudoptics.costmap.deploy_reviews import sync_report
+from cloudoptics.costmap.report.narrative import write_narrative
+from cloudoptics.platform.db import get_sessionmaker, scope
+from cloudoptics.platform.settings import get_settings
+
+__all__ = ["cw"]  # the CloudWatch fixture, used by name
+
+NOT_AVAILABLE = {"detail": "Not available for this workspace."}
+FARGATE = ("ecs_fargate", "x86_64")
+LAMBDA = ("lambda_event", "x86_64")
+
+
+def path(tenant: str, group: str, rest: str = "") -> str:
+    return f"/v1/tenants/{tenant}/map/applications/{group}{rest}"
+
+
+def option_of(plan: Plan, option: tuple[str, str]) -> OptionEval:
+    return next(e for w in plan.workloads for e in w.options if (e.option_id, e.variant) == option)
+
+
+def recommend(plan: Plan, option: tuple[str, str]) -> Plan:
+    """``plan`` with ``option`` the one recommended option (needing review) and every other
+    recommended option listed, as the ranking would leave it."""
+
+    def one(e: OptionEval) -> OptionEval:
+        if (e.option_id, e.variant) == option:
+            return replace(e, status="recommended", reason_key=None, review_needed=True)
+        if e.status == "recommended":
+            return replace(e, status="listed", reason_key="lower_ranked", review_needed=False)
+        return e
+
+    return replace(
+        plan,
+        workloads=tuple(
+            replace(wp, options=tuple(one(e) for e in wp.options)) for wp in plan.workloads
+        ),
+    )
+
+
+def reviews_off(plan: Plan) -> Plan:
+    """The plan as made with review off: nothing needs review (``rank.recommend``)."""
+    return replace(
+        plan,
+        workloads=tuple(
+            replace(wp, options=tuple(replace(e, review_needed=False) for e in wp.options))
+            for wp in plan.workloads
+        ),
+    )
+
+
+SNAPSHOT = text("SELECT snapshot_id FROM map_report WHERE group_id = :g LIMIT 1")
+
+
+async def write_report(
+    tenant: str,
+    group: str,
+    plan: Plan,
+    contexts: list[DeployContext],
+    *,
+    at: datetime,
+    review_on: bool = True,
+) -> uuid.UUID:
+    """A ready report of ``plan``, written by the report job's own steps (save, reviews and
+    pack, template wording) in one scoped transaction."""
+    t, g, rid = uuid.UUID(tenant), uuid.UUID(group), uuid.uuid4()
+    options, moves = deploy_jobs.plan_rows(plan, ())
+    async with get_sessionmaker()() as db, db.begin():
+        await scope(db, tenant_id=t)
+        snapshot = (await db.execute(SNAPSHOT, {"g": g})).scalar_one()
+        await db.execute(
+            deploy_jobs.INSERT_REPORT,
+            {"id": rid, "t": t, "g": g, "s": snapshot, "at": at, "by": None},
+        )
+        await deploy_jobs.save_report(
+            db,
+            ReportRows(
+                report_id=rid,
+                tenant_id=t,
+                group_id=g,
+                catalogue_version="test",
+                options_version=str(plan.method["options"]),
+                vetoes_version=str(plan.method["vetoes"]),
+                moves_version=str(plan.method["moves"]),
+                price_list={},
+                metrics_window=(None, None),
+                answers={},
+                profile_ids=(),
+                facts_hash=bytes(32),
+                gate={"status": plan.gate.status},
+                plan=canonical(plan),
+                options=options,
+                moves=moves,
+            ),
+        )
+        synced = await sync_report(
+            db,
+            tenant_id=t,
+            group_id=g,
+            report_id=rid,
+            facts_hash=bytes(32),
+            plan=plan,
+            contexts=contexts,
+            workloads=[c.workload for c in contexts],
+            nodes={},
+            review_on=review_on,
+            at=at,
+        )
+        wording = await write_narrative(
+            synced.pack, settings=get_settings(), tenant_enabled=False, names={}
+        )
+        await deploy_jobs._store_narrative(db, rid, wording)
+    return rid
+
+
+async def app_with_report(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, plan: Plan | None = None
+) -> tuple[Any, str, list[DeployContext], Plan]:
+    """A profiled workspace with deployment advice on, one confirmed application, and a ready
+    report recommending ECS on Fargate (M24) for its web service, pending review."""
+    w, group = await profiled(client, login, owner_sql, monkeypatch)
+    assert await report(w, group) == "ready"
+    contexts = two_workloads()
+    plan = plan or recommend(plan_of(contexts), FARGATE)
+    await write_report(w.tenant, group, plan, contexts, at=DAY1 + timedelta(hours=1))
+    return w, group, contexts, plan
+
+
+def web_workload(plan: Plan) -> str:
+    return option_of(plan, FARGATE).workload_id
+
+
+def approve_all(owner_sql, group: str) -> None:  # type: ignore[no-untyped-def]
+    owner_sql("UPDATE map_review SET status = 'approved' WHERE group_id = %s", group)
+
+
+def row_of(body: dict[str, Any], workload: str, option: tuple[str, str]) -> dict[str, Any]:
+    [w] = [w for w in body["workloads"] if w["workloadId"] == workload]
+    return next(o for o in w["options"] if (o["optionId"], o["variant"]) == option)
+
+
+NUMBERS = (
+    "listMonthUsd",
+    "effectiveMonthUsd",
+    "saving",
+    "oneOff",
+    "payback",
+    "effortDays",
+    "confidence",
+    "reason",
+)
+
+
+# --- Options and the review gate ---------------------------------------------------------------
+
+
+async def test_options_lists_known_options_with_reasons(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        viewer = await as_role(client, login, owner_sql, w.tenant, "viewer")
+        r = await client.get(path(w.tenant, group, "/options"), headers=viewer)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["known"] and all(k["title"] and k["whyNot"] for k in body["known"])
+        # Every option of the plan is a row, keyed by its plan item id.
+        rows = [o for wl in body["workloads"] for o in wl["options"]]
+        assert len(rows) == sum(len(wp.options) for wp in plan.workloads)
+        lam = row_of(body, web_workload(plan), LAMBDA)
+        assert lam["itemId"] == "lambda_event/x86_64" and lam["status"] == "listed"
+        assert lam["reason"] == "Another way of running this app saves more for the effort."
+        assert lam["saving"] is not None and lam["review"] is None
+        assert body["gate"]["status"] == "passed" and body["gate"]["epsPct"] == "2.0"
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_pending_recommendation_hides_numbers_and_narrative(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        body = (await client.get(path(w.tenant, group, "/options"), headers=w.headers)).json()
+        row = row_of(body, web_workload(plan), FARGATE)
+        assert (row["status"], row["review"], row["itemId"]) == (
+            "recommended",
+            "pending",
+            "ecs_fargate/x86_64",
+        )
+        assert all(row[k] is None for k in NUMBERS), row
+        assert row["beforeYouMove"] == []
+        # The report names it as being checked, with no number and no why: section.
+        rep = (await client.get(path(w.tenant, group, "/report"), headers=w.headers)).json()
+        other = rep["sections"]["otherWays"]
+        assert "being checked by Cloudboosta" in other
+        fargate = option_of(plan, FARGATE)
+        assert fargate.saving is not None
+        for figure in (fargate.saving.p50, fargate.saving.p10):
+            assert f"{figure:.0f}" not in other
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_approved_recommendation_shows_reviewed(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        approve_all(owner_sql, group)
+        await write_report(w.tenant, group, plan, contexts, at=DAY1 + timedelta(hours=2))
+        body = (await client.get(path(w.tenant, group, "/options"), headers=w.headers)).json()
+        row = row_of(body, web_workload(plan), FARGATE)
+        assert (row["status"], row["review"]) == ("recommended", "approved")
+        fargate = option_of(plan, FARGATE)
+        assert fargate.saving is not None
+        assert row["saving"]["p50"] == f"{fargate.saving.p50}"
+        rep = (await client.get(path(w.tenant, group, "/report"), headers=w.headers)).json()
+        assert "being checked" not in rep["sections"]["otherWays"]
+        assert "We recommend moving" in rep["sections"]["otherWays"]
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_review_off_shows_everything(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """The gate is the report's (the setting is read when the report is made): a report made
+    with review off shows every recommendation; one made with it on stays gated until then."""
+    w, group, contexts, gated = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        monkeypatch.setattr(get_settings(), "costmap_deploy_review", False)
+        body = (await client.get(path(w.tenant, group, "/options"), headers=w.headers)).json()
+        assert row_of(body, web_workload(gated), FARGATE)["review"] == "pending"
+        # The next report is made with review off: nothing needs review.
+        plan = reviews_off(gated)
+        await write_report(
+            w.tenant, group, plan, contexts, at=DAY1 + timedelta(hours=2), review_on=False
+        )
+        body = (await client.get(path(w.tenant, group, "/options"), headers=w.headers)).json()
+        row = row_of(body, web_workload(plan), FARGATE)
+        assert (row["status"], row["review"]) == ("recommended", None)
+        assert row["saving"] is not None
+        # No review is queued by it (the first report's stays as it was).
+        assert owner_sql("SELECT count(*) FROM map_review WHERE group_id = %s", group) == [(1,)]
+        r = await client.get(
+            path(w.tenant, group, f"/options/{web_workload(plan)}/ecs_fargate/break-even"),
+            headers=w.headers,
+        )
+        assert r.status_code == 200
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_option_detail_has_ac2_fields(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        approve_all(owner_sql, group)
+        await write_report(w.tenant, group, plan, contexts, at=DAY1 + timedelta(hours=2))
+        wl = web_workload(plan)
+        r = await client.get(
+            path(w.tenant, group, f"/options/{wl}/ecs_fargate?variant=x86_64"), headers=w.headers
+        )
+        assert r.status_code == 200, r.text
+        d = r.json()
+        assert d["moveId"] == "M24" and d["row"]["review"] == "approved"
+        assert [p["pillar"] for p in d["pillars"]] == [
+            "Operational excellence",
+            "Security",
+            "Reliability",
+            "Performance efficiency",
+            "Cost optimisation",
+            "Sustainability",
+        ]
+        assert all(p["reason"] and p["effect"] in ("better", "same", "worse") for p in d["pillars"])
+        assert {x["id"] for x in d["waIds"]} == {"PERF02-BP01", "COST05-BP03", "COST06-BP01"}
+        assert all(x["url"].startswith("https://docs.aws.amazon.com/") for x in d["waIds"])
+        assert d["steps"] and d["rollback"] and d["sources"]
+        for s in d["sources"]:
+            assert s["readOn"][:4] == "2026" and s["url"].startswith("https://"), s
+        assert d["beforeYouMove"] == list(option_of(plan, FARGATE).before_you_move)
+        assert d["migration"]["dualRunDays"] == [2.0, 7.0]
+        _write("deploy.optiondetail.json", d, {})
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_option_detail_404_for_pending(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        for rest in (f"/options/{wl}/ecs_fargate", f"/options/{wl}/ecs_fargate?variant=x86_64"):
+            r = await client.get(path(w.tenant, group, rest), headers=w.headers)
+            assert r.status_code == 404, rest
+        # A listed option of the same workload is shown.
+        listed = path(w.tenant, group, f"/options/{wl}/lambda_event")
+        r = await client.get(listed, headers=w.headers)
+        assert r.status_code == 200
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_break_even_404_for_pending(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        be = path(w.tenant, group, f"/options/{wl}/ecs_fargate/break-even")
+        assert (await client.get(be, headers=w.headers)).status_code == 404
+        approve_all(owner_sql, group)
+        await write_report(w.tenant, group, plan, contexts, at=DAY1 + timedelta(hours=2))
+        r = await client.get(be, headers=w.headers)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        curve = option_of(plan, FARGATE).break_even
+        assert curve is not None
+        assert len(body["points"]) == len(curve.curve) and body["today"] == 1
+        assert [c["k"] for c in body["crossings"]] == [float(f"{c.k:.9g}") for c in curve.crossings]
+        assert body["range12w"] is None
+        _write("deploy.breakeven.json", body, {})
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_workload_not_in_report_404(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group, _, _ = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        for rest in (
+            "/options/w-0000000000000000/lambda_event",
+            "/options/x/lambda_event/break-even",
+        ):
+            r = await client.get(path(w.tenant, group, rest), headers=w.headers)
+            assert (r.status_code, r.json()["title"]) == (404, "Workload not found"), rest
+        r = await client.get(path(w.tenant, str(uuid.uuid4()), "/options"), headers=w.headers)
+        assert r.status_code == 404
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_option_not_in_report_404(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        for rest in (
+            f"/options/{wl}/app_runner",
+            f"/options/{wl}/lambda_event?variant=graviton9",
+            f"/options/{wl}/app_runner/break-even",
+        ):
+            r = await client.get(path(w.tenant, group, rest), headers=w.headers)
+            assert (r.status_code, r.json()["title"]) == (404, "Option not found"), rest
+    finally:
+        clear(owner_sql, w)
+
+
+# --- Moves -------------------------------------------------------------------------------------
+
+
+async def test_moves_totals_from_api_total_range(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        r = await client.get(path(w.tenant, group, "/moves"), headers=w.headers)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert plan.tune_saving_total is not None and plan.after_tune_total is not None
+        assert body["totals"] == {
+            "tuneSaving": {
+                "p10": f"{plan.tune_saving_total.p10}",
+                "p50": f"{plan.tune_saving_total.p50}",
+                "p90": f"{plan.tune_saving_total.p90}",
+            },
+            "presentMonthUsd": f"{plan.present_month_usd}",
+            "afterTune": {
+                "p10": f"{plan.after_tune_total.p10}",
+                "p50": f"{plan.after_tune_total.p50}",
+                "p90": f"{plan.after_tune_total.p90}",
+            },
+        }
+        cards = [m for wl in body["workloads"] for m in wl["moves"]]
+        assert [c["moveId"] for c in cards] == [m.move_id for wp in plan.workloads for m in wp.tune]
+        assert all(c["itemId"] == c["moveId"] for c in cards)
+        m14 = next(c for c in cards if c["moveId"] == "M14")
+        assert m14["status"] == "couldnt_check" and m14["reason"] and m14["waIds"]
+        assert m14["iac"] is not None and "<couldn't check>" in m14["iac"]
+        assert (m14["done"], m14["requested"]) == (False, False)
+        _write("deploy.moves.json", body, {})
+    finally:
+        clear(owner_sql, w)
+
+
+# --- The report --------------------------------------------------------------------------------
+
+
+async def test_report_rerender_makes_no_model_call(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    import anthropic
+
+    w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        approve_all(owner_sql, group)
+        await write_report(w.tenant, group, plan, contexts, at=DAY1 + timedelta(hours=2))
+
+        def no_model(*args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("re-rendering a report must not call the model")
+
+        monkeypatch.setattr(anthropic, "AsyncAnthropic", no_model)
+        monkeypatch.setattr(get_settings(), "narrative_enabled", True)
+        r = await client.get(path(w.tenant, group, "/report"), headers=w.headers)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        stored = owner_sql(
+            "SELECT narrative FROM map_report WHERE group_id = %s AND status = 'ready' "
+            "ORDER BY created_at DESC LIMIT 1",
+            group,
+        )[0][0]
+        assert body["sections"]["summary"] == stored["summary"]
+        assert set(body["sections"]) == {
+            "summary",
+            "howItRuns",
+            "tune",
+            "otherWays",
+            "couldntSee",
+            "appendix",
+        }
+        assert body["narrativeSource"]["summary"] == "template" and body["modelId"] is None
+        assert body["legend"].startswith("Each range shows")
+        _write("deploy.report.json", body, {})
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_report_without_stored_wording_gets_template_text(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group, _, _ = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        owner_sql(
+            "UPDATE map_report SET narrative = NULL, narrative_source = NULL WHERE group_id = %s",
+            group,
+        )
+        body = (await client.get(path(w.tenant, group, "/report"), headers=w.headers)).json()
+        assert "being checked by Cloudboosta" in body["sections"]["summary"]
+        assert "[[" not in body["sections"]["summary"]
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_report_run_member_only(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    queued: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+    async def record(tenant_id: uuid.UUID, group_id: uuid.UUID) -> None:
+        queued.append((tenant_id, group_id))
+
+    w, group, _, _ = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        monkeypatch.setattr(deploy_jobs, "defer_report", record)
+        monkeypatch.setattr(get_settings(), "jobs_mode", "queue")
+        run = path(w.tenant, group, "/report/run")
+        viewer = await as_role(client, login, owner_sql, w.tenant, "viewer")
+        assert (await client.post(run, headers=viewer)).status_code == 403
+        assert queued == []
+        member = await as_role(client, login, owner_sql, w.tenant, "member")
+        r = await client.post(run, headers=member)
+        assert (r.status_code, r.content) == (202, b"")
+        assert queued == [(uuid.UUID(w.tenant), uuid.UUID(group))]
+        r = await client.post(path(w.tenant, str(uuid.uuid4()), "/report/run"), headers=member)
+        assert r.status_code == 404
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_read_routes_404_when_deploy_off_or_other_tenant(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        rests = (
+            "/moves",
+            "/options",
+            f"/options/{wl}/lambda_event",
+            f"/options/{wl}/lambda_event/break-even",
+            "/report",
+        )
+        # Another workspace's member: the group isn't theirs.
+        other = await login()
+        mine = await create_tenant(client, other)
+        monkeypatch.setattr(get_settings(), "costmap_deploy_workspaces", f"{w.tenant},{mine['id']}")
+        for rest in rests:
+            r = await client.get(path(mine["id"], group, rest), headers=other)
+            assert r.status_code == 404, rest
+            r = await client.get(path(w.tenant, group, rest), headers=other)
+            assert r.status_code == 404, rest
+        monkeypatch.setattr(get_settings(), "costmap_deploy", False)
+        for rest in rests:
+            r = await client.get(path(w.tenant, group, rest), headers=w.headers)
+            assert (r.status_code, r.json()) == (404, NOT_AVAILABLE), rest
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_options_capture(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """The options capture shows a pending row and listed, blocked and couldn't-price rows."""
+    w, group, _, _ = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        body = (await client.get(path(w.tenant, group, "/options"), headers=w.headers)).json()
+        _write("deploy.options.json", body, {})
+    finally:
+        clear(owner_sql, w)
