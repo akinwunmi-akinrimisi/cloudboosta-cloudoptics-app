@@ -222,6 +222,46 @@ def test_cold_run_has_its_own_budget() -> None:
     assert g.verdict([result(within)], cold=True).ok
 
 
+def test_a_cold_run_is_judged_by_the_cold_budget_only() -> None:
+    """The cold step explains each statement once, right after the restart: that one run is
+    the cold time, not a warm median (CI run 51577949014 failed xl on both)."""
+    n = len(workload.OVERVIEW)
+    once = [[g.COLD_BUDGET_MS / n] for _ in range(n)]  # over the warm budget, within the cold
+    assert g.verdict([result(once)], cold=True).ok
+
+
+def test_an_advisory_tier_over_budget_is_reported_not_failed() -> None:
+    """ADR-028 §7: the XL workspace's cold Overview is reported for the founder to decide, not
+    blocking; its plan rules still fail it, and other tiers are not affected."""
+    n = len(workload.OVERVIEW)
+    slow = [[g.COLD_BUDGET_MS / n + 1] for _ in range(n)]
+    xl = frozenset({"xl"})
+    v = g.verdict([result(slow)], cold=True, advisory=xl)
+    assert v.ok and v.problems == []
+    assert len(v.notes) == 1 and "xl: cold Overview SQL" in v.notes[0]
+    assert "not blocking" in g.summary_markdown([result(slow)], v, cold=True)
+    assert not g.verdict([result(slow)], cold=True).ok
+    shape = result(slow)
+    shape.findings.append(g.Finding("daily", 3, "cost_daily", "Seq Scan", "reads the whole table"))
+    assert not g.verdict([shape], cold=True, advisory=xl).ok
+    t5 = g.WorkspaceResult("t", "t5", result(slow).statements)
+    assert not g.verdict([t5], cold=True, advisory=xl).ok
+
+
+def test_advisory_tiers_are_read_from_a_comma_list() -> None:
+    assert g.advisory_tiers("xl") == frozenset({"xl"})
+    assert g.advisory_tiers("xl, t5") == frozenset({"xl", "t5"})
+    assert g.advisory_tiers("") == frozenset()
+
+
+def test_the_cold_summary_shows_the_first_run_not_the_median() -> None:
+    r = result([[30.0, 5.0, 5.0], [80.0, 50.0, 50.0]], requests=["me", "summary"])
+    cold = g.summary_markdown([r], g.Verdict(True, []), cold=True)
+    assert "Cold (first run)" in cold and "| 110.0 |" in cold and "summary (80.0 ms)" in cold
+    warm = g.summary_markdown([r], g.Verdict(True, []), cold=False)
+    assert "Warm (median)" in warm and "| 55.0 |" in warm and "summary (50.0 ms)" in warm
+
+
 def test_a_request_without_sql_fails_so_an_empty_capture_cannot_pass() -> None:
     v = g.verdict([g.WorkspaceResult("t", "xl", [])])
     assert not v.ok

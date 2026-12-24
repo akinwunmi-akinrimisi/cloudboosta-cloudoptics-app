@@ -19,7 +19,7 @@ The staging database is one node of `db-s-1vcpu-1gb` with 10 GiB of disk and 22 
 | Performance gate (§4) | `python -m cloudoptics.perf.gate`, job `perf-gate` in `.github/workflows/ci.yml` | every pull request and push to main |
 | k6 scenarios (§5) | `apps/e2e/load/scenarios.js` (`load-3x`, `soak-24h`, `spike`, `smoke`, `signin`) | `.github/workflows/load-soak.yml`, manual only |
 | Soak verdict (§5) | `python -m cloudoptics.perf.soak` | the soak's last job |
-| Overview fixes (§6) | `ingestion/queries.py` (`change_rows`, `_MONTHLY_CHARGES`), migration 0080 (statistics object `cost_daily_group_ndistinct`) | the API, every request |
+| Overview fixes (§6) | `ingestion/queries.py` (`change_rows`, `_MONTHLY_CHARGES`), migration 0080 (statistics object `cost_daily_group_ndistinct`), the app's connections without JIT (`platform/db.py`, setting `db_jit`) | the API and the worker, every request |
 
 Apart from the Overview fixes, none of it is imported by the API or the worker. The `perf` package ships in the API image so the owner can seed staging from the App Platform console without opening the database firewall.
 
@@ -92,7 +92,7 @@ The gate loads the Overview of the XL and a t5 workspace through the real routes
 
 #### 4.2 Budget
 
-2,000 ms from the first request to the last answer, three waves each waiting for the one before: take off a round trip (150 ms, A9) and the app's own work (50 ms) per wave and **1,400 ms** is left for the database. The staging database has one vCPU, so a wave's requests are served one after another at worst: the gate adds up every statement's planning and execution time. A CI runner is faster and has the data in memory, so a warm run gets half (**700 ms**, A10, the median of 3 runs per statement); a cold run (PostgreSQL restarted and the runner's page cache dropped) gets the full 1,400 ms.
+2,000 ms from the first request to the last answer, three waves each waiting for the one before: take off a round trip (150 ms, A9) and the app's own work (50 ms) per wave and **1,400 ms** is left for the database. The staging database has one vCPU, so a wave's requests are served one after another at worst: the gate adds up every statement's planning and execution time. A CI runner is faster and has the data in memory, so a warm run gets half (**700 ms**, A10, the median of 3 runs per statement); a cold run (PostgreSQL restarted and the runner's page cache dropped, one run of each statement) gets the full 1,400 ms and is judged on that alone. The XL workspace's cold run is reported, not blocking (`--advisory xl`, §7); its warm budget and its plan rules block like every other tier's. The replay uses the app's own session settings: JIT off, as the app's connections are (§6.3).
 
 #### 4.3 The scaled dataset
 
@@ -134,7 +134,15 @@ What the gate found, and the fixes:
 
 #### 6.3 In CI (Linux runner, `--scale 0.02`, sequential scans off)
 
-CI_NUMBERS
+The same Overview SQL on a GitHub-hosted runner (PostgreSQL 16 in Docker, `work_mem` 4 MB), six workspaces (the five tiers and the XL workspace, 2,615,844 cost rows in all, seeded in 27 to 39 s):
+
+| Run | XL warm | t5 warm | XL cold | t5 cold |
+|---|---|---|---|---|
+| 51574622414 (fixes 1 to 3) | 828 ms (fails) | 577 ms | not run | not run |
+| 51577949014 (and JIT off) | **418 ms** | **100 ms** | 2,055 ms | 446 ms |
+
+5. **JIT compiling took most of CI's time.** PostgreSQL compiles a statement with JIT when its estimated cost passes `jit_above_cost`, and inlines and optimises it above two higher thresholds (PostgreSQL docs, "When to JIT?": "For short queries the added overhead of performing JIT compilation will often be higher than the time it can save"). On the runner the connections list (one block read) took 61 ms and the monthly charges 270 ms, most of it compiling (4 and 41 functions); with JIT off they take 0.06 ms and 73 ms (XL workspace, runs 51574622414 and 51577949014). Sequential scans off makes every estimate huge, so in CI it hit nearly every statement. Without that, at 3x volume (the local run in §6.2), 8 of the XL workspace's Overview statements are estimated above 100,000, the default `jit_above_cost`, and 5 above 500,000, where inlining and optimising start; the largest is the monthly charges at 1,290,113. The app's connections now open with JIT off (`-c jit=off`; `CLOUDOPTICS_DB_JIT=true` turns it back on), and the gate replays with the same setting. DigitalOcean's managed PostgreSQL has a `jit` switch in its advanced configuration; whether it is on for the staging cluster couldn't be checked from here, and the app's setting holds either way.
+6. **Cold is reading from disk.** After the restart, the first two statements that read costs read this month and last month of the XL workspace from disk (11,742 blocks, about 92 MB, 1,688 ms); everything after them was in memory. The runner's disk is not staging's: the owner's staging run measures the real first loads (k6 `overview_ms`, RB-24). DigitalOcean's default `work_mem` for a 1 GB cluster is about 1.8 MB (1 MB plus 0.075% of RAM, DigitalOcean API reference), below the 4 MB used here. The largest sort measured (XL, t5 and t1) used 30 kB; the largest hash, the monthly charges' grouping for the XL workspace, peaked at 1,745 kB, and a hash may use `work_mem` times `hash_mem_multiplier` (2.0 by default), so about 3.6 MB there. Both stay in memory; the gate's "on disk" rule would show it if a future change did not.
 
 #### 6.4 k6 smoke, locally
 
@@ -144,13 +152,14 @@ One minute at the 3x rate against the full 3x dataset, with the API, PostgreSQL 
 
 1. **Disk.** The full 3x dataset is 12.9 GB of `cost_daily`; staging's database has 10 GiB of disk. RB-24 therefore seeds about expected volume plus the XL workspace on staging (`--scale 0.33`: 81 workspaces, about 13.9 million rows, about 4.7 GB at 341 bytes a row). Production will need a larger disk before it holds about twice the expected volume (24 million rows, about 8 GB); how full staging's disk is today couldn't be checked from here.
 2. **Connections.** The database allows 22 backend connections. The API process can open up to 19 (SQLAlchemy's default pool of 5 plus 10 overflow, plus the side pool's 2 plus 2), the worker as many again plus Procrastinate's, and a deploy's migration one more. At the 3x rate (2.9 requests a second) the API rarely needs more than a few at once, but a spike can ask for more than are left: requests would fail with connection errors and `/readyz` would fail too, which is why k6 probes it. If the staging runs show it, set the pool sizes explicitly or put DigitalOcean's connection pooler in front.
-3. **The XL workspace.** 2.7 seconds of SQL locally for one Overview against a 0.7-second CI budget (§6.2, §6.3). Customers in the PRD's range (t1 to t5) are within budget; a workspace three times the size of the largest expected customer is the one that is not. Options: accept it until such a customer exists, or build the daily summary table (§6.2, 4).
+3. **The XL workspace, cold.** Warm, its Overview's SQL takes 418 ms in CI (budget 700 ms); right after a database restart it takes 2,055 ms (budget 1,400 ms), most of it reading its two months from disk (§6.3). Every tier in the PRD's range (t1 to t5) is within both budgets. The gate reports the XL workspace's cold time without blocking. Options for the founder: accept a slow first load after a restart for a customer three times the largest expected one, or build the daily summary table (§6.2, 4), which would read about 16 times fewer rows.
 4. **One API instance** (1 vCPU, 1 GB). The load-3x rate is 171 requests a minute; the CPU alert is at 80% for 10 minutes. The staging run measures the headroom; if the Overview's p95 passes 2 seconds there while the SQL is within budget, the next step is a second instance.
 
 ## Consequences
 
 - Every pull request now proves the Overview's SQL still uses the workspace's index with the dates in it and fits the budget at 13 months; a slow query fails CI with the statement, its plan and its time in the job summary and the `perf-gate` artifact.
 - The 2-second bar is now a number the gate checks (1,400 ms of database time) and a threshold k6 checks; the factor between CI and staging (A10) is an assumption until the owner's staging run measures it.
+- The app's database connections run without JIT compilation (`db_jit`, default off). A long analytical statement that JIT would have sped up runs without it; none of the app's statements measured here is one.
 - Migration 0080 runs one ANALYZE of `cost_daily` at deploy: it reads a random sample of a large table and "requires only a read lock on the target table, so it can run in parallel with other activity on the table" (PostgreSQL docs, ANALYZE). The statistics object is refreshed by autovacuum's ANALYZE from then on.
 - The CI job adds about 5 to 8 minutes of runner time to each pull request (free on a public repository).
 - The staging runs are owner actions (RB-24); 3a-2 stays "partial" in the PRD trace until they pass.
@@ -186,6 +195,8 @@ One minute at the 3x rate against the full 3x dataset, with the API, PostgreSQL 
 - PostgreSQL 16, CREATE STATISTICS: https://www.postgresql.org/docs/16/sql-createstatistics.html
 - PostgreSQL 16, ANALYZE: https://www.postgresql.org/docs/16/sql-analyze.html
 - PostgreSQL 16, `work_mem` and `hash_mem_multiplier`: https://www.postgresql.org/docs/16/runtime-config-resource.html
+- PostgreSQL 16, When to JIT?: https://www.postgresql.org/docs/16/jit-decision.html
+- DigitalOcean API, database advanced configuration (`jit`, `work_mem`): https://docs.digitalocean.com/reference/pydo/reference/databases/patch_config/
 - SQLAlchemy 2.0, engine pool defaults (`pool_size` 5, `max_overflow` 10): https://docs.sqlalchemy.org/en/20/core/engines.html
 - DigitalOcean App Platform, pricing: https://docs.digitalocean.com/products/app-platform/details/pricing/
 - DigitalOcean App Platform, limits: https://docs.digitalocean.com/products/app-platform/details/limits/

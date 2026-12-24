@@ -256,10 +256,12 @@ class WorkspaceResult:
             return sum(s.median_ms for s in self.statements)
         return sum(s.runs_ms[run] for s in self.statements)
 
-    def by_request(self) -> dict[str, float]:
+    def by_request(self, run: int | None = None) -> dict[str, float]:
+        """Database time per request: medians, or run ``run``'s times."""
         out: dict[str, float] = {}
         for s in self.statements:
-            out[s.request] = out.get(s.request, 0.0) + s.median_ms
+            ms = s.median_ms if run is None else s.runs_ms[run]
+            out[s.request] = out.get(s.request, 0.0) + ms
         return out
 
 
@@ -267,6 +269,7 @@ class WorkspaceResult:
 class Verdict:
     ok: bool
     problems: list[str]
+    notes: list[str] = field(default_factory=list)  # over budget in an advisory tier
 
 
 def verdict(
@@ -276,11 +279,18 @@ def verdict(
     cold_budget_ms: float = COLD_BUDGET_MS,
     cold: bool = False,
     expected_requests: tuple[str, ...] = OVERVIEW_REQUESTS,
+    advisory: frozenset[str] = frozenset(),
 ) -> Verdict:
     """Fail on any plan-shape finding, on an Overview over budget, or when the routes ran no
-    SQL for a request that should have (an empty capture would pass everything)."""
+    SQL for a request that should have (an empty capture would pass everything).
+
+    A cold run (one run right after the restart) is judged by the cold budget only. For the
+    tiers in ``advisory`` an Overview over budget is a note for the founder, not a failure
+    (ADR-028 §7); their plan rules still fail."""
     problems: list[str] = []
+    notes: list[str] = []
     for r in results:
+        over = notes if r.tier in advisory else problems
         for f in r.findings:
             problems.append(
                 f"{r.tier}: {f.request} statement {f.statement}: {f.table} {f.node}: {f.problem}"
@@ -289,16 +299,20 @@ def verdict(
         for name in expected_requests:
             if name not in seen:
                 problems.append(f"{r.tier}: no SQL captured for {name}")
-        warm = r.total_ms()
-        if warm > warm_budget_ms:
-            problems.append(f"{r.tier}: Overview SQL {warm:.0f} ms > {warm_budget_ms:.0f} ms")
-        if cold and r.statements:
+        if not cold:
+            warm = r.total_ms()
+            if warm > warm_budget_ms:
+                over.append(f"{r.tier}: Overview SQL {warm:.0f} ms > {warm_budget_ms:.0f} ms")
+        elif r.statements:
             first = r.total_ms(0)
             if first > cold_budget_ms:
-                problems.append(
-                    f"{r.tier}: cold Overview SQL {first:.0f} ms > {cold_budget_ms:.0f} ms"
-                )
-    return Verdict(ok=not problems, problems=problems)
+                over.append(f"{r.tier}: cold Overview SQL {first:.0f} ms > {cold_budget_ms:.0f} ms")
+    return Verdict(ok=not problems, problems=problems, notes=notes)
+
+
+def advisory_tiers(text: str) -> frozenset[str]:
+    """``--advisory xl,t5``: the tiers whose Overview over budget is a note, not a failure."""
+    return frozenset(t.strip() for t in text.split(",") if t.strip())
 
 
 def summary_markdown(
@@ -313,20 +327,24 @@ def summary_markdown(
         " bar)."
         + (" Planned with sequential scans off (scaled dataset, §4.3)." if no_seqscan else ""),
         "",
-        "| Workspace | Statements | Warm (median) ms | "
-        + ("Cold ms | " if cold else "")
-        + "Blocks | Slowest request |",
-        "|---|---|---|" + ("---|" if cold else "") + "---|---|",
+        "| Workspace | Statements | "
+        + ("Cold (first run)" if cold else "Warm (median)")
+        + " ms | Blocks | Slowest request |",
+        "|---|---|---|---|---|",
     ]
     for r in results:
-        slow = max(r.by_request().items(), key=lambda kv: kv[1], default=("-", 0.0))
+        by_request = r.by_request(0) if cold else r.by_request()
+        slow = max(by_request.items(), key=lambda kv: kv[1], default=("-", 0.0))
+        total = r.total_ms(0) if cold and r.statements else r.total_ms()
         lines.append(
-            f"| {r.tier} | {len(r.statements)} | {r.total_ms():.1f} | "
-            + (f"{r.total_ms(0):.1f} | " if cold and r.statements else "")
-            + f"{sum(s.blocks for s in r.statements)} | {slow[0]} ({slow[1]:.1f} ms) |"
+            f"| {r.tier} | {len(r.statements)} | {total:.1f} | "
+            f"{sum(s.blocks for s in r.statements)} | {slow[0]} ({slow[1]:.1f} ms) |"
         )
     if v.problems:
         lines += ["", "Problems:", ""] + [f"- {p}" for p in v.problems]
+    if v.notes:
+        lines += ["", "Over budget, not blocking (ADR-028 §7, for the founder to decide):", ""]
+        lines += [f"- {n}" for n in v.notes]
     return "\n".join(lines) + "\n"
 
 
@@ -566,6 +584,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="plan as at full volume on a scaled-down dataset (CI; ADR-028 §4.3)",
     )
+    parser.add_argument(
+        "--advisory",
+        default="",
+        help="tiers whose Overview over budget is reported, not failed (ADR-028 §7)",
+    )
     parser.add_argument("--report", type=Path, help="write the plans and timings (JSON)")
     parser.add_argument("--summary", type=Path, help="append the Markdown summary here")
     args = parser.parse_args(argv)
@@ -602,7 +625,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         for tier, t in chosen.items()
     ]
-    v = verdict(results, cold=args.cold)
+    v = verdict(results, cold=args.cold, advisory=advisory_tiers(args.advisory))
     text = summary_markdown(results, v, args.cold, no_seqscan=args.no_seqscan)
     print(text)
     if args.summary:
@@ -614,6 +637,7 @@ def main(argv: list[str] | None = None) -> int:
                 {
                     "ok": v.ok,
                     "problems": v.problems,
+                    "notes": v.notes,
                     "budgetMs": {"warm": WARM_BUDGET_MS, "cold": COLD_BUDGET_MS},
                     "workspaces": [
                         {

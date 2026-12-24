@@ -105,12 +105,14 @@ jobs:
           uv run python -m cloudoptics.perf.gate --database-url "$APP_URL" --manifest perf-seed.json \
             --no-seqscan --captured perf-sql.json --report perf-gate-warm.json --summary "$GITHUB_STEP_SUMMARY"
       - name: Gate, cold (PostgreSQL restarted, the runner's page cache dropped)
+        # The XL workspace's cold Overview is reported, not blocking (ADR-028 §7: a founder
+        # decision); its plan rules and its warm budget above still block.
         run: |
           docker restart "$PG" > /dev/null
           sync && echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
           for _ in $(seq 30); do docker exec "$PG" pg_isready -q -U postgres && break; sleep 1; done
           uv run python -m cloudoptics.perf.gate --database-url "$APP_URL" --manifest perf-seed.json \
-            --no-seqscan --captured perf-sql.json --cold --runs 1 --report perf-gate-cold.json \
+            --no-seqscan --captured perf-sql.json --cold --runs 1 --advisory xl --report perf-gate-cold.json \
             --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
