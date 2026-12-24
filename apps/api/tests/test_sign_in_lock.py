@@ -205,7 +205,7 @@ def test_3a_3_0081_round_trip_as_a_plain_owner() -> None:
         cfg = Config(str(API_DIR / "alembic.ini"))
         url = _with_db(ADMIN_URL, name).replace("postgresql://", "postgresql+psycopg://")
         cfg.set_main_option("sqlalchemy.url", url)
-        command.upgrade(cfg, "0080")
+        command.upgrade(cfg, "0078")
         with psycopg.connect(_with_db(ADMIN_URL, name), autocommit=True) as conn:
             conn.execute("SELECT set_config('mig_test.owner', %s, false)", (owner,))
             conn.execute(OWN_ALL)
@@ -219,12 +219,12 @@ def test_3a_3_0081_round_trip_as_a_plain_owner() -> None:
         with psycopg.connect(_with_db(ADMIN_URL, name), autocommit=True) as conn:
             before = _function(conn)
             security = (True, ["search_path=pg_catalog, public, pg_temp"], owner, True, False)
-            assert before[:5] == security and before[6:] == ("0080", owner)
+            assert before[:5] == security and before[6:] == ("0078", owner)
             command.upgrade(cfg, "0081")
             up = _function(conn)
             assert up[:5] == security and up[6:] == ("0081", owner)
             assert "u.email::text = p_email" in str(up[5]) and up[5] != before[5]
-            command.downgrade(cfg, "0080")
+            command.downgrade(cfg, "0078")
             assert _function(conn) == before  # 0041's function, word for word
             command.upgrade(cfg, "0081")
             assert _function(conn) == up

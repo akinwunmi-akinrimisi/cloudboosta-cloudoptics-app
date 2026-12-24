@@ -20,13 +20,13 @@ acquire a FOR UPDATE lock", and row-level locks "are released at transaction end
 24 Dec 2026).
 
 Revision ID: 0081
-Revises: 0080
+Revises: 0078
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0081"
-down_revision = "0080"
+down_revision = "0078"
 branch_labels = None
 depends_on = None
 
