@@ -16,6 +16,7 @@ import json
 import uuid
 from dataclasses import replace
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 from httpx import AsyncClient
@@ -34,7 +35,13 @@ from cloudoptics.costmap.deploy.replatform import OptionEval
 from cloudoptics.costmap.deploy.types import DeployContext
 from cloudoptics.costmap.deploy_jobs import ReportRows
 from cloudoptics.costmap.deploy_reviews import sync_report
-from cloudoptics.costmap.deploy_views import couldnt_rows
+from cloudoptics.costmap.deploy_views import (
+    ReportView,
+    Stored,
+    couldnt_rows,
+    report_view,
+    stored_pack,
+)
 from cloudoptics.costmap.report.copy import RANGE_LEGEND, fmt_money, fmt_payback, fmt_range_parts
 from cloudoptics.costmap.report.narrative import write_narrative
 from cloudoptics.platform.db import get_sessionmaker, scope
@@ -647,6 +654,87 @@ def test_over_limit_row_is_counted_from_the_plan() -> None:
     assert [r.key for r in couldnt_rows(plan(None))] == ["lambda_config"]
 
 
+# Two parts, each with Fargate recommended; the stored why: of the first quotes the second's
+# range (as a why: may: the validator checks only that each figure is the pack's).
+PA = "P-worker-1-ecs_fargate-x86-64"
+PB = "P-worker-2-ecs_fargate-x86-64"
+RANGE_B = "$40 to $95 a month, likely $70"
+
+
+def _pack_item(text: str) -> dict[str, Any]:
+    return {
+        "kind": "option",
+        "item_id": "ecs_fargate/x86_64",
+        "option": "ecs_fargate",
+        "variant": "x86_64",
+        "status": "recommended",
+        "title": "Amazon ECS on AWS Fargate",
+        "saving_month": {"p10": "$40", "p50": "$70", "p90": "$95", "text": text},
+    }
+
+
+def _two_parts(review_b: str | None, source: str = "llm") -> ReportView:
+    """The report of two recommended Fargate options, the first approved, as Claude wrote it
+    when both were shown; the second's row review is ``review_b`` now."""
+    raw = {
+        "facts": {},
+        "items": {PA: _pack_item("$10 to $30 a month, likely $20"), PB: _pack_item(RANGE_B)},
+        "sections": ["summary", f"why:{PA}", f"why:{PB}"],
+        "labels": ["worker 1", "worker 2"],
+    }
+    pack = stored_pack(raw, [["worker 1", "wA"], ["worker 2", "wB"]], real_names=False)
+
+    def opt(w: str) -> dict[str, Any]:
+        return {
+            "workload_id": w,
+            "option_id": "ecs_fargate",
+            "variant": "x86_64",
+            "status": "recommended",
+            "review_needed": True,
+        }
+
+    stored = Stored(
+        report_id="r1",
+        created_at=DAY1,
+        plan={"workloads": [{"workload_id": w, "options": [opt(w)]} for w in ("wA", "wB")]},
+        reviews={
+            ("wA", "ecs_fargate", "x86_64"): "approved",
+            ("wB", "ecs_fargate", "x86_64"): review_b,
+        },
+        labels={"wA": "worker 1", "wB": "worker 2"},
+    )
+    why_a = f"[[worker 1]] can run on Fargate [{PA}]. The other part would save {RANGE_B} [{PB}]."
+    sections = ("summary", f"why:{PA}", f"why:{PB}")
+    return report_view(
+        stored=stored,
+        pack=pack,
+        narrative={"summary": "Two parts can move.", f"why:{PA}": why_a, f"why:{PB}": "B moves."},
+        narrative_source=dict.fromkeys(sections, source),
+        model_id="claude-opus-5-5",
+        wording_note=None,
+        names={"wA": "web", "wB": "api"},
+    )
+
+
+def test_stored_wording_drops_whole_when_the_gate_changes_the_pack() -> None:
+    """#192 follow-up: when the read-time gate hides anything the stored pack showed, every
+    stored section is template text from the gated pack, since any of them may quote what is
+    hidden now (a why: may name another part's figures), and the report has no model id."""
+    for review_b in ("pending", "rejected", None):
+        rep = _two_parts(review_b)
+        assert RANGE_B not in rep.model_dump_json(by_alias=True), review_b
+        assert set(rep.narrative_source) == {"summary", f"why:{PA}"}, review_b
+        assert set(rep.narrative_source.values()) == {"template"}, review_b
+        assert rep.model_id is None, review_b
+    # Nothing hidden now: the stored wording stands, with its model.
+    rep = _two_parts("approved")
+    assert RANGE_B in rep.sections.other_ways
+    assert set(rep.narrative_source.values()) == {"llm"} and rep.model_id == "claude-opus-5-5"
+    # Stored wording that is all template text has no model id either.
+    rep = _two_parts("approved", source="template")
+    assert set(rep.narrative_source.values()) == {"template"} and rep.model_id is None
+
+
 async def test_report_without_stored_wording_gets_template_text(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch, cw
 ) -> None:
@@ -727,5 +815,34 @@ async def test_options_capture(  # type: ignore[no-untyped-def]
     try:
         body = (await client.get(path(w.tenant, group, "/options"), headers=w.headers)).json()
         _write("deploy.options.json", body, {})
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_options_capture_with_payback(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """With a day rate the one-off cost has its effort part, so options pay back in a range of
+    months (the planner's P10, P50 and P90, null where too many draws never pay back, and the
+    share that never does). The capture ``deploy.options.payback.json`` holds the approved
+    Fargate row with its payback, for the screens' capture-parse tests (#192 follow-up)."""
+    contexts = [replace(c, day_rate_usd=Decimal(800)) for c in two_workloads()]
+    plan = recommend(plan_of(contexts), FARGATE)
+    w, group, _, _ = await app_with_report(client, login, owner_sql, monkeypatch, plan)
+    try:
+        approve_all(owner_sql, group)
+        await write_report(w.tenant, group, plan, contexts, at=DAY1 + timedelta(hours=2))
+        body = (await client.get(path(w.tenant, group, "/options"), headers=w.headers)).json()
+        row = row_of(body, web_workload(plan), FARGATE)
+        assert row["review"] == "approved", row
+        back = option_of(plan, FARGATE).payback
+        assert back is not None and back.p50 is not None
+        assert row["payback"] == {
+            "p10": None if back.p10 is None else str(back.p10),
+            "p50": str(back.p50),
+            "p90": None if back.p90 is None else str(back.p90),
+            "shareNever": str(back.share_never),
+        }
+        _write("deploy.options.payback.json", body, {})
     finally:
         clear(owner_sql, w)

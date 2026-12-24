@@ -6,7 +6,8 @@
 - The request keeps the item's ``decision_key`` (0074 for options, 0077 for moves), so the report
   job marks it changed when the advice moves (``deploy_reviews`` step 2, #185).
 - Only the stored plan's items (never the present setup's row), and never an option Cloudboosta
-  rejected under its current key, even before the next report (#199 review).
+  rejected under its current key, even before the next report (#199 review), and whatever the
+  review setting (#192 follow-up).
 - One open request per item: asking again answers the existing one (200), nothing is recorded,
   audited or emailed twice; requests at once make one (the group lock, and 0077's index).
 - Cloudoptics staff get an email with a link only (FQ3, S48): no workspace, application,
@@ -594,7 +595,7 @@ def with_fargate(plan: Plan, change: Callable[[Any], Any]) -> Plan:
     )
 
 
-def saving_moved(plan: Plan, by: int = 1000) -> Plan:
+def saving_moved(plan: Plan, by: Decimal | int = 1000) -> Plan:
     """The plan with Fargate's saving moved by ``by`` dollars a month and nothing else: the same
     decision key, past the re-check threshold (X5), so the report job opens a new review."""
 
@@ -705,7 +706,7 @@ async def test_rejected_again_after_the_recheck(  # type: ignore[no-untyped-def]
         clear(owner_sql, w)
 
 
-async def test_a_rejection_doesnt_count_once_review_is_off(  # type: ignore[no-untyped-def]
+async def test_a_rejection_counts_with_review_off(  # type: ignore[no-untyped-def]
     client: AsyncClient,
     login,
     owner_sql,
@@ -714,9 +715,13 @@ async def test_a_rejection_doesnt_count_once_review_is_off(  # type: ignore[no-u
     outbox: Outbox,
     staff_email: str,  # noqa: F811
 ) -> None:
-    """#199 verify: staff reject the option, then review is switched off (FQ1: once judges (a)
-    and (a2) pass). The next report ignores the rejection and shows the option recommended with
-    its figures, so it can be asked for: a decision is read only while the row is pending."""
+    """#192 follow-up (replaces #199 verify's rule): staff reject the option, then review is
+    switched off (FQ1: once judges (a) and (a2) pass). The rejection stands under the option's
+    key whatever the setting: the next report's row says ``rejected``, so the request is refused
+    (409, ``BUILD_REJECTED``). A saving moved past the re-gate threshold releases it at once
+    (there is no review to open): the row has no review and, though the option's newest review
+    under the key is still the rejection, the request follows the row (#199 verify). So does a
+    new key (an answer changed)."""
     w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
     try:
         wl = web_workload(plan)
@@ -725,6 +730,30 @@ async def test_a_rejection_doesnt_count_once_review_is_off(  # type: ignore[no-u
         off = with_fargate(plan, lambda o: replace(o, review_needed=False))
         await write_report(
             w.tenant, group, off, contexts, at=DAY1 + timedelta(hours=2), review_on=False
+        )
+        assert fargate_row_review(owner_sql, group) == "rejected"
+        assert [s for s, _ in fargate_reviews(owner_sql, group)] == ["rejected"]
+        r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert r.status_code == 409, r.text
+        assert r.json()["title"] == BUILD_REJECTED
+        await costmap_jobs.settle()
+        assert requests(owner_sql, group) == [] and outbox.sent == []
+        await write_report(
+            w.tenant,
+            group,
+            saving_moved(off),
+            contexts,
+            at=DAY1 + timedelta(hours=2, minutes=30),
+            review_on=False,
+        )
+        assert fargate_row_review(owner_sql, group) is None
+        assert [s for s, _ in fargate_reviews(owner_sql, group)] == ["rejected"]
+        r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert r.status_code == 201, r.text
+        close_all(owner_sql, group)
+        changed = [replace(c, answers=replace(c.answers, busiest="weekend")) for c in contexts]
+        await write_report(
+            w.tenant, group, off, changed, at=DAY1 + timedelta(hours=3), review_on=False
         )
         assert fargate_row_review(owner_sql, group) is None
         assert [s for s, _ in fargate_reviews(owner_sql, group)] == ["rejected"]
@@ -737,6 +766,52 @@ async def test_a_rejection_doesnt_count_once_review_is_off(  # type: ignore[no-u
             if (o["optionId"], o["variant"]) == FARGATE
         ]
         assert shown["status"] == "recommended" and shown["saving"] is not None
+        r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert r.status_code == 201, r.text
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_an_approval_holding_under_the_key_beats_the_rejection_with_review_off(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+) -> None:
+    """#192 follow-up: with review off a rejection stands only while no live review holds under
+    the key, the precedence the report job keeps with review on. Rejected at a saving, re-checked
+    once it moved past the re-gate threshold and approved; then review is off and the saving is
+    between the two, within the threshold of both: the approval counts, so the option is shown
+    and can be asked for."""
+    w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        saving = option_of(plan, FARGATE).saving
+        assert saving is not None and saving.p10 > 0
+        gap = max(saving.p50 / 4, Decimal(50))  # X5's threshold for the rejected saving
+        await reject_fargate(client, login, owner_sql, group, staff_email)
+        moved = saving_moved(plan, gap * Decimal("1.2"))
+        await write_report(w.tenant, group, moved, contexts, at=DAY1 + timedelta(hours=2))
+        [(old, key), (new, same)] = fargate_reviews(owner_sql, group)
+        assert (old, new, same) == ("rejected", "pending", key)
+        [(review,)] = owner_sql(
+            "SELECT id FROM map_review WHERE group_id = %s AND status = 'pending'", group
+        )
+        staff = await login(staff_email, mfa=True)
+        r = await client.post(f"{REVIEWS}/{review}", headers=staff, json={"decision": "approved"})
+        assert r.status_code == 200, r.text
+        monkeypatch.setattr(get_settings(), "costmap_deploy_review", False)
+        between = with_fargate(
+            saving_moved(plan, gap * Decimal("0.6")), lambda o: replace(o, review_needed=False)
+        )
+        await write_report(
+            w.tenant, group, between, contexts, at=DAY1 + timedelta(hours=3), review_on=False
+        )
+        assert [s for s, _ in fargate_reviews(owner_sql, group)] == ["rejected", "approved"]
+        assert fargate_row_review(owner_sql, group) is None
         r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
         assert r.status_code == 201, r.text
     finally:

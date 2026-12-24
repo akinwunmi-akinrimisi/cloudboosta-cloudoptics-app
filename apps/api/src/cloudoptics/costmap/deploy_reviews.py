@@ -18,7 +18,10 @@ After the report job saves a plan, in the same scoped transaction:
    the option's key and ``needs_regate`` is false for it, no new pending row is made (the
    option stays hidden and out of the queue, and reads "Not recommended after Cloudboosta's
    review": step 4 writes ``review = rejected`` and the pack leaves it out); a new key queues
-   it again.
+   it again. **It stands whatever the review setting** (#192 follow-up): an option that needs no
+   review (review off) opens and closes no review row, but while no live row holds under its
+   key and a rejected row does, it is refused the same way; a new key, or with review off a
+   saving moved past the re-gate threshold (there is no review to open), releases it.
 2. **Build requests.** An open or contacted ``map_build_request`` whose item is gone (no longer
    in the plan, or there but neither recommended nor listed), whose option Cloudboosta's
    rejection now stands on (step 1; #199 review), or whose decision moved gets ``changed_at``
@@ -40,15 +43,18 @@ setting: a failed or not-judged gate and review off remove nothing from the plan
 non-bill moves become ``listed``, which keeps their rows and requests), so an item missing from
 such a plan is really gone; and the recommended bill-based moves (M19, M21-M23) a not-judged
 application still has keep their requests checked. Review off makes no new pending row (no
-option needs review).
+option needs review), but a rejection standing under an option's key still refuses it (step 1).
 3. **The customer pack (review I5).** ``report/pack.build_pack`` with ``visible`` true for every
    option when review is off, else only for an option whose review is approved under its
-   current key. Stored on ``map_report.pack``; the staff pack is built on the review screen.
+   current key; a recommended option whose rejection stands (step 1) is left out whatever
+   ``visible`` says. Stored on ``map_report.pack``; the staff pack is built on the review screen.
 4. **Each option row's review (plan Task 27, migration 0074).** The same ``visible`` decision
    is written on the report's ``map_option_eval`` rows, with each option's ``decision_key``, in
-   one statement: ``review`` is ``approved``, ``pending`` or ``rejected`` (step 1's standing
-   rejection) for a recommended option that needs review, NULL for every other row. The
-   customer routes read it, so they hide exactly what the pack hides, and the staff route
+   one statement: ``review`` is ``rejected`` for a recommended option whose rejection stands
+   under its key (step 1), whatever the review setting; else ``approved`` or ``pending`` for a
+   recommended option that needs review; NULL for every other row. The customer routes read
+   it, so they hide everything the pack hides, and more at read time (``deploy_views``: the
+   gate also covers a report made with review off once review is on again); the staff route
    refuses an approval whose key no longer matches the latest report's row. The label legend
    (label and the id it stands for) is stored on ``map_report.legend`` for the report's own
    rendering; the model never reads it. Each tune move row gets its ``decision_key`` too, in
@@ -193,14 +199,14 @@ def option_review(
     visible: Callable[[OptionEval], bool],
     rejected: bool = False,
 ) -> Literal["pending", "approved", "rejected"] | None:
-    """A report row's ``review`` (step 4): approved or pending for a recommended option that
-    needs review, by the pack's own ``visible``, or rejected while a rejection stands under its
-    key (step 1); None for every other row."""
+    """A report row's ``review`` (step 4): rejected while a rejection stands under its key
+    (step 1), whatever the review setting; else approved or pending for a recommended option
+    that needs review, by the pack's own ``visible``; None for every other row."""
+    if rejected:
+        return "rejected"
     if not review_on or e.status != "recommended" or not e.review_needed:
         return None
-    if visible(e):
-        return "approved"
-    return "rejected" if rejected else "pending"
+    return "approved" if visible(e) else "pending"
 
 
 def _versions(plan: Plan) -> dict[str, str]:
@@ -244,14 +250,21 @@ async def sync_report(
     }
     for wp in plan.workloads:
         for e in wp.options:
-            if answers is None or not e.review_needed:
+            if answers is None:
                 continue
-            wanted.add((e.workload_id, e.option_id, e.variant))
             key = decision_key(e, answers, versions)
             rows = live.get((e.workload_id, e.option_id, e.variant), [])
             holds = [
                 (rid, row, status) for rid, row, status in rows if not needs_regate(row, e, key)
             ]
+            refused = rejected.get((e.workload_id, e.option_id, e.variant), [])
+            if not e.review_needed:
+                # No review to open or close (review off), but a rejection standing under the
+                # key still refuses it, after a live row holding there, as below (#192 follow-up).
+                if not holds and any(not needs_regate(row, e, key) for row in refused):
+                    refused_now.add((e.workload_id, e.option_id, e.variant))
+                continue
+            wanted.add((e.workload_id, e.option_id, e.variant))
             if holds:
                 kept += 1
                 if any(status == "approved" for _, _, status in holds):
@@ -261,7 +274,6 @@ async def sync_report(
                 await db.execute(SUPERSEDE_REVIEW, {"id": rid, "why": "changed"})
                 superseded += 1
             live[(e.workload_id, e.option_id, e.variant)] = []
-            refused = rejected.get((e.workload_id, e.option_id, e.variant), [])
             if any(not needs_regate(row, e, key) for row in refused):
                 kept += 1  # rejected under this key: it stays hidden, not queued again
                 refused_now.add((e.workload_id, e.option_id, e.variant))

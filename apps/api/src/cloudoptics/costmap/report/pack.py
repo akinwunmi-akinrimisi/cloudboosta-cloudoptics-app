@@ -34,8 +34,9 @@ recommended option that isn't visible is the item ``P-…`` with only ``{"status
 "being_checked"}``: no saving, payback, effort, break-even or a fact carrying them, and no
 ``why:`` section, so a summary written from this pack can't mention it. Tune moves and listed or
 blocked options are always visible. A recommended option whose rejection by Cloudboosta stands
-under its key (``rejected(e)``, ``deploy_reviews`` step 1) is left out: it is not a
-recommendation, and the report names it on its own, with no number. The staff pack
+under its key (``rejected(e)``, ``deploy_reviews`` step 1) is left out whatever ``visible`` says
+(review off included; #192 follow-up): it is not a recommendation, and the report names it on
+its own, with no number. The staff pack
 (``visible`` always true) is for the review screen and is never sent to Claude.
 
 **Titles (Task 26).** A shown option or move carries its catalogue ``title``, the words the
@@ -302,9 +303,9 @@ def build_pack(
         for m in wp.tune:
             items[_pack_id(s, m.move_id)] = _move(m)
         for e in wp.options:
-            show = e.status != "recommended" or visible(e)
-            if not show and rejected is not None and rejected(e):
+            if rejected is not None and rejected(e):
                 continue  # Cloudboosta's rejection stands: not a recommendation (#192 review)
+            show = e.status != "recommended" or visible(e)
             pid = _pack_id(s, e.option_id, e.variant)
             items[pid] = _option(e, show)
             if not show:

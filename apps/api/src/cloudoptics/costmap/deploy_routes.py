@@ -885,8 +885,9 @@ class _Item:
     status: str
     decision_key: bytes | None
     #: The report row's ``review`` (0074): ``rejected`` (Cloudboosta's rejection stands under
-    #: its key; the customer reads "Not recommended after Cloudboosta's review"), ``pending``,
-    #: ``approved``, or None (no review needed, or review off).
+    #: its key, whatever the review setting; the customer reads "Not recommended after
+    #: Cloudboosta's review"), ``pending``, ``approved``, or None (no review needed, or review
+    #: off, and no rejection standing).
     review: str | None = None
     #: The daily drift check withdrew the option (plan Task 37): listed with ``TRAFFIC_CHANGED``,
     #: which the report job's step 2 counts as a change, so it isn't advice to ask for.
@@ -954,9 +955,9 @@ async def _rejected_now(
     """Cloudboosta's rejection of the option stands under the key the report stored for it:
     the report row says so, or the row is pending and the newest review under that key is
     rejected (staff decided since; the next report writes the row). Staff decide only pending
-    reviews, so for any other row (approved, or not gated: no review needed, or review off,
-    when the report ignores rejections) the row already says what the report says (#199
-    verify)."""
+    reviews, so for any other row (approved, or no review: none needed, or review off) the row
+    already says what the report says (#199 verify), a standing rejection included whatever
+    the review setting (#192 follow-up)."""
     if item.kind != "option":
         return False
     if item.review == "rejected":
