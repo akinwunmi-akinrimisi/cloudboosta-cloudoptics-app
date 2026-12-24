@@ -1,10 +1,10 @@
 # 15 — Product Requirements Document v2
 
-Status: **approved by the founder, 15 Dec 2026; amended 17 Dec 2026 (deployment-model and architecture-change recommendations, in full, for the client pilot: ARC); stage 3d and ARC aligned on 20 Dec 2026 with the S5b implementation plan (pilot timing, Cloudboosta review gate, report wording), whose changes to ADR-024 are proposed in ADR-024 "Amendments (proposed, 20 Dec 2026)".** Replaces the scope sections (§2) of [06_mvp_prd.md](06_mvp_prd.md); PRD v1 stories, functional and non-functional requirements stay in force unless changed here. Review copy: https://claude.ai/artifact/AmfzP2D6hvB29h1LhLHX9c
+Status: **approved by the founder, 15 Dec 2026; amended 17 Dec 2026 (deployment-model and architecture-change recommendations, in full, for the client pilot: ARC); stage 3d and ARC aligned on 20 Dec 2026 with the S5b implementation plan (pilot timing, Cloudboosta review gate, report wording), whose changes to ADR-024 are proposed in ADR-024 "Amendments (proposed, 20 Dec 2026)"; amended 24 Dec 2026: **AWS is the only cloud until the AWS pilot works**, and Google Cloud, Azure and DigitalOcean work moves to Phase 7 (after the pilot); every other stage is built now, each behind a setting that stays off until its exit gate or owner step (§11).** Replaces the scope sections (§2) of [06_mvp_prd.md](06_mvp_prd.md); PRD v1 stories, functional and non-functional requirements stay in force unless changed here. Review copy: https://claude.ai/artifact/AmfzP2D6hvB29h1LhLHX9c
 
 ## 1. What changed from PRD v1
 
-- Four clouds (AWS, Google Cloud, Azure, DigitalOcean), not AWS only.
+- Four clouds (AWS, Google Cloud, Azure, DigitalOcean), not AWS only. **Changed 24 Dec 2026:** AWS only until the AWS pilot works; the other three return in Phase 7. Their connectors stay in the code and are shown as "Incoming feature", not offered to new customers.
 - Currency is each viewer's choice of USD, NGN or GBP; **USD is the default**.
 - Exchange-rate truth: the rate the customer's bank actually charged, next to official and market rates.
 - Beta adds a guardrail check and a sharper credits countdown.
@@ -20,7 +20,7 @@ Status: **approved by the founder, 15 Dec 2026; amended 17 Dec 2026 (deployment-
 | Easy to connect | Sign-up to first cloud connected | Median 15 minutes or less; 60% connect | Beta |
 | Trusted advice | Actions taken on recommendations; "wrong or unsafe" dismissals | 35% or more actioned; 15% or fewer flagged wrong | Beta |
 | Real savings | Savings identified and verified | 15% of spend found; 8 to 10% verified within 60 days | Beta |
-| Accurate data | Totals versus each cloud's invoice | Within 1% | Every release |
+| Accurate data | Totals versus each cloud's invoice (AWS until Phase 7) | Within 1% | Every release |
 | Founders read it | Weekly review opened by a founder or finance person | 50% of workspaces weekly | Beta |
 | People pay | Design partners converting to paid | 50% or more | Launch |
 | Growth | Paying workspaces; monthly churn | 50 or more; under 3% a month | 6 months after launch |
@@ -36,7 +36,7 @@ Status: **approved by the founder, 15 Dec 2026; amended 17 Dec 2026 (deployment-
 | Cloud admin (outside the team) | No account; one-time link | Connect one cloud from a link |
 | Cloudoptics staff | Platform admin | Exchange rates, support, audit |
 
-Customer: a startup of 5 to 100 people spending about $500 to $50,000 a month on AWS, Google Cloud, Azure or DigitalOcean, starting in Nigeria.
+Customer: a startup of 5 to 100 people spending about $500 to $50,000 a month on AWS (Google Cloud, Azure or DigitalOcean from Phase 7), starting in Nigeria.
 
 ## 4. Principles
 
@@ -87,9 +87,9 @@ A startup sees trustworthy AWS costs and safe savings.
 
 **Exit gate:** All PRD v1 Increment 2 stories accepted.
 
-### Phase 2: Four clouds, no commands (In progress)
+### Phase 2: Four clouds, no commands (AWS parts done; the rest moved to Phase 7)
 
-Any of the four clouds connects without the customer typing a command.
+Any of the four clouds connects without the customer typing a command. Since 24 Dec 2026 only the AWS parts count before the pilot; the Google Cloud, Azure and DigitalOcean items still open here moved to Phase 7.
 
 #### 2a · Provider-neutral core — Done
 
@@ -105,14 +105,14 @@ Any of the four clouds connects without the customer typing a command.
 
 **Exit gate:** Each connector checked against official docs, with dated sources in its ADR.
 
-#### 2c · Frictionless connect — In progress
+#### 2c · Frictionless connect — Done for AWS; the rest in Phase 7
 
 - Send-to-your-cloud-admin link (#118, merged)
-- Azure sign-in (#132, in CI)
-- Azure sign-in through the admin link
-- Owner set-up: DigitalOcean and Google Cloud settings, Microsoft publisher verification
+- Azure sign-in (#132, merged)
+- Azure sign-in through the admin link (moved to 7a)
+- Owner set-up: DigitalOcean and Google Cloud settings, Microsoft publisher verification (moved to 7a)
 
-**Exit gate:** A non-technical founder connects each cloud, or hands it off, in under 15 minutes on staging.
+**Exit gate:** A non-technical founder connects AWS, or hands it off, in under 15 minutes on staging. The same test for the other three clouds is 7a's exit gate.
 
 ### Phase 3: Beta readiness (To do)
 
@@ -120,7 +120,7 @@ Safe and useful enough to put in front of 8 to 12 design partners.
 
 #### 3a · Hardening — To do
 
-- Second security audit, focused on the new connectors and sign-in flows
+- Second security audit, focused on the AWS connect and sign-in flows and everything built since the first audit (the Google Cloud, Azure and DigitalOcean connectors are audited again in 7a, before they are offered)
 - Load test at 3 times expected volume, plus a 24-hour soak
 - Operational readiness: runbooks, alerts, backups restored once
 - Privacy notice, terms, data processing agreement, sub-processor list
@@ -145,7 +145,7 @@ Safe and useful enough to put in front of 8 to 12 design partners.
 
 **Exit gate:** At least 8 active partners; 60% connected within 15 minutes; answers to the six questions recorded.
 
-#### 3d · Deployment-model and architecture-change recommendations — To do
+#### 3d · Deployment-model and architecture-change recommendations — In progress
 
 Added 17 Dec 2026. All of ADR-024 (stages S5b.1 to S5b.10), live for any client in the 8-week client pilot that starts in January 2027. Built alongside 3b. It sits on the application cost map stages already built (ADR-023 S1 to S4). It also builds, in their smallest form, the parts of 5b it needs (ADR-023 S5 and S6): the move-catalogue schema, the planner, report storage and the report page. The moves M1 to M12 and the report's current and optimised diagrams stay in 5b (ADR-024 proposed amendment X4).
 
@@ -218,12 +218,14 @@ Startups pay, in naira or by card, and get value every week.
 
 Cost per application, with proven moves scored on every Well-Architected pillar.
 
-#### 5a · Map on AWS and DigitalOcean — To do
+#### 5a · Map on AWS — Built (ADR-023 S1 to S4); exit gate measured in the pilot
 
 - Opt-in metadata-only role
 - Grouping by tags, stacks, projects, networks; customer confirms
 - Four questions per application
 - Cost per application, diagram with cost overlay
+
+The DigitalOcean map moved to 7b (24 Dec 2026).
 
 **Exit gate:** Partners confirm at least 80% of suggested groups without edits.
 
@@ -235,11 +237,7 @@ Cost per application, with proven moves scored on every Well-Architected pillar.
 
 **Exit gate:** No move marked safe is reported as having caused an outage in the beta of this stage.
 
-#### 5c · Map on Google Cloud and Azure — To do
-
-- Same map from Cloud Asset Inventory and Azure Resource Graph
-
-**Exit gate:** Same gate as 5a on each cloud.
+#### 5c · Map on Google Cloud and Azure — Moved to 7b (24 Dec 2026)
 
 ### Phase 6: Grow (To do)
 
@@ -248,9 +246,9 @@ Deeper value once customers trust us.
 #### 6a · Location and region — To do
 
 - Data-location map against CBN and Kenya rules (LOC)
-- Region and local-cloud planner: Cape Town, Lagos Local Zone, Europe, naira-priced local clouds
+- Region planner on AWS: Cape Town, Lagos Local Zone, Europe (naira-priced local clouds join in 7c)
 
-**Exit gate:** Built only if design partners confirm the need.
+**Exit gate:** Built now behind a setting that stays off; turned on only if design partners confirm the need (24 Dec 2026).
 
 #### 6b · Action — To do
 
@@ -258,7 +256,7 @@ Deeper value once customers trust us.
 - Schedules for test environments
 - Virtual tags and showback
 
-**Exit gate:** Write role is separate, off by default, and every action is logged and reversible.
+**Exit gate:** Write role is separate, off by default, and every action is logged and reversible. It has its own security review and stays off for every customer until the outside pen test (4d) has covered it (24 Dec 2026).
 
 #### 6c · Intelligence — To do
 
@@ -266,7 +264,35 @@ Deeper value once customers trust us.
 - AI assistant that explains costs, grounded in the customer's data
 - Code snapshot of the current setup
 
-**Exit gate:** Answers cite the figures they use.
+**Exit gate:** Answers cite the figures they use. The assistant sends only our calculated figures, with the same name labels and checker as the report wording (ARC AC9), and stays off until Anthropic is on the sub-processor list and in the privacy notice.
+
+### Phase 7: Other clouds, after the AWS pilot (Not started)
+
+Added 24 Dec 2026 (founder): AWS is the only focus until the AWS pilot works. Google Cloud, Azure and DigitalOcean come back here. The connectors built in 2b stay in the code and are shown as "Incoming feature"; no new customer can connect them before 7a passes.
+
+**Entry gate:** the AWS pilot meets the exit gates of 3c and 3d, and the founder says go.
+
+#### 7a · Connect the other clouds again — Not started
+
+- Azure sign-in through the admin link (from 2c)
+- Owner set-up: DigitalOcean and Google Cloud settings, Microsoft publisher verification (from 2c)
+- Security review of the Google Cloud, Azure and DigitalOcean connect and sign-in flows
+- Guardrail check, credits countdown and early spike warning for Google Cloud, Azure and DigitalOcean (GRD AC1, CRD AC2, ALR AC1)
+
+**Exit gate:** A non-technical founder connects each cloud, or hands it off, in under 15 minutes on staging (the former 2c gate).
+
+#### 7b · Map on DigitalOcean, Google Cloud and Azure — Not started
+
+- DigitalOcean map (from 5a)
+- Same map from Cloud Asset Inventory and Azure Resource Graph (from 5c)
+
+**Exit gate:** Same gate as 5a on each cloud.
+
+#### 7c · Local clouds — Not started
+
+- Naira-priced local clouds in the region planner (from 6a)
+
+**Exit gate:** Built only if design partners confirm the need.
 
 ## 6. Feature specs (new or changed in v2)
 
@@ -300,7 +326,7 @@ Deeper value once customers trust us.
 
 *As a founder, I want to know if nothing would stop a runaway bill, so that one mistake can't become a bill we can't pay.*
 
-- **AC1.** On connect and daily, we check read-only whether the account has budgets and budget alerts: AWS Budgets (and budget actions), Google Cloud budgets, Azure budgets, DigitalOcean billing alerts.
+- **AC1.** On connect and daily, we check read-only whether the account has budgets and budget alerts: AWS Budgets (and budget actions). Google Cloud budgets, Azure budgets and DigitalOcean billing alerts follow in 7a.
 - **AC2.** The permissions needed are confirmed against each provider's official docs before build and added to the read-only role only if they read settings, never data.
 - **AC3.** A missing guardrail is the first item on the Overview, with a plain explanation and a step-by-step guide for that cloud.
 - **AC4.** The guide states plainly what each provider's budget does and does not stop (for example, Google budgets do not cap spending).
@@ -312,7 +338,7 @@ Deeper value once customers trust us.
 *As a founder on startup credits, I want to see when they run out and what the first real bill will be, so that the cliff doesn't surprise us.*
 
 - **AC1.** Builds on the existing credits runway (PRD v1 US-2.4).
-- **AC2.** Works for AWS, Google Cloud and Azure credits where the bill shows them; DigitalOcean credits where the API exposes them.
+- **AC2.** Works for AWS credits where the bill shows them. Google Cloud and Azure credits (where the bill shows them) and DigitalOcean credits (where the API exposes them) follow in 7a.
 - **AC3.** Shows days left, the run-out date and the first full month's bill after credits, in the viewer's currency.
 - **AC4.** From 90 days out, the weekly review includes a "cut before the cliff" list: the top savings that bring the first real bill down.
 - **AC5.** Alerts at 90, 30 and 7 days to workspace admins.
@@ -386,7 +412,7 @@ Deeper value once customers trust us.
 | Plan | Who | Includes |
 |---|---|---|
 | Free | Cloud spend under about $2,500 a month | One cloud account, cost views, guardrail check, credits countdown, weekly review, email alerts |
-| Starter | Small band (to be set) | All clouds, unlimited accounts, all recommendations, exchange-rate truth, Slack and Teams, application cost map and deployment-model recommendations (founder decision 15 Dec 2026, ADR-024 Q17) |
+| Starter | Small band (to be set) | All supported clouds (AWS until Phase 7), unlimited accounts, all recommendations, exchange-rate truth, Slack and Teams, application cost map and deployment-model recommendations (founder decision 15 Dec 2026, ADR-024 Q17) |
 | Growth | Middle band (to be set) | Everything in Starter plus early spike warning, WhatsApp, Jira |
 | Scale | Top band (to be set) | Everything plus single sign-on, priority support, annual naira price lock |
 
@@ -416,7 +442,7 @@ Partner or reseller console; any change to customer resources before the Phase 6
 | Guardrail check may need extra read permissions | Check each provider's docs before build; add only settings-read permissions | Engineering |
 | Rate-paid entry is manual and may be skipped | Make it one field per month with a reminder; fall back to market rate, marked estimated | Product |
 | CBN payment-data rule unverified | Read the circular itself before building LOC | Founder |
-| Microsoft publisher verification needed for Azure sign-in | Partner Program enrolment in progress | Founder |
+| Microsoft publisher verification needed for Azure sign-in | Partner Program enrolment in progress; needed only for 7a, after the AWS pilot | Founder |
 | Wrong architecture moves could hurt reliability | Fixed reviewed catalogue, four questions, never apply changes, "advisory only" in terms | Product, legal |
 | Architecture-change advice is checked against too few applications in the pilot to prove its accuracy (ADR-024 judge (a) needs 20) | Technical lead reviews each re-platform recommendation before the client sees it; price-today's-setup check per application; servers-to-Lambda and servers-to-Fargate moves capped at medium confidence until the staging round trip passes | Product, technical lead |
 | All of ADR-024 in the pilot is a large build with owner steps on the critical path (template 2.3.0, real-account tests, staging round trip) | S5b plan with a critical path (ends Tue 19 Jan 2027), all parts merged by Thu 21 Jan, buffer to Tue 26 Jan; owner steps dated, the first by Wed 23 Dec 2026 | Founder, engineering |
@@ -431,6 +457,8 @@ Partner or reseller console; any change to customer resources before the Phase 6
 
 | Date | Decision |
 |---|---|
+| 24 Dec 2026 | AWS is the only cloud until the AWS pilot works. Google Cloud, Azure and DigitalOcean items move to Phase 7; their connectors stay in the code as "Incoming feature". |
+| 24 Dec 2026 | Every other stage is built now. Features that need an owner account or price (Paystack, Stripe, WhatsApp, Jira, single sign-on, prices per band) are built against each vendor's test mode with their setting off. The data-location map, the write role and one-click fixes, and the AI cost assistant are built with their setting off: the write role stays off until the outside pen test, and the data-location map until design partners confirm the need. |
 | 17 Dec 2026 | Report text is written by Claude from the calculated results (ADR-023 Q7 = A); names hidden from the model by default; a checker rejects any mismatched figure. AI naming of groups stays off (F1). |
 | 17 Dec 2026 | Two options per recommendation: advisory (client builds) or implementation (Cloudboosta builds, priced per project). |
 | 17 Dec 2026 | Deployment-model and architecture-change recommendations are needed for the client pilot, in full (all ten stages of ADR-024): new stage 3d. |
