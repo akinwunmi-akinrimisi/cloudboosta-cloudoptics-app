@@ -11,6 +11,7 @@ review gate and the build requests under the new statuses (``deploy_reviews.sync
 
 from __future__ import annotations
 
+import calendar
 import itertools
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -853,19 +854,59 @@ def weekend(k: int) -> bool:
     return (D1 + timedelta(days=k)).weekday() >= 5
 
 
-def weekly(
-    weekdays: tuple[str, str], weekends: tuple[str, str], *, day_one: str = "weekday"
-) -> Callable[[int], dict[str, Today]]:
-    """Both options' margins (A, B) on weekdays and at weekends; both pass every day (P10 > 0,
-    m >= ENTER), so both cross on day 7, and today's rank prefers the higher margin (same
-    effort, the higher P50). ``day_one``: which of the two day 1 (a Wednesday) looks like."""
+def crossed_pair(margins: Callable[[int], tuple[str, str]]) -> Callable[[int], dict[str, Today]]:
+    """Both options' margins (A, B) on day ``k``; both pass every day (P10 > 0, m >= ENTER), so
+    both cross on day 7, and today's rank prefers the higher margin (same effort, the higher
+    P50; B on a tie)."""
 
     def numbers(k: int) -> dict[str, Today]:
-        a_m, b_m = weekends if weekend(k) or (k == 1 and day_one == "weekend") else weekdays
+        a_m, b_m = margins(k)
         a_p50, b_p50 = ("500", "300") if Decimal(a_m) > Decimal(b_m) else ("300", "500")
         return {A: Today("50", a_p50, a_m), B: Today("50", b_p50, b_m)}
 
     return numbers
+
+
+def weekly(
+    weekdays: tuple[str, str], weekends: tuple[str, str], *, day_one: str = "weekday"
+) -> Callable[[int], dict[str, Today]]:
+    """Both options' margins (A, B) on weekdays and at weekends (``crossed_pair``).
+    ``day_one``: which of the two day 1 (a Wednesday) looks like."""
+    return crossed_pair(
+        lambda k: weekends if weekend(k) or (k == 1 and day_one == "weekend") else weekdays
+    )
+
+
+def blocks(days: int, gap: str, *, phase: int = 0) -> Callable[[int], tuple[str, str]]:
+    """B ``gap`` ahead of A for ``days`` days, then A ``gap`` ahead for ``days`` days, and so on
+    (0.20 against 0.20 + gap); ``phase`` days of the first block already gone on day 1."""
+    low, high = "0.20", str(Decimal("0.20") + Decimal(gap))
+    return lambda k: (low, high) if (k - 1 + phase) // days % 2 == 0 else (high, low)
+
+
+def month_end(k: int) -> tuple[str, str]:
+    """A 0.20 ahead in the last 7 days of each calendar month (a month-end batch, say), B 0.12
+    ahead the rest of the month."""
+    d = D1 + timedelta(days=k)
+    last = calendar.monthrange(d.year, d.month)[1]
+    return ("0.40", "0.20") if d.day > last - 7 else ("0.20", "0.32")
+
+
+# The reviewer's round-6 cycles, longer than a week: on the mean of the last 7 readings each
+# flipped the recommendation twice a cycle (16, 8 and 7 flips in 120 days).
+LONG_CYCLES: dict[str, Callable[[int], tuple[str, str]]] = {
+    "fortnightly, 0.14 each way": blocks(7, "0.14"),
+    "fortnightly, 0.14 each way, 3 days on": blocks(7, "0.14", phase=3),
+    "4-weekly, 0.10 each way": blocks(14, "0.10"),
+    "4-weekly, 0.10 each way, a week on": blocks(14, "0.10", phase=7),
+    "month-end week": month_end,
+}
+
+UNREAD: dict[str, Callable[[int], bool]] = {
+    "every third day": lambda k: k % 3 == 0,
+    "Saturdays": lambda k: (D1 + timedelta(days=k)).weekday() == 5,
+    "Mondays": lambda k: (D1 + timedelta(days=k)).weekday() == 0,
+}
 
 
 @pytest.mark.parametrize(
@@ -873,7 +914,7 @@ def weekly(
     [
         # The reviewer's round-5 case: B 0.15 ahead on weekdays, A 0.10 ahead at weekends.
         # The week's mean gap is (5 x 0.15 - 2 x 0.10) / 7 = 0.079 < 0.10: B, recommended on
-        # day 1, stays all 63 days.
+        # day 1, stays all 120 days.
         (("0.20", "0.35"), ("0.30", "0.20"), "weekday", B, None),
         # A pure swing of 0.20 each way (mean (5 x 0.20 - 2 x 0.20) / 7 = 0.086): B stays.
         (("0.20", "0.40"), ("0.40", "0.20"), "weekday", B, None),
@@ -896,8 +937,8 @@ def test_a_weekly_cycle_swaps_the_recommendation_at_most_once(
     """Round 5 (S9 again): two crossed options whose margins follow a weekly traffic cycle
     (Lambda against Fargate, say). On the last margins, a gap that swings by 0.20 or more each
     week flipped the recommendation twice a week; on the mean of the last 7 readings, a weekly
-    cycle averages out, so the recommendation changes at most once in 63 days."""
-    world = simulate(63, weekly(weekdays, weekends, day_one=day_one))
+    cycle averages out, so the recommendation changes at most once in 120 days."""
+    world = simulate(120, weekly(weekdays, weekends, day_one=day_one))
     assert sorted(world.crossed) == [(WATCH_DAYS, A), (WATCH_DAYS, B)]
     swaps = 0 if swap_day is None else 1
     assert (flips(world.status(A)), flips(world.status(B))) == (swaps, swaps)
@@ -923,9 +964,22 @@ def test_missed_readings_dont_bring_the_weekly_flap_back() -> None:
             lambda k: (D1 + timedelta(days=k)).weekday() == 5,
             lambda k: (D1 + timedelta(days=k)).weekday() == 0,
         ):
-            world = simulate(63, weekly(weekdays, weekends), read=lambda k, u=unread: not u(k))
+            world = simulate(120, weekly(weekdays, weekends), read=lambda k, u=unread: not u(k))
             assert set(world.status(B)) == {"recommended"}, (weekdays, weekends)
             assert flips(world.status(A)) == 0
+
+
+@pytest.mark.parametrize("cycle", list(LONG_CYCLES))
+def test_a_cycle_longer_than_a_week_swaps_the_recommendation_at_most_once(cycle: str) -> None:
+    """Round 6 (S9 again): the mean of the last 7 readings averages a weekly cycle out, not a
+    longer one; any cycle whose 7-reading mean gap moves by 0.20 or more swapped twice a
+    cycle. Over 120 days each of the reviewer's cycles swaps the recommendation at most once,
+    and never back, with every day read or with a day a week or every third day unread."""
+    margins = crossed_pair(LONG_CYCLES[cycle])
+    for name, unread in {"no day": lambda _k: False, **UNREAD}.items():
+        world = simulate(120, margins, read=lambda k, u=unread: not u(k))
+        assert sorted(o for _, o in world.crossed) == [A, B]
+        assert (flips(world.status(A)), flips(world.status(B))) in {(0, 0), (1, 1)}, name
 
 
 def test_a_sustained_lead_swaps_after_at_most_a_week_of_readings() -> None:
