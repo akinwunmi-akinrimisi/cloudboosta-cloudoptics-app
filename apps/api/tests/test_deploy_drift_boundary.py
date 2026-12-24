@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import calendar
 import itertools
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
@@ -30,6 +31,7 @@ from test_profile_job import clear, cw
 from cloudoptics.costmap.deploy.drift import (
     CLEAR_DAYS,
     ENTER,
+    MAX_GAP_DAYS,
     WATCH_DAYS,
     WITHDRAW_DAYS,
     DriftState,
@@ -44,6 +46,8 @@ from cloudoptics.costmap.deploy.gate import GateResult
 from cloudoptics.costmap.deploy.plan import Plan, canonical, decision_key, make_plan
 from cloudoptics.costmap.deploy.rank import (
     KEEPS_CURRENT,
+    LONG_BAND,
+    LONG_WINDOW,
     NO_BOUNDARY,
     SAVING_NOT_STEADY,
     SWAP_GAP,
@@ -309,7 +313,7 @@ def test_boundary_reads_the_previous_report_and_the_drift_state() -> None:
         ("w-r", "b", replace(s, state="watching", shown=True, last_margin=Decimal("0.3"))),
         ("w-r", "c/y", replace(s, shown=True, withdraw_days=WITHDRAW_DAYS)),
     ]
-    got = boundary(plan, rows)
+    got = boundary(plan, rows, today=D1 + timedelta(days=MAX_GAP_DAYS))
     assert got.held == {e}
     assert got.shown == {("w-r", "b", "")}
     assert got.crossed == {("w-r", "a", "x")}  # withdrawn wins over its state
@@ -318,12 +322,20 @@ def test_boundary_reads_the_previous_report_and_the_drift_state() -> None:
     assert got.seen == advised | {"w-r"}
     # A report whose gate didn't pass advised on nothing: nothing is seen from it.
     failed = {**plan, "gate": {**plan["gate"], "status": "fail"}}
-    assert boundary(failed, []).seen == frozenset() and boundary(failed, []).held == {e}
-    assert boundary(None, []) == NO_BOUNDARY
+    assert boundary(failed, [], today=D1).seen == frozenset()
+    assert boundary(failed, [], today=D1).held == {e}
+    assert boundary(None, [], today=D1) == NO_BOUNDARY
     assert set(got.as_json()) == {
         *("held", "shown", "crossed", "withdrawn", "seen", "crossed_margins")
     }
     assert got.as_json()["crossed_margins"] == [["w-r", "a", "x", "0.1", "0.2"]]
+    # A window stepped more than MAX_GAP_DAYS before the report's day is frozen: the item
+    # stays crossed, without its window (fix round 6); so is one whose step day isn't known.
+    for stale in (
+        boundary(plan, rows, today=D1 + timedelta(days=MAX_GAP_DAYS + 1)),
+        boundary(plan, [(w, i, replace(r, updated=None)) for w, i, r in rows], today=D1),
+    ):
+        assert stale.crossed == got.crossed and stale.crossed_margins == {}
 
 
 def test_followed_includes_options_waiting_for_their_saving() -> None:
@@ -461,7 +473,7 @@ def simulate(
             for o, t in sorted(today.items())
         ]
         rows = [(WL, item_of(o, "x86_64"), s) for o, s in sorted(world.states.items())]
-        b = boundary(previous, rows)
+        b = boundary(previous, rows, today=D1 + timedelta(days=k))
         _, ranked = order([], recommend(evals, gate(k), False, False, boundary=b))
         world.reports.append((k, statuses(ranked)))
         world.boundaries.append((k, b))
@@ -655,6 +667,41 @@ def test_a_crossed_rival_today_prefers_replaces_the_incumbent() -> None:
             with localcontext(prec=2, rounding=rounding):
                 got = recommend(today, PASS, False, True, boundary=exact)
             assert [e.option_id for e in got if e.status == "recommended"] == [winner], rounding
+    # Round 6, the veto: the week's gap must hold over the long window too. The rival's mean
+    # over the last min(n, LONG_WINDOW) readings both have must beat the incumbent's by
+    # LONG_BAND (0.05): over 28 readings, a sum gap of 1.40.
+
+    def runs(*parts: tuple[str, int]) -> tuple[Decimal, ...]:
+        """Readings, oldest first: each margin repeated its count."""
+        return tuple(Decimal(m) for m, n in parts for _ in range(n))
+
+    for a_w, b_w, winner in (
+        # B 0.10 ahead this week, 0.10 behind the three weeks before: the long gap is -1.40.
+        (runs(("0.3", 28)), runs(("0.2", 21), ("0.4", 7)), A),
+        # ... and with the three weeks level, a long gap of 0.70, half the band: A stays.
+        (runs(("0.3", 28)), runs(("0.3", 21), ("0.4", 7)), A),
+        # A long gap of exactly 0 under a week's gap of 0.70: A stays.
+        (runs(("0.2", 28)), runs(("0.15", 14), ("0.2", 7), ("0.3", 7)), A),
+        # Exactly the band over the 28 (+0.70 on the oldest, 0 on 20, +0.70 over the week),
+        # with a 29th reading, older, 1.00 behind (outside the window): B replaces A...
+        (runs(("0.2", 29)), runs(("-0.8", 1), ("0.9", 1), ("0.2", 20), ("0.3", 7)), B),
+        # ... and just under the band: A stays.
+        (runs(("0.2", 29)), runs(("-0.8", 1), ("0.89999", 1), ("0.2", 20), ("0.3", 7)), A),
+        # Unequal windows (a run restart): over the 10 readings both have. A's 10 against B's
+        # last 10 (0.10 behind on 3, 0.10 ahead on 7: a gap of 0.40, under 10 x 0.05): A
+        # stays, though B's 28 readings sum 5.80 more than A's 10.
+        (runs(("0.3", 10)), runs(("0.3", 18), ("0.2", 3), ("0.4", 7)), A),
+        # B restarted: its 10 readings, 0.10 ahead, against A's last 10: B replaces A, though
+        # A's 28 sum 4.40 more than B's 10.
+        (runs(("0.3", 28)), runs(("0.4", 10)), B),
+        # A week each, both restarted: the long window is the week, the week's rule decides.
+        (week("0.2"), week("0.3"), B),
+    ):
+        b = replace(both, crossed_margins={key(A): a_w, key(B): b_w})
+        with localcontext(prec=2, rounding=ROUND_UP):  # exact whatever the context
+            got = recommend(today, PASS, False, True, boundary=b)
+        assert [e.option_id for e in got if e.status == "recommended"] == [winner], (a_w, b_w)
+    assert LONG_BAND * 2 == SWAP_GAP and LONG_WINDOW == 4 * SWAP_WINDOW
 
 
 def test_a_rival_saving_far_more_replaces_the_incumbent_at_its_crossing() -> None:
@@ -982,29 +1029,89 @@ def test_a_cycle_longer_than_a_week_swaps_the_recommendation_at_most_once(cycle:
         assert (flips(world.status(A)), flips(world.status(B))) in {(0, 0), (1, 1)}, name
 
 
-def test_a_sustained_lead_swaps_after_at_most_a_week_of_readings() -> None:
-    """The bound. Both cross on day 7 and A, preferred and 0.10 ahead, stays. From day 21, B is
-    preferred and exactly 0.10 ahead every day: the mean of the last 7 readings reaches the gap
-    only when all 7 are B's, so B is recommended in day 28's report (after the readings of days
-    21-27) and stays. A larger lead swaps sooner: 0.70, seven times the gap, after two readings
-    (2 x 0.70 - 5 x 0.10 = 0.90 >= 7 x 0.10), in day 23's report."""
+def test_a_sustained_lead_swaps_after_at_most_four_weeks_of_readings() -> None:
+    """The bound (round 6). Both cross on day 7 and A, preferred and 0.10 ahead, stays. From
+    day 21, B is preferred and exactly 0.10 ahead every day. The week's gap holds after 7 of
+    B's readings (round 5's bound, day 28), but the long window still holds A's lead: the mean
+    over the last 28 readings beats A's by LONG_BAND (0.05) once 21 of the 28 are B's, so B is
+    recommended in day 42's report and stays. A lead of 0.70, seven times the gap, swaps after
+    5 readings, in day 26's report: the window then holds 25 readings, and 5 x 0.70 - 20 x
+    0.10 = 1.50 >= 25 x 0.05 (after 4, 4 x 0.70 - 20 x 0.10 = 0.80 < 24 x 0.05)."""
 
     def shift(lead: str) -> Callable[[int], dict[str, Today]]:
-        def numbers(k: int) -> dict[str, Today]:
-            if k < 21:
-                return {A: Today("50", "500", "0.30"), B: Today("50", "300", "0.20")}
-            b_m = str(Decimal("0.30") + Decimal(lead))
-            return {A: Today("50", "300", "0.30"), B: Today("50", "500", b_m)}
+        b_m = str(Decimal("0.30") + Decimal(lead))
+        return crossed_pair(lambda k: ("0.30", "0.20") if k < 21 else ("0.30", b_m))
 
-        return numbers
-
-    world = simulate(40, shift("0.10"))
+    world = simulate(50, shift("0.10"))
     assert sorted(world.crossed) == [(WATCH_DAYS, A), (WATCH_DAYS, B)]
-    assert world.first(B, "recommended") == 21 + 7
+    assert world.first(B, "recommended") == 21 + 21
     assert flips(world.status(A)) == 1 and flips(world.status(B)) == 1
     world = simulate(40, shift("0.70"))
-    assert world.first(B, "recommended") == 23
+    assert world.first(B, "recommended") == 21 + 5
     assert flips(world.status(A)) == 1 and flips(world.status(B)) == 1
+
+
+@pytest.mark.parametrize(
+    ("led", "leads", "readings"),
+    [
+        ("0.05", "0.10", 19),  # 28 x 0.10 / 0.15 = 18.7
+        ("0.10", "0.10", 21),  # 28 x 0.15 / 0.20, exactly
+        ("0.20", "0.10", 24),  # 28 x 0.25 / 0.30 = 23.3: the reviewer's reversal
+        ("0.20", "0.20", 18),  # 28 x 0.25 / 0.40 = 17.5
+        ("0.70", "0.10", 27),  # 28 x 0.75 / 0.80 = 26.25
+        ("9.80", "0.10", 28),  # 28 x 9.85 / 9.90 = 27.9: the worst case, LONG_WINDOW readings
+    ],
+)
+def test_a_reversal_after_a_long_lead_swaps_within_the_long_window(
+    led: str, leads: str, readings: int
+) -> None:
+    """The worst case (round 6): A is recommended and ``led`` ahead for 60 days, then B is
+    preferred and ``leads`` ahead every day. The long window lags: B replaces A after the
+    first j readings with j x leads - (28 - j) x led >= 28 x 0.05, i.e. j = the ceiling of 28
+    (led + 0.05) / (led + leads), and at least 7 (the week's gap). However long or large A's
+    lead was, after 28 of B's readings the window holds B's lead alone: at most LONG_WINDOW
+    readings, four weeks of daily readings. Once, and never back."""
+    g, p = Decimal(led), Decimal(leads)
+    assert readings == max(SWAP_WINDOW, math.ceil(LONG_WINDOW * (g + LONG_BAND) / (g + p)))
+    a_hi, b_hi = str(Decimal("0.20") + g), str(Decimal("0.30") + p)
+    world = simulate(
+        61 + LONG_WINDOW + 3,
+        crossed_pair(lambda k: (a_hi, "0.20") if k < 61 else ("0.30", b_hi)),
+    )
+    assert world.reports[0][1][A][0] == "recommended"
+    assert world.first(B, "recommended") == 61 + readings
+    assert flips(world.status(A)) == 1 and flips(world.status(B)) == 1
+
+
+def test_a_crossed_option_that_left_the_top_three_cant_win_on_its_frozen_window() -> None:
+    """Round 6, the frozen window. B crosses on day 7 at 0.90 (A, recommended, at 0.20), but
+    today's rank prefers A (the higher P50). From day 11 C and D save more than B: B drops out
+    of the top three, the drift check stops following it, and its row keeps its state
+    (crossed) and its window of 0.90s (days 1-10). From day 31 B saves the most, at A's margin.
+    The report ignores a window stepped more than MAX_GAP_DAYS before its day, so B can't
+    replace A on readings three weeks old (it would, on its 10 readings against A's last 10);
+    the drift check then restarts B's run (a gap over 2 days), its window starts again, and at
+    A's margin B never replaces A."""
+    d = "app_runner"
+
+    def numbers(k: int) -> dict[str, Today]:
+        b = Today("50", "200", "0.90") if k < 31 else Today("50", "900", "0.20")
+        cd = "300" if 11 <= k < 31 else "100"
+        return {
+            A: Today("50", "500", "0.20"),
+            B: b,
+            C: Today("50", cd, "0.05"),
+            d: Today("50", cd, "0.05"),
+        }
+
+    world = simulate(45, numbers)
+    assert sorted(world.crossed) == [(WATCH_DAYS, A), (WATCH_DAYS, B)]
+    frozen = [b for k, b in world.boundaries if 11 < k <= 31]
+    assert {b.crossed for b in frozen} == {frozenset({key(A), key(B)})}
+    assert key(B) not in frozen[-1].crossed_margins  # day 31: frozen since day 10
+    assert {r[B] for k, r in world.reports if k >= 31} == {("listed", KEEPS_CURRENT)}
+    assert set(world.status(A)) == {"recommended"}
+    assert world.states[B].margins == (Decimal("0.20"),) * (45 - 30)  # restarted on day 31
 
 
 def test_withdrawal_after_a_crossed_rival_took_over() -> None:

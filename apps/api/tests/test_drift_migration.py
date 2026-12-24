@@ -16,6 +16,8 @@ from conftest import ADMIN_URL, API_DIR, _with_db
 from psycopg import sql
 from test_deploy_review_migration import OWN_ALL
 
+from cloudoptics.costmap.deploy.rank import LONG_WINDOW
+
 #: 0073 revises 0074 (#192 merged first).
 PREVIOUS = "0074"
 REVISION = "0073"
@@ -145,8 +147,9 @@ def window_column(conn: psycopg.Connection) -> tuple[object, ...]:
 
 
 def test_0082_round_trip_as_a_plain_owner() -> None:
-    """The window column (``numeric(8, 5)[]``, not null, empty by default, at most 7 margins
-    and none NULL) goes on and off as the plain owner. The migrations keep a single head."""
+    """The window column (``numeric(8, 5)[]``, not null, empty by default, at most
+    ``rank.LONG_WINDOW`` (28) margins and none NULL) goes on and off as the plain owner. The
+    migrations keep a single head."""
     script = ScriptDirectory.from_config(Config(str(API_DIR / "alembic.ini")))
     assert len(script.get_heads()) == 1, script.get_heads()
     revision = script.get_revision(WINDOW_REVISION)
@@ -157,7 +160,7 @@ def test_0082_round_trip_as_a_plain_owner() -> None:
         with psycopg.connect(_with_db(ADMIN_URL, name), autocommit=True) as conn:
             up = window_column(conn)
             assert up[:2] == ("numeric(8,5)[] true", "'{}'::numeric[]")
-            assert "cardinality(margins) <= 7" in str(up[2])
+            assert f"cardinality(margins) <= {LONG_WINDOW})" in str(up[2])
             assert "array_position(margins, NULL" in str(up[2])
             assert up[3] == WINDOW_REVISION
             command.downgrade(cfg, before)
