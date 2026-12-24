@@ -9,17 +9,17 @@ dependencies = ["cloudoptics-api", "cur-fixture"]
 prd-trace = ["pyyaml>=6.0.4"]
 dev = [
     "boto3-stubs[bcm-data-exports,ce,ec2,organizations,s3,sts]>=1.44.23",
-    "cfn-lint>=1.61.0",
+    "cfn-lint>=1.64.0",
     "httpx>=0.29.0",
-    "hypothesis>=6.170.27",
-    "mypy>=2.4.1",
+    "hypothesis>=6.177.1",
+    "mypy>=2.5.0",
     "pip-audit>=2.7",
     "pyarrow-stubs>=20.0.0.20261214",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.4.1.post1",
     "pytest-cov>=6.0",
     "pyyaml>=6.0.4",
-    "ruff>=0.17.6",
+    "ruff>=0.17.8",
     "types-pyyaml>=6.0.12.20261122",
 ]
 
