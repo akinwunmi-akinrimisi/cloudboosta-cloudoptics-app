@@ -81,8 +81,12 @@ def _out(r: service.Runway) -> Credits:
 
 
 @router.get("", response_model=Credits)
-async def get_credits(access: ViewerAccess, session: Session, cond: ConditionalGet) -> Credits:
-    return _out(await service.runway(session, datetime.now(UTC).date()))
+async def get_credits(
+    access: ViewerAccess, session: Session, cond: ConditionalGet, today: date | None = None
+) -> Credits:
+    """``today`` (UTC) defaults to now; it exists so tests and demos can pin the month, as on
+    the other cost routes."""
+    return _out(await service.runway(session, today or datetime.now(UTC).date()))
 
 
 class BalanceIn(ApiModel):
