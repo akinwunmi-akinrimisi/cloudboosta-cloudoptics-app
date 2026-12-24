@@ -815,11 +815,15 @@ OPTION_ITEMS = text(
 MOVE_ITEMS = text(
     "SELECT move_id, decision_key FROM map_move_eval WHERE report_id = :r AND workload_id = :w"
 )
-# Cloudboosta rejected the option under the key the latest report stores for it (#199 review
-# 1): the staff decision counts at once, before the next report writes ``review = rejected``.
-REJECTED_DECISION = text(
-    "SELECT 1 FROM map_review WHERE group_id = :g AND workload_id = :w AND option_id = :o "
-    "AND variant = :v AND status = 'rejected' AND decision_key = :key LIMIT 1"
+# The newest review of the option under the key the latest report stores for it: a rejection
+# counts at once, before the next report writes ``review = rejected`` (#199 review 1), but only
+# while it is the newest (re-review). The report job opens a review only once no live review
+# and no rejection holds (``deploy_reviews`` step 1: a saving that moved past the threshold
+# re-checks a rejected option under the same key), so a newer review always replaced the
+# rejections before it, as the report's own ``review`` reads it.
+NEWEST_REVIEW = text(
+    "SELECT status FROM map_review WHERE group_id = :g AND workload_id = :w AND option_id = :o "
+    "AND variant = :v AND decision_key = :key ORDER BY created_at DESC, id DESC LIMIT 1"
 )
 OPEN_BUILD_REQUEST = text(
     "SELECT id, workload_id, item_id, status, requested_at, changed_at FROM map_build_request "
@@ -938,24 +942,27 @@ async def _rejected_now(
     session: AsyncSession, group_id: uuid.UUID, workload_id: str, item: _Item
 ) -> bool:
     """Cloudboosta's rejection of the option stands under the key the report stored for it:
-    the report row says so, or staff rejected it since (the next report writes the row)."""
+    the report row says so, or the newest review under that key is rejected (staff decided
+    since; the next report writes the row)."""
     if item.kind != "option":
         return False
     if item.rejected:
         return True
     if item.decision_key is None:
         return False
-    found = await session.execute(
-        REJECTED_DECISION,
-        {
-            "g": group_id,
-            "w": workload_id,
-            "o": item.option_id,
-            "v": item.variant,
-            "key": item.decision_key,
-        },
-    )
-    return found.first() is not None
+    newest = (
+        await session.execute(
+            NEWEST_REVIEW,
+            {
+                "g": group_id,
+                "w": workload_id,
+                "o": item.option_id,
+                "v": item.variant,
+                "key": item.decision_key,
+            },
+        )
+    ).first()
+    return newest is not None and newest.status == "rejected"
 
 
 @router.post(
@@ -1011,7 +1018,7 @@ async def request_build(
     ).first()
     if made is None:  # the item has an open request (0077's index): a repeat, or a lost race
         existing = await _open_request(session, keys)
-        if existing is None:  # closed in between: can't happen under the group lock
+        if existing is None:  # staff closed it in between (their PATCH takes no group lock)
             raise HTTPException(status.HTTP_409_CONFLICT, BUILD_REQUEST_RACE)
         response.status_code = status.HTTP_200_OK
         return _build_request(existing)

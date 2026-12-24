@@ -550,6 +550,128 @@ async def test_open_request_marked_changed_when_its_option_is_rejected(  # type:
         clear(owner_sql, w)
 
 
+def saving_moved(plan: Plan, by: int = 1000) -> Plan:
+    """The plan with Fargate's saving moved by ``by`` dollars a month and nothing else: the same
+    decision key, past the re-check threshold (X5), so the report job opens a new review."""
+
+    def shifted(e: Any) -> Any:
+        s = e.saving
+        return replace(e, saving=replace(s, p10=s.p10 + by, p50=s.p50 + by, p90=s.p90 + by))
+
+    return replace(
+        plan,
+        workloads=tuple(
+            replace(
+                wp,
+                options=tuple(
+                    shifted(o) if (o.option_id, o.variant) == FARGATE else o for o in wp.options
+                ),
+            )
+            for wp in plan.workloads
+        ),
+    )
+
+
+def fargate_reviews(owner_sql, group: str) -> list[tuple[Any, ...]]:  # type: ignore[no-untyped-def]
+    """Fargate's reviews, oldest first: status and key."""
+    return owner_sql(
+        "SELECT status, decision_key FROM map_review WHERE group_id = %s "
+        "AND option_id = 'ecs_fargate' AND variant = 'x86_64' ORDER BY created_at, id",
+        group,
+    )
+
+
+def fargate_row_review(owner_sql, group: str) -> Any:  # type: ignore[no-untyped-def]
+    """The latest report's Fargate row ``review``."""
+    [(review,)] = owner_sql(
+        "SELECT review FROM map_option_eval e JOIN map_report r ON r.id = e.report_id "
+        "WHERE r.group_id = %s AND e.option_id = 'ecs_fargate' AND e.variant = 'x86_64' "
+        "ORDER BY r.created_at DESC LIMIT 1",
+        group,
+    )
+    return review
+
+
+def close_all(owner_sql, group: str) -> None:  # type: ignore[no-untyped-def]
+    owner_sql("UPDATE map_build_request SET status = 'closed' WHERE group_id = %s", group)
+
+
+async def test_a_rechecked_option_can_be_asked_for_again(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+) -> None:
+    """#199 re-review: rejected, then the saving moves past the re-check threshold under the
+    same key and the report job opens a new review. The newest review under the key counts:
+    being checked again it can be asked for (the plan's rule), and approved it can too, at once
+    and after the next report."""
+    w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        await reject_fargate(client, login, owner_sql, group, staff_email)
+        r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert r.status_code == 409, r.text
+        moved = saving_moved(plan)
+        await write_report(w.tenant, group, moved, contexts, at=DAY1 + timedelta(hours=2))
+        [(old, key), (new, same)] = fargate_reviews(owner_sql, group)
+        assert (old, new, same) == ("rejected", "pending", key)
+        assert fargate_row_review(owner_sql, group) == "pending"
+        r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert r.status_code == 201, r.text
+        close_all(owner_sql, group)
+        [(review,)] = owner_sql(
+            "SELECT id FROM map_review WHERE group_id = %s AND status = 'pending'", group
+        )
+        staff = await login(staff_email, mfa=True)
+        r = await client.post(f"{REVIEWS}/{review}", headers=staff, json={"decision": "approved"})
+        assert r.status_code == 200, r.text
+        r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert r.status_code == 201, r.text
+        close_all(owner_sql, group)
+        await write_report(w.tenant, group, moved, contexts, at=DAY1 + timedelta(hours=3))
+        assert fargate_row_review(owner_sql, group) == "approved"
+        r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert r.status_code == 201, r.text
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_rejected_again_after_the_recheck(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+) -> None:
+    """#199 re-review: re-checked after a rejection and rejected again: refused at once, and
+    after the next report."""
+    w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        await reject_fargate(client, login, owner_sql, group, staff_email)
+        moved = saving_moved(plan)
+        await write_report(w.tenant, group, moved, contexts, at=DAY1 + timedelta(hours=2))
+        await reject_fargate(client, login, owner_sql, group, staff_email)
+        assert [s for s, _ in fargate_reviews(owner_sql, group)] == ["rejected", "rejected"]
+        r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert r.status_code == 409, r.text
+        assert r.json()["title"] == BUILD_REJECTED
+        await write_report(w.tenant, group, moved, contexts, at=DAY1 + timedelta(hours=3))
+        assert fargate_row_review(owner_sql, group) == "rejected"
+        r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert r.status_code == 409, r.text
+        await costmap_jobs.settle()
+        assert requests(owner_sql, group) == [] and outbox.sent == []
+    finally:
+        clear(owner_sql, w)
+
+
 async def test_present_setup_is_not_requestable(  # type: ignore[no-untyped-def]
     client: AsyncClient,
     login,
@@ -643,7 +765,7 @@ async def test_open_request_gone_meanwhile_answers_409_not_500(  # type: ignore[
     staff_email: str,  # noqa: F811
 ) -> None:
     """#199 review 4: a repeat meets 0077's index and answers the open request; if that request
-    can't be read (closed in between, which the group lock prevents), the answer is 409, never
+    can't be read (staff closed it in between: their PATCH takes no group lock), it's 409, never
     500, and nothing is recorded, audited or emailed."""
     w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
     try:

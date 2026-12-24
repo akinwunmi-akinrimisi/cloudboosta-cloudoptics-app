@@ -157,11 +157,8 @@ def test_0077_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
     assert move_key_state(conn) == up
 
 
-# The schema too: the managed cluster's migrator owns it and makes tables and indexes in it
-# (0077's index needs CREATE on the schema).
 OWN_ALL = """
 DO $$ DECLARE r record; BEGIN
-  EXECUTE format('ALTER SCHEMA public OWNER TO %I', current_setting('mig_test.owner'));
   FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
     EXECUTE format('ALTER TABLE public.%I OWNER TO %I', r.tablename,
                    current_setting('mig_test.owner'));
@@ -181,10 +178,11 @@ INSERT_TENANT = (
 
 
 def test_0072_turns_wording_off_for_every_workspace_as_a_plain_owner() -> None:
-    """0072 runs as the schema owner, which on the managed cluster is no superuser and has no
-    BYPASSRLS, so ``tenant``'s FORCE ROW LEVEL SECURITY applies to it (review #187 fix round
-    2: the UPDATE saw no rows). Workspaces made under 0071 had the switch on by default: 0072
-    turns it off for every one of them, and a new one starts off."""
+    """0072, and every migration after it to head, runs as the database owner, which on the
+    managed cluster (doadmin) is no superuser and has no BYPASSRLS, so ``tenant``'s FORCE ROW
+    LEVEL SECURITY applies to it (review #187 fix round 2: the UPDATE saw no rows). Workspaces
+    made under 0071 had the switch on by default: 0072 turns it off for every one of them, and a
+    new one starts off."""
     try:
         admin = psycopg.connect(ADMIN_URL, autocommit=True, connect_timeout=3)
     except psycopg.OperationalError as exc:
@@ -210,6 +208,14 @@ def test_0072_turns_wording_off_for_every_workspace_as_a_plain_owner() -> None:
                 assert row is not None and row[0] is True
             conn.execute("SELECT set_config('mig_test.owner', %s, false)", (owner,))
             conn.execute(OWN_ALL)
+        # The database too, as on the managed cluster (doadmin owns it): from PostgreSQL 15
+        # ``public`` belongs to pg_database_owner, so the owner may create in it, which later
+        # migrations need (0077's index).
+        admin.execute(
+            sql.SQL("ALTER DATABASE {} OWNER TO {}").format(
+                sql.Identifier(name), sql.Identifier(owner)
+            )
+        )
         host = url.split("@", 1)[1]
         cfg.set_main_option("sqlalchemy.url", f"postgresql+psycopg://{owner}:{password}@{host}")
         command.upgrade(cfg, "head")
