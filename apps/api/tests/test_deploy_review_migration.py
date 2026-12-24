@@ -1,6 +1,7 @@
-"""Migrations 0071, 0072, 0074 and 0077 round trip: reviews, build requests, the pack and the
+"""Migrations 0071, 0072, 0074, 0077 and 0096 round trip: reviews, build requests, the pack and the
 narrative switches (0072: Claude's wording is opt-in), each option row's review and the report's
-label legend (0074), and each move row's decision key (0077)."""
+label legend (0074), each move row's decision key (0077), and when a build request was contacted
+and closed, and by whom (0096)."""
 
 from __future__ import annotations
 
@@ -155,6 +156,120 @@ def test_0077_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
     assert move_key_state(conn) == {"column": None, "update": None, "one_open": None}
     command.upgrade(cfg, "head")
     assert move_key_state(conn) == up
+
+
+def request_times_state(conn: psycopg.Connection) -> dict[str, object]:
+    def one(query: str) -> object:
+        row = conn.execute(query).fetchone()
+        return None if row is None else row[0]
+
+    return {
+        "columns": one(
+            "SELECT string_agg(column_name || ' ' || data_type || ' ' || is_nullable, ', ' "
+            "ORDER BY column_name) FROM information_schema.columns "
+            "WHERE table_name = 'map_build_request' "
+            "AND column_name IN ('contacted_at', 'closed_at', 'closed_by_email')"
+        ),
+        # The column-level grants themselves (pg_attribute.attacl): information_schema's
+        # column_privileges also lists 0071's table-level UPDATE for every column.
+        "column_update": one(
+            "SELECT string_agg(a.attname, ', ' ORDER BY a.attname) FROM pg_attribute a, "
+            "aclexplode(a.attacl) x WHERE a.attrelid = 'map_build_request'::regclass "
+            "AND NOT a.attisdropped AND x.grantee = 'cloudoptics_app'::regrole "
+            "AND x.privilege_type = 'UPDATE'"
+        ),
+        "checks": one(
+            "SELECT string_agg(conname || ': ' || pg_get_constraintdef(oid), '; ' "
+            "ORDER BY conname) FROM pg_constraint WHERE conrelid = 'map_build_request'::regclass "
+            "AND contype = 'c' AND (conname LIKE '%contacted%' OR conname LIKE '%closed%')"
+        ),
+        # 0071's table-level grant, which neither direction may touch.
+        "table_update": one(
+            "SELECT has_table_privilege('cloudoptics_app', 'map_build_request', 'UPDATE')"
+        ),
+    }
+
+
+LEGACY_REQUEST = (
+    "INSERT INTO map_build_request (id, tenant_id, group_id, workload_id, item_id, kind, status) "
+    "VALUES (gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'w-0123456789abcdef', "
+    "'M13', 'move', %s) RETURNING id"
+)
+
+
+def test_0096_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
+    """When a build request was contacted and closed, and who closed it: three nullable columns
+    the app role may update, no backfill, and checks that hold for requests closed before 0096
+    (their times stay NULL) while refusing a time on a request that never reached its status."""
+    cfg, conn = migrated
+    up = request_times_state(conn)
+    assert up["columns"] == (
+        "closed_at timestamp with time zone YES, closed_by_email text YES, "
+        "contacted_at timestamp with time zone YES"
+    )
+    assert up["column_update"] == "closed_at, closed_by_email, contacted_at"
+    assert up["table_update"] is True
+    checks = str(up["checks"])
+    assert "map_build_request_closed_at_status: CHECK (((closed_at IS NULL) OR " in checks
+    assert (
+        "map_build_request_closed_by_email_check: CHECK ((char_length(closed_by_email) <= 320))"
+        in checks
+    )
+    command.downgrade(cfg, "0081")
+    assert request_times_state(conn) == {
+        "columns": None,
+        "column_update": None,
+        "checks": None,
+        "table_update": True,
+    }
+    # Requests made before 0096, in every status (owner session, foreign keys off for the
+    # made-up workspace): the upgrade keeps them as they are, every time NULL.
+    conn.execute("SET session_replication_role = replica")
+    try:
+        legacy = {
+            s: conn.execute(LEGACY_REQUEST, (s,)).fetchone()[0]  # type: ignore[index]
+            for s in ("open", "contacted", "closed")
+        }
+        command.upgrade(cfg, "head")
+        assert request_times_state(conn) == up
+        rows = conn.execute(
+            "SELECT status, contacted_at, closed_at, closed_by_email FROM map_build_request "
+            "WHERE id = ANY(%s) ORDER BY status",
+            (list(legacy.values()),),
+        ).fetchall()
+        assert rows == [
+            ("closed", None, None, None),
+            ("contacted", None, None, None),
+            ("open", None, None, None),
+        ]
+        # A time only with its status, and who closed it only with when.
+        for status, change in (
+            ("open", "contacted_at = now()"),
+            ("open", "closed_at = now()"),
+            ("contacted", "closed_at = now()"),
+            ("closed", "closed_by_email = 'staff@example.com'"),
+            ("closed", "closed_by_email = repeat('a', 321), closed_at = now()"),
+        ):
+            with pytest.raises(psycopg.errors.CheckViolation):
+                conn.execute(
+                    f"UPDATE map_build_request SET {change} WHERE id = %s",  # noqa: S608
+                    (legacy[status],),
+                )
+        conn.execute(
+            "UPDATE map_build_request SET contacted_at = now() WHERE id = %s",
+            (legacy["contacted"],),
+        )
+        conn.execute(
+            "UPDATE map_build_request SET closed_at = now(), "
+            "closed_by_email = 'staff@example.com' WHERE id = %s",
+            (legacy["closed"],),
+        )
+    finally:
+        conn.execute("DELETE FROM map_build_request WHERE item_id = 'M13'")
+        conn.execute("RESET session_replication_role")
+    command.downgrade(cfg, "0081")
+    command.upgrade(cfg, "head")
+    assert request_times_state(conn) == up
 
 
 OWN_ALL = """

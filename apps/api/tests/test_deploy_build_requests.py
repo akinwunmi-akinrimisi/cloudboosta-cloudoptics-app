@@ -20,7 +20,8 @@ The captures ``apps/web/src/api/__fixtures__/deploy.buildrequest.json`` (the cus
 ``deploy.buildrequests.staff.json`` (the staff list) are written here, and (3d-10c)
 ``deploy.options.withdrawn.json`` (the options answer with an option the drift check withdrew) and
 ``deploy.buildrequest.staff.closed.json`` (the staff answer for one closed request, and the 404
-and 422 of that route).
+and 422 of that route; 0096: the request went open, contacted, closed, so when it was contacted
+and closed and who closed it are all set).
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ import json
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -1212,8 +1213,18 @@ async def test_staff_list_view_and_update_are_audited(  # type: ignore[no-untype
         assert rid in {x["id"] for x in r.json()}
         # The email's link still opens it by id, closed (3d-10c: the staff page reads it so when
         # it is not in the working list); a request that is gone is a 404, a cut id a 422.
+        # It went open, contacted, closed: when it was contacted and closed, and who closed it
+        # (0096), all three set in the capture.
         closed = await client.get(f"{STAFF}/{rid}", headers=staff)
-        assert closed.status_code == 200 and closed.json() == {**row, "status": "closed"}
+        stamped = closed.json()
+        assert stamped["contactedAt"] is not None and stamped["closedAt"] is not None
+        assert closed.status_code == 200 and stamped == {
+            **row,
+            "status": "closed",
+            "contactedAt": stamped["contactedAt"],
+            "closedAt": stamped["closedAt"],
+            "closedByEmail": staff_email,
+        }
         gone = await client.get(f"{STAFF}/{uuid.uuid4()}", headers=staff)
         assert (gone.status_code, gone.json()["title"]) == (404, BUILD_REQUEST_NOT_FOUND)
         cut = await client.get(f"{STAFF}/{CUT_LINK_ID}", headers=staff)
@@ -1222,9 +1233,10 @@ async def test_staff_list_view_and_update_are_audited(  # type: ignore[no-untype
             "deploy.buildrequest.staff.closed.json",
             {
                 "closed": {
-                    **closed.json(),
+                    **stamped,
                     "workspaceName": "Example workspace",
                     "requestedByEmail": "ada@example.com",
+                    "closedByEmail": "grace@example.com",
                 },
                 "notFound": {"status": gone.status_code, "body": gone.json()},
                 "badId": {"status": cut.status_code, "body": cut.json()},
@@ -1236,6 +1248,194 @@ async def test_staff_list_view_and_update_are_audited(  # type: ignore[no-untype
             await client.get(path(w.tenant, group, "/build-requests"), headers=w.headers)
         ).json()
         assert [m["status"] for m in mine] == ["closed"]
+    finally:
+        clear(owner_sql, w)
+
+
+#: The staff row's fields that say when a request was contacted and closed and who closed it
+#: (0096): staff only.
+STAFF_TIMES = ("contactedAt", "closedAt", "closedByEmail")
+#: The customer's ``BuildRequestOut``, exactly (no staff time or email).
+CUSTOMER_KEYS = {"id", "workloadId", "itemId", "status", "requestedAt", "changed"}
+
+
+def times(owner_sql, rid: str) -> tuple[Any, ...]:  # type: ignore[no-untyped-def]
+    [row] = owner_sql(
+        "SELECT contacted_at, closed_at, closed_by_email FROM map_build_request WHERE id = %s", rid
+    )
+    return tuple(row)
+
+
+def db_now(owner_sql) -> datetime:  # type: ignore[no-untyped-def]
+    [(now,)] = owner_sql("SELECT now()")
+    return now  # type: ignore[no-any-return]
+
+
+def answered_times(body: dict[str, Any]) -> tuple[Any, ...]:
+    """The answer's three staff fields, the times parsed."""
+    at = (body["contactedAt"], body["closedAt"])
+    return (*(None if a is None else datetime.fromisoformat(a) for a in at), body["closedByEmail"])
+
+
+async def test_staff_record_when_contacted_and_closed_and_by_whom(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+) -> None:
+    """0096: marking a request contacted records when, in the same change as the status;
+    closing it records when and the closing staff member's sign-in email (as a review decision
+    records ``decided_by_email``). The staff list, the request by id and the change's answer all
+    carry them, and a closed request keeps them (it can't move again)."""
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        rid = (await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")).json()["id"]
+        staff = await login(staff_email, mfa=True)
+        r = await client.get(f"{STAFF}/{rid}", headers=staff)
+        assert r.status_code == 200 and answered_times(r.json()) == (None, None, None)
+        assert times(owner_sql, rid) == (None, None, None)
+        before = db_now(owner_sql)
+        r = await client.patch(f"{STAFF}/{rid}", headers=staff, json={"status": "contacted"})
+        after = db_now(owner_sql)
+        assert r.status_code == 200, r.text
+        contacted_at, closed_at, closed_by = times(owner_sql, rid)
+        assert before <= contacted_at <= after and (closed_at, closed_by) == (None, None)
+        assert answered_times(r.json()) == (contacted_at, None, None)
+        before = db_now(owner_sql)
+        r = await client.patch(f"{STAFF}/{rid}", headers=staff, json={"status": "closed"})
+        after = db_now(owner_sql)
+        assert r.status_code == 200, r.text
+        stored = times(owner_sql, rid)
+        assert stored[0] == contacted_at, "closing must keep when it was contacted"
+        assert before <= stored[1] <= after and stored[2] == staff_email
+        closed = r.json()
+        assert answered_times(closed) == stored
+        # The same in the request by id and in the staff list of closed requests.
+        by_id = await client.get(f"{STAFF}/{rid}", headers=staff)
+        assert by_id.status_code == 200 and by_id.json() == closed
+        listed = await client.get(STAFF, headers=staff, params={"status": "closed"})
+        assert [x for x in listed.json() if x["id"] == rid] == [closed]
+        # A closed request stays closed, so its times are never overwritten.
+        for again in ("contacted", "closed"):
+            r = await client.patch(f"{STAFF}/{rid}", headers=staff, json={"status": again})
+            assert r.status_code == 409
+        assert times(owner_sql, rid) == stored
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_closing_an_open_request_records_no_contact(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+) -> None:
+    """0096: open straight to closed records when and who closed it; ``contacted_at`` stays
+    empty, since staff never marked it contacted."""
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        rid = (await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")).json()["id"]
+        staff = await login(staff_email, mfa=True)
+        before = db_now(owner_sql)
+        r = await client.patch(f"{STAFF}/{rid}", headers=staff, json={"status": "closed"})
+        after = db_now(owner_sql)
+        assert r.status_code == 200, r.text
+        contacted_at, closed_at, closed_by = times(owner_sql, rid)
+        assert contacted_at is None and before <= closed_at <= after and closed_by == staff_email
+        assert answered_times(r.json()) == (None, closed_at, staff_email)
+        by_id = (await client.get(f"{STAFF}/{rid}", headers=staff)).json()
+        assert answered_times(by_id) == (None, closed_at, staff_email)
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_customer_answers_carry_no_staff_times_or_email(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+) -> None:
+    """0096: the customer's build request answers keep their shape (``BuildRequestOut``) through
+    contacted and closed: no contact or close time, and never the staff member's email."""
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        mine = path(w.tenant, group, "/build-requests")
+        first = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        rid = first.json()["id"]
+        answers = [first]
+        staff = await login(staff_email, mfa=True)
+        for status_ in ("contacted", "closed"):
+            r = await client.patch(f"{STAFF}/{rid}", headers=staff, json={"status": status_})
+            assert r.status_code == 200 and r.json()["closedByEmail"] in (None, staff_email)
+            answers.append(await client.get(mine, headers=w.headers))
+        assert times(owner_sql, rid)[2] == staff_email
+        # Asked again once closed: a new request, the closed one still listed.
+        answers.append(await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64"))
+        answers.append(await client.get(mine, headers=w.headers))
+        rows: list[dict[str, Any]] = []
+        for a in answers:
+            assert a.status_code in (200, 201), a.text
+            assert staff_email not in a.text
+            body = a.json()
+            rows.extend(body if isinstance(body, list) else [body])
+        assert {r["status"] for r in rows} == {"open", "contacted", "closed"}
+        for row in rows:
+            assert set(row) == CUSTOMER_KEYS, sorted(set(row) - CUSTOMER_KEYS)
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_status_changes_audited_workspace_first_without_the_staff_email(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+) -> None:
+    """0096: each status change is written to the workspace's chain (the customer can read it),
+    then to the platform chain, as before. The workspace's row names the staff member by id
+    only: the closing email recorded on the request is not in it."""
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        rid = (await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")).json()["id"]
+        staff = await login(staff_email, mfa=True)
+        for status_ in ("contacted", "closed"):
+            r = await client.patch(f"{STAFF}/{rid}", headers=staff, json={"status": status_})
+            assert r.status_code == 200, r.text
+        assert times(owner_sql, rid)[2] == staff_email
+        rows = owner_sql(
+            "SELECT tenant_id, actor_type, before, after, user_agent FROM audit_log "
+            "WHERE action = 'costmap.build_request_updated' AND target_id = %s ORDER BY id",
+            rid,
+        )
+        assert [
+            (None if t is None else str(t), b["status"], a["status"]) for t, _, b, a, _ in rows
+        ] == [
+            (w.tenant, "open", "contacted"),
+            (None, "open", "contacted"),
+            (w.tenant, "contacted", "closed"),
+            (None, "contacted", "closed"),
+        ]
+        for tenant_id, actor_type, before, after, user_agent in rows:
+            assert actor_type == "staff"
+            if tenant_id is not None:
+                written = json.dumps([before, after, user_agent])
+                assert staff_email not in written and "closedByEmail" not in written
     finally:
         clear(owner_sql, w)
 

@@ -853,24 +853,33 @@ async def decide_review(
 # the latest aren't crowded out past the limit (#199 review 5).
 BUILD_REQUESTS = text(
     "SELECT id, tenant_id, group_id, workload_id, item_id, kind, status, requested_at, "
-    "changed_at, requested_by FROM map_build_request WHERE status = ANY(:statuses) "
-    "ORDER BY requested_at, id LIMIT 500"
+    "changed_at, requested_by, contacted_at, closed_at, closed_by_email FROM map_build_request "
+    "WHERE status = ANY(:statuses) ORDER BY requested_at, id LIMIT 500"
 )
 CLOSED_BUILD_REQUESTS = text(
     "SELECT id, tenant_id, group_id, workload_id, item_id, kind, status, requested_at, "
-    "changed_at, requested_by FROM map_build_request WHERE status = 'closed' "
-    "ORDER BY requested_at DESC, id DESC LIMIT 500"
+    "changed_at, requested_by, contacted_at, closed_at, closed_by_email FROM map_build_request "
+    "WHERE status = 'closed' ORDER BY requested_at DESC, id DESC LIMIT 500"
 )
 BUILD_REQUEST = text(
     "SELECT id, tenant_id, group_id, workload_id, item_id, kind, status, requested_at, "
-    "changed_at, requested_by FROM map_build_request WHERE id = :id"
+    "changed_at, requested_by, contacted_at, closed_at, closed_by_email FROM map_build_request "
+    "WHERE id = :id"
 )
 BUILD_REQUEST_FOR_UPDATE = text(
     "SELECT status FROM map_build_request WHERE id = :id AND tenant_id = :t FOR UPDATE"
 )
-SET_BUILD_STATUS = text(
-    "UPDATE map_build_request SET status = :status WHERE id = :id AND tenant_id = :t "
-    "AND status = :was"
+# Each status change records when, in the UPDATE that makes it (0096); closing also records
+# who, the staff member's sign-in email, as ``DECIDE`` records ``decided_by_email``. Open to
+# closed leaves ``contacted_at`` empty. A closed request stays closed (``BUILD_MOVES``), so
+# neither time is ever overwritten.
+SET_BUILD_CONTACTED = text(
+    "UPDATE map_build_request SET status = 'contacted', contacted_at = now() "
+    "WHERE id = :id AND tenant_id = :t AND status = :was"
+)
+SET_BUILD_CLOSED = text(
+    "UPDATE map_build_request SET status = 'closed', closed_at = now(), "
+    "closed_by_email = :email WHERE id = :id AND tenant_id = :t AND status = :was"
 )
 # Read in the workspace's scope: a member, or someone with an audit row there (0041).
 REQUESTERS = text("SELECT id, email FROM app_user WHERE id = ANY(:ids)")
@@ -899,6 +908,13 @@ class BuildRequestRow(ApiModel):
     #: The advice moved after the request (the report job set ``changed_at``).
     changed: bool
     changed_at: datetime | None
+    #: When staff marked it contacted (0096): None until then, on a request closed straight
+    #: from open, and on one contacted before 0096 (not recorded).
+    contacted_at: datetime | None
+    #: When staff closed it, and who: their sign-in email (0096; None while it isn't closed and
+    #: on one closed before 0096). Staff only: the customer's ``BuildRequestOut`` has neither.
+    closed_at: datetime | None
+    closed_by_email: str | None
 
 
 class BuildStatusBody(ApiModel):
@@ -931,6 +947,9 @@ def _build_row(r: Any, names: _Names, emails: Mapping[uuid.UUID, str]) -> BuildR
         requested_by_email=emails.get(r.requested_by) if r.requested_by is not None else None,
         changed=r.changed_at is not None,
         changed_at=r.changed_at,
+        contacted_at=r.contacted_at,
+        closed_at=r.closed_at,
+        closed_by_email=r.closed_by_email,
     )
 
 
@@ -1015,7 +1034,8 @@ async def build_request_detail(
 async def update_build_request(
     request_id: uuid.UUID, body: BuildStatusBody, staff: Reviewer, session: Session
 ) -> BuildRequestRow | JSONResponse:
-    """Contacted or closed. Audited with before and after in both chains."""
+    """Contacted or closed, recording when (and, closing, who: 0096) in the same change.
+    Audited with before and after in both chains; the staff member's email is in neither."""
     if not get_settings().costmap_deploy:
         return not_available()
     r = (await session.execute(BUILD_REQUEST, {"id": request_id})).first()
@@ -1031,10 +1051,11 @@ async def update_build_request(
         raise HTTPException(
             status.HTTP_409_CONFLICT, BUILD_REQUEST_STATUS.format(status=locked.status)
         )
-    await session.execute(
-        SET_BUILD_STATUS,
-        {"id": request_id, "t": r.tenant_id, "status": body.status, "was": locked.status},
-    )
+    where = {"id": request_id, "t": r.tenant_id, "was": locked.status}
+    if body.status == "contacted":
+        await session.execute(SET_BUILD_CONTACTED, where)
+    else:
+        await session.execute(SET_BUILD_CLOSED, {**where, "email": staff.user.email})
     await _audit_both(
         session,
         staff,
