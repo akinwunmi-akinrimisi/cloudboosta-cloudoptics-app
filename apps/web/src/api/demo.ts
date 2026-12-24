@@ -98,6 +98,8 @@ import type {
   CommitmentList,
   CreditBalanceInput,
   CreditsRunway,
+  GuardrailCheck,
+  Guardrails,
   DigestPreview,
   DigitalOceanOAuthConfig,
   ExportJob,
@@ -270,6 +272,8 @@ interface State {
   /** "Connect Azure": states waiting for the callback, and sign-in sessions (never a token). */
   azureSignIns?: Record<string, { tenantId: string }>
   azureSessions?: Record<string, { tenantId: string; plan?: AzureSignInPlan; steps?: AzureStepResult[]; used?: boolean }>
+  /** tenantId -> the sample's second AWS account, shown in the budget guardrail answer only. */
+  guardrailSample?: Record<string, string>
 }
 
 const DEMO_GRACE_DAYS = 7
@@ -1145,6 +1149,10 @@ export class DemoApi implements Api {
       externalIds: { [conn.id]: externalId() },
       resourceAccess: { [conn.id]: true },
       scannedAt: { [conn.id]: now },
+      // The budget guardrail check (PRD v2 GRD) shows both answers: the account above has no
+      // budget alert, and a second sample account has one. That account is in the guardrail
+      // answer only, so no other page's figures change (review N4, ADR-026).
+      guardrailSample: { [tenant.id]: '210987654321' },
     }
     this.save()
   }
@@ -1180,6 +1188,7 @@ export class DemoApi implements Api {
       deployAdvice: true,
       engineerDayCost: null,
       engineerDayCurrency: null,
+      guardrailCheck: true,
     }
     this.state.tenants.push(tenant)
     me.memberships.push({
@@ -1193,7 +1202,7 @@ export class DemoApi implements Api {
 
   async getTenant(tenantId: string): Promise<Tenant> {
     await this.tick()
-    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, narrativeEnabled: false, narrativeRealNames: false, ...this.tenant(tenantId) })
+    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, narrativeEnabled: false, narrativeRealNames: false, guardrailCheck: true, ...this.tenant(tenantId) })
   }
 
   async updateTenant(tenantId: string, change: TenantChange): Promise<Tenant> {
@@ -1212,7 +1221,7 @@ export class DemoApi implements Api {
     }
     Object.assign(tenant, change)
     this.save()
-    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, narrativeEnabled: false, narrativeRealNames: false, ...tenant })
+    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, narrativeEnabled: false, narrativeRealNames: false, guardrailCheck: true, ...tenant })
   }
 
   async listMembers(tenantId: string): Promise<Member[]> {
@@ -3520,6 +3529,72 @@ export class DemoApi implements Api {
           (rate === null ? '' : ` Converted at each day's official rate; month average ${tenant.displayCurrency} ${rate.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} per USD.`),
       },
     }
+  }
+
+  /**
+   * PRD v2 GRD: the first working AWS connection has no budget alert (so the Overview shows the
+   * warning and the AWS guide); every other working one has a budget alert with a recipient; a
+   * failed one couldn't be checked. Like the API, pending and validating ones are not listed.
+   * The sample workspace adds its second account, with a budget alert, to this answer only.
+   */
+  async getGuardrails(tenantId: string): Promise<Guardrails> {
+    await this.tick()
+    this.tenant(tenantId)
+    const checkedAt = new Date(Date.now() - 3 * 3_600_000).toISOString()
+    const aws = (this.state.connections[tenantId] ?? []).filter(
+      (c) => (c.provider ?? 'aws') === 'aws' && ['healthy', 'degraded', 'failed'].includes(c.status),
+    )
+    const working = aws.filter((c) => c.status === 'healthy' || c.status === 'degraded')
+    const checks: GuardrailCheck[] = aws.map((c) => {
+      const base = {
+        connectionId: c.id,
+        provider: 'aws' as const,
+        accountId: c.awsAccountId,
+        updateAvailable: false,
+        caveats: [],
+      }
+      if (!working.includes(c)) {
+        return {
+          ...base, status: 'couldnt_check', reason: 'not_connected', budgetCount: null, alerting: null,
+          hasAction: null, checkedAt, statusSince: checkedAt, lastVerdict: null, lastVerdictAt: null,
+        }
+      }
+      const missing = working.indexOf(c) === 0
+      return {
+        ...base,
+        status: missing ? 'missing' : 'ok',
+        reason: missing ? 'no_budget' : 'alert',
+        budgetCount: missing ? 0 : 1,
+        alerting: !missing,
+        hasAction: null,
+        checkedAt,
+        statusSince: c.createdAt,
+        lastVerdict: missing ? 'missing' : 'ok',
+        lastVerdictAt: checkedAt,
+      }
+    })
+    const sample = this.state.guardrailSample?.[tenantId]
+    if (sample && checks.length > 0) {
+      checks.push({
+        connectionId: `sample-${sample}`,
+        provider: 'aws',
+        accountId: sample,
+        updateAvailable: false,
+        caveats: [],
+        status: 'ok',
+        reason: 'alert',
+        budgetCount: 1,
+        alerting: true,
+        hasAction: null,
+        checkedAt,
+        statusSince: checkedAt,
+        lastVerdict: 'ok',
+        lastVerdictAt: checkedAt,
+      })
+    }
+    const order = { missing: 0, couldnt_check: 1, ok: 2 } as const
+    checks.sort((x, y) => order[x.status] - order[y.status])
+    return { enabled: true, checks }
   }
 
   /** The demo estate burns about USD 18 a day of Activate credits. */

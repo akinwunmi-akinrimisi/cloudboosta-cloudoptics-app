@@ -23,6 +23,7 @@ from cloudoptics.providers.base import (
     Commitments,
     Connect,
     Credentials,
+    Guardrails,
     Inventory,
     Metrics,
     NativeRecs,
@@ -168,6 +169,12 @@ async def capability_for(
 async def capability_for(
     tenant_id: uuid.UUID | str, connection_id: uuid.UUID | str, name: Literal["commitments"]
 ) -> Commitments | None: ...
+
+
+@overload
+async def capability_for(
+    tenant_id: uuid.UUID | str, connection_id: uuid.UUID | str, name: Literal["guardrails"]
+) -> Guardrails | None: ...
 
 
 async def capability_for(

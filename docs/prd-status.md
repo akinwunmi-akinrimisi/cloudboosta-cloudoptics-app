@@ -8,9 +8,9 @@ Caveat: the number after each item is how many tests the manifest cites, not a m
 
 ## All items
 
-done 35, gated 4, partial 47, todo 53, owner 11, phase7 12
+done 35, gated 11, partial 47, todo 46, owner 11, phase7 12
 
-Stages 3a to 6c: done 5, gated 4, partial 19, todo 27, owner 8, phase7 0
+Stages 3a to 6c: done 5, gated 5, partial 19, todo 26, owner 8, phase7 0
 
 Items proven only by samples: 9
 
@@ -89,11 +89,11 @@ done 0, gated 1, partial 2, todo 2, owner 0, phase7 0
 
 ## Stage 3b · Beta features
 
-done 0, gated 0, partial 4, todo 2, owner 0, phase7 0
+done 0, gated 1, partial 4, todo 1, owner 0, phase7 0
 
 - `3b-1` partial (4 tests): Currency switch: USD, NGN, GBP, default USD (CUR)
 - `3b-2` partial (3 tests): Exchange-rate truth (FXT)
-- `3b-3` todo (0 tests): Guardrail check (GRD)
+- `3b-3` gated (6 tests): Guardrail check (GRD)
 - `3b-4` partial (2 tests): Credits countdown, sharper (CRD)
 - `3b-5` partial (3 tests): Founder weekly review (REV)
 - `3b-gate` todo (0 tests): All ACs for CUR, FXT, GRD, CRD and REV pass.
@@ -258,14 +258,14 @@ done 0, gated 0, partial 3, todo 4, owner 0, phase7 0
 
 ## Spec GRD — Guardrail check (stage 3b)
 
-done 0, gated 0, partial 0, todo 6, owner 0, phase7 0
+done 0, gated 6, partial 0, todo 0, owner 0, phase7 0
 
-- `GRD-AC1` todo (0 tests): On connect and daily, we check read-only whether the account has budgets and budget alerts: AWS Budgets (and budget actions). Google Cloud budgets, Azure budgets and DigitalOcean billing alerts follow in 7a.
-- `GRD-AC2` todo (0 tests): The permissions needed are confirmed against each provider's official docs before build and added to the read-only role only if they read settings, never data.
-- `GRD-AC3` todo (0 tests): A missing guardrail is the first item on the Overview, with a plain explanation and a step-by-step guide for that cloud.
-- `GRD-AC4` todo (0 tests): The guide states plainly what each provider's budget does and does not stop (for example, Google budgets do not cap spending).
-- `GRD-AC5` todo (0 tests): A guardrail found later clears the warning automatically.
-- `GRD-AC6` todo (0 tests): If we lack permission to check, we say "couldn't check" rather than "missing".
+- `GRD-AC1` gated (65 tests): On connect and daily, we check read-only whether the account has budgets and budget alerts: AWS Budgets (and budget actions). Google Cloud budgets, Azure budgets and DigitalOcean billing alerts follow in 7a.
+- `GRD-AC2` gated (6 tests): The permissions needed are confirmed against each provider's official docs before build and added to the read-only role only if they read settings, never data.
+- `GRD-AC3` gated (8 tests): A missing guardrail is the first item on the Overview, with a plain explanation and a step-by-step guide for that cloud.
+- `GRD-AC4` gated (2 tests): The guide states plainly what each provider's budget does and does not stop (for example, Google budgets do not cap spending).
+- `GRD-AC5` gated (4 tests): A guardrail found later clears the warning automatically.
+- `GRD-AC6` gated (77 tests): If we lack permission to check, we say "couldn't check" rather than "missing".
 
 ## Spec CRD — Credits countdown (sharper) (stage 3b)
 

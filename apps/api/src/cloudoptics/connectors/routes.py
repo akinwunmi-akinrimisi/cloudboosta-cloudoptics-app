@@ -197,12 +197,16 @@ def _setup(row: Any, external_id: str) -> ConnectionSetup:
     wants_split = version < aws.version_tuple(aws.SPLIT_TEMPLATE_VERSION)
     split_offer = wants_split and settings.costmap_split_offer
     # 2.3.0's scaling reads matter only where deployment advice is on (owner action O9, after
-    # O1 publishes 2.3.0) and the map role exists.
-    adds_scaling = row.map_access == "on" and latest >= aws.version_tuple(
-        aws.SCALING_TEMPLATE_VERSION
-    )
+    # O1 publishes 2.3.0) and the map role exists; a 2.3.0 stack already has them.
+    scaling = aws.version_tuple(aws.SCALING_TEMPLATE_VERSION)
+    adds_scaling = row.map_access == "on" and version < scaling <= latest
     scaling_offer = adds_scaling and settings.deploy_enabled(row.tenant_id)
-    update_optional = only_optional and (split_offer or scaling_offer)
+    # 2.4.0's budget-action read matters while the guardrail check is on (ADR-026), once the
+    # owner publishes 2.4.0.
+    guardrail = aws.version_tuple(aws.GUARDRAIL_TEMPLATE_VERSION)
+    adds_guardrail = version < guardrail <= latest
+    guardrail_offer = adds_guardrail and settings.guardrail_check
+    update_optional = only_optional and (split_offer or scaling_offer or guardrail_offer)
     if only_optional and not update_optional:
         update_available = False
     return ConnectionSetup(
@@ -255,9 +259,7 @@ def _setup(row: Any, external_id: str) -> ConnectionSetup:
         update_optional=update_optional,
         update_note=None
         if not update_optional
-        else (aws.SPLIT_AND_SCALING_UPDATE_NOTE if adds_scaling else aws.OPTIONAL_UPDATE_NOTE)
-        if split_offer
-        else aws.SCALING_UPDATE_NOTE,
+        else aws.update_note(split=split_offer, scaling=adds_scaling, guardrail=adds_guardrail),
         update_adds_split=update_optional and split_offer,
         latest_stack_version=".".join(str(part) for part in latest),
         stack_console_url=aws.stack_console_url(row.stack_name),

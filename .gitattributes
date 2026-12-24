@@ -1,2 +1,4 @@
 # Third-party files shipped byte for byte (checked by SHA-256): never convert line endings.
 apps/web/public/aws-icons/** -text
+apps/api/tests/data/budgets-service-reference.json -text
+apps/api/tests/data/organizations-service-reference.json -text

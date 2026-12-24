@@ -60,6 +60,7 @@ UNVERSIONED = {
     "map_review",  # S5b (0071): staff reviews of recommendations, not ETagged
     "map_build_request",  # S5b (0071): "help me build this" requests, not ETagged
     "map_drift_state",  # S5b.9 (0073): the daily drift check's state; its route is not ETagged
+    "guardrail_check",  # PRD v2 GRD (0078): the latest guardrail check, read uncached
     "notification",
     "notification_preference",
     "resource_metric",

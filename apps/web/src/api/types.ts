@@ -101,6 +101,8 @@ export interface Tenant {
   narrativeEnabled?: boolean
   /** Real resource names are put back into the report's wording after it is checked (X2). */
   narrativeRealNames?: boolean
+  /** The budget guardrail check is on for this deployment (PRD v2 GRD, ADR-026); the Overview needs it. */
+  guardrailCheck?: boolean
 }
 
 export type CheckStatus = 'ok' | 'warning' | 'error' | 'skipped'
@@ -1031,6 +1033,90 @@ export interface CreditsRunway {
   daily: { date: string; amount: number }[]
 }
 
+/** PRD v2 GRD (ADR-026): the budget guardrail check's states. `couldnt_check` is never shown as missing. */
+export type GuardrailStatus = 'ok' | 'missing' | 'couldnt_check'
+export type GuardrailReason =
+  | 'alert'
+  | 'action'
+  | 'no_budget'
+  | 'no_alert'
+  | 'access_denied'
+  | 'throttled'
+  | 'template_too_old'
+  | 'too_many_budgets'
+  /** A member of an AWS Organization: a budget its management account set on it is not visible. */
+  | 'budgets_elsewhere'
+  /** The budgets were read, but not whether the account is an AWS Organization member. */
+  | 'org_unreadable'
+  /** Every alert or budget action found is on a budget AWS marks unhealthy (not being updated). */
+  | 'budget_unhealthy'
+  /** The budget list answered "not found", which AWS doesn't document as "no budgets". */
+  | 'budget_list_not_found'
+  /** A budget action of a type Cloudoptics doesn't know: it can't say whether it guards spending. */
+  | 'action_type_unknown'
+  | 'not_connected'
+  /** No check stored yet for this connection. */
+  | 'not_checked_yet'
+  /** The last check is more than two days old (the check runs daily). */
+  | 'stale'
+  | 'error'
+
+/**
+ * Notes on an answer: `org_members` (a management account: budgets its member accounts set for
+ * themselves are not visible from it), `forecast_alert` (the alert the answer rests on is a forecast
+ * alert), and what the budget the answer rests on leaves out: `partial_filter` (a filter),
+ * `partial_ai` (an AI cost budget: Amazon Bedrock, Kiro and AWS Quick only), `partial_metric` (a cost
+ * measure Cloudoptics doesn't know to count the whole account), `partial_people` (spend of
+ * chosen people or roles, maybe each with a limit), `partial_view` (a billing view other than the account's own).
+ */
+export type GuardrailCaveat =
+  | 'org_members'
+  | 'forecast_alert'
+  | 'partial_filter'
+  | 'partial_ai'
+  | 'partial_metric'
+  | 'partial_people'
+  | 'partial_view'
+
+/** The latest guardrail check of one AWS connection (GCP, Azure and DigitalOcean: Phase 7). */
+export interface GuardrailCheck {
+  connectionId: string
+  provider: Provider
+  accountId: string | null
+  status: GuardrailStatus
+  reason: GuardrailReason
+  /** Cost and usage budgets read; null when the list could not be read. */
+  budgetCount: number | null
+  /**
+   * A budget has a rising alert with a subscriber (an address or an SNS topic); null when the search
+   * did not finish. Whether the address is verified or the topic subscription confirmed is not known.
+   */
+  alerting: boolean | null
+  /**
+   * A budget action that counts exists (on a healthy cost or usage budget, not only a Bedrock block);
+   * null when not read (access template older than 2.4.0, or a failure), or when the only budget
+   * actions found are of a type Cloudoptics doesn't know.
+   */
+  hasAction: boolean | null
+  caveats: GuardrailCaveat[]
+  /** Settings offers an update to this access (required or optional) that would let the check read budget actions. */
+  updateAvailable: boolean
+  /** Null when not checked yet. */
+  checkedAt: string | null
+  /** Null when not checked yet, or when the last check is stale. */
+  statusSince: string | null
+  /** The last answer from a complete read, kept through later failures. */
+  lastVerdict: 'ok' | 'missing' | null
+  lastVerdictAt: string | null
+}
+
+export interface Guardrails {
+  /** False when the check is switched off for this deployment (CLOUDOPTICS_GUARDRAIL_CHECK). */
+  enabled: boolean
+  /** Missing first, then couldn't check, then ok. */
+  checks: GuardrailCheck[]
+}
+
 export interface CreditBalanceInput {
   amountUsd: number
   asOf?: string
@@ -1424,6 +1510,8 @@ export interface Api extends DeployApi {
   /** Last full week's digest as emailed; 404 when there are no bills for it. */
   digestPreview(tenantId: string): Promise<DigestPreview>
   getCredits(tenantId: string): Promise<CreditsRunway>
+  /** PRD v2 GRD: whether each AWS connection has a budget alert or budget action. Viewers and up. */
+  getGuardrails(tenantId: string): Promise<Guardrails>
   /** Admins only: the balance from the AWS Billing console (Credits page). */
   setCreditBalance(tenantId: string, body: CreditBalanceInput): Promise<CreditsRunway>
   listReports(tenantId: string): Promise<ReportList>

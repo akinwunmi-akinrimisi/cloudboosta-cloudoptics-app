@@ -183,14 +183,15 @@ def test_never_called_actions_are_denied() -> None:
     assert all("apikeys" not in str(r) for r in gateway["Resource"])
 
 
-def test_version_is_2_3_0() -> None:
+def test_version_is_2_4_0() -> None:
     # The map role came in 2.1.0; 2.2.0 (cost map stage 3) added the optional split cost data
     # parameter; 2.3.0 (stage S5b) adds the map role's scaling reads. The resource role
     # template (and the StackSet that rolls it out) goes to 1.2.0 for the same map-role change.
+    # 2.4.0 (PRD v2 GRD, ADR-026) adds one billing-role read and leaves the map role alone.
     template = load("cloudoptics-access.yaml")
-    assert template["Metadata"]["cloudoptics"]["templateVersion"] == "2.3.0"
-    assert template["Resources"]["Setup"]["Properties"]["TemplateVersion"] == "2.3.0"
-    assert template["Outputs"]["TemplateVersion"]["Value"] == "2.3.0"
+    assert template["Metadata"]["cloudoptics"]["templateVersion"] == "2.4.0"
+    assert template["Resources"]["Setup"]["Properties"]["TemplateVersion"] == "2.4.0"
+    assert template["Outputs"]["TemplateVersion"]["Value"] == "2.4.0"
     for name in ("resource-role.yaml", "resource-stackset.yaml"):
         assert load(name)["Metadata"]["cloudoptics"]["templateVersion"] == "1.2.0", name
 
@@ -275,11 +276,21 @@ def test_no_wildcard_deny_matches_an_allow(name: str) -> None:
 
 
 def test_resource_and_billing_roles_unchanged() -> None:
+    # Unchanged since 2.2.0 but for the one statement 2.4.0 adds to the access stack's billing
+    # role (BudgetGuardrails, ADR-026), which test_guardrails_aws.py pins exactly.
     before = json.loads((DATA / "policies-2.2.0.json").read_text(encoding="utf-8"))
     now: dict[str, Any] = {}
     for key in before:
         name, logical = key.split("#")
         now[key] = load(name)["Resources"][logical]["Properties"]["Policies"]
+    added = []
+    for policy in now["cloudoptics-access.yaml#BillingRole"]:
+        statements = policy["PolicyDocument"]["Statement"]
+        added += [s for s in statements if s.get("Sid") == "BudgetGuardrails"]
+        policy["PolicyDocument"]["Statement"] = [
+            s for s in statements if s.get("Sid") != "BudgetGuardrails"
+        ]
+    assert len(added) == 1
     assert json.dumps(now, sort_keys=True) == json.dumps(before, sort_keys=True)
 
 

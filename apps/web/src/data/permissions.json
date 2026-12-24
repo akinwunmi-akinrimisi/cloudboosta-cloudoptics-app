@@ -23,7 +23,7 @@
           ]
         },
         {
-          "usedFor": "Budgets.",
+          "usedFor": "The budget guardrail check on the Overview: whether a cost or usage budget has an alert with an email recipient or an SNS topic, whether AWS marks that budget healthy, and whether it watches only part of the spending (a filter, AI costs only, or only some people's spend). Cloudoptics keeps only the number of budgets, yes or no answers and short notes such as \"filtered\", not budget names or email addresses.",
           "actions": [
             "budgets:ViewBudget"
           ]
@@ -46,7 +46,7 @@
           ]
         },
         {
-          "usedFor": "The account filter and coverage.",
+          "usedFor": "The account filter and coverage. The budget guardrail check also uses them to learn whether this account is in an AWS Organization and whether it has member accounts; it keeps no account IDs.",
           "actions": [
             "organizations:DescribeOrganization",
             "organizations:ListAccounts"

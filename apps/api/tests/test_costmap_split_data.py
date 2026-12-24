@@ -52,12 +52,13 @@ def old() -> dict[str, Any]:
 
 
 def test_template_version_220_everywhere() -> None:
-    # 2.3.0 (ADR-024 scaling reads on the map role) includes 2.2.0's split cost data switch.
+    # 2.3.0 (ADR-024 scaling reads on the map role) and 2.4.0 (the guardrail check's budget
+    # action read, ADR-026) include 2.2.0's split cost data switch.
     template = load("cloudoptics-access.yaml")
-    assert template["Metadata"]["cloudoptics"]["templateVersion"] == "2.3.0"
-    assert template["Resources"]["Setup"]["Properties"]["TemplateVersion"] == "2.3.0"
-    assert template["Outputs"]["TemplateVersion"]["Value"] == "2.3.0"
-    assert aws.ACCESS_TEMPLATE_VERSION == "2.3.0"
+    assert template["Metadata"]["cloudoptics"]["templateVersion"] == "2.4.0"
+    assert template["Resources"]["Setup"]["Properties"]["TemplateVersion"] == "2.4.0"
+    assert template["Outputs"]["TemplateVersion"]["Value"] == "2.4.0"
+    assert aws.ACCESS_TEMPLATE_VERSION == "2.4.0"
     assert aws.SPLIT_TEMPLATE_VERSION == "2.2.0"
     if SITE.exists():  # generated for the site build and git-ignored
         # The site serves the published copy (review I3 of #164); which version that is, and
@@ -147,11 +148,34 @@ def iam(template: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def without_guardrail_read(props: dict[str, Any]) -> dict[str, Any]:
+    # 2.4.0 adds one billing-role statement for the guardrail check (ADR-026), pinned in
+    # tests/test_guardrails_aws.py.
+    policies = [
+        {
+            **p,
+            "PolicyDocument": {
+                **p["PolicyDocument"],
+                "Statement": [
+                    s
+                    for s in p["PolicyDocument"]["Statement"]
+                    if s.get("Sid") != "BudgetGuardrails"
+                ],
+            },
+        }
+        for p in props["Policies"]
+    ]
+    return {**props, "Policies": policies}
+
+
 def test_no_iam_statement_changed() -> None:
     # Since 2.1.0 only the map role's policy changed (2.3.0, ADR-024 section 1: scaling reads,
-    # tests/test_cfn_map_role.py); the split data opt-in (2.2.0) changed no IAM statement.
+    # tests/test_cfn_map_role.py) and the billing role gained one read (2.4.0, ADR-026); the
+    # split data opt-in (2.2.0) changed no IAM statement.
     now, before = iam(load("cloudoptics-access.yaml")), iam(old())
     assert now.keys() == before.keys()
+    assert now["BillingRole"] != before["BillingRole"]
+    now["BillingRole"] = without_guardrail_read(now["BillingRole"])
     assert {k: v for k, v in now.items() if k != "MapRole"} == {
         k: v for k, v in before.items() if k != "MapRole"
     }
@@ -164,7 +188,7 @@ def test_no_iam_statement_changed() -> None:
         for name in set(new["Resources"]) | set(previous["Resources"])
         if new["Resources"].get(name) != previous["Resources"].get(name)
     )
-    assert changed == ["CurExport", "MapRole", "Setup"]
+    assert changed == ["BillingRole", "CurExport", "MapRole", "Setup"]
 
 
 # The export check -----------------------------------------------------------------------------

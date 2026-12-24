@@ -17,6 +17,7 @@ from cloudoptics.connectors.accounts import USABLE
 from cloudoptics.connectors.service import check_stack_removed
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.jobs import defer_once
+from cloudoptics.platform.settings import get_settings
 from cloudoptics.providers import capability_for
 from cloudoptics.providers.base import ValidationOutcome
 
@@ -76,6 +77,10 @@ async def validate_connection(tenant_id: str, connection_id: str) -> str:
             await defer_ingest(app, tenant_id, connection_id)
         # Discovery runs first so the inventory scan it queues covers every member account.
         await defer_discovery(app, tenant_id, connection_id)
+        if get_settings().guardrail_check:  # PRD v2 GRD AC1: checked on connect, then daily
+            from cloudoptics.guardrails.jobs import defer_check
+
+            await defer_check(app, tenant_id, connection_id)
     return result.status
 
 

@@ -130,6 +130,15 @@ class Commitments:
         return await service.refresh(tenant_id, connection_id)
 
 
+class Guardrails:
+    """The budget guardrail check (AWS Budgets, read-only; PRD v2 GRD, ADR-026)."""
+
+    async def check(self, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str:
+        from cloudoptics.guardrails import service
+
+        return await service.check(tenant_id, connection_id)
+
+
 def build() -> CloudProvider:
     from cloudoptics.providers.aws.rules import AWS_RULES
 
@@ -150,6 +159,7 @@ def build() -> CloudProvider:
         native_recs=None,
         prices=Prices(),
         commitments=Commitments(),
+        guardrails=Guardrails(),
         rules=AWS_RULES,
         resource_types=RESOURCE_TYPES,
     )

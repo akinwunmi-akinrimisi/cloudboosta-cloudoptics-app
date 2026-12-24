@@ -156,6 +156,7 @@ TABLES: dict[str, TenantTable] = {
     "resource_metric": TenantTable("resource"),
     "commitment": TenantTable("connection_id"),
     "commitment_snapshot": TenantTable("connection_id"),
+    "guardrail_check": TenantTable("connection_id"),  # PRD v2 GRD (0078): counts only
     "recommendation": TenantTable("recommendation"),
     "recommendation_event": TenantTable("recommendation_event"),
     "anomaly": TenantTable("account"),
