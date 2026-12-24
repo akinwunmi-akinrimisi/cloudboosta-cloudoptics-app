@@ -585,6 +585,9 @@ dev = [
     { name = "ruff" },
     { name = "types-pyyaml" },
 ]
+prd-trace = [
+    { name = "pyyaml" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -608,6 +611,7 @@ dev = [
     { name = "ruff", specifier = ">=0.17.6" },
     { name = "types-pyyaml", specifier = ">=6.0.12.20261122" },
 ]
+prd-trace = [{ name = "pyyaml", specifier = ">=6.0.4" }]
 
 [[package]]
 name = "colorama"
