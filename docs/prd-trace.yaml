@@ -1006,12 +1006,15 @@ items:
     status: done
     tests:
       - "apps/api/tests/test_fxt.py::test_fxt_ac1_bills_paid_in_ngn_for_nigeria_else_usd"
+      - "apps/api/tests/test_fxt.py::test_fxt_r2_report_paid_in_amounts_round_to_the_currencys_minor_unit"
   - id: FXT-AC2
     text: "For each month, an admin can enter the rate the bank or card charged, from the statement. It is stored with who entered it and when."
     status: done
     tests:
       - "apps/api/tests/test_fxt.py::test_fxt_ac2_admin_enters_the_rate_paid_with_who_and_when"
       - "apps/api/tests/test_fxt.py::test_fxt_0076_round_trip"
+      - "apps/api/tests/test_fxt.py::test_fxt_ac2_r2_a_rate_far_from_the_official_average_needs_confirming"
+      - "apps/web/src/app/App.test.tsx::FXT-AC2 FXT-AC3 r2 a rate far from the official average waits for the admin to confirm it"
       - "apps/web/src/app/App.test.tsx::FXT-AC2 FXT-AC3 FXT-AC4 FXT-AC7 an admin enters the rate paid"
   - id: FXT-AC3
     text: "Where a rate-paid exists, the NGN view offers three bases: rate paid, official and market. Rate paid is the default once entered."
@@ -1020,6 +1023,8 @@ items:
       - "apps/api/tests/test_fxt.py::test_fxt_ac3_three_bases_once_a_rate_paid_exists"
       - "apps/api/tests/test_fxt.py::test_fxt_ac3_etag_changes_with_the_basis_and_the_rate_paid"
       - "apps/api/tests/test_fxt.py::test_fxt_ac3_an_export_keeps_the_rate_paid_of_its_workspace"
+      - "apps/api/tests/test_fxt.py::test_fxt_ac3_r2_budgets_and_their_alerts_read_the_rate_paid"
+      - "apps/web/src/app/App.test.tsx::FXT-AC2 FXT-AC3 r2 a rate far from the official average waits for the admin to confirm it"
       - "apps/web/src/pages/fxt.test.ts::FXT-AC3 FXT-AC7 the demo converts each day at the reader's basis"
       - "apps/web/src/app/App.test.tsx::FXT-AC2 FXT-AC3 FXT-AC4 FXT-AC7 an admin enters the rate paid"
   - id: FXT-AC4
@@ -1048,6 +1053,7 @@ items:
       - "apps/api/tests/test_fxt.py::test_fxt_ac7_months_without_a_rate_paid_use_the_market_rate_estimated"
       - "apps/api/tests/test_fxt.py::test_fxt_ac7_b3_csv_rows_carry_their_own_rate"
       - "apps/api/tests/test_fxt.py::test_fxt_ac7_s3_footer_says_the_rate_paid"
+      - "apps/api/tests/test_fxt.py::test_fxt_ac7_r2_report_footer_names_the_stand_in_for_a_month_without_a_rate_paid"
       - "apps/web/src/lib/money.test.ts::CUR-AC6 marks an estimated rate with ≈ and a missing rate in words"
       - "apps/web/src/pages/fxt.test.ts::FXT-AC7 a month without a rate paid reads at the market rate, marked estimated"
       - "apps/web/src/pages/fxt.test.ts::FXT-AC3 FXT-AC7 the demo converts each day at the reader's basis"

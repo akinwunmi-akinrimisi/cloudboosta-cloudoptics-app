@@ -995,7 +995,8 @@ describe('Cloudoptics web app', () => {
     const [today, stressed, tenWeaker] = (
       await api.showMoney(tenant.id, [{ usd }, { usd, move: 15 }, { usd, move: 10 }])
     ).amounts
-    expect(screen.getByText('Stressed rate: NGN 15% weaker')).toBeTruthy()
+    // The label names the formula (review r2 item 10): 15% more naira per dollar.
+    expect(screen.getByText('Stressed rate: 15% more naira per dollar')).toBeTruthy()
     expect(screen.getByText(/stressed 1 USD = NGN 1,759\.7875\b/)).toBeTruthy()
     const amountToday = showMoney(today!, 'NGN')
     expect(amountToday).toMatch(/^₦[\d,]+\.\d{2}$/)
@@ -1005,7 +1006,7 @@ describe('Cloudoptics web app', () => {
     const percent = screen.getByLabelText('Movement in percent')
     await user.clear(percent)
     await user.type(percent, '10')
-    expect(await screen.findByText('Stressed rate: NGN 10% weaker')).toBeTruthy()
+    expect(await screen.findByText('Stressed rate: 10% more naira per dollar')).toBeTruthy()
     expect(screen.getByText(/stressed 1 USD = NGN 1,683\.275\b/)).toBeTruthy()
     expect((await screen.findAllByText(showMoney(tenWeaker!, 'NGN'))).length).toBeGreaterThan(0)
     expect(screen.getByText(/from usage change and .* from FX change/)).toBeTruthy()
@@ -1083,6 +1084,51 @@ describe('Cloudoptics web app', () => {
     // A reader can pick another basis; it is saved for them.
     await user.selectOptions(screen.getByLabelText('NGN at'), 'official')
     await waitFor(async () => expect((await api.me()).fxBasis).toBe('official'))
+  })
+
+  it('FXT-AC2 FXT-AC3 r2 a rate far from the official average waits for the admin to confirm it, and budgets name the rate they are checked at', async () => {
+    const { api } = renderApp('/sign-in')
+    await api.signIn('kemi@example.com')
+    const tenant = await api.createTenant({ name: 'Yaba Yards', countryCode: 'NG' })
+    const setup = await api.createConnection(tenant.id, {
+      awsAccountId: '575757575758',
+      accountType: 'standalone',
+      createCurExport: true,
+    })
+    await api.validateConnection(tenant.id, setup.connection.id)
+    await api.createBudget(tenant.id, {
+      name: 'Naira cap',
+      scope: { type: 'tenant', accounts: [] },
+      amount: 1530250,
+      currency: 'NGN',
+      thresholds: [{ kind: 'actual', percent: 100 }],
+      recipients: { users: [], emails: [] },
+    })
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Work email'), 'kemi@example.com')
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    // Review r2 item 5: the card says which rate the budget is checked at.
+    await user.click(await screen.findByRole('link', { name: /Budgets/ }))
+    expect(await screen.findByText('Checked at the official rate: 1 USD = NGN 1,530.25')).toBeTruthy()
+
+    // Review r2 item 6: the month's official average sits next to the rate typed.
+    await user.click(screen.getByRole('link', { name: 'Settings' }))
+    expect(await screen.findByRole('heading', { name: 'Rate you paid' })).toBeTruthy()
+    expect(await screen.findByText(/^Official average for \w+ \d{4}: NGN 1,530\.25$/)).toBeTruthy()
+    // 5,000 is more than 50% above it (a slipped digit?): held back until the admin confirms.
+    await user.type(screen.getByLabelText('NGN per 1 USD'), '5000')
+    await user.click(screen.getByRole('button', { name: 'Save rate' }))
+    expect(await screen.findByText(/more than 50% away from .* official average of NGN 1530\.250000/)).toBeTruthy()
+    expect((await api.ratesPaid(tenant.id)).months).toEqual([])
+    await user.click(screen.getByRole('button', { name: 'Save anyway' }))
+    const list = await screen.findByRole('list', { name: 'Rates you paid' })
+    expect(within(list).getByText(/1 USD = NGN 5,000\.00/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Save anyway' })).toBeNull()
+
+    // The budget now reads this month's rate paid, the workspace's default basis.
+    await user.click(screen.getByRole('link', { name: /Budgets/ }))
+    expect(await screen.findByText('Checked at the rate you paid: 1 USD = NGN 5,000.00')).toBeTruthy()
+    expect((await api.listBudgets(tenant.id))[0]).toMatchObject({ rate: 5000, rateBasis: 'paid', rateEstimated: false })
   })
 
   it('lets admins invite people and cancel invites in settings', async () => {

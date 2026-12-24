@@ -69,20 +69,8 @@ export interface MapRefresh {
 /** The fixed line the server puts first in `couldntSee` when the newest run failed. */
 export const LAST_CHECK_ITEM = 'Last check'
 
-/**
- * Only an https address on console.aws.amazon.com, or a Region subdomain of it, is opened from
- * the app: the server builds the link, and this checks it still points at AWS.
- */
-export function isAwsConsoleUrl(value: string): boolean {
-  let url: URL
-  try {
-    url = new URL(value)
-  } catch {
-    return false
-  }
-  if (url.protocol !== 'https:' || url.username || url.password || url.port) return false
-  return /^([a-z0-9-]+\.)?console\.aws\.amazon\.com$/.test(url.hostname)
-}
+// isAwsConsoleUrl lives in lib/providers.ts: with costFx gone (PRD v2 CUR), this module's only
+// other runtime value is LAST_CHECK_ITEM, so two pages sharing it no longer get a chunk of its own.
 
 // --- Application groups (stage 2; apps/api costmap/group_routes.py) -------------------------
 

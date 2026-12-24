@@ -248,13 +248,13 @@ done 9, gated 0, partial 0, todo 0, owner 0, phase7 0
 
 done 7, gated 0, partial 0, todo 0, owner 0, phase7 0
 
-- `FXT-AC1` done (1 test): Workspace admins set the currency their cloud bills are paid in (default NGN for Nigerian workspaces, else USD).
-- `FXT-AC2` done (3 tests): For each month, an admin can enter the rate the bank or card charged, from the statement. It is stored with who entered it and when.
-- `FXT-AC3` done (5 tests): Where a rate-paid exists, the NGN view offers three bases: rate paid, official and market. Rate paid is the default once entered.
+- `FXT-AC1` done (2 tests): Workspace admins set the currency their cloud bills are paid in (default NGN for Nigerian workspaces, else USD).
+- `FXT-AC2` done (5 tests): For each month, an admin can enter the rate the bank or card charged, from the statement. It is stored with who entered it and when.
+- `FXT-AC3` done (7 tests): Where a rate-paid exists, the NGN view offers three bases: rate paid, official and market. Rate paid is the default once entered.
 - `FXT-AC4` done (3 tests): The month view shows the gap between the rate paid and the official rate in naira ("You paid ₦X more than the official rate").
 - `FXT-AC5` done (3 tests): The existing usage-versus-currency split (PRD v1 FR-FX-05) uses the rate paid when present.
 - `FXT-AC6` done (1 test): The forecast shows next month at today's rate and at a stressed rate the user can set (default 15% weaker).
-- `FXT-AC7` done (7 tests): Missing rate-paid months fall back to the staff-set market rate, marked "estimated".
+- `FXT-AC7` done (8 tests): Missing rate-paid months fall back to the staff-set market rate, marked "estimated".
 
 ## Spec GRD — Guardrail check (stage 3b)
 

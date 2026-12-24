@@ -10,6 +10,8 @@ import { rateTile, useCloudWords, useMoney } from './Workspace'
 export const MAX_MOVE = 50
 /** The stressed rate starts 15% weaker than today's (PRD v2 FXT AC6); the person can change it. */
 export const STRESS = 15
+/** What a reader calls the currency, for "15% more naira per dollar". */
+const NOUN: Record<string, string> = { NGN: 'naira', GBP: 'pounds' }
 
 function monthLabel(month: string): string {
   return new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' })
@@ -65,7 +67,9 @@ export function ForecastPanel({ tenantId }: { tenantId: string }) {
       {quote ? (
         <div className="mb-4 flex flex-col gap-2 rounded-sm bg-surface-2 p-3 text-sm">
           <label htmlFor="fx-move" className="font-medium">
-            Stressed rate: {ccy} {movement === 0 ? 'unchanged' : `${Math.abs(movement)}% ${movement > 0 ? 'weaker' : 'stronger'}`}
+            {/* The formula, not just a direction (review r2 item 10): today's rate times 1 + the percent. */}
+            Stressed rate:{' '}
+            {movement === 0 ? `${ccy} unchanged` : `${Math.abs(movement)}% ${movement > 0 ? 'more' : 'fewer'} ${NOUN[ccy] ?? ccy} per dollar`}
           </label>
           <div className="flex items-center gap-3">
             <input

@@ -20,6 +20,13 @@ const shown = (over: Partial<Shown> = {}): Shown => ({
 })
 
 describe('money is laid out, never converted or rounded here (review B1)', () => {
+  it('lays out compact chart ticks and keeps the sign on credits', () => {
+    // Was lib/currency.formatMoney; a chart's axis ticks now go through formatAmount too.
+    expect(formatAmount('1234567', 'NGN', { compact: true })).toBe('₦1.2M')
+    expect(formatAmount('-5.00', 'NGN')).toBe('-₦5.00')
+    expect(plain(formatAmount('1234567.89', 'KES'))).toBe('KES 1,234,567.89')
+  })
+
   it.each(cases.cases)('CUR-AC4 $name: the web shows the API\'s figure, as the email words it', (c) => {
     // The API sent c.amount (apps/api/tests/test_cur_money.py checks that for the same case).
     expect(formatAmount(c.amount, c.currency)).toBe(c.web)

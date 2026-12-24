@@ -24,7 +24,7 @@ from cloudoptics.identity.deps import (
     ViewerAccess,
     is_platform_admin,
 )
-from cloudoptics.platform.api import ApiModel, client_ip, user_actor
+from cloudoptics.platform.api import ApiModel, ApiProblem, client_ip, user_actor
 from cloudoptics.platform.conditional import VERSIONS
 
 router = APIRouter(prefix="/v1", tags=["fx"])
@@ -442,6 +442,25 @@ class RatesPaid(ApiModel):
 
 class RatePaidSet(ApiModel):
     rate: Decimal = Field(gt=0, lt=1_000_000_000, max_digits=18, decimal_places=6)
+    #: The admin confirms a rate far from the month's official average (sent after a 409).
+    confirm: bool = False
+
+
+class OfficialAverage(ApiModel):
+    """A month's official rate in the currency the bills are paid in, for an admin entering the
+    rate paid (review round 2, item 6): the plain mean of its days' official rates up to today,
+    six places, a decimal string; null when no day of it has an official rate."""
+
+    month: str
+    currency: str
+    rate: str | None
+
+
+#: A rate paid more than this far from the month's official average, either way, is held back
+#: until the admin confirms it (review round 2, item 6): a slipped digit, or the rate entered
+#: the wrong way round (USD per naira), would otherwise move every amount at the rate paid.
+FAR = Decimal("0.5")
+FAR_CODE = "rate_far_from_official"
 
 
 def _month(value: str) -> date:
@@ -457,6 +476,36 @@ def _month(value: str) -> date:
 
 async def _paid_in(session: Session, tenant_id: uuid.UUID) -> str:
     return str((await session.execute(fx_view.PAID_IN, {"t": tenant_id})).scalar_one()).strip()
+
+
+async def official_average(
+    session: Session, currency: str, month: date, today: date
+) -> Decimal | None:
+    """The plain mean of ``month``'s official daily rates for ``currency`` up to ``today``
+    (each day's rate as every screen reads it, ``fx.book``); None without one."""
+    if currency == "USD":
+        return None
+    last = min((month + timedelta(days=32)).replace(day=1) - timedelta(days=1), today)
+    rates = await book.load(session, currency, "official", month, last, today)
+    return rates.month_rate(month, {}).rate
+
+
+def _far(rate: Decimal, average: Decimal | None) -> bool:
+    """Is ``rate`` more than ``FAR`` away from ``average``? Never without an average."""
+    return average is not None and abs(rate / average - 1) > FAR
+
+
+@router.get("/tenants/{tenant_id}/fx/official/{month}", response_model=OfficialAverage)
+async def official_rate(month: str, access: ViewerAccess, session: Session) -> OfficialAverage:
+    """The month's official average next to the rate an admin types (review round 2, item 6)."""
+    on = _month(month)
+    currency = await _paid_in(session, access.tenant_id)
+    average = await official_average(session, currency, on, datetime.now(UTC).date())
+    return OfficialAverage(
+        month=f"{on:%Y-%m}",
+        currency=currency,
+        rate=None if average is None else rate_string(average),
+    )
 
 
 @router.get("/tenants/{tenant_id}/fx/paid", response_model=RatesPaid)
@@ -499,6 +548,16 @@ async def set_rate_paid(
             status.HTTP_409_CONFLICT,
             "This workspace's bills are paid in USD: there is no rate to enter. "
             "Change the currency your bills are paid in first.",
+        )
+    average = await official_average(session, currency, on, datetime.now(UTC).date())
+    if not body.confirm and _far(body.rate, average):
+        assert average is not None
+        raise ApiProblem(
+            status.HTTP_409_CONFLICT,
+            FAR_CODE,
+            f"1 USD = {currency} {shown.decimal_text(book.rate_text(body.rate))} is more than "
+            f"{FAR:.0%} away from {on:%B %Y}'s official average of {currency} "
+            f"{rate_string(average)}. Check the statement; if the rate is right, confirm it.",
         )
     key = {"t": access.tenant_id, "c": currency, "m": on}
     before = (await session.execute(PAID_ONE, key)).one_or_none()

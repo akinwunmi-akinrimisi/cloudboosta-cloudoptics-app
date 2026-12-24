@@ -91,18 +91,31 @@ async def currency_view(
 ) -> View:
     """The view of ``currency`` in this workspace, at the basis ``chosen`` when the view
     offers it, else the default (FXT AC3). Emails and reports pass no choice."""
+    default = await default_basis(session, tenant_id, currency)
+    if default != "paid":
+        return View(currency, default, (default,))
+    bases: tuple[book.ViewBasis, ...] = ("paid", "official", "market")
+    basis: book.ViewBasis = chosen if chosen in bases else "paid"
+    return View(currency, basis, bases, tenant_id)
+
+
+async def default_basis(
+    session: AsyncSession, tenant_id: uuid.UUID, currency: str
+) -> book.ViewBasis:
+    """The basis amounts in ``currency`` read at unless a person picks another (FXT AC3): the
+    rate paid in the currency the workspace's bills are paid in, once an admin has entered one;
+    else the workspace's basis. Budgets, their thresholds and alerts, emails and reports use it
+    (review round 2, item 5)."""
     basis_row = (await session.execute(TENANT_BASIS, {"t": tenant_id})).scalar_one_or_none()
     workspace: book.ViewBasis = "market" if basis_row == "market" else "official"
     if currency == "USD":
-        return View(currency, workspace, (workspace,))
+        return workspace
     paid_in = (await session.execute(PAID_IN, {"t": tenant_id})).scalar_one_or_none()
     if str(paid_in or "").strip() != currency or not await has_rates_paid(
         session, tenant_id, currency
     ):
-        return View(currency, workspace, (workspace,))
-    bases: tuple[book.ViewBasis, ...] = ("paid", "official", "market")
-    basis: book.ViewBasis = chosen if chosen in bases else "paid"
-    return View(currency, basis, bases, tenant_id)
+        return workspace
+    return "paid"
 
 
 async def has_rates_paid(session: AsyncSession, tenant_id: uuid.UUID, currency: str) -> bool:
@@ -277,6 +290,18 @@ BASIS_WORDS: dict[str, str] = {
 }
 
 
+#: At the rate paid, a month without one reads the market rate, marked estimated (FXT AC7).
+STAND_IN = " (the market rate for a month without one)"
+
+
+def basis_words(basis: str) -> str:
+    """The basis amounts were read at, for an email or a report: "the rate you paid (the market
+    rate for a month without one)" says what stood in for a month without a rate paid (FXT AC7;
+    review round 2, item 7)."""
+    words = BASIS_WORDS.get(basis, basis)
+    return words + STAND_IN if basis == "paid" else words
+
+
 @dataclass(frozen=True)
 class Wording:
     """Money in one person's currency for an email (CUR AC5): past costs at their day's rate,
@@ -309,11 +334,7 @@ class Wording:
         latest = self.rates.latest
         # The newest rate the email's amounts used; else today's, if there is one.
         as_of = self.shower.newest or (latest.rate_date if latest is not None else None)
-        # The basis the amounts were read at: at the rate paid, a month without one takes the
-        # market rate, marked estimated (FXT AC7), and the footer says so.
-        basis = BASIS_WORDS[self.rates.basis]
-        if self.rates.basis == "paid":
-            basis += " (the market rate for a month without one)"
+        basis = basis_words(self.rates.basis)
         when = "" if as_of is None else f", rates as of {as_of.day} {as_of:%b %Y}"
         return f"Amounts in {self.currency} at {basis}{when}. ≈ marks an estimated rate."
 

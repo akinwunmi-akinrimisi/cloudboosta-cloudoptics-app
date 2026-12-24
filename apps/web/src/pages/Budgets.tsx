@@ -7,7 +7,8 @@ import type { Budget, BudgetInput, BudgetStatus, BudgetThresholdInput } from '..
 import { ExportButton } from '../components/exports'
 import { useEscapeToClose } from '../components/overlay'
 import { Alert, Button, Card, Field, cx } from '../components/ui'
-import { formatAmount } from '../lib/money'
+import { BASIS_LABEL } from '../lib/currency'
+import { formatAmount, formatRate } from '../lib/money'
 import { useMoney, useWorkspace } from './Workspace'
 
 const STATUS: Record<BudgetStatus, [string, string]> = {
@@ -175,6 +176,13 @@ function BudgetCard({ budget: b, tenantId, canEdit }: { budget: Budget; tenantId
             {b.forecast !== null && ` · forecast ${amount(b.forecast, b.currency)} (${b.forecastPercent}%)`}
             {b.dataThrough && <span className="text-muted"> · bills to {b.dataThrough}</span>}
           </p>
+          {/* The rate this budget is checked at (review r2 item 5): the rate paid once entered. */}
+          {b.currency !== 'USD' && b.rateBasis && b.rate !== null && (
+            <p className="text-xs text-muted">
+              Checked at the {BASIS_LABEL[b.rateBasis]}
+              {b.rateEstimated && ' (estimated)'}: 1 USD = {b.currency} {formatRate(String(b.rate))}
+            </p>
+          )}
         </div>
       )}
       <ul className="mt-3 flex flex-wrap gap-2 text-xs" aria-label="Thresholds">

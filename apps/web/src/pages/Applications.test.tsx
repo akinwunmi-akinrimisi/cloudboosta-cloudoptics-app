@@ -5,7 +5,8 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DemoApi } from '../api/demo'
-import { isAwsConsoleUrl, type MapCoverage } from '../api/costmap'
+import type { MapCoverage } from '../api/costmap'
+import { isAwsConsoleUrl } from '../lib/providers'
 import { ApiError, type Role } from '../api/types'
 import { ApiProvider } from '../app/context'
 import { createAppRouter } from '../app/router'
@@ -149,6 +150,15 @@ describe('Applications: opt-in', () => {
     expect(isAwsConsoleUrl('https://evilconsole.aws.amazon.com.example/x')).toBe(false)
     expect(isAwsConsoleUrl('https://user@evil.example/console.aws.amazon.com')).toBe(false)
     expect(isAwsConsoleUrl('https://notconsole.aws.amazon.com/x')).toBe(false)
+    // Any user:pass@ part or port is refused, even on the real console host. The address is
+    // built here so no sign-in-looking address sits in the source for secret scanners.
+    const signedIn = (login: string) => `https://${login}@console.aws.amazon.com/x`
+    expect(isAwsConsoleUrl(signedIn('user'))).toBe(false)
+    expect(isAwsConsoleUrl(signedIn('user:pw'))).toBe(false)
+    expect(isAwsConsoleUrl(signedIn(':pw'))).toBe(false)
+    expect(isAwsConsoleUrl('https://console.aws.amazon.com:8443/x')).toBe(false)
+    expect(isAwsConsoleUrl('https://console.aws.amazon.com:443/x')).toBe(true)
+    expect(isAwsConsoleUrl('https://eu-west-1.console.aws.amazon.com:8443/x')).toBe(false)
     expect(isAwsConsoleUrl('javascript:alert(1)')).toBe(false)
     expect(isAwsConsoleUrl('not a url')).toBe(false)
   })

@@ -578,6 +578,10 @@ BUDGET_HEADER = [
     "data_through",
     "active",
     "thresholds",
+    # What rate_per_usd is (review round 2, item 5): the workspace's default basis for the
+    # budget's currency, and whether that rate is estimated. Empty without a rate.
+    "rate_per_usd_basis",
+    "rate_per_usd_estimated",
     # The clouds the budget covers ("aws gcp"), last so earlier columns keep their places.
     "providers",
 ]
@@ -610,7 +614,7 @@ async def _budget_rows(
     for row in (await session.execute(SELECT_BUDGETS)).all():
         b = await _out(session, row)
         if b.currency not in rates:
-            rates[b.currency] = await budgets.budget_rate(session, b.currency, today)
+            rates[b.currency] = (await budgets.budget_rate(session, b.currency, today)).rate
         amount_in = budgets.in_currency(
             Decimal(row.amount),
             b.currency,
@@ -645,6 +649,8 @@ async def _budget_rows(
             cell(b.data_through),
             cell(b.is_active),
             cell(thresholds),
+            cell(b.rate_basis),
+            cell("" if b.rate_basis is None else b.rate_estimated),
             cell(amount_in),
             cell(_at(b.actual_usd, quote)),
             *rate_cells(quote),

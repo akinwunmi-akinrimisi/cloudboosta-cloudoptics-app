@@ -154,14 +154,14 @@ async def test_cur_ac4_ac5_the_report_is_made_once_emailed_and_kept(
     base = f"/v1/tenants/{tid}/reports"
     listing = (await client.get(base, headers=viewer)).json()
     assert [(r["month"], r["spendUsd"], r["spendLocal"]) for r in listing["reports"]] == [
-        ("2026-09", 520, 24960)
+        ("2026-09", 520, "24960.00")
     ]
     view = (await client.get(f"{base}/2026-09", headers=viewer)).json()
     assert view["stored"] is True
     report = view["report"]
     # The bills-paid-in currency (EGP) keeps its figures (CUR AC9, FR-FX-05).
     # Usage: 210 x 50 = +10,500; rate: 520 x (48 - 50) = -1,040.
-    assert report["spend"]["usageEffect"] == 10500 and report["spend"]["fxEffect"] == -1040
+    assert (report["spend"]["usageEffect"], report["spend"]["fxEffect"]) == ("10500.00", "-1040.00")
     gb = report["views"]["GBP"]
     # Every amount as a decimal string, converted and rounded once (review B1).
     assert (gb["total"]["amount"], gb["previousTotal"]["amount"]) == ("390.00", "248.00")

@@ -1,38 +1,11 @@
 /**
- * Money formatting and the reader's currency types (docs/08 §2.2, PRD v2 CUR).
+ * The reader's currency and rate types (docs/08 §2.2, PRD v2 CUR). Amounts are laid out by
+ * lib/money.ts.
  *
  * Costs are stored in USD. The API converts and rounds every amount for the reader
  * (apps/api fx/shown.py); the web only lays out the strings it sends (lib/money.ts) and never
  * multiplies by a rate (lib/noRateMaths.test.ts).
  */
-
-export interface FormatOptions {
-  compact?: boolean
-  locale?: string
-}
-
-const formatters = new Map<string, Intl.NumberFormat>()
-
-function formatter(currency: string, { compact = false, locale = 'en' }: FormatOptions) {
-  const key = `${locale}|${currency}|${compact}`
-  let f = formatters.get(key)
-  if (!f) {
-    f = new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency,
-      currencyDisplay: 'narrowSymbol',
-      notation: compact ? 'compact' : 'standard',
-      maximumFractionDigits: compact ? 1 : 2,
-      minimumFractionDigits: compact ? 0 : 2,
-    })
-    formatters.set(key, f)
-  }
-  return f
-}
-
-export function formatMoney(amount: number, currency: string, options: FormatOptions = {}): string {
-  return formatter(currency, options).format(amount)
-}
 
 // --- Your currency (PRD v2 CUR) ---------------------------------------------------------------
 

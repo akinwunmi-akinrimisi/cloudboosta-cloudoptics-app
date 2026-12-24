@@ -9,7 +9,7 @@ the rate paid (AC5), and the market rate, marked estimated, for months without o
 from __future__ import annotations
 
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -18,12 +18,13 @@ from alembic import command
 from alembic.config import Config
 from conftest import ADMIN_URL, _with_db
 from httpx import AsyncClient
-from test_budgets import spend, workspace
+from test_budgets import run, spend, workspace
 from test_cur_api import set_currency
 from test_cur_migration import _hand_to_owner, plain_owner  # noqa: F401 (fixture)
 from test_cur_rates import add_rates
 from test_exports import as_dicts, download, export, rows_of
 from test_identity import create_tenant
+from test_invites import Outbox, outbox  # noqa: F401 (fixture)
 from test_mfa_policy import add_member
 
 from cloudoptics.exports import service as exports
@@ -156,6 +157,61 @@ async def test_fxt_ac2_admin_enters_the_rate_paid_with_who_and_when(
     ] is False
 
 
+async def test_fxt_ac2_r2_a_rate_far_from_the_official_average_needs_confirming(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Review round 2, item 6: a rate paid more than 50% away from the month's official average
+    (a slipped digit, or the rate entered the wrong way round) is held back with 409 until the
+    admin confirms it; Settings reads that average next to the input. A month without an
+    official rate takes any rate."""
+    admin = await login()
+    tenant = await create_tenant(client, admin, countryCode="NG")
+    viewer = await login(await add_member(client, login, owner_sql, tenant["id"], "viewer"))
+    # 1 to 6 Aug 2023 at 1,500 (a rate carries forward five days); nothing after.
+    add_rates(owner_sql, [("NGN", date(2023, 8, 1), "official", "1500", "manual")])
+    base = f"/v1/tenants/{tenant['id']}/fx/official"
+    r = await client.get(f"{base}/2023-08", headers=viewer)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"month": "2023-08", "currency": "NGN", "rate": "1500.000000"}
+    assert (await client.get(f"{base}/2023-09", headers=viewer)).json()["rate"] is None
+    assert (await client.get(f"{base}/2023-13", headers=viewer)).status_code == 422
+
+    def stored() -> list[Any]:
+        return owner_sql(
+            "SELECT month, rate FROM fx_rate_paid WHERE tenant_id = %s ORDER BY month",
+            tenant["id"],
+        )
+
+    for rate in ("2250.000001", "749.999999", "0.000667", "15000"):
+        r = await put_paid(client, tenant, admin, "2023-08", rate)
+        assert r.status_code == 409, (rate, r.text)
+        problem = r.json()
+        assert problem["code"] == "rate_far_from_official"
+        assert "official average of NGN 1500.000000" in problem["title"]
+        assert "more than 50% away from August 2023" in problem["title"]
+    assert stored() == []
+    assert not owner_sql(
+        "SELECT 1 FROM audit_log WHERE tenant_id = %s AND action LIKE 'fx.rate_paid.%%'",
+        tenant["id"],
+    )
+    # 50% either way is still taken; the admin's confirmation takes a far rate.
+    for rate in ("2250", "750"):
+        assert (await put_paid(client, tenant, admin, "2023-08", rate)).status_code == 200
+    r = await client.put(
+        f"/v1/tenants/{tenant['id']}/fx/paid/2023-08",
+        json={"rate": "15000", "confirm": True},
+        headers=admin,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["months"][0]["rate"] == "15000.000000"
+    # No official rate for September: nothing to compare with, so any rate is taken.
+    assert (await put_paid(client, tenant, admin, "2023-09", "15000")).status_code == 200
+    assert [(m.isoformat(), str(v)) for m, v in stored()] == [
+        ("2023-08-01", "15000.000000"),
+        ("2023-09-01", "15000.000000"),
+    ]
+
+
 async def test_fxt_ac3_three_bases_once_a_rate_paid_exists(
     client: AsyncClient, login, owner_sql
 ) -> None:
@@ -221,6 +277,79 @@ async def test_fxt_ac3_three_bases_once_a_rate_paid_exists(
     await set_currency(client, headers, "NGN")
     moved = await rate_view(client, tenant, headers, "2023-03-01", "2023-03-02")
     assert (moved["basis"], moved["bases"], moved["gaps"]) == ("official", ["official"], [])
+
+
+async def test_fxt_ac3_r2_budgets_and_their_alerts_read_the_rate_paid(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    """Review round 2, item 5 (the reviewer's probe): a NGN 1,000,000 budget with USD 640 spent
+    read 96% at the official rate while every screen said NGN 1,024,000 at the rate paid. A
+    budget, its thresholds and its alerts read the workspace's default basis for the budget's
+    currency, and the card (API), the email and the CSV name it."""
+    tenant, admin, connection = await workspace(client, login, owner_sql)  # paid in NGN
+    tid = tenant["id"]
+    today = datetime.now(UTC).date()
+    month = today.replace(day=1)
+    add_rates(
+        owner_sql,
+        [
+            ("NGN", month, "official", "1500", "manual"),
+            ("NGN", today, "official", "1500", "manual"),
+        ],
+    )
+    spend(owner_sql, tenant, connection, month, ACCOUNT, 640)
+    r = await client.post(
+        f"/v1/tenants/{tid}/budgets",
+        json={
+            "name": "Lagos",
+            "amount": 1000000,
+            "currency": "NGN",
+            "thresholds": [{"kind": "actual", "percent": 100}],
+            "recipients": {"emails": ["finance@example.com"]},
+        },
+        headers=admin,
+    )
+    assert r.status_code == 201, r.text
+
+    async def card() -> dict[str, Any]:
+        r = await client.get(f"/v1/tenants/{tid}/budgets", headers=admin)
+        assert r.status_code == 200, r.text
+        (one,) = r.json()
+        return dict(one)
+
+    before = await card()
+    assert (before["actualPercent"], before["rate"], before["rateBasis"]) == (
+        96.0,
+        1500,
+        "official",
+    )
+    assert await run(tid, today) == 0
+
+    assert (await put_paid(client, tenant, admin, f"{month:%Y-%m}", "1600")).status_code == 200
+    after = await card()
+    assert (after["status"], after["actualPercent"], after["actual"]) == ("over", 102.4, 1024000)
+    assert (after["rate"], after["rateBasis"], after["rateEstimated"]) == (1600, "paid", False)
+    assert await run(tid, today) == 1
+    [mail] = outbox.sent
+    assert "100% of NGN 1,000,000.00 spent" in mail.subject
+    assert "Budget checked at the rate you paid: 1 USD = NGN 1,600.00." in mail.text
+
+    await set_currency(client, admin, "NGN")
+    done = await export(client, tid, admin, kind="budgets")
+    (row,) = as_dicts(await download(client, done["downloadUrl"], admin))
+    assert (row["rate_per_usd"], row["rate_per_usd_basis"], row["rate_per_usd_estimated"]) == (
+        "1600.0000",
+        "paid",
+        "false",
+    )
+    assert (row["actual"], row["actual_percent"], row["amount_in_ngn"]) == (
+        "1024000.00",
+        "102.4",
+        "1000000.00",
+    )
 
 
 def test_fxt_ac3_an_export_keeps_the_rate_paid_of_its_workspace() -> None:
@@ -353,7 +482,7 @@ async def test_fxt_ac5_n2_report_headline_is_its_own_view(
     assert (Decimal(str(spent.usage_effect)), Decimal(str(spent.fx_effect))) == (
         Decimal(ngn.usage_effect), Decimal(ngn.fx_effect)
     )  # fmt: skip
-    assert ngn.rate is not None and spent.rate == float(ngn.rate)
+    assert ngn.rate is not None and spent.rate == Decimal(ngn.rate)
 
 
 def test_fxt_ac7_s3_footer_says_the_rate_paid() -> None:
@@ -367,6 +496,64 @@ def test_fxt_ac7_s3_footer_says_the_rate_paid() -> None:
         "Amounts in NGN at the rate you paid (the market rate for a month without one), "
         "rates as of 1 Jul 2023. ≈ marks an estimated rate."
     )
+
+
+async def test_fxt_ac7_r2_report_footer_names_the_stand_in_for_a_month_without_a_rate_paid(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Review round 2, item 7: the monthly report for a month without a rate paid, read at the
+    rate paid, said "at the rate you paid" though the market rate stood in. Its footer and its
+    note now say what the emails say (``fx.view.STAND_IN``)."""
+    tenant, headers, connection = await workspace(client, login, owner_sql)  # paid in NGN
+    tid = uuid.UUID(tenant["id"])
+    add_rates(
+        owner_sql,
+        [
+            ("NGN", date(2023, 11, 1), "official", "1500", "manual"),
+            ("NGN", date(2023, 11, 1), "market", "1580", "manual"),
+        ],
+    )
+    spend(owner_sql, tenant, connection, date(2023, 11, 1), ACCOUNT, 10.0)
+    assert (await put_paid(client, tenant, headers, "2023-10", 1600)).status_code == 200
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tid)
+        report = await monthly.build(session, tid, date(2023, 11, 1))
+    assert report is not None and report.views["NGN"].basis == "paid"
+    _, body, _ = monthly.render(report, "https://app.example.com", "NGN")
+    assert (
+        "Amounts in NGN at the rate you paid (the market rate for a month without one), "
+        "rates as of 1 Nov 2023." in body
+    )
+    assert "Converted at each day's rate you paid (the market rate for a month without one)" in body
+    assert "at the rate you paid," not in body and "rate you paid (some" not in body
+
+
+async def test_fxt_r2_report_paid_in_amounts_round_to_the_currencys_minor_unit(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Review round 2, item 11: the report's figures in the currency the bills are paid in
+    rounded to two places whatever the currency. They round once, half to even, to its ISO
+    4217 minor unit (UGX has none, KES two) and travel as decimal strings."""
+    add_rates(
+        owner_sql,
+        [
+            ("UGX", date(2023, 12, 1), "official", "3700.5", "manual"),
+            ("KES", date(2023, 12, 1), "official", "129.37", "manual"),
+        ],
+    )
+    got = {}
+    for country, currency in (("UG", "UGX"), ("KE", "KES")):
+        tenant, _, connection = await workspace(client, login, owner_sql, country, currency)
+        spend(owner_sql, tenant, connection, date(2023, 12, 1), ACCOUNT, 100.3)
+        tid = uuid.UUID(tenant["id"])
+        async with get_sessionmaker()() as session, session.begin():
+            await scope(session, tenant_id=tid)
+            report = await monthly.build(session, tid, date(2023, 12, 1))
+        assert report is not None and report.currency == currency
+        got[currency] = report.model_dump(mode="json", by_alias=True)["spend"]
+    # 100.3 x 3,700.5 = 371,160.15; 100.3 x 129.37 = 12,975.811.
+    assert (got["UGX"]["local"], got["UGX"]["rate"]) == ("371160", "3700.500000")
+    assert (got["KES"]["local"], got["KES"]["rate"]) == ("12975.81", "129.370000")
 
 
 async def test_fxt_ac7_months_without_a_rate_paid_use_the_market_rate_estimated(

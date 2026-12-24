@@ -90,17 +90,22 @@ def due(now: datetime, tz_name: str) -> date | None:
 
 
 class Spend(ApiModel):
+    """The month in USD and in the currency the bills are paid in. The paid-in amounts are
+    decimal strings rounded once, half to even, to that currency's ISO 4217 minor unit; the
+    rates six places (review round 2, item 11; older stored reports hold numbers, read the
+    same)."""
+
     usd: float
-    local: float | None
-    rate: float | None = Field(description="Month average, local per USD")
+    local: Decimal | None
+    rate: Decimal | None = Field(description="Month average, local per USD")
     previous_usd: float
-    previous_local: float | None
-    previous_rate: float | None
+    previous_local: Decimal | None
+    previous_rate: Decimal | None
     change_usd: float
     change_percent: float | None
     #: Local change split into usage and exchange-rate effects (FR-FX-05).
-    usage_effect: float | None
-    fx_effect: float | None
+    usage_effect: Decimal | None
+    fx_effect: Decimal | None
     credits_usd: float = Field(description="Credits applied this month (zero or negative)")
 
 
@@ -310,17 +315,17 @@ async def build(session: AsyncSession, tenant_id: uuid.UUID, month: date) -> Mon
         providers=clouds,
         spend=Spend(
             usd=this.total,
-            local=_float(paid.local),
-            rate=_float(paid.rate),
+            local=paid.local,
+            rate=paid.rate,
             previous_usd=last.total,
-            previous_local=_float(paid.previous_local),
-            previous_rate=_float(paid.previous_rate),
+            previous_local=paid.previous_local,
+            previous_rate=paid.previous_rate,
             change_usd=round(change, 2),
             change_percent=round(100 * change / last.total, 1)
             if abs(last.total) >= 0.005
             else None,
-            usage_effect=_float(paid.usage_effect),
-            fx_effect=_float(paid.fx_effect),
+            usage_effect=paid.usage_effect,
+            fx_effect=paid.fx_effect,
             credits_usd=this.credits,
         ),
         drivers=drivers[:TOP],
@@ -426,27 +431,24 @@ async def _paid_in(
             _number(view.usage_effect),
             _number(view.fx_effect),
         )
-    basis: book.ViewBasis = "official"
-    if await fx_view.has_rates_paid(session, tenant_id, currency):
-        basis = "paid"
-    else:
-        row = (await session.execute(fx_view.TENANT_BASIS, {"t": tenant_id})).scalar_one_or_none()
-        basis = "market" if row == "market" else "official"
+    basis = await fx_view.default_basis(session, tenant_id, currency)
     rates = await book.load(session, currency, basis, span[0], span[1], span[1], tenant_id)
     now, before = rates.convert_days(this.days), rates.convert_days(last.days)
     split = book.split(before, now) if now and before and before.usd else None
+
+    def money(value: Decimal) -> Decimal:
+        """Rounded once, half to even, to the paid-in currency's minor unit (review round 2,
+        item 11: UGX has none, KWD three)."""
+        return fx_shown.round_money(value, currency)
+
     return PaidIn(
-        None if now is None else book.money(now.local),
+        None if now is None else money(now.local),
         None if now is None else book.rate_text(now.rate),
-        None if before is None else book.money(before.local),
+        None if before is None else money(before.local),
         None if before is None else book.rate_text(before.rate),
-        None if split is None else book.money(split.usage_effect),
-        None if split is None else book.money(split.fx_effect),
+        None if split is None else money(split.usage_effect),
+        None if split is None else money(split.fx_effect),
     )
-
-
-def _float(value: Decimal | None) -> float | None:
-    return None if value is None else float(value)
 
 
 async def _currency_view(
@@ -468,7 +470,9 @@ async def _currency_view(
     r = p.recs
 
     def text(value: Decimal | None) -> str | None:
-        return None if value is None else fx_shown.decimal_text(book.money(value))
+        return (
+            None if value is None else fx_shown.decimal_text(fx_shown.round_money(value, currency))
+        )
 
     def rate(value: Decimal | None) -> str | None:
         return None if value is None else fx_shown.decimal_text(book.rate_text(value))
@@ -579,7 +583,7 @@ class _Reader:
             if v.latest_rate is not None and v.latest_date is not None
             else ""
         )
-        basis = fx_view.BASIS_WORDS.get(v.basis, v.basis).removeprefix("the ")
+        basis = fx_view.basis_words(v.basis).removeprefix("the ")
         return f"Converted at each day's {basis}{estimated}{average}{latest}."
 
     def footer(self) -> str:
@@ -589,7 +593,7 @@ class _Reader:
             return fx_view.USD_FOOTER
         as_of = v.latest_date or v.total.rate_date
         when = "" if as_of is None else f", rates as of {as_of.day} {as_of:%b %Y}"
-        basis = fx_view.BASIS_WORDS.get(v.basis, v.basis)
+        basis = fx_view.basis_words(v.basis)
         return f"Amounts in {v.currency} at {basis}{when}. ≈ marks an estimated rate."
 
 

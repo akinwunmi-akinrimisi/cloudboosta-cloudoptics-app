@@ -63,6 +63,9 @@ class Evaluation:
     currency: str = "USD"
     #: ``rate`` exactly, as the rate book holds it (review round 2, item 3).
     rate_exact: Decimal | None = None
+    #: The basis of ``rate`` and whether it is estimated (review round 2, item 5).
+    rate_basis: book.ViewBasis | None = None
+    rate_estimated: bool = False
 
     def in_budget_currency(self, usd: float | None) -> float | None:
         """``usd`` at the budget currency's rate, rounded once, half to even, to that
@@ -100,11 +103,30 @@ async def _alerted(session: AsyncSession, budget_id: uuid.UUID, period: date) ->
     return {r.dedupe_key for r in rows}
 
 
-async def budget_rate(session: AsyncSession, currency: str, today: date) -> Decimal | None:
-    """Today's units of ``currency`` per USD from the rate book every screen reads, exact
-    (review round 2, item 3); None without a rate (the budget then says "no rate")."""
-    quote = (await book.load(session, currency, "official", today, today, today)).latest
-    return None if quote is None else quote.rate
+CURRENT_TENANT = text("SELECT app_current_tenant()")
+
+
+@dataclass(frozen=True)
+class BudgetRate:
+    """Today's units of a budget's currency per USD, exact, from the rate book every screen
+    reads (review round 2, item 3), at the workspace's default basis for that currency: the
+    rate paid once an admin has entered one (FXT AC3; review round 2, item 5). ``rate`` is None
+    without one (the budget then says "no rate")."""
+
+    rate: Decimal | None
+    #: What the rate is: at the rate paid, a month without one reads the market rate, estimated.
+    basis: book.ViewBasis | None = None
+    estimated: bool = False
+
+
+async def budget_rate(session: AsyncSession, currency: str, today: date) -> BudgetRate:
+    """Inside the workspace's tenant-scoped transaction."""
+    tenant_id = (await session.execute(CURRENT_TENANT)).scalar_one()
+    basis = await fx_view.default_basis(session, tenant_id, currency)
+    quote = (await book.load(session, currency, basis, today, today, today, tenant_id)).latest
+    if quote is None:
+        return BudgetRate(None)
+    return BudgetRate(quote.rate, quote.basis, quote.estimated)
 
 
 def in_currency(
@@ -127,7 +149,8 @@ async def evaluate(session: AsyncSession, budget: Any, today: date) -> Evaluatio
     accounts = scope.get("accounts") if scope.get("type") == "accounts" else None
     spend = await month_spend(session, today, accounts)
     currency = budget.currency.strip()
-    exact = await budget_rate(session, currency, today)
+    at = await budget_rate(session, currency, today)
+    exact = at.rate
     rate = float(exact) if exact is not None else None
     amount = fx_shown.as_decimal(budget.amount)
     usd_text = None if exact is None else fx_shown.round_money(amount / exact, "USD")
@@ -177,6 +200,8 @@ async def evaluate(session: AsyncSession, budget: Any, today: date) -> Evaluatio
         thresholds=thresholds,
         currency=currency,
         rate_exact=exact,
+        rate_basis=at.basis,
+        rate_estimated=at.estimated,
     )
 
 
@@ -186,6 +211,17 @@ def _money(amount: float | Decimal | None, currency: str) -> str:
         return "unknown"
     digits = fx_shown.minor_digits(currency)
     return f"{currency} {fx_shown.round_money(fx_shown.as_decimal(amount), currency):,.{digits}f}"
+
+
+def rate_words(ev: Evaluation) -> str | None:
+    """Which rate a budget in another currency than USD is checked at (review round 2, item 5):
+    "Budget checked at the rate you paid: 1 USD = NGN 1,600.00." None for a USD budget or
+    without a rate."""
+    if ev.currency == "USD" or ev.rate_exact is None or ev.rate_basis is None:
+        return None
+    estimated = " (estimated)" if ev.rate_estimated else ""
+    basis = fx_view.BASIS_WORDS[ev.rate_basis]
+    return f"Budget checked at {basis}{estimated}: 1 USD = {ev.currency} {ev.rate_exact:,.2f}."
 
 
 def budget_email(
@@ -227,6 +263,9 @@ def budget_email(
         if words is not None or ccy == "USD"
         else f"Budget amounts in {ccy} at today's rate; spend in USD, as billed."
     )
+    checked = rate_words(ev)
+    if checked is not None:
+        basis = f"{checked} {basis}"
     actual = shown(ev.actual_usd, ev.in_budget_currency(ev.actual_usd))
     forecast = shown(ev.forecast_usd, ev.in_budget_currency(ev.forecast_usd))
     crossed = ", ".join(f"{t.percent}% of {t.kind}" for t in due)

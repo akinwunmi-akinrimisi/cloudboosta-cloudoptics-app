@@ -144,6 +144,7 @@ import type {
   DeletionVerification,
   IntentSetup,
   Me,
+  OfficialAverage,
   RatesPaid,
   InventorySummary,
   Invite,
@@ -174,7 +175,7 @@ import type {
   UsageSeries,
   ReportCurrencyView,
 } from './types'
-import { ApiError } from './types'
+import { ApiError, RATE_FAR } from './types'
 import { demoAdvisory, demoCommitments, demoR8 } from './demoCommitments'
 import { demoCsv } from './demoExports'
 import {
@@ -1295,7 +1296,14 @@ export class DemoApi implements Api {
     }
   }
 
-  async setRatePaid(tenantId: string, month: string, rate: string): Promise<RatesPaid> {
+  async officialRate(tenantId: string, month: string): Promise<OfficialAverage> {
+    await this.tick()
+    const currency = this.tenant(tenantId).paidInCurrency
+    // The demo's official rate is the same every day, so it is each month's average.
+    return { month, currency, rate: currency === 'USD' ? null : demoRateText(currency) }
+  }
+
+  async setRatePaid(tenantId: string, month: string, rate: string, confirm = false): Promise<RatesPaid> {
     await this.tick()
     const tenant = this.tenant(tenantId)
     const me = this.requireMe()
@@ -1309,6 +1317,22 @@ export class DemoApi implements Api {
     // A decimal string above zero, at most six places (the API's numeric(18, 6)).
     if (!/^\d{1,9}(\.\d{1,6})?$/.test(rate) || parseDec(rate).units <= 0n) {
       throw new ApiError(422, 'Request validation failed', [{ field: 'rate', message: 'Enter a rate above zero' }])
+    }
+    // More than 50% from the month's official average, either way, waits for the admin to
+    // confirm it (apps/api fx/routes.set_rate_paid, review r2 item 6): 2 x |rate - average| > average.
+    const average = demoRateText(tenant.paidInCurrency)
+    if (!confirm && average !== null) {
+      const diff = addDec(parseDec(rate), mulDec(parseDec(average), parseDec('-1')))
+      const twice = mulDec(diff, parseDec(diff.units < 0n ? '-2' : '2'))
+      if (addDec(twice, mulDec(parseDec(average), parseDec('-1'))).units > 0n) {
+        const name = new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+        throw new ApiError(
+          409,
+          `1 USD = ${tenant.paidInCurrency} ${decText(roundHalfEven(parseDec(rate), 6))} is more than 50% away from ${name}'s official average of ${tenant.paidInCurrency} ${average}. Check the statement; if the rate is right, confirm it.`,
+          [],
+          RATE_FAR,
+        )
+      }
     }
     const text = decText(roundHalfEven(parseDec(rate), 6))
     this.state.ratesPaid = { ...this.state.ratesPaid }
@@ -1403,8 +1427,9 @@ export class DemoApi implements Api {
       actualUsd = byAccount.total ? (total * part) / byAccount.total : 0
     }
     const forecastUsd = summary.forecast && total ? (summary.forecast.amount * actualUsd) / total : null
-    // The budget's own currency at today's rate (CUR AC8).
-    const rate = demoRate(b.currency)
+    // The budget's own currency at today's rate (CUR AC8), at the workspace's default basis for
+    // it: the rate paid once entered (apps/api budgets.service.budget_rate, review r2 item 5).
+    const { rate, basis: rateBasis, estimated: rateEstimated } = this.budgetRate(tenantId, b.currency)
     const round = (n: number) => Math.round(n * 100) / 100
     const amountUsd = rate ? round(b.amount / rate) : null
     const hasData = summary.status === 'ready' || summary.status === 'provisional'
@@ -1417,6 +1442,8 @@ export class DemoApi implements Api {
       period: `${new Date().toISOString().slice(0, 7)}-01`,
       dataThrough: summary.dataThrough,
       rate,
+      rateBasis,
+      rateEstimated,
       amountUsd,
       actual: rate ? round(actualUsd * rate) : null,
       actualUsd: round(actualUsd),
@@ -1430,6 +1457,18 @@ export class DemoApi implements Api {
         return { ...t, crossed, alerted: crossed }
       }),
     }
+  }
+
+  /** Today's rate for a budget's currency at the workspace's default basis (a month without a rate paid: the market rate, estimated). */
+  private budgetRate(tenantId: string, currency: string): { rate: number | null; basis: RateBasis | null; estimated: boolean } {
+    const official = demoRate(currency)
+    const paid = currency === this.tenant(tenantId).paidInCurrency && currency !== 'USD' ? this.paidRates(tenantId) : {}
+    if (official === null) return { rate: null, basis: null, estimated: false }
+    if (!Object.keys(paid).length) return { rate: official, basis: 'official', estimated: false }
+    const month = paid[new Date().toISOString().slice(0, 7)]
+    if (month !== undefined) return { rate: Number(month), basis: 'paid', estimated: false }
+    // The demo's market rate is 3% weaker than its official one (rateBook).
+    return { rate: Math.round(official * 1.03 * 1e6) / 1e6, basis: 'market', estimated: true }
   }
 
   async listBudgets(tenantId: string): Promise<Budget[]> {
@@ -3753,14 +3792,16 @@ export class DemoApi implements Api {
     const tenant = this.tenant(tenantId)
     const recs = (await this.listRecommendations(tenantId)).filter((r) => OPEN.includes(r.status))
     // The legacy figures are in the currency the bills are paid in (CUR AC9).
-    const rate = demoRate(tenant.paidInCurrency)
+    // Decimal strings, rounded once to the currency's minor unit (review r2 item 11).
+    const rate = demoRateText(tenant.paidInCurrency)
     const usd = 1186.4
     const previousUsd = 1237.75
-    const prevRate = rate === null ? null : Math.round(rate * 0.97 * 100) / 100
-    const local = rate === null ? null : Math.round(usd * rate * 100) / 100
-    const previousLocal = prevRate === null ? null : Math.round(previousUsd * prevRate * 100) / 100
-    const usage = prevRate === null ? null : Math.round((usd - previousUsd) * prevRate * 100) / 100
-    const fx = rate === null || prevRate === null ? null : Math.round(usd * (rate - prevRate) * 100) / 100
+    const money = (d: ReturnType<typeof parseDec>) => decText(roundHalfEven(d, minorDigits(tenant.paidInCurrency)))
+    const prevRate = rate === null ? null : decText(roundHalfEven(mulDecText(rate, '0.97'), 6))
+    const local = rate === null ? null : money(mulDecText(String(usd), rate))
+    const previousLocal = prevRate === null ? null : money(mulDecText(String(previousUsd), prevRate))
+    const usage = prevRate === null ? null : money(mulDecText(subText(String(usd), String(previousUsd)), prevRate))
+    const fx = rate === null || prevRate === null ? null : money(mulDecText(String(usd), subText(rate, prevRate)))
     const lastDay = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10)
     const madeAt = this.state.reportsMade?.[tenantId]?.[month]
     return {

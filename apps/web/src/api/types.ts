@@ -73,6 +73,17 @@ export interface RatesPaid {
   months: RatePaid[]
 }
 
+/** A month's official average in the paid-in currency, next to the rate an admin types (review r2 item 6). */
+export interface OfficialAverage {
+  month: string
+  currency: string
+  /** Local per 1 USD, six places; null when no day of the month has an official rate. */
+  rate: string | null
+}
+
+/** The API's code for a rate paid more than 50% from the month's official average (409): confirm to save it. */
+export const RATE_FAR = 'rate_far_from_official'
+
 export type SupportGrantStatus = 'active' | 'ended' | 'expired'
 
 /** Staff break-glass access to one workspace (internal tool, /staff). */
@@ -939,6 +950,12 @@ export interface Budget extends BudgetInput {
   dataThrough: string | null
   /** Budget currency per USD; null when there is no usable rate. */
   rate: number | null
+  /**
+   * What `rate` is (review r2 item 5): the workspace's default basis for the budget's currency, the
+   * rate paid once entered (a month without one: the market rate, estimated). Null without a rate.
+   */
+  rateBasis?: RateBasis | null
+  rateEstimated?: boolean
   amountUsd: number | null
   actual: number | null
   actualUsd: number
@@ -1023,17 +1040,18 @@ export interface MonthlyReport {
   generatedAt: string
   spend: {
     usd: number
-    local: number | null
-    /** Month average, local per USD. */
-    rate: number | null
+    /** In the currency the bills are paid in: decimal strings, rounded once to its minor unit (review r2 item 11). */
+    local: string | null
+    /** Month average, local per USD, six places. */
+    rate: string | null
     previousUsd: number
-    previousLocal: number | null
-    previousRate: number | null
+    previousLocal: string | null
+    previousRate: string | null
     changeUsd: number
     changePercent: number | null
     /** Local change split into usage and exchange-rate effects. */
-    usageEffect: number | null
-    fxEffect: number | null
+    usageEffect: string | null
+    fxEffect: string | null
     /** Credits applied (zero or negative). */
     creditsUsd: number
   }
@@ -1214,7 +1232,7 @@ export interface ReportCurrencyView {
 }
 
 export interface ReportList {
-  reports: { month: string; generatedAt: string; spendUsd: number; spendLocal: number | null; currency: string }[]
+  reports: { month: string; generatedAt: string; spendUsd: number; spendLocal: string | null; currency: string }[]
   /** The last full month, shown as a draft until its report is made. */
   latestMonth: string
 }
@@ -1750,8 +1768,13 @@ export interface Api extends DeployApi {
   showMoney(tenantId: string, items: ShowItem[]): Promise<ShowResult>
   /** The rates the workspace paid, newest month first (FXT AC2). */
   ratesPaid(tenantId: string): Promise<RatesPaid>
-  /** Admins: the month's rate paid (YYYY-MM), replacing an earlier entry. */
-  setRatePaid(tenantId: string, month: string, rate: string): Promise<RatesPaid>
+  /**
+   * Admins: the month's rate paid (YYYY-MM), replacing an earlier entry. A rate more than 50% from
+   * the month's official average is refused (409, `RATE_FAR`) unless `confirm` is set.
+   */
+  setRatePaid(tenantId: string, month: string, rate: string, confirm?: boolean): Promise<RatesPaid>
+  /** The month's official average in the paid-in currency (review r2 item 6). */
+  officialRate(tenantId: string, month: string): Promise<OfficialAverage>
   deleteRatePaid(tenantId: string, month: string): Promise<void>
   costForecast(tenantId: string): Promise<CostForecast>
   /** month: that whole ended month against the whole month before. */

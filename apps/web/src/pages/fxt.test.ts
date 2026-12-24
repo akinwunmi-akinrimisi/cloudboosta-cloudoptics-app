@@ -27,8 +27,13 @@ describe('exchange-rate truth (PRD v2 FXT)', () => {
     )
     expect(gapSentence(gap({ gap: '0.00' }), 'NGN')).toBe('You paid the official rate.')
     expect(gapSentence(gap({ estimated: true }), 'NGN')).toContain('against about NGN 1,514.444444 on average')
-    // No official rate for a day with spend: no sentence, never a gap of zero (fail closed).
-    expect(gapSentence(gap({ gap: null, officialRate: null }), 'NGN')).toBeNull()
+    // No gap: say why, never a gap of zero (fail closed; review r2 item 10).
+    expect(gapSentence(gap({ gap: null, officialRate: null }), 'NGN')).toBe(
+      'No gap shown: some days with spend have no official rate.',
+    )
+    expect(gapSentence(gap({ gap: null, officialRate: null, usd: '0.00' }), 'NGN')).toBe(
+      'No bill this month, so no gap to show.',
+    )
   })
 
   it('FXT-AC7 a month without a rate paid reads at the market rate, marked estimated', () => {

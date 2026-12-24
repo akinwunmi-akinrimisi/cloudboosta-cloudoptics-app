@@ -97,6 +97,7 @@ import type {
   DataDeletion,
   DigitalOceanOAuthConfig,
   Me,
+  OfficialAverage,
   RatesPaid,
   InventorySummary,
   Invite,
@@ -723,8 +724,12 @@ export class HttpApi implements Api {
     return this.request('GET', `/v1/tenants/${tenantId}/fx/paid`)
   }
 
-  setRatePaid(tenantId: string, month: string, rate: string): Promise<RatesPaid> {
-    return this.request('PUT', `/v1/tenants/${tenantId}/fx/paid/${encodeURIComponent(month)}`, { rate })
+  setRatePaid(tenantId: string, month: string, rate: string, confirm = false): Promise<RatesPaid> {
+    return this.request('PUT', `/v1/tenants/${tenantId}/fx/paid/${encodeURIComponent(month)}`, { rate, confirm })
+  }
+
+  officialRate(tenantId: string, month: string): Promise<OfficialAverage> {
+    return this.request('GET', `/v1/tenants/${tenantId}/fx/official/${encodeURIComponent(month)}`)
   }
 
   deleteRatePaid(tenantId: string, month: string): Promise<void> {

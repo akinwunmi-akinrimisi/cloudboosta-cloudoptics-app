@@ -139,3 +139,21 @@ export function cloudWords(providers: readonly Provider[]): CloudWords {
     total: awsOnly ? 'AWS Cost Explorer' : single ? `${single}'s own total` : 'each provider’s own total',
   }
 }
+
+/**
+ * Only an https address on console.aws.amazon.com, or a Region subdomain of it, is opened from
+ * the app: the server builds the link, and this checks it still points at AWS.
+ */
+export function isAwsConsoleUrl(value: string): boolean {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    return false
+  }
+  if (url.protocol !== 'https:' || url.port) return false
+  // Rejects any user:pass@ part (user only, both, or an empty user): the href carries it,
+  // the origin never does, so the href must start with the origin itself.
+  if (!url.href.startsWith(`${url.origin}/`)) return false
+  return /^([a-z0-9-]+\.)?console\.aws\.amazon\.com$/.test(url.hostname)
+}

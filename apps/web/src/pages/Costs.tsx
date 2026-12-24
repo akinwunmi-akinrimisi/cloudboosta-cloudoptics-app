@@ -273,8 +273,12 @@ export function Costs() {
  * "You paid ₦3,080.00 more than the official rate (NGN 1,600.00 per USD against NGN 1,514.444444
  * on average)" for a month with a rate paid (FXT AC4): the API's figures, laid out only.
  */
-export function gapSentence(gap: RateGap, currency: string): string | null {
-  if (gap.gap === null) return null
+export function gapSentence(gap: RateGap, currency: string): string {
+  // No gap: say why, never a gap of zero (review r2 item 10; fail closed).
+  if (gap.gap === null)
+    return /^-?0(\.0+)?$/.test(gap.usd)
+      ? 'No bill this month, so no gap to show.'
+      : 'No gap shown: some days with spend have no official rate.'
   const less = gap.gap.startsWith('-')
   const size = less ? gap.gap.slice(1) : gap.gap
   if (/^0(\.0+)?$/.test(size)) return 'You paid the official rate.'
@@ -322,7 +326,7 @@ function PastMonth({
             : `Still changing: ${cloud} may restate this month until its bill is final.`}{' '}
         The forecast and {words.single ? words.credits : 'credits'} cover the current month only.
       </p>
-      {gap && gapSentence(gap, currency) && <p className="mt-1 font-medium">{gapSentence(gap, currency)}</p>}
+      {gap && <p className="mt-1 font-medium">{gapSentence(gap, currency)}</p>}
       {m.report && (
         <p className="mt-1">
           <Link to="/reports" search={{ month: m.month }} className="font-medium underline">

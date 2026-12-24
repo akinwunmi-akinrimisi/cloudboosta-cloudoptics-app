@@ -13,7 +13,7 @@ import type {
   RuleSettingsView,
   Tenant,
 } from '../api/types'
-import { ApiError } from '../api/types'
+import { ApiError, RATE_FAR } from '../api/types'
 import { Alert, Button, Card, Field } from '../components/ui'
 import { DAY_RATE_CURRENCIES, type DayRateCurrency } from '../api/deploy'
 import { DEPLOY } from './applications/words'
@@ -324,8 +324,16 @@ function RatePaidCard({ tenantId }: { tenantId: string }) {
     forgetShown(api)
     void qc.invalidateQueries()
   }
+  const monthOk = /^\d{4}-\d{2}$/.test(month) && month <= thisMonth
+  // The month's official average next to the rate typed (review r2 item 6).
+  const official = useQuery({
+    queryKey: ['official-rate', tenantId, month],
+    queryFn: () => api.officialRate(tenantId, month),
+    enabled: monthOk && paid.data?.canEdit === true,
+  })
   const save = useMutation({
-    mutationFn: () => api.setRatePaid(tenantId, month, rate.trim()),
+    // confirm: the admin has checked a rate the API found far from the official average.
+    mutationFn: (confirm: boolean) => api.setRatePaid(tenantId, month, rate.trim(), confirm),
     onSuccess: () => {
       setSaved(`Saved the rate for ${monthName(month)}.`)
       setRate('')
@@ -341,8 +349,10 @@ function RatePaidCard({ tenantId }: { tenantId: string }) {
   })
   const data = paid.data
   if (!data || data.currency === 'USD') return null
-  // Up to six places, as the API keeps a rate; sent as the decimal string typed (review B1).
-  const valid = RATE.test(rate.trim()) && Number(rate) > 0 && /^\d{4}-\d{2}$/.test(month) && month <= thisMonth
+  // Up to six places, as the API keeps a rate, above zero; sent as the decimal string typed (review B1).
+  const valid = RATE.test(rate.trim()) && /[1-9]/.test(rate) && monthOk
+  const far = save.error instanceof ApiError && save.error.code === RATE_FAR
+  const average = official.data?.rate
   return (
     <Card className="flex flex-col gap-4">
       <section aria-labelledby="rate-paid-title" className="flex flex-col gap-4">
@@ -361,7 +371,7 @@ function RatePaidCard({ tenantId }: { tenantId: string }) {
             onSubmit={(e) => {
               e.preventDefault()
               setSaved('')
-              save.mutate()
+              save.mutate(false)
             }}
           >
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -381,6 +391,11 @@ function RatePaidCard({ tenantId }: { tenantId: string }) {
                 inputMode="decimal"
                 min="0"
                 step="any"
+                hint={
+                  average
+                    ? `Official average for ${monthName(month)}: ${data.currency} ${formatRate(average)}`
+                    : official.data && 'No official rate for that month'
+                }
                 value={rate}
                 onChange={(e) => setRate(e.target.value)}
               />
@@ -393,7 +408,17 @@ function RatePaidCard({ tenantId }: { tenantId: string }) {
                 {saved}
               </span>
             </div>
-            {save.error && <Alert tone="error">{save.error instanceof ApiError ? save.error.message : 'Could not save. Try again.'}</Alert>}
+            {save.error && (
+              <Alert tone={far ? 'warning' : 'error'}>
+                {save.error instanceof ApiError ? save.error.message : 'Could not save. Try again.'}
+                {/* A rate far from the official average: the admin checks the statement, then confirms. */}
+                {far && (
+                  <Button type="button" variant="secondary" className="ml-2" disabled={save.isPending} onClick={() => save.mutate(true)}>
+                    Save anyway
+                  </Button>
+                )}
+              </Alert>
+            )}
           </form>
         )}
         {data.months.length === 0 ? (

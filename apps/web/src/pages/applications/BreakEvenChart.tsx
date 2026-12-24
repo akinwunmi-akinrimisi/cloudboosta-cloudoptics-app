@@ -1,8 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
 import { rangeTable, type BreakEvenView, type Range } from '../../api/deploy'
-import { formatMoney } from '../../lib/currency'
-import { magnitude } from '../../lib/money'
+import { formatAmount, magnitude } from '../../lib/money'
 import { rangeCells } from './words'
 import { CHART, DETAIL, trafficTimes } from './screenWords'
 
@@ -103,7 +102,7 @@ export function BreakEvenChart({ data, option, wanted }: { data: BreakEvenView; 
             <g key={v}>
               <line x1={PAD.left} x2={PAD.left + plotW} y1={y(v)} y2={y(v)} stroke="var(--border)" />
               <text x={PAD.left - 6} y={y(v)} dy="0.32em" textAnchor="end" fontSize="11" fill="var(--text-secondary)">
-                {formatMoney(v, currency, { compact: true })}
+                {formatAmount(v.toFixed(2), currency, { compact: true })}
               </text>
             </g>
           ))}

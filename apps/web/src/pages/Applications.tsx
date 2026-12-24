@@ -3,11 +3,11 @@ import { Link } from '@tanstack/react-router'
 import { Circle, CircleCheck, Hourglass, RefreshCw, TriangleAlert } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 
-import { LAST_CHECK_ITEM, isAwsConsoleUrl, type MapAccess, type MapCoverage, type MapUpdate } from '../api/costmap'
+import { LAST_CHECK_ITEM, type MapAccess, type MapCoverage, type MapUpdate } from '../api/costmap'
 import { ApiError, type Connection } from '../api/types'
 import { useApi } from '../app/context'
 import { Alert, Button, Card, cx } from '../components/ui'
-import { connectionLabel } from '../lib/providers'
+import { connectionLabel, isAwsConsoleUrl } from '../lib/providers'
 import { GroupList } from './applications/GroupList'
 import { useWorkspace } from './Workspace'
 
