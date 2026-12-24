@@ -1,0 +1,18 @@
+{
+  "workloads": [
+    {
+      "marginPct": "12.000",
+      "optionId": "ecs_fargate/x86_64",
+      "sinceDate": "2026-12-21",
+      "state": "watching",
+      "workloadId": "w-44145c44042dd820"
+    },
+    {
+      "marginPct": "-4.321",
+      "optionId": "lambda_event/x86_64",
+      "sinceDate": "2026-12-21",
+      "state": "clear",
+      "workloadId": "w-44145c44042dd820"
+    }
+  ]
+}

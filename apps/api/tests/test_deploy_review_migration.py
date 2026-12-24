@@ -120,8 +120,11 @@ def test_0074_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
     assert option_review_state(conn) == up
 
 
+# The schema too: the managed cluster's migrator owns it and makes tables and indexes in it
+# (0077's index needs CREATE on the schema).
 OWN_ALL = """
 DO $$ DECLARE r record; BEGIN
+  EXECUTE format('ALTER SCHEMA public OWNER TO %I', current_setting('mig_test.owner'));
   FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
     EXECUTE format('ALTER TABLE public.%I OWNER TO %I', r.tablename,
                    current_setting('mig_test.owner'));

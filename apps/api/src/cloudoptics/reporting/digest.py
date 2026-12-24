@@ -5,6 +5,10 @@ off gets one email about the week before (Monday to Sunday, the providers' charg
 spend against the week before and the services that changed most, open recommendations
 (the best five, and what is new), savings marked done, budgets this month, and the week's
 anomalies. Amounts are in USD, with the workspace currency beside them when it has a rate.
+With deployment advice on (S5b), an "Applications" section has at most one line per application
+whose traffic changed enough during the week that another way of running it now costs less
+(the daily drift check, ``costmap.drift_digest``; ADR-024 §7, ADR-014: email only, never an
+email per event).
 
 Each member gets their own email, at most once a week (``notification`` key
 ``digest:<week start>:<email>``; a failed send is tried again at the next hourly run that
@@ -18,6 +22,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import text
@@ -25,6 +30,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.anomalies import service as anomalies
 from cloudoptics.budgets import service as budgets
+from cloudoptics.costmap import drift_digest
+from cloudoptics.costmap.report.copy import DRIFT_CHECKING, DRIFT_SAVING, DRIFT_TITLE
 from cloudoptics.credits import service as credits
 from cloudoptics.fx import service as fx
 from cloudoptics.ingestion.queries import data_range, service_totals
@@ -40,6 +47,9 @@ log = logging.getLogger(__name__)
 
 SEND_HOUR = 7
 TOP_CHANGES = 3
+#: The drift line's amount: cents, and whole units of the display currency (N3).
+CENT = Decimal("0.01")
+UNIT = Decimal(1)
 BUDGET_STATUS = {
     "on_track": "on track",
     "at_risk": "forecast over budget",
@@ -99,6 +109,8 @@ class Digest:
     month_changes: what_changed.WhatChanged | None = None
     #: The workspace's providers, for the wording ("Your AWS week", "Your cloud week").
     providers: tuple[str, ...] = ("aws",)
+    #: The week's drift lines, one per application at most (S5b, plan Task 37).
+    drift: tuple[drift_digest.DriftLine, ...] = ()
 
     @property
     def change_percent(self) -> float | None:
@@ -110,6 +122,17 @@ class Digest:
         text_ = f"USD {usd:,.2f}"
         if self.rate is not None and self.currency != "USD":
             text_ += f" ({self.currency} {usd * self.rate:,.0f})"
+        return text_
+
+    def money_exact(self, usd: Decimal) -> str:
+        """``money`` for an exact amount (the drift line, N3): quantised once to cents, half
+        even, in a local context, never through a float; the converted amount likewise to
+        whole units."""
+        with localcontext(prec=28, rounding=ROUND_HALF_EVEN):
+            text_ = f"USD {usd.quantize(CENT):,.2f}"
+            if self.rate is not None and self.currency != "USD":
+                converted = (usd * Decimal(repr(self.rate))).quantize(UNIT)
+                text_ += f" ({self.currency} {converted:,.0f})"
         return text_
 
 
@@ -145,6 +168,14 @@ async def build(session: AsyncSession, tenant_id: uuid.UUID, week_start: date) -
     currency = tenant.display_currency.strip()
     quote = await fx.quote(session, currency, week_end)
     start = datetime.combine(week_start, time(), UTC)
+    settings = get_settings()
+    drift = (
+        await drift_digest.lines(
+            session, week_start, week_end, review_on=settings.costmap_deploy_review
+        )
+        if settings.deploy_enabled(tenant_id)
+        else []
+    )
     return Digest(
         workspace=tenant.name,
         week_start=week_start,
@@ -161,6 +192,7 @@ async def build(session: AsyncSession, tenant_id: uuid.UUID, week_start: date) -
         credits=await credits.runway(session, week_end),
         month_changes=await what_changed.what_changed(session, week_end),
         providers=tuple(await naming.workspace_providers(session)),
+        drift=tuple(drift),
     )
 
 
@@ -232,6 +264,15 @@ def render(d: Digest, app_url: str) -> tuple[str, str, str]:
         if a.open_count:
             lines.append(f"{a.open_count} still open.")
         sections.append(("Anomalies", lines, f"{app}/anomalies"))
+
+    if d.drift:
+        lines = [
+            DRIFT_CHECKING.format(application=x.application)
+            if x.saving_usd is None
+            else DRIFT_SAVING.format(application=x.application, amount=d.money_exact(x.saving_usd))
+            for x in d.drift
+        ]
+        sections.append((DRIFT_TITLE, lines, f"{app}/applications"))
 
     runway = credits.describe(d.credits, d.money)
     if runway:

@@ -92,6 +92,21 @@ REASON_TEXT: Mapping[str, str] = MappingProxyType(
         ),
         "payback_too_long": "The one-off cost of moving takes more than 12 months to pay back.",
         "lower_ranked": "Another way of running this app saves more for the effort.",
+        # The daily drift check (plan Task 37): 14 days in a row at or below zero while shown.
+        "traffic_changed": (
+            "This app's traffic has changed and this no longer saves money, so we no longer "
+            "recommend it. We keep checking it every day."
+        ),
+        # The report boundary (PR 11 fix round 1): the incumbent stays until the check withdraws it.
+        "traffic_rechecking": "Traffic has changed; we're re-checking this recommendation.",
+        "saving_not_steady": (
+            "This could save money. We recommend it once the saving has held for 7 days in a "
+            "row; we check it every day."
+        ),
+        "keeps_current": (
+            "We already recommend another way of running this app, and we keep that until our "
+            "daily check shows it has stopped saving money. We check this one every day too."
+        ),
         # AWS: "we do not plan to introduce new features" to App Runner (fetched 22 Dec 2026,
         # https://docs.aws.amazon.com/apprunner/latest/dg/apprunner-availability-change.html).
         "status_driven": (
@@ -722,6 +737,17 @@ def fmt_weekend(ratio: float) -> str:
 
 #: Words the report never uses (S45): ours, or jargon a customer shouldn't have to know.
 BANNED_WORDS = ("FinOps", "topology", "allocation key", "showback", "Monte Carlo", "P50")
+
+#: The weekly digest's drift lines (plan Task 37; ADR-024 §7): at most one per application.
+DRIFT_TITLE = "Applications"
+DRIFT_SAVING = (
+    "Your {application} app's traffic has changed: running it another way would now cost "
+    "about {amount} less a month."
+)
+DRIFT_CHECKING = (
+    "Your {application} app's traffic has changed: Cloudboosta is checking whether running it "
+    "another way would now cost less."
+)
 
 #: A recommended option the customer can't see yet (``report.pack``): named, never numbered.
 BEING_CHECKED = "being_checked"

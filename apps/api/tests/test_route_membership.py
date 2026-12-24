@@ -31,6 +31,8 @@ MINIMUM_ROLE: dict[tuple[str, str], str] = {
     ("POST", "/v1/tenants/{tenant_id}/map/applications/{group_id}/moves/{move_id}/done"): "member",
     # S5b.8 (plan Task 27): queuing the report again is for members and admins.
     ("POST", "/v1/tenants/{tenant_id}/map/applications/{group_id}/report/run"): "member",
+    # S5b.9 (plan Task 37): the daily drift check's state is for every member, viewers too.
+    ("GET", "/v1/tenants/{tenant_id}/map/applications/{group_id}/drift"): "viewer",
     # X11: the team day rate is set on the workspace, by an admin.
     ("PATCH", "/v1/tenants/{tenant_id}"): "admin",
 }

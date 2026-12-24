@@ -77,7 +77,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
@@ -151,6 +151,7 @@ __all__ = [
     "evaluate_replatform",
     "judged_contexts",
     "m25_assemblies",
+    "present_cost",
 ]
 
 Confidence = Literal["high", "medium", "low"]
@@ -1237,11 +1238,14 @@ def evaluate_replatform(
     today: date | None = None,
     days: Sequence[Day] = (),
     observed_share: Decimal | None = None,
+    only: Collection[tuple[str, str]] | None = None,
 ) -> list[OptionEval]:
     """Every detected re-platform move's options for one workload (module docstring), with
     break-even inside ``deadline`` (a ``clock`` time; default now + ``BREAKEVEN_BUDGET_S``).
     ``days`` and ``observed_share`` are the held commitments' daily figures and the moved
-    usage's observed discount (``commitments.effective_cost``)."""
+    usage's observed discount (``commitments.effective_cost``). ``only`` restricts the
+    (option, variant) pairs worked out (the daily drift check's targets); each option draws
+    on its own stream (X10), so the others' numbers don't change with it."""
     job = _job(ctx, tuned, gate, shared, today or date.today(), days, observed_share)
     out: list[OptionEval] = []
     for move_id in REPLATFORM_MOVES:
@@ -1250,6 +1254,8 @@ def evaluate_replatform(
             continue
         for option_id in move.target_options:
             for variant in _variants(ctx, option_id):
+                if only is not None and (option_id, variant) not in only:
+                    continue
                 if move_id == "M25" and option_id == "lambda_event":
                     out.append(_m25(job, variant))
                 else:
@@ -1269,3 +1275,26 @@ def evaluate_replatform(
         )
         out = [_with_break_even(e, got.get(_key(e))) for e in out]
     return out
+
+
+def present_cost(
+    ctx: DeployContext,
+    tuned: OptionConfig | CouldntCheck | TunedPresent,
+    gate: GateResult,
+    shared: SharedDraws,
+    *,
+    today: date,
+    days: Sequence[Day] = (),
+    observed_share: Decimal | None = None,
+) -> Decimal | None:
+    """The (tuned) present's monthly cost, P50 per draw on the shared draws: its own legs and
+    front door, less the kept tune moves' offset, with its own commitment discount from the
+    bill. It is the base every re-platform saving of the workload is measured against
+    (``_priced_eval``), the daily drift check's C_present (ADR-024 §7). None when the present
+    couldn't be modelled or priced."""
+    job = _job(ctx, tuned, gate, shared, today, days, observed_share)
+    present = job.present
+    if not isinstance(present, _Present):
+        return None
+    month = _present_month_draws(present, job.offset) + _present_discount(job.ctx)
+    return to_range(month).p50

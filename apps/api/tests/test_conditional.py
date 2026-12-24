@@ -59,6 +59,7 @@ UNVERSIONED = {
     "map_move_done",  # S5b (0068): moves marked done, read with the report (not ETagged)
     "map_review",  # S5b (0071): staff reviews of recommendations, not ETagged
     "map_build_request",  # S5b (0071): "help me build this" requests, not ETagged
+    "map_drift_state",  # S5b.9 (0073): the daily drift check's state; its route is not ETagged
     "notification",
     "notification_preference",
     "resource_metric",

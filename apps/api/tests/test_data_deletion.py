@@ -356,6 +356,15 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
             report,
         ),
         (
+            # S5b.9 (0073): the daily drift check's state of one item of the connection.
+            "INSERT INTO map_drift_state (tenant_id, connection_id, workload_id, option_id, "
+            "state, days_in_state, last_margin, since, data_end) VALUES (%s, %s, "
+            "'w-0123456789abcdef', 'ecs_fargate/x86_64', 'watching', 2, 0.12, '2026-12-20', "
+            "'2026-12-20T04:10:00Z')",
+            tenant,
+            conn,
+        ),
+        (
             "INSERT INTO map_judge_run (id, tenant_id, connection_id, kind, run_at) "
             "VALUES (%s, %s, %s, 'present', now())",
             uuid.uuid4(),
