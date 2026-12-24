@@ -1,4 +1,5 @@
-"""Migration 0071 round trip: reviews, build requests, the pack and the narrative switches."""
+"""Migrations 0071 and 0072 round trip: reviews, build requests, the pack and the narrative
+switches (0072: Claude's wording is opt-in)."""
 
 from __future__ import annotations
 
@@ -66,9 +67,11 @@ def test_0071_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
         "request": "map_build_request",
         "function": "app_deploy_reviewer()",
         "pack": "jsonb",
-        "narrative": "narrative_enabled true, narrative_real_names false",
+        "narrative": "narrative_enabled false, narrative_real_names false",
         "policies": 10,
     }
+    command.downgrade(cfg, "0071")
+    assert state(conn)["narrative"] == "narrative_enabled true, narrative_real_names false"
     command.downgrade(cfg, "0070")
     assert state(conn) == {
         "review": None,
@@ -80,3 +83,77 @@ def test_0071_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
     }
     command.upgrade(cfg, "head")
     assert state(conn) == up
+
+
+OWN_ALL = """
+DO $$ DECLARE r record; BEGIN
+  FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
+    EXECUTE format('ALTER TABLE public.%I OWNER TO %I', r.tablename,
+                   current_setting('mig_test.owner'));
+  END LOOP;
+  FOR r IN SELECT p.oid::regprocedure AS fn FROM pg_proc p
+           JOIN pg_namespace n ON n.oid = p.pronamespace
+           WHERE n.nspname = 'public' AND NOT EXISTS (
+             SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e') LOOP
+    EXECUTE format('ALTER FUNCTION %s OWNER TO %I', r.fn, current_setting('mig_test.owner'));
+  END LOOP;
+END $$
+"""
+INSERT_TENANT = (
+    "INSERT INTO tenant (id, name, country_code, display_currency) "
+    "VALUES (gen_random_uuid(), %s, 'NG', 'NGN') RETURNING narrative_enabled"
+)
+
+
+def test_0072_turns_wording_off_for_every_workspace_as_a_plain_owner() -> None:
+    """0072 runs as the schema owner, which on the managed cluster is no superuser and has no
+    BYPASSRLS, so ``tenant``'s FORCE ROW LEVEL SECURITY applies to it (review #187 fix round
+    2: the UPDATE saw no rows). Workspaces made under 0071 had the switch on by default: 0072
+    turns it off for every one of them, and a new one starts off."""
+    try:
+        admin = psycopg.connect(ADMIN_URL, autocommit=True, connect_timeout=3)
+    except psycopg.OperationalError as exc:
+        pytest.skip(f"PostgreSQL not available: {exc}")
+    name = f"cloudoptics_mig_{secrets.token_hex(4)}"
+    owner = f"mig_owner_{secrets.token_hex(4)}"
+    password = secrets.token_hex(12)
+    admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+    admin.execute(
+        sql.SQL("CREATE ROLE {} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD {}").format(
+            sql.Identifier(owner), sql.Literal(password)
+        )
+    )
+    try:
+        cfg = Config(str(API_DIR / "alembic.ini"))
+        url = _with_db(ADMIN_URL, name).replace("postgresql://", "postgresql+psycopg://")
+        cfg.set_main_option("sqlalchemy.url", url)
+        command.upgrade(cfg, "0071")
+        old = [secrets.token_hex(8), secrets.token_hex(8)]
+        with psycopg.connect(_with_db(ADMIN_URL, name), autocommit=True) as conn:
+            for n in old:
+                row = conn.execute(INSERT_TENANT, (n,)).fetchone()
+                assert row is not None and row[0] is True
+            conn.execute("SELECT set_config('mig_test.owner', %s, false)", (owner,))
+            conn.execute(OWN_ALL)
+        host = url.split("@", 1)[1]
+        cfg.set_main_option("sqlalchemy.url", f"postgresql+psycopg://{owner}:{password}@{host}")
+        command.upgrade(cfg, "head")
+        new = secrets.token_hex(8)
+        with psycopg.connect(_with_db(ADMIN_URL, name), autocommit=True) as conn:
+            row = conn.execute(INSERT_TENANT, (new,)).fetchone()
+            assert row is not None and row[0] is False
+            rows = conn.execute(
+                "SELECT narrative_enabled, narrative_real_names FROM tenant WHERE name = ANY(%s)",
+                ([*old, new],),
+            ).fetchall()
+            assert rows == [(False, False)] * 3
+            forced = conn.execute(
+                "SELECT relforcerowsecurity FROM pg_class WHERE relname = 'tenant'"
+            ).fetchone()
+            assert forced == (True,)
+    finally:
+        admin.execute(
+            sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(sql.Identifier(name))
+        )
+        admin.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(owner)))
+        admin.close()

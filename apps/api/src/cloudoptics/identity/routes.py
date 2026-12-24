@@ -121,6 +121,11 @@ class TenantPatch(ApiModel):
     mfa_required: bool | None = None
     engineer_day_cost: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
     engineer_day_currency: DayRateCurrency | None = None
+    # The report's wording by Claude (plan Task 26, X2): on for the workspace unless its admin
+    # turns it off, and real resource names only when the admin allows them (they are put back
+    # after validation; Claude never sees them).
+    narrative_enabled: bool | None = None
+    narrative_real_names: bool | None = None
 
     _tz = field_validator("time_zone")(_check_timezone)
     _ccy = field_validator("display_currency")(_check_currency)
@@ -152,6 +157,9 @@ class Tenant(ApiModel):
     # The team day rate (X11); both None when none is set.
     engineer_day_cost: Decimal | None = None
     engineer_day_currency: str | None = None
+    # The report's wording settings (Task 26); both off until the admin turns them on (0072).
+    narrative_enabled: bool = False
+    narrative_real_names: bool = False
 
 
 class Member(ApiModel):
@@ -165,7 +173,8 @@ class Member(ApiModel):
 # Literal statements only; request values are always bound parameters.
 SELECT_TENANT = text(
     "SELECT id, name, country_code, display_currency, time_zone, mfa_required, status, "
-    "created_at, engineer_day_cost, engineer_day_currency FROM tenant WHERE id = :t"
+    "created_at, engineer_day_cost, engineer_day_currency, narrative_enabled, "
+    "narrative_real_names FROM tenant WHERE id = :t"
 )
 INSERT_TENANT = text(
     "INSERT INTO tenant (id, name, country_code, display_currency, time_zone) "
@@ -176,7 +185,9 @@ UPDATE_TENANT = text(
     "UPDATE tenant SET name = COALESCE(:name, name), "
     "display_currency = COALESCE(:display_currency, display_currency), "
     "time_zone = COALESCE(:time_zone, time_zone), "
-    "mfa_required = COALESCE(:mfa_required, mfa_required) WHERE id = :t"
+    "mfa_required = COALESCE(:mfa_required, mfa_required), "
+    "narrative_enabled = COALESCE(:narrative_enabled, narrative_enabled), "
+    "narrative_real_names = COALESCE(:narrative_real_names, narrative_real_names) WHERE id = :t"
 )
 SET_DAY_RATE = text(
     "UPDATE tenant SET engineer_day_cost = :cost, engineer_day_currency = :ccy WHERE id = :t"

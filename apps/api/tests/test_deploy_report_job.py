@@ -109,9 +109,13 @@ async def profiled(client, login, owner_sql, monkeypatch) -> tuple[W, str]:  # t
 
 
 def test_report_job_registered_with_deadline() -> None:
-    assert platform_jobs.TASK_TIMEOUTS["costmap:costmap.report"] == 3 * 60
+    assert platform_jobs.TASK_TIMEOUTS["costmap:costmap.report"] == 4 * 60
     assert deploy_jobs.REPORT_TIMEOUT_S == 120  # S50
-    assert platform_jobs.TASK_TIMEOUTS["costmap:costmap.report"] > deploy_jobs.REPORT_TIMEOUT_S
+    # The report's time box, then the wording request's own timeout (Task 26).
+    narrative = get_settings().narrative_timeout_s
+    assert platform_jobs.TASK_TIMEOUTS["costmap:costmap.report"] > (
+        deploy_jobs.REPORT_TIMEOUT_S + narrative
+    )
     assert any(name.endswith("costmap.report") for name in deploy_jobs.blueprint.tasks)
 
 
