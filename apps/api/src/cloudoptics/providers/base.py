@@ -42,6 +42,7 @@ Capability = Literal[
     "native_recs",
     "prices",
     "commitments",
+    "guardrails",
 ]
 
 
@@ -138,6 +139,12 @@ class Commitments(Protocol):
     async def refresh(self, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str: ...
 
 
+class Guardrails(Protocol):
+    """The guardrail check (PRD v2 GRD, ADR-026): AWS only until Phase 7."""
+
+    async def check(self, tenant_id: uuid.UUID, connection_id: uuid.UUID) -> str: ...
+
+
 @dataclass(frozen=True)
 class CloudProvider:
     name: ProviderName
@@ -158,6 +165,7 @@ class CloudProvider:
     native_recs: NativeRecs | None = None
     prices: Prices | None = None
     commitments: Commitments | None = None
+    guardrails: Guardrails | None = None
     #: Its savings rules, in evaluation order (analysis/registry.py).
     rules: tuple[RuleSpec, ...] = ()
     #: The resource types its inventory stores (``resource.resource_type``).

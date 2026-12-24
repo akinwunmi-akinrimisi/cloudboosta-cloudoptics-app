@@ -122,6 +122,8 @@ def test_0074_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
 
 OWN_ALL = """
 DO $$ DECLARE r record; BEGIN
+  -- The schema too: later migrations create tables in it (0078 onwards).
+  EXECUTE format('ALTER SCHEMA public OWNER TO %I', current_setting('mig_test.owner'));
   FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
     EXECUTE format('ALTER TABLE public.%I OWNER TO %I', r.tablename,
                    current_setting('mig_test.owner'));

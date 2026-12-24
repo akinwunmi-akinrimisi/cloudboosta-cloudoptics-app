@@ -22,7 +22,7 @@ RESOURCE_STACK_NAME = "cloudoptics-resource-access"
 STACKSET_STACK_NAME = "cloudoptics-resource-stackset"
 # The single stack (infra/cloudformation/cloudoptics-access.yaml) that replaces the three above.
 ACCESS_STACK_NAME = "cloudoptics-access"
-ACCESS_TEMPLATE_VERSION = "2.3.0"
+ACCESS_TEMPLATE_VERSION = "2.4.0"
 # 2.2.0 only adds the optional split cost data parameter to the export (founder Q5, 16 Dec 2026),
 # and 2.3.0 only adds scaling reads to the optional map role (ADR-024 section 1): a stack on 2.1.0
 # or later is told the update is optional, and what it is for.
@@ -45,6 +45,45 @@ SPLIT_AND_SCALING_UPDATE_NOTE = (
     "containers and functions scale. Its only permission change is to the application map role."
 )
 SCALING_TEMPLATE_VERSION = "2.3.0"  # scaling reads on the map role (ADR-024 section 1)
+# 2.4.0 adds one read to the billing role, budgets:DescribeBudgetActionsForAccount, for the
+# guardrail check (PRD v2 GRD AC2, ADR-026). Without it the check still reads budgets and alerts.
+GUARDRAIL_TEMPLATE_VERSION = "2.4.0"
+GUARDRAIL_UPDATE_NOTE = (
+    "This update is optional. It lets Cloudoptics see whether your AWS budgets have budget "
+    "actions, for the budget guardrail check. It adds one read-only permission to the billing "
+    "role."
+)
+
+
+def update_note(*, split: bool, scaling: bool, guardrail: bool) -> str:
+    """What an optional update adds, said for the update the stack would actually get (review
+    I3 of #164): split cost data (no permission change), the map role's scaling reads, and the
+    billing role's budget-action read (2.4.0)."""
+    if not guardrail:
+        if not split:
+            return SCALING_UPDATE_NOTE
+        return SPLIT_AND_SCALING_UPDATE_NOTE if scaling else OPTIONAL_UPDATE_NOTE
+    if not (split or scaling):
+        return GUARDRAIL_UPDATE_NOTE
+    adds = []
+    if split:
+        adds.append(
+            "lets you add AWS split cost data (containers and NAT gateway traffic) to your bill "
+            "export"
+        )
+    if scaling:
+        adds.append(
+            "lets the application map read how your servers, containers and functions scale"
+        )
+    adds.append("lets Cloudoptics see whether your AWS budgets have budget actions")
+    changes = (
+        "It changes the application map role and adds one read-only permission to the billing role."
+        if scaling
+        else "It adds one read-only permission to the billing role."
+    )
+    return f"This update is optional. It {', '.join(adds[:-1])} and {adds[-1]}. {changes}"
+
+
 LEGACY_STACK_NAMES = (STACK_NAME, RESOURCE_STACK_NAME, STACKSET_STACK_NAME)
 # The single stack's roles have their own names: CloudFormation refuses to create a stack whose
 # named roles already exist, and the older stacks' roles are only removed once it is running.

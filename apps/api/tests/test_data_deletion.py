@@ -188,6 +188,15 @@ def seed_connection(owner_sql: Sql, tenant: str, conn: str, account: str) -> Non
             conn,
         ),
         (
+            # PRD v2 GRD (0078): the latest guardrail check, one row per connection.
+            "INSERT INTO guardrail_check (tenant_id, connection_id, status, reason, "
+            "budget_count, alerting, has_action, caveats, verdict, verdict_at) "
+            "VALUES (%s, %s, 'missing', 'no_alert', 1, false, false, '{org_members}', 'missing', "
+            "now())",
+            tenant,
+            conn,
+        ),
+        (
             # ADR-020: Azure settings beside a connection (seeded on this one for the guards).
             "INSERT INTO azure_connection (connection_id, tenant_id, directory_id, scope_type, "
             "subscription_ids, storage_account, container) VALUES (%s, %s, %s, 'subscription', "

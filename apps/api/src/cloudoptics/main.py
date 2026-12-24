@@ -26,6 +26,7 @@ from cloudoptics.costmap import routes as costmap_routes
 from cloudoptics.credits import routes as credit_routes
 from cloudoptics.exports import routes as export_routes
 from cloudoptics.fx import routes as fx_routes
+from cloudoptics.guardrails import routes as guardrail_routes
 from cloudoptics.identity import dev as dev_routes
 from cloudoptics.identity import invites as invite_routes
 from cloudoptics.identity import routes as identity_routes
@@ -149,6 +150,7 @@ def create_app() -> FastAPI:
     app.include_router(credit_routes.router)
     app.include_router(trend_routes.router)
     app.include_router(commitment_routes.router)
+    app.include_router(guardrail_routes.router)
     app.include_router(anomaly_routes.router)
     app.include_router(anomaly_routes.settings_router)
     app.include_router(notification_routes.router)

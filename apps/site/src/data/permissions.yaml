@@ -27,8 +27,14 @@ roles:
         plain: List your Savings Plans.
         usedFor: The Commitments page and Savings Plan advice.
       - actions: [budgets:ViewBudget]
-        plain: Read your AWS Budgets.
-        usedFor: Budgets.
+        plain: Read your AWS Budgets, their alerts and who each alert goes to.
+        usedFor: >-
+          The budget guardrail check on the Overview: whether a cost or usage budget has an alert with an email recipient or an SNS topic. Cloudoptics keeps only the number of budgets and yes or no answers, not budget names or email addresses.
+      - since: "2.4.0"
+        actions: [budgets:DescribeBudgetActionsForAccount]
+        plain: >-
+          List the budget actions set up in this account. Read only: Cloudoptics never creates, changes or runs an action.
+        usedFor: The budget guardrail check, which counts a budget action as a guardrail too. Cloudoptics keeps only whether one exists (yes or no), not the action.
       - actions: [pricing:GetProducts, pricing:DescribeServices]
         plain: Read AWS's public price list.
         usedFor: Savings estimates for each region, including Cape Town (af-south-1).
@@ -42,7 +48,8 @@ roles:
         usedFor: Connection health.
       - actions: [organizations:DescribeOrganization, organizations:ListAccounts]
         plain: List the accounts in your AWS Organization, with their names.
-        usedFor: The account filter and coverage.
+        usedFor: >-
+          The account filter and coverage. The budget guardrail check also uses them to learn whether this account is in an AWS Organization and whether it has member accounts; it keeps no account IDs.
       - actions:
           - cloudformation:DescribeStackSet
           - cloudformation:ListStackInstances

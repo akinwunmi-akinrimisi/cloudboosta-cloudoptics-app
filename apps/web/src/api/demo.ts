@@ -82,6 +82,8 @@ import type {
   CommitmentList,
   CreditBalanceInput,
   CreditsRunway,
+  GuardrailCheck,
+  Guardrails,
   DigestPreview,
   DigitalOceanOAuthConfig,
   ExportJob,
@@ -1113,6 +1115,19 @@ export class DemoApi implements Api {
       // The sample shows the application map switched on, with a finished discovery.
       mapAccess: 'on',
     }
+    // A second account, so the budget guardrail check (PRD v2 GRD) shows both answers: this one
+    // has a budget alert, the payer above has none.
+    const staging = '210987654321'
+    const second: Connection = {
+      ...structuredClone(conn),
+      id: randomId(),
+      awsAccountId: staging,
+      roleArn: `arn:aws:iam::${staging}:role/CloudopticsBillingReadOnly`,
+      curBucket: `cloudoptics-cur-${staging}`,
+      curExportArn: `arn:aws:bcm-data-exports:us-east-1:${staging}:export/cloudoptics-cur2-demo`,
+      createdAt: new Date(Date.parse(now) + 1000).toISOString(),
+      mapAccess: 'off',
+    }
     this.state = {
       ...empty(),
       me: {
@@ -1123,10 +1138,10 @@ export class DemoApi implements Api {
         memberships: [{ tenantId: tenant.id, tenantName: tenant.name, role: 'admin' }],
       },
       tenants: [tenant],
-      connections: { [tenant.id]: [conn] },
-      externalIds: { [conn.id]: externalId() },
-      resourceAccess: { [conn.id]: true },
-      scannedAt: { [conn.id]: now },
+      connections: { [tenant.id]: [conn, second] },
+      externalIds: { [conn.id]: externalId(), [second.id]: externalId() },
+      resourceAccess: { [conn.id]: true, [second.id]: true },
+      scannedAt: { [conn.id]: now, [second.id]: now },
     }
     this.save()
   }
@@ -3464,6 +3479,52 @@ export class DemoApi implements Api {
           (rate === null ? '' : ` Converted at each day's official rate; month average ${tenant.displayCurrency} ${rate.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} per USD.`),
       },
     }
+  }
+
+  /**
+   * PRD v2 GRD: the first working AWS connection has no budget alert (so the Overview shows the
+   * warning and the AWS guide); every other working one has a budget alert with a recipient; a
+   * failed one couldn't be checked. Like the API, pending and validating ones are not listed.
+   */
+  async getGuardrails(tenantId: string): Promise<Guardrails> {
+    await this.tick()
+    this.tenant(tenantId)
+    const checkedAt = new Date(Date.now() - 3 * 3_600_000).toISOString()
+    const aws = (this.state.connections[tenantId] ?? []).filter(
+      (c) => (c.provider ?? 'aws') === 'aws' && ['healthy', 'degraded', 'failed'].includes(c.status),
+    )
+    const working = aws.filter((c) => c.status === 'healthy' || c.status === 'degraded')
+    const checks: GuardrailCheck[] = aws.map((c) => {
+      const base = {
+        connectionId: c.id,
+        provider: 'aws' as const,
+        accountId: c.awsAccountId,
+        updateAvailable: false,
+        caveats: [],
+      }
+      if (!working.includes(c)) {
+        return {
+          ...base, status: 'couldnt_check', reason: 'not_connected', budgetCount: null, alerting: null,
+          hasAction: null, checkedAt, statusSince: checkedAt, lastVerdict: null, lastVerdictAt: null,
+        }
+      }
+      const missing = working.indexOf(c) === 0
+      return {
+        ...base,
+        status: missing ? 'missing' : 'ok',
+        reason: missing ? 'no_budget' : 'alert',
+        budgetCount: missing ? 0 : 1,
+        alerting: !missing,
+        hasAction: null,
+        checkedAt,
+        statusSince: c.createdAt,
+        lastVerdict: missing ? 'missing' : 'ok',
+        lastVerdictAt: checkedAt,
+      }
+    })
+    const order = { missing: 0, couldnt_check: 1, ok: 2 } as const
+    checks.sort((x, y) => order[x.status] - order[y.status])
+    return { enabled: true, checks }
   }
 
   /** The demo estate burns about USD 18 a day of Activate credits. */

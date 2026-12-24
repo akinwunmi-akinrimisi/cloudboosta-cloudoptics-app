@@ -21,6 +21,7 @@ import { ACCESS_STACK_NAME } from '../api/types'
 import { CopyValue } from './Onboarding'
 import { DeleteConnectionData, verificationSummary } from './DataDeletion'
 import { SettingsLayout } from './SettingsNav'
+import { GuardrailNotice } from './Guardrails'
 import { WhatChanged } from './Forecast'
 import { ReloadBills } from './ReloadBills'
 import type { FxRate } from '../lib/currency'
@@ -190,6 +191,8 @@ export function Overview() {
           {tenant.data ? `${tenant.data.name} · ${currency} · ${tenant.data.timeZone}` : 'Loading…'}
         </p>
       </div>
+      {/* PRD v2 GRD AC3: a missing guardrail is the first item. */}
+      {tenantId !== null && <GuardrailNotice tenantId={tenantId} />}
       {connections.data && connections.data.length === 0 && (
         <Alert tone="info">
           No cloud account is connected yet.{' '}

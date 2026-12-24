@@ -8,7 +8,7 @@ Description: >-
 
 Metadata:
   cloudoptics:
-    templateVersion: "2.3.0"
+    templateVersion: "2.4.0"
   AWS::CloudFormation::Interface:
     ParameterGroups:
       - Label: { default: Connection (pre-filled by Cloudoptics) }
@@ -724,6 +724,14 @@ Resources:
                   - pricing:GetProducts
                   - pricing:DescribeServices
                 Resource: "*"
+              # 2.4.0 (PRD v2 GRD AC2, ADR-026): the guardrail check counts budget actions.
+              # A read with no resource type (Service Authorization Reference for AWS Budgets),
+              # so Resource "*". The budgets and their alerts are read with ViewBudget above.
+              - Sid: BudgetGuardrails
+                Effect: Allow
+                Action:
+                  - budgets:DescribeBudgetActionsForAccount
+                Resource: "*"
               - Sid: ExportsAndOrganization
                 Effect: Allow
                 Action:
@@ -1071,7 +1079,7 @@ Resources:
       ServiceTimeout: "960"
       Action: setup
       # A new version number makes every update run the setup step (and the callback) again.
-      TemplateVersion: "2.3.0"
+      TemplateVersion: "2.4.0"
       StackName: !Ref AWS::StackName
       AccountId: !Ref AWS::AccountId
       ExternalId: !Ref ExternalId
@@ -1089,7 +1097,7 @@ Resources:
 
 Outputs:
   TemplateVersion:
-    Value: "2.3.0"
+    Value: "2.4.0"
   BillingRoleArn:
     Value: !GetAtt BillingRole.Arn
   ResourceRoleArn:

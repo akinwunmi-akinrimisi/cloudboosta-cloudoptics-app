@@ -195,6 +195,13 @@ class Settings(BaseSettings):
     # Env CLOUDOPTICS_ACCESS_TEMPLATE_PUBLISHED. The default matches infra/digitalocean/app.yaml
     # (test_access_template_published): 2.3.0 since the founder approved O1 on 24 Dec 2026.
     access_template_published: str = "2.3.0"
+    # The budget guardrail check (PRD v2 GRD, ADR-026): reads whether each AWS connection has a
+    # budget alert or a budget action, on connect and daily, and shows a missing one first on the
+    # Overview. Off by default, as every new feature (ADR-026): it is turned on after access
+    # template 2.4.0 is published (infra/cloudformation/published/README.md), through
+    # infra/digitalocean/app.yaml and Staging setup, so the Overview's "update access" offer works
+    # from day one. Env CLOUDOPTICS_GUARDRAIL_CHECK.
+    guardrail_check: bool = False
     # The application diagram's AWS Architecture Icons (ADR-023 section 7, Q6). On during the
     # beta (founder S4-F3, 16 Dec 2026); false swaps every AWS icon for a neutral glyph on screen
     # and in every export, if counsel says no. Env CLOUDOPTICS_COSTMAP_AWS_ICONS.
