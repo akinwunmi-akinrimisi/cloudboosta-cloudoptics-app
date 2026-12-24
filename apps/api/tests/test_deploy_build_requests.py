@@ -53,7 +53,7 @@ from cloudoptics.costmap.deploy.plan import Plan
 from cloudoptics.costmap.deploy_jobs import OptionEvalRow
 from cloudoptics.costmap.moves.catalogue import load_moves
 from cloudoptics.costmap.options.catalogue import load_catalogue
-from cloudoptics.costmap.report.copy import BUILD_REJECTED
+from cloudoptics.costmap.report.copy import BUILD_REJECTED, BUILD_REQUEST_RACE
 from cloudoptics.notifications.email import Email, set_mailer
 from cloudoptics.platform.settings import get_settings
 
@@ -633,7 +633,7 @@ async def test_requests_at_once_make_one_request(  # type: ignore[no-untyped-def
         clear(owner_sql, w)
 
 
-async def test_a_lost_race_answers_like_a_repeat(  # type: ignore[no-untyped-def]
+async def test_open_request_gone_meanwhile_answers_409_not_500(  # type: ignore[no-untyped-def]
     client: AsyncClient,
     login,
     owner_sql,
@@ -642,24 +642,24 @@ async def test_a_lost_race_answers_like_a_repeat(  # type: ignore[no-untyped-def
     outbox: Outbox,
     staff_email: str,  # noqa: F811
 ) -> None:
-    """#199 review 4: a request that checked for an open one before another committed hits
-    0077's index; it answers that request (200), records, audits and emails nothing, never 500."""
+    """#199 review 4: a repeat meets 0077's index and answers the open request; if that request
+    can't be read (closed in between, which the group lock prevents), the answer is 409, never
+    500, and nothing is recorded, audited or emailed."""
     w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
     try:
         wl = web_workload(plan)
         first = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
         assert first.status_code == 201
-        real = deploy_routes._open_request
         calls: list[Any] = []
 
-        async def missed_once(session: Any, keys: Any) -> Any:
+        async def gone(session: Any, keys: Any) -> Any:
             calls.append(keys)
-            return None if len(calls) == 1 else await real(session, keys)
+            return None
 
-        monkeypatch.setattr(deploy_routes, "_open_request", missed_once)
+        monkeypatch.setattr(deploy_routes, "_open_request", gone)
         again = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
-        assert again.status_code == 200, again.text
-        assert again.json() == first.json() and len(calls) == 2
+        assert again.status_code == 409, again.text
+        assert again.json()["title"] == BUILD_REQUEST_RACE and len(calls) == 1
         assert len(requests(owner_sql, group)) == 1
         assert len(audits(owner_sql, w.tenant, "costmap.build_requested")) == 1
         await costmap_jobs.settle()

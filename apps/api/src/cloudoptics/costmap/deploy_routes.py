@@ -51,10 +51,10 @@ Plan Task 28, "Ask Cloudboosta to build this" (X6, FQ3 = a, S48, AC8):
   Cloudboosta may be asked for: the request records interest and shows no figure (plan Task 28;
   ADR-024). The request keeps the item's ``decision_key`` as the report stored it (0074 for an
   option, 0077 for a move), so the report job marks it changed when the advice moves
-  (``deploy_reviews`` step 2). One open (or contacted) request per item: asking again answers the
-  existing one with 200, and nothing is recorded, audited or emailed again; the group lock makes
-  that hold for two requests at once, and 0077's partial unique index without it (a request that
-  loses the race answers the winner's, 200). A new request answers 201, is audited
+  (``deploy_reviews`` step 2). One open (or contacted) request per item, held by 0077's partial
+  unique index: asking again answers the existing one with 200, and nothing is recorded, audited
+  or emailed again, whether it was there before or another request made it a moment earlier (the
+  group lock also takes two requests at once one at a time). A new request answers 201, is audited
   (``costmap.build_requested``) and, once committed, emails Cloudoptics staff a link to it and
   nothing else (``jobs.build_request_email_after_commit``). Nothing is sent to AWS.
 - ``GET  /map/applications/{g}/build-requests`` (viewer): the application's requests, newest
@@ -826,8 +826,8 @@ OPEN_BUILD_REQUEST = text(
     "WHERE group_id = :g AND workload_id = :w AND item_id = :i AND status <> 'closed' "
     "ORDER BY requested_at, id LIMIT 1"
 )
-# One open (or contacted) request per item: 0077's partial unique index backs the group lock,
-# and a request that loses a race answers like the dedupe path (no row: read the winner's).
+# One open (or contacted) request per item, by 0077's partial unique index: no row made means
+# the item has one, which the route answers (the dedupe rule; a lost race answers the same way).
 INSERT_BUILD_REQUEST = text(
     "INSERT INTO map_build_request (id, tenant_id, group_id, report_id, workload_id, item_id, "
     "kind, decision_key, requested_by) VALUES (:id, :t, :g, :r, :w, :i, :kind, :key, :u) "
@@ -995,10 +995,6 @@ async def request_build(
     if await _rejected_now(session, group_id, body.workload_id, item):
         raise HTTPException(status.HTTP_409_CONFLICT, BUILD_REJECTED)
     keys = {"g": group_id, "w": body.workload_id, "i": body.item_id}
-    existing = await _open_request(session, keys)
-    if existing is not None:
-        response.status_code = status.HTTP_200_OK
-        return _build_request(existing)
     made = (
         await session.execute(
             INSERT_BUILD_REQUEST,
@@ -1013,12 +1009,12 @@ async def request_build(
             },
         )
     ).first()
-    if made is None:  # another request for the item won the race (0077's unique index)
-        winner = await _open_request(session, keys)
-        if winner is None:  # closed in between: can't happen under the group lock
+    if made is None:  # the item has an open request (0077's index): a repeat, or a lost race
+        existing = await _open_request(session, keys)
+        if existing is None:  # closed in between: can't happen under the group lock
             raise HTTPException(status.HTTP_409_CONFLICT, BUILD_REQUEST_RACE)
         response.status_code = status.HTTP_200_OK
-        return _build_request(winner)
+        return _build_request(existing)
     await audit.record(
         session,
         tenant_id=t,
