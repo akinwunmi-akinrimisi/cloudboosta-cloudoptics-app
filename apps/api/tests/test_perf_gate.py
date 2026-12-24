@@ -5,13 +5,21 @@ that must fail."""
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
+from datetime import date
+from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from cloudoptics.perf import gate as g
 from cloudoptics.perf import workload
+
+ROOT = Path(__file__).resolve().parents[3]
 
 INDEX_TABLES = {
     "cost_daily_tenant_id_usage_date_idx": "cost_daily",
@@ -263,8 +271,9 @@ def test_a_cold_run_is_judged_by_the_cold_budget_only() -> None:
 
 def test_3a_2_xl_cold_is_held_to_the_accepted_ceiling() -> None:
     """Founder decision 24 Dec 2026: the XL workspace's cold first Overview may take up to
-    about 2.4 s (CI measured 2,404 ms of database time, run 51588978624). The gate holds it to
-    3,000 ms (2.4 s plus about 25% for a CI runner's disk): above that CI fails. Every other
+    about 2.4 s (CI measured 2,404 ms of database time in run 51588978624, and 1,057 to
+    2,748 ms across runners). The gate holds it to 3,000 ms (2.4 s plus about 25% for a CI
+    runner's disk): above that the run fails (after one retry, see below). Every other
     tier keeps the 1,400 ms cold budget, XL keeps the 700 ms warm budget and its plan rules."""
     assert g.XL_COLD_ACCEPTED_MS == 2_400
     assert g.COLD_CEILING_MS == {"xl": 3_000.0}
@@ -285,6 +294,216 @@ def test_3a_2_xl_cold_is_held_to_the_accepted_ceiling() -> None:
     shape = result(measured, tier="xl")
     shape.findings.append(g.Finding("daily", 3, "cost_daily", "Seq Scan", "reads the whole table"))
     assert not g.verdict([shape], cold=True).ok
+
+
+def blocks_result(total: int, tier: str = "xl", ms: float = 1.0) -> g.WorkspaceResult:
+    """One Overview, ``ms`` per statement, whose statements read ``total`` blocks in all."""
+    r = result([[ms] for _ in workload.OVERVIEW], tier=tier)
+    for s in r.statements:
+        s.blocks = 0
+    r.statements[0].blocks = total
+    return r
+
+
+def test_3a_2_xl_cold_blocks_are_held_to_a_ceiling() -> None:
+    """Blocks read do not change with the runner the way time does: on 24 Dec 2026 the same SQL
+    read 53,620 to 56,062 blocks cold in five CI runs while its time went from 1,057 to
+    2,748 ms. With the calendar pinned (``--today``), the XL Overview's blocks are a guard that
+    cannot flake: 62,000 is about 11% over the most measured. A plan that reads more fails on
+    any runner and is never retried (ADR-028 §4.2)."""
+    assert g.COLD_BLOCK_CEILING == {"xl": 62_000}
+    assert g.verdict([blocks_result(62_000)], cold=True).ok
+    over = g.verdict([blocks_result(62_001)], cold=True)
+    assert not over.ok and over.timing == []
+    assert over.problems == [
+        "xl: cold Overview read 62001 blocks > its 62000 block ceiling (ADR-028 §4.2)"
+    ]
+    # Every statement's blocks count.
+    split = blocks_result(31_001)
+    split.statements[1].blocks = 31_000
+    assert not g.verdict([split], cold=True).ok
+    # The other tiers have no block ceiling, and a warm run is judged on its time.
+    assert g.verdict([blocks_result(100_000, tier="t5")], cold=True).ok
+    assert g.verdict([blocks_result(100_000)]).ok
+
+
+def test_3a_2_a_cold_run_over_time_only_is_retried_once() -> None:
+    """A runner's disk made the same SQL 2.6 times slower (cold XL 1,057 to 2,748 ms). A cold
+    run that fails on time alone exits RETRY_EXIT: CI restarts PostgreSQL, drops the caches and
+    runs it once more with ``--retry``, and fails if that run is over time too. Plan rules, the
+    block ceiling, an empty capture and the warm budget fail at once (ADR-028 §4.2)."""
+    n = len(workload.OVERVIEW)
+    assert g.RETRY_EXIT == 4
+    slow_xl = result([[3000.0 / n + 0.01] for _ in range(n)], tier="xl")
+    v = g.verdict([slow_xl], cold=True)
+    assert not v.ok and v.timing == v.problems and len(v.timing) == 1
+    assert g.exit_code(v, retry=False) == 4
+    assert g.exit_code(v, retry=True) == 1
+    # Every other tier's 1,400 ms cold budget is time too.
+    slow_t5 = g.verdict([result([[g.COLD_BUDGET_MS / n + 0.01] for _ in range(n)])], cold=True)
+    assert g.exit_code(slow_t5, retry=False) == 4
+    fine = g.verdict([result([[1.0] for _ in range(n)], tier="xl")], cold=True)
+    assert g.exit_code(fine, retry=False) == 0 == g.exit_code(fine, retry=True)
+    # Anything else as well as the time: no retry.
+    shape = result([[3000.0 / n + 0.01] for _ in range(n)], tier="xl")
+    shape.findings.append(g.Finding("daily", 3, "cost_daily", "Seq Scan", "reads the whole table"))
+    assert g.exit_code(g.verdict([shape], cold=True), retry=False) == 1
+    heavy = g.verdict([blocks_result(62_001, ms=3000.0 / n + 0.01)], cold=True)
+    assert len(heavy.problems) == 2 and g.exit_code(heavy, retry=False) == 1
+    empty = g.verdict([slow_xl, g.WorkspaceResult("t", "t5", [])], cold=True)
+    assert g.exit_code(empty, retry=False) == 1
+    # A warm run over its budget is not retried.
+    warm = g.verdict([result(ten(g.WARM_BUDGET_MS / n + 0.01))])
+    assert not warm.ok and warm.timing == [] and g.exit_code(warm, retry=False) == 1
+
+
+def test_3a_2_the_gate_pins_the_calendar_of_the_cost_requests() -> None:
+    """``--today`` goes to every cost request of the Overview (the routes take ``today`` so
+    tests and demos can pin the month), so a seed with the same ``--today`` gives the same
+    windows and the same blocks every run; the other requests are left alone."""
+    base, day = "/v1/tenants/t", date(2026, 12, 24)
+    assert g.overview_url(base, "/costs/summary", "cost", day) == (
+        "/v1/tenants/t/costs/summary?today=2026-12-24"
+    )
+    assert g.overview_url(base, "/costs/daily?days=30", "cost", day) == (
+        "/v1/tenants/t/costs/daily?days=30&today=2026-12-24"
+    )
+    assert g.overview_url(base, "/fx/current", "api", day) == "/v1/tenants/t/fx/current"
+    assert g.overview_url(base, "/v1/me", "api", day) == "/v1/me"
+    assert g.overview_url(base, "/costs/summary", "cost", None) == "/v1/tenants/t/costs/summary"
+    pinned = [g.overview_url(base, p, k, day) for _, p, k in workload.OVERVIEW]
+    assert sum("today=2026-12-24" in u for u in pinned) == 5  # summary, credits, daily, ...
+
+
+def test_3a_2_the_cli_exit_code_and_its_calendar(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """main: a cold run over time only exits 4, with ``--retry`` 1, and says so in the summary;
+    ``--today`` reaches the capture."""
+    n = len(workload.OVERVIEW)
+    tenant = "00000000-0000-0000-0000-000000000001"
+    manifest = tmp_path / "seed.json"
+    manifest.write_text(
+        json.dumps([{"tier": "xl", "tenantId": tenant, "emails": ["a@example.com"]}]),
+        encoding="utf-8",
+    )
+    sql = tmp_path / "sql.json"
+    g.save_capture(sql, {"xl": []})
+    monkeypatch.setattr(g, "_configure", lambda url: None)
+    slow = [[3000.0 / n + 0.01] for _ in range(n)]
+    monkeypatch.setattr(g, "check_workspace", lambda *a, **k: result(slow, tier="xl"))
+    summary = tmp_path / "summary.md"
+    args = ["--database-url", "postgresql://x", "--manifest", str(manifest), "--tiers", "xl",
+            "--captured", str(sql), "--cold", "--runs", "1", "--summary", str(summary)]  # fmt: skip
+    assert g.main(args) == 4
+    first = summary.read_text(encoding="utf-8")
+    assert "over time only" in first and "once more" in first
+    assert g.main([*args, "--retry"]) == 1
+    retried = summary.read_text(encoding="utf-8")[len(first) :]
+    assert "cold retry" in retried and "FAILED" in retried and "once more" not in retried
+
+    seen: list[Any] = []
+    monkeypatch.setattr(
+        g, "capture_workspace", lambda email, t, today=None: seen.append((t, today)) or []
+    )
+    out = tmp_path / "caps.json"
+    base = ["--database-url", "postgresql://x", "--manifest", str(manifest), "--tiers", "xl"]
+    assert g.main([*base, "--capture-only", str(out), "--today", "2026-12-24"]) == 0
+    assert g.main([*base, "--capture-only", str(out)]) == 0
+    assert seen == [(tenant, date(2026, 12, 24)), (tenant, None)]
+
+
+def run_cold_step(tmp_path: Path, codes: list[int]) -> tuple[int, list[str]]:
+    """Run ci.yml's cold step in bash with docker, sudo and uv stubbed: each gate run exits
+    with the next of ``codes``. Returns the step's exit code and what the stubs were asked."""
+    flow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    step = next(
+        s for s in flow["jobs"]["perf-gate"]["steps"] if s.get("name", "").startswith("Gate, cold")
+    )
+    stubs = tmp_path / "bin"
+    stubs.mkdir(parents=True)
+    log = tmp_path / "calls.log"
+    (tmp_path / "codes").write_text("\n".join(map(str, codes)) + "\n", encoding="utf-8")
+    stub = '#!/bin/sh\necho "$(basename "$0") $*" >> "$LOG"\n'
+    for name in ("docker", "sync"):
+        (stubs / name).write_text(stub, encoding="utf-8", newline="\n")
+    # sudo tee reads what is piped to it.
+    (stubs / "sudo").write_text(stub + "cat > /dev/null\n", encoding="utf-8", newline="\n")
+    (stubs / "uv").write_text(
+        '#!/bin/sh\necho "uv $*" >> "$LOG"\ncode=$(head -n 1 "$CODES")\n'
+        'sed -i 1d "$CODES"\nexit "$code"\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    for f in stubs.iterdir():
+        f.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+        "LOG": str(log),
+        "CODES": str(tmp_path / "codes"),
+        "PG": "pg",
+        "APP_URL": "postgresql://x",
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
+    }
+    bash = shutil.which("bash")
+    assert bash, "bash runs the workflow's steps"
+    done = subprocess.run(  # noqa: S603 - the workflow's own step, stubbed
+        [bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=tmp_path,
+    )
+    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return done.returncode, calls
+
+
+def test_3a_2_ci_retries_a_cold_run_over_time_once(tmp_path: Path) -> None:
+    """ci.yml's cold step: exit 4 (time only) restarts PostgreSQL, drops the caches and runs the
+    gate once more with ``--retry`` and its own report; that run decides. Any other failure
+    fails the step at once, and a pass is not run again."""
+    code, calls = run_cold_step(tmp_path / "a", [0])
+    gates = [c for c in calls if c.startswith("uv ")]
+    assert code == 0 and len(gates) == 1 and "--cold" in gates[0] and "--retry" not in gates[0]
+    assert "--report perf-gate-cold.json" in gates[0]
+    assert calls.index(next(c for c in calls if c.startswith("docker restart"))) < calls.index(
+        gates[0]
+    )
+    assert any(c.startswith("sudo tee /proc/sys/vm/drop_caches") for c in calls)
+
+    code, calls = run_cold_step(tmp_path / "b", [4, 0])
+    gates = [c for c in calls if c.startswith("uv ")]
+    assert code == 0 and len(gates) == 2
+    assert "--retry" in gates[1] and "--report perf-gate-cold-retry.json" in gates[1]
+    assert sum(c.startswith("docker restart") for c in calls) == 2
+    assert sum(c.startswith("sudo tee /proc/sys/vm/drop_caches") for c in calls) == 2
+
+    code, calls = run_cold_step(tmp_path / "c", [4, 1])
+    assert code == 1 and sum(c.startswith("uv ") for c in calls) == 2
+
+    code, calls = run_cold_step(tmp_path / "d", [1, 0])
+    assert code == 1 and sum(c.startswith("uv ") for c in calls) == 1
+
+
+def test_3a_2_ci_pins_the_perf_gates_calendar() -> None:
+    """The seed and the captured Overview use one fixed day: 24 Dec 2026, the day decision (a)'s
+    times and the block ceiling were measured (ADR-028 §4.2). The retry's report is kept."""
+    flow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    job = flow["jobs"]["perf-gate"]
+    assert job["env"]["PERF_TODAY"] == "2026-12-24"
+    # One command per line, continuation lines joined.
+    runs = {
+        s.get("name", ""): s.get("run", "").replace("\\\n", " ").splitlines() for s in job["steps"]
+    }
+    seed = next(r for n, r in runs.items() if n.startswith("Seed 13 months"))
+    command = next(line for line in seed if "cloudoptics.perf.seed" in line)
+    assert '--today "$PERF_TODAY"' in command
+    capture = [line for line in runs["Gate, warm (median of 3 runs)"] if "--capture-only" in line]
+    assert len(capture) == 1 and '--today "$PERF_TODAY"' in capture[0]
+    upload = next(s for s in job["steps"] if "upload-artifact" in s.get("uses", ""))
+    assert "perf-gate-cold-retry.json" in upload["with"]["path"]
 
 
 def test_the_cold_summary_shows_the_first_run_not_the_median() -> None:
@@ -493,23 +712,33 @@ def test_3a_2_the_gate_reads_the_overviews_own_sql_and_its_indexes(
 ) -> None:
     """Seeds a workspace, loads its Overview through the app, and explains every statement:
     every request ran SQL, cost_daily is read by the workspace's index with the dates in the
-    Index Cond, and nothing is left behind by the rolled-back EXPLAIN ANALYZE."""
-    from datetime import UTC, datetime
-
+    Index Cond, and nothing is left behind by the rolled-back EXPLAIN ANALYZE. The seed and the
+    capture share a pinned day that is not today, and every cost request reads that calendar."""
     import psycopg
 
     from cloudoptics.perf import seed as s
 
-    today = datetime.now(UTC).date()
+    pinned = date(2026, 6, 30)
     tier = next(t for t in workload.tiers() if t.name == "t2")
     w = s.Workspace(201, 910, tier, True)
     url = database["app"].replace("postgresql+psycopg://", "postgresql://")
     with psycopg.connect(url, autocommit=True) as conn:
-        s.seed(conn, [w], today)
-    captured = g.capture_workspace(w.users[0], str(w.tenant_id))
+        s.seed(conn, [w], pinned)
+    captured = g.capture_workspace(w.users[0], str(w.tenant_id), pinned)
     assert {c.request for c in captured} >= set(g.OVERVIEW_REQUESTS)
     costs = [c for c in captured if "cost_daily" in c.sql]
     assert costs, "the Overview reads cost_daily"
+    sent = {
+        v
+        for c in costs
+        if isinstance(c.params, dict)
+        for v in c.params.values()
+        if type(v) is date and v.year < 9999
+    }
+    # The pinned day, its month and the next month's first day (an exclusive end), never today's.
+    assert {pinned, date(2026, 6, 1), date(2026, 7, 1)} <= sent
+    assert max(sent) == date(2026, 7, 1)
+    assert {c.request for c in costs} >= {"summary", "credits", "daily", "breakdown", "changes"}
     # Read under the workspace's own row-level-security scope, as the app ran them.
     assert all(c.scope.get("t") == str(w.tenant_id) for c in costs)
     # Sign-in runs before a request sets the workspace: no scope is carried over.

@@ -174,6 +174,12 @@ const thresholds = {
   dropped_iterations: [`count<${Math.max(1, Math.ceil(planned() / 100))}`],
   // Stop early rather than keep loading a struggling environment.
   http_req_failed: [{ threshold: 'rate<0.05', abortOnFail: true, delayAbortEval: '1m' }],
+  // The runner's round trip to the API (A12, RB-24 step 9): setup()'s first request opens a new
+  // TCP connection before any load, so this max is one unloaded handshake. Reused connections
+  // add 0 and connects under load wait on the server, so the overall median and max are not
+  // it. Sub-metrics only appear in the summary when a threshold names them; 1 s is a sanity
+  // bound, not the check.
+  'http_req_connecting{kind:setup}': ['max<1000'],
 }
 if (SCENARIO !== 'signin') {
   thresholds.probe_ms = ['p(99)<1000']

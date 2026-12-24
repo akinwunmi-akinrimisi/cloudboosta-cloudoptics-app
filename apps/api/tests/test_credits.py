@@ -90,3 +90,24 @@ async def test_runway_from_the_bills_and_the_entered_balance(
     ) == [(4,)]
     assert viewer_email  # the viewer reads the runway too
     assert (await client.get(url, headers=viewer)).json()["status"] == "used_up"
+
+
+async def test_3a_2_today_pins_the_runway_as_on_the_other_cost_routes(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """``?today=`` (UTC) pins the date, as on the summary, daily, breakdown and changes routes:
+    the CI performance gate pins its calendar so that the Overview reads the same rows on every
+    run (ADR-028 §4.2)."""
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    url = f"/v1/tenants/{tenant['id']}/costs/credits"
+    day = AUG2
+    while day <= SEP30:
+        cost(owner_sql, tenant, connection, day, 20)
+        cost(owner_sql, tenant, connection, day, -(15 if day >= SEP1 else 5), category="Credit")
+        day += timedelta(days=1)
+    c = (await client.get(f"{url}?today=2026-09-15", headers=admin)).json()
+    # Through 15 Sep: 30 days from 17 Aug, 15 at 5 and 15 at 15 = 10 a day; 225 in September.
+    assert (c["dataThrough"], c["burnUsdDay"], c["burnDays"]) == ("2026-09-15", 10, 30)
+    assert c["appliedMonthUsd"] == 225
+    assert c["daily"][-1] == {"date": "2026-09-15", "amount": 15}
+    assert (await client.get(url, headers=admin)).json()["dataThrough"] == "2026-09-30"

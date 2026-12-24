@@ -58,9 +58,11 @@ jobs:
     # PRD v2 §8 and 3a-2 (ADR-028 §4): the Overview's own SQL at 13 months, on a seeded
     # dataset (every tier and the XL workspace, three times the largest customer), explained
     # warm and then cold, and failed if a cost_daily scan loses the workspace or date from its
-    # Index Cond, a sort or hash spills to disk (workers included), or the database time goes
-    # over the budget taken from the 2-second bar. The warm step also replays each statement
-    # once as a generic plan (plan_cache_mode force_generic_plan) and holds it to the same rules.
+    # Index Cond, a sort or hash spills to disk (workers included), the XL workspace's cold
+    # Overview reads more than its block ceiling, or the database time goes over the budget taken
+    # from the 2-second bar (a cold run over time only gets one retry). The warm step also replays
+    # each statement once as a generic plan (plan_cache_mode force_generic_plan) and holds it to
+    # the same rules.
     # Prints only plan timings and the gate's own messages, never app output.
     name: Performance gate (Overview, 13 months)
     runs-on: ubuntu-24.04
@@ -79,6 +81,10 @@ jobs:
           --shm-size 1g
     env:
       OWNER_URL: postgresql+psycopg://postgres@localhost:5432/perf
+      # One fixed calendar for the seed and the Overview's cost requests, so every run reads the
+      # same rows and the XL block ceiling cannot flake: the day the founder's decision (a) and
+      # the ceiling were measured (ADR-028 §4.2).
+      PERF_TODAY: "2026-12-24"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The service container's id, for docker exec (the job context exists only in steps).
@@ -98,25 +104,40 @@ jobs:
       - name: Seed 13 months (scaled; ADR-028 §3)
         run: |
           uv run python -m cloudoptics.perf.seed --database-url "$APP_URL" --scale 0.02 \
-            --jobs 4 --manifest perf-seed.json
+            --jobs 4 --today "$PERF_TODAY" --manifest perf-seed.json
           docker exec "$PG" psql -q -U postgres -d perf -c "VACUUM ANALYZE"
       - name: Gate, warm (median of 3 runs)
         run: |
           uv run python -m cloudoptics.perf.gate --database-url "$APP_URL" --manifest perf-seed.json \
-            --no-seqscan --capture-only perf-sql.json
+            --no-seqscan --today "$PERF_TODAY" --capture-only perf-sql.json
           uv run python -m cloudoptics.perf.gate --database-url "$APP_URL" --manifest perf-seed.json \
             --no-seqscan --captured perf-sql.json --report perf-gate-warm.json --summary "$GITHUB_STEP_SUMMARY"
       - name: Gate, cold (PostgreSQL restarted, the runner's page cache dropped)
-        # The XL workspace's cold Overview is held to a 3,000 ms ceiling, not the 1,400 ms cold
-        # budget (founder decision 24 Dec 2026: XL cold first load up to ~2.4 s accepted; the
-        # ceiling adds about 25% for runner noise, ADR-028 §4.2). Every other tier keeps its budget.
+        # The XL workspace's cold Overview is held to 62,000 blocks read, which no runner changes,
+        # and to a 3,000 ms ceiling, not the 1,400 ms cold budget (founder decision 24 Dec 2026: XL
+        # cold first load up to ~2.4 s accepted; the ceiling adds about 25% for runner noise).
+        # The same SQL took 1,057 to 2,748 ms on different runners, so a run over time and nothing
+        # else (exit 4) is run once more, cold again, and that run decides (ADR-028 §4.2).
         run: |
-          docker restart "$PG" > /dev/null
-          sync && echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
-          for _ in $(seq 30); do docker exec "$PG" pg_isready -q -U postgres && break; sleep 1; done
-          uv run python -m cloudoptics.perf.gate --database-url "$APP_URL" --manifest perf-seed.json \
-            --no-seqscan --captured perf-sql.json --cold --runs 1 --report perf-gate-cold.json \
-            --summary "$GITHUB_STEP_SUMMARY"
+          cold() {
+            docker restart "$PG" > /dev/null
+            sync && echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+            for _ in $(seq 30); do docker exec "$PG" pg_isready -q -U postgres && break; sleep 1; done
+          }
+          gate() {
+            uv run python -m cloudoptics.perf.gate --database-url "$APP_URL" \
+              --manifest perf-seed.json --no-seqscan --captured perf-sql.json --cold --runs 1 \
+              --summary "$GITHUB_STEP_SUMMARY" "$@"
+          }
+          cold
+          code=0
+          gate --report perf-gate-cold.json || code=$?
+          if [ "$code" -eq 4 ]; then
+            cold
+            gate --report perf-gate-cold-retry.json --retry
+          elif [ "$code" -ne 0 ]; then
+            exit "$code"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -125,6 +146,7 @@ jobs:
             perf-seed.json
             perf-gate-warm.json
             perf-gate-cold.json
+            perf-gate-cold-retry.json
           retention-days: 14
 
   prd-trace:

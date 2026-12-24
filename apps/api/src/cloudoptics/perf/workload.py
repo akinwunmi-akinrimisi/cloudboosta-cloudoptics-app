@@ -227,8 +227,9 @@ OVERVIEW: list[Request] = [r for wave in PAGES["overview"] for r in wave]
 LAGOS_RTT_MS = 150
 #: A12: one round trip from the runner k6 runs on to London. A GitHub-hosted runner's log says
 #: "Cloud: Azure, Region: eastus2" (CI run 51588978624); about 70 ms to London (review of PR
-#: #201). GitHub's docs name no region, so RB-24 reads it back from k6's own
-#: ``http_req_connecting`` median (one TCP handshake: one round trip).
+#: #201). GitHub's docs name no region, so RB-24 step 9 reads it back from the run's
+#: ``http_req_connecting{kind:setup}`` max: setup()'s first request opens a new connection
+#: before any load, one TCP handshake, one round trip.
 RUNNER_RTT_MS = 70
 
 

@@ -92,3 +92,26 @@ def test_3a_2_k6_checks_the_bar_less_a_lagos_users_extra_round_trips() -> None:
     assert len(overview) == 4, overview  # all, XL, and the soak's first and last hour
     assert all("RUNNER_BAR" in ln and "2000" not in ln for ln in overview), overview
     assert "const RUNNER_BAR = MODEL.runnerBarMs" in script
+
+
+def test_3a_2_k6_reports_one_unloaded_handshake_for_the_round_trip() -> None:
+    """The runner's round trip (A12) is read from ``http_req_connecting{kind:setup}``'s max: the
+    first request of setup() opens a new connection to the API before any load. A reused
+    connection records no connect time and a connect under load waits for the server, so the
+    overall median (about 0) and max (inflated) are not the round trip (review of PR #201).
+    The sub-metric is in the summary only because a threshold names it; RB-24 step 9 and the
+    model's comment read the same value."""
+    script = (ROOT / "apps/e2e/load/scenarios.js").read_text(encoding="utf-8")
+    thresholds = script.split("const thresholds = {", 1)[1].split("\n}\n", 1)[0]
+    assert "'http_req_connecting{kind:setup}': ['max<1000']," in thresholds
+    stats = next(ln for ln in script.splitlines() if "summaryTrendStats" in ln)
+    assert "'max'" in stats
+    setup = script.split("export function setup() {", 1)[1]
+    first = next(ln for ln in setup.splitlines() if "http." in ln)
+    assert "${BASE}/readyz" in first and "kind: 'setup'" in first
+    runbook = (ROOT / "docs/11g_runbooks_and_operational_readiness.md").read_text(encoding="utf-8")
+    step9 = runbook.split("\n9. **Load test, then spike.**", 1)[1].split("\n10. ", 1)[0]
+    assert "`http_req_connecting{kind:setup}`" in step9 and "`max`" in step9
+    model = (ROOT / "apps/api/src/cloudoptics/perf/workload.py").read_text(encoding="utf-8")
+    a12 = model.split("#: A12:", 1)[1].split("RUNNER_RTT_MS = ", 1)[0]
+    assert "http_req_connecting{kind:setup}" in a12 and "median" not in a12

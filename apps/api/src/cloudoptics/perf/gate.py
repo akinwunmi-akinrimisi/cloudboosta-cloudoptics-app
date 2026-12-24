@@ -26,9 +26,17 @@ warm run, and the full 1,400 ms on a cold run (caches dropped first, ``--cold``)
 load test (RB-24) measures the real p95 and is how the factor of 2 gets checked.
 
 The XL workspace (three times the largest customer) is the one exception, cold only: founder
-decision 24 Dec 2026, its first Overview after a restart may take up to about 2.4 s (CI measured
-2,404 ms of database time). The gate holds it to a 3,000 ms ceiling (2.4 s plus about 25% for a
-CI runner's disk), so it is a regression guard, not a free pass.
+decision 24 Dec 2026, its first Overview after a restart may take up to about 2.4 s. The same
+SQL took 1,057 to 2,748 ms of database time cold on different CI runners, so time alone cannot
+be a guard that never flakes. The gate holds XL cold to two ceilings:
+
+- blocks read (shared hit plus read, every statement): 62,000, about 11% over the most
+  measured (53,620 to 56,062 in five cold CI runs). Blocks do not depend on the runner once the
+  calendar is pinned (``--today``: the seed and the Overview's cost requests use one fixed day),
+  so this one fails at once;
+- time: 3,000 ms. A cold run over time and nothing else exits ``RETRY_EXIT``; CI restarts
+  PostgreSQL, drops the caches and runs it once more with ``--retry``, and only that second run
+  can fail on time. The same goes for every tier's cold budget.
 
 A warm run also replays each statement once as a generic plan (``plan_cache_mode`` =
 ``force_generic_plan``, through PREPARE and EXPLAIN EXECUTE): psycopg prepares a statement on a
@@ -64,11 +72,19 @@ CI_SPEEDUP = 2
 WARM_BUDGET_MS = DB_BUDGET_MS / CI_SPEEDUP
 COLD_BUDGET_MS = DB_BUDGET_MS
 #: Founder decision 24 Dec 2026 (ADR-028 §7.3): the XL workspace's cold first Overview may take up
-#: to about 2.4 s of database time (CI run 51588978624: 2,404 ms).
+#: to about 2.4 s of database time.
 XL_COLD_ACCEPTED_MS = 2_400
 #: The cold ceiling per tier where it is not COLD_BUDGET_MS: the accepted 2.4 s plus about 25%
-#: for a CI runner's disk (cold XL took 1,057 to 2,404 ms on the same SQL on different runners).
+#: for a CI runner's disk (cold XL took 1,057 to 2,748 ms on the same SQL on different runners,
+#: ADR-028 §6.3), with one retry before it fails (RETRY_EXIT).
 COLD_CEILING_MS: dict[str, float] = {"xl": 3_000.0}
+#: Blocks one cold Overview may read (shared hit plus read, every statement), per tier: about 11%
+#: over the most measured with the calendar pinned (53,620 to 56,062 in five cold CI runs on
+#: 24 Dec 2026). The runner does not change them, so they are the guard that cannot flake
+#: (ADR-028 §4.2).
+COLD_BLOCK_CEILING: dict[str, int] = {"xl": 62_000}
+#: The exit code of a cold run that failed on time and nothing else: CI runs it once more.
+RETRY_EXIT = 4
 OVERVIEW_REQUESTS: tuple[str, ...] = tuple(name for name, _, _ in workload.OVERVIEW)
 
 #: Tables whose scans must use the workspace's index (they grow with volume).
@@ -271,6 +287,10 @@ class WorkspaceResult:
     findings: list[Finding] = field(default_factory=list)
     generic: list[StatementResult] = field(default_factory=list)  # once each, generic plans
 
+    def blocks(self) -> int:
+        """Shared blocks every statement touched (the last run's)."""
+        return sum(s.blocks for s in self.statements)
+
     def total_ms(self, run: int | None = None) -> float:
         """Database time of one Overview: every statement's median, or run ``run``'s time."""
         if run is None:
@@ -291,6 +311,7 @@ class Verdict:
     ok: bool
     problems: list[str]
     notes: list[str] = field(default_factory=list)  # cold over budget, within its ceiling
+    timing: list[str] = field(default_factory=list)  # the problems that are cold time only
 
 
 def verdict(
@@ -308,10 +329,12 @@ def verdict(
     A cold run (one run right after the restart) is judged by the cold budget only, or by the
     tier's ceiling in ``cold_ceilings`` (default ``COLD_CEILING_MS``: the XL workspace, a
     founder decision, ADR-028 §7.3); a cold time over the budget but within its ceiling is a
-    note in the summary, over the ceiling it fails."""
+    note in the summary, over the ceiling it fails. A cold run is also held to the tier's
+    ``COLD_BLOCK_CEILING``. Cold time problems are listed in ``timing`` too (see exit_code)."""
     ceilings = COLD_CEILING_MS if cold_ceilings is None else cold_ceilings
     problems: list[str] = []
     notes: list[str] = []
+    timing: list[str] = []
     for r in results:
         for f in r.findings:
             problems.append(
@@ -328,8 +351,14 @@ def verdict(
         elif r.statements:
             first = r.total_ms(0)
             ceiling = ceilings.get(r.tier)
-            if ceiling is not None and first > ceiling:
+            most = COLD_BLOCK_CEILING.get(r.tier)
+            if most is not None and r.blocks() > most:
                 problems.append(
+                    f"{r.tier}: cold Overview read {r.blocks()} blocks > its {most} block ceiling "
+                    "(ADR-028 §4.2)"
+                )
+            if ceiling is not None and first > ceiling:
+                timing.append(
                     f"{r.tier}: cold Overview SQL {first:.0f} ms > its {ceiling:.0f} ms ceiling "
                     f"(founder decision 24 Dec 2026: up to about {XL_COLD_ACCEPTED_MS:,} ms)"
                 )
@@ -340,17 +369,35 @@ def verdict(
                     f"about {XL_COLD_ACCEPTED_MS:,} ms accepted)"
                 )
             elif ceiling is None and first > cold_budget_ms:
-                problems.append(
+                timing.append(
                     f"{r.tier}: cold Overview SQL {first:.0f} ms > {cold_budget_ms:.0f} ms"
                 )
-    return Verdict(ok=not problems, problems=problems, notes=notes)
+    problems += timing
+    return Verdict(ok=not problems, problems=problems, notes=notes, timing=timing)
+
+
+def exit_code(v: Verdict, *, retry: bool) -> int:
+    """0 when the gate passed; ``RETRY_EXIT`` when a cold run failed on time and nothing else
+    (a runner's disk, ADR-028 §4.2) and this was not already the retry; 1 otherwise."""
+    if v.ok:
+        return 0
+    if not retry and v.problems == v.timing:
+        return RETRY_EXIT
+    return 1
 
 
 def summary_markdown(
-    results: list[WorkspaceResult], v: Verdict, cold: bool, *, no_seqscan: bool = False
+    results: list[WorkspaceResult],
+    v: Verdict,
+    cold: bool,
+    *,
+    no_seqscan: bool = False,
+    retry: bool = False,
 ) -> str:
+    code = exit_code(v, retry=retry)
+    state = {0: "passed", RETRY_EXIT: "over time only"}.get(code, "FAILED")
     lines = [
-        f"## Performance gate (Overview, 13 months): {'passed' if v.ok else 'FAILED'}",
+        f"## Performance gate (Overview, 13 months{', cold retry' if retry else ''}): {state}",
         "",
         f"Budget: {WARM_BUDGET_MS:.0f} ms warm"
         + (f", {COLD_BUDGET_MS:.0f} ms cold" if cold else "")
@@ -369,7 +416,7 @@ def summary_markdown(
         total = r.total_ms(0) if cold and r.statements else r.total_ms()
         lines.append(
             f"| {r.tier} | {len(r.statements)} | {total:.1f} | "
-            f"{sum(s.blocks for s in r.statements)} | {slow[0]} ({slow[1]:.1f} ms) |"
+            f"{r.blocks()} | {slow[0]} ({slow[1]:.1f} ms) |"
         )
     generic = [r for r in results if r.generic]
     if generic:
@@ -377,6 +424,12 @@ def summary_markdown(
         lines += ["", f"Generic plans (plan_cache_mode force_generic_plan, one run each): {each}."]
     if v.problems:
         lines += ["", "Problems:", ""] + [f"- {p}" for p in v.problems]
+    if code == RETRY_EXIT:
+        lines += [
+            "",
+            "The cold run was over time only: CI restarts PostgreSQL, drops the caches and runs"
+            " it once more, and that run decides (ADR-028 §4.2).",
+        ]
     if v.notes:
         lines += ["", "Within an accepted ceiling (ADR-028 §7.3):", ""]
         lines += [f"- {n}" for n in v.notes]
@@ -465,8 +518,18 @@ def _configure(database_url: str) -> None:
     get_settings.cache_clear()
 
 
-async def capture(email: str, tenant_id: str) -> list[Captured]:
-    """Load one Overview through the app and record the SQL each request sent."""
+def overview_url(base: str, path: str, kind: str, today: date | None) -> str:
+    """A request of ``workload.PAGES``: under the workspace's ``base`` unless absolute, and for
+    a cost request with ``today`` pinned (the cost routes take it so tests can pin the month)."""
+    url = path if path.startswith("/v1/") else base + path
+    if today is None or kind != "cost":
+        return url
+    return f"{url}{'&' if '?' in url else '?'}today={today.isoformat()}"
+
+
+async def capture(email: str, tenant_id: str, today: date | None = None) -> list[Captured]:
+    """Load one Overview through the app and record the SQL each request sent; ``today`` pins
+    the cost requests' calendar."""
     from httpx import ASGITransport, AsyncClient
     from sqlalchemy import event
 
@@ -505,8 +568,8 @@ async def capture(email: str, tenant_id: str) -> list[Captured]:
             headers = {"Authorization": f"Bearer {r.json()['accessToken']}"}
             base = f"/v1/tenants/{tenant_id}"
             for wave in workload.PAGES["overview"]:
-                for name, path, _kind in wave:
-                    url = path if path.startswith("/v1/") else base + path
+                for name, path, kind in wave:
+                    url = overview_url(base, path, kind, today)
                     token = _request.set(name)
                     try:
                         resp = await c.get(url, headers=headers)
@@ -653,9 +716,9 @@ def explain_generic(
     return out
 
 
-def capture_workspace(email: str, tenant_id: str) -> list[Captured]:
+def capture_workspace(email: str, tenant_id: str, today: date | None = None) -> list[Captured]:
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
-    return asyncio.run(capture(email, tenant_id), loop_factory=loop_factory)
+    return asyncio.run(capture(email, tenant_id, today), loop_factory=loop_factory)
 
 
 def check_workspace(
@@ -721,6 +784,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--cold", action="store_true", help="caches were dropped just before")
     parser.add_argument(
+        "--retry",
+        action="store_true",
+        help=f"this cold run is the retry: over time fails (else it exits {RETRY_EXIT})",
+    )
+    parser.add_argument(
+        "--today",
+        type=date.fromisoformat,
+        help="pin the cost requests' date when loading the Overviews (the seed's --today)",
+    )
+    parser.add_argument(
         "--capture-only",
         type=Path,
         help="load the Overviews, save their SQL here and stop (then drop the caches)",
@@ -749,7 +822,9 @@ def main(argv: list[str] | None = None) -> int:
         captured = load_capture(args.captured)
     else:
         captured = {
-            tier: capture_workspace(next(e for e in entries if e["tenantId"] == t)["emails"][0], t)
+            tier: capture_workspace(
+                next(e for e in entries if e["tenantId"] == t)["emails"][0], t, args.today
+            )
             for tier, t in chosen.items()
         }
     if args.capture_only:
@@ -769,7 +844,7 @@ def main(argv: list[str] | None = None) -> int:
         for tier, t in chosen.items()
     ]
     v = verdict(results, cold=args.cold)
-    text = summary_markdown(results, v, args.cold, no_seqscan=args.no_seqscan)
+    text = summary_markdown(results, v, args.cold, no_seqscan=args.no_seqscan, retry=args.retry)
     print(text)
     if args.summary:
         with args.summary.open("a", encoding="utf-8") as fh:
@@ -782,11 +857,13 @@ def main(argv: list[str] | None = None) -> int:
                     "problems": v.problems,
                     "notes": v.notes,
                     "budgetMs": {"warm": WARM_BUDGET_MS, "cold": COLD_BUDGET_MS},
+                    "retry": args.retry,
                     "workspaces": [
                         {
                             "tier": r.tier,
                             "totalMs": r.total_ms(),
                             "coldMs": r.total_ms(0) if r.statements else None,
+                            "blocks": r.blocks(),
                             "byRequest": r.by_request(),
                             "findings": [asdict(f) for f in r.findings],
                             "statements": [
@@ -807,7 +884,7 @@ def main(argv: list[str] | None = None) -> int:
             ),
             encoding="utf-8",
         )  # fmt: skip
-    return 0 if v.ok else 1
+    return exit_code(v, retry=args.retry)
 
 
 def cli(argv: list[str] | None = None) -> int:
