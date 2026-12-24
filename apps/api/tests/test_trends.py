@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import uuid
 from collections import Counter
 from datetime import date, timedelta
@@ -282,17 +281,19 @@ ORDER BY m.amount DESC
 """
 
 
-def per_period(rows: list[queries.ChangeRow]) -> list[queries.ChangeRow]:
-    """``change_rows`` summed over each period's days (one row per service, region and usage
-    type in each period, as main's form gave)."""
-    sums: dict[tuple[Any, ...], queries.ChangeRow] = {}
-    for r in rows:
-        key = (r.current, r.service_code, r.service_name, r.region, r.usage_type)
-        before = sums.get(key)
-        sums[key] = dataclasses.replace(
-            r, usage_date=None, amount=r.amount + (0.0 if before is None else before.amount)
-        )
-    return list(sums.values())
+#: CUR B2's days, grouped directly by ``usage_date`` (``change_rows`` joins them from the
+#: list of each period's days instead, so the planner counts the period's days).
+DIRECT_CHANGE_DAYS = """
+SELECT true AS current, service_code, region_id, usage_date, sum(effective_cost_usd) AS amount
+FROM cost_daily WHERE usage_date BETWEEN :cur_first AND :cur_last
+  AND charge_category IN ('Usage', 'Purchase')
+GROUP BY service_code, region_id, usage_date
+UNION ALL
+SELECT false, service_code, region_id, usage_date, sum(effective_cost_usd) FROM cost_daily
+WHERE usage_date BETWEEN :prev_first AND :prev_last AND usage_date < :cur_first
+  AND charge_category IN ('Usage', 'Purchase')
+GROUP BY service_code, region_id, usage_date
+"""
 
 
 async def test_3a_2_change_rows_and_monthly_charges_read_each_day_once(
@@ -349,12 +350,17 @@ async def test_3a_2_change_rows_and_monthly_charges_read_each_day_once(
     tid = uuid.UUID(tenant["id"])
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=tid)
-        rows = await queries.change_rows(
+        read = await queries.change_rows(
             session, (date(2026, 9, 6), date(2026, 9, 10)), (date(2026, 9, 2), date(2026, 9, 7))
         )
-        # One row per day since CUR B2 (each day converts at its own rate): summed per period,
-        # they are main's rows.
-        rows = per_period(rows)
+        rows = read.rows
+        # CUR B2: each service and region by day too, the previous period's days ending before
+        # the current one's first.
+        ec2_days = {(d.current, d.usage_date): d.amount for d in read.days
+                    if d.service_code == "AmazonEC2"}  # fmt: skip
+        assert ec2_days == {(True, date(2026, 9, n)): 10 for n in range(6, 11)} | {
+            (False, date(2026, 9, n)): 10 for n in range(2, 6)
+        }
         ec2 = {r.current: r.amount for r in rows if r.service_code == "AmazonEC2"}
         assert ec2 == {True: 50, False: 40}  # 6-10 Sept current; 2-5 Sept before it
         s3 = {(r.current, r.usage_type): r.amount for r in rows if r.service_code == "AmazonS3"}
@@ -393,16 +399,23 @@ async def test_3a_2_change_rows_and_monthly_charges_read_each_day_once(
         pairs = [changes.periods(d) for d in days(date(2026, 9, 1), date(2026, 10, 10))]
         pairs += [changes.whole_months(date(2026, 9, 1)), changes.whole_months(date(2026, 10, 1))]
         for cur, prev in pairs:
-            ours = per_period(await queries.change_rows(session, cur, prev))
-            theirs = (await session.execute(text(MAIN_CHANGE_ROWS), {
-                "cur_first": cur[0], "cur_last": cur[1], "prev_first": prev[0],
-                "prev_last": prev[1]})).all()  # fmt: skip
+            read = await queries.change_rows(session, cur, prev)
+            params = {"cur_first": cur[0], "cur_last": cur[1], "prev_first": prev[0],
+                      "prev_last": prev[1]}  # fmt: skip
+            theirs = (await session.execute(text(MAIN_CHANGE_ROWS), params)).all()
             assert Counter(
                 (r.current, r.service_code, r.service_name, r.region, r.usage_type,
-                 round(r.amount, 6)) for r in ours
+                 round(r.amount, 6)) for r in read.rows
             ) == Counter(
                 (bool(r.current), r.service_code, r.service_name, r.region_id, r.usage_type,
                  round(float(r.amount), 6)) for r in theirs
+            ), (cur, prev)  # fmt: skip
+            direct = (await session.execute(text(DIRECT_CHANGE_DAYS), params)).all()
+            assert Counter(
+                (d.current, d.service_code, d.region, d.usage_date, d.amount) for d in read.days
+            ) == Counter(
+                (bool(r.current), r.service_code, r.region_id, r.usage_date, r.amount)
+                for r in direct
             ), (cur, prev)  # fmt: skip
             compared += 1
         start = date(2026, 10, 1)

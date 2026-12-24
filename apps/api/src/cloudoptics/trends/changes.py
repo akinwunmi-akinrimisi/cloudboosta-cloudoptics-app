@@ -77,8 +77,11 @@ def periods(last: date) -> tuple[tuple[date, date], tuple[date, date]]:
     return (start, last), (prev_start, min(prev_start + (last - start), prev_end))
 
 
-def contributors(rows: list[queries.ChangeRow]) -> list[Contributor]:
-    """Every service and region whose spend changed by at least USD 1, biggest first."""
+def contributors(
+    rows: list[queries.ChangeRow], by_day: Iterable[queries.ChangeDay] = ()
+) -> list[Contributor]:
+    """Every service and region whose spend changed by at least USD 1, biggest first;
+    ``by_day``: their spend by day (``queries.change_rows``)."""
     groups: dict[tuple[str, str | None], dict[str | None, list[float]]] = {}
     names: dict[str, str] = {}
     days: dict[tuple[str, str | None], tuple[queries.ByDay, queries.ByDay]] = {}
@@ -87,10 +90,9 @@ def contributors(rows: list[queries.ChangeRow]) -> list[Contributor]:
         sums = by_type.setdefault(r.usage_type, [0.0, 0.0])
         sums[0 if r.current else 1] += r.amount
         names[r.service_code] = r.service_name or names.get(r.service_code) or r.service_code
-        if r.usage_date is not None:
-            pair = days.setdefault((r.service_code, r.region), ({}, {}))
-            side = pair[0 if r.current else 1]
-            side[r.usage_date] = side.get(r.usage_date, Decimal(0)) + Decimal(str(r.amount))
+    for d in by_day:
+        side = days.setdefault((d.service_code, d.region), ({}, {}))[0 if d.current else 1]
+        side[d.usage_date] = side.get(d.usage_date, Decimal(0)) + d.amount
     out: list[Contributor] = []
     for (code, region), by_type in groups.items():
         usd = sum(s[0] for s in by_type.values())
@@ -142,8 +144,9 @@ async def what_changed(
         if span is None:
             return None
         current, previous = periods(span[1])
-    rows = await queries.change_rows(session, current, previous)
-    found = contributors(rows)
+    read = await queries.change_rows(session, current, previous)
+    rows = read.rows
+    found = contributors(rows, read.days)
     return WhatChanged(
         month=current[0],
         current=current,
@@ -152,16 +155,15 @@ async def what_changed(
         previous_usd=round(sum(r.amount for r in rows if not r.current), 2),
         rises=[c for c in found if c.change_usd > 0][:limit],
         falls=[c for c in found if c.change_usd < 0][:limit],
-        days=_by_day(r for r in rows if r.current),
-        previous_days=_by_day(r for r in rows if not r.current),
+        days=_by_day(d for d in read.days if d.current),
+        previous_days=_by_day(d for d in read.days if not d.current),
     )
 
 
-def _by_day(rows: Iterable[queries.ChangeRow]) -> queries.ByDay:
+def _by_day(days: Iterable[queries.ChangeDay]) -> queries.ByDay:
     out: queries.ByDay = {}
-    for r in rows:
-        if r.usage_date is not None:
-            out[r.usage_date] = out.get(r.usage_date, Decimal(0)) + Decimal(str(r.amount))
+    for d in days:
+        out[d.usage_date] = out.get(d.usage_date, Decimal(0)) + d.amount
     return out
 
 

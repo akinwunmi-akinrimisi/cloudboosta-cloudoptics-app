@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -230,7 +230,8 @@ async def test_cur_ac8_r2_budget_csv_amount_in_the_readers_currency(
     rounded once."""
     tenant, admin, _ = await workspace(client, login, owner_sql)
     tid = tenant["id"]
-    today = date.today()
+    # The export reads the rate of the UTC day (a local date runs ahead after midnight in Lagos).
+    today = datetime.now(UTC).date()
     add_rates(
         owner_sql,
         [
