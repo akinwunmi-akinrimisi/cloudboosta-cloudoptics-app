@@ -1,0 +1,42 @@
+{
+  "badId": {
+    "body": {
+      "errors": [
+        {
+          "field": "request_id",
+          "message": "Input should be a valid UUID, invalid group count: expected 5, found 2"
+        }
+      ],
+      "instance": "/v1/admin/costmap/build-requests/8f14e45f-ceea",
+      "status": 422,
+      "title": "Request validation failed",
+      "type": "about:blank"
+    },
+    "status": 422
+  },
+  "closed": {
+    "applicationName": "shop-prod",
+    "changed": false,
+    "changedAt": null,
+    "groupId": "00000000-0000-4000-8000-000000000002",
+    "id": "00000000-0000-4000-8000-000000000b01",
+    "itemId": "ecs_fargate/x86_64",
+    "itemTitle": "Amazon ECS on AWS Fargate",
+    "kind": "option",
+    "requestedAt": "2026-12-16T09:00:00Z",
+    "requestedByEmail": "ada@example.com",
+    "status": "closed",
+    "workloadId": "w-27ed447b80ec15d1",
+    "workloadLabel": "w-27ed447b80ec15d1",
+    "workspaceName": "Example workspace"
+  },
+  "notFound": {
+    "body": {
+      "instance": "/v1/admin/costmap/build-requests/00000000-0000-4000-8000-000000000003",
+      "status": 404,
+      "title": "Build request not found",
+      "type": "about:blank"
+    },
+    "status": 404
+  }
+}

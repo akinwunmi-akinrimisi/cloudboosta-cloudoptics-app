@@ -1,37 +1,57 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 
 import type { StaffBuildRequest } from '../../api/deploy'
 import { useApi } from '../../app/context'
 import { Alert, Button, Card, cx } from '../../components/ui'
 import { shortDay } from '../applications/words'
-import { BUILD_STATUS, STAFF } from './words'
+import { BUILD_STATUS, STAFF, emailLinkProblem } from './words'
 import { StaffLayout, staffProblem } from './StaffLayout'
 
 // Plan Task 35 (Task 28): customers' requests for Cloudboosta to build an option or a move. The
 // email Cloudboosta gets is two lines, the id and a link here (S48); the link marks its request.
 // "Changed" means the recommendation changed after the customer asked. The list is #199's working
 // list (open and contacted): a request closed here leaves it, so focus goes to the page heading
-// and a status line says so (WCAG 2.4.3, 4.1.3).
+// and a status line says so (WCAG 2.4.3, 4.1.3). The email's request may have been closed since
+// (3d-10c): when it is not in the list, the page reads it by id and shows it, or says it is gone,
+// the same way.
 
 const KEY = ['staff-build-requests'] as const
 
 export function BuildRequests({ requestId }: { requestId?: string }) {
   const api = useApi()
   const list = useQuery({ queryKey: KEY, queryFn: () => api.listStaffBuildRequests(), retry: false })
+  // Under KEY, so a status change here reads it again too.
+  const notListed = requestId !== undefined && list.data !== undefined && !list.data.some((b) => b.id === requestId)
+  const linked = useQuery({
+    queryKey: [...KEY, requestId],
+    queryFn: () => api.getStaffBuildRequest(requestId!),
+    enabled: notListed,
+    retry: false,
+  })
+  const shown = notListed ? linked.data : undefined
+  const linkLine = !notListed
+    ? null
+    : shown
+      ? STAFF.emailNotListed(shown.itemTitle, shown.workspaceName, BUILD_STATUS[shown.status])
+      : linked.error
+        ? emailLinkProblem(linked.error)
+        : null
   const heading = useRef<HTMLHeadingElement>(null)
   const [closed, setClosed] = useState<{ line: string } | null>(null)
   useEffect(() => {
-    if (closed) heading.current?.focus()
-  }, [closed])
+    if (closed || linkLine) heading.current?.focus()
+  }, [closed, linkLine])
   return (
     <StaffLayout title={STAFF.buildsTitle} headingRef={heading}>
       <p className="text-sm text-secondary">{STAFF.buildsIntro}</p>
       <p role="status" className="text-sm font-medium empty:hidden">
-        {closed?.line}
+        {closed?.line ?? linkLine}
       </p>
       {list.isLoading && <p className="text-sm text-secondary">{STAFF.loading}</p>}
       {list.error && <Alert tone="error">{staffProblem(list.error)}</Alert>}
+      {notListed && linked.error && linkLine === null && <Alert tone="error">{staffProblem(linked.error)}</Alert>}
+      {shown && <FromEmail b={shown} />}
       {list.data && (
         <Card>
           {list.data.length === 0 ? (
@@ -72,6 +92,44 @@ export function BuildRequests({ requestId }: { requestId?: string }) {
         </Card>
       )}
     </StaffLayout>
+  )
+}
+
+/** The email's request, read by id because it is not in the working list (closed since). */
+function FromEmail({ b }: { b: StaffBuildRequest }) {
+  const id = useId()
+  const facts: [string, string][] = [
+    [STAFF.colWorkspace, b.workspaceName],
+    [STAFF.colApplication, `${b.applicationName} · ${b.workloadLabel}`],
+    [STAFF.colAsked, shortDay(b.requestedAt)],
+    [STAFF.colStatus, BUILD_STATUS[b.status]],
+  ]
+  return (
+    <Card>
+      <section aria-labelledby={id} className="flex min-w-0 flex-col gap-2 text-sm">
+        <h2 id={id} className="font-medium">
+          {STAFF.fromEmail}
+        </h2>
+        <p className="break-words">
+          <span className="font-medium">{b.itemTitle}</span>
+          <span className="block font-mono text-xs text-secondary">{b.id}</span>
+        </p>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+          {facts.map(([term, value]) => (
+            <div key={term} className="contents">
+              <dt className="text-secondary">{term}</dt>
+              <dd className="break-words">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        {b.changed && (
+          <p className="flex flex-col gap-0.5">
+            <span className="w-fit rounded-full bg-warning-soft px-2 py-0.5 text-xs font-medium text-warning-ink">{STAFF.changed}</span>
+            <span className="text-xs text-secondary">{STAFF.changedNote}</span>
+          </p>
+        )}
+      </section>
+    </Card>
   )
 }
 

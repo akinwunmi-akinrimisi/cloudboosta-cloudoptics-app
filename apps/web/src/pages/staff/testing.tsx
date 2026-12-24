@@ -10,11 +10,13 @@ import { DemoApi } from '../../api/demo'
 import { ApiProvider } from '../../app/context'
 import { createAppRouter } from '../../app/router'
 
-export async function staffAt(path: string, staff = true) {
+/** `before` runs ahead of the first render, for spies on calls the page makes as it loads. */
+export async function staffAt(path: string, staff = true, before?: (api: DemoApi) => void) {
   const api = new DemoApi(0)
   await api.signIn('support@cloudoptics.example')
   const me = await api.me()
   vi.spyOn(api, 'me').mockResolvedValue({ ...me, staff })
+  before?.(api)
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const router = createAppRouter({ api, queryClient }, createMemoryHistory({ initialEntries: [path] }))
   render(

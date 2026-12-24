@@ -55,6 +55,7 @@ import {
   demoReview,
   demoReviews,
   demoSetBuildStatus,
+  demoStaffBuild,
   demoStaffBuilds,
   emptyStaffState,
 } from './demoStaff'
@@ -1795,6 +1796,11 @@ export class DemoApi implements Api {
   async listStaffBuildRequests(): Promise<StaffBuildRequest[]> {
     await this.tick()
     return structuredClone(demoStaffBuilds(this.staffState))
+  }
+
+  async getStaffBuildRequest(requestId: string): Promise<StaffBuildRequest> {
+    await this.tick()
+    return structuredClone(demoStaffBuild(requestId, this.staffState))
   }
 
   async setBuildRequestStatus(requestId: string, status: 'contacted' | 'closed'): Promise<void> {

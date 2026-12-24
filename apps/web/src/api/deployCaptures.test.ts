@@ -6,15 +6,16 @@
 //   - deploy.drift.json (#193, on main as edff80c)
 //   - deploy.buildrequest.json and deploy.buildrequests.staff.json (#199, Task 28, on main as
 //     0297a64; written by apps/api/tests/test_deploy_build_requests.py)
+//   - deploy.options.withdrawn.json and deploy.buildrequest.staff.closed.json (3d-10c; written by
+//     the same file): an option the drift check withdrew, and the email link's closed request
 //   - deploy.options.payback.json (#204: the options with a day rate, so rows carry a payback;
 //     written by test_deploy_routes_read.py::test_options_capture_with_payback)
-//   - deploy.options.withdrawn.json (3d-10c; written by the same file): an option the drift check
-//     withdrew
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import breakEven from './__fixtures__/deploy.breakeven.json'
 import buildRequest from './__fixtures__/deploy.buildrequest.json'
 import staffBuilds from './__fixtures__/deploy.buildrequests.staff.json'
+import staffClosed from './__fixtures__/deploy.buildrequest.staff.closed.json'
 import drift from './__fixtures__/deploy.drift.json'
 import moves from './__fixtures__/deploy.moves.json'
 import optionDetail from './__fixtures__/deploy.optiondetail.json'
@@ -24,9 +25,10 @@ import optionsWithdrawn from './__fixtures__/deploy.options.withdrawn.json'
 import report from './__fixtures__/deploy.report.json'
 import reviews from './__fixtures__/deploy.reviews.json'
 import { WITHDRAWN_REASON, askable } from '../pages/applications/screenWords'
+import { STAFF, emailLinkProblem } from '../pages/staff/words'
 import { mismatch } from './captureShape'
-import type { OptionRow, OptionsView } from './deploy'
-import { BREAK_EVEN, BUILD_REQUEST, DRIFT, MOVES, OPTION_DETAIL, OPTIONS, REPORT, REVIEW_DETAIL, REVIEW_SUMMARY, STAFF_BUILD_REQUEST } from './deployShapes'
+import { adviceOff, buildRequestGone, type OptionRow, type OptionsView } from './deploy'
+import { API_ERROR, BREAK_EVEN, BUILD_REQUEST, DRIFT, MOVES, OPTION_DETAIL, OPTIONS, REPORT, REVIEW_DETAIL, REVIEW_SUMMARY, STAFF_BUILD_REQUEST, httpError } from './deployShapes'
 import { HttpApi } from './http'
 
 describe("#192's captures", () => {
@@ -131,5 +133,38 @@ describe('3d-10c: the withdrawn reason, tied to the API', () => {
     const recommended = rows(options).find((r) => r.itemId === 'ecs_fargate/x86_64')!
     expect(recommended.status).toBe('recommended')
     expect(askable(recommended)).toBe(true)
+  })
+})
+
+describe("3d-10c: the email link's request, read by id", () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('a closed request parses as StaffBuildRequest, the same shape as the list rows', () => {
+    expect(mismatch(staffClosed.closed, STAFF_BUILD_REQUEST)).toBeNull()
+    expect(staffClosed.closed.status).toBe('closed')
+  })
+
+  it('HttpApi reads it from the staff route by id', async () => {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      urls.push(`${init.method} ${url}`)
+      return new Response(JSON.stringify(staffClosed.closed), { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+    const got = await new HttpApi('/api').getStaffBuildRequest(staffClosed.closed.id)
+    expect(urls).toEqual([`GET /api/v1/admin/costmap/build-requests/${staffClosed.closed.id}`])
+    expect(got).toEqual(staffClosed.closed)
+  })
+
+  it("the API's 404 for a request that is gone and its 422 for a cut link each get a plain line; any other refusal, none", async () => {
+    const gone = await httpError([staffClosed.notFound.status, staffClosed.notFound.body])
+    expect(buildRequestGone(gone)).toBe(true)
+    expect(emailLinkProblem(gone)).toBe(STAFF.emailGone)
+    const cut = await httpError([staffClosed.badId.status, staffClosed.badId.body])
+    expect(emailLinkProblem(cut)).toBe(STAFF.emailBadLink)
+    // Deployment advice off is a 404 too, but not this one: StaffLayout gives the API's words.
+    const off = await httpError(API_ERROR.adviceOff)
+    expect(adviceOff(off)).toBe(true)
+    expect(buildRequestGone(off)).toBe(false)
+    expect(emailLinkProblem(off)).toBeNull()
   })
 })

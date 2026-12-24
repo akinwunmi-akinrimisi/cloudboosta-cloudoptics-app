@@ -18,7 +18,9 @@
 
 The captures ``apps/web/src/api/__fixtures__/deploy.buildrequest.json`` (the customer's) and
 ``deploy.buildrequests.staff.json`` (the staff list) are written here, and (3d-10c)
-``deploy.options.withdrawn.json`` (the options answer with an option the drift check withdrew).
+``deploy.options.withdrawn.json`` (the options answer with an option the drift check withdrew) and
+``deploy.buildrequest.staff.closed.json`` (the staff answer for one closed request, and the 404
+and 422 of that route).
 """
 
 from __future__ import annotations
@@ -65,6 +67,7 @@ from cloudoptics.costmap.report.copy import (
     BUILD_WITHDRAWN,
     REASON_TEXT,
 )
+from cloudoptics.costmap.review_routes import BUILD_REQUEST_NOT_FOUND
 from cloudoptics.notifications.email import Email, set_mailer
 from cloudoptics.platform.settings import get_settings
 
@@ -72,6 +75,8 @@ __all__ = ["cw"]  # the CloudWatch fixture, used by name
 
 STAFF = "/v1/admin/costmap/build-requests"
 MOVE = "M14"
+#: The email's link cut short: not a request id (a fixed value, so the capture is the same each run).
+CUT_LINK_ID = "8f14e45f-ceea"
 
 
 class Outbox:
@@ -1205,6 +1210,27 @@ async def test_staff_list_view_and_update_are_audited(  # type: ignore[no-untype
         assert rid not in {x["id"] for x in r.json()}
         r = await client.get(STAFF, headers=staff, params={"status": "closed"})
         assert rid in {x["id"] for x in r.json()}
+        # The email's link still opens it by id, closed (3d-10c: the staff page reads it so when
+        # it is not in the working list); a request that is gone is a 404, a cut id a 422.
+        closed = await client.get(f"{STAFF}/{rid}", headers=staff)
+        assert closed.status_code == 200 and closed.json() == {**row, "status": "closed"}
+        gone = await client.get(f"{STAFF}/{uuid.uuid4()}", headers=staff)
+        assert (gone.status_code, gone.json()["title"]) == (404, BUILD_REQUEST_NOT_FOUND)
+        cut = await client.get(f"{STAFF}/{CUT_LINK_ID}", headers=staff)
+        assert cut.status_code == 422
+        _write(
+            "deploy.buildrequest.staff.closed.json",
+            {
+                "closed": {
+                    **closed.json(),
+                    "workspaceName": "Example workspace",
+                    "requestedByEmail": "ada@example.com",
+                },
+                "notFound": {"status": gone.status_code, "body": gone.json()},
+                "badId": {"status": cut.status_code, "body": cut.json()},
+            },
+            {rid: "00000000-0000-4000-8000-000000000b01"},
+        )
         # The customer sees the status.
         mine = (
             await client.get(path(w.tenant, group, "/build-requests"), headers=w.headers)
