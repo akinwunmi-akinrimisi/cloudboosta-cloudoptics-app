@@ -1,0 +1,662 @@
+{
+  "createdAt": "2026-12-16T09:00:00Z",
+  "gate": {
+    "epsPct": "2.0",
+    "message": "Our model of how this application runs today is within 2% of its bill.",
+    "status": "passed"
+  },
+  "reportId": "00000000-0000-4000-8000-000000000001",
+  "totals": {
+    "afterTune": {
+      "p10": "200.000000",
+      "p50": "200.000000",
+      "p90": "200.000000"
+    },
+    "presentMonthUsd": "200",
+    "tuneSaving": {
+      "p10": "0.000000",
+      "p50": "0.000000",
+      "p90": "0.000000"
+    }
+  },
+  "workloads": [
+    {
+      "label": "worker 1",
+      "moves": [
+        {
+          "beforeYouMove": [],
+          "confidence": null,
+          "done": false,
+          "effortDays": [
+            0.25,
+            0.5,
+            2.0
+          ],
+          "fix": null,
+          "iac": "TargetTrackingConfiguration:\n  PredefinedMetricSpecification:\n    PredefinedMetricType: ASGAverageCPUUtilization\n  TargetValue: 50\nDefaultInstanceWarmup: <couldn't check>\n",
+          "itemId": "M13",
+          "moveId": "M13",
+          "oneOff": null,
+          "payback": null,
+          "pillars": [
+            {
+              "effect": "better",
+              "pillar": "Operational excellence",
+              "reason": "AWS manages the alarms; fewer hand-tuned step policies."
+            },
+            {
+              "effect": "same",
+              "pillar": "Security",
+              "reason": "No change for this pillar."
+            },
+            {
+              "effect": "better",
+              "pillar": "Reliability",
+              "reason": "Capacity follows load instead of fixed steps."
+            },
+            {
+              "effect": "better",
+              "pillar": "Performance efficiency",
+              "reason": "Instances count only after warmup, so scaling reacts to real load."
+            },
+            {
+              "effect": "better",
+              "pillar": "Cost optimisation",
+              "reason": "Fewer idle units between peaks."
+            },
+            {
+              "effect": "better",
+              "pillar": "Sustainability",
+              "reason": "Less idle capacity running."
+            }
+          ],
+          "reason": "CloudWatch recorded none of this in the last 28 days. We read it again every day, so this clears once requests pass through the app's load balancer, API Gateway or Lambda function.",
+          "requested": false,
+          "rollback": [
+            "Restore the previous scaling policies quoted on the card and delete the target tracking policy."
+          ],
+          "saving": null,
+          "sources": [
+            {
+              "readOn": "2026-12-20",
+              "title": "If you are new to dynamic scaling, we recommend using target tracking scaling policies.",
+              "url": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/predictive-scaling-policy-overview.html"
+            },
+            {
+              "readOn": "2026-12-20",
+              "title": "we strongly recommend that you enable and configure the default instance warmup. It is not enabled or configured by default.",
+              "url": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-default-instance-warmup.html"
+            },
+            {
+              "readOn": "2026-12-20",
+              "title": "Target tracking is the easiest mode to use.",
+              "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html"
+            }
+          ],
+          "status": "couldnt_check",
+          "steps": [
+            "Add a target tracking policy on average CPU (or ALB requests per target) to the group or service.",
+            "Set the group's default instance warmup; start from the measured boot time.",
+            "Watch one week of scaling activity, then remove the old step or simple policies."
+          ],
+          "title": "Scale on target tracking, with warmup",
+          "waIds": [
+            {
+              "id": "COST06-BP03",
+              "title": "Select resource type, size, and number automatically based on metrics",
+              "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/cost06-bp03.html"
+            },
+            {
+              "id": "PERF02-BP04",
+              "title": "Scale your compute resources dynamically",
+              "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/perf02-bp04.html"
+            },
+            {
+              "id": "REL07-BP01",
+              "title": "Use automation when obtaining or scaling resources",
+              "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/rel07-bp01.html"
+            }
+          ]
+        },
+        {
+          "beforeYouMove": [],
+          "confidence": null,
+          "done": false,
+          "effortDays": [
+            0.25,
+            0.5,
+            2.0
+          ],
+          "fix": null,
+          "iac": "Type: AWS::AutoScaling::ScheduledAction\nProperties:\n  MinSize: <couldn't check>\n  Recurrence: \"0 20 * * 1-5\"\n  TimeZone: Etc/UTC\n",
+          "itemId": "M14",
+          "moveId": "M14",
+          "oneOff": null,
+          "payback": null,
+          "pillars": [
+            {
+              "effect": "same",
+              "pillar": "Operational excellence",
+              "reason": "No change for this pillar."
+            },
+            {
+              "effect": "same",
+              "pillar": "Security",
+              "reason": "No change for this pillar."
+            },
+            {
+              "effect": "same",
+              "pillar": "Reliability",
+              "reason": "The floor never drops below two Availability Zones."
+            },
+            {
+              "effect": "same",
+              "pillar": "Performance efficiency",
+              "reason": "No change for this pillar."
+            },
+            {
+              "effect": "better",
+              "pillar": "Cost optimisation",
+              "reason": "Quiet hours run at a lower floor."
+            },
+            {
+              "effect": "better",
+              "pillar": "Sustainability",
+              "reason": "Less capacity idles at night and at weekends."
+            }
+          ],
+          "reason": "CloudWatch recorded none of this in the last 28 days. We read it again every day, so this clears once requests pass through the app's load balancer, API Gateway or Lambda function.",
+          "requested": false,
+          "rollback": [
+            "Delete the scheduled actions; the previous minimum applies again."
+          ],
+          "saving": null,
+          "sources": [
+            {
+              "readOn": "2026-12-20",
+              "title": "You can create a maximum of 125 scheduled actions per Auto Scaling group.",
+              "url": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-scheduled-scaling.html"
+            }
+          ],
+          "status": "couldnt_check",
+          "steps": [
+            "Create a pair of scheduled actions per daily or weekly step (raise before the busy period, lower after).",
+            "Keep the dynamic scaling policy; the schedule only moves the floor."
+          ],
+          "title": "Scheduled scaling for the daily and weekly shape",
+          "waIds": [
+            {
+              "id": "COST08-BP01",
+              "title": "Perform an analysis on the workload demand",
+              "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/cost08-bp01.html"
+            },
+            {
+              "id": "COST08-BP03",
+              "title": "Deploy resources dynamically",
+              "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/cost08-bp03.html"
+            },
+            {
+              "id": "SUS02-BP01",
+              "title": "Implement elasticity for variable workloads",
+              "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/sus02-bp01.html"
+            }
+          ]
+        },
+        {
+          "beforeYouMove": [],
+          "confidence": null,
+          "done": false,
+          "effortDays": [
+            0.25,
+            0.5,
+            2.0
+          ],
+          "fix": null,
+          "iac": "PredictiveScalingConfiguration:\n  Mode: ForecastOnly\n  MaxCapacityBreachBehavior: HonorMaxCapacity\n",
+          "itemId": "M15",
+          "moveId": "M15",
+          "oneOff": null,
+          "payback": null,
+          "pillars": [
+            {
+              "effect": "better",
+              "pillar": "Operational excellence",
+              "reason": "Capacity is added before the ramp, not after."
+            },
+            {
+              "effect": "same",
+              "pillar": "Security",
+              "reason": "No change for this pillar."
+            },
+            {
+              "effect": "better",
+              "pillar": "Reliability",
+              "reason": "Fewer slow scale-outs at the morning ramp."
+            },
+            {
+              "effect": "better",
+              "pillar": "Performance efficiency",
+              "reason": "Instances are warm when the ramp starts."
+            },
+            {
+              "effect": "better",
+              "pillar": "Cost optimisation",
+              "reason": "A lower floor once the forecast is trusted."
+            },
+            {
+              "effect": "same",
+              "pillar": "Sustainability",
+              "reason": "No change for this pillar."
+            }
+          ],
+          "reason": "CloudWatch recorded none of this in the last 28 days. We read it again every day, so this clears once requests pass through the app's load balancer, API Gateway or Lambda function.",
+          "requested": false,
+          "rollback": [
+            "Switch back to forecast-only, or delete the policy."
+          ],
+          "saving": null,
+          "sources": [
+            {
+              "readOn": "2026-12-20",
+              "title": "For predictive scaling to start forecasting future values, this metric must have at least 24 hours of data.",
+              "url": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/predictive-scaling-policy-overview.html"
+            },
+            {
+              "readOn": "2026-12-20",
+              "title": "predictive scaling starts analyzing metric data from up to the past 14 days to identify patterns.",
+              "url": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/predictive-scaling-policy-overview.html"
+            },
+            {
+              "readOn": "2026-12-20",
+              "title": "If the forecast expects a decrease in load, it will not scale in to remove capacity.",
+              "url": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/predictive-scaling-policy-overview.html"
+            },
+            {
+              "readOn": "2026-12-20",
+              "title": "Use caution when allowing the maximum capacity to be automatically increased.",
+              "url": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/predictive-scaling-policy-overview.html"
+            }
+          ],
+          "status": "couldnt_check",
+          "steps": [
+            "Create a predictive scaling policy in forecast-only mode.",
+            "After 7 days compare the load forecast with actual load.",
+            "Switch to forecast and scale only if the forecast tracks load; never raise the maximum capacity automatically."
+          ],
+          "title": "Predictive scaling, forecast-only first",
+          "waIds": [
+            {
+              "id": "COST08-BP01",
+              "title": "Perform an analysis on the workload demand",
+              "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/cost08-bp01.html"
+            },
+            {
+              "id": "PERF02-BP04",
+              "title": "Scale your compute resources dynamically",
+              "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/perf02-bp04.html"
+            }
+          ]
+        },
+        {
+          "beforeYouMove": [],
+          "confidence": null,
+          "done": false,
+          "effortDays": [
+            0.25,
+            0.5,
+            2.0
+          ],
+          "fix": null,
+          "iac": "Type: AWS::AutoScaling::WarmPool\nProperties:\n  PoolState: Stopped\n  MinSize: <couldn't check>\n",
+          "itemId": "M16",
+          "moveId": "M16",
+          "oneOff": null,
+          "payback": null,
+          "pillars": [
+            {
+              "effect": "same",
+              "pillar": "Operational excellence",
+              "reason": "No change for this pillar."
+            },
+            {
+              "effect": "same",
+              "pillar": "Security",
+              "reason": "No change for this pillar."
+            },
+            {
+              "effect": "better",
+              "pillar": "Reliability",
+              "reason": "Pre-initialised instances join faster than cold launches."
+            },
+            {
+              "effect": "better",
+              "pillar": "Performance efficiency",
+              "reason": "Scale-out latency falls for slow-booting servers."
+            },
+            {
+              "effect": "better",
+              "pillar": "Cost optimisation",
+              "reason": "A lower running floor."
+            },
+            {
+              "effect": "better",
+              "pillar": "Sustainability",
+              "reason": "Stopped instances use no compute."
+            }
+          ],
+          "reason": "We couldn't check how long your servers take to start. Set a default instance warmup on the Auto Scaling group, or update Cloudoptics access to version 2.3.0 or later on the Connections page so we read the group's recent launches; both are read at the next map refresh.",
+          "requested": false,
+          "rollback": [
+            "Delete the warm pool and restore the previous minimum."
+          ],
+          "saving": null,
+          "sources": [
+            {
+              "readOn": "2026-12-20",
+              "title": "With stopped instances, you pay only for the volumes that you use and the Elastic IP addresses attached to the instances.",
+              "url": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html"
+            },
+            {
+              "readOn": "2026-12-20",
+              "title": "Warm pools don\u2019t support Spot Instances within mixed instance groups.",
+              "url": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html"
+            }
+          ],
+          "status": "couldnt_check",
+          "steps": [
+            "Create a warm pool with stopped instances and a lifecycle hook that finishes initialisation.",
+            "Lower the group minimum to the M18 floor."
+          ],
+          "title": "Warm pool instead of a high floor for slow boots",
+          "waIds": [
+            {
+              "id": "COST08-BP03",
+              "title": "Deploy resources dynamically",
+              "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/cost08-bp03.html"
+            },
+            {
+              "id": "PERF02-BP04",
+              "title": "Scale your compute resources dynamically",
+              "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/perf02-bp04.html"
+            }
+          ]
+        },
+        {
+          "beforeYouMove": [],
+          "confidence": null,
+          "done": false,
+          "effortDays": [
+            0.25,
+            0.5,
+            2.0
+          ],
+          "fix": "update_access",
+          "iac": "MixedInstancesPolicy:\n  InstancesDistribution:\n    OnDemandBaseCapacity: <couldn't check>\n    OnDemandPercentageAboveBaseCapacity: 0\n    SpotAllocationStrategy: price-capacity-optimized\nCapacityRebalance: true\n",
+          "itemId": "M17",
+          "moveId": "M17",
+          "oneOff": null,
+          "payback": null,
+          "pillars": [
+            {
+              "effect": "worse",
+              "pillar": "Operational excellence",
+              "reason": "More instance types and interruption handling to run."
+            },
+            {
+              "effect": "same",
+              "pillar": "Security",
+              "reason": "No change for this pillar."
+            },
+            {
+              "effect": "worse",
+              "pillar": "Reliability",
+              "reason": "Spot capacity can be reclaimed with a two-minute warning."
+            },
+            {
+              "effect": "same",
+              "pillar": "Performance efficiency",
+              "reason": "No change for this pillar."
+            },
+            {
+              "effect": "better",
+              "pillar": "Cost optimisation",
+              "reason": "Spot units cost less than On-Demand units."
+            },
+            {
+              "effect": "better",
+              "pillar": "Sustainability",
+              "reason": "Uses spare EC2 capacity."
+            }
+          ],
+          "reason": "Update Cloudoptics access to version 2.3.0 or later on the Connections page; scaling settings are read at the next map refresh.",
+          "requested": false,
+          "rollback": [
+            "Set OnDemandPercentageAboveBaseCapacity to 100."
+          ],
+          "saving": null,
+          "sources": [
+            {
+              "readOn": "2026-12-20",
+              "title": "You can use Spot Instances for various stateless, fault-tolerant, or flexible applications",
+              "url": "https://aws.amazon.com/ec2/spot/"
+            },
+            {
+              "readOn": "2026-12-20",
+              "title": "A Spot Instance interruption notice is a warning that is issued two minutes before Amazon EC2 stops or terminates your Spot Instance.",
+              "url": "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-instance-termination-notices.html"
+            },
+            {
+              "readOn": "2026-12-20",
+              "title": "We don't recommend the lowest-price strategy because it has the highest risk of interruption for your Spot Instances.",
+              "url": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/allocation-strategies.html"
+            },
+            {
+              "readOn": "2026-12-22",
+              "title": "Warm pools don\u2019t support Spot Instances within mixed instance groups.",
+              "url": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/ec2-auto-scaling-warm-pools.html"
+            }
+          ],
+          "status": "couldnt_check",
+          "steps": [
+            "Keep an On-Demand base equal to the two-AZ floor.",
+            "Allow at least three instance types with the price-capacity-optimized strategy and Capacity Rebalancing on.",
+            "Set no maximum Spot price."
+          ],
+          "title": "Mixed instances with Spot above an On-Demand base",
+          "waIds": [
+            {
+              "id": "COST07-BP01",
+              "title": "Perform pricing model analysis",
+              "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/cost07-bp01.html"
+            }
+          ]
+        },
+        {
+          "beforeYouMove": [],
+          "confidence": null,
+          "done": false,
+          "effortDays": [
+            0.25,
+            0.5,
+            2.0
+          ],
+          "fix": null,
+          "iac": "MinSize: <couldn't check>\n",
+          "itemId": "M18",
+          "moveId": "M18",
+          "oneOff": null,
+          "payback": null,
+          "pillars": [
+            {
+              "effect": "same",
+              "pillar": "Operational excellence",
+              "reason": "No change for this pillar."
+            },
+            {
+              "effect": "same",
+              "pillar": "Security",
+              "reason": "No change for this pillar."
+            },
+            {
+              "effect": "worse",
+              "pillar": "Reliability",
+              "reason": "Less spare capacity for a sudden peak."
+            },
+            {
+              "effect": "same",
+              "pillar": "Performance efficiency",
+              "reason": "No change for this pillar."
+            },
+            {
+              "effect": "better",
+              "pillar": "Cost optimisation",
+              "reason": "Fewer units held through quiet hours."
+            },
+            {
+              "effect": "better",
+              "pillar": "Sustainability",
+              "reason": "Less idle capacity."
+            }
+          ],
+          "reason": "CloudWatch recorded none of this in the last 28 days. We read it again every day, so this clears once requests pass through the app's load balancer, API Gateway or Lambda function.",
+          "requested": false,
+          "rollback": [
+            "Restore the previous MinSize shown on the card."
+          ],
+          "saving": null,
+          "sources": [
+            {
+              "readOn": "2026-12-20",
+              "title": "When scaling policies are set, they cannot decrease the group's desired capacity lower than the minimum capacity.",
+              "url": "https://docs.aws.amazon.com/autoscaling/ec2/userguide/asg-capacity-limits.html"
+            },
+            {
+              "readOn": "2026-12-20",
+              "title": "A recommendation drawn from a quiet week under-sizes a workload that spikes monthly.",
+              "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/perf02-bp03.html"
+            },
+            {
+              "readOn": "2026-12-20",
+              "title": "If you want your task count to scale to zero when there's no work to be done, set a minimum capacity of 0.",
+              "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-auto-scaling.html"
+            }
+          ],
+          "status": "couldnt_check",
+          "steps": [
+            "Lower the minimum to the simulated floor, never below the two-AZ floor.",
+            "Keep the maximum and the scaling policy unchanged."
+          ],
+          "title": "Right-size the minimum capacity",
+          "waIds": [
+            {
+              "id": "COST06-BP02",
+              "title": "Select resource type, size, and number based on data",
+              "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/cost06-bp02.html"
+            },
+            {
+              "id": "PERF02-BP03",
+              "title": "Configure and right-size compute resources",
+              "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/perf02-bp03.html"
+            },
+            {
+              "id": "SUS02-BP01",
+              "title": "Implement elasticity for variable workloads",
+              "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/sus02-bp01.html"
+            }
+          ]
+        }
+      ],
+      "workloadId": "w-27ed447b80ec15d1"
+    },
+    {
+      "label": "function 1",
+      "moves": [
+        {
+          "beforeYouMove": [],
+          "confidence": null,
+          "done": false,
+          "effortDays": [
+            0.25,
+            0.5,
+            2.0
+          ],
+          "fix": null,
+          "iac": "Type: AWS::ApplicationAutoScaling::ScheduledAction\nProperties:\n  ScalableDimension: lambda:function:ProvisionedConcurrency\n  ServiceNamespace: lambda\n  Schedule: \"cron(0 20 ? * MON-FRI *)\"\n",
+          "itemId": "M21",
+          "moveId": "M21",
+          "oneOff": null,
+          "payback": null,
+          "pillars": [
+            {
+              "effect": "same",
+              "pillar": "Operational excellence",
+              "reason": "No change for this pillar."
+            },
+            {
+              "effect": "same",
+              "pillar": "Security",
+              "reason": "No change for this pillar."
+            },
+            {
+              "effect": "same",
+              "pillar": "Reliability",
+              "reason": "No change for this pillar."
+            },
+            {
+              "effect": "worse",
+              "pillar": "Performance efficiency",
+              "reason": "Some requests may meet a cold start in quiet hours."
+            },
+            {
+              "effect": "better",
+              "pillar": "Cost optimisation",
+              "reason": "Less concurrency paid for while idle."
+            },
+            {
+              "effect": "better",
+              "pillar": "Sustainability",
+              "reason": "Fewer warm environments held idle."
+            }
+          ],
+          "reason": "CloudWatch recorded none of this in the last 28 days. We read it again every day, so this clears once requests pass through the app's load balancer, API Gateway or Lambda function.",
+          "requested": false,
+          "rollback": [
+            "Restore the previous provisioned concurrency and delete the schedule."
+          ],
+          "saving": null,
+          "sources": [
+            {
+              "readOn": "2026-12-20",
+              "title": "You pay for the amount of concurrency you configure, and for the period of time you configure it.",
+              "url": "https://aws.amazon.com/lambda/pricing/"
+            },
+            {
+              "readOn": "2026-12-20",
+              "title": "until it is disabled, rounded up to the nearest five minutes.",
+              "url": "https://aws.amazon.com/lambda/pricing/"
+            }
+          ],
+          "status": "couldnt_check",
+          "steps": [
+            "If the answer to question 6 is no, schedule provisioned concurrency for busy hours only.",
+            "Otherwise lower it to the measured need with target tracking on utilisation."
+          ],
+          "title": "Lambda provisioned concurrency: right-size or schedule",
+          "waIds": [
+            {
+              "id": "COST08-BP03",
+              "title": "Deploy resources dynamically",
+              "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/cost08-bp03.html"
+            },
+            {
+              "id": "COST06-BP02",
+              "title": "Select resource type, size, and number based on data",
+              "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/cost06-bp02.html"
+            }
+          ]
+        }
+      ],
+      "workloadId": "w-f0f4f2d659349444"
+    }
+  ]
+}

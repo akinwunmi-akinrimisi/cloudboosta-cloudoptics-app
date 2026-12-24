@@ -1,0 +1,147 @@
+{
+  "beforeYouMove": [],
+  "iac": null,
+  "migration": {
+    "dualRunDays": [
+      2.0,
+      7.0
+    ],
+    "effortDays": [
+      5.0,
+      10.0,
+      20.0
+    ]
+  },
+  "moveId": "M24",
+  "pillars": [
+    {
+      "effect": "better",
+      "pillar": "Operational excellence",
+      "reason": "No servers to patch."
+    },
+    {
+      "effect": "better",
+      "pillar": "Security",
+      "reason": "Task-level isolation and no host access."
+    },
+    {
+      "effect": "same",
+      "pillar": "Reliability",
+      "reason": "No change for this pillar."
+    },
+    {
+      "effect": "same",
+      "pillar": "Performance efficiency",
+      "reason": "No change for this pillar."
+    },
+    {
+      "effect": "better",
+      "pillar": "Cost optimisation",
+      "reason": "Pay for task size, not whole instances."
+    },
+    {
+      "effect": "same",
+      "pillar": "Sustainability",
+      "reason": "No change for this pillar."
+    }
+  ],
+  "rollback": [
+    "Keep the old deployment for the dual-run period and switch traffic back."
+  ],
+  "row": {
+    "beforeYouMove": [],
+    "confidence": "medium",
+    "effectiveMonthUsd": "71.862167",
+    "effortDays": [
+      5.0,
+      10.0,
+      20.0
+    ],
+    "itemId": "ecs_fargate/x86_64",
+    "listMonthUsd": "71.862167",
+    "moveId": "M24",
+    "oneOff": {
+      "p10": "6.695310",
+      "p50": "10.097588",
+      "p90": "15.102570"
+    },
+    "optionId": "ecs_fargate",
+    "payback": null,
+    "reason": null,
+    "review": "approved",
+    "saving": {
+      "p10": "64.960951",
+      "p50": "65.849227",
+      "p90": "66.934276"
+    },
+    "status": "recommended",
+    "title": "Amazon ECS on AWS Fargate",
+    "variant": "x86_64"
+  },
+  "sources": [
+    {
+      "readOn": "2026-12-20",
+      "title": "Web applications and APIs - Stateless containerized applications that serve HTTP requests",
+      "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/express-service-overview.html"
+    },
+    {
+      "readOn": "2026-12-20",
+      "title": "There is no additional charge for using an Amazon ECS Express Mode service.",
+      "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/express-service-overview.html"
+    },
+    {
+      "readOn": "2026-12-20",
+      "title": "Fargate is ideal for long-running applications, microservices, or batch processing.",
+      "url": "https://docs.aws.amazon.com/decision-guides/latest/decision-guides/fargate-or-lambda.html"
+    },
+    {
+      "readOn": "2026-12-20",
+      "title": "Pricing is calculated per second with a 1-minute minimum.",
+      "url": "https://aws.amazon.com/fargate/pricing/"
+    },
+    {
+      "readOn": "2026-12-20",
+      "title": "20 GB of ephemeral storage is available for all Fargate Tasks and Pods by default",
+      "url": "https://aws.amazon.com/fargate/pricing/"
+    },
+    {
+      "readOn": "2026-12-20",
+      "title": "60 GB, 120 GB, 244 GB",
+      "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html"
+    },
+    {
+      "readOn": "2026-12-20",
+      "title": "The following task definition parameters are not valid in Fargate tasks:",
+      "url": "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html"
+    },
+    {
+      "readOn": "2026-12-20",
+      "title": "the per-second resource billing of Fargate tends to be more economical for sustained, high-throughput workloads",
+      "url": "https://docs.aws.amazon.com/decision-guides/latest/decision-guides/fargate-or-lambda.html"
+    }
+  ],
+  "steps": [
+    "Containerise the application and push the image.",
+    "Create the Fargate service (Express Mode for HTTP services) next to the present deployment.",
+    "Shift traffic with weighted routing over the dual-run period."
+  ],
+  "stranded": null,
+  "vetoes": [],
+  "waIds": [
+    {
+      "id": "PERF02-BP01",
+      "title": "Select the best compute options for your workload",
+      "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/perf02-bp01.html"
+    },
+    {
+      "id": "COST05-BP03",
+      "title": "Analyze the total cost of ownership of each component",
+      "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/cost05-bp03.html"
+    },
+    {
+      "id": "COST06-BP01",
+      "title": "Perform cost modeling",
+      "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/cost06-bp01.html"
+    }
+  ]
+}

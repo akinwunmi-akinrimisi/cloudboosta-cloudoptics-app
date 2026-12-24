@@ -455,8 +455,8 @@ export class HttpApi implements Api {
     return this.request('GET', deployPath.optionDetail(tenantId, groupId, workloadId, optionId, variant))
   }
 
-  getBreakEven(tenantId: string, groupId: string, workloadId: string, optionId: string): Promise<BreakEvenView> {
-    return this.request('GET', deployPath.breakEven(tenantId, groupId, workloadId, optionId))
+  getBreakEven(tenantId: string, groupId: string, workloadId: string, optionId: string, variant?: string | null): Promise<BreakEvenView> {
+    return this.request('GET', deployPath.breakEven(tenantId, groupId, workloadId, optionId, variant))
   }
 
   getDeployReport(tenantId: string, groupId: string): Promise<ReportView> {

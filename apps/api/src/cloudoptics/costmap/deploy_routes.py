@@ -19,6 +19,20 @@ workspace."}``, after the membership check, so a non-member learns nothing eithe
   nothing in AWS (AC8; plan Task 20). Audited when it changes something. With done, an optional
   ``actualEngineerDays`` (0-365, two decimals) records what the move took (C1, plan Task 38).
 
+Plan Task 27 (viewer unless said; ``deploy_views`` builds the answers): every route reads the
+application's latest ready report, and the workload and option must be in it (404 otherwise).
+
+- ``GET  /map/applications/{g}/moves``: the tune moves, with the API's total range (S44).
+- ``GET  /map/applications/{g}/options``: other ways to run each workload, behind the review gate
+  (S47, X5), and the known options we don't assess.
+- ``GET  /map/applications/{g}/options/{w}/{o}?variant=``: one option in full (AC2); 404 while
+  it is being checked by Cloudboosta.
+- ``GET  /map/applications/{g}/options/{w}/{o}/break-even?variant=``: cost against traffic; 404
+  while being checked.
+- ``GET  /map/applications/{g}/report``: the report's sections, from the stored wording (no
+  model call).
+- ``POST /map/applications/{g}/report/run`` (member): queue the report again; 202.
+
 Response shapes are the web's (``apps/web/src/api/deploy.ts``); the captures in
 ``apps/web/src/api/__fixtures__/deploy.*.json`` are written by the tests.
 """
@@ -26,6 +40,7 @@ Response shapes are the web's (``apps/web/src/api/deploy.ts``); the captures in
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
@@ -39,6 +54,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.audit import log as audit
 from cloudoptics.costmap import build, profile_jobs
+from cloudoptics.costmap import deploy_views as views
 from cloudoptics.costmap import jobs as costmap_jobs
 from cloudoptics.costmap.group_routes import CONNECTION, ONE_GROUP, short_id
 from cloudoptics.costmap.report.copy import ACTUAL_DAYS_ONLY_DONE, REASON_TEXT
@@ -511,6 +527,189 @@ async def mark_move_done(
             },
         )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- The latest report: moves, options, break-even and the report (plan Task 27) ---------------
+
+LATEST_READY = text(
+    "SELECT id, created_at, plan, pack, narrative, narrative_source, model_id, wording_note, "
+    "legend FROM map_report WHERE group_id = :g AND status = 'ready' "
+    "ORDER BY created_at DESC, id DESC LIMIT 1"
+)
+OPTION_REVIEWS = text(
+    "SELECT workload_id, option_id, variant, review FROM map_option_eval WHERE report_id = :r"
+)
+DONE_MOVES = text("SELECT workload_id, move_id FROM map_move_done WHERE group_id = :g")
+OPEN_BUILD_REQUESTS = text(
+    "SELECT workload_id, item_id FROM map_build_request WHERE group_id = :g AND status <> 'closed'"
+)
+NODE_NAMES = text(
+    "SELECT node_id, name, native_id FROM map_node WHERE snapshot_id = :s AND node_id = ANY(:ids)"
+)
+REAL_NAMES = text("SELECT narrative_real_names FROM tenant WHERE id = :t")
+REPORT_NOT_FOUND = "Report not found"
+WORKLOAD_NOT_FOUND = "Workload not found"
+OPTION_NOT_FOUND = "Option not found"
+
+
+@dataclass(frozen=True)
+class _Latest:
+    connection_id: uuid.UUID
+    report: Any
+    stored: views.Stored
+    #: Each label's real id (workload or node) to the name the customer knows it by.
+    names: dict[str, str]
+
+
+async def _latest(session: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UUID) -> _Latest:
+    """The application's latest ready report, or 404 (the group must be the caller's)."""
+    group = (await session.execute(ONE_GROUP, {"t": tenant_id, "g": group_id})).first()
+    if group is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found")
+    report = (await session.execute(LATEST_READY, {"g": group_id})).first()
+    if report is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, REPORT_NOT_FOUND)
+    reviews = {
+        (r.workload_id, r.option_id, r.variant): r.review
+        for r in await session.execute(OPTION_REVIEWS, {"r": report.id})
+    }
+    snapshot = (await session.execute(GROUP_SNAPSHOT, {"g": group_id})).scalar_one_or_none()
+    rows = (
+        []
+        if snapshot is None
+        else (await session.execute(GROUP_WORKLOADS, {"s": snapshot, "g": group_id})).all()
+    )
+    names = {r.workload_id: r.name or short_id(r.native_id or r.workload_id) for r in rows}
+    legend = [(str(p[0]), str(p[1])) for p in report.legend or []]
+    nodes = [rid for _, rid in legend if rid and rid not in names]
+    if nodes and snapshot is not None:
+        for n in await session.execute(NODE_NAMES, {"s": snapshot, "ids": nodes}):
+            names[n.node_id] = n.name or short_id(n.native_id or n.node_id)
+    plan: dict[str, Any] = dict(report.plan or {})
+    labels = dict(names)
+    for wp in plan.get("workloads") or []:
+        w = str(wp.get("workload_id"))
+        labels.setdefault(w, next((lb for lb, rid in legend if rid == w), short_id(w)))
+    stored = views.Stored(
+        report_id=str(report.id),
+        created_at=report.created_at,
+        plan=plan,
+        reviews=reviews,
+        labels=labels,
+        review_on=get_settings().costmap_deploy_review,
+    )
+    return _Latest(group.connection_id, report, stored, names)
+
+
+def _option_of(latest: _Latest, workload_id: str, option_id: str, variant: str | None) -> Any:
+    """The workload's option in the latest report, shown in full; 404 for a workload or an
+    option not in the report, and for an option being checked by Cloudboosta (S47)."""
+    workloads = {str(wp.get("workload_id")) for wp in latest.stored.plan.get("workloads") or []}
+    if workload_id not in workloads:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, WORKLOAD_NOT_FOUND)
+    o = views.find_option(latest.stored, workload_id, option_id, variant)
+    if o is None or views.is_hidden(latest.stored, o):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, OPTION_NOT_FOUND)
+    return o
+
+
+@router.get("/map/applications/{group_id}/moves", response_model=views.MovesView)
+async def application_moves(
+    group_id: uuid.UUID, access: ViewerAccess, session: Session
+) -> views.MovesView:
+    """The tune moves of the latest report, each workload's, with the API's total range."""
+    latest = await _latest(session, access.tenant_id, group_id)
+    done = {(r.workload_id, r.move_id) for r in await session.execute(DONE_MOVES, {"g": group_id})}
+    requested = {
+        (r.workload_id, r.item_id)
+        for r in await session.execute(OPEN_BUILD_REQUESTS, {"g": group_id})
+    }
+    return views.moves_view(latest.stored, done, requested)
+
+
+@router.get("/map/applications/{group_id}/options", response_model=views.OptionsView)
+async def application_options(
+    group_id: uuid.UUID, access: ViewerAccess, session: Session
+) -> views.OptionsView:
+    """Other ways to run each workload, behind the review gate, and the known options we
+    don't assess (with why)."""
+    latest = await _latest(session, access.tenant_id, group_id)
+    return views.options_view(latest.stored)
+
+
+@router.get(
+    "/map/applications/{group_id}/options/{workload_id}/{option_id}",
+    response_model=views.OptionDetail,
+)
+async def application_option(
+    group_id: uuid.UUID,
+    workload_id: str,
+    option_id: str,
+    access: ViewerAccess,
+    session: Session,
+    variant: str | None = None,
+) -> views.OptionDetail:
+    latest = await _latest(session, access.tenant_id, group_id)
+    o = _option_of(latest, workload_id, option_id, variant)
+    return views.option_detail(latest.stored, o)
+
+
+@router.get(
+    "/map/applications/{group_id}/options/{workload_id}/{option_id}/break-even",
+    response_model=views.BreakEvenView,
+)
+async def application_break_even(
+    group_id: uuid.UUID,
+    workload_id: str,
+    option_id: str,
+    access: ViewerAccess,
+    session: Session,
+    variant: str | None = None,
+) -> views.BreakEvenView:
+    latest = await _latest(session, access.tenant_id, group_id)
+    o = _option_of(latest, workload_id, option_id, variant)
+    profile = (
+        await session.execute(LATEST_PROFILES, {"c": latest.connection_id, "w": [workload_id]})
+    ).first()
+    features = dict(profile.features) if profile is not None and profile.features else {}
+    trend = features.get("trend_month_pct")
+    return views.break_even_view(o, float(trend) if isinstance(trend, int | float) else None)
+
+
+@router.get("/map/applications/{group_id}/report", response_model=views.ReportView)
+async def application_report(
+    group_id: uuid.UUID, access: ViewerAccess, session: Session
+) -> views.ReportView:
+    """The latest report as stored: its validated wording, else template text. No model call."""
+    latest = await _latest(session, access.tenant_id, group_id)
+    r = latest.report
+    real = bool((await session.execute(REAL_NAMES, {"t": access.tenant_id})).scalar())
+    pack = views.stored_pack(r.pack, r.legend, real)
+    return views.report_view(
+        stored=latest.stored,
+        pack=pack,
+        narrative=r.narrative,
+        narrative_source=r.narrative_source,
+        model_id=r.model_id,
+        wording_note=r.wording_note,
+        names=latest.names,
+    )
+
+
+@router.post(
+    "/map/applications/{group_id}/report/run",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_class=Response,
+)
+async def run_application_report(
+    group_id: uuid.UUID, access: MemberAccess, session: Session
+) -> Response:
+    """Queue the application's report again (once: ``defer_once`` by application)."""
+    group = (await session.execute(ONE_GROUP, {"t": access.tenant_id, "g": group_id})).first()
+    if group is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found")
+    costmap_jobs.report_after_commit(session, access.tenant_id, group_id)
+    return Response(status_code=status.HTTP_202_ACCEPTED)
 
 
 __all__ = ["NOT_AVAILABLE", "require_deploy", "router"]

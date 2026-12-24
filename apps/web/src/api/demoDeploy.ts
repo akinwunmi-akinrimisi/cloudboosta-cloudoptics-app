@@ -203,6 +203,7 @@ export function demoCloudWatch(state: DemoDeployState['cloudwatch'][string] | un
 
 function m14(): MoveCard {
   return {
+    itemId: 'M14',
     moveId: 'M14',
     title: 'Scheduled scaling for the daily and weekly shape',
     status: 'recommended',
@@ -249,6 +250,7 @@ function m14(): MoveCard {
 function m18(): MoveCard {
   return {
     ...m14(),
+    itemId: 'M18',
     moveId: 'M18',
     title: 'Right-size the minimum capacity',
     reason: 'The group never needs all 4 servers at its quietest hour.',
@@ -276,6 +278,7 @@ function m18(): MoveCard {
 
 function m17(): MoveCard {
   return {
+    itemId: 'M17',
     moveId: 'M17',
     title: 'Mixed instances with Spot above an On-Demand base',
     status: 'couldnt_check',
@@ -301,6 +304,7 @@ function m17(): MoveCard {
 function m21(): MoveCard {
   return {
     ...m17(),
+    itemId: 'M21',
     moveId: 'M21',
     title: 'Lambda provisioned concurrency: right-size or schedule',
     status: 'listed',
@@ -340,6 +344,7 @@ function options(app: DemoApp, requested: (id: string) => boolean): OptionRow[] 
   if (app === 'shop') {
     return [
       {
+        itemId: 'ecs_fargate',
         optionId: 'ecs_fargate',
         title: 'ECS on Fargate',
         moveId: 'M24',
@@ -357,6 +362,7 @@ function options(app: DemoApp, requested: (id: string) => boolean): OptionRow[] 
         beforeYouMove: ['Check that nothing writes to the servers’ own disks.', 'Run both side by side for about a week.'],
       },
       {
+        itemId: 'lambda_event',
         optionId: 'lambda_event',
         title: 'Lambda behind the load balancer',
         moveId: 'M25',
@@ -374,6 +380,7 @@ function options(app: DemoApp, requested: (id: string) => boolean): OptionRow[] 
   if (app === 'orders') {
     return [
       {
+        itemId: 'ecs_fargate',
         optionId: 'ecs_fargate',
         title: 'ECS on Fargate',
         moveId: 'M26',
@@ -390,6 +397,7 @@ function options(app: DemoApp, requested: (id: string) => boolean): OptionRow[] 
   }
   return [
     {
+      itemId: 'ecs_express_mode',
       optionId: 'ecs_express_mode',
       title: 'ECS Express Mode',
       moveId: 'M31',
@@ -407,6 +415,7 @@ function options(app: DemoApp, requested: (id: string) => boolean): OptionRow[] 
       beforeYouMove: ['Plan the move before AWS retires the service you use today.'],
     },
     {
+      itemId: 's3_cloudfront',
       optionId: 's3_cloudfront',
       title: 'Static files from S3 and CloudFront',
       moveId: 'M32',
@@ -517,7 +526,9 @@ export function demoReport(app: DemoApp): ReportView {
     narrativeSource: { summary: 'template' },
     modelId: null,
     wordingNote: null,
-    legend: 'Ranges show low, likely and high. They are our estimate.',
+    couldntSee: [],
+    rangeLegend: 'Ranges show low, likely and high. They are our estimate.',
+    legend: [],
     diagramLink: null,
   }
 }

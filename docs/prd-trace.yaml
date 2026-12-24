@@ -369,13 +369,14 @@ items:
     note: "Built but off: deployment advice needs the setting on and the workspace on the allow-list until the pilot starts."
   - id: 3d-2
     text: "Tune what you have first: scaling settings, schedules, warm pools, Spot, Graviton, EKS extended support, Aurora storage type (M13 to M23)"
-    status: partial
+    status: gated
     tests:
       - "apps/api/tests/test_deploy_tune.py::test_order_and_bill_based_constants"
       - "apps/api/tests/test_deploy_tune.py::test_tune_moves_compound_not_double_counted"
       - "apps/api/tests/test_deploy_tune.py::test_m17_hidden_until_question_5"
       - "apps/web/src/pages/applications/TuneMoves.test.tsx::cards in API order with ranges ordered"
-    note: "Moves M13 to M23 are calculated and the cards are built. No route serves a saved plan yet (S5b plan Task 27)."
+      - "apps/api/tests/test_deploy_routes_read.py::test_moves_totals_from_api_total_range"
+    note: "Moves M13 to M23 are calculated, the moves route serves them from the saved report (Task 27) and the cards are built. Built but off: deployment advice needs the setting on and the workspace on the allow-list until the pilot starts."
   - id: 3d-3
     text: "Other ways to run it: servers to containers (ECS on Fargate or Express Mode), servers to serverless (Lambda), Lambda to containers or Lambda Managed Instances, Fargate to ECS Managed Instances, ECS on EC2 to Fargate, App Runner to ECS Express Mode, static content to S3 and CloudFront, DynamoDB capacity mode (M24 to M36)"
     status: partial
@@ -384,7 +385,8 @@ items:
       - "apps/api/tests/test_deploy_replatform.py::test_only_detected_moves_are_evaluated"
       - "apps/api/tests/test_deploy_replatform.py::test_four_answers_required"
       - "apps/api/tests/test_moves_catalogue.py::test_all_moves_load"
-    note: "M24 to M29, M31, M32, M35 and M36 are calculated. M30, M33 and M34 are left out on purpose (see test_all_moves_load). No route or page shows them yet."
+      - "apps/api/tests/test_deploy_routes_read.py::test_options_lists_known_options_with_reasons"
+    note: "M24 to M29, M31, M32, M35 and M36 are calculated and served by the options route (Task 27). M30, M33 and M34 are left out on purpose (see test_all_moves_load). The page that shows them is not built (PR 10b, Task 33)."
   - id: 3d-4
     text: "Each with a plan and analysis: saving range (P10 to P90), effort, payback, break-even traffic, Well-Architected effects, checks before moving, rollback and migration steps with dated sources"
     status: partial
@@ -394,7 +396,9 @@ items:
       - "apps/api/tests/test_deploy_payback.py::test_no_day_rate_gives_days_and_cash_only"
       - "apps/api/tests/test_deploy_breakeven.py::test_two_crossings_both_reported"
       - "apps/api/tests/test_moves_catalogue.py::test_pillars_six_in_order"
-    note: "The analysis is calculated. It is not served to the client by a route yet (Task 27)."
+      - "apps/api/tests/test_deploy_routes_read.py::test_option_detail_has_ac2_fields"
+      - "apps/api/tests/test_deploy_routes_read.py::test_break_even_404_for_pending"
+    note: "The analysis is calculated and served by the option detail and break-even routes (Task 27). The page is not built (PR 10b, Task 33), and the break-even view's 12-week traffic range has no data source yet (always null)."
   - id: 3d-5
     text: "Two paths for every recommendation: advisory (the client's team builds it from our plan) or implementation (\"Ask Cloudboosta to build this\", a separate paid project)"
     status: partial
@@ -411,7 +415,11 @@ items:
       - "apps/api/tests/test_deploy_reviews.py::test_approval_survives_daily_profile_and_weekly_price_refresh"
       - "apps/api/tests/test_deploy_reviews.py::test_approval_reopens_when_saving_moves_beyond_threshold"
       - "apps/api/tests/test_deploy_gate.py::test_gate_pass_and_fail_at_five_percent"
-    note: "Review storage and re-approval rules are built. The staff approval screen and the client wording are not (Task 27)."
+      - "apps/api/tests/test_deploy_routes_read.py::test_pending_recommendation_hides_numbers_and_narrative"
+      - "apps/api/tests/test_deploy_routes_read.py::test_approved_recommendation_shows_reviewed"
+      - "apps/api/tests/test_deploy_review.py::test_staff_routes_need_admin_and_mfa"
+      - "apps/api/tests/test_deploy_review.py::test_approve_records_audits_and_requeues"
+    note: "Review storage, re-approval rules, the customer routes' hiding (being checked, then reviewed) and the staff review API (queue, detail, approve or reject) are built behind the deployment flags (Task 27). The client wording on the pages and the staff screen are not (PR 10b, Tasks 33 and 35)."
   - id: 3d-7
     text: "A report page with a print layout; Claude writes its summary and \"why\" paragraphs from our calculated results only, names hidden by default, with template text as the fallback (ADR-023 Q7 = A)"
     status: partial
@@ -422,7 +430,9 @@ items:
       - "apps/api/tests/test_report_validate.py::test_template_text_always_validates"
       - "apps/api/tests/test_report_pack.py::test_pack_without_real_names_has_no_names_or_ids"
       - "apps/api/tests/test_deploy_narrative_job.py::test_report_job_keeps_template_when_wording_fails"
-    note: "Wording, checker and template fallback are built. There is no report route, page or print layout yet."
+      - "apps/api/tests/test_deploy_routes_read.py::test_report_rerender_makes_no_model_call"
+      - "apps/api/tests/test_deploy_routes_read.py::test_report_without_stored_wording_gets_template_text"
+    note: "Wording, checker, template fallback and the report route (stored wording, no model call; Task 27) are built. The report page and its print layout are not (PR 10b, Task 34)."
   - id: 3d-8
     text: "\"What we couldn't see\" rows for deployment advice (ADR-024 §11)"
     status: partial
@@ -979,7 +989,8 @@ items:
       - "apps/api/tests/test_deploy_routes_done.py::test_day_rate_has_no_default"
       - "apps/web/src/pages/applications/TuneMoves.test.tsx::payback hidden without a day rate, with the link"
       - "apps/web/src/pages/applications/TuneMoves.test.tsx::details: six pillars with reasons, WA ids, steps, rollback and sources with dates"
-    note: "Calculated and shown for tune moves. Re-platform results have no route or page yet."
+      - "apps/api/tests/test_deploy_routes_read.py::test_option_detail_has_ac2_fields"
+    note: "Calculated and shown for tune moves. Re-platform results are served by the option detail and break-even routes (Task 27); the page is not built (PR 10b, Task 33)."
   - id: ARC-AC3
     text: "Tuning what the application already uses is shown before re-platforming, and re-platform moves are compared with the tuned setup."
     status: done
@@ -1018,7 +1029,13 @@ items:
       - "apps/api/tests/test_deploy_reviews.py::test_approval_reopens_on_answer_or_catalogue_change"
       - "apps/api/tests/test_deploy_reviews.py::test_approval_reopens_when_saving_moves_beyond_threshold"
       - "apps/api/tests/test_deploy_gate.py::test_constants"
-    note: "Storage and re-approval rules are built. The staff screen, the client wording and the staff audit rows are not (Task 27)."
+      - "apps/api/tests/test_deploy_routes_read.py::test_pending_recommendation_hides_numbers_and_narrative"
+      - "apps/api/tests/test_deploy_routes_read.py::test_approved_recommendation_shows_reviewed"
+      - "apps/api/tests/test_deploy_review.py::test_staff_views_are_audited_in_the_tenant_log"
+      - "apps/api/tests/test_deploy_review.py::test_approval_tied_to_decision_key"
+      - "apps/api/tests/test_deploy_review.py::test_stale_approval_is_refused"
+      - "apps/api/tests/test_deploy_review.py::test_customer_member_cannot_reach_staff_routes"
+    note: "Storage, re-approval rules, the customer routes' hiding, the staff review API and the staff audit rows are built behind the deployment flags (Task 27). Not yet: the client wording on the pages and the staff screen (PR 10b, Tasks 33 and 35), and pilot agreements saying Cloudboosta staff see these figures."
   - id: ARC-AC8
     text: "The client can ask Cloudboosta to build it (\"Ask Cloudboosta to build this\"). The request is recorded and listed for staff, and staff get an email that carries only a request number and a link, with no workspace, application, resource name or amount. If the recommendation changes after the request, the request stays and is marked as changed. Cloudoptics itself never applies a change (MAP AC8)."
     status: partial
@@ -1041,7 +1058,10 @@ items:
       - "apps/api/tests/test_deploy_narrative_job.py::test_tenant_narrative_settings_admin_only_and_audited"
       - "apps/site/tests/legal-pages.test.mjs::ARC-AC9 Anthropic is a listed sub-processor"
       - "apps/site/tests/legal-pages.test.mjs::ARC-AC9 the built privacy notice and sub-processor list name Anthropic"
-    note: "Wording, checker, labels and template fallback are built and tested, and the wording stays off until Anthropic is on the sub-processor list and in the privacy notice (3a-4: both list it as off unless a workspace admin turns it on, in drafts behind the legal-pages switch). Not yet built or tested: re-showing a report never calling the model again (no report route), and a pending item never being described with numbers in the model-written text. Not a gate-only item."
+      - "apps/api/tests/test_deploy_routes_read.py::test_report_rerender_makes_no_model_call"
+      - "apps/api/tests/test_deploy_routes_read.py::test_pending_recommendation_hides_numbers_and_narrative"
+      - "apps/api/tests/test_deploy_routes_read.py::test_review_turned_on_hides_a_report_made_with_it_off"
+    note: "Wording, checker, labels and template fallback are built and tested, and the wording stays off until Anthropic is on the sub-processor list and in the privacy notice (3a-4: both list it as off unless a workspace admin turns it on, in drafts behind the legal-pages switch). The report route re-shows the stored wording without calling the model (Task 27). A pending item is never described with numbers: the pack sent to the model leaves its figures out, the checker refuses figures the pack doesn't hold, and the report route drops stored model wording that quotes an option the gate hides since (Task 27 review). Not a gate-only item."
   - id: ARC-AC10
     text: "Shows the customer's CloudWatch charge before the first run, keeps reads under a monthly limit an admin can raise, and lists what it couldn't see for deployment advice. Each row says how to let us see more, on \"How it runs\" and in the report, beside the map's own rows (MAP AC7). The rows: scaling settings, ECS schedules, Lambda Managed Instances limits and server start-up time (each needs template 2.3.0 with the map on); profiles paused for the month (raise the limit); parts of the application beyond the 50 we profile; Lambda memory, runtime and timeout (worked out from the bill); Kubernetes autoscaling; server memory use and ECS task sizes (CloudWatch agent or Container Insights, at extra AWS cost); largest request size and connection lifetimes (checked before moving); and the AWS Compute Optimizer second opinion (the customer turns it on)."
     status: partial

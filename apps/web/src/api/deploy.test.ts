@@ -308,6 +308,7 @@ describe('HttpApi deployment calls', () => {
     await api.getOptions('t', 'g')
     await api.getOptionDetail('t', 'g', 'w1', 'asg_lambda', 'x86')
     await api.getBreakEven('t', 'g', 'w1', 'asg_lambda')
+    await api.getBreakEven('t', 'g', 'w1', 'ecs_fargate', 'x86_64')
     await api.getDeployReport('t', 'g')
     await api.runDeployReport('t', 'g')
     await api.requestBuild('t', 'g', 'w1', 'M24')
@@ -323,6 +324,7 @@ describe('HttpApi deployment calls', () => {
       `GET ${deployPath.options('t', 'g')}`,
       `GET ${deployPath.optionDetail('t', 'g', 'w1', 'asg_lambda', 'x86')}`,
       `GET ${deployPath.breakEven('t', 'g', 'w1', 'asg_lambda')}`,
+      'GET /v1/tenants/t/map/applications/g/options/w1/ecs_fargate/break-even?variant=x86_64',
       `GET ${deployPath.report('t', 'g')}`,
       `POST ${deployPath.reportRun('t', 'g')}`,
       `POST ${deployPath.buildRequests('t', 'g')}`,
@@ -331,7 +333,7 @@ describe('HttpApi deployment calls', () => {
     ])
     expect(calls[3]![2]).toEqual({ capMetrics: 5000 })
     expect(calls[5]![2]).toEqual({ workloadId: 'w1', done: true })
-    expect(calls[11]![2]).toEqual({ workloadId: 'w1', itemId: 'M24' })
+    expect(calls[12]![2]).toEqual({ workloadId: 'w1', itemId: 'M24' })
     vi.unstubAllGlobals()
   })
 })
