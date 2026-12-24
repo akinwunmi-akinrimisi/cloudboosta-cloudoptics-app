@@ -691,12 +691,26 @@ def check_workspace(
             else []
         )
     result = WorkspaceResult(tenant_id, tier, statements, generic=generic_plans)
-    for s in statements:
-        result.findings += shape_findings(s.request, s.index, s.plan["Plan"], index_tables)
-    for s in generic_plans:
-        for f in shape_findings(s.request, s.index, s.plan["Plan"], index_tables):
-            result.findings.append(replace(f, problem=f"{f.problem} (generic plan)"))
+    result.findings += plan_findings(statements, generic_plans, index_tables)
     return result
+
+
+def plan_findings(
+    statements: list[StatementResult],
+    generic: list[StatementResult],
+    index_tables: dict[str, str],
+) -> list[Finding]:
+    """The plan rules over every replayed plan and every generic plan; a generic plan's
+    findings say so."""
+    found: list[Finding] = []
+    for s in statements:
+        found += shape_findings(s.request, s.index, s.plan["Plan"], index_tables)
+    for s in generic:
+        found += [
+            replace(f, problem=f"{f.problem} (generic plan)")
+            for f in shape_findings(s.request, s.index, s.plan["Plan"], index_tables)
+        ]
+    return found
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -14,14 +14,15 @@ ANALYZE). The table's owner may run it, and row-level security does not apply to
 runs the same as the schema owner on the managed cluster.
 
 Revision ID: 0080
-Revises: 0074
+Revises: 0073
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0080"
-# main's head when written; re-pointed to the last stage 3a migration at merge.
-down_revision = "0074"
+# main's head at the last rebase (0073, #193); re-pointed to the last stage 3a migration at
+# merge.
+down_revision = "0073"
 branch_labels = None
 depends_on = None
 

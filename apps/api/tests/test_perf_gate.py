@@ -372,10 +372,19 @@ def test_3a_2_the_generic_replay_forces_a_generic_plan() -> None:
 
 
 def test_3a_2_a_finding_in_a_generic_plan_fails_the_gate() -> None:
+    """The plan rules read the generic replay's plans too, and say which plan broke them."""
+    good = {"Plan": agg(scan("Index Scan", **{"Index Cond": f"({TENANT} AND {DATES})"}))}
+    whole = {"Plan": agg(scan("Seq Scan", Filter=f"({TENANT} AND {DATES})"))}
+    custom = [g.StatementResult("daily", 3, "SELECT 1", [1.0], 1, good)]
+    generic = [g.StatementResult("daily", 3, "SELECT 1", [1.0], 1, whole)]
+    assert g.plan_findings(custom, [], INDEX_TABLES) == []
+    found = g.plan_findings(custom, generic, INDEX_TABLES)
+    assert [f.problem for f in found] == ["reads the whole table (generic plan)"]
+    assert [f.problem for f in g.plan_findings(generic, [], INDEX_TABLES)] == [
+        "reads the whole table"
+    ]
     r = result(ten(1.0))
-    r.findings.append(
-        g.Finding("daily", 3, "cost_daily", "Seq Scan", "reads the whole table (generic plan)")
-    )
+    r.findings += found
     v = g.verdict([r])
     assert not v.ok and "generic plan" in v.problems[0]
 
