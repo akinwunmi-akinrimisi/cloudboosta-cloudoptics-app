@@ -1,0 +1,324 @@
+"""The CI performance gate (ADR-026 §4): plan-shape rules read the Index Cond and Filter of each
+scan node, and the budget follows from the 2 s bar. Each rule has a case that passes and one
+that must fail."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from cloudoptics.perf import gate as g
+from cloudoptics.perf import workload
+
+INDEX_TABLES = {
+    "cost_daily_tenant_id_usage_date_idx": "cost_daily",
+    "cost_daily_tenant_id_service_code_usage_date_idx": "cost_daily",
+    "recommendation_pkey": "recommendation",
+}
+TENANT = "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)"
+DATES = "(usage_date >= '2026-12-01'::date) AND (usage_date < '2027-01-01'::date)"
+
+
+def scan(kind: str, **extra: Any) -> dict[str, Any]:
+    node: dict[str, Any] = {"Node Type": kind}
+    if kind in ("Seq Scan", "Index Scan", "Index Only Scan", "Bitmap Heap Scan"):
+        node["Relation Name"] = "cost_daily"
+    node.update(extra)
+    return node
+
+
+def agg(*children: dict[str, Any]) -> dict[str, Any]:
+    return {"Node Type": "Aggregate", "Plans": list(children)}
+
+
+def findings(plan: dict[str, Any]) -> list[str]:
+    return [f.problem for f in g.shape_findings("summary", 0, plan, INDEX_TABLES)]
+
+
+# --- reading expressions ------------------------------------------------------------------------
+
+
+def test_conjuncts_split_only_top_level_and() -> None:
+    expr = f"({TENANT} AND {DATES})"
+    parts = g.conjuncts(expr)
+    assert len(parts) == 3
+    assert parts[0].startswith("(tenant_id =")
+    # An AND inside a nested bracket or a quoted string is not a split point.
+    assert g.conjuncts("((a = 1) AND ((b = 2) OR (c = 3)))") == ["(a = 1)", "((b = 2) OR (c = 3))"]
+    assert g.conjuncts("((name = 'x AND y') AND (d = 1))") == ["(name = 'x AND y')", "(d = 1)"]
+    assert g.conjuncts(None) == []
+
+
+def test_columns_are_the_left_hand_side_of_each_condition() -> None:
+    assert g.columns(f"({TENANT} AND {DATES})") == {"tenant_id", "usage_date"}
+    assert g.columns("(c.usage_date <= '2026-12-24'::date)") == {"usage_date"}
+    assert g.columns("(charge_category <> 'Tax'::text)") == {"charge_category"}
+    # A column only on the right of the operator is not what the index is searched by.
+    assert g.columns("('2026-12-01'::date <= usage_date)") == set()
+
+
+# --- plan-shape rules -----------------------------------------------------------------------------
+
+
+def test_3a_2_index_scan_with_workspace_and_dates_in_index_cond_passes() -> None:
+    plan = agg(scan("Index Scan", **{"Index Cond": f"({TENANT} AND {DATES})"}))
+    assert findings(plan) == []
+
+
+def test_seq_scan_on_cost_daily_fails() -> None:
+    plan = agg(scan("Seq Scan", Filter=f"({TENANT} AND {DATES})"))
+    assert findings(plan) == ["reads the whole table"]
+
+
+def test_workspace_only_in_filter_fails() -> None:
+    plan = agg(scan("Index Scan", **{"Index Cond": f"({DATES})", "Filter": TENANT}))
+    assert findings(plan) == ["workspace not in Index Cond"]
+
+
+def test_dates_only_in_filter_fail() -> None:
+    """The service index found by workspace alone reads all 13 months to keep one."""
+    plan = agg(
+        scan(
+            "Index Scan",
+            **{"Index Cond": f"({TENANT} AND (service_code = 'AmazonEC2'::text))",
+               "Filter": f"({DATES})"},
+        )
+    )  # fmt: skip
+    assert findings(plan) == ["usage_date only in Filter"]
+
+
+def test_other_filters_are_allowed() -> None:
+    plan = agg(
+        scan(
+            "Index Only Scan",
+            **{"Index Cond": f"({TENANT} AND {DATES})", "Filter": "(charge_category <> 'Tax')"},
+        )
+    )
+    assert findings(plan) == []
+
+
+def test_bitmap_index_scan_is_checked_through_its_index_name() -> None:
+    good = {
+        "Node Type": "Bitmap Index Scan",
+        "Index Name": "cost_daily_tenant_id_usage_date_idx",
+        "Index Cond": f"({TENANT} AND {DATES})",
+    }
+    heap = scan("Bitmap Heap Scan", **{"Recheck Cond": f"({TENANT} AND {DATES})"})
+    assert findings(agg({**heap, "Plans": [good]})) == []
+    bad = {**good, "Index Cond": f"({DATES})"}
+    assert findings(agg({**heap, "Plans": [bad]})) == ["workspace not in Index Cond"]
+
+
+def test_dates_filtered_above_a_bitmap_index_scan_fail() -> None:
+    """A bitmap scan's leftover conditions are the Bitmap Heap Scan's Filter: the dates there
+    mean the index read every day of the workspace."""
+    tenant_only = {
+        "Node Type": "Bitmap Index Scan",
+        "Index Name": "cost_daily_tenant_id_usage_date_idx",
+        "Index Cond": TENANT,
+    }
+    heap = scan("Bitmap Heap Scan", **{"Recheck Cond": TENANT, "Filter": f"({DATES})"})
+    assert findings(agg({**heap, "Plans": [tenant_only]})) == ["usage_date only in Filter"]
+    # Under a BitmapAnd, any index that holds the dates is enough.
+    dated = {**tenant_only, "Index Cond": f"({TENANT} AND {DATES})"}
+    both = {"Node Type": "BitmapAnd", "Plans": [tenant_only, dated]}
+    assert findings(agg({**heap, "Plans": [both]})) == []
+
+
+def test_workspace_rechecked_on_every_row_fails() -> None:
+    """Under row-level security the workspace is current_setting(...)::uuid: in a Filter it is
+    worked out again for every row (10 us a row on the 3x dataset, ADR-026 §6). An OR of two
+    date ranges puts it there under a BitmapOr."""
+    arm = {
+        "Node Type": "Bitmap Index Scan",
+        "Index Name": "cost_daily_tenant_id_usage_date_idx",
+        "Index Cond": f"({TENANT} AND {DATES})",
+    }
+    heap = scan("Bitmap Heap Scan", **{"Recheck Cond": f"(({TENANT} AND {DATES}) OR ({TENANT}))",
+                                         "Filter": TENANT})  # fmt: skip
+    either = {"Node Type": "BitmapOr", "Plans": [arm, arm]}
+    assert findings(agg({**heap, "Plans": [either]})) == ["workspace checked on every row"]
+    single = scan("Bitmap Heap Scan", **{"Recheck Cond": f"({TENANT} AND {DATES})"})
+    assert findings(agg({**single, "Plans": [arm]})) == []
+
+
+def test_a_sort_or_hash_that_went_to_disk_fails() -> None:
+    """Past work_mem (4 MB) a sort or a hash table is written to temporary files: the largest
+    workspace's changes and monthly charges took seconds that way (ADR-026 §6)."""
+    under = scan("Index Scan", **{"Index Cond": f"({TENANT} AND {DATES})"})
+    on_disk = {"Node Type": "Sort", "Sort Method": "external merge", "Sort Space Type": "Disk",
+               "Sort Space Used": 20392, "Plans": [under]}  # fmt: skip
+    assert findings(agg(on_disk)) == ["sorted on disk"]
+    in_memory = {**on_disk, "Sort Method": "quicksort", "Sort Space Type": "Memory"}
+    assert findings(agg(in_memory)) == []
+    hashed = {"Node Type": "Aggregate", "Strategy": "Hashed", "Plans": [under]}
+    assert findings({**hashed, "HashAgg Batches": 5, "Disk Usage": 9000}) == ["hashed on disk"]
+    assert findings({**hashed, "HashAgg Batches": 1, "Disk Usage": 0}) == []
+    assert findings({"Node Type": "Aggregate", "Strategy": "Sorted", "Plans": [under]}) == []
+    join = {"Node Type": "Hash", "Plans": [under]}
+    assert findings({**join, "Hash Batches": 4, "Original Hash Batches": 1}) == ["hashed on disk"]
+    assert findings({**join, "Hash Batches": 1, "Original Hash Batches": 1}) == []
+
+
+def test_other_tables_are_not_held_to_the_rule() -> None:
+    plan = {"Node Type": "Seq Scan", "Relation Name": "recommendation"}
+    assert findings(plan) == []
+
+
+# --- timing and budget ----------------------------------------------------------------------------
+
+
+def test_budget_follows_from_the_2_second_bar() -> None:
+    # 2,000 ms - 3 waves x (150 ms round trip + 50 ms app) = 1,400 ms of database time.
+    assert g.WAVES == 3
+    assert g.DB_BUDGET_MS == 1_400
+    assert g.WARM_BUDGET_MS == 700
+    assert g.COLD_BUDGET_MS == 1_400
+    assert workload.OVERVIEW_BAR_MS == 2_000
+
+
+def test_timing_adds_planning_and_execution() -> None:
+    explained = [{"Plan": {}, "Planning Time": 1.5, "Execution Time": 10.25}]
+    assert g.timing_ms(explained) == pytest.approx(11.75)
+    assert g.buffers({"Shared Hit Blocks": 7, "Shared Read Blocks": 3}) == 10
+
+
+def result(ms: list[list[float]], requests: list[str] | None = None) -> g.WorkspaceResult:
+    names = requests or [n for n, _, _ in workload.OVERVIEW]
+    statements = [
+        g.StatementResult(names[i % len(names)], i, "SELECT 1", runs, 1, {"Plan": {}})
+        for i, runs in enumerate(ms)
+    ]
+    return g.WorkspaceResult("t", "xl", statements)
+
+
+def ten(per_statement: float, runs: int = 3) -> list[list[float]]:
+    return [[per_statement] * runs for _ in workload.OVERVIEW]
+
+
+def test_3a_2_under_budget_passes_and_over_budget_fails() -> None:
+    n = len(workload.OVERVIEW)
+    assert g.verdict([result(ten(g.WARM_BUDGET_MS / n))]).ok  # exactly the budget
+    over = g.verdict([result(ten(g.WARM_BUDGET_MS / n + 0.01))])
+    assert not over.ok
+    assert "Overview SQL" in over.problems[0]
+
+
+def test_median_is_used_for_the_warm_run() -> None:
+    n = len(workload.OVERVIEW)
+    # One slow outlier per statement does not move the median.
+    runs = [[g.WARM_BUDGET_MS, 1.0, 1.0] for _ in range(n)]
+    assert g.verdict([result(runs)]).ok
+
+
+def test_cold_run_has_its_own_budget() -> None:
+    n = len(workload.OVERVIEW)
+    first_slow = [[g.COLD_BUDGET_MS / n + 1, 1.0, 1.0] for _ in range(n)]
+    assert g.verdict([result(first_slow)]).ok  # not judged as cold unless asked
+    cold = g.verdict([result(first_slow)], cold=True)
+    assert not cold.ok and "cold" in cold.problems[0]
+    within = [[g.COLD_BUDGET_MS / n, 1.0, 1.0] for _ in range(n)]
+    assert g.verdict([result(within)], cold=True).ok
+
+
+def test_a_request_without_sql_fails_so_an_empty_capture_cannot_pass() -> None:
+    v = g.verdict([g.WorkspaceResult("t", "xl", [])])
+    assert not v.ok
+    assert any("no SQL captured for summary" in p for p in v.problems)
+
+
+def test_findings_fail_the_verdict() -> None:
+    r = result(ten(1.0))
+    r.findings.append(g.Finding("daily", 3, "cost_daily", "Seq Scan", "reads the whole table"))
+    v = g.verdict([r])
+    assert not v.ok and "daily statement 3" in v.problems[0]
+
+
+def test_summary_names_the_slowest_request() -> None:
+    r = result([[5.0], [50.0]], requests=["me", "summary"])
+    text = g.summary_markdown([r], g.Verdict(True, []), cold=False)
+    assert "passed" in text and "summary (50.0 ms)" in text
+
+
+def test_saved_statements_keep_their_parameter_types(tmp_path: Any) -> None:
+    import uuid
+    from datetime import date, datetime
+    from decimal import Decimal
+
+    params = {
+        "t": uuid.UUID("00000000-0000-0000-0000-000000000001"),
+        "d": date(2026, 12, 1),
+        "at": datetime(2026, 12, 24, 8, 30),
+        "x": Decimal("1.50"),
+        "ids": [1, 2],
+        "n": None,
+        "flag": True,
+    }
+    caps = {"xl": [g.Captured("summary", "SELECT 1", params, {"t": "a", "u": "b"})]}
+    g.save_capture(tmp_path / "c.json", caps)
+    assert g.load_capture(tmp_path / "c.json") == caps
+    with pytest.raises(TypeError):
+        g.save_capture(tmp_path / "bad.json", {"xl": [g.Captured("me", "x", {"o": object()}, {})]})
+
+
+# --- against the database: the real routes, the real SQL ---------------------------------------
+
+
+@pytest.fixture
+def gate_settings(app: Any) -> Any:
+    """The gate's settings (query cache off), put back afterwards for the other tests."""
+    import os
+
+    from cloudoptics.platform.settings import get_settings
+
+    before = os.environ.get("CLOUDOPTICS_QUERY_CACHE_ENTRIES")
+    os.environ["CLOUDOPTICS_QUERY_CACHE_ENTRIES"] = "0"
+    get_settings.cache_clear()
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("CLOUDOPTICS_QUERY_CACHE_ENTRIES", None)
+        else:
+            os.environ["CLOUDOPTICS_QUERY_CACHE_ENTRIES"] = before
+        get_settings.cache_clear()
+
+
+def test_3a_2_the_gate_reads_the_overviews_own_sql_and_its_indexes(
+    database: dict[str, str], gate_settings: Any
+) -> None:
+    """Seeds a workspace, loads its Overview through the app, and explains every statement:
+    every request ran SQL, cost_daily is read by the workspace's index with the dates in the
+    Index Cond, and nothing is left behind by the rolled-back EXPLAIN ANALYZE."""
+    from datetime import UTC, datetime
+
+    import psycopg
+
+    from cloudoptics.perf import seed as s
+
+    today = datetime.now(UTC).date()
+    tier = next(t for t in workload.tiers() if t.name == "t2")
+    w = s.Workspace(201, 910, tier, True)
+    url = database["app"].replace("postgresql+psycopg://", "postgresql://")
+    with psycopg.connect(url, autocommit=True) as conn:
+        s.seed(conn, [w], today)
+    captured = g.capture_workspace(w.users[0], str(w.tenant_id))
+    assert {c.request for c in captured} >= set(g.OVERVIEW_REQUESTS)
+    costs = [c for c in captured if "cost_daily" in c.sql]
+    assert costs, "the Overview reads cost_daily"
+    # Read under the workspace's own row-level-security scope, as the app ran them.
+    assert all(c.scope.get("t") == str(w.tenant_id) for c in costs)
+    # Sign-in runs before a request sets the workspace: no scope is carried over.
+    assert all(c.scope.get("t", "") == "" for c in captured if "app_user_sign_in" in c.sql)
+    result = g.check_workspace(
+        database["app"], str(w.tenant_id), "t2", captured, 2, no_seqscan=True
+    )
+    assert len(result.statements) == len(captured)
+    assert result.findings == []
+    v = g.verdict([result])
+    assert v.ok, v.problems
+    with psycopg.connect(url, autocommit=True) as conn, conn.transaction(), conn.cursor() as cur:
+        cur.execute(s.SCOPE, {"t": str(w.tenant_id)})
+        cur.execute("SELECT count(*) FROM ingest_batch")
+        assert cur.fetchone() == (13,)

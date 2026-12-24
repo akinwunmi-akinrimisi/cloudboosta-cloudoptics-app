@@ -703,6 +703,39 @@ minutes) wipes any left by abandoned sign-ins. Never print a token: the audit ro
 | `azure_error` on a step | Azure refused or failed one call | Sign in again and Create: finished steps are found, not made twice |
 | Check access: `blob_reader` or `cost_reader` errors right after Create | Role assignments can take up to 10 minutes | Check again later |
 
+### RB-24: Load test at 3x volume and the 24-hour soak on staging (owner action; ADR-026)
+
+PRD v2 3a-2 and the §8 bar ("Overview loads in under 2 seconds for 13 months of data at 3 times expected volume"). Every pull request already runs the performance gate on a seeded copy (`perf-gate` in CI) and the scripts can be rehearsed for free on a runner (Actions → **Load and soak (manual)**, `target: runner`). This runbook is the part only the owner may start: load on staging.
+
+**What it costs.** The API, worker and database are already paid monthly and nothing is resized, so compute adds **$0**. Traffic: the 3x load test sends about 171 requests a minute for about 13 minutes, the soak about 23 a minute for 24 hours; at an assumed 15 KB a response that is well under 1 GiB in all, inside the 150 GiB a month App Platform includes ($0.02 per GiB beyond). GitHub Actions minutes are free on this public repository. The seeded workspaces use about 4 to 5 GB of the database's 10 GiB disk until they are purged (step 9). WorkOS test users: couldn't check whether they count towards a paid tier; check the WorkOS dashboard's billing page first. **Expected total: $0.**
+
+**What it does to staging.** Staging is slower during the runs and may answer 5xx if a limit is reached: the database allows 22 connections and the API alone may open up to 19 (ADR-026 §7). Pick a window when no design partner uses staging; the soak takes about 24.5 hours.
+
+1. **Approval and window.** Agree the window; note it in the change record.
+2. **Test users (WorkOS dashboard, the staging environment).** Turn on email-and-password sign-in if it is off. Create 2 to 4 users on an address you control, e.g. `loadtest-1@<your domain>` (never a real person's address), all with one long random password. Leave refresh-token rotation as it is (exchanges with the client secret do not rotate by default; k6 relies on that).
+3. **The workspace list (your machine, no database needed).** From `apps/api`:
+   ```sh
+   uv run python -m cloudoptics.perf.seed --database-url postgresql://localhost/none --dry-run \
+     --scale 0.33 --no-users --member-email loadtest-1@<domain> --member-email loadtest-2@<domain> \
+     --manifest staging-workspaces.json
+   ```
+   It prints the plan (81 workspaces: 16 per tier and the XL one, about 13.9 million cost rows) and writes the list. Never commit the file.
+4. **Secrets (GitHub → Settings → Environments → `staging`).** `LOAD_TEST_WORKSPACES` = the file's content, `LOAD_TEST_PASSWORD` = the test users' password, `WORKOS_API_KEY` and `WORKOS_CLIENT_ID` (as in Staging setup), `DIGITALOCEAN_TOKEN` (already there; the soak verdict reads the API's memory and restarts with it).
+5. **Sign the test users in once** (creates their user rows): Actions → Load and soak (manual) → Run workflow from `main`: scenario `signin`, target `staging`, confirm `load staging`.
+6. **Seed staging** from the worker's console, so the database firewall stays "only the app" (§4.1). Same arguments as step 3, without `--dry-run`, with the database's exact host and one job (the database has one vCPU and 22 connections):
+   ```sh
+   doctl apps console $APP worker
+   HOST=$(python -c "import os, urllib.parse; print(urllib.parse.urlsplit(os.environ['CLOUDOPTICS_APP_DATABASE_URL']).hostname)")
+   python -m cloudoptics.perf.seed --database-url "$CLOUDOPTICS_APP_DATABASE_URL" --allow-host "$HOST" \
+     --scale 0.33 --no-users --member-email loadtest-1@<domain> --member-email loadtest-2@<domain> --jobs 1
+   ```
+   It writes through the app role (row-level security applies) and prints one line per workspace. If the console drops, run it again: it skips what is there. Check the disk first (control panel → Databases → `cloudoptics-pg` → Insights): keep 3 GB free after the seed. The full 3x dataset does not fit (ADR-026 §7); this is expected volume with full-size workspaces, including the XL one.
+7. **Load test, then spike.** Run the workflow with scenario `load-3x`, target `staging`, confirm `load staging` (about 15 minutes), then `spike` (about 4 minutes). Watch the app's Insights (API CPU and memory) and the database's CPU and connections. Cancel the run if errors pass 5% for a minute (k6 also stops itself) or database CPU stays above 80% for 5 minutes. The job summary and the `load-staging-leg-1` artifact hold the k6 summary.
+8. **Soak.** Scenario `soak-24h`, target `staging`, confirm `load staging`. It runs as five legs of about 4 h 50 min one after another, then **Soak verdict**: passed, failed (with what), or incomplete (what couldn't be checked, e.g. no DigitalOcean token). A failed leg stops the rest.
+9. **Afterwards.** Purge the seeded workspaces from the worker console (the same command with `--purge`; it deletes only workspaces whose id and name the seeder made), delete or disable the WorkOS test users, and delete `LOAD_TEST_PASSWORD` if you will not run again soon. Record the k6 summaries, the soak verdict and the dashboards' peaks in the release notes and in ADR-026 §6, and set 3a-2 to done in docs/prd-trace.yaml if both passed.
+
+**If a threshold fails.** `overview_ms` or cost requests over 2 s: open the `perf-gate` artifact of the latest CI run for the slowest statement and its plan, and RB-03. `/readyz` slow or failing: the connection limit (ADR-026 §7). Memory growth: a leak; capture `doctl apps logs $APP api` around the growth and open an issue.
+
 ### RB-19: Security-audit follow-ups
 
 The Sprint 6 audit (security-audit run 1, report kept outside the repository) had no confirmed findings: every candidate was left as "needs validation" because no target code could be run in a sandbox. Fixes have shipped for the leads in #76 (deploy guards: owned template URLs, push-only staging deploys, secrets-only setup, no public dev-auth port), #77 (MFA policy enforced), #78 (stack callback cannot act on the External ID alone; links expire) and #83 (bounded worker work per tenant, leads 11 to 17).

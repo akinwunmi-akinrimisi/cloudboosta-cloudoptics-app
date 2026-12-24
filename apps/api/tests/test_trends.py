@@ -20,6 +20,7 @@ NAMES = {
     "AmazonEC2": "Amazon EC2",
     "AmazonS3": "Amazon S3",
     "AWSSupportBusiness": "AWS Support (Business)",
+    "AmazonRoute53": "Amazon Route 53",
 }
 
 
@@ -224,6 +225,36 @@ async def test_forecast_with_monthly_charges_trend_rate_and_fx_split(
     assert (await client.get(url, headers=viewer)).status_code == 200
     stranger = await login()
     assert (await client.get(url, headers=stranger)).status_code in (403, 404)
+
+
+async def test_3a_2_change_rows_and_monthly_charges_read_each_day_once(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """The Overview's two rewritten reads (ADR-026 §6) give what the earlier forms gave: a day
+    in both periods counts in the current one only, and a charge is "monthly" only when last
+    month billed it on the 1st and on no other day."""
+    tenant, _, connection = await workspace(client, login, owner_sql)
+    for day in days(date(2026, 9, 1), date(2026, 10, 10)):
+        bill(owner_sql, tenant, connection, day, 10)
+    support(owner_sql, tenant, connection, date(2026, 9, 1))
+    support(owner_sql, tenant, connection, date(2026, 10, 5))  # late, inside the 7-day window
+    # On the 1st and again on the 20th: not a monthly charge.
+    for day in (date(2026, 9, 1), date(2026, 9, 20)):
+        bill(owner_sql, tenant, connection, day, 30, "AmazonRoute53", "HostedZone", None)
+    tid = uuid.UUID(tenant["id"])
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=tid)
+        rows = await queries.change_rows(
+            session, (date(2026, 9, 6), date(2026, 9, 10)), (date(2026, 9, 2), date(2026, 9, 7))
+        )
+        found = await queries.monthly_charges(
+            session, date(2026, 10, 1), date(2026, 10, 10), date(2026, 10, 4)
+        )
+    ec2 = {r.current: r.amount for r in rows if r.service_code == "AmazonEC2"}
+    assert ec2 == {True: 50, False: 40}  # 6-10 Sept current; 2-5 Sept before it
+    assert [(m.service_name, m.expected, m.billed, m.in_window) for m in found] == [
+        ("AWS Support (Business)", 100, True, 100)
+    ]
 
 
 async def test_a_short_history_carries_the_run_rate_on(

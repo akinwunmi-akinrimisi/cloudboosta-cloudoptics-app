@@ -255,12 +255,28 @@ items:
     note: "The second security audit and its fixes are engineering work: Claude runs it, as it did the first audit. Its owner part (an outside pen test) is 4d-1."
   - id: 3a-2
     text: "Load test at 3 times expected volume, plus a 24-hour soak"
-    status: todo
-    tests: []
+    status: partial
+    tests:
+      - "apps/api/tests/test_perf_workload.py::test_3a_2_three_times_expected_volume"
+      - "apps/api/tests/test_perf_workload.py::test_3a_2_k6_reads_the_committed_model"
+      - "apps/api/tests/test_perf_seed.py::test_3a_2_seed_writes_13_months_into_the_ingestion_tables"
+      - "apps/api/tests/test_perf_seed.py::test_3a_2_seeded_rows_stay_inside_their_workspace"
+      - "apps/api/tests/test_perf_seed.py::test_3a_2_refuses_a_database_that_is_not_local_unless_named"
+      - "apps/api/tests/test_perf_seed.py::test_3a_2_the_overview_reads_13_months_of_seeded_bills"
+      - "apps/api/tests/test_perf_gate.py::test_3a_2_the_gate_reads_the_overviews_own_sql_and_its_indexes"
+      - "apps/api/tests/test_perf_gate.py::test_3a_2_under_budget_passes_and_over_budget_fails"
+      - "apps/api/tests/test_perf_gate.py::test_3a_2_index_scan_with_workspace_and_dates_in_index_cond_passes"
+      - "apps/api/tests/test_perf_soak.py::test_3a_2_legs_first_hour_from_the_first_leg_last_hour_from_the_last"
+      - "apps/api/tests/test_perf_soak.py::test_3a_2_what_we_could_not_read_is_never_a_pass"
+      - "apps/api/tests/test_trends.py::test_3a_2_change_rows_and_monthly_charges_read_each_day_once"
+      - "apps/api/tests/test_perf_migration.py::test_3a_2_0080_counts_the_groups_together_as_a_plain_owner"
     evidence:
-      - "apps/e2e/load/api.js"
-      - ".github/workflows/e2e.yml"
-    note: "Only a k6 smoke test exists (apps/e2e/load/api.js, run by e2e.yml). No 3x-volume load test or 24-hour soak yet."
+      - "docs/adr/026-load-and-soak-testing.md"
+      - "apps/e2e/load/scenarios.js"
+      - ".github/workflows/load-soak.yml"
+      - ".github/workflows/ci.yml"
+    note: "Built: the workload model (ADR-026 §2), the 13-month seeder, the k6 scenarios load-3x, soak-24h and spike, the manual load-soak workflow, the CI performance gate (perf-gate job) that holds the Overview's SQL to the PRD §8 bar (\"Overview loads in under 2 seconds for 13 months of data at 3 times expected volume\"; §8 is a quality bar, not an acceptance criterion, so it is traced here), and the Overview fixes the gate found (two reads rewritten, migration 0080). Missing: the two staging runs, which only the owner may start (docs/11g RB-24)."
+    owner_action: "Run load-3x and then soak-24h against staging with the load-soak workflow (docs/11g RB-24), then record the k6 summaries and the soak verdict in the release notes."
   - id: 3a-3
     text: "Operational readiness: runbooks, alerts, backups restored once"
     status: partial

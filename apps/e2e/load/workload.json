@@ -1,0 +1,197 @@
+{
+  "overviewBarMs": 2000,
+  "pageMix": {
+    "costs": 0.25,
+    "forecast": 0.15,
+    "overview": 0.4,
+    "recommendations": 0.2
+  },
+  "pages": {
+    "costs": [
+      [
+        {
+          "kind": "cost",
+          "name": "months",
+          "path": "/costs/months"
+        },
+        {
+          "kind": "cost",
+          "name": "daily",
+          "path": "/costs/daily?days=30"
+        },
+        {
+          "kind": "cost",
+          "name": "breakdown-25",
+          "path": "/costs/breakdown?dimension=service&limit=25"
+        },
+        {
+          "kind": "cost",
+          "name": "credits",
+          "path": "/costs/credits"
+        }
+      ]
+    ],
+    "forecast": [
+      [
+        {
+          "kind": "cost",
+          "name": "forecast",
+          "path": "/costs/forecast"
+        },
+        {
+          "kind": "cost",
+          "name": "changes",
+          "path": "/costs/changes"
+        }
+      ]
+    ],
+    "overview": [
+      [
+        {
+          "kind": "api",
+          "name": "me",
+          "path": "/v1/me"
+        }
+      ],
+      [
+        {
+          "kind": "api",
+          "name": "tenant",
+          "path": ""
+        },
+        {
+          "kind": "api",
+          "name": "connections",
+          "path": "/connections"
+        },
+        {
+          "kind": "api",
+          "name": "fx",
+          "path": "/fx/current"
+        },
+        {
+          "kind": "cost",
+          "name": "summary",
+          "path": "/costs/summary"
+        },
+        {
+          "kind": "api",
+          "name": "recommendation-summary",
+          "path": "/recommendations/summary"
+        },
+        {
+          "kind": "cost",
+          "name": "credits",
+          "path": "/costs/credits"
+        }
+      ],
+      [
+        {
+          "kind": "cost",
+          "name": "daily",
+          "path": "/costs/daily?days=30"
+        },
+        {
+          "kind": "cost",
+          "name": "breakdown",
+          "path": "/costs/breakdown?dimension=service&limit=8"
+        },
+        {
+          "kind": "cost",
+          "name": "changes",
+          "path": "/costs/changes"
+        }
+      ]
+    ],
+    "recommendations": [
+      [
+        {
+          "kind": "api",
+          "name": "recommendations",
+          "path": "/recommendations?status=open"
+        },
+        {
+          "kind": "api",
+          "name": "recommendation-summary",
+          "path": "/recommendations/summary"
+        }
+      ]
+    ]
+  },
+  "rates": {
+    "expectedPeakHour": 4,
+    "expectedPeakMinute": 10,
+    "load3xPeakMinute": 30
+  },
+  "source": "apps/api/src/cloudoptics/perf/workload.py (ADR-026); regenerate with `uv run python -m cloudoptics.perf.workload --write`",
+  "tiers": [
+    {
+      "accounts": 1,
+      "lines_per_day": 45,
+      "name": "t1",
+      "open_recommendations": 8,
+      "spend_usd_month": 800,
+      "users": 4
+    },
+    {
+      "accounts": 2,
+      "lines_per_day": 99,
+      "name": "t2",
+      "open_recommendations": 16,
+      "spend_usd_month": 2000,
+      "users": 4
+    },
+    {
+      "accounts": 4,
+      "lines_per_day": 219,
+      "name": "t3",
+      "open_recommendations": 32,
+      "spend_usd_month": 5000,
+      "users": 4
+    },
+    {
+      "accounts": 8,
+      "lines_per_day": 487,
+      "name": "t4",
+      "open_recommendations": 64,
+      "spend_usd_month": 12600,
+      "users": 4
+    },
+    {
+      "accounts": 15,
+      "lines_per_day": 1074,
+      "name": "t5",
+      "open_recommendations": 120,
+      "spend_usd_month": 31500,
+      "users": 4
+    },
+    {
+      "accounts": 20,
+      "lines_per_day": 4800,
+      "name": "xl",
+      "open_recommendations": 480,
+      "spend_usd_month": 150000,
+      "users": 4
+    }
+  ],
+  "volume": {
+    "3x": {
+      "cost_rows_13_months": 36571392,
+      "label": "3x",
+      "peak_hour_page_views": 600.0,
+      "peak_minute_page_views": 30.0,
+      "peak_minute_requests": 171.0,
+      "users": 960,
+      "workspaces": 240
+    },
+    "E": {
+      "cost_rows_13_months": 12190464,
+      "label": "E",
+      "peak_hour_page_views": 200.0,
+      "peak_minute_page_views": 10.0,
+      "peak_minute_requests": 57.0,
+      "users": 320,
+      "workspaces": 80
+    }
+  }
+}
