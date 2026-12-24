@@ -124,7 +124,7 @@ describe('demo: PR 10b screens', () => {
     for (const g of groups) {
       const options = await api.getOptions(tenantId, g.id)
       const w = options.workloads[0]!
-      for (const o of w.options.filter((x) => x.review !== 'pending' && x.status !== 'couldnt_price')) {
+      for (const o of w.options.filter((x) => x.review !== 'pending' && x.review !== 'rejected' && x.status !== 'couldnt_price')) {
         curves.push(await api.getBreakEven(tenantId, g.id, w.workloadId, o.optionId, o.variant))
       }
     }
@@ -157,6 +157,24 @@ describe('demo: PR 10b screens', () => {
     }
     const queue = await new DemoApi(0).listDeployReviews('pending')
     for (const o of rejected) expect(queue.some((q) => q.itemId === o.itemId && q.optionTitle === o.title)).toBe(false)
+  })
+
+  it("the demo's 404s are the API's: a row the review holds back (pending or rejected) is 'Option not found', another workload 'Workload not found'; break-even reads the variant", async () => {
+    const { api, tenantId, groups } = await demoWorkspace()
+    const rows: { g: string; w: string; o: OptionRow }[] = []
+    for (const g of groups) for (const w of (await api.getOptions(tenantId, g.id)).workloads) for (const o of w.options) rows.push({ g: g.id, w: w.workloadId, o })
+    const held = rows.filter((x) => x.o.review === 'pending' || x.o.review === 'rejected')
+    expect(new Set(held.map((x) => x.o.review))).toEqual(new Set(['pending', 'rejected']))
+    for (const x of held) {
+      await expect(api.getOptionDetail(tenantId, x.g, x.w, x.o.optionId, x.o.variant)).rejects.toMatchObject({ status: 404, message: 'Option not found' })
+      await expect(api.getBreakEven(tenantId, x.g, x.w, x.o.optionId, x.o.variant)).rejects.toMatchObject({ status: 404, message: 'Option not found' })
+    }
+    const shown = rows.find((x) => x.o.review === 'approved')!
+    await expect(api.getOptionDetail(tenantId, shown.g, 'w-other', shown.o.optionId, null)).rejects.toMatchObject({ status: 404, message: 'Workload not found' })
+    await expect(api.getBreakEven(tenantId, shown.g, 'w-other', shown.o.optionId, null)).rejects.toMatchObject({ status: 404, message: 'Workload not found' })
+    // The variant names the row (deploy_views.find_option): one the plan doesn't have is not there.
+    await expect(api.getBreakEven(tenantId, shown.g, shown.w, shown.o.optionId, 'arm64')).rejects.toMatchObject({ status: 404, message: 'Option not found' })
+    expect(mismatch(await api.getBreakEven(tenantId, shown.g, shown.w, shown.o.optionId, shown.o.variant), BREAK_EVEN)).toBeNull()
   })
 
   it('drift: one crossed option with its date', async () => {
@@ -208,9 +226,13 @@ describe('demo: PR 10b screens', () => {
     const api = new DemoApi(0)
     const list = await api.listStaffBuildRequests()
     expect(list.some((b) => b.changed)).toBe(true)
+    // The working list, as #199 sends it without a status: open and contacted, never closed.
+    expect(list.map((b) => b.status).sort()).toEqual(['contacted', 'open'])
     const open = list.find((b) => b.status === 'open')!
     await api.setBuildRequestStatus(open.id, 'contacted')
     expect((await api.listStaffBuildRequests()).find((b) => b.id === open.id)!.status).toBe('contacted')
+    await api.setBuildRequestStatus(open.id, 'closed')
+    expect((await api.listStaffBuildRequests()).map((b) => b.id)).not.toContain(open.id)
     const acceptance = await api.getAcceptance()
     expect(acceptance.judgeA.judged).toBeLessThan(20)
     expect(acceptance.priceChecks.length).toBeGreaterThan(0)

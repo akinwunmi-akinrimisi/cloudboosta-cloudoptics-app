@@ -217,8 +217,8 @@ describe('demo', () => {
       expect(requests).toBeInstanceOf(Array)
       const w = options.workloads[0]!
       for (const o of w.options) {
-        if (o.review === 'pending') {
-          // Being checked: no number, no detail (S47).
+        if (o.review === 'pending' || o.review === 'rejected') {
+          // Being checked or turned down by the review: no number, no detail (S47; 404 as the API).
           expect(o.saving).toBeNull()
           await expect(api.getBreakEven(tenantId, g.id, w.workloadId, o.optionId)).rejects.toBeInstanceOf(ApiError)
           await expect(api.getOptionDetail(tenantId, g.id, w.workloadId, o.optionId, o.variant)).rejects.toBeInstanceOf(ApiError)

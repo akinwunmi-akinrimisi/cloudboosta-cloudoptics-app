@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { demoOptionDetail } from '../../api/demoDeploy'
 import { breakEvenFor, withDetailParts } from '../../api/demoDeployScreens'
 import type { BreakEvenView, BuildRequest, OptionDetail as OptionDetailView } from '../../api/deploy'
+import { API_ERROR, httpError } from '../../api/deployShapes'
 import { ApiError, type Role } from '../../api/types'
 import { DRIFT_REASON, detailFor, expectThemeColours, open, workspace } from './testing'
 import { DEPLOY, MOVE_STATUS, TUNE, deployProblem } from './words'
@@ -26,7 +27,8 @@ async function mount(
     role?: Role
     requests?: BuildRequest[]
     curve?: BreakEvenView
-    missing?: false | string
+    /** The 404's detail, or the error itself (one the real HTTP client threw for an API body). */
+    missing?: false | string | Error
     detailOver?: (d: OptionDetailView) => OptionDetailView
     requestsError?: unknown
   } = {},
@@ -35,11 +37,12 @@ async function mount(
   const g = detailFor(ws.connectionId)
   vi.spyOn(ws.api, 'getApplication').mockResolvedValue(g)
   const detail = detailOver(withDetailParts(demoOptionDetail('shop', W, 'ecs_fargate', null)))
-  const get = missing
-    ? vi.spyOn(ws.api, 'getOptionDetail').mockRejectedValue(new ApiError(404, missing))
+  const error = typeof missing === 'string' ? new ApiError(404, missing) : missing
+  const get = error
+    ? vi.spyOn(ws.api, 'getOptionDetail').mockRejectedValue(error)
     : vi.spyOn(ws.api, 'getOptionDetail').mockResolvedValue(detail)
-  const breakEven = missing
-    ? vi.spyOn(ws.api, 'getBreakEven').mockRejectedValue(new ApiError(404, missing))
+  const breakEven = error
+    ? vi.spyOn(ws.api, 'getBreakEven').mockRejectedValue(error)
     : vi.spyOn(ws.api, 'getBreakEven').mockResolvedValue(curve)
   if (requestsError) vi.spyOn(ws.api, 'listBuildRequests').mockRejectedValue(requestsError)
   else vi.spyOn(ws.api, 'listBuildRequests').mockResolvedValue(requests)
@@ -174,6 +177,46 @@ describe('Option detail', () => {
     expect(within(listed).getByText(DRIFT_REASON.trafficChanged)).toBeTruthy()
   })
 
+  it('ask Cloudboosta to build this: only for an option recommended or listed in the latest report', async () => {
+    // PR #199 builds only what is advised now (recommended or listed); anything else has no ask.
+    for (const status of ['recommended', 'listed', 'blocked', 'couldnt_check', 'couldnt_price', 'withdrawn'] as const) {
+      // Withdrawn: the drift check keeps it listed with the API's traffic_changed reason (#193;
+      // report/copy.py REASON_TEXT), and #199 answers 409 for it, as for anything not advised.
+      const row = status === 'withdrawn' ? { status: 'listed' as const, reason: DRIFT_REASON.trafficChanged } : { status }
+      await mount({ detailOver: (d) => ({ ...d, row: { ...d.row, ...row } }) })
+      await screen.findByRole('heading', { level: 1 }, { timeout: 10_000 })
+      if (status === 'recommended' || status === 'listed') {
+        expect(await screen.findByRole('button', { name: DEPLOY.askToBuild })).toBeTruthy()
+      } else {
+        expect(screen.queryByRole('heading', { name: DETAIL.pathsTitle })).toBeNull()
+        expect(screen.queryByText(DEPLOY.askToBuild)).toBeNull()
+      }
+      cleanup()
+      vi.restoreAllMocks()
+      localStorage.clear()
+    }
+  })
+
+  it("when PR #199 refuses the ask it says why: rejected after Cloudboosta's review or withdrawn by the drift check (409), or not in the latest report any more (404)", async () => {
+    const lines: [keyof typeof API_ERROR, string][] = [
+      ['buildRejected', DETAIL.askRejected],
+      ['buildWithdrawn', DETAIL.askWithdrawn],
+      ['itemGone', DETAIL.askGone],
+      ['workloadGone', DETAIL.askGone],
+      ['groupGone', DETAIL.groupGone],
+    ]
+    for (const [body, line] of lines) {
+      const { user, ask } = await mount()
+      ask.mockRejectedValue(await httpError(API_ERROR[body]))
+      await user.click(await screen.findByRole('button', { name: DEPLOY.askToBuild }, { timeout: 10_000 }))
+      expect(await screen.findByText(line)).toBeTruthy()
+      expect(screen.queryByText(deployProblem(new ApiError(500, 'x')))).toBeNull()
+      cleanup()
+      vi.restoreAllMocks()
+      localStorage.clear()
+    }
+  })
+
   it('a viewer cannot ask, and is told why', async () => {
     const { ask } = await mount({ role: 'viewer' })
     const button = await screen.findByRole('button', { name: DEPLOY.askToBuild })
@@ -189,16 +232,17 @@ describe('Option detail', () => {
   })
 
   it("each 404 says what is missing: the option, the application, or deployment advice", async () => {
-    // The API's 404 details (PR #192 deploy_routes): each has its own line.
-    const lines: [string, string][] = [
-      ['Option not found', DETAIL.notFound],
-      ['Workload not found', DETAIL.notFound],
-      ['Group not found', DETAIL.groupGone],
-      ['Not available for this workspace.', DETAIL.adviceOff],
-      ['Report not found', REPORT.notYet],
+    // The API's own 404 bodies (PR #192 deploy_routes and main.py), through the real HTTP client:
+    // the S5b-off answer has only a "detail", the others are problem details with a "title".
+    const lines: [keyof typeof API_ERROR, string][] = [
+      ['optionGone', DETAIL.notFound],
+      ['workloadGone', DETAIL.notFound],
+      ['groupGone', DETAIL.groupGone],
+      ['adviceOff', DETAIL.adviceOff],
+      ['reportNotYet', REPORT.notYet],
     ]
-    for (const [detail, line] of lines) {
-      await mount({ missing: detail })
+    for (const [body, line] of lines) {
+      await mount({ missing: (await httpError(API_ERROR[body])) as Error })
       expect(await screen.findByText(line, {}, { timeout: 10_000 })).toBeTruthy()
       for (const other of new Set(lines.map(([, l]) => l))) if (other !== line) expect(screen.queryByText(other)).toBeNull()
       cleanup()

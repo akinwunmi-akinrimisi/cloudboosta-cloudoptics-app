@@ -3,7 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { ArrowLeft } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 
-import { adviceOff, groupGone, isCost, minorText, rangeTable, reportNotYet, type BuildRequest, type OptionDetail as Detail, type Range } from '../../api/deploy'
+import { isCost, minorText, rangeTable, type BuildRequest, type OptionDetail as Detail, type Range } from '../../api/deploy'
 import { useApi } from '../../app/context'
 import { Alert, Button, Card, cx } from '../../components/ui'
 import { useWorkspace } from '../Workspace'
@@ -26,13 +26,15 @@ import {
   savingText,
   shortDay,
 } from './words'
-import { DETAIL, REPORT, VETO_OUTCOME } from './screenWords'
+import { DETAIL, VETO_OUTCOME, askProblem, askable, missing } from './screenWords'
 
 // Plan Task 33 (review I6): one option of "Other ways to run it", from getOptionDetail. An option
 // still being checked by Cloudboosta, or turned down, answers 404 and shows nothing of itself
 // (S47); each 404 says what is missing. "Ask
-// Cloudboosta to build this" records one request (Task 28); the email it sends carries only a link
-// (S48). Cloudoptics never changes anything in the customer's account.
+// Cloudboosta to build this" records one request (Task 28), only for an item recommended or listed
+// now and not withdrawn by the drift check (PR #199 answers 409 for one Cloudboosta rejected or
+// the check withdrew, 404 for one not in the latest report); the
+// email it sends carries only a link (S48). Cloudoptics never changes anything in the customer's account.
 
 export function OptionDetail({ groupId, workloadId, optionId, variant }: { groupId: string; workloadId: string; optionId: string; variant: string | null }) {
   const api = useApi()
@@ -57,7 +59,7 @@ export function OptionDetail({ groupId, workloadId, optionId, variant }: { group
         <ArrowLeft size={16} aria-hidden="true" /> {DETAIL.back(group.data?.name ?? '')}
       </Link>
       {detail.isLoading && <p className="text-sm text-secondary">{HOW.loading}</p>}
-      {detail.error != null && !failed(detail) && <Alert tone="info">{missing(detail.error)}</Alert>}
+      {detail.error != null && !failed(detail) && <Alert tone="info">{missing(detail.error, DETAIL.notFound)}</Alert>}
       {hidden !== null && <Alert tone="info">{hidden}</Alert>}
       {failed(detail) && <Alert tone="error">{deployProblem(detail.error)}</Alert>}
       {detail.data && hidden === null && (
@@ -73,15 +75,6 @@ export function OptionDetail({ groupId, workloadId, optionId, variant }: { group
       )}
     </div>
   )
-}
-
-/** What a 404 is missing, by the API's detail (PR #192 deploy_routes). */
-function missing(error: unknown): string {
-  if (reportNotYet(error)) return REPORT.notYet
-  if (groupGone(error)) return DETAIL.groupGone
-  if (adviceOff(error)) return DETAIL.adviceOff
-  // "Option not found", "Workload not found": gone, or held back by the review.
-  return DETAIL.notFound
 }
 
 function Body({
@@ -279,7 +272,7 @@ function Body({
         </section>
       </Card>
 
-      <Paths tenantId={tenantId} groupId={groupId} workloadId={workloadId} itemId={r.itemId} canWrite={canWrite} />
+      {askable(r) && <Paths tenantId={tenantId} groupId={groupId} workloadId={workloadId} itemId={r.itemId} canWrite={canWrite} />}
     </>
   )
 }
@@ -385,7 +378,7 @@ function Paths({ tenantId, groupId, workloadId, itemId, canWrite }: { tenantId: 
               </p>
               {/* Without the list we can't tell whether it was asked already: say so, not nothing. */}
               {requests.error && <Alert tone="error">{deployProblem(requests.error)}</Alert>}
-              {ask.error && <Alert tone="error">{deployProblem(ask.error)}</Alert>}
+              {ask.error && <Alert tone="error">{askProblem(ask.error)}</Alert>}
             </div>
           </div>
         </div>

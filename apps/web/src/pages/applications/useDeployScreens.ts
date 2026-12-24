@@ -12,6 +12,8 @@ export const optionsKey = (tenantId: string, groupId: string) => ['deploy-option
 export const driftKey = (tenantId: string, groupId: string) => ['deploy-drift', tenantId, groupId] as const
 export const buildRequestsKey = (tenantId: string, groupId: string) => ['deploy-build-requests', tenantId, groupId] as const
 export const reportKey = (tenantId: string, groupId: string) => ['deploy-report', tenantId, groupId] as const
+/** Every break-even curve of one application (the key's first part). */
+export const breakEvenKey = (tenantId: string, groupId: string) => ['deploy-break-even', tenantId, groupId] as const
 
 export function useOptions(tenantId: string, groupId: string) {
   const api = useApi()
@@ -40,7 +42,7 @@ export function useBreakEven(tenantId: string, groupId: string, workloadId: stri
   const api = useApi()
   const advice = useDeployAdvice(tenantId)
   return useQuery({
-    queryKey: ['deploy-break-even', tenantId, groupId, workloadId, optionId, variant],
+    queryKey: [...breakEvenKey(tenantId, groupId), workloadId, optionId, variant],
     queryFn: () => api.getBreakEven(tenantId, groupId, workloadId, optionId, variant),
     enabled: advice && enabled,
     ...QUIET,

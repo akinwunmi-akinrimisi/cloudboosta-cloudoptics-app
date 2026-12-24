@@ -165,6 +165,16 @@ describe('Staff: review queue', () => {
     expect(screen.queryByRole('button', { name: STAFF.reject })).toBeNull()
   })
 
+  it('a decided review with no one recorded as deciding leaves out "by"', async () => {
+    const real = DemoApi.prototype.getDeployReview
+    vi.spyOn(DemoApi.prototype, 'getDeployReview').mockImplementation(async function (this: DemoApi, id: string) {
+      return { ...(await real.call(this, id)), decidedByEmail: null }
+    })
+    await staffAt('/staff/reviews/rv-shop-m24')
+    expect(await screen.findByText(`${REVIEW_STATUS.approved} on 17 Dec 2026.`)).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/by\s+on /)
+  })
+
   it('a decided review shows the decision and no buttons', async () => {
     const { user } = await staffAt('/staff/reviews')
     await queue()

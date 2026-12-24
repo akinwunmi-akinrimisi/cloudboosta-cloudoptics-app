@@ -233,8 +233,9 @@ const STAFF_BUILDS: StaffBuildRequest[] = [
   },
 ]
 
+/** The working list, as #199 sends it without a status: open and contacted, not closed. */
 export function demoStaffBuilds(staff: DemoStaffState): StaffBuildRequest[] {
-  return STAFF_BUILDS.map((b) => ({ ...b, status: staff.builds[b.id] ?? b.status }))
+  return STAFF_BUILDS.map((b) => ({ ...b, status: staff.builds[b.id] ?? b.status })).filter((b) => b.status !== 'closed')
 }
 
 export function demoSetBuildStatus(id: string, status: 'contacted' | 'closed', staff: DemoStaffState): void {

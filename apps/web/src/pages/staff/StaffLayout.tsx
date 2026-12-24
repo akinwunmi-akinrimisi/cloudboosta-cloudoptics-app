@@ -1,5 +1,5 @@
 import { Link, useRouterState } from '@tanstack/react-router'
-import { useRef, type ReactNode } from 'react'
+import { useRef, type ReactNode, type RefObject } from 'react'
 
 import { ApiError } from '../../api/types'
 import { usePageTitle, useRouteFocus } from '../../app/routeFocus'
@@ -19,7 +19,18 @@ const LINKS = [
 /** An API refusal in its own words (the staff MFA message for a session without MFA). */
 export const staffProblem = (error: unknown): string => (error instanceof ApiError ? error.message : STAFF.problem)
 
-export function StaffLayout({ title, children, audit = true }: { title: string; children: ReactNode; audit?: boolean }) {
+export function StaffLayout({
+  title,
+  children,
+  audit = true,
+  headingRef,
+}: {
+  title: string
+  children: ReactNode
+  audit?: boolean
+  /** For a page that moves focus back to its heading (a row it showed is gone). */
+  headingRef?: RefObject<HTMLHeadingElement | null>
+}) {
   // Outside the app shell: the same tab title and focus move on each new page as the app's pages.
   const mainRef = useRef<HTMLElement>(null)
   const pathname = useRouterState({ select: (state) => (state.resolvedLocation ?? state.location).pathname })
@@ -44,7 +55,9 @@ export function StaffLayout({ title, children, audit = true }: { title: string; 
         </nav>
       </header>
       <main ref={mainRef} className="mx-auto flex max-w-5xl flex-col gap-6 px-4 py-6">
-        <h1 className="text-xl font-semibold break-words">{title}</h1>
+        <h1 ref={headingRef} tabIndex={-1} className="text-xl font-semibold break-words">
+          {title}
+        </h1>
         {audit && <Alert tone="info">{STAFF.audit}</Alert>}
         {children}
       </main>

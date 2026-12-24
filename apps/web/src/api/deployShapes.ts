@@ -2,6 +2,7 @@
 // for `mismatch` (captureShape.ts). The API's captures and the demo's answers are both checked
 // against them. Not imported by the app.
 import type { Shape } from './captureShape'
+import { HttpApi } from './http'
 
 export const RANGE: Shape = { p10: 'string', p50: 'string', p90: 'string' }
 export const RANGE_OR_NULL: Shape = { either: ['null', RANGE] }
@@ -145,4 +146,43 @@ export const REVIEW_DETAIL: Shape = {
   profile: 'object|null',
   facts: 'object',
   narrative: { '*': 'string' },
+}
+
+/** The daily drift check (PR #193 `GET …/drift`). */
+export const DRIFT: Shape = {
+  workloads: [{ workloadId: 'string', optionId: 'string', state: { oneOf: ['clear', 'watching', 'crossed'] }, sinceDate: 'string', marginPct: 'string|null' }],
+}
+
+// --- The API's own error bodies, read 24 Dec 2026 ----------------------------------------------
+// Problem details (apps/api main.py `_problem`, RFC 9457) for an HTTPException, and the bare
+// `{"detail": …}` every S5b route answers while deployment advice is off (deploy_routes
+// `not_available()`). PR #199 adds the build request's 409 and 404 (deploy_routes, report/copy.py).
+
+const problem = (status: number, title: string) => ({ type: 'about:blank', title, status, instance: '/v1/tenants/t/map/applications/g/options/w/o' })
+
+export const API_ERROR = {
+  adviceOff: [404, { detail: 'Not available for this workspace.' }],
+  reportNotYet: [404, problem(404, 'Report not found')],
+  groupGone: [404, problem(404, 'Group not found')],
+  optionGone: [404, problem(404, 'Option not found')],
+  workloadGone: [404, problem(404, 'Workload not found')],
+  itemGone: [404, problem(404, 'Item not found')],
+  buildRejected: [409, problem(409, "Cloudboosta reviewed this and doesn't recommend it, so we won't build it.")],
+  // TODO(#199): #199 round 3's 409 for an option the drift check withdrew; its code and text are
+  // the peer's to confirm (this stands in for them, as screenWords.ts ASK_REFUSED does).
+  buildWithdrawn: [409, { ...problem(409, 'This option was withdrawn.'), code: 'BUILD_WITHDRAWN' }],
+} as const satisfies Record<string, readonly [number, object]>
+
+/** What the screens get for one of those bodies: the error the real HTTP client throws for it. */
+export async function httpError([status, body]: readonly [number, object]): Promise<unknown> {
+  const real = globalThis.fetch
+  globalThis.fetch = async () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+  try {
+    return await new HttpApi('/api').getOptionDetail('t', 'g', 'w', 'o', null).then(
+      () => null,
+      (e: unknown) => e,
+    )
+  } finally {
+    globalThis.fetch = real
+  }
 }

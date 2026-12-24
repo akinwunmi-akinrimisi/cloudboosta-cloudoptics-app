@@ -805,6 +805,8 @@ export class HttpApi implements Api {
     if (!res.ok) {
       const problem = (await res.json().catch(() => ({}))) as {
         title?: string
+        /** The S5b-off 404 is only `{"detail": "Not available for this workspace."}` (deploy_routes). */
+        detail?: unknown
         code?: string
         errors?: { field: string; message: string }[]
       }
@@ -818,7 +820,8 @@ export class HttpApi implements Api {
         throw new ApiError(429, rateLimitedMessage(retryAfter), [], problem.code ?? 'rate_limited', retryAfter)
       }
       if (res.status === 401 && !this.provider && auth === true) this.signOut()
-      throw new ApiError(res.status, problem.title ?? `Request failed (${res.status})`, problem.errors, problem.code)
+      const said = problem.title ?? (typeof problem.detail === 'string' ? problem.detail : undefined)
+      throw new ApiError(res.status, said ?? `Request failed (${res.status})`, problem.errors, problem.code)
     }
     return res
   }

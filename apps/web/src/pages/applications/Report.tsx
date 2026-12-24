@@ -1,21 +1,21 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { ArrowLeft, ExternalLink } from 'lucide-react'
-import { useId, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
 import type { CouldntSee } from '../../api/costmap'
-import { rangeTable, type LegendRow, type MovesView, type OptionRow, type OptionsView, type ReportView } from '../../api/deploy'
+import { groupGone, rangeTable, type LegendRow, type MovesView, type OptionRow, type OptionsView, type ReportCouldntSee, type ReportView } from '../../api/deploy'
 import { useApi } from '../../app/context'
 import { Alert, Button, Card } from '../../components/ui'
 import type { CurrencyMode, FxRate } from '../../lib/currency'
 import { useWorkspace } from '../Workspace'
 import { BreakEvenChart } from './BreakEvenChart'
 import { OptionsGrid, isWithheld, sortOptions } from './OtherWays'
-import { failed, useMoves } from './useDeploy'
+import { failed, movesKey, useMoves } from './useDeploy'
 import { useDeployMoney } from './useDeployMoney'
-import { useBreakEven, useDeployReport, useOptions } from './useDeployScreens'
+import { breakEvenKey, optionsKey, reportKey, useBreakEven, useDeployReport, useOptions } from './useDeployScreens'
 import { COMPUTE_OPTIMIZER_URL, COULDNT_SEE_LINK, DEPLOY, FIX_TEXT, HOW, deployProblem, rangeCells, savingText, shortDay } from './words'
-import { REPORT, plainWording } from './screenWords'
+import { REPORT, missing, plainWording } from './screenWords'
 import './report.print.css'
 
 // Plan Task 34 (ADR-023 §10.6 as built, X4): the report of one application, in this order:
@@ -27,10 +27,12 @@ import './report.print.css'
 // figures come from the moves, options and break-even routes of the same report, through
 // `rangeTable` (S44). An option still being checked by Cloudboosta: the API's being-checked line
 // in place of its why, and its row shows no number (S47). Diagrams are a link. "Print or save as
-// PDF" uses the browser; report.print.css lays it out.
+// PDF" uses the browser; report.print.css lays it out. Each read takes the latest report, so a new
+// one can land between them: the page shows one report or says it just updated, never a mix.
 
 export function Report({ groupId }: { groupId: string }) {
   const api = useApi()
+  const qc = useQueryClient()
   const { tenantId } = useWorkspace()
   const t = tenantId ?? ''
   // The same query as the application page's (GroupReview's groupKey), so it is one request.
@@ -43,8 +45,22 @@ export function Report({ groupId }: { groupId: string }) {
   const moves = useMoves(t, groupId)
   const options = useOptions(t, groupId)
   const { view, fx } = useDeployMoney(t, group.data?.connectionId ?? '')
+  // Two report ids among the reads: read all four again once (break-even has no id of its own).
+  const mixed = new Set([report.data, moves.data, options.data].flatMap((d) => (d ? [d.reportId] : []))).size > 1
+  const asked = useRef(false)
+  const [reread, setReread] = useState(false)
+  useEffect(() => {
+    if (!mixed || asked.current) return
+    asked.current = true
+    const keys = [reportKey(t, groupId), movesKey(t, groupId), optionsKey(t, groupId), breakEvenKey(t, groupId)]
+    void Promise.all(keys.map((queryKey) => qc.invalidateQueries({ queryKey }))).then(() => setReread(true))
+  }, [mixed, qc, t, groupId])
   if (tenantId === null) return null
   const name = group.data?.name ?? ''
+  const again = mixed && (!reread || report.isFetching || moves.isFetching || options.isFetching)
+  const reading = report.isLoading || group.isLoading || moves.isLoading || options.isLoading || again
+  // A 404 says what is missing: no report yet, the application, or deployment advice (PR #192).
+  const lack = report.error != null && !failed(report) ? missing(report.error, REPORT.notYet) : null
   return (
     <div className="flex min-w-0 flex-col gap-6">
       <div data-print-hide="">
@@ -52,16 +68,17 @@ export function Report({ groupId }: { groupId: string }) {
           <ArrowLeft size={16} aria-hidden="true" /> {REPORT.back(name)}
         </Link>
       </div>
-      {(report.isLoading || group.isLoading) && <p className="text-sm text-secondary">{HOW.loading}</p>}
-      {/* Before the first report the API answers 404 "Report not found" (PR #192). */}
-      {report.error != null && !failed(report) && (
+      {reading && <p className="text-sm text-secondary">{HOW.loading}</p>}
+      {lack !== null && (
         <Alert tone="info">
-          <p className="font-medium">{REPORT.notYet}</p>
-          <p>{REPORT.none}</p>
+          <p className="font-medium">{lack}</p>
+          {lack === REPORT.notYet && <p>{REPORT.none}</p>}
         </Alert>
       )}
       {failed(report) && <Alert tone="error">{deployProblem(report.error)}</Alert>}
-      {report.data && group.data && (
+      {group.error != null && !groupGone(report.error) && <Alert tone="error">{missing(group.error, deployProblem(group.error))}</Alert>}
+      {mixed && !again && <Alert tone="info">{REPORT.mixed}</Alert>}
+      {report.data && group.data && !reading && !mixed && (
         <Body
           tenantId={tenantId}
           groupId={groupId}
@@ -168,8 +185,9 @@ function Body({
                   ))}
               </div>
             ))}
-        {others.map((p) => (
-          <div key={p} data-report-item="" className="flex min-w-0 flex-col gap-1">
+        {/* By place: two rejected variants of one option have the same line. */}
+        {others.map((p, i) => (
+          <div key={i} data-report-item="" className="flex min-w-0 flex-col gap-1">
             <p className="break-words">{plainWording(p)}</p>
             <WordingLine source={paragraphSource(p)} />
           </div>
@@ -178,31 +196,32 @@ function Body({
 
       <Section title={REPORT.couldntSee} note={r.wordingNote}>
         {/* The rows with their keys; with none, the section's own line ("We could see everything…"). */}
-        {r.couldntSee.length === 0 && <p className="break-words">{plainWording(s.couldntSee)}</p>}
-        <ul aria-label={REPORT.couldntSee} className="flex flex-col gap-2">
-          {r.couldntSee.map((row, i) => {
-            // The application's own line for it, which knows where the fix is, by the row's stable
-            // key (ADR-024 §11): the two may word it differently ("couldn't check yet").
-            const line = couldntSee.find((c) => c.key === row.key)
-            return (
-              <li key={`${row.key}:${i}`} className="break-words">
-                {line ? <span className="font-medium">{row.item}</span> : row.item}
-                {line && (
-                  <span className="block text-secondary">
-                    {REPORT.howToSeeMore}: {line.detail}
-                    <SeeMoreLink line={line} groupId={groupId} />
-                  </span>
-                )}
-              </li>
-            )
-          })}
-        </ul>
+        {r.couldntSee.length === 0 ? (
+          <p className="break-words">{plainWording(s.couldntSee)}</p>
+        ) : (
+          <ul aria-label={REPORT.couldntSee} className="flex flex-col gap-2">
+            {linesFor(r.couldntSee, couldntSee).map((line, i) => {
+              const row = r.couldntSee[i]!
+              return (
+                <li key={`${row.key}:${i}`} className="break-words">
+                  {line ? <span className="font-medium">{row.item}</span> : row.item}
+                  {line && (
+                    <span className="block text-secondary">
+                      {REPORT.howToSeeMore}: {line.detail}
+                      <SeeMoreLink line={line} groupId={groupId} />
+                    </span>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
         <WordingLine source="template" />
       </Section>
 
       <Section title={REPORT.appendix} note={r.wordingNote}>
         <div className="flex flex-col gap-2">
-          {gate && <p className="break-words">{REPORT.modelCheck(gate.message)}</p>}
+          {gate && <p className="break-words">{gate.message}</p>}
           {s.appendix.trim() !== '' && <p className="break-words">{plainWording(s.appendix)}</p>}
           <p>{REPORT.simulated(SIMULATED_MONTHS)}</p>
           <p>{REPORT.seedRule}</p>
@@ -214,6 +233,22 @@ function Body({
       </Section>
     </article>
   )
+}
+
+/**
+ * The application's own line for each report row, which knows where the fix is: by the row's
+ * stable key (ADR-024 §11) and its text first, then by key alone (the map may word it differently,
+ * "couldn't check yet"). A key can have two lines (ecs_schedules and its old-ARN line), so each
+ * line is used once.
+ */
+function linesFor(rows: ReportCouldntSee[], lines: CouldntSee[]): (CouldntSee | undefined)[] {
+  const free = [...lines]
+  const take = (ok: (c: CouldntSee) => boolean) => {
+    const i = free.findIndex(ok)
+    return i < 0 ? undefined : free.splice(i, 1)[0]
+  }
+  const exact = rows.map((row) => take((c) => c.key === row.key && c.item === row.item))
+  return rows.map((row, i) => exact[i] ?? take((c) => c.key === row.key))
 }
 
 /** A report section; the report's wordingNote, when there is one, closes each (plan Task 34). */

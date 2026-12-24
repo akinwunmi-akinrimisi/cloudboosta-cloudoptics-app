@@ -291,7 +291,7 @@ function Decide({ r }: { r: ReviewDetail }) {
         </p>
         {r.decidedAt && (
           <div>
-            <p>{STAFF.decided(REVIEW_STATUS[r.status as ReviewStatus] ?? r.status, r.decidedByEmail ?? '', shortDay(r.decidedAt))}</p>
+            <p>{STAFF.decided(REVIEW_STATUS[r.status as ReviewStatus] ?? r.status, r.decidedByEmail, shortDay(r.decidedAt))}</p>
             {r.note && <p className="break-words text-secondary">{r.note}</p>}
           </div>
         )}

@@ -251,7 +251,8 @@ export interface BreakEvenView {
 }
 
 /** One "What we couldn't see" row of a report. `key` is the row's stable key (ADR-024 §11), the
- *  same as the live `CouldntSee.key`, never a wording variant: match the live row by key. */
+ *  same as the live `CouldntSee.key`, never a wording variant. A key can have two rows
+ *  (ecs_schedules and its old-ARN line): match the live row by key and item text, then by key. */
 export interface ReportCouldntSee {
   key: string
   item: string

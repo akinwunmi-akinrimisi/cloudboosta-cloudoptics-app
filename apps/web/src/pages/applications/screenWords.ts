@@ -4,7 +4,9 @@
 // load only with the lazy pages that use them (PR #196 review: bundle headroom). The same scan of
 // words we never use covers this file (words.deploy.test.ts, npm run size).
 
-import { num } from './words'
+import { adviceOff, groupGone, notAvailable, reportNotYet, type OptionRow } from '../../api/deploy'
+import { ApiError } from '../../api/types'
+import { deployProblem, num } from './words'
 
 // --- PR 10b: other ways to run it, the option detail and the break-even chart (plan Task 33) -----
 
@@ -47,6 +49,10 @@ export const DETAIL = {
   groupGone: 'This application is no longer in your cost map.',
   /** The API's 404 "Not available for this workspace." (deployment advice is off). */
   adviceOff: 'Deployment advice is not turned on for this workspace.',
+  /** PR #199's 404 for an ask: the item is not in the latest report (any more). */
+  askGone: "This option isn't in the latest report any more, so it can't be asked for.",
+  askRejected: "Cloudboosta reviewed this option and doesn't recommend it, so it can't be asked for.",
+  askWithdrawn: "Your traffic has changed and this option no longer saves money, so it can't be asked for.",
   costTitle: 'Cost',
   listCost: (amount: string) => `At list price: ${amount} a month`,
   effectiveCost: (amount: string) => `With your discounts and commitments: ${amount} a month`,
@@ -132,6 +138,8 @@ export const REPORT = {
   /** The API's 404 "Report not found" before the first report exists. */
   notYet: 'Not available yet',
   none: 'A report is worked out after the map and the traffic reading are ready.',
+  /** The page's reads came from two reports, and still did when read again. */
+  mixed: 'The report just updated. Reload the page to see it.',
   summary: 'Summary',
   howItRuns: 'How it runs',
   tune: 'Tune what you have',
@@ -145,7 +153,6 @@ export const REPORT = {
   legendLine: (label: string, name: string) => `${label} is ${name}.`,
   howToSeeMore: 'How to let us see more',
   answerQ5: 'Answer question 5',
-  modelCheck: (message: string) => `Our model of this application against its bill: ${message}`,
   simulated: (n: number) => `${num(n)} simulated months per option`,
   seedRule: 'The same figures always give the same results: each option starts from a fixed point, so this report can be worked out again exactly.',
   model: (id: string) => `Wording model: ${id}`,
@@ -166,4 +173,41 @@ export const WORDING = {
   stateOn: 'On',
   stateOff: 'Off',
   saved: 'Saved.',
+}
+
+/** What a 404 is missing, by the API's words (PR #192 deploy_routes); `otherwise` for any other. */
+export function missing(error: unknown, otherwise: string): string {
+  if (reportNotYet(error)) return REPORT.notYet
+  if (groupGone(error)) return DETAIL.groupGone
+  if (adviceOff(error)) return DETAIL.adviceOff
+  return otherwise
+}
+
+/**
+ * The API's reason on an option the daily drift check withdrew (#193: `rank.TRAFFIC_CHANGED`, sent
+ * as `OptionRow.reason` from report/copy.py `REASON_TEXT["traffic_changed"]`, read 24 Dec 2026).
+ * The row stays `listed`, but it is not advice: #199 answers 409 to a request for it.
+ */
+export const WITHDRAWN_REASON = "This app's traffic has changed and this no longer saves money, so we no longer recommend it. We keep checking it every day."
+
+/** Whether the team can ask Cloudboosta to build an option (#199): advised now, so recommended or
+ *  listed, and not withdrawn by the drift check. */
+export const askable = (r: OptionRow): boolean => (r.status === 'recommended' || r.status === 'listed') && r.reason !== WITHDRAWN_REASON
+
+/**
+ * #199's 409 answers to "Ask Cloudboosta to build this", by the API's problem code or title, and
+ * the line for each. One place, so a code or text #199 changes is a one-line change.
+ */
+const ASK_REFUSED = new Map<string, string>([
+  // deploy_routes BUILD_REJECTED (report/copy.py), read 24 Dec 2026.
+  ["Cloudboosta reviewed this and doesn't recommend it, so we won't build it.", DETAIL.askRejected],
+  // TODO(#199): BUILD_WITHDRAWN (#199 round 3, the drift check withdrew it); its code and text are the peer's to confirm.
+  ['BUILD_WITHDRAWN', DETAIL.askWithdrawn],
+])
+
+/** Why an ask was refused: a 404 says what is gone, a 409 why it can't be built (ASK_REFUSED). */
+export function askProblem(error: unknown): string {
+  if (notAvailable(error)) return missing(error, DETAIL.askGone)
+  if (error instanceof ApiError && error.status === 409) return ASK_REFUSED.get(error.code ?? '') ?? ASK_REFUSED.get(error.message) ?? error.message
+  return deployProblem(error)
 }

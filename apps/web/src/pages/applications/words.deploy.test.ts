@@ -109,6 +109,13 @@ describe('PR 10b words', () => {
     // The page reads the review again on a 409, so nobody needs to reload it.
     expect(STAFF.conflict).toBe('This recommendation changed or was already decided. The page now shows its latest state.')
     expect(STAFF.conflict).not.toMatch(/reload/i)
+    // A decision reaches the customer with their next report (true before and after the follow-up
+    // PR in which a rejection queues one too), never "now".
+    expect(STAFF.approved).toBe('Approved. The customer sees this once their report updates.')
+    expect(STAFF.rejected).toBe('Rejected. The customer sees this once their report updates.')
+    // No one recorded as deciding: the line leaves out "by".
+    expect(STAFF.decided('Approved', 'reviewer@example.com', '17 Dec 2026')).toBe('Approved by reviewer@example.com on 17 Dec 2026.')
+    expect(STAFF.decided('Approved', null, '17 Dec 2026')).toBe('Approved on 17 Dec 2026.')
   })
 
   it('every new string passes the scan', () => {

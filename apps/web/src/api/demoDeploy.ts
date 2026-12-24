@@ -492,11 +492,21 @@ export function demoOptions(app: DemoApp): OptionsView {
   }
 }
 
-/** The detail of one option, or 404 when it is not there or still being checked (S47). */
+/**
+ * The row the API shows in full (deploy_routes `_option_of`): the given variant, or the first; 404
+ * "Workload not found" for another workload, "Option not found" for one not in the report or held
+ * back by Cloudboosta's review (pending or rejected, S47).
+ */
+function shownRow(app: DemoApp, workloadId: string, optionId: string, variant: string | null): OptionRow {
+  if (workloadId !== WORKLOADS[app].id) throw new ApiError(404, 'Workload not found')
+  const row = options(app, () => false).find((o) => o.optionId === optionId && (variant === null || (o.variant ?? '') === variant))
+  if (!row || row.review === 'pending' || row.review === 'rejected') throw new ApiError(404, 'Option not found')
+  return row
+}
+
+/** The detail of one option (404 as the API: `shownRow`). */
 export function demoOptionDetail(app: DemoApp, workloadId: string, optionId: string, variant: string | null): OptionDetail {
-  const w = WORKLOADS[app]
-  const row = options(app, () => false).find((o) => o.optionId === optionId && (variant === null || o.variant === variant))
-  if (workloadId !== w.id || !row || row.review === 'pending') throw new ApiError(404, 'Not found')
+  const row = shownRow(app, workloadId, optionId, variant)
   const move = m14()
   return {
     row,
@@ -525,10 +535,8 @@ export function demoOptionDetail(app: DemoApp, workloadId: string, optionId: str
 }
 
 /** Cost against traffic for the present and for the option: it crosses where the option starts to win. */
-export function demoBreakEven(app: DemoApp, workloadId: string, optionId: string): BreakEvenView {
-  const w = WORKLOADS[app]
-  const row = options(app, () => false).find((o) => o.optionId === optionId)
-  if (workloadId !== w.id || !row || row.review === 'pending') throw new ApiError(404, 'Not found')
+export function demoBreakEven(app: DemoApp, workloadId: string, optionId: string, variant: string | null = null): BreakEvenView {
+  shownRow(app, workloadId, optionId, variant)
   const ks = [0.25, 0.5, 1, 1.5, 2, 3, 4]
   const base = 545
   return {

@@ -4,15 +4,17 @@ import { join } from 'node:path'
 import { cleanup, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { CouldntSee } from '../../api/costmap'
+import type { CouldntSee, GroupDetail } from '../../api/costmap'
 import { demoMoves, demoOptions, type DemoApp } from '../../api/demoDeploy'
 import { breakEvenFor, reportFor } from '../../api/demoDeployScreens'
+import capturedMoves from '../../api/__fixtures__/deploy.moves.json'
 import capturedOptions from '../../api/__fixtures__/deploy.options.json'
 import capturedReport from '../../api/__fixtures__/deploy.report.json'
-import type { OptionsView, ReportView } from '../../api/deploy'
+import type { MovesView, OptionsView, ReportView } from '../../api/deploy'
+import { API_ERROR, httpError } from '../../api/deployShapes'
 import { ApiError } from '../../api/types'
-import { COULDNT_SEE_LINK, DEPLOY, FIX_TEXT } from './words'
-import { REPORT } from './screenWords'
+import { COULDNT_SEE_LINK, DEPLOY, FIX_TEXT, deployProblem } from './words'
+import { DETAIL, REPORT } from './screenWords'
 import { DRIFT_REASON, detailFor, open, workspace } from './testing'
 
 // Plan Task 34: the in-app report, in ADR-023 §10.6 order as built (X4), from the Task 27
@@ -45,12 +47,13 @@ async function mount(
   couldntSee?: CouldntSee[],
   report?: Promise<ReportView>,
   optionsOver: (o: OptionsView) => OptionsView = (o) => o,
+  moves: MovesView = demoMoves(app, () => false, () => false),
 ) {
   const ws = await workspace('member')
   const g = detailFor(ws.connectionId, couldntSee ? { couldntSee } : {})
   vi.spyOn(ws.api, 'getApplication').mockResolvedValue(g)
   vi.spyOn(ws.api, 'getDeployReport').mockImplementation(() => report ?? Promise.resolve(over(reportFor(app))))
-  vi.spyOn(ws.api, 'getMoves').mockResolvedValue(demoMoves(app, () => false, () => false))
+  vi.spyOn(ws.api, 'getMoves').mockResolvedValue(moves)
   vi.spyOn(ws.api, 'getOptions').mockResolvedValue(optionsOver(demoOptions(app)))
   const breakEven = vi.spyOn(ws.api, 'getBreakEven').mockImplementation(async (_t, _g, _w, o) => breakEvenFor(o))
   const t = await ws.api.getTenant(ws.tenantId)
@@ -62,6 +65,28 @@ async function mount(
 }
 
 const section = (name: string) => screen.getByRole('region', { name })
+
+/** The report page with each read set by the test, without waiting for the report to show. */
+async function start(
+  reads: {
+    application?: () => Promise<GroupDetail>
+    report?: () => Promise<ReportView>
+    moves?: () => Promise<MovesView>
+    options?: () => Promise<OptionsView>
+  } = {},
+) {
+  const ws = await workspace('member')
+  const g = detailFor(ws.connectionId)
+  vi.spyOn(ws.api, 'getApplication').mockImplementation(reads.application ?? (async () => g))
+  const report = vi.spyOn(ws.api, 'getDeployReport').mockImplementation(reads.report ?? (async () => reportFor('shop')))
+  const moves = vi.spyOn(ws.api, 'getMoves').mockImplementation(reads.moves ?? (async () => demoMoves('shop', () => false, () => false)))
+  const options = vi.spyOn(ws.api, 'getOptions').mockImplementation(reads.options ?? (async () => demoOptions('shop')))
+  vi.spyOn(ws.api, 'getBreakEven').mockImplementation(async (_t, _g, _w, o) => breakEvenFor(o))
+  const t = await ws.api.getTenant(ws.tenantId)
+  vi.spyOn(ws.api, 'getTenant').mockResolvedValue({ ...t, deployAdvice: true })
+  open(ws.api, `/applications/${g.id}/report`)
+  return { g, report, moves, options }
+}
 
 function remount() {
   cleanup()
@@ -197,10 +222,10 @@ describe('Report', () => {
     const rangeOnly = section(REPORT.legendTitle)
     expect(rangeOnly.textContent).toContain('Each range shows a low, a likely and a high amount')
     expect(within(rangeOnly).queryByRole('list')).toBeNull()
-    // No couldn't-see rows: the section's own line, and an empty list.
+    // No couldn't-see rows: the section's own line, and no list (not an empty labelled one).
     const unseen = section(REPORT.couldntSee)
     expect(within(unseen).getByText('We could see everything we needed for this report.')).toBeTruthy()
-    expect(within(unseen).queryAllByRole('listitem')).toHaveLength(0)
+    expect(within(unseen).queryByRole('list')).toBeNull()
     remount()
     await mount('legacy', (r) => ({ ...r, rangeLegend: '', legend: [] }))
     expect(screen.queryByRole('region', { name: REPORT.legendTitle })).toBeNull()
@@ -211,7 +236,7 @@ describe('Report', () => {
       { key: 'scaling_settings', item: "Scaling settings: couldn't check yet", detail: UPDATE, link: 'map_role' as const },
       ALL_ELEVEN.find((l) => l.key === 'request_limits')!,
     ]
-    await mount('shop', () => capturedReport as unknown as ReportView, live, undefined, () => capturedOptions as unknown as OptionsView)
+    await mount('shop', () => capturedReport as unknown as ReportView, live, undefined, () => capturedOptions as unknown as OptionsView, capturedMoves as unknown as MovesView)
     const legend = section(REPORT.legendTitle)
     expect(legend.textContent).toContain(capturedReport.rangeLegend)
     // One name, not split at its ". ".
@@ -272,7 +297,9 @@ describe('Report', () => {
   it('appendix: the model check, lists, simulated months, model and advisory notice', async () => {
     const { g } = await mount('shop')
     const appendix = section(REPORT.appendix)
-    expect(within(appendix).getByText(REPORT.modelCheck('Our model of this application is within 5% of your bill.'))).toBeTruthy()
+    // The API's gate line names what it checks: shown as it is, without a label that says it twice.
+    expect(within(appendix).getByText('Our model of this application is within 5% of your bill.')).toBeTruthy()
+    expect(appendix.textContent!.match(/Our model of/g)).toHaveLength(1)
     expect(appendix.textContent).toContain('Prices for AmazonEC2-us-east-1 are from the AWS Price List, version 20261211093000.')
     expect(within(appendix).getByText('2,000 simulated months per option')).toBeTruthy()
     expect(within(appendix).getByText(REPORT.seedRule)).toBeTruthy()
@@ -292,6 +319,98 @@ describe('Report', () => {
     open(ws.api, `/applications/${g.id}/report`)
     expect(await screen.findByText(REPORT.notYet)).toBeTruthy()
     expect(screen.queryByRole('heading', { level: 1, name: REPORT.title(g.name) })).toBeNull()
+  })
+
+  it("each 404 says what is missing: not yet, the application, or deployment advice (the API's bodies through the HTTP client)", async () => {
+    const lines: [keyof typeof API_ERROR, string][] = [
+      ['reportNotYet', REPORT.notYet],
+      ['groupGone', DETAIL.groupGone],
+      ['adviceOff', DETAIL.adviceOff],
+    ]
+    for (const [body, line] of lines) {
+      const error = await httpError(API_ERROR[body])
+      await start({ report: () => Promise.reject(error) })
+      expect(await screen.findByText(line, {}, { timeout: 10_000 })).toBeTruthy()
+      for (const [, other] of lines) if (other !== line) expect(screen.queryByText(other)).toBeNull()
+      // "Worked out after the map and the traffic reading" is said only of a report not made yet.
+      expect(screen.queryByText(REPORT.none) !== null).toBe(body === 'reportNotYet')
+      remount()
+    }
+  })
+
+  it("when the application can't be read, the page says so instead of showing nothing", async () => {
+    await start({ application: () => Promise.reject(new ApiError(500, 'Server error')) })
+    expect(await screen.findByText(deployProblem(new ApiError(500, 'Server error')), {}, { timeout: 10_000 })).toBeTruthy()
+    remount()
+    const gone = await httpError(API_ERROR.groupGone)
+    await start({ application: () => Promise.reject(gone) })
+    expect(await screen.findByText(DETAIL.groupGone, {}, { timeout: 10_000 })).toBeTruthy()
+  })
+
+  it('two rejected variants of one option give two lines, each its own item (keyed by place, not by text)', async () => {
+    const line = "Cloudboosta reviewed moving web service 1 to ECS Express Mode and doesn't recommend it."
+    const errors = vi.spyOn(console, 'error')
+    await mount('shop', (r) => ({ ...r, sections: { ...r.sections, otherWays: `${line}\n\n${line}` } }))
+    const items = within(section(REPORT.otherWays)).getAllByText(line)
+    expect(items).toHaveLength(2)
+    expect(new Set(items.map((p) => p.closest('[data-report-item]'))).size).toBe(2)
+    expect(errors.mock.calls.flat().join(' ')).not.toMatch(/same key/)
+  })
+
+  it("couldn't-see rows sharing a key are matched by key and item text, each of the map's lines once", async () => {
+    // ADR-024 section 11: ecs_schedules has its old-ARN line as well; memory_use has memory_use_ecs.
+    const OLD_ARN = 'One ECS service uses the older ARN format and we couldn\'t read its cluster'
+    const AGENT = 'The CloudWatch agent shows this (your choice, extra AWS cost)'
+    const CONTAINER = "We don't read container memory yet"
+    const live: CouldntSee[] = [
+      { key: 'ecs_schedules', item: 'ECS schedules and forecasts', detail: UPDATE, link: 'map_role' },
+      { key: 'ecs_schedules', item: 'ECS schedules and forecasts', detail: OLD_ARN, link: null },
+      { key: 'memory_use', item: 'Server memory use', detail: AGENT, link: null },
+      { key: 'memory_use', item: 'ECS task sizes', detail: CONTAINER, link: null },
+    ]
+    const rows = [
+      { key: 'ecs_schedules', item: 'ECS schedules and forecasts' },
+      { key: 'ecs_schedules', item: 'ECS schedules and forecasts' },
+      { key: 'memory_use', item: 'ECS task sizes' },
+      { key: 'memory_use', item: 'Server memory use' },
+    ]
+    await mount('shop', (r) => ({ ...r, couldntSee: rows, sections: { ...r.sections, couldntSee: rows.map((x) => x.item).join('\n') } }), live)
+    const items = within(within(section(REPORT.couldntSee)).getByRole('list')).getAllByRole('listitem').map((li) => li.textContent!)
+    expect(items[0]).toContain(UPDATE)
+    expect(items[0]).not.toContain(OLD_ARN)
+    expect(items[1]).toContain(OLD_ARN)
+    expect(items[2]).toContain(CONTAINER)
+    expect(items[2]).not.toContain(AGENT)
+    expect(items[3]).toContain(AGENT)
+  })
+
+  it('reads of two different reports: read again once, then show the one report', async () => {
+    // A new report can land between the four reads (report, moves, options, break-even).
+    const older = { ...demoMoves('shop', () => false, () => false), reportId: 'rep-older' }
+    let reads = 0
+    const { g, moves } = await start({ moves: async () => (++reads === 1 ? older : demoMoves('shop', () => false, () => false)) })
+    expect(await screen.findByRole('heading', { level: 1, name: REPORT.title(g.name) }, { timeout: 10_000 })).toBeTruthy()
+    expect(moves).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText(REPORT.mixed)).toBeNull()
+  })
+
+  it('still two reports after the second read: says the report just updated, and shows neither', async () => {
+    const older = { ...demoOptions('shop'), reportId: 'rep-older' }
+    const { g, options, report } = await start({ options: async () => older })
+    expect(await screen.findByText(REPORT.mixed, {}, { timeout: 10_000 })).toBeTruthy()
+    expect(screen.queryByRole('heading', { level: 1, name: REPORT.title(g.name) })).toBeNull()
+    // Read again once, not over and over.
+    await new Promise((r) => setTimeout(r, 300))
+    expect(options).toHaveBeenCalledTimes(2)
+    expect(report).toHaveBeenCalledTimes(2)
+  })
+
+  it('a report without a model id (the summary fell back to template text) has no model line', async () => {
+    await mount('shop', (r) => ({ ...r, modelId: null, narrativeSource: Object.fromEntries(Object.keys(r.narrativeSource).map((k) => [k, 'template'])) }))
+    const appendix = section(REPORT.appendix)
+    expect(appendix.textContent).not.toContain(REPORT.model(''))
+    expect(appendix.textContent).not.toContain('null')
+    expect(within(appendix).getByText(REPORT.claudeWroteNone)).toBeTruthy()
   })
 
   it('print stylesheet hides navigation; the print button prints', async () => {

@@ -42,9 +42,10 @@ export const STAFF = {
   note: 'Note',
   noteHint: 'Say why. A rejection needs a note; the note stays with the review.',
   noteRequired: 'A rejection needs a note.',
-  approved: 'Approved. The customer now sees this option.',
-  rejected: 'Rejected. The customer will not see this option.',
-  decided: (decision: string, by: string, day: string) => `${decision} by ${by} on ${day}.`,
+  // True before and after the follow-up PR in which a rejection queues a report too.
+  approved: 'Approved. The customer sees this once their report updates.',
+  rejected: 'Rejected. The customer sees this once their report updates.',
+  decided: (decision: string, by: string | null, day: string) => `${decision}${by ? ` by ${by}` : ''} on ${day}.`,
   // The page reads the review again on a 409, so nobody needs to reload it.
   conflict: 'This recommendation changed or was already decided. The page now shows its latest state.',
   stale: 'The latest report no longer has this recommendation as it was queued, so a decision can’t be recorded. It comes back to the queue under its new figures.',
@@ -63,6 +64,8 @@ export const STAFF = {
   setStatus: (item: string, workspace: string) => `Status of the request for ${item} from ${workspace}`,
   save: 'Save',
   statusSaved: (status: string) => `Saved: ${status}.`,
+  /** #199 leaves closed requests out of the working list, so the row goes. */
+  closedGone: (item: string, workspace: string) => `Closed the request for ${item} from ${workspace}. Closed requests leave this list.`,
   // Acceptance
   acceptanceTitle: 'Acceptance',
   acceptanceIntro: 'Counts only: no workspace, application or resource is named here.',

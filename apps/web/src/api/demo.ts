@@ -1722,10 +1722,10 @@ export class DemoApi implements Api {
     return structuredClone(withDetailParts(demoOptionDetail(this.deployApp(tenantId, groupId), workloadId, optionId, variant)))
   }
 
-  async getBreakEven(tenantId: string, groupId: string, workloadId: string, optionId: string, _variant?: string | null): Promise<BreakEvenView> {
+  async getBreakEven(tenantId: string, groupId: string, workloadId: string, optionId: string, variant?: string | null): Promise<BreakEvenView> {
     await this.tick()
-    // Answers 404 for an option still being checked (S47), then the PR 10b curves.
-    demoBreakEven(this.deployApp(tenantId, groupId), workloadId, optionId)
+    // Answers 404 as the API does (a row held back by the review, or not there), then the PR 10b curves.
+    demoBreakEven(this.deployApp(tenantId, groupId), workloadId, optionId, variant ?? null)
     return structuredClone(breakEvenFor(optionId))
   }
 
