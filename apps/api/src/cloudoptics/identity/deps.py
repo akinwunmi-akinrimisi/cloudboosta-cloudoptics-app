@@ -104,13 +104,20 @@ def email_in_use_problem() -> ApiProblem:
     return ApiProblem(status.HTTP_409_CONFLICT, "email_in_use", EMAIL_IN_USE_TITLE)
 
 
+async def rate_limited_claims(claims: Annotated[Claims, Depends(bearer_claims)]) -> Claims:
+    """The token's claims, counted against the user's rate limit before the request takes a
+    database connection: ``current_user`` declares this before its session, and FastAPI
+    solves a dependency's sub-dependencies first, in the order declared (ADR-029 §4), so a
+    429 and the limiter's own write never hold one of the request pool's connections."""
+    await ratelimit.per_user(claims.subject)
+    return claims
+
+
 async def current_user(
-    claims: Annotated[Claims, Depends(bearer_claims)], session: Session
+    claims: Annotated[Claims, Depends(rate_limited_claims)], session: Session
 ) -> CurrentUser:
     """Find or create the user for this token (just-in-time provisioning), applying the
-    email collision policy (module docstring). Counts the request against the user's rate
-    limit first."""
-    await ratelimit.per_user(claims.subject)
+    email collision policy (module docstring). The rate limit has been counted already."""
     row = (
         await session.execute(
             text(SIGN_IN_SQL),

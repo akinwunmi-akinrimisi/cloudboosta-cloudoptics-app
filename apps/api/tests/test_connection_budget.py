@@ -472,6 +472,66 @@ def test_3a_3_every_place_that_opens_a_database_connection_is_counted() -> None:
     }
 
 
+def _api_routes(routes: list[Any]) -> list[Any]:
+    """Every route of the app, including those of included routers (FastAPI 0.168 keeps an
+    included router's routes behind ``original_router``)."""
+    from fastapi.routing import APIRoute
+
+    found: list[Any] = []
+    for route in routes:
+        if isinstance(route, APIRoute):
+            found.append(route)
+        inner = getattr(route, "original_router", None)
+        if inner is not None:
+            found.extend(_api_routes(inner.routes))
+    return found
+
+
+def _solved_in_order(dependant: Any) -> list[Any]:
+    """The dependencies FastAPI solves for a route, in order: each one's own dependencies
+    first, then itself; one cached per request ("FastAPI will know to call that
+    sub-dependency only once per request", FastAPI docs, sub-dependencies)."""
+    order: list[Any] = []
+
+    def walk(node: Any) -> None:
+        for sub in node.dependencies:
+            if sub.use_cache and sub.call in order:
+                continue
+            walk(sub)
+            order.append(sub.call)
+
+    walk(dependant)
+    return order
+
+
+def test_3a_3_every_route_counts_its_rate_limits_before_it_takes_a_connection(app) -> None:  # type: ignore[no-untyped-def]
+    """A 429, and the limiter's own write on the side pool, must not hold one of the three
+    request connections (ADR-029 §4): on every route the per-user and per-address limits
+    are solved before the session that takes the connection."""
+    from cloudoptics.identity import deps
+    from cloudoptics.platform import ratelimit
+
+    routes = _api_routes(app.routes)
+    assert len(routes) > 100  # the walk reached the included routers
+    checked = 0
+    for route in routes:
+        order = _solved_in_order(route.dependant)
+        if db.session_dependency not in order:
+            continue
+        session_at = order.index(db.session_dependency)
+        limits = [
+            i
+            for i, call in enumerate(order)
+            if call is deps.rate_limited_claims
+            or getattr(call, "__module__", "") == ratelimit.__name__
+        ]
+        if deps.current_user in order:
+            assert deps.rate_limited_claims in order, route.path
+        checked += bool(limits)
+        assert all(i < session_at for i in limits), (sorted(route.methods), route.path)
+    assert checked > 100
+
+
 def test_3a_3_readyz_answers_before_app_platform_gives_up_on_it() -> None:
     """/readyz stops waiting for the database before App Platform's health check times out,
     so the check gets a 503 from the API, not a hang (app spec reference: timeout_seconds)."""

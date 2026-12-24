@@ -298,41 +298,92 @@ async def test_3a_3_a_network_error_is_a_provider_error_not_a_crash() -> None:
         await workos_verifier(refused).mfa_enrolled(USER)
 
 
-@pytest.mark.parametrize("failure", ["server error", "slow", "network"])
-@pytest.mark.parametrize("enrolled", [True, False])
-async def test_3a_3_when_workos_fails_the_last_answer_stands_in(
-    monkeypatch, failure: str, enrolled: bool
-) -> None:  # type: ignore[no-untyped-def]
-    monkeypatch.setattr(auth_module, "FACTOR_LOOKUP_TIMEOUT_S", 0.2)
-    calls = 0
+def _failing_after_first(failure: str, first: dict[str, Any]) -> Any:
+    """A WorkOS that answers ``first`` once, then fails the way ``failure`` says."""
+    calls = {"n": 0}
 
     async def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            return httpx.Response(200, json=TOTP if enrolled else {"data": []})
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(200, json=first)
         if failure == "slow":
             await asyncio.sleep(5)
         if failure == "network":
             raise httpx.ConnectError("refused", request=request)
         return httpx.Response(500, json={})
 
+    handler.calls = calls  # type: ignore[attr-defined]
+    return handler
+
+
+FAILURES = ["server error", "slow", "network"]
+
+
+@pytest.mark.parametrize("failure", FAILURES)
+async def test_3a_3_when_workos_fails_an_old_no_factor_answer_still_denies(
+    monkeypatch, failure: str
+) -> None:  # type: ignore[no-untyped-def]
+    """A "no factor" answer can only deny, as a fresh check might: it stands in for up to
+    FACTOR_STALE_SECONDS while WorkOS fails (ADR-029 §8)."""
+    monkeypatch.setattr(auth_module, "FACTOR_LOOKUP_TIMEOUT_S", 0.2)
+    handler = _failing_after_first(failure, {"data": []})
     v = workos_verifier(handler)
-    assert await v.mfa_enrolled(USER) is enrolled
-    _answer_is_old(v, enrolled, age=120)  # past its 60 s: WorkOS is asked again, and fails
-    assert await v.mfa_enrolled(USER) is enrolled
-    assert calls == 2
-    # Older than FACTOR_STALE_SECONDS it no longer counts: closed.
-    _answer_is_old(v, enrolled, age=auth_module.FACTOR_STALE_SECONDS + 10)
+    assert await v.mfa_enrolled(USER) is False
+    _answer_is_old(v, False, age=120)  # past its 60 s: WorkOS is asked again, and fails
+    assert await v.mfa_enrolled(USER) is False
+    assert handler.calls["n"] == 2
+    _answer_is_old(v, False, age=auth_module.FACTOR_STALE_SECONDS + 10)
     with pytest.raises(ProviderError):
         await v.mfa_enrolled(USER)
+
+
+@pytest.mark.parametrize("failure", FAILURES)
+async def test_3a_3_a_removed_factor_is_never_vouched_for_by_an_old_answer(
+    monkeypatch, failure: str
+) -> None:  # type: ignore[no-untyped-def]
+    """A "has a factor" answer is trusted for its 60 s and no longer: past that, the factor
+    may have been removed, so a WorkOS failure fails closed instead of letting the user in."""
+    monkeypatch.setattr(auth_module, "FACTOR_LOOKUP_TIMEOUT_S", 0.2)
+    handler = _failing_after_first(failure, TOTP)
+    v = workos_verifier(handler)
+    assert await v.mfa_enrolled(USER) is True
+    _answer_is_old(v, True, age=auth_module.FACTOR_TTL_SECONDS - 30)
+    assert await v.mfa_enrolled(USER) is True  # within its 60 s: WorkOS is not asked
+    assert handler.calls["n"] == 1
+    for age in (auth_module.FACTOR_TTL_SECONDS + 1, 120, 3000):
+        _answer_is_old(v, True, age=age)
+        with pytest.raises(ProviderError):
+            await v.mfa_enrolled(USER)
+
+
+@pytest.mark.parametrize("refused", [401, 403])
+@pytest.mark.parametrize("known", [True, False, None])
+async def test_3a_3_workos_refusing_our_key_fails_closed_and_logs_an_error(
+    caplog, refused: int, known: bool | None
+) -> None:  # type: ignore[no-untyped-def]
+    """401/403 means our API key is wrong: nothing to wait out, so no cached answer stands
+    in, whatever it says, and the error is logged (without the key)."""
+    v = workos_verifier(lambda _r: httpx.Response(refused, json={"message": "Unauthorized"}))
+    if known is not None:
+        _answer_is_old(v, known, age=120)
+    with (
+        caplog.at_level("WARNING", logger="cloudoptics.identity.auth"),
+        pytest.raises(ProviderError),
+    ):
+        await v.mfa_enrolled(USER)
+    errors = [r for r in caplog.records if r.levelname == "ERROR"]
+    assert len(errors) == 1, caplog.records
+    assert str(refused) in errors[0].getMessage()
+    assert "sk_test_key" not in caplog.text
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]  # no stand-in used
 
 
 async def test_3a_3_a_workspace_requiring_mfa_answers_503_quickly_when_workos_hangs(
     client: AsyncClient, login, owner_sql, monkeypatch
 ) -> None:  # type: ignore[no-untyped-def]
     """Through the API: with no known answer the request fails closed (503) after the
-    lookup's limit, not after httpx's 10 s; with a known one it goes on (200)."""
+    lookup's limit, not after httpx's 10 s; an old "has a factor" answer is not reused (503),
+    an old "no factor" answer denies (401 mfa_required)."""
     from cloudoptics.identity import auth, deps
 
     monkeypatch.setattr(auth_module, "FACTOR_LOOKUP_TIMEOUT_S", 0.3)
@@ -374,5 +425,10 @@ async def test_3a_3_a_workspace_requiring_mfa_answers_503_quickly_when_workos_ha
     hang["on"] = False
     assert (await client.get(path, headers=headers)).status_code == 200  # now known
     hang["on"] = True
-    workos._factors[user] = (time.monotonic() - 1, True)  # past its 60 s, WorkOS hangs
-    assert (await client.get(path, headers=headers)).status_code == 200  # the known answer
+    # Past its 60 s, WorkOS hangs: "has a factor" is not reused (it may have been removed).
+    workos._factors[user] = (time.monotonic() - 1, True)
+    assert (await client.get(path, headers=headers)).status_code == 503
+    # A "no factor" answer still stands in: it denies, as a fresh check might.
+    workos._factors[user] = (time.monotonic() - 1, False)
+    r = await client.get(path, headers=headers)
+    assert r.status_code == 401 and r.json()["code"] == "mfa_required", r.text

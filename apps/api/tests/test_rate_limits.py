@@ -94,6 +94,46 @@ async def test_signed_in_user_is_limited(client: AsyncClient, login, limits) -> 
     assert (await client.get("/v1/me", headers=other)).status_code == 200
 
 
+async def test_3a_3_a_429_never_takes_a_request_connection(
+    client: AsyncClient, login, limits
+) -> None:  # type: ignore[no-untyped-def]
+    """The per-user limit is counted before the request takes its database connection
+    (ADR-029 §4): with every request connection held elsewhere, an over-limit request still
+    answers 429 at once, and the request pool hands it no connection."""
+    import time
+
+    from sqlalchemy import event
+
+    from cloudoptics.platform import db
+
+    headers = await login()
+    limits.rate_limit_user_per_minute = 1
+    for _ in range(3):  # the limit is reached (login may have counted already)
+        if (await client.get("/v1/me", headers=headers)).status_code == 429:
+            break
+    engine = db.get_engine()
+    pool = db.pool_settings("main")
+    held = [await engine.connect() for _ in range(pool["pool_size"] + pool["max_overflow"])]
+    checkouts: list[object] = []
+
+    def count(*_: object) -> None:
+        checkouts.append(1)
+
+    event.listen(engine.sync_engine, "checkout", count)
+    try:
+        started = time.monotonic()
+        r = await client.get("/v1/me", headers=headers)
+        took = time.monotonic() - started
+    finally:
+        event.remove(engine.sync_engine, "checkout", count)
+        for conn in held:
+            await conn.close()
+    assert_rate_limited(r, "user")
+    assert checkouts == []
+    assert "server-timing" not in r.headers  # no connection taken, no wait to report
+    assert took < pool["pool_timeout"] / 2  # not a wait for the pool
+
+
 async def test_workspace_limits_are_separate_and_outsiders_cannot_use_them_up(
     client: AsyncClient, login, limits
 ) -> None:
