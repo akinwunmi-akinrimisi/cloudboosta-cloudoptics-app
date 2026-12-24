@@ -526,7 +526,9 @@ export function demoReport(app: DemoApp): ReportView {
     narrativeSource: { summary: 'template' },
     modelId: null,
     wordingNote: null,
-    legend: 'Ranges show low, likely and high. They are our estimate.',
+    couldntSee: [],
+    rangeLegend: 'Ranges show low, likely and high. They are our estimate.',
+    legend: [],
     diagramLink: null,
   }
 }

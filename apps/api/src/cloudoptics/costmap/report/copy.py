@@ -915,12 +915,16 @@ GATE_TEXT: Mapping[str, str] = MappingProxyType(
 #: What a recommended option that needs our review says, before and after (FQ1).
 BEING_CHECKED_LABEL = "Being checked by Cloudboosta"
 REVIEWED_LABEL = "Reviewed by Cloudboosta"
-#: The report's legend: how to read a range, then what each label stands for (names off).
+#: A recommendation Cloudboosta's technical lead rejected, while the rejection stands under its
+#: decision key (#192 review; founder-changeable): not a recommendation, shown with no number.
+REJECTED_LABEL = "Not recommended after Cloudboosta's review"
+REJECTED_TEXT = "Cloudboosta reviewed moving {label} to {title} and doesn't recommend it."
+#: How to read a range (``ReportView.rangeLegend``). What each label stands for (names off)
+#: is data, ``ReportView.legend`` rows of label and name, never one sentence to split.
 RANGE_LEGEND = (
     "Each range shows a low, a likely and a high amount: our estimate is likely to fall "
     "between the low and the high."
 )
-LABEL_LEGEND = "{label} is {name}."
 NO_TUNE = "We have no change to recommend to how this application runs today."
 NO_OTHER_WAYS = "We have no other way of running this application to recommend yet."
 NOTHING_UNSEEN = "We could see everything we needed for this report."

@@ -188,6 +188,12 @@ def enrolment_state(enrolment: Any) -> bool | None:
     return None
 
 
+def over_limit_item(n: int) -> str:
+    """``workloads_over_limit``'s line for ``n`` parts (the report's row says it the same way,
+    ``deploy_views.couldnt_rows``)."""
+    return TEXT["workloads_over_limit"][0].format(n=n, parts="part" if n == 1 else "parts")
+
+
 def _line(
     key: str, text: str | None = None, link: CouldntSeeLink | None = None, **fill: object
 ) -> CouldntSee:

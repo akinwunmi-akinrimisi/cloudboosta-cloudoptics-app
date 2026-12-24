@@ -12,6 +12,7 @@ report}.json`` are written here from real responses.
 
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -27,11 +28,14 @@ from test_identity import create_tenant
 from test_profile_job import DAY1, clear, cw
 
 from cloudoptics.costmap import deploy_jobs
-from cloudoptics.costmap.deploy.plan import Plan, canonical
+from cloudoptics.costmap.deploy.draws import PROFILE_OUTDATED_OVER_LIMIT
+from cloudoptics.costmap.deploy.plan import Plan, WorkloadPlan, canonical
 from cloudoptics.costmap.deploy.replatform import OptionEval
 from cloudoptics.costmap.deploy.types import DeployContext
 from cloudoptics.costmap.deploy_jobs import ReportRows
 from cloudoptics.costmap.deploy_reviews import sync_report
+from cloudoptics.costmap.deploy_views import couldnt_rows
+from cloudoptics.costmap.report.copy import RANGE_LEGEND, fmt_money, fmt_payback, fmt_range_parts
 from cloudoptics.costmap.report.narrative import write_narrative
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.settings import get_settings
@@ -171,6 +175,28 @@ def row_of(body: dict[str, Any], workload: str, option: tuple[str, str]) -> dict
     return next(o for o in w["options"] if (o["optionId"], o["variant"]) == option)
 
 
+def figures(e: OptionEval) -> set[str]:
+    """Every figure of an option as the report could write it, and as stored."""
+    out: set[str] = set()
+    for r in (e.saving, e.one_off):
+        if r is not None:
+            out |= set(fmt_range_parts(r))
+            out |= {str(r.p10), str(r.p50), str(r.p90)}
+    for x in (e.list_month_usd, e.effective_month_usd):
+        if x is not None:
+            out |= {fmt_money(x), str(x)}
+    if e.payback is not None:
+        out.add(fmt_payback(e.payback))
+    return out
+
+
+def assert_no_figures(report: dict[str, Any], e: OptionEval) -> None:
+    """No figure of ``e`` anywhere in the report's answer (every section, legend and all)."""
+    whole = json.dumps(report)
+    found = sorted(f for f in figures(e) if f in whole)
+    assert not found, found
+
+
 NUMBERS = (
     "listMonthUsd",
     "effectiveMonthUsd",
@@ -224,12 +250,8 @@ async def test_pending_recommendation_hides_numbers_and_narrative(  # type: igno
         assert row["beforeYouMove"] == []
         # The report names it as being checked, with no number and no why: section.
         rep = (await client.get(path(w.tenant, group, "/report"), headers=w.headers)).json()
-        other = rep["sections"]["otherWays"]
-        assert "being checked by Cloudboosta" in other
-        fargate = option_of(plan, FARGATE)
-        assert fargate.saving is not None
-        for figure in (fargate.saving.p50, fargate.saving.p10):
-            assert f"{figure:.0f}" not in other
+        assert "being checked by Cloudboosta" in rep["sections"]["otherWays"]
+        assert_no_figures(rep, option_of(plan, FARGATE))
     finally:
         clear(owner_sql, w)
 
@@ -280,6 +302,81 @@ async def test_review_off_shows_everything(  # type: ignore[no-untyped-def]
             headers=w.headers,
         )
         assert r.status_code == 200
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_review_turned_on_hides_a_report_made_with_it_off(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """#192 review: the gate fails closed. A report made with review off shows its
+    recommendations; once review is on, they hide at once (list, detail, break-even and the
+    whole report), before any report is made again."""
+    w, group, contexts, gated = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        monkeypatch.setattr(get_settings(), "costmap_deploy_review", False)
+        plan = reviews_off(gated)
+        await write_report(
+            w.tenant, group, plan, contexts, at=DAY1 + timedelta(hours=2), review_on=False
+        )
+        wl, e = web_workload(plan), option_of(plan, FARGATE)
+        detail = path(w.tenant, group, f"/options/{wl}/ecs_fargate?variant=x86_64")
+        breakeven = path(w.tenant, group, f"/options/{wl}/ecs_fargate/break-even")
+        body = (await client.get(path(w.tenant, group, "/options"), headers=w.headers)).json()
+        assert row_of(body, wl, FARGATE)["saving"] is not None
+        # Claude's stored summary quotes the option's figures (valid when it was written).
+        said = "Moving the web service saves " + "; ".join(sorted(figures(e))) + "."
+        owner_sql(
+            "UPDATE map_report SET narrative = %s::jsonb, narrative_source = %s::jsonb "
+            "WHERE id = (SELECT id FROM map_report WHERE group_id = %s AND status = 'ready' "
+            "ORDER BY created_at DESC LIMIT 1)",
+            json.dumps({"summary": said}),
+            json.dumps({"summary": "llm"}),
+            group,
+        )
+        rep = (await client.get(path(w.tenant, group, "/report"), headers=w.headers)).json()
+        assert rep["sections"]["summary"] == said
+        assert any(s.startswith("why:") for s in rep["narrativeSource"])
+        # Review on: hidden at once.
+        monkeypatch.setattr(get_settings(), "costmap_deploy_review", True)
+        body = (await client.get(path(w.tenant, group, "/options"), headers=w.headers)).json()
+        row = row_of(body, wl, FARGATE)
+        assert row["review"] == "pending"
+        assert all(row[k] is None for k in NUMBERS), row
+        assert (await client.get(detail, headers=w.headers)).status_code == 404
+        assert (await client.get(breakeven, headers=w.headers)).status_code == 404
+        rep = (await client.get(path(w.tenant, group, "/report"), headers=w.headers)).json()
+        assert_no_figures(rep, e)
+        assert "being checked by Cloudboosta" in rep["sections"]["otherWays"]
+        # The stored summary quoted it: the summary is template text from the gated pack.
+        assert rep["narrativeSource"]["summary"] == "template"
+        assert not any(s.startswith("why:") for s in rep["narrativeSource"])
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_row_without_a_stored_review_stays_hidden(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """A row needing review with no stored ``review`` (a report from before 0074) is never
+    shown as approved, whatever the setting is now."""
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        owner_sql(
+            "UPDATE map_option_eval SET review = NULL WHERE option_id = 'ecs_fargate' "
+            "AND variant = 'x86_64' AND report_id = (SELECT id FROM map_report "
+            "WHERE group_id = %s AND status = 'ready' ORDER BY created_at DESC LIMIT 1)",
+            group,
+        )
+        wl = web_workload(plan)
+        breakeven = path(w.tenant, group, f"/options/{wl}/ecs_fargate/break-even")
+        for review_on in (True, False):
+            monkeypatch.setattr(get_settings(), "costmap_deploy_review", review_on)
+            body = (await client.get(path(w.tenant, group, "/options"), headers=w.headers)).json()
+            row = row_of(body, wl, FARGATE)
+            assert row["review"] == "pending", review_on
+            assert all(row[k] is None for k in NUMBERS), row
+            assert (await client.get(breakeven, headers=w.headers)).status_code == 404
     finally:
         clear(owner_sql, w)
 
@@ -437,26 +534,76 @@ async def test_report_rerender_makes_no_model_call(  # type: ignore[no-untyped-d
     client: AsyncClient, login, owner_sql, monkeypatch, cw
 ) -> None:
     import anthropic
+    from pydantic import SecretStr
 
     w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
     try:
         approve_all(owner_sql, group)
         await write_report(w.tenant, group, plan, contexts, at=DAY1 + timedelta(hours=2))
+        # Claude's wording as the report job stored it (validated then): distinct text.
+        said = "Wording Claude wrote for this report, stored and never asked for again."
+        owner_sql(
+            "UPDATE map_report SET narrative = %s::jsonb, narrative_source = %s::jsonb, "
+            "model_id = 'claude-opus-5-5' WHERE id = (SELECT id FROM map_report "
+            "WHERE group_id = %s AND status = 'ready' ORDER BY created_at DESC LIMIT 1)",
+            json.dumps({"summary": said}),
+            json.dumps({"summary": "llm"}),
+            group,
+        )
+        made: list[Any] = []
 
         def no_model(*args: Any, **kwargs: Any) -> Any:
+            made.append(kwargs)
             raise AssertionError("re-rendering a report must not call the model")
 
+        # Everything a model call would need is on: the key, the global flag and the opt-in.
         monkeypatch.setattr(anthropic, "AsyncAnthropic", no_model)
         monkeypatch.setattr(get_settings(), "narrative_enabled", True)
+        monkeypatch.setattr(get_settings(), "anthropic_api_key", SecretStr("sk-test-not-real"))
+        owner_sql("UPDATE tenant SET narrative_enabled = true WHERE id = %s", w.tenant)
         r = await client.get(path(w.tenant, group, "/report"), headers=w.headers)
         assert r.status_code == 200, r.text
         body = r.json()
-        stored = owner_sql(
-            "SELECT narrative FROM map_report WHERE group_id = %s AND status = 'ready' "
-            "ORDER BY created_at DESC LIMIT 1",
+        assert made == []
+        assert body["sections"]["summary"] == said
+        assert (body["narrativeSource"]["summary"], body["modelId"]) == (
+            "llm",
+            "claude-opus-5-5",
+        )
+    finally:
+        clear(owner_sql, w)
+
+
+NAME_WITH_STOP = "checkout. v2 (blue)"
+COULDNT = ("scaling_settings", "workloads_over_limit", "lambda_config", "request_limits")
+
+
+async def test_report_rows_keep_their_keys_and_legend_is_rows(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """PR 10b review: each couldn't-see row carries its stable key (the web matches the live
+    row by key, not by wording); the over-limit row is kept, counted from the plan; the legend
+    is rows of label and name, so a name with ". " in it stays one name."""
+    w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        approve_all(owner_sql, group)
+        wl = web_workload(plan)
+        # The planner's workloads are made up: give the web one's label a node with that name
+        # in the application's snapshot (the route reads names from there).
+        owner_sql(
+            "INSERT INTO map_node (tenant_id, snapshot_id, node_id, kind, native_id, account_id, "
+            "name) SELECT w.tenant_id, w.snapshot_id, %s, 'asg', 'asg-checkout', '123456789012', "
+            "%s FROM map_workload w WHERE w.group_id = %s LIMIT 1",
+            wl,
+            NAME_WITH_STOP,
             group,
-        )[0][0]
-        assert body["sections"]["summary"] == stored["summary"]
+        )
+        over = tuple(
+            WorkloadPlan(f"w-over-{i}", (), (), None, PROFILE_OUTDATED_OVER_LIMIT) for i in (1, 2)
+        )
+        shown = replace(plan, couldnt_see=COULDNT, workloads=plan.workloads + over)
+        rid = await write_report(w.tenant, group, shown, contexts, at=DAY1 + timedelta(hours=3))
+        body = (await client.get(path(w.tenant, group, "/report"), headers=w.headers)).json()
         assert set(body["sections"]) == {
             "summary",
             "howItRuns",
@@ -466,10 +613,38 @@ async def test_report_rerender_makes_no_model_call(  # type: ignore[no-untyped-d
             "appendix",
         }
         assert body["narrativeSource"]["summary"] == "template" and body["modelId"] is None
-        assert body["legend"].startswith("Each range shows")
+        rows = body["couldntSee"]
+        assert [r["key"] for r in rows] == list(COULDNT)
+        assert all(set(r) == {"key", "item"} for r in rows)
+        assert rows[1]["item"] == "2 more parts of this application"
+        assert body["sections"]["couldntSee"] == "\n".join(r["item"] for r in rows)
+        assert body["rangeLegend"] == RANGE_LEGEND
+        [(stored,)] = owner_sql("SELECT legend FROM map_report WHERE id = %s", str(rid))
+        [label] = [lb for lb, ref in stored if ref == wl]
+        assert {"label": label, "name": NAME_WITH_STOP} in body["legend"]
+        assert all(set(r) == {"label", "name"} for r in body["legend"])
+        assert NAME_WITH_STOP not in json.dumps(body["sections"])
         _write("deploy.report.json", body, {})
+        # Real names on: the text says the names, so there is nothing to look up.
+        owner_sql("UPDATE tenant SET narrative_real_names = true WHERE id = %s", w.tenant)
+        await write_report(w.tenant, group, shown, contexts, at=DAY1 + timedelta(hours=4))
+        body = (await client.get(path(w.tenant, group, "/report"), headers=w.headers)).json()
+        assert body["legend"] == []
     finally:
         clear(owner_sql, w)
+
+
+def test_over_limit_row_is_counted_from_the_plan() -> None:
+    def plan(*reasons: str | None) -> dict[str, Any]:
+        return {
+            "couldnt_see": ["workloads_over_limit", "lambda_config"],
+            "workloads": [{"workload_id": f"w{i}", "reason_key": r} for i, r in enumerate(reasons)],
+        }
+
+    [one, _] = couldnt_rows(plan(PROFILE_OUTDATED_OVER_LIMIT, None))
+    assert (one.key, one.item) == ("workloads_over_limit", "1 more part of this application")
+    # No over-limit workload in the plan: no number to say, so no row (never "{n}").
+    assert [r.key for r in couldnt_rows(plan(None))] == ["lambda_config"]
 
 
 async def test_report_without_stored_wording_gets_template_text(  # type: ignore[no-untyped-def]

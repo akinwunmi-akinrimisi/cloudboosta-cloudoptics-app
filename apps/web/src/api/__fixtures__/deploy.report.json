@@ -1,19 +1,43 @@
 {
+  "couldntSee": [
+    {
+      "item": "Scaling settings",
+      "key": "scaling_settings"
+    },
+    {
+      "item": "2 more parts of this application",
+      "key": "workloads_over_limit"
+    },
+    {
+      "item": "Lambda memory, runtime and timeout",
+      "key": "lambda_config"
+    },
+    {
+      "item": "Largest request size and how long connections stay open",
+      "key": "request_limits"
+    }
+  ],
   "createdAt": "2026-12-16T09:00:00Z",
   "diagramLink": null,
-  "legend": "Each range shows a low, a likely and a high amount: our estimate is likely to fall between the low and the high.",
+  "legend": [
+    {
+      "label": "worker 1",
+      "name": "checkout. v2 (blue)"
+    }
+  ],
   "modelId": null,
   "narrativeSource": {
     "summary": "template",
     "why:P-worker-1-ecs_fargate-x86-64": "template"
   },
+  "rangeLegend": "Each range shows a low, a likely and a high amount: our estimate is likely to fall between the low and the high.",
   "reportId": "00000000-0000-4000-8000-000000000001",
   "sections": {
     "appendix": "Prices for amazonapigateway-us-east-1 are from the AWS Price List, version v-test. Prices for amazonec2-us-east-1 are from the AWS Price List, version v-test. Prices for amazonecs-us-east-1 are from the AWS Price List, version v-test. Prices for awselb-us-east-1 are from the AWS Price List, version v-test. Prices for awslambda-us-east-1 are from the AWS Price List, version v-test. Your answer to busiest: weekday. Your answer to downtime: day. Your answer to first request delay: yes. Your answer to live: live. Your answer to replaceable: yes. Your answer to sensitivity: normal.",
-    "couldntSee": "We could see everything we needed for this report.",
+    "couldntSee": "Scaling settings\n2 more parts of this application\nLambda memory, runtime and timeout\nLargest request size and how long connections stay open",
     "howItRuns": "function 1: Today this part costs $100.00 a month [F-cost-function-1]. worker 1: Today this part costs $100.00 a month [F-cost-worker-1].",
     "otherWays": "We recommend moving worker 1 to Amazon ECS on AWS Fargate [P-worker-1-ecs_fargate-x86-64]. This could save $65 to $67 a month, likely $66 [P-worker-1-ecs_fargate-x86-64]. Today this part costs $100.00 a month [F-cost-worker-1]. The move stops being cheaper than today above 16.6 times today's traffic [F-breakeven-worker-1-ecs_fargate-x86-64]. Moving takes about 10 engineer-days (5 to 20), our estimate [P-worker-1-ecs_fargate-x86-64]. We have medium confidence in this estimate [P-worker-1-ecs_fargate-x86-64].",
-    "summary": "Our model of how this application runs today differs from its bill by 2% [F-gate-eps]. For worker 1, we recommend moving to Amazon ECS on AWS Fargate [P-worker-1-ecs_fargate-x86-64]. This could save $65 to $67 a month, likely $66 [P-worker-1-ecs_fargate-x86-64].",
+    "summary": "Our model of how this application runs today differs from its bill by 2% [F-gate-eps]. For worker 1, we recommend moving to Amazon ECS on AWS Fargate [P-worker-1-ecs_fargate-x86-64]. This could save $65 to $67 a month, likely $66 [P-worker-1-ecs_fargate-x86-64]. Some things we couldn't see are listed under What we couldn't see [F-couldnt-lambda-config][F-couldnt-request-limits][F-couldnt-scaling-settings][F-couldnt-workloads-over-limit].",
     "tune": "We have no change to recommend to how this application runs today."
   },
   "wordingNote": null

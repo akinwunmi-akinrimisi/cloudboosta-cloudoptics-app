@@ -3,7 +3,8 @@
 - ``map_option_eval.decision_key`` and ``review``: ``deploy_reviews.sync_report`` fills them in
   the report's own transaction, from the same decision as the customer pack (review I5): a
   recommended option that needs review is ``approved`` when its review is approved under its
-  current decision key, else ``pending``; every other row keeps NULL. The customer routes hide
+  current decision key, ``rejected`` while Cloudboosta's rejection stands under it (#192
+  review), else ``pending``; every other row keeps NULL. The customer routes hide
   a pending row's numbers, and the staff route refuses an approval whose key no longer matches
   the latest report's row (a stale approval). The app role may update these two columns only.
 - ``map_report.legend``: the report's labels and the ids they stand for (``report.labels``),
@@ -34,7 +35,7 @@ UPGRADE = f"""
 ALTER TABLE map_option_eval
   ADD COLUMN decision_key bytea
     CHECK (decision_key IS NULL OR octet_length(decision_key) = 32),
-  ADD COLUMN review text CHECK (review IN ('pending', 'approved'));
+  ADD COLUMN review text CHECK (review IN ('pending', 'approved', 'rejected'));
 GRANT UPDATE (decision_key, review) ON map_option_eval TO {APP_ROLE};
 ALTER TABLE map_report ADD COLUMN legend jsonb;
 """

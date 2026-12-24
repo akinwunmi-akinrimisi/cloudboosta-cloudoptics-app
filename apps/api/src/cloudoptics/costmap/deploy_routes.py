@@ -596,6 +596,7 @@ async def _latest(session: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UU
         plan=plan,
         reviews=reviews,
         labels=labels,
+        review_on=get_settings().costmap_deploy_review,
     )
     return _Latest(group.connection_id, report, stored, names)
 
@@ -685,9 +686,7 @@ async def application_report(
     real = bool((await session.execute(REAL_NAMES, {"t": access.tenant_id})).scalar())
     pack = views.stored_pack(r.pack, r.legend, real)
     return views.report_view(
-        report_id=str(r.id),
-        created_at=r.created_at,
-        plan=latest.stored.plan,
+        stored=latest.stored,
         pack=pack,
         narrative=r.narrative,
         narrative_source=r.narrative_source,

@@ -190,8 +190,9 @@ export interface OptionRow {
   moveId: string | null
   variant: string | null
   status: OptionStatus
-  /** "pending": being checked by Cloudboosta, so no number is sent; "approved": reviewed. */
-  review: 'pending' | 'approved' | null
+  /** "pending": being checked by Cloudboosta, so no number is sent; "approved": reviewed;
+   *  "rejected": not recommended after Cloudboosta's review (no number; `reason` says so). */
+  review: 'pending' | 'approved' | 'rejected' | null
   listMonthUsd: Decimal | null
   effectiveMonthUsd: Decimal | null
   saving: Range | null
@@ -243,14 +244,32 @@ export interface BreakEvenView {
   trend6m: number | null
 }
 
+/** One "What we couldn't see" row of a report. `key` is the row's stable key (ADR-024 §11), the
+ *  same as the live `CouldntSee.key`, never a wording variant: match the live row by key. */
+export interface ReportCouldntSee {
+  key: string
+  item: string
+}
+
+/** What a label stands for when real names are off: `label` ("web service 1") is `name`. */
+export interface LegendRow {
+  label: string
+  name: string
+}
+
 export interface ReportView {
   reportId: string
   createdAt: string
   sections: Record<'summary' | 'howItRuns' | 'tune' | 'otherWays' | 'couldntSee' | 'appendix', string>
-  narrativeSource: Record<string, 'template' | 'model'>
+  narrativeSource: Record<string, 'template' | 'llm'>
   modelId: string | null
   wordingNote: string | null
-  legend: string
+  /** `sections.couldntSee` as rows, each with its stable key. */
+  couldntSee: ReportCouldntSee[]
+  /** How to read a range. */
+  rangeLegend: string
+  /** Each label and the name it stands for; empty when real names are on. */
+  legend: LegendRow[]
   diagramLink: string | null
 }
 
@@ -308,7 +327,7 @@ export interface DeployApi {
   markDone(tenantId: string, groupId: string, moveId: string, workloadId: string, done: boolean): Promise<void>
   getOptions(tenantId: string, groupId: string): Promise<OptionsView>
   getOptionDetail(tenantId: string, groupId: string, workloadId: string, optionId: string, variant: string | null): Promise<OptionDetail>
-  getBreakEven(tenantId: string, groupId: string, workloadId: string, optionId: string): Promise<BreakEvenView>
+  getBreakEven(tenantId: string, groupId: string, workloadId: string, optionId: string, variant?: string | null): Promise<BreakEvenView>
   /** Named apart from the monthly `getReport`. */
   getDeployReport(tenantId: string, groupId: string): Promise<ReportView>
   runDeployReport(tenantId: string, groupId: string): Promise<void>
@@ -328,8 +347,8 @@ export const deployPath = {
   options: (t: string, g: string) => `/v1/tenants/${t}/map/applications/${g}/options`,
   optionDetail: (t: string, g: string, w: string, o: string, variant: string | null) =>
     `/v1/tenants/${t}/map/applications/${g}/options/${encodeURIComponent(w)}/${encodeURIComponent(o)}${variant ? `?variant=${encodeURIComponent(variant)}` : ''}`,
-  breakEven: (t: string, g: string, w: string, o: string) =>
-    `/v1/tenants/${t}/map/applications/${g}/options/${encodeURIComponent(w)}/${encodeURIComponent(o)}/break-even`,
+  breakEven: (t: string, g: string, w: string, o: string, variant?: string | null) =>
+    `/v1/tenants/${t}/map/applications/${g}/options/${encodeURIComponent(w)}/${encodeURIComponent(o)}/break-even${variant ? `?variant=${encodeURIComponent(variant)}` : ''}`,
   report: (t: string, g: string) => `/v1/tenants/${t}/map/applications/${g}/report`,
   reportRun: (t: string, g: string) => `/v1/tenants/${t}/map/applications/${g}/report/run`,
   buildRequests: (t: string, g: string) => `/v1/tenants/${t}/map/applications/${g}/build-requests`,

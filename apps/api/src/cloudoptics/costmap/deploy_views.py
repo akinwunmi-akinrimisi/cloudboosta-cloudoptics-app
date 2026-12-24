@@ -4,17 +4,23 @@ Pure: no database, AWS or model call. ``deploy_routes`` reads the latest ready r
 its stored plan (``map_report.plan``, ``plan.canonical`` of the ``Plan``), its option rows'
 reviews, the customer pack and the stored wording here.
 
-**The review gate (S47, X5, FQ1).** A recommended option that needs review shows its numbers
-only when its report row's ``review`` is ``approved`` (``deploy_reviews`` step 4, the same
-decision as the customer pack). The gate is the report's: ``costmap_deploy_review`` is read when
-the report is made (``rank.recommend`` sets ``review_needed``), so turning it off or on takes
-effect with the next report, for the screens, the pack and the wording alike. A row with no
-stored review (a report from before 0074) stays hidden. Otherwise its row has
-``review: "pending"``, keeps only what names it (option, title, move, variant, status) and has
-every number, plan and narrative field null; its detail and break-even answer 404 and the report
-shows "being checked by Cloudboosta" in place of its why: section. Approved rows say
-``review: "approved"`` ("Reviewed by Cloudboosta"). Tune moves are never gated (M17 Spot
-included, FQ1), nor are listed, blocked and couldn't-check options.
+**The review gate (S47, X5, FQ1; #192 review).** A recommended option is gated when it needed
+review when its report was made (``review_needed``) **or** ``costmap_deploy_review`` is on now,
+and a gated option shows its numbers only when its report row's ``review`` is ``approved``
+(``deploy_reviews`` step 4, the same decision as the customer pack). So the gate fails closed
+both ways: turning review off reveals nothing until the next report, and turning it on hides at
+once the recommendations of a report made with review off (their rows have no ``review``); the
+next report (the daily profile queues one) queues them for review. A row with no stored review
+(a report from before 0074, or one made with review off) is never shown as approved. A hidden
+row keeps only what names it (option, title, move, variant, status) and has every number, plan
+and narrative field null; its detail and break-even answer 404. Its ``review`` is ``pending``
+("Being checked by Cloudboosta"), or ``rejected`` when Cloudboosta's rejection stands under its
+key ("Not recommended after Cloudboosta's review": not a recommendation and not in the queue; a
+new decision key queues it again). The report drops what the gate hides now: no why: section,
+no break-even fact and no summary sentence with a number for it (the summary is then template
+text from the gated pack), and says "being checked" or "not recommended after review" instead.
+Approved rows say ``review: "approved"`` ("Reviewed by Cloudboosta"). Tune moves are never
+gated (M17 Spot included, FQ1), nor are listed, blocked and couldn't-check options.
 
 **Item ids.** Every option row and move card carries ``itemId``, ``report.pack.plan_item_id``:
 the option id (``<option>/<variant>`` with a variant) or the move id, the id a build request and
@@ -23,6 +29,13 @@ a review are keyed on.
 **Wording.** The report's summary and why: sections are the stored wording, which the report job
 stored only after validation (Claude's) or as template text; a report without stored wording
 gets template text from its stored pack. Re-rendering never calls the model (ADR-023 §10.5).
+
+**Couldn't see and legend (PR 10b review).** Each "What we couldn't see" row of the report carries
+its stable key (ADR-024 §11, the S4 ``CouldntSee.key``: never a wording variant such as
+``scaling_settings_yet``), so the web finds the live row's "how to let us see more" by key. The
+workloads over the profiling limit are counted from the stored plan (their
+``profile_outdated_over_limit`` workloads). The legend is rows of label and name, so a name with
+". " in it is still one name.
 """
 
 from __future__ import annotations
@@ -35,30 +48,34 @@ from typing import Any, Literal
 
 from pydantic import Field
 
+from cloudoptics.costmap.deploy.draws import PROFILE_OUTDATED_OVER_LIMIT
 from cloudoptics.costmap.deploy.replatform import couldnt_check_text
 from cloudoptics.costmap.deploy.tune import reason_text
 from cloudoptics.costmap.deploy_couldnt_see import TEXT as COULDNT_TEXT
+from cloudoptics.costmap.deploy_couldnt_see import over_limit_item
 from cloudoptics.costmap.moves.catalogue import UNKNOWN_TEXT, load_moves, render_iac, wa_pages
 from cloudoptics.costmap.moves.schema import Move
 from cloudoptics.costmap.options.catalogue import load_catalogue
 from cloudoptics.costmap.report.copy import (
     GATE_TEXT,
-    LABEL_LEGEND,
     NO_OTHER_WAYS,
     NOTHING_UNSEEN,
     RANGE_LEGEND,
+    REJECTED_LABEL,
+    REJECTED_TEXT,
     SUMMARY,
     WHY,
     appendix_text,
     being_checked_lines,
     fmt_pct,
     how_it_runs_text,
+    label_of,
     plain_labels,
     template_text,
     tune_text,
 )
-from cloudoptics.costmap.report.labels import LabelMap, restore
-from cloudoptics.costmap.report.pack import Pack
+from cloudoptics.costmap.report.labels import LabelMap, marker, restore
+from cloudoptics.costmap.report.pack import BEING_CHECKED, Pack
 from cloudoptics.platform.api import ApiModel
 
 __all__ = [
@@ -181,7 +198,7 @@ class OptionRow(ApiModel):
     move_id: str | None
     variant: str | None
     status: str
-    review: Literal["pending", "approved"] | None
+    review: Literal["pending", "approved", "rejected"] | None
     list_month_usd: Decimal | None
     effective_month_usd: Decimal | None
     saving: RangeOut | None
@@ -282,6 +299,22 @@ class ReportSections(ApiModel):
     appendix: str
 
 
+class ReportCouldntSee(ApiModel):
+    """One "What we couldn't see" row of the report: ``key`` is the row's stable key (ADR-024
+    §11; the S4 ``CouldntSee.key`` the live screen uses), ``item`` the report's line."""
+
+    key: str
+    item: str
+
+
+class LegendRow(ApiModel):
+    """What a label stands for when real names are off: ``label`` ("web service 1") is
+    ``name`` (the name the customer knows the part by)."""
+
+    label: str
+    name: str
+
+
 class ReportView(ApiModel):
     report_id: str
     created_at: datetime
@@ -291,7 +324,12 @@ class ReportView(ApiModel):
     narrative_source: dict[str, Literal["template", "llm"]]
     model_id: str | None
     wording_note: str | None
-    legend: str
+    #: The ``sections.couldnt_see`` lines as rows, each with its stable key.
+    couldnt_see: list[ReportCouldntSee]
+    #: How to read a range.
+    range_legend: str
+    #: Each label and the name it stands for (empty when real names are on).
+    legend: list[LegendRow]
     diagram_link: str | None
 
 
@@ -306,6 +344,8 @@ class Stored:
     reviews: Mapping[tuple[str, str, str], str | None]
     #: Workload id to its label on the screens.
     labels: Mapping[str, str]
+    #: ``costmap_deploy_review`` as it is now (the gate fails closed: module docstring).
+    review_on: bool = True
 
 
 # --- helpers ------------------------------------------------------------------------------------
@@ -422,14 +462,16 @@ def _iac(move: Move | None) -> str | None:
     return render_iac(move.iac[0].template, {})
 
 
-def gated(o: Mapping[str, Any]) -> bool:
-    """A recommended option that needed review when its report was made."""
-    return o.get("status") == "recommended" and bool(o.get("review_needed"))
+def gated(o: Mapping[str, Any], review_on: bool) -> bool:
+    """A recommended option the gate covers: it needed review when its report was made, or
+    review is on now (module docstring)."""
+    return o.get("status") == "recommended" and (review_on or bool(o.get("review_needed")))
 
 
-def hidden(o: Mapping[str, Any], review: str | None) -> bool:
-    """The review gate (module docstring): gated and not approved under its current key."""
-    return gated(o) and review != "approved"
+def hidden(o: Mapping[str, Any], review: str | None, review_on: bool) -> bool:
+    """The review gate (module docstring): gated and not approved under its current key. A row
+    with no stored review is never approved."""
+    return gated(o, review_on) and review != "approved"
 
 
 def _label(stored: Stored, workload_id: str) -> str:
@@ -528,10 +570,11 @@ def _option_row(o: Mapping[str, Any], stored: Stored) -> OptionRow:
         "variant": o.get("variant") or None,
         "status": str(o["status"]),
     }
-    if hidden(o, review):
+    if hidden(o, review, stored.review_on):
+        refused = review == "rejected"
         return OptionRow(
             **base,
-            review="pending",
+            review="rejected" if refused else "pending",
             list_month_usd=None,
             effective_month_usd=None,
             saving=None,
@@ -539,13 +582,12 @@ def _option_row(o: Mapping[str, Any], stored: Stored) -> OptionRow:
             payback=None,
             effort_days=None,
             confidence=None,
-            reason=None,
+            reason=REJECTED_LABEL if refused else None,
             before_you_move=[],
         )
-
     return OptionRow(
         **base,
-        review="approved" if gated(o) else None,
+        review="approved" if gated(o, stored.review_on) else None,
         list_month_usd=_dec(o.get("list_month_usd")),
         effective_month_usd=_dec(o.get("effective_month_usd")),
         saving=_range(o.get("saving")),
@@ -600,7 +642,7 @@ def find_option(
 
 def is_hidden(stored: Stored, o: Mapping[str, Any]) -> bool:
     key = (str(o["workload_id"]), str(o["option_id"]), str(o.get("variant") or ""))
-    return hidden(o, stored.reviews.get(key))
+    return hidden(o, stored.reviews.get(key), stored.review_on)
 
 
 def option_detail(stored: Stored, o: Mapping[str, Any]) -> OptionDetail:
@@ -699,6 +741,77 @@ def stored_pack(
     )
 
 
+def gate_pack(pack: Pack, stored: Stored) -> tuple[Pack, bool]:
+    """The stored pack under the gate as it reads now (module docstring): an option the gate
+    hides now but the pack shows (review turned on after the report was made) becomes an item
+    being checked, a rejected one leaves the pack, and either loses its why: section and its
+    break-even fact. Also says whether anything changed (the stored summary may then quote what
+    is hidden now)."""
+    items = dict(pack.items)
+    sections = list(pack.sections)
+    facts = dict(pack.facts)
+    changed = False
+    for wp in stored.plan.get("workloads") or []:
+        workload = str(wp.get("workload_id"))
+        label = pack.labels.by_id.get(workload)
+        for o in wp.get("options") or []:
+            if not is_hidden(stored, o):
+                continue
+            refused = (
+                stored.reviews.get((workload, str(o["option_id"]), str(o.get("variant") or "")))
+                == "rejected"
+            )
+            item = item_id_of(o)
+            for pid, raw in list(items.items()):
+                if not isinstance(raw, Mapping) or raw.get("item_id") != item:
+                    continue
+                if label is not None and label_of(pid, pack) != label:
+                    continue  # another part's item (a report without a legend hides them all)
+                if refused:
+                    del items[pid]
+                    changed = True
+                elif raw.get("status") != BEING_CHECKED:
+                    items[pid] = {"item_id": item, "status": BEING_CHECKED}
+                    changed = True
+                if f"{WHY}{pid}" in sections:
+                    sections.remove(f"{WHY}{pid}")
+                    changed = True
+                facts.pop(f"F-breakeven-{pid.removeprefix('P-')}", None)
+    if not changed:
+        return pack, False
+    return (
+        Pack(
+            facts=facts,
+            items=items,
+            sections=tuple(sections),
+            labels=pack.labels,
+            real_names=pack.real_names,
+        ),
+        True,
+    )
+
+
+def rejected_lines(stored: Stored, pack: Pack | None, names: Mapping[str, str]) -> list[str]:
+    """One line for each recommendation Cloudboosta's rejection stands on: named, no number."""
+    out: list[str] = []
+    for wp in stored.plan.get("workloads") or []:
+        workload = str(wp.get("workload_id"))
+        for o in wp.get("options") or []:
+            key = (workload, str(o["option_id"]), str(o.get("variant") or ""))
+            if not is_hidden(stored, o) or stored.reviews.get(key) != "rejected":
+                continue
+            option = load_catalogue().options.get(str(o["option_id"]))
+            title = option.title if option is not None else str(o["option_id"])
+            label = pack.labels.by_id.get(workload) if pack is not None else None
+            if pack is not None and label is not None:
+                out.append(
+                    _shown(REJECTED_TEXT.format(label=marker(label), title=title), pack, names)
+                )
+            else:
+                out.append(REJECTED_TEXT.format(label=_label(stored, workload), title=title))
+    return out
+
+
 def _shown(text: str, pack: Pack, names: Mapping[str, str]) -> str:
     """Template text as shown: real names when the workspace allowed them, else labels."""
     if pack.real_names:
@@ -708,9 +821,7 @@ def _shown(text: str, pack: Pack, names: Mapping[str, str]) -> str:
 
 def report_view(
     *,
-    report_id: str,
-    created_at: datetime,
-    plan: Mapping[str, Any],
+    stored: Stored,
     pack: Pack | None,
     narrative: Mapping[str, str] | None,
     narrative_source: Mapping[str, str] | None,
@@ -719,9 +830,16 @@ def report_view(
     names: Mapping[str, str],
 ) -> ReportView:
     """The report's sections (module docstring): the stored wording for the summary and the
-    why: sections, template text for the rest; never a model call."""
+    why: sections, template text for the rest; never a model call. What the gate hides now is
+    left out (``gate_pack``); when that changed the pack, the summary is template text from the
+    gated pack, since the stored one may quote it."""
+    plan = stored.plan
     wording = dict(narrative or {})
     source = dict(narrative_source or {})
+    if pack is not None:
+        pack, regated = gate_pack(pack, stored)
+        if regated:
+            wording.pop(SUMMARY, None)
 
     def section(sid: str) -> tuple[str, Literal["template", "llm"]]:
         if sid in wording:
@@ -743,33 +861,58 @@ def report_view(
             other.append(text)
     if pack is not None:
         other += [_shown(line, pack, names) for line in being_checked_lines(pack)]
-    couldnt = [
-        COULDNT_TEXT[k][0]
-        for k in plan.get("couldnt_see") or []
-        if k in COULDNT_TEXT and "{" not in COULDNT_TEXT[k][0]
-    ]
-    legend = [RANGE_LEGEND]
+    other += rejected_lines(stored, pack, names)
+    couldnt = couldnt_rows(plan)
+    legend: list[LegendRow] = []
     if pack is not None and not pack.real_names:
-        for label, rid in pack.labels.legend:
-            if rid and rid in names:
-                legend.append(LABEL_LEGEND.format(label=label, name=names[rid]))
+        legend = [
+            LegendRow(label=label, name=names[rid])
+            for label, rid in pack.labels.legend
+            if rid and rid in names
+        ]
     return ReportView(
-        report_id=report_id,
-        created_at=created_at,
+        report_id=stored.report_id,
+        created_at=stored.created_at,
         sections=ReportSections(
             summary=summary,
             how_it_runs=_shown(how_it_runs_text(pack), pack, names) if pack is not None else "",
             tune=_shown(tune_text(pack), pack, names) if pack is not None else "",
             other_ways="\n\n".join(other) if other else NO_OTHER_WAYS,
-            couldnt_see="\n".join(couldnt) if couldnt else NOTHING_UNSEEN,
+            couldnt_see="\n".join(r.item for r in couldnt) if couldnt else NOTHING_UNSEEN,
             appendix=appendix_text(pack) if pack is not None else "",
         ),
         narrative_source=sources,
         model_id=model_id,
         wording_note=wording_note,
-        legend=" ".join(legend),
+        couldnt_see=couldnt,
+        range_legend=RANGE_LEGEND,
+        legend=legend,
         diagram_link=None,
     )
+
+
+def couldnt_rows(plan: Mapping[str, Any]) -> list[ReportCouldntSee]:
+    """The plan's "What we couldn't see" keys as the report's rows, in the stored order. The
+    over-limit row counts the plan's over-limit workloads (the facts counted the same
+    ``map_workload.over_limit`` rows); a row still needing a number it can't have is left out."""
+    over = sum(
+        1
+        for wp in plan.get("workloads") or []
+        if wp.get("reason_key") == PROFILE_OUTDATED_OVER_LIMIT
+    )
+    rows: list[ReportCouldntSee] = []
+    for k in plan.get("couldnt_see") or []:
+        if k not in COULDNT_TEXT:
+            continue
+        item = COULDNT_TEXT[k][0]
+        if k == "workloads_over_limit":
+            if over == 0:
+                continue
+            item = over_limit_item(over)
+        if "{" in item:
+            continue
+        rows.append(ReportCouldntSee(key=str(k), item=item))
+    return rows
 
 
 #: What a move's IaC field shows for a fact the report doesn't store (``render_iac``).

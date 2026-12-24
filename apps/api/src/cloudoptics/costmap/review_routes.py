@@ -5,17 +5,22 @@
 ``app.deploy_review`` scope that 0071's reviewer policies read. Names (workspace, application,
 workload) are read in that workspace's own scope, and every read is audited in its log:
 
-- ``GET  /reviews?status=pending``: the reviews in one status, oldest first. Pending rows whose
-  option isn't recommended in the application's latest ready report are left out (they stay
-  live). Each workspace listed gets ``costmap.reviews_listed``.
+- ``GET  /reviews?status=pending``: the reviews in one status, oldest first. A pending row is
+  listed only while it can be decided: the application's latest ready report recommends its
+  option, needing review, under the review's ``decision_key`` (the decision route's own test).
+  Others stay live but unlisted. Names are read once per workspace, in its scope, and each
+  workspace listed gets ``costmap.reviews_listed``, written after every read so the audit
+  chains' locks are held briefly.
 - ``GET  /reviews/{id}``: the option as worked out, every number, the workload's profile, the
   gate, the customer pack's facts and the stored wording. ``costmap.review_viewed`` in the
   workspace's chain and the platform's.
 - ``POST /reviews/{id}`` ``{decision, note}`` (a note is required to reject): recorded only while
   the review is pending and the latest ready report recommends the option under the review's
-  ``decision_key`` (0074), else 409 and nothing changes. ``costmap.review_decided`` with before,
-  after and the note, in both chains. Approving queues the report again (``defer_once``), and
-  that report shows the figures (``deploy_reviews`` step 4).
+  ``decision_key`` (0074), else 409 and nothing changes. ``costmap.review_decided`` in both
+  chains: the workspace's records the decision, the item and what the customer now sees
+  ("Reviewed by Cloudboosta" or "Not recommended after Cloudboosta's review"); the staff note
+  goes in the platform chain only (#192 review). Approving queues the report again
+  (``defer_once``), and that report shows the figures (``deploy_reviews`` step 4).
 
 ``GET /v1/admin/costmap/acceptance``: the acceptance page's figures. Cloudoptics staff only
 (platform-admin allowlist) with an MFA session, through the analytics read scope, exactly as the
@@ -63,15 +68,17 @@ from cloudoptics.audit.log import Actor
 from cloudoptics.costmap import build
 from cloudoptics.costmap import jobs as costmap_jobs
 from cloudoptics.costmap.deploy.judges import CO_CHECKS, CO_REASONS, JudgeStatus, judge_a_counts
-from cloudoptics.costmap.deploy_routes import GROUP_SNAPSHOT, GROUP_WORKLOADS, not_available
+from cloudoptics.costmap.deploy_routes import not_available
 from cloudoptics.costmap.deploy_views import Gate, gate_view
 from cloudoptics.costmap.group_routes import short_id
 from cloudoptics.costmap.options.catalogue import load_catalogue
 from cloudoptics.costmap.report.copy import (
     BACKTEST_MONTH_REASON,
+    REJECTED_LABEL,
     REVIEW_DECIDED,
     REVIEW_NOTE_NEEDED,
     REVIEW_STALE,
+    REVIEWED_LABEL,
 )
 from cloudoptics.identity.deps import CurrentUser, Session
 from cloudoptics.platform.api import ApiModel, client_ip
@@ -383,8 +390,9 @@ async def acceptance(_: Staff, session: Session) -> Acceptance | JSONResponse:
 #: Lets the request read every workspace's reviews and the reports they rest on (0071), and
 #: update reviews; set only after the staff check (platform admin with MFA).
 DEPLOY_REVIEW_SCOPE = text("SELECT set_config('app.deploy_review', 'on', true)")
-# Pending rows whose option isn't recommended in the application's latest ready report are left
-# out (they stay live: the option is still listed, so its review keeps its row).
+# A pending row is listed only while it can be decided (``_is_current``): the application's
+# latest ready report recommends its option, needing review, under the review's key. Others stay
+# live (the option may be listed for now, or its report not yet rebuilt) but aren't listed.
 REVIEWS = text(
     "SELECT v.id, v.tenant_id, v.group_id, v.workload_id, v.option_id, v.variant, v.created_at "
     "FROM map_review v WHERE v.status = :status AND (v.status <> 'pending' OR EXISTS ("
@@ -392,7 +400,8 @@ REVIEWS = text(
     "SELECT r.id FROM map_report r WHERE r.tenant_id = v.tenant_id AND r.group_id = v.group_id "
     "AND r.status = 'ready' ORDER BY r.created_at DESC, r.id DESC LIMIT 1) "
     "AND e.workload_id = v.workload_id AND e.option_id = v.option_id "
-    "AND e.variant = v.variant AND e.status = 'recommended')) "
+    "AND e.variant = v.variant AND e.status = 'recommended' AND e.review_needed "
+    "AND e.decision_key = v.decision_key)) "
     "ORDER BY v.created_at, v.id LIMIT 500"
 )
 REVIEW = text(
@@ -407,7 +416,18 @@ DECIDE = text(
     "note = :note WHERE id = :id AND tenant_id = :t AND status = 'pending' RETURNING decided_at"
 )
 TENANT_NAME = text("SELECT name FROM tenant WHERE id = :t")
-GROUP_ROW = text("SELECT name, connection_id FROM map_group WHERE id = :g")
+# One workspace's applications at once (#192 review 6); arrays are bare parameters.
+GROUP_ROWS = text("SELECT id, name, connection_id FROM map_group WHERE id = ANY(:g)")
+GROUP_SNAPSHOTS = text(
+    "SELECT DISTINCT ON (w.group_id) w.group_id, w.snapshot_id FROM map_workload w "
+    "JOIN map_snapshot s ON s.id = w.snapshot_id WHERE w.group_id = ANY(:g) "
+    "ORDER BY w.group_id, s.started_at DESC, s.id DESC"
+)
+GROUPS_WORKLOADS = text(
+    "SELECT w.group_id, w.snapshot_id, w.workload_id, n.name, n.native_id FROM map_workload w "
+    "LEFT JOIN map_node n ON n.snapshot_id = w.snapshot_id AND n.node_id = w.primary_node "
+    "WHERE w.group_id = ANY(:g) AND w.snapshot_id = ANY(:s)"
+)
 LATEST_REPORT = text(
     "SELECT id, created_at, plan, pack, narrative FROM map_report WHERE group_id = :g "
     "AND status = 'ready' ORDER BY created_at DESC, id DESC LIMIT 1"
@@ -504,27 +524,48 @@ class _Names:
     labels: dict[str, str]
 
 
+async def _names_for(
+    session: AsyncSession,
+    staff: DeployStaff,
+    tenant_id: uuid.UUID,
+    group_ids: list[uuid.UUID],
+) -> dict[uuid.UUID, _Names]:
+    """The workspace's name and each application's and workload's, read in that workspace's
+    scope (the tenant and node tables have no reviewer policy), a fixed number of queries
+    however many applications: the read is audited by the caller."""
+    await scope(session, user_id=staff.user.id, tenant_id=tenant_id)
+    workspace = (await session.execute(TENANT_NAME, {"t": tenant_id})).scalar_one_or_none()
+    groups = {g.id: g for g in await session.execute(GROUP_ROWS, {"g": group_ids})}
+    snapshots = {
+        r.group_id: r.snapshot_id for r in await session.execute(GROUP_SNAPSHOTS, {"g": group_ids})
+    }
+    labels: dict[uuid.UUID, dict[str, str]] = defaultdict(dict)
+    if snapshots:
+        found = await session.execute(
+            GROUPS_WORKLOADS, {"g": list(snapshots), "s": list(set(snapshots.values()))}
+        )
+        for r in found:
+            if snapshots.get(r.group_id) == r.snapshot_id:
+                labels[r.group_id][r.workload_id] = r.name or short_id(r.native_id or r.workload_id)
+    out: dict[uuid.UUID, _Names] = {}
+    for group_id in group_ids:
+        group = groups.get(group_id)
+        out[group_id] = _Names(
+            workspace=str(workspace or ""),
+            application=str(group.name)
+            if group is not None and group.name
+            else short_id(str(group_id)),
+            connection_id=None if group is None else group.connection_id,
+            labels=labels.get(group_id, {}),
+        )
+    return out
+
+
 async def _names(
     session: AsyncSession, staff: DeployStaff, tenant_id: uuid.UUID, group_id: uuid.UUID
 ) -> _Names:
-    """The workspace, application and workload names, read in that workspace's scope (the
-    tenant and node tables have no reviewer policy): the read is audited by the caller."""
-    await scope(session, user_id=staff.user.id, tenant_id=tenant_id)
-    workspace = (await session.execute(TENANT_NAME, {"t": tenant_id})).scalar_one_or_none()
-    group = (await session.execute(GROUP_ROW, {"g": group_id})).first()
-    labels: dict[str, str] = {}
-    snapshot = (await session.execute(GROUP_SNAPSHOT, {"g": group_id})).scalar_one_or_none()
-    if snapshot is not None:
-        for r in await session.execute(GROUP_WORKLOADS, {"s": snapshot, "g": group_id}):
-            labels[r.workload_id] = r.name or short_id(r.native_id or r.workload_id)
-    return _Names(
-        workspace=str(workspace or ""),
-        application=str(group.name)
-        if group is not None and group.name
-        else short_id(str(group_id)),
-        connection_id=None if group is None else group.connection_id,
-        labels=labels,
-    )
+    """``_names_for`` of one application."""
+    return (await _names_for(session, staff, tenant_id, [group_id]))[group_id]
 
 
 def _camel(value: Any) -> Any:
@@ -562,9 +603,13 @@ async def _audit_both(
     target_id: str,
     before: dict[str, Any] | None,
     after: dict[str, Any],
+    staff_only: dict[str, Any] | None = None,
 ) -> None:
-    """The workspace's chain (the tenant sees it), then the platform chain, as support access."""
-    for chain, extra in ((tenant_id, {}), (None, {"tenantId": str(tenant_id)})):
+    """The workspace's chain (the tenant sees it), then the platform chain, as support access.
+    Always in that order: two requests take the chains' locks in the same order.
+    ``staff_only`` (the staff note) goes in the platform chain only."""
+    platform = {"tenantId": str(tenant_id), **(staff_only or {})}
+    for chain, extra in ((tenant_id, {}), (None, platform)):
         await audit.record(
             session,
             tenant_id=chain,
@@ -593,23 +638,46 @@ async def review_queue(
     for r in rows:
         by_tenant[r.tenant_id].append(r)
     out: dict[uuid.UUID, ReviewRow] = {}
-    # One workspace's chain at a time, in id order: two requests take the audit locks in the
-    # same order, so they never deadlock.
-    for tenant_id, listed in sorted(by_tenant.items()):
-        for group_id in sorted({r.group_id for r in listed}):
-            names = await _names(session, staff, tenant_id, group_id)
-            for r in listed:
-                if r.group_id == group_id:
-                    out[r.id] = ReviewRow(**_row(r, names))
+    tenants = sorted(by_tenant.items())
+    # Every read first, one workspace at a time in its own scope (#192 review 6)...
+    for tenant_id, listed in tenants:
+        names = await _names_for(session, staff, tenant_id, sorted({r.group_id for r in listed}))
+        for r in listed:
+            out[r.id] = ReviewRow(**_row(r, names[r.group_id]))
+    # ...then the audit rows, in workspace id order: the chains' locks are held from here to
+    # the commit only, and two requests take them in the same order, so they never deadlock.
+    await _audit_listed(
+        session,
+        staff,
+        tenants,
+        "costmap.reviews_listed",
+        "map_review",
+        {"status": status_},
+        "reviewIds",
+    )
+    return [out[r.id] for r in rows]
+
+
+async def _audit_listed(
+    session: AsyncSession,
+    staff: DeployStaff,
+    tenants: list[tuple[uuid.UUID, list[Any]]],
+    action: str,
+    target_type: str,
+    after: dict[str, Any],
+    ids_key: str,
+) -> None:
+    """One audit row per workspace listed, each written in that workspace's scope."""
+    for tenant_id, listed in tenants:
+        await scope(session, user_id=staff.user.id, tenant_id=tenant_id)
         await audit.record(
             session,
             tenant_id=tenant_id,
             actor=staff.actor,
-            action="costmap.reviews_listed",
-            target_type="map_review",
-            after={"status": status_, "reviewIds": [str(r.id) for r in listed]},
+            action=action,
+            target_type=target_type,
+            after={**after, ids_key: [str(r.id) for r in listed]},
         )
-    return [out[r.id] for r in rows]
 
 
 async def _current(session: AsyncSession, review: Any) -> tuple[Any | None, Any | None]:
@@ -750,11 +818,12 @@ async def decide_review(
         {"status": "pending"},
         {
             "status": body.decision,
-            "note": note,
+            "shown": REVIEWED_LABEL if body.decision == "approved" else REJECTED_LABEL,
             "groupId": str(review.group_id),
             "workloadId": review.workload_id,
             "itemId": _row(review, names)["item_id"],
         },
+        staff_only={"note": note},
     )
     if body.decision == "approved":
         costmap_jobs.report_after_commit(session, review.tenant_id, review.group_id)

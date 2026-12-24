@@ -11,6 +11,7 @@ The capture ``apps/web/src/api/__fixtures__/deploy.reviews.json`` is written her
 
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import replace
 from datetime import timedelta
@@ -24,10 +25,13 @@ from test_deploy_plan import plan_of
 from test_deploy_routes_done import _write
 from test_deploy_routes_read import (
     FARGATE,
+    NUMBERS,
     app_with_report,
+    assert_no_figures,
     option_of,
     path,
     recommend,
+    reviews_off,
     row_of,
     web_workload,
     write_report,
@@ -37,6 +41,8 @@ from test_profile_job import DAY1, clear, cw
 from cloudoptics.costmap import deploy_jobs
 from cloudoptics.costmap.deploy.plan import Plan
 from cloudoptics.costmap.deploy.types import DeployContext, Range
+from cloudoptics.costmap.options.catalogue import load_catalogue
+from cloudoptics.costmap.report.copy import REJECTED_LABEL, REVIEWED_LABEL
 from cloudoptics.platform.settings import get_settings
 
 __all__ = ["cw"]  # the CloudWatch fixture, used by name
@@ -183,6 +189,39 @@ async def test_queue_hides_pending_rows_not_recommended_now(  # type: ignore[no-
         clear(owner_sql, w)
 
 
+async def test_queue_needs_review_needed_now(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    staff_email: str,  # noqa: F811
+) -> None:
+    """#192 review: the queue (and ``current``) needs the latest report to still ask for
+    review; a report made with review off recommends under the same key but asks for none."""
+    w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        staff = await login(staff_email, mfa=True)
+        [(rid, *_)] = reviews(owner_sql, group)
+        ids = {x["reviewId"] for x in (await client.get(REVIEWS, headers=staff)).json()}
+        assert str(rid) in ids
+        await write_report(
+            w.tenant,
+            group,
+            reviews_off(plan),
+            contexts,
+            at=DAY1 + timedelta(hours=2),
+            review_on=False,
+        )
+        assert reviews(owner_sql, group) == [(rid, "pending", None, None)]
+        ids = {x["reviewId"] for x in (await client.get(REVIEWS, headers=staff)).json()}
+        assert str(rid) not in ids
+        d = await client.get(f"{REVIEWS}/{rid}", headers=staff)
+        assert d.status_code == 200 and d.json()["current"] is False
+    finally:
+        clear(owner_sql, w)
+
+
 async def test_approve_records_audits_and_requeues(  # type: ignore[no-untyped-def]
     client: AsyncClient,
     login,
@@ -204,7 +243,10 @@ async def test_approve_records_audits_and_requeues(  # type: ignore[no-untyped-d
         [(actor, _, target, before, after)] = audits(owner_sql, w.tenant, "costmap.review_decided")
         assert (actor, target, before) == ("staff", str(rid), {"status": "pending"})
         assert after["status"] == "approved" and after["itemId"] == "ecs_fargate/x86_64"
-        assert len(audits(owner_sql, w.tenant, "costmap.review_decided", platform=True)) == 1
+        # The workspace's row says what the customer now sees; no staff note in it.
+        assert after["shown"] == REVIEWED_LABEL and "note" not in after
+        [(*_, staff_after)] = audits(owner_sql, w.tenant, "costmap.review_decided", platform=True)
+        assert (staff_after["shown"], staff_after["note"]) == (REVIEWED_LABEL, None)
         # Twice: refused, nothing changes.
         r = await client.post(
             f"{REVIEWS}/{rid}", headers=staff, json={"decision": "rejected", "note": "x"}
@@ -241,12 +283,39 @@ async def test_reject_needs_a_note_and_stands_under_its_key(  # type: ignore[no-
         assert reviews(owner_sql, group) == [(rid, "rejected", staff_email, "Too thin.")]
         assert queued == []
         [(_, _, _, _, after)] = audits(owner_sql, w.tenant, "costmap.review_decided")
-        assert (after["status"], after["note"]) == ("rejected", "Too thin.")
-        # The next report under the same key queues nothing new; the option stays hidden.
+        # The workspace's chain records the decision and what the customer sees, never the
+        # staff note: that is in the platform chain only.
+        assert (after["status"], after["shown"]) == ("rejected", REJECTED_LABEL)
+        assert after["itemId"] == "ecs_fargate/x86_64" and "Too thin." not in json.dumps(after)
+        [(*_, staff_after)] = audits(owner_sql, w.tenant, "costmap.review_decided", platform=True)
+        assert (staff_after["note"], staff_after["shown"]) == ("Too thin.", REJECTED_LABEL)
+        # The next report under the same key queues nothing new. The customer reads that
+        # Cloudboosta doesn't recommend it, with no figure: not a recommendation, not pending.
         await write_report(w.tenant, group, plan, contexts, at=DAY1 + timedelta(hours=2))
         assert [s for _, s, _, _ in reviews(owner_sql, group)] == ["rejected"]
+        # The stored pack (what Claude is sent) leaves it out: not "being checked".
+        [(pack,)] = owner_sql(
+            "SELECT pack::text FROM map_report WHERE group_id = %s AND status = 'ready' "
+            "ORDER BY created_at DESC LIMIT 1",
+            group,
+        )
+        assert "being_checked" not in pack
+        wl = web_workload(plan)
         body = (await client.get(path(w.tenant, group, "/options"), headers=w.headers)).json()
-        assert row_of(body, web_workload(plan), FARGATE)["review"] == "pending"
+        row = row_of(body, wl, FARGATE)
+        assert (row["review"], row["reason"]) == ("rejected", REJECTED_LABEL)
+        assert all(row[k] is None for k in NUMBERS if k != "reason"), row
+        breakeven = path(w.tenant, group, f"/options/{wl}/ecs_fargate/break-even")
+        assert (await client.get(breakeven, headers=w.headers)).status_code == 404
+        rep = (await client.get(path(w.tenant, group, "/report"), headers=w.headers)).json()
+        assert_no_figures(rep, option_of(plan, FARGATE))
+        other_ways = rep["sections"]["otherWays"]
+        assert "being checked" not in other_ways
+        title = load_catalogue().options["ecs_fargate"].title
+        assert f"to {title} and doesn't recommend it." in other_ways
+        assert not any(s.startswith("why:") for s in rep["narrativeSource"])
+        ids = {x["reviewId"] for x in (await client.get(REVIEWS, headers=staff)).json()}
+        assert str(rid) not in ids
         # A new key (an answer changed) queues it again.
         changed = answered(contexts, busiest="weekend")
         await write_report(w.tenant, group, plan, changed, at=DAY1 + timedelta(hours=3))
