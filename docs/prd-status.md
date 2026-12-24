@@ -8,9 +8,9 @@ Caveat: the number after each item is how many tests the manifest cites, not a m
 
 ## All items
 
-done 35, gated 4, partial 46, todo 54, owner 11, phase7 12
+done 35, gated 4, partial 47, todo 53, owner 11, phase7 12
 
-Stages 3a to 6c: done 5, gated 4, partial 18, todo 28, owner 8, phase7 0
+Stages 3a to 6c: done 5, gated 4, partial 19, todo 27, owner 8, phase7 0
 
 Items proven only by samples: 9
 
@@ -79,10 +79,10 @@ done 2, gated 0, partial 0, todo 0, owner 1, phase7 2
 
 ## Stage 3a · Hardening
 
-done 0, gated 1, partial 1, todo 3, owner 0, phase7 0
+done 0, gated 1, partial 2, todo 2, owner 0, phase7 0
 
 - `3a-1` todo (0 tests): Second security audit, focused on the AWS connect and sign-in flows and everything built since the first audit (the Google Cloud, Azure and DigitalOcean connectors are audited again in 7a, before they are offered)
-- `3a-2` todo (0 tests): Load test at 3 times expected volume, plus a 24-hour soak
+- `3a-2` partial (13 tests): Load test at 3 times expected volume, plus a 24-hour soak
 - `3a-3` partial (4 tests): Operational readiness: runbooks, alerts, backups restored once
 - `3a-4` gated (12 tests): Privacy notice, terms, data processing agreement, sub-processor list
 - `3a-gate` todo (0 tests): No open high-severity findings; restore tested; legal pages live.
