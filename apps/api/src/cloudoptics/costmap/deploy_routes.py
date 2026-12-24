@@ -957,7 +957,8 @@ async def _rejected_now(
     rejected (staff decided since; the next report writes the row). Staff decide only pending
     reviews, so for any other row (approved, or no review: none needed, or review off) the row
     already says what the report says (#199 verify), a standing rejection included whatever
-    the review setting (#192 follow-up)."""
+    the review setting (#192 follow-up). A report stored before that, when review off ignored
+    rejections, has no review on the row: the request follows the row until the next report."""
     if item.kind != "option":
         return False
     if item.review == "rejected":

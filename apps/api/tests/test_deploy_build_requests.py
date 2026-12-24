@@ -718,13 +718,17 @@ async def test_a_rejection_counts_with_review_off(  # type: ignore[no-untyped-de
     """#192 follow-up (replaces #199 verify's rule): staff reject the option, then review is
     switched off (FQ1: once judges (a) and (a2) pass). The rejection stands under the option's
     key whatever the setting: the next report's row says ``rejected``, so the request is refused
-    (409, ``BUILD_REJECTED``). A saving moved past the re-gate threshold releases it at once
-    (there is no review to open): the row has no review and, though the option's newest review
-    under the key is still the rejection, the request follows the row (#199 verify). So does a
-    new key (an answer changed)."""
+    (409, ``BUILD_REJECTED``). With review off nobody re-checks, so a saving $1,000 higher under
+    the same key doesn't release it (coordinator's decision, ADR-024): still rejected, hidden
+    and refused. A report stored before this change (review off then ignored rejections) has no
+    review on the row: the customer reads the option recommended, and though its newest review
+    under the key is the rejection, the request follows the row (#199 verify: a staff decision
+    is read only while the row is pending). Only a new key (an answer changed) releases it."""
     w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
     try:
         wl = web_workload(plan)
+        item = "ecs_fargate/x86_64"
+        detail = path(w.tenant, group, f"/options/{wl}/ecs_fargate?variant=x86_64")
         await reject_fargate(client, login, owner_sql, group, staff_email)
         monkeypatch.setattr(get_settings(), "costmap_deploy_review", False)
         off = with_fargate(plan, lambda o: replace(o, review_needed=False))
@@ -733,11 +737,10 @@ async def test_a_rejection_counts_with_review_off(  # type: ignore[no-untyped-de
         )
         assert fargate_row_review(owner_sql, group) == "rejected"
         assert [s for s, _ in fargate_reviews(owner_sql, group)] == ["rejected"]
-        r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        r = await ask(client, w.headers, w.tenant, group, wl, item)
         assert r.status_code == 409, r.text
         assert r.json()["title"] == BUILD_REJECTED
-        await costmap_jobs.settle()
-        assert requests(owner_sql, group) == [] and outbox.sent == []
+        # The saving $1,000 higher under the same key: still rejected and hidden.
         await write_report(
             w.tenant,
             group,
@@ -746,11 +749,33 @@ async def test_a_rejection_counts_with_review_off(  # type: ignore[no-untyped-de
             at=DAY1 + timedelta(hours=2, minutes=30),
             review_on=False,
         )
-        assert fargate_row_review(owner_sql, group) is None
+        assert fargate_row_review(owner_sql, group) == "rejected"
         assert [s for s, _ in fargate_reviews(owner_sql, group)] == ["rejected"]
-        r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        r = await client.get(path(w.tenant, group, "/options"), headers=w.headers)
+        [row] = [
+            o
+            for wk in r.json()["workloads"]
+            for o in wk["options"]
+            if (o["optionId"], o["variant"]) == FARGATE
+        ]
+        assert (row["review"], row["saving"], row["payback"]) == ("rejected", None, None), row
+        assert (await client.get(detail, headers=w.headers)).status_code == 404
+        r = await ask(client, w.headers, w.tenant, group, wl, item)
+        assert r.status_code == 409, r.text
+        assert r.json()["title"] == BUILD_REJECTED
+        await costmap_jobs.settle()
+        assert requests(owner_sql, group) == [] and outbox.sent == []
+        # A report stored before this change: no review on its row. The request follows it.
+        owner_sql(
+            "UPDATE map_option_eval SET review = NULL WHERE option_id = 'ecs_fargate' "
+            "AND variant = 'x86_64' AND report_id = (SELECT id FROM map_report "
+            "WHERE group_id = %s AND status = 'ready' ORDER BY created_at DESC LIMIT 1)",
+            group,
+        )
+        r = await ask(client, w.headers, w.tenant, group, wl, item)
         assert r.status_code == 201, r.text
         close_all(owner_sql, group)
+        # A new key releases it.
         changed = [replace(c, answers=replace(c.answers, busiest="weekend")) for c in contexts]
         await write_report(
             w.tenant, group, off, changed, at=DAY1 + timedelta(hours=3), review_on=False
@@ -766,13 +791,14 @@ async def test_a_rejection_counts_with_review_off(  # type: ignore[no-untyped-de
             if (o["optionId"], o["variant"]) == FARGATE
         ]
         assert shown["status"] == "recommended" and shown["saving"] is not None
-        r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert (await client.get(detail, headers=w.headers)).status_code == 200
+        r = await ask(client, w.headers, w.tenant, group, wl, item)
         assert r.status_code == 201, r.text
     finally:
         clear(owner_sql, w)
 
 
-async def test_an_approval_holding_under_the_key_beats_the_rejection_with_review_off(  # type: ignore[no-untyped-def]
+async def test_a_later_approval_under_the_key_beats_the_rejection_with_review_off(  # type: ignore[no-untyped-def]
     client: AsyncClient,
     login,
     owner_sql,
@@ -781,11 +807,12 @@ async def test_an_approval_holding_under_the_key_beats_the_rejection_with_review
     outbox: Outbox,
     staff_email: str,  # noqa: F811
 ) -> None:
-    """#192 follow-up: with review off a rejection stands only while no live review holds under
-    the key, the precedence the report job keeps with review on. Rejected at a saving, re-checked
-    once it moved past the re-gate threshold and approved; then review is off and the saving is
-    between the two, within the threshold of both: the approval counts, so the option is shown
-    and can be asked for."""
+    """#192 follow-up: with review off only an approval under the option's key comes before a
+    rejection under it. Rejected at a saving; the saving moves past the re-gate threshold and a
+    re-check opens (review on). With review off the open re-check releases nothing: still
+    rejected. Review back on, staff approve the re-check; with review off again the approval
+    counts whatever the saving does under the key (here past the approval's own threshold):
+    shown, and it can be asked for."""
     w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
     try:
         wl = web_workload(plan)
@@ -797,18 +824,32 @@ async def test_an_approval_holding_under_the_key_beats_the_rejection_with_review
         await write_report(w.tenant, group, moved, contexts, at=DAY1 + timedelta(hours=2))
         [(old, key), (new, same)] = fargate_reviews(owner_sql, group)
         assert (old, new, same) == ("rejected", "pending", key)
+
+        def off(p: Plan) -> Plan:
+            return with_fargate(p, lambda o: replace(o, review_needed=False))
+
+        monkeypatch.setattr(get_settings(), "costmap_deploy_review", False)
+        await write_report(
+            w.tenant, group, off(moved), contexts, at=DAY1 + timedelta(hours=3), review_on=False
+        )
+        assert fargate_row_review(owner_sql, group) == "rejected"
+        r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert r.status_code == 409, r.text
+        monkeypatch.setattr(get_settings(), "costmap_deploy_review", True)
+        await write_report(w.tenant, group, moved, contexts, at=DAY1 + timedelta(hours=4))
+        assert fargate_row_review(owner_sql, group) == "pending"
         [(review,)] = owner_sql(
             "SELECT id FROM map_review WHERE group_id = %s AND status = 'pending'", group
         )
         staff = await login(staff_email, mfa=True)
         r = await client.post(f"{REVIEWS}/{review}", headers=staff, json={"decision": "approved"})
         assert r.status_code == 200, r.text
+        close_all(owner_sql, group)
         monkeypatch.setattr(get_settings(), "costmap_deploy_review", False)
-        between = with_fargate(
-            saving_moved(plan, gap * Decimal("0.6")), lambda o: replace(o, review_needed=False)
-        )
+        approved_p50 = saving.p50 + gap * Decimal("1.2")
+        far = saving_moved(plan, gap * Decimal("1.2") + approved_p50 + 100)
         await write_report(
-            w.tenant, group, between, contexts, at=DAY1 + timedelta(hours=3), review_on=False
+            w.tenant, group, off(far), contexts, at=DAY1 + timedelta(hours=5), review_on=False
         )
         assert [s for s, _ in fargate_reviews(owner_sql, group)] == ["rejected", "approved"]
         assert fargate_row_review(owner_sql, group) is None
