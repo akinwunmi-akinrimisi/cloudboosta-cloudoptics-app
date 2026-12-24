@@ -15,7 +15,7 @@ import itertools
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
-from decimal import ROUND_DOWN, Decimal, localcontext
+from decimal import ROUND_DOWN, ROUND_UP, Decimal, localcontext
 from typing import Any
 
 import pytest
@@ -646,11 +646,14 @@ def test_a_crossed_rival_today_prefers_replaces_the_incumbent() -> None:
         assert statuses(recommend(today, PASS, False, True, boundary=unknown))[A][0] == (
             "recommended"
         ), margins
-    # The thread's decimal context changes nothing: the sums are exact.
-    exact = replace(both, crossed_margins={key(A): week("0.2"), key(B): week("0.9", "0.2")})
-    with localcontext(prec=2, rounding=ROUND_DOWN):
-        got = recommend(today, PASS, False, True, boundary=exact)
-    assert [e.option_id for e in got if e.status == "recommended"] == [B]
+    # The thread's decimal context changes nothing: the sums are exact (at 2 digits rounded up,
+    # the just-under week would sum to 2.1 and swap).
+    for b_w, winner in ((week("0.9", "0.2"), B), (week("0.89999", "0.2"), A)):
+        exact = replace(both, crossed_margins={key(A): week("0.2"), key(B): b_w})
+        for rounding in (ROUND_DOWN, ROUND_UP):
+            with localcontext(prec=2, rounding=rounding):
+                got = recommend(today, PASS, False, True, boundary=exact)
+            assert [e.option_id for e in got if e.status == "recommended"] == [winner], rounding
 
 
 def test_a_rival_saving_far_more_replaces_the_incumbent_at_its_crossing() -> None:
