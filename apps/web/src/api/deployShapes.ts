@@ -2,6 +2,7 @@
 // for `mismatch` (captureShape.ts). The API's captures and the demo's answers are both checked
 // against them. Not imported by the app.
 import type { Shape } from './captureShape'
+import type { BuildRequest, StaffBuildRequest } from './deploy'
 import { HttpApi } from './http'
 
 export const RANGE: Shape = { p10: 'string', p50: 'string', p90: 'string' }
@@ -153,10 +154,43 @@ export const DRIFT: Shape = {
   workloads: [{ workloadId: 'string', optionId: 'string', state: { oneOf: ['clear', 'watching', 'crossed'] }, sinceDate: 'string', marginPct: 'string|null' }],
 }
 
+const BUILD_STATUS: Shape = { oneOf: ['open', 'contacted', 'closed'] }
+
+/** #199's answer to a build request and its list (deploy_routes `BuildRequestOut`). Keyed by the
+ *  type's own fields, so a field the type gains or loses fails the typecheck here too. */
+export const BUILD_REQUEST = {
+  id: 'string',
+  workloadId: 'string',
+  itemId: 'string',
+  status: BUILD_STATUS,
+  requestedAt: 'string',
+  changed: 'boolean',
+} satisfies Record<keyof BuildRequest, Shape>
+
+/** One row of #199's staff list (review_routes `BuildRequestRow`). */
+export const STAFF_BUILD_REQUEST = {
+  id: 'string',
+  workspaceName: 'string',
+  applicationName: 'string',
+  groupId: 'string',
+  workloadId: 'string',
+  workloadLabel: 'string',
+  itemId: 'string',
+  kind: { oneOf: ['option', 'move'] },
+  itemTitle: 'string',
+  status: BUILD_STATUS,
+  requestedAt: 'string',
+  requestedByEmail: 'string|null',
+  changed: 'boolean',
+  changedAt: 'string|null',
+} satisfies Record<keyof StaffBuildRequest, Shape>
+
 // --- The API's own error bodies, read 24 Dec 2026 ----------------------------------------------
 // Problem details (apps/api main.py `_problem`, RFC 9457) for an HTTPException, and the bare
 // `{"detail": …}` every S5b route answers while deployment advice is off (deploy_routes
-// `not_available()`). PR #199 adds the build request's 409 and 404 (deploy_routes, report/copy.py).
+// `not_available()`). PR #199 adds the build request's 409 and 404 (deploy_routes, report/copy.py,
+// read on its head 4fa127e): a rejection is a plain 409 with its title and no code; a drift-withdrawn
+// option is an ApiProblem with the code `build_withdrawn`.
 
 const problem = (status: number, title: string) => ({ type: 'about:blank', title, status, instance: '/v1/tenants/t/map/applications/g/options/w/o' })
 
@@ -168,9 +202,13 @@ export const API_ERROR = {
   workloadGone: [404, problem(404, 'Workload not found')],
   itemGone: [404, problem(404, 'Item not found')],
   buildRejected: [409, problem(409, "Cloudboosta reviewed this and doesn't recommend it, so we won't build it.")],
-  // TODO(#199): #199 round 3's 409 for an option the drift check withdrew; its code and text are
-  // the peer's to confirm (this stands in for them, as screenWords.ts ASK_REFUSED does).
-  buildWithdrawn: [409, { ...problem(409, 'This option was withdrawn.'), code: 'BUILD_WITHDRAWN' }],
+  buildWithdrawn: [
+    409,
+    {
+      ...problem(409, "This app's traffic has changed and this no longer saves money, so we no longer recommend it. Cloudboosta can talk it through with you."),
+      code: 'build_withdrawn',
+    },
+  ],
 } as const satisfies Record<string, readonly [number, object]>
 
 /** What the screens get for one of those bodies: the error the real HTTP client throws for it. */

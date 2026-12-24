@@ -377,17 +377,25 @@ export interface Decided {
   decidedAt: string
 }
 
-/** A build request on the staff list (`GET /v1/admin/costmap/build-requests`). */
+/** A build request on the staff list (`GET /v1/admin/costmap/build-requests`, #199's
+ *  review_routes `BuildRequestRow`, on main as 0297a64). */
 export interface StaffBuildRequest {
   id: string
   workspaceName: string
   applicationName: string
+  groupId: string
+  workloadId: string
   workloadLabel: string
   itemId: string
-  itemTitle: string | null
+  kind: 'option' | 'move'
+  /** The catalogue's title, or the item id when the catalogue no longer has it. */
+  itemTitle: string
   status: BuildRequest['status']
   requestedAt: string
+  /** Who asked; null once that user is gone. */
+  requestedByEmail: string | null
   changed: boolean
+  changedAt: string | null
 }
 
 export type JudgeStatus = 'passed' | 'not_yet_passed' | 'failed'

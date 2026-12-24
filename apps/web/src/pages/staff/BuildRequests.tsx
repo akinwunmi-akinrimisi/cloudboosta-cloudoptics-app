@@ -81,7 +81,7 @@ function Row({ b, current, onClosed }: { b: StaffBuildRequest; current: boolean;
   const [next, setNext] = useState<'contacted' | 'closed'>(b.status === 'open' ? 'contacted' : 'closed')
   const [saved, setSaved] = useState<'contacted' | 'closed' | null>(null)
   const savedRef = useRef<HTMLParagraphElement>(null)
-  const item = b.itemTitle ?? b.itemId
+  const item = b.itemTitle
   const set = useMutation({
     mutationFn: () => api.setBuildRequestStatus(b.id, next),
     onSuccess: () => {

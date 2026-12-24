@@ -198,9 +198,11 @@ describe('Option detail', () => {
   })
 
   it("when PR #199 refuses the ask it says why: rejected after Cloudboosta's review or withdrawn by the drift check (409), or not in the latest report any more (404)", async () => {
+    // A 409 shows the API's own title (#199 4fa127e: BUILD_REJECTED, no code; BUILD_WITHDRAWN,
+    // code build_withdrawn); a 404 says what is gone.
     const lines: [keyof typeof API_ERROR, string][] = [
-      ['buildRejected', DETAIL.askRejected],
-      ['buildWithdrawn', DETAIL.askWithdrawn],
+      ['buildRejected', "Cloudboosta reviewed this and doesn't recommend it, so we won't build it."],
+      ['buildWithdrawn', "This app's traffic has changed and this no longer saves money, so we no longer recommend it. Cloudboosta can talk it through with you."],
       ['itemGone', DETAIL.askGone],
       ['workloadGone', DETAIL.askGone],
       ['groupGone', DETAIL.groupGone],

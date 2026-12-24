@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { HttpApi, parseRetryAfter } from './http'
 import { adviceOff, groupGone, reportNotYet } from './deploy'
 import { API_ERROR, httpError } from './deployShapes'
-import { DETAIL, REPORT, missing } from '../pages/applications/screenWords'
+import { DETAIL, REPORT, askProblem, missing } from '../pages/applications/screenWords'
 import { staffProblem } from '../pages/staff/StaffLayout'
 import { ApiError, MFA_REQUIRED_MESSAGE, isRateLimited, rateLimitedMessage } from './types'
 
@@ -174,5 +174,20 @@ describe("HttpApi reads the API's own error bodies (PR #196 nits S1)", () => {
   it('a title wins over a detail; a detail that is not text (a validation list) is not a message', async () => {
     expect(((await httpError([404, { title: 'Group not found', detail: 'other' }])) as ApiError).message).toBe('Group not found')
     expect(((await httpError([422, { detail: [{ loc: ['body'], msg: 'x' }] }])) as ApiError).message).toBe('Request failed (422)')
+  })
+})
+
+describe("an ask #199 refuses (askProblem): the API's title first, our line only without one", () => {
+  it('both 409s show their titles; a 409 without a title reads by its code, else a general line', async () => {
+    const rejected = await httpError(API_ERROR.buildRejected)
+    expect((rejected as ApiError).code).toBeUndefined()
+    expect(askProblem(rejected)).toBe("Cloudboosta reviewed this and doesn't recommend it, so we won't build it.")
+    const withdrawn = await httpError(API_ERROR.buildWithdrawn)
+    expect((withdrawn as ApiError).code).toBe('build_withdrawn')
+    expect(askProblem(withdrawn)).toBe(API_ERROR.buildWithdrawn[1].title)
+    // Bodies without a title: the code picks our line, and with no code a general one.
+    expect(askProblem(await httpError([409, { code: 'build_withdrawn' }]))).toBe(DETAIL.askWithdrawn)
+    expect(askProblem(await httpError([409, {}]))).toBe(DETAIL.askRefused)
+    expect(askProblem(await httpError(API_ERROR.itemGone))).toBe(DETAIL.askGone)
   })
 })

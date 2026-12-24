@@ -116,7 +116,7 @@ import type {
   Tenant,
   TenantDeletion,
 } from './types'
-import { ApiError, MFA_REQUIRED_MESSAGE, rateLimitedMessage } from './types'
+import { ApiError, MFA_REQUIRED_MESSAGE, rateLimitedMessage, untitled } from './types'
 
 const TOKEN_KEY = 'co.token'
 // lib/attribution's session key: forgotten once a workspace has been created with it.
@@ -821,7 +821,7 @@ export class HttpApi implements Api {
       }
       if (res.status === 401 && !this.provider && auth === true) this.signOut()
       const said = problem.title ?? (typeof problem.detail === 'string' ? problem.detail : undefined)
-      throw new ApiError(res.status, said ?? `Request failed (${res.status})`, problem.errors, problem.code)
+      throw new ApiError(res.status, said ?? untitled(res.status), problem.errors, problem.code)
     }
     return res
   }

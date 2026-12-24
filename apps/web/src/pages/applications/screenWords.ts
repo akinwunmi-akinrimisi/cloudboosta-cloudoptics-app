@@ -5,7 +5,7 @@
 // words we never use covers this file (words.deploy.test.ts, npm run size).
 
 import { adviceOff, groupGone, notAvailable, reportNotYet, type OptionRow } from '../../api/deploy'
-import { ApiError } from '../../api/types'
+import { ApiError, untitled } from '../../api/types'
 import { deployProblem, num } from './words'
 
 // --- PR 10b: other ways to run it, the option detail and the break-even chart (plan Task 33) -----
@@ -51,7 +51,8 @@ export const DETAIL = {
   adviceOff: 'Deployment advice is not turned on for this workspace.',
   /** PR #199's 404 for an ask: the item is not in the latest report (any more). */
   askGone: "This option isn't in the latest report any more, so it can't be asked for.",
-  askRejected: "Cloudboosta reviewed this option and doesn't recommend it, so it can't be asked for.",
+  /** Fallbacks for #199's 409 when its body has no title (askProblem). */
+  askRefused: "Cloudboosta can't take a request for this option now. Reload the page to see the latest report.",
   askWithdrawn: "Your traffic has changed and this option no longer saves money, so it can't be asked for.",
   costTitle: 'Cost',
   listCost: (amount: string) => `At list price: ${amount} a month`,
@@ -195,19 +196,18 @@ export const WITHDRAWN_REASON = "This app's traffic has changed and this no long
 export const askable = (r: OptionRow): boolean => (r.status === 'recommended' || r.status === 'listed') && r.reason !== WITHDRAWN_REASON
 
 /**
- * #199's 409 answers to "Ask Cloudboosta to build this", by the API's problem code or title, and
- * the line for each. One place, so a code or text #199 changes is a one-line change.
+ * #199's 409 to "Ask Cloudboosta to build this" (deploy_routes and report/copy.py on #199's head
+ * 4fa127e, read 24 Dec 2026). The API's title says why and is what we show. This table is only the
+ * fallback for a body without one, by problem code: `build_withdrawn` (BUILD_WITHDRAWN) is the one
+ * with a code. BUILD_REJECTED, BUILD_NOT_ADVISED and BUILD_REQUEST_RACE have none, so they fall
+ * back to DETAIL.askRefused.
  */
-const ASK_REFUSED = new Map<string, string>([
-  // deploy_routes BUILD_REJECTED (report/copy.py), read 24 Dec 2026.
-  ["Cloudboosta reviewed this and doesn't recommend it, so we won't build it.", DETAIL.askRejected],
-  // TODO(#199): BUILD_WITHDRAWN (#199 round 3, the drift check withdrew it); its code and text are the peer's to confirm.
-  ['BUILD_WITHDRAWN', DETAIL.askWithdrawn],
-])
+const ASK_REFUSED = new Map<string, string>([['build_withdrawn', DETAIL.askWithdrawn]])
 
-/** Why an ask was refused: a 404 says what is gone, a 409 why it can't be built (ASK_REFUSED). */
+/** Why an ask was refused: a 404 says what is gone; a 409 gives the API's title, else ASK_REFUSED. */
 export function askProblem(error: unknown): string {
   if (notAvailable(error)) return missing(error, DETAIL.askGone)
-  if (error instanceof ApiError && error.status === 409) return ASK_REFUSED.get(error.code ?? '') ?? ASK_REFUSED.get(error.message) ?? error.message
-  return deployProblem(error)
+  if (!(error instanceof ApiError) || error.status !== 409) return deployProblem(error)
+  if (error.message !== '' && error.message !== untitled(409)) return error.message
+  return ASK_REFUSED.get(error.code ?? '') ?? DETAIL.askRefused
 }

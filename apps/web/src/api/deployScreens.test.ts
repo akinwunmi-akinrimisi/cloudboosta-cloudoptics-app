@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { mismatch } from './captureShape'
 import { DemoApi } from './demo'
-import { BREAK_EVEN, MOVES, OPTION_DETAIL, OPTIONS, REPORT, REVIEW_DETAIL, REVIEW_SUMMARY } from './deployShapes'
+import { BREAK_EVEN, BUILD_REQUEST, MOVES, OPTION_DETAIL, OPTIONS, REPORT, REVIEW_DETAIL, REVIEW_SUMMARY, STAFF_BUILD_REQUEST } from './deployShapes'
 import { deployPath, type OptionRow } from './deploy'
 import { HttpApi } from './http'
 import { ApiError } from './types'
@@ -97,7 +97,7 @@ describe('demo: PR 10b screens', () => {
     expect(reports.some((r) => r.legend.length === 0)).toBe(true)
   })
 
-  it("the demo's answers have #192's shapes", async () => {
+  it("the demo's answers have the API's shapes: #192's views and #199's build requests", async () => {
     const { api, tenantId, groups } = await demoWorkspace()
     for (const g of groups) {
       expect(mismatch(await api.getMoves(tenantId, g.id), MOVES)).toBeNull()
@@ -116,6 +116,12 @@ describe('demo: PR 10b screens', () => {
       expect(mismatch(queue, [REVIEW_SUMMARY])).toBeNull()
       for (const q of queue) expect(mismatch(await staff.getDeployReview(q.reviewId), REVIEW_DETAIL)).toBeNull()
     }
+    // #199's build requests: the staff list, and the customer's ask and list.
+    expect(mismatch(await staff.listStaffBuildRequests(), [STAFF_BUILD_REQUEST])).toBeNull()
+    const g = groups[0]!
+    const w = (await api.getOptions(tenantId, g.id)).workloads[0]!
+    expect(mismatch(await api.requestBuild(tenantId, g.id, w.workloadId, w.options[0]!.itemId), BUILD_REQUEST)).toBeNull()
+    expect(mismatch(await api.listBuildRequests(tenantId, g.id), [BUILD_REQUEST])).toBeNull()
   })
 
   it('break-even: a vetoed stretch, a crossing, and one option not worked out', async () => {
