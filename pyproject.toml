@@ -5,6 +5,8 @@ requires-python = ">=3.12"
 dependencies = ["cloudoptics-api", "cur-fixture"]
 
 [dependency-groups]
+# Just what scripts/prd_trace.py needs, so its CI job installs one package from uv.lock.
+prd-trace = ["pyyaml>=6.0.4"]
 dev = [
     "boto3-stubs[bcm-data-exports,ce,ec2,organizations,s3,sts]>=1.44.23",
     "cfn-lint>=1.61.0",

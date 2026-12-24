@@ -64,7 +64,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: uv run --no-project --with pyyaml==6.0.5 python scripts/prd_trace.py
+      # Locked: installs only the prd-trace dependency group (PyYAML) from uv.lock.
+      - run: uv run --locked --only-group prd-trace python scripts/prd_trace.py
 
   frontend:
     name: Frontend (lint, types, tests, build, size)
