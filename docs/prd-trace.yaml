@@ -329,6 +329,7 @@ items:
       - "apps/api/tests/test_health.py::test_3a_3_a_long_wait_for_a_connection_is_timed_and_logged_with_the_route"
       - "apps/api/tests/test_health.py::test_3a_3_postgresql_out_of_connections_answers_503_busy_not_500"
       - "apps/api/tests/test_health.py::test_3a_3_a_flood_of_readyz_calls_runs_one_query_a_second"
+      - "apps/api/tests/test_job_queue_pool.py::test_3a_3_every_pool_connects_with_jit_off_and_the_connect_timeout"
     evidence:
       - "docs/11g_runbooks.md"
       - ".github/workflows/restore-test.yml"
