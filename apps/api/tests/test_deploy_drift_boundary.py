@@ -18,6 +18,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
+import pytest
 from httpx import AsyncClient
 from test_deploy_plan import PASS as PLAN_PASS
 from test_deploy_plan import plan_of, two_workloads
@@ -812,6 +813,93 @@ def test_a_weekly_cycle_between_two_crossed_options_never_flaps() -> None:
     # recommended; B held with the note.
     weekends = {(r[A], r[B]) for k, r in world.reports if k > 5 + WATCH_DAYS and k % 7 in (6, 0)}
     assert weekends == {(("listed", KEEPS_CURRENT), ("recommended", TRAFFIC_RECHECKING))}
+    assert flips(world.status(A)) == 1 and flips(world.status(B)) == 1
+
+
+def weekend(k: int) -> bool:
+    """``simulate``'s day ``k`` (D1 + k days) is a Saturday or a Sunday."""
+    return (D1 + timedelta(days=k)).weekday() >= 5
+
+
+def weekly(
+    weekdays: tuple[str, str], weekends: tuple[str, str], *, day_one: str = "weekday"
+) -> Callable[[int], dict[str, Today]]:
+    """Both options' margins (A, B) on weekdays and at weekends; both pass every day (P10 > 0,
+    m >= ENTER), so both cross on day 7, and today's rank prefers the higher margin (same
+    effort, the higher P50). ``day_one``: which of the two day 1 (a Wednesday) looks like."""
+
+    def numbers(k: int) -> dict[str, Today]:
+        a_m, b_m = weekends if weekend(k) or (k == 1 and day_one == "weekend") else weekdays
+        a_p50, b_p50 = ("500", "300") if Decimal(a_m) > Decimal(b_m) else ("300", "500")
+        return {A: Today("50", a_p50, a_m), B: Today("50", b_p50, b_m)}
+
+    return numbers
+
+
+@pytest.mark.parametrize(
+    ("weekdays", "weekends", "day_one", "first", "swap_day"),
+    [
+        # The reviewer's round-5 case: B 0.15 ahead on weekdays, A 0.10 ahead at weekends.
+        # The week's mean gap is (5 x 0.15 - 2 x 0.10) / 7 = 0.079 < 0.10: B, recommended on
+        # day 1, stays all 63 days.
+        (("0.20", "0.35"), ("0.30", "0.20"), "weekday", B, None),
+        # A pure swing of 0.20 each way (mean (5 x 0.20 - 2 x 0.20) / 7 = 0.086): B stays.
+        (("0.20", "0.40"), ("0.40", "0.20"), "weekday", B, None),
+        # The same swing the other way round: A, ahead on weekdays, stays.
+        (("0.40", "0.20"), ("0.20", "0.40"), "weekday", A, None),
+        # A mean lead above the gap (B 0.30 ahead on weekdays, A 0.10 at weekends: 0.186). A,
+        # recommended on day 1, gives way once, when both cross on day 7 (days 1-7 hold three
+        # A-days and four B-days: (4 x 0.30 - 3 x 0.10) / 7 = 0.129); A's weekend lead never
+        # brings it back.
+        (("0.20", "0.50"), ("0.30", "0.20"), "weekend", A, WATCH_DAYS),
+    ],
+)
+def test_a_weekly_cycle_swaps_the_recommendation_at_most_once(
+    weekdays: tuple[str, str],
+    weekends: tuple[str, str],
+    day_one: str,
+    first: str,
+    swap_day: int | None,
+) -> None:
+    """Round 5 (S9 again): two crossed options whose margins follow a weekly traffic cycle
+    (Lambda against Fargate, say). On the last margins, a gap that swings by 0.20 or more each
+    week flipped the recommendation twice a week; on the mean of the last 7 readings, a weekly
+    cycle averages out, so the recommendation changes at most once in 63 days."""
+    world = simulate(63, weekly(weekdays, weekends, day_one=day_one))
+    assert sorted(world.crossed) == [(WATCH_DAYS, A), (WATCH_DAYS, B)]
+    swaps = 0 if swap_day is None else 1
+    assert (flips(world.status(A)), flips(world.status(B))) == (swaps, swaps)
+    other = B if first == A else A
+    assert world.reports[0][1][first][0] == "recommended"
+    if swap_day is None:
+        assert set(world.status(first)) == {"recommended"}
+    else:
+        assert world.first(other, "recommended") == swap_day
+        assert world.reports[-1][1][other][0] == "recommended"
+
+
+def test_a_sustained_lead_swaps_after_at_most_a_week_of_readings() -> None:
+    """The bound. Both cross on day 7 and A, preferred and 0.10 ahead, stays. From day 21, B is
+    preferred and exactly 0.10 ahead every day: the mean of the last 7 readings reaches the gap
+    only when all 7 are B's, so B is recommended in day 28's report (after the readings of days
+    21-27) and stays. A larger lead swaps sooner: 0.70, seven times the gap, after two readings
+    (2 x 0.70 - 5 x 0.10 = 0.90 >= 7 x 0.10), in day 23's report."""
+
+    def shift(lead: str) -> Callable[[int], dict[str, Today]]:
+        def numbers(k: int) -> dict[str, Today]:
+            if k < 21:
+                return {A: Today("50", "500", "0.30"), B: Today("50", "300", "0.20")}
+            b_m = str(Decimal("0.30") + Decimal(lead))
+            return {A: Today("50", "300", "0.30"), B: Today("50", "500", b_m)}
+
+        return numbers
+
+    world = simulate(40, shift("0.10"))
+    assert sorted(world.crossed) == [(WATCH_DAYS, A), (WATCH_DAYS, B)]
+    assert world.first(B, "recommended") == 21 + 7
+    assert flips(world.status(A)) == 1 and flips(world.status(B)) == 1
+    world = simulate(40, shift("0.70"))
+    assert world.first(B, "recommended") == 23
     assert flips(world.status(A)) == 1 and flips(world.status(B)) == 1
 
 
