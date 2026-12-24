@@ -22,7 +22,8 @@ What counts as a test (so a skipped or never-collected test is never proof):
     `pytestmark`, rule it out.
   * TypeScript: `it`/`test`/`describe`/`suite` calls in *.test.ts(x) and *.spec.ts(x), read after
     comments and string contents are masked. `.skip`, `.skipIf`, `.runIf`, `.todo`, `.fixme`,
-    `.fails`, a test with no body, and anything inside a `describe` with those rule it out.
+    `.fails`, an options object with `skip`/`todo`/`fails`/`fixme: true`, a test with no body,
+    and anything inside a `describe` with those rule it out.
     Parametrised titles (`.each`, template strings with `${}`) cannot be named, so are not listed.
 
 Needs PyYAML (safe_load only). Output is sorted, so two runs print the same bytes.
@@ -59,7 +60,6 @@ TS_SUFFIXES = (".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx")
 OWNER_ALLOWED: dict[str, str] = {
     "1b-gate": "Founder acceptance of the PRD v1 Increment 2 stories",
     "2c-gate": "Usability test with a non-technical founder on staging",
-    "3a-1": "Second security audit is run by the founder and fixed after",
     "3c-1": "Recruiting design partners is a business action",
     "3c-2": "Asking the six design-partner questions is a business action",
     "3c-gate": "Partner counts and connect times are measured in the beta",
@@ -73,6 +73,7 @@ OWNER_ALLOWED: dict[str, str] = {
 MOVED = re.compile(r"\bmoved to 7[abc]\b|\(from \d[a-z]\)", re.I)
 SKIP_MARKS = {"skip", "skipif", "xfail"}
 TS_BAD_MODS = {"skip", "skipIf", "runIf", "todo", "fixme", "fails", "fail"}
+TS_OPTION_OFF = re.compile(r"\b(?:skip|todo|fails|fixme)\s*:\s*true\b")
 TS_DYNAMIC_MODS = {"each", "for", "step", "use", "beforeAll", "beforeEach", "afterAll", "afterEach"}
 
 SECTION = re.compile(r"^## (\d+)\.")
@@ -324,7 +325,7 @@ def ts_tests(rel: str, src: str) -> list[TestCase]:
         if (kind in ("describe", "suite") or "describe" in mods) and TS_BAD_MODS & set(mods)
     ]
     found: list[TestCase] = []
-    for kind, mods, open_idx, q, _end in calls:
+    for kind, mods, open_idx, q, end in calls:
         if kind in ("describe", "suite") or "describe" in mods or TS_DYNAMIC_MODS & set(mods):
             continue
         close_q = masked.find(masked[q], q + 1)
@@ -333,8 +334,13 @@ def ts_tests(rel: str, src: str) -> list[TestCase]:
             continue
         title = norm(re.sub(r"\\(.)", r"\1", raw))
         after = masked[close_q + 1 :].lstrip()
+        args = masked[close_q + 1 : end]
+        option_obj = re.match(r"\s*,\s*\{([^{}]*)\}", args) or re.search(
+            r",\s*\{([^{}]*)\}\s*$", args
+        )
         off = (
             bool(TS_BAD_MODS & set(mods))
+            or bool(option_obj and TS_OPTION_OFF.search(option_obj.group(1)))
             or after.startswith(")")  # it("title") with no body is a todo
             or any(o < open_idx < e for o, e in off_ranges)
         )
@@ -497,7 +503,8 @@ def render_status(
         "",
         "Caveat: the number after each item is how many tests the manifest cites, not a measure "
         "of how much of the item they prove. Items marked `sample` are broad, and the cited tests "
-        "are only a sample of what covers them.",
+        "are only a sample of what covers them. A skip decided while a test runs (inside its body) "
+        "cannot be detected statically.",
         "",
         "## All items",
         "",

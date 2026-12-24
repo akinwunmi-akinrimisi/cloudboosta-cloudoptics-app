@@ -174,13 +174,14 @@ items:
       - "apps/api/tests/test_migration_provider_core.py::test_up_and_down_keep_aws_data"
   - id: 2a-gate
     text: "No AWS-only wording left in shared screens."
-    status: done
+    status: partial
     tests:
       - "apps/api/tests/test_provider_naming.py::test_workspace_wording"
       - "apps/api/tests/test_provider_naming.py::test_connection_labels"
-      - "apps/api/tests/test_provider_naming.py::test_digest_wording_follows_the_workspace_providers"
-      - "apps/api/tests/test_provider_naming.py::test_monthly_report_wording_follows_the_workspace_providers"
-    note: "Backend wording tests; the web screens are covered by the provider label tests."
+      - "apps/web/src/components/providers.test.tsx::shows the provider as text when two providers exist"
+      - "apps/web/src/lib/providers.test.ts::speaks of clouds for several providers"
+      - "apps/web/src/lib/providers.test.ts::reads as before for AWS alone or nothing connected"
+    note: "Backend wording and the web wording helpers are tested. No test scans every shared screen for AWS-only wording."
   - id: 2b-1
     text: "Google Cloud: console clicks, one service account per connection"
     status: done
@@ -249,9 +250,9 @@ items:
     owner_action: "Run the under-15-minutes connect test with a non-technical founder on staging."
   - id: 3a-1
     text: "Second security audit, focused on the AWS connect and sign-in flows and everything built since the first audit (the Google Cloud, Azure and DigitalOcean connectors are audited again in 7a, before they are offered)"
-    status: owner
+    status: todo
     tests: []
-    owner_action: "Run the second security audit (docs/11d) on the AWS connect and sign-in flows and everything built since the first audit, and fix the findings."
+    note: "The second security audit and its fixes are engineering work: Claude runs it, as it did the first audit. Its owner part (an outside pen test) is 4d-1."
   - id: 3a-2
     text: "Load test at 3 times expected volume, plus a 24-hour soak"
     status: todo

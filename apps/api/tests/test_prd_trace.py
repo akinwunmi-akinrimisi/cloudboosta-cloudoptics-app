@@ -455,6 +455,7 @@ def test_the_status_file_counts_and_lists_by_stage_and_spec(repo: Path) -> None:
     assert "- `3b-2` todo (0 tests): Second item" in text
     assert "- `3b-gate` todo (0 tests): all pass." in text
     assert "not a measure" in text  # the caveat line
+    assert "cannot be detected statically" in text
     assert text == pt.render_status(pt.parse_prd(PRD), list(reversed(good_manifest())), titles)
 
 
@@ -666,10 +667,26 @@ def test_ts_collects_it_and_test_and_reads_titles_on_the_next_line() -> None:
         "describe.skip('d', () => { describe('inner', () => { it('t', () => {}) }) })",
         "test.describe.skip('d', () => { test('t', () => {}) })",
         "describe.skipIf(x)('d', () => { it('t', () => {}) })",
+        "it('t', { skip: true }, () => {})",
+        "test('t', { todo: true }, () => {})",
+        "it('t', { timeout: 5, fails: true }, () => {})",
+        "it('t', () => {}, { skip: true })",
     ],
 )
 def test_ts_skips_todos_and_skipped_describes_rule_a_test_out(call: str) -> None:
     assert ts(call + "\n") == {"t": True}
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "it('t', { timeout: 5000 }, () => {})",
+        "it('t', { skip: false }, () => { const o = { skip: true } })",
+        "it('t', () => { const o = { skip: true } })",
+    ],
+)
+def test_ts_options_objects_that_do_not_skip_leave_a_test_alone(call: str) -> None:
+    assert ts(call + "\n") == {"t": False}
 
 
 def test_ts_tests_outside_a_skipped_describe_still_count() -> None:
