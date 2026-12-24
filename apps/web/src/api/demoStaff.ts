@@ -22,6 +22,9 @@ const r = (p10: number, p50: number, p90: number): Range => ({ p10: p10.toFixed(
 export interface DemoStaffState {
   reviews: Record<string, { status: 'approved' | 'rejected'; note: string | null; decidedAt: string }>
   builds: Record<string, 'open' | 'contacted' | 'closed'>
+  /** When the demo's staff marked a request contacted or closed (0096); optional, so a demo
+   *  saved before it still loads. */
+  buildTimes?: Record<string, { contactedAt?: string; closedAt?: string }>
 }
 
 export const emptyStaffState = (): DemoStaffState => ({ reviews: {}, builds: {} })
@@ -213,6 +216,9 @@ const STAFF_BUILDS: StaffBuildRequest[] = [
     requestedByEmail: 'tolu@kolapay.example',
     changed: false,
     changedAt: null,
+    contactedAt: null,
+    closedAt: null,
+    closedByEmail: null,
   },
   {
     id: 'br-0002',
@@ -231,6 +237,9 @@ const STAFF_BUILDS: StaffBuildRequest[] = [
     // A later report withdrew it: the request stays and staff see the badge.
     changed: true,
     changedAt: '2026-12-18T06:00:00Z',
+    contactedAt: '2026-12-15T11:00:00Z',
+    closedAt: null,
+    closedByEmail: null,
   },
   {
     id: 'br-0003',
@@ -247,10 +256,24 @@ const STAFF_BUILDS: StaffBuildRequest[] = [
     requestedByEmail: 'tolu@kolapay.example',
     changed: false,
     changedAt: null,
+    // Contacted, then closed (0096 records when, and who closed it).
+    contactedAt: '2026-12-03T10:00:00Z',
+    closedAt: '2026-12-05T16:20:00Z',
+    closedByEmail: 'reviewer@example.com',
   },
 ]
 
-const withStatus = (b: StaffBuildRequest, staff: DemoStaffState): StaffBuildRequest => ({ ...b, status: staff.builds[b.id] ?? b.status })
+const withStatus = (b: StaffBuildRequest, staff: DemoStaffState): StaffBuildRequest => {
+  const mine = staff.buildTimes?.[b.id]
+  return {
+    ...b,
+    status: staff.builds[b.id] ?? b.status,
+    contactedAt: mine?.contactedAt ?? b.contactedAt,
+    closedAt: mine?.closedAt ?? b.closedAt,
+    // The demo's own staff close as you@example.com, as they decide reviews.
+    closedByEmail: mine?.closedAt ? 'you@example.com' : b.closedByEmail,
+  }
+}
 
 /** The working list, as #199 sends it without a status: open and contacted, not closed. */
 export function demoStaffBuilds(staff: DemoStaffState): StaffBuildRequest[] {
@@ -267,6 +290,11 @@ export function demoStaffBuild(id: string, staff: DemoStaffState): StaffBuildReq
 export function demoSetBuildStatus(id: string, status: 'contacted' | 'closed', staff: DemoStaffState): void {
   if (!STAFF_BUILDS.some((b) => b.id === id)) throw new ApiError(404, 'Not found')
   staff.builds[id] = status
+  // As the API (0096): the change records when; a time once set is never overwritten.
+  const times = ((staff.buildTimes ??= {})[id] ??= {})
+  const at = new Date().toISOString()
+  if (status === 'contacted') times.contactedAt ??= at
+  else times.closedAt ??= at
 }
 
 export function demoAcceptance(): Acceptance {
