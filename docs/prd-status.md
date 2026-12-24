@@ -260,12 +260,12 @@ done 0, gated 0, partial 3, todo 4, owner 0, phase7 0
 
 done 0, gated 6, partial 0, todo 0, owner 0, phase7 0
 
-- `GRD-AC1` gated (34 tests): On connect and daily, we check read-only whether the account has budgets and budget alerts: AWS Budgets (and budget actions). Google Cloud budgets, Azure budgets and DigitalOcean billing alerts follow in 7a.
+- `GRD-AC1` gated (48 tests): On connect and daily, we check read-only whether the account has budgets and budget alerts: AWS Budgets (and budget actions). Google Cloud budgets, Azure budgets and DigitalOcean billing alerts follow in 7a.
 - `GRD-AC2` gated (6 tests): The permissions needed are confirmed against each provider's official docs before build and added to the read-only role only if they read settings, never data.
-- `GRD-AC3` gated (6 tests): A missing guardrail is the first item on the Overview, with a plain explanation and a step-by-step guide for that cloud.
+- `GRD-AC3` gated (8 tests): A missing guardrail is the first item on the Overview, with a plain explanation and a step-by-step guide for that cloud.
 - `GRD-AC4` gated (2 tests): The guide states plainly what each provider's budget does and does not stop (for example, Google budgets do not cap spending).
 - `GRD-AC5` gated (4 tests): A guardrail found later clears the warning automatically.
-- `GRD-AC6` gated (48 tests): If we lack permission to check, we say "couldn't check" rather than "missing".
+- `GRD-AC6` gated (70 tests): If we lack permission to check, we say "couldn't check" rather than "missing".
 
 ## Spec CRD — Credits countdown (sharper) (stage 3b)
 

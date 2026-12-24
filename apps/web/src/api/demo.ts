@@ -254,6 +254,8 @@ interface State {
   /** "Connect Azure": states waiting for the callback, and sign-in sessions (never a token). */
   azureSignIns?: Record<string, { tenantId: string }>
   azureSessions?: Record<string, { tenantId: string; plan?: AzureSignInPlan; steps?: AzureStepResult[]; used?: boolean }>
+  /** tenantId -> the sample's second AWS account, shown in the budget guardrail answer only. */
+  guardrailSample?: Record<string, string>
 }
 
 const DEMO_GRACE_DAYS = 7
@@ -1115,19 +1117,6 @@ export class DemoApi implements Api {
       // The sample shows the application map switched on, with a finished discovery.
       mapAccess: 'on',
     }
-    // A second account, so the budget guardrail check (PRD v2 GRD) shows both answers: this one
-    // has a budget alert, the payer above has none.
-    const staging = '210987654321'
-    const second: Connection = {
-      ...structuredClone(conn),
-      id: randomId(),
-      awsAccountId: staging,
-      roleArn: `arn:aws:iam::${staging}:role/CloudopticsBillingReadOnly`,
-      curBucket: `cloudoptics-cur-${staging}`,
-      curExportArn: `arn:aws:bcm-data-exports:us-east-1:${staging}:export/cloudoptics-cur2-demo`,
-      createdAt: new Date(Date.parse(now) + 1000).toISOString(),
-      mapAccess: 'off',
-    }
     this.state = {
       ...empty(),
       me: {
@@ -1138,10 +1127,14 @@ export class DemoApi implements Api {
         memberships: [{ tenantId: tenant.id, tenantName: tenant.name, role: 'admin' }],
       },
       tenants: [tenant],
-      connections: { [tenant.id]: [conn, second] },
-      externalIds: { [conn.id]: externalId(), [second.id]: externalId() },
-      resourceAccess: { [conn.id]: true, [second.id]: true },
-      scannedAt: { [conn.id]: now, [second.id]: now },
+      connections: { [tenant.id]: [conn] },
+      externalIds: { [conn.id]: externalId() },
+      resourceAccess: { [conn.id]: true },
+      scannedAt: { [conn.id]: now },
+      // The budget guardrail check (PRD v2 GRD) shows both answers: the account above has no
+      // budget alert, and a second sample account has one. That account is in the guardrail
+      // answer only, so no other page's figures change (review N4, ADR-026).
+      guardrailSample: { [tenant.id]: '210987654321' },
     }
     this.save()
   }
@@ -1177,6 +1170,7 @@ export class DemoApi implements Api {
       deployAdvice: true,
       engineerDayCost: null,
       engineerDayCurrency: null,
+      guardrailCheck: true,
     }
     this.state.tenants.push(tenant)
     me.memberships.push({
@@ -1190,7 +1184,7 @@ export class DemoApi implements Api {
 
   async getTenant(tenantId: string): Promise<Tenant> {
     await this.tick()
-    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, ...this.tenant(tenantId) })
+    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, guardrailCheck: true, ...this.tenant(tenantId) })
   }
 
   async updateTenant(tenantId: string, change: TenantChange): Promise<Tenant> {
@@ -1209,7 +1203,7 @@ export class DemoApi implements Api {
     }
     Object.assign(tenant, change)
     this.save()
-    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, ...tenant })
+    return structuredClone({ deployAdvice: true, engineerDayCost: null, engineerDayCurrency: null, guardrailCheck: true, ...tenant })
   }
 
   async listMembers(tenantId: string): Promise<Member[]> {
@@ -3485,6 +3479,7 @@ export class DemoApi implements Api {
    * PRD v2 GRD: the first working AWS connection has no budget alert (so the Overview shows the
    * warning and the AWS guide); every other working one has a budget alert with a recipient; a
    * failed one couldn't be checked. Like the API, pending and validating ones are not listed.
+   * The sample workspace adds its second account, with a budget alert, to this answer only.
    */
   async getGuardrails(tenantId: string): Promise<Guardrails> {
     await this.tick()
@@ -3522,6 +3517,25 @@ export class DemoApi implements Api {
         lastVerdictAt: checkedAt,
       }
     })
+    const sample = this.state.guardrailSample?.[tenantId]
+    if (sample && checks.length > 0) {
+      checks.push({
+        connectionId: `sample-${sample}`,
+        provider: 'aws',
+        accountId: sample,
+        updateAvailable: false,
+        caveats: [],
+        status: 'ok',
+        reason: 'alert',
+        budgetCount: 1,
+        alerting: true,
+        hasAction: null,
+        checkedAt,
+        statusSince: checkedAt,
+        lastVerdict: 'ok',
+        lastVerdictAt: checkedAt,
+      })
+    }
     const order = { missing: 0, couldnt_check: 1, ok: 2 } as const
     checks.sort((x, y) => order[x.status] - order[y.status])
     return { enabled: true, checks }

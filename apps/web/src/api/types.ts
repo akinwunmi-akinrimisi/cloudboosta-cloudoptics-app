@@ -101,6 +101,8 @@ export interface Tenant {
   narrativeEnabled?: boolean
   /** Real resource names are put back into the report's wording after it is checked (X2). */
   narrativeRealNames?: boolean
+  /** The budget guardrail check is on for this deployment (PRD v2 GRD, ADR-026); the Overview needs it. */
+  guardrailCheck?: boolean
 }
 
 export type CheckStatus = 'ok' | 'warning' | 'error' | 'skipped'
@@ -1046,6 +1048,10 @@ export type GuardrailReason =
   | 'budgets_elsewhere'
   /** The budgets were read, but not whether the account is an AWS Organization member. */
   | 'org_unreadable'
+  /** Every alert or budget action found is on a budget AWS marks unhealthy (not being updated). */
+  | 'budget_unhealthy'
+  /** The budget list answered "not found", which AWS doesn't document as "no budgets". */
+  | 'budget_list_not_found'
   | 'not_connected'
   /** No check stored yet for this connection. */
   | 'not_checked_yet'
@@ -1055,10 +1061,18 @@ export type GuardrailReason =
 
 /**
  * Notes on an answer: `org_members` (a management account: budgets its member accounts set for
- * themselves are not visible from it), `filtered_budgets` (every budget found is filtered, so it may
- * watch only part of the spending), `forecast_alert` (the only alert found with a recipient is a forecast alert).
+ * themselves are not visible from it), `forecast_alert` (the alert the answer rests on is a forecast
+ * alert), and what the budget the answer rests on leaves out: `partial_filter` (a filter),
+ * `partial_ai` (an AI cost budget: Amazon Bedrock, Kiro and AWS Quick only), `partial_people` (spend of
+ * chosen people or roles, maybe each with a limit), `partial_view` (a billing view other than the account's own).
  */
-export type GuardrailCaveat = 'org_members' | 'filtered_budgets' | 'forecast_alert'
+export type GuardrailCaveat =
+  | 'org_members'
+  | 'forecast_alert'
+  | 'partial_filter'
+  | 'partial_ai'
+  | 'partial_people'
+  | 'partial_view'
 
 /** The latest guardrail check of one AWS connection (GCP, Azure and DigitalOcean: Phase 7). */
 export interface GuardrailCheck {
@@ -1074,10 +1088,13 @@ export interface GuardrailCheck {
    * did not finish. Whether the address is verified or the topic subscription confirmed is not known.
    */
   alerting: boolean | null
-  /** A budget action exists; null when not read (access template older than 2.4.0, or a failure). */
+  /**
+   * A budget action that counts exists (on a healthy cost or usage budget, not only a Bedrock block);
+   * null when not read (access template older than 2.4.0, or a failure).
+   */
   hasAction: boolean | null
   caveats: GuardrailCaveat[]
-  /** Updating the Cloudoptics access stack would let the check read budget actions. */
+  /** Settings offers an update to this access (required or optional) that would let the check read budget actions. */
   updateAvailable: boolean
   /** Null when not checked yet. */
   checkedAt: string | null

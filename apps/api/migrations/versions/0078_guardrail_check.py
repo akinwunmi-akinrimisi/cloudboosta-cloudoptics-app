@@ -4,9 +4,13 @@
 ``status`` is ``ok``, ``missing`` or ``couldnt_check`` with its ``reason``; the count and flags
 are those read (NULL when not read). ``caveats`` are notes on the answer: ``org_members`` (a
 management account; budgets its member accounts set for themselves are not visible from it),
-``filtered_budgets`` (every budget is filtered, so it may watch only part of the spending) and
-``forecast_alert`` (the only alert read with a subscriber is a forecast alert). No budget names,
-alert addresses, action details or organization account IDs are kept.
+``forecast_alert`` (the alert the answer rests on is a forecast alert) and the ``partial_*``
+notes (the budget the answer rests on watches only part of the spending: a filter, an AI cost
+budget, spend counted per person, or another billing view). ``budget_unhealthy`` is a
+"couldn't check": every alert or action found is on a budget AWS marks unhealthy; AWS's reason
+is logged, not kept. ``budget_list_not_found``: the budget list answered NotFoundException, which
+AWS does not document as "no budgets". No budget names, alert addresses, action details or
+organization account IDs are kept.
 
 ``verdict`` and ``verdict_at`` are the last ``ok`` or ``missing`` from a complete read: a later
 ``couldnt_check`` leaves them as they were (a temporary failure keeps the last known answer, and
@@ -16,7 +20,7 @@ changed. The row goes with its connection (ON DELETE CASCADE) and with the works
 (privacy/deletion.py).
 
 Revision ID: 0078
-Revises: 0077
+Revises: 0074
 """
 
 from cloudoptics.platform.migration_sql import run_sql
@@ -36,13 +40,14 @@ CREATE TABLE guardrail_check (
   status           text NOT NULL CHECK (status IN ('ok', 'missing', 'couldnt_check')),
   reason           text NOT NULL CHECK (reason IN ('alert', 'action', 'no_budget', 'no_alert',
                      'access_denied', 'throttled', 'template_too_old', 'too_many_budgets',
-                     'budgets_elsewhere', 'org_unreadable', 'not_connected', 'error')),
+                     'budgets_elsewhere', 'org_unreadable', 'budget_unhealthy',
+                     'budget_list_not_found', 'not_connected', 'error')),
   budget_count     integer CHECK (budget_count >= 0),
   alerting         boolean,
   has_action       boolean,
   caveats          text[] NOT NULL DEFAULT '{{}}'
-                     CHECK (caveats <@ ARRAY['org_members', 'filtered_budgets',
-                       'forecast_alert']::text[]),
+                     CHECK (caveats <@ ARRAY['org_members', 'forecast_alert', 'partial_filter',
+                       'partial_ai', 'partial_people', 'partial_view']::text[]),
   template_version text CHECK (char_length(template_version) <= 32),
   checked_at       timestamptz NOT NULL DEFAULT now(),
   status_since     timestamptz NOT NULL DEFAULT now(),

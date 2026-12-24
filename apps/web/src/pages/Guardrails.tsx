@@ -4,7 +4,7 @@ import { ExternalLink } from 'lucide-react'
 import { useId } from 'react'
 
 import { useApi } from '../app/context'
-import type { GuardrailCheck } from '../api/types'
+import type { GuardrailCaveat, GuardrailCheck, GuardrailReason } from '../api/types'
 
 /*
  * PRD v2 GRD AC3, AC4 and AC6 (ADR-026): the budget guardrail item, first on the Overview.
@@ -58,7 +58,8 @@ function foundText(check: GuardrailCheck): string {
     check.reason === 'no_budget'
       ? 'no cost or usage budget'
       : `${check.budgetCount === 1 ? 'one cost or usage budget' : `${check.budgetCount ?? 'some'} cost or usage budgets`}, but no alert on ${check.budgetCount === 1 ? 'it' : 'any of them'} with an email recipient or an SNS topic`
-  const actions = check.hasAction === false ? ', and no budget action' : ''
+  // A Bedrock block of an AI cost budget is not counted on its own (ADR-026).
+  const actions = check.hasAction === false ? ", and no budget action (a block on Amazon Bedrock alone isn't counted)" : ''
   return `${check.checkedAt ? `On ${day(check.checkedAt)} it` : 'It'} read AWS Budgets and found ${found}${actions}.`
 }
 
@@ -81,6 +82,10 @@ export function couldntCheckHeading(check: GuardrailCheck): string {
       return `Couldn't see every budget for ${account(check)}`
     case 'org_unreadable':
       return `No budget alert found on ${account(check)}; AWS Organization not checked`
+    case 'budget_unhealthy':
+      return `Budget alert found on ${account(check)}, but AWS marks its budget unhealthy`
+    case 'budget_list_not_found':
+      return `Couldn't read the budget list for ${account(check)}`
     case 'not_checked_yet':
       return `Budget alerts on ${account(check)} not checked yet`
     case 'stale':
@@ -104,7 +109,11 @@ export function couldntCheckText(check: GuardrailCheck): string {
     case 'budgets_elsewhere':
       return "This account is part of an AWS Organization. A budget the management account set for it isn't visible from here. Connect the management account, or add a budget in this account."
     case 'org_unreadable':
-      return "Cloudoptics read your budgets and found no alert with an email recipient or an SNS topic, but AWS didn't let it check whether this account belongs to an AWS Organization. A budget an organization's management account sets for a member account isn't visible from the member account, so Cloudoptics can't say there is none. The check runs again tomorrow."
+      return "Cloudoptics read your budgets and found no alert with an email recipient or an SNS topic. Cloudoptics couldn't check whether this account is in an AWS Organization, and a budget an organization's management account sets for a member account isn't visible from the member account, so Cloudoptics can't say there is none. The check runs again tomorrow."
+    case 'budget_unhealthy':
+      return `Every budget alert or budget action Cloudoptics found on ${account(check)} belongs to a budget that AWS Budgets marks as unhealthy. AWS may not be updating that budget, so its alert may never come, and Cloudoptics doesn't count it. ${UNHEALTHY_FIX}`
+    case 'budget_list_not_found':
+      return "AWS Budgets answered \"not found\" when Cloudoptics asked for this account's budgets. AWS doesn't document when it gives that answer, so Cloudoptics doesn't take it to mean there are none. If the Budgets page in the AWS console shows no budget for this account, the guide below sets one up. The check runs again tomorrow."
     case 'not_connected':
       return 'The connection to this account is not working, so Cloudoptics could not read its budgets.'
     case 'not_checked_yet':
@@ -118,17 +127,34 @@ export function couldntCheckText(check: GuardrailCheck): string {
   }
 }
 
-/** Notes on an answer, in plain words. */
+/**
+ * What to fix when AWS marks a budget unhealthy: the reasons AWS documents (API reference,
+ * HealthStatus, read 24 Dec 2026), in plain words. Cloudoptics keeps only that the budget is
+ * unhealthy, not which reason AWS gave, so all of them are listed.
+ */
+export const UNHEALTHY_FIX =
+  "Open Budgets in the AWS console and find the budget with a health warning. AWS gives one of these reasons: the billing view the budget uses no longer lets this account read it, or is itself unhealthy; the budget's filter names an account this account can no longer see; multi-year historical data is turned off in your Cost Management preferences; or the IAM Identity Center instance the budget uses no longer matches your Cost Management preferences. Fix what it says, or set up a new budget with an alert (the guide below)."
+
+/** What the budget an answer rests on leaves out (second review, SHOULD-FIX 1). */
+const PARTIAL: Partial<Record<GuardrailCaveat, string>> = {
+  partial_filter: 'it is filtered, by service, tag, account or similar',
+  partial_ai: 'it is an AI cost budget, which counts only Amazon Bedrock, Kiro and AWS Quick usage',
+  partial_people:
+    'it counts only the spend of the people or roles it is assigned to (IAM Identity Center users or IAM principals), and may give each of them their own limit',
+  partial_view: "it uses a billing view other than this account's own, so it counts a different set of costs",
+}
+
+/** Notes on an answer, in plain words, from the budget the answer rests on. */
 export function caveatText(check: GuardrailCheck): string[] {
   const notes: string[] = []
-  if (check.caveats.includes('filtered_budgets')) {
-    notes.push(
-      `${account(check)}: your budget only watches part of this account's spending. Every budget found is filtered, by service, tag, account or similar.`,
-    )
+  const parts = check.caveats.flatMap((c) => PARTIAL[c] ?? [])
+  if (parts.length > 0) {
+    const which = check.reason === 'action' ? 'with the budget action' : 'with that alert'
+    notes.push(`${account(check)}: the budget ${which} only watches part of the spend: ${parts.join('; ')}.`)
   }
   if (check.caveats.includes('forecast_alert')) {
     notes.push(
-      `${account(check)}: the only budget alert Cloudoptics found is a forecast alert. AWS needs about 5 weeks of usage data before it can forecast, so on a new account it can't fire yet.`,
+      `${account(check)}: the budget alert Cloudoptics counted is a forecast alert. AWS needs about 5 weeks of usage data before it can forecast, so on a new account it can't fire yet.`,
     )
   }
   return notes
@@ -271,6 +297,15 @@ function Missing({ check }: { check: GuardrailCheck }) {
   )
 }
 
+/** The "couldn't check" answers where adding a budget in AWS may be the fix, so the guide is shown. */
+const WITH_GUIDE: ReadonlySet<GuardrailReason> = new Set([
+  'template_too_old',
+  'budgets_elsewhere',
+  'org_unreadable',
+  'budget_unhealthy',
+  'budget_list_not_found',
+])
+
 function CouldntCheck({ check }: { check: GuardrailCheck }) {
   const heading = useId()
   return (
@@ -284,7 +319,7 @@ function CouldntCheck({ check }: { check: GuardrailCheck }) {
           <Link to="/settings/connections" className="font-medium underline">
             Update your Cloudoptics access
           </Link>{' '}
-          to let it read budget actions. The update is optional and only adds that read.
+          to let it read budget actions. Settings says whether the update is required and what else it changes.
         </p>
       )}
       {(check.reason === 'access_denied' || check.reason === 'not_connected') && (
@@ -302,9 +337,7 @@ function CouldntCheck({ check }: { check: GuardrailCheck }) {
             : 'no budget alert with a recipient and no budget action was found.'}
         </p>
       )}
-      {(check.reason === 'template_too_old' || check.reason === 'budgets_elsewhere' || check.reason === 'org_unreadable') && (
-        <GuideAndLimits check={check} />
-      )}
+      {WITH_GUIDE.has(check.reason) && <GuideAndLimits check={check} />}
     </section>
   )
 }
@@ -327,16 +360,21 @@ function Found({ checks }: { checks: GuardrailCheck[] }) {
 }
 
 /**
- * The guardrail item. Nothing until the API has said the check is on: not while it loads, not when the
- * check is off (the default), and not when the first load fails, because then whether it is on is not
- * known. Nothing when there is no AWS account to check.
+ * The guardrail item. `on` is the workspace's `guardrailCheck` (review N-d): while the workspace loads,
+ * and when the check is off (the default), nothing at all, and the check is not asked for. With it on,
+ * nothing while the check loads, and an error line when a load fails, the first one included. Nothing
+ * when there is no AWS account to check.
  */
-export function GuardrailNotice({ tenantId }: { tenantId: string }) {
+export function GuardrailNotice({ tenantId, on }: { tenantId: string; on: boolean }) {
   const api = useApi()
-  const guardrails = useQuery({ queryKey: ['guardrails', tenantId], queryFn: () => api.getGuardrails(tenantId) })
-  if (!guardrails.data?.enabled) return null
+  const guardrails = useQuery({
+    queryKey: ['guardrails', tenantId],
+    queryFn: () => api.getGuardrails(tenantId),
+    enabled: on,
+  })
+  if (!on) return null
   if (guardrails.isError) {
-    // A reload failed after the check was on: the last answer is not repeated as current.
+    // The check is on but could not be loaded: the last answer, if any, is not repeated as current.
     return (
       <p role="alert" className="text-sm text-primary" data-testid="guardrails">
         Couldn&apos;t load the budget alert check, so Cloudoptics can&apos;t say whether your AWS accounts have one.
@@ -344,6 +382,7 @@ export function GuardrailNotice({ tenantId }: { tenantId: string }) {
       </p>
     )
   }
+  if (!guardrails.data?.enabled) return null
   const checks = guardrails.data.checks
   if (checks.length === 0) return null
   const missing = checks.filter((c) => c.status === 'missing')

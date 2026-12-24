@@ -192,7 +192,7 @@ export function Overview() {
         </p>
       </div>
       {/* PRD v2 GRD AC3: a missing guardrail is the first item. */}
-      {tenantId !== null && <GuardrailNotice tenantId={tenantId} />}
+      {tenantId !== null && <GuardrailNotice tenantId={tenantId} on={tenant.data?.guardrailCheck === true} />}
       {connections.data && connections.data.length === 0 && (
         <Alert tone="info">
           No cloud account is connected yet.{' '}

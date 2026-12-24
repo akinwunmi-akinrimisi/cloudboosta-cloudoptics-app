@@ -23,7 +23,7 @@
           ]
         },
         {
-          "usedFor": "The budget guardrail check on the Overview: whether a cost or usage budget has an alert with an email recipient or an SNS topic. Cloudoptics keeps only the number of budgets and yes or no answers, not budget names or email addresses.",
+          "usedFor": "The budget guardrail check on the Overview: whether a cost or usage budget has an alert with an email recipient or an SNS topic, whether AWS marks that budget healthy, and whether it watches only part of the spending (a filter, AI costs only, or only some people's spend). Cloudoptics keeps only the number of budgets, yes or no answers and short notes such as \"filtered\", not budget names or email addresses.",
           "actions": [
             "budgets:ViewBudget"
           ]

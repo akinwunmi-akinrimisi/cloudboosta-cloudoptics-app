@@ -32,8 +32,19 @@ Fail-closed (ADR-026, ASVS 5.0 V16.5.3): ``missing`` only when every read it res
 succeeded. Access denied, throttling (after botocore's retries), an unread page, an old
 template, a member account or any other error is ``couldnt_check``. ``NotFoundException`` for a
 budget or an alert this run has just listed means it was deleted in between, so it guards
-nothing; the same error from the budget list itself is not documented as "no budgets" and stays
-a failure.
+nothing; the same error from the first page of the budget list is not documented as "no
+budgets" (ADR-026, U1) and has its own reason, ``budget_list_not_found``.
+
+What counts (ADR-026, second review): an alert or an action on a budget AWS marks
+``UNHEALTHY`` (API reference, HealthStatus: "The budget is not being updated", and the other
+documented reasons) does not count; if that is all there is, the answer is "couldn't check"
+(``budget_unhealthy``), with AWS's reason kept in memory for the log. A budget that watches only
+part of the spending (a filter, an AI cost budget, spend counted per person, or a billing view
+other than the account's own primary one) still counts, with a note from the budget the answer
+rests on; an actual alert is preferred over a forecast one, then a whole-account budget over a
+partial one. A budget action that only blocks a service (``BLOCK_SERVICE``, the Bedrock block of
+an AI cost budget, whose SCP does not apply to the management account; user guide,
+budgets-action-block-bedrock) is not counted on its own.
 
 Only counts and flags leave this module: budget names, alert addresses, action details (which
 can hold people's email addresses, IAM user names and instance IDs) and organization account
@@ -42,6 +53,7 @@ IDs are never stored or logged.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
 
@@ -59,6 +71,8 @@ CouldntCheckReason = Literal[
     "too_many_budgets",
     "budgets_elsewhere",
     "org_unreadable",
+    "budget_unhealthy",
+    "budget_list_not_found",
     "not_connected",
     "error",
 ]
@@ -66,12 +80,19 @@ Reason = Literal[OkReason, MissingReason, CouldntCheckReason]
 # Notes that go with an answer:
 # - org_members: a management account with members; budgets members set for themselves are
 #   not visible from it;
-# - filtered_budgets: every cost and usage budget is filtered (service, tag, account ...), so
-#   it may watch only part of the account's spending;
-# - forecast_alert: the only alert with a subscriber that was read is a forecast alert, which
-#   cannot fire until AWS has about 5 weeks of usage data (AWS Budgets user guide,
-#   budgets-best-practices). An actual alert on any budget is preferred and drops the note.
-Caveat = Literal["org_members", "filtered_budgets", "forecast_alert"]
+# - forecast_alert: the alert the answer rests on is a forecast alert, which cannot fire until
+#   AWS has about 5 weeks of usage data (AWS Budgets user guide, budgets-best-practices). An
+#   actual alert on any budget is preferred and drops the note;
+# - partial_*: the budget the answer rests on watches only part of the spending (``Partial``).
+Partial = Literal["partial_filter", "partial_ai", "partial_people", "partial_view"]
+Caveat = Literal[
+    "org_members",
+    "forecast_alert",
+    "partial_filter",
+    "partial_ai",
+    "partial_people",
+    "partial_view",
+]
 
 STATUSES: tuple[Status, ...] = get_args(Status)
 OK_REASONS: tuple[OkReason, ...] = get_args(OkReason)
@@ -79,6 +100,7 @@ MISSING_REASONS: tuple[MissingReason, ...] = get_args(MissingReason)
 COULDNT_CHECK_REASONS: tuple[CouldntCheckReason, ...] = get_args(CouldntCheckReason)
 REASONS: tuple[str, ...] = OK_REASONS + MISSING_REASONS + COULDNT_CHECK_REASONS
 CAVEATS: tuple[Caveat, ...] = get_args(Caveat)
+PARTIALS: tuple[Partial, ...] = get_args(Partial)
 
 # Each API operation called, and the IAM action it needs (tests check the billing role grants
 # each one and that the Service Authorization Reference lists it as a read).
@@ -101,15 +123,46 @@ FORECASTED = "FORECASTED"
 # budgets without an alert, the check stops and says it could not finish.
 MAX_BUDGETS_INSPECTED = 100
 # Page sizes (API reference, MaxResults). Budgets and alerts: the documented maximum. Budget
-# actions: 1, since only whether one exists matters and the records hold personal data.
+# actions: 1, since only the type and budget of each matter and the records hold personal data.
 BUDGETS_PAGE = 1000
 NOTIFICATIONS_PAGE = 100
 ACTIONS_PAGE = 1
 # Pages read before an answer counts as unknown. List calls can return an empty page with a
-# NextToken while more results exist (Organizations API reference, ListAccounts note).
-ACTION_PAGES = 5
+# NextToken while more results exist (Organizations API reference, ListAccounts note). Actions
+# are read one record a page until one on a healthy whole-account budget is found.
+ACTION_PAGES = 10
 ACCOUNTS_PAGE = 2
 ACCOUNT_PAGES = 5
+
+# HealthStatus (API reference, HealthStatus; botocore 1.45.3): a budget whose Status is anything
+# but HEALTHY is not counted (an unknown value too: fail closed). The documented reasons, kept
+# in memory for the log only; anything else is logged as "UNHEALTHY".
+HEALTHY = "HEALTHY"
+HEALTH_REASONS = frozenset(
+    {
+        "BILLING_VIEW_NO_ACCESS",
+        "BILLING_VIEW_UNHEALTHY",
+        "FILTER_INVALID",
+        "MULTI_YEAR_HISTORICAL_DATA_DISABLED",
+        "IDENTITY_CENTER_PREFERENCE_CHANGED",
+    }
+)
+# The metrics of an AI cost budget: "call CreateBudget with a COST budget, and set the metric to
+# PublicOnDemandCost or EstimatedContractedCost" (user guide, create-ai-cost-budget). It counts
+# only Amazon Bedrock, Kiro and AWS Quick spend.
+AI_METRICS = frozenset({"PublicOnDemandCost", "EstimatedContractedCost"})
+# The account's own primary billing view: "Every AWS account has a unique PRIMARY billing view
+# that represents the billing data available by default" (Billing API reference,
+# ListBillingViews). Its ARN form, arn:aws:billing::<account>:billingview/primary, is the one in
+# the Billing API's examples (AWS SDK for PHP reference, CreateBillingView and
+# AssociateSourceViews); any other view (custom, billing group, billing transfer, another
+# account's) watches a part, or another set, of the spending.
+PRIMARY_VIEW = re.compile(r"arn:aws[a-z-]*:billing::(\d{12}):billingview/primary")
+# Budget actions that count (API reference, Action.ActionType): an IAM policy, an SCP, or
+# stopping EC2 or RDS instances. Not BLOCK_SERVICE, the Bedrock block of an AI cost budget: it
+# stops only new Bedrock requests, and its SCP does not apply to the management account (user
+# guide, budgets-action-block-bedrock). A type added later is not counted until it is read up.
+COUNTED_ACTIONS = frozenset({"APPLY_IAM_POLICY", "APPLY_SCP_POLICY", "RUN_SSM_DOCUMENTS"})
 
 ACCESS_CODES = frozenset({"AccessDeniedException", "AccessDenied", "UnauthorizedOperation"})
 THROTTLE_CODES = frozenset(
@@ -124,13 +177,20 @@ class PagesUnfinishedError(Exception):
     """Pages kept promising more past the page limit: the answer is unknown."""
 
 
+class BudgetListNotFoundError(Exception):
+    """The first DescribeBudgets page answered NotFoundException, which AWS does not document
+    as "no budgets" (ADR-026, U1)."""
+
+
 @dataclass(frozen=True)
 class Result:
     """``budget_count``: cost and usage budgets (None when the list was not read).
-    ``alerting``: True when one has a rising alert with a subscriber, False when every one was
-    read and none has, None when the search did not finish. ``has_action``: whether a budget
-    action exists (None when not read). ``caveats``: notes on the answer (see ``Caveat``).
-    ``error_code`` is AWS's error code or the exception's class name, for the log only."""
+    ``alerting``: True when a healthy one has a rising alert with a subscriber, False when every
+    one was read and none has, None when the search did not finish. ``has_action``: whether a
+    budget action that counts exists (on a healthy cost or usage budget, and not only blocking
+    a service; None when not read). ``caveats``: notes on the answer (see ``Caveat``).
+    ``error_code`` is AWS's error code, the exception's class name, or for ``budget_unhealthy``
+    AWS's health reason: for the log only, never stored."""
 
     status: Status
     reason: Reason
@@ -149,7 +209,7 @@ class Failure:
     code: str
 
 
-READ_ERRORS = (ClientError, BotoCoreError, PagesUnfinishedError)
+READ_ERRORS = (ClientError, BotoCoreError, PagesUnfinishedError, BudgetListNotFoundError)
 
 
 def error_code(exc: BaseException) -> str:
@@ -160,6 +220,8 @@ def error_code(exc: BaseException) -> str:
 
 def classify(exc: BaseException) -> Failure:
     code = error_code(exc)
+    if isinstance(exc, BudgetListNotFoundError):
+        return Failure("budget_list_not_found", NOT_FOUND)
     if isinstance(exc, ClientError) and code in ACCESS_CODES:
         return Failure("access_denied", code)
     if isinstance(exc, ClientError) and code in THROTTLE_CODES:
@@ -181,36 +243,109 @@ def _not_found(exc: ClientError) -> bool:
     return error_code(exc) == NOT_FOUND
 
 
-def _watched_budgets(client: Any, account_id: str) -> list[tuple[str, bool]]:
-    """Cost and usage budgets: (name, filtered). With ShowFilterExpression the response
-    carries each budget's FilterExpression; CostFilters is the deprecated form (API
-    reference, DescribeBudgets and Budget)."""
-    found: list[tuple[str, bool]] = []
+@dataclass(frozen=True)
+class Budget:
+    """A cost or usage budget, in memory only: its name (for the next calls), what part of the
+    spending it leaves out (``partial``, empty for a whole-account budget) and, when AWS does
+    not mark it healthy, AWS's reason (``unhealthy``, for the log)."""
+
+    name: str
+    partial: tuple[Partial, ...]
+    unhealthy: str | None
+
+
+def _partial(b: dict[str, Any], account_id: str) -> tuple[Partial, ...]:
+    """What the budget leaves out (API reference, Budget): a filter (``FilterExpression``, or
+    the deprecated ``CostFilters``); an AI cost budget's metric; spend counted per person
+    (``SpendAttributions``, ``BudgetLimitDimensions``); a billing view other than this
+    account's primary one."""
+    notes: list[Partial] = []
+    if b.get("FilterExpression") or b.get("CostFilters"):
+        notes.append("partial_filter")
+    if AI_METRICS & set(b.get("Metrics") or ()):
+        notes.append("partial_ai")
+    if b.get("SpendAttributions") or b.get("BudgetLimitDimensions"):
+        notes.append("partial_people")
+    view = b.get("BillingViewArn")
+    if view:
+        primary = PRIMARY_VIEW.fullmatch(str(view))
+        if primary is None or primary.group(1) != account_id:
+            notes.append("partial_view")
+    return tuple(notes)
+
+
+def _unhealthy(b: dict[str, Any]) -> str | None:
+    """None when the budget is healthy, or has no health status at all; else AWS's reason."""
+    health = b.get("HealthStatus") or {}
+    status, reason = health.get("Status"), health.get("StatusReason")
+    if status == HEALTHY or (status is None and reason is None):
+        return None
+    return str(reason) if reason in HEALTH_REASONS else "UNHEALTHY"
+
+
+def _watched_budgets(client: Any, account_id: str) -> list[Budget]:
+    """Cost and usage budgets. With ShowFilterExpression the response carries each budget's
+    FilterExpression (API reference, DescribeBudgets). A NotFoundException on the first page is
+    ``BudgetListNotFoundError``; on a later page it is an ordinary failure."""
+    found: list[Budget] = []
     pages = client.get_paginator("describe_budgets").paginate(
         AccountId=account_id,
         ShowFilterExpression=True,
         PaginationConfig={"PageSize": BUDGETS_PAGE},
     )
-    for page in pages:
-        for b in page.get("Budgets") or []:
-            if b.get("BudgetType") in WATCHED_TYPES:
-                filtered = bool(b.get("FilterExpression") or b.get("CostFilters"))
-                found.append((str(b["BudgetName"]), filtered))
+    read = 0
+    try:
+        for page in pages:
+            read += 1
+            for b in page.get("Budgets") or []:
+                if b.get("BudgetType") in WATCHED_TYPES:
+                    found.append(
+                        Budget(str(b["BudgetName"]), _partial(b, account_id), _unhealthy(b))
+                    )
+    except ClientError as exc:
+        if read == 0 and _not_found(exc):
+            raise BudgetListNotFoundError from exc
+        raise
     return found
 
 
-def _action_found(client: Any, account_id: str) -> bool:
-    """Whether the account has a budget action, one record per page. An empty page with a
-    NextToken says nothing yet; past ACTION_PAGES of those the answer is unknown."""
+@dataclass(frozen=True)
+class Actions:
+    """What the action read found: ``best`` is the budget of the best action that counts (a
+    whole-account one ends the read), None when none counts; ``unhealthy`` is AWS's reason for
+    the first unhealthy budget an action was not counted for."""
+
+    best: Budget | None
+    unhealthy: str | None
+
+
+def _actions(client: Any, account_id: str, budgets: dict[str, Budget]) -> Actions:
+    """Budget actions, one record a page; only each record's type and budget name are read, in
+    memory. An action counts when its type is in ``COUNTED_ACTIONS`` (not a Bedrock block, nor
+    a type this code does not know) and its budget is a listed cost or usage budget that AWS
+    marks healthy. An empty page with a NextToken says nothing yet. Past ACTION_PAGES with more
+    to read, an action already found stands; with none found the answer is unknown."""
     kwargs: dict[str, Any] = {"AccountId": account_id, "MaxResults": ACTIONS_PAGE}
+    best: Budget | None = None
+    unhealthy: str | None = None
     for _ in range(ACTION_PAGES):
         got = client.describe_budget_actions_for_account(**kwargs)
-        if got.get("Actions"):
-            return True
+        for record in got.get("Actions") or []:
+            b = budgets.get(str(record.get("BudgetName")))
+            if record.get("ActionType") not in COUNTED_ACTIONS or b is None:
+                continue
+            if b.unhealthy is not None:
+                unhealthy = unhealthy or b.unhealthy
+                continue
+            if not b.partial:
+                return Actions(b, unhealthy)
+            best = best or b
         token = got.get("NextToken")
         if not token:
-            return False
+            return Actions(best, unhealthy)
         kwargs["NextToken"] = token
+    if best is not None:
+        return Actions(best, unhealthy)
     raise PagesUnfinishedError
 
 
@@ -301,30 +436,39 @@ def check(session: Any, account_id: str, *, read_actions: bool) -> Result:
         failed = classify(exc)
         return Result("couldnt_check", failed.reason, error_code=failed.code)
 
-    has_action: bool | None = None
+    acts: Actions | None = None
     actions_failure = Failure("template_too_old", "")
     if read_actions:
         try:
-            has_action = _action_found(client, account_id)
+            acts = _actions(client, account_id, {b.name: b for b in watched})
         except READ_ERRORS as exc:
             actions_failure = classify(exc)
+    has_action = None if acts is None else acts.best is not None
+    unhealthy = None if acts is None else acts.unhealthy
 
-    # The best alert read so far: the first actual alert ends the search; a forecast alert is
-    # kept while the remaining budgets are read for an actual one.
-    kind: str | None = None
+    # The best alert read so far, ranked actual over forecast, then whole account over partial:
+    # an actual alert on a whole-account budget ends the search; anything less is kept while
+    # the remaining budgets are read. An alert on an unhealthy budget is not counted.
+    best: tuple[tuple[bool, bool], Budget, str] | None = None
     failure: Failure | None = None
-    for name, _ in watched[:MAX_BUDGETS_INSPECTED]:
+    for b in watched[:MAX_BUDGETS_INSPECTED]:
         try:
-            got = _alert_kind(client, account_id, name)
+            kind = _alert_kind(client, account_id, b.name)
         except READ_ERRORS as exc:
             failure = classify(exc)
             break
-        if got is not None:
-            kind = got
-            if got != FORECASTED:
-                break
+        if kind is None:
+            continue
+        if b.unhealthy is not None:
+            unhealthy = unhealthy or b.unhealthy
+            continue
+        rank = (kind != FORECASTED, not b.partial)
+        if best is None or rank > best[0]:
+            best = (rank, b, kind)
+        if rank == (True, True):
+            break
     alerting: bool | None
-    if kind is not None:
+    if best is not None:
         alerting = True
     elif failure is not None or len(watched) > MAX_BUDGETS_INSPECTED:
         alerting = None  # not every budget was read
@@ -336,36 +480,45 @@ def check(session: Any, account_id: str, *, read_actions: bool) -> Result:
     ) -> Result:
         return Result(status, reason, len(watched), alerting, has_action, code or None, caveats)
 
-    if alerting or has_action:
-        notes: list[Caveat] = []
-        if watched and all(filtered for _, filtered in watched):
-            notes.append("filtered_budgets")
+    # The notes come from the budget the answer rests on. When the reads stopped early (a
+    # failure, more than 100 budgets, unfinished action pages) they stay (fail-closed).
+    if best is not None:
+        _, on, kind = best
+        notes: tuple[Caveat, ...] = on.partial
         if kind == FORECASTED:
-            # No actual alert with a subscriber was read: every budget was read without one,
-            # or the reads stopped early (fail-closed: the note stays).
-            notes.append("forecast_alert")
-        return result("ok", "alert" if alerting else "action", caveats=tuple(notes))
+            notes += ("forecast_alert",)
+        return result("ok", "alert", caveats=notes)
+    if acts is not None and acts.best is not None:
+        return result("ok", "action", caveats=acts.best.partial)
     if failure is not None:
         return result("couldnt_check", failure.reason, failure.code)
     if alerting is None:
         return result("couldnt_check", "too_many_budgets")
+    if unhealthy is not None:
+        # Every alert or action found is on a budget AWS is not updating.
+        return result("couldnt_check", "budget_unhealthy", unhealthy)
     # Every cost and usage budget was read and none has a rising alert with a subscriber.
     # Budget actions belong to cost or usage budgets (AWS Budgets user guide,
     # budgets-action-configure), so with no budget there is no action either.
-    if watched and has_action is None:
-        return result("couldnt_check", actions_failure.reason, actions_failure.code)
+    actions_unread = bool(watched) and has_action is None
     found: MissingReason = "no_alert" if watched else "no_budget"
 
-    # Before saying "missing": a member account cannot see the budgets its management account
-    # set on it (AWS Budgets user guide, budgets-managing-costs).
+    # Before saying "missing", or that budget actions went unread: a member account cannot see
+    # the budgets its management account set on it (AWS Budgets user guide,
+    # budgets-managing-costs). The Organizations read is on every billing role (review N2).
     orgs = session.client("organizations", connectors_aws.STACK_REGION)
     try:
         place = _organization(orgs, account_id)
     except READ_ERRORS as exc:
+        if actions_unread:
+            # Two facts unread: the actions reason comes with the update that fixes it.
+            return result("couldnt_check", actions_failure.reason, actions_failure.code)
         # The budgets were read; whether this account is an organization member was not.
         return result("couldnt_check", "org_unreadable", classify(exc).code)
     if place == "member":
         return result("couldnt_check", "budgets_elsewhere")
+    if actions_unread:
+        return result("couldnt_check", actions_failure.reason, actions_failure.code)
     if place == "standalone":
         return result("missing", found)
     try:

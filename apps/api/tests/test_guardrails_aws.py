@@ -117,19 +117,37 @@ def notification(op: str = "GREATER_THAN", kind: str = "ACTUAL", **extra: Any) -
     }
 
 
-def action(name: str = "monthly") -> dict[str, Any]:
+# Each action type with its definition (API reference, Action and Definition; botocore 1.45.3).
+DEFINITIONS: dict[str, dict[str, Any]] = {
+    "APPLY_IAM_POLICY": {
+        "IamActionDefinition": {
+            "PolicyArn": "arn:aws:iam::aws:policy/AWSDenyAll",
+            "Roles": ["developers"],
+        }
+    },
+    "APPLY_SCP_POLICY": {
+        "ScpActionDefinition": {"PolicyId": "p-examplepolicy", "TargetIds": ["ou-exam-pleid12"]}
+    },
+    "RUN_SSM_DOCUMENTS": {
+        "SsmActionDefinition": {
+            "ActionSubType": "STOP_EC2_INSTANCES",
+            "Region": "us-east-1",
+            "InstanceIds": ["i-0123456789abcdef0"],
+        }
+    },
+    # An AI cost budget's Bedrock block (user guide, budgets-action-block-bedrock).
+    "BLOCK_SERVICE": {"BlockServiceActionDefinition": {"Service": "BEDROCK"}},
+}
+
+
+def action(name: str = "monthly", kind: str = "APPLY_IAM_POLICY") -> dict[str, Any]:
     return {
         "ActionId": "11111111-2222-3333-4444-555555555555",
         "BudgetName": name,
         "NotificationType": "ACTUAL",
-        "ActionType": "APPLY_IAM_POLICY",
+        "ActionType": kind,
         "ActionThreshold": {"ActionThresholdValue": 100.0, "ActionThresholdType": "PERCENTAGE"},
-        "Definition": {
-            "IamActionDefinition": {
-                "PolicyArn": "arn:aws:iam::aws:policy/AWSDenyAll",
-                "Roles": ["developers"],
-            }
-        },
+        "Definition": DEFINITIONS[kind],
         "ExecutionRoleArn": f"arn:aws:iam::{ACCOUNT}:role/budgets-action",
         "ApprovalModel": "AUTOMATIC",
         "Status": "STANDBY",
@@ -152,14 +170,18 @@ def given_budgets(s: StubSession, *pages: list[dict[str, Any]], account: str = A
         s.stub.add_response("describe_budgets", response, params)
 
 
-def given_actions(s: StubSession, *pages: int, more: bool = False, account: str = ACCOUNT) -> None:
-    """One page per number: how many action records it holds (0 or 1, MaxResults is 1); a
-    NextToken links each page to the next, and the last one too when ``more``."""
-    for i, count in enumerate(pages):
+def given_actions(
+    s: StubSession, *pages: int | dict[str, Any], more: bool = False, account: str = ACCOUNT
+) -> None:
+    """One page per item (MaxResults is 1): 0 is an empty page, 1 an IAM-policy action on the
+    budget "monthly", a dict that action record. A NextToken links each page to the next, and
+    the last one too when ``more``."""
+    for i, page in enumerate(pages):
         params: dict[str, Any] = {"AccountId": account, "MaxResults": aws.ACTIONS_PAGE}
         if i:
             params["NextToken"] = f"a{i}"
-        response: dict[str, Any] = {"Actions": [action() for _ in range(count)]}
+        records = [page] if isinstance(page, dict) else [action() for _ in range(page)]
+        response: dict[str, Any] = {"Actions": records}
         if more or i < len(pages) - 1:
             response["NextToken"] = f"a{i + 1}"
         s.stub.add_response("describe_budget_actions_for_account", response, params)
@@ -544,45 +566,369 @@ def test_grd_ac1_threshold_type_is_optional_in_the_alert(session: Any) -> None:
     assert run(session).status == "ok"
 
 
-def alert_on(session: StubSession, *budgets: dict[str, Any]) -> aws.Result:
-    """Budgets listed; the first one has an actual alert with a subscriber."""
-    given_budgets(session, list(budgets))
+def alert(session: StubSession, name: str, kind: str = "ACTUAL") -> None:
+    """The budget ``name`` has one rising alert of ``kind`` with a subscriber."""
+    n = notification(kind=kind)
+    given_notifications(session, name, [n])
+    given_subscribers(session, name, n)
+
+
+def alert_on(session: StubSession, b: dict[str, Any]) -> aws.Result:
+    """One budget, with an actual alert that has a subscriber."""
+    given_budgets(session, [b])
     given_actions(session, 0)
-    n = notification()
-    given_notifications(session, budgets[0]["BudgetName"], [n])
-    given_subscribers(session, budgets[0]["BudgetName"], n)
+    alert(session, b["BudgetName"])
     return run(session)
 
 
+# What part of the spending a budget watches (SHOULD-FIX 1 of the second review). The note comes
+# from the budget the answer rests on, never from the other budgets.
+EC2 = {"FilterExpression": {"Dimensions": {"Key": "SERVICE", "Values": ["Amazon EC2"]}}}
+# An AI cost budget: a COST budget with the PublicOnDemandCost or EstimatedContractedCost metric
+# (user guide, create-ai-cost-budget, "Creating an AI cost budget with the API"); per person
+# with SpendAttributions and BudgetLimitDimensions (API reference, Budget).
+AI = {"Metrics": ["PublicOnDemandCost"]}
+PER_PRINCIPAL = {
+    "SpendAttributions": ["IAM_PRINCIPAL"],
+    "BudgetLimitDimensions": [{"Key": "IAM_PRINCIPAL", "Type": "DIMENSION"}],
+}
+CUSTOM_VIEW = {
+    "BillingViewArn": f"arn:aws:billing::{ACCOUNT}:billingview/custom-46f47cb2-a11d-43f3-983d"
+}
+
+
 @pytest.mark.parametrize(
-    "narrowed",
+    ("shape", "caveats"),
     [
-        {"FilterExpression": {"Dimensions": {"Key": "SERVICE", "Values": ["Amazon EC2"]}}},
-        {"FilterExpression": {"Tags": {"Key": "team", "Values": ["data"]}}},
-        {"CostFilters": {"LinkedAccount": [ACCOUNT]}},
+        (EC2, ("partial_filter",)),
+        ({"FilterExpression": {"Tags": {"Key": "team", "Values": ["data"]}}}, ("partial_filter",)),
+        ({"CostFilters": {"LinkedAccount": [ACCOUNT]}}, ("partial_filter",)),
+        (AI, ("partial_ai",)),
+        ({"Metrics": ["EstimatedContractedCost"]}, ("partial_ai",)),
+        ({"SpendAttributions": ["IDENTITY_CENTER_USER"]}, ("partial_people",)),
+        (
+            {"BudgetLimitDimensions": [{"Key": "IDENTITY_CENTER_USER", "Type": "DIMENSION"}]},
+            ("partial_people",),
+        ),
+        (CUSTOM_VIEW, ("partial_view",)),
+        # Another account's primary view is not this account's spending.
+        (
+            {"BillingViewArn": f"arn:aws:billing::{MANAGEMENT}:billingview/primary"},
+            ("partial_view",),
+        ),
+        ({**AI, **PER_PRINCIPAL, **EC2}, ("partial_filter", "partial_ai", "partial_people")),
     ],
 )
-def test_grd_ac1_every_budget_filtered_adds_the_filter_caveat(
-    session: Any, narrowed: dict[str, Any]
+def test_grd_ac1_an_alert_on_a_partial_budget_says_what_it_leaves_out(
+    session: Any, shape: dict[str, Any], caveats: tuple[str, ...]
 ) -> None:
-    # Budgets come with their filters (ShowFilterExpression, in given_budgets): a filtered
-    # budget may watch only part of the account's spending.
-    got = alert_on(session, budget("ec2", **narrowed), budget("tagged", **narrowed))
-    assert (got.status, got.caveats) == ("ok", ("filtered_budgets",))
+    got = alert_on(session, budget("narrow", **shape))
+    assert (got.status, got.reason, got.alerting, got.caveats) == ("ok", "alert", True, caveats)
 
 
-def test_grd_ac1_one_unfiltered_budget_means_no_filter_caveat(session: Any) -> None:
-    ec2 = {"FilterExpression": {"Dimensions": {"Key": "SERVICE", "Values": ["Amazon EC2"]}}}
-    got = alert_on(session, budget("ec2", **ec2), budget("everything", CostFilters={}))
+@pytest.mark.parametrize(
+    "shape",
+    [
+        {},
+        {"CostFilters": {}},
+        {"Metrics": ["UnblendedCost"]},
+        {"Metrics": ["AmortizedCost", "UnblendedCost"]},
+        # The account's own primary view: everything the account sees by default (Billing API
+        # reference, ListBillingViews: "Every AWS account has a unique PRIMARY billing view").
+        {"BillingViewArn": f"arn:aws:billing::{ACCOUNT}:billingview/primary"},
+        {"BillingViewArn": f"arn:aws-cn:billing::{ACCOUNT}:billingview/primary"},
+    ],
+)
+def test_grd_ac1_an_alert_on_a_whole_account_budget_has_no_note(
+    session: Any, shape: dict[str, Any]
+) -> None:
+    got = alert_on(session, budget("everything", **shape))
     assert (got.status, got.caveats) == ("ok", ())
 
 
-def test_grd_ac1_an_action_with_no_cost_budget_listed_has_no_filter_caveat(session: Any) -> None:
-    # No cost or usage budget listed (a race, or only commitment budgets): nothing to call filtered.
-    given_budgets(session, [budget("ri", "RI_COVERAGE")])
-    given_actions(session, 1)
+def test_grd_ac1_a_filtered_alert_beside_a_silent_whole_budget_still_says_partial(
+    session: Any,
+) -> None:
+    # Reviewer probe P1: the note is about the budget with the alert, not about all budgets.
+    given_budgets(session, [budget("ec2-only", **EC2), budget("everything")])
+    given_actions(session, 0)
+    alert(session, "ec2-only")
+    given_notifications(session, "everything", [])
     got = run(session)
+    assert (got.status, got.reason, got.caveats) == ("ok", "alert", ("partial_filter",))
+
+
+def test_grd_ac1_an_ai_cost_budget_per_principal_is_partial(session: Any) -> None:
+    # Reviewer probe P2: an AI cost budget counts only Bedrock, Kiro and AWS Quick spend, here
+    # per IAM principal, and AWS gives it a 100% alert by default (create-ai-cost-budget).
+    got = alert_on(session, budget("bedrock-per-user", **AI, **PER_PRINCIPAL))
+    assert (got.status, got.reason, got.caveats) == (
+        "ok",
+        "alert",
+        ("partial_ai", "partial_people"),
+    )
+
+
+@pytest.mark.parametrize("names", [("narrow", "whole"), ("whole", "narrow")])
+def test_grd_ac1_an_actual_alert_on_a_whole_account_budget_is_preferred(
+    session: Any, names: tuple[str, str]
+) -> None:
+    shapes = {"narrow": EC2, "whole": {}}
+    given_budgets(session, [budget(name, **shapes[name]) for name in names])
+    given_actions(session, 0)
+    for name in names:
+        alert(session, name)
+        if name == "whole":
+            break  # an actual alert on a whole-account budget ends the search
+    got = run(session)
+    assert (got.status, got.reason, got.caveats) == ("ok", "alert", ())
+    assert session.calls.count("DescribeNotificationsForBudget") == names.index("whole") + 1
+
+
+@pytest.mark.parametrize("names", [("narrow", "forecast"), ("forecast", "narrow")])
+def test_grd_ac1_an_actual_alert_on_a_partial_budget_beats_a_forecast_one(
+    session: Any, names: tuple[str, str]
+) -> None:
+    # Actual before forecast (final review N-a), then whole account before partial: the note
+    # is the partial budget's, and no forecast note.
+    given_budgets(session, [budget(n, **(EC2 if n == "narrow" else {})) for n in names])
+    given_actions(session, 0)
+    for name in names:
+        alert(session, name, "ACTUAL" if name == "narrow" else "FORECASTED")
+    got = run(session)
+    assert (got.status, got.reason, got.caveats) == ("ok", "alert", ("partial_filter",))
+
+
+@pytest.mark.parametrize("names", [("narrow", "whole"), ("whole", "narrow")])
+def test_grd_ac1_forecast_alerts_prefer_a_whole_account_budget_too(
+    session: Any, names: tuple[str, str]
+) -> None:
+    shapes = {"narrow": EC2, "whole": {}}
+    given_budgets(session, [budget(name, **shapes[name]) for name in names])
+    given_actions(session, 0)
+    for name in names:
+        alert(session, name, "FORECASTED")
+    got = run(session)
+    assert (got.status, got.reason, got.caveats) == ("ok", "alert", ("forecast_alert",))
+
+
+# A budget AWS marks UNHEALTHY is not being updated (API reference, HealthStatus): its alerts are
+# not counted (BLOCKER 1 of the second review). The reason AWS gives stays in memory, for the log.
+HEALTH_REASONS = (
+    "BILLING_VIEW_NO_ACCESS",
+    "BILLING_VIEW_UNHEALTHY",
+    "FILTER_INVALID",
+    "MULTI_YEAR_HISTORICAL_DATA_DISABLED",
+    "IDENTITY_CENTER_PREFERENCE_CHANGED",
+)
+
+
+def sick(reason: str = "MULTI_YEAR_HISTORICAL_DATA_DISABLED") -> dict[str, Any]:
+    return {"HealthStatus": {"Status": "UNHEALTHY", "StatusReason": reason}}
+
+
+def test_grd_ac6_the_documented_health_reasons_are_known() -> None:
+    import botocore.session
+
+    model = botocore.session.get_session().get_service_model("budgets")
+    assert model.shape_for("HealthStatusReason").enum == list(HEALTH_REASONS)
+    assert model.shape_for("HealthStatusValue").enum == ["HEALTHY", "UNHEALTHY"]
+    assert set(aws.HEALTH_REASONS) == set(HEALTH_REASONS)
+
+
+@pytest.mark.parametrize("reason", HEALTH_REASONS)
+def test_grd_ac6_an_alert_only_on_an_unhealthy_budget_is_couldnt_check(
+    session: Any, reason: str
+) -> None:
+    # Reviewer probe P3.
+    given_budgets(session, [budget("monthly", **sick(reason))])
+    given_actions(session, 0)
+    alert(session, "monthly")
+    got = run(session)  # Organizations is not asked: this is not a would-be "missing"
+    assert (got.status, got.reason, got.error_code) == ("couldnt_check", "budget_unhealthy", reason)
+    assert (got.budget_count, got.alerting, got.caveats) == (1, False, ())
+    assert "monthly" not in repr(got)
+
+
+def test_grd_ac6_an_unhealthy_budget_without_a_reason_is_still_unhealthy(session: Any) -> None:
+    given_budgets(session, [budget("monthly", HealthStatus={"Status": "UNHEALTHY"})])
+    given_actions(session, 0)
+    alert(session, "monthly")
+    got = run(session)
+    assert (got.status, got.reason, got.error_code) == (
+        "couldnt_check",
+        "budget_unhealthy",
+        "UNHEALTHY",
+    )
+
+
+def test_grd_ac6_a_budget_with_only_a_health_reason_is_unhealthy(session: Any) -> None:
+    # A reason with no status is not proof of health: fail closed (OWASP ASVS V16.5.3).
+    given_budgets(session, [budget("monthly", HealthStatus={"StatusReason": "FILTER_INVALID"})])
+    given_actions(session, 0)
+    alert(session, "monthly")
+    got = run(session)
+    assert (got.status, got.reason, got.error_code) == (
+        "couldnt_check",
+        "budget_unhealthy",
+        "FILTER_INVALID",
+    )
+
+
+@pytest.mark.parametrize(
+    "health",
+    [{}, {"HealthStatus": {"Status": "HEALTHY"}}, {"HealthStatus": {"LastUpdatedTime": 1}}],
+)
+def test_grd_ac1_a_healthy_budget_or_one_without_a_status_counts(
+    session: Any, health: dict[str, Any]
+) -> None:
+    got = alert_on(session, budget("monthly", **health))
+    assert (got.status, got.reason) == ("ok", "alert")
+
+
+@pytest.mark.parametrize("names", [("sick", "well"), ("well", "sick")])
+def test_grd_ac1_a_healthy_alert_beside_an_unhealthy_one_is_ok(
+    session: Any, names: tuple[str, str]
+) -> None:
+    given_budgets(session, [budget(n, **(sick() if n == "sick" else EC2)) for n in names])
+    given_actions(session, 0)
+    for name in names:
+        alert(session, name)
+    got = run(session)  # the caveat is the healthy budget's, never the unhealthy one's
+    assert (got.status, got.reason, got.alerting, got.caveats) == (
+        "ok",
+        "alert",
+        True,
+        ("partial_filter",),
+    )
+
+
+def test_grd_ac6_a_failed_read_after_an_unhealthy_alert_is_that_failure(session: Any) -> None:
+    # Not every budget was read, so whether a healthy one has an alert is unknown.
+    given_budgets(session, [budget("sick", **sick()), budget("other")])
+    given_actions(session, 0)
+    alert(session, "sick")
+    fails(session, "describe_notifications_for_budget", "ThrottlingException")
+    got = run(session)
+    assert (got.status, got.reason, got.alerting) == ("couldnt_check", "throttled", None)
+
+
+def test_grd_ac6_an_unhealthy_alert_on_an_old_template_says_unhealthy(session: Any) -> None:
+    # Budget actions are unread, but what is known for sure is that the only alert is on a
+    # budget AWS isn't updating: that is what the founder can fix.
+    given_budgets(session, [budget("monthly", **sick("FILTER_INVALID"))])
+    alert(session, "monthly")
+    got = run(session, read_actions=False)
+    assert (got.status, got.reason, got.has_action) == ("couldnt_check", "budget_unhealthy", None)
+
+
+def test_grd_ac6_an_unhealthy_budget_without_an_alert_is_plain_missing(session: Any) -> None:
+    given_budgets(session, [budget("monthly", **sick())])
+    given_actions(session, 0)
+    given_notifications(session, "monthly", [])
+    no_org(session)
+    got = run(session)
+    assert (got.status, got.reason) == ("missing", "no_alert")
+
+
+# Budget actions: read one record at a time, kept only as yes or no. A Bedrock block alone is not
+# an account-wide guardrail: its SCP doesn't apply to the management account, and it stops only
+# new Bedrock requests (user guide, budgets-action-block-bedrock).
+
+
+@pytest.mark.parametrize("kind", ["APPLY_IAM_POLICY", "APPLY_SCP_POLICY", "RUN_SSM_DOCUMENTS"])
+def test_grd_ac1_an_action_of_each_kind_counts(session: Any, kind: str) -> None:
+    given_budgets(session, [budget("monthly")])
+    given_actions(session, action(kind=kind))
+    given_notifications(session, "monthly", [])
+    got = run(session)
+    assert (got.status, got.reason, got.has_action, got.caveats) == ("ok", "action", True, ())
+
+
+def test_grd_ac1_a_bedrock_block_alone_is_not_a_guardrail(session: Any) -> None:
+    given_budgets(session, [budget("bedrock", **AI)])
+    given_actions(session, action("bedrock", "BLOCK_SERVICE"))
+    given_notifications(session, "bedrock", [])
+    no_org(session)
+    got = run(session)
+    assert (got.status, got.reason, got.has_action) == ("missing", "no_alert", False)
+
+
+def test_grd_ac1_the_read_goes_on_past_a_bedrock_block(session: Any) -> None:
+    given_budgets(session, [budget("bedrock", **AI), budget("monthly")])
+    given_actions(session, action("bedrock", "BLOCK_SERVICE"), action("monthly"))
+    given_notifications(session, "bedrock", [])
+    given_notifications(session, "monthly", [])
+    got = run(session)
+    assert (got.status, got.reason, got.has_action, got.caveats) == ("ok", "action", True, ())
+
+
+def test_grd_ac6_endless_bedrock_blocks_are_couldnt_check(session: Any) -> None:
+    given_budgets(session, [budget("bedrock", **AI)])
+    blocks = [action("bedrock", "BLOCK_SERVICE")] * aws.ACTION_PAGES
+    given_actions(session, *blocks, more=True)
+    given_notifications(session, "bedrock", [])
+    no_org(session)
+    got = run(session)
+    assert (got.status, got.reason, got.has_action) == ("couldnt_check", "error", None)
+    assert got.error_code == "PagesUnfinishedError"
+
+
+def test_grd_ac1_an_action_on_a_partial_budget_says_so(session: Any) -> None:
+    given_budgets(session, [budget("ec2", **EC2)])
+    given_actions(session, action("ec2"))
+    given_notifications(session, "ec2", [])
+    got = run(session)
+    assert (got.status, got.reason, got.caveats) == ("ok", "action", ("partial_filter",))
+
+
+@pytest.mark.parametrize("names", [("ec2", "monthly"), ("monthly", "ec2")])
+def test_grd_ac1_an_action_on_a_whole_account_budget_is_preferred(
+    session: Any, names: tuple[str, str]
+) -> None:
+    given_budgets(session, [budget("ec2", **EC2), budget("monthly")])
+    given_actions(session, *[action(n) for n in names][: names.index("monthly") + 1], more=True)
+    given_notifications(session, "ec2", [])
+    given_notifications(session, "monthly", [])
+    got = run(session)  # the read stops at the whole-account action, though more pages exist
     assert (got.status, got.reason, got.caveats) == ("ok", "action", ())
+
+
+def test_grd_ac1_a_partial_action_stays_when_the_pages_run_out(session: Any) -> None:
+    # A real action was read; whether a better one exists is unknown, so the note stays.
+    given_budgets(session, [budget("ec2", **EC2)])
+    given_actions(session, action("ec2"), *([0] * (aws.ACTION_PAGES - 1)), more=True)
+    given_notifications(session, "ec2", [])
+    got = run(session)
+    assert (got.status, got.reason, got.has_action, got.caveats) == (
+        "ok",
+        "action",
+        True,
+        ("partial_filter",),
+    )
+
+
+def test_grd_ac6_an_action_only_on_an_unhealthy_budget_is_couldnt_check(session: Any) -> None:
+    given_budgets(session, [budget("monthly", **sick("BILLING_VIEW_NO_ACCESS"))])
+    given_actions(session, action("monthly"))
+    given_notifications(session, "monthly", [])
+    got = run(session)
+    assert (got.status, got.reason, got.has_action, got.error_code) == (
+        "couldnt_check",
+        "budget_unhealthy",
+        False,
+        "BILLING_VIEW_NO_ACCESS",
+    )
+
+
+def test_grd_ac1_an_action_on_a_budget_not_listed_does_not_count(session: Any) -> None:
+    # Actions belong to cost or usage budgets (budgets-action-configure): one whose budget is not
+    # a listed cost or usage budget (deleted in between, or a commitment budget) guards nothing.
+    given_budgets(session, [budget("ri", "RI_COVERAGE")])
+    given_actions(session, action("monthly"))
+    no_org(session)
+    got = run(session)
+    assert (got.status, got.reason, got.has_action) == ("missing", "no_budget", False)
 
 
 def test_grd_ac1_a_management_account_with_members_is_missing_with_a_caveat(
@@ -631,7 +977,7 @@ def test_grd_ac1_an_unreadable_member_list_keeps_the_caveat(session: Any, code: 
 
 def test_grd_ac1_the_result_holds_no_budget_names_or_addresses(session: Any) -> None:
     given_budgets(session, [budget("payroll-secret")])
-    given_actions(session, 1)
+    given_actions(session, action("payroll-secret"))
     given_notifications(session, "payroll-secret", [])
     got = run(session)
     assert "payroll-secret" not in repr(got) and "example.com" not in repr(got)
@@ -649,8 +995,8 @@ def test_grd_ac1_the_result_holds_no_budget_names_or_addresses(session: Any) -> 
         ("TooManyRequestsException", "throttled"),
         ("InternalErrorException", "error"),
         ("InvalidParameterException", "error"),
-        # Not documented as "no budgets": a list call failed, so nothing was read.
-        ("NotFoundException", "error"),
+        # Not documented as "no budgets" (unproven U1, ADR-026): its own reason, never "none".
+        ("NotFoundException", "budget_list_not_found"),
     ],
 )
 def test_grd_ac6_the_budget_list_failing_is_couldnt_check(
@@ -662,15 +1008,22 @@ def test_grd_ac6_the_budget_list_failing_is_couldnt_check(
     assert (got.budget_count, got.alerting, got.has_action) == (None, None, None)
 
 
-def test_grd_ac6_a_failed_second_page_is_couldnt_check(session: Any) -> None:
+@pytest.mark.parametrize(
+    ("code", "reason"),
+    [("ThrottlingException", "throttled"), ("NotFoundException", "error")],
+)
+def test_grd_ac6_a_failed_second_page_is_couldnt_check(
+    session: Any, code: str, reason: str
+) -> None:
+    # A NotFoundException after a page of budgets says nothing about "no budgets": an error.
     session.stub.add_response(
         "describe_budgets",
         {"Budgets": [budget("a")], "NextToken": "b1"},
         {"AccountId": ACCOUNT, "MaxResults": aws.BUDGETS_PAGE, "ShowFilterExpression": True},
     )
-    fails(session, "describe_budgets", "ThrottlingException")
+    fails(session, "describe_budgets", code)
     got = run(session)
-    assert (got.status, got.reason) == ("couldnt_check", "throttled")
+    assert (got.status, got.reason, got.error_code) == ("couldnt_check", reason, code)
 
 
 @pytest.mark.parametrize(
@@ -724,13 +1077,52 @@ def test_grd_ac6_a_network_failure_is_couldnt_check(session: Any) -> None:
 
 def test_grd_ac6_an_old_template_leaves_budget_actions_unread(session: Any) -> None:
     # Below 2.4.0 the billing role cannot read budget actions: they are not asked for, and a
-    # budget without an alert might still carry one. Organizations is not asked either.
+    # budget without an alert might still carry one.
     given_budgets(session, [budget("monthly")])
     given_notifications(session, "monthly", [])
+    no_org(session)
     got = run(session, read_actions=False)
     assert (got.status, got.reason) == ("couldnt_check", "template_too_old")
     assert (got.budget_count, got.alerting, got.has_action) == (1, False, None)
-    assert ("organizations", "us-east-1") not in session.asked
+    assert "DescribeBudgetActionsForAccount" not in session.calls
+
+
+@pytest.mark.parametrize("found", ["no_budget", "no_alert"])
+def test_grd_ac6_a_member_account_on_an_old_template_is_budgets_elsewhere(
+    session: Any, found: str
+) -> None:
+    # Review N2: the Organizations read is granted on every stack, so it runs before "budget
+    # actions not checked": a member account gets "couldn't see every budget", not the guide
+    # that tells it to create a budget its management account may already have set.
+    given_budgets(session, [budget("monthly")] if found == "no_alert" else [])
+    if found == "no_alert":
+        given_notifications(session, "monthly", [])
+    in_org(session, MANAGEMENT)
+    got = run(session, read_actions=False)
+    assert (got.status, got.reason) == ("couldnt_check", "budgets_elsewhere")
+    assert session.calls[-1] == "DescribeOrganization"
+
+
+def test_grd_ac6_an_old_template_whose_organization_is_unreadable_says_actions_unread(
+    session: Any,
+) -> None:
+    # Two facts unread: the actions reason is kept, since it comes with the update that fixes it.
+    given_budgets(session, [budget("monthly")])
+    given_notifications(session, "monthly", [])
+    fails(session, "describe_organization", "AccessDeniedException")
+    got = run(session, read_actions=False)
+    assert (got.status, got.reason, got.error_code) == ("couldnt_check", "template_too_old", None)
+
+
+def test_grd_ac6_an_old_template_on_a_management_account_says_actions_unread(
+    session: Any,
+) -> None:
+    given_budgets(session, [budget("monthly")])
+    given_notifications(session, "monthly", [])
+    in_org(session, ACCOUNT)
+    got = run(session, read_actions=False)  # its member list is not needed for this answer
+    assert (got.status, got.reason, got.caveats) == ("couldnt_check", "template_too_old", ())
+    assert "ListAccounts" not in session.calls
 
 
 def test_grd_ac6_an_old_template_still_finds_an_alert(session: Any) -> None:
@@ -761,6 +1153,7 @@ def test_grd_ac6_a_failed_action_read_is_couldnt_check(
     given_budgets(session, [budget("monthly")])
     fails(session, "describe_budget_actions_for_account", code)
     given_notifications(session, "monthly", [])
+    no_org(session)
     got = run(session)
     assert (got.status, got.reason, got.has_action, got.alerting) == (
         "couldnt_check",
@@ -791,6 +1184,7 @@ def test_grd_ac6_a_network_failure_reading_actions_is_couldnt_check(
     monkeypatch.setattr(session.budgets, "describe_budget_actions_for_account", down)
     given_budgets(session, [budget("monthly")])
     given_notifications(session, "monthly", [])
+    no_org(session)
     got = run(session)
     assert (got.status, got.reason, got.error_code, got.has_action, got.alerting) == (
         "couldnt_check",
@@ -806,6 +1200,7 @@ def test_grd_ac6_endless_empty_action_pages_are_couldnt_check(session: Any) -> N
     given_budgets(session, [budget("monthly")])
     given_actions(session, *([0] * aws.ACTION_PAGES), more=True)
     given_notifications(session, "monthly", [])
+    no_org(session)
     got = run(session)  # no page past ACTION_PAGES is asked for
     assert (got.status, got.reason, got.has_action) == ("couldnt_check", "error", None)
     assert got.error_code == "PagesUnfinishedError"
@@ -914,13 +1309,22 @@ def test_grd_ac6_every_couldnt_check_reason_is_known() -> None:
         "too_many_budgets",
         "budgets_elsewhere",
         "org_unreadable",
+        "budget_unhealthy",
+        "budget_list_not_found",
         "not_connected",
         "error",
     }
     assert set(aws.REASONS) == set(aws.OK_REASONS) | set(aws.MISSING_REASONS) | set(
         aws.COULDNT_CHECK_REASONS
     )
-    assert set(aws.CAVEATS) == {"org_members", "filtered_budgets", "forecast_alert"}
+    assert set(aws.CAVEATS) == {
+        "org_members",
+        "forecast_alert",
+        "partial_filter",
+        "partial_ai",
+        "partial_people",
+        "partial_view",
+    }
 
 
 # GRD AC2: settings-read permissions only, on the billing role, in template 2.4.0 ------------

@@ -9,7 +9,7 @@ from typing import Literal
 
 from fastapi import APIRouter
 
-from cloudoptics.guardrails import service
+from cloudoptics.guardrails import aws, service
 from cloudoptics.identity.deps import Session, ViewerAccess
 from cloudoptics.platform.api import ApiModel
 from cloudoptics.platform.settings import get_settings
@@ -25,8 +25,9 @@ class GuardrailCheckOut(ApiModel):
     over two days old). Whether a subscriber's address is verified or its SNS subscription
     confirmed cannot be read, so ``ok`` does not say anyone gets the alert. ``caveats`` are
     notes on the answer. ``lastVerdict`` is the last ``ok`` or ``missing`` from a complete
-    read, kept through later failures. ``updateAvailable``: updating the access stack would let
-    the check read budget actions."""
+    read, kept through later failures. ``updateAvailable``: Settings → Connections offers an
+    update to this connection's access (required or optional, and what else it changes is said
+    there) that would let the check read budget actions."""
 
     connection_id: uuid.UUID
     provider: ProviderName
@@ -36,7 +37,7 @@ class GuardrailCheckOut(ApiModel):
     budget_count: int | None
     alerting: bool | None
     has_action: bool | None
-    caveats: list[Literal["org_members", "filtered_budgets", "forecast_alert"]]
+    caveats: list[aws.Caveat]
     update_available: bool
     checked_at: datetime | None
     status_since: datetime | None

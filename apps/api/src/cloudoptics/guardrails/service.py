@@ -171,8 +171,12 @@ class CheckRow:
 
 
 def update_offered() -> bool:
-    """Whether "update access" can add the budget-action read: 2.4.0 is published (owner
-    action) and this build knows it."""
+    """Whether an access update can add the budget-action read: 2.4.0 is published (owner
+    action) and this build knows it. With the check on, a stack that cannot read actions is
+    then offered an update in Settings by ``connectors.routes._setup``: required for the older
+    billing-role.yaml and access stacks below 2.1.0, optional from 2.1.0 (and then it may also
+    change the map role). Settings says which; the Overview only links there (second review,
+    SHOULD-FIX 2)."""
     latest = min(
         connectors_aws.version_tuple(connectors_aws.ACCESS_TEMPLATE_VERSION),
         connectors_aws.version_tuple(get_settings().access_template_published),

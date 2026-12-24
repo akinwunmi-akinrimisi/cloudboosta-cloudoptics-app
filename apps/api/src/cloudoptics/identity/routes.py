@@ -160,6 +160,9 @@ class Tenant(ApiModel):
     # The report's wording settings (Task 26); both off until the admin turns them on (0072).
     narrative_enabled: bool = False
     narrative_real_names: bool = False
+    # The budget guardrail check is on for this deployment (PRD v2 GRD, ADR-026): the Overview
+    # asks for it, and shows anything of it, only when this is true.
+    guardrail_check: bool = Field(default_factory=lambda: get_settings().guardrail_check)
 
 
 class Member(ApiModel):

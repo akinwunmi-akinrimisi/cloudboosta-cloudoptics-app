@@ -415,18 +415,100 @@ async def test_grd_ac1_caveats_are_stored_and_replaced(  # type: ignore[no-untyp
     client: AsyncClient, login, owner_sql, budgets: StubFactory
 ) -> None:
     tenant, connection, headers, acct = await aws_connection(client, login, owner_sql)
-    narrowed = {"FilterExpression": {"Tags": {"Key": "team", "Values": ["data"]}}}
+    narrowed = {
+        "FilterExpression": {"Tags": {"Key": "team", "Values": ["data"]}},
+        "Metrics": ["PublicOnDemandCost"],
+        "SpendAttributions": ["IAM_PRINCIPAL"],
+        "BillingViewArn": f"arn:aws:billing::{acct}:billingview/custom-46f47cb2",
+    }
     given_budgets(budgets.session, [budget("tagged", **narrowed)], account=acct)
     n = notification("GREATER_THAN", "FORECASTED")
     given_notifications(budgets.session, "tagged", [n], account=acct)
     given_subscribers(budgets.session, "tagged", n, account=acct)
     assert await run(tenant, connection) == "ok"
     [check] = (await listed(client, tenant, headers))["checks"]
-    assert check["caveats"] == ["filtered_budgets", "forecast_alert"]
+    assert check["caveats"] == [
+        "partial_filter",
+        "partial_ai",
+        "partial_people",
+        "partial_view",
+        "forecast_alert",
+    ]
     budgets.session.stub.add_client_error("describe_budgets", service_error_code="Throttling")
     assert await run(tenant, connection) == "couldnt_check"
     [check] = (await listed(client, tenant, headers))["checks"]
     assert (check["reason"], check["caveats"]) == ("throttled", [])
+
+
+async def test_grd_ac6_an_unhealthy_budget_is_stored_without_its_reason(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, budgets: StubFactory, caplog
+) -> None:
+    # Second review, BLOCKER 1: only the reason "budget_unhealthy" is stored; AWS's own reason
+    # goes to the log with the connection id, never the budget's name.
+    tenant, connection, headers, acct = await aws_connection(
+        client, login, owner_sql, name="cloudoptics-access", version="2.4.0"
+    )
+    health = {"HealthStatus": {"Status": "UNHEALTHY", "StatusReason": "FILTER_INVALID"}}
+    given_budgets(budgets.session, [budget("payroll-sick", **health)], account=acct)
+    given_actions(budgets.session, 0, account=acct)
+    n = notification()
+    given_notifications(budgets.session, "payroll-sick", [n], account=acct)
+    given_subscribers(budgets.session, "payroll-sick", n, account=acct)
+    with caplog.at_level("INFO", logger="cloudoptics.guardrails.service"):
+        assert await run(tenant, connection) == "couldnt_check"
+    [row] = stored(owner_sql, connection)
+    assert row[:5] == ("couldnt_check", "budget_unhealthy", 1, False, False)
+    [check] = (await listed(client, tenant, headers))["checks"]
+    assert (check["status"], check["reason"], check["caveats"]) == (
+        "couldnt_check",
+        "budget_unhealthy",
+        [],
+    )
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert "budget_unhealthy, FILTER_INVALID" in logged and "payroll-sick" not in logged
+    dumped = owner_sql("SELECT row_to_json(g)::text FROM guardrail_check g")[0][0]
+    assert "FILTER_INVALID" not in dumped and "payroll-sick" not in dumped
+
+
+async def test_grd_ac6_a_budget_list_not_found_is_stored_with_its_own_reason(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, budgets: StubFactory
+) -> None:
+    tenant, connection, headers, _ = await aws_connection(client, login, owner_sql)
+    fails(budgets.session, "describe_budgets", "NotFoundException")
+    assert await run(tenant, connection) == "couldnt_check"
+    [check] = (await listed(client, tenant, headers))["checks"]
+    assert (check["status"], check["reason"]) == ("couldnt_check", "budget_list_not_found")
+
+
+def test_grd_ac6_the_route_names_every_caveat_the_collector_makes() -> None:
+    import typing
+
+    from cloudoptics.guardrails import aws, routes
+
+    field = routes.GuardrailCheckOut.model_fields["caveats"].annotation
+    assert set(typing.get_args(typing.get_args(field)[0])) == set(aws.CAVEATS)
+
+
+async def test_grd_ac3_the_tenant_says_whether_the_check_is_on(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch
+) -> None:
+    # Review N-d: the Overview reads the switch with the workspace, so with the check on a
+    # first load of the check that fails shows the error line, and with it off nothing is asked.
+    from test_identity import create_tenant
+
+    tenant, _, headers, _ = await aws_connection(client, login, owner_sql)
+
+    async def seen() -> list[bool]:
+        got = await client.get(f"/v1/tenants/{tenant}", headers=headers)
+        patched = await client.patch(f"/v1/tenants/{tenant}", json={}, headers=headers)
+        assert got.status_code == patched.status_code == 200
+        return [got.json()["guardrailCheck"], patched.json()["guardrailCheck"]]
+
+    assert await seen() == [True, True]  # the autouse fixture turns the check on
+    assert (await create_tenant(client, headers, name="Second"))["guardrailCheck"] is True
+    monkeypatch.setattr(get_settings(), "guardrail_check", False)
+    assert await seen() == [False, False]
+    assert (await create_tenant(client, headers, name="Third"))["guardrailCheck"] is False
 
 
 async def test_grd_ac6_a_failed_connection_is_couldnt_check_without_calls(  # type: ignore[no-untyped-def]
@@ -468,6 +550,31 @@ async def test_grd_ac6_an_old_template_offers_the_update_once_published(  # type
     owner_sql("UPDATE cloud_connection SET stack_version = '2.4.0' WHERE id = %s", connection)
     [check] = (await listed(client, tenant, headers))["checks"]
     assert check["updateAvailable"] is False
+
+
+@pytest.mark.parametrize(
+    ("name", "version"),
+    [
+        ("cloudoptics-billing-access", None),  # the older billing-role.yaml: a required move
+        ("cloudoptics-access", "2.0.0"),  # below 2.1.0: a required update
+        ("cloudoptics-access", "2.2.0"),  # optional, and it also brings the map role's reads
+        ("cloudoptics-access", "2.3.0"),  # optional, and it only adds the action read
+        ("cloudoptics-access", "2.4.0"),  # nothing to offer
+    ],
+)
+async def test_grd_ac6_the_update_link_matches_what_settings_offers(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, name: str, version: str | None
+) -> None:
+    # Second review, SHOULD-FIX 2: the Overview links to Settings whenever Settings offers an
+    # update that would let the check read budget actions, and says no more than that.
+    monkeypatch.setattr(get_settings(), "access_template_published", "2.4.0")
+    tenant, connection, headers, _ = await aws_connection(
+        client, login, owner_sql, name=name, version=version
+    )
+    [check] = (await listed(client, tenant, headers))["checks"]
+    got = await client.get(f"/v1/tenants/{tenant}/connections/{connection}/setup", headers=headers)
+    assert got.status_code == 200, got.text
+    assert check["updateAvailable"] is got.json()["updateAvailable"] is (version != "2.4.0")
 
 
 async def test_grd_ac6_the_setting_off_checks_and_shows_nothing(  # type: ignore[no-untyped-def]
@@ -550,8 +657,16 @@ async def test_grd_ac6_the_table_refuses_a_missing_without_a_complete_read(  # t
     caveat = "UPDATE guardrail_check SET reason = %s, caveats = %s WHERE connection_id = %s"
     with pytest.raises(psycopg.errors.CheckViolation):
         owner_sql(caveat, "error", ["org_members", "anything"], connection)
+    with pytest.raises(psycopg.errors.CheckViolation):
+        owner_sql(caveat, "error", ["filtered_budgets"], connection)  # replaced by partial_*
     owner_sql(caveat, "budgets_elsewhere", ["org_members"], connection)
     owner_sql(caveat, "org_unreadable", [], connection)
+    from cloudoptics.guardrails import aws
+
+    # Every reason and note the collector makes is allowed.
+    owner_sql(caveat, "error", list(aws.CAVEATS), connection)
+    for reason in aws.COULDNT_CHECK_REASONS:
+        owner_sql(caveat, reason, [], connection)
     forced = owner_sql("SELECT relforcerowsecurity FROM pg_class WHERE relname = 'guardrail_check'")
     assert forced == [(True,)]
 
