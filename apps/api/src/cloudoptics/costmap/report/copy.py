@@ -975,6 +975,12 @@ BUILD_REQUEST_STATUS = "This request is already {status}."
 BUILD_REJECTED = "Cloudboosta reviewed this and doesn't recommend it, so we won't build it."
 #: A request whose item's open request was closed while it was being made (not under the lock).
 BUILD_REQUEST_RACE = "A request for this changed just now. Try again."
+#: A build request for an option the daily drift check withdrew (``rank.TRAFFIC_CHANGED``): the
+#: customer reads it listed with the "traffic_changed" reason above, so the answer says the same.
+BUILD_WITHDRAWN = (
+    "This app's traffic has changed and this no longer saves money, so we no longer recommend "
+    "it. Cloudboosta can talk it through with you."
+)
 
 
 def plain_labels(text: str, pack: Pack) -> str:

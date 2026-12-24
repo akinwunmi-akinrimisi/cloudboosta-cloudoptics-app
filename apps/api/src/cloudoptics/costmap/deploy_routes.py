@@ -47,18 +47,19 @@ Plan Task 28, "Ask Cloudboosta to build this" (X6, FQ3 = a, S48, AC8):
   can be asked for: the item must be one of the stored plan's options or tune moves (never the
   present setup's row, which isn't advice) and recommended or listed (404 when it isn't in the
   plan, 409 when it is there but not advised, the drift check withdrew it (listed with
-  ``TRAFFIC_CHANGED``, which the report job marks a request on as changed), or Cloudboosta's
-  rejection of it stands: the report's row says so, or the newest review under the key the row
-  stores is rejected). A recommended option still being checked by Cloudboosta may be asked for:
-  the request records interest and shows no figure (plan Task 28; ADR-024). The request keeps the
-  item's ``decision_key`` as the report stored it (0074 for an option, 0077 for a move), so the
-  report job marks it changed when the advice moves (``deploy_reviews`` step 2). One open (or
-  contacted) request per item, held by 0077's partial unique index: asking again answers the
-  existing one with 200, and nothing is recorded, audited or emailed again, whether it was there
-  before or another request made it a moment earlier (the group lock also takes two requests at
-  once one at a time). A new request answers 201, is audited (``costmap.build_requested``) and,
-  once committed, emails Cloudoptics staff a link to it and nothing else
-  (``jobs.build_request_email_after_commit``). Nothing is sent to AWS.
+  ``TRAFFIC_CHANGED``, which the report job marks a request on as changed; code
+  ``build_withdrawn``), or Cloudboosta's rejection of it stands: the report's row says so, or the
+  row is pending and the newest review under the key it stores is rejected). A recommended option
+  still being checked by Cloudboosta may be asked for: the request records interest and shows no
+  figure (plan Task 28; ADR-024). The request keeps the item's ``decision_key`` as the report
+  stored it (0074 for an option, 0077 for a move), so the report job marks it changed when the
+  advice moves (``deploy_reviews`` step 2). One open (or contacted) request per item, held by
+  0077's partial unique index: asking again answers the existing one with 200, and nothing is
+  recorded, audited or emailed again, whether it was there before or another request made it a
+  moment earlier (the group lock also takes two requests at once one at a time). A new request
+  answers 201, is audited (``costmap.build_requested``) and, once committed, emails Cloudoptics
+  staff a link to it and nothing else (``jobs.build_request_email_after_commit``). Nothing is sent
+  to AWS.
 - ``GET  /map/applications/{g}/build-requests`` (viewer): the application's requests, newest
   first, each with ``changed`` (the advice moved after the request: Cloudboosta will contact
   the team).
@@ -97,10 +98,11 @@ from cloudoptics.costmap.report.copy import (
     BUILD_NOT_ADVISED,
     BUILD_REJECTED,
     BUILD_REQUEST_RACE,
+    BUILD_WITHDRAWN,
     REASON_TEXT,
 )
 from cloudoptics.identity.deps import AdminAccess, MemberAccess, Session, ViewerAccess
-from cloudoptics.platform.api import ApiModel, user_actor
+from cloudoptics.platform.api import ApiModel, ApiProblem, user_actor
 from cloudoptics.platform.settings import get_settings
 
 NOT_AVAILABLE = "Not available for this workspace."
@@ -882,9 +884,10 @@ class _Item:
     kind: Literal["option", "move"]
     status: str
     decision_key: bytes | None
-    #: The report row says Cloudboosta's rejection stands under its key (the customer reads
-    #: "Not recommended after Cloudboosta's review"): not advised, so not requestable.
-    rejected: bool = False
+    #: The report row's ``review`` (0074): ``rejected`` (Cloudboosta's rejection stands under
+    #: its key; the customer reads "Not recommended after Cloudboosta's review"), ``pending``,
+    #: ``approved``, or None (no review needed, or review off).
+    review: str | None = None
     #: The daily drift check withdrew the option (plan Task 37): listed with ``TRAFFIC_CHANGED``,
     #: which the report job's step 2 counts as a change, so it isn't advice to ask for.
     withdrawn: bool = False
@@ -931,7 +934,7 @@ async def _items(
                 "option",
                 str(o["status"]),
                 _key(row),
-                rejected=row is not None and row.review == "rejected",
+                review=None if row is None else row.review,
                 withdrawn=o.get("reason_key") == TRAFFIC_CHANGED,
                 option_id=option,
                 variant=variant,
@@ -949,13 +952,16 @@ async def _rejected_now(
     session: AsyncSession, group_id: uuid.UUID, workload_id: str, item: _Item
 ) -> bool:
     """Cloudboosta's rejection of the option stands under the key the report stored for it:
-    the report row says so, or the newest review under that key is rejected (staff decided
-    since; the next report writes the row)."""
+    the report row says so, or the row is pending and the newest review under that key is
+    rejected (staff decided since; the next report writes the row). Staff decide only pending
+    reviews, so for any other row (approved, or not gated: no review needed, or review off,
+    when the report ignores rejections) the row already says what the report says (#199
+    verify)."""
     if item.kind != "option":
         return False
-    if item.rejected:
+    if item.review == "rejected":
         return True
-    if item.decision_key is None:
+    if item.review != "pending" or item.decision_key is None:
         return False
     newest = (
         await session.execute(
@@ -1004,7 +1010,9 @@ async def request_build(
     item = items.get(body.item_id)
     if item is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, BUILD_ITEM_NOT_FOUND)
-    if item.status not in STILL_ADVISED or item.withdrawn:
+    if item.withdrawn:  # its own words: the customer reads it listed, "no longer recommended"
+        raise ApiProblem(status.HTTP_409_CONFLICT, "build_withdrawn", BUILD_WITHDRAWN)
+    if item.status not in STILL_ADVISED:
         raise HTTPException(status.HTTP_409_CONFLICT, BUILD_NOT_ADVISED)
     if await _rejected_now(session, group_id, body.workload_id, item):
         raise HTTPException(status.HTTP_409_CONFLICT, BUILD_REJECTED)

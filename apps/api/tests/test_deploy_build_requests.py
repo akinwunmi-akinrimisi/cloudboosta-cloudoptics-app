@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
@@ -54,7 +54,11 @@ from cloudoptics.costmap.deploy.rank import TRAFFIC_CHANGED
 from cloudoptics.costmap.deploy_jobs import OptionEvalRow
 from cloudoptics.costmap.moves.catalogue import load_moves
 from cloudoptics.costmap.options.catalogue import load_catalogue
-from cloudoptics.costmap.report.copy import BUILD_NOT_ADVISED, BUILD_REJECTED, BUILD_REQUEST_RACE
+from cloudoptics.costmap.report.copy import (
+    BUILD_REJECTED,
+    BUILD_REQUEST_RACE,
+    BUILD_WITHDRAWN,
+)
 from cloudoptics.notifications.email import Email, set_mailer
 from cloudoptics.platform.settings import get_settings
 
@@ -347,29 +351,19 @@ async def test_an_option_the_drift_check_withdrew_is_not_advised(  # type: ignor
 ) -> None:
     """The daily drift check withdrew the option (plan Task 37): it stays in the plan as listed
     with ``TRAFFIC_CHANGED``, and the report job marks a request on it changed (``deploy_reviews``
-    step 2), so it can't be asked for now, as any item that isn't advice."""
+    step 2), so it can't be asked for now (#199 verify: with its own code and wording)."""
     w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
     try:
         wl = web_workload(plan)
-        withdrawn = replace(
+        withdrawn = with_fargate(
             plan,
-            workloads=tuple(
-                replace(
-                    wp,
-                    options=tuple(
-                        replace(o, status="listed", reason_key=TRAFFIC_CHANGED, review_needed=False)
-                        if (o.option_id, o.variant) == FARGATE
-                        else o
-                        for o in wp.options
-                    ),
-                )
-                for wp in plan.workloads
-            ),
+            lambda o: replace(o, status="listed", reason_key=TRAFFIC_CHANGED, review_needed=False),
         )
         await write_report(w.tenant, group, withdrawn, contexts, at=DAY1 + timedelta(hours=2))
         r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
         assert r.status_code == 409, r.text
-        assert r.json()["title"] == BUILD_NOT_ADVISED
+        # Its own reason, in the words the customer reads on the row (not "not advised").
+        assert (r.json()["code"], r.json()["title"]) == ("build_withdrawn", BUILD_WITHDRAWN)
         assert requests(owner_sql, group) == []
     finally:
         clear(owner_sql, w)
@@ -584,6 +578,22 @@ async def test_open_request_marked_changed_when_its_option_is_rejected(  # type:
         clear(owner_sql, w)
 
 
+def with_fargate(plan: Plan, change: Callable[[Any], Any]) -> Plan:
+    """The plan with ``change`` applied to Fargate's option row and nothing else."""
+    return replace(
+        plan,
+        workloads=tuple(
+            replace(
+                wp,
+                options=tuple(
+                    change(o) if (o.option_id, o.variant) == FARGATE else o for o in wp.options
+                ),
+            )
+            for wp in plan.workloads
+        ),
+    )
+
+
 def saving_moved(plan: Plan, by: int = 1000) -> Plan:
     """The plan with Fargate's saving moved by ``by`` dollars a month and nothing else: the same
     decision key, past the re-check threshold (X5), so the report job opens a new review."""
@@ -592,18 +602,7 @@ def saving_moved(plan: Plan, by: int = 1000) -> Plan:
         s = e.saving
         return replace(e, saving=replace(s, p10=s.p10 + by, p50=s.p50 + by, p90=s.p90 + by))
 
-    return replace(
-        plan,
-        workloads=tuple(
-            replace(
-                wp,
-                options=tuple(
-                    shifted(o) if (o.option_id, o.variant) == FARGATE else o for o in wp.options
-                ),
-            )
-            for wp in plan.workloads
-        ),
-    )
+    return with_fargate(plan, shifted)
 
 
 def fargate_reviews(owner_sql, group: str) -> list[tuple[Any, ...]]:  # type: ignore[no-untyped-def]
@@ -702,6 +701,44 @@ async def test_rejected_again_after_the_recheck(  # type: ignore[no-untyped-def]
         assert r.status_code == 409, r.text
         await costmap_jobs.settle()
         assert requests(owner_sql, group) == [] and outbox.sent == []
+    finally:
+        clear(owner_sql, w)
+
+
+async def test_a_rejection_doesnt_count_once_review_is_off(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+) -> None:
+    """#199 verify: staff reject the option, then review is switched off (FQ1: once judges (a)
+    and (a2) pass). The next report ignores the rejection and shows the option recommended with
+    its figures, so it can be asked for: a decision is read only while the row is pending."""
+    w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        await reject_fargate(client, login, owner_sql, group, staff_email)
+        monkeypatch.setattr(get_settings(), "costmap_deploy_review", False)
+        off = with_fargate(plan, lambda o: replace(o, review_needed=False))
+        await write_report(
+            w.tenant, group, off, contexts, at=DAY1 + timedelta(hours=2), review_on=False
+        )
+        assert fargate_row_review(owner_sql, group) is None
+        assert [s for s, _ in fargate_reviews(owner_sql, group)] == ["rejected"]
+        r = await client.get(path(w.tenant, group, "/options"), headers=w.headers)
+        assert r.status_code == 200, r.text
+        [shown] = [
+            o
+            for wk in r.json()["workloads"]
+            for o in wk["options"]
+            if (o["optionId"], o["variant"]) == FARGATE
+        ]
+        assert shown["status"] == "recommended" and shown["saving"] is not None
+        r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert r.status_code == 201, r.text
     finally:
         clear(owner_sql, w)
 
