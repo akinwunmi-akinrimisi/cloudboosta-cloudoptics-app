@@ -20,13 +20,13 @@ changed. The row goes with its connection (ON DELETE CASCADE) and with the works
 (privacy/deletion.py).
 
 Revision ID: 0078
-Revises: 0074
+Revises: 0073
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0078"
-down_revision = "0074"
+down_revision = "0073"
 branch_labels = None
 depends_on = None
 

@@ -450,9 +450,33 @@ items:
     note: "The rows are built and tested on the map and on How it runs (off with the deployment setting). The report page that should repeat them is not built."
   - id: 3d-9
     text: "Daily drift check when traffic changes enough to change the advice"
-    status: todo
-    tests: []
-    note: "Drift check is not built (Task 37)."
+    status: partial
+    tests:
+      - "apps/api/tests/test_deploy_drift.py::test_enter_watching_then_crossed_after_seven_days"
+      - "apps/api/tests/test_deploy_drift.py::test_drift_runs_twenty_minutes_after_profile_slot"
+      - "apps/api/tests/test_deploy_drift.py::test_profile_tick_queues_drift_after_the_slot"
+      - "apps/api/tests/test_deploy_drift.py::test_unchanged_data_identical_margins"
+      - "apps/api/tests/test_deploy_drift.py::test_drift_measures_against_the_reports_basis"
+      - "apps/api/tests/test_deploy_drift.py::test_no_reading_without_a_pass_a_priced_target_or_present"
+      - "apps/api/tests/test_deploy_drift.py::test_a_workload_that_cant_be_worked_out_has_no_reading"
+      - "apps/api/tests/test_deploy_drift.py::test_crossed_queues_report"
+      - "apps/api/tests/test_deploy_drift.py::test_no_data_day_leaves_state_unchanged"
+      - "apps/api/tests/test_deploy_drift.py::test_job_twice_on_one_day_is_idempotent"
+      - "apps/api/tests/test_deploy_drift.py::test_a_run_on_stale_targets_changes_nothing"
+      - "apps/api/tests/test_deploy_drift.py::test_gate_not_passing_is_no_reading_and_keeps_every_row"
+      - "apps/api/tests/test_deploy_drift.py::test_gap_restarts_the_run_and_stale_data_is_no_reading"
+      - "apps/api/tests/test_deploy_drift.py::test_rows_go_only_when_really_gone"
+      - "apps/api/tests/test_deploy_drift.py::test_job_reads_in_utc"
+      - "apps/api/tests/test_deploy_drift.py::test_job_runs_the_simulator_on_the_assembled_application"
+      - "apps/api/tests/test_deploy_drift.py::test_the_log_counts_unreadable_workloads_by_type_only"
+      - "apps/api/tests/test_deploy_drift.py::test_withdrawal_reaches_the_report"
+      - "apps/api/tests/test_deploy_drift.py::test_withdrawal_keeps_build_request_and_marks_it_changed"
+      - "apps/api/tests/test_deploy_drift.py::test_digest_one_line_per_application"
+      - "apps/api/tests/test_deploy_drift.py::test_digest_amount_is_cents_half_even_never_a_float"
+      - "apps/api/tests/test_deploy_drift.py::test_drift_route_roles_and_review_gate"
+      - "apps/api/tests/test_deploy_drift.py::test_item_view_is_the_read_routes_gate"
+      - "apps/api/tests/test_deploy_drift.py::test_rejected_or_read_time_gated_options_show_no_margin_and_no_line"
+    note: "The daily check, its table, the report it queues, the report boundary it feeds, the drift route and the weekly digest line are built (PR 11 and its fix round 1), behind the deployment setting and allow-list. The in-app badge is not: it goes on the Other ways page, which PR 10b creates."
   - id: 3d-10
     text: "Scaling-setting reads on the opt-in map role (template 2.3.0); the CloudWatch charge is shown before the first run"
     status: gated
@@ -1167,9 +1191,37 @@ items:
       - "apps/api/tests/test_deploy_breakeven.py::test_crossing_inside_vetoed_stretch_not_reported"
   - id: ARC-AC6
     text: "A daily drift check updates the advice when traffic changes, without flapping."
-    status: todo
-    tests: []
-    note: "Drift check not built (Task 37)."
+    status: partial
+    tests:
+      - "apps/api/tests/test_deploy_drift.py::test_flapping_suppressed_by_hysteresis"
+      - "apps/api/tests/test_deploy_drift.py::test_exit_after_fourteen_days_below_three_percent"
+      - "apps/api/tests/test_deploy_drift.py::test_withdrawal_after_fourteen_days_at_or_below_zero"
+      - "apps/api/tests/test_deploy_drift.py::test_crossed_queues_report"
+      - "apps/api/tests/test_deploy_drift.py::test_withdrawal_reaches_the_report"
+      - "apps/api/tests/test_deploy_drift.py::test_withdrawn_option_lets_the_next_one_be_recommended"
+      - "apps/api/tests/test_deploy_drift.py::test_shown_is_the_reports_recommendation_and_sticky"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_sixty_days_of_p10_around_zero_never_flap"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_demoted_on_day_two_is_withdrawn_on_its_fourteenth_day_at_or_below_zero"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_a_new_option_is_recommended_only_after_crossing"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_a_gate_fail_day_recommends_nothing_then_the_incumbent_returns"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_incumbent_stays_with_a_note_when_todays_rank_would_demote_it"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_new_option_needs_the_first_report_or_a_crossing"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_shown_is_sticky_until_withdrawal_or_the_next_crossing"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_a_gap_of_more_than_two_days_restarts_the_run"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_boundary_keeps_ids_and_decision_keys"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_review_gate_under_the_boundary_statuses"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_a_crossed_rival_today_prefers_replaces_the_incumbent"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_a_rival_saving_far_more_replaces_the_incumbent_at_its_crossing"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_two_crossed_options_whose_rank_alternates_never_flap"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_a_far_better_crossed_rival_replaces_a_crossed_incumbent_once"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_a_crossed_rival_whose_margin_gap_is_under_enter_doesnt_replace"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_a_later_crossing_with_a_lower_margin_never_flaps"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_a_weekly_cycle_between_two_crossed_options_never_flaps"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_withdrawal_after_a_crossed_rival_took_over"
+      - "apps/api/tests/test_deploy_drift_boundary.py::test_a_gate_failed_latest_report_keeps_the_last_passed_ones_boundary"
+      - "apps/api/tests/test_deploy_drift.py::test_the_boundary_reads_the_last_report_whose_gate_passed"
+      - "apps/api/tests/test_deploy_drift.py::test_an_item_no_longer_advised_has_to_cross_again"
+    note: "Without flapping for what the client sees: the report keeps its recommendation until the drift check withdraws it or a crossed rival replaces it, and recommends a new option only on the first report or once crossed (ADR-024 X16, PR 11 fix rounds 1 and 2). Built behind the deployment setting and allow-list; the in-app badge is not (PR 10b's Other ways page)."
   - id: ARC-AC7
     text: "During the pilot, a re-platform recommendation shows its numbers, plan, chart and wording only after Cloudboosta's technical lead approves it on a staff screen. Until then the client sees \"Being checked by Cloudboosta\", and after approval \"Reviewed by Cloudboosta\". The gate stays on until ADR-024 judges (a) and (a2) both pass. An approval holds through daily and weekly data refreshes. It needs renewing when the decision changes: a different option, a changed answer, a new catalogue version, a change of status, or a likely monthly saving that moves by more than 25% or $50 (whichever is larger), or whose low estimate crosses zero. Tune moves (M13 to M23) are not gated. Staff views are written to the workspace's audit log, and pilot agreements say that Cloudboosta staff see these figures. (Proposed: ADR-024 amendments X5 and X13, pending the founder's answer.)"
     status: partial

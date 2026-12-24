@@ -140,6 +140,9 @@ TABLES: dict[str, TenantTable] = {
     # application (ON DELETE CASCADE).
     "map_review": TenantTable("map_group"),
     "map_build_request": TenantTable("map_group"),
+    # S5b.9 (migration 0073, plan Task 37): the daily drift check's state goes with its
+    # connection (ON DELETE CASCADE).
+    "map_drift_state": TenantTable("connection_id"),
     "sync_run": TenantTable("connection_id"),
     "ingest_batch": TenantTable("connection_id"),
     "billing_file": TenantTable("connection_id"),
