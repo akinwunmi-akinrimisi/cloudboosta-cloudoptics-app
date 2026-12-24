@@ -256,7 +256,8 @@ def test_cold_run_has_its_own_budget() -> None:
     first_slow = [[g.COLD_BUDGET_MS / n + 1, 1.0, 1.0] for _ in range(n)]
     assert g.verdict([result(first_slow)]).ok  # not judged as cold unless asked
     cold = g.verdict([result(first_slow)], cold=True)
-    assert not cold.ok and "cold" in cold.problems[0]
+    # Over the cold budget: reported, not failed (a runner's disk, ADR-028 §4.2).
+    assert cold.ok and cold.problems == [] and "cold" in cold.timing[0]
     within = [[g.COLD_BUDGET_MS / n, 1.0, 1.0] for _ in range(n)]
     assert g.verdict([result(within)], cold=True).ok
 
@@ -269,25 +270,29 @@ def test_a_cold_run_is_judged_by_the_cold_budget_only() -> None:
     assert g.verdict([result(once)], cold=True).ok
 
 
-def test_3a_2_xl_cold_is_held_to_the_accepted_ceiling() -> None:
+def test_3a_2_xl_cold_time_over_its_ceiling_is_reported_not_failed() -> None:
     """Founder decision 24 Dec 2026: the XL workspace's cold first Overview may take up to
-    about 2.4 s (CI measured 2,404 ms of database time in run 51588978624, and 1,057 to
-    2,748 ms across runners). The gate holds it to 3,000 ms (2.4 s plus about 25% for a CI
-    runner's disk): above that the run fails (after one retry, see below). Every other
-    tier keeps the 1,400 ms cold budget, XL keeps the 700 ms warm budget and its plan rules."""
+    about 2.4 s. CI measured 1,019 to 4,700 ms of database time for the same SQL on different
+    runners (4,700 then 3,324 ms on one runner's retry, run 51658275676), so cold time measures
+    the runner's disk. Over 3,000 ms (XL) or the 1,400 ms cold budget (every other tier) it is
+    reported in ``timing``, not failed; the staging run decides it (ADR-028 §4.2). XL keeps the
+    700 ms warm budget and its plan rules, which still fail."""
     assert g.XL_COLD_ACCEPTED_MS == 2_400
     assert g.COLD_CEILING_MS == {"xl": 3_000.0}
     n = len(workload.OVERVIEW)
     measured = [[2404.2 / n] for _ in range(n)]
     v = g.verdict([result(measured, tier="xl")], cold=True)
-    assert v.ok and v.problems == []
+    assert v.ok and v.problems == [] and v.timing == []
     assert len(v.notes) == 1 and "3000 ms" in v.notes[0] and "24 Dec 2026" in v.notes[0]
-    assert g.verdict([result([[3000.0 / n] for _ in range(n)], tier="xl")], cold=True).ok
+    at = g.verdict([result([[3000.0 / n] for _ in range(n)], tier="xl")], cold=True)
+    assert at.ok and at.timing == []
     over = g.verdict([result([[3000.0 / n + 0.01] for _ in range(n)], tier="xl")], cold=True)
-    assert not over.ok and "xl: cold Overview SQL" in over.problems[0]
-    assert "3000 ms" in over.problems[0]
-    # Every other tier: 1,400 ms cold.
-    assert not g.verdict([result(measured, tier="t5")], cold=True).ok
+    assert over.ok and over.problems == [] and over.notes == []
+    assert len(over.timing) == 1 and "xl: cold Overview SQL" in over.timing[0]
+    assert "3000 ms" in over.timing[0]
+    # Every other tier: over 1,400 ms cold is reported too.
+    t5 = g.verdict([result(measured, tier="t5")], cold=True)
+    assert t5.ok and len(t5.timing) == 1 and "1400 ms" in t5.timing[0]
     # Warm: 700 ms for XL too.
     assert not g.verdict([result(ten(g.WARM_BUDGET_MS / n + 0.01), tier="xl")]).ok
     # Its plan rules still fail it.
@@ -307,10 +312,11 @@ def blocks_result(total: int, tier: str = "xl", ms: float = 1.0) -> g.WorkspaceR
 
 def test_3a_2_xl_cold_blocks_are_held_to_a_ceiling() -> None:
     """Blocks read do not change with the runner the way time does: on 24 Dec 2026 the same SQL
-    read 53,620 to 56,062 blocks cold in five CI runs while its time went from 1,057 to
-    2,748 ms. With the calendar pinned (``--today``), the XL Overview's blocks are a guard that
-    cannot flake: 62,000 is about 11% over the most measured. A plan that reads more fails on
-    any runner and is never retried (ADR-028 §4.2)."""
+    read 52,642 to 56,943 blocks cold in twelve CI runs while its time went from 1,019 to
+    4,700 ms. With the calendar pinned (``--today``), the XL Overview's blocks spread by about
+    8% (most likely the seed's row order and ANALYZE's random sample), and 62,000 is about 9%
+    over the most measured. A plan that reads more fails on any runner, on the first run
+    (ADR-028 §4.2)."""
     assert g.COLD_BLOCK_CEILING == {"xl": 62_000}
     assert g.verdict([blocks_result(62_000)], cold=True).ok
     over = g.verdict([blocks_result(62_001)], cold=True)
@@ -327,34 +333,61 @@ def test_3a_2_xl_cold_blocks_are_held_to_a_ceiling() -> None:
     assert g.verdict([blocks_result(100_000)]).ok
 
 
-def test_3a_2_a_cold_run_over_time_only_is_retried_once() -> None:
-    """A runner's disk made the same SQL 2.6 times slower (cold XL 1,057 to 2,748 ms). A cold
-    run that fails on time alone exits RETRY_EXIT: CI restarts PostgreSQL, drops the caches and
-    runs it once more with ``--retry``, and fails if that run is over time too. Plan rules, the
-    block ceiling, an empty capture and the warm budget fail at once (ADR-028 §4.2)."""
+def test_3a_2_cold_time_is_advisory_and_everything_else_fails_ci() -> None:
+    """Cold time on a GitHub-hosted runner measures that VM's disk: the same SQL took 1,019 to
+    4,700 ms, and a retry on the same VM took 3,324 ms (run 51658275676). A cold run over its
+    budget or ceiling exits 0 and is reported (``timing``, a warning annotation); a slower plan
+    shows as a finding, more blocks or a slower warm run, which all fail on the first run, as
+    does an empty capture (ADR-028 §4.2). There is no retry."""
     n = len(workload.OVERVIEW)
-    assert g.RETRY_EXIT == 4
+    assert not hasattr(g, "RETRY_EXIT")
     slow_xl = result([[3000.0 / n + 0.01] for _ in range(n)], tier="xl")
     v = g.verdict([slow_xl], cold=True)
-    assert not v.ok and v.timing == v.problems and len(v.timing) == 1
-    assert g.exit_code(v, retry=False) == 4
-    assert g.exit_code(v, retry=True) == 1
-    # Every other tier's 1,400 ms cold budget is time too.
+    assert v.ok and v.problems == [] and len(v.timing) == 1
+    assert g.exit_code(v) == 0
     slow_t5 = g.verdict([result([[g.COLD_BUDGET_MS / n + 0.01] for _ in range(n)])], cold=True)
-    assert g.exit_code(slow_t5, retry=False) == 4
+    assert slow_t5.ok and len(slow_t5.timing) == 1 and g.exit_code(slow_t5) == 0
     fine = g.verdict([result([[1.0] for _ in range(n)], tier="xl")], cold=True)
-    assert g.exit_code(fine, retry=False) == 0 == g.exit_code(fine, retry=True)
-    # Anything else as well as the time: no retry.
+    assert fine.ok and fine.timing == [] and g.exit_code(fine) == 0
+    # Anything else fails, with the slow time still reported beside it.
     shape = result([[3000.0 / n + 0.01] for _ in range(n)], tier="xl")
     shape.findings.append(g.Finding("daily", 3, "cost_daily", "Seq Scan", "reads the whole table"))
-    assert g.exit_code(g.verdict([shape], cold=True), retry=False) == 1
+    found = g.verdict([shape], cold=True)
+    assert not found.ok and len(found.problems) == 1 and len(found.timing) == 1
+    assert g.exit_code(found) == 1
     heavy = g.verdict([blocks_result(62_001, ms=3000.0 / n + 0.01)], cold=True)
-    assert len(heavy.problems) == 2 and g.exit_code(heavy, retry=False) == 1
+    assert heavy.problems == [
+        "xl: cold Overview read 62001 blocks > its 62000 block ceiling (ADR-028 §4.2)"
+    ]
+    assert len(heavy.timing) == 1 and g.exit_code(heavy) == 1
     empty = g.verdict([slow_xl, g.WorkspaceResult("t", "t5", [])], cold=True)
-    assert g.exit_code(empty, retry=False) == 1
-    # A warm run over its budget is not retried.
+    assert g.exit_code(empty) == 1
+    assert empty.problems == [f"t5: no SQL captured for {name}" for name in g.OVERVIEW_REQUESTS]
+    # A warm run over its budget fails, and is not "timing".
     warm = g.verdict([result(ten(g.WARM_BUDGET_MS / n + 0.01))])
-    assert not warm.ok and warm.timing == [] and g.exit_code(warm, retry=False) == 1
+    assert not warm.ok and warm.timing == [] and g.exit_code(warm) == 1
+
+
+def test_3a_2_cold_time_becomes_a_warning_annotation() -> None:
+    """Each cold time over its budget or ceiling becomes one GitHub ``::warning::`` workflow
+    command ("Creates a warning message and prints the message to the log", GitHub docs,
+    workflow commands, read 24 Dec 2026), on one line with no ``::`` inside the message so the
+    runner reads it as one command. Nothing else does."""
+    n = len(workload.OVERVIEW)
+    v = g.verdict([result([[4699.8 / n] for _ in range(n)], tier="xl")], cold=True)
+    assert g.warning_commands(v) == [
+        "::warning title=Performance gate (advisory)::"
+        "xl: cold Overview SQL 4700 ms > its 3000 ms ceiling "
+        "(founder decision 24 Dec 2026: up to about 2,400 ms). Cold time is advisory in CI "
+        "(the runner's disk); the staging run decides it (ADR-028 §4.2)."
+    ]
+    for line in g.warning_commands(v):
+        message = line.split("::", 2)[2]
+        assert "::" not in message and "\n" not in line and "\r" not in line and "%" not in line
+    fine = g.verdict([result([[1.0] for _ in range(n)], tier="xl")], cold=True)
+    assert g.warning_commands(fine) == []
+    warm = g.verdict([result(ten(g.WARM_BUDGET_MS / n + 0.01))])
+    assert g.warning_commands(warm) == []
 
 
 def test_3a_2_the_gate_pins_the_calendar_of_the_cost_requests() -> None:
@@ -375,10 +408,11 @@ def test_3a_2_the_gate_pins_the_calendar_of_the_cost_requests() -> None:
     assert sum("today=2026-12-24" in u for u in pinned) == 5  # summary, credits, daily, ...
 
 
-def test_3a_2_the_cli_exit_code_and_its_calendar(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_3a_2_the_cli_reports_cold_time_and_exits_on_the_rest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """main: a cold run over time only exits 4, with ``--retry`` 1, and says so in the summary;
+    """main: a cold run over its ceiling exits 0, says so in the summary and the report, and
+    prints a warning annotation; the same run with a plan finding exits 1. ``--retry`` is gone.
     ``--today`` reaches the capture."""
     n = len(workload.OVERVIEW)
     tenant = "00000000-0000-0000-0000-000000000001"
@@ -392,15 +426,37 @@ def test_3a_2_the_cli_exit_code_and_its_calendar(
     monkeypatch.setattr(g, "_configure", lambda url: None)
     slow = [[3000.0 / n + 0.01] for _ in range(n)]
     monkeypatch.setattr(g, "check_workspace", lambda *a, **k: result(slow, tier="xl"))
-    summary = tmp_path / "summary.md"
+    summary, report = tmp_path / "summary.md", tmp_path / "cold.json"
     args = ["--database-url", "postgresql://x", "--manifest", str(manifest), "--tiers", "xl",
-            "--captured", str(sql), "--cold", "--runs", "1", "--summary", str(summary)]  # fmt: skip
-    assert g.main(args) == 4
+            "--captured", str(sql), "--cold", "--runs", "1", "--summary", str(summary),
+            "--report", str(report)]  # fmt: skip
+    capsys.readouterr()
+    assert g.main(args) == 0
+    out = capsys.readouterr().out
     first = summary.read_text(encoding="utf-8")
-    assert "over time only" in first and "once more" in first
-    assert g.main([*args, "--retry"]) == 1
-    retried = summary.read_text(encoding="utf-8")[len(first) :]
-    assert "cold retry" in retried and "FAILED" in retried and "once more" not in retried
+    assert "passed, cold time over (advisory)" in first and "FAILED" not in first
+    assert "Cold time over its budget or ceiling" in first and "xl: cold Overview SQL" in first
+    assert "once more" not in first and "retry" not in first
+    warning = [line for line in out.splitlines() if line.startswith("::warning ")]
+    assert len(warning) == 1 and "xl: cold Overview SQL" in warning[0]
+    saved = json.loads(report.read_text(encoding="utf-8"))
+    assert saved["ok"] is True and saved["problems"] == [] and len(saved["coldTime"]) == 1
+    assert "retry" not in saved
+    with pytest.raises(SystemExit) as gone:
+        g.main([*args, "--retry"])
+    assert gone.value.code == 2
+
+    def with_a_finding(*a: Any, **k: Any) -> g.WorkspaceResult:
+        r = result(slow, tier="xl")
+        r.findings.append(g.Finding("daily", 3, "cost_daily", "Seq Scan", "reads the whole table"))
+        return r
+
+    monkeypatch.setattr(g, "check_workspace", with_a_finding)
+    capsys.readouterr()
+    assert g.main(args) == 1
+    failed = summary.read_text(encoding="utf-8")[len(first) :]
+    assert "FAILED" in failed and "Seq Scan" in failed and "xl: cold Overview SQL" in failed
+    assert sum(line.startswith("::warning ") for line in capsys.readouterr().out.splitlines()) == 1
 
     seen: list[Any] = []
     monkeypatch.setattr(
@@ -460,36 +516,26 @@ def run_cold_step(tmp_path: Path, codes: list[int]) -> tuple[int, list[str]]:
     return done.returncode, calls
 
 
-def test_3a_2_ci_retries_a_cold_run_over_time_once(tmp_path: Path) -> None:
-    """ci.yml's cold step: exit 4 (time only) restarts PostgreSQL, drops the caches and runs the
-    gate once more with ``--retry`` and its own report; that run decides. Any other failure
-    fails the step at once, and a pass is not run again."""
+def test_3a_2_ci_runs_the_cold_gate_once(tmp_path: Path) -> None:
+    """ci.yml's cold step restarts PostgreSQL, drops the runner's page cache and runs the cold
+    gate once; its exit code is the step's. No code is special any more: cold time is advisory
+    inside the gate, so a retry has nothing left to decide (ADR-028 §4.2)."""
     code, calls = run_cold_step(tmp_path / "a", [0])
     gates = [c for c in calls if c.startswith("uv ")]
     assert code == 0 and len(gates) == 1 and "--cold" in gates[0] and "--retry" not in gates[0]
     assert "--report perf-gate-cold.json" in gates[0]
-    assert calls.index(next(c for c in calls if c.startswith("docker restart"))) < calls.index(
-        gates[0]
-    )
-    assert any(c.startswith("sudo tee /proc/sys/vm/drop_caches") for c in calls)
-
-    code, calls = run_cold_step(tmp_path / "b", [4, 0])
-    gates = [c for c in calls if c.startswith("uv ")]
-    assert code == 0 and len(gates) == 2
-    assert "--retry" in gates[1] and "--report perf-gate-cold-retry.json" in gates[1]
-    assert sum(c.startswith("docker restart") for c in calls) == 2
-    assert sum(c.startswith("sudo tee /proc/sys/vm/drop_caches") for c in calls) == 2
-
-    code, calls = run_cold_step(tmp_path / "c", [4, 1])
-    assert code == 1 and sum(c.startswith("uv ") for c in calls) == 2
-
-    code, calls = run_cold_step(tmp_path / "d", [1, 0])
-    assert code == 1 and sum(c.startswith("uv ") for c in calls) == 1
+    restart = calls.index(next(c for c in calls if c.startswith("docker restart")))
+    drop = calls.index(next(c for c in calls if c.startswith("sudo tee /proc/sys/vm/drop_caches")))
+    assert restart < drop < calls.index(gates[0])
+    for i, gate_code in enumerate((1, 4)):
+        code, calls = run_cold_step(tmp_path / f"f{i}", [gate_code, 0])
+        assert code == gate_code and sum(c.startswith("uv ") for c in calls) == 1
+        assert sum(c.startswith("docker restart") for c in calls) == 1
 
 
 def test_3a_2_ci_pins_the_perf_gates_calendar() -> None:
     """The seed and the captured Overview use one fixed day: 24 Dec 2026, the day decision (a)'s
-    times and the block ceiling were measured (ADR-028 §4.2). The retry's report is kept."""
+    times and the block ceiling were measured (ADR-028 §4.2). Both reports are kept."""
     flow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     job = flow["jobs"]["perf-gate"]
     assert job["env"]["PERF_TODAY"] == "2026-12-24"
@@ -503,7 +549,11 @@ def test_3a_2_ci_pins_the_perf_gates_calendar() -> None:
     capture = [line for line in runs["Gate, warm (median of 3 runs)"] if "--capture-only" in line]
     assert len(capture) == 1 and '--today "$PERF_TODAY"' in capture[0]
     upload = next(s for s in job["steps"] if "upload-artifact" in s.get("uses", ""))
-    assert "perf-gate-cold-retry.json" in upload["with"]["path"]
+    assert upload["with"]["path"].split() == [
+        "perf-seed.json",
+        "perf-gate-warm.json",
+        "perf-gate-cold.json",
+    ]
 
 
 def test_the_cold_summary_shows_the_first_run_not_the_median() -> None:

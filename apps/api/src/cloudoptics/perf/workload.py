@@ -225,11 +225,13 @@ OVERVIEW: list[Request] = [r for wave in PAGES["overview"] for r in wave]
 #: A9: one network round trip from Lagos to the London region (staging and production run in
 #: DigitalOcean's lon region), per wave of the Overview's requests.
 LAGOS_RTT_MS = 150
-#: A12: one round trip from the runner k6 runs on to London. A GitHub-hosted runner's log says
-#: "Cloud: Azure, Region: eastus2" (CI run 51588978624); about 70 ms to London (review of PR
-#: #201). GitHub's docs name no region, so RB-24 step 9 reads it back from the run's
-#: ``http_req_connecting{kind:setup}`` max: setup()'s first request opens a new connection
-#: before any load, one TCP handshake, one round trip.
+#: A12: one round trip from the runner k6 runs on to the app in London. A GitHub-hosted runner's
+#: log says "Cloud: Azure, Region: eastus2" (CI run 51588978624); about 70 ms to London (review
+#: of PR #201). GitHub's docs name no region, so RB-24 step 9 reads it back from the run's
+#: ``http_req_waiting{kind:setup}`` min: time to first byte of setup()'s unloaded requests, which
+#: pass the nearest Cloudflare edge (App Platform's built-in CDN) on their way to London; a small
+#: over-estimate, since it includes the request's own time in the app. A TCP connect ends at the
+#: edge, so ``http_req_connecting`` cannot show it.
 RUNNER_RTT_MS = 70
 
 

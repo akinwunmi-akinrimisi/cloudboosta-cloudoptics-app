@@ -21,9 +21,11 @@ the API's connection pool). Thresholds: the whole Overview (three waves) p95 < 1
 (`overview_ms`; PRD v2 §8's 2 s for a user in Lagos, less three waves' shorter round trip from
 the GitHub-hosted runner: `runnerBarMs` in `workload.json`, ADR-028 §5), cost requests p95 < 2 s
 and p99 < 4 s, other requests p95 < 500 ms, errors < 1%, checks > 99%, dropped iterations < 1%,
-`/readyz` p99 < 1 s. `http_req_connecting{kind:setup}` max < 1 s is a sanity bound whose real use
-is to put that line in the summary: setup's first request opens a new connection before any
-load, so its max is the runner's round trip to the API (A12, RB-24 step 9).
+`/readyz` p99 < 1 s. `http_req_waiting{kind:setup}` min < 1 s is a sanity bound whose real use is
+to put that line in the summary: staging sits behind App Platform's built-in Cloudflare CDN, so a
+TCP connect only reaches the nearest edge, while the time to first byte of setup's unloaded
+requests goes on to the app in London. Its min is the runner's round trip plus a little of the
+app's own time (A12, RB-24 step 9).
 
 Local run against a seeded database (no staging):
 

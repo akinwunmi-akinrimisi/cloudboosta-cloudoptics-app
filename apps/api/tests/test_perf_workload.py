@@ -94,24 +94,41 @@ def test_3a_2_k6_checks_the_bar_less_a_lagos_users_extra_round_trips() -> None:
     assert "const RUNNER_BAR = MODEL.runnerBarMs" in script
 
 
-def test_3a_2_k6_reports_one_unloaded_handshake_for_the_round_trip() -> None:
-    """The runner's round trip (A12) is read from ``http_req_connecting{kind:setup}``'s max: the
-    first request of setup() opens a new connection to the API before any load. A reused
-    connection records no connect time and a connect under load waits for the server, so the
-    overall median (about 0) and max (inflated) are not the round trip (review of PR #201).
-    The sub-metric is in the summary only because a threshold names it; RB-24 step 9 and the
-    model's comment read the same value."""
+def test_3a_2_k6_reads_the_round_trip_past_the_cdn_edge() -> None:
+    """Staging is served through App Platform's built-in Cloudflare CDN, so a TCP connect
+    (``http_req_connecting``) ends at the nearest edge and reads a few ms, not London. The
+    runner's round trip to the app (A12) is read from the time to first byte of setup()'s
+    unloaded requests: ``http_req_waiting{kind:setup}``'s min (review of PR #201, nit A). The
+    sub-metric is in the summary only because a threshold names it; RB-24 step 9, the model's
+    comment and the k6 README read the same value."""
     script = (ROOT / "apps/e2e/load/scenarios.js").read_text(encoding="utf-8")
     thresholds = script.split("const thresholds = {", 1)[1].split("\n}\n", 1)[0]
-    assert "'http_req_connecting{kind:setup}': ['max<1000']," in thresholds
+    assert "'http_req_waiting{kind:setup}': ['min<1000']," in thresholds
+    assert "http_req_connecting" not in thresholds
     stats = next(ln for ln in script.splitlines() if "summaryTrendStats" in ln)
-    assert "'max'" in stats
-    setup = script.split("export function setup() {", 1)[1]
-    first = next(ln for ln in setup.splitlines() if "http." in ln)
-    assert "${BASE}/readyz" in first and "kind: 'setup'" in first
+    assert "'min'" in stats
+    # setup() sends /readyz, then /v1/me per test user, all tagged setup; nothing else is.
+    setup = script.split("export function setup() {", 1)[1].split("\n}\n", 1)[0]
+    calls = [ln for ln in setup.splitlines() if "http.get(`${BASE}" in ln]
+    assert len(calls) == 2 and "/readyz" in calls[0] and "/v1/me" in calls[1]
+    assert all("kind: 'setup'" in ln for ln in calls)
+    assert script.count("kind: 'setup'") == len(calls)
     runbook = (ROOT / "docs/11g_runbooks_and_operational_readiness.md").read_text(encoding="utf-8")
     step9 = runbook.split("\n9. **Load test, then spike.**", 1)[1].split("\n10. ", 1)[0]
-    assert "`http_req_connecting{kind:setup}`" in step9 and "`max`" in step9
+    assert "`http_req_waiting{kind:setup}`, its `min`" in step9 and "Cloudflare" in step9
     model = (ROOT / "apps/api/src/cloudoptics/perf/workload.py").read_text(encoding="utf-8")
     a12 = model.split("#: A12:", 1)[1].split("RUNNER_RTT_MS = ", 1)[0]
-    assert "http_req_connecting{kind:setup}" in a12 and "median" not in a12
+    assert "http_req_waiting{kind:setup}" in a12 and "Cloudflare" in a12
+    readme = (ROOT / "apps/e2e/load/README.md").read_text(encoding="utf-8")
+    assert "http_req_waiting{kind:setup}" in readme and "http_req_connecting" not in readme
+
+
+def test_3a_2_rb_24_runs_load_3x_at_a_months_end_once() -> None:
+    """CI's gate runs on a fixed day (24 Dec 2026), and the Overview reads more as the month
+    fills, so the staging run records the day of the month with the XL Overview's slowest load
+    and runs load-3x in a month's last 3 days at least once before the pilot (review of PR
+    #201, nit B; ADR-028 §4.2)."""
+    runbook = (ROOT / "docs/11g_runbooks_and_operational_readiness.md").read_text(encoding="utf-8")
+    step9 = runbook.split("\n9. **Load test, then spike.**", 1)[1].split("\n10. ", 1)[0]
+    assert "**Record the day of the month** next to `overview_ms{tier:xl}`" in step9
+    assert "in a month's last 3 days at least once before the pilot" in step9

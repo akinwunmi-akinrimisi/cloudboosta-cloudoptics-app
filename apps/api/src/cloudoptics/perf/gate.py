@@ -13,7 +13,7 @@ data at 3 times expected volume" (ADR-028 §4).
    workspace (``tenant_id``), or holds the date when the scan filters on it, or re-checks the
    workspace on every row (a Bitmap Heap Scan's Filter: what an OR of date ranges does under
    row-level security), all read from the plan's Index Cond and Filter expressions rather than
-   its text; or when the Overview's database time is over the budget below.
+   its text; or when the Overview's warm database time is over the budget below.
 
 Budget (ADR-028 §4.2): the bar is 2,000 ms from the first request to the last answer. The
 Overview sends three waves of requests, each waiting for the one before (``workload.PAGES``).
@@ -25,18 +25,23 @@ is faster than that database and has the data in memory, so the gate allows half
 warm run, and the full 1,400 ms on a cold run (caches dropped first, ``--cold``). The staging
 load test (RB-24) measures the real p95 and is how the factor of 2 gets checked.
 
-The XL workspace (three times the largest customer) is the one exception, cold only: founder
-decision 24 Dec 2026, its first Overview after a restart may take up to about 2.4 s. The same
-SQL took 1,057 to 2,748 ms of database time cold on different CI runners, so time alone cannot
-be a guard that never flakes. The gate holds XL cold to two ceilings:
+Cold time is reported, not failed. On a GitHub-hosted runner (a new virtual machine for each
+job; GitHub's docs give no disk speed) it measures that machine's disk: the same SQL on the
+same data took 1,019 to 4,700 ms cold for the XL workspace, and 3,324 ms when run again on the
+4,700 ms machine (ADR-028 §6.3). A cold run over its budget, or over its tier's ceiling, is
+listed in the summary and printed as a GitHub ``::warning::`` annotation, and the exit code
+ignores it; the staging run on real hardware decides cold time (RB-24). A slower plan shows
+as something that still fails on the first run: a plan finding, a spill, more blocks read or
+a slower warm run.
 
-- blocks read (shared hit plus read, every statement): 62,000, about 11% over the most
-  measured (53,620 to 56,062 in five cold CI runs). Blocks do not depend on the runner once the
-  calendar is pinned (``--today``: the seed and the Overview's cost requests use one fixed day),
-  so this one fails at once;
-- time: 3,000 ms. A cold run over time and nothing else exits ``RETRY_EXIT``; CI restarts
-  PostgreSQL, drops the caches and runs it once more with ``--retry``, and only that second run
-  can fail on time. The same goes for every tier's cold budget.
+The XL workspace (three times the largest customer): founder decision 24 Dec 2026, its first
+Overview after a restart may take up to about 2.4 s, so its cold time is reported only above
+3,000 ms (2.4 s plus about 25%), and its cold Overview is held to 62,000 blocks read (shared hit
+plus read, every statement), about 9% over the most measured (52,642 to 56,943 in twelve cold
+CI runs on 24 Dec 2026). With the calendar pinned (``--today``: the seed and the Overview's cost
+requests use one fixed day) blocks follow the plans and the data, not the runner's disk; their
+spread of about 8% most likely comes from the order the seed jobs write rows in and ANALYZE's
+random sample. The block ceiling fails at once.
 
 A warm run also replays each statement once as a generic plan (``plan_cache_mode`` =
 ``force_generic_plan``, through PREPARE and EXPLAIN EXECUTE): psycopg prepares a statement on a
@@ -74,17 +79,15 @@ COLD_BUDGET_MS = DB_BUDGET_MS
 #: Founder decision 24 Dec 2026 (ADR-028 §7.3): the XL workspace's cold first Overview may take up
 #: to about 2.4 s of database time.
 XL_COLD_ACCEPTED_MS = 2_400
-#: The cold ceiling per tier where it is not COLD_BUDGET_MS: the accepted 2.4 s plus about 25%
-#: for a CI runner's disk (cold XL took 1,057 to 2,748 ms on the same SQL on different runners,
-#: ADR-028 §6.3), with one retry before it fails (RETRY_EXIT).
+#: The cold time per tier above which it is reported, where that is not COLD_BUDGET_MS: the
+#: accepted 2.4 s plus about 25%. Cold time never fails the gate: it measures the runner's disk
+#: (ADR-028 §4.2, §6.3).
 COLD_CEILING_MS: dict[str, float] = {"xl": 3_000.0}
-#: Blocks one cold Overview may read (shared hit plus read, every statement), per tier: about 11%
-#: over the most measured with the calendar pinned (53,620 to 56,062 in five cold CI runs on
-#: 24 Dec 2026). The runner does not change them, so they are the guard that cannot flake
-#: (ADR-028 §4.2).
+#: Blocks one cold Overview may read (shared hit plus read, every statement), per tier: about 9%
+#: over the most measured with the calendar pinned (52,642 to 56,943 in twelve cold CI runs on
+#: 24 Dec 2026). The runner's disk does not change them; the spread of about 8% most likely
+#: comes from the seed's row order and ANALYZE's random sample (ADR-028 §4.2).
 COLD_BLOCK_CEILING: dict[str, int] = {"xl": 62_000}
-#: The exit code of a cold run that failed on time and nothing else: CI runs it once more.
-RETRY_EXIT = 4
 OVERVIEW_REQUESTS: tuple[str, ...] = tuple(name for name, _, _ in workload.OVERVIEW)
 
 #: Tables whose scans must use the workspace's index (they grow with volume).
@@ -308,10 +311,10 @@ class WorkspaceResult:
 
 @dataclass(frozen=True)
 class Verdict:
-    ok: bool
+    ok: bool  # no problem: the gate passed, whatever ``timing`` says
     problems: list[str]
     notes: list[str] = field(default_factory=list)  # cold over budget, within its ceiling
-    timing: list[str] = field(default_factory=list)  # the problems that are cold time only
+    timing: list[str] = field(default_factory=list)  # cold over budget or ceiling: reported only
 
 
 def verdict(
@@ -323,14 +326,14 @@ def verdict(
     expected_requests: tuple[str, ...] = OVERVIEW_REQUESTS,
     cold_ceilings: dict[str, float] | None = None,
 ) -> Verdict:
-    """Fail on any plan-shape finding, on an Overview over budget, or when the routes ran no
-    SQL for a request that should have (an empty capture would pass everything).
+    """Fail on any plan-shape finding, on a warm Overview over budget, or when the routes ran
+    no SQL for a request that should have (an empty capture would pass everything).
 
-    A cold run (one run right after the restart) is judged by the cold budget only, or by the
-    tier's ceiling in ``cold_ceilings`` (default ``COLD_CEILING_MS``: the XL workspace, a
-    founder decision, ADR-028 §7.3); a cold time over the budget but within its ceiling is a
-    note in the summary, over the ceiling it fails. A cold run is also held to the tier's
-    ``COLD_BLOCK_CEILING``. Cold time problems are listed in ``timing`` too (see exit_code)."""
+    A cold run (one run right after the restart) is held to the tier's ``COLD_BLOCK_CEILING``,
+    which fails. Its time is reported and never fails (the runner's disk, ADR-028 §4.2): over
+    the cold budget, or over the tier's ceiling in ``cold_ceilings`` (default
+    ``COLD_CEILING_MS``: the XL workspace, a founder decision, ADR-028 §7.3), it goes to
+    ``timing``; over the budget but within the ceiling, to ``notes``."""
     ceilings = COLD_CEILING_MS if cold_ceilings is None else cold_ceilings
     problems: list[str] = []
     notes: list[str] = []
@@ -372,18 +375,26 @@ def verdict(
                 timing.append(
                     f"{r.tier}: cold Overview SQL {first:.0f} ms > {cold_budget_ms:.0f} ms"
                 )
-    problems += timing
     return Verdict(ok=not problems, problems=problems, notes=notes, timing=timing)
 
 
-def exit_code(v: Verdict, *, retry: bool) -> int:
-    """0 when the gate passed; ``RETRY_EXIT`` when a cold run failed on time and nothing else
-    (a runner's disk, ADR-028 §4.2) and this was not already the retry; 1 otherwise."""
-    if v.ok:
-        return 0
-    if not retry and v.problems == v.timing:
-        return RETRY_EXIT
-    return 1
+def exit_code(v: Verdict) -> int:
+    """0 when the gate passed, 1 when it found a problem. Cold time (``timing``) is reported,
+    never counted (ADR-028 §4.2)."""
+    return 0 if v.ok else 1
+
+
+#: Said after each cold time in its warning annotation.
+ADVISORY = (
+    "Cold time is advisory in CI (the runner's disk); the staging run decides it (ADR-028 §4.2)."
+)
+
+
+def warning_commands(v: Verdict) -> list[str]:
+    """One GitHub ``::warning::`` workflow command per cold time over its budget or ceiling
+    (GitHub docs, "Workflow commands for GitHub Actions": "Creates a warning message and prints
+    the message to the log"). The messages are the gate's own, one line each."""
+    return [f"::warning title=Performance gate (advisory)::{t}. {ADVISORY}" for t in v.timing]
 
 
 def summary_markdown(
@@ -392,12 +403,15 @@ def summary_markdown(
     cold: bool,
     *,
     no_seqscan: bool = False,
-    retry: bool = False,
 ) -> str:
-    code = exit_code(v, retry=retry)
-    state = {0: "passed", RETRY_EXIT: "over time only"}.get(code, "FAILED")
+    if exit_code(v):
+        state = "FAILED"
+    elif v.timing:
+        state = "passed, cold time over (advisory)"
+    else:
+        state = "passed"
     lines = [
-        f"## Performance gate (Overview, 13 months{', cold retry' if retry else ''}): {state}",
+        f"## Performance gate (Overview, 13 months): {state}",
         "",
         f"Budget: {WARM_BUDGET_MS:.0f} ms warm"
         + (f", {COLD_BUDGET_MS:.0f} ms cold" if cold else "")
@@ -424,12 +438,13 @@ def summary_markdown(
         lines += ["", f"Generic plans (plan_cache_mode force_generic_plan, one run each): {each}."]
     if v.problems:
         lines += ["", "Problems:", ""] + [f"- {p}" for p in v.problems]
-    if code == RETRY_EXIT:
+    if v.timing:
         lines += [
             "",
-            "The cold run was over time only: CI restarts PostgreSQL, drops the caches and runs"
-            " it once more, and that run decides (ADR-028 §4.2).",
-        ]
+            "Cold time over its budget or ceiling (advisory: on a CI runner it measures the"
+            " runner's disk; the staging run decides it, ADR-028 §4.2):",
+            "",
+        ] + [f"- {t}" for t in v.timing]
     if v.notes:
         lines += ["", "Within an accepted ceiling (ADR-028 §7.3):", ""]
         lines += [f"- {n}" for n in v.notes]
@@ -784,11 +799,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--cold", action="store_true", help="caches were dropped just before")
     parser.add_argument(
-        "--retry",
-        action="store_true",
-        help=f"this cold run is the retry: over time fails (else it exits {RETRY_EXIT})",
-    )
-    parser.add_argument(
         "--today",
         type=date.fromisoformat,
         help="pin the cost requests' date when loading the Overviews (the seed's --today)",
@@ -844,8 +854,10 @@ def main(argv: list[str] | None = None) -> int:
         for tier, t in chosen.items()
     ]
     v = verdict(results, cold=args.cold)
-    text = summary_markdown(results, v, args.cold, no_seqscan=args.no_seqscan, retry=args.retry)
+    text = summary_markdown(results, v, args.cold, no_seqscan=args.no_seqscan)
     print(text)
+    for line in warning_commands(v):
+        print(line)
     if args.summary:
         with args.summary.open("a", encoding="utf-8") as fh:
             fh.write(text)
@@ -856,8 +868,8 @@ def main(argv: list[str] | None = None) -> int:
                     "ok": v.ok,
                     "problems": v.problems,
                     "notes": v.notes,
+                    "coldTime": v.timing,
                     "budgetMs": {"warm": WARM_BUDGET_MS, "cold": COLD_BUDGET_MS},
-                    "retry": args.retry,
                     "workspaces": [
                         {
                             "tier": r.tier,
@@ -884,7 +896,7 @@ def main(argv: list[str] | None = None) -> int:
             ),
             encoding="utf-8",
         )  # fmt: skip
-    return exit_code(v, retry=args.retry)
+    return exit_code(v)
 
 
 def cli(argv: list[str] | None = None) -> int:
