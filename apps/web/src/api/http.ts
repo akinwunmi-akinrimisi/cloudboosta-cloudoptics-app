@@ -1,5 +1,6 @@
 import { readAttribution } from '../lib/attribution'
-import type { CurrencyMode } from '../lib/currency'
+import type { RateView, ViewCurrency } from '../lib/currency'
+import type { ShowItem } from '../lib/shownStore'
 import { read, write } from '../lib/storage'
 import type {
   AnswersInput,
@@ -91,6 +92,7 @@ import type {
   CostMonths,
   CostSummary,
   CurrentRate,
+  ShowResult,
   DailyCosts,
   DataDeletion,
   DigitalOceanOAuthConfig,
@@ -162,8 +164,8 @@ export class HttpApi implements Api {
     return this.request('GET', '/v1/me')
   }
 
-  updateMe(view: CurrencyMode): Promise<Me> {
-    return this.request('PATCH', '/v1/me', { preferredCurrencyView: view })
+  updateMe(currency: ViewCurrency): Promise<Me> {
+    return this.request('PATCH', '/v1/me', { currency })
   }
 
   async createTenant(body: { name: string; countryCode: string }): Promise<Tenant> {
@@ -698,6 +700,18 @@ export class HttpApi implements Api {
 
   fxCurrent(tenantId: string): Promise<CurrentRate> {
     return this.request('GET', `/v1/tenants/${tenantId}/fx/current`)
+  }
+
+  showMoney(tenantId: string, items: ShowItem[]): Promise<ShowResult> {
+    return this.request('POST', `/v1/tenants/${tenantId}/fx/show`, { amounts: items })
+  }
+
+  fxView(tenantId: string, range: { from?: string; to?: string } = {}): Promise<RateView> {
+    const q = new URLSearchParams()
+    if (range.from) q.set('from', range.from)
+    if (range.to) q.set('to', range.to)
+    const qs = q.toString()
+    return this.request('GET', `/v1/tenants/${tenantId}/fx/view${qs ? `?${qs}` : ''}`)
   }
 
   connectDigitalOcean(tenantId: string, token: string): Promise<Connection> {

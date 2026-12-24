@@ -1,7 +1,6 @@
 import { useId, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 
-import type { CurrencyMode, FxRate } from '../lib/currency'
-import { nodeBadge, nodeBadgeLines, type DiagramAmounts } from './amounts'
+import { nodeBadge, nodeBadgeLines, type DiagramAmounts, type ShowFn } from './amounts'
 import { AWS_GROUP, UNKNOWN_SUBNET, type AwsGroupStyle } from './awsColours'
 import { BOX_ICON_SIZE, NODE, drawnEdges } from './elkGraph'
 import { EXPORT_FONT, EXPORT_THEME, SCREEN_THEME, type Palette } from './exportTheme'
@@ -28,8 +27,8 @@ export interface DiagramSvgProps {
   diagram: Diagram
   layout: Layout
   amounts: DiagramAmounts | null
-  fx: FxRate | null
-  view: CurrencyMode
+  /** Lays out an amount the server sent (the viewer's currency). */
+  show: ShowFn
   theme: Theme
   mode: 'screen' | 'export'
   /** Drawing scale on screen (zoom buttons). */
@@ -78,7 +77,7 @@ function groupStyle(box: DiagramBox): AwsGroupStyle | null {
 const safeId = (s: string) => s.replace(/[^A-Za-z0-9_-]/g, '')
 
 export function DiagramSvg(props: DiagramSvgProps) {
-  const { diagram: d, layout, amounts, fx, view, mode, scale = 1, top = 0, header = [], minWidth = 0, onOpenNode } = props
+  const { diagram: d, layout, amounts, show, mode, scale = 1, top = 0, header = [], minWidth = 0, onOpenNode } = props
   const theme: Theme = mode === 'export' ? 'light' : props.theme
   const iconHref = props.iconHref ?? iconUrl
   const p: Palette = mode === 'export' ? EXPORT_THEME : SCREEN_THEME
@@ -208,7 +207,7 @@ export function DiagramSvg(props: DiagramSvgProps) {
     const r: Rect | undefined = layout.nodes.get(n.nodeId)
     if (!r) return null
     const i = order.indexOf(n)
-    const badge = nodeBadge(n, amounts, fx, view) ?? (n.shared ? 'shared' : null)
+    const badge = nodeBadge(n, amounts, show) ?? (n.shared ? 'shared' : null)
     const badgeLines = nodeBadgeLines(n, amounts)
     const lines = wrapLabel(n.label)
     const where = whereText(d, n)

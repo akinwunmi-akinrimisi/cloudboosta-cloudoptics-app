@@ -8,6 +8,7 @@ import { DemoApi } from '../api/demo'
 import { ApiError, MFA_REQUIRED_MESSAGE } from '../api/types'
 import { ALL_ACTIONS } from '../components/permissions'
 import { readAttribution } from '../lib/attribution'
+import { showMoney } from '../lib/money'
 import { AWS_MINUTES, STEPS } from '../pages/Onboarding'
 import { ApiProvider } from './context'
 import { createAppRouter } from './router'
@@ -110,7 +111,7 @@ describe('Cloudoptics web app', () => {
     expect(screen.getByText('within a day')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: 'Go to my workspace' }))
     expect(await screen.findByRole('heading', { name: 'Overview' })).toBeTruthy()
-    await waitFor(() => expect(screen.getByText(/Lagos Ledger · KES · Africa\/Nairobi/)).toBeTruthy())
+    await waitFor(() => expect(screen.getByText(/Lagos Ledger · bills paid in KES · Africa\/Nairobi/)).toBeTruthy())
   })
 
   it('lists every permission on the Connect AWS step, collapsed, with the public pages a click away', async () => {
@@ -271,7 +272,7 @@ describe('Cloudoptics web app', () => {
     expect([...(switcher as HTMLSelectElement).options].map((o) => o.text)).toEqual(['First Co', 'Second Co'])
   })
 
-  it('switches the currency view from the top bar', async () => {
+  it('CUR-AC1 CUR-AC2 CUR-AC3 switches between USD, NGN and GBP from the top bar, saved for the person', async () => {
     const user = userEvent.setup()
     const { api } = renderApp('/sign-in')
     await api.signIn('kofi@example.com')
@@ -285,12 +286,53 @@ describe('Cloudoptics web app', () => {
     await user.type(await screen.findByLabelText('Work email'), 'kofi@example.com')
     await user.click(screen.getByRole('button', { name: 'Continue' }))
 
-    const both = await screen.findByRole('button', { name: 'Both' })
-    expect(both.getAttribute('aria-pressed')).toBe('true')
-    expect((await screen.findAllByText(/^\$[\d,.]+ · GH₵[\d,.]+$/)).length).toBe(2)
-    await user.click(screen.getByRole('button', { name: 'Local' }))
-    expect((await screen.findAllByText(/^GH₵[\d,.]+$/)).length).toBeGreaterThanOrEqual(2)
-    expect(screen.getByText('1 USD = GH₵15.50')).toBeTruthy()
+    // Everyone starts on USD (AC2), whatever the workspace pays its bills in (GHS here).
+    const group = await screen.findByRole('group', { name: 'Show amounts in' })
+    expect(within(group).getAllByRole('button').map((b) => b.textContent)).toEqual(['USD', 'NGN', 'GBP'])
+    expect(within(group).getByRole('button', { name: 'USD' }).getAttribute('aria-pressed')).toBe('true')
+    expect((await screen.findAllByText(/^\$[\d,.]+$/)).length).toBeGreaterThanOrEqual(2)
+    expect(screen.queryByText(/GH₵/)).toBeNull()
+
+    await user.click(within(group).getByRole('button', { name: 'NGN' }))
+    await waitFor(() => expect(within(group).getByRole('button', { name: 'NGN' }).getAttribute('aria-pressed')).toBe('true'))
+    expect((await screen.findAllByText(/^₦[\d,.]+$/)).length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('1 USD = NGN 1,530.25')).toBeTruthy()
+    // Saved on the server for this person (AC3).
+    expect((await api.me()).currency).toBe('NGN')
+
+    await user.click(within(group).getByRole('button', { name: 'GBP' }))
+    expect((await screen.findAllByText(/^£[\d,.]+$/)).length).toBeGreaterThanOrEqual(2)
+    expect((await api.me()).currency).toBe('GBP')
+  })
+
+  it('CUR-AC6 a converted amount shows its rate, date and basis on hover and focus, and Escape hides it', async () => {
+    const user = userEvent.setup()
+    const { api } = renderApp('/sign-in')
+    await api.signIn('ngozi@example.com')
+    const tenant = await api.createTenant({ name: 'Abuja Apps', countryCode: 'NG' })
+    const setup = await api.createConnection(tenant.id, {
+      awsAccountId: '456456456457',
+      accountType: 'standalone',
+      createCurExport: true,
+    })
+    await api.validateConnection(tenant.id, setup.connection.id)
+    await api.updateMe('NGN')
+    await user.type(await screen.findByLabelText('Work email'), 'ngozi@example.com')
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+
+    const [amount] = await screen.findAllByRole('button', { name: /^₦[\d,.]+$/ })
+    const tip = document.getElementById(amount!.getAttribute('aria-describedby')!)!
+    expect(tip.getAttribute('role')).toBe('tooltip')
+    expect(tip.hidden).toBe(true)
+    await user.hover(amount!)
+    expect(tip.hidden).toBe(false)
+    expect(tip.textContent).toBe('1 USD = NGN 1,530.25 on each day: the official rate.')
+    await user.keyboard('{Escape}')
+    expect(tip.hidden).toBe(true)
+    await user.unhover(amount!)
+    await user.tab()
+    amount!.focus()
+    expect(tip.hidden).toBe(false)
   })
 
   it('explains how to fix it when the workspace requires MFA', async () => {
@@ -362,6 +404,35 @@ describe('Cloudoptics web app', () => {
     await user.click(screen.getByRole('button', { name: 'Delete…' }))
     await user.click(screen.getByRole('button', { name: 'Delete Company total' }))
     expect(await screen.findByText(/No budgets yet/)).toBeTruthy()
+  })
+
+  it('CUR-AC8 a budget stays in its own currency and is shown beside it in the reader\'s at today\'s rate', async () => {
+    const { api } = renderApp('/sign-in')
+    await api.signIn('amara@example.com')
+    const tenant = await api.createTenant({ name: 'Enugu Edge', countryCode: 'NG' })
+    const setup = await api.createConnection(tenant.id, {
+      awsAccountId: '210987654329',
+      accountType: 'standalone',
+      createCurExport: true,
+    })
+    await api.validateConnection(tenant.id, setup.connection.id)
+    await api.createBudget(tenant.id, {
+      name: 'Naira cap',
+      scope: { type: 'tenant', accounts: [] },
+      amount: 1530250,
+      currency: 'NGN',
+      thresholds: [{ kind: 'actual', percent: 80 }],
+      recipients: { users: [], emails: [] },
+    })
+    await api.updateMe('GBP')
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Work email'), 'amara@example.com')
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    await user.click(await screen.findByRole('link', { name: /Budgets/ }))
+    // NGN 1,530,250 is USD 1,000 at today's rate, so GBP 790 at the demo's 0.79.
+    expect(await screen.findByText(/^NGN 1,530,250\.00 a month \(about £790\.00 at today's rate\)/)).toBeTruthy()
+    expect((await api.listBudgets(tenant.id))[0]).toMatchObject({ currency: 'NGN', amount: 1530250 })
+    expect(screen.getByText(/^Spent NGN [\d,.]+ \(\d+(\.\d)?%\) · about £[\d,.]+ at today's rate/)).toBeTruthy()
   })
 
   it('triages an anomaly and changes the alert thresholds', async () => {
@@ -553,10 +624,15 @@ describe('Cloudoptics web app', () => {
     expect(await screen.findByText('Amazon Elastic Compute Cloud')).toBeTruthy()
     await user.click(screen.getByRole('button', { name: 'Account' }))
     expect(await screen.findByText('demo-prod')).toBeTruthy()
-    // Nigerian workspace: the staff-set NGN rate, and spend in both currencies by default.
-    expect(screen.getByText(/^1 USD = ₦1,530.25$/)).toBeTruthy()
+    // Everyone starts in USD (CUR AC2), even in a Nigerian workspace: no rate to explain.
+    expect(screen.getByText('Amounts are shown in US dollars')).toBeTruthy()
+    expect(screen.getAllByText(/^\$[\d,.]+$/).length).toBeGreaterThanOrEqual(2)
+    // A viewer who picks NGN sees the staff-set rate and naira amounts only (CUR AC3).
+    await user.click(screen.getByRole('button', { name: 'NGN' }))
+    expect(await screen.findByText(/^1 USD = NGN 1,530\.25$/)).toBeTruthy()
     expect(screen.getByText(/Official rate set by Cloudoptics staff/)).toBeTruthy()
-    expect(screen.getAllByText(/^\$[\d,.]+ · ₦[\d,.]+$/).length).toBe(2)
+    expect((await screen.findAllByText(/^₦[\d,.]+$/)).length).toBeGreaterThanOrEqual(2)
+    expect(screen.queryByText(/^\$[\d,.]+ · ₦[\d,.]+$/)).toBeNull()
   })
 
   it('warns when totals do not reconcile with AWS', async () => {
@@ -881,13 +957,15 @@ describe('Cloudoptics web app', () => {
       createCurExport: true,
     })
     await api.validateConnection(tenant.id, setup.connection.id)
+    // This viewer reads amounts in naira (CUR AC3).
+    await api.updateMe('NGN')
     const user = userEvent.setup()
     await user.type(await screen.findByLabelText('Work email'), 'kemi@example.com')
     await user.click(screen.getByRole('button', { name: 'Continue' }))
-    // The Overview says what changed most this month.
+    // The Overview says what changed most this month, in the viewer's currency only.
     expect(await screen.findByRole('heading', { name: 'What changed' })).toBeTruthy()
     expect(
-      await screen.findByText(/^Amazon Elastic Compute Cloud in eu-west-1 rose \$[\d,.]+ · ₦[\d,.]+ \(\+\d+%\) mainly due to EU-BoxUsage:m5\.xlarge\.$/),
+      await screen.findByText(/^Amazon Elastic Compute Cloud in eu-west-1 rose ₦[\d,.]+ \(\+\d+%\) mainly due to EU-BoxUsage:m5\.xlarge\.$/),
     ).toBeTruthy()
     expect(screen.getByText(/^Amazon Simple Storage Service in eu-west-1 fell/)).toBeTruthy()
 
@@ -898,15 +976,18 @@ describe('Cloudoptics web app', () => {
     const nextMonth = forecast.months[0] ?? { amount: 0 }
     // Today's rate, then 10% weaker: 1,530.25 x 1.1.
     expect(screen.getByText('Currency scenario: NGN unchanged')).toBeTruthy()
-    const amountToday = `₦${(nextMonth.amount * 1530.25).toLocaleString('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+    const [today, scenario] = (
+      await api.showMoney(tenant.id, [{ usd: String(nextMonth.amount) }, { usd: String(nextMonth.amount), move: 10 }])
+    ).amounts
+    const amountToday = showMoney(today!, 'NGN')
+    expect(amountToday).toMatch(/^₦[\d,]+\.\d{2}$/)
     expect(screen.getAllByText(amountToday)).toHaveLength(2)
     const percent = screen.getByLabelText('Movement in percent')
     await user.clear(percent)
     await user.type(percent, '10')
     expect(await screen.findByText('Currency scenario: NGN 10% weaker')).toBeTruthy()
-    expect(screen.getByText(/scenario 1 USD = ₦1,683\.28/)).toBeTruthy()
-    const amountScenario = `₦${(nextMonth.amount * 1530.25 * 1.1).toLocaleString('en', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-    expect(screen.getByText(amountScenario)).toBeTruthy()
+    expect(screen.getByText(/scenario 1 USD = NGN 1,683\.275\b/)).toBeTruthy()
+    expect(await screen.findByText(showMoney(scenario!, 'NGN'))).toBeTruthy()
     expect(screen.getByText(/from usage change and .* from FX change/)).toBeTruthy()
     expect(screen.getAllByRole('heading', { name: 'What changed' })).toHaveLength(1)
   })

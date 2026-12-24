@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { useEffect, useId, useState } from 'react'
 
 import type { CostLine, GroupDetail } from '../../api/costmap'
+import type { Shown } from '../../lib/money'
 import { ApiError } from '../../api/types'
 import { useApi } from '../../app/context'
 import { Alert, Button, Card, cx } from '../../components/ui'
@@ -15,7 +16,7 @@ import { OUT_OF_DATE, RULE_LABEL, RULES_VERSION, USAGE_GROUP, kindLabel, ruleTex
 // ADR-023 screen 3, the application's cost (stage 3 Task 10): each resource's cost for this
 // application over the period, how a shared one is split (on hover and keyboard focus, WCAG 2.2
 // 1.4.13), what could not be split, and the split editor for members and admins. Amounts are
-// the server's USD in the viewer's currency at the period rate.
+// the server's, in the viewer's currency (each cost at its own days' rates, rounded once).
 
 
 
@@ -23,6 +24,7 @@ export interface Volume {
   nodeId: string
   name: string
   allocatedUsd: string
+  allocatedShown: Shown
 }
 export type FoldedLine = CostLine & { volumes: Volume[] }
 
@@ -44,7 +46,8 @@ export function foldVolumes(lines: CostLine[]): FoldedLine[] {
       )
       .map((c) => {
         folded.add(c.nodeId)
-        return { nodeId: c.nodeId, name: c.name, allocatedUsd: byId.get(c.nodeId)!.allocatedUsd }
+        const line = byId.get(c.nodeId)!
+        return { nodeId: c.nodeId, name: c.name, allocatedUsd: line.allocatedUsd, allocatedShown: line.allocatedShown }
       })
     return { ...l, volumes }
   })
@@ -110,8 +113,8 @@ export function CostPanel({ tenantId, group: g, canWrite }: { tenantId: string; 
   const all = useMapCosts(tenantId)
   const split = useSplitData(tenantId)
   const entry = all.data?.find((c) => c.connectionId === g.connectionId)
-  const { money } = useCostMoney(entry?.fx ?? null)
-  const { tenant } = useWorkspace()
+  const { show } = useCostMoney()
+  const { me } = useWorkspace()
   const [editing, setEditing] = useState<string | null>(null)
   const [message, setMessage] = useState('')
   useEffect(() => {
@@ -142,7 +145,7 @@ export function CostPanel({ tenantId, group: g, canWrite }: { tenantId: string; 
         {data?.period && (
           <>
             <div>
-              <p className="text-2xl font-semibold tabular-nums">{money(data.costUsd)}</p>
+              <p className="text-2xl font-semibold tabular-nums">{show(data.costShown)}</p>
               <p className="text-secondary">
                 {periodText(data.period)}. The Overview shows this month so far, so its figures differ.
               </p>
@@ -155,7 +158,7 @@ export function CostPanel({ tenantId, group: g, canWrite }: { tenantId: string; 
             )}
             {entry?.fxMissing && (
               <p className="text-secondary">
-                No {tenant.data?.displayCurrency ?? 'local'} rate for some days; amounts in USD.
+                No {me?.currency ?? 'local'} rate for some days; amounts in USD.
               </p>
             )}
             <div aria-live="polite" aria-atomic="true" className="min-h-5 text-secondary">
@@ -177,7 +180,7 @@ export function CostPanel({ tenantId, group: g, canWrite }: { tenantId: string; 
                       key={l.nodeId}
                       line={l}
                       days={data.period!.days}
-                      money={money}
+                      show={show}
                       outOfDate={data.overridesOutOfDate.includes(l.nodeId)}
                       canSplit={canWrite && l.users.length > 1}
                       editing={editing === l.nodeId}
@@ -233,7 +236,7 @@ export function CostPanel({ tenantId, group: g, canWrite }: { tenantId: string; 
 function LineRows({
   line: l,
   days,
-  money,
+  show,
   outOfDate,
   canSplit,
   editing,
@@ -242,7 +245,7 @@ function LineRows({
 }: {
   line: FoldedLine
   days: number
-  money: (usd: string | number) => string
+  show: (shown: Shown | null | undefined) => string
   outOfDate: boolean
   canSplit: boolean
   editing: boolean
@@ -268,10 +271,10 @@ function LineRows({
             <span className="text-secondary">No cost in the last {days.toLocaleString()} days</span>
           ) : (
             <>
-              <span className="tabular-nums">{money(l.allocatedUsd)}</span>
+              <span className="tabular-nums">{show(l.allocatedShown)}</span>
               {split && (
                 <span className="block text-xs text-secondary">
-                  shared: {money(l.allocatedUsd)} of {money(l.nodeCostUsd)}
+                  shared: {show(l.allocatedShown)} of {show(l.nodeCostShown)}
                 </span>
               )}
             </>
@@ -303,7 +306,7 @@ function LineRows({
           </td>
           <td className="py-1 pr-3 text-secondary">{kindLabel('ebs_volume')}</td>
           <td className="py-1 pr-3 text-right text-secondary tabular-nums">
-            + {money(v.allocatedUsd)} {USAGE_GROUP.storage}
+            + {show(v.allocatedShown)} {USAGE_GROUP.storage}
           </td>
           <td className="py-1 text-xs text-secondary">Attached to {l.name}</td>
         </tr>

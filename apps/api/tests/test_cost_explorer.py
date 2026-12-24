@@ -145,7 +145,14 @@ async def test_provisional_costs_until_the_first_report(
     assert body["status"] == "provisional"
     assert body["source"] == "cost_explorer"
     assert body["dataThrough"] == "2026-09-02"
-    assert body["monthToDate"] == {"effective": 90.0, "billed": 95.0, "credits": -2.0}
+    mtd = body["monthToDate"]
+    assert {k: mtd[k] for k in ("effective", "billed", "credits")} == {
+        "effective": 90.0,
+        "billed": 95.0,
+        "credits": -2.0,
+    }
+    # Cost Explorer's daily series converts day by day too (USD for this reader).
+    assert (mtd["effectiveShown"]["amount"], mtd["effectiveShown"]["currency"]) == ("90.00", "USD")
     assert body["forecast"]["daysCovered"] == 2
     assert body["forecast"]["amount"] == pytest.approx(90 / 2 * 30)
 

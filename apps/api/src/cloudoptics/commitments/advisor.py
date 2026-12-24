@@ -28,7 +28,11 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal
 from typing import Literal
+
+from cloudoptics.fx import book
+from cloudoptics.fx import shown as fx_shown
 
 HOURS_PER_MONTH = 730
 HOURS_PER_YEAR = 8760
@@ -39,6 +43,9 @@ PERCENTILES = (10, 20)
 LADDER_FIRST = 0.25  # of the target (PRD: 20-35%)
 LADDER_STEP = 0.10  # of the target, each month after
 FX_STRESS = (0.2, 0.4)  # local currency weakening: the dollar costs 20% / 40% more
+#: The page's "try a move" slider, in percent: each step's monthly cost is worked out here, so
+#: the page never multiplies or rounds money (PRD v2 CUR; review B1).
+FX_MOVES = tuple(range(-30, 85, 5))
 RETURN_WINDOW_DAYS = 7
 MIN_COMMITMENT = 0.001  # AWS sells hourly commitments in steps of USD 0.001
 MIN_SAVINGS_USD_MONTH = 5.0
@@ -298,39 +305,57 @@ def ladder(target_commitment: float, start: date) -> list[LadderStep]:
 
 @dataclass(frozen=True)
 class FxScenario:
+    """Amounts in ``Decimal``, each rounded once, half to even, to the currency's minor unit;
+    the rate to six places (``fx.shown``)."""
+
     weakening_percent: int
-    rate: float
-    monthly_local: float
-    upfront_local: float
-    total_local: float
+    rate: Decimal
+    monthly_local: Decimal
+    upfront_local: Decimal
+    total_local: Decimal
+
+
+@dataclass(frozen=True)
+class FxMove:
+    percent: int
+    monthly_local: Decimal
 
 
 @dataclass(frozen=True)
 class FxView:
     currency: str
-    rate: float
+    rate: Decimal
     rate_date: date
     estimated: bool
     scenarios: list[FxScenario] = field(default_factory=list)
+    moves: list[FxMove] = field(default_factory=list)
 
 
-def fx_view(o: Option, currency: str, rate: float, rate_date: date, estimated: bool) -> FxView:
+def fx_view(
+    o: Option, currency: str, rate: float | Decimal, rate_date: date, estimated: bool
+) -> FxView:
     """The option's cost in local currency now and if the currency weakens 20% / 40%
-    (each US dollar then costs 20% / 40% more local currency)."""
-    monthly = o.total_commitment_usd / (12 * o.term_years) if o.term_years else 0.0
+    (each US dollar then costs 20% / 40% more local currency), and at each step of the page's
+    slider. Each amount is the USD figure times the moved rate (six places), rounded once."""
+    base = book.rate_text(fx_shown.as_decimal(rate))
+    total = fx_shown.as_decimal(o.total_commitment_usd)
+    monthly = total / (12 * o.term_years) if o.term_years else Decimal(0)
+    upfront = fx_shown.as_decimal(o.upfront_usd)
+
+    def moved(percent: int) -> Decimal:
+        return book.rate_text(base * (1 + Decimal(percent) / 100))
+
+    def local(usd: Decimal, r: Decimal) -> Decimal:
+        return fx_shown.round_money(usd * r, currency)
+
     scenarios = []
-    for weakening in (0.0, *FX_STRESS):
-        r = rate * (1 + weakening)
+    for percent in (0, *(round(w * 100) for w in FX_STRESS)):
+        r = moved(percent)
         scenarios.append(
-            FxScenario(
-                weakening_percent=round(weakening * 100),
-                rate=round(r, 6),
-                monthly_local=round(monthly * r, 2),
-                upfront_local=round(o.upfront_usd * r, 2),
-                total_local=round(o.total_commitment_usd * r, 2),
-            )
+            FxScenario(percent, r, local(monthly, r), local(upfront, r), local(total, r))
         )
-    return FxView(currency, rate, rate_date, estimated, scenarios)
+    moves = [FxMove(p, local(monthly, moved(p))) for p in FX_MOVES]
+    return FxView(currency, base, rate_date, estimated, scenarios, moves)
 
 
 def decline_tolerance_percent(b: Baseline, o: Option) -> float | None:

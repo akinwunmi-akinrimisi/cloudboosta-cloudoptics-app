@@ -63,3 +63,55 @@ export function formatDual(
   const localText = `${fx.estimated ? '≈' : ''}${formatMoney(toLocal(usd, fx), fx.currency, options)}`
   return mode === 'local' ? localText : `${usdText} · ${localText}`
 }
+
+// --- Your currency (PRD v2 CUR) ---------------------------------------------------------------
+
+/** The currencies a person can read every amount in (CUR AC1); everyone starts on USD (AC2). */
+export type ViewCurrency = 'USD' | 'NGN' | 'GBP'
+export const VIEW_CURRENCIES: readonly ViewCurrency[] = ['USD', 'NGN', 'GBP']
+export type RateBasis = 'official' | 'market' | 'paid'
+
+/** Local currency per 1 USD on a day, with where it comes from (CUR AC6). A decimal string. */
+export interface ViewQuote {
+  rate: string
+  rateDate: string
+  basis: RateBasis
+  source: 'manual' | 'feed' | 'paid'
+  /** Carried forward from an earlier day, from the feed, or a market rate standing in. */
+  estimated: boolean
+}
+
+/** A month's average rate: for the tooltip's "average rate this month" only, never to convert. */
+export interface MonthRate {
+  month: string
+  from: string
+  to: string
+  rate: string | null
+  estimated: boolean
+  basis: RateBasis | null
+  weighted: boolean
+}
+
+/** The rates for the viewer's currency (GET /fx/view). A USD view has no days or months. */
+export interface RateView {
+  currency: ViewCurrency
+  basis: RateBasis
+  bases: RateBasis[]
+  latest: ViewQuote | null
+  days: { date: string; quote: ViewQuote | null }[]
+  months: MonthRate[]
+}
+
+export const BASIS_LABEL: Record<RateBasis, string> = {
+  official: 'official rate',
+  market: 'market rate',
+  paid: 'rate you paid',
+}
+
+/**
+ * The cost map's display mode for a viewer: their own currency only (CUR AC3). The cost map
+ * routes already send the period's rate in the viewer's currency, or none (then USD).
+ */
+export function modeFor(currency: ViewCurrency | undefined): CurrencyMode {
+  return (currency ?? 'USD') === 'USD' ? 'usd' : 'local'
+}

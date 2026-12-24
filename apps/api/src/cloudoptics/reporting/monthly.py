@@ -3,12 +3,13 @@
 On the 3rd working day of each month from 06:00 in the workspace's time zone, the report
 for the month before is made and stored (``monthly_report``), then emailed as HTML to
 the members who have not turned it off and to the extra addresses an admin set. It holds:
-total spend in USD and the workspace currency (each day converted at that day's rate,
-with the month's average rate stated), the change against the month before split into
-usage and exchange-rate effects, the five services that changed most, credits applied,
-budget status, savings found and marked done, the five best open recommendations, the
-month's anomalies and a data-accuracy note (how far the bills go, and the latest check
-against Cost Explorer).
+total spend in USD and, for each currency a person can read (``views``: NGN, GBP, PRD v2
+CUR AC4/AC5), each day converted at that day's rate with the month's resulting rate stated,
+the change against the month before split into usage and exchange-rate effects, monthly
+savings at the rate of the day the report was made (AC7), the five services that changed
+most, credits applied, budget status, savings found and marked done, the five best open
+recommendations, the month's anomalies and a data-accuracy note (how far the bills go, and
+the latest check against Cost Explorer).
 
 The stored figures do not change afterwards; an admin can make it again and send it now.
 The Reports page shows it with a print layout, so the browser saves it as PDF.
@@ -21,8 +22,10 @@ import html
 import json
 import logging
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
-from typing import Literal
+from decimal import Decimal
+from typing import Any, Literal
 
 from pydantic import Field
 from sqlalchemy import text
@@ -31,7 +34,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cloudoptics.anomalies import service as anomalies
 from cloudoptics.budgets import service as budgets
 from cloudoptics.credits import service as credits
+from cloudoptics.fx import book
 from cloudoptics.fx import service as fx
+from cloudoptics.fx import shown as fx_shown
+from cloudoptics.fx import view as fx_view
+from cloudoptics.fx.shown import ShownMoney
 from cloudoptics.ingestion import queries as costs
 from cloudoptics.notifications import preferences
 from cloudoptics.notifications.email import Email, EmailError, get_mailer
@@ -99,6 +106,7 @@ class Spend(ApiModel):
 
 
 class Driver(ApiModel):
+    service_code: str = ""
     service_name: str
     usd: float
     previous_usd: float
@@ -145,9 +153,50 @@ class Accuracy(ApiModel):
     note: str
 
 
+class DriverView(ApiModel):
+    """One driver in one currency: each day at its own rate, rounded once (CUR AC7, B2)."""
+
+    usd: ShownMoney
+    previous: ShownMoney
+    change: ShownMoney
+
+
+class CurrencyView(ApiModel):
+    """The report's amounts in one currency a person can read (PRD v2 CUR AC4, AC5, AC7),
+    worked out once, when the report is made, so the page, its PDF and the email read the
+    same (review B1): a period's amounts with every day at its own rate, added and rounded
+    once; monthly figures (savings, credits) at the rate of the day it was made. Without a
+    rate an amount stays in USD and says so (``noRate``), never 0 (fail closed). ``rate`` and
+    ``previousRate`` are the months' averages, for words only."""
+
+    currency: str
+    basis: str
+    estimated: bool
+    total: ShownMoney
+    previous_total: ShownMoney
+    change: ShownMoney
+    usage_effect: str | None
+    fx_effect: str | None
+    rate: str | None = Field(description="The month's average, local per USD (words only)")
+    previous_rate: str | None
+    latest_rate: str | None
+    latest_date: date | None
+    credits_applied: ShownMoney
+    anomalies_impact: ShownMoney
+    open_savings: ShownMoney
+    done_savings: ShownMoney
+    realised_savings: ShownMoney
+    #: In the order of the report's ``drivers`` and ``topRecommendations``.
+    drivers: list[DriverView]
+    top_savings: list[ShownMoney]
+    what_changed: str | None = None
+    credits: str | None = None
+
+
 class MonthlyReport(ApiModel):
     month: str  # YYYY-MM
     workspace: str
+    #: The currency the workspace's bills are paid in (``spend.local``; CUR AC9).
     currency: str
     generated_at: datetime
     spend: Spend
@@ -164,6 +213,9 @@ class MonthlyReport(ApiModel):
     #: The workspace's providers when the report was made; reports stored before this
     #: field were all AWS.
     providers: list[str] = Field(default_factory=lambda: ["aws"])
+    #: The amounts in USD, NGN and GBP, as text; reports stored before currency choice have
+    #: none, and show their USD figures with a note.
+    views: dict[str, CurrencyView] = Field(default_factory=dict)
 
 
 def _round(value: float | None) -> float | None:
@@ -179,10 +231,10 @@ async def build(session: AsyncSession, tenant_id: uuid.UUID, month: date) -> Mon
         return None
     tenant = (
         await session.execute(
-            text("SELECT name, display_currency FROM tenant WHERE id = :t"), {"t": tenant_id}
+            text("SELECT name, paid_in_currency FROM tenant WHERE id = :t"), {"t": tenant_id}
         )
     ).one()
-    currency = tenant.display_currency.strip()
+    currency = tenant.paid_in_currency.strip()
     prev = previous_month(month)
     this, last = (
         await costs.period_totals(session, month, end),
@@ -200,6 +252,7 @@ async def build(session: AsyncSession, tenant_id: uuid.UUID, month: date) -> Mon
     before = {s.service_code: s for s in await costs.service_totals(session, prev, month_end(prev))}
     drivers = [
         Driver(
+            service_code=code,
             service_name=(services.get(code) or before[code]).service_name,
             usd=round(services[code].amount if code in services else 0.0, 2),
             previous_usd=round(before[code].amount if code in before else 0.0, 2),
@@ -238,13 +291,24 @@ async def build(session: AsyncSession, tenant_id: uuid.UUID, month: date) -> Mon
         )
     elif check is not None and check.status == "ok":
         notes.append(f"The bills agree with {naming.provider_total(clouds)} (within 1%).")
-    if now_local is None and currency != "USD":
-        notes.append(f"No {currency} exchange rate for every day of the month: USD only.")
-    elif now_local is not None and currency != "USD":
-        notes.append(
-            f"Converted at each day's official rate; month average {currency} "
-            f"{now_local.rate:,.2f} per USD."
-        )
+    changed = await what_changed.what_changed(session, end)
+    runway = await credits.runway(session, end)
+    today = datetime.now(UTC).date()
+    parts = Parts(
+        this=this,
+        last=last,
+        services=await costs.service_days(session, month, end),
+        services_before=await costs.service_days(session, prev, month_end(prev)),
+        drivers=drivers[:TOP],
+        anomaly_days=found.impact_days,
+        recs=recs,
+        changed=changed,
+        runway=runway,
+    )
+    views = {
+        ccy: await _currency_view(session, tenant_id, ccy, (prev, end), parts, today)
+        for ccy in fx_view.VIEW_CURRENCIES
+    }
     return MonthlyReport(
         month=f"{month:%Y-%m}",
         workspace=tenant.name,
@@ -267,9 +331,7 @@ async def build(session: AsyncSession, tenant_id: uuid.UUID, month: date) -> Mon
             credits_usd=this.credits,
         ),
         drivers=drivers[:TOP],
-        what_changed=what_changed.headline(
-            await what_changed.what_changed(session, end), lambda usd: _money(usd, None, currency)
-        ),
+        what_changed=what_changed.headline(changed, lambda usd: _money(usd, None, "USD")),
         budgets=[
             BudgetRow(
                 name=b.name,
@@ -300,9 +362,7 @@ async def build(session: AsyncSession, tenant_id: uuid.UUID, month: date) -> Mon
             for t in recs.top
         ],
         anomalies=AnomalySummary(count=found.count, impact_usd=found.impact_usd),
-        credits=credits.describe(
-            await credits.runway(session, end), lambda usd: _money(usd, None, currency)
-        ),
+        credits=credits.describe(runway, lambda usd: _money(usd, None, "USD")),
         accuracy=Accuracy(
             data_through=through,
             reconciliation=check.status if check else None,
@@ -310,6 +370,83 @@ async def build(session: AsyncSession, tenant_id: uuid.UUID, month: date) -> Mon
             checked_at=check.checked_at if check else None,
             note=" ".join(notes),
         ),
+        views=views,
+    )
+
+
+@dataclass(frozen=True)
+class Parts:
+    """What a currency view is worked out from."""
+
+    this: costs.PeriodTotals
+    last: costs.PeriodTotals
+    services: dict[str, costs.ByDay]
+    services_before: dict[str, costs.ByDay]
+    drivers: list[Driver]
+    anomaly_days: dict[date, Decimal]
+    recs: Any
+    changed: what_changed.WhatChanged | None
+    runway: Any
+
+
+async def _currency_view(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    currency: fx_view.ViewCurrency,
+    span: tuple[date, date],
+    p: Parts,
+    today: date,
+) -> CurrencyView:
+    words = await fx_view.wording(session, tenant_id, currency, span[0], span[1], today)
+    sh = words.shower
+    rates = words.rates
+    current = rates.convert_days(p.this.days) if sh.converted else None
+    previous = rates.convert_days(p.last.days) if sh.converted else None
+    split = book.split(previous, current) if current and previous and previous.usd else None
+    latest = rates.latest if sh.converted else None
+    total = sh.days(p.this.days)
+    r = p.recs
+
+    def text(value: Decimal | None) -> str | None:
+        return None if value is None else fx_shown.decimal_text(book.money(value))
+
+    def rate(value: Decimal | None) -> str | None:
+        return None if value is None else fx_shown.decimal_text(book.rate_text(value))
+
+    def driver(d: Driver) -> DriverView:
+        now, before = p.services.get(d.service_code, {}), p.services_before.get(d.service_code, {})
+        return DriverView(
+            usd=ShownMoney.of(sh.days(now)),
+            previous=ShownMoney.of(sh.days(before)),
+            change=ShownMoney.of(sh.days(now, before)),
+        )
+
+    return CurrencyView(
+        currency=currency,
+        basis=rates.basis,
+        estimated=total.estimated,
+        total=ShownMoney.of(total),
+        previous_total=ShownMoney.of(sh.days(p.last.days)),
+        change=ShownMoney.of(sh.days(p.this.days, p.last.days)),
+        usage_effect=None if split is None else text(split.usage_effect),
+        fx_effect=None if split is None else text(split.fx_effect),
+        rate=None if current is None else rate(current.rate),
+        previous_rate=None if previous is None else rate(previous.rate),
+        latest_rate=None if latest is None else rate(latest.rate),
+        latest_date=None if latest is None else latest.rate_date,
+        credits_applied=ShownMoney.of(sh.days(p.this.credit_days)),
+        anomalies_impact=ShownMoney.of(sh.days(p.anomaly_days)),
+        open_savings=ShownMoney.of(sh.latest(r.open_savings_usd_month)),
+        done_savings=ShownMoney.of(sh.latest(r.done_savings_usd_month)),
+        realised_savings=ShownMoney.of(sh.latest(r.realised_usd_month or 0)),
+        drivers=[driver(d) for d in p.drivers],
+        top_savings=[ShownMoney.of(sh.latest(t.savings_usd_month)) for t in r.top],
+        what_changed=what_changed.headline(
+            p.changed,
+            lambda usd: fx_shown.usd(usd).words(),
+            lambda c: sh.days(c.days, c.previous_days).words(signed=False),
+        ),
+        credits=credits.describe(p.runway, lambda usd: sh.latest(usd).words()),
     )
 
 
@@ -343,42 +480,96 @@ async def stored(session: AsyncSession, month: date) -> MonthlyReport | None:
 
 
 def _money(usd: float, local: float | None, currency: str) -> str:
-    out = f"USD {usd:,.2f}"
+    out = fx_shown.usd(usd).words()
     if local is not None and currency != "USD":
         out += f" ({currency} {local:,.0f})"
     return out
 
 
-def render(r: MonthlyReport, app_url: str) -> tuple[str, str, str]:
-    """Subject, text and HTML of the email."""
+class _Reader:
+    """The report's amounts for one reader's currency (CUR AC5): its view's text, the same
+    the page and its PDF show (review B1). A report stored before currency choice has no
+    views: its USD figures, with a note for a reader of another currency."""
+
+    def __init__(self, r: MonthlyReport, currency: str) -> None:
+        self.currency = currency
+        self.view = r.views.get(currency)
+        self.missing = currency != "USD" and self.view is None
+
+    def say(self, shown: ShownMoney | None, usd: float) -> str:
+        return fx_shown.usd(usd).words() if shown is None else shown.words(self.currency)
+
+    def signed(self, shown: ShownMoney | None, usd: float) -> str:
+        value = fx_shown.usd(usd) if shown is None else shown.shown(self.currency)
+        return f"{'-' if value.amount < 0 else '+'}{value.words(signed=False)}"
+
+    def note(self) -> str | None:
+        v = self.view
+        if self.missing:
+            return f"This report was made before {self.currency} could be chosen: amounts in USD."
+        if v is None or v.currency == "USD":
+            return None
+        if v.total.no_rate:
+            return f"No {v.currency} rate for every day of the month: those amounts are in USD."
+        estimated = " (some days estimated)" if v.estimated else ""
+        average = f"; month average {v.currency} {Decimal(v.rate):,.2f} per USD" if v.rate else ""
+        latest = (
+            f"; monthly savings at {v.currency} {Decimal(v.latest_rate):,.2f} per USD "
+            f"({v.latest_date:%d %b %Y})"
+            if v.latest_rate is not None and v.latest_date is not None
+            else ""
+        )
+        basis = fx_view.BASIS_WORDS.get(v.basis, v.basis).removeprefix("the ")
+        return f"Converted at each day's {basis}{estimated}{average}{latest}."
+
+    def footer(self) -> str:
+        """S3: the currency, basis and rate date of the amounts."""
+        v = self.view
+        if v is None or v.currency == "USD":
+            return fx_view.USD_FOOTER
+        as_of = v.latest_date or v.total.rate_date
+        when = "" if as_of is None else f", rates as of {as_of.day} {as_of:%b %Y}"
+        basis = fx_view.BASIS_WORDS.get(v.basis, v.basis)
+        return f"Amounts in {v.currency} at {basis}{when}. ≈ marks an estimated rate."
+
+
+def render(r: MonthlyReport, app_url: str, currency: str = "USD") -> tuple[str, str, str]:
+    """Subject, text and HTML of the email, in ``currency`` (the reader's own, CUR AC5)."""
     month = date.fromisoformat(f"{r.month}-01")
     label = f"{month:%B %Y}"
     s = r.spend
-    total = _money(s.usd, s.local, r.currency)
+    m = _Reader(r, currency)
+    v = m.view
+    total = m.say(v.total if v else None, s.usd)
     trend = "" if s.change_percent is None else f" ({s.change_percent:+.0f}% on the month before)"
     subject = f"{r.workspace}: {naming.clouds(r.providers)} spend for {label} was {total}{trend}"
     link = f"{app_url.rstrip('/')}/reports?month={r.month}"
     sections: list[tuple[str, list[str]]] = []
-    lines = [
-        f"Total: {total}; the month before {_money(s.previous_usd, s.previous_local, r.currency)}.",
-    ]
-    if s.usage_effect is not None and s.fx_effect is not None:
+    before = m.say(v.previous_total if v else None, s.previous_usd)
+    lines = [f"Total: {total}; the month before {before}."]
+    if v is not None and v.usage_effect is not None and v.fx_effect is not None:
         lines.append(
-            f"Change in {r.currency}: {s.usage_effect:+,.0f} from usage, {s.fx_effect:+,.0f} "
-            "from the exchange rate."
+            f"Change in {v.currency}: {Decimal(v.usage_effect):+,.2f} from usage, "
+            f"{Decimal(v.fx_effect):+,.2f} from the exchange rate."
         )
     if s.credits_usd:
-        lines.append(f"{naming.credits_title(r.providers)} applied: USD {-s.credits_usd:,.2f}.")
+        applied = (
+            fx_shown.usd(-s.credits_usd).words()
+            if v is None
+            else v.credits_applied.shown(currency).words(signed=False)
+        )
+        lines.append(f"{naming.credits_title(r.providers)} applied: {applied}.")
     sections.append(("Spend", lines))
+    changed = v.what_changed if v is not None else r.what_changed
     if r.drivers:
         sections.append(
             (
                 "What changed most",
-                ([r.what_changed] if r.what_changed else [])
+                ([changed] if changed else [])
                 + [
-                    f"{d.service_name}: {'+' if d.change_usd >= 0 else '-'}USD "
-                    f"{abs(d.change_usd):,.2f} (USD {d.usd:,.2f} this month)"
-                    for d in r.drivers
+                    f"{d.service_name}: {m.signed(dv.change if dv else None, d.change_usd)} "
+                    f"({m.say(dv.usd if dv else None, d.usd)} this month)"
+                    for d, dv in _with_views(r.drivers, v.drivers if v else None)
                 ],
             )
         )
@@ -396,22 +587,24 @@ def render(r: MonthlyReport, app_url: str) -> tuple[str, str, str]:
         )
     sv = r.savings
     lines = [
-        f"{sv.open_count} open recommendations worth USD {sv.open_usd_month:,.2f} a month"
+        f"{sv.open_count} open recommendations worth "
+        f"{m.say(v.open_savings if v else None, sv.open_usd_month)} a month"
         + (f" ({sv.new_count} found this month)." if sv.new_count else "."),
-        f"Marked done this month: {sv.done_count}, saving USD {sv.done_usd_month:,.2f} a month.",
+        f"Marked done this month: {sv.done_count}, saving "
+        f"{m.say(v.done_savings if v else None, sv.done_usd_month)} a month.",
         *(
             [
                 f"Verified in {naming.where(r.providers)} this month: {sv.verified_count}, "
-                "saving USD "
-                f"{sv.realised_usd_month:,.2f} a month."
+                f"saving {m.say(v.realised_savings if v else None, sv.realised_usd_month)} "
+                "a month."
             ]
             if sv.verified_count
             else []
         ),
         *[
-            f"{t.title}: USD {t.savings_usd_month:,.2f} a month, {t.risk_level} risk, effort "
+            f"{t.title}: {m.say(tv, t.savings_usd_month)} a month, {t.risk_level} risk, effort "
             f"{t.effort}"
-            for t in r.top_recommendations
+            for t, tv in _with_views(r.top_recommendations, v.top_savings if v else None)
         ],
     ]
     sections.append(("Savings", lines))
@@ -422,13 +615,16 @@ def render(r: MonthlyReport, app_url: str) -> tuple[str, str, str]:
                 "Anomalies",
                 [
                     f"{r.anomalies.count} unusual {days}, "
-                    f"USD {r.anomalies.impact_usd:,.2f} above normal."
+                    f"{m.say(v.anomalies_impact if v else None, r.anomalies.impact_usd)} "
+                    "above normal."
                 ],
             )
         )
-    if r.credits:
-        sections.append((naming.credits_title(r.providers), [r.credits]))
-    sections.append(("About these figures", [r.accuracy.note]))
+    runway = v.credits if v is not None else r.credits
+    if runway:
+        sections.append((naming.credits_title(r.providers), [runway]))
+    about = [r.accuracy.note] + ([n] if (n := m.note()) else [])
+    sections.append(("About these figures", [" ".join(about), m.footer()]))
     body_text = "\n".join(
         [f"{r.workspace}: {label}", ""]
         + [line for title, items in sections for line in (title, *[f"- {i}" for i in items], "")]
@@ -448,16 +644,29 @@ def render(r: MonthlyReport, app_url: str) -> tuple[str, str, str]:
     return subject, body_text, body_html
 
 
+def _with_views[T, V](items: list[T], views: list[V] | None) -> list[tuple[T, V | None]]:
+    """Each item with its view (None for a report stored without views)."""
+    if views is None or len(views) != len(items):
+        return [(i, None) for i in items]
+    return list(zip(items, views, strict=True))
+
+
 async def extra_emails(session: AsyncSession) -> list[str]:
     emails = (await session.execute(text("SELECT emails FROM report_setting"))).scalar_one_or_none()
     return sorted({e.lower() for e in emails or []})
 
 
-async def recipients(session: AsyncSession, tenant_id: uuid.UUID) -> list[str]:
+async def recipient_currencies(session: AsyncSession, tenant_id: uuid.UUID) -> dict[str, str]:
+    """Each recipient's address and own currency (CUR AC5); extra addresses read USD."""
     people = await preferences.recipients(
         session, tenant_id, "monthly_report", ("admin", "member", "viewer")
     )
-    return sorted({p.email for p in people} | set(await extra_emails(session)))
+    groups = preferences.by_currency(people, await extra_emails(session))
+    return {e: ccy for ccy, emails in groups.items() for e in emails}
+
+
+async def recipients(session: AsyncSession, tenant_id: uuid.UUID) -> list[str]:
+    return sorted(await recipient_currencies(session, tenant_id))
 
 
 def dedupe_key(month: str, email: str) -> str:
@@ -469,7 +678,8 @@ async def email(
 ) -> int:
     """Email the report to its recipients who have not had it (everyone with ``again``).
     One email per recipient. Returns emails sent."""
-    to = await recipients(session, tenant_id)
+    currency_of = await recipient_currencies(session, tenant_id)
+    to = sorted(currency_of)
     if not again:
         done = {
             r.dedupe_key
@@ -484,9 +694,9 @@ async def email(
         to = [e for e in to if dedupe_key(report.month, e) not in done]
     if not to:
         return 0
-    subject, body_text, body_html = render(report, get_settings().app_url)
     sent = 0
     for address in to:
+        subject, body_text, body_html = render(report, get_settings().app_url, currency_of[address])
         status, error = "sent", None
         try:
             await get_mailer().send(

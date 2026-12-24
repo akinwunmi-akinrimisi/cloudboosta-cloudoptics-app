@@ -10,7 +10,7 @@ import { Alert, Button, Card, Field, cx } from '../../components/ui'
 import { useWorkspace } from '../Workspace'
 import { CouldntSeePanel } from '../../diagram/CouldntSeePanel'
 import { CostPanel } from './CostPanel'
-import { useCostMoney, useMapCosts } from './CostSummary'
+import { useCostMoney } from './CostSummary'
 import { FourQuestions } from './FourQuestions'
 import { HowItRuns } from './HowItRuns'
 import { TuneMoves } from './TuneMoves'
@@ -65,8 +65,7 @@ function Review({ tenantId, group: g, canWrite, role }: { tenantId: string; grou
     g.answers !== null &&
     'replaceable' in g.answers &&
     'firstRequestDelay' in g.answers
-  const costs = useMapCosts(tenantId)
-  const { money } = useCostMoney(costs.data?.find((c) => c.connectionId === g.connectionId)?.fx ?? null)
+  const { show } = useCostMoney()
   const api = useApi()
   const qc = useQueryClient()
   const list = useApplications(tenantId)
@@ -502,7 +501,7 @@ function Review({ tenantId, group: g, canWrite, role }: { tenantId: string; grou
         </Card>
       )}
 
-      <CouldntSeePanel lines={g.couldntSee} label={g.name} money={money} />
+      <CouldntSeePanel lines={g.couldntSee} label={g.name} show={show} />
     </>
   )
 }

@@ -18,6 +18,7 @@ import { ATTRIBUTION } from './icons'
 import { Legend } from './Legend'
 import { layoutDiagram } from './layout'
 import { tableOrder } from './model'
+import { inCurrency, showFor } from './testing'
 import type { Layout } from './types'
 
 const three = capture as Diagram
@@ -37,9 +38,8 @@ async function draw(d: Diagram = three, over: Partial<Parameters<typeof DiagramS
     <DiagramSvg
       diagram={d}
       layout={layout}
-      amounts={diagramAmounts(d, null, 'usd')}
-      fx={null}
-      view="usd"
+      amounts={diagramAmounts(d, showFor('USD'))}
+      show={showFor('USD')}
       theme="light"
       mode="screen"
       onOpenNode={onOpenNode}
@@ -97,8 +97,8 @@ describe('DiagramSvg', () => {
   })
 
   it('a box total sits on its own row under the box name, so it can never cover it', async () => {
-    const fx = { currency: 'NGN', rate: 1612.37 }
-    const { container } = await draw(three, { amounts: diagramAmounts(three, fx, 'both'), fx, view: 'both' })
+    const naira = inCurrency(three, 'NGN', '1612.37')
+    const { container } = await draw(naira, { amounts: diagramAmounts(naira, showFor('NGN')), show: showFor('NGN') })
     let seen = 0
     for (const box of container.querySelectorAll('[data-box]')) {
       const [name, total] = [...box.querySelectorAll(':scope > text')]
@@ -144,13 +144,15 @@ describe('DiagramSvg', () => {
     expect(shown(nat)).toContain('$45.82')
   })
 
-  it('every badge line fits inside its resource, in USD, local and both', async () => {
+  it('every badge line fits inside its resource, in USD and in naira at an estimated rate', async () => {
     // A generous measure: 11 px semibold digits and currency signs are at most 0.62 em wide.
-    const fx = { currency: 'NGN', rate: 1612.37, estimated: true }
-    for (const view of ['usd', 'local', 'both'] as const) {
-      const { container } = await draw(three, { amounts: diagramAmounts(three, fx, view), fx, view })
+    for (const [d, show] of [
+      [three, showFor('USD')],
+      [inCurrency(three, 'NGN', '1612.37', true), showFor('NGN')],
+    ] as const) {
+      const { container } = await draw(d, { amounts: diagramAmounts(d, show), show })
       const texts = [...container.querySelectorAll('[data-badge] text')]
-      expect(texts.length).toBeGreaterThan(three.nodes.length)
+      expect(texts.length).toBeGreaterThan(d.nodes.length)
       for (const t of texts) {
         expect(t.getAttribute('font-size')).toBe('11')
         expect(t.textContent!.length * 11 * 0.62).toBeLessThanOrEqual(NODE.width - 8)
@@ -311,7 +313,7 @@ describe('DiagramSvg', () => {
   })
 
   it('neutral mode names each box type in words, not only by its outline', async () => {
-    const { container } = await draw(neutral, { amounts: diagramAmounts(neutral, null, 'usd') })
+    const { container } = await draw(neutral, { amounts: diagramAmounts(neutral, showFor('USD')) })
     const name = (kind: string) => {
       const b = neutral.boxes.find((x) => x.kind === kind)!
       const el = container.querySelector(`[data-box="${CSS.escape(b.boxId)}"]`)!

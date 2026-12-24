@@ -339,7 +339,7 @@ async def test_coverage_lists_couldnt_see_lines(client: AsyncClient, login, owne
     assert latest["regions"] == ["eu-west-1", "us-east-1"]
     assert latest["countsByKind"] == {"ec2_instance": 2, "vpc": 1}
     lines = {line["item"]: line["detail"] for line in latest["couldntSee"]}
-    assert set(latest["couldntSee"][0]) == {"key", "item", "detail", "costUsd", "link"}
+    assert set(latest["couldntSee"][0]) == {"key", "item", "detail", "costUsd", "costShown", "link"}
     assert latest["couldntSee"][0]["key"] == "denied"
     # Denied calls grouped by service; throttled and not-called ones are "couldn't check".
     assert "EC2 (denied)" in lines and "Turn on" not in lines["EC2 (denied)"]

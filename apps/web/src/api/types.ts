@@ -1,6 +1,8 @@
 // Mirrors the API's camelCase JSON (docs/09 §3). Generated OpenAPI types replace these
 // once the contract stabilises (ADR-005).
-import type { CurrencyMode } from '../lib/currency'
+import type { RateBasis, RateView, ViewCurrency } from '../lib/currency'
+import type { Shown } from '../lib/money'
+import type { ShowItem } from '../lib/shownStore'
 import type {
   AnswersInput,
   ConnectionGroups,
@@ -44,7 +46,8 @@ export interface Me {
   id: string
   email: string
   displayName: string | null
-  preferredCurrencyView: CurrencyMode
+  /** The currency this person reads every amount in (PRD v2 CUR AC1-AC3); USD to start with. */
+  currency: ViewCurrency
   memberships: Membership[]
   /** Cloudoptics staff (platform admins): the support access tool is shown. */
   staff?: boolean
@@ -83,7 +86,8 @@ export interface Tenant {
   id: string
   name: string
   countryCode: string
-  displayCurrency: string
+  /** The currency the workspace's bills are paid in (CUR AC9); not what anyone reads. */
+  paidInCurrency: string
   timeZone: string
   mfaRequired: boolean
   status: string
@@ -443,7 +447,7 @@ export interface MonthEndForecast {
 export interface CostForecast {
   status: 'no_data' | 'ready'
   currency: string
-  basis: 'official' | 'market'
+  basis: 'official' | 'market' | 'paid'
   dataThrough: string | null
   quote: FxQuote | null
   monthEnd: { month: string; forecast: MonthEndForecast; low: number; high: number } | null
@@ -452,18 +456,22 @@ export interface CostForecast {
   monthlyChargesUsd: number
   taxShare: number
   trendDays: number
-  /** Last month against the month before, each day at its own rate: change = usage + FX effect. */
+  /**
+   * Last month against the month before, each day at its own rate: change = usage + FX effect.
+   * Local amounts are decimal strings rounded once by the API; rates are the months' averages
+   * (words only).
+   */
   decomposition: {
     month: string
     previousMonth: string
     usd: number
     previousUsd: number
-    local: number | null
-    previousLocal: number | null
-    rate: number | null
-    previousRate: number | null
-    usageEffect: number | null
-    fxEffect: number | null
+    local: string | null
+    previousLocal: string | null
+    rate: string | null
+    previousRate: string | null
+    usageEffect: string | null
+    fxEffect: string | null
   } | null
 }
 
@@ -480,6 +488,8 @@ export interface CostContributor {
   usageTypeChangeUsd: number
   /** In USD; the page words it in the viewer's currency. */
   sentence: string
+  /** The change, each day at its own rate, rounded once by the API (CUR AC7). */
+  changeShown?: Shown | null
 }
 
 /** Month to date against the same days last month, by service and region (usage and purchases). */
@@ -493,6 +503,9 @@ export interface CostChanges {
   changeUsd: number
   rises: CostContributor[]
   falls: CostContributor[]
+  /** The period's spend and its change, each day at its own rate (CUR AC7). */
+  usdShown?: Shown | null
+  changeShown?: Shown | null
 }
 
 export interface CostSummary {
@@ -510,9 +523,11 @@ export interface CostSummary {
   lastLoadAt: string | null
   lastLoadStatus: 'succeeded' | 'failed' | 'superseded' | null
   /** Amortised (effective) cost after credits, plus the invoiced (billed) view. */
-  monthToDate: { effective: number; billed: number; credits: number } | null
+  /** effectiveShown: the month so far as its reader reads it, each day at its own rate (CUR B2). */
+  monthToDate: { effective: number; billed: number; credits: number; effectiveShown?: Shown | null } | null
   forecast: MonthEndForecast | null
   previousMonth: number | null
+  previousMonthShown?: Shown | null
   /** The latest check of this or last month's totals against AWS Cost Explorer. */
   reconciliation?: {
     status: 'ok' | 'mismatch' | 'failed'
@@ -581,25 +596,36 @@ export interface CostBreakdown {
   currency: 'USD'
   /** This month's spend excluding tax. */
   total: number
-  /** The largest items, then one "N more" item with key "other". */
-  items: { key: string; label: string; amount: number; share: number }[]
+  /**
+   * The largest items, then one "N more" item with key "other". `shown`: the item as its reader
+   * reads it, each day at its own rate, rounded once by the API (CUR AC7, review B2).
+   */
+  items: { key: string; label: string; amount: number; share: number; shown?: Shown | null }[]
+  totalShown?: Shown | null
 }
 
 export interface FxQuote {
   currency: string
-  /** Local currency units per 1 USD. */
-  rate: number
+  /** Local currency units per 1 USD, a decimal string (six places). */
+  rate: string
   rateDate: string
-  basis: 'official' | 'market'
-  /** manual: set by Cloudoptics staff; feed: reference feed (only when no staff rate exists). */
-  source: 'manual' | 'feed'
+  basis: 'official' | 'market' | 'paid'
+  /** manual: set by Cloudoptics staff; feed: reference feed (only when no staff rate exists); paid: the workspace's own. */
+  source: 'manual' | 'feed' | 'paid'
   /** Carried forward from an earlier day, or from the feed. */
   estimated: boolean
 }
 
+/** POST /fx/show: the amounts asked for, in order, as the reader sees them. */
+export interface ShowResult {
+  currency: ViewCurrency
+  basis: RateBasis
+  amounts: Shown[]
+}
+
 export interface CurrentRate {
   currency: string
-  basis: 'official' | 'market'
+  basis: 'official' | 'market' | 'paid'
   /** Null when no usable rate exists: show USD only. */
   quote: FxQuote | null
 }
@@ -987,9 +1013,14 @@ export interface MonthlyReport {
     /** Credits applied (zero or negative). */
     creditsUsd: number
   }
-  drivers: { serviceName: string; usd: number; previousUsd: number; changeUsd: number }[]
+  drivers: { serviceName: string; serviceCode?: string; usd: number; previousUsd: number; changeUsd: number }[]
   /** The biggest change by service and region against the same days of the month before. */
   whatChanged?: string | null
+  /**
+   * The report in USD, NGN and GBP, worked out when it was made (PRD v2 CUR AC4/AC7). Absent
+   * from reports made before currency choice: those read in USD, with a note.
+   */
+  views?: Record<string, ReportCurrencyView>
   budgets: { name: string; currency: string; amount: number; status: string; actual: number | null; actualPercent: number | null }[]
   savings: {
     openCount: number
@@ -1031,6 +1062,9 @@ export interface CreditsRunway {
   /** The credits expire before they would run out. */
   expiresFirst: boolean
   daily: { date: string; amount: number }[]
+  /** This month's credits and those since the balance, each day at its own rate (CUR AC7). */
+  appliedMonthShown?: Shown | null
+  usedSinceBalanceShown?: Shown | null
 }
 
 /** PRD v2 GRD (ADR-026): the budget guardrail check's states. `couldnt_check` is never shown as missing. */
@@ -1122,6 +1156,37 @@ export interface CreditBalanceInput {
   asOf?: string
   expiresOn?: string | null
   note?: string | null
+}
+
+/**
+ * The report in one currency a person can read (CUR AC4, AC5, AC7), worked out by the API when
+ * the report was made: every amount converted and rounded once (review B1), a period's amounts
+ * each day at its own rate (B2). Rates are words only (the months' averages, today's).
+ */
+export interface ReportCurrencyView {
+  currency: string
+  basis: 'official' | 'market' | 'paid'
+  estimated: boolean
+  total: Shown
+  previousTotal: Shown
+  change: Shown
+  usageEffect: string | null
+  fxEffect: string | null
+  rate: string | null
+  previousRate: string | null
+  /** The rate on the day the report was made: monthly savings use it. */
+  latestRate: string | null
+  latestDate: string | null
+  creditsApplied: Shown
+  anomaliesImpact: Shown
+  openSavings: Shown
+  doneSavings: Shown
+  realisedSavings: Shown
+  /** In the order of the report's drivers and top recommendations. */
+  drivers: { usd: Shown; previous: Shown; change: Shown }[]
+  topSavings: Shown[]
+  whatChanged?: string | null
+  credits?: string | null
 }
 
 export interface ReportList {
@@ -1233,7 +1298,8 @@ export interface RuleSettingsView {
 
 export interface TenantChange {
   name?: string
-  displayCurrency?: string
+  /** Admin: the currency the bills are paid in (CUR AC9). */
+  paidInCurrency?: string
   timeZone?: string
   /** Set both, or send null for both to clear (admin; used only to show payback). */
   engineerDayCost?: DayRate['engineerDayCost']
@@ -1410,12 +1476,15 @@ export interface SavingsPlanAdvice {
   options: CommitmentOption[]
   default: CommitmentOption | null
   ladder: { month: number; buyOn: string; buyHourlyUsd: number; totalHourlyUsd: number; sharePercent: number }[]
+  /** In the workspace's currency, worked out and rounded once by the API: decimal strings. */
   fx: {
     currency: string
-    rate: number
+    rate: string
     rateDate: string
     estimated: boolean
-    scenarios: { weakeningPercent: number; rate: number; monthlyLocal: number; upfrontLocal: number; totalLocal: number }[]
+    scenarios: { weakeningPercent: number; rate: string; monthlyLocal: string; upfrontLocal: string; totalLocal: string }[]
+    /** The "try a move" slider's steps (-30% to +80%, every 5%): each a month's cost. */
+    moves: { percent: number; monthlyLocal: string }[]
   } | null
   fxExposed: boolean
   currentCoveragePercent: number | null
@@ -1489,7 +1558,8 @@ export interface Api extends DeployApi {
   signIn(email: string, name?: string, options?: SignInOptions): Promise<void>
   signOut(): void
   me(): Promise<Me>
-  updateMe(view: CurrencyMode): Promise<Me>
+  /** Your currency (CUR AC3): saved on the server, so it follows you to every device. */
+  updateMe(currency: ViewCurrency): Promise<Me>
   createTenant(body: { name: string; countryCode: string }): Promise<Tenant>
   getTenant(tenantId: string): Promise<Tenant>
   updateTenant(tenantId: string, change: TenantChange): Promise<Tenant>
@@ -1648,6 +1718,10 @@ export interface Api extends DeployApi {
   /** The months with cost data, newest first. */
   costMonths(tenantId: string): Promise<CostMonths>
   fxCurrent(tenantId: string): Promise<CurrentRate>
+  /** Your currency's rates: every day from `from` to `to`, each month's, and today's (CUR AC6/AC7). */
+  fxView(tenantId: string, range?: { from?: string; to?: string }): Promise<RateView>
+  /** USD amounts in the reader's currency, converted and rounded once by the API (CUR B1). */
+  showMoney(tenantId: string, items: ShowItem[]): Promise<ShowResult>
   costForecast(tenantId: string): Promise<CostForecast>
   /** month: that whole ended month against the whole month before. */
   costChanges(tenantId: string, month?: string | null): Promise<CostChanges>

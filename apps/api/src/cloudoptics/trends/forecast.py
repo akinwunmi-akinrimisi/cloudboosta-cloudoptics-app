@@ -12,26 +12,29 @@
   (1.645 x residual standard deviation x the square root of the days), widened with each
   month ahead; at least 5% a month ahead and at most 50%.
 
-Amounts are USD. The workspace currency uses today's rate (``fx.quote``: staff-set, carried
-forward up to five days and flagged estimated); the page applies a scenario to that rate.
-Last month against the month before is split into usage and exchange-rate effects with
-each day converted at its own rate (FR-FX-05).
+Amounts are USD and the same for everyone in the workspace (``outlook``, cached). The viewer's
+currency is applied per request (``in_view``, PRD v2 CUR AC3, AC7): today's rate (staff-set,
+carried forward up to five days and flagged estimated), to which the page applies a scenario,
+and last month against the month before split into usage and exchange-rate effects with each
+day converted at its own rate (FR-FX-05).
 """
 
 from __future__ import annotations
 
 import calendar
+import dataclasses
 import math
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
+from decimal import Decimal
 from typing import Literal
 
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cloudoptics.fx import service as fx
+from cloudoptics.fx import book, shown
+from cloudoptics.fx.view import View
 from cloudoptics.ingestion import queries
 
 TREND_DAYS = 90
@@ -120,27 +123,28 @@ class MonthForecast:
 
 @dataclass(frozen=True)
 class Decomposition:
-    """Last month against the month before, in the workspace currency (FR-FX-05)."""
+    """Last month against the month before, in the viewer's currency (FR-FX-05). Local
+    amounts and rates are decimal strings, each rounded once (``fx.shown``)."""
 
     month: date
     previous_month: date
     usd: float
     previous_usd: float
-    local: float | None
-    previous_local: float | None
-    rate: float | None  # month average, local per USD
-    previous_rate: float | None
-    usage_effect: float | None
-    fx_effect: float | None
+    local: str | None
+    previous_local: str | None
+    rate: str | None  # month average, local per USD
+    previous_rate: str | None
+    usage_effect: str | None
+    fx_effect: str | None
 
 
 @dataclass(frozen=True)
 class Outlook:
     status: Literal["no_data", "ready"]
     currency: str
-    basis: fx.Basis
+    basis: book.ViewBasis
     data_through: date | None
-    quote: fx.Quote | None
+    quote: book.ViewQuote | None
     month_end: queries.Forecast | None
     month_end_month: date | None
     month_end_range: tuple[float, float] | None
@@ -149,22 +153,17 @@ class Outlook:
     tax_share: float  # tax as a share of the rest, added to each month ahead
     trend_days: int
     decomposition: Decomposition | None
+    #: The first day with bills (for the split's months); not shown.
+    first_day: date | None = None
 
 
 async def outlook(session: AsyncSession, tenant_id: uuid.UUID, today: date) -> Outlook:
-    """Inside a tenant-scoped transaction."""
-    tenant = (
-        await session.execute(
-            text("SELECT display_currency, fx_rate_basis FROM tenant WHERE id = :t"),
-            {"t": tenant_id},
-        )
-    ).one()
-    currency, basis = tenant.display_currency.strip(), tenant.fx_rate_basis
-    quote = await fx.quote(session, currency, today, basis)
+    """The USD forecast, the same for every member (cached by the route). Inside a
+    tenant-scoped transaction. ``in_view`` adds the viewer's currency."""
     span = await queries.data_range(session, today)
     if span is None:
         return Outlook(
-            "no_data", currency, basis, None, quote, None, None, None, [], 0.0, 0.0, 0, None
+            "no_data", "USD", "official", None, None, None, None, None, [], 0.0, 0.0, 0, None
         )
     first, last = span
     start = month_start(last)
@@ -211,10 +210,10 @@ async def outlook(session: AsyncSession, tenant_id: uuid.UUID, today: date) -> O
         )
     return Outlook(
         status="ready",
-        currency=currency,
-        basis=basis,
+        currency="USD",
+        basis="official",
         data_through=last,
-        quote=quote,
+        quote=None,
         month_end=month_end,
         month_end_month=start,
         month_end_range=(
@@ -225,15 +224,39 @@ async def outlook(session: AsyncSession, tenant_id: uuid.UUID, today: date) -> O
         monthly_charges_usd=round(monthly, 2),
         tax_share=round(tax_share, 4),
         trend_days=len(series),
-        decomposition=await decomposition(session, currency, start, first),
+        decomposition=None,
+        first_day=first,
     )
 
 
+async def in_view(session: AsyncSession, o: Outlook, view: View, today: date) -> Outlook:
+    """``o`` in ``view``'s currency: today's rate and the usage-and-rate split. A new
+    object: ``o`` may be the cached one."""
+    rates = await book.load(session, view.currency, view.basis, today, today, today)
+    split = None
+    if o.status == "ready" and o.month_end_month is not None and o.first_day is not None:
+        split = await decomposition(session, view, o.month_end_month, o.first_day, today)
+    return dataclasses.replace(
+        o,
+        currency=view.currency,
+        basis=view.basis,
+        quote=rates.latest,
+        decomposition=split,
+    )
+
+
+def _float(value: Decimal | None, *, rate: bool = False) -> str | None:
+    """A local amount (or a rate) as a decimal string, rounded once, half to even."""
+    if value is None:
+        return None
+    return shown.decimal_text(book.rate_text(value) if rate else book.money(value))
+
+
 async def decomposition(
-    session: AsyncSession, currency: str, this_month: date, first: date
+    session: AsyncSession, view: View, this_month: date, first: date, today: date
 ) -> Decomposition | None:
     """The month before ``this_month`` against the one before that; ``None`` until the
-    bills cover both."""
+    bills cover both. Each day converts at its own rate; amounts round once."""
     month = month_start(this_month - timedelta(days=1))
     previous = month_start(month - timedelta(days=1))
     if first > previous:
@@ -241,22 +264,19 @@ async def decomposition(
     end = this_month - timedelta(days=1)
     cur = await queries.period_totals(session, month, end)
     prev = await queries.period_totals(session, previous, month - timedelta(days=1))
-    cur_local = await fx.convert_days(session, currency, cur.by_day)
-    prev_local = await fx.convert_days(session, currency, prev.by_day)
-    split = (
-        fx.decompose(prev.total, prev_local.rate, cur.total, cur_local.rate)
-        if cur_local and prev_local
-        else None
-    )
+    rates = await book.load(session, view.currency, view.basis, previous, end, today)
+    cur_local = rates.convert_days(cur.by_day) if view.converted else None
+    prev_local = rates.convert_days(prev.by_day) if view.converted else None
+    split = book.split(prev_local, cur_local) if cur_local and prev_local else None
     return Decomposition(
         month=month,
         previous_month=previous,
         usd=cur.total,
         previous_usd=prev.total,
-        local=cur_local.local if cur_local else None,
-        previous_local=prev_local.local if prev_local else None,
-        rate=cur_local.rate if cur_local else None,
-        previous_rate=prev_local.rate if prev_local else None,
-        usage_effect=split.usage_effect if split else None,
-        fx_effect=split.fx_effect if split else None,
+        local=_float(cur_local.local) if cur_local else None,
+        previous_local=_float(prev_local.local) if prev_local else None,
+        rate=_float(cur_local.rate, rate=True) if cur_local else None,
+        previous_rate=_float(prev_local.rate, rate=True) if prev_local else None,
+        usage_effect=_float(split.usage_effect) if split else None,
+        fx_effect=_float(split.fx_effect) if split else None,
     )

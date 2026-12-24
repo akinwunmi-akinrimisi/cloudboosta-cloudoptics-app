@@ -133,7 +133,7 @@ describe('Demo exports', () => {
     return { api, tenantId: tenant.id }
   }
 
-  it('makes a small CSV from what the demo shows, in both currencies', async () => {
+  it('CUR-AC4 makes a small CSV from what the demo shows, in the reader\'s currency with the rate basis in the header', async () => {
     const { api, tenantId } = await workspace()
     const month = new Date().toISOString().slice(0, 7)
     const made = await api.createExport(tenantId, { kind: 'costs', start: `${month}-01`, end: `${month}-28`, groupBy: ['service'] })
@@ -141,13 +141,24 @@ describe('Demo exports', () => {
     expect(made.rowCount).toBeGreaterThan(0)
     const csv = await (await api.downloadExport(tenantId, made.id)).text()
     const [header] = csv.replace('﻿', '').split('\r\n')
+    // USD is everyone's default view: the converted column says so, at a rate of 1.
     expect(header).toBe(
-      'period_start,period_end,service_code,service_name,amortised_cost_usd,amortised_cost_zar,fx_rate_avg,provider',
+      'period_start,period_end,service_code,service_name,amortised_cost_usd,amortised_cost_in_usd,' +
+        'rate_usd_per_usd,rate_basis,rate_date,rate_estimated,provider',
     )
-    expect(csv.replace('﻿', '').split('\r\n')[1]?.endsWith(',aws')).toBe(true)
+    // Each row carries its rate, that rate's basis and date and whether it was estimated (review B3, S2).
+    expect(csv.replace('﻿', '').split('\r\n')[1]).toMatch(/,1\.000000,official,\d{4}-\d{2}-\d{2},false,aws$/)
     expect((await api.listExports(tenantId)).exports.map((e) => e.id)).toEqual([made.id])
     const recs = await api.createExport(tenantId, { kind: 'recommendations' })
     expect(await (await api.downloadExport(tenantId, recs.id)).text()).toContain('evidence_summary')
+    await api.updateMe('GBP')
+    const gbp = await api.createExport(tenantId, { kind: 'budgets' })
+    const [budgetHeader] = (await (await api.downloadExport(tenantId, gbp.id)).text()).replace('﻿', '').split('\r\n')
+    expect(budgetHeader).toBe(
+      'name,currency,amount,status,actual,actual_usd,forecast,amount_in_gbp,actual_in_gbp,' +
+        'rate_gbp_per_usd,rate_basis,rate_date,rate_estimated,providers',
+    )
+    await api.updateMe('USD')
   })
 
   it('runs daily costs as a large export and limits exports to 10 an hour', async () => {

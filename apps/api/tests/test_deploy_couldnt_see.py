@@ -436,7 +436,9 @@ S4_DIGEST = "5d003de5b5300846ba5cc4c749f5fa9009c03202710353bc869c80072c2342ca"
 
 
 def _digest(lines: list[CouldntSee]) -> str:
-    blob = "\n".join(line.model_dump_json(by_alias=True) for line in lines)
+    """The lines as main gave them: ``costShown`` (PRD v2 CUR, the same amount in the
+    reader's currency) came later and is left out; every other field is compared."""
+    blob = "\n".join(line.model_dump_json(by_alias=True, exclude={"cost_shown"}) for line in lines)
     return hashlib.sha256(blob.encode()).hexdigest()
 
 

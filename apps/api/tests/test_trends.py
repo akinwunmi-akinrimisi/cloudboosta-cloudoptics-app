@@ -12,6 +12,7 @@ from httpx import AsyncClient
 from test_budgets import ACCOUNT, OTHER, workspace
 from test_digest import member
 
+from cloudoptics.fx.view import View
 from cloudoptics.ingestion import queries
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.reporting import digest, monthly
@@ -24,6 +25,8 @@ NAMES = {
     "AmazonRoute53": "Amazon Route 53",
     "AWSLambda": "AWS Lambda",
 }
+
+GBP_VIEW = View("GBP", "official", ("official",))
 
 
 def bill(
@@ -146,7 +149,8 @@ async def test_forecast_with_monthly_charges_trend_rate_and_fx_split(
         bill(owner_sql, tenant, connection, day, 17 if day >= date(2026, 10, 8) else 10)
     support(owner_sql, tenant, connection, date(2026, 8, 1))
     support(owner_sql, tenant, connection, date(2026, 9, 1))
-    me = (await client.get("/v1/me", headers=admin)).json()
+    # The viewer's currency (PRD v2 CUR AC3); the workspace is British but the choice is theirs.
+    me = (await client.patch("/v1/me", json={"currency": "GBP"}, headers=admin)).json()
     for day in days(date(2026, 8, 1), date(2026, 9, 30)):
         owner_sql(
             "INSERT INTO fx_rate (id, currency, rate_date, basis, rate, source, entered_by) "
@@ -166,7 +170,7 @@ async def test_forecast_with_monthly_charges_trend_rate_and_fx_split(
     assert (o["status"], o["currency"], o["dataThrough"]) == ("ready", "GBP", "2026-10-14")
     # Today's rate: set on the 12th, carried forward so flagged estimated.
     assert (o["quote"]["rate"], o["quote"]["rateDate"], o["quote"]["estimated"]) == (
-        0.7, "2026-10-12", True,
+        "0.700000", "2026-10-12", True,
     )  # fmt: skip
     # 7 x 10 + 7 x 17 = 189 so far; 17 days left at the last 7 days' 17 a day; Support's
     # 100 is not on October's bills yet.
@@ -192,8 +196,10 @@ async def test_forecast_with_monthly_charges_trend_rate_and_fx_split(
     assert widths == sorted(widths)
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=uuid.UUID(tid))
-        direct = await forecast.outlook(session, uuid.UUID(tid), date(2026, 10, 15))
-    assert direct.decomposition is not None and direct.decomposition.fx_effect == -20
+        usd = await forecast.outlook(session, uuid.UUID(tid), date(2026, 10, 15))
+        assert usd.currency == "USD" and usd.quote is None and usd.decomposition is None
+        direct = await forecast.in_view(session, usd, GBP_VIEW, date(2026, 10, 15))
+    assert direct.decomposition is not None and direct.decomposition.fx_effect == "-20.00"
     assert [m.amount for m in direct.months] == [m["amount"] for m in o["months"]]
 
     # September against August: usage (400 - 410 USD) at August's 0.8 and the rate move
@@ -202,8 +208,10 @@ async def test_forecast_with_monthly_charges_trend_rate_and_fx_split(
     assert (d["month"], d["previousMonth"], d["usd"], d["previousUsd"]) == (
         "2026-09", "2026-08", 400, 410,
     )  # fmt: skip
-    assert (d["local"], d["previousLocal"], d["rate"], d["previousRate"]) == (300, 328, 0.75, 0.8)
-    assert (d["usageEffect"], d["fxEffect"]) == (-8, -20)
+    assert (d["local"], d["previousLocal"], d["rate"], d["previousRate"]) == (
+        "300.00", "328.00", "0.750000", "0.800000"
+    )  # fmt: skip
+    assert (d["usageEffect"], d["fxEffect"]) == ("-8.00", "-20.00")
 
     # Once Support lands on 1 October it is in the month so far, not projected again.
     support(owner_sql, tenant, connection, date(2026, 10, 1))

@@ -10,7 +10,7 @@ import { exportHeader } from './exportHeader'
 import { exportSvg } from './exportSvg'
 import { EXPORT_THEME } from './exportTheme'
 import { ATTRIBUTION } from './icons'
-import { HOSTILE, blobText, exportInputFor, hostileNames, mockIconFetch, threeTier } from './testing'
+import { HOSTILE, blobText, exportInputFor, hostileNames, inCurrency, mockIconFetch, threeTier, usd } from './testing'
 
 const neutral = neutralCapture as Diagram
 
@@ -64,11 +64,10 @@ describe('svg export', () => {
     const usdLines = [...usd.doc.querySelectorAll('text')].map((t) => t.textContent)
     expect(usdLines).toContain('Amounts in USD.')
     vi.restoreAllMocks()
-    const local = await svgOf(threeTier, { fx: { currency: 'NGN', rate: 1500, estimated: true }, view: 'local' })
+    const naira = { ...inCurrency(threeTier, 'NGN', '1500', true), fx: { currency: 'NGN', rate: '1500.000000', estimated: true, basis: 'official' } }
+    const local = await svgOf(naira, { wanted: 'NGN' })
     const lines = [...local.doc.querySelectorAll('text')].map((t) => t.textContent ?? '')
-    expect(
-      lines.some((l) => /^Amounts in NGN\. Billed in USD; converted at about ≈.*1,500\.00 per \$ \(average of daily rates\)\.$/.test(l)),
-    ).toBe(true)
+    expect(lines.join(' ')).toContain("Amounts in NGN. Billed in USD; each day converted at that day's rate (average about ≈NGN 1,500.00 per $).")
   })
 
   it('header has the name, period, total, parts and drawn-on line', async () => {
@@ -80,11 +79,23 @@ describe('svg export', () => {
     expect(lines).toContain('Drawn from configuration on 16 Dec 2026. Advisory only.')
     expect(lines).toContain(ATTRIBUTION)
     // S35: when parts beyond the drawing carry money they are stated, so the parts add up.
-    const withParts = await exportInputFor({ ...threeTier, notDrawnUsd: '1.000000', totalUsd: '122.220000' })
+    const withParts = await exportInputFor({
+      ...threeTier,
+      notDrawnUsd: '1.000000',
+      totalUsd: '122.220000',
+      notDrawnShown: usd('1.00'),
+      totalShown: usd('122.22'),
+    })
     expect(exportHeader(withParts)).toContain('Other resources in this application (not drawn): $1.00')
     // The same rule as the page and the table: a part that shows no money is left out.
     expect(lines.some((l) => l.includes('not drawn'))).toBe(false)
-    const tiny = await exportInputFor({ ...threeTier, notDrawnUsd: '0.000400', totalUsd: '121.220400' })
+    // The server shares a part that rounds to nothing out as 0.00.
+    const tiny = await exportInputFor({
+      ...threeTier,
+      notDrawnUsd: '0.000400',
+      totalUsd: '121.220400',
+      notDrawnShown: usd('0.00'),
+    })
     expect(exportHeader(tiny).some((l) => l.includes('not drawn'))).toBe(false)
   })
 

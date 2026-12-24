@@ -156,10 +156,10 @@ test.describe('application diagram (demo build)', () => {
     await expect(rows).toHaveCount(count)
   })
 
-  test('badges fit their resource and box totals never cover box names, in USD, Local and Both', async ({ page }) => {
+  test('badges fit their resource and box totals never cover box names, in USD, NGN and GBP', async ({ page }) => {
     // Real text measurement (getBBox): CI's Linux fonts render wider than Windows.
     const region = await openDiagram(page)
-    for (const mode of ['USD', 'Local', 'Both']) {
+    for (const mode of ['USD', 'NGN', 'GBP']) {
       await page.getByRole('button', { name: mode, exact: true }).click()
       await expect(page.getByRole('button', { name: mode, exact: true })).toHaveAttribute('aria-pressed', 'true')
       const bad = await region.evaluate((root) => {

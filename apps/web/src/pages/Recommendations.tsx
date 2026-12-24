@@ -22,6 +22,7 @@ import { useEscapeToClose } from '../components/overlay'
 import { Alert, Button, Card, cx } from '../components/ui'
 import { accountLabel, accountNoun } from '../lib/providers'
 import { RULES } from '../lib/rules'
+import { formatAmount } from '../lib/money'
 import { Kpi, useCloudWords, useMoney, useWorkspace } from './Workspace'
 
 const FACTORS: Record<string, string> = {
@@ -809,11 +810,12 @@ function evidenceValue(e: Recommendation['evidence'][number], money: (usd: numbe
   if (MONEY.has(e.kind) && typeof v === 'number') return `${money(v)}/mo`
   if (e.kind === 'extendedSupportUsd' && typeof v === 'number') return `${money(v)}${days}`
   if (e.kind === 'billedDays' && typeof e.days === 'number') return `${String(v)} of the last ${e.days}`
-  if (MONEY_HOUR.has(e.kind) && typeof v === 'number') return `USD ${v.toFixed(3)}/h${days}`
+  // Hourly prices AWS sets in USD stay in USD, labelled (CUR AC4 exception), as the API sent them.
+  if (MONEY_HOUR.has(e.kind) && typeof v === 'number') return `${formatAmount(String(v), 'USD', { code: true })}/h${days}`
   if (e.kind === 'busiestDayNetworkMb' && typeof v === 'number') return `${v} MB${days}`
   if (e.kind === 'scheduledHoursPerWeek' && typeof v === 'number') return `${v} hours a week`
   if (e.kind === 'hoursOffPerMonth' && typeof v === 'number') return `${Math.round(v)} hours a month`
-  if (e.kind === 'hourlyRateUsd' && typeof v === 'number') return `$${v.toFixed(3)}`
+  if (e.kind === 'hourlyRateUsd' && typeof v === 'number') return formatAmount(String(v), 'USD', { code: true })
   if (e.kind === 'nonProduction' && typeof v === 'string')
     return v.replace(/^tag /, 'tagged ').replace(/^name /, 'named ')
   if (DATES.has(e.kind) && typeof v === 'string') return new Date(v).toLocaleDateString('en-GB')

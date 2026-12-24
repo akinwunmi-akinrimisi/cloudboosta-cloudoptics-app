@@ -15,6 +15,8 @@ import capturedDetail from '../../api/__fixtures__/costmap-application.json'
 import capturedList from '../../api/__fixtures__/costmap-applications.json'
 import capturedCosts from '../../api/__fixtures__/costmap-costs.json'
 import type { ApplicationCosts, ConnectionGroups, GroupDetail, MapCosts, MapCoverage } from '../../api/costmap'
+import type { ViewCurrency } from '../../lib/currency'
+import type { Shown } from '../../lib/money'
 import { DemoApi } from '../../api/demo'
 import type { Role } from '../../api/types'
 import { ApiProvider } from '../../app/context'
@@ -58,6 +60,19 @@ export const GROUP = {
   web: '00000000-0000-4000-8000-000000000008',
 } as const
 
+/** A USD reader's amount as the cost routes send it (fx.shown.ShownMoney). */
+export function usdShown(amount: string): Shown {
+  return { amount, currency: 'USD', kind: 'days', estimated: false, rate: null, rateDate: null, basis: null, noRate: false }
+}
+
+const app = (groupId: string, cost: string, sharedIn: string) => ({
+  groupId,
+  costUsd: `${cost}0000`,
+  sharedInUsd: `${sharedIn}0000`,
+  costShown: usdShown(cost),
+  sharedInShown: usdShown(sharedIn),
+})
+
 /**
  * The captured costs entry, re-pointed at the captured list's groups: every part below adds up
  * to the total (288.50), as the server's do.
@@ -69,19 +84,30 @@ export function costsFor(connectionId: string, over: Partial<MapCosts> = {}): Ma
       ...base!,
       connectionId,
       totalUsd: '288.500000',
-      applications: [
-        { groupId: GROUP.shopDev, costUsd: '30.000000', sharedInUsd: '0.000000' },
-        { groupId: GROUP.web, costUsd: '120.000000', sharedInUsd: '20.000000' },
-        { groupId: GROUP.adminAlb, costUsd: '45.500000', sharedInUsd: '0.000000' },
-        { groupId: GROUP.reports, costUsd: '10.000000', sharedInUsd: '0.000000' },
-        { groupId: GROUP.analytics, costUsd: '0.000000', sharedInUsd: '0.000000' },
+      totalShown: usdShown('288.50'),
+      // As the server shares them out (costmap/local.py): they add up to the total.
+      summary: [
+        { key: 'applications', shown: usdShown('205.50') },
+        { key: 'shared', shown: usdShown('15.00') },
+        { key: 'not-in-application', shown: usdShown('8.00') },
+        { key: 'data-transfer', shown: usdShown('4.00') },
+        { key: 'not-tied-Credit', shown: usdShown('-5.00') },
+        { key: 'not-tied-Tax', shown: usdShown('3.00') },
+        { key: 'not-found', shown: usdShown('58.00') },
       ],
-      shared: [{ groupId: GROUP.shared, costUsd: '15.000000' }],
+      applications: [
+        app(GROUP.shopDev, '30.00', '0.00'),
+        app(GROUP.web, '120.00', '20.00'),
+        app(GROUP.adminAlb, '45.50', '0.00'),
+        app(GROUP.reports, '10.00', '0.00'),
+        app(GROUP.analytics, '0.00', '0.00'),
+      ],
+      shared: [{ groupId: GROUP.shared, costUsd: '15.000000', costShown: usdShown('15.00') }],
       notInApplicationUsd: '8.000000',
-      dataTransferNotTied: [{ accountId: '111122223333', region: 'us-east-1', costUsd: '4.000000' }],
+      dataTransferNotTied: [{ accountId: '111122223333', region: 'us-east-1', costUsd: '4.000000', costShown: usdShown('4.00') }],
       notTied: [
-        { category: 'Credit', costUsd: '-5.000000' },
-        { category: 'Tax', costUsd: '3.000000' },
+        { category: 'Credit', costUsd: '-5.000000', costShown: usdShown('-5.00') },
+        { category: 'Tax', costUsd: '3.000000', costShown: usdShown('3.00') },
       ],
       ...over,
     },
@@ -93,7 +119,8 @@ export function appCostsFor(connectionId: string, over: Partial<ApplicationCosts
   return { ...(capturedAppCosts as unknown as ApplicationCosts), connectionId, ...over }
 }
 
-export async function workspace(role: Role) {
+/** A demo workspace for `role`; `currency` is the viewer's own choice (CUR AC3), USD by default. */
+export async function workspace(role: Role, currency: ViewCurrency = 'USD') {
   const api = new DemoApi(0)
   await api.signIn('ngozi@example.com')
   const tenant = await api.createTenant({ name: 'Abuja Analytics', countryCode: 'NG' })
@@ -103,6 +130,7 @@ export async function workspace(role: Role) {
     createCurExport: true,
   })
   await api.validateConnection(tenant.id, setup.connection.id)
+  await api.updateMe(currency)
   const me = await api.me()
   vi.spyOn(api, 'me').mockResolvedValue({ ...me, memberships: me.memberships.map((m) => ({ ...m, role })) })
   const coverage: MapCoverage = {

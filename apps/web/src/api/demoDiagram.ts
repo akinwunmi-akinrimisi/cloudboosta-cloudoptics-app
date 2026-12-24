@@ -9,6 +9,9 @@
 import type { CouldntSee, Diagram, DiagramBox, DiagramEdge, DiagramNode, SubnetType } from './costmap'
 import { demoApplicationCosts, demoMapCosts } from './demoCosts'
 import { demoDetail, type DemoGroups } from './demoCostmap'
+import { addDec, decText, demoCostShown, demoParts, parseDec, roundHalfEven } from './demoMoney'
+import type { Dec } from '../lib/decimal'
+import { minorDigits, type Shown } from '../lib/money'
 
 const ACCOUNT = '210987654321'
 const REGION = 'eu-west-1'
@@ -48,7 +51,7 @@ export function demoDiagram(
   now = Date.now(),
 ): Diagram {
   const g = demoDetail(estate, groupId)
-  const costs = demoApplicationCosts(estate, groupId, now)
+  const costs = demoApplicationCosts(estate, groupId, now, currency, rate)
   const account = demoMapCosts(connectionId, estate, currency, rate, now)
   const lines = new Map(costs.lines.map((l) => [l.nodeId, l]))
   const live = estate.groups.filter((x) => x.status !== 'rejected' && x.mergedInto === null)
@@ -137,6 +140,24 @@ export function demoDiagram(
   const total = micro(costs.costUsd)
   const drawn = nodes.reduce((s, n) => s + (n.allocatedUsd === null ? 0 : micro(n.allocatedUsd)), 0)
   const dataTransfer = account.dataTransferNotTied.reduce((s, x) => s + micro(x.costUsd), 0)
+  // As the server (diagram_routes._share_out): the drawn resources, the members not drawn and
+  // the rounding part shared out with the total; boxes and "shared" sum the shared-out figures.
+  const rateText = rate === undefined ? null : String(rate)
+  const counted = nodes.filter((n) => costed && !n.possible && n.allocatedUsd !== null)
+  const shares = demoParts([...counted.map((n) => n.allocatedUsd!), usd(0), usd(total - drawn)], usd(total), currency, rateText)
+  const boxSums = new Map<string, Dec>()
+  let sharedSum = parseDec('0')
+  counted.forEach((n, i) => {
+    const part = shares.rows[i]!
+    n.allocatedShown = part
+    n.nodeCostShown = demoCostShown(n.nodeCostUsd!, currency, rateText)
+    const amount = parseDec(part.amount)
+    if (n.shared) sharedSum = addDec(sharedSum, amount)
+    for (let at: string | null | undefined = n.boxId; at; at = boxes.get(at)?.parent) {
+      boxSums.set(at, addDec(boxSums.get(at) ?? parseDec('0'), amount))
+    }
+  })
+  const sumShown = (d: Dec): Shown => ({ ...shares.total, amount: decText(roundHalfEven(d, minorDigits(shares.total.currency))) })
   const couldntSee: CouldntSee[] = [
     ...g.couldntSee.map((l) => ({ key: FIXED_KEY[l.item] ?? 'traffic', costUsd: null, link: null, ...l })),
     ...nodes
@@ -153,6 +174,7 @@ export function demoDiagram(
       item: 'Data transfer not tied to a resource',
       detail: 'Across this account, shown as a total, not shared out.',
       costUsd: usd(dataTransfer),
+      costShown: demoCostShown(usd(dataTransfer), currency, rateText),
       link: null,
     },
     ...(nodes.some((n) => n.possible)
@@ -185,6 +207,12 @@ export function demoDiagram(
     roundingUsd: costed ? usd(total - drawn) : null,
     notTiedUsd: costed ? usd(dataTransfer) : null,
     notTiedBreakdown: account.notTied,
+    totalShown: costed ? shares.total : null,
+    notDrawnShown: costed ? shares.rows[counted.length]! : null,
+    roundingShown: costed ? shares.rows[counted.length + 1]! : null,
+    notTiedShown: costed ? demoCostShown(usd(dataTransfer), currency, rateText) : null,
+    sharedShown: costed ? sumShown(sharedSum) : null,
+    boxShown: costed ? Object.fromEntries([...boxSums].map(([id, d]) => [id, sumShown(d)])) : {},
     icons: 'aws',
     iconSet: '2026-07-31',
     boxes: [...boxes.values()],

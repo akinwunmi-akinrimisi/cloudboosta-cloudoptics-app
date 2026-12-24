@@ -6,8 +6,8 @@ import { useApi } from '../app/context'
 import type { Commitment, CommitmentKind, CommitmentOption, CommitmentPayment, SavingsPlanAdvice, SavingsPlanAdvisory } from '../api/types'
 import { DailySpendChart } from '../components/charts'
 import { Alert, Button, Card, cx } from '../components/ui'
-import { formatMoney } from '../lib/currency'
-import { Kpi, useCloudWords, useMoney, useWorkspace } from './Workspace'
+import { formatAmount, formatRate } from '../lib/money'
+import { Kpi, useCloudWords, useDailyBars, useMoney, useWorkspace } from './Workspace'
 
 const KIND: Record<CommitmentKind, string> = {
   savings_plan: 'Savings Plan',
@@ -34,7 +34,13 @@ const STATUS_NOTE: Record<Exclude<SavingsPlanAdvice['status'], 'ok'>, string> = 
     'The usage that is always there, after the other recommendations, is too small for a commitment to be worth it now. Nothing to buy.',
 }
 
-const hourly = (usd: number) => `USD ${usd.toFixed(3)}/h`
+/**
+ * Prices AWS sets in US dollars stay in US dollars, labelled "USD" (CUR AC4 exceptions): the
+ * hourly commitment and the plan's totals are what is bought, in the currency it is bought in.
+ * Shown as the API sent them, never rounded here.
+ */
+const usdPrice = (usd: number) => formatAmount(String(usd), 'USD', { code: true })
+const hourly = (usd: number) => `${usdPrice(usd)}/h`
 const percent = (v: number | null | undefined) => (v === null || v === undefined ? '—' : `${v.toFixed(1)}%`)
 
 function months(v: number): string {
@@ -200,14 +206,20 @@ function Advice({ advice: a, advisory, several }: { advice: SavingsPlanAdvice; a
           On-demand EC2, Fargate and Lambda each day (not Spot, not already covered), before taking off other
           recommendations.
         </p>
-        <DailySpendChart points={a.dailyEligible} currency="USD" label="Daily coverable on-demand spend" />
+        <CoverableChart daily={a.dailyEligible} />
         <Sizing advice={a} />
       </Card>
       {o && <Matrix options={a.options} best={o} />}
       {o && a.status === 'ok' && a.ladder.length > 0 && <Ladder advice={a} advisory={advisory} />}
-      {o && a.status === 'ok' && a.fx && <FxStress advice={a} option={o} />}
+      {o && a.status === 'ok' && a.fx && <FxStress advice={a} />}
     </section>
   )
+}
+
+/** Each day at its own rate, converted by the API (CUR AC4, AC7; review S4). */
+function CoverableChart({ daily }: { daily: { date: string; amount: number }[] }) {
+  const shown = useDailyBars(daily)
+  return <DailySpendChart points={shown.bars} currency={shown.currency} total={shown.total} label="Daily coverable on-demand spend" />
 }
 
 function Coverage({ current, target }: { current: number | null; target: number | null }) {
@@ -255,9 +267,7 @@ function Recommended({ advice: a, option: o, returnWindowDays }: { advice: Savin
         <Stat label="Pays back" value={months(o.breakEvenMonths)} />
         <Stat
           label="Total over the term"
-          value={`${formatMoney(o.totalCommitmentUsd, 'USD', { compact: true })}${
-            fxNow && a.fx ? ` · ${formatMoney(fxNow.totalLocal, a.fx.currency, { compact: true })}` : ''
-          }`}
+          value={`${usdPrice(o.totalCommitmentUsd)}${fxNow && a.fx ? ` · ${formatAmount(fxNow.totalLocal, a.fx.currency)}` : ''}`}
         />
       </dl>
       {a.declineTolerancePercent !== null && (
@@ -276,6 +286,7 @@ function Recommended({ advice: a, option: o, returnWindowDays }: { advice: Savin
 }
 
 function Sizing({ advice: a }: { advice: SavingsPlanAdvice }) {
+  const { money } = useMoney()
   const b = a.baseline
   return (
     <details className="mt-4 text-sm">
@@ -283,7 +294,7 @@ function Sizing({ advice: a }: { advice: SavingsPlanAdvice }) {
       <ul className="mt-2 list-disc space-y-1 pl-5 text-secondary">
         <li>
           {b.nettedUsdMonth > 0
-            ? `Open recommendations on servers (idle, rightsizing, newer types, schedules) would save USD ${b.nettedUsdMonth.toFixed(2)} a month; we take that off first so nothing is counted twice.`
+            ? `Open recommendations on servers (idle, rightsizing, newer types, schedules) would save ${money(b.nettedUsdMonth)} a month; we take that off first so nothing is counted twice.`
             : 'No open recommendations on servers to take off first.'}
         </li>
         <li>
@@ -316,8 +327,8 @@ function Matrix({ options, best }: { options: CommitmentOption[]; best: Commitme
         {o.discountPercent.toFixed(0)}%{o.discountFromAws && <span title="AWS's estimate for your usage">*</span>}
       </td>
       <td className="py-2 pr-3 text-right tabular-nums">{money(o.monthlySavingsUsd)}</td>
-      <td className="py-2 pr-3 text-right tabular-nums">{formatMoney(o.upfrontUsd, 'USD', { compact: true })}</td>
-      <td className="py-2 pr-3 text-right tabular-nums">{formatMoney(o.totalCommitmentUsd, 'USD', { compact: true })}</td>
+      <td className="py-2 pr-3 text-right tabular-nums">{usdPrice(o.upfrontUsd)}</td>
+      <td className="py-2 pr-3 text-right tabular-nums">{usdPrice(o.totalCommitmentUsd)}</td>
       <td className="py-2 text-right tabular-nums">{o.breakEvenMonths <= 0 ? '—' : `${o.breakEvenMonths.toFixed(1)} mo`}</td>
     </tr>
   )
@@ -380,18 +391,20 @@ function Ladder({ advice: a, advisory }: { advice: SavingsPlanAdvice; advisory: 
   )
 }
 
-function FxStress({ advice: a, option: o }: { advice: SavingsPlanAdvice; option: CommitmentOption }) {
+function FxStress({ advice: a }: { advice: SavingsPlanAdvice }) {
   const [shift, setShift] = useState(20)
   const fx = a.fx
   if (!fx) return null
-  const monthlyUsd = o.totalCommitmentUsd / (12 * o.termYears)
-  const local = (rate: number) => formatMoney(monthlyUsd * rate, fx.currency)
+  // Every amount and rate here was worked out and rounded once by the API (review B1).
+  const local = (amount: string) => formatAmount(amount, fx.currency)
+  const today = fx.scenarios.find((s) => s.weakeningPercent === 0)
+  const tried = fx.moves.find((m) => m.percent === shift)
   return (
     <Card className="p-5">
       <h3 className="mb-1 text-base font-semibold">In {fx.currency}, if the currency weakens</h3>
       <p className="mb-3 text-sm text-secondary">
         The commitment is billed in US dollars. At {fx.estimated ? '≈' : ''}
-        {fx.rate.toLocaleString()} {fx.currency} per USD ({day(fx.rateDate)}) it costs {local(fx.rate)} a month.
+        {formatRate(fx.rate)} {fx.currency} per USD ({day(fx.rateDate)}) it costs {today ? local(today.monthlyLocal) : '—'} a month.
       </p>
       <div className="overflow-x-auto" role="region" aria-label="Cost if the currency weakens" tabIndex={0}>
       <table className="w-full text-sm">
@@ -407,9 +420,9 @@ function FxStress({ advice: a, option: o }: { advice: SavingsPlanAdvice; option:
           {fx.scenarios.map((s) => (
             <tr key={s.weakeningPercent}>
               <td className="py-2 pr-3">{s.weakeningPercent === 0 ? 'Today’s rate' : `${fx.currency} weakens ${s.weakeningPercent}%`}</td>
-              <td className="py-2 pr-3 text-right tabular-nums">{s.rate.toLocaleString()}</td>
-              <td className="py-2 pr-3 text-right tabular-nums">{formatMoney(s.monthlyLocal, fx.currency)}</td>
-              <td className="py-2 text-right tabular-nums">{formatMoney(s.totalLocal, fx.currency)}</td>
+              <td className="py-2 pr-3 text-right tabular-nums">{formatRate(s.rate)}</td>
+              <td className="py-2 pr-3 text-right tabular-nums">{local(s.monthlyLocal)}</td>
+              <td className="py-2 text-right tabular-nums">{local(s.totalLocal)}</td>
             </tr>
           ))}
         </tbody>
@@ -417,7 +430,7 @@ function FxStress({ advice: a, option: o }: { advice: SavingsPlanAdvice; option:
       </div>
       <label className="mt-4 flex flex-col gap-1 text-sm">
         <span>
-          Try a move of <strong>{shift}%</strong>: {local(fx.rate * (1 + shift / 100))} a month
+          Try a move of <strong>{shift}%</strong>: {tried ? local(tried.monthlyLocal) : '—'} a month
         </span>
         <input
           type="range"

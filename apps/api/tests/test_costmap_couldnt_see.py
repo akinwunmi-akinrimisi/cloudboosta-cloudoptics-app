@@ -161,7 +161,16 @@ async def test_group_detail_uses_builder(client: AsyncClient, login, owner_sql) 
     assert "traffic" in lines
     assert lines["containers"]["link"] == "split_data"
     assert Decimal(lines["data_transfer"]["costUsd"]) > 0
-    assert all(set(line) == {"key", "item", "detail", "costUsd", "link"} for line in lines.values())
+    assert all(
+        set(line) == {"key", "item", "detail", "costUsd", "costShown", "link"}
+        for line in lines.values()
+    )
+    # The amount as the reader sees it: a USD reader's figure rounded once.
+    shown = lines["data_transfer"]["costShown"]
+    assert (shown["currency"], shown["amount"]) == (
+        "USD",
+        str(Decimal(lines["data_transfer"]["costUsd"]).quantize(Decimal("0.01"))),
+    )
     # The same lines as the builder over the same facts.
     assert lines["traffic"]["detail"] == S1_FIXED["Actual traffic between resources"]
 

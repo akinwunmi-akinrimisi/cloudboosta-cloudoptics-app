@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ConnectionGroups, GroupDetail } from '../../api/costmap'
 import { ApiError } from '../../api/types'
-import { costsFor, detailFor, listFor, open, suggestionFor, workspace } from './testing'
+import { costsFor, detailFor, listFor, open, suggestionFor, usdShown, workspace } from './testing'
 
 // ADR-023 screen 3: review one group. Every write sends the version it was drawn from; a 409
 // shows the server's words with Reload and is never retried.
@@ -212,6 +212,7 @@ describe('Group review', () => {
           item: 'Data transfer not tied to a resource',
           detail: 'Across this account, shown as a total, not shared out.',
           costUsd: '4.000000',
+          costShown: usdShown('4.00'),
           link: null,
         },
         { key: 'nat_estimate', item: nat, detail: 'shop-nat-a: estimate.', costUsd: null, link: null },

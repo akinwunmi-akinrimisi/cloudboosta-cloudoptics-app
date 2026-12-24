@@ -8,6 +8,8 @@ exchange rates. A heavy read's weak ETag hashes:
 
 - the API version (a deploy can change a response's shape),
 - the tenant, the user and their role (responses can depend on who asks: ``assignee=me``),
+- the user's currency (PRD v2 CUR AC3: a forecast's rate and split follow it, so a 304 must
+  not hand back the figures of the currency they had before),
 - both data versions,
 - a 30-minute time bucket (``today`` defaults to the current date, UTC or the workspace's
   time zone; 30 minutes covers every whole- and half-hour zone),
@@ -50,7 +52,8 @@ CACHE_CONTROL = "private, no-cache"
 VERSIONS = text(
     "SELECT coalesce((SELECT version FROM tenant_data_version "
     "WHERE tenant_id = app_current_tenant()), 0) AS tenant, "
-    "(SELECT version FROM fx_data_version) AS fx"
+    "(SELECT version FROM fx_data_version) AS fx, "
+    "(SELECT currency FROM app_user WHERE id = app_current_user()) AS viewer"
 )
 
 
@@ -135,7 +138,8 @@ async def conditional(
     bucket = int(time.time() // BUCKET_SECONDS)
     query = urlencode(sorted(request.query_params.multi_items()))
     shared = (access.tenant_id, versions.tenant, versions.fx, bucket, request.url.path, query)
-    material = "|".join(str(part) for part in (__version__, *shared, access.user.id, access.role))
+    viewer = (access.user.id, access.role, versions.viewer)
+    material = "|".join(str(part) for part in (__version__, *shared, *viewer))
     etag = f'W/"{hashlib.sha256(material.encode()).hexdigest()[:32]}"'
     headers = {"ETag": etag, "Cache-Control": CACHE_CONTROL, "Vary": "Authorization"}
     if etag_matches(request.headers.get("if-none-match"), etag):

@@ -7,7 +7,8 @@ import type { Budget, BudgetInput, BudgetStatus, BudgetThresholdInput } from '..
 import { ExportButton } from '../components/exports'
 import { useEscapeToClose } from '../components/overlay'
 import { Alert, Button, Card, Field, cx } from '../components/ui'
-import { useWorkspace } from './Workspace'
+import { formatAmount } from '../lib/money'
+import { useMoney, useWorkspace } from './Workspace'
 
 const STATUS: Record<BudgetStatus, [string, string]> = {
   on_track: ['bg-good-soft text-good-ink', 'On track'],
@@ -24,15 +25,16 @@ const DEFAULT_THRESHOLDS: BudgetThresholdInput[] = [
   { kind: 'forecast', percent: 100 },
 ]
 
+/** A budget's own figure, in its own currency, as the API sent it (never converted or rounded here). */
 function amount(value: number | null, currency: string): string {
   if (value === null) return '—'
-  return `${currency} ${value.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
+  return formatAmount(String(value), currency, { code: true })
 }
 
 /** Monthly budgets with forecast alerts by email (PRD US-6.1/6.2). */
 export function Budgets() {
   const api = useApi()
-  const { me, tenantId, tenant } = useWorkspace()
+  const { me, tenantId } = useWorkspace()
   const role = me?.memberships.find((m) => m.tenantId === tenantId)?.role
   const canEdit = role === 'admin' || role === 'member'
   const [creating, setCreating] = useState(false)
@@ -51,8 +53,9 @@ export function Budgets() {
         <div>
           <h1 className="text-2xl font-semibold">Budgets</h1>
           <p className="text-sm text-secondary">
-            Monthly budgets in USD or {tenant.data?.displayCurrency ?? 'your currency'}, with an email when spend or the
-            month-end forecast crosses a threshold. Each threshold alerts once a month.
+            Monthly budgets in USD, NGN, GBP or the currency your bills are paid in, with an email when spend or the
+            month-end forecast crosses a threshold. Each threshold alerts once a month. A budget stays in its own
+            currency; when you read another, it is shown beside it at today&apos;s rate.
           </p>
         </div>
         <div className="flex flex-wrap items-start gap-2">
@@ -105,7 +108,11 @@ function BudgetCard({ budget: b, tenantId, canEdit }: { budget: Budget; tenantId
   const [style, label] = STATUS[b.status]
   const spent = Math.min(100, b.actualPercent ?? 0)
   const forecast = b.forecastPercent === null ? null : Math.min(100, b.forecastPercent)
-  const usd = b.currency !== 'USD'
+  // A budget stays in its own currency; a reader of another sees it beside, at today's rate
+  // (CUR AC8). No rate: the USD figure, saying so (fail closed).
+  const { money, currency: reader } = useMoney()
+  const other = reader !== b.currency
+  const beside = (usd: number | null) => (usd === null ? '' : `about ${money(usd)} at today's rate`)
   if (editing) {
     return (
       <div ref={editPanel}>
@@ -123,7 +130,7 @@ function BudgetCard({ budget: b, tenantId, canEdit }: { budget: Budget; tenantId
           <p className="font-medium">{b.name}</p>
           <p className="text-xs text-muted">
             {amount(b.amount, b.currency)} a month
-            {usd && b.amountUsd !== null && ` (USD ${b.amountUsd.toLocaleString()})`} ·{' '}
+            {other && b.amountUsd !== null && ` (${beside(b.amountUsd)})`} ·{' '}
             {b.scope.type === 'tenant' ? 'whole workspace' : `accounts ${b.scope.accounts.join(', ')}`}
             {!b.isActive && ' · paused'}
           </p>
@@ -134,7 +141,7 @@ function BudgetCard({ budget: b, tenantId, canEdit }: { budget: Budget; tenantId
         <div className="mt-4">
           <Alert tone="warning">
             There is no exchange rate for {b.currency} yet, so this budget is not checked. Cloudoptics staff set the
-            rate; spend so far is USD {b.actualUsd.toLocaleString()}.
+            rate; spend so far is {amount(b.actualUsd, 'USD')}.
           </Alert>
         </div>
       ) : (
@@ -164,7 +171,7 @@ function BudgetCard({ budget: b, tenantId, canEdit }: { budget: Budget; tenantId
           </div>
           <p className="text-sm">
             Spent {amount(b.actual, b.currency)} ({b.actualPercent ?? 0}%)
-            {usd && ` · USD ${b.actualUsd.toLocaleString()}`}
+            {other && ` · ${beside(b.actualUsd)}`}
             {b.forecast !== null && ` · forecast ${amount(b.forecast, b.currency)} (${b.forecastPercent}%)`}
             {b.dataThrough && <span className="text-muted"> · bills to {b.dataThrough}</span>}
           </p>
@@ -213,8 +220,9 @@ function BudgetCard({ budget: b, tenantId, canEdit }: { budget: Budget; tenantId
 function BudgetForm({ tenantId, budget, onDone }: { tenantId: string; budget?: Budget; onDone: () => void }) {
   const api = useApi()
   const qc = useQueryClient()
-  const { tenant } = useWorkspace()
-  const local = tenant.data?.displayCurrency ?? 'USD'
+  const { tenant, me } = useWorkspace()
+  const local = me?.currency ?? 'USD'
+  const paidIn = tenant.data?.paidInCurrency ?? 'USD'
   const accounts = useQuery({ queryKey: ['accounts', tenantId], queryFn: () => api.listAccounts(tenantId) })
   const members = useQuery({ queryKey: ['members', tenantId], queryFn: () => api.listMembers(tenantId) })
   const [name, setName] = useState(budget?.name ?? '')
@@ -253,7 +261,8 @@ function BudgetForm({ tenantId, budget, onDone }: { tenantId: string; budget?: B
       },
     })
   }
-  const currencies = local === 'USD' ? ['USD'] : [local, 'USD']
+  // The three anyone can read, and the one the bills are paid in (CUR AC8, AC9).
+  const currencies = [...new Set([local, 'USD', 'NGN', 'GBP', paidIn])]
   const choosable = (accounts.data?.accounts ?? []).filter((a) => a.orgStatus !== 'NOT_LISTED')
   return (
     <form onSubmit={submit} className="flex flex-col gap-4">

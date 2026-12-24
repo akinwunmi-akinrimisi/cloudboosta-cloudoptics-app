@@ -4,11 +4,14 @@ Every Monday from 07:00 in the workspace's time zone, each member who has not tu
 off gets one email about the week before (Monday to Sunday, the providers' charge days in UTC):
 spend against the week before and the services that changed most, open recommendations
 (the best five, and what is new), savings marked done, budgets this month, and the week's
-anomalies. Amounts are in USD, with the workspace currency beside them when it has a rate.
+anomalies. Amounts are in each member's own currency (PRD v2 CUR AC5): the week's spend at
+the week's spend-weighted rate (each day at its own rate, AC7), the week before at its own,
+monthly savings and credits at today's rate. A day with spend but no rate shows USD with
+"no <currency> rate" beside it, never zero (fail closed).
 With deployment advice on (S5b), an "Applications" section has at most one line per application
 whose traffic changed enough during the week that another way of running it now costs less
 (the daily drift check, ``costmap.drift_digest``; ADR-024 §7, ADR-014: email only, never an
-email per event).
+email per event); its saving is a monthly figure, so it reads at today's rate too.
 
 Each member gets their own email, at most once a week (``notification`` key
 ``digest:<week start>:<email>``; a failed send is tried again at the next hourly run that
@@ -20,9 +23,10 @@ from __future__ import annotations
 import html
 import logging
 import uuid
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import ROUND_HALF_EVEN, Decimal, localcontext
+from decimal import Decimal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import text
@@ -33,8 +37,9 @@ from cloudoptics.budgets import service as budgets
 from cloudoptics.costmap import drift_digest
 from cloudoptics.costmap.report.copy import DRIFT_CHECKING, DRIFT_SAVING, DRIFT_TITLE
 from cloudoptics.credits import service as credits
-from cloudoptics.fx import service as fx
-from cloudoptics.ingestion.queries import data_range, service_totals
+from cloudoptics.fx import shown as fx_shown
+from cloudoptics.fx import view as fx_view
+from cloudoptics.ingestion.queries import ByDay, add_days, data_range, service_days, service_totals
 from cloudoptics.notifications import preferences
 from cloudoptics.notifications.email import Email, EmailError, get_mailer
 from cloudoptics.platform.ids import uuid7
@@ -47,9 +52,6 @@ log = logging.getLogger(__name__)
 
 SEND_HOUR = 7
 TOP_CHANGES = 3
-#: The drift line's amount: cents, and whole units of the display currency (N3).
-CENT = Decimal("0.01")
-UNIT = Decimal(1)
 BUDGET_STATUS = {
     "on_track": "on track",
     "at_risk": "forecast over budget",
@@ -84,6 +86,9 @@ class Change:
     service_name: str
     this_week: float
     last_week: float
+    #: The two weeks by day, so the change converts day by day (CUR AC7).
+    this_days: ByDay = field(default_factory=dict)
+    last_days: ByDay = field(default_factory=dict)
 
     @property
     def delta(self) -> float:
@@ -96,8 +101,6 @@ class Digest:
     week_start: date
     week_end: date
     data_through: date
-    currency: str
-    rate: float | None
     spend: float
     previous: float
     changes: list[Change]
@@ -111,6 +114,9 @@ class Digest:
     providers: tuple[str, ...] = ("aws",)
     #: The week's drift lines, one per application at most (S5b, plan Task 37).
     drift: tuple[drift_digest.DriftLine, ...] = ()
+    #: ``spend`` and ``previous`` by day (CUR AC7: each day converts at its own rate).
+    spend_days: ByDay = field(default_factory=dict)
+    previous_days: ByDay = field(default_factory=dict)
 
     @property
     def change_percent(self) -> float | None:
@@ -119,21 +125,36 @@ class Digest:
         return round(100 * (self.spend - self.previous) / self.previous, 1)
 
     def money(self, usd: float) -> str:
-        text_ = f"USD {usd:,.2f}"
-        if self.rate is not None and self.currency != "USD":
-            text_ += f" ({self.currency} {usd * self.rate:,.0f})"
-        return text_
+        return f"USD {usd:,.2f}"
 
-    def money_exact(self, usd: Decimal) -> str:
-        """``money`` for an exact amount (the drift line, N3): quantised once to cents, half
-        even, in a local context, never through a float; the converted amount likewise to
-        whole units."""
-        with localcontext(prec=28, rounding=ROUND_HALF_EVEN):
-            text_ = f"USD {usd.quantize(CENT):,.2f}"
-            if self.rate is not None and self.currency != "USD":
-                converted = (usd * Decimal(repr(self.rate))).quantize(UNIT)
-                text_ += f" ({self.currency} {converted:,.0f})"
-        return text_
+    @property
+    def first_day(self) -> date:
+        return min(self.week_start - timedelta(days=7), self.week_end.replace(day=1))
+
+
+@dataclass(frozen=True)
+class Amounts:
+    """How one reader sees the digest's amounts (CUR AC5, AC7): a period's total with each day
+    at its own rate, rounded once; a change the same way; monthly figures at today's rate."""
+
+    days: Callable[[ByDay], str]
+    change: Callable[[ByDay, ByDay], str]
+    latest: Callable[[Decimal | float], str]
+
+
+def amounts(d: Digest, words: fx_view.Wording | None) -> Amounts:
+    shower = fx_shown.USD_SHOWER if words is None else words.shower
+
+    def change(now: ByDay, before: ByDay) -> str:
+        """Signed: "+NGN 1,500.00" or "-NGN 750.00"."""
+        s = shower.days(now, before)
+        return f"{'-' if s.amount < 0 else '+'}{s.words(signed=False)}"
+
+    return Amounts(
+        days=lambda by_day: shower.days(by_day).words(),
+        change=change,
+        latest=lambda usd: shower.latest(usd).words(),
+    )
 
 
 async def build(session: AsyncSession, tenant_id: uuid.UUID, week_start: date) -> Digest | None:
@@ -144,9 +165,7 @@ async def build(session: AsyncSession, tenant_id: uuid.UUID, week_start: date) -
     if span is None or span[1] < week_start:
         return None
     tenant = (
-        await session.execute(
-            text("SELECT name, display_currency FROM tenant WHERE id = :t"), {"t": tenant_id}
-        )
+        await session.execute(text("SELECT name FROM tenant WHERE id = :t"), {"t": tenant_id})
     ).one()
     this_week = {s.service_code: s for s in await service_totals(session, week_start, week_end)}
     last_week = {
@@ -155,18 +174,21 @@ async def build(session: AsyncSession, tenant_id: uuid.UUID, week_start: date) -
             session, week_start - timedelta(days=7), week_start - timedelta(days=1)
         )
     }
+    before = week_start - timedelta(days=1)
+    this_days = await service_days(session, week_start, week_end)
+    last_days = await service_days(session, week_start - timedelta(days=7), before)
     changes = [
         Change(
             (this_week.get(code) or last_week[code]).service_name,
             this_week[code].amount if code in this_week else 0.0,
             last_week[code].amount if code in last_week else 0.0,
+            this_days.get(code, {}),
+            last_days.get(code, {}),
         )
         for code in set(this_week) | set(last_week)
     ]
     changes = [c for c in changes if abs(c.delta) >= 0.01]
     changes.sort(key=lambda c: -abs(c.delta))
-    currency = tenant.display_currency.strip()
-    quote = await fx.quote(session, currency, week_end)
     start = datetime.combine(week_start, time(), UTC)
     settings = get_settings()
     drift = (
@@ -181,8 +203,6 @@ async def build(session: AsyncSession, tenant_id: uuid.UUID, week_start: date) -
         week_start=week_start,
         week_end=week_end,
         data_through=min(span[1], week_end),
-        currency=currency,
-        rate=quote.rate if quote else None,
         spend=round(sum(s.amount for s in this_week.values()), 2),
         previous=round(sum(s.amount for s in last_week.values()), 2),
         changes=changes[:TOP_CHANGES],
@@ -193,6 +213,8 @@ async def build(session: AsyncSession, tenant_id: uuid.UUID, week_start: date) -
         month_changes=await what_changed.what_changed(session, week_end),
         providers=tuple(await naming.workspace_providers(session)),
         drift=tuple(drift),
+        spend_days=add_days(this_days.values()) or {},
+        previous_days=add_days(last_days.values()) or {},
     )
 
 
@@ -200,46 +222,48 @@ def _days(d: Digest) -> str:
     return f"{d.week_start:%d %b} to {d.week_end:%d %b %Y}"
 
 
-def render(d: Digest, app_url: str) -> tuple[str, str, str]:
-    """Subject, text and HTML."""
+def render(d: Digest, app_url: str, words: fx_view.Wording | None = None) -> tuple[str, str, str]:
+    """Subject, text and HTML, in the currency of ``words`` (USD without)."""
     app = app_url.rstrip("/")
+    m = amounts(d, words)
     pct = d.change_percent
     trend = "" if pct is None else f" ({pct:+.0f}% on the week before)"
-    subject = f"Your {naming.clouds(d.providers)} week: {d.money(d.spend)} spent{trend}"
+    subject = f"Your {naming.clouds(d.providers)} week: {m.days(d.spend_days)} spent{trend}"
     sections: list[tuple[str, list[str], str]] = []
 
-    spend = [f"Spent {d.money(d.spend)}, against {d.money(d.previous)} the week before."]
+    spend = [f"Spent {m.days(d.spend_days)}, against {m.days(d.previous_days)} the week before."]
     if d.data_through < d.week_end:
         spend.append(f"Bills so far cover up to {d.data_through:%a %d %b}.")
     spend += [
-        f"{c.service_name}: {'+' if c.delta >= 0 else '-'}{d.money(abs(c.delta))} "
-        f"(now {d.money(c.this_week)})"
+        f"{c.service_name}: {m.change(c.this_days, c.last_days)} (now {m.days(c.this_days)})"
         for c in d.changes
     ]
-    month = what_changed.headline(d.month_changes, d.money)
+    month = what_changed.headline(
+        d.month_changes, d.money, lambda c: m.change(c.days, c.previous_days)[1:]
+    )
     if month:
         spend.append(f"This month so far: {month}")
     sections.append(("Spend", spend, f"{app}/costs"))
 
     r = d.recommendations
     recs = [
-        f"{r.open_count} open, worth {d.money(r.open_savings_usd_month)} a month"
+        f"{r.open_count} open, worth {m.latest(r.open_savings_usd_month)} a month"
         + (f"; {r.new_count} new this week." if r.new_count else ".")
     ]
     recs += [
-        f"{t.title}: {d.money(t.savings_usd_month)} a month, {t.risk_level} risk, effort "
+        f"{t.title}: {m.latest(t.savings_usd_month)} a month, {t.risk_level} risk, effort "
         f"{t.effort}{' (new)' if t.new else ''}"
         for t in r.top
     ]
     if r.done_count:
         recs.append(
-            f"Marked done this week: {r.done_count}, saving {d.money(r.done_savings_usd_month)}"
+            f"Marked done this week: {r.done_count}, saving {m.latest(r.done_savings_usd_month)}"
             " a month."
         )
     if r.verified_count:
         recs.append(
             f"Verified in {naming.where(d.providers)} this week: {r.verified_count}, saving "
-            f"{d.money(r.realised_usd_month)} a month."
+            f"{m.latest(r.realised_usd_month)} a month."
         )
     sections.append(("Recommendations", recs, f"{app}/recommendations"))
 
@@ -260,27 +284,30 @@ def render(d: Digest, app_url: str) -> tuple[str, str, str]:
         lines = []
         if a.count:
             days = "day" if a.count == 1 else "days"
-            lines.append(f"{a.count} unusual {days}, {d.money(a.impact_usd)} above normal.")
+            lines.append(f"{a.count} unusual {days}, {m.days(a.impact_days)} above normal.")
         if a.open_count:
             lines.append(f"{a.open_count} still open.")
         sections.append(("Anomalies", lines, f"{app}/anomalies"))
 
     if d.drift:
+        # A monthly saving: the reader's currency at today's rate, from the exact Decimal,
+        # rounded once, half to even, to the minor unit (review B1; drift N3).
         lines = [
             DRIFT_CHECKING.format(application=x.application)
             if x.saving_usd is None
-            else DRIFT_SAVING.format(application=x.application, amount=d.money_exact(x.saving_usd))
+            else DRIFT_SAVING.format(application=x.application, amount=m.latest(x.saving_usd))
             for x in d.drift
         ]
         sections.append((DRIFT_TITLE, lines, f"{app}/applications"))
 
-    runway = credits.describe(d.credits, d.money)
+    runway = credits.describe(d.credits, m.latest)
     if runway:
         sections.append((naming.credits_title(d.providers), [runway], f"{app}/costs"))
 
     settings_link = f"{app}/settings"
+    basis = fx_view.footer(words)
     footer = (
-        f"You get this weekly digest as a member of {d.workspace} on Cloudoptics. "
+        f"{basis} You get this weekly digest as a member of {d.workspace} on Cloudoptics. "
         "Turn it off under Settings, Email notifications"
     )
     text_lines = [f"{d.workspace}: {_days(d)}", ""]
@@ -335,9 +362,21 @@ async def send(session: AsyncSession, tenant_id: uuid.UUID, now: datetime) -> in
     digest = await build(session, tenant_id, week_start)
     if digest is None:
         return 0
-    subject, body_text, body_html = render(digest, get_settings().app_url)
+    renders: dict[str, tuple[str, str, str]] = {}
     sent = 0
     for person in waiting:
+        # Each reader's own currency (CUR AC5); one render per currency.
+        if person.currency not in renders:
+            words = await fx_view.wording(
+                session,
+                tenant_id,
+                fx_view.as_view_currency(person.currency),
+                digest.first_day,
+                digest.week_end,
+                now.date(),
+            )
+            renders[person.currency] = render(digest, get_settings().app_url, words)
+        subject, body_text, body_html = renders[person.currency]
         status, error = "sent", None
         try:
             await get_mailer().send(

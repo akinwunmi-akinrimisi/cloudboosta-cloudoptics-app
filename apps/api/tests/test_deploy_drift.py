@@ -76,6 +76,8 @@ from cloudoptics.costmap.deploy.tune import evaluate_tune, tuned_present
 from cloudoptics.costmap.deploy.types import DeployContext, Held
 from cloudoptics.costmap.profile import plan as profile_plan
 from cloudoptics.costmap.report.copy import DRIFT_CHECKING, DRIFT_SAVING, REASON_TEXT
+from cloudoptics.fx import book
+from cloudoptics.fx import view as fx_view
 from cloudoptics.platform import jobs as platform_jobs
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.settings import get_settings
@@ -1399,20 +1401,22 @@ def _rename(owner_sql, w: W, item: str, to: str) -> None:  # type: ignore[no-unt
 
 
 def test_digest_amount_is_cents_half_even_never_a_float() -> None:
-    """N3: the exact Decimal, quantised once to cents (half even), the converted amount to
-    whole units likewise; a float would print 0.125 as 0.12 or 0.13 by its binary value."""
-    d = _digest(("aws",))
-    assert d.money_exact(Decimal("42.505")) == "USD 42.50"
-    assert d.money_exact(Decimal("42.515")) == "USD 42.52"
-    assert d.money_exact(Decimal("1234567.125")) == "USD 1,234,567.12"
-    assert d.money_exact(Decimal("2.675")) == "USD 2.68"  # float(2.675) is 2.67499...
-    eur = replace(d, currency="EUR", rate=0.5)
-    assert eur.money_exact(Decimal("3")) == "USD 3.00 (EUR 2)"  # 1.5 to even
-    assert eur.money_exact(Decimal("5")) == "USD 5.00 (EUR 2)"  # 2.5 to even
-    assert eur.money_exact(Decimal("7")) == "USD 7.00 (EUR 4)"  # 3.5 to even
-    ngn = replace(d, currency="NGN", rate=50.0)
-    # 1.09 * 50 is exactly 54.5, so 54 to even; float(1.09) * 50.0 is 54.50000000000001 -> 55.
-    assert ngn.money_exact(Decimal("1.09")) == "USD 1.09 (NGN 54)"
+    """N3, in each reader's currency (PRD v2 CUR AC5, AC7): a monthly saving at today's rate,
+    from the exact Decimal, rounded once, half to even, to the currency's minor unit; a float
+    would print 0.125 as 0.12 or 0.13 by its binary value."""
+    usd = digest.amounts(_digest(("aws",)), None).latest
+    assert usd(Decimal("42.505")) == "USD 42.50"
+    assert usd(Decimal("42.515")) == "USD 42.52"
+    assert usd(Decimal("1234567.125")) == "USD 1,234,567.12"
+    assert usd(Decimal("2.675")) == "USD 2.68"  # float(2.675) is 2.67499...
+    day = date(2026, 11, 15)
+    quote = book.ViewQuote("NGN", Decimal(50), day, "official", "manual", estimated=False)
+    words = fx_view.Wording("NGN", book.RateBook("NGN", "official", day, day, {day: quote}, day))
+    ngn = digest.amounts(_digest(("aws",)), words).latest
+    # 1.09 x 50 is exactly 54.5; float(1.09) * 50.0 is 54.50000000000001.
+    assert ngn(Decimal("1.09")) == "NGN 54.50"
+    assert ngn(Decimal("0.0025")) == "NGN 0.12"  # 0.125 to even
+    assert ngn(Decimal("0.0035")) == "NGN 0.18"  # 0.175 to even
 
 
 # --- the table (S9) --------------------------------------------------------------------------

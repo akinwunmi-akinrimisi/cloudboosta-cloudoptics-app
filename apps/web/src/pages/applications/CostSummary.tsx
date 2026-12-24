@@ -1,16 +1,18 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 
-import { costFx, formatCostMoney, formatCostParts, type CostPeriod, type MapCosts, type PeriodFx } from '../../api/costmap'
+import type { CostPeriod, MapCosts } from '../../api/costmap'
 import { useApi } from '../../app/context'
-import { formatMoney } from '../../lib/currency'
+import { rateNote } from '../../diagram/exportHeader'
+import { showMoney, type Shown } from '../../lib/money'
 import { Alert } from '../../components/ui'
 import { useWorkspace } from '../Workspace'
 
 // ADR-023 screen 2, "where the money goes" (stage 3 Task 9): every part of the account's bill
-// for the period, in the order a person reads it, adding up to the total. Amounts are USD from
-// the server, shown in the viewer's currency at the period's spend-weighted rate.
+// for the period, in the order a person reads it, adding up to the total. The server sends each
+// amount in the viewer's currency (each part at the rates of its own days, rounded once, the
+// rows shared out so they add up to the total: review B1, B2); this screen only lays them out.
 
 export const costsKey = (tenantId: string) => ['map-costs', tenantId] as const
 export const appCostsKey = (tenantId: string, groupId: string) => ['map-application-costs', tenantId, groupId] as const
@@ -62,16 +64,15 @@ export function staleSince(p: CostPeriod, now = Date.now()): string | null {
   return today - newest > STALE_AFTER_DAYS * DAY_MS ? dayText(newest, true) : null
 }
 
-/** Formats a cost route's USD in the viewer's mode; USD alone when the period has no rate. */
-export function useCostMoney(fx: PeriodFx | null) {
+/**
+ * Lays out the cost routes' amounts as the server sent them (`…Shown`, already in the viewer's
+ * currency or USD with "no NGN rate"); never converts or rounds (lib/money.ts).
+ */
+export function useCostMoney() {
   const { me } = useWorkspace()
-  const view = me?.preferredCurrencyView ?? 'both'
-  const rate = costFx(fx)
-  return {
-    view,
-    rate,
-    money: (usd: string | number) => formatCostMoney(usd, rate, view),
-  }
+  const currency = me?.currency ?? 'USD'
+  const show = useCallback((s: Shown | null | undefined) => (s ? showMoney(s, currency) : '—'), [currency])
+  return { currency, show }
 }
 
 const CATEGORY: Record<string, string> = {
@@ -88,30 +89,28 @@ const CATEGORY: Record<string, string> = {
 export interface SummaryLine {
   key: string
   label: string
-  usd: number
+  /** The row as the server shared it out with the total (null until it sends one). */
+  shown: Shown | null
   /** Shown under the "Not tied to a resource" heading. */
   notTied?: boolean
 }
 
 /** The server's buckets, in reading order. Together they are the account total. */
 export function summaryLines(e: MapCosts): SummaryLine[] {
-  const total = (xs: { costUsd: string }[]) => xs.reduce((n, x) => n + Number(x.costUsd), 0)
+  const shown = new Map((e.summary ?? []).map((p) => [p.key, p.shown]))
+  const line = (key: string, label: string, notTied?: boolean): SummaryLine => ({
+    key,
+    label,
+    shown: shown.get(key) ?? null,
+    ...(notTied ? { notTied } : {}),
+  })
   return [
-    { key: 'applications', label: 'Applications', usd: total(e.applications) },
-    { key: 'shared', label: 'Shared', usd: total(e.shared) },
-    { key: 'not-in-application', label: 'Not in an application', usd: Number(e.notInApplicationUsd ?? 0) },
-    { key: 'data-transfer', label: 'Data transfer not tied to a resource', usd: total(e.dataTransferNotTied) },
-    ...e.notTied.map((n) => ({
-      key: `not-tied-${n.category ?? 'other'}`,
-      label: CATEGORY[n.category ?? ''] ?? n.category ?? 'Other',
-      usd: Number(n.costUsd),
-      notTied: true,
-    })),
-    {
-      key: 'not-found',
-      label: 'Costed but not found on the map',
-      usd: Number(e.costedNotDiscovered?.totalUsd ?? 0),
-    },
+    line('applications', 'Applications'),
+    line('shared', 'Shared'),
+    line('not-in-application', 'Not in an application'),
+    line('data-transfer', 'Data transfer not tied to a resource'),
+    ...e.notTied.map((n) => line(`not-tied-${n.category ?? 'other'}`, CATEGORY[n.category ?? ''] ?? n.category ?? 'Other', true)),
+    line('not-found', 'Costed but not found on the map'),
   ]
 }
 
@@ -126,7 +125,7 @@ export function CostSummary({
   label: string
   currency: string
 }) {
-  const { money, view, rate } = useCostMoney(e.fx)
+  const { show } = useCostMoney()
   const split = useSplitData(tenantId)
   const offered = split.data?.find((s) => s.connectionId === e.connectionId)?.offer ?? false
   if (e.state === 'no_bills') return <p className="text-secondary">Costs appear after your first bill export arrives.</p>
@@ -135,14 +134,8 @@ export function CostSummary({
   const notTied = lines.filter((l) => l.notTied)
   const stale = staleSince(e.period)
   const nf = e.costedNotDiscovered
-  // Rounded together, so the rows shown add up to the total shown in every currency view.
-  const shown = formatCostParts(
-    lines.map((l) => l.usd),
-    e.totalUsd,
-    rate,
-    view,
-  )
-  const text = new Map(lines.map((l, i) => [l.key, shown.parts[i]!]))
+  // Shared out by the server with the total, so the rows shown add up to the total shown.
+  const text = new Map(lines.map((l) => [l.key, show(l.shown)]))
   const row = (l: SummaryLine) => (
     <tr key={l.key} className="border-t border-border">
       <th scope="row" className={l.notTied ? 'py-1.5 pr-3 pl-4 font-normal' : 'py-1.5 pr-3 font-normal'}>
@@ -195,7 +188,7 @@ export function CostSummary({
               <th scope="row" className="py-1.5 pr-3">
                 Total for the last {e.period.days.toLocaleString()} complete {e.period.days === 1 ? 'day' : 'days'}
               </th>
-              <td className="py-1.5 text-right tabular-nums">{shown.total}</td>
+              <td className="py-1.5 text-right tabular-nums">{show(e.totalShown)}</td>
             </tr>
           </tfoot>
         </table>
@@ -203,13 +196,8 @@ export function CostSummary({
       {e.fxMissing ? (
         <p className="text-secondary">No {currency} rate for some days; amounts in USD.</p>
       ) : (
-        rate &&
-        view !== 'usd' && (
-          <p className="text-secondary">
-            Billed in USD; converted at about {rate.estimated ? '≈' : ''}
-            {formatMoney(rate.rate, rate.currency)} per $ (average of daily rates).
-          </p>
-        )
+        e.totalShown &&
+        e.totalShown.currency !== 'USD' && <p className="text-secondary">{rateNote(e, e.totalShown.currency)}</p>
       )}
       {offered && e.split.state !== 'on' && (
         <p>
@@ -240,7 +228,7 @@ export function CostSummary({
                     <span className="ml-2 rounded-sm bg-warning-soft px-1.5 text-xs text-warning-ink">Large</span>
                   )}
                 </span>
-                <span className="tabular-nums">{money(t.costUsd)}</span>
+                <span className="tabular-nums">{show(t.costShown)}</span>
               </li>
             ))}
           </ul>

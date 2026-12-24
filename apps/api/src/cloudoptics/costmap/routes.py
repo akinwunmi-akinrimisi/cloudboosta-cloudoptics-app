@@ -28,6 +28,7 @@ from cloudoptics.connectors.routes import access_link
 from cloudoptics.connectors.service import ConnectionNotFoundError, get_connection, read_external_id
 from cloudoptics.costmap.collectors.account import EXPLORER, OTHER_REGION_BUCKETS
 from cloudoptics.costmap.jobs import discover_after_commit
+from cloudoptics.fx.shown import ShownMoney
 from cloudoptics.identity.deps import AdminAccess, MemberAccess, Session, ViewerAccess
 from cloudoptics.inventory.scanner import USABLE
 from cloudoptics.platform.api import ApiModel, user_actor
@@ -144,13 +145,15 @@ CouldntSeeLink = Literal["map_role", "split_data", "refresh", "cw_limit", "compu
 
 class CouldntSee(ApiModel):
     """One line of "What we couldn't see". ``key`` names the line (``couldnt_see.KEYS``) and
-    never changes with its wording; ``cost_usd`` is an amount the line is about (shown in the
-    viewer's currency); ``link`` is where the customer can let us see more."""
+    never changes with its wording; ``cost_usd`` is an amount the line is about, and
+    ``cost_shown`` the same in the reader's currency (``costmap.local``); ``link`` is where the
+    customer can let us see more."""
 
     key: str
     item: str
     detail: str
     cost_usd: Decimal | None = None
+    cost_shown: ShownMoney | None = None
     link: CouldntSeeLink | None = None
 
 

@@ -1,9 +1,9 @@
 // What every export says above the drawing (ADR-023 §7, CUR AC4): the application, the period,
 // the total and its parts (S35), the currency and rate basis, when the configuration was read,
 // the key in words, and the AWS attribution in aws mode. Shared by the SVG, PNG and draw.io files.
-import { formatMoney, type CurrencyMode, type FxRate } from '../lib/currency'
+import { formatRate } from '../lib/money'
 import { periodText } from '../pages/applications/CostSummary'
-import type { DiagramAmounts } from './amounts'
+import type { DiagramAmounts, ShowFn } from './amounts'
 import { ATTRIBUTION } from './icons'
 import { KEY_TEXT, drawnOn } from './Legend'
 import type { Diagram, Layout } from './types'
@@ -12,18 +12,30 @@ export interface ExportInput {
   diagram: Diagram
   layout: Layout
   amounts: DiagramAmounts | null
-  /** The rate and currency view the amounts were made with (the viewer's, as on screen). */
-  fx: FxRate | null
-  view: CurrencyMode
+  /** Lays out the server's amounts, as on screen (the viewer's currency). */
+  show: ShowFn
   generatedAt: Date
 }
 
-export function currencyBasis(d: Diagram, fx: FxRate | null, view: CurrencyMode): string {
-  if (fx === null || view === 'usd' || fx.currency === 'USD') {
+/**
+ * The currency line: the amounts' own currency (the server's, USD when a day had no rate).
+ * Each day was converted at its own rate; the period's average is stated, never used.
+ */
+export function currencyBasis(d: Diagram): string {
+  const currency = d.totalShown?.currency ?? 'USD'
+  if (currency === 'USD') {
     return d.fxMissing ? 'Amounts in USD. No local-currency rate for some days.' : 'Amounts in USD.'
   }
-  const which = view === 'local' ? fx.currency : `USD and ${fx.currency}`
-  return `Amounts in ${which}. Billed in USD; converted at about ${fx.estimated ? '≈' : ''}${formatMoney(fx.rate, fx.currency)} per $ (average of daily rates).`
+  return `Amounts in ${currency}. ${rateNote(d)}`
+}
+
+/** "Billed in USD; each day converted at that day's rate (average about NGN 1,533.33 per $)." */
+export function rateNote(d: { fx: Diagram['fx'] }, currency = d.fx?.currency ?? 'USD'): string {
+  const average =
+    d.fx && d.fx.currency === currency
+      ? ` (average about ${d.fx.estimated ? '≈' : ''}${currency} ${formatRate(d.fx.rate)} per $)`
+      : ''
+  return `Billed in USD; each day converted at that day's rate${average}.`
 }
 
 /** [name, period, total, parts, currency basis, drawn-on, exported-on, attribution (aws)]. */
@@ -38,7 +50,7 @@ export function exportHeader(i: ExportInput): string[] {
       lines.push(`Other resources in this application (not drawn): ${a.notDrawn}`)
     }
     if (a.rounding) lines.push(`Rounding: ${a.rounding}`)
-    lines.push(currencyBasis(d, i.fx, i.view))
+    lines.push(currencyBasis(d))
   } else {
     lines.push(d.costState === 'pending' ? 'Costs are being updated; no amounts are shown.' : 'No costs yet.')
   }

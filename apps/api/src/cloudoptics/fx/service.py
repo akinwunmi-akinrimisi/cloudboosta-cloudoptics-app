@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Any, Literal
 
 from sqlalchemy import text
@@ -65,11 +65,19 @@ class FxDecomposition:
 
 
 def decompose(
-    prev_usd: float, prev_rate: float, cur_usd: float, cur_rate: float
-) -> FxDecomposition:
-    usage = (cur_usd - prev_usd) * prev_rate
-    fx = cur_usd * (cur_rate - prev_rate)
-    return FxDecomposition(round(usage, 2), round(fx, 2), round(usage + fx, 2))
+    prev_usd: float | Decimal, prev_rate: float | Decimal, cur_usd: float | Decimal,
+    cur_rate: float | Decimal,
+) -> FxDecomposition:  # fmt: skip
+    """Usage and exchange-rate effects, in Decimal, each rounded once, half to even."""
+    p_usd, p_rate = Decimal(str(prev_usd)), Decimal(str(prev_rate))
+    c_usd, c_rate = Decimal(str(cur_usd)), Decimal(str(cur_rate))
+    usage = (c_usd - p_usd) * p_rate
+    fx = c_usd * (c_rate - p_rate)
+    return FxDecomposition(*(float(_cents(v)) for v in (usage, fx, usage + fx)))
+
+
+def _cents(value: Decimal) -> Decimal:
+    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
 
 
 @dataclass(frozen=True)
@@ -85,18 +93,19 @@ async def convert_days(
 ) -> Conversion | None:
     """Convert each day's USD at that day's rate (FR-FX-01); ``None`` when a day with spend
     has no usable rate, or there is no spend."""
-    usd = sum(by_day.values())
-    local = 0.0
+    usd = sum((Decimal(str(v)) for v in by_day.values()), Decimal(0))
+    local = Decimal(0)
     for day, amount in by_day.items():
         q = await quote(session, currency, day)
         if q is None:
             if abs(amount) >= 0.005:
                 return None
             continue
-        local += amount * q.rate
-    if abs(usd) < 0.005:
+        local += Decimal(str(amount)) * Decimal(str(q.rate))
+    if abs(usd) < Decimal("0.005"):
         return None  # nothing to convert, and no average rate to state
-    return Conversion(round(local, 2), round(local / usd, 4))
+    rate = (local / usd).quantize(Decimal("0.0001"), rounding=ROUND_HALF_EVEN)
+    return Conversion(float(_cents(local)), float(rate))
 
 
 _LATEST = (

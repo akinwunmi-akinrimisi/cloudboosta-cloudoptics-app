@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
@@ -119,10 +120,11 @@ def _digest(providers_: tuple[str, ...]) -> digest.Digest:
         week_start=date(2026, 11, 9),
         week_end=date(2026, 11, 15),
         data_through=date(2026, 11, 15),
-        currency="USD",
-        rate=None,
         spend=100.0,
         previous=100.0,
+        # Each day converts at its own rate (PRD v2 CUR AC7): the week's spend by day.
+        spend_days={date(2026, 11, 15): Decimal(100)},
+        previous_days={date(2026, 11, 8): Decimal(100)},
         changes=[],
         recommendations=recs,  # type: ignore[arg-type]
         budgets=[],
@@ -256,14 +258,15 @@ def test_assignment_email_says_where_the_change_is_checked() -> None:
         )
 
     _, text_, html_ = assignment_email("Ada", [rec("azure")], APP)
-    assert text_.endswith("Cloudoptics then checks it in Azure.")
+    # The money email ends with its currency line (review S3), after where it is checked.
+    assert text_.endswith("Cloudoptics then checks it in Azure.\n\nAmounts in USD, as billed.")
     assert "checks it in Azure.</p>" in html_
     _, text_, _ = assignment_email("Ada", [rec("aws"), rec("gcp")], APP)
-    assert text_.endswith("checks it in your cloud accounts.")
+    assert text_.endswith("checks it in your cloud accounts.\n\nAmounts in USD, as billed.")
     _, text_, _ = assignment_email(
         "Ada", [SimpleNamespace(id="r", title="t", savings_usd_month=1)], APP
     )
-    assert text_.endswith("checks it in AWS.")
+    assert text_.endswith("checks it in AWS.\n\nAmounts in USD, as billed.")
 
 
 def test_support_access_email_is_not_aws_only() -> None:

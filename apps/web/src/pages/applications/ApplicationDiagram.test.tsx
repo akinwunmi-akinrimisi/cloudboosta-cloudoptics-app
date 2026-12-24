@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import capture from '../../api/__fixtures__/costmap-diagram.json'
 import neutralCapture from '../../api/__fixtures__/costmap-diagram-neutral.json'
 import type { Diagram, DiagramNode } from '../../api/costmap'
+import type { ViewCurrency } from '../../lib/currency'
 import { clearLayoutCache, type ElkLike } from '../../diagram/layout'
+import { inCurrency, usd } from '../../diagram/testing'
+import { addDec, decText, parseDec } from '../../lib/decimal'
 import { CONNECTION, detailFor, listFor, open, workspace } from './testing'
 
 // The app lays out in a worker; jsdom has none, so these tests use ELK's bundled build.
@@ -28,8 +31,13 @@ function diagramFor(connectionId: string, over: Partial<Diagram> = {}, base: unk
   return { ...(JSON.parse(raw) as Diagram), ...over }
 }
 
-async function viewing(over: Partial<Diagram> = {}, path = `/applications/${GROUP_ID}/diagram`, base: unknown = capture) {
-  const ws = await workspace('viewer')
+async function viewing(
+  over: Partial<Diagram> = {},
+  path = `/applications/${GROUP_ID}/diagram`,
+  base: unknown = capture,
+  currency: ViewCurrency = 'USD',
+) {
+  const ws = await workspace('viewer', currency)
   const d = diagramFor(ws.connectionId, over, base)
   const get = vi.spyOn(ws.api, 'getApplicationDiagram').mockResolvedValue(d)
   const opened = open(ws.api, path)
@@ -58,14 +66,15 @@ describe('Application diagram', () => {
       [
         'boxes', 'connectionId', 'costState', 'couldntSee', 'diagramVersion', 'edges', 'fx', 'fxMissing', 'groupId',
         'iconSet', 'icons', 'name', 'nodes', 'notDrawnUsd', 'notTiedBreakdown', 'notTiedUsd', 'period', 'roundingUsd',
-        'snapshotAt', 'snapshotId', 'status', 'totalUsd', 'truncated',
+        'snapshotAt', 'snapshotId', 'status', 'totalUsd', 'truncated', 'totalShown', 'notDrawnShown', 'roundingShown',
+        'notTiedShown', 'sharedShown', 'boxShown',
       ].sort(),
     )
     expect(Object.keys(neutralCapture).sort()).toEqual(keys)
     const node: Record<keyof DiagramNode, true> = {
       nodeId: true, kind: true, label: true, shortId: true, boxId: true, role: true, shared: true, possible: true,
       spansAzs: true, asg: true, standbyAz: true, nodeCostUsd: true, allocatedUsd: true, share: true, rule: true,
-      note: true, source: true,
+      note: true, source: true, nodeCostShown: true, allocatedShown: true,
     }
     for (const n of capture.nodes) expect(Object.keys(n).sort()).toEqual(Object.keys(node).sort())
     const d: Diagram = capture as Diagram
@@ -87,7 +96,14 @@ describe('Application diagram', () => {
 
   it('diagram view shows every part, so the parts on screen add up to the total', async () => {
     // S35: badges + not drawn + rounding = the total, in the diagram view itself.
-    await viewing({ totalUsd: '130.230000', notDrawnUsd: '9.000000', roundingUsd: '0.010000' })
+    await viewing({
+      totalUsd: '130.230000',
+      notDrawnUsd: '9.000000',
+      roundingUsd: '0.010000',
+      totalShown: usd('130.23'),
+      notDrawnShown: usd('9.00'),
+      roundingShown: usd('0.01'),
+    })
     const region = await screen.findByRole('region', { name: 'Diagram of shop-prod' })
     await within(region).findAllByRole('button', { name: /^shop-/ })
     expect(screen.getByText('Total $130.23, of which shared $33.93')).toBeTruthy()
@@ -102,14 +118,25 @@ describe('Application diagram', () => {
     expect(badges.reduce((n, t) => n + cents(t), 0) + 900 + 1).toBe(13023)
   })
 
-  it('a rounding part that shows only in naira is shown, and the naira parts add up', async () => {
-    // 0.0004 USD is $0.00 but about 64 kobo: the rounding line appears because the naira shows it.
+  it('CUR-AC3 a rounding part that shows only in naira is shown to a naira viewer, and the naira parts add up', async () => {
+    // 0.0004 USD is $0.00 but about 64 kobo: the server shares the naira out with the total and
+    // sends the rounding part as ₦0.64, so the line appears; the page lays it out as sent.
     const fx = { basis: 'official', currency: 'NGN', estimated: false, rate: '1612.37' } as Diagram['fx']
-    await viewing({ fx, totalUsd: '121.220400', roundingUsd: '0.000400' })
+    const naira = inCurrency(capture as Diagram, 'NGN', '1612.370000')
+    const roundingShown = { ...naira.totalShown!, amount: '0.64' }
+    const parts = naira.nodes.flatMap((n) => (n.allocatedShown ? [n.allocatedShown.amount] : []))
+    const sum = [...parts, '0.64'].reduce((a, t) => addDec(a, parseDec(t)), parseDec('0'))
+    const totalShown = { ...naira.totalShown!, amount: decText(sum) }
+    await viewing(
+      { ...naira, fx, totalUsd: '121.220400', roundingUsd: '0.000400', roundingShown, totalShown },
+      undefined,
+      undefined,
+      'NGN',
+    )
     const region = await screen.findByRole('region', { name: 'Diagram of shop-prod' })
     await within(region).findAllByRole('button', { name: /^shop-/ })
     const rounding = screen.getByText(/^Rounding: /).textContent!
-    expect(rounding).toMatch(/^Rounding: \$0\.00 · ₦0\.6[45]$/)
+    expect(rounding).toBe('Rounding: ₦0.64')
     const kobo = (t: string) => Math.round(Number(/₦([\d,.]+)/.exec(t)![1]!.replaceAll(',', '')) * 100)
     const total = screen.getByText(/^Total /).textContent!
     const badges = [...region.querySelectorAll('[data-node]')].map((n) => kobo(n.nextElementSibling!.textContent!))

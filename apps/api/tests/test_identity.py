@@ -29,7 +29,7 @@ async def test_first_request_provisions_the_user(client: AsyncClient, login) -> 
     assert r.status_code == 200
     me = r.json()
     assert me["email"] == "ada@example.com"
-    assert me["preferredCurrencyView"] == "both"
+    assert me["currency"] == "USD"
     assert me["memberships"] == []
 
 
@@ -37,12 +37,12 @@ async def test_create_workspace_uses_country_defaults(client: AsyncClient, login
     headers = await login()
     tenant = await create_tenant(client, headers, name="  Lagos Ledger  ")
     assert tenant["name"] == "Lagos Ledger"
-    assert tenant["displayCurrency"] == "NGN"
+    assert tenant["paidInCurrency"] == "NGN"
     assert tenant["timeZone"] == "Africa/Lagos"
     assert tenant["role"] == "admin"
 
     kenya = await create_tenant(client, headers, name="Nairobi", countryCode="KE")
-    assert (kenya["displayCurrency"], kenya["timeZone"]) == ("KES", "Africa/Nairobi")
+    assert (kenya["paidInCurrency"], kenya["timeZone"]) == ("KES", "Africa/Nairobi")
 
     me = (await client.get("/v1/me", headers=headers)).json()
     assert {m["tenantName"] for m in me["memberships"]} == {"Lagos Ledger", "Nairobi"}
@@ -98,23 +98,23 @@ async def test_admin_update_is_audited(client: AsyncClient, login) -> None:
     tenant = await create_tenant(client, headers)
     r = await client.patch(
         f"/v1/tenants/{tenant['id']}",
-        json={"displayCurrency": "USD", "mfaRequired": True},
+        json={"paidInCurrency": "USD", "mfaRequired": True},
         headers=headers,
     )
     assert r.status_code == 200
-    assert r.json()["displayCurrency"] == "USD" and r.json()["mfaRequired"] is True
+    assert r.json()["paidInCurrency"] == "USD" and r.json()["mfaRequired"] is True
     log = (await client.get(f"/v1/tenants/{tenant['id']}/audit-log", headers=headers)).json()[
         "entries"
     ]
     assert [e["action"] for e in log] == ["tenant.updated", "tenant.created"]
-    assert log[0]["before"] == {"display_currency": "NGN", "mfa_required": False}
+    assert log[0]["before"] == {"paid_in_currency": "NGN", "mfa_required": False}
 
 
-async def test_patch_me_currency_view(client: AsyncClient, login) -> None:
+async def test_patch_me_currency(client: AsyncClient, login) -> None:
     headers = await login()
-    r = await client.patch("/v1/me", json={"preferredCurrencyView": "local"}, headers=headers)
-    assert r.status_code == 200 and r.json()["preferredCurrencyView"] == "local"
-    r = await client.patch("/v1/me", json={"preferredCurrencyView": "eur"}, headers=headers)
+    r = await client.patch("/v1/me", json={"currency": "NGN"}, headers=headers)
+    assert r.status_code == 200 and r.json()["currency"] == "NGN"
+    r = await client.patch("/v1/me", json={"currency": "EUR"}, headers=headers)
     assert r.status_code == 422
 
 

@@ -1,7 +1,7 @@
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ExternalLink, Plus, RefreshCw } from 'lucide-react'
-import { Suspense, lazy, useEffect, useId, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 
 import { useApi, useCurrentTenantId, useMe } from '../app/context'
 import type {
@@ -13,7 +13,7 @@ import type {
   LastScan,
   RecommendationSummary,
 } from '../api/types'
-import { DailySpendChart, ShareList } from '../components/charts'
+import { DailySpendChart, ShareList, type DailyBar } from '../components/charts'
 import { ConnectInvites } from '../components/handoff'
 import { useEscapeToClose } from '../components/overlay'
 import { Alert, Button, Card, StatusPill, cx } from '../components/ui'
@@ -24,8 +24,11 @@ import { SettingsLayout } from './SettingsNav'
 import { GuardrailNotice } from './Guardrails'
 import { WhatChanged } from './Forecast'
 import { ReloadBills } from './ReloadBills'
-import type { FxRate } from '../lib/currency'
-import { formatDual, formatMoney } from '../lib/currency'
+import type { RateView, ViewCurrency } from '../lib/currency'
+import { BASIS_LABEL } from '../lib/currency'
+import { formatRate, rateWords, showMoney, type MoneyFormat, type Shown } from '../lib/money'
+import { FAILED, storeFor, type ShowItem } from '../lib/shownStore'
+import { RateTip } from '../components/RateTip'
 import type { CloudWords, Provider } from '../lib/providers'
 import {
   PROVIDER_LABEL,
@@ -71,37 +74,145 @@ export function useCloudWords(): CloudWords {
   return cloudWords(workspaceProviders(connections.data ?? []))
 }
 
-/** Formats USD amounts in the viewer's currency mode, with today's rate for the workspace. */
-export function useMoney(): {
-  money: (usd: number) => string
+/** Rates for nothing to convert (USD), and while the viewer's rates load. */
+function emptyView(currency: ViewCurrency): RateView {
+  return { currency, basis: 'official', bases: ['official'], latest: null, days: [], months: [] }
+}
+
+/**
+ * Which rate an amount takes (CUR AC7): a past cost the rate of its day; forecasts, budgets and
+ * monthly savings today's ('latest'); `move` today's moved by that many percent (a forecast's
+ * currency scenario); 'usd' a price AWS sets in USD, never converted.
+ */
+export type At = { day: string } | { move: number } | 'latest' | 'usd'
+
+/** One day's USD amount, for a sum over days. */
+export interface DayAmount {
+  date: string
+  amount: number
+}
+
+const NO_STORE = { subscribe: () => () => {}, snapshot: () => 0 }
+
+function usdText(usd: number): string | null {
+  // String(number) is the shortest decimal that reads back as the same number: the digits the
+  // API sent, which it converts from (Python's repr gives the same).
+  return Number.isFinite(usd) && Math.abs(usd) < 1e15 ? String(usd) : null
+}
+
+function itemFor(usd: number, at: At): ShowItem | null {
+  const text = usdText(usd)
+  if (text === null) return null
+  if (at === 'latest') return { usd: text }
+  if (at === 'usd') return { usd: text, usdOnly: true }
+  if ('move' in at) return at.move === 0 ? { usd: text } : { usd: text, move: at.move }
+  return { usd: text, day: at.day }
+}
+
+export interface MoneyTools {
+  /** `usd` as the reader reads it, converted by the API ("…" until it answers). */
+  money: (usd: number, at?: At, options?: MoneyFormat) => string
+  /** The API's answer for `usd` at `at` (rate, date, basis), once it has come. */
+  shownOf: (usd: number, at?: At) => Shown | undefined
+  /** A sum over days, each day at its own rate, rounded once by the API. */
+  sum: (points: DayAmount[], options?: MoneyFormat) => string
+  sumShown: (points: DayAmount[]) => Shown | undefined
+  /** An amount the API sent already converted. */
+  show: (shown: Shown | null | undefined, options?: MoneyFormat) => string
+  view: RateView
   rate: CurrentRate | undefined
-  currency: string
-} {
+  currency: ViewCurrency
+  loading: boolean
+}
+
+/**
+ * Amounts in the viewer's own currency (PRD v2 CUR AC3), converted and rounded once by the API
+ * (review B1): the page names the USD amount and which rate it takes, the API answers with the
+ * figure as a decimal string, and lib/money.ts lays it out. Without a rate it shows USD and says
+ * so (fail closed); until the answer comes it shows "…", never a figure in the wrong currency.
+ */
+export function useMoney(range?: { from: string; to: string }): MoneyTools {
   const api = useApi()
-  const { me, tenantId, tenant } = useWorkspace()
-  const rate = useQuery({
-    queryKey: ['fx-current', tenantId],
-    queryFn: () => api.fxCurrent(tenantId as string),
-    enabled: tenantId !== null,
+  const { me, tenantId } = useWorkspace()
+  const currency: ViewCurrency = me?.currency ?? 'USD'
+  const rates = useQuery({
+    queryKey: ['fx-view', tenantId, currency, range?.from ?? null, range?.to ?? null],
+    queryFn: () => api.fxView(tenantId as string, range),
+    enabled: tenantId !== null && currency !== 'USD',
+    staleTime: 5 * 60_000,
   })
-  const view = me?.preferredCurrencyView ?? 'both'
-  const quote = rate.data?.quote
-  const fx: FxRate | null =
-    quote && quote.currency !== 'USD'
-      ? {
-          currency: quote.currency,
-          rate: quote.rate,
-          estimated: quote.estimated,
-        }
-      : null
+  const store =
+    tenantId === null
+      ? null
+      : storeFor(api, `${tenantId}|${currency}`, (items) => api.showMoney(tenantId, items).then((r) => r.amounts))
+  useSyncExternalStore((store ?? NO_STORE).subscribe, (store ?? NO_STORE).snapshot)
+  const loading = currency !== 'USD' && rates.isPending
+  const view = currency === 'USD' ? emptyView('USD') : (rates.data ?? emptyView(currency))
+  const latest = view.latest
+  const answer = (item: ShowItem | null): Shown | undefined => {
+    if (item === null || store === null) return undefined
+    const got = store.get(item)
+    return got === FAILED ? undefined : got
+  }
+  const text = (item: ShowItem | null, options?: MoneyFormat): string => {
+    if (item === null || store === null) return '—'
+    const got = store.get(item)
+    if (got === undefined) return '…'
+    if (got === FAILED) return '—'
+    return showMoney(got, currency, options)
+  }
+  const daysItem = (points: DayAmount[]): ShowItem | null => {
+    const days: [string, string][] = []
+    for (const p of points) {
+      const t = usdText(p.amount)
+      if (t === null) return null
+      days.push([p.date, t])
+    }
+    return { days }
+  }
   return {
-    money: (usd: number) => formatDual(usd, view, fx),
-    rate: rate.data,
-    currency: tenant.data?.displayCurrency ?? 'USD',
+    money: (usd, at = 'latest', options) => text(itemFor(usd, at), options),
+    shownOf: (usd, at = 'latest') => answer(itemFor(usd, at)),
+    sum: (points, options) => text(daysItem(points), options),
+    sumShown: (points) => answer(daysItem(points)),
+    show: (shown, options) => (shown ? showMoney(shown, currency, options) : '—'),
+    view,
+    rate:
+      currency === 'USD' || rates.data
+        ? { currency, basis: view.basis, quote: latest ? { ...latest, currency } : null }
+        : undefined,
+    currency,
+    loading,
   }
 }
 
-export function Kpi({ label, value, note }: { label: string; value: string; note: string }) {
+/** The month's average rate for a tooltip ("average rate this month"), never for amounts. */
+export function monthAverage(view: RateView, day: string | null | undefined): string | null {
+  if (!day) return null
+  return view.months.find((m) => m.month === day.slice(0, 7))?.rate ?? null
+}
+
+/**
+ * An amount in the viewer's currency whose rate, rate date and basis open on hover, focus or
+ * tap (CUR AC6). A USD viewer sees the plain amount: there is no rate to explain.
+ */
+export function Money({ usd, at = 'latest', suffix = '' }: { usd: number; at?: At; suffix?: string }) {
+  const { money, shownOf, currency } = useMoney()
+  const shown = shownOf(usd, at)
+  const text = `${money(usd, at)}${suffix}`
+  if (currency === 'USD' || !shown) return <span>{text}</span>
+  return <RateTip tip={rateWords(currency, shown)}>{text}</RateTip>
+}
+
+/** An amount the API sent converted (a sum over days), with its rate words on hover or focus. */
+export function ShownAmount({ value, suffix = '' }: { value: Shown | null | undefined; suffix?: string }) {
+  const { show, currency, view } = useMoney()
+  const text = `${show(value)}${suffix}`
+  if (currency === 'USD' || !value) return <span>{text}</span>
+  return <RateTip tip={rateWords(currency, value, monthAverage(view, value.rateDate))}>{text}</RateTip>
+}
+
+export function Kpi({ label, value, note }: { label: string; value: ReactNode; note: string }) {
   return (
     <Card className="p-5">
       <p className="text-sm text-secondary">{label}</p>
@@ -122,9 +233,8 @@ function shortDate(isoDate: string): string {
 /** The spend and forecast tiles; "—" until the first Cost and Usage Report is loaded. */
 function costTiles(
   summary: CostSummary | undefined,
-  money: (usd: number) => string,
   words: CloudWords,
-): { label: string; value: string; note: string }[] {
+): { label: string; value: ReactNode; note: string }[] {
   const waiting =
     summary?.lastLoadStatus === 'failed'
       ? 'The latest report failed our checks; we will retry with the next delivery'
@@ -141,7 +251,8 @@ function costTiles(
   return [
     {
       label: 'Month-to-date spend',
-      value: mtd ? money(mtd.effective) : '—',
+      // A past cost: each day at its own rate, added and rounded once by the API (CUR AC7).
+      value: mtd ? <ShownAmount value={mtd.effectiveShown} /> : '—',
       note:
         mtd && summary?.dataThrough
           ? `${source} · data to ${shortDate(summary.dataThrough)}`
@@ -151,7 +262,8 @@ function costTiles(
     },
     {
       label: 'Forecast (month end)',
-      value: forecast ? money(forecast.amount) : '—',
+      // A forecast: today's rate (CUR AC7).
+      value: forecast ? <Money usd={forecast.amount} /> : '—',
       note: forecast
         ? `Last ${forecast.runRateDays} days' run rate${forecast.monthlyCharges ? ' + monthly charges' : ''} (${forecast.daysCovered} of ${forecast.daysInMonth} days)`
         : hasData
@@ -188,7 +300,7 @@ export function Overview() {
       <div>
         <h1 className="text-2xl font-semibold">Overview</h1>
         <p className="text-sm text-secondary">
-          {tenant.data ? `${tenant.data.name} · ${currency} · ${tenant.data.timeZone}` : 'Loading…'}
+          {tenant.data ? `${tenant.data.name} · bills paid in ${tenant.data.paidInCurrency} · ${tenant.data.timeZone}` : 'Loading…'}
         </p>
       </div>
       {/* PRD v2 GRD AC3: a missing guardrail is the first item. */}
@@ -232,7 +344,7 @@ export function Overview() {
         </Alert>
       )}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {costTiles(summary.data, money, words).map((tile) => (
+        {costTiles(summary.data, words).map((tile) => (
           <Kpi key={tile.label} {...tile} />
         ))}
         <Kpi {...savingsTile(savings.data, money)} />
@@ -249,13 +361,31 @@ export function Overview() {
   )
 }
 
+/**
+ * A daily series as bars: each day's figure converted at that day's rate and rounded by the
+ * API, the total added day by day and rounded once (CUR AC7). If a day with spend has no rate
+ * the whole series shows in USD (`missing`): a chart never mixes currencies.
+ */
+export function useDailyBars(points: DayAmount[]): { bars: DailyBar[]; total: string; currency: string; missing: boolean } {
+  const { money, shownOf, sum, sumShown, currency } = useMoney()
+  const missing = points.some((p) => shownOf(p.amount, { day: p.date })?.noRate === true)
+  const bars = points.map((p): DailyBar => {
+    const at: At = missing ? 'usd' : { day: p.date }
+    const s = shownOf(p.amount, at)
+    return { date: p.date, amount: s ? Number(s.amount) : p.amount, text: money(p.amount, at) }
+  })
+  return { bars, total: sum(points), currency: missing ? 'USD' : (sumShown(points)?.currency ?? currency), missing }
+}
+
 function SpendTrend({ tenantId }: { tenantId: string }) {
   const api = useApi()
+  const { currency } = useMoney()
   const daily = useQuery({
     queryKey: ['cost-daily', tenantId],
     queryFn: () => api.costDaily(tenantId),
   })
   const points = daily.data?.points ?? []
+  const shown = useDailyBars(points)
   return (
     <Card className="p-5 lg:col-span-2">
       <h2 className="text-base font-semibold">Daily spend</h2>
@@ -265,7 +395,10 @@ function SpendTrend({ tenantId }: { tenantId: string }) {
       </p>
       {daily.isLoading && <p className="text-sm text-secondary">Loading…</p>}
       {daily.data && points.length === 0 && <p className="text-sm text-secondary">No daily data yet.</p>}
-      {points.length > 0 && <DailySpendChart points={points} currency="USD" />}
+      {points.length > 0 && <DailySpendChart points={shown.bars} currency={shown.currency} total={shown.total} />}
+      {points.length > 0 && shown.missing && (
+        <p className="mt-2 text-xs text-muted">No {currency} rate for some days: shown in USD.</p>
+      )}
     </Card>
   )
 }
@@ -278,12 +411,15 @@ export const DIMENSIONS: { id: CostDimension; label: string }[] = [
 
 function TopSpend({ tenantId, words }: { tenantId: string; words: CloudWords }) {
   const api = useApi()
+  const { show, currency } = useMoney()
   const [dimension, setDimension] = useState<CostDimension>('service')
   const breakdown = useQuery({
     queryKey: ['cost-breakdown', tenantId, dimension],
     queryFn: () => api.costBreakdown(tenantId, dimension),
   })
-  const items = breakdown.data?.items ?? []
+  // Each item day by day, converted and rounded once by the API (CUR AC7, review B2).
+  const items = (breakdown.data?.items ?? []).map((i) => ({ ...i, text: show(i.shown) }))
+  const missing = items.some((i) => i.shown?.noRate)
   return (
     <Card className="p-5">
       <div className="mb-4 flex items-center justify-between gap-2">
@@ -313,8 +449,12 @@ function TopSpend({ tenantId, words }: { tenantId: string; words: CloudWords }) 
             : 'No spend this month yet.'}
         </p>
       )}
-      {items.length > 0 && <ShareList items={items} currency="USD" />}
-      {items.length > 0 && <p className="mt-4 text-xs text-muted">Excludes tax</p>}
+      {items.length > 0 && <ShareList items={items} />}
+      {items.length > 0 && (
+        <p className="mt-4 text-xs text-muted">
+          Excludes tax{missing ? ` · no ${currency} rate for some days: those items in USD` : ''}
+        </p>
+      )}
     </Card>
   )
 }
@@ -351,7 +491,7 @@ function reconciliationMessage(month: string, differencePct: number | null, word
   return `${name} totals differ from ${words.total}${by}. We're reconciling; figures may change.`
 }
 
-/** The exchange-rate tile: today's rate for the workspace currency, and where it came from. */
+/** The exchange-rate tile: today's rate for the viewer's currency, and where it came from. */
 export function rateTile(currency: string, current: CurrentRate | undefined): { label: string; value: string; note: string } {
   const label = 'Exchange rate'
   if (currency === 'USD') return { label, value: 'USD', note: 'Amounts are shown in US dollars' }
@@ -363,11 +503,14 @@ export function rateTile(currency: string, current: CurrentRate | undefined): { 
       value: '—',
       note: `No ${currency} rate set yet; amounts show in USD`,
     }
-  const value = `1 USD = ${quote.estimated ? '≈' : ''}${formatMoney(quote.rate, currency)}`
+  const value = `1 USD = ${quote.estimated ? '≈' : ''}${currency} ${formatRate(quote.rate)}`
+  const basis = BASIS_LABEL[quote.basis]
   const note =
     quote.source === 'feed'
       ? 'Estimated from a reference feed until Cloudoptics staff set a rate'
-      : `${quote.basis === 'official' ? 'Official' : 'Market'} rate set by Cloudoptics staff · ${shortDate(quote.rateDate)}${quote.estimated ? ' (carried forward)' : ''}`
+      : quote.source === 'paid'
+        ? `The ${basis}, entered by your admin · ${shortDate(quote.rateDate)}`
+        : `${basis[0]!.toUpperCase()}${basis.slice(1)} set by Cloudoptics staff · ${shortDate(quote.rateDate)}${quote.estimated ? ' (estimated)' : ''}`
   return { label, value, note }
 }
 

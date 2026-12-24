@@ -2,6 +2,8 @@
  * Demo Savings Plans, Reserved Instances and the R8 advisory, worked out with the same
  * arithmetic as the API (apps/api/src/cloudoptics/commitments/advisor.py).
  */
+import { decText, divDec, mulDec, parseDec, roundHalfEven } from '../lib/decimal'
+import { minorDigits } from '../lib/money'
 import type {
   CommitmentList,
   CommitmentOption,
@@ -151,7 +153,6 @@ export function demoAdvisory(payerAccountId: string, connectionId: string, curre
     share = Math.min(1, share + 0.1)
   }
   const average = hourly.reduce((t, v) => t + v, 0) / hourly.length
-  const monthly = def.totalCommitmentUsd / 12
   const advice: SavingsPlanAdvice = {
     connectionId,
     payerAccountId,
@@ -173,22 +174,36 @@ export function demoAdvisory(payerAccountId: string, connectionId: string, curre
     ladder,
     fx:
       currency !== 'USD' && rate
-        ? {
-            currency,
-            rate,
-            rateDate: isoDay(0),
-            estimated: false,
-            scenarios: [0, 20, 40].map((w) => {
-              const r = rate * (1 + w / 100)
-              return {
+        ? (() => {
+            // As the API (commitments/advisor.fx_view): the rate moved and kept to six places,
+            // each amount times it, rounded once to the minor unit, in exact decimals.
+            const base = roundHalfEven(parseDec(String(rate)), 6)
+            const moved = (p: number) => roundHalfEven(mulDec(base, parseDec(String(1 + p / 100))), 6)
+            const months = parseDec(String(12 * def.termYears))
+            const local = (usd: number, r: ReturnType<typeof parseDec>, perMonth = false) => {
+              const amount = mulDec(parseDec(String(usd)), r)
+              // A month: the total over the term divided by its months, exactly (to 12 places).
+              const value = perMonth ? divDec(amount, months) : amount
+              return decText(roundHalfEven(value, minorDigits(currency)))
+            }
+            return {
+              currency,
+              rate: decText(base),
+              rateDate: isoDay(0),
+              estimated: false,
+              scenarios: [0, 20, 40].map((w) => ({
                 weakeningPercent: w,
-                rate: r,
-                monthlyLocal: round(monthly * r),
-                upfrontLocal: round(def.upfrontUsd * r),
-                totalLocal: round(def.totalCommitmentUsd * r),
-              }
-            }),
-          }
+                rate: decText(moved(w)),
+                monthlyLocal: local(def.totalCommitmentUsd, moved(w), true),
+                upfrontLocal: local(def.upfrontUsd, moved(w)),
+                totalLocal: local(def.totalCommitmentUsd, moved(w)),
+              })),
+              moves: Array.from({ length: 23 }, (_, i) => -30 + 5 * i).map((p) => ({
+                percent: p,
+                monthlyLocal: local(def.totalCommitmentUsd, moved(p), true),
+              })),
+            }
+          })()
         : null,
     fxExposed: currency !== 'USD',
     currentCoveragePercent: 18.4,

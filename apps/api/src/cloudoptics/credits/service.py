@@ -17,8 +17,9 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
+from decimal import Decimal
 from typing import Any, Literal
 
 from sqlalchemy import text
@@ -56,6 +57,10 @@ class Runway:
     depletion_date: date | None
     expires_first: bool  # the credits expire before they would run out
     daily: list[tuple[date, float]]  # credits applied per day, last 30 days
+    #: ``applied_month_usd`` and ``used_since_balance_usd`` by day, exact, so each converts
+    #: day by day (CUR AC7).
+    month_days: dict[date, Decimal] = field(default_factory=dict)
+    since_balance_days: dict[date, Decimal] = field(default_factory=dict)
 
 
 async def latest_balance(session: AsyncSession) -> Balance | None:
@@ -138,6 +143,14 @@ async def runway(session: AsyncSession, today: date) -> Runway:
         depletion_date=depletion,
         expires_first=expires_first,
         daily=daily,
+        month_days={
+            d.usage_date: Decimal(str(d.credits))
+            for d in days
+            if d.usage_date >= last.replace(day=1)
+        },
+        since_balance_days={}
+        if balance is None
+        else {d.usage_date: Decimal(str(d.credits)) for d in days if d.usage_date > balance.as_of},
     )
 
 

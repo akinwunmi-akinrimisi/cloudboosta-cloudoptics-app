@@ -8,9 +8,9 @@ Caveat: the number after each item is how many tests the manifest cites, not a m
 
 ## All items
 
-done 35, gated 11, partial 47, todo 46, owner 11, phase7 12
+done 45, gated 11, partial 40, todo 43, owner 11, phase7 12
 
-Stages 3a to 6c: done 5, gated 5, partial 19, todo 26, owner 8, phase7 0
+Stages 3a to 6c: done 6, gated 5, partial 18, todo 26, owner 8, phase7 0
 
 Items proven only by samples: 9
 
@@ -89,9 +89,9 @@ done 0, gated 1, partial 2, todo 2, owner 0, phase7 0
 
 ## Stage 3b · Beta features
 
-done 0, gated 1, partial 4, todo 1, owner 0, phase7 0
+done 1, gated 1, partial 3, todo 1, owner 0, phase7 0
 
-- `3b-1` partial (4 tests): Currency switch: USD, NGN, GBP, default USD (CUR)
+- `3b-1` done (6 tests): Currency switch: USD, NGN, GBP, default USD (CUR)
 - `3b-2` partial (3 tests): Exchange-rate truth (FXT)
 - `3b-3` gated (6 tests): Guardrail check (GRD)
 - `3b-4` partial (2 tests): Credits countdown, sharper (CRD)
@@ -232,17 +232,17 @@ done 0, gated 0, partial 0, todo 0, owner 0, phase7 2
 
 ## Spec CUR — Currency switch (stage 3b)
 
-done 0, gated 0, partial 6, todo 3, owner 0, phase7 0
+done 9, gated 0, partial 0, todo 0, owner 0, phase7 0
 
-- `CUR-AC1` partial (2 tests): A switch in the app header offers USD, NGN and GBP. It is visible on every page that shows money.
-- `CUR-AC2` partial (1 test): USD is the default for every new user, including users of existing workspaces after this ships.
-- `CUR-AC3` partial (2 tests): The choice is saved per user on the server and follows them across devices. Changing it does not affect anyone else.
-- `CUR-AC4` partial (2 tests): Every money value on screen, in charts, CSV exports and PDF reports follows the viewer's currency. Each export states its currency and rate basis in the header.
-- `CUR-AC5` todo (0 tests): Emails and alerts use each recipient's own choice.
-- `CUR-AC6` partial (2 tests): Converted values show the rate, its date and its basis (official, market or rate you paid) on hover or tap.
-- `CUR-AC7` partial (2 tests): Past costs use the rate for the cost date; forecasts and budgets use the latest rate (unchanged from PRD v1 FR-FX-03).
-- `CUR-AC8` todo (0 tests): Budgets are stored in the currency they were set in and shown converted for other viewers, with that noted.
-- `CUR-AC9` todo (0 tests): The workspace setting "display currency" is replaced by the per-user choice. Existing workspace values migrate as the "currency your bills are paid in" used by FXT.
+- `CUR-AC1` done (1 test): A switch in the app header offers USD, NGN and GBP. It is visible on every page that shows money.
+- `CUR-AC2` done (3 tests): USD is the default for every new user, including users of existing workspaces after this ships.
+- `CUR-AC3` done (8 tests): The choice is saved per user on the server and follows them across devices. Changing it does not affect anyone else.
+- `CUR-AC4` done (9 tests): Every money value on screen, in charts, CSV exports and PDF reports follows the viewer's currency. Each export states its currency and rate basis in the header.
+- `CUR-AC5` done (6 tests): Emails and alerts use each recipient's own choice.
+- `CUR-AC6` done (8 tests): Converted values show the rate, its date and its basis (official, market or rate you paid) on hover or tap.
+- `CUR-AC7` done (25 tests): Past costs use the rate for the cost date; forecasts and budgets use the latest rate (unchanged from PRD v1 FR-FX-03).
+- `CUR-AC8` done (3 tests): Budgets are stored in the currency they were set in and shown converted for other viewers, with that noted.
+- `CUR-AC9` done (2 tests): The workspace setting "display currency" is replaced by the per-user choice. Existing workspace values migrate as the "currency your bills are paid in" used by FXT.
 
 ## Spec FXT — Exchange-rate truth (stage 3b)
 

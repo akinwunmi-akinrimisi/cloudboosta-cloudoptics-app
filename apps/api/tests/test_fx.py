@@ -6,7 +6,7 @@ or date range.
 
 import dataclasses
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -15,6 +15,7 @@ from httpx import AsyncClient
 
 from cloudoptics.fx import feed, service
 from cloudoptics.identity.auth import DevVerifier
+from cloudoptics.platform.db import get_sessionmaker
 from cloudoptics.platform.settings import get_settings
 
 STAFF = "rates-desk@cloudoptics.example"
@@ -33,7 +34,19 @@ async def workspace(client: AsyncClient, login, country: str) -> tuple[str, dict
     r = await client.post(
         "/v1/tenants", json={"name": "W", "countryCode": country}, headers=headers
     )
+    # The rate shown is for the viewer's currency (PRD v2 CUR AC3), here the workspace's.
+    currency = {"NG": "NGN", "GB": "GBP"}.get(country)
+    if currency:
+        r2 = await client.patch("/v1/me", json={"currency": currency}, headers=headers)
+        assert r2.status_code == 200, r2.text
     return r.json()["id"], headers
+
+
+async def quote_now(currency: str, day: date) -> dict | None:  # type: ignore[type-arg]
+    """The rate lookup itself, for a currency the switch does not offer (KES)."""
+    async with get_sessionmaker()() as session, session.begin():
+        q = await service.quote(session, currency, day)
+    return None if q is None else dataclasses.asdict(q)
 
 
 async def current(client: AsyncClient, tenant: str, headers: dict[str, str], day: str) -> dict:  # type: ignore[type-arg]
@@ -97,7 +110,7 @@ async def test_manual_rates_carry_forward_five_days(
         "basis": "official",
         "quote": {
             "currency": "NGN",
-            "rate": 1530.25,
+            "rate": "1530.250000",
             "rateDate": "2026-05-01",
             "basis": "official",
             "source": "manual",
@@ -116,7 +129,7 @@ async def test_manual_rates_carry_forward_five_days(
     assert "+7.8%" in r.json()["title"]
     r = await client.post("/v1/admin/fx/rates", json={**big, "confirm": True}, headers=staff)
     assert r.status_code == 201
-    assert (await current(client, tenant, headers, "2026-05-03"))["quote"]["rate"] == 1650
+    assert (await current(client, tenant, headers, "2026-05-03"))["quote"]["rate"] == "1650.000000"
 
     audit = owner_sql(
         "SELECT actor_type, after->>'second_approval_required', after->>'change' "
@@ -133,15 +146,15 @@ async def test_manual_rates_carry_forward_five_days(
     assert history.status_code == 200
     entries = history.json()
     assert [(e["rateDate"], e["rate"], e["enteredBy"]) for e in entries] == [
-        ("2026-05-01", 1530.25, STAFF),
-        ("2026-05-02", 1650.0, STAFF),
+        ("2026-05-01", "1530.250000", STAFF),
+        ("2026-05-02", "1650.000000", STAFF),
     ]
 
 
 async def test_feed_is_used_only_without_manual_rates(
     client: AsyncClient, login, monkeypatch, staff_list
 ) -> None:
-    tenant, headers = await workspace(client, login, "KE")
+    await workspace(client, login, "KE")
     today = datetime.now(UTC).date()
 
     async def fake_fetch(url: str) -> dict[str, float]:
@@ -155,7 +168,8 @@ async def test_feed_is_used_only_without_manual_rates(
     assert await feed.fetch(0) == 2
     assert await feed.fetch(0) == 0, "one feed row per currency and day"
 
-    quote = (await current(client, tenant, headers, today.isoformat()))["quote"]
+    quote = await quote_now("KES", today)
+    assert quote is not None
     assert quote["source"] == "feed"
     assert quote["estimated"] is True
     assert quote["rate"] == 129.4
@@ -169,7 +183,7 @@ async def test_feed_is_used_only_without_manual_rates(
         headers=staff,
     )
     assert r.status_code == 201, r.text
-    assert (await current(client, tenant, headers, today.isoformat()))["quote"] is None
+    assert await quote_now("KES", today) is None
 
     # A rate close to both the previous rate and the feed needs no confirmation.
     r = await client.post(
@@ -209,4 +223,4 @@ async def test_usd_is_always_one(client: AsyncClient, login) -> None:
         headers=headers,
     )
     body = await current(client, r.json()["id"], headers, "2026-01-01")
-    assert body["quote"]["rate"] == 1
+    assert body["quote"]["rate"] == "1.000000"

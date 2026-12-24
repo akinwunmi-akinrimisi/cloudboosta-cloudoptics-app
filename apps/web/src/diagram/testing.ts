@@ -9,8 +9,9 @@ import { vi } from 'vitest'
 
 import capture from '../api/__fixtures__/costmap-diagram.json'
 import type { Diagram, DiagramBox, DiagramEdge, DiagramNode } from '../api/costmap'
-import type { CurrencyMode, FxRate } from '../lib/currency'
-import { diagramAmounts } from './amounts'
+import { decText, mulDec, parseDec, roundHalfEven } from '../lib/decimal'
+import { showMoney, type Shown } from '../lib/money'
+import { diagramAmounts, type ShowFn } from './amounts'
 import type { ExportInput } from './exportHeader'
 import { layoutDiagram } from './layout'
 import type { Layout } from './types'
@@ -24,16 +25,23 @@ export async function layoutOf(d: Diagram): Promise<Layout> {
   return r.layout
 }
 
-export async function exportInputFor(
-  d: Diagram = threeTier,
-  { fx = null, view = 'usd' }: { fx?: FxRate | null; view?: CurrencyMode } = {},
-): Promise<ExportInput> {
+/** Lays out a server amount as the screens do, for a reader of `wanted`. */
+/** A USD amount as the server sends it to a USD reader (a sum over days). */
+export function usd(amount: string): Shown {
+  return { amount, currency: 'USD', kind: 'days', estimated: false, rate: null, rateDate: null, basis: null, noRate: false }
+}
+
+export function showFor(wanted = 'USD'): ShowFn {
+  return (s) => (s ? showMoney(s, wanted) : '—')
+}
+
+export async function exportInputFor(d: Diagram = threeTier, { wanted = 'USD' }: { wanted?: string } = {}): Promise<ExportInput> {
+  const show = showFor(wanted)
   return {
     diagram: d,
     layout: await layoutOf(d),
-    amounts: diagramAmounts(d, fx, view),
-    fx,
-    view,
+    amounts: diagramAmounts(d, show),
+    show,
     generatedAt: new Date('2026-12-16T10:00:00Z'),
   }
 }
@@ -142,4 +150,23 @@ export function blobBytes(b: Blob): Promise<Uint8Array> {
 
 export async function blobText(b: Blob): Promise<string> {
   return new TextDecoder().decode(await blobBytes(b))
+}
+
+/**
+ * The diagram as a reader of `currency` would get it, for layout tests only: every amount the
+ * server sent times `rate` (exact decimals, half to even). The server shares the real ones out.
+ */
+export function inCurrency(d: Diagram, currency: string, rate: string, estimated = false): Diagram {
+  const to = (s: Shown | null | undefined): Shown | null =>
+    s ? { ...s, currency, estimated, rate, amount: decText(roundHalfEven(mulDec(parseDec(s.amount), parseDec(rate)), 2)) } : null
+  return {
+    ...d,
+    totalShown: to(d.totalShown),
+    notDrawnShown: to(d.notDrawnShown),
+    roundingShown: to(d.roundingShown),
+    notTiedShown: to(d.notTiedShown),
+    sharedShown: to(d.sharedShown),
+    boxShown: Object.fromEntries(Object.entries(d.boxShown ?? {}).map(([k, v]) => [k, to(v)!])),
+    nodes: d.nodes.map((n) => ({ ...n, allocatedShown: to(n.allocatedShown), nodeCostShown: to(n.nodeCostShown) })),
+  }
 }

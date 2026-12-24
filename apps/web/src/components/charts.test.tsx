@@ -32,11 +32,10 @@ describe('AnomalyChart', () => {
   it('lists cost, expected level and alert level per day, marking the anomaly', () => {
     render(
       <AnomalyChart
-        currency="USD"
         highlight="2026-10-02"
         points={[
-          { date: '2026-10-01', actual: 10, expected: 10, upper: 14 },
-          { date: '2026-10-02', actual: 40, expected: 10, upper: 14 },
+          { date: '2026-10-01', actual: 10, expected: 10, upper: 14, actualText: '$10.00', expectedText: '$10.00', upperText: '$14.00' },
+          { date: '2026-10-02', actual: 40, expected: 10, upper: 14, actualText: '$40.00', expectedText: '$10.00', upperText: '$14.00' },
         ]}
       />,
     )

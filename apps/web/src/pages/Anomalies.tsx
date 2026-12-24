@@ -4,10 +4,10 @@ import { useState } from 'react'
 
 import { useApi } from '../app/context'
 import { ApiError, type AlertSettings, type AlertSettingsView, type Anomaly, type AnomalyStatus } from '../api/types'
-import { AnomalyChart } from '../components/charts'
+import { AnomalyChart, type ExpectedPoint } from '../components/charts'
 import { ExportButton } from '../components/exports'
 import { Alert, Button, Card, cx } from '../components/ui'
-import { useMoney, useWorkspace } from './Workspace'
+import { Money, useMoney, useWorkspace } from './Workspace'
 
 const STATUS: Record<AnomalyStatus, [string, string]> = {
   open: ['bg-critical-soft text-critical-ink', 'Open'],
@@ -115,8 +115,9 @@ function AnomalyCard({ anomaly: a, tenantId, canEdit }: { anomaly: Anomaly; tena
               {a.accountName !== a.accountId && <span className="text-muted"> ({a.accountId})</span>}
             </p>
             <p className="text-sm text-secondary">
-              {dayLabel(a.date)}: {money(a.actualUsd)} against {money(a.expectedUsd)} expected ·{' '}
-              <span className="font-medium text-primary">{money(a.impactUsd)} above</span>
+              {/* A past cost: the rate of its day (CUR AC7). Inside a button, so no tooltip here. */}
+              {dayLabel(a.date)}: {money(a.actualUsd, { day: a.date })} against {money(a.expectedUsd, { day: a.date })}{' '}
+              expected · <span className="font-medium text-primary">{money(a.impactUsd, { day: a.date })} above</span>
               {a.deviationPercent === null ? ' (new spend)' : ` (+${Math.round(a.deviationPercent)}%)`}
             </p>
           </div>
@@ -134,7 +135,7 @@ function AnomalyCard({ anomaly: a, tenantId, canEdit }: { anomaly: Anomaly; tena
 function AnomalyDetailPanel({ anomaly: a, tenantId, canEdit }: { anomaly: Anomaly; tenantId: string; canEdit: boolean }) {
   const api = useApi()
   const qc = useQueryClient()
-  const { money } = useMoney()
+  const day = { day: a.date }
   const [note, setNote] = useState(a.note ?? '')
   const detail = useQuery({ queryKey: ['anomaly', tenantId, a.id], queryFn: () => api.getAnomaly(tenantId, a.id) })
   const change = useMutation({
@@ -146,7 +147,7 @@ function AnomalyDetailPanel({ anomaly: a, tenantId, canEdit }: { anomaly: Anomal
   })
   return (
     <div className="flex flex-col gap-4 border-t border-border p-6">
-      {detail.data && <AnomalyChart points={detail.data.series} highlight={a.date} currency="USD" />}
+      {detail.data && <ConvertedAnomalyChart series={detail.data.series} highlight={a.date} />}
       {detail.error && <Alert tone="error">{detail.error.message}</Alert>}
       {a.contributors.length > 0 && (
         <div>
@@ -167,9 +168,9 @@ function AnomalyDetailPanel({ anomaly: a, tenantId, canEdit }: { anomaly: Anomal
                 <tr key={`${c.usageType}|${c.region}`} className="border-t border-border">
                   <td className="py-1 pr-3 font-mono text-xs">{c.usageType}</td>
                   <td className="py-1 pr-3">{c.region ?? 'Global'}</td>
-                  <td className="py-1 pl-3 text-right">{money(c.actualUsd)}</td>
-                  <td className="py-1 pl-3 text-right">{money(c.expectedUsd)}</td>
-                  <td className="py-1 pl-3 text-right font-medium">{money(c.impactUsd)}</td>
+                  <td className="py-1 pl-3 text-right"><Money usd={c.actualUsd} at={day} /></td>
+                  <td className="py-1 pl-3 text-right"><Money usd={c.expectedUsd} at={day} /></td>
+                  <td className="py-1 pl-3 text-right font-medium"><Money usd={c.impactUsd} at={day} /></td>
                 </tr>
               ))}
             </tbody>
@@ -230,8 +231,9 @@ function AlertSettingsCard({ tenantId, canEdit }: { tenantId: string; canEdit: b
 function AlertSettingsForm({ tenantId, canEdit, view }: { tenantId: string; canEdit: boolean; view: AlertSettingsView }) {
   const api = useApi()
   const qc = useQueryClient()
-  const { tenant } = useWorkspace()
-  const local = tenant.data?.displayCurrency ?? 'USD'
+  const { tenant, me } = useWorkspace()
+  const local = me?.currency ?? 'USD'
+  const paidIn = tenant.data?.paidInCurrency ?? 'USD'
   const [draft, setDraft] = useState<AlertSettings>(view.settings)
   const [emails, setEmails] = useState(view.settings.anomalyEmails.join(', '))
   const next = { ...draft, anomalyEmails: emails.split(/[\s,;]+/).filter(Boolean) }
@@ -263,7 +265,7 @@ function AlertSettingsForm({ tenantId, canEdit, view }: { tenantId: string; canE
               value={draft.anomalyMinImpactCurrency}
               onChange={(e) => setDraft({ ...draft, anomalyMinImpactCurrency: e.target.value })}
             >
-              {[...new Set(['USD', local])].map((c) => (
+              {[...new Set(['USD', local, 'NGN', 'GBP', paidIn])].map((c) => (
                 <option key={c}>{c}</option>
               ))}
             </select>
@@ -316,4 +318,31 @@ function AlertSettingsForm({ tenantId, canEdit, view }: { tenantId: string; canE
       )}
     </Card>
   )
+}
+
+type SeriesPoint = Pick<ExpectedPoint, 'date' | 'actual' | 'expected' | 'upper'>
+
+/**
+ * The anomaly's days in the viewer's currency, each at its own rate (CUR AC7), converted and
+ * rounded by the API; a day without a rate shows in USD and says so.
+ */
+function ConvertedAnomalyChart({ series, highlight }: { series: SeriesPoint[]; highlight: string }) {
+  const { money, shownOf } = useMoney()
+  const height = (usd: number, day: string) => {
+    const s = shownOf(usd, { day })
+    return s && !s.noRate ? Number(s.amount) : usd
+  }
+  const points: ExpectedPoint[] = series.map((p) => {
+    const at = { day: p.date }
+    return {
+      date: p.date,
+      actual: height(p.actual, p.date),
+      expected: p.expected === null ? null : height(p.expected, p.date),
+      upper: p.upper === null ? null : height(p.upper, p.date),
+      actualText: money(p.actual, at),
+      expectedText: p.expected === null ? null : money(p.expected, at),
+      upperText: p.upper === null ? null : money(p.upper, at),
+    }
+  })
+  return <AnomalyChart points={points} highlight={highlight} />
 }

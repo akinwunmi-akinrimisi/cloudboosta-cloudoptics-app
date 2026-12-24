@@ -199,13 +199,13 @@ async def test_thresholds_alert_once_a_month_in_the_budget_currency(
     assert await run(tid, day) == 1
     [mail] = outbox.sent
     assert sorted(mail.to) == sorted(["finance@example.com", me["email"].lower()])
-    assert "forecast to reach 100%" in mail.subject and "UGX 480,000.00" in mail.text
+    assert "forecast to reach 100%" in mail.subject and "UGX 480,000" in mail.text
     assert await run(tid, day) == 0  # once a month
 
     # More spend: 50% of actual crosses, with its own email.
     spend(owner_sql, tenant, connection, day, OTHER, 20)
     assert await run(tid, day) == 1
-    assert "50% of UGX 1,000,000.00 spent" in outbox.sent[-1].subject
+    assert "50% of UGX 1,000,000 spent" in outbox.sent[-1].subject
     # A new month starts again (no data there yet, so nothing crosses).
     assert await run(tid, date(2026, 10, 1)) == 0
 

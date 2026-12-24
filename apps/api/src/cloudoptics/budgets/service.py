@@ -16,12 +16,15 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
 from typing import Any, Literal
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.fx import service as fx
+from cloudoptics.fx import shown as fx_shown
+from cloudoptics.fx import view as fx_view
 from cloudoptics.ingestion.queries import month_spend
 from cloudoptics.notifications.email import Email, EmailError, get_mailer
 from cloudoptics.platform.ids import uuid7
@@ -56,9 +59,16 @@ class Evaluation:
     actual_usd: float
     forecast_usd: float | None
     thresholds: list[Threshold]
+    #: The budget's currency (its minor unit rounds the converted amounts).
+    currency: str = "USD"
 
     def in_budget_currency(self, usd: float | None) -> float | None:
-        return None if usd is None or self.rate is None else round(usd * self.rate, 2)
+        """``usd`` at the budget currency's rate, rounded once, half to even, to that
+        currency's minor unit (``fx.shown``)."""
+        if usd is None or self.rate is None:
+            return None
+        local = fx_shown.as_decimal(usd) * fx_shown.as_decimal(self.rate)
+        return float(fx_shown.round_money(local, self.currency))
 
     @property
     def actual_percent(self) -> float | None:
@@ -134,15 +144,24 @@ async def evaluate(session: AsyncSession, budget: Any, today: date) -> Evaluatio
         actual_usd=spend.effective,
         forecast_usd=spend.forecast,
         thresholds=thresholds,
+        currency=budget.currency.strip(),
     )
 
 
-def _money(amount: float | None, currency: str) -> str:
-    return "unknown" if amount is None else f"{currency} {amount:,.2f}"
+def _money(amount: float | Decimal | None, currency: str) -> str:
+    """An amount in the budget's own currency, rounded once, half to even, to its minor unit."""
+    if amount is None:
+        return "unknown"
+    digits = fx_shown.minor_digits(currency)
+    return f"{currency} {fx_shown.round_money(fx_shown.as_decimal(amount), currency):,.{digits}f}"
 
 
-def budget_email(budget: Any, ev: Evaluation, due: list[Threshold]) -> tuple[str, str, str]:
-    """Subject, text and HTML for thresholds just crossed."""
+def budget_email(
+    budget: Any, ev: Evaluation, due: list[Threshold], words: fx_view.Wording | None = None
+) -> tuple[str, str, str]:
+    """Subject, text and HTML for thresholds just crossed. The budget stays in the currency it
+    was set in; a recipient who reads another currency also gets its amounts in theirs, at
+    today's rate, with that said (PRD v2 CUR AC5, AC7, AC8)."""
     ccy = budget.currency.strip()
     top = max(due, key=lambda t: (t.kind == "actual", t.percent))
     amount = _money(float(budget.amount), ccy)
@@ -151,43 +170,84 @@ def budget_email(budget: Any, ev: Evaluation, due: list[Threshold]) -> tuple[str
     else:
         subject = f"Budget {budget.name}: forecast to reach {top.percent}% this month"
     link = f"{get_settings().app_url.rstrip('/')}/budgets"
-    actual = _money(ev.in_budget_currency(ev.actual_usd), ccy)
-    forecast = _money(ev.in_budget_currency(ev.forecast_usd), ccy)
+    theirs = words if words is not None and words.currency != ccy else None
+
+    def shown(usd: float | None, in_budget: float | None) -> str:
+        """The budget's own currency first; the reader's next to it, with a note (AC8)."""
+        own = _money(in_budget, ccy)
+        if usd is None or (ccy == "USD" and theirs is None):
+            return own
+        if theirs is None or theirs.currency == "USD":
+            return f"{own} ({fx_shown.usd(usd).words()})"
+        return f"{own} (about {theirs.latest(usd)} at today's rate)"
+
+    total = amount
+    if theirs is not None:
+        budget_usd = Decimal(str(budget.amount)) / Decimal(str(ev.rate)) if ev.rate else None
+        total = (
+            f"{amount}; no {ccy} rate to convert it"
+            if budget_usd is None
+            else f"{amount}, about {theirs.latest(budget_usd)} at today's rate"
+        )
+    # S3: the email says which currency, basis and rate date its amounts use.
+    basis = (
+        fx_view.footer(words)
+        if words is not None or ccy == "USD"
+        else f"Budget amounts in {ccy} at today's rate; spend in USD, as billed."
+    )
+    actual = shown(ev.actual_usd, ev.in_budget_currency(ev.actual_usd))
+    forecast = shown(ev.forecast_usd, ev.in_budget_currency(ev.forecast_usd))
     crossed = ", ".join(f"{t.percent}% of {t.kind}" for t in due)
     lines = [
-        f"Budget: {budget.name} ({_money(float(budget.amount), ccy)} for {ev.period:%B %Y})",
-        f"Spent so far: {actual} (USD {ev.actual_usd:,.2f}), data to {ev.data_through}",
+        f"Budget: {budget.name} ({total} for {ev.period:%B %Y})",
+        f"Spent so far: {actual}, data to {ev.data_through}",
         f"Forecast for the month: {forecast}",
         f"Crossed: {crossed}",
         "",
         f"See the budget: {link}",
+        "",
+        basis,
     ]
     body = (
         f"<p>Budget <strong>{html.escape(budget.name)}</strong> "
-        f"({html.escape(_money(float(budget.amount), ccy))} for {ev.period:%B %Y})</p>"
-        f"<ul><li>Spent so far: {html.escape(actual)} (USD {ev.actual_usd:,.2f}), data to "
+        f"({html.escape(total)} for {ev.period:%B %Y})</p>"
+        f"<ul><li>Spent so far: {html.escape(actual)}, data to "
         f"{ev.data_through}</li><li>Forecast for the month: {html.escape(forecast)}</li>"
         f"<li>Crossed: {html.escape(crossed)}</li></ul>"
         f'<p><a href="{html.escape(link)}">See the budget</a></p>'
+        f"<p><small>{html.escape(basis)}</small></p>"
     )
     return subject, "\n".join(lines), body
 
 
+# Members' own currencies, for the budget's addresses that are members' addresses too.
+MEMBER_CURRENCIES = text(
+    "SELECT u.id, lower(u.email) AS email, u.currency FROM membership m "
+    "JOIN app_user u ON u.id = m.user_id WHERE m.tenant_id = :t"
+)
+
+
+async def recipient_groups(
+    session: AsyncSession, tenant_id: uuid.UUID, budget: Any
+) -> dict[str, list[str]]:
+    """The budget's email addresses plus its users who are still members, grouped by each
+    one's currency (CUR AC5): an address that is not a member's gets USD."""
+    wanted = budget.recipients or {}
+    users = {str(u) for u in wanted.get("users", [])}
+    emails = {e.lower() for e in wanted.get("emails", [])}
+    members = (await session.execute(MEMBER_CURRENCIES, {"t": tenant_id})).all()
+    currency_of = {m.email: m.currency.strip() for m in members}
+    emails |= {m.email for m in members if str(m.id) in users}
+    groups: dict[str, list[str]] = {}
+    for email in sorted(emails):
+        groups.setdefault(currency_of.get(email, "USD"), []).append(email)
+    return dict(sorted(groups.items()))
+
+
 async def recipients(session: AsyncSession, tenant_id: uuid.UUID, budget: Any) -> list[str]:
     """The budget's email addresses plus its users who are still members."""
-    wanted = budget.recipients or {}
-    users = [str(u) for u in wanted.get("users", [])]
-    emails = {e.lower() for e in wanted.get("emails", [])}
-    if users:
-        rows = await session.execute(
-            text(
-                "SELECT u.email FROM membership m JOIN app_user u ON u.id = m.user_id "
-                "WHERE m.tenant_id = :t AND CAST(m.user_id AS text) = ANY(:users)"
-            ),
-            {"t": tenant_id, "users": users},
-        )
-        emails |= {r.email.lower() for r in rows}
-    return sorted(emails)
+    groups = await recipient_groups(session, tenant_id, budget)
+    return sorted(e for emails in groups.values() for e in emails)
 
 
 async def alert_budgets(session: AsyncSession, tenant_id: uuid.UUID, today: date) -> int:
@@ -204,15 +264,22 @@ async def alert_budgets(session: AsyncSession, tenant_id: uuid.UUID, today: date
         due = [t for t in ev.thresholds if t.crossed and not t.alerted]
         if not due:
             continue
-        to = await recipients(session, tenant_id, budget)
-        subject, body_text, body_html = budget_email(budget, ev, due)
+        groups = await recipient_groups(session, tenant_id, budget)
+        to = sorted(e for emails in groups.values() for e in emails)
+        subject = budget_email(budget, ev, due)[0]
         status, error = "skipped", None
-        if to:
+        # One email per currency, each recipient's own (CUR AC5). If one fails, the alert is
+        # recorded as failed and the next evaluation sends it again to everyone.
+        for currency, emails in groups.items():
+            words = await fx_view.wording(
+                session, tenant_id, fx_view.as_view_currency(currency), today, today, today
+            )
+            _, body_text, body_html = budget_email(budget, ev, due, words)
             try:
                 await get_mailer().send(
-                    Email(to, subject, body_text, body_html, tag="budget-alert")
+                    Email(emails, subject, body_text, body_html, tag="budget-alert")
                 )
-                status, sent = "sent", sent + 1
+                status, sent = ("failed" if status == "failed" else "sent"), sent + 1
             except EmailError as exc:
                 # Recorded as failed, so the next evaluation tries again.
                 status, error = "failed", str(exc)

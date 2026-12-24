@@ -7,6 +7,7 @@ import type { ConnectionGroups, GroupSummary, MapCosts } from '../../api/costmap
 import { ApiError } from '../../api/types'
 import { useApi } from '../../app/context'
 import { Alert, Button, cx } from '../../components/ui'
+import type { Shown } from '../../lib/money'
 import { CostSummary, useCostMoney, useMapCosts } from './CostSummary'
 import { useWorkspace } from '../Workspace'
 import { groupProblem, plural } from './words'
@@ -35,10 +36,13 @@ export function useApplications(tenantId: string) {
 
 /** One group's cost for the period, as the list shows it. */
 export interface RowCost {
+  /** USD, for sorting only; the figures shown are the server's (`shown`, `sharedShown`). */
   usd: string
   sharedUsd: string
+  shown: Shown
+  sharedShown: Shown | null
   days: number
-  money: (usd: string | number) => string
+  show: (shown: Shown | null | undefined) => string
 }
 
 function Row({ group, cost, children }: { group: GroupSummary; cost?: RowCost; children?: React.ReactNode }) {
@@ -59,10 +63,10 @@ function Row({ group, cost, children }: { group: GroupSummary; cost?: RowCost; c
         </span>
         {cost && (
           <span className="block">
-            <span className="font-medium tabular-nums">{cost.money(cost.usd)}</span>
+            <span className="font-medium tabular-nums">{cost.show(cost.shown)}</span>
             <span className="text-secondary"> · last {cost.days.toLocaleString()} days</span>
-            {Number(cost.sharedUsd) > 0 && (
-              <span className="text-secondary"> · includes {cost.money(cost.sharedUsd)} shared</span>
+            {Number(cost.sharedUsd) > 0 && cost.sharedShown && (
+              <span className="text-secondary"> · includes {cost.show(cost.sharedShown)} shared</span>
             )}
           </span>
         )}
@@ -99,12 +103,14 @@ function Section({ title, count, children }: { title: string; count?: number; ch
 }
 
 /** Each group's cost from the costs entry, and the list sorted most expensive first. */
-function costing(entry: MapCosts | undefined, money: RowCost['money']) {
+function costing(entry: MapCosts | undefined, show: RowCost['show']) {
   const by = new Map<string, RowCost>()
   if (entry?.period && entry.state !== 'no_bills') {
     const days = entry.period.days
-    for (const a of entry.applications) by.set(a.groupId, { usd: a.costUsd, sharedUsd: a.sharedInUsd, days, money })
-    for (const a of entry.shared) by.set(a.groupId, { usd: a.costUsd, sharedUsd: '0', days, money })
+    for (const a of entry.applications) {
+      by.set(a.groupId, { usd: a.costUsd, sharedUsd: a.sharedInUsd, shown: a.costShown, sharedShown: a.sharedInShown, days, show })
+    }
+    for (const a of entry.shared) by.set(a.groupId, { usd: a.costUsd, sharedUsd: '0', shown: a.costShown, sharedShown: null, days, show })
   }
   const sort = (gs: GroupSummary[]) =>
     gs
@@ -130,10 +136,10 @@ export function GroupList({
   const qc = useQueryClient()
   const list = useApplications(tenantId)
   const costs = useMapCosts(tenantId)
-  const { tenant } = useWorkspace()
+  const { me } = useWorkspace()
   const costEntry = costs.data?.find((c) => c.connectionId === connectionId)
-  const { money } = useCostMoney(costEntry?.fx ?? null)
-  const { cost, sort } = costing(costEntry, money)
+  const { show } = useCostMoney()
+  const { cost, sort } = costing(costEntry, show)
   const [error, setError] = useState<{ text: string; reload: boolean } | null>(null)
   const [showRejected, setShowRejected] = useState(false)
   const reloadList = () => void qc.invalidateQueries({ queryKey: applicationsKey(tenantId) })
@@ -178,7 +184,7 @@ export function GroupList({
       )}
       {state === 'stale' && <Alert tone="warning">Grouping is out of date; we retry every hour.</Alert>}
       {costEntry && costEntry.state !== 'none' && (
-        <CostSummary tenantId={tenantId} entry={costEntry} label={label} currency={tenant.data?.displayCurrency ?? 'USD'} />
+        <CostSummary tenantId={tenantId} entry={costEntry} label={label} currency={me?.currency ?? 'USD'} />
       )}
       {error && (
         <Alert tone="error">

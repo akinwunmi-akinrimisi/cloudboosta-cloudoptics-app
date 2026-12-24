@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-import uuid
 from datetime import UTC, date, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Query
 from pydantic import Field
 
-from cloudoptics.fx.routes import Quote
+from cloudoptics.fx import book
+from cloudoptics.fx import view as fx_view
+from cloudoptics.fx.routes import Quote, rate_string
+from cloudoptics.fx.shown import ShownMoney
 from cloudoptics.identity.deps import Session, ViewerAccess
 from cloudoptics.ingestion import queries
 from cloudoptics.ingestion.routes import Forecast, MonthParam, chosen_month
@@ -38,28 +40,30 @@ class MonthAhead(ApiModel):
 
 
 class FxSplit(ApiModel):
-    """Last month against the month before in the workspace currency, each day converted at
-    its own rate: the change is ``usageEffect`` + ``fxEffect`` (null without rates)."""
+    """Last month against the month before in the viewer's currency, each day converted at
+    its own rate: the change is ``usageEffect`` + ``fxEffect`` (null without rates, and in a
+    USD view)."""
 
     month: str
     previous_month: str
     usd: float
     previous_usd: float
-    local: float | None
-    previous_local: float | None
-    rate: float | None = Field(description="Month average, local per USD")
-    previous_rate: float | None
-    usage_effect: float | None
-    fx_effect: float | None
+    #: Decimal strings, each rounded once on the server (CUR B1).
+    local: str | None
+    previous_local: str | None
+    rate: str | None = Field(description="Month average, local per USD")
+    previous_rate: str | None
+    usage_effect: str | None
+    fx_effect: str | None
 
 
 class Outlook(ApiModel):
-    """USD forecasts. ``quote`` is today's rate for the workspace currency (null: USD only);
-    a scenario multiplies it by (1 + movement)."""
+    """USD forecasts. ``quote`` is today's rate for the viewer's currency (CUR AC7; null: no
+    usable rate, shown as unavailable); a scenario multiplies it by (1 + movement)."""
 
     status: Literal["no_data", "ready"]
     currency: str
-    basis: Literal["official", "market"]
+    basis: Literal["official", "market", "paid"]
     data_through: date | None
     quote: Quote | None
     month_end: MonthEnd | None
@@ -81,19 +85,35 @@ async def get_forecast(
     access: ViewerAccess, session: Session, cond: ConditionalGet, today: date | None = None
 ) -> Outlook:
     """This month's forecast, the next three months with a range, today's rate and last
-    month's usage and exchange-rate effects. ``today`` (UTC) pins the date for tests."""
-    return await cond.cached(lambda: _outlook(access.tenant_id, session, today))
+    month's usage and exchange-rate effects in the viewer's currency. ``today`` (UTC) pins
+    the date for tests."""
+    day = today or datetime.now(UTC).date()
+    usd = await cond.cached(lambda: forecast.outlook(session, access.tenant_id, day))
+    view = await fx_view.view_for(session, access.tenant_id, access.user.id)
+    return _outlook(await forecast.in_view(session, usd, view, day))
 
 
-async def _outlook(tenant_id: uuid.UUID, session: Session, today: date | None) -> Outlook:
-    o = await forecast.outlook(session, tenant_id, today or datetime.now(UTC).date())
+def _quote(q: book.ViewQuote | None) -> Quote | None:
+    if q is None:
+        return None
+    return Quote(
+        currency=q.currency,
+        rate=rate_string(q.rate),
+        rate_date=q.rate_date,
+        basis=q.basis,
+        source=q.source,
+        estimated=q.estimated,
+    )
+
+
+def _outlook(o: forecast.Outlook) -> Outlook:
     d = o.decomposition
     return Outlook(
         status=o.status,
         currency=o.currency,
         basis=o.basis,
         data_through=o.data_through,
-        quote=Quote.model_validate(o.quote) if o.quote else None,
+        quote=_quote(o.quote),
         month_end=MonthEnd(
             month=_month(o.month_end_month),
             forecast=Forecast.model_validate(o.month_end),
@@ -140,6 +160,9 @@ class Contributor(ApiModel):
     usage_type_change_usd: float
     #: The sentence in USD; the page words it in the viewer's currency.
     sentence: str
+    #: The change as its reader reads it: each day of both periods at its own rate, the
+    #: difference rounded once (CUR AC7).
+    change_shown: ShownMoney | None = None
 
 
 class Period(ApiModel):
@@ -160,6 +183,9 @@ class Changes(ApiModel):
     change_usd: float
     rises: list[Contributor]
     falls: list[Contributor]
+    #: ``usd`` and ``changeUsd`` as their reader reads them, day by day (CUR AC7).
+    usd_shown: ShownMoney | None = None
+    change_shown: ShownMoney | None = None
 
 
 def _usd(amount: float) -> str:
@@ -195,16 +221,37 @@ async def get_changes(
     default the month to date against the same days last month."""
     day = today or datetime.now(UTC).date()
     past = queries.past_month(chosen_month(month, day), day)
-    return await cond.cached(lambda: _changes(session, day, limit, past))
+    out, w = await cond.cached(lambda: _changes(session, day, limit, past))
+    if w is None:
+        return out
+    shower = await fx_view.reader_shower(
+        session, access.tenant_id, access.user.id, [*w.days, *w.previous_days], day
+    )
+
+    def shown(c: Contributor, f: changes.Contributor) -> Contributor:
+        return c.model_copy(
+            update={"change_shown": ShownMoney.of(shower.days(f.days, f.previous_days))}
+        )
+
+    return out.model_copy(
+        update={
+            "usd_shown": ShownMoney.of(shower.days(w.days)),
+            "change_shown": ShownMoney.of(shower.days(w.days, w.previous_days)),
+            "rises": [shown(c, f) for c, f in zip(out.rises, w.rises, strict=True)],
+            "falls": [shown(c, f) for c, f in zip(out.falls, w.falls, strict=True)],
+        }
+    )
 
 
-async def _changes(session: Session, day: date, limit: int, past: date | None) -> Changes:
+async def _changes(
+    session: Session, day: date, limit: int, past: date | None
+) -> tuple[Changes, changes.WhatChanged | None]:
     w = await changes.what_changed(session, day, limit, month=past)
     if w is None:
         return Changes(
             status="no_data", month=None, current=None, previous=None, usd=0.0,
             previous_usd=0.0, change_usd=0.0, rises=[], falls=[],
-        )  # fmt: skip
+        ), None  # fmt: skip
     return Changes(
         status="ready",
         month=_month(w.month),
@@ -215,4 +262,4 @@ async def _changes(session: Session, day: date, limit: int, past: date | None) -
         change_usd=w.change_usd,
         rises=[_contributor(c) for c in w.rises],
         falls=[_contributor(c) for c in w.falls],
-    )
+    ), w

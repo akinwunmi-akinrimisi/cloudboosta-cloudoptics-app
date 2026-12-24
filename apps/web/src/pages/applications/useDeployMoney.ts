@@ -1,5 +1,5 @@
 import { costFx } from '../../api/costmap'
-import type { CurrencyMode, FxRate } from '../../lib/currency'
+import { modeFor, type CurrencyMode, type FxRate } from '../../lib/currency'
 import { useWorkspace } from '../Workspace'
 import { useMapCosts } from './CostSummary'
 
@@ -8,7 +8,7 @@ export function useDeployMoney(tenantId: string, connectionId: string): { view: 
   const { me } = useWorkspace()
   const costs = useMapCosts(tenantId)
   return {
-    view: me?.preferredCurrencyView ?? 'both',
+    view: modeFor(me?.currency),
     fx: costFx(costs.data?.find((c) => c.connectionId === connectionId)?.fx ?? null),
   }
 }

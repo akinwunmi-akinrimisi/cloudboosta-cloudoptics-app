@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { useApi } from '../app/context'
 import type { CostChanges, CostContributor, CostForecast } from '../api/types'
 import { Card, cx } from '../components/ui'
-import { formatMoney } from '../lib/currency'
+import { formatAmount, formatRate, type Shown } from '../lib/money'
 import { rateTile, useCloudWords, useMoney } from './Workspace'
 
 export const MAX_MOVE = 50
@@ -21,19 +21,20 @@ function signed(value: number, format: (v: number) => string): string {
   return `${value >= 0 ? '+' : '−'}${format(Math.abs(value))}`
 }
 
-/** The scenario rate: ``movement`` percent more local currency per USD (negative: the currency strengthens). */
-export function scenarioRate(rate: number, movement: number): number {
-  return rate * (1 + movement / 100)
+/** A signed decimal string as "+₦1.00" or "−₦1.00": the sign moved in front, nothing rounded. */
+export function signedAmount(amount: string, format: (amount: string) => string): string {
+  const negative = amount.startsWith('-')
+  return `${negative ? '−' : '+'}${format(negative ? amount.slice(1) : amount)}`
 }
 
 /**
  * Forecast with an exchange-rate scenario (PRD US-3.2, FR-ANA-09): this month and the next three in USD, in the
- * workspace currency at today's rate and at a rate moved by up to ±50%, and last month's change split into usage
+ * viewer's currency at today's rate and at a rate moved by up to ±50%, and last month's change split into usage
  * and exchange-rate effects.
  */
 export function ForecastPanel({ tenantId }: { tenantId: string }) {
   const api = useApi()
-  const { money } = useMoney()
+  const { money, shownOf } = useMoney()
   const [movement, setMovement] = useState(0)
   const words = useCloudWords()
   const forecast = useQuery({ queryKey: ['cost-forecast', tenantId], queryFn: () => api.costForecast(tenantId) })
@@ -41,12 +42,13 @@ export function ForecastPanel({ tenantId }: { tenantId: string }) {
   if (!f || f.status === 'no_data' || !f.monthEnd) return null
   const ccy = f.currency
   const quote = f.quote && ccy !== 'USD' ? f.quote : null
-  const local = (usd: number, rate: number) => `${quote?.estimated ? '≈' : ''}${formatMoney(usd * rate, ccy)}`
   const rows = [
     { month: f.monthEnd.month, amount: f.monthEnd.forecast.amount, low: f.monthEnd.low, high: f.monthEnd.high, note: 'month end' },
     ...f.months.map((m) => ({ ...m, note: m.method === 'trend' ? 'trend' : 'run rate' })),
   ]
-  const moved = quote ? scenarioRate(quote.rate, movement) : null
+  // The scenario: today's rate moved by `movement` percent, converted and rounded by the API
+  // (review B1); its rate as the API worked it out.
+  const moved = quote ? (shownOf(rows[0]!.amount, { move: movement })?.rate ?? null) : null
   const rate = rateTile(ccy, { currency: ccy, basis: f.basis, quote: f.quote })
   const fm = f.monthEnd.forecast
   return (
@@ -62,7 +64,7 @@ export function ForecastPanel({ tenantId }: { tenantId: string }) {
           {f.taxShare > 0 && ` and tax at ${(f.taxShare * 100).toFixed(1)}%`}. Amortised, after credits.
         </p>
       </div>
-      {quote && moved !== null ? (
+      {quote ? (
         <div className="mb-4 flex flex-col gap-2 rounded-sm bg-surface-2 p-3 text-sm">
           <label htmlFor="fx-move" className="font-medium">
             Currency scenario: {ccy} {movement === 0 ? 'unchanged' : `${Math.abs(movement)}% ${movement > 0 ? 'weaker' : 'stronger'}`}
@@ -90,8 +92,8 @@ export function ForecastPanel({ tenantId }: { tenantId: string }) {
             <span className="text-secondary">%</span>
           </div>
           <p className="text-xs text-secondary">
-            {rate.value} today ({rate.note}); scenario 1 USD = {formatMoney(moved, ccy)}. Positive: {ccy} buys fewer dollars,
-            so the bill costs more in {ccy}.
+            {rate.value} today ({rate.note}); scenario 1 USD = {moved === null ? '…' : `${ccy} ${formatRate(moved)}`}. Positive:{' '}
+            {ccy} buys fewer dollars, so the bill costs more in {ccy}.
           </p>
         </div>
       ) : (
@@ -114,27 +116,38 @@ export function ForecastPanel({ tenantId }: { tenantId: string }) {
               <td className="py-2">
                 {monthLabel(r.month)} <span className="text-xs text-muted">{r.note}</span>
               </td>
-              <td className="py-2 text-right tabular-nums">{formatMoney(r.amount, 'USD')}</td>
+              <td className="py-2 text-right tabular-nums">{money(r.amount, 'usd')}</td>
+              {/* The range in the reader's currency at today's rate (CUR AC4; review S4). */}
               <td className="hidden py-2 text-right text-xs text-muted tabular-nums sm:table-cell">
-                {formatMoney(r.low, 'USD', { compact: true })}–{formatMoney(r.high, 'USD', { compact: true })}
+                {money(r.low)}–{money(r.high)}
               </td>
-              {quote && <td className="py-2 text-right tabular-nums">{local(r.amount, quote.rate)}</td>}
-              {quote && moved !== null && (
-                <td className={cx('py-2 text-right tabular-nums', movement !== 0 && 'font-medium')}>{local(r.amount, moved)}</td>
+              {quote && <td className="py-2 text-right tabular-nums">{money(r.amount)}</td>}
+              {quote && (
+                <td className={cx('py-2 text-right tabular-nums', movement !== 0 && 'font-medium')}>
+                  {money(r.amount, { move: movement })}
+                </td>
               )}
             </tr>
           ))}
         </tbody>
       </table>
       </div>
-      {f.decomposition && <FxSplit d={f.decomposition} currency={ccy} />}
+      {f.decomposition && <FxSplit d={f.decomposition} currency={ccy} usd={(v) => money(v, 'usd')} />}
     </Card>
   )
 }
 
-function FxSplit({ d, currency }: { d: NonNullable<CostForecast['decomposition']>; currency: string }) {
-  const usd = (v: number) => formatMoney(v, 'USD')
-  const loc = (v: number) => formatMoney(v, currency)
+function FxSplit({
+  d,
+  currency,
+  usd,
+}: {
+  d: NonNullable<CostForecast['decomposition']>
+  currency: string
+  usd: (v: number) => string
+}) {
+  // Every local figure here comes from the API as a decimal string, rounded once (review B1).
+  const loc = (v: string) => formatAmount(v, currency)
   const change = d.usd - d.previousUsd
   return (
     <div className="mt-4 border-t border-border pt-3 text-sm">
@@ -144,7 +157,7 @@ function FxSplit({ d, currency }: { d: NonNullable<CostForecast['decomposition']
       <p className="text-secondary">
         {usd(d.usd)} against {usd(d.previousUsd)} ({signed(change, usd)}).
         {currency !== 'USD' && d.usageEffect !== null && d.fxEffect !== null && d.local !== null && d.previousLocal !== null
-          ? ` In ${currency}: ${loc(d.local)} against ${loc(d.previousLocal)}, ${signed(d.usageEffect, loc)} from usage change and ${signed(d.fxEffect, loc)} from FX change (each day at its own rate; average ${d.previousRate?.toLocaleString('en-US', { maximumFractionDigits: 4 })} then ${d.rate?.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${currency} per USD).`
+          ? ` In ${currency}: ${loc(d.local)} against ${loc(d.previousLocal)}, ${signedAmount(d.usageEffect, loc)} from usage change and ${signedAmount(d.fxEffect, loc)} from FX change (each day at its own rate; average ${d.previousRate ? formatRate(d.previousRate) : '—'} then ${d.rate ? formatRate(d.rate) : '—'} ${currency} per USD).`
           : currency !== 'USD'
             ? ` No ${currency} rate for every day of both months, so no ${currency} split.`
             : ''}
@@ -153,32 +166,43 @@ function FxSplit({ d, currency }: { d: NonNullable<CostForecast['decomposition']
   )
 }
 
-/** FR-ANA-12's sentence in the viewer's currency. */
-export function changeSentence(c: CostContributor, money: (usd: number) => string): string {
+/**
+ * FR-ANA-12's sentence in the viewer's currency: `amount` is the change as the API converted it
+ * (each day at its own rate), shown without its sign since the verb carries it.
+ */
+export function changeSentence(c: CostContributor, amount: (s: Shown | null | undefined) => string): string {
   const where = c.region ? `${c.serviceName} in ${c.region}` : c.serviceName
   const pct = c.changePercent === null ? 'new this month' : `${c.changePercent > 0 ? '+' : ''}${c.changePercent.toFixed(0)}%`
   const why = c.usageType ? ` mainly due to ${c.usageType}` : ''
-  return `${where} ${c.changeUsd > 0 ? 'rose' : 'fell'} ${money(Math.abs(c.changeUsd))} (${pct})${why}.`
+  return `${where} ${c.changeUsd > 0 ? 'rose' : 'fell'} ${amount(unsigned(c.changeShown))} (${pct})${why}.`
+}
+
+/** A shown amount without its minus sign (a fall is worded, not signed). */
+function unsigned(s: Shown | null | undefined): Shown | null | undefined {
+  return s && s.amount.startsWith('-') ? { ...s, amount: s.amount.slice(1) } : s
 }
 
 /** What changed (PRD FR-ANA-12): month to date against the same days last month, biggest rises and falls. */
 /** Month to date against the same days last month; for an ended `month`, the whole month against the month before. */
 export function WhatChanged({ tenantId, month = null }: { tenantId: string; month?: string | null }) {
   const api = useApi()
-  const { money } = useMoney()
+  const { show } = useMoney()
   const changes = useQuery({
     queryKey: ['cost-changes', tenantId, month],
     queryFn: () => api.costChanges(tenantId, month),
   })
   const w: CostChanges | undefined = changes.data
   if (!w || w.status === 'no_data' || !w.current || !w.previous) return null
+  // Past costs each day at its own rate, converted and rounded once by the API (CUR AC7).
+  const change = w.changeShown
+  const changeText = change ? signedAmount(change.amount, (a) => show({ ...change, amount: a })) : '—'
   const pct = w.previousUsd > 0 ? ` (${w.changeUsd >= 0 ? '+' : ''}${Math.round((100 * w.changeUsd) / w.previousUsd)}%)` : ''
   return (
     <Card className="p-5">
       <h2 className="text-base font-semibold">What changed</h2>
       <p className="mb-3 text-xs text-muted">
         {dayLabel(w.current.from)}–{dayLabel(w.current.to)} against {dayLabel(w.previous.from)}–{dayLabel(w.previous.to)} ·
-        usage and purchases by service and region: {money(w.usd)}, {signed(w.changeUsd, money)}
+        usage and purchases by service and region: {show(w.usdShown)}, {changeText}
         {pct}
       </p>
       {w.rises.length === 0 && w.falls.length === 0 ? (
@@ -190,7 +214,7 @@ export function WhatChanged({ tenantId, month = null }: { tenantId: string; mont
               <span aria-hidden className={cx('font-semibold', c.changeUsd > 0 ? 'text-critical-ink' : 'text-good-ink')}>
                 {c.changeUsd > 0 ? '▲' : '▼'}
               </span>
-              <span>{changeSentence(c, money)}</span>
+              <span>{changeSentence(c, (s) => show(s))}</span>
             </li>
           ))}
         </ul>

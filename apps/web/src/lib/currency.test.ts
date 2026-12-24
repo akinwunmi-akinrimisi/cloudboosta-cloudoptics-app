@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { formatDual, formatMoney, toLocal } from './currency'
+import { formatDual, formatMoney, modeFor, toLocal } from './currency'
 
 // Intl inserts non-breaking spaces for some currencies; compare with plain spaces.
 const plain = (s: string) => s.replace(/ /g, ' ')
@@ -55,5 +55,14 @@ describe('formatDual', () => {
 
   it('marks feed-based rates as estimated', () => {
     expect(formatDual(100, 'local', { ...ngn, estimated: true })).toBe('≈₦150,000.00')
+  })
+})
+
+describe('your currency (PRD v2 CUR)', () => {
+  // Converting and rounding moved to the API (review B1): see money.test.ts.
+  it('CUR-AC3 the cost map shows the viewer\'s currency alone', () => {
+    expect(modeFor('USD')).toBe('usd')
+    expect(modeFor(undefined)).toBe('usd')
+    expect(modeFor('GBP')).toBe('local')
   })
 })

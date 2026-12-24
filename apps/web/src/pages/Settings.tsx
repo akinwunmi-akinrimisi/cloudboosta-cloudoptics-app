@@ -18,7 +18,7 @@ import { Alert, Button, Card, Field } from '../components/ui'
 import { DAY_RATE_CURRENCIES, type DayRateCurrency } from '../api/deploy'
 import { DEPLOY } from './applications/words'
 import { WORDING } from './applications/screenWords'
-import { formatMoney } from '../lib/currency'
+import { formatAmount } from '../lib/money'
 import { PROVIDER_LABEL, accountLabel, asProvider } from '../lib/providers'
 import { RULES } from '../lib/rules'
 import { DangerZone, DeletionHistory } from './DataDeletion'
@@ -47,13 +47,16 @@ function timeZones(current: string): string[] {
 
 const selectClass = 'h-9 rounded-sm border border-border-strong bg-surface-1 px-2 text-sm'
 
-/** Currency and time zone for the whole workspace (PRD Epic E3). Admins only. */
+/**
+ * The currency the workspace's bills are paid in, and its time zone (PRD Epic E3; PRD v2 CUR
+ * AC9). Admins only. What each person reads amounts in is their own choice, in the header.
+ */
 function WorkspaceSettings({ tenant }: { tenant: Tenant }) {
   const api = useApi()
   const qc = useQueryClient()
   const [saved, setSaved] = useState(false)
   const save = useMutation({
-    mutationFn: (change: { displayCurrency?: string; timeZone?: string }) => api.updateTenant(tenant.id, change),
+    mutationFn: (change: { paidInCurrency?: string; timeZone?: string }) => api.updateTenant(tenant.id, change),
     onSuccess: (updated) => {
       qc.setQueryData(['tenant', tenant.id], updated)
       void qc.invalidateQueries({ queryKey: ['fx-current', tenant.id] })
@@ -63,19 +66,20 @@ function WorkspaceSettings({ tenant }: { tenant: Tenant }) {
   return (
     <Card className="flex flex-col gap-4">
       <div>
-        <h2 className="text-base font-semibold">Currency and time zone</h2>
+        <h2 className="text-base font-semibold">Bills and time zone</h2>
         <p className="mt-1 text-sm text-secondary">
-          Costs are shown in US dollars and in this currency. Dates and the daily cut-off use this time zone.
+          The currency your cloud bills are paid in. Each person picks the currency they read amounts in (USD, NGN or
+          GBP) at the top of the page. Dates and the daily cut-off use this time zone.
         </p>
       </div>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <label className="flex flex-col gap-1 text-sm">
-          <span className="font-medium">Local currency</span>
+          <span className="font-medium">Currency your bills are paid in</span>
           <select
             className={selectClass}
-            value={tenant.displayCurrency}
+            value={tenant.paidInCurrency}
             disabled={save.isPending}
-            onChange={(e) => save.mutate({ displayCurrency: e.target.value })}
+            onChange={(e) => save.mutate({ paidInCurrency: e.target.value })}
           >
             {Object.entries(CURRENCIES).map(([code, name]) => (
               <option key={code} value={code}>
@@ -281,7 +285,7 @@ function DayRateCard({ tenant, isAdmin }: { tenant: Tenant; isAdmin: boolean }) 
         ) : (
           <div className="text-sm">
             <p className="font-medium">
-              {set ? formatMoney(Number(tenant.engineerDayCost), tenant.engineerDayCurrency!) : DEPLOY.dayRateNone}
+              {set ? formatAmount(String(tenant.engineerDayCost), tenant.engineerDayCurrency!) : DEPLOY.dayRateNone}
             </p>
             <p className="text-secondary">{DEPLOY.adminOnlyDayRate}</p>
           </div>
@@ -919,7 +923,7 @@ const NOTIFICATION_KINDS: { key: keyof NotificationChoices; label: string; detai
   {
     key: 'monthlyReport',
     label: 'Monthly report',
-    detail: 'On the 3rd working day of each month: the month before, in USD and the workspace currency.',
+    detail: 'On the 3rd working day of each month: the month before, in the currency you read amounts in.',
     roles: ['admin', 'member', 'viewer'],
   },
   {

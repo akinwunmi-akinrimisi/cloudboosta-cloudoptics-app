@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -114,8 +115,15 @@ def test_ladder_fx_and_risk() -> None:
     view = advisor.fx_view(o, "NGN", 1500, date(2026, 11, 17), False)
     assert [s.weakening_percent for s in view.scenarios] == [0, 20, 40]
     assert [s.rate for s in view.scenarios] == [1500, 1800, 2100]
-    assert view.scenarios[0].monthly_local == pytest.approx(0.378 * 730 * 1500, abs=0.01)
-    assert view.scenarios[2].total_local == pytest.approx(0.378 * 8760 * 2100, abs=0.01)
+    # Decimal, rounded once to the minor unit (review B1): 0.378 x 730 x 1500.
+    assert view.scenarios[0].monthly_local == Decimal("413910.00")
+    assert view.scenarios[2].total_local == Decimal("6953688.00")
+    # The page's slider: each step worked out here, never on the page.
+    assert [(m.percent, m.monthly_local) for m in view.moves[:1]] == [(-30, Decimal("289737.00"))]
+    assert len(view.moves) == len(advisor.FX_MOVES)
+    # A 0-digit currency rounds to whole units, half to even.
+    ugx = advisor.fx_view(o, "UGX", "3700.5", date(2026, 11, 17), False)
+    assert ugx.moves[6].monthly_local == Decimal("1021116")  # 275.94 x 3700.5 = 1,021,115.97
 
     b = advisor.baseline([24.0] * 5 + [48.0] * 15, 73)
     assert advisor.decline_tolerance_percent(b, o) == pytest.approx(67.3, abs=0.1)
@@ -626,10 +634,11 @@ async def test_advisory_nets_open_savings_and_shows_fx_stress(
     assert a["targetCoveragePercent"] > a["currentCoveragePercent"]
     assert a["fxExposed"] is True
     fx = a["fx"]
-    assert (fx["currency"], fx["rate"], fx["estimated"]) == ("NGN", 1500, False)
-    assert [s["monthlyLocal"] for s in fx["scenarios"]] == [
-        pytest.approx(0.378 * 730 * r, abs=0.01) for r in (1500, 1800, 2100)
-    ]
+    assert (fx["currency"], fx["rate"], fx["estimated"]) == ("NGN", "1500.000000", False)
+    # Decimal strings, rounded once by the API (review B1): 0.378 x 730 x the rate.
+    assert [s["monthlyLocal"] for s in fx["scenarios"]] == ["413910.00", "496692.00", "579474.00"]
+    assert [s["rate"] for s in fx["scenarios"]] == ["1500.000000", "1800.000000", "2100.000000"]
+    assert {"percent": 20, "monthlyLocal": "496692.00"} in fx["moves"]
 
     # R8 joins the recommendations, after the other rules.
     await run_analysis(uuid.UUID(tid))
@@ -670,7 +679,8 @@ async def test_advisory_states_and_usd_tenants(
 ) -> None:
     tenant, admin, connection = await healthy_workspace(client, login, owner_sql)
     tid = tenant["id"]
-    owner_sql("UPDATE tenant SET display_currency = 'USD' WHERE id = %s", tid)
+    # Bills paid in USD: nothing exposed to an exchange rate (CUR AC9).
+    owner_sql("UPDATE tenant SET paid_in_currency = 'USD' WHERE id = %s", tid)
     url = f"/v1/tenants/{tid}/commitments/savings-plans"
     last = NOW.date() - timedelta(days=1)
     for i in range(10):

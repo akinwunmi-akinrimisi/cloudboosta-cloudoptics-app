@@ -1,5 +1,15 @@
 {
   "connectionId": "00000000-0000-4000-8000-000000000003",
+  "costShown": {
+    "amount": "121.22",
+    "basis": null,
+    "currency": "USD",
+    "estimated": false,
+    "kind": "days",
+    "noRate": false,
+    "rate": null,
+    "rateDate": null
+  },
   "costUsd": "121.220000",
   "couldNotSplit": [
     "shop-nat-a: traffic split is an estimate (no AWS cost allocation policy)"
@@ -7,11 +17,31 @@
   "groupId": "00000000-0000-4000-8000-000000000001",
   "lines": [
     {
+      "allocatedShown": {
+        "amount": "0.00",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "allocatedUsd": "0.000000",
       "byGroup": {},
       "children": [],
       "kind": "asg",
       "name": "shop-web-asg",
+      "nodeCostShown": {
+        "amount": "0.00",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "nodeCostUsd": "0.000000",
       "nodeId": "111122223333:us-east-1:asg:shop-web-asg",
       "note": "only this application",
@@ -24,6 +54,16 @@
       "users": []
     },
     {
+      "allocatedShown": {
+        "amount": "7.25",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "allocatedUsd": "7.250000",
       "byGroup": {
         "storage": "7.250000"
@@ -31,6 +71,16 @@
       "children": [],
       "kind": "ebs_volume",
       "name": "vol-0a3tweb0000000001",
+      "nodeCostShown": {
+        "amount": "7.25",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "nodeCostUsd": "7.250000",
       "nodeId": "111122223333:us-east-1:vol-0a3tweb0000000001",
       "note": "only this application",
@@ -43,6 +93,16 @@
       "users": []
     },
     {
+      "allocatedShown": {
+        "amount": "29.87",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "allocatedUsd": "29.870000",
       "byGroup": {
         "compute": "29.000000",
@@ -50,6 +110,16 @@
       },
       "children": [
         {
+          "costShown": {
+            "amount": "7.25",
+            "basis": null,
+            "currency": "USD",
+            "estimated": false,
+            "kind": "days",
+            "noRate": false,
+            "rate": null,
+            "rateDate": null
+          },
           "costUsd": "7.250000",
           "kind": "ebs_volume",
           "name": "vol-0a3tweb0000000001",
@@ -58,6 +128,16 @@
       ],
       "kind": "ec2_instance",
       "name": "shop-web-1",
+      "nodeCostShown": {
+        "amount": "29.87",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "nodeCostUsd": "29.870000",
       "nodeId": "111122223333:us-east-1:i-0a3tweb00000000001",
       "note": "only this application",
@@ -70,11 +150,31 @@
       "users": []
     },
     {
+      "allocatedShown": {
+        "amount": "0.00",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "allocatedUsd": "0.000000",
       "byGroup": {},
       "children": [],
       "kind": "elastic_ip",
       "name": "eipalloc-0a3tnata0000001",
+      "nodeCostShown": {
+        "amount": "0.00",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "nodeCostUsd": "0.000000",
       "nodeId": "111122223333:us-east-1:eipalloc-0a3tnata0000001",
       "note": "only this application",
@@ -87,6 +187,16 @@
       "users": []
     },
     {
+      "allocatedShown": {
+        "amount": "45.82",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "allocatedUsd": "45.820000",
       "byGroup": {
         "compute": "31.320000",
@@ -95,6 +205,16 @@
       "children": [],
       "kind": "nat_gateway",
       "name": "shop-nat-a",
+      "nodeCostShown": {
+        "amount": "45.82",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "nodeCostUsd": "45.820000",
       "nodeId": "111122223333:us-east-1:nat-0a3t00000000000a",
       "note": "only this application",
@@ -107,6 +227,16 @@
       "users": []
     },
     {
+      "allocatedShown": {
+        "amount": "4.35",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "allocatedUsd": "4.350000",
       "byGroup": {
         "requests": "1.450000",
@@ -115,6 +245,16 @@
       "children": [],
       "kind": "s3_bucket",
       "name": "shop-prod-flowlogs",
+      "nodeCostShown": {
+        "amount": "4.35",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "nodeCostUsd": "4.350000",
       "nodeId": "111122223333:us-east-1:shop-prod-flowlogs",
       "note": "only this application",
@@ -127,11 +267,31 @@
       "users": []
     },
     {
+      "allocatedShown": {
+        "amount": "0.00",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "allocatedUsd": "0.000000",
       "byGroup": {},
       "children": [],
       "kind": "target_group",
       "name": "shop-web-tg",
+      "nodeCostShown": {
+        "amount": "0.00",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "nodeCostUsd": "0.000000",
       "nodeId": "111122223333:us-east-1:arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/shop-web-tg/73e2d6bc24d8a067",
       "note": "only this application",
@@ -144,6 +304,16 @@
       "users": []
     },
     {
+      "allocatedShown": {
+        "amount": "10.73",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "allocatedUsd": "10.730000",
       "byGroup": {
         "compute": "15.660000",
@@ -152,6 +322,16 @@
       "children": [],
       "kind": "alb",
       "name": "shop-alb",
+      "nodeCostShown": {
+        "amount": "21.46",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "nodeCostUsd": "21.460000",
       "nodeId": "111122223333:us-east-1:arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/shop-alb/50dc6c495c0c9188",
       "note": "couldn't read request counts (no resource role)",
@@ -173,6 +353,16 @@
       ]
     },
     {
+      "allocatedShown": {
+        "amount": "23.20",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "allocatedUsd": "23.200000",
       "byGroup": {
         "compute": "46.400000"
@@ -180,6 +370,16 @@
       "children": [],
       "kind": "rds_instance",
       "name": "shop-db",
+      "nodeCostShown": {
+        "amount": "46.40",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "nodeCostUsd": "46.400000",
       "nodeId": "111122223333:us-east-1:arn:aws:rds:us-east-1:111122223333:db:shop-db",
       "note": "split evenly between 2 applications",

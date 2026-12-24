@@ -1,17 +1,16 @@
-// The money on a diagram (standard S35): one share-out per diagram and currency view.
+// The money on a diagram (standard S35), as the server sends it (costmap/diagram_routes.py).
 //
-// The server gives the total and its parts exactly: each drawn resource's allocated cost, the
-// members not drawn, and what per-line rounding leaves (totalUsd = Σ allocated + notDrawnUsd +
-// roundingUsd). Those parts are shared out to whole minor units with `shareOut` (the #149 rule,
-// as formatCostParts does), separately in USD and in the local currency, so:
+// The server converts each cost at the rates of its own days, rounds once and shares the
+// drawn resources, the members not drawn and the rounding part out to whole minor units with
+// the application's total (the #149 rule; review B1, B2). So:
 //   - every badge, the not-drawn line, a rounding line and the title total come from one share-out;
-//   - a box total is the sum of the displayed badges inside it (in minor units), never rounded
-//     on its own; the shared figure likewise;
+//   - a box total is the sum of the displayed badges inside it, never rounded on its own; the
+//     shared figure likewise (both summed by the server);
 //   - the title total equals the sum of all displayed parts.
+// This module only lays the strings out (lib/money.ts): nothing is multiplied or rounded here.
 // The rounding part almost always shows 0 and is then left out; when it shows money it is its
 // own line, so the displayed parts still add up. A "possible" use has no money and adds nothing.
-import { formatCostMoney, shareOut } from '../api/costmap'
-import { formatMoney, type CurrencyMode, type FxRate } from '../lib/currency'
+import type { Shown } from '../lib/money'
 import type { Diagram, DiagramNode } from './types'
 
 export interface DiagramAmounts {
@@ -23,71 +22,28 @@ export interface DiagramAmounts {
   shared: string
   /** "Other resources in this application (not drawn)". */
   notDrawn: string | null
-  /** Shown only when it is not zero in a displayed currency. */
+  /** Shown only when it is not zero. */
   rounding: string | null
   total: string
 }
 
-interface Units {
-  currency: string
-  approx: boolean
-  node: Map<string, number>
-  notDrawn: number | null
-  rounding: number
-  total: number
-}
+/** Lays out one amount the server sent ("≈₦150,000.00"; "$2.68 (no NGN rate)"). */
+export type ShowFn = (shown: Shown | null | undefined) => string
 
-const counted = (n: DiagramNode) => !n.possible && n.allocatedUsd !== null
+const counted = (n: DiagramNode) => !n.possible && n.allocatedUsd !== null && n.allocatedShown != null
 
-function unitsIn(d: Diagram, rate: number, currency: string, approx: boolean): Units {
-  const nodes = d.nodes.filter(counted)
-  const usd = [
-    ...nodes.map((n) => Number(n.allocatedUsd)),
-    Number(d.notDrawnUsd ?? 0),
-    Number(d.roundingUsd ?? 0),
-  ]
-  const out = shareOut(
-    usd.map((u) => u * rate * 100),
-    Number(d.totalUsd) * rate * 100,
-  )
+const zero = (s: Shown | null | undefined) => !s || /^-?0(\.0+)?$/.test(s.amount)
+
+/** Display amounts for a costed diagram; null before costing. */
+export function diagramAmounts(d: Diagram, show: ShowFn): DiagramAmounts | null {
+  if (d.totalUsd === null || !d.totalShown) return null
   return {
-    currency,
-    approx,
-    node: new Map(nodes.map((n, i) => [n.nodeId, out.parts[i]!])),
-    notDrawn: d.notDrawnUsd === null ? null : out.parts[nodes.length]!,
-    rounding: out.parts[nodes.length + 1]!,
-    total: out.total,
-  }
-}
-
-/** Display amounts for a costed diagram in the viewer's view; null before costing. */
-export function diagramAmounts(d: Diagram, fx: FxRate | null, view: CurrencyMode): DiagramAmounts | null {
-  if (d.totalUsd === null) return null
-  const shown: Units[] = []
-  if (view !== 'local' || fx === null) shown.push(unitsIn(d, 1, 'USD', false))
-  if (view !== 'usd' && fx !== null) shown.push(unitsIn(d, fx.rate, fx.currency, fx.estimated ?? false))
-  const text = (pick: (u: Units) => number) =>
-    shown.map((u) => `${u.approx ? '≈' : ''}${formatMoney(pick(u) / 100, u.currency)}`).join(' · ')
-
-  const parentOf = new Map(d.boxes.map((b) => [b.boxId, b.parent]))
-  const boxUnits = new Map<string, number[]>()
-  for (const n of d.nodes.filter(counted)) {
-    for (let at: string | null | undefined = n.boxId; at; at = parentOf.get(at)) {
-      const acc = boxUnits.get(at) ?? shown.map(() => 0)
-      shown.forEach((u, i) => (acc[i]! += u.node.get(n.nodeId)!))
-      boxUnits.set(at, acc)
-    }
-  }
-  const sharedIds = d.nodes.filter((n) => counted(n) && n.shared).map((n) => n.nodeId)
-  return {
-    node: new Map(d.nodes.map((n) => [n.nodeId, counted(n) ? text((u) => u.node.get(n.nodeId)!) : null])),
-    box: new Map([...boxUnits].map(([id, units]) => [id, text((u) => units[shown.indexOf(u)]!)])),
-    shared: text((u) => sharedIds.reduce((s, id) => s + u.node.get(id)!, 0)),
-    // One rule for the page, the table and the export header: a part is shown only when it
-    // shows money in a displayed currency's minor units.
-    notDrawn: shown.some((u) => (u.notDrawn ?? 0) !== 0) ? text((u) => u.notDrawn ?? 0) : null,
-    rounding: shown.some((u) => u.rounding !== 0) ? text((u) => u.rounding) : null,
-    total: text((u) => u.total),
+    node: new Map(d.nodes.map((n) => [n.nodeId, counted(n) ? show(n.allocatedShown) : null])),
+    box: new Map(Object.entries(d.boxShown ?? {}).map(([id, s]) => [id, show(s)])),
+    shared: show(d.sharedShown),
+    notDrawn: zero(d.notDrawnShown) ? null : show(d.notDrawnShown),
+    rounding: zero(d.roundingShown) ? null : show(d.roundingShown),
+    total: show(d.totalShown),
   }
 }
 
@@ -95,23 +51,22 @@ export function diagramAmounts(d: Diagram, fx: FxRate | null, view: CurrencyMode
  * The badge under a resource: its amount; "shared: {x} of {y}" (y, the whole resource's cost,
  * is context and not part of any sum); "possible" (no money); null before costing.
  */
-export function nodeBadge(n: DiagramNode, a: DiagramAmounts | null, fx: FxRate | null, view: CurrencyMode): string | null {
+export function nodeBadge(n: DiagramNode, a: DiagramAmounts | null, show: ShowFn): string | null {
   if (n.possible) return 'possible'
   const x = a?.node.get(n.nodeId)
   if (x == null) return null
-  if (n.shared && n.nodeCostUsd !== null) return `shared: ${x} of ${formatCostMoney(n.nodeCostUsd, fx, view)}`
+  if (n.shared && n.nodeCostShown) return `shared: ${x} of ${show(n.nodeCostShown)}`
   return x
 }
 
 /**
  * The badge as drawn under a resource, one line each: "shared" (also before costing, so a
- * shared resource is never told by its dashed outline alone), then each displayed currency's
- * amount; or "possible". "of {y}" is left to the resource's name, the table and its details:
- * in Both view it did not fit a 128 px resource.
+ * shared resource is never told by its dashed outline alone), then the amount; or "possible".
+ * "of {y}" is left to the resource's name, the table and its details.
  */
 export function nodeBadgeLines(n: DiagramNode, a: DiagramAmounts | null): string[] {
   if (n.possible) return ['possible']
   const x = a?.node.get(n.nodeId)
-  const amounts = x == null ? [] : x.split(' · ')
+  const amounts = x == null ? [] : [x]
   return n.shared ? ['shared', ...amounts] : amounts
 }
