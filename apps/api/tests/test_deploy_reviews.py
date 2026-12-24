@@ -233,12 +233,8 @@ async def test_report_job_marks_changed_build_requests(  # type: ignore[no-untyp
         key = decision_key(e, contexts[0].answers, _v(plan))
         listed = next(o for wp in plan.workloads for o in wp.options if o.status == "listed")
         ids = {}
-        for name, item, k in (
-            ("same", item_id(e), key),
-            ("other_key", item_id(e), bytes(32)),
-            ("withdrawn", "apprunner", None),
-            ("blocked_later", item_id(listed), None),
-        ):
+
+        def put(name: str, item: str, k: bytes | None) -> None:
             ids[name] = uuid.uuid4()
             owner_sql(
                 "INSERT INTO map_build_request (id, tenant_id, group_id, report_id, workload_id, "
@@ -251,17 +247,34 @@ async def test_report_job_marks_changed_build_requests(  # type: ignore[no-untyp
                 item,
                 k,
             )
+
+        def changed() -> set[uuid.UUID]:
+            return {
+                r[0]
+                for r in owner_sql(
+                    "SELECT id FROM map_build_request WHERE group_id = %s "
+                    "AND changed_at IS NOT NULL",
+                    group,
+                )
+            }
+
+        for name, item, k in (
+            ("same", item_id(e), key),
+            ("withdrawn", "apprunner", None),
+            ("blocked_later", item_id(listed), None),
+        ):
+            put(name, item, k)
         blocked = _with_option(plan, replace(listed, status="blocked"))
         got = await _sync(w.tenant, group, rid, blocked, contexts)
-        assert got.requests_changed == 3
-        changed = {
-            r[0]
-            for r in owner_sql(
-                "SELECT id FROM map_build_request WHERE group_id = %s AND changed_at IS NOT NULL",
-                group,
-            )
-        }
-        assert changed == {ids["other_key"], ids["withdrawn"], ids["blocked_later"]}
+        assert got.requests_changed == 2
+        assert changed() == {ids["withdrawn"], ids["blocked_later"]}
+        # A request on the same item under a key the advice no longer has (one open request
+        # per item, 0077: the first is closed).
+        owner_sql("UPDATE map_build_request SET status = 'closed' WHERE id = %s", ids["same"])
+        put("other_key", item_id(e), bytes(32))
+        got = await _sync(w.tenant, group, rid, blocked, contexts)
+        assert got.requests_changed == 1
+        assert changed() == {ids["other_key"], ids["withdrawn"], ids["blocked_later"]}
         # Marked once: a later report doesn't move changed_at.
         again = await _sync(w.tenant, group, rid, blocked, contexts)
         assert again.requests_changed == 0

@@ -39,6 +39,31 @@ application's latest ready report, and the workload and option must be in it (40
   model call).
 - ``POST /map/applications/{g}/report/run`` (member): queue the report again; 202.
 
+Plan Task 28, "Ask Cloudboosta to build this" (X6, FQ3 = a, S48, AC8):
+
+- ``POST /map/applications/{g}/build-requests`` (member) ``{workloadId, itemId}``: records the
+  team's request for one plan item of the latest ready report, by its ``plan_item_id`` (an
+  option's id, ``option/variant`` with a variant, or a tune move's id). Only advice we give now
+  can be asked for: the item must be one of the stored plan's options or tune moves (never the
+  present setup's row, which isn't advice) and recommended or listed (404 when it isn't in the
+  plan, 409 when it is there but not advised, the drift check withdrew it (listed with
+  ``TRAFFIC_CHANGED``, which the report job marks a request on as changed; code
+  ``build_withdrawn``), or Cloudboosta's rejection of it stands: the report's row says so, or the
+  row is pending and the newest review under the key it stores is rejected). A recommended option
+  still being checked by Cloudboosta may be asked for: the request records interest and shows no
+  figure (plan Task 28; ADR-024). The request keeps the item's ``decision_key`` as the report
+  stored it (0074 for an option, 0077 for a move), so the report job marks it changed when the
+  advice moves (``deploy_reviews`` step 2). One open (or contacted) request per item, held by
+  0077's partial unique index: asking again answers the existing one with 200, and nothing is
+  recorded, audited or emailed again, whether it was there before or another request made it a
+  moment earlier (the group lock also takes two requests at once one at a time). A new request
+  answers 201, is audited (``costmap.build_requested``) and, once committed, emails Cloudoptics
+  staff a link to it and nothing else (``jobs.build_request_email_after_commit``). Nothing is sent
+  to AWS.
+- ``GET  /map/applications/{g}/build-requests`` (viewer): the application's requests, newest
+  first, each with ``changed`` (the advice moved after the request: Cloudboosta will contact
+  the team).
+
 Response shapes are the web's (``apps/web/src/api/deploy.ts``); the captures in
 ``apps/web/src/api/__fixtures__/deploy.*.json`` are written by the tests.
 """
@@ -46,6 +71,7 @@ Response shapes are the web's (``apps/web/src/api/deploy.ts``); the captures in
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import ROUND_HALF_EVEN, Decimal
@@ -62,11 +88,21 @@ from cloudoptics.audit import log as audit
 from cloudoptics.costmap import build, profile_jobs
 from cloudoptics.costmap import deploy_views as views
 from cloudoptics.costmap import jobs as costmap_jobs
+from cloudoptics.costmap.deploy.rank import TRAFFIC_CHANGED
+from cloudoptics.costmap.deploy_reviews import STILL_ADVISED
 from cloudoptics.costmap.drift_digest import item_view, latest_stored
 from cloudoptics.costmap.group_routes import CONNECTION, ONE_GROUP, short_id
-from cloudoptics.costmap.report.copy import ACTUAL_DAYS_ONLY_DONE, REASON_TEXT
+from cloudoptics.costmap.report.copy import (
+    ACTUAL_DAYS_ONLY_DONE,
+    BUILD_ITEM_NOT_FOUND,
+    BUILD_NOT_ADVISED,
+    BUILD_REJECTED,
+    BUILD_REQUEST_RACE,
+    BUILD_WITHDRAWN,
+    REASON_TEXT,
+)
 from cloudoptics.identity.deps import AdminAccess, MemberAccess, Session, ViewerAccess
-from cloudoptics.platform.api import ApiModel, user_actor
+from cloudoptics.platform.api import ApiModel, ApiProblem, user_actor
 from cloudoptics.platform.settings import get_settings
 
 NOT_AVAILABLE = "Not available for this workspace."
@@ -769,6 +805,266 @@ async def run_application_report(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found")
     costmap_jobs.report_after_commit(session, access.tenant_id, group_id)
     return Response(status_code=status.HTTP_202_ACCEPTED)
+
+
+# --- Ask Cloudboosta to build this (plan Task 28; X6, FQ3) -------------------------------------
+
+LATEST_READY_PLAN = text(
+    "SELECT id, plan FROM map_report WHERE group_id = :g AND status = 'ready' "
+    "ORDER BY created_at DESC, id DESC LIMIT 1"
+)
+OPTION_ITEMS = text(
+    "SELECT option_id, variant, decision_key, review FROM map_option_eval "
+    "WHERE report_id = :r AND workload_id = :w"
+)
+MOVE_ITEMS = text(
+    "SELECT move_id, decision_key FROM map_move_eval WHERE report_id = :r AND workload_id = :w"
+)
+# The newest review of the option under the key the latest report stores for it: a rejection
+# counts at once, before the next report writes ``review = rejected`` (#199 review 1), but only
+# while it is the newest (re-review). The report job opens a review only once no live review
+# and no rejection holds (``deploy_reviews`` step 1: a saving that moved past the threshold
+# re-checks a rejected option under the same key), so a newer review always replaced the
+# rejections before it, as the report's own ``review`` reads it.
+NEWEST_REVIEW = text(
+    "SELECT status FROM map_review WHERE group_id = :g AND workload_id = :w AND option_id = :o "
+    "AND variant = :v AND decision_key = :key ORDER BY created_at DESC, id DESC LIMIT 1"
+)
+OPEN_BUILD_REQUEST = text(
+    "SELECT id, workload_id, item_id, status, requested_at, changed_at FROM map_build_request "
+    "WHERE group_id = :g AND workload_id = :w AND item_id = :i AND status <> 'closed' "
+    "ORDER BY requested_at, id LIMIT 1"
+)
+# One open (or contacted) request per item, by 0077's partial unique index: no row made means
+# the item has one, which the route answers (the dedupe rule; a lost race answers the same way).
+INSERT_BUILD_REQUEST = text(
+    "INSERT INTO map_build_request (id, tenant_id, group_id, report_id, workload_id, item_id, "
+    "kind, decision_key, requested_by) VALUES (:id, :t, :g, :r, :w, :i, :kind, :key, :u) "
+    "ON CONFLICT (tenant_id, group_id, workload_id, item_id) WHERE status <> 'closed' "
+    "DO NOTHING RETURNING id, workload_id, item_id, status, requested_at, changed_at"
+)
+GROUP_BUILD_REQUESTS = text(
+    "SELECT id, workload_id, item_id, status, requested_at, changed_at FROM map_build_request "
+    "WHERE group_id = :g ORDER BY requested_at DESC, id DESC LIMIT 500"
+)
+
+
+class BuildRequestBody(ApiModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
+
+    workload_id: str = Field(pattern=r"^w-[0-9a-f]{16}$")
+    #: ``report.pack.plan_item_id``: the option id (``option/variant``) or the tune move's id.
+    item_id: str = Field(min_length=1, max_length=130)
+
+
+class BuildRequestOut(ApiModel):
+    id: str
+    workload_id: str
+    item_id: str
+    status: Literal["open", "contacted", "closed"]
+    requested_at: datetime
+    #: The advice moved after the request (``changed_at`` is set): Cloudboosta will contact the
+    #: team.
+    changed: bool
+
+
+def _build_request(r: Any) -> BuildRequestOut:
+    return BuildRequestOut(
+        id=str(r.id),
+        workload_id=r.workload_id,
+        item_id=r.item_id,
+        status=r.status,
+        requested_at=r.requested_at,
+        changed=r.changed_at is not None,
+    )
+
+
+@dataclass(frozen=True)
+class _Item:
+    kind: Literal["option", "move"]
+    status: str
+    decision_key: bytes | None
+    #: The report row's ``review`` (0074): ``rejected`` (Cloudboosta's rejection stands under
+    #: its key; the customer reads "Not recommended after Cloudboosta's review"), ``pending``,
+    #: ``approved``, or None (no review needed, or review off).
+    review: str | None = None
+    #: The daily drift check withdrew the option (plan Task 37): listed with ``TRAFFIC_CHANGED``,
+    #: which the report job's step 2 counts as a change, so it isn't advice to ask for.
+    withdrawn: bool = False
+    option_id: str = ""
+    variant: str = ""
+
+
+def _key(row: Any | None) -> bytes | None:
+    return None if row is None or row.decision_key is None else bytes(row.decision_key)
+
+
+async def _items(
+    session: AsyncSession, report_id: uuid.UUID, plan: Any, workload_id: str
+) -> dict[str, _Item]:
+    """The workload's items in the report's stored plan (its options and tune moves, what the
+    customer reads; never the present setup's row, which isn't advice), by ``plan_item_id``,
+    with the plan's status and the key and review the report stored on each row."""
+    wp = next(
+        (
+            w
+            for w in (plan or {}).get("workloads") or []
+            if isinstance(w, dict) and w.get("workload_id") == workload_id
+        ),
+        None,
+    )
+    if wp is None:
+        return {}
+    rows = {
+        (o.option_id, o.variant): o
+        for o in await session.execute(OPTION_ITEMS, {"r": report_id, "w": workload_id})
+    }
+    moves = {
+        m.move_id: m for m in await session.execute(MOVE_ITEMS, {"r": report_id, "w": workload_id})
+    }
+    out: dict[str, _Item] = {}
+    for m in wp.get("tune") or []:
+        out[str(m["move_id"])] = _Item("move", str(m["status"]), _key(moves.get(m["move_id"])))
+    for o in wp.get("options") or []:
+        option, variant = str(o["option_id"]), str(o.get("variant") or "")
+        row = rows.get((option, variant))
+        out.setdefault(  # the first of the plan's order, as the report's rows (``plan_rows``)
+            views.item_id_of(o),
+            _Item(
+                "option",
+                str(o["status"]),
+                _key(row),
+                review=None if row is None else row.review,
+                withdrawn=o.get("reason_key") == TRAFFIC_CHANGED,
+                option_id=option,
+                variant=variant,
+            ),
+        )
+    return out
+
+
+async def _open_request(session: AsyncSession, keys: Mapping[str, Any]) -> Any | None:
+    """The item's open (or contacted) request, if any (the dedupe rule, 0077's index)."""
+    return (await session.execute(OPEN_BUILD_REQUEST, keys)).first()
+
+
+async def _rejected_now(
+    session: AsyncSession, group_id: uuid.UUID, workload_id: str, item: _Item
+) -> bool:
+    """Cloudboosta's rejection of the option stands under the key the report stored for it:
+    the report row says so, or the row is pending and the newest review under that key is
+    rejected (staff decided since; the next report writes the row). Staff decide only pending
+    reviews, so for any other row (approved, or not gated: no review needed, or review off,
+    when the report ignores rejections) the row already says what the report says (#199
+    verify)."""
+    if item.kind != "option":
+        return False
+    if item.review == "rejected":
+        return True
+    if item.review != "pending" or item.decision_key is None:
+        return False
+    newest = (
+        await session.execute(
+            NEWEST_REVIEW,
+            {
+                "g": group_id,
+                "w": workload_id,
+                "o": item.option_id,
+                "v": item.variant,
+                "key": item.decision_key,
+            },
+        )
+    ).first()
+    return newest is not None and newest.status == "rejected"
+
+
+@router.post(
+    "/map/applications/{group_id}/build-requests",
+    response_model=BuildRequestOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def request_build(
+    group_id: uuid.UUID,
+    body: BuildRequestBody,
+    request: Request,
+    response: Response,
+    access: MemberAccess,
+    session: Session,
+) -> BuildRequestOut:
+    """Ask Cloudboosta to build one advised item (module docstring). Records only: nothing is
+    sent to AWS (AC8)."""
+    t = access.tenant_id
+    group = (await session.execute(ONE_GROUP, {"t": t, "g": group_id})).first()
+    if group is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found")
+    # The group lock first, as the report job takes it: the item is read from the report the
+    # job last committed, and two requests for one item are taken one at a time.
+    await build.lock_connection(session, group.connection_id)
+    latest = (await session.execute(LATEST_READY_PLAN, {"g": group_id})).first()
+    if latest is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, REPORT_NOT_FOUND)
+    report_id = latest.id
+    items = await _items(session, report_id, latest.plan, body.workload_id)
+    if not items:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, WORKLOAD_NOT_FOUND)
+    item = items.get(body.item_id)
+    if item is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, BUILD_ITEM_NOT_FOUND)
+    if item.withdrawn:  # its own words: the customer reads it listed, "no longer recommended"
+        raise ApiProblem(status.HTTP_409_CONFLICT, "build_withdrawn", BUILD_WITHDRAWN)
+    if item.status not in STILL_ADVISED:
+        raise HTTPException(status.HTTP_409_CONFLICT, BUILD_NOT_ADVISED)
+    if await _rejected_now(session, group_id, body.workload_id, item):
+        raise HTTPException(status.HTTP_409_CONFLICT, BUILD_REJECTED)
+    keys = {"g": group_id, "w": body.workload_id, "i": body.item_id}
+    made = (
+        await session.execute(
+            INSERT_BUILD_REQUEST,
+            {
+                **keys,
+                "id": uuid.uuid4(),
+                "t": t,
+                "r": report_id,
+                "kind": item.kind,
+                "key": item.decision_key,
+                "u": access.user.id,
+            },
+        )
+    ).first()
+    if made is None:  # the item has an open request (0077's index): a repeat, or a lost race
+        existing = await _open_request(session, keys)
+        if existing is None:  # staff closed it in between (their PATCH takes no group lock)
+            raise HTTPException(status.HTTP_409_CONFLICT, BUILD_REQUEST_RACE)
+        response.status_code = status.HTTP_200_OK
+        return _build_request(existing)
+    await audit.record(
+        session,
+        tenant_id=t,
+        actor=user_actor(request, access.user.id),
+        action="costmap.build_requested",
+        target_type="map_build_request",
+        target_id=str(made.id),
+        after={
+            "groupId": str(group_id),
+            "workloadId": body.workload_id,
+            "itemId": body.item_id,
+            "kind": item.kind,
+        },
+    )
+    costmap_jobs.build_request_email_after_commit(session, made.id)
+    return _build_request(made)
+
+
+@router.get("/map/applications/{group_id}/build-requests", response_model=list[BuildRequestOut])
+async def application_build_requests(
+    group_id: uuid.UUID, access: ViewerAccess, session: Session
+) -> list[BuildRequestOut]:
+    """The application's build requests, newest first."""
+    group = (await session.execute(ONE_GROUP, {"t": access.tenant_id, "g": group_id})).first()
+    if group is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Group not found")
+    rows = await session.execute(GROUP_BUILD_REQUESTS, {"g": group_id})
+    return [_build_request(r) for r in rows]
 
 
 __all__ = ["NOT_AVAILABLE", "require_deploy", "router"]

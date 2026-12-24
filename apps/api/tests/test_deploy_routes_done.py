@@ -48,9 +48,8 @@ OTHER_WORKLOAD = "w-fedcba9876543210"
 MOVE = "T1"
 
 
-@pytest.fixture
-def aws_calls(monkeypatch: Any) -> Iterator[list[str]]:
-    """Every boto3 client made and every AWS request sent during the test (AC8)."""
+def stub_aws(monkeypatch: Any) -> list[str]:
+    """From now on, every boto3 client made and every AWS request sent (AC8); a request fails."""
     seen: list[str] = []
     real_client = boto3.session.Session.client
 
@@ -60,11 +59,17 @@ def aws_calls(monkeypatch: Any) -> Iterator[list[str]]:
 
     def call(self: Any, operation: str, params: Any) -> Any:
         seen.append(f"call:{operation}")
-        raise AssertionError("mark as done must make no AWS call (AC8)")
+        raise AssertionError("this must make no AWS call (AC8)")
 
     monkeypatch.setattr(boto3.session.Session, "client", client)
     monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", call)
-    yield seen
+    return seen
+
+
+@pytest.fixture
+def aws_calls(monkeypatch: Any) -> Iterator[list[str]]:
+    """Every boto3 client made and every AWS request sent during the test (AC8)."""
+    yield stub_aws(monkeypatch)
 
 
 async def ready_app(  # type: ignore[no-untyped-def]

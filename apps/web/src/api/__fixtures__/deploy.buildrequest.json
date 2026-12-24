@@ -1,0 +1,25 @@
+{
+  "list": [
+    {
+      "changed": false,
+      "id": "00000000-0000-4000-8000-000000000b01",
+      "itemId": "ecs_fargate/x86_64",
+      "requestedAt": "2026-12-16T09:00:00Z",
+      "status": "open",
+      "workloadId": "w-27ed447b80ec15d1"
+    }
+  ],
+  "request": {
+    "itemId": "ecs_fargate/x86_64",
+    "workloadId": "w-27ed447b80ec15d1"
+  },
+  "response": {
+    "changed": false,
+    "id": "00000000-0000-4000-8000-000000000b01",
+    "itemId": "ecs_fargate/x86_64",
+    "requestedAt": "2026-12-16T09:00:00Z",
+    "status": "open",
+    "workloadId": "w-27ed447b80ec15d1"
+  },
+  "status": 201
+}
