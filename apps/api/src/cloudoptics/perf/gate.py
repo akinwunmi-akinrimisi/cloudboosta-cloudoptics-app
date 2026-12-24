@@ -27,13 +27,15 @@ load test (RB-24) measures the real p95 and is how the factor of 2 gets checked.
 
 The XL workspace (three times the largest customer) is the one exception, cold only: founder
 decision 24 Dec 2026, its first Overview after a restart may take up to about 2.4 s. The same
-SQL took 1,057 to 2,748 ms of database time cold on different CI runners, so time alone cannot
-be a guard that never flakes. The gate holds XL cold to two ceilings:
+SQL took 1,057 to 2,748 ms of database time cold on different CI runners, so time alone is a
+guard that flakes. The gate holds XL cold to two ceilings:
 
 - blocks read (shared hit plus read, every statement): 62,000, about 11% over the most
-  measured (53,620 to 56,062 in five cold CI runs). Blocks do not depend on the runner once the
-  calendar is pinned (``--today``: the seed and the Overview's cost requests use one fixed day),
-  so this one fails at once;
+  measured (53,620 to 56,062 in five cold CI runs). With the calendar pinned (``--today``: the
+  seed and the Overview's cost requests use one fixed day) blocks follow the plans and the data,
+  not the runner's disk; their remaining spread of about 4% most likely comes from the order the
+  seed jobs write rows in and ANALYZE's random sample, and the 11% headroom covers it. This one
+  fails at once;
 - time: 3,000 ms. A cold run over time and nothing else exits ``RETRY_EXIT``; CI restarts
   PostgreSQL, drops the caches and runs it once more with ``--retry``, and only that second run
   can fail on time. The same goes for every tier's cold budget.
@@ -80,7 +82,8 @@ XL_COLD_ACCEPTED_MS = 2_400
 COLD_CEILING_MS: dict[str, float] = {"xl": 3_000.0}
 #: Blocks one cold Overview may read (shared hit plus read, every statement), per tier: about 11%
 #: over the most measured with the calendar pinned (53,620 to 56,062 in five cold CI runs on
-#: 24 Dec 2026). The runner does not change them, so they are the guard that cannot flake
+#: 24 Dec 2026). The runner's disk does not change them; the spread of about 4% most likely
+#: comes from the seed's row order and ANALYZE's random sample, and the 11% headroom covers it
 #: (ADR-028 §4.2).
 COLD_BLOCK_CEILING: dict[str, int] = {"xl": 62_000}
 #: The exit code of a cold run that failed on time and nothing else: CI runs it once more.

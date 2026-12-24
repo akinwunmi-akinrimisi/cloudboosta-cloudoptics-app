@@ -174,12 +174,14 @@ const thresholds = {
   dropped_iterations: [`count<${Math.max(1, Math.ceil(planned() / 100))}`],
   // Stop early rather than keep loading a struggling environment.
   http_req_failed: [{ threshold: 'rate<0.05', abortOnFail: true, delayAbortEval: '1m' }],
-  // The runner's round trip to the API (A12, RB-24 step 9): setup()'s first request opens a new
-  // TCP connection before any load, so this max is one unloaded handshake. Reused connections
-  // add 0 and connects under load wait on the server, so the overall median and max are not
-  // it. Sub-metrics only appear in the summary when a threshold names them; 1 s is a sanity
-  // bound, not the check.
-  'http_req_connecting{kind:setup}': ['max<1000'],
+  // The runner's round trip to the app in London (A12, RB-24 step 9). Staging is served through
+  // App Platform's built-in Cloudflare CDN, so a TCP connect ends at the nearest Cloudflare edge,
+  // a few ms away, and says nothing about London. Time to first byte does: runner, edge, the app
+  // in London and back, plus the request's own time in the app (a small over-estimate). The min
+  // over setup()'s requests (/readyz, then /v1/me per test user, all before any load) is the
+  // least inflated. Sub-metrics only appear in the summary when a threshold names them; 1 s is
+  // a sanity bound, not the check.
+  'http_req_waiting{kind:setup}': ['min<1000'],
 }
 if (SCENARIO !== 'signin') {
   thresholds.probe_ms = ['p(99)<1000']

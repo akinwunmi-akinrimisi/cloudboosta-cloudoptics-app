@@ -288,7 +288,8 @@ items:
       - "apps/api/tests/test_perf_soak.py::test_3a_2_restarts_pass_only_when_every_reading_of_every_instance_is_zero"
       - "apps/api/tests/test_perf_soak.py::test_3a_2_a_series_that_does_not_cover_the_run_is_not_judged"
       - "apps/api/tests/test_perf_workload.py::test_3a_2_k6_checks_the_bar_less_a_lagos_users_extra_round_trips"
-      - "apps/api/tests/test_perf_workload.py::test_3a_2_k6_reports_one_unloaded_handshake_for_the_round_trip"
+      - "apps/api/tests/test_perf_workload.py::test_3a_2_k6_reads_the_round_trip_past_the_cdn_edge"
+      - "apps/api/tests/test_perf_workload.py::test_3a_2_rb_24_runs_load_3x_at_a_months_end_once"
       - "apps/api/tests/test_trends.py::test_3a_2_change_rows_and_monthly_charges_read_each_day_once"
       - "apps/api/tests/test_perf_migration.py::test_3a_2_0080_counts_the_groups_together_as_a_plain_owner"
     evidence:

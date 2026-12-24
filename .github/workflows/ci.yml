@@ -82,8 +82,9 @@ jobs:
     env:
       OWNER_URL: postgresql+psycopg://postgres@localhost:5432/perf
       # One fixed calendar for the seed and the Overview's cost requests, so every run reads the
-      # same rows and the XL block ceiling cannot flake: the day the founder's decision (a) and
-      # the ceiling were measured (ADR-028 §4.2).
+      # same windows and the XL block ceiling's 11% headroom covers the ~4% left (row order,
+      # ANALYZE's sample): the day the founder's decision (a) and the ceiling were measured
+      # (ADR-028 §4.2).
       PERF_TODAY: "2026-12-24"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

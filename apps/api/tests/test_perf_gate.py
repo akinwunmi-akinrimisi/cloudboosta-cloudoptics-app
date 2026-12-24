@@ -308,9 +308,10 @@ def blocks_result(total: int, tier: str = "xl", ms: float = 1.0) -> g.WorkspaceR
 def test_3a_2_xl_cold_blocks_are_held_to_a_ceiling() -> None:
     """Blocks read do not change with the runner the way time does: on 24 Dec 2026 the same SQL
     read 53,620 to 56,062 blocks cold in five CI runs while its time went from 1,057 to
-    2,748 ms. With the calendar pinned (``--today``), the XL Overview's blocks are a guard that
-    cannot flake: 62,000 is about 11% over the most measured. A plan that reads more fails on
-    any runner and is never retried (ADR-028 §4.2)."""
+    2,748 ms. With the calendar pinned (``--today``), the XL Overview's blocks spread by about
+    4% (most likely the seed's row order and ANALYZE's random sample), and 62,000, about 11%
+    over the most measured, covers that. A plan that reads more fails on any runner and is never
+    retried (ADR-028 §4.2)."""
     assert g.COLD_BLOCK_CEILING == {"xl": 62_000}
     assert g.verdict([blocks_result(62_000)], cold=True).ok
     over = g.verdict([blocks_result(62_001)], cold=True)
