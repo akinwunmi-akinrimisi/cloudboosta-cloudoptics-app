@@ -14,6 +14,7 @@ from cloudoptics.fx import book, service, shown
 from cloudoptics.fx import view as fx_view
 from cloudoptics.identity.deps import Session, User, ViewerAccess, is_platform_admin
 from cloudoptics.platform.api import ApiModel, client_ip
+from cloudoptics.platform.conditional import VERSIONS
 
 router = APIRouter(prefix="/v1", tags=["fx"])
 
@@ -261,6 +262,10 @@ async def set_rate(body: RateCreate, actor: Staff, session: Session) -> Quote:
 #: The most amounts one call can show, and the widest span of days it can cover.
 MAX_SHOW = 2000
 MAX_SHOW_DAYS = 3 * fx_view.MAX_DAYS
+#: The most conversions one call makes: each day of a sum counts one, an amount on its own
+#: one (review round 2, item 8; the web's store sends no more in a call, lib/shownStore.ts).
+MAX_SHOW_WORK = 20_000
+TOO_MUCH = f"Ask for at most {MAX_SHOW_WORK:,} days of amounts in one call."
 
 
 class ShowAmount(ApiModel):
@@ -301,6 +306,10 @@ class ShowResult(ApiModel):
     currency: Literal["USD", "NGN", "GBP"]
     basis: ViewBasis
     amounts: list[shown.ShownMoney]
+    #: The rates and settings these amounts were worked out from: the exchange rates' data
+    #: version and the workspace's. When it changes, the page drops the amounts it kept
+    #: (review r2 item 10: a rate entered today reaches open pages at their next call).
+    version: str
 
 
 @router.post("/tenants/{tenant_id}/fx/show", response_model=ShowResult)
@@ -308,6 +317,8 @@ async def show_amounts(body: ShowRequest, access: ViewerAccess, session: Session
     """USD amounts in the reader's currency, converted and rounded once here (PRD v2 CUR AC4,
     AC7, B1): each as a decimal string with the rate, its date and basis. The web shows these
     and never multiplies or rounds money itself. A read: nothing is stored or audited."""
+    if sum(1 if a.days is None else max(len(a.days), 1) for a in body.amounts) > MAX_SHOW_WORK:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, TOO_MUCH)
     today = body.today or datetime.now(UTC).date()
     days = {a.day for a in body.amounts if a.day is not None}
     days |= {d for a in body.amounts for d, _ in a.days or []}
@@ -330,10 +341,12 @@ async def show_amounts(body: ShowRequest, access: ViewerAccess, session: Session
             return shower.moved(a.usd, a.move)
         return shower.latest(a.usd) if a.day is None else shower.on(a.usd, a.day)
 
+    versions = (await session.execute(VERSIONS)).one()
     return ShowResult(
         currency=view.currency,
         basis=view.basis,
         amounts=[shown.ShownMoney.of(one(a)) for a in body.amounts],
+        version=f"{versions.fx or 0}.{versions.tenant}",
     )
 
 

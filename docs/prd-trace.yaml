@@ -848,7 +848,6 @@ items:
       - "apps/api/tests/test_cross_tenant.py::test_cur_ac3_app_role_writes_only_its_own_currency"
       - "apps/api/tests/test_costmap_cost_routes.py::test_cur_ac3_costs_in_viewer_currency_with_weighted_rate"
       - "apps/web/src/app/App.test.tsx::CUR-AC1 CUR-AC2 CUR-AC3 switches between USD, NGN and GBP"
-      - "apps/web/src/lib/currency.test.ts::CUR-AC3 the cost map shows the viewer"
       - "apps/web/src/pages/applications/GroupList.costs.test.tsx::CUR-AC3 shows the server's figures in the viewer's currency only"
       - "apps/web/src/pages/applications/ApplicationDiagram.test.tsx::CUR-AC3 a rounding part that shows only in naira"
   - id: CUR-AC4
@@ -864,6 +863,7 @@ items:
       - "apps/web/src/components/exports.test.tsx::CUR-AC4 makes a small CSV from what the demo shows"
       - "apps/web/src/lib/money.test.ts::CUR-AC4 takes the decimal string as it is"
       - "apps/web/src/lib/csv.test.ts::CUR-AC4 rounds a number once, half to even"
+      - "apps/web/src/diagram/exportSvg.test.ts::CUR-AC4 the header names the basis the amounts were converted at"
     note: "Screens, charts, CSV exports, emails and the monthly report (screen and PDF) follow the viewer's currency, converted and rounded once by the API (one figure on every surface: API, CSV, email, web). Each CSV row carries its rate, basis, rate date and whether it was estimated. Converted per day on the server since review S4: the credits chart, the Commitments coverable-spend chart and its monthly saving, and the forecast Range column. Deliberate USD exceptions, each labelled USD on screen because AWS sets or decides them in US dollars: Savings Plan commitments per hour and plan totals (Commitments page: commitment per hour, the USD 100 return threshold, plan purchase totals) and hourly AWS prices in recommendation evidence. The forecast table's USD column sits beside the viewer's currency."
   - id: CUR-AC5
     text: "Emails and alerts use each recipient's own choice."
@@ -875,6 +875,7 @@ items:
       - "apps/api/tests/test_cur_emails.py::test_cur_ac5_ac7_commitment_and_assignment_emails_at_todays_rate"
       - "apps/api/tests/test_digest.py::test_cur_ac5_ac7_each_member_gets_one_digest_about_last_week"
       - "apps/api/tests/test_monthly_report.py::test_cur_ac5_a_report_stored_before_currency_choice_reads_usd"
+      - "apps/api/tests/test_cur_emails.py::test_cur_ac5_ac7_digest_month_line_takes_last_months_rates"
   - id: CUR-AC6
     text: "Converted values show the rate, its date and its basis (official, market or rate you paid) on hover or tap."
     status: done
@@ -887,6 +888,9 @@ items:
       - "apps/web/src/lib/money.test.ts::CUR-AC6 a rate keeps up to six places, as the API sent it"
       - "apps/web/src/components/RateTip.test.tsx::CUR-AC6 stays open while the pointer moves from the amount onto the tip"
       - "apps/web/src/components/RateTip.test.tsx::CUR-AC6 opens on focus and closes with Escape without moving focus"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac6_r2_cost_map_rate_note_never_turns_negative"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac6_r2_rate_note_weights_a_mixed_day_by_spend_before_credits"
+      - "apps/api/tests/test_costmap_costs.py::test_rate_note_average_weighted_by_spend_before_credits"
   - id: CUR-AC7
     text: "Past costs use the rate for the cost date; forecasts and budgets use the latest rate (unchanged from PRD v1 FR-FX-03)."
     status: done
@@ -916,6 +920,15 @@ items:
       - "apps/api/tests/test_cur_money.py::test_cur_ac7_show_endpoint"
       - "apps/api/tests/test_cur_money.py::test_cur_ac7_usd_rounds_half_even_from_the_decimal"
       - "apps/web/src/lib/money.test.ts::CUR-AC7 gathers the amounts asked for in one render into one request"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac7_r2_show_caps_the_days_in_one_call"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac7_r2_show_names_the_rates_version"
+      - "apps/api/tests/test_deploy_routes_read.py::test_cur_ac7_r2_moves_ranges_at_todays_rate_in_the_readers_currency"
+      - "apps/api/tests/test_deploy_routes_read.py::test_cur_ac7_r2_a_shown_range_keeps_low_likely_high_in_order"
+      - "apps/web/src/lib/money.test.ts::CUR-AC7 calls stay within the API cap"
+      - "apps/web/src/api/deploy.test.ts::CUR-AC7 lays out the strings the API converted, never multiplying by a rate"
+      - "apps/web/src/pages/applications/OtherWays.test.tsx::CUR-AC7 lays out the range the API converted"
+      - "apps/web/src/pages/applications/BreakEvenChart.test.tsx::CUR-AC7 the table lays out the amounts the API converted"
+      - "apps/web/src/lib/noRateMaths.test.ts::CUR-AC7 no file outside the allow-list multiplies money by a rate"
   - id: CUR-AC8
     text: "Budgets are stored in the currency they were set in and shown converted for other viewers, with that noted."
     status: done
@@ -923,6 +936,8 @@ items:
       - "apps/web/src/app/App.test.tsx::CUR-AC8 a budget stays in its own currency"
       - "apps/api/tests/test_cur_emails.py::test_cur_ac5_ac8_budget_alert_in_each_recipients_currency"
       - "apps/api/tests/test_exports.py::test_cur_ac4_ac7_recommendation_anomaly_and_budget_exports"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac8_r2_budget_csv_amount_in_the_readers_currency"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac8_r2_budget_csv_own_currency_needs_no_rate"
   - id: CUR-AC9
     text: "The workspace setting \"display currency\" is replaced by the per-user choice. Existing workspace values migrate as the \"currency your bills are paid in\" used by FXT."
     status: done
@@ -962,7 +977,7 @@ items:
     text: "Missing rate-paid months fall back to the staff-set market rate, marked \"estimated\"."
     status: partial
     tests:
-      - "apps/web/src/lib/currency.test.ts::marks feed-based rates as estimated"
+      - "apps/web/src/lib/money.test.ts::CUR-AC6 marks an estimated rate with ≈ and a missing rate in words"
       - "apps/api/tests/test_fx.py::test_feed_is_used_only_without_manual_rates"
     note: "Estimated marking exists; the rate-paid fallback chain does not."
   - id: GRD-AC1

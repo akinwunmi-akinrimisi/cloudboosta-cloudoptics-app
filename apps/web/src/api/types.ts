@@ -466,6 +466,8 @@ export interface CostForecast {
     previousMonth: string
     usd: number
     previousUsd: number
+    /** usd less previousUsd, a decimal string worked out by the API (never subtracted here). */
+    changeUsd: string
     local: string | null
     previousLocal: string | null
     rate: string | null
@@ -621,6 +623,8 @@ export interface ShowResult {
   currency: ViewCurrency
   basis: RateBasis
   amounts: Shown[]
+  /** The rates' and the workspace's data version these amounts come from (review r2 item 10). */
+  version: string
 }
 
 export interface CurrentRate {

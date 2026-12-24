@@ -51,6 +51,16 @@
   "row": {
     "beforeYouMove": [],
     "confidence": "medium",
+    "effectiveMonthShown": {
+      "amount": "71.86",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "latest",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
+    },
     "effectiveMonthUsd": "71.862167",
     "effortDays": [
       5.0,
@@ -58,12 +68,33 @@
       20.0
     ],
     "itemId": "ecs_fargate/x86_64",
+    "listMonthShown": {
+      "amount": "71.86",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "latest",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
+    },
     "listMonthUsd": "71.862167",
     "moveId": "M24",
     "oneOff": {
       "p10": "6.695310",
       "p50": "10.097588",
-      "p90": "15.102570"
+      "p90": "15.102570",
+      "shown": {
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "noRate": false,
+        "p10": "6.70",
+        "p50": "10.10",
+        "p90": "15.10",
+        "rate": null,
+        "rateDate": null
+      }
     },
     "optionId": "ecs_fargate",
     "payback": null,
@@ -72,7 +103,18 @@
     "saving": {
       "p10": "64.960951",
       "p50": "65.849227",
-      "p90": "66.934276"
+      "p90": "66.934276",
+      "shown": {
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "noRate": false,
+        "p10": "64.96",
+        "p50": "65.85",
+        "p90": "66.93",
+        "rate": null,
+        "rateDate": null
+      }
     },
     "status": "recommended",
     "title": "Amazon ECS on AWS Fargate",

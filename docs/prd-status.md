@@ -236,12 +236,12 @@ done 9, gated 0, partial 0, todo 0, owner 0, phase7 0
 
 - `CUR-AC1` done (1 test): A switch in the app header offers USD, NGN and GBP. It is visible on every page that shows money.
 - `CUR-AC2` done (3 tests): USD is the default for every new user, including users of existing workspaces after this ships.
-- `CUR-AC3` done (8 tests): The choice is saved per user on the server and follows them across devices. Changing it does not affect anyone else.
-- `CUR-AC4` done (9 tests): Every money value on screen, in charts, CSV exports and PDF reports follows the viewer's currency. Each export states its currency and rate basis in the header.
-- `CUR-AC5` done (6 tests): Emails and alerts use each recipient's own choice.
-- `CUR-AC6` done (8 tests): Converted values show the rate, its date and its basis (official, market or rate you paid) on hover or tap.
-- `CUR-AC7` done (25 tests): Past costs use the rate for the cost date; forecasts and budgets use the latest rate (unchanged from PRD v1 FR-FX-03).
-- `CUR-AC8` done (3 tests): Budgets are stored in the currency they were set in and shown converted for other viewers, with that noted.
+- `CUR-AC3` done (7 tests): The choice is saved per user on the server and follows them across devices. Changing it does not affect anyone else.
+- `CUR-AC4` done (10 tests): Every money value on screen, in charts, CSV exports and PDF reports follows the viewer's currency. Each export states its currency and rate basis in the header.
+- `CUR-AC5` done (7 tests): Emails and alerts use each recipient's own choice.
+- `CUR-AC6` done (11 tests): Converted values show the rate, its date and its basis (official, market or rate you paid) on hover or tap.
+- `CUR-AC7` done (34 tests): Past costs use the rate for the cost date; forecasts and budgets use the latest rate (unchanged from PRD v1 FR-FX-03).
+- `CUR-AC8` done (5 tests): Budgets are stored in the currency they were set in and shown converted for other viewers, with that noted.
 - `CUR-AC9` done (2 tests): The workspace setting "display currency" is replaced by the per-user choice. Existing workspace values migrate as the "currency your bills are paid in" used by FXT.
 
 ## Spec FXT — Exchange-rate truth (stage 3b)

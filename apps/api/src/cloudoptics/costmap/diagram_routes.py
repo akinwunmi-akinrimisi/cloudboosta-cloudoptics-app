@@ -382,8 +382,7 @@ async def application_diagram(
         )
         out.total_usd = total
         out.period = cost_routes._period(costed)
-        fx, _ = await cost_routes._fx(session, t, connection_id, costed)
-        out.fx, out.fx_missing = (None if ledger.missing else fx), ledger.missing
+        out.fx, out.fx_missing = cost_routes._fx(ledger), ledger.missing
         out.not_tied_usd = cost_routes._usd(
             (await session.execute(DATA_TRANSFER_NOT_TIED, {"s": snapshot_id})).scalar()
         )

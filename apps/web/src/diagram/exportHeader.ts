@@ -1,6 +1,7 @@
 // What every export says above the drawing (ADR-023 §7, CUR AC4): the application, the period,
 // the total and its parts (S35), the currency and rate basis, when the configuration was read,
 // the key in words, and the AWS attribution in aws mode. Shared by the SVG, PNG and draw.io files.
+import type { RateBasis } from '../lib/currency'
 import { formatRate } from '../lib/money'
 import { periodText } from '../pages/applications/CostSummary'
 import type { DiagramAmounts, ShowFn } from './amounts'
@@ -29,13 +30,23 @@ export function currencyBasis(d: Diagram): string {
   return `Amounts in ${currency}. ${rateNote(d)}`
 }
 
-/** "Billed in USD; each day converted at that day's rate (average about NGN 1,533.33 per $)." */
+/** Which rate each day took (CUR AC4; FXT): the basis the server converted the amounts at. */
+const DAY_RATE: Record<RateBasis, string> = {
+  official: "that day's official rate",
+  market: "that day's market rate",
+  paid: 'the rate paid',
+}
+
+/**
+ * "Billed in USD; each day converted at that day's official rate (average about NGN 1,533.33
+ * per $)." The basis is the amounts' own (the server's `fx.basis`); the average is worked out by
+ * the server from the same days' rates, weighted by spend before credits, and is never used to
+ * convert anything.
+ */
 export function rateNote(d: { fx: Diagram['fx'] }, currency = d.fx?.currency ?? 'USD'): string {
-  const average =
-    d.fx && d.fx.currency === currency
-      ? ` (average about ${d.fx.estimated ? '≈' : ''}${currency} ${formatRate(d.fx.rate)} per $)`
-      : ''
-  return `Billed in USD; each day converted at that day's rate${average}.`
+  const fx = d.fx && d.fx.currency === currency ? d.fx : null
+  const average = fx ? ` (average about ${fx.estimated ? '≈' : ''}${currency} ${formatRate(fx.rate)} per $)` : ''
+  return `Billed in USD; each day converted at ${fx?.basis ? DAY_RATE[fx.basis] : "that day's rate"}${average}.`
 }
 
 /** [name, period, total, parts, currency basis, drawn-on, exported-on, attribution (aws)]. */

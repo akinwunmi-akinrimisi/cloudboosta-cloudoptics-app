@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import cases from './money-cases.json'
 import { formatAmount, formatRate, rateWords, showMoney, type Shown } from './money'
-import { FAILED, ShownStore, keyOf, storeFor, type ShowItem } from './shownStore'
+import { FAILED, MAX_WORK, ShownStore, chunks, keyOf, storeFor, type ShowItem } from './shownStore'
 
 // Intl puts a non-breaking space between a currency code and the figure; emails use a space.
 const plain = (s: string) => s.replace(/\u00a0/g, ' ')
@@ -68,7 +68,7 @@ describe('money is laid out, never converted or rounded here (review B1)', () =>
 
 describe('ShownStore: the API converts what a page asks for, in one call', () => {
   const answer = (items: ShowItem[]) =>
-    Promise.resolve(items.map((i) => shown({ amount: 'days' in i ? '1.00' : i.usd })))
+    Promise.resolve({ amounts: items.map((i) => shown({ amount: 'days' in i ? '1.00' : i.usd })), version: '1.1' })
 
   it('CUR-AC7 gathers the amounts asked for in one render into one request, once each', async () => {
     const send = vi.fn(answer)
@@ -105,6 +105,41 @@ describe('ShownStore: the API converts what a page asks for, in one call', () =>
       { days: [['2021-07-05', '1']] as [string, string][] },
     ].map(keyOf)
     expect(new Set(keys).size).toBe(keys.length)
+  })
+
+  it('CUR-AC7 calls stay within the API cap of 20,000 days of amounts (review round 2, item 8)', () => {
+    const days = (n: number): ShowItem => ({ days: Array.from({ length: n }, (_, i) => [`2021-07-${i}`, '1'] as [string, string]) })
+    const batch: [string, ShowItem][] = Array.from({ length: 60 }, (_, i) => [`k${i}`, days(400)])
+    const parts = chunks([...batch, ['one', { usd: '1' }]])
+    const weight = (part: [string, ShowItem][]) => part.reduce((n, [, item]) => n + ('days' in item ? item.days.length : 1), 0)
+    expect(parts.map(weight)).toEqual([MAX_WORK, 4001])
+    expect(parts.flat().map(([k]) => k)).toEqual([...batch.map(([k]) => k), 'one'])
+    expect(chunks(Array.from({ length: 1001 }, (_, i) => [`u${i}`, { usd: '1' }] as [string, ShowItem])).map((p) => p.length)).toEqual([500, 500, 1])
+  })
+
+  it('an answer from newer rates drops the amounts kept, so the page asks again (review r2 item 10)', async () => {
+    let rate = '1500'
+    let version = '7.1'
+    const send = vi.fn((items: ShowItem[]) =>
+      Promise.resolve({ amounts: items.map(() => shown({ amount: rate })), version }),
+    )
+    const store = new ShownStore(send)
+    const listener = vi.fn()
+    store.subscribe(listener)
+    store.get({ usd: '1' })
+    await vi.waitFor(() => expect(store.get({ usd: '1' })).toMatchObject({ amount: '1500' }))
+    // Same version: kept answers stay and are not asked for again.
+    store.get({ usd: '2' })
+    await vi.waitFor(() => expect(store.get({ usd: '2' })).toMatchObject({ amount: '1500' }))
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(store.get({ usd: '1' })).toMatchObject({ amount: '1500' })
+    // Staff enter a new rate: the next answer names a new version and the old amounts go.
+    rate = '1600'
+    version = '8.1'
+    store.get({ usd: '3' })
+    await vi.waitFor(() => expect(store.get({ usd: '3' })).toMatchObject({ amount: '1600' }))
+    expect(store.get({ usd: '1' })).toBeUndefined()
+    await vi.waitFor(() => expect(store.get({ usd: '1' })).toMatchObject({ amount: '1600' }))
   })
 
   it('a store is renewed after ten minutes, so a rate entered today reaches open pages', () => {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import uuid
 from collections import Counter
 from datetime import date, timedelta
@@ -205,8 +206,8 @@ async def test_forecast_with_monthly_charges_trend_rate_and_fx_split(
     # September against August: usage (400 - 410 USD) at August's 0.8 and the rate move
     # (0.75 - 0.8) on September's 400.
     d = o["decomposition"]
-    assert (d["month"], d["previousMonth"], d["usd"], d["previousUsd"]) == (
-        "2026-09", "2026-08", 400, 410,
+    assert (d["month"], d["previousMonth"], d["usd"], d["previousUsd"], d["changeUsd"]) == (
+        "2026-09", "2026-08", 400, 410, "-10.00",
     )  # fmt: skip
     assert (d["local"], d["previousLocal"], d["rate"], d["previousRate"]) == (
         "300.00", "328.00", "0.750000", "0.800000"
@@ -281,6 +282,19 @@ ORDER BY m.amount DESC
 """
 
 
+def per_period(rows: list[queries.ChangeRow]) -> list[queries.ChangeRow]:
+    """``change_rows`` summed over each period's days (one row per service, region and usage
+    type in each period, as main's form gave)."""
+    sums: dict[tuple[Any, ...], queries.ChangeRow] = {}
+    for r in rows:
+        key = (r.current, r.service_code, r.service_name, r.region, r.usage_type)
+        before = sums.get(key)
+        sums[key] = dataclasses.replace(
+            r, usage_date=None, amount=r.amount + (0.0 if before is None else before.amount)
+        )
+    return list(sums.values())
+
+
 async def test_3a_2_change_rows_and_monthly_charges_read_each_day_once(
     client: AsyncClient, login, owner_sql
 ) -> None:
@@ -338,6 +352,9 @@ async def test_3a_2_change_rows_and_monthly_charges_read_each_day_once(
         rows = await queries.change_rows(
             session, (date(2026, 9, 6), date(2026, 9, 10)), (date(2026, 9, 2), date(2026, 9, 7))
         )
+        # One row per day since CUR B2 (each day converts at its own rate): summed per period,
+        # they are main's rows.
+        rows = per_period(rows)
         ec2 = {r.current: r.amount for r in rows if r.service_code == "AmazonEC2"}
         assert ec2 == {True: 50, False: 40}  # 6-10 Sept current; 2-5 Sept before it
         s3 = {(r.current, r.usage_type): r.amount for r in rows if r.service_code == "AmazonS3"}
@@ -376,16 +393,16 @@ async def test_3a_2_change_rows_and_monthly_charges_read_each_day_once(
         pairs = [changes.periods(d) for d in days(date(2026, 9, 1), date(2026, 10, 10))]
         pairs += [changes.whole_months(date(2026, 9, 1)), changes.whole_months(date(2026, 10, 1))]
         for cur, prev in pairs:
-            ours = await queries.change_rows(session, cur, prev)
+            ours = per_period(await queries.change_rows(session, cur, prev))
             theirs = (await session.execute(text(MAIN_CHANGE_ROWS), {
                 "cur_first": cur[0], "cur_last": cur[1], "prev_first": prev[0],
                 "prev_last": prev[1]})).all()  # fmt: skip
             assert Counter(
-                (r.current, r.service_code, r.service_name, r.region, r.usage_type, r.amount)
-                for r in ours
+                (r.current, r.service_code, r.service_name, r.region, r.usage_type,
+                 round(r.amount, 6)) for r in ours
             ) == Counter(
                 (bool(r.current), r.service_code, r.service_name, r.region_id, r.usage_type,
-                 float(r.amount)) for r in theirs
+                 round(float(r.amount), 6)) for r in theirs
             ), (cur, prev)  # fmt: skip
             compared += 1
         start = date(2026, 10, 1)

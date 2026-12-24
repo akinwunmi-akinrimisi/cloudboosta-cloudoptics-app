@@ -1,7 +1,7 @@
 import type { RateView, ViewCurrency } from '../lib/currency'
 import type { Shown } from '../lib/money'
 import type { ShowItem } from '../lib/shownStore'
-import { addDec, decText, demoShow, mulDec, parseDec, roundHalfEven } from './demoMoney'
+import { addDec, decText, demoShow, demoShowRanges, mulDec, parseDec, roundHalfEven } from './demoMoney'
 import { read, write } from '../lib/storage'
 import type {
   AnswersInput,
@@ -1803,7 +1803,7 @@ export class DemoApi implements Api {
     const app = this.deployApp(tenantId, groupId)
     const key = (moveId: string) => `${groupId}|${demoMoves(app, () => false, () => false).workloads[0]!.workloadId}|${moveId}`
     const asked = new Set((this.deploy.builds[groupId] ?? []).map((b) => b.itemId))
-    return structuredClone(demoMoves(app, (m) => this.deploy.done[key(m)] === true, (m) => asked.has(m)))
+    return this.shownRanges(structuredClone(demoMoves(app, (m) => this.deploy.done[key(m)] === true, (m) => asked.has(m))))
   }
 
   async markDone(tenantId: string, groupId: string, moveId: string, workloadId: string, done: boolean): Promise<void> {
@@ -1817,19 +1817,25 @@ export class DemoApi implements Api {
 
   async getOptions(tenantId: string, groupId: string): Promise<OptionsView> {
     await this.tick()
-    return structuredClone(demoOptions(this.deployApp(tenantId, groupId)))
+    return this.shownRanges(structuredClone(demoOptions(this.deployApp(tenantId, groupId))))
+  }
+
+  /** The deployment advice's ranges and USD figures in the reader's currency, as the API sends them. */
+  private shownRanges<T>(view: T): T {
+    const currency = this.requireMe().currency
+    return demoShowRanges(view, currency, demoRateText(currency), isoDay(new Date()))
   }
 
   async getOptionDetail(tenantId: string, groupId: string, workloadId: string, optionId: string, variant: string | null): Promise<OptionDetail> {
     await this.tick()
-    return structuredClone(withDetailParts(demoOptionDetail(this.deployApp(tenantId, groupId), workloadId, optionId, variant)))
+    return this.shownRanges(structuredClone(withDetailParts(demoOptionDetail(this.deployApp(tenantId, groupId), workloadId, optionId, variant))))
   }
 
   async getBreakEven(tenantId: string, groupId: string, workloadId: string, optionId: string, variant?: string | null): Promise<BreakEvenView> {
     await this.tick()
     // Answers 404 as the API does (a row held back by the review, or not there), then the PR 10b curves.
     demoBreakEven(this.deployApp(tenantId, groupId), workloadId, optionId, variant ?? null)
-    return structuredClone(breakEvenFor(optionId))
+    return this.shownRanges(structuredClone(breakEvenFor(optionId)))
   }
 
   async getDeployReport(tenantId: string, groupId: string): Promise<ReportView> {
@@ -1876,7 +1882,8 @@ export class DemoApi implements Api {
 
   async getDeployReview(reviewId: string): Promise<ReviewDetail> {
     await this.tick()
-    return structuredClone(demoReview(reviewId, this.staffState))
+    // Staff read the option in USD as billed, rounded once by the API (review_routes usd_shown).
+    return demoShowRanges(structuredClone(demoReview(reviewId, this.staffState)), 'USD', null, isoDay(new Date()))
   }
 
   async decideDeployReview(reviewId: string, body: ReviewDecision): Promise<Decided> {
@@ -3028,6 +3035,7 @@ export class DemoApi implements Api {
         previousMonth: before,
         usd: s.usd,
         previousUsd: s.previousUsd,
+        changeUsd: subText(s.usd.toFixed(2), s.previousUsd.toFixed(2)),
         ...(() => {
           // As the API: the report view's strings, converted and rounded once.
           const v = report.views?.[rate.currency]
@@ -3199,7 +3207,8 @@ export class DemoApi implements Api {
     await this.tick()
     this.tenant(tenantId)
     const currency = this.requireMe().currency
-    return { currency, basis: 'official', amounts: demoShow(items, currency, demoRateText(currency), isoDay(new Date())) }
+    // The demo's rates never change while it runs: one version.
+    return { currency, basis: 'official', amounts: demoShow(items, currency, demoRateText(currency), isoDay(new Date())), version: 'demo' }
   }
 
   async fxView(tenantId: string, range: { from?: string; to?: string } = {}): Promise<RateView> {

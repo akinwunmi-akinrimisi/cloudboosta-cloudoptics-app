@@ -5,7 +5,16 @@ import type { Shape } from './captureShape'
 import type { BuildRequest, StaffBuildRequest } from './deploy'
 import { HttpApi } from './http'
 
-export const RANGE: Shape = { p10: 'string', p50: 'string', p90: 'string' }
+const BASIS: Shape = { oneOf: ['official', 'market', 'paid', null] }
+/** A range in the reader's currency as the API converted it (deploy_views.RangeShown). */
+export const RANGE_SHOWN: Shape = {
+  currency: 'string', p10: 'string', p50: 'string', p90: 'string', estimated: 'boolean', rate: 'string|null', rateDate: 'string|null', basis: BASIS, noRate: 'boolean',
+}
+/** One amount as the reader reads it (fx/shown.py ShownMoney), or null with no USD figure. */
+export const SHOWN_OR_NULL: Shape = {
+  either: ['null', { amount: 'string', currency: 'string', kind: { oneOf: ['usd', 'latest', 'day', 'days'] }, estimated: 'boolean', rate: 'string|null', rateDate: 'string|null', basis: BASIS, noRate: 'boolean' }],
+}
+export const RANGE: Shape = { p10: 'string', p50: 'string', p90: 'string', shown: { either: ['null', RANGE_SHOWN] } }
 export const RANGE_OR_NULL: Shape = { either: ['null', RANGE] }
 export const PAYBACK: Shape = { either: ['null', { p10: 'string|null', p50: 'string|null', p90: 'string|null' }, { p10: 'string|null', p50: 'string|null', p90: 'string|null', shareNever: 'string' }] }
 export const GATE: Shape = { status: { oneOf: ['passed', 'failed', 'not_judged'] }, epsPct: 'string|null', message: 'string' }
@@ -43,7 +52,7 @@ export const MOVES: Shape = {
   createdAt: 'string',
   gate: GATE,
   workloads: [{ workloadId: 'string', label: 'string', moves: [MOVE] }],
-  totals: { either: ['null', { tuneSaving: RANGE, presentMonthUsd: 'string', afterTune: RANGE }] },
+  totals: { either: ['null', { tuneSaving: RANGE, presentMonthUsd: 'string', presentMonthShown: SHOWN_OR_NULL, afterTune: RANGE }] },
 }
 export const OPTION_ROW: Shape = {
   itemId: 'string',
@@ -54,7 +63,9 @@ export const OPTION_ROW: Shape = {
   status: STATUS,
   review: { oneOf: ['pending', 'approved', 'rejected', null] },
   listMonthUsd: 'string|null',
+  listMonthShown: SHOWN_OR_NULL,
   effectiveMonthUsd: 'string|null',
+  effectiveMonthShown: SHOWN_OR_NULL,
   saving: RANGE_OR_NULL,
   oneOff: RANGE_OR_NULL,
   payback: PAYBACK,
@@ -66,7 +77,7 @@ export const OPTION_ROW: Shape = {
 export const OPTIONS: Shape = {
   reportId: 'string',
   gate: GATE,
-  workloads: [{ workloadId: 'string', label: 'string', tunedPresentMonthUsd: 'string|null', options: [OPTION_ROW] }],
+  workloads: [{ workloadId: 'string', label: 'string', tunedPresentMonthUsd: 'string|null', tunedPresentMonthShown: SHOWN_OR_NULL, options: [OPTION_ROW] }],
   known: [{ title: 'string', whyNot: 'string' }],
 }
 export const OPTION_DETAIL: Shape = {
@@ -80,7 +91,7 @@ export const OPTION_DETAIL: Shape = {
   sources: [SOURCE],
   beforeYouMove: ['string'],
   vetoes: [{ vetoId: 'string', outcome: 'string', reason: 'string' }],
-  stranded: { either: ['null', { monthUsd: 'string', totalUsd: 'string' }] },
+  stranded: { either: ['null', { monthUsd: 'string', monthShown: SHOWN_OR_NULL, totalUsd: 'string', totalShown: SHOWN_OR_NULL }] },
   migration: { either: ['null', { effortDays: ['number'], dualRunDays: ['number'] }] },
 }
 export const BREAK_EVEN: Shape = {
@@ -134,7 +145,9 @@ export const REVIEW_DETAIL: Shape = {
         variant: 'string|null',
         status: 'string',
         listMonthUsd: 'string|null',
+        listMonthShown: SHOWN_OR_NULL,
         effectiveMonthUsd: 'string|null',
+        effectiveMonthShown: SHOWN_OR_NULL,
         saving: RANGE_OR_NULL,
         oneOff: RANGE_OR_NULL,
         effortDays: { either: ['null', ['string']] },

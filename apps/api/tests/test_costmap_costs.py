@@ -29,8 +29,9 @@ from test_costmap_build import clones, stored
 from test_costmap_discovery import mapped, registered
 
 from cloudoptics.connectors import service as connectors
-from cloudoptics.costmap import build, costs
+from cloudoptics.costmap import build, costs, local
 from cloudoptics.costmap.costs import COST_VERSION, Period
+from cloudoptics.fx import book
 from cloudoptics.ingestion import service
 from cloudoptics.ingestion.pipeline import LoadedExport
 from cloudoptics.ingestion.source import Manifest
@@ -592,58 +593,25 @@ def test_tasks_registered(app) -> None:  # type: ignore[no-untyped-def]
 # Viewer currency -------------------------------------------------------------------------------
 
 
-async def rate_of(tenant: uuid.UUID, currency: str, by_day: dict[date, Decimal]) -> Any:
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=tenant)
-        return await costs.period_rate(session, currency, by_day)
+def test_rate_note_average_weighted_by_spend_before_credits() -> None:
+    """The cost map's rate note (review round 2, items 2 and 4): the ledger's day rates weighted
+    by each day's spend before credits; a credit-only day carries no weight; with nothing spent
+    before credits, the plain mean of the rates. Words only: nothing converts with it."""
+    d1, d2, d3 = date(2026, 11, 1), date(2026, 11, 2), date(2026, 11, 3)
 
+    def quote(rate: str, day: date) -> book.ViewQuote:
+        return book.ViewQuote("XQA", Decimal(rate), day, "official", "manual", False)
 
-def manual_rate(owner_sql, currency: str, day: date, rate: str) -> None:  # type: ignore[no-untyped-def]
-    owner_sql(
-        "INSERT INTO fx_rate (id, currency, rate_date, basis, rate, source, entered_by) "
-        "VALUES (gen_random_uuid(), %s, %s, 'official', %s, 'manual', "
-        "(SELECT id FROM app_user ORDER BY created_at LIMIT 1))",
-        currency,
-        day,
-        rate,
-    )
-
-
-async def test_period_rate_weighted_by_daily_spend(client: AsyncClient, login, owner_sql) -> None:  # type: ignore[no-untyped-def]
-    tenant, _, _ = await mapped(client, login, owner_sql)
-    try:
-        manual_rate(owner_sql, "XQA", date(2026, 11, 1), "1000")
-        manual_rate(owner_sql, "XQA", date(2026, 11, 2), "1600")
-        got = await rate_of(
-            tenant, "XQA", {date(2026, 11, 1): Decimal(1), date(2026, 11, 2): Decimal(3)}
-        )
-        assert got.currency == "XQA" and got.rate == Decimal(1450) and got.estimated is False
-        # A day carried forward from an earlier rate is an estimate.
-        got = await rate_of(tenant, "XQA", {date(2026, 11, 4): Decimal(1)})
-        assert got.rate == Decimal(1600) and got.estimated is True
-    finally:
-        owner_sql("DELETE FROM fx_rate WHERE currency = 'XQA'")
-
-
-async def test_period_rate_none_when_a_day_has_no_rate(
-    client: AsyncClient, login, owner_sql
-) -> None:  # type: ignore[no-untyped-def]
-    tenant, _, _ = await mapped(client, login, owner_sql)
-    try:
-        manual_rate(owner_sql, "XQB", date(2026, 11, 1), "1000")
-        days = {date(2026, 11, 1): Decimal(1), date(2026, 11, 20): Decimal(1)}  # > 5 days later
-        assert await rate_of(tenant, "XQB", days) is None
-        # A day without spend needs no rate.
-        days = {date(2026, 11, 1): Decimal(1), date(2026, 11, 20): Decimal("0.001")}
-        assert (await rate_of(tenant, "XQB", days)).rate == Decimal(1000)
-    finally:
-        owner_sql("DELETE FROM fx_rate WHERE currency = 'XQB'")
-
-
-async def test_period_rate_usd_is_one(client: AsyncClient, login, owner_sql) -> None:  # type: ignore[no-untyped-def]
-    tenant, _, _ = await mapped(client, login, owner_sql)
-    got = await rate_of(tenant, "USD", {date(2026, 11, 1): Decimal(5)})
-    assert (got.currency, got.rate, got.estimated) == ("USD", Decimal(1), False)
+    quotes = {d1: quote("1000", d1), d2: quote("1600", d2), d3: quote("1300", d3)}
+    days = [
+        SimpleNamespace(usage_date=d1, gross=Decimal(1)),
+        SimpleNamespace(usage_date=d2, gross=Decimal(3)),
+        SimpleNamespace(usage_date=d3, gross=Decimal(0)),  # a credit-only day
+    ]
+    assert local._average(days, quotes) == Decimal("1450.000000")
+    quiet = [SimpleNamespace(usage_date=d, gross=Decimal(0)) for d in (d1, d2, d3)]
+    assert local._average(quiet, quotes) == Decimal("1300.000000")
+    assert local._average(quiet, {}) is None
 
 
 # Scale (S30) ----------------------------------------------------------------------------------

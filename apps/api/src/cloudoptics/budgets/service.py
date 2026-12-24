@@ -22,7 +22,7 @@ from typing import Any, Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cloudoptics.fx import service as fx
+from cloudoptics.fx import book
 from cloudoptics.fx import shown as fx_shown
 from cloudoptics.fx import view as fx_view
 from cloudoptics.ingestion.queries import month_spend
@@ -61,6 +61,8 @@ class Evaluation:
     thresholds: list[Threshold]
     #: The budget's currency (its minor unit rounds the converted amounts).
     currency: str = "USD"
+    #: ``rate`` exactly, as the rate book holds it (review round 2, item 3).
+    rate_exact: Decimal | None = None
 
     def in_budget_currency(self, usd: float | None) -> float | None:
         """``usd`` at the budget currency's rate, rounded once, half to even, to that
@@ -98,22 +100,51 @@ async def _alerted(session: AsyncSession, budget_id: uuid.UUID, period: date) ->
     return {r.dedupe_key for r in rows}
 
 
+async def budget_rate(session: AsyncSession, currency: str, today: date) -> Decimal | None:
+    """Today's units of ``currency`` per USD from the rate book every screen reads, exact
+    (review round 2, item 3); None without a rate (the budget then says "no rate")."""
+    quote = (await book.load(session, currency, "official", today, today, today)).latest
+    return None if quote is None else quote.rate
+
+
+def in_currency(
+    amount: Decimal, currency: str, rate: Decimal | None, wanted: str, wanted_rate: Decimal | None
+) -> Decimal | None:
+    """A budget's ``amount`` in ``wanted`` (review round 2, item 3): as set when the currencies
+    match; else the amount over its own rate times the other's, rounded once, half to even, to
+    ``wanted``'s minor unit. Never through a USD figure rounded to cents."""
+    if currency == wanted:
+        return fx_shown.round_money(amount, wanted)
+    if rate is None or wanted_rate is None:
+        return None
+    return fx_shown.round_money(amount / rate * wanted_rate, wanted)
+
+
 async def evaluate(session: AsyncSession, budget: Any, today: date) -> Evaluation:
     """Inside a tenant-scoped transaction."""
     period = today.replace(day=1)
     scope = budget.scope or {}
     accounts = scope.get("accounts") if scope.get("type") == "accounts" else None
     spend = await month_spend(session, today, accounts)
-    quote = await fx.quote(session, budget.currency.strip(), today)
-    rate = quote.rate if quote else None
-    amount_usd = round(float(budget.amount) / rate, 2) if rate else None
+    currency = budget.currency.strip()
+    exact = await budget_rate(session, currency, today)
+    rate = float(exact) if exact is not None else None
+    amount = fx_shown.as_decimal(budget.amount)
+    usd_text = None if exact is None else fx_shown.round_money(amount / exact, "USD")
+    amount_usd = None if usd_text is None else float(usd_text)
     alerted = await _alerted(session, budget.id, period)
+
+    def reached(usd: float | None, percent: int = 100) -> bool:
+        """Has ``usd`` of spend reached ``percent`` of the budget, in the budget's currency?"""
+        if exact is None or usd is None:
+            return False
+        return fx_shown.as_decimal(usd) * exact * 100 >= amount * percent
 
     def crossed(kind: str, percent: int) -> bool:
         value = spend.effective if kind == "actual" else spend.forecast
-        if amount_usd is None or value is None or spend.data_through is None:
+        if spend.data_through is None:
             return False
-        return value >= amount_usd * percent / 100
+        return reached(value, percent)
 
     thresholds = [
         Threshold(
@@ -129,9 +160,9 @@ async def evaluate(session: AsyncSession, budget: Any, today: date) -> Evaluatio
         status = "no_rate"
     elif spend.data_through is None:
         status = "no_data"
-    elif spend.effective >= amount_usd:
+    elif reached(spend.effective):
         status = "over"
-    elif spend.forecast is not None and spend.forecast >= amount_usd:
+    elif reached(spend.forecast):
         status = "at_risk"
     else:
         status = "on_track"
@@ -144,7 +175,8 @@ async def evaluate(session: AsyncSession, budget: Any, today: date) -> Evaluatio
         actual_usd=spend.effective,
         forecast_usd=spend.forecast,
         thresholds=thresholds,
-        currency=budget.currency.strip(),
+        currency=currency,
+        rate_exact=exact,
     )
 
 

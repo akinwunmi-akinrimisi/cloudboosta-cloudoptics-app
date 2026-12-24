@@ -92,3 +92,49 @@ export function demoParts(rows: string[], total: string, currency: string, rate:
   for (const i of order.slice(0, Number(left))) floors[i]! += 1n
   return { rows: floors.map((units) => shown({ units, scale: digits })), total: shown(whole) }
 }
+
+// --- Deployment advice ranges (apps/api costmap/deploy_views.show_ranges) ----------------------
+
+/** The keys whose value is a USD money range (`Range`); payback is months, never money. */
+const RANGE_KEYS = new Set(['saving', 'oneOff', 'tuneSaving', 'afterTune', 'present', 'alt'])
+/** USD figures and the twin the API fills with the reader's amount at today's rate. */
+const TWINS: Record<string, string> = {
+  presentMonthUsd: 'presentMonthShown',
+  listMonthUsd: 'listMonthShown',
+  effectiveMonthUsd: 'effectiveMonthShown',
+  tunedPresentMonthUsd: 'tunedPresentMonthShown',
+  monthUsd: 'monthShown',
+  totalUsd: 'totalShown',
+}
+
+const less = (a: string, b: string) => {
+  const d = addDec(parseDec(a), mulDec(parseDec(b), parseDec('-1')))
+  return d.units < 0n
+}
+
+/**
+ * Fills each range's `shown` and each USD figure's `…Shown` twin as the API does: today's rate
+ * (`rate`, or none: USD with `noRate`), each amount rounded once, half to even, and the range
+ * held so p10 <= p50 <= p90. Mutates and returns `view`.
+ */
+export function demoShowRanges<T>(view: T, currency: string, rate: string | null, today: string): T {
+  const one = (usd: string) => demoShow([{ usd }], currency, rate, today)[0]!
+  const walk = (value: unknown): void => {
+    if (Array.isArray(value)) return value.forEach(walk)
+    if (!value || typeof value !== 'object') return
+    const o = value as Record<string, unknown>
+    for (const [key, v] of Object.entries(o)) {
+      const twin = TWINS[key]
+      if (twin !== undefined && (typeof v === 'string' || v === null)) o[twin] = v === null ? null : one(v)
+      else if (RANGE_KEYS.has(key) && v && typeof v === 'object' && 'p50' in v) {
+        const r = v as { p10: string; p50: string; p90: string; shown?: unknown }
+        const [lo, mid, hi] = [one(r.p10), one(r.p50), one(r.p90)]
+        const p10 = less(mid.amount, lo.amount) ? mid.amount : lo.amount
+        const p90 = less(hi.amount, mid.amount) ? mid.amount : hi.amount
+        r.shown = { currency: mid.currency, p10, p50: mid.amount, p90, estimated: mid.estimated, rate: mid.rate, rateDate: mid.rateDate, basis: mid.basis, noRate: mid.noRate }
+      } else walk(v)
+    }
+  }
+  walk(view)
+  return view
+}

@@ -11,12 +11,13 @@ import { CHART, DETAIL } from './screenWords'
 // words and patterns as well as colour (WCAG 1.4.1), and every figure is in a table (FR-UI-06).
 
 const FARGATE = (): BreakEvenView => breakEvenFor('ecs_fargate')
-const NGN = { currency: 'NGN', rate: 1612.37 }
+const ngn = (p10: string, p50: string, p90: string) => ({
+  currency: 'NGN', p10, p50, p90, estimated: false, rate: '1612.370000', rateDate: '2026-12-01', basis: 'official' as const, noRate: false,
+})
 
 afterEach(cleanup)
 
-const draw = (data: BreakEvenView, mode: 'usd' | 'local' | 'both' = 'usd', fx: typeof NGN | null = null) =>
-  render(<BreakEvenChart data={data} option="ECS on Fargate" mode={mode} fx={fx} />)
+const draw = (data: BreakEvenView, wanted = 'USD') => render(<BreakEvenChart data={data} option="ECS on Fargate" wanted={wanted} />)
 
 describe('BreakEvenChart', () => {
   it('vetoed stretch is hatched and labelled', () => {
@@ -64,21 +65,22 @@ describe('BreakEvenChart', () => {
     expect(button.getAttribute('aria-expanded')).toBe('false')
   })
 
-  it('ranges stay ordered after rounding in NGN, in the table', () => {
+  it('CUR-AC7 the table lays out the amounts the API converted, as sent (review r2 item 2)', () => {
     const data = FARGATE()
-    // Two amounts under one naira apart before rounding.
-    data.points[0] = { k: data.points[0]!.k, present: { p10: '10.0031', p50: '10.0034', p90: '10.0040' }, alt: { p10: '4.9999', p50: '5.0001', p90: '5.0003' } }
-    draw(data, 'local', NGN)
+    // The API rounds each amount once and keeps p10 <= p50 <= p90 (deploy_views.show_range); these
+    // NGN strings match no USD x rate on purpose, so a chart that converted would print others.
+    data.points[0] = {
+      k: data.points[0]!.k,
+      present: { p10: '10.0031', p50: '10.0034', p90: '10.0040', shown: ngn('16128.00', '16129.00', '16130.00') },
+      alt: { p10: '4.9999', p50: '5.0001', p90: '5.0003', shown: ngn('8061.00', '8062.00', '8062.00') },
+    }
+    draw(data, 'NGN')
     // In the page (hidden until asked for), so it prints.
     const table = screen.getByRole('table', { name: /Cost a month at each traffic level/, hidden: true })
     expect(within(table).getAllByRole('row', { hidden: true })).toHaveLength(42)
-    for (const row of within(table).getAllByRole('row', { hidden: true }).slice(1)) {
-      const cells = within(row).getAllByRole('cell', { hidden: true }).slice(0, 6).map((c) => Number(c.textContent!.replace(/[^0-9.-]/g, '')))
-      expect(cells[0]!).toBeLessThanOrEqual(cells[1]!)
-      expect(cells[1]!).toBeLessThanOrEqual(cells[2]!)
-      expect(cells[3]!).toBeLessThanOrEqual(cells[4]!)
-      expect(cells[4]!).toBeLessThanOrEqual(cells[5]!)
-    }
+    const first = within(table).getAllByRole('row', { hidden: true })[1]!
+    const cells = within(first).getAllByRole('cell', { hidden: true }).slice(0, 6).map((c) => c.textContent)
+    expect(cells).toEqual(['₦16,128.00', '₦16,129.00', '₦16,130.00', '₦8,061.00', '₦8,062.00', '₦8,062.00'])
   })
 
   it('today, the 12-week range, the trend and the crossing are in words', () => {

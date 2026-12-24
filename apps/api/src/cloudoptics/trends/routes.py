@@ -11,7 +11,7 @@ from pydantic import Field
 from cloudoptics.fx import book
 from cloudoptics.fx import view as fx_view
 from cloudoptics.fx.routes import Quote, rate_string
-from cloudoptics.fx.shown import ShownMoney
+from cloudoptics.fx.shown import ShownMoney, as_decimal, decimal_text, round_money
 from cloudoptics.identity.deps import Session, ViewerAccess
 from cloudoptics.ingestion import queries
 from cloudoptics.ingestion.routes import Forecast, MonthParam, chosen_month
@@ -48,6 +48,9 @@ class FxSplit(ApiModel):
     previous_month: str
     usd: float
     previous_usd: float
+    #: ``usd`` less ``previous_usd`` as a decimal string, worked out and rounded once here so the
+    #: page never subtracts floats (review r2 item 10).
+    change_usd: str
     #: Decimal strings, each rounded once on the server (CUR B1).
     local: str | None
     previous_local: str | None
@@ -138,6 +141,9 @@ def _outlook(o: forecast.Outlook) -> Outlook:
             previous_month=_month(d.previous_month),
             usd=d.usd,
             previous_usd=d.previous_usd,
+            change_usd=decimal_text(
+                round_money(as_decimal(d.usd) - as_decimal(d.previous_usd), "USD")
+            ),
             local=d.local,
             previous_local=d.previous_local,
             rate=d.rate,

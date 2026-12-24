@@ -287,7 +287,7 @@ export function ReportDocument({ report: r, currency = 'USD' }: { report: Monthl
             <ul className="flex flex-col gap-1 text-sm">
               {r.budgets.map((b) => (
                 <li key={b.name}>
-                  <span className="font-medium">{b.name}</span> ({b.currency} {b.amount.toLocaleString()}):{' '}
+                  <span className="font-medium">{b.name}</span> ({formatAmount(String(b.amount), b.currency, CODE)}):{' '}
                   {BUDGET_STATUS[b.status] ?? b.status}
                   {b.actualPercent !== null && `, ${Math.round(b.actualPercent)}% spent`}
                 </li>

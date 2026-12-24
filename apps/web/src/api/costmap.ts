@@ -1,6 +1,6 @@
 // The application map's API (ADR-023): field names are the server's (apps/api costmap/routes.py).
 
-import type { FxRate } from '../lib/currency'
+import type { RateBasis } from '../lib/currency'
 import type { Shown } from '../lib/money'
 
 /** Where the map is in its life on one AWS connection. */
@@ -259,12 +259,15 @@ export interface CostPeriod {
   days: number
 }
 
-/** The period's rate for the workspace's currency: each day's rate weighted by that day's spend. */
+/**
+ * The rate note, for words only (never to convert): each day's rate at the reader's basis,
+ * weighted by that day's spend before credits (apps/api cost_routes._fx).
+ */
 export interface PeriodFx {
   currency: string
   rate: string
   estimated: boolean
-  basis: string
+  basis: RateBasis | null
 }
 
 export type SplitDataState = 'off' | 'waiting' | 'on' | 'unknown'
@@ -411,12 +414,6 @@ export interface SplitData {
   stackUpdateUrl?: string | null
   stackVersion?: string | null
   needsTemplate?: boolean | null
-}
-
-/** The period rate as the formatter's rate; null for USD (nothing to convert). */
-export function costFx(fx: PeriodFx | null): FxRate | null {
-  if (!fx || fx.currency === 'USD') return null
-  return { currency: fx.currency, rate: Number(fx.rate), estimated: fx.estimated }
 }
 
 // The cost map's money is converted and rounded by the server (apps/api costmap/local.py:

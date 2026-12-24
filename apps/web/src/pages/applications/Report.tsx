@@ -4,15 +4,13 @@ import { ArrowLeft, ExternalLink } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
 import type { CouldntSee } from '../../api/costmap'
-import { groupGone, rangeTable, type LegendRow, type MovesView, type OptionRow, type OptionsView, type ReportCouldntSee, type ReportView } from '../../api/deploy'
+import { amountRange, groupGone, rangeTable, type LegendRow, type MovesView, type OptionRow, type OptionsView, type ReportCouldntSee, type ReportView } from '../../api/deploy'
 import { useApi } from '../../app/context'
 import { Alert, Button, Card } from '../../components/ui'
-import type { CurrencyMode, FxRate } from '../../lib/currency'
 import { useWorkspace } from '../Workspace'
 import { BreakEvenChart } from './BreakEvenChart'
 import { OptionsGrid, isWithheld, sortOptions } from './OtherWays'
 import { failed, movesKey, useMoves } from './useDeploy'
-import { useDeployMoney } from './useDeployMoney'
 import { breakEvenKey, optionsKey, reportKey, useBreakEven, useDeployReport, useOptions } from './useDeployScreens'
 import { COMPUTE_OPTIMIZER_URL, COULDNT_SEE_LINK, DEPLOY, FIX_TEXT, HOW, deployProblem, rangeCells, savingText, shortDay } from './words'
 import { REPORT, missing, plainWording } from './screenWords'
@@ -33,7 +31,7 @@ import './report.print.css'
 export function Report({ groupId }: { groupId: string }) {
   const api = useApi()
   const qc = useQueryClient()
-  const { tenantId } = useWorkspace()
+  const { me, tenantId } = useWorkspace()
   const t = tenantId ?? ''
   // The same query as the application page's (GroupReview's groupKey), so it is one request.
   const group = useQuery({
@@ -44,7 +42,7 @@ export function Report({ groupId }: { groupId: string }) {
   const report = useDeployReport(t, groupId)
   const moves = useMoves(t, groupId)
   const options = useOptions(t, groupId)
-  const { view, fx } = useDeployMoney(t, group.data?.connectionId ?? '')
+  const wanted = me?.currency ?? 'USD'
   // Two report ids among the reads: read all four again once (break-even has no id of its own).
   const mixed = new Set([report.data, moves.data, options.data].flatMap((d) => (d ? [d.reportId] : []))).size > 1
   const asked = useRef(false)
@@ -87,14 +85,15 @@ export function Report({ groupId }: { groupId: string }) {
           couldntSee={group.data.couldntSee}
           moves={moves.data ?? null}
           options={options.data ?? null}
-          money={{ view, fx }}
+          money={wanted}
         />
       )}
     </div>
   )
 }
 
-type Money = { view: CurrencyMode; fx: FxRate | null }
+/** The reader's currency: every amount comes converted by the API (`shown`). */
+type Money = string
 
 /** Simulated months per option (plan S50: N = 2,000, the same for every report). */
 const SIMULATED_MONTHS = 2000
@@ -311,8 +310,7 @@ function TuneTable({ moves, money }: { moves: MovesView; money: Money }) {
   const table = rangeTable(
     all.map((x) => x.m.saving!),
     moves.totals ? moves.totals.tuneSaving : null,
-    money.view,
-    money.fx,
+    money,
   )
   const multiple = moves.workloads.length > 1
   return (
@@ -368,18 +366,9 @@ function OtherTable({ groupId, workloadId, label, rows, money }: { groupId: stri
   const savings = rangeTable(
     shown.map((r) => r.saving!),
     null,
-    money.view,
-    money.fx,
+    money,
   ).rows
-  const costs = rangeTable(
-    sorted.map((r) => {
-      const c = r.effectiveMonthUsd ?? '0'
-      return { p10: c, p50: c, p90: c }
-    }),
-    null,
-    money.view,
-    money.fx,
-  ).rows
+  const costs = sorted.map((r) => (r.effectiveMonthShown ? amountRange(r.effectiveMonthShown, money) : null))
   return (
     <OptionsGrid
       captionId={captionId}
@@ -401,7 +390,7 @@ function OtherTable({ groupId, workloadId, label, rows, money }: { groupId: stri
 function ReportChart({ tenantId, groupId, workloadId, row, money }: { tenantId: string; groupId: string; workloadId: string; row: OptionRow; money: Money }) {
   const curve = useBreakEven(tenantId, groupId, workloadId, row.optionId, row.variant)
   if (!curve.data) return null
-  return <BreakEvenChart data={curve.data} option={row.title} mode={money.view} fx={money.fx} />
+  return <BreakEvenChart data={curve.data} option={row.title} wanted={money} />
 }
 
 // "How to let us see more": where the fix is. Template updates and the read limit are on each

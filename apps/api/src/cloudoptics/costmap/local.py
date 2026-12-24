@@ -47,6 +47,7 @@ CURRENT_USER = text("SELECT app_current_user()")
 # or more either way): such a day needs a rate.
 SPEND_DAYS = text(
     "SELECT usage_date, sum(effective_cost_usd) AS cost, "
+    "coalesce(sum(effective_cost_usd) FILTER (WHERE charge_category <> 'Credit'), 0) AS gross, "
     "bool_or(abs(effective_cost_usd) >= :nothing) AS spend FROM cost_daily "
     "WHERE connection_id = :c AND usage_date BETWEEN :start AND :through GROUP BY usage_date"
 )
@@ -126,6 +127,10 @@ class Local:
     rate: Decimal | None = None  # the period's one rate, when every day had the same
     rate_date: date | None = None
     basis: book.ViewBasis | None = None
+    #: The rate note's average (CUR AC6; review round 2, items 2 and 4): the days' own rates
+    #: weighted by each day's spend before credits (as ``fx.view.DAY_WEIGHTS``), six places.
+    #: Words only: nothing is converted with it.
+    average: Decimal | None = None
     #: Local per USD by (account, resource, usage group), (account, resource), (account,
     #: Region) of data transfer, and (account, charge category); ``whole`` for the bill.
     by_group: dict[tuple[str, str, str], Decimal] = field(default_factory=dict)
@@ -256,6 +261,20 @@ async def viewer(session: AsyncSession, tenant_id: uuid.UUID) -> fx_view.View:
     return await fx_view.view_for(session, tenant_id, user)
 
 
+def _average(days: Sequence[Any], quotes: dict[date, book.ViewQuote]) -> Decimal | None:
+    """The days' rates weighted by spend before credits, so a credit can neither turn the
+    average negative nor move it (+$100 at 1500 and a -$95 credit at 1600 is 1500, not -400);
+    the plain mean of the rates when nothing was spent before credits."""
+    gross = {d.usage_date: _dec(d.gross) for d in days if d.usage_date in quotes}
+    weight = sum((g for g in gross.values() if g > 0), ZERO)
+    if weight >= book.NOTHING:
+        total = sum((g * quotes[d].rate for d, g in gross.items() if g > 0), ZERO)
+        return book.rate_text(total / weight)
+    if not quotes:
+        return None
+    return book.rate_text(sum((q.rate for q in quotes.values()), ZERO) / len(quotes))
+
+
 def _factor(local: Decimal, usd: Decimal) -> Decimal | None:
     return None if usd == 0 else local / usd
 
@@ -297,6 +316,7 @@ async def load(
             bases = {q.basis for q in used}
             local.basis = next(iter(bases)) if len(bases) == 1 else None
             local.rate_date = max(quotes) if quotes else None
+            local.average = _average(days, quotes)
             local.total_local = sum(
                 (_dec(d.cost) * quotes[d.usage_date].rate for d in days if d.usage_date in quotes),
                 ZERO,

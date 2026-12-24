@@ -4,7 +4,6 @@ import capturedAppCosts from './__fixtures__/costmap-application-costs.json'
 import capturedCosts from './__fixtures__/costmap-costs.json'
 import capturedSplit from './__fixtures__/costmap-split-data.json'
 import {
-  costFx,
   type ApplicationCosts,
   type CostLine,
   type MapCosts,
@@ -123,13 +122,6 @@ describe('costmap cost types', () => {
       for (const k of SPLIT_REQUIRED) expect(Object.keys(s)).toContain(k)
       for (const k of Object.keys(s)) expect(SPLIT).toContain(k)
     }
-  })
-
-  it('keeps the period rate for words only, and USD without one', () => {
-    const fx = costFx({ currency: 'NGN', rate: '1612.5', estimated: false, basis: 'official' })
-    expect(fx).toEqual({ currency: 'NGN', rate: 1612.5, estimated: false })
-    expect(costFx({ currency: 'USD', rate: '1', estimated: false, basis: 'official' })).toBeNull()
-    expect(costFx(null)).toBeNull()
   })
 
   it('carries every amount as the server converted it, the summary adding up to its total (B1)', () => {

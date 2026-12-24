@@ -88,13 +88,6 @@ COSTED = text(
     "cost_total_usd, cost_reconciled, cost_stats FROM map_snapshot WHERE id = :s"
 )
 # The viewer's own currency (PRD v2 CUR AC3); USD when there is no user (AC2).
-CURRENCY = text(
-    "SELECT coalesce((SELECT currency FROM app_user WHERE id = app_current_user()), 'USD')"
-)
-BY_DAY = text(
-    "SELECT usage_date, sum(effective_cost_usd) AS cost FROM cost_daily WHERE connection_id = :c "
-    "AND usage_date BETWEEN :start AND :through GROUP BY usage_date"
-)
 GROUP_TOTALS = text(
     "SELECT m.group_id, g.signal = 'shared' AS shared, "
     "(g.status = 'rejected' OR g.merged_into IS NOT NULL) AS left_out, "
@@ -238,10 +231,13 @@ class Period(ApiModel):
 
 
 class Fx(ApiModel):
+    """The rate note of a period's amounts: ``rate`` is an average for words (``_fx``);
+    ``basis`` is None when the days took more than one (a rate paid and the market rate)."""
+
     currency: str
     rate: Decimal
     estimated: bool
-    basis: str
+    basis: str | None
 
 
 class ApplicationCost(ApiModel):
@@ -469,22 +465,20 @@ def _period(row: Any) -> Period | None:
     return Period(start=p.start, through=p.through, days=p.days)
 
 
-async def _fx(
-    session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID, row: Any
-) -> tuple[Fx | None, bool]:
-    currency = str((await session.execute(CURRENCY)).scalar_one()).strip()
-    by_day = {
-        r.usage_date: Decimal(str(r.cost))
-        for r in await session.execute(
-            BY_DAY, {"c": connection_id, "start": row.start, "through": row.through}
-        )
-    }
-    rate = await costs.period_rate(session, currency, by_day)
-    if rate is None:
-        return None, currency != "USD"
+def _fx(ledger: local.Local) -> Fx | None:
+    """The rate note (CUR AC6; review round 2, items 2 and 4): the ledger's own day rates at
+    the reader's basis, averaged weighted by each day's spend before credits. Words only: every
+    amount comes converted from the ledger. None when the amounts stay in USD (no rate)."""
+    if ledger.currency == "USD":
+        return Fx(currency="USD", rate=Decimal(1), estimated=False, basis="official")
+    if ledger.missing or ledger.average is None:
+        return None
     return Fx(
-        currency=rate.currency, rate=rate.rate, estimated=rate.estimated, basis=rate.basis
-    ), False
+        currency=ledger.currency,
+        rate=ledger.average,
+        estimated=ledger.estimated,
+        basis=ledger.basis,
+    )
 
 
 def _join_stats(stats: Any) -> JoinStats | None:
@@ -595,8 +589,8 @@ async def _connection_costs(
         state = "ready"
     snap = row.id
     total = Decimal(str(row.cost_total_usd or 0))
-    fx, _ = await _fx(session, tenant_id, connection_id, row)
     ledger = await ledger_for(session, tenant_id, connection_id, row)
+    fx = _fx(ledger)
     by_group = ledger.group_totals()
     applications: list[ApplicationCost] = []
     shared: list[SharedCost] = []
@@ -666,7 +660,7 @@ async def _connection_costs(
         summary=[SummaryPart(key=k, shown=v) for (k, _), v in zip(keyed, rows, strict=True)],
         not_in_application_shown=ledger.shown(not_in_application),
         reconciled=row.cost_reconciled,
-        fx=fx if not ledger.missing else None,
+        fx=fx,
         fx_missing=ledger.missing,
         applications=applications,
         shared=shared,

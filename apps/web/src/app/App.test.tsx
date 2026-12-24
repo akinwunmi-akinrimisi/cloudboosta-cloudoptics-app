@@ -332,7 +332,8 @@ describe('Cloudoptics web app', () => {
     await user.unhover(amount!)
     await user.tab()
     amount!.focus()
-    expect(tip.hidden).toBe(false)
+    // React applies the focus change after the event; the Overview's later queries can hold it.
+    await waitFor(() => expect(tip.hidden).toBe(false))
   })
 
   it('explains how to fix it when the workspace requires MFA', async () => {
@@ -516,12 +517,22 @@ describe('Cloudoptics web app', () => {
       createCurExport: true,
     })
     await api.validateConnection(tenant.id, setup.connection.id)
+    await api.createBudget(tenant.id, {
+      name: 'Naira cap',
+      scope: { type: 'tenant', accounts: [] },
+      amount: 1530250.5,
+      currency: 'NGN',
+      thresholds: [{ kind: 'actual', percent: 80 }],
+      recipients: { users: [], emails: [] },
+    })
     const user = userEvent.setup()
     await user.type(await screen.findByLabelText('Work email'), 'ada@example.com')
     await user.click(screen.getByRole('button', { name: 'Continue' }))
     await user.click(await screen.findByRole('link', { name: /Reports/ }))
     const doc = await screen.findByRole('article', { name: /Report for/ })
     expect(doc.textContent).toContain('Total spend')
+    // Review r2 item 10: the budget in its own currency by the money formatter, not toLocaleString.
+    expect(doc.textContent!.replace(/\u00a0/g, ' ')).toContain('Naira cap (NGN 1,530,250.50)')
     expect(doc.textContent).toContain('What changed most')
     expect(screen.getByText(/Draft from today/)).toBeTruthy()
     expect(screen.getByRole('button', { name: /Print or save as PDF/ })).toBeTruthy()

@@ -15,13 +15,14 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import replace
-from datetime import datetime, timedelta
-from decimal import Decimal
+from datetime import UTC, datetime, timedelta
+from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Any
 
 from httpx import AsyncClient
 from sqlalchemy import text
 from test_costmap_routes import as_role
+from test_cur_rates import add_rates
 from test_deploy_plan import plan_of, two_workloads
 from test_deploy_report_job import profiled, report
 from test_deploy_routes_done import _write
@@ -36,14 +37,17 @@ from cloudoptics.costmap.deploy.types import DeployContext
 from cloudoptics.costmap.deploy_jobs import ReportRows
 from cloudoptics.costmap.deploy_reviews import sync_report
 from cloudoptics.costmap.deploy_views import (
+    RangeOut,
     ReportView,
     Stored,
     couldnt_rows,
     report_view,
+    show_range,
     stored_pack,
 )
 from cloudoptics.costmap.report.copy import RANGE_LEGEND, fmt_money, fmt_payback, fmt_range_parts
 from cloudoptics.costmap.report.narrative import write_narrative
+from cloudoptics.fx import shown as fx_shown
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.settings import get_settings
 
@@ -509,7 +513,17 @@ async def test_moves_totals_from_api_total_range(  # type: ignore[no-untyped-def
         assert r.status_code == 200, r.text
         body = r.json()
         assert plan.tune_saving_total is not None and plan.after_tune_total is not None
-        assert body["totals"] == {
+        # A USD reader's ranges as shown: each rounded once to cents (review round 2, item 2).
+        shown = body["totals"]["tuneSaving"]["shown"]
+        assert shown["currency"] == "USD" and not shown["noRate"]
+        assert shown["p50"] == f"{round(plan.tune_saving_total.p50, 2):.2f}"
+        assert body["totals"]["presentMonthShown"]["amount"] == f"{plan.present_month_usd:.2f}"
+        usd_only = {
+            k: {kk: vv for kk, vv in v.items() if kk != "shown"} if isinstance(v, dict) else v
+            for k, v in body["totals"].items()
+            if not k.endswith("Shown")
+        }
+        assert usd_only == {
             "tuneSaving": {
                 "p10": f"{plan.tune_saving_total.p10}",
                 "p50": f"{plan.tune_saving_total.p50}",
@@ -530,6 +544,72 @@ async def test_moves_totals_from_api_total_range(  # type: ignore[no-untyped-def
         assert m14["iac"] is not None and "<couldn't check>" in m14["iac"]
         assert (m14["done"], m14["requested"]) == (False, False)
         _write("deploy.moves.json", body, {})
+    finally:
+        clear(owner_sql, w)
+
+
+def test_cur_ac7_r2_a_shown_range_keeps_low_likely_high_in_order() -> None:
+    """Round 2, item 2: each figure of a range is converted and rounded once on its own, and
+    the range shown is held so low <= likely <= high, even for a stored range whose low is a
+    hair above its likely amount (the page must never print a low above the likely figure)."""
+    r = RangeOut(p10=Decimal("10.006"), p50=Decimal("10.004"), p90=Decimal("10.001"))
+    shown = show_range(r, fx_shown.USD_SHOWER)
+    assert (shown.p10, shown.p50, shown.p90) == ("10.00", "10.00", "10.00")
+    ok = show_range(
+        RangeOut(p10=Decimal("-30"), p50=Decimal("-12.345"), p90=Decimal("4.005")),
+        fx_shown.USD_SHOWER,
+    )
+    assert (ok.p10, ok.p50, ok.p90, ok.currency) == ("-30.00", "-12.34", "4.00", "USD")
+
+
+async def test_cur_ac7_r2_moves_ranges_at_todays_rate_in_the_readers_currency(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """Review round 2, item 2: the API shows each range at today's rate in the reader's
+    currency and basis, rounded once, held P10 <= P50 <= P90; the web only lays it out. The
+    web had multiplied by the cost map's period rate, which credits could turn negative
+    (+$100 at 1500 and -$95 at 1600 made -400: a $50 saving read -NGN 20,000.00)."""
+    w, group, _, _ = await app_with_report(client, login, owner_sql, monkeypatch)
+    today = datetime.now(UTC).date()
+    try:
+        add_rates(owner_sql, [("NGN", today, "official", "1600", "manual")])
+        r = await client.patch("/v1/me", json={"currency": "NGN"}, headers=w.headers)
+        assert r.is_success
+        body = (await client.get(path(w.tenant, group, "/moves"), headers=w.headers)).json()
+        ranges = [
+            c[k] for wl in body["workloads"] for c in wl["moves"] for k in ("saving", "oneOff")
+        ]
+        ranges = [r for r in ranges if r] + [
+            body["totals"]["tuneSaving"],
+            body["totals"]["afterTune"],
+        ]
+        options = (await client.get(path(w.tenant, group, "/options"), headers=w.headers)).json()
+        rows = [o for wl in options["workloads"] for o in wl["options"]]
+        ranges += [o[k] for o in rows for k in ("saving", "oneOff") if o[k]]
+        assert len(ranges) > 3 and any(Decimal(r["p50"]) != 0 for r in ranges)
+        for r in ranges:
+            s = r["shown"]
+            facts = (s["currency"], s["rate"], s["basis"], s["estimated"], s["noRate"])
+            assert facts == ("NGN", "1600.000000", "official", False, False)
+            for k in ("p10", "p50", "p90"):
+                exact = (Decimal(r[k]) * 1600).quantize(Decimal("0.01"), ROUND_HALF_EVEN)
+                if k == "p50":
+                    assert s[k] == f"{exact}"  # rounded once, never through a float
+                assert (Decimal(s[k]) < 0) == (exact < 0) or exact == 0  # no sign flip
+            assert Decimal(s["p10"]) <= Decimal(s["p50"]) <= Decimal(s["p90"])
+        # No GBP rate today: the ranges stay in USD and say so (fail closed), never GBP 0.
+        await client.patch("/v1/me", json={"currency": "GBP"}, headers=w.headers)
+        body = (await client.get(path(w.tenant, group, "/moves"), headers=w.headers)).json()
+        s = body["totals"]["tuneSaving"]["shown"]
+        assert (s["currency"], s["noRate"], s["rate"]) == ("USD", True, None)
+        options = (await client.get(path(w.tenant, group, "/options"), headers=w.headers)).json()
+        shown_options = [
+            o["saving"]["shown"]
+            for wl in options["workloads"]
+            for o in wl["options"]
+            if o["saving"]
+        ]
+        assert shown_options and all(x["currency"] == "USD" for x in shown_options)
     finally:
         clear(owner_sql, w)
 

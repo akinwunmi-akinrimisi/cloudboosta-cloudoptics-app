@@ -144,7 +144,7 @@ export function useMoney(range?: { from: string; to: string }): MoneyTools {
   const store =
     tenantId === null
       ? null
-      : storeFor(api, `${tenantId}|${currency}`, (items) => api.showMoney(tenantId, items).then((r) => r.amounts))
+      : storeFor(api, `${tenantId}|${currency}`, (items) => api.showMoney(tenantId, items))
   useSyncExternalStore((store ?? NO_STORE).subscribe, (store ?? NO_STORE).snapshot)
   const loading = currency !== 'USD' && rates.isPending
   const view = currency === 'USD' ? emptyView('USD') : (rates.data ?? emptyView(currency))

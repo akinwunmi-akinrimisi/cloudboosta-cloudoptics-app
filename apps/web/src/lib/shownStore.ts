@@ -17,11 +17,43 @@ import type { Shown } from './money'
  */
 export type ShowItem = { usd: string; day?: string; usdOnly?: boolean; move?: number } | { days: [string, string][] }
 
-export type ShowFn = (items: ShowItem[]) => Promise<Shown[]>
+/** The API's answer: the amounts in the order asked, and the rates' data version they come from. */
+export interface ShowAnswer {
+  amounts: Shown[]
+  version?: string
+}
+
+export type ShowFn = (items: ShowItem[]) => Promise<ShowAnswer>
 
 export const FAILED = 'failed' as const
 const CHUNK = 500
-/** A store is replaced after this long, so a rate staff enter today reaches open pages. */
+/** The most conversions the API makes in one call (fx/routes.py MAX_SHOW_WORK): each day of a sum counts one. */
+export const MAX_WORK = 20_000
+
+const work = (item: ShowItem): number => ('days' in item ? Math.max(item.days.length, 1) : 1)
+
+/** Calls of at most CHUNK amounts and MAX_WORK conversions each, in the order asked. */
+export function chunks(batch: [string, ShowItem][]): [string, ShowItem][][] {
+  const out: [string, ShowItem][][] = []
+  let part: [string, ShowItem][] = []
+  let weight = 0
+  for (const entry of batch) {
+    const w = work(entry[1])
+    if (part.length > 0 && (part.length >= CHUNK || weight + w > MAX_WORK)) {
+      out.push(part)
+      part = []
+      weight = 0
+    }
+    part.push(entry)
+    weight += w
+  }
+  if (part.length > 0) out.push(part)
+  return out
+}
+/**
+ * A store is replaced after this long at the most. Sooner, an answer from newer rates or
+ * settings (its `version`) drops every amount kept, so the page asks again (review r2 item 10).
+ */
 export const STORE_MS = 10 * 60_000
 
 export function keyOf(item: ShowItem): string {
@@ -36,6 +68,8 @@ export class ShownStore {
   private readonly asked = new Set<string>()
   private readonly listeners = new Set<() => void>()
   private version = 0
+  /** The rates' data version the kept answers come from (the API's `version`). */
+  private rates: string | undefined
   private scheduled = false
   readonly created: number
   private readonly send: ShowFn
@@ -77,11 +111,21 @@ export class ShownStore {
     this.scheduled = false
     const batch = [...this.pending.entries()]
     this.pending.clear()
-    for (let i = 0; i < batch.length; i += CHUNK) {
-      const part = batch.slice(i, i + CHUNK)
+    for (const part of chunks(batch)) {
       try {
-        const shown = await this.send(part.map(([, item]) => item))
-        part.forEach(([key], n) => this.got.set(key, shown[n] ?? FAILED))
+        const answer = await this.send(part.map(([, item]) => item))
+        if (answer.version !== undefined && answer.version !== this.rates) {
+          // Rates or settings changed since the kept answers: drop them, so the page asks again.
+          if (this.rates !== undefined) {
+            this.got.clear()
+            this.asked.clear()
+          }
+          this.rates = answer.version
+        }
+        part.forEach(([key], n) => {
+          this.asked.add(key)
+          this.got.set(key, answer.amounts[n] ?? FAILED)
+        })
       } catch {
         for (const [key] of part) this.got.set(key, FAILED)
       }

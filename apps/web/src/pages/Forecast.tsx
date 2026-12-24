@@ -17,10 +17,6 @@ function dayLabel(iso: string): string {
   return new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })
 }
 
-function signed(value: number, format: (v: number) => string): string {
-  return `${value >= 0 ? '+' : '−'}${format(Math.abs(value))}`
-}
-
 /** A signed decimal string as "+₦1.00" or "−₦1.00": the sign moved in front, nothing rounded. */
 export function signedAmount(amount: string, format: (amount: string) => string): string {
   const negative = amount.startsWith('-')
@@ -148,14 +144,13 @@ function FxSplit({
 }) {
   // Every local figure here comes from the API as a decimal string, rounded once (review B1).
   const loc = (v: string) => formatAmount(v, currency)
-  const change = d.usd - d.previousUsd
   return (
     <div className="mt-4 border-t border-border pt-3 text-sm">
       <p className="font-medium">
         {monthLabel(d.month)} against {monthLabel(d.previousMonth)}
       </p>
       <p className="text-secondary">
-        {usd(d.usd)} against {usd(d.previousUsd)} ({signed(change, usd)}).
+        {usd(d.usd)} against {usd(d.previousUsd)} ({signedAmount(d.changeUsd, (v) => formatAmount(v, 'USD'))}).
         {currency !== 'USD' && d.usageEffect !== null && d.fxEffect !== null && d.local !== null && d.previousLocal !== null
           ? ` In ${currency}: ${loc(d.local)} against ${loc(d.previousLocal)}, ${signedAmount(d.usageEffect, loc)} from usage change and ${signedAmount(d.fxEffect, loc)} from FX change (each day at its own rate; average ${d.previousRate ? formatRate(d.previousRate) : '—'} then ${d.rate ? formatRate(d.rate) : '—'} ${currency} per USD).`
           : currency !== 'USD'

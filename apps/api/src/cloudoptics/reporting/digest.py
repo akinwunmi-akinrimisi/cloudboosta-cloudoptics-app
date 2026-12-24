@@ -129,7 +129,11 @@ class Digest:
 
     @property
     def first_day(self) -> date:
-        return min(self.week_start - timedelta(days=7), self.week_end.replace(day=1))
+        """The first day whose rate the digest needs: the week before, and the first day of
+        last month, where the days "This month so far" compares with start
+        (``changes.periods``; review round 2, item 1)."""
+        last_month = (self.week_end.replace(day=1) - timedelta(days=1)).replace(day=1)
+        return min(self.week_start - timedelta(days=7), last_month)
 
 
 @dataclass(frozen=True)

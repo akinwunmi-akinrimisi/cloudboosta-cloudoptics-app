@@ -6,7 +6,7 @@ import { join } from 'node:path'
 
 import neutralCapture from '../api/__fixtures__/costmap-diagram-neutral.json'
 import type { Diagram } from '../api/costmap'
-import { exportHeader } from './exportHeader'
+import { exportHeader, rateNote } from './exportHeader'
 import { exportSvg } from './exportSvg'
 import { EXPORT_THEME } from './exportTheme'
 import { ATTRIBUTION } from './icons'
@@ -64,10 +64,19 @@ describe('svg export', () => {
     const usdLines = [...usd.doc.querySelectorAll('text')].map((t) => t.textContent)
     expect(usdLines).toContain('Amounts in USD.')
     vi.restoreAllMocks()
-    const naira = { ...inCurrency(threeTier, 'NGN', '1500', true), fx: { currency: 'NGN', rate: '1500.000000', estimated: true, basis: 'official' } }
+    const naira = { ...inCurrency(threeTier, 'NGN', '1500', true), fx: { currency: 'NGN', rate: '1500.000000', estimated: true, basis: 'official' as const } }
     const local = await svgOf(naira, { wanted: 'NGN' })
     const lines = [...local.doc.querySelectorAll('text')].map((t) => t.textContent ?? '')
-    expect(lines.join(' ')).toContain("Amounts in NGN. Billed in USD; each day converted at that day's rate (average about ≈NGN 1,500.00 per $).")
+    expect(lines.join(' ')).toContain("Amounts in NGN. Billed in USD; each day converted at that day's official rate (average about ≈NGN 1,500.00 per $).")
+  })
+
+  it('CUR-AC4 the header names the basis the amounts were converted at (review r2 item 4)', () => {
+    const fx = (basis: 'official' | 'market' | 'paid' | null) => ({ fx: { currency: 'NGN', rate: '1450.000000', estimated: false, basis } })
+    expect(rateNote(fx('official'))).toBe("Billed in USD; each day converted at that day's official rate (average about NGN 1,450.00 per $).")
+    expect(rateNote(fx('market'))).toBe("Billed in USD; each day converted at that day's market rate (average about NGN 1,450.00 per $).")
+    expect(rateNote(fx('paid'))).toBe('Billed in USD; each day converted at the rate paid (average about NGN 1,450.00 per $).')
+    // No average from another currency's rate, and no basis claimed without one.
+    expect(rateNote({ fx: null }, 'NGN')).toBe("Billed in USD; each day converted at that day's rate.")
   })
 
   it('header has the name, period, total, parts and drawn-on line', async () => {

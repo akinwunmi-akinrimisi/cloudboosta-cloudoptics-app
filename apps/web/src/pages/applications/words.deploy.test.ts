@@ -66,11 +66,11 @@ describe('customer words', () => {
   })
 
   it('range words', () => {
-    const t = rangeTable([{ p10: '40', p50: '70', p90: '95' }], null, 'usd')
+    const t = rangeTable([{ p10: '40', p50: '70', p90: '95' }], null, 'USD')
     expect(savingText(t.rows[0]!)).toBe('likely $70.00, between $40.00 and $95.00 a month')
-    const cost = rangeTable([{ p10: '-20', p50: '-12', p90: '-4' }], null, 'usd')
+    const cost = rangeTable([{ p10: '-20', p50: '-12', p90: '-4' }], null, 'USD')
     expect(savingText(cost.rows[0]!)).toBe('costs $12.00 more a month (between $20.00 more and $4.00 more)')
-    const mixed = rangeTable([{ p10: '-20', p50: '-12', p90: '5' }], null, 'usd')
+    const mixed = rangeTable([{ p10: '-20', p50: '-12', p90: '5' }], null, 'USD')
     expect(savingText(mixed.rows[0]!)).toContain('a saving of $5.00')
     expect(paybackText({ p10: null, p50: null, p90: null })).toBe("doesn't pay back")
     expect(paybackText({ p10: '2', p50: '5', p90: null })).toContain("At the slow end it doesn't pay back")

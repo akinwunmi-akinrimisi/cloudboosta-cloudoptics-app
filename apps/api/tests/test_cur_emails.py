@@ -13,6 +13,7 @@ from httpx import AsyncClient
 from test_anomalies import cost
 from test_budgets import workspace
 from test_digest import member
+from test_digest import run as send_digest
 from test_invites import Outbox, outbox  # noqa: F401 (fixture)
 
 from cloudoptics.anomalies import service as anomalies
@@ -181,3 +182,49 @@ def test_cur_ac5_ac7_commitment_and_assignment_emails_at_todays_rate() -> None:
     assert "(USD 40.00 (no GBP rate) a month)" in text_
     _, text_, _ = assignment_email("Ada", [rec], "https://app.example")
     assert "(USD 40.00 a month)" in text_
+
+
+async def test_cur_ac5_ac7_digest_month_line_takes_last_months_rates(
+    client: AsyncClient,
+    login,
+    owner_sql,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    """Review round 2, item 1: "This month so far" sets this month against the same days of
+    last month, so the readers' rates start on the first of last month. Before, they started
+    on the first of this month and the line fell back to USD with "(no GBP rate)"."""
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    tid = tenant["id"]
+    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tid)
+    me = (await client.get("/v1/me", headers=admin)).json()
+    naira, naira_headers = await member(client, login, owner_sql, tenant, "member")
+    pounds, pounds_headers = await member(client, login, owner_sql, tenant, "viewer")
+    for headers, currency in ((naira_headers, "NGN"), (pounds_headers, "GBP")):
+        r = await client.patch("/v1/me", json={"currency": currency}, headers=headers)
+        assert r.is_success
+    june, july = date(2025, 6, 1), date(2025, 7, 1)
+    for i in range(27):  # USD 10 a day in June, 20 a day in July, the 1st to the 27th
+        cost(owner_sql, tenant, connection, june + timedelta(days=i), 10)
+        cost(owner_sql, tenant, connection, july + timedelta(days=i), 20)
+    rates(
+        owner_sql,
+        me["id"],
+        [("NGN", june + timedelta(days=i), 1500) for i in range(30)]
+        + [("GBP", june + timedelta(days=i), 0.8) for i in range(30)]
+        + [("NGN", july + timedelta(days=i), 1600) for i in range(28)]
+        + [("GBP", july + timedelta(days=i), 0.75) for i in range(28)],
+    )
+    # The week of 21 Jul 2025, sent at 07:30 in Lagos on the Monday after.
+    assert await send_digest(tid, datetime(2025, 7, 28, 6, 30, tzinfo=UTC)) == 3
+    text_of = {m.to[0]: m.text for m in outbox.sent}
+    # July 1-27: 540 x 1600 = 864,000; June 1-27: 270 x 1500 = 405,000. Each day at its own.
+    line = "This month so far: Amazon EC2 in eu-west-2 rose {} (+100%)"
+    assert line.format("NGN 459,000.00") in text_of[naira]
+    # 540 x 0.75 = 405.00 against 270 x 0.8 = 216.00.
+    assert line.format("GBP 189.00") in text_of[pounds]
+    assert line.format("USD 270.00") in text_of[me["email"].lower()]
+    assert all("rate)" not in t for t in text_of.values())  # never "(no GBP rate)"
+    # The preview starts its rates on the same day.
+    preview = f"/v1/tenants/{tid}/digest/preview"
+    r = await client.get(preview, params={"week": "2025-07-21"}, headers=pounds_headers)
+    assert line.format("GBP 189.00") in r.json()["text"]

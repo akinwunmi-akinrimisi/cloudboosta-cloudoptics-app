@@ -89,6 +89,28 @@ def app(database: dict[str, str]):  # type: ignore[no-untyped-def]
     return create_app()
 
 
+@pytest.fixture(scope="session")
+def _rates_admin(database: dict[str, str]) -> Iterator[psycopg.Connection[tuple[object, ...]]]:
+    conn = psycopg.connect(_with_db(ADMIN_URL, database["name"]), autocommit=True)
+    yield conn
+    conn.close()
+
+
+@pytest.fixture(autouse=True)
+def _fx_rates_stay_in_their_test(request: pytest.FixtureRequest) -> Iterator[None]:
+    """``fx_rate`` is shared by every workspace, so a rate one test adds must not reach the
+    next (test_anomalies reads "no NGN rate yet" for today). Removes the rows a test added
+    when it ends (review round 2, item 9). Tests without the database pay nothing."""
+    if "database" not in request.fixturenames:
+        yield
+        return
+    conn = request.getfixturevalue("_rates_admin")
+    row = conn.execute("SELECT coalesce(array_agg(id), '{}') FROM fx_rate").fetchone()
+    before = row[0] if row else []
+    yield
+    conn.execute("DELETE FROM fx_rate WHERE NOT (id = ANY(%s))", (before,))
+
+
 @pytest.fixture
 async def client(app) -> AsyncIterator[AsyncClient]:  # type: ignore[no-untyped-def]
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:

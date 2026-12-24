@@ -598,15 +598,26 @@ BUDGET_PROVIDERS_SQL = "SELECT DISTINCT provider FROM cloud_connection"
 async def _budget_rows(
     session: AsyncSession, spec: BudgetsExport, view: fx_view.View, today: date
 ) -> AsyncIterator[Row]:
+    from cloudoptics.budgets import service as budgets
     from cloudoptics.budgets.routes import SELECT_BUDGETS, _out
 
     quote = (await fx_view.book_for(session, view, today, today, today)).latest
+    rates: dict[str, Decimal | None] = {}
     by_account: dict[str, set[str]] = {}
     for provider, account in (await session.execute(text(BUDGET_ACCOUNTS_SQL))).all():
         by_account.setdefault(str(account).strip(), set()).add(str(provider))
     workspace = set(map(str, (await session.execute(text(BUDGET_PROVIDERS_SQL))).scalars()))
     for row in (await session.execute(SELECT_BUDGETS)).all():
         b = await _out(session, row)
+        if b.currency not in rates:
+            rates[b.currency] = await budgets.budget_rate(session, b.currency, today)
+        amount_in = budgets.in_currency(
+            Decimal(row.amount),
+            b.currency,
+            rates[b.currency],
+            view.currency,
+            None if quote is None else quote.rate,
+        )
         covered = (
             workspace
             if b.scope.type == "tenant"
@@ -634,7 +645,7 @@ async def _budget_rows(
             cell(b.data_through),
             cell(b.is_active),
             cell(thresholds),
-            cell(_at(b.amount_usd, quote)),
+            cell(amount_in),
             cell(_at(b.actual_usd, quote)),
             *rate_cells(quote),
             cell(providers),

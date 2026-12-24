@@ -2,7 +2,6 @@
   "countryCode": "NG",
   "createdAt": "2026-12-16T09:00:00Z",
   "deployAdvice": false,
-  "displayCurrency": "NGN",
   "engineerDayCost": "400000.00",
   "engineerDayCurrency": "NGN",
   "guardrailCheck": false,
@@ -11,6 +10,7 @@
   "name": "Rate",
   "narrativeEnabled": false,
   "narrativeRealNames": false,
+  "paidInCurrency": "NGN",
   "role": "admin",
   "status": "active",
   "timeZone": "Africa/Lagos"

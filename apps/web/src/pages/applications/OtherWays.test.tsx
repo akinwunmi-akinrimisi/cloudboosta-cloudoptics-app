@@ -5,7 +5,7 @@ import { demoOptions } from '../../api/demoDeploy'
 import { driftFor } from '../../api/demoDeployScreens'
 import type { DriftView, OptionRow, OptionsView } from '../../api/deploy'
 import { ApiError } from '../../api/types'
-import type { CurrencyMode } from '../../lib/currency'
+import type { ViewCurrency } from '../../lib/currency'
 import { sortOptions, withheld } from './OtherWays'
 import { DRIFT_REASON, costsFor, detailFor, open, workspace } from './testing'
 import { DEPLOY, MOVE_STATUS } from './words'
@@ -15,11 +15,11 @@ import { OTHER, REPORT } from './screenWords'
 // (Shop: approved Fargate and a blocked Lambda; Orders: Fargate being checked and a Lambda Managed
 // Instances row that costs more) until the Task 27 capture exists.
 
-const NGN = { currency: 'NGN', rate: '1612.37', estimated: false, basis: 'official' }
+const NGN = { currency: 'NGN', rate: '1612.37', estimated: false, basis: 'official' as const }
 
 async function mount(
   view: OptionsView | ApiError,
-  { drift = { workloads: [] }, mode = 'usd', ngn = false }: { drift?: DriftView; mode?: CurrencyMode; ngn?: boolean } = {},
+  { drift = { workloads: [] }, currency = 'USD', ngn = false }: { drift?: DriftView; currency?: ViewCurrency; ngn?: boolean } = {},
 ) {
   const ws = await workspace('member')
   const g = detailFor(ws.connectionId)
@@ -32,7 +32,7 @@ async function mount(
   vi.spyOn(ws.api, 'getDrift').mockResolvedValue(drift)
   vi.spyOn(ws.api, 'listMapCosts').mockResolvedValue(costsFor(ws.connectionId, ngn ? { fx: NGN } : {}))
   const me = await ws.api.me()
-  vi.spyOn(ws.api, 'me').mockResolvedValue({ ...me, preferredCurrencyView: mode })
+  vi.spyOn(ws.api, 'me').mockResolvedValue({ ...me, currency })
   const t = await ws.api.getTenant(ws.tenantId)
   vi.spyOn(ws.api, 'getTenant').mockResolvedValue({ ...t, deployAdvice: true })
   return { ...ws, ...open(ws.api, `/applications/${g.id}`), g }
@@ -54,22 +54,22 @@ afterEach(() => {
 })
 
 describe('Other ways to run it', () => {
-  it('ranges stay ordered after rounding in NGN', async () => {
+  it('CUR-AC7 lays out the range the API converted, never multiplying by a rate (review r2 item 2)', async () => {
+    // The API converts each figure at today's rate and keeps p10 <= p50 <= p90 (deploy_views
+    // show_range). These NGN strings match no USD x rate on purpose: the page must print them as sent.
+    const shown = (p10: string, p50: string, p90: string) => ({
+      currency: 'NGN', p10, p50, p90, estimated: false, rate: '1612.370000', rateDate: '2026-12-01', basis: 'official' as const, noRate: false,
+    })
     const view = demoOptions('shop')
     view.workloads[0]!.options = [
-      row({ optionId: 'a', title: 'Option A', saving: { p10: '10.0031', p50: '10.0034', p90: '10.0040' } }),
-      row({ optionId: 'b', title: 'Option B', saving: { p10: '4.9999', p50: '5.0001', p90: '5.0003' } }),
+      row({ optionId: 'a', title: 'Option A', saving: { p10: '10.0031', p50: '10.0034', p90: '10.0040', shown: shown('16128.00', '16129.00', '16130.00') } }),
+      row({ optionId: 'b', title: 'Option B', saving: { p10: '4.9999', p50: '5.0001', p90: '5.0003', shown: shown('8061.00', '8062.00', '8062.00') } }),
     ]
-    await mount(view, { mode: 'local', ngn: true })
+    await mount(view, { currency: 'NGN', ngn: true })
     const t = await table()
-    for (const r of bodyRows(t)) {
-      const saving = within(r).getAllByRole('cell')[1]!.textContent!
-      const m = /likely ₦([\d,.]+), between ₦([\d,.]+) and ₦([\d,.]+) a month/.exec(saving)
-      expect(m).not.toBeNull()
-      const [likely, low, high] = [m![1], m![2], m![3]].map((x) => Number(x!.replaceAll(',', '')))
-      expect(low!).toBeLessThanOrEqual(likely!)
-      expect(likely!).toBeLessThanOrEqual(high!)
-    }
+    const savings = bodyRows(t).map((r) => within(r).getAllByRole('cell')[1]!.textContent!)
+    expect(savings.join(' ')).toMatch(/likely ₦16,129\.00, between ₦16,128\.00 and ₦16,130\.00 a month/)
+    expect(savings.join(' ')).toMatch(/likely ₦8,062\.00, between ₦8,061\.00 and ₦8,062\.00 a month/)
   })
 
   it('negative saving reads costs more', async () => {

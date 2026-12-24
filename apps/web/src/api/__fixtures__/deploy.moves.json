@@ -10,13 +10,45 @@
     "afterTune": {
       "p10": "200.000000",
       "p50": "200.000000",
-      "p90": "200.000000"
+      "p90": "200.000000",
+      "shown": {
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "noRate": false,
+        "p10": "200.00",
+        "p50": "200.00",
+        "p90": "200.00",
+        "rate": null,
+        "rateDate": null
+      }
+    },
+    "presentMonthShown": {
+      "amount": "200.00",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "latest",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
     },
     "presentMonthUsd": "200",
     "tuneSaving": {
       "p10": "0.000000",
       "p50": "0.000000",
-      "p90": "0.000000"
+      "p90": "0.000000",
+      "shown": {
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "noRate": false,
+        "p10": "0.00",
+        "p50": "0.00",
+        "p90": "0.00",
+        "rate": null,
+        "rateDate": null
+      }
     }
   },
   "workloads": [

@@ -172,6 +172,111 @@ async def test_cur_ac7_show_endpoint(client: AsyncClient, login, owner_sql) -> N
         assert (await client.post(url, json=bad, headers=headers)).status_code == 422, bad
 
 
+async def test_cur_ac7_r2_show_caps_the_days_in_one_call(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Review round 2, item 8: 2,000 amounts of 400 days each was 800,000 conversions in one
+    call from any viewer. A call now converts at most 20,000 days of amounts (an amount on
+    its own counts one), else 413 with what to do."""
+    tenant, headers, _ = await workspace(client, login, owner_sql)
+    await set_currency(client, headers, "NGN")
+    url = f"/v1/tenants/{tenant['id']}/fx/show"
+    d = date(2021, 7, 12)
+    add_rates(
+        owner_sql,
+        [("NGN", d + timedelta(days=i), "official", "1500", "manual") for i in range(400)],
+    )
+    days = [[str(d + timedelta(days=i)), "1"] for i in range(400)]
+    full = {"today": str(d), "amounts": [{"days": days}] * 50}  # 20,000 days: allowed
+    r = await client.post(url, json=full, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["amounts"][0]["amount"] == "600000.00"
+    for over in (
+        {"today": str(d), "amounts": [{"days": days}] * 50 + [{"usd": "1"}]},
+        {"today": str(d), "amounts": [{"days": days[:11]}] * 2000},  # 22,000
+    ):
+        r = await client.post(url, json=over, headers=headers)
+        assert r.status_code == 413, len(over["amounts"])
+        assert r.json()["title"] == "Ask for at most 20,000 days of amounts in one call."
+
+
+async def test_cur_ac7_r2_show_names_the_rates_version(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Review round 2, item 10: the page kept converted amounts for 10 minutes whatever
+    happened to the rates. Each answer now names the rates' and the workspace's data version,
+    and a new rate gives a new version, so the page drops what it kept."""
+    tenant, headers, _ = await workspace(client, login, owner_sql)
+    await set_currency(client, headers, "NGN")
+    url = f"/v1/tenants/{tenant['id']}/fx/show"
+    d = date(2021, 7, 12)
+    add_rates(owner_sql, [("NGN", d, "official", "1500", "manual")])
+    body = {"today": str(d), "amounts": [{"usd": "1"}]}
+    first = (await client.post(url, json=body, headers=headers)).json()
+    again = (await client.post(url, json=body, headers=headers)).json()
+    assert first["version"] == again["version"] and first["amounts"][0]["amount"] == "1500.00"
+    add_rates(owner_sql, [("NGN", d, "official", "1600", "manual")])
+    after = (await client.post(url, json=body, headers=headers)).json()
+    assert after["version"] != first["version"]
+    assert after["amounts"][0]["amount"] == "1600.00"
+
+
+async def test_cur_ac8_r2_budget_csv_amount_in_the_readers_currency(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Review round 2, item 3: a budget's amount in the reader's currency is worked out from
+    the amount as set, never through its USD rounded to cents. NGN 1,000,000 read in NGN is
+    NGN 1,000,000.00 (it printed 999,993.22); GBP 500 read in NGN is 500 / 0.79 x 1600.37,
+    rounded once."""
+    tenant, admin, _ = await workspace(client, login, owner_sql)
+    tid = tenant["id"]
+    today = date.today()
+    add_rates(
+        owner_sql,
+        [
+            ("NGN", today, "official", "1600.37", "manual"),
+            ("GBP", today, "official", "0.79", "manual"),
+        ],
+    )
+    for name, amount, currency in (("Lagos", 1000000, "NGN"), ("London", 500, "GBP")):
+        r = await client.post(
+            f"/v1/tenants/{tid}/budgets",
+            json={"name": name, "amount": amount, "currency": currency},
+            headers=admin,
+        )
+        assert r.status_code == 201, r.text
+    await set_currency(client, admin, "NGN")
+    done = await export(client, tid, admin, kind="budgets")
+    rows = {r["name"]: r for r in as_dicts(await download(client, done["downloadUrl"], admin))}
+    assert rows["Lagos"]["amount_in_ngn"] == "1000000.00"
+    assert rows["London"]["amount_in_ngn"] == "1012892.41"  # 632.911392... x 1600.37
+    await set_currency(client, admin, "GBP")
+    done = await export(client, tid, admin, kind="budgets")
+    rows = {r["name"]: r for r in as_dicts(await download(client, done["downloadUrl"], admin))}
+    assert rows["London"]["amount_in_gbp"] == "500.00"
+    assert rows["Lagos"]["amount_in_gbp"] == "493.64"  # 1,000,000 / 1600.37 x 0.79
+
+
+async def test_cur_ac8_r2_budget_csv_own_currency_needs_no_rate(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """A budget read in its own currency is the amount as set, rate or no rate: GBP 500 is
+    GBP 500.00 for a GBP reader before any GBP rate exists (converted through a rate it would
+    be empty)."""
+    tenant, admin, _ = await workspace(client, login, owner_sql)
+    tid = tenant["id"]
+    r = await client.post(
+        f"/v1/tenants/{tid}/budgets",
+        json={"name": "Kent", "amount": 500, "currency": "GBP"},
+        headers=admin,
+    )
+    assert r.status_code == 201, r.text
+    await set_currency(client, admin, "GBP")
+    done = await export(client, tid, admin, kind="budgets")
+    rows = {r["name"]: r for r in as_dicts(await download(client, done["downloadUrl"], admin))}
+    assert rows["Kent"]["amount_in_gbp"] == "500.00"
+
+
 def bill(
     owner_sql, tenant, connection, day: date, service: str, usd: str, category: str = "Usage"
 ) -> None:  # type: ignore[no-untyped-def]
@@ -370,6 +475,11 @@ async def test_cur_ac7_b2_cost_map_converts_each_resource_day_by_day(  # type: i
     entry = await listing(client, w)
     assert entry["period"] == {"start": "2021-09-01", "through": "2021-09-02", "days": 2}
     assert entry["fxMissing"] is False
+    # The rate note (review round 2, items 2 and 4): the ledger's own day rates weighted by each
+    # day's spend before credits, 100 at 1500 and 100 at 1600; never 1,533.33 (after credits).
+    assert entry["fx"] == {
+        "currency": "NGN", "rate": "1550.000000", "estimated": False, "basis": "official"
+    }  # fmt: skip
     assert entry["totalShown"]["amount"] == "230000.00"
     assert [n["costShown"]["amount"] for n in entry["notTied"]] == ["-80000.00"]
     summary = {p["key"]: p["shown"]["amount"] for p in entry["summary"]}
@@ -383,6 +493,62 @@ async def test_cur_ac7_b2_cost_map_converts_each_resource_day_by_day(  # type: i
     assert r.status_code == 200, r.text
     nodes = {n["nodeId"]: n for n in r.json()["nodes"]}
     assert nodes[WEB1]["allocatedShown"]["amount"] == "150000.00"
+
+
+async def test_cur_ac6_r2_cost_map_rate_note_never_turns_negative(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """The reviewer's probe (round 2, item 2): +$100 on a day at 1500 and a -$95 credit on a day
+    at 1600 averaged after credits to -400 a dollar (Tune moves then showed a $50 saving as
+    -NGN 20,000.00). Weighted by spend before credits, the note says 1,500."""
+    w = await map_workspace(client, login, owner_sql, "three_tier", None)
+    d1 = date(2021, 10, 1)
+    d2 = d1 + timedelta(days=1)
+    add_rates(
+        owner_sql,
+        [("NGN", d1, "official", "1500", "manual"), ("NGN", d2, "official", "1600", "manual")],
+    )
+    map_bill(owner_sql, w, d1, "AmazonEC2", "USE1-BoxUsage:t3.medium", WEB1.split(":")[-1], "100")
+    map_bill(owner_sql, w, d2, "AmazonS3", None, None, "-95", "Credit")
+    map_bill(
+        owner_sql, w, d2 + timedelta(days=1), "AmazonS3", "USE1-TimedStorage-ByteHrs", None, "0"
+    )
+    assert await costs.compute_costs(uuid.UUID(w.tenant), uuid.UUID(w.connection)) == "costed"
+    await set_currency(client, w.headers, "NGN")
+    entry = await listing(client, w)
+    assert entry["fx"]["rate"] == "1500.000000"
+    assert entry["totalShown"]["amount"] == "-2000.00"  # 150,000 - 152,000, each day its own
+
+
+async def test_cur_ac6_r2_rate_note_weights_a_mixed_day_by_spend_before_credits(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Round 2, item 2: a day with usage and a credit weighs what was spent before the credit.
+    $100 at 1500, then $100 and a -$95 credit at 1700: (100 x 1500 + 100 x 1700) / 200 = 1600.
+    Weighted after credits it would read 1,509.52, the credit pulling the note towards one day."""
+    w = await map_workspace(client, login, owner_sql, "three_tier", None)
+    d1 = date(2021, 11, 1)
+    d2 = d1 + timedelta(days=1)
+    add_rates(
+        owner_sql,
+        [("NGN", d1, "official", "1500", "manual"), ("NGN", d2, "official", "1700", "manual")],
+    )
+    map_bill(owner_sql, w, d1, "AmazonEC2", "USE1-BoxUsage:t3.medium", WEB1.split(":")[-1], "100")
+    map_bill(owner_sql, w, d2, "AmazonEC2", "USE1-BoxUsage:t3.medium", WEB1.split(":")[-1], "100")
+    map_bill(owner_sql, w, d2, "AmazonS3", None, None, "-95", "Credit")
+    map_bill(
+        owner_sql, w, d2 + timedelta(days=1), "AmazonS3", "USE1-TimedStorage-ByteHrs", None, "0"
+    )
+    assert await costs.compute_costs(uuid.UUID(w.tenant), uuid.UUID(w.connection)) == "costed"
+    await set_currency(client, w.headers, "NGN")
+    entry = await listing(client, w)
+    assert entry["fx"] == {
+        "currency": "NGN",
+        "rate": "1600.000000",
+        "estimated": False,
+        "basis": "official",
+    }
+    assert entry["totalShown"]["amount"] == "158500.00"  # 150,000 + 170,000 - 161,500
 
 
 async def test_cur_ac7_cost_map_without_a_days_rate_stays_in_usd(  # type: ignore[no-untyped-def]

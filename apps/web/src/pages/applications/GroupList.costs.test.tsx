@@ -152,12 +152,12 @@ describe('Applications: costs', () => {
   })
 
   it("CUR-AC3 shows the server's figures in the viewer's currency only, with the period's average in words", async () => {
-    const fx = { currency: 'NGN', rate: '1612.5', estimated: true, basis: 'reference' }
+    const fx = { currency: 'NGN', rate: '1612.5', estimated: true, basis: 'market' as const }
     const w = await setUp({ fx, totalShown: naira('465206.25', true) }, 'NGN')
     open(w.api, '/applications')
     const region = await summary()
     expect(within(region).getByText('≈₦465,206.25')).toBeTruthy()
-    expect(screen.getByText("Billed in USD; each day converted at that day's rate (average about ≈NGN 1,612.50 per $).")).toBeTruthy()
+    expect(screen.getByText("Billed in USD; each day converted at that day's market rate (average about ≈NGN 1,612.50 per $).")).toBeTruthy()
     cleanup()
     vi.restoreAllMocks()
     localStorage.clear()
