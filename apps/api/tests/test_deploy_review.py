@@ -3,8 +3,9 @@
 - Staff routes are for platform admins with an MFA session; customers get 403.
 - Every staff read and decision is written to the workspace's audit log, as support access is.
 - An approval is tied to the review's ``decision_key``: a decision the latest report no longer
-  supports is refused (409) and changes nothing; approving queues the report again.
-- A rejection stands under its key: the option isn't queued again until its key changes.
+  supports is refused (409) and changes nothing; approving or rejecting queues the report again.
+- A rejection stands under its key, whatever the review setting: the option isn't queued again
+  or shown until its key changes.
 
 The capture ``apps/web/src/api/__fixtures__/deploy.reviews.json`` is written here.
 """
@@ -281,7 +282,14 @@ async def test_reject_needs_a_note_and_stands_under_its_key(  # type: ignore[no-
         )
         assert r.status_code == 200, r.text
         assert reviews(owner_sql, group) == [(rid, "rejected", staff_email, "Too thin.")]
-        assert queued == []
+        # The report is queued again, so the customer reads the rejection (#192 follow-up);
+        # deciding twice is refused and queues nothing more.
+        assert queued == [(uuid.UUID(w.tenant), uuid.UUID(group))]
+        r = await client.post(
+            f"{REVIEWS}/{rid}", headers=staff, json={"decision": "rejected", "note": "Again."}
+        )
+        assert r.status_code == 409
+        assert queued == [(uuid.UUID(w.tenant), uuid.UUID(group))]
         [(_, _, _, _, after)] = audits(owner_sql, w.tenant, "costmap.review_decided")
         # The workspace's chain records the decision and what the customer sees, never the
         # staff note: that is in the platform chain only.
@@ -305,6 +313,8 @@ async def test_reject_needs_a_note_and_stands_under_its_key(  # type: ignore[no-
         row = row_of(body, wl, FARGATE)
         assert (row["review"], row["reason"]) == ("rejected", REJECTED_LABEL)
         assert all(row[k] is None for k in NUMBERS if k != "reason"), row
+        detail = path(w.tenant, group, f"/options/{wl}/ecs_fargate?variant=x86_64")
+        assert (await client.get(detail, headers=w.headers)).status_code == 404
         breakeven = path(w.tenant, group, f"/options/{wl}/ecs_fargate/break-even")
         assert (await client.get(breakeven, headers=w.headers)).status_code == 404
         rep = (await client.get(path(w.tenant, group, "/report"), headers=w.headers)).json()
@@ -320,6 +330,76 @@ async def test_reject_needs_a_note_and_stands_under_its_key(  # type: ignore[no-
         changed = answered(contexts, busiest="weekend")
         await write_report(w.tenant, group, plan, changed, at=DAY1 + timedelta(hours=3))
         assert [s for _, s, _, _ in reviews(owner_sql, group)] == ["rejected", "pending"]
+    finally:
+        clear(owner_sql, w)
+
+
+LATEST_PACK = (
+    "SELECT pack::text FROM map_report WHERE group_id = %s AND status = 'ready' "
+    "ORDER BY created_at DESC LIMIT 1"
+)
+
+
+async def test_a_rejection_stands_with_review_off(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    staff_email: str,  # noqa: F811
+) -> None:
+    """#192 follow-up (ADR-024, the review gate): a rejection stands under the option's key
+    whatever the review setting. Rejected, then review is switched off: the next report still
+    leaves the option out ("Not recommended after Cloudboosta's review", no figure, detail and
+    break-even 404, not in the pack Claude is sent) and opens no review. A new key releases it,
+    as with review on: shown with its figures (review off opens no review for it)."""
+    w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        await queued_reports(monkeypatch)
+        staff = await login(staff_email, mfa=True)
+        [(rid, *_)] = reviews(owner_sql, group)
+        r = await client.post(
+            f"{REVIEWS}/{rid}", headers=staff, json={"decision": "rejected", "note": "Too thin."}
+        )
+        assert r.status_code == 200, r.text
+        monkeypatch.setattr(get_settings(), "costmap_deploy_review", False)
+        off = reviews_off(plan)
+        await write_report(
+            w.tenant, group, off, contexts, at=DAY1 + timedelta(hours=2), review_on=False
+        )
+        assert [s for _, s, _, _ in reviews(owner_sql, group)] == ["rejected"]
+        [(pack,)] = owner_sql(LATEST_PACK, group)
+        items = json.loads(pack)["items"]
+        assert not any(
+            (i.get("item_id"), i.get("status")) == ("ecs_fargate/x86_64", "recommended")
+            for i in items.values()
+        ), items
+        wl, e = web_workload(plan), option_of(plan, FARGATE)
+        body = (await client.get(path(w.tenant, group, "/options"), headers=w.headers)).json()
+        row = row_of(body, wl, FARGATE)
+        assert (row["review"], row["reason"]) == ("rejected", REJECTED_LABEL)
+        assert all(row[k] is None for k in NUMBERS if k != "reason"), row
+        detail = path(w.tenant, group, f"/options/{wl}/ecs_fargate?variant=x86_64")
+        breakeven = path(w.tenant, group, f"/options/{wl}/ecs_fargate/break-even")
+        assert (await client.get(detail, headers=w.headers)).status_code == 404
+        assert (await client.get(breakeven, headers=w.headers)).status_code == 404
+        rep = (await client.get(path(w.tenant, group, "/report"), headers=w.headers)).json()
+        assert_no_figures(rep, e)
+        title = load_catalogue().options["ecs_fargate"].title
+        assert f"to {title} and doesn't recommend it." in rep["sections"]["otherWays"]
+        assert not any(s.startswith("why:") for s in rep["narrativeSource"])
+        # A new key (an answer changed) releases it: shown, with no review opened.
+        changed = answered(contexts, busiest="weekend")
+        await write_report(
+            w.tenant, group, off, changed, at=DAY1 + timedelta(hours=3), review_on=False
+        )
+        assert [s for _, s, _, _ in reviews(owner_sql, group)] == ["rejected"]
+        body = (await client.get(path(w.tenant, group, "/options"), headers=w.headers)).json()
+        row = row_of(body, wl, FARGATE)
+        assert (row["review"], row["status"]) == (None, "recommended")
+        assert row["saving"] is not None
+        assert (await client.get(detail, headers=w.headers)).status_code == 200
+        assert (await client.get(breakeven, headers=w.headers)).status_code == 200
     finally:
         clear(owner_sql, w)
 

@@ -16,9 +16,13 @@ row keeps only what names it (option, title, move, variant, status) and has ever
 and narrative field null; its detail and break-even answer 404. Its ``review`` is ``pending``
 ("Being checked by Cloudboosta"), or ``rejected`` when Cloudboosta's rejection stands under its
 key ("Not recommended after Cloudboosta's review": not a recommendation and not in the queue; a
-new decision key queues it again). The report drops what the gate hides now: no why: section,
-no break-even fact and no summary sentence with a number for it (the summary is then template
-text from the gated pack), and says "being checked" or "not recommended after review" instead.
+new decision key queues it again). A row stored ``rejected`` is hidden whatever the setting
+(the report job stores it with review off too; #192 follow-up). The report drops what the
+gate hides now: no why: section, no break-even fact and no sentence with a number for it, and
+says "being checked" or "not recommended after review" instead. When the gate changes anything
+in the stored pack, every stored section (the summary and each why:) is template text from the
+gated pack, since any of them may quote what is hidden now (a why: may name another part's
+figures), and the report has no model id (#192 follow-up).
 Approved rows say ``review: "approved"`` ("Reviewed by Cloudboosta"). Tune moves are never
 gated (M17 Spot included, FQ1), nor are listed, blocked and couldn't-check options.
 
@@ -29,6 +33,7 @@ a review are keyed on.
 **Wording.** The report's summary and why: sections are the stored wording, which the report job
 stored only after validation (Claude's) or as template text; a report without stored wording
 gets template text from its stored pack. Re-rendering never calls the model (ADR-023 §10.5).
+``modelId`` is the stored model only while a section shown is Claude's (``llm``), else null.
 
 **Couldn't see and legend (PR 10b review).** Each "What we couldn't see" row of the report carries
 its stable key (ADR-024 §11, the S4 ``CouldntSee.key``: never a wording variant such as
@@ -469,9 +474,9 @@ def gated(o: Mapping[str, Any], review_on: bool) -> bool:
 
 
 def hidden(o: Mapping[str, Any], review: str | None, review_on: bool) -> bool:
-    """The review gate (module docstring): gated and not approved under its current key. A row
-    with no stored review is never approved."""
-    return gated(o, review_on) and review != "approved"
+    """The review gate (module docstring): a standing rejection whatever the setting, or gated
+    and not approved under its current key. A row with no stored review is never approved."""
+    return review == "rejected" or (gated(o, review_on) and review != "approved")
 
 
 def _label(stored: Stored, workload_id: str) -> str:
@@ -745,7 +750,7 @@ def gate_pack(pack: Pack, stored: Stored) -> tuple[Pack, bool]:
     """The stored pack under the gate as it reads now (module docstring): an option the gate
     hides now but the pack shows (review turned on after the report was made) becomes an item
     being checked, a rejected one leaves the pack, and either loses its why: section and its
-    break-even fact. Also says whether anything changed (the stored summary may then quote what
+    break-even fact. Also says whether anything changed (any stored section may then quote what
     is hidden now)."""
     items = dict(pack.items)
     sections = list(pack.sections)
@@ -831,15 +836,16 @@ def report_view(
 ) -> ReportView:
     """The report's sections (module docstring): the stored wording for the summary and the
     why: sections, template text for the rest; never a model call. What the gate hides now is
-    left out (``gate_pack``); when that changed the pack, the summary is template text from the
-    gated pack, since the stored one may quote it."""
+    left out (``gate_pack``); when that changed the pack, every section is template text from
+    the gated pack, since any stored one may quote it (#192 follow-up). ``model_id`` only while
+    a section is Claude's."""
     plan = stored.plan
     wording = dict(narrative or {})
     source = dict(narrative_source or {})
     if pack is not None:
         pack, regated = gate_pack(pack, stored)
         if regated:
-            wording.pop(SUMMARY, None)
+            wording = {}
 
     def section(sid: str) -> tuple[str, Literal["template", "llm"]]:
         if sid in wording:
@@ -882,7 +888,7 @@ def report_view(
             appendix=appendix_text(pack) if pack is not None else "",
         ),
         narrative_source=sources,
-        model_id=model_id,
+        model_id=model_id if "llm" in sources.values() else None,
         wording_note=wording_note,
         couldnt_see=couldnt,
         range_legend=RANGE_LEGEND,

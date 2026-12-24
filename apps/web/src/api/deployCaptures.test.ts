@@ -6,6 +6,8 @@
 //   - deploy.drift.json (#193, on main as edff80c)
 //   - deploy.buildrequest.json and deploy.buildrequests.staff.json (#199, Task 28, on main as
 //     0297a64; written by apps/api/tests/test_deploy_build_requests.py)
+//   - deploy.options.payback.json (#204: the options with a day rate, so rows carry a payback;
+//     written by test_deploy_routes_read.py::test_options_capture_with_payback)
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import breakEven from './__fixtures__/deploy.breakeven.json'
@@ -15,6 +17,7 @@ import drift from './__fixtures__/deploy.drift.json'
 import moves from './__fixtures__/deploy.moves.json'
 import optionDetail from './__fixtures__/deploy.optiondetail.json'
 import options from './__fixtures__/deploy.options.json'
+import optionsPayback from './__fixtures__/deploy.options.payback.json'
 import report from './__fixtures__/deploy.report.json'
 import reviews from './__fixtures__/deploy.reviews.json'
 import { mismatch } from './captureShape'
@@ -25,6 +28,7 @@ describe("#192's captures", () => {
   it('captures parse as the declared types: moves, options, option detail, break-even, report, reviews', () => {
     expect(mismatch(moves, MOVES)).toBeNull()
     expect(mismatch(options, OPTIONS)).toBeNull()
+    expect(mismatch(optionsPayback, OPTIONS)).toBeNull()
     expect(mismatch(optionDetail, OPTION_DETAIL)).toBeNull()
     expect(mismatch(breakEven, BREAK_EVEN)).toBeNull()
     expect(mismatch(report, REPORT)).toBeNull()
@@ -34,6 +38,20 @@ describe("#192's captures", () => {
   it("#193's drift capture parses as DriftView: the plan item id, a state, a date and a decimal string", () => {
     expect(mismatch(drift, DRIFT)).toBeNull()
     expect(mismatch({ workloads: [{ ...drift.workloads[0]!, marginPct: 12 }] }, DRIFT)).toMatch(/marginPct/)
+  })
+
+  it("#204's payback capture reaches the payback's own fields: P10, P50, P90 and the share that never pays back", () => {
+    const paid = optionsPayback.workloads.flatMap((w) => w.options).filter((o) => o.payback !== null)
+    expect(paid.map((o) => Object.keys(o.payback!).sort())).toContainEqual(['p10', 'p50', 'p90', 'shareNever'])
+    // A share sent as a number, not the API's decimal string, fails at the payback itself.
+    const wrong = {
+      ...optionsPayback,
+      workloads: optionsPayback.workloads.map((w) => ({
+        ...w,
+        options: w.options.map((o) => (o.payback === null ? o : { ...o, payback: { ...o.payback, shareNever: 0 } })),
+      })),
+    }
+    expect(mismatch(wrong, OPTIONS)).toMatch(/\.payback: matches none/)
   })
 
   it('a report whose summary fell back to template text has no model id (null), and still parses', () => {

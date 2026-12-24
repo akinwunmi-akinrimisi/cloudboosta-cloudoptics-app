@@ -19,8 +19,9 @@ workload) are read in that workspace's own scope, and every read is audited in i
   ``decision_key`` (0074), else 409 and nothing changes. ``costmap.review_decided`` in both
   chains: the workspace's records the decision, the item and what the customer now sees
   ("Reviewed by Cloudboosta" or "Not recommended after Cloudboosta's review"); the staff note
-  goes in the platform chain only (#192 review). Approving queues the report again
-  (``defer_once``), and that report shows the figures (``deploy_reviews`` step 4).
+  goes in the platform chain only (#192 review). Approving or rejecting queues the report
+  again (``defer_once``), and that report shows the figures or the rejection on every screen
+  (``deploy_reviews`` step 4; rejecting too since the #192 follow-up).
 
 **Build requests (plan Task 28; X6, FQ3 = a).** The same staff dependency and the same rules
 for names and audit. Staff hear of each new request by a link-only email
@@ -793,8 +794,8 @@ async def decide_review(
 ) -> Decided | JSONResponse:
     """Approve or reject a pending review, only while the latest report still recommends the
     option under the review's decision key (a stale decision is refused with 409 and changes
-    nothing). Approving queues the report again so the customer sees the figures. Audited with
-    the note, before and after."""
+    nothing). Approving or rejecting queues the report again, so the customer sees the figures
+    or the rejection (#192 follow-up). Audited with the note, before and after."""
     if not get_settings().costmap_deploy:
         return not_available()
     review = (await session.execute(REVIEW, {"id": review_id})).first()
@@ -842,8 +843,7 @@ async def decide_review(
         },
         staff_only={"note": note},
     )
-    if body.decision == "approved":
-        costmap_jobs.report_after_commit(session, review.tenant_id, review.group_id)
+    costmap_jobs.report_after_commit(session, review.tenant_id, review.group_id)
     return Decided(review_id=str(review.id), status=body.decision, decided_at=decided_at)
 
 
