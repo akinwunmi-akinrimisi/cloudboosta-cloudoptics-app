@@ -333,6 +333,91 @@ def test_3a_4_idle_accounts_at_the_cutoff(tx: psycopg.Connection) -> None:
     assert ids["old"] in listed and ids["edge"] not in listed
 
 
+def _tombstone(
+    conn: psycopg.Connection, marker: str, deleted_days: int, confirmed: object
+) -> uuid.UUID:
+    """An erased account whose sign-in deletion was confirmed at ``confirmed`` (None: still
+    pending at the provider)."""
+    user = uuid.uuid4()
+    _sql(
+        conn,
+        "INSERT INTO app_user (id, email, auth_subject, deleted_at, deleted_subject_hash, "
+        "sign_in_deleted_at) VALUES (%s, %s, %s, now() - make_interval(days => %s), %s, %s)",
+        user,
+        f"deleted+{user}-{marker}@deleted.invalid",
+        f"deleted|{user}",
+        deleted_days,
+        secrets.token_bytes(32),
+        confirmed,
+    )
+    return user
+
+
+def test_3a_4_sign_in_hashes_go_once_the_deletion_was_confirmed_long_enough_ago(
+    tx: psycopg.Connection,
+) -> None:
+    """Review item 3 (UK GDPR Art 5(1)(e), Recital 26): the hash of an erased person's sign-in
+    ID is a pseudonym. It goes once the provider confirmed the sign-in's deletion more than
+    the period ago; it stays while the deletion is pending, however old the erasure."""
+    marker = secrets.token_hex(4)
+    cut = _policy(tx, "sign_in_hashes", 30)
+
+    def seed() -> tuple[set[Any], set[Any]]:
+        gone = {_tombstone(tx, marker, 40, cut - MICRO)}
+        kept = {
+            _tombstone(tx, marker, 40, cut),  # exactly at the cutoff
+            _tombstone(tx, marker, 400, None),  # still pending at the provider
+            _tombstone(tx, marker, 2, cut + timedelta(days=29)),
+        }
+        return gone, kept
+
+    _check(
+        tx,
+        "sign_in_hashes",
+        "SELECT id FROM app_user WHERE deleted_subject_hash IS NOT NULL AND email LIKE %s",
+        f"%-{marker}@deleted.invalid",
+        seed,
+    )
+    # The tombstone itself stays: only the hash goes.
+    rows = _sql(
+        tx,
+        "SELECT deleted_at IS NOT NULL, auth_subject LIKE 'deleted|%%' FROM app_user "
+        "WHERE email LIKE %s",
+        f"%-{marker}@deleted.invalid",
+    )
+    assert rows == [(True, True)] * 4
+
+
+def test_3a_4_the_hash_stays_until_the_sign_in_deletion_is_confirmed(
+    tx: psycopg.Connection,
+) -> None:
+    """The table's own check (review item 3): a pending tombstone keeps its hash, the hash and
+    the confirmation are only ever on a tombstone."""
+    pending = _tombstone(tx, "check", 10, None)
+    confirmed = _tombstone(tx, "check", 10, datetime_now(tx))
+    live = uuid.uuid4()
+    _sql(
+        tx,
+        "INSERT INTO app_user (id, email, auth_subject) VALUES (%s, %s, %s)",
+        live,
+        f"live-{secrets.token_hex(3)}@example.com",
+        f"dev|{live}",
+    )
+    refused = (
+        ("UPDATE app_user SET deleted_subject_hash = NULL WHERE id = %s", pending),
+        ("UPDATE app_user SET sign_in_deleted_at = now() WHERE id = %s", live),
+        ("UPDATE app_user SET deleted_subject_hash = %s WHERE id = %s", b"h" * 32, live),
+    )
+    for query, *params in refused:
+        with pytest.raises(psycopg.errors.CheckViolation), tx.transaction():
+            _sql(tx, query, *params)
+    _sql(tx, "UPDATE app_user SET deleted_subject_hash = NULL WHERE id = %s", confirmed)
+
+
+def datetime_now(conn: psycopg.Connection) -> Any:
+    return _sql(conn, "SELECT now()")[0][0]
+
+
 def test_3a_4_the_audit_purge_refuses_under_a_year_without_the_tables_check(
     tx: psycopg.Connection,
 ) -> None:
@@ -440,6 +525,7 @@ def test_3a_4_the_database_refuses_unknown_classes_and_takes_no_period(
 BOUNDS = {
     "audit": (365, None),
     "accounts": (30, None),
+    "sign_in_hashes": (1, None),
     "email_log": (30, None),
     "invites": (7, None),
     "connect_invites": (7, None),
@@ -476,6 +562,7 @@ def test_3a_4_seeded_disabled_and_in_dry_run(tx: psycopg.Connection) -> None:
     assert {r[0]: r[1] for r in rows} == {
         "audit": "R4",
         "accounts": "R5",
+        "sign_in_hashes": "R5",
         "email_log": "R8",
         "invites": "R11",
         "connect_invites": "R11",

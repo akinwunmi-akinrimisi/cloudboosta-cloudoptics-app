@@ -292,9 +292,13 @@ const s = numbered(sections)
           <td data-label="Kept for"><Blank id="R5" /></td>
           <td data-label="How it is removed today">
             You can delete it yourself in Settings, under Your account, unless you are the only admin of a workspace that is not being deleted;
-            or ask us. Your name, email address and sign-in are deleted, and so are the invitations sent to you or that you accepted; entries in
+            or ask us. Your name, email address and sign-in ID are deleted at once, and so are the invitations sent to you (to join a workspace
+            or to connect a cloud account) or that you accepted; then we ask WorkOS to delete your sign-in there. We keep a keyed hash of your
+            old sign-in ID, which cannot be turned back into it, so that a session you still had cannot bring the account back. A scheduled step
+            that deletes the hash once WorkOS has confirmed the deletion {f.signInHashDays} days ago is built but not yet switched on. Entries in
             the audit log about what you did stay for the audit log's period, linked to an account that no longer has your name or email
-            address. Audit log entries written by earlier versions of Cloudoptics, and our record of emails sent, may still hold your email
+            address; they keep the IP address and browser recorded when you made them. The entries written when you delete your account record
+            neither. Audit log entries written by earlier versions of Cloudoptics, and our record of emails sent, may still hold your email
             address until their own period ends. Automatic deletion of accounts that belong to no workspace and have not been used for the
             period is built but not yet switched on.
           </td>

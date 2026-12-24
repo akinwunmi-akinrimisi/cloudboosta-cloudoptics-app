@@ -15,8 +15,13 @@ functions read the period and the switch from this table and take no period from
   a pseudonymous tombstone (email ``deleted+<id>@deleted.invalid``, no name, sign-in ID
   ``deleted|<id>``), because the audit log's hash chain covers each entry's ``actor_id``
   (ADR-015). ``deleted_subject_hash`` is an HMAC of the old sign-in ID under a key only the
-  application holds (``cloudoptics.platform.keys``): a token issued for that ID before the
-  deletion is refused (``app_user_sign_in``), and the ID itself is not kept.
+  application holds (``cloudoptics.platform.keys``), and the ID itself is not kept.
+  ``app_user_sign_in`` refuses a token for that ID while the sign-in's deletion at the provider
+  is pending, and after that any token whose session began before the deletion was confirmed.
+- ``sign_in_deleted_at``: when the provider confirmed that deletion (``account_provider_settle``).
+  Once the ``sign_in_hashes`` period has passed since then (longer than any session at the
+  provider could still be refreshed), the retention purge removes ``deleted_subject_hash`` too
+  (UK GDPR Recital 26: the hash is a pseudonym, so personal data).
 - ``last_seen_at``: the last sign-in, written by ``app_user_sign_in()`` (which already writes
   the row on every request). Existing rows start at now(), so nobody's account counts as idle
   until the retention period has passed after this migration.
@@ -25,8 +30,10 @@ functions read the period and the switch from this table and take no period from
 
 ``account_provider_outbox``: the transactional outbox for deleting an erased person's sign-in
 at WorkOS. The erasure and the outbox row commit together; a job then calls WorkOS with no
-transaction open, and removes the row once WorkOS answers success or 404. The app role has no
-privilege on the table, only on the three functions that claim and settle a row.
+transaction open, and removes the row once WorkOS answers success or 404, or once an owner
+confirms they removed the sign-in by hand (``owner_step``: the row waits for them until then).
+The app role has no privilege on the table, only on the three functions that list, claim and
+settle a row. Downgrading refuses while a row is pending.
 
 Functions (SECURITY DEFINER, fixed ``search_path``, owned by the table owner, EXECUTE for the
 app role only). Each that touches a table under FORCE ROW LEVEL SECURITY turns
@@ -39,25 +46,30 @@ require that setting, so an ad-hoc statement run as the owner sees nothing (ADR-
   only once they belong to no workspace; the route removes the memberships first.
 - ``retention_account_candidates()`` and ``retention_erase_account()``: accounts that belong
   to no workspace and have not signed in for the ``accounts`` period (decision R5).
-- ``retention_purge(class, apply)``: one statement per data class (R3, R6, R8, R11, R12).
+- ``retention_purge(class, apply)``: one statement per data class (R3, R5's sign-in hashes, R6,
+  R8, R11, R12).
 - ``audit_retention_chains()`` and ``audit_purge(tenant, apply)``: the audit log's purge (R4).
   ``audit_purge`` writes its own ``audit.purged`` anchor, hashed in SQL over the same canonical
   form as ``cloudoptics.audit.log``, then deletes the prefix. A restrictive policy stops the app
-  role from writing an ``audit.purged`` entry itself.
+  role from writing an ``audit.purged`` entry itself, in any spelling that reads as one.
 
 Revision ID: 0079
-Revises: 0077
+Revises: 0078
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0079"
-down_revision = "0077"
+down_revision = "0078"
 branch_labels = None
 depends_on = None
 
 APP_ROLE = "cloudoptics_app"
 PURGE_ACTION = "audit.purged"
+# The outbox's mark for a sign-in that only an owner can remove (no WorkOS API for it): the row
+# stays, and the next try waits this long (an API key set meanwhile then lets the job do it).
+OWNER_STEP = "owner_step"
+OWNER_STEP_WAIT = "7 days"
 
 # Tables a retention or erasure function reads and deletes from (or updates: funnel_event), as
 # the owner, under FORCE ROW LEVEL SECURITY.
@@ -75,6 +87,11 @@ RETENTION_TABLES = (
 POLICIES = (
     ("audit", "R4", 365, 365, None),
     ("accounts", "R5", 30, 30, None),
+    # The hash of an erased person's sign-in ID, counted from the provider's confirmation that
+    # the sign-in is deleted. The period must be at least the longest session the provider
+    # allows (WorkOS: the maximum session length set in its dashboard); the floor covers the
+    # access tokens already issued (ADR-027 §4).
+    ("sign_in_hashes", "R5", 30, 1, None),
     ("email_log", "R8", 90, 30, None),
     ("invites", "R11", 30, 7, None),
     ("connect_invites", "R11", 30, 7, None),
@@ -84,7 +101,7 @@ POLICIES = (
     ("metrics", "R3", 40, 32, 40),
 )
 FUNCTIONS = (
-    "app_user_sign_in(uuid, text, text, text, boolean, bytea, timestamptz)",
+    "app_user_sign_in(uuid, text, text, text, boolean, bytea, timestamptz, timestamptz)",
     "app_user_erase_self(bytea)",
     "retention_account_candidates(text[], integer)",
     "retention_erase_account(uuid, text[], bytea)",
@@ -125,13 +142,20 @@ TABLES = f"""
 ALTER TABLE app_user
   ADD COLUMN deleted_at timestamptz,
   ADD COLUMN deleted_subject_hash bytea CHECK (octet_length(deleted_subject_hash) = 32),
+  ADD COLUMN sign_in_deleted_at timestamptz,
   ADD COLUMN last_seen_at timestamptz NOT NULL DEFAULT now(),
   ADD COLUMN terms_version text CHECK (length(terms_version) BETWEEN 1 AND 40),
   ADD COLUMN terms_accepted_at timestamptz,
   ADD CONSTRAINT app_user_terms_together
     CHECK ((terms_version IS NULL) = (terms_accepted_at IS NULL)),
-  ADD CONSTRAINT app_user_deleted_together
-    CHECK ((deleted_at IS NULL) = (deleted_subject_hash IS NULL));
+  -- The hash and the provider's confirmation exist only on a tombstone, and a tombstone keeps
+  -- its hash until that confirmation (then the sign_in_hashes purge may remove it).
+  ADD CONSTRAINT app_user_deleted_hash
+    CHECK (deleted_at IS NOT NULL OR (deleted_subject_hash IS NULL
+                                       AND sign_in_deleted_at IS NULL)),
+  ADD CONSTRAINT app_user_deleted_hash_kept
+    CHECK (deleted_at IS NULL OR deleted_subject_hash IS NOT NULL
+           OR sign_in_deleted_at IS NOT NULL);
 CREATE INDEX app_user_idle_idx ON app_user (last_seen_at) WHERE deleted_at IS NULL;
 CREATE INDEX app_user_deleted_subject_idx ON app_user (deleted_subject_hash)
   WHERE deleted_subject_hash IS NOT NULL;
@@ -165,14 +189,22 @@ CREATE INDEX account_provider_outbox_due ON account_provider_outbox (next_attemp
 """
 
 SIGN_IN = """
--- 0041's sign-in, now also recording the last sign-in, and refusing a token issued before the
--- account it was issued for was deleted: p_subject_hash is the HMAC of p_sub that the erasure
--- stored (cloudoptics.platform.keys), p_issued_at the token's iat (RFC 7519 §4.1.6; NULL when
--- the token has none, which counts as issued before).
+-- 0041's sign-in, now also recording the last sign-in, and refusing the tokens of an erased
+-- account. p_subject_hash is the HMAC of p_sub that the erasure stored on the tombstone
+-- (cloudoptics.platform.keys: the tombstone no longer holds p_sub itself). p_issued_at is the
+-- token's iat (RFC 7519 §4.1.6), p_auth_time its auth_time (OIDC Core 1.0 §2), each NULL when
+-- the token has none. A matching tombstone refuses the token:
+-- - while the deletion of the sign-in at the provider is pending (sign_in_deleted_at NULL: the
+--   tombstone and its outbox row are written together, and account_provider_settle removes the
+--   row and sets sign_in_deleted_at together), because until then the provider may still
+--   refresh the person's sessions, and a refreshed token's iat is new (OIDC Core §12.2);
+-- - after that, when the token's session began before the confirmation: auth_time when the
+--   token has it (a refresh keeps it at the original sign-in, OIDC Core §12.2), else iat; a
+--   token with neither counts as before.
 DROP FUNCTION app_user_sign_in(uuid, text, text, text, boolean);
 CREATE FUNCTION app_user_sign_in(p_id uuid, p_sub text, p_email text, p_name text,
                                  p_verified boolean, p_subject_hash bytea,
-                                 p_issued_at timestamptz)
+                                 p_issued_at timestamptz, p_auth_time timestamptz)
 RETURNS TABLE (id uuid, email text, display_name text, outcome text, released uuid,
                created boolean)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
@@ -180,10 +212,13 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public,
 DECLARE
   holder record;
   freed uuid;
+  began timestamptz := coalesce(p_auth_time, p_issued_at);
 BEGIN
   IF EXISTS (SELECT 1 FROM public.app_user u
              WHERE u.deleted_subject_hash = p_subject_hash
-               AND (p_issued_at IS NULL OR p_issued_at < u.deleted_at)) THEN
+               AND (u.sign_in_deleted_at IS NULL
+                    OR began IS NULL
+                    OR began < u.sign_in_deleted_at)) THEN
     RETURN QUERY SELECT NULL::uuid, NULL::text, NULL::text, 'account_deleted'::text,
       NULL::uuid, false;
     RETURN;
@@ -220,9 +255,10 @@ END $$;
 
 ERASURE = f"""
 -- The tombstone: not callable by the app role, only through the two functions below. In one
--- transaction it removes the person's invitations (those they accepted and those addressed to
--- their email), queues the deletion of their sign-in at the provider (the outbox row carries the
--- old sign-in ID, which the row itself no longer keeps) and blanks the account.
+-- transaction it removes the person's invitations (the workspace invitations they accepted or
+-- that are addressed to their email, and the cloud-connect invitations addressed to it),
+-- queues the deletion of their sign-in at the provider (the outbox row carries the old sign-in
+-- ID, which the row itself no longer keeps) and blanks the account.
 CREATE FUNCTION app_user_tombstone(p_user uuid, p_subject_hash bytea) RETURNS uuid
 LANGUAGE plpgsql VOLATILE {DEFINER} AS $$
 DECLARE
@@ -244,6 +280,7 @@ BEGIN
     RETURN NULL;
   END IF;
   DELETE FROM public.invite i WHERE i.accepted_by = p_user OR i.email = old.email;
+  DELETE FROM public.connect_invite c WHERE c.email = old.email;
   INSERT INTO public.account_provider_outbox (user_id, subject)
     VALUES (p_user, old.auth_subject) RETURNING id INTO queued;
   UPDATE public.app_user u
@@ -361,6 +398,17 @@ BEGIN
     ELSE
       SELECT count(*) INTO n FROM public.connect_invite
         WHERE LEAST(connected_at, revoked_at, expires_at) < cut;
+    END IF;
+  WHEN 'sign_in_hashes' THEN
+    -- The hash of an erased person's sign-in ID, once the provider confirmed the sign-in's
+    -- deletion longer ago than the period; the tombstone stays (ADR-015).
+    IF apply THEN
+      UPDATE public.app_user SET deleted_subject_hash = NULL
+        WHERE sign_in_deleted_at < cut AND deleted_subject_hash IS NOT NULL;
+      GET DIAGNOSTICS n = ROW_COUNT;
+    ELSE
+      SELECT count(*) INTO n FROM public.app_user
+        WHERE sign_in_deleted_at < cut AND deleted_subject_hash IS NOT NULL;
     END IF;
   WHEN 'signups' THEN
     -- Totals only: the step stays (so the funnel counts it once and never again), the person
@@ -529,39 +577,52 @@ LANGUAGE sql STABLE {DEFINER} AS $$
   ORDER BY o.next_attempt_at, o.id LIMIT p_limit
 $$;
 
--- Take a row for one try: the next try is pushed 10 minutes out (a lease), so the sweep does
--- not queue it again while this one runs. The row lock lasts only for this statement's
--- transaction, which the caller commits before calling the provider.
+-- Take a row that is due for one try: the next try is pushed 10 minutes out (a lease), so the
+-- sweep does not queue it again while this one runs. A row still in its backoff is not taken.
+-- The row lock lasts only for this statement's transaction, which the caller commits before
+-- calling the provider.
 CREATE FUNCTION account_provider_claim(p_id uuid) RETURNS TABLE (user_id uuid, subject text)
 LANGUAGE sql VOLATILE {DEFINER} AS $$
   UPDATE public.account_provider_outbox o
     SET attempts = o.attempts + 1, next_attempt_at = now() + interval '10 minutes'
-    WHERE o.id = p_id
+    WHERE o.id = p_id AND o.next_attempt_at <= now()
     RETURNING o.user_id, o.subject
 $$;
 
--- Done: the row goes. Failed: the next try backs off (1, 2, 4 ... minutes, at most a day).
+-- Done (the provider deleted the sign-in, or an owner removed it by hand): the row goes and the
+-- account records when (sign_in_deleted_at). Not done: the next try backs off (1, 2, 4 ...
+-- minutes, at most a day), or waits {OWNER_STEP_WAIT} for an owner ('{OWNER_STEP}'). Returns
+-- the account's id, or NULL when there was no such row.
 CREATE FUNCTION account_provider_settle(p_id uuid, p_done boolean, p_error text)
-RETURNS void
+RETURNS uuid
 LANGUAGE plpgsql VOLATILE {DEFINER} AS $$
+DECLARE
+  who uuid;
 BEGIN
   IF p_done THEN
-    DELETE FROM public.account_provider_outbox o WHERE o.id = p_id;
+    DELETE FROM public.account_provider_outbox o WHERE o.id = p_id RETURNING o.user_id INTO who;
+    UPDATE public.app_user u SET sign_in_deleted_at = now() WHERE u.id = who;
   ELSE
     UPDATE public.account_provider_outbox o
       SET last_error = left(p_error, 100),
-          next_attempt_at = now() + LEAST(interval '1 minute' * power(2, LEAST(o.attempts, 11)),
-                                          interval '1 day')
-      WHERE o.id = p_id;
+          next_attempt_at = now() + CASE
+            WHEN p_error = '{OWNER_STEP}' THEN interval '{OWNER_STEP_WAIT}'
+            ELSE LEAST(interval '1 minute' * power(2, LEAST(o.attempts, 11)), interval '1 day')
+          END
+      WHERE o.id = p_id
+      RETURNING o.user_id INTO who;
   END IF;
+  RETURN who;
 END $$;
 """
 
 OWNERSHIP = f"""
 -- Restrictive: whatever else allows an insert, the app role never writes a purge anchor; only
--- audit_purge() (as the owner) does.
+-- audit_purge() (as the owner) does. Compared after lower case and with everything but letters
+-- and dots removed, so no spelling that reads as one ('audit.purged ', 'Audit.Purged', ...) is
+-- written either.
 CREATE POLICY audit_no_forged_anchor ON audit_log AS RESTRICTIVE FOR INSERT TO {APP_ROLE}
-  WITH CHECK (action <> '{PURGE_ACTION}');
+  WITH CHECK (regexp_replace(lower(action), '[^a-z.]', '', 'g') NOT LIKE '{PURGE_ACTION}%');
 
 DO $$
 DECLARE
@@ -610,6 +671,16 @@ _DROP_FUNCTIONS = "\n".join(
 )
 
 DOWNGRADE = f"""
+-- The outbox row is the only record of which provider user is still to be deleted.
+DO $$
+DECLARE
+  pending bigint := (SELECT count(*) FROM account_provider_outbox);
+BEGIN
+  IF pending > 0 THEN
+    RAISE EXCEPTION '% sign-in deletion(s) pending in account_provider_outbox (RB-14)', pending
+      USING ERRCODE = '55000';
+  END IF;
+END $$;
 DROP POLICY IF EXISTS audit_owner_anchor ON audit_log;
 DROP POLICY IF EXISTS audit_owner_purge ON audit_log;
 DROP POLICY IF EXISTS audit_owner_read ON audit_log;
@@ -667,11 +738,12 @@ DROP TABLE IF EXISTS retention_policy;
 REVOKE UPDATE (terms_version, terms_accepted_at) ON app_user FROM {APP_ROLE};
 DROP INDEX IF EXISTS app_user_deleted_subject_idx;
 DROP INDEX IF EXISTS app_user_idle_idx;
-ALTER TABLE app_user DROP CONSTRAINT IF EXISTS app_user_deleted_together,
+ALTER TABLE app_user DROP CONSTRAINT IF EXISTS app_user_deleted_hash_kept,
+  DROP CONSTRAINT IF EXISTS app_user_deleted_hash,
   DROP CONSTRAINT IF EXISTS app_user_terms_together,
   DROP COLUMN IF EXISTS terms_accepted_at, DROP COLUMN IF EXISTS terms_version,
-  DROP COLUMN IF EXISTS last_seen_at, DROP COLUMN IF EXISTS deleted_subject_hash,
-  DROP COLUMN IF EXISTS deleted_at;
+  DROP COLUMN IF EXISTS last_seen_at, DROP COLUMN IF EXISTS sign_in_deleted_at,
+  DROP COLUMN IF EXISTS deleted_subject_hash, DROP COLUMN IF EXISTS deleted_at;
 """
 
 

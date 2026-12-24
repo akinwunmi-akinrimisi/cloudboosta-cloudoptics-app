@@ -219,8 +219,10 @@ const s = numbered(sections)
       <li>
         <strong>People's Cloudoptics accounts</strong> (name, email address and sign-in ID), because a person can belong to other workspaces.
         Anyone can delete their own account in Settings, or ask us to (<Blank id="R5" />). Automatic deletion of accounts that belong to no
-        workspace and are no longer used is built but not yet switched on. Audit log entries written by earlier versions of Cloudoptics, and
-        our record of emails sent, may still hold a deleted person's email address until their own period ends.
+        workspace and are no longer used is built but not yet switched on. A deleted account keeps a keyed hash of its old sign-in ID until
+        a scheduled step, built but not yet switched on, deletes it {f.signInHashDays} days after WorkOS confirms the sign-in is deleted.
+        Audit log entries written by earlier versions of Cloudoptics, and our record of emails sent, may still hold a deleted person's email
+        address until their own period ends.
       </li>
       <li>
         <strong>Sign-up records</strong> that hold only a person's account ID (<Blank id="R12" />). A scheduled purge that keeps only totals

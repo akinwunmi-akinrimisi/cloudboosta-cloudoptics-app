@@ -240,6 +240,7 @@
     "retentionPolicyAppReadOnly": { "value": "SELECT", "file": "apps/api/migrations/versions/0079_privacy_operations.py", "pattern": "^GRANT (SELECT) ON retention_policy TO \\{APP_ROLE\\};$" },
     "auditPurgeAnchor": { "value": "audit.purged", "file": "apps/api/src/cloudoptics/audit/log.py", "pattern": "^PURGE_ACTION = \"([a-z.]+)\"$" },
     "accountDeletion": { "value": "/me", "file": "apps/api/src/cloudoptics/identity/routes.py", "pattern": "^@router\\.delete\\(\"(/me)\", status_code=status\\.HTTP_204_NO_CONTENT\\)$" },
+    "signInHashDays": { "value": 30, "file": "apps/api/migrations/versions/0079_privacy_operations.py", "pattern": "^    \\(\"sign_in_hashes\", \"R5\", (\\d+), \\d+, None\\),$" },
     "accountTombstone": { "value": "deleted.invalid", "file": "apps/api/migrations/versions/0079_privacy_operations.py", "pattern": "^    SET email = 'deleted\\+' \\|\\| u\\.id::text \\|\\| '@(deleted\\.invalid)',$" },
     "termsAcceptanceRequired": { "value": "False", "file": "apps/api/src/cloudoptics/platform/settings.py", "pattern": "^    terms_acceptance_required: bool = (\\w+)$" },
     "deletionExport": { "value": "/deletion/export", "file": "apps/api/src/cloudoptics/privacy/routes.py", "pattern": "^    \"(/deletion/export)\", response_model=DeletionExport" },
@@ -471,13 +472,13 @@
   },
   "code": {
     "keptOnWorkspaceDeletion": ["audit_log", "data_deletion", "tenant_data_version", "data_version_pending"],
-    "absent": [
-      { "pattern": "DELETE\\s+FROM\\s+audit_log\\b", "claim": "the app code never deletes audit entries itself: only the audit_purge() database function (migration 0079) can, and it writes the anchor entry itself (R4)" },
-      { "pattern": "DELETE\\s+FROM\\s+app_user\\b", "claim": "an account is never deleted as a row: deleting it removes the name, email address and sign-in ID and keeps an empty record that audit entries still point to (R5)" },
-      { "pattern": "DELETE\\s+FROM\\s+notification\\b", "claim": "apart from a workspace deletion, the email log is deleted only by the retention_purge() database function (R8)" },
-      { "pattern": "DELETE\\s+FROM\\s+invite\\b", "claim": "apart from a workspace deletion, workspace invitations are deleted only by the retention_purge() database function (R11)" },
-      { "pattern": "DELETE\\s+FROM\\s+connect_invite\\b", "claim": "apart from a workspace or connection deletion, connect invitations are deleted only by the retention_purge() database function (R11)" },
-      { "pattern": "DELETE\\s+FROM\\s+funnel_event\\b", "claim": "apart from a workspace deletion, sign-up records are only stripped of the person and the campaign, by the retention_purge() database function (R12)" }
+    "deletes": [
+      { "table": "audit_log", "in": { "apps/api/migrations/versions/0079_privacy_operations.py": 1 }, "claim": "the app code never deletes audit entries itself: only the audit_purge() database function (migration 0079) does, and it writes the anchor entry itself (R4)" },
+      { "table": "app_user", "in": {}, "claim": "an account is never deleted as a row: deleting it removes the name, email address and sign-in ID and keeps an empty record that audit entries still point to (R5)" },
+      { "table": "notification", "in": { "apps/api/migrations/versions/0079_privacy_operations.py": 1 }, "claim": "apart from a workspace deletion, the email log is deleted only by the retention_purge() database function (R8)" },
+      { "table": "invite", "in": { "apps/api/migrations/versions/0079_privacy_operations.py": 2 }, "claim": "apart from a workspace deletion, workspace invitations are deleted only by the retention_purge() database function (R11) and when the person they were sent to, or who accepted them, deletes their account (app_user_tombstone(), R5)" },
+      { "table": "connect_invite", "in": { "apps/api/migrations/versions/0079_privacy_operations.py": 2 }, "claim": "apart from a workspace or connection deletion, cloud-connect invitations are deleted only by the retention_purge() database function (R11) and when the person they were sent to deletes their account (app_user_tombstone(), R5)" },
+      { "table": "funnel_event", "in": {}, "claim": "apart from a workspace deletion, sign-up records are never deleted: the retention_purge() database function only strips the person and the campaign from them (R12)" }
     ],
     "onlyIn": [
       {
@@ -503,7 +504,7 @@
       {
         "pattern": "\\bretention_erase_account\\b|\\bapp_user_erase_self\\b",
         "files": ["apps/api/src/cloudoptics/identity/account.py"],
-        "claim": "accounts are erased only by the person (DELETE /v1/me) or by the retention job (R5)"
+        "claim": "accounts are erased only by the person (DELETE /v1/me), by the retention job, or by staff at the person's verified request (account_cli, docs/11g RB-14) (R5)"
       }
     ]
   },

@@ -859,7 +859,9 @@ export class HttpApi implements Api {
       if (res.status === 403 && problem.code === 'terms_not_accepted') {
         window.dispatchEvent(new Event(TERMS_REQUIRED_EVENT))
       }
-      if (res.status === 401 && !this.provider && auth === true) this.signOut()
+      // account_deleted: the account was deleted (in another browser, perhaps). End this
+      // session too, the provider's included, so it stops presenting the old sign-in.
+      if (res.status === 401 && (problem.code === 'account_deleted' || (!this.provider && auth === true))) this.signOut()
       const said = problem.title ?? (typeof problem.detail === 'string' ? problem.detail : undefined)
       // 503 busy (ADR-029 §4): the API says when to try again, as on a 429.
       const retryAfter = res.status === 503 ? parseRetryAfter(res.headers.get('retry-after')) : undefined

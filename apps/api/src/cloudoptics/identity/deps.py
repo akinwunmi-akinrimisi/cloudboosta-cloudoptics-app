@@ -95,7 +95,10 @@ TERMS_TITLE = "Accept the terms of service to continue."
 # sign-in (health checks, the stack callback, the site's counters) never reach the gate.
 TERMS_EXEMPT = frozenset({"/v1/me", "/v1/me/terms"})
 TERMS_EXEMPT_PREFIX = "/v1/admin/"
-ACCOUNT_DELETED_TITLE = "This account was deleted. Sign in again to start a new one."
+ACCOUNT_DELETED_TITLE = (
+    "This account was deleted. Once its sign-in has been deleted too, you can sign up again "
+    "for a new, empty account."
+)
 TERMS_VERSION_SQL = text("SELECT terms_version FROM app_user WHERE id = :u")
 
 EMAIL_IN_USE_TITLE = (
@@ -106,7 +109,8 @@ EMAIL_IN_USE_TITLE = (
 # the collision check, the release and the upsert run in one SECURITY DEFINER function.
 SIGN_IN_SQL = (
     "SELECT id, email, display_name, outcome, released, created "
-    "FROM app_user_sign_in(:id, :sub, :email, :name, :verified, :subject_hash, :issued_at)"
+    "FROM app_user_sign_in(:id, :sub, :email, :name, :verified, :subject_hash, :issued_at, "
+    ":auth_time)"
 )
 
 
@@ -151,10 +155,12 @@ async def current_user(
 ) -> CurrentUser:
     """Find or create the user for this token (just-in-time provisioning), applying the
     email collision policy (module docstring). The rate limit has been counted already. A
-    token issued before its account was deleted is refused with ``401 account_deleted``
-    (ADR-027 §4). While terms acceptance is required (``terms_acceptance_required``), a person
-    who has not accepted ``terms_version`` may use only the exempt routes (``terms_exempt``),
-    and staff are exempt: anything else is ``403 terms_not_accepted`` (ADR-027 §5)."""
+    token of an erased account is refused with ``401 account_deleted`` while its sign-in's
+    deletion at the provider is pending, and after that when its session began before the
+    deletion was confirmed (``app_user_sign_in``, ADR-027 §4). While terms acceptance is
+    required (``terms_acceptance_required``), a person who has not accepted ``terms_version``
+    may use only the exempt routes (``terms_exempt``), and staff are exempt: anything else is
+    ``403 terms_not_accepted`` (ADR-027 §5)."""
     row = (
         await session.execute(
             text(SIGN_IN_SQL),
@@ -166,6 +172,7 @@ async def current_user(
                 "verified": claims.email_verified,
                 "subject_hash": keys.subject_hash(claims.subject),
                 "issued_at": claims.issued_at,
+                "auth_time": claims.auth_time,
             },
         )
     ).one()

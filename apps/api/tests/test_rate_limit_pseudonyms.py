@@ -118,6 +118,7 @@ def no_key_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     for name in ("CLOUDOPTICS_RATE_LIMIT_KEY", "CLOUDOPTICS_LOCAL_DATA_KEY"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(keys, "_warned", False)
+    monkeypatch.setattr(keys, "_warned_data_key", False)
     return monkeypatch
 
 
@@ -133,20 +134,40 @@ def test_3a_4_development_uses_a_random_key_per_process(
     assert not caplog.records
 
 
-@pytest.mark.parametrize("env", ["staging", "production"])
-def test_3a_4_deployed_without_a_rate_limit_key_derives_from_the_data_key(
-    env: str, no_key_env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+def test_3a_4_staging_without_a_rate_limit_key_derives_from_the_data_key_and_warns(
+    no_key_env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Every instance with the same CLOUDOPTICS_LOCAL_DATA_KEY derives the same keys."""
-    one = deployed(env, local_data_key=DATA_KEY)
-    two = deployed(env, local_data_key=DATA_KEY)
-    assert keys.root_key(one) == keys.root_key(two) == DATA_KEY.encode()
+    """Every staging instance with the same CLOUDOPTICS_LOCAL_DATA_KEY derives the same keys;
+    it warns once that the AES key is serving as a KDF root (review item 6)."""
+    one = deployed("staging", local_data_key=DATA_KEY)
+    two = deployed("staging", local_data_key=DATA_KEY)
+    with caplog.at_level(logging.WARNING, logger=keys.__name__):
+        assert keys.root_key(one) == keys.root_key(two) == DATA_KEY.encode()
     assert keys.root_key(one) != keys._PROCESS_KEY
     assert keys.subject_hash("user_01X", one) == keys.subject_hash("user_01X", two)
     # Each use has its own label, so the deleted-subject key is not the rate-limit day key.
     day = keys.kdf(DATA_KEY.encode(), keys.RATE_LIMIT_LABEL, b"")
     assert keys.kdf(DATA_KEY.encode(), keys.DELETED_SUBJECT_LABEL, b"") != day
-    assert not caplog.records
+    assert [r.getMessage() for r in caplog.records] == [
+        "no CLOUDOPTICS_RATE_LIMIT_KEY: pseudonym keys derive from CLOUDOPTICS_LOCAL_DATA_KEY"
+    ]
+
+
+def test_3a_4_production_never_uses_the_data_key_as_a_kdf_root(
+    no_key_env: pytest.MonkeyPatch,
+) -> None:
+    """NIST SP 800-108r1-upd1 §5 (review item 6): a key-derivation key is not also used for
+    another purpose, so production derives only from CLOUDOPTICS_RATE_LIMIT_KEY and refuses
+    to start without it (``Settings.require_identity_settings``)."""
+    settings = deployed("production", local_data_key=DATA_KEY)
+    assert keys.configured_root(settings) is None
+    with pytest.raises(RuntimeError, match="CLOUDOPTICS_RATE_LIMIT_KEY"):
+        keys.root_key(settings)
+    with pytest.raises(RuntimeError, match="CLOUDOPTICS_RATE_LIMIT_KEY is not set"):
+        settings.require_identity_settings()
+    keyed = deployed("production", local_data_key=DATA_KEY, rate_limit_key=KEY)
+    keyed.require_identity_settings()
+    assert keys.root_key(keyed) == KEY.encode()
 
 
 @pytest.mark.parametrize("env", ["local", "staging", "production"])
@@ -172,9 +193,14 @@ def test_3a_4_staging_without_any_root_warns_once_and_uses_a_random_key(
 
 
 def test_3a_4_production_without_any_root_refuses_to_start(no_key_env: pytest.MonkeyPatch) -> None:
-    with pytest.raises(ValidationError, match="production needs CLOUDOPTICS_RATE_LIMIT_KEY"):
-        deployed("production", kms_required="true", kms_key_id="kms-key")
-    assert deployed("production", kms_required="true", kms_key_id="kms-key", rate_limit_key=KEY)
+    settings = deployed("production", kms_required="true", kms_key_id="kms-key")
+    with pytest.raises(RuntimeError, match="refusing to start in production"):
+        settings.require_identity_settings()
+    with pytest.raises(RuntimeError):
+        keys.root_key(settings)  # never a per-process key in production either
+    deployed(
+        "production", kms_required="true", kms_key_id="kms-key", rate_limit_key=KEY
+    ).require_identity_settings()
 
 
 def test_a_short_rate_limit_key_is_refused() -> None:

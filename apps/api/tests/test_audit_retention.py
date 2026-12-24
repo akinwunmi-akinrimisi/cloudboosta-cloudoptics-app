@@ -341,6 +341,45 @@ async def test_3a_4_the_app_role_cannot_write_an_anchor(  # type: ignore[no-unty
     ]
 
 
+FORGED_SPELLINGS = [
+    "audit.purged ",
+    " audit.purged",
+    "AUDIT.PURGED",
+    "Audit.Purged",
+    "audit.purged\n",
+    "audit.purged\t",
+    "audit.purged.again",
+    "audit. purged",
+]
+
+
+async def test_3a_4_no_spelling_of_the_anchor_gets_past_the_app_role(  # type: ignore[no-untyped-def]
+    app, superuser
+) -> None:
+    """Review item 7: the restrictive policy compared the exact string, and ``'audit.purged '``
+    got in. Any action that reads as ``audit.purged`` once case, spaces and other characters
+    than letters and dots are set aside is refused; other actions are not."""
+    t = uuid.uuid4()
+    async with get_sessionmaker()() as s:
+        for action in FORGED_SPELLINGS:
+            with pytest.raises(DBAPIError) as raised:
+                async with s.begin():
+                    await scope(s, tenant_id=t)
+                    await audit.record(
+                        s, tenant_id=t, actor=audit.Actor(type="system"), action=action
+                    )
+            assert getattr(raised.value.orig, "sqlstate", None) == "42501", repr(action)
+        for action in ("audit.purge_requested", "audit.verified", "member.left"):
+            async with s.begin():
+                await scope(s, tenant_id=t)
+                await audit.record(s, tenant_id=t, actor=audit.Actor(type="system"), action=action)
+    assert [r[1] for r in superuser.execute(CHAIN, (t,)).fetchall()] == [
+        "audit.purge_requested",
+        "audit.verified",
+        "member.left",
+    ]
+
+
 @pytest.mark.parametrize(
     "at",
     [

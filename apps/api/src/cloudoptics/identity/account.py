@@ -9,21 +9,33 @@ accounts (``cloudoptics.privacy.retention``) both end in the same erasure:
    membership is removed and ``member.left`` is written to that workspace's audit log.
 2. ``app_user_erase_self()`` (migration 0079) turns the account into a tombstone: the email
    becomes ``deleted+<id>@deleted.invalid``, the name is removed, the sign-in ID becomes
-   ``deleted|<id>``, and the invitations they accepted or that were addressed to them are
-   deleted. The row and its ID stay, because audit entries (hash-chained, ADR-015) and other
-   records name it; they now lead to no one. An HMAC of the old sign-in ID and the deletion
-   time stay too, so a token issued before the deletion is refused (``app_user_sign_in``).
-   ``account.deleted`` is written to the platform audit log.
+   ``deleted|<id>``, and the invitations they accepted or that were addressed to them
+   (workspace and cloud-connect invitations) are deleted. The row and its ID stay, because
+   audit entries (hash-chained, ADR-015) and other records name it; they now lead to no one.
+   An HMAC of the old sign-in ID stays too, so the account's tokens are refused
+   (``app_user_sign_in``): all of them while the sign-in's deletion at the provider is pending,
+   then those whose session began before the provider confirmed it. ``account.deleted`` is
+   written to the platform audit log. The deletion's own entries (``member.left`` and
+   ``account.deleted``) record no IP address or browser.
 3. In the same transaction, an outbox row (``account_provider_outbox``) queues the deletion of
    their sign-in at WorkOS (``DELETE /user_management/users/{id}``, documented as permanent).
    After the commit a job (``privacy:account.sign_in_delete``) makes that call with no
-   transaction open and no lock held: success or 404 (already gone) removes the row and writes
-   ``account.sign_in_deleted``; anything else leaves it for a retry, with backoff. A sweep
-   every 10 minutes queues any row left behind (for example after a crash between the commit
-   and the job). Without the WorkOS API (local sign-in, another OIDC provider) the entry
-   records ``owner_step``: a Cloudoptics owner removes the sign-in in that provider's console.
+   transaction open and no lock held: success or 404 (already gone) removes the row, records
+   the confirmation (``sign_in_deleted_at``) and writes ``account.sign_in_deleted``; anything
+   else leaves the row for a later try, with backoff. A sweep every 10 minutes queues every
+   row that is due (after a failure, or after a crash between the commit and the job).
+   Without the WorkOS API (local sign-in, another OIDC provider, no API key) the row stays,
+   marked ``owner_step``, and is tried again weekly: an owner removes the sign-in in that
+   provider's console, then confirms (``confirm_sign_in_removed``, run with
+   ``python -m cloudoptics.identity.account_cli sign-in-removed <outbox-id>``).
 
-Signing in again later, with a token issued after the deletion, creates a new, empty account.
+Once the provider confirmed the deletion longer ago than the ``sign_in_hashes`` period, the
+retention purge removes the HMAC as well. Signing in again later with a new session creates a
+new, empty account.
+
+Staff can erase the account of a person who cannot sign in, at their verified request, once
+they belong to no workspace: ``erase_on_request`` (``python -m
+cloudoptics.identity.account_cli erase <user-id>``, docs/11g RB-14).
 """
 
 from __future__ import annotations
@@ -45,7 +57,7 @@ from cloudoptics.audit import log as audit
 from cloudoptics.identity.auth import ProviderError, WorkOSVerifier, get_verifier
 from cloudoptics.identity.deps import CurrentUser
 from cloudoptics.platform import keys
-from cloudoptics.platform.api import ApiProblem, user_actor
+from cloudoptics.platform.api import ApiProblem
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.settings import get_settings
 
@@ -71,6 +83,9 @@ ERASE_IDLE = text("SELECT retention_erase_account(:u, :keep, :h)")
 DUE = text("SELECT account_provider_due(:n) AS id")
 CLAIM = text("SELECT user_id, subject FROM account_provider_claim(:id)")
 SETTLE = text("SELECT account_provider_settle(:id, :done, :error)")
+READ_SUBJECT = text("SELECT auth_subject FROM app_user WHERE id = :u AND deleted_at IS NULL")
+# The outbox's mark for a sign-in only an owner can remove (migration 0079 OWNER_STEP).
+OWNER_STEP: ProviderOutcome = "owner_step"
 SIGN_IN_TASK = "privacy:account.sign_in_delete"
 # Seconds the first try waits after the request, so the erasure has committed (the sweep
 # catches any row whose commit took longer, or whose job was never queued).
@@ -145,7 +160,9 @@ async def delete_own_account(request: Request, user: CurrentUser, session: Async
         raise ApiProblem(
             status.HTTP_409_CONFLICT, "last_admin", LAST_ADMIN_TITLE.format(names=_names(blocked))
         )
-    actor = user_actor(request, user.id)
+    # The deletion's own entries keep no IP address or browser: the person is leaving, and the
+    # entries need only say who left and when (UK GDPR Art 5(1)(c)).
+    actor = audit.Actor(type="user", id=user.id)
     for m in memberships:
         await scope(session, user_id=user.id, tenant_id=m.tenant_id)
         exports = await session.execute(DELETE_OWN_EXPORTS, {"t": m.tenant_id, "u": user.id})
@@ -253,15 +270,69 @@ async def delete_sign_in(outbox_id: uuid.UUID) -> ProviderOutcome | None:
             type(exc).__name__,
         )
         raise
+    if outcome == OWNER_STEP:
+        # Not done: the row is the only record of which provider user to delete. It waits for
+        # an owner (confirm_sign_in_removed), and is tried again in a week in case the API key
+        # has been set meanwhile.
+        async with get_sessionmaker()() as session, session.begin():
+            await session.execute(SETTLE, {"id": outbox_id, "done": False, "error": OWNER_STEP})
+        log.warning("account %s: the sign-in needs an owner to remove it", row.user_id)
+        return outcome
+    await _settled(outbox_id, audit.Actor(type="system"), outcome)
+    return outcome
+
+
+async def _settled(
+    outbox_id: uuid.UUID, actor: audit.Actor, outcome: ProviderOutcome
+) -> uuid.UUID | None:
+    """Mark the sign-in deleted (the row goes, ``sign_in_deleted_at`` is set) and write
+    ``account.sign_in_deleted``. None when the row was already gone."""
     async with get_sessionmaker()() as session, session.begin():
-        await session.execute(SETTLE, {"id": outbox_id, "done": True, "error": None})
+        user_id = (
+            await session.execute(SETTLE, {"id": outbox_id, "done": True, "error": None})
+        ).scalar_one()
+        if user_id is None:
+            return None
         await audit.record(
             session,
             tenant_id=None,
-            actor=audit.Actor(type="system"),
+            actor=actor,
             action="account.sign_in_deleted",
             target_type="user",
-            target_id=str(row.user_id),
+            target_id=str(user_id),
             after={"signIn": outcome},
         )
-    return outcome
+    return user_id  # type: ignore[no-any-return]
+
+
+async def confirm_sign_in_removed(outbox_id: uuid.UUID) -> uuid.UUID | None:
+    """An owner removed the sign-in in the provider's console by hand (``owner_step``, or a
+    WorkOS user deleted in its dashboard): settle the row as done. Returns the account's id,
+    or None when the row was already settled."""
+    return await _settled(outbox_id, audit.Actor(type="staff"), OWNER_STEP)
+
+
+async def erase_on_request(user_id: uuid.UUID) -> uuid.UUID | None:
+    """Staff erase the account of a person who cannot sign in, at their verified request
+    (docs/11g RB-14), as ``DELETE /v1/me`` would once they belong to no workspace (the
+    database refuses while a membership remains). Returns the outbox row's id, or None when
+    there is no such live account."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, user_id=user_id)
+        subject = (await session.execute(READ_SUBJECT, {"u": user_id})).scalar_one_or_none()
+        if subject is None:
+            return None
+        outbox = (
+            await session.execute(ERASE_SELF, {"h": keys.subject_hash(str(subject))})
+        ).scalar_one()
+        await audit.record(
+            session,
+            tenant_id=None,
+            actor=audit.Actor(type="staff"),
+            action="account.deleted",
+            target_type="user",
+            target_id=str(user_id),
+            after={"reason": "staff_request", "signIn": "queued"},
+        )
+    await queue_sign_in_deletion(outbox)
+    return outbox  # type: ignore[no-any-return]

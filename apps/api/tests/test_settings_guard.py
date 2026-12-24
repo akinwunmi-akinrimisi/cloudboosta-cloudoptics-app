@@ -186,3 +186,48 @@ def test_explicit_roles_anywhere_without_a_certificate_refuses_to_start() -> Non
 
 def test_the_private_key_is_not_shown_in_the_settings_repr() -> None:
     assert "KEY" not in repr(deployed(**RA).roles_anywhere_private_key)
+
+
+# --- Identity secrets (PR #200 review, items 2 and 6) ----------------------------------------
+
+RATE_KEY = "r" * 32
+
+
+@pytest.mark.parametrize("env", ["staging", "production"])
+def test_a_workos_client_without_its_api_key_refuses_to_start(env: str) -> None:
+    """Without the API key the account-deletion job cannot delete the person's sign-in at
+    WorkOS. Both the API and the worker get the key (infra/digitalocean/provision.py
+    RUNTIME_COMPONENTS; test_provision.py), so staging refuses as production does."""
+    with pytest.raises(RuntimeError, match="CLOUDOPTICS_WORKOS_API_KEY is not set"):
+        deployed(
+            env, rate_limit_key=RATE_KEY, workos_client_id="client_01X"
+        ).require_identity_settings()
+    deployed(
+        env, rate_limit_key=RATE_KEY, workos_client_id="client_01X", workos_api_key="sk_x"
+    ).require_identity_settings()
+    # Another OIDC provider (no WorkOS client): nothing to delete through the WorkOS API.
+    deployed(env, rate_limit_key=RATE_KEY).require_identity_settings()
+
+
+def test_staging_may_run_without_a_rate_limit_key() -> None:
+    deployed("staging").require_identity_settings()
+
+
+@pytest.mark.parametrize("env", ["local", "test", "demo"])
+def test_local_environments_need_no_identity_secrets(env: str) -> None:
+    Settings(environment=env, workos_client_id="client_01X").require_identity_settings()  # type: ignore[arg-type]
+
+
+def test_the_api_and_the_worker_check_the_identity_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from cloudoptics import main, worker
+
+    bad = deployed(workos_client_id="client_01X")
+    monkeypatch.setattr(main, "get_settings", lambda: bad)
+    monkeypatch.setattr(worker, "get_settings", lambda: bad)
+    monkeypatch.setattr(worker, "get_job_app", lambda: pytest.fail("worker started"))
+    with pytest.raises(RuntimeError, match="CLOUDOPTICS_WORKOS_API_KEY"):
+        main.create_app()
+    with pytest.raises(RuntimeError, match="CLOUDOPTICS_WORKOS_API_KEY"):
+        asyncio.run(worker.main())

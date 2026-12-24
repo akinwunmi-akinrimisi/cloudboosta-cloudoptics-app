@@ -10,6 +10,7 @@ from cloudoptics.platform.settings import get_settings
 async def main() -> None:
     settings = get_settings()
     settings.require_aws_connection_settings()
+    settings.require_identity_settings()
     app = get_job_app()
     # A pool sized to this worker's concurrency, not the API's queue-only one (ADR-029 §2).
     with app.replace_connector(jobs.worker_connector()):

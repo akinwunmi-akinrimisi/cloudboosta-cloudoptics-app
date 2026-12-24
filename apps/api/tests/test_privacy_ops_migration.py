@@ -55,8 +55,8 @@ def state(conn: psycopg.Connection) -> dict[str, object]:
         "columns": one(
             "SELECT string_agg(column_name, ',' ORDER BY column_name) FROM "
             "information_schema.columns WHERE table_name = 'app_user' AND column_name IN "
-            "('deleted_at', 'deleted_subject_hash', 'last_seen_at', 'terms_version', "
-            "'terms_accepted_at')"
+            "('deleted_at', 'deleted_subject_hash', 'sign_in_deleted_at', 'last_seen_at', "
+            "'terms_version', 'terms_accepted_at')"
         ),
         "tables": one(
             "SELECT string_agg(relname, ',' ORDER BY relname) FROM pg_class WHERE relname IN "
@@ -108,7 +108,8 @@ def test_3a_4_0079_round_trip(fresh: tuple[Config, str, psycopg.Connection]) -> 
         up = state(conn)
         assert up == {
             "columns": (
-                "deleted_at,deleted_subject_hash,last_seen_at,terms_accepted_at,terms_version"
+                "deleted_at,deleted_subject_hash,last_seen_at,sign_in_deleted_at,"
+                "terms_accepted_at,terms_version"
             ),
             "tables": "account_provider_outbox,retention_policy",
             "functions": len(FUNCTIONS),
@@ -129,6 +130,31 @@ def test_3a_4_0079_round_trip(fresh: tuple[Config, str, psycopg.Connection]) -> 
         assert state(conn) == up
 
 
+def test_3a_4_0079_downgrade_refuses_while_a_sign_in_deletion_is_pending(
+    fresh: tuple[Config, str, psycopg.Connection],
+) -> None:
+    """Review item 7: the outbox row is the only record of which provider user to delete, so
+    the downgrade (which drops the table) refuses while one is pending."""
+    cfg, name, _ = fresh
+    command.upgrade(cfg, "head")
+    user = uuid.uuid4()
+    with psycopg.connect(_with_db(ADMIN_URL, name), autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO app_user (id, email, auth_subject) VALUES (%s, 'p@example.com', 'dev|p')",
+            (user,),
+        )
+        conn.execute(
+            "INSERT INTO account_provider_outbox (user_id, subject) VALUES (%s, 'workos|user_01')",
+            (user,),
+        )
+        with pytest.raises(Exception, match="sign-in deletion"):
+            command.downgrade(cfg, BEFORE)
+        assert state(conn)["tables"] == "account_provider_outbox,retention_policy"
+        conn.execute("DELETE FROM account_provider_outbox")
+        command.downgrade(cfg, BEFORE)
+        assert state(conn)["tables"] is None
+
+
 SEED = """
 INSERT INTO tenant (id, name, country_code, display_currency)
   VALUES (%(t)s, 'Plain Owner Ltd', 'NG', 'NGN');
@@ -138,6 +164,10 @@ INSERT INTO membership (tenant_id, user_id, role) VALUES (%(t)s, %(m)s, 'admin')
 INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, subject, status,
   created_at) VALUES (gen_random_uuid(), %(t)s, 'digest', 'k', '{}', 'Digest', 'sent', %(old)s);
 INSERT INTO site_event (occurred_at, kind, path) VALUES (%(old)s, 'page_view', '/');
+INSERT INTO connect_invite (id, tenant_id, provider, email, token_hash, expires_at)
+  VALUES (gen_random_uuid(), %(t)s, 'aws', 'leaver@example.com', sha256('leaver'), now());
+INSERT INTO connect_invite (id, tenant_id, provider, email, token_hash, expires_at)
+  VALUES (gen_random_uuid(), %(t)s, 'aws', 'member@example.com', sha256('member'), now());
 """
 
 
@@ -261,6 +291,29 @@ async def test_3a_4_0079_works_for_a_plain_owner_under_force_rls(
         with psycopg.connect(_with_db(ADMIN_URL, name), autocommit=True) as conn:
             email = conn.execute("SELECT email::text FROM app_user WHERE id = %s", (leaver,))
             assert email.fetchone() == (f"deleted+{leaver}@deleted.invalid",)
+            invited = conn.execute("SELECT email::text FROM connect_invite ORDER BY email")
+            assert invited.fetchall() == [("member@example.com",)]
+            # settle(done) recorded the provider's confirmation; once it is older than the
+            # period, the sign_in_hashes purge (as the app role) removes the hash.
+            confirmed = conn.execute(
+                "SELECT sign_in_deleted_at IS NOT NULL, deleted_subject_hash IS NOT NULL "
+                "FROM app_user WHERE id = %s",
+                (leaver,),
+            )
+            assert confirmed.fetchone() == (True, True)
+            conn.execute("UPDATE app_user SET sign_in_deleted_at = %s WHERE id = %s", (OLD, leaver))
+            conn.execute(
+                "UPDATE retention_policy SET enabled = true, dry_run = false "
+                "WHERE data_class = 'sign_in_hashes'"
+            )
+        with psycopg.connect(app_url, autocommit=True) as app:
+            n = app.execute("SELECT outcome, affected FROM retention_purge('sign_in_hashes', true)")
+            assert n.fetchone() == ("removed", 1)
+        with psycopg.connect(_with_db(ADMIN_URL, name), autocommit=True) as conn:
+            hashed = conn.execute(
+                "SELECT deleted_subject_hash FROM app_user WHERE id = %s", (leaver,)
+            )
+            assert hashed.fetchone() == (None,)
             left = conn.execute(
                 "SELECT count(*) FROM audit_log WHERE tenant_id = %s", (t,)
             ).fetchone()

@@ -18,6 +18,8 @@ The cutoff is ``now - period``; an entry exactly at the cutoff is kept, anything
 - ``accounts`` (R5): accounts that belong to no workspace and have made no signed-in request
   since the cutoff (``last_seen_at``) are erased like a deleted account
   (``cloudoptics.identity.account``); staff (``platform_admin_emails``) never are.
+- ``sign_in_hashes`` (R5): the hash of an erased person's sign-in ID goes once the provider
+  confirmed the sign-in's deletion longer ago than the period (``retention_purge()``).
 - ``email_log`` (R8), ``invites`` and ``connect_invites`` (R11), ``signups`` (R12),
   ``site_visits`` (R6), ``exports`` and ``metrics`` (R3): one statement each in
   ``retention_purge()``.
@@ -43,6 +45,7 @@ log = logging.getLogger(__name__)
 CLASSES: tuple[str, ...] = (
     "audit",
     "accounts",
+    "sign_in_hashes",
     "email_log",
     "invites",
     "connect_invites",

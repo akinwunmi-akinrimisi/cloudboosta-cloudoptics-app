@@ -5,6 +5,7 @@ The sign-in at WorkOS is deleted after the erasure commits, by a job reading an 
 
 from __future__ import annotations
 
+import asyncio
 import secrets
 import uuid
 from collections.abc import Callable, Iterator
@@ -129,9 +130,20 @@ async def test_3a_4_a_member_deletes_their_account(  # type: ignore[no-untyped-d
     assert stale.status_code == 401 and stale.json()["code"] == "account_deleted"
     assert stale.headers["www-authenticate"] == 'Bearer error="invalid_token"'
     assert owner_sql("SELECT count(*) FROM app_user WHERE email = %s", me["email"]) == [(0,)]
-    # A sign-in after the deletion (a token issued later) may start a new, empty account.
+    # While the sign-in's deletion at the provider is pending, a new token is refused too.
     owner_sql(
         "UPDATE app_user SET deleted_at = deleted_at - interval '2 seconds' WHERE id = %s",
+        me["id"],
+    )
+    pending = await client.get("/v1/me", headers=await login(me["email"]))
+    assert pending.status_code == 401 and pending.json()["code"] == "account_deleted"
+    # Once it is done (local tokens: nothing to delete), a session begun after that may start
+    # a new, empty account.
+    [(outbox_id, _, _)] = owner_sql(OUTBOX, me["id"])
+    assert await account.delete_sign_in(outbox_id) == "not_applicable"  # type: ignore[arg-type]
+    owner_sql(
+        "UPDATE app_user SET sign_in_deleted_at = sign_in_deleted_at - interval '2 seconds' "
+        "WHERE id = %s",
         me["id"],
     )
     later = await login(me["email"])
@@ -404,41 +416,154 @@ async def test_3a_4_the_app_role_cannot_tombstone_someone_else(  # type: ignore[
     assert owner_sql(ACCOUNT, me["id"])[0][3] is not None
 
 
-SIGN_IN = text("SELECT outcome FROM app_user_sign_in(:id, :sub, :email, NULL, true, :h, :iat)")
+SIGN_IN = text(
+    "SELECT outcome FROM app_user_sign_in(:id, :sub, :email, NULL, true, :h, :iat, :auth)"
+)
+SECOND = timedelta(seconds=1)
 
 
-async def test_3a_4_a_token_from_before_the_deletion_or_without_iat_is_refused(  # type: ignore[no-untyped-def]
+async def _sign_in_outcome(h: bytes, iat: object, auth: object) -> str:
+    """``app_user_sign_in``'s outcome for a token, rolled back (an ``ok`` creates nothing)."""
+    sub = f"dev|again-{secrets.token_hex(4)}"
+    async with get_sessionmaker()() as s:
+        trans = await s.begin()
+        row = await s.execute(
+            SIGN_IN,
+            {
+                "id": uuid.uuid4(),
+                "sub": sub,
+                "email": f"{sub[4:]}@example.com",
+                "h": h,
+                "iat": iat,
+                "auth": auth,
+            },
+        )
+        outcome = str(row.scalar_one())
+        await trans.rollback()
+    return outcome
+
+
+async def test_3a_4_tokens_are_refused_while_the_sign_in_deletion_is_pending(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql: Sql
 ) -> None:
-    """RFC 7519 §4.1.6: ``iat`` is optional, so a token without one counts as issued before."""
+    """Review of 8ba00d3, item 1: until the provider confirms the sign-in is deleted, a
+    session there can still refresh, and a refreshed token's ``iat`` is new (OIDC Core 1.0
+    §12.2). So every token for the erased sign-in ID is refused while the outbox row exists,
+    whatever its ``iat`` or ``auth_time``. RFC 7519 §4.1.6: ``iat`` is optional; a token with
+    neither time counts as issued before."""
     _, me = await _person(client, login)
     digest = secrets.token_bytes(32)
     async with get_sessionmaker()() as s, s.begin():
         await scope(s, user_id=uuid.UUID(me["id"]))
         await s.execute(text("SELECT app_user_erase_self(:h)"), {"h": digest})
     [(deleted_at,)] = owner_sql("SELECT deleted_at FROM app_user WHERE id = %s", me["id"])
-    sub = f"dev|again-{secrets.token_hex(4)}"
-    cases = [
-        (digest, None, "account_deleted"),
-        (digest, deleted_at - timedelta(seconds=1), "account_deleted"),
-        (digest, deleted_at + timedelta(seconds=1), "ok"),
-        (secrets.token_bytes(32), None, "ok"),
+    assert len(owner_sql(OUTBOX, me["id"])) == 1  # pending
+    pending = [
+        (None, None),
+        (deleted_at - SECOND, None),
+        (deleted_at + 2 * SECOND, None),  # the reviewer's probe: a refresh after the erasure
+        (deleted_at + 2 * SECOND, deleted_at - SECOND),
+        (deleted_at + 2 * SECOND, deleted_at + SECOND),  # even a session begun after it
     ]
-    for h, iat, expected in cases:
-        async with get_sessionmaker()() as s:
-            trans = await s.begin()
-            row = await s.execute(
-                SIGN_IN,
-                {
-                    "id": uuid.uuid4(),
-                    "sub": sub,
-                    "email": f"{sub[4:]}@example.com",
-                    "h": h,
-                    "iat": iat,
-                },
-            )
-            assert row.scalar_one() == expected, (iat, expected)
-            await trans.rollback()
+    for iat, auth in pending:
+        assert await _sign_in_outcome(digest, iat, auth) == "account_deleted", (iat, auth)
+    # Non-vacuous: another sign-in ID is not refused.
+    assert await _sign_in_outcome(secrets.token_bytes(32), None, None) == "ok"
+
+
+async def test_3a_4_after_the_provider_confirms_only_older_sessions_are_refused(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql: Sql
+) -> None:
+    """Review item 1: once the deletion at the provider is confirmed (``sign_in_deleted_at``),
+    a token is refused when its session began before that: ``auth_time`` when the token has it
+    (WorkOS access tokens do; OIDC Core §12.2 keeps it at the original sign-in on refresh),
+    else ``iat``."""
+    _, me = await _person(client, login)
+    digest = secrets.token_bytes(32)
+    async with get_sessionmaker()() as s, s.begin():
+        await scope(s, user_id=uuid.UUID(me["id"]))
+        outbox = (
+            await s.execute(text("SELECT app_user_erase_self(:h)"), {"h": digest})
+        ).scalar_one()
+    owner_sql("SELECT account_provider_settle(%s, true, NULL)", outbox)
+    assert owner_sql(OUTBOX, me["id"]) == []
+    [(confirmed,)] = owner_sql("SELECT sign_in_deleted_at FROM app_user WHERE id = %s", me["id"])
+    assert confirmed is not None
+    cases = [
+        (None, None, "account_deleted"),
+        (confirmed - SECOND, None, "account_deleted"),
+        (confirmed + SECOND, confirmed - SECOND, "account_deleted"),  # refreshed old session
+        (confirmed - SECOND, confirmed + SECOND, "ok"),  # auth_time wins over iat
+        (None, confirmed + SECOND, "ok"),
+        (confirmed + SECOND, None, "ok"),
+        (confirmed + 2 * SECOND, confirmed + SECOND, "ok"),
+    ]
+    for iat, auth, expected in cases:
+        assert await _sign_in_outcome(digest, iat, auth) == expected, (iat, auth)
+
+
+async def test_3a_4_a_refreshed_token_does_not_recreate_the_account(  # type: ignore[no-untyped-def]
+    client: AsyncClient, owner_sql: Sql, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reviewer's probe through the API: after ``DELETE /v1/me`` a WorkOS session that
+    refreshes (new ``iat``, same ``auth_time``) gets ``401 account_deleted``, and no account
+    with the person's email or name comes back."""
+    import time
+
+    import test_workos_auth as workos_tokens
+
+    from cloudoptics.identity import auth
+
+    sub = f"user_01{uuid.uuid4().hex[:12].upper()}"
+    email = f"refresh-{uuid.uuid4().hex[:6]}@example.com"
+    name = f"Ada{uuid.uuid4().hex[:6]}"
+
+    def profile(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"id": sub, "email": email, "email_verified": True, "first_name": name}
+        )
+
+    verifier = workos_tokens.verifier(profile)
+    settings = get_settings()
+    saved = settings.model_dump()
+    signed_in = int(time.time()) - 5
+    try:
+        settings.auth_mode = "oidc"
+        settings.workos_client_id = workos_tokens.CLIENT_ID
+        settings.workos_api_key = "sk_test_key"
+        monkeypatch.setattr(auth, "get_verifier", lambda: verifier)
+        first = workos_tokens.token(sub=sub, iat=signed_in, auth_time=signed_in)
+        old = {"Authorization": "Bearer " + first}
+        me = (await client.get("/v1/me", headers=old)).json()
+        assert me["email"] == email
+        assert (await _delete(client, old, email)).status_code == 204
+        [(deleted_at,)] = owner_sql("SELECT deleted_at FROM app_user WHERE id = %s", me["id"])
+
+        await asyncio.sleep(1.1)  # PyJWT refuses an iat in the future; wait for a later one
+        for claims in ({"auth_time": signed_in}, {}):
+            iat = int(time.time())
+            assert iat > deleted_at.timestamp()  # type: ignore[attr-defined]
+            refreshed = workos_tokens.token(sub=sub, iat=iat, **claims)
+            r = await client.get("/v1/me", headers={"Authorization": "Bearer " + refreshed})
+            assert r.status_code == 401 and r.json()["code"] == "account_deleted", claims
+        assert owner_sql("SELECT count(*) FROM app_user WHERE email = %s", email) == [(0,)]
+        assert owner_sql("SELECT count(*) FROM app_user WHERE display_name = %s", name) == [(0,)]
+
+        # WorkOS confirms the deletion. The old session, refreshed again, is still refused
+        # through its auth_time; a session begun after the confirmation is a new account.
+        [(outbox_id, _, _)] = owner_sql(OUTBOX, me["id"])
+        owner_sql("SELECT account_provider_settle(%s, true, NULL)", outbox_id)
+        await asyncio.sleep(1.1)
+        now = int(time.time())
+        refreshed = workos_tokens.token(sub=sub, iat=now, auth_time=signed_in)
+        r = await client.get("/v1/me", headers={"Authorization": "Bearer " + refreshed})
+        assert r.status_code == 401 and r.json()["code"] == "account_deleted"
+        fresh = workos_tokens.token(sub=sub, iat=now, auth_time=now)
+        again = (await client.get("/v1/me", headers={"Authorization": "Bearer " + fresh})).json()
+        assert again["email"] == email and again["id"] != me["id"]
+    finally:
+        for k, v in saved.items():
+            setattr(settings, k, v)
 
 
 # --- The sign-in at WorkOS, after the commit (transactional outbox, S1) ---------------------
@@ -475,8 +600,9 @@ async def test_3a_4_workos_failing_leaves_the_erasure_done_and_the_job_retries( 
 
     get_settings().auth_mode = "oidc"
     workos_api.answers.extend([500, httpx.ConnectError("refused"), 404])
+    due_now = "UPDATE account_provider_outbox SET next_attempt_at = now() WHERE id = %s"
     for expected in ("returned 500", "failed: ConnectError"):
-        with pytest.raises(ProviderError):  # Procrastinate retries the job on this
+        with pytest.raises(ProviderError):
             await account.delete_sign_in(outbox_id)
         [(attempts, error, wait)] = owner_sql(
             "SELECT attempts, last_error, next_attempt_at - now() FROM account_provider_outbox "
@@ -485,6 +611,11 @@ async def test_3a_4_workos_failing_leaves_the_erasure_done_and_the_job_retries( 
         )
         assert expected in str(error)
         assert "sk_test" not in str(error)
+        # Review item 7: a try before the backoff ends takes nothing and calls no one.
+        calls = len(workos_api.seen)
+        assert await account.delete_sign_in(outbox_id) is None
+        assert len(workos_api.seen) == calls
+        owner_sql(due_now, outbox_id)  # the backoff has passed
     # Backoff: 2^attempts minutes after the second failure.
     assert attempts == 2
     assert timedelta(minutes=3) < wait <= timedelta(minutes=4)  # type: ignore[operator]
@@ -523,6 +654,46 @@ async def test_3a_4_the_provider_job_is_idempotent(  # type: ignore[no-untyped-d
     )
 
 
+async def test_3a_4_an_owner_step_waits_for_an_owner_and_is_not_settled(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql: Sql, workos_api: FakeWorkOS
+) -> None:
+    """Review item 2: without the WorkOS API the job cannot delete the sign-in. The outbox
+    row is the only record of which provider user to delete (the tombstone overwrote the
+    sign-in ID), so it stays, marked ``owner_step``, with its next try a week out; the
+    account's tokens stay refused. An owner removes the sign-in by hand, then confirms with
+    ``account.confirm_sign_in_removed`` (``python -m cloudoptics.identity.account_cli``)."""
+    me, outbox_id = await _deleted(client, login, owner_sql)
+    settings = get_settings()
+    settings.auth_mode = "oidc"
+    settings.workos_api_key = ""
+    assert await account.delete_sign_in(outbox_id) == "owner_step"
+    [(subject, attempts, error, wait)] = owner_sql(
+        "SELECT subject, attempts, last_error, next_attempt_at - now() "
+        "FROM account_provider_outbox WHERE id = %s",
+        outbox_id,
+    )
+    assert (subject, attempts, error) == (WORKOS_SUBJECT, 1, "owner_step")
+    assert timedelta(days=6, hours=23) < wait <= timedelta(days=7)  # type: ignore[operator]
+    assert outbox_id not in await account.due_sign_in_deletions()
+    assert workos_api.seen == []
+    sign_in_deleted = (
+        "SELECT action, actor_type, after FROM audit_log "
+        "WHERE action = 'account.sign_in_deleted' AND target_id = %s"
+    )
+    assert owner_sql(sign_in_deleted, me["id"]) == []
+    assert owner_sql("SELECT sign_in_deleted_at FROM app_user WHERE id = %s", me["id"]) == [(None,)]
+
+    assert await account.confirm_sign_in_removed(outbox_id) == uuid.UUID(me["id"])
+    assert owner_sql(OUTBOX, me["id"]) == []
+    [(confirmed,)] = owner_sql("SELECT sign_in_deleted_at FROM app_user WHERE id = %s", me["id"])
+    assert confirmed is not None
+    assert owner_sql(sign_in_deleted, me["id"]) == [
+        ("account.sign_in_deleted", "staff", {"signIn": "owner_step"})
+    ]
+    assert await account.confirm_sign_in_removed(outbox_id) is None  # once
+    assert len(owner_sql(sign_in_deleted, me["id"])) == 1
+
+
 async def test_3a_4_a_crash_between_commit_and_job_is_recovered_by_the_sweep(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql: Sql, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -544,10 +715,9 @@ async def test_3a_4_a_crash_between_commit_and_job_is_recovered_by_the_sweep(  #
     assert outbox_id in queued
     assert await privacy_jobs.sign_in_delete(str(outbox_id)) == "not_applicable"
     assert owner_sql(OUTBOX, me["id"]) == []
-    # Retried on provider errors only, with backoff.
-    assert privacy_jobs.SIGN_IN_RETRY.retry_exceptions == {ProviderError}
-    assert privacy_jobs.SIGN_IN_RETRY.exponential_wait == 4
-    assert privacy_jobs.sign_in_delete.retry_strategy is privacy_jobs.SIGN_IN_RETRY
+    # One try per job: the claim respects the outbox's backoff, so a Procrastinate retry
+    # seconds later would find nothing; the sweep queues the next try once the row is due.
+    assert privacy_jobs.sign_in_delete.retry_strategy is None
 
 
 async def test_3a_4_no_lock_is_held_while_workos_is_called(  # type: ignore[no-untyped-def]
@@ -605,12 +775,34 @@ async def test_3a_4_deleting_an_account_removes_its_invitations(  # type: ignore
     assert r.status_code == 201, r.text
     invites = "SELECT count(*) FROM invite WHERE email = %s"
     assert owner_sql(invites, guest) == [(2,)]
+    # Review item 4: "the invitations sent to you" includes the cloud-connect invitations
+    # ("Send to my cloud admin", ADR-022) addressed to the person's email.
+    connect_invites = "SELECT count(*) FROM connect_invite WHERE email = %s"
+    for t, email in ((tenant, guest), (other, guest.upper()), (tenant, stranger)):
+        owner_sql(
+            "INSERT INTO connect_invite (id, tenant_id, provider, email, token_hash, expires_at) "
+            "VALUES (%s, %s, 'aws', %s, %s, now() + interval '7 days')",
+            uuid.uuid4(),
+            t,
+            email,
+            secrets.token_bytes(32),
+        )
+    assert owner_sql(connect_invites, guest) == [(2,)]
 
     assert (await _delete(client, guest_headers, guest)).status_code == 204
 
     assert owner_sql(invites, guest) == [(0,)]
     assert owner_sql("SELECT count(*) FROM invite WHERE accepted_by = %s", me["id"]) == [(0,)]
     assert owner_sql(invites, stranger) == [(1,)]
+    assert owner_sql(connect_invites, guest) == [(0,)]
+    assert owner_sql(connect_invites, stranger) == [(1,)]
+    # The deletion's own audit entries keep no IP address or browser (review item 4).
+    written = owner_sql(
+        "SELECT action, ip, user_agent FROM audit_log WHERE target_id = %s "
+        "AND action IN ('account.deleted', 'member.left') ORDER BY id",
+        me["id"],
+    )
+    assert written == [("member.left", None, None), ("account.deleted", None, None)]
 
 
 async def test_3a_4_a_cached_profile_in_another_process_does_not_bring_the_account_back(  # type: ignore[no-untyped-def]
@@ -654,3 +846,63 @@ async def test_3a_4_a_cached_profile_in_another_process_does_not_bring_the_accou
     finally:
         for k, v in saved.items():
             setattr(settings, k, v)
+
+
+async def test_3a_4_staff_erase_an_account_at_a_verified_request(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql: Sql
+) -> None:
+    """docs/11g RB-14, review item 5: the runbook's step for a person who cannot sign in. It
+    refuses while a membership remains, erases like ``DELETE /v1/me`` (the old sign-in's
+    tokens are refused), and prints ids only."""
+    from cloudoptics.identity import account_cli
+
+    headers, me = await _person(client, login)
+    user = uuid.UUID(me["id"])
+    await _workspace(client, headers, "Request Ltd")
+    code, message = await account_cli._run("erase", user)
+    assert code == 1 and "still belongs to a workspace" in message
+    owner_sql("DELETE FROM membership WHERE user_id = %s", me["id"])
+
+    code, message = await account_cli._run("erase", user)
+    [(outbox_id, subject, _)] = owner_sql(OUTBOX, me["id"])
+    assert code == 0 and str(outbox_id) in message
+    assert me["email"] not in message and str(subject) not in message
+    assert owner_sql(ACCOUNT, me["id"])[0][0] == f"deleted+{me['id']}@deleted.invalid"
+    [entry] = owner_sql(
+        "SELECT actor_type, actor_id, ip, after FROM audit_log "
+        "WHERE action = 'account.deleted' AND target_id = %s",
+        me["id"],
+    )
+    assert entry == ("staff", None, None, {"reason": "staff_request", "signIn": "queued"})
+    r = await client.get("/v1/me", headers=headers)
+    assert r.status_code == 401 and r.json()["code"] == "account_deleted"
+    assert await account_cli._run("erase", user) == (1, f"{user}: no live account with this id")
+
+    code, message = await account_cli._run("sign-in-removed", outbox_id)  # type: ignore[arg-type]
+    assert code == 0 and me["id"] in message
+    assert owner_sql(OUTBOX, me["id"]) == []
+    assert (await account_cli._run("sign-in-removed", outbox_id))[0] == 1  # type: ignore[arg-type]
+
+
+def test_3a_4_the_staff_command_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from cloudoptics.identity import account_cli
+
+    seen: list[tuple[str, uuid.UUID]] = []
+
+    async def run(command: str, target: uuid.UUID) -> tuple[int, str]:
+        seen.append((command, target))
+        return (0, "done") if command == "erase" else (1, "nothing")
+
+    monkeypatch.setattr(account_cli, "_run", run)
+    target = uuid.uuid4()
+    assert account_cli.main(["erase", str(target)]) == 0
+    assert account_cli.main(["sign-in-removed", str(target)]) == 1
+    assert seen == [("erase", target), ("sign-in-removed", target)]
+    out = capsys.readouterr()
+    assert (out.out, out.err) == ("done\n", "nothing\n")
+    with pytest.raises(SystemExit):
+        account_cli.main(["purge", str(target)])
+    with pytest.raises(SystemExit):
+        account_cli.main(["erase", "not-a-uuid"])

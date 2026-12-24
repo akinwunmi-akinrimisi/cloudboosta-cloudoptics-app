@@ -156,12 +156,20 @@ test('what the pages say the code does not do yet is still not done', () => {
   const py = files(join(REPO, 'apps', 'api', 'src'), (n) => n.endsWith('.py'))
   assert.ok(py.length > 100, 'found no API code')
   const hits = (re) => py.filter((f) => re.test(readFileSync(f, 'utf8'))).map(repoPath).sort()
-  for (const a of legal.code.absent) {
-    const re = new RegExp(a.pattern, 'i')
-    const table = a.pattern.match(/FROM\\s\+(\w+)/)[1]
-    assert.match(`DELETE FROM ${table} WHERE true`, re, `${a.pattern} cannot match a delete`)
-    assert.deepEqual(hits(re), [], `${a.claim}, but /${a.pattern}/ is now in the code: update the pages`)
+  // Every DELETE of these tables, in the app code and in the migrations' SQL (where the
+  // database functions are), schema-qualified or not: exactly where the pages say.
+  const sql = files(join(REPO, 'apps', 'api', 'migrations', 'versions'), (n) => n.endsWith('.py'))
+  assert.ok(sql.length > 50, 'found no migrations')
+  for (const d of legal.code.deletes) {
+    const re = new RegExp(`DELETE\\s+FROM\\s+(?:public\\.)?${d.table}\\b`, 'gi')
+    for (const s of [`DELETE FROM ${d.table} WHERE true`, `delete from public.${d.table} t`]) assert.match(s, new RegExp(re.source, 'i'))
+    assert.doesNotMatch(`DELETE FROM public.x_${d.table} t`, new RegExp(re.source, 'i'))
+    const places = Object.fromEntries(
+      [...py, ...sql].map((f) => [repoPath(f), [...readFileSync(f, 'utf8').matchAll(re)].length]).filter(([, n]) => n > 0),
+    )
+    assert.deepEqual(places, d.in, `${d.claim}; the code deletes ${d.table} in ${JSON.stringify(places)}: update the pages`)
   }
+  assert.ok(legal.code.deletes.some((d) => Object.keys(d.in).length > 0), 'the scan found no delete at all')
   for (const o of legal.code.onlyIn) assert.deepEqual(hits(new RegExp(o.pattern)), o.files, o.claim)
   // A workspace deletion keeps exactly these tables (privacy/deletion.py KEPT); the email log,
   // invitations, sign-up source, support requests and exports go with the workspace.
@@ -485,7 +493,11 @@ describe('the site built three ways', { timeout: 900_000 }, () => {
     assert.match(row('Audit log'), /never any less than 365 days old, and adds an entry to the log saying how many went/)
     assert.match(row('Your Cloudoptics account'), /You can delete it yourself in Settings, under Your account/)
     // Review S3: new audit entries record ids, not email addresses; older ones and the email log may still hold one.
-    assert.match(row('Your Cloudoptics account'), /and so are the invitations sent to you or that you accepted/)
+    assert.match(row('Your Cloudoptics account'), /and so are the invitations sent to you \(to join a workspace or to connect a cloud account\) or that you accepted/)
+    // PR #200 review items 3 and 4: the hash of the sign-in ID, and what audit entries keep.
+    assert.match(row('Your Cloudoptics account'), /We keep a keyed hash of your old sign-in ID/)
+    assert.match(row('Your Cloudoptics account'), new RegExp(`deletes the hash once WorkOS has confirmed the deletion ${legal.facts.signInHashDays.value} days ago is built but not yet switched on`))
+    assert.match(row('Your Cloudoptics account'), /they keep the IP address and browser recorded when you made them\. The entries written when you delete your account record neither/)
     assert.match(row('Your Cloudoptics account'), /Audit log entries written by earlier versions of Cloudoptics, and our record of emails sent, may still hold your email address until their own period ends/)
     assert.doesNotMatch(retention, /ask us and we will delete it|needs a purge job|has to be built/)
     const end = builds.draft.pages.get('/dpa').getElementById('end').textContent.replace(/\s+/g, ' ')

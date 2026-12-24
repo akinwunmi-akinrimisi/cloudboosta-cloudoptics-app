@@ -84,9 +84,11 @@ class Claims:
     # Whether this session used a second factor; None means the token cannot say and the
     # verifier's ``mfa_enrolled`` must be asked (WorkOS).
     mfa: bool | None = False
-    # The token's ``iat`` (RFC 7519 §4.1.6), None when it has none: a token issued before its
-    # account was deleted is refused (ADR-027 §4).
+    # The token's ``iat`` (RFC 7519 §4.1.6) and ``auth_time`` (OIDC Core 1.0 §2: when the
+    # person signed in; a refreshed token keeps it, §12.2), None when absent. They decide
+    # whether a token's session began before its account's sign-in was deleted (ADR-027 §4).
     issued_at: datetime | None = None
+    auth_time: datetime | None = None
 
 
 class TokenVerifier(Protocol):
@@ -100,13 +102,14 @@ def amr_has_mfa(payload: dict[str, Any]) -> bool:
     return isinstance(amr, list) and any(isinstance(v, str) and v in MFA_AMR for v in amr)
 
 
-def issued_at(payload: dict[str, Any]) -> datetime | None:
-    """The ``iat`` claim as a time, or None when it is missing or not a number."""
-    iat = payload.get("iat")
-    if isinstance(iat, bool) or not isinstance(iat, int | float):
+def claim_time(payload: dict[str, Any], name: str) -> datetime | None:
+    """A NumericDate claim (``iat``, ``auth_time``) as a time, or None when it is missing or
+    not a number (RFC 7519 §2)."""
+    value = payload.get(name)
+    if isinstance(value, bool) or not isinstance(value, int | float):
         return None
     try:
-        return datetime.fromtimestamp(iat, UTC)
+        return datetime.fromtimestamp(value, UTC)
     except (OverflowError, OSError, ValueError):
         return None
 
@@ -121,7 +124,8 @@ def _claims(payload: dict[str, Any], *, verified: bool | None = None) -> Claims:
         name=payload.get("name"),
         email_verified=payload.get("email_verified") is True if verified is None else verified,
         mfa=amr_has_mfa(payload),
-        issued_at=issued_at(payload),
+        issued_at=claim_time(payload, "iat"),
+        auth_time=claim_time(payload, "auth_time"),
     )
 
 
@@ -341,7 +345,8 @@ class WorkOSVerifier:
             email_verified=verified,
             # Honour amr if a token ever carries it; otherwise ask WorkOS when it matters.
             mfa=amr_has_mfa(payload) if "amr" in payload else None,
-            issued_at=issued_at(payload),
+            issued_at=claim_time(payload, "iat"),
+            auth_time=claim_time(payload, "auth_time"),
         )
 
 

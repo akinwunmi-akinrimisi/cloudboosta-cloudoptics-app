@@ -14,7 +14,6 @@ from datetime import UTC, datetime
 import procrastinate
 from sqlalchemy import text
 
-from cloudoptics.identity.auth import ProviderError
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.jobs import defer_once
 from cloudoptics.privacy import service
@@ -74,15 +73,11 @@ async def poll(timestamp: int) -> int:
     return len(found)
 
 
-# Waits of 4 s, 16 s, 64 s ... 4^7 s (4.5 hours) between the eight tries, about 6 hours in all
-# (Procrastinate waits exponential_wait ** (attempts + 1) seconds); after that the sweep below
-# keeps trying, with the outbox's own backoff (at most a day).
-SIGN_IN_RETRY = procrastinate.RetryStrategy(
-    max_attempts=8, exponential_wait=4, retry_exceptions={ProviderError}
-)
-
-
-@blueprint.task(name="account.sign_in_delete", queue="privacy", retry=SIGN_IN_RETRY)
+# One try per job, no Procrastinate retry: the outbox row carries the backoff (1, 2, 4 ...
+# minutes, at most a day; a week for an owner step), the claim takes only a row that is due,
+# and the sweep below queues the next try once it is. A failed try raises ProviderError, so
+# the job shows as failed.
+@blueprint.task(name="account.sign_in_delete", queue="privacy")
 async def sign_in_delete(outbox_id: str) -> str:
     """Delete one erased person's sign-in at the provider (the outbox row ``outbox_id``)."""
     from cloudoptics.identity import account
@@ -93,8 +88,8 @@ async def sign_in_delete(outbox_id: str) -> str:
 @blueprint.periodic(cron="*/10 * * * *")
 @blueprint.task(name="account.sign_in_sweep", queue="privacy", queueing_lock="sign_in_sweep")
 async def sign_in_sweep(timestamp: int) -> int:
-    """Every 10 minutes: queue a try for every outbox row that is due (a crash between the
-    erasure's commit and its job, or a row whose retries ran out)."""
+    """Every 10 minutes: queue a try for every outbox row that is due (after a failed try, an
+    owner step's week, or a crash between the erasure's commit and its job)."""
     from cloudoptics.identity import account
     from cloudoptics.platform.jobs import get_job_app
 

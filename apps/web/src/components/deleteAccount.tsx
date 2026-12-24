@@ -39,9 +39,9 @@ export function DeleteAccount({ email }: { email: string }) {
       <p className="text-secondary">
         Deleting your account removes your name, email and sign-in from Cloudoptics, takes you out of every workspace
         and deletes the exports you made and the invitations sent to you. Workspace audit logs keep their entries, shown
-        as made by a deleted user. Audit entries written by earlier versions of Cloudoptics, and our record of emails
-        sent, may keep your email address until their retention period ends. Your workspaces and their data stay with
-        their other members. This cannot be undone.
+        as made by a deleted user, with the IP address and browser recorded at the time. Audit entries written by
+        earlier versions of Cloudoptics, and our record of emails sent, may keep your email address until their
+        retention period ends. Your workspaces and their data stay with their other members. This cannot be undone.
       </p>
       <p className="text-secondary">
         If you are a workspace’s only admin, first make another member an admin, or delete the workspace.

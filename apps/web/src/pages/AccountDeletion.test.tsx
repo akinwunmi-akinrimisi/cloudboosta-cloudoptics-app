@@ -37,7 +37,9 @@ describe('Deleting your account (3a-4)', () => {
     const card = (await screen.findByRole('heading', { name: 'Delete your account' })).closest('div') as HTMLElement
     // Review S3: the dialog says what goes and what may keep the email address.
     expect(card.textContent).toMatch(/deletes the exports you made and the invitations sent to you/)
-    expect(card.textContent).toMatch(/Audit entries written by earlier versions of Cloudoptics, and our record of emails\s+sent, may keep your email address until their retention period ends/)
+    expect(card.textContent).toMatch(/Audit entries written by\s+earlier versions of Cloudoptics, and our record of emails sent, may keep your email address until their\s+retention period ends/)
+    // PR #200 review item 4: what the audit entries keep.
+    expect(card.textContent).toMatch(/with the IP address and browser recorded at the time/)
     await user.click(within(card).getByRole('button', { name: 'Delete my account…' }))
     const confirm = within(card).getByLabelText(/Type your email address grace@example.com to confirm/)
     const button = within(card).getByRole('button', { name: 'Delete my account' }) as HTMLButtonElement

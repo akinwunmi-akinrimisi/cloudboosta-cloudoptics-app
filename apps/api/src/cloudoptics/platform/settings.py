@@ -305,10 +305,10 @@ class Settings(BaseSettings):
     # address or sign-in ID is stored only as HMAC-SHA256 under a key derived from this secret
     # and the UTC date, so a day-old counter cannot be matched to today's; an erased person's
     # sign-in ID is kept only as an HMAC under another key derived from it. At least 32 random
-    # bytes (base64 or hex text is fine). Unset: the local data key is the root (staging and
-    # production require it); without either, local/test/demo use a random key per process,
-    # staging warns and does the same, production refuses to start. Env
-    # CLOUDOPTICS_RATE_LIMIT_KEY; never logged.
+    # bytes (base64 or hex text is fine). Production requires it (require_identity_settings).
+    # Unset elsewhere: the local data key is the root (staging warns), or without one a random
+    # key per process (staging warns). Changing it changes every derived key: see
+    # cloudoptics.platform.keys before rotating. Env CLOUDOPTICS_RATE_LIMIT_KEY; never logged.
     rate_limit_key: SecretStr = SecretStr("")
     # The request header that carries the client's address. App Platform sets
     # "do-connecting-ip" (its X-Forwarded-For names DigitalOcean's ingress, and clients can
@@ -451,17 +451,32 @@ class Settings(BaseSettings):
         if key and len(key.encode()) < 32:
             # RFC 2104 §3: a key shorter than the hash output weakens HMAC.
             raise ValueError("CLOUDOPTICS_RATE_LIMIT_KEY must be at least 32 bytes")
-        if (
-            self.environment == "production"
-            and not key
-            and self.local_data_key in ("", DEV_DATA_KEY)
-        ):
-            # No per-process key in production (ADR-027 §1): counts and tombstones must agree
-            # across instances.
-            raise ValueError(
-                "production needs CLOUDOPTICS_RATE_LIMIT_KEY or CLOUDOPTICS_LOCAL_DATA_KEY"
-            )
         return self
+
+    def require_identity_settings(self) -> None:
+        """Refuse to start the API or the worker without the secrets that account deletion
+        and the pseudonym keys need (ADR-027 §1 and §4). The migrate job, which gets neither
+        setting, does not call this.
+
+        - Production: ``CLOUDOPTICS_RATE_LIMIT_KEY``. NIST SP 800-108r1-upd1 §5: the
+          key-derivation key serves no other purpose, so production never derives from the
+          AES data key (staging may, with a warning: ``cloudoptics.platform.keys``).
+        - Staging and production with a WorkOS client: ``CLOUDOPTICS_WORKOS_API_KEY``, or the
+          deletion job could not delete a person's sign-in at WorkOS. Staging setup gives the
+          key to both the API and the worker (infra/digitalocean/provision.py).
+        """
+        if self.environment not in ("staging", "production"):
+            return
+        problems: list[str] = []
+        if self.environment == "production" and not self.rate_limit_key.get_secret_value():
+            problems.append("CLOUDOPTICS_RATE_LIMIT_KEY is not set")
+        if self.workos_client_id and not self.workos_api_key:
+            problems.append(
+                "CLOUDOPTICS_WORKOS_API_KEY is not set (CLOUDOPTICS_WORKOS_CLIENT_ID is): "
+                "account deletion could not delete the sign-in at WorkOS"
+            )
+        if problems:
+            raise RuntimeError(f"refusing to start in {self.environment}: " + "; ".join(problems))
 
     @property
     def uses_roles_anywhere(self) -> bool:
