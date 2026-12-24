@@ -1,0 +1,762 @@
+"""The CI performance gate (ADR-028 §4): plan-shape rules read the Index Cond and Filter of each
+scan node, and the budget follows from the 2 s bar. Each rule has a case that passes and one
+that must fail."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from cloudoptics.perf import gate as g
+from cloudoptics.perf import workload
+
+ROOT = Path(__file__).resolve().parents[3]
+
+INDEX_TABLES = {
+    "cost_daily_tenant_id_usage_date_idx": "cost_daily",
+    "cost_daily_tenant_id_service_code_usage_date_idx": "cost_daily",
+    "recommendation_pkey": "recommendation",
+}
+TENANT = "(tenant_id = (NULLIF(current_setting('app.tenant_id'::text, true), ''::text))::uuid)"
+DATES = "(usage_date >= '2026-12-01'::date) AND (usage_date < '2027-01-01'::date)"
+
+
+def scan(kind: str, **extra: Any) -> dict[str, Any]:
+    node: dict[str, Any] = {"Node Type": kind}
+    if kind in ("Seq Scan", "Index Scan", "Index Only Scan", "Bitmap Heap Scan"):
+        node["Relation Name"] = "cost_daily"
+    node.update(extra)
+    return node
+
+
+def agg(*children: dict[str, Any]) -> dict[str, Any]:
+    return {"Node Type": "Aggregate", "Plans": list(children)}
+
+
+def findings(plan: dict[str, Any]) -> list[str]:
+    return [f.problem for f in g.shape_findings("summary", 0, plan, INDEX_TABLES)]
+
+
+# --- reading expressions ------------------------------------------------------------------------
+
+
+def test_conjuncts_split_only_top_level_and() -> None:
+    expr = f"({TENANT} AND {DATES})"
+    parts = g.conjuncts(expr)
+    assert len(parts) == 3
+    assert parts[0].startswith("(tenant_id =")
+    # An AND inside a nested bracket or a quoted string is not a split point.
+    assert g.conjuncts("((a = 1) AND ((b = 2) OR (c = 3)))") == ["(a = 1)", "((b = 2) OR (c = 3))"]
+    assert g.conjuncts("((name = 'x AND y') AND (d = 1))") == ["(name = 'x AND y')", "(d = 1)"]
+    assert g.conjuncts(None) == []
+
+
+def test_columns_are_the_left_hand_side_of_each_condition() -> None:
+    assert g.columns(f"({TENANT} AND {DATES})") == {"tenant_id", "usage_date"}
+    assert g.columns("(c.usage_date <= '2026-12-24'::date)") == {"usage_date"}
+    assert g.columns("(charge_category <> 'Tax'::text)") == {"charge_category"}
+    # A column only on the right of the operator is not what the index is searched by.
+    assert g.columns("('2026-12-01'::date <= usage_date)") == set()
+
+
+# --- plan-shape rules -----------------------------------------------------------------------------
+
+
+def test_3a_2_index_scan_with_workspace_and_dates_in_index_cond_passes() -> None:
+    plan = agg(scan("Index Scan", **{"Index Cond": f"({TENANT} AND {DATES})"}))
+    assert findings(plan) == []
+
+
+def test_seq_scan_on_cost_daily_fails() -> None:
+    plan = agg(scan("Seq Scan", Filter=f"({TENANT} AND {DATES})"))
+    assert findings(plan) == ["reads the whole table"]
+
+
+def test_workspace_only_in_filter_fails() -> None:
+    plan = agg(scan("Index Scan", **{"Index Cond": f"({DATES})", "Filter": TENANT}))
+    assert findings(plan) == ["workspace not in Index Cond"]
+
+
+def test_dates_only_in_filter_fail() -> None:
+    """The service index found by workspace alone reads all 13 months to keep one."""
+    plan = agg(
+        scan(
+            "Index Scan",
+            **{"Index Cond": f"({TENANT} AND (service_code = 'AmazonEC2'::text))",
+               "Filter": f"({DATES})"},
+        )
+    )  # fmt: skip
+    assert findings(plan) == ["usage_date only in Filter"]
+
+
+def test_other_filters_are_allowed() -> None:
+    plan = agg(
+        scan(
+            "Index Only Scan",
+            **{"Index Cond": f"({TENANT} AND {DATES})", "Filter": "(charge_category <> 'Tax')"},
+        )
+    )
+    assert findings(plan) == []
+
+
+def test_bitmap_index_scan_is_checked_through_its_index_name() -> None:
+    good = {
+        "Node Type": "Bitmap Index Scan",
+        "Index Name": "cost_daily_tenant_id_usage_date_idx",
+        "Index Cond": f"({TENANT} AND {DATES})",
+    }
+    heap = scan("Bitmap Heap Scan", **{"Recheck Cond": f"({TENANT} AND {DATES})"})
+    assert findings(agg({**heap, "Plans": [good]})) == []
+    bad = {**good, "Index Cond": f"({DATES})"}
+    assert findings(agg({**heap, "Plans": [bad]})) == ["workspace not in Index Cond"]
+
+
+def test_dates_filtered_above_a_bitmap_index_scan_fail() -> None:
+    """A bitmap scan's leftover conditions are the Bitmap Heap Scan's Filter: the dates there
+    mean the index read every day of the workspace."""
+    tenant_only = {
+        "Node Type": "Bitmap Index Scan",
+        "Index Name": "cost_daily_tenant_id_usage_date_idx",
+        "Index Cond": TENANT,
+    }
+    heap = scan("Bitmap Heap Scan", **{"Recheck Cond": TENANT, "Filter": f"({DATES})"})
+    assert findings(agg({**heap, "Plans": [tenant_only]})) == ["usage_date only in Filter"]
+    # Under a BitmapAnd, any index that holds the dates is enough.
+    dated = {**tenant_only, "Index Cond": f"({TENANT} AND {DATES})"}
+    both = {"Node Type": "BitmapAnd", "Plans": [tenant_only, dated]}
+    assert findings(agg({**heap, "Plans": [both]})) == []
+
+
+def test_workspace_rechecked_on_every_row_fails() -> None:
+    """Under row-level security the workspace is current_setting(...)::uuid: in a Filter it is
+    worked out again for every row (10 us a row on the 3x dataset, ADR-028 §6). An OR of two
+    date ranges puts it there under a BitmapOr."""
+    arm = {
+        "Node Type": "Bitmap Index Scan",
+        "Index Name": "cost_daily_tenant_id_usage_date_idx",
+        "Index Cond": f"({TENANT} AND {DATES})",
+    }
+    heap = scan("Bitmap Heap Scan", **{"Recheck Cond": f"(({TENANT} AND {DATES}) OR ({TENANT}))",
+                                         "Filter": TENANT})  # fmt: skip
+    either = {"Node Type": "BitmapOr", "Plans": [arm, arm]}
+    assert findings(agg({**heap, "Plans": [either]})) == ["workspace checked on every row"]
+    single = scan("Bitmap Heap Scan", **{"Recheck Cond": f"({TENANT} AND {DATES})"})
+    assert findings(agg({**single, "Plans": [arm]})) == []
+
+
+def test_a_sort_or_hash_that_went_to_disk_fails() -> None:
+    """Past work_mem (4 MB) a sort or a hash table is written to temporary files: the largest
+    workspace's changes and monthly charges took seconds that way (ADR-028 §6)."""
+    under = scan("Index Scan", **{"Index Cond": f"({TENANT} AND {DATES})"})
+    on_disk = {"Node Type": "Sort", "Sort Method": "external merge", "Sort Space Type": "Disk",
+               "Sort Space Used": 20392, "Plans": [under]}  # fmt: skip
+    assert findings(agg(on_disk)) == ["sorted on disk"]
+    in_memory = {**on_disk, "Sort Method": "quicksort", "Sort Space Type": "Memory"}
+    assert findings(agg(in_memory)) == []
+    hashed = {"Node Type": "Aggregate", "Strategy": "Hashed", "Plans": [under]}
+    assert findings({**hashed, "HashAgg Batches": 5, "Disk Usage": 9000}) == ["hashed on disk"]
+    assert findings({**hashed, "HashAgg Batches": 1, "Disk Usage": 0}) == []
+    assert findings({"Node Type": "Aggregate", "Strategy": "Sorted", "Plans": [under]}) == []
+    join = {"Node Type": "Hash", "Plans": [under]}
+    assert findings({**join, "Hash Batches": 4, "Original Hash Batches": 1}) == ["hashed on disk"]
+    assert findings({**join, "Hash Batches": 1, "Original Hash Batches": 1}) == []
+
+
+def test_3a_2_a_sort_or_hash_that_went_to_disk_in_a_parallel_worker_fails() -> None:
+    """Under a Gather Merge each worker sorts its share: EXPLAIN ANALYZE reports the leader's
+    sort on the node and each worker's in ``Workers`` (PostgreSQL 16, FORMAT JSON). A worker
+    that wrote to disk is a sort on disk even when the leader's stayed in memory, or when the
+    leader did not sort at all (review N5)."""
+    under = scan("Index Scan", **{"Index Cond": f"({TENANT} AND {DATES})"})
+    worker_disk = {"Worker Number": 0, "Sort Method": "external merge", "Sort Space Used": 9000,
+                   "Sort Space Type": "Disk"}  # fmt: skip
+    worker_mem = {"Worker Number": 1, "Sort Method": "quicksort", "Sort Space Used": 900,
+                  "Sort Space Type": "Memory"}  # fmt: skip
+    leader_mem = {"Node Type": "Sort", "Sort Method": "quicksort", "Sort Space Type": "Memory",
+                  "Sort Space Used": 900, "Plans": [under]}  # fmt: skip
+    gather = {"Node Type": "Gather Merge", "Plans": []}
+    both = {**leader_mem, "Workers": [worker_mem, worker_disk]}
+    assert findings({**gather, "Plans": [both]}) == ["sorted on disk"]
+    no_leader = {"Node Type": "Sort", "Plans": [under], "Workers": [worker_disk]}
+    assert findings({**gather, "Plans": [no_leader]}) == ["sorted on disk"]
+    assert findings({**gather, "Plans": [{**leader_mem, "Workers": [worker_mem]}]}) == []
+    hashed = {"Node Type": "Aggregate", "Strategy": "Hashed", "Plans": [under],
+              "HashAgg Batches": 1, "Disk Usage": 0}  # fmt: skip
+    spilled = {**hashed, "Workers": [{"Worker Number": 0, "HashAgg Batches": 4,
+                                      "Disk Usage": 4096}]}  # fmt: skip
+    assert findings(spilled) == ["hashed on disk"]
+    calm = {**hashed, "Workers": [{"Worker Number": 0, "HashAgg Batches": 1, "Disk Usage": 0}]}
+    assert findings(calm) == []
+
+
+def test_other_tables_are_not_held_to_the_rule() -> None:
+    plan = {"Node Type": "Seq Scan", "Relation Name": "recommendation"}
+    assert findings(plan) == []
+
+
+# --- timing and budget ----------------------------------------------------------------------------
+
+
+def test_budget_follows_from_the_2_second_bar() -> None:
+    # 2,000 ms - 3 waves x (150 ms round trip + 50 ms app) = 1,400 ms of database time.
+    assert g.WAVES == 3
+    assert g.DB_BUDGET_MS == 1_400
+    assert g.WARM_BUDGET_MS == 700
+    assert g.COLD_BUDGET_MS == 1_400
+    assert workload.OVERVIEW_BAR_MS == 2_000
+
+
+def test_timing_adds_planning_and_execution() -> None:
+    explained = [{"Plan": {}, "Planning Time": 1.5, "Execution Time": 10.25}]
+    assert g.timing_ms(explained) == pytest.approx(11.75)
+    assert g.buffers({"Shared Hit Blocks": 7, "Shared Read Blocks": 3}) == 10
+
+
+def result(
+    ms: list[list[float]], requests: list[str] | None = None, tier: str = "t5"
+) -> g.WorkspaceResult:
+    names = requests or [n for n, _, _ in workload.OVERVIEW]
+    statements = [
+        g.StatementResult(names[i % len(names)], i, "SELECT 1", runs, 1, {"Plan": {}})
+        for i, runs in enumerate(ms)
+    ]
+    return g.WorkspaceResult("t", tier, statements)
+
+
+def ten(per_statement: float, runs: int = 3) -> list[list[float]]:
+    return [[per_statement] * runs for _ in workload.OVERVIEW]
+
+
+def test_3a_2_under_budget_passes_and_over_budget_fails() -> None:
+    n = len(workload.OVERVIEW)
+    assert g.verdict([result(ten(g.WARM_BUDGET_MS / n))]).ok  # exactly the budget
+    over = g.verdict([result(ten(g.WARM_BUDGET_MS / n + 0.01))])
+    assert not over.ok
+    assert "Overview SQL" in over.problems[0]
+
+
+def test_median_is_used_for_the_warm_run() -> None:
+    n = len(workload.OVERVIEW)
+    # One slow outlier per statement does not move the median.
+    runs = [[g.WARM_BUDGET_MS, 1.0, 1.0] for _ in range(n)]
+    assert g.verdict([result(runs)]).ok
+
+
+def test_cold_run_has_its_own_budget() -> None:
+    n = len(workload.OVERVIEW)
+    first_slow = [[g.COLD_BUDGET_MS / n + 1, 1.0, 1.0] for _ in range(n)]
+    assert g.verdict([result(first_slow)]).ok  # not judged as cold unless asked
+    cold = g.verdict([result(first_slow)], cold=True)
+    assert not cold.ok and "cold" in cold.problems[0]
+    within = [[g.COLD_BUDGET_MS / n, 1.0, 1.0] for _ in range(n)]
+    assert g.verdict([result(within)], cold=True).ok
+
+
+def test_a_cold_run_is_judged_by_the_cold_budget_only() -> None:
+    """The cold step explains each statement once, right after the restart: that one run is
+    the cold time, not a warm median (CI run 51577949014 failed xl on both)."""
+    n = len(workload.OVERVIEW)
+    once = [[g.COLD_BUDGET_MS / n] for _ in range(n)]  # over the warm budget, within the cold
+    assert g.verdict([result(once)], cold=True).ok
+
+
+def test_3a_2_xl_cold_is_held_to_the_accepted_ceiling() -> None:
+    """Founder decision 24 Dec 2026: the XL workspace's cold first Overview may take up to
+    about 2.4 s (CI measured 2,404 ms of database time in run 51588978624, and 1,057 to
+    2,748 ms across runners). The gate holds it to 3,000 ms (2.4 s plus about 25% for a CI
+    runner's disk): above that the run fails (after one retry, see below). Every other
+    tier keeps the 1,400 ms cold budget, XL keeps the 700 ms warm budget and its plan rules."""
+    assert g.XL_COLD_ACCEPTED_MS == 2_400
+    assert g.COLD_CEILING_MS == {"xl": 3_000.0}
+    n = len(workload.OVERVIEW)
+    measured = [[2404.2 / n] for _ in range(n)]
+    v = g.verdict([result(measured, tier="xl")], cold=True)
+    assert v.ok and v.problems == []
+    assert len(v.notes) == 1 and "3000 ms" in v.notes[0] and "24 Dec 2026" in v.notes[0]
+    assert g.verdict([result([[3000.0 / n] for _ in range(n)], tier="xl")], cold=True).ok
+    over = g.verdict([result([[3000.0 / n + 0.01] for _ in range(n)], tier="xl")], cold=True)
+    assert not over.ok and "xl: cold Overview SQL" in over.problems[0]
+    assert "3000 ms" in over.problems[0]
+    # Every other tier: 1,400 ms cold.
+    assert not g.verdict([result(measured, tier="t5")], cold=True).ok
+    # Warm: 700 ms for XL too.
+    assert not g.verdict([result(ten(g.WARM_BUDGET_MS / n + 0.01), tier="xl")]).ok
+    # Its plan rules still fail it.
+    shape = result(measured, tier="xl")
+    shape.findings.append(g.Finding("daily", 3, "cost_daily", "Seq Scan", "reads the whole table"))
+    assert not g.verdict([shape], cold=True).ok
+
+
+def blocks_result(total: int, tier: str = "xl", ms: float = 1.0) -> g.WorkspaceResult:
+    """One Overview, ``ms`` per statement, whose statements read ``total`` blocks in all."""
+    r = result([[ms] for _ in workload.OVERVIEW], tier=tier)
+    for s in r.statements:
+        s.blocks = 0
+    r.statements[0].blocks = total
+    return r
+
+
+def test_3a_2_xl_cold_blocks_are_held_to_a_ceiling() -> None:
+    """Blocks read do not change with the runner the way time does: on 24 Dec 2026 the same SQL
+    read 53,620 to 56,062 blocks cold in five CI runs while its time went from 1,057 to
+    2,748 ms. With the calendar pinned (``--today``), the XL Overview's blocks are a guard that
+    cannot flake: 62,000 is about 11% over the most measured. A plan that reads more fails on
+    any runner and is never retried (ADR-028 §4.2)."""
+    assert g.COLD_BLOCK_CEILING == {"xl": 62_000}
+    assert g.verdict([blocks_result(62_000)], cold=True).ok
+    over = g.verdict([blocks_result(62_001)], cold=True)
+    assert not over.ok and over.timing == []
+    assert over.problems == [
+        "xl: cold Overview read 62001 blocks > its 62000 block ceiling (ADR-028 §4.2)"
+    ]
+    # Every statement's blocks count.
+    split = blocks_result(31_001)
+    split.statements[1].blocks = 31_000
+    assert not g.verdict([split], cold=True).ok
+    # The other tiers have no block ceiling, and a warm run is judged on its time.
+    assert g.verdict([blocks_result(100_000, tier="t5")], cold=True).ok
+    assert g.verdict([blocks_result(100_000)]).ok
+
+
+def test_3a_2_a_cold_run_over_time_only_is_retried_once() -> None:
+    """A runner's disk made the same SQL 2.6 times slower (cold XL 1,057 to 2,748 ms). A cold
+    run that fails on time alone exits RETRY_EXIT: CI restarts PostgreSQL, drops the caches and
+    runs it once more with ``--retry``, and fails if that run is over time too. Plan rules, the
+    block ceiling, an empty capture and the warm budget fail at once (ADR-028 §4.2)."""
+    n = len(workload.OVERVIEW)
+    assert g.RETRY_EXIT == 4
+    slow_xl = result([[3000.0 / n + 0.01] for _ in range(n)], tier="xl")
+    v = g.verdict([slow_xl], cold=True)
+    assert not v.ok and v.timing == v.problems and len(v.timing) == 1
+    assert g.exit_code(v, retry=False) == 4
+    assert g.exit_code(v, retry=True) == 1
+    # Every other tier's 1,400 ms cold budget is time too.
+    slow_t5 = g.verdict([result([[g.COLD_BUDGET_MS / n + 0.01] for _ in range(n)])], cold=True)
+    assert g.exit_code(slow_t5, retry=False) == 4
+    fine = g.verdict([result([[1.0] for _ in range(n)], tier="xl")], cold=True)
+    assert g.exit_code(fine, retry=False) == 0 == g.exit_code(fine, retry=True)
+    # Anything else as well as the time: no retry.
+    shape = result([[3000.0 / n + 0.01] for _ in range(n)], tier="xl")
+    shape.findings.append(g.Finding("daily", 3, "cost_daily", "Seq Scan", "reads the whole table"))
+    assert g.exit_code(g.verdict([shape], cold=True), retry=False) == 1
+    heavy = g.verdict([blocks_result(62_001, ms=3000.0 / n + 0.01)], cold=True)
+    assert len(heavy.problems) == 2 and g.exit_code(heavy, retry=False) == 1
+    empty = g.verdict([slow_xl, g.WorkspaceResult("t", "t5", [])], cold=True)
+    assert g.exit_code(empty, retry=False) == 1
+    # A warm run over its budget is not retried.
+    warm = g.verdict([result(ten(g.WARM_BUDGET_MS / n + 0.01))])
+    assert not warm.ok and warm.timing == [] and g.exit_code(warm, retry=False) == 1
+
+
+def test_3a_2_the_gate_pins_the_calendar_of_the_cost_requests() -> None:
+    """``--today`` goes to every cost request of the Overview (the routes take ``today`` so
+    tests and demos can pin the month), so a seed with the same ``--today`` gives the same
+    windows and the same blocks every run; the other requests are left alone."""
+    base, day = "/v1/tenants/t", date(2026, 12, 24)
+    assert g.overview_url(base, "/costs/summary", "cost", day) == (
+        "/v1/tenants/t/costs/summary?today=2026-12-24"
+    )
+    assert g.overview_url(base, "/costs/daily?days=30", "cost", day) == (
+        "/v1/tenants/t/costs/daily?days=30&today=2026-12-24"
+    )
+    assert g.overview_url(base, "/fx/current", "api", day) == "/v1/tenants/t/fx/current"
+    assert g.overview_url(base, "/v1/me", "api", day) == "/v1/me"
+    assert g.overview_url(base, "/costs/summary", "cost", None) == "/v1/tenants/t/costs/summary"
+    pinned = [g.overview_url(base, p, k, day) for _, p, k in workload.OVERVIEW]
+    assert sum("today=2026-12-24" in u for u in pinned) == 5  # summary, credits, daily, ...
+
+
+def test_3a_2_the_cli_exit_code_and_its_calendar(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """main: a cold run over time only exits 4, with ``--retry`` 1, and says so in the summary;
+    ``--today`` reaches the capture."""
+    n = len(workload.OVERVIEW)
+    tenant = "00000000-0000-0000-0000-000000000001"
+    manifest = tmp_path / "seed.json"
+    manifest.write_text(
+        json.dumps([{"tier": "xl", "tenantId": tenant, "emails": ["a@example.com"]}]),
+        encoding="utf-8",
+    )
+    sql = tmp_path / "sql.json"
+    g.save_capture(sql, {"xl": []})
+    monkeypatch.setattr(g, "_configure", lambda url: None)
+    slow = [[3000.0 / n + 0.01] for _ in range(n)]
+    monkeypatch.setattr(g, "check_workspace", lambda *a, **k: result(slow, tier="xl"))
+    summary = tmp_path / "summary.md"
+    args = ["--database-url", "postgresql://x", "--manifest", str(manifest), "--tiers", "xl",
+            "--captured", str(sql), "--cold", "--runs", "1", "--summary", str(summary)]  # fmt: skip
+    assert g.main(args) == 4
+    first = summary.read_text(encoding="utf-8")
+    assert "over time only" in first and "once more" in first
+    assert g.main([*args, "--retry"]) == 1
+    retried = summary.read_text(encoding="utf-8")[len(first) :]
+    assert "cold retry" in retried and "FAILED" in retried and "once more" not in retried
+
+    seen: list[Any] = []
+    monkeypatch.setattr(
+        g, "capture_workspace", lambda email, t, today=None: seen.append((t, today)) or []
+    )
+    out = tmp_path / "caps.json"
+    base = ["--database-url", "postgresql://x", "--manifest", str(manifest), "--tiers", "xl"]
+    assert g.main([*base, "--capture-only", str(out), "--today", "2026-12-24"]) == 0
+    assert g.main([*base, "--capture-only", str(out)]) == 0
+    assert seen == [(tenant, date(2026, 12, 24)), (tenant, None)]
+
+
+def run_cold_step(tmp_path: Path, codes: list[int]) -> tuple[int, list[str]]:
+    """Run ci.yml's cold step in bash with docker, sudo and uv stubbed: each gate run exits
+    with the next of ``codes``. Returns the step's exit code and what the stubs were asked."""
+    flow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    step = next(
+        s for s in flow["jobs"]["perf-gate"]["steps"] if s.get("name", "").startswith("Gate, cold")
+    )
+    stubs = tmp_path / "bin"
+    stubs.mkdir(parents=True)
+    log = tmp_path / "calls.log"
+    (tmp_path / "codes").write_text("\n".join(map(str, codes)) + "\n", encoding="utf-8")
+    stub = '#!/bin/sh\necho "$(basename "$0") $*" >> "$LOG"\n'
+    for name in ("docker", "sync"):
+        (stubs / name).write_text(stub, encoding="utf-8", newline="\n")
+    # sudo tee reads what is piped to it.
+    (stubs / "sudo").write_text(stub + "cat > /dev/null\n", encoding="utf-8", newline="\n")
+    (stubs / "uv").write_text(
+        '#!/bin/sh\necho "uv $*" >> "$LOG"\ncode=$(head -n 1 "$CODES")\n'
+        'sed -i 1d "$CODES"\nexit "$code"\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    for f in stubs.iterdir():
+        f.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+        "LOG": str(log),
+        "CODES": str(tmp_path / "codes"),
+        "PG": "pg",
+        "APP_URL": "postgresql://x",
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
+    }
+    bash = shutil.which("bash")
+    assert bash, "bash runs the workflow's steps"
+    done = subprocess.run(  # noqa: S603 - the workflow's own step, stubbed
+        [bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=tmp_path,
+    )
+    calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return done.returncode, calls
+
+
+def test_3a_2_ci_retries_a_cold_run_over_time_once(tmp_path: Path) -> None:
+    """ci.yml's cold step: exit 4 (time only) restarts PostgreSQL, drops the caches and runs the
+    gate once more with ``--retry`` and its own report; that run decides. Any other failure
+    fails the step at once, and a pass is not run again."""
+    code, calls = run_cold_step(tmp_path / "a", [0])
+    gates = [c for c in calls if c.startswith("uv ")]
+    assert code == 0 and len(gates) == 1 and "--cold" in gates[0] and "--retry" not in gates[0]
+    assert "--report perf-gate-cold.json" in gates[0]
+    assert calls.index(next(c for c in calls if c.startswith("docker restart"))) < calls.index(
+        gates[0]
+    )
+    assert any(c.startswith("sudo tee /proc/sys/vm/drop_caches") for c in calls)
+
+    code, calls = run_cold_step(tmp_path / "b", [4, 0])
+    gates = [c for c in calls if c.startswith("uv ")]
+    assert code == 0 and len(gates) == 2
+    assert "--retry" in gates[1] and "--report perf-gate-cold-retry.json" in gates[1]
+    assert sum(c.startswith("docker restart") for c in calls) == 2
+    assert sum(c.startswith("sudo tee /proc/sys/vm/drop_caches") for c in calls) == 2
+
+    code, calls = run_cold_step(tmp_path / "c", [4, 1])
+    assert code == 1 and sum(c.startswith("uv ") for c in calls) == 2
+
+    code, calls = run_cold_step(tmp_path / "d", [1, 0])
+    assert code == 1 and sum(c.startswith("uv ") for c in calls) == 1
+
+
+def test_3a_2_ci_pins_the_perf_gates_calendar() -> None:
+    """The seed and the captured Overview use one fixed day: 24 Dec 2026, the day decision (a)'s
+    times and the block ceiling were measured (ADR-028 §4.2). The retry's report is kept."""
+    flow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    job = flow["jobs"]["perf-gate"]
+    assert job["env"]["PERF_TODAY"] == "2026-12-24"
+    # One command per line, continuation lines joined.
+    runs = {
+        s.get("name", ""): s.get("run", "").replace("\\\n", " ").splitlines() for s in job["steps"]
+    }
+    seed = next(r for n, r in runs.items() if n.startswith("Seed 13 months"))
+    command = next(line for line in seed if "cloudoptics.perf.seed" in line)
+    assert '--today "$PERF_TODAY"' in command
+    capture = [line for line in runs["Gate, warm (median of 3 runs)"] if "--capture-only" in line]
+    assert len(capture) == 1 and '--today "$PERF_TODAY"' in capture[0]
+    upload = next(s for s in job["steps"] if "upload-artifact" in s.get("uses", ""))
+    assert "perf-gate-cold-retry.json" in upload["with"]["path"]
+
+
+def test_the_cold_summary_shows_the_first_run_not_the_median() -> None:
+    r = result([[30.0, 5.0, 5.0], [80.0, 50.0, 50.0]], requests=["me", "summary"])
+    cold = g.summary_markdown([r], g.Verdict(True, []), cold=True)
+    assert "Cold (first run)" in cold and "| 110.0 |" in cold and "summary (80.0 ms)" in cold
+    warm = g.summary_markdown([r], g.Verdict(True, []), cold=False)
+    assert "Warm (median)" in warm and "| 55.0 |" in warm and "summary (50.0 ms)" in warm
+
+
+def test_a_request_without_sql_fails_so_an_empty_capture_cannot_pass() -> None:
+    v = g.verdict([g.WorkspaceResult("t", "xl", [])])
+    assert not v.ok
+    assert any("no SQL captured for summary" in p for p in v.problems)
+
+
+def test_findings_fail_the_verdict() -> None:
+    r = result(ten(1.0))
+    r.findings.append(g.Finding("daily", 3, "cost_daily", "Seq Scan", "reads the whole table"))
+    v = g.verdict([r])
+    assert not v.ok and "daily statement 3" in v.problems[0]
+
+
+def test_summary_names_the_slowest_request() -> None:
+    r = result([[5.0], [50.0]], requests=["me", "summary"])
+    text = g.summary_markdown([r], g.Verdict(True, []), cold=False)
+    assert "passed" in text and "summary (50.0 ms)" in text
+
+
+def test_saved_statements_keep_their_parameter_types(tmp_path: Any) -> None:
+    import uuid
+    from datetime import date, datetime
+    from decimal import Decimal
+
+    params = {
+        "t": uuid.UUID("00000000-0000-0000-0000-000000000001"),
+        "d": date(2026, 12, 1),
+        "at": datetime(2026, 12, 24, 8, 30),
+        "x": Decimal("1.50"),
+        "ids": [1, 2],
+        "n": None,
+        "flag": True,
+    }
+    caps = {"xl": [g.Captured("summary", "SELECT 1", params, {"t": "a", "u": "b"})]}
+    g.save_capture(tmp_path / "c.json", caps)
+    assert g.load_capture(tmp_path / "c.json") == caps
+    with pytest.raises(TypeError):
+        g.save_capture(tmp_path / "bad.json", {"xl": [g.Captured("me", "x", {"o": object()}, {})]})
+
+
+def test_3a_2_the_replay_runs_with_the_apps_jit_setting() -> None:
+    """The app's connections run without JIT (``db_jit`` off): the gate explains each statement
+    the same way, or CI would time compiling that production never does (ADR-028 §6.3)."""
+    assert g.replay_settings(jit=False, no_seqscan=False) == ["SET LOCAL jit = off"]
+    assert g.replay_settings(jit=True, no_seqscan=False) == []
+    assert g.replay_settings(jit=False, no_seqscan=True) == [
+        "SET LOCAL jit = off",
+        "SET LOCAL enable_seqscan = off",
+    ]
+
+
+def test_statements_are_rewritten_with_numbered_parameters_for_prepare() -> None:
+    """PREPARE takes $1, $2, ...: each named parameter gets one number however often it is
+    used, ``%%`` is a literal percent sign, and positional ``%s`` count in order."""
+    text, values = g.to_positional(
+        "SELECT a FROM t WHERE x = %(x)s AND y LIKE 'a%%' AND (z = %(x)s OR w = %(w)s)",
+        {"x": 1, "w": "b", "unused": 3},
+    )
+    assert text == "SELECT a FROM t WHERE x = $1 AND y LIKE 'a%' AND (z = $1 OR w = $2)"
+    assert values == [1, "b"]
+    assert g.to_positional("SELECT %s, %s", (5, 6)) == ("SELECT $1, $2", [5, 6])
+    assert g.to_positional("SELECT 1", None) == ("SELECT 1", [])
+
+
+def test_3a_2_the_generic_replay_forces_a_generic_plan() -> None:
+    """psycopg prepares a statement after 5 executions on a connection (prepare_threshold), and
+    PostgreSQL may then run it with a generic plan, made without the parameters' values
+    (PREPARE docs). The gate replays each statement once that way (review N5)."""
+    assert g.replay_settings(jit=False, no_seqscan=True, generic=True) == [
+        "SET LOCAL jit = off",
+        "SET LOCAL enable_seqscan = off",
+        "SET LOCAL plan_cache_mode = force_generic_plan",
+    ]
+    assert g.GENERIC not in g.replay_settings(jit=False, no_seqscan=True)
+
+
+def test_3a_2_a_finding_in_a_generic_plan_fails_the_gate() -> None:
+    """The plan rules read the generic replay's plans too, and say which plan broke them."""
+    good = {"Plan": agg(scan("Index Scan", **{"Index Cond": f"({TENANT} AND {DATES})"}))}
+    whole = {"Plan": agg(scan("Seq Scan", Filter=f"({TENANT} AND {DATES})"))}
+    custom = [g.StatementResult("daily", 3, "SELECT 1", [1.0], 1, good)]
+    generic = [g.StatementResult("daily", 3, "SELECT 1", [1.0], 1, whole)]
+    assert g.plan_findings(custom, [], INDEX_TABLES) == []
+    found = g.plan_findings(custom, generic, INDEX_TABLES)
+    assert [f.problem for f in found] == ["reads the whole table (generic plan)"]
+    assert [f.problem for f in g.plan_findings(generic, [], INDEX_TABLES)] == [
+        "reads the whole table"
+    ]
+    r = result(ten(1.0))
+    r.findings += found
+    v = g.verdict([r])
+    assert not v.ok and "generic plan" in v.problems[0]
+
+
+def test_3a_2_an_unexpected_error_prints_its_type_only(
+    monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    """CI logs are public: a psycopg error carries the SQL and its parameters (review N7)."""
+
+    def boom(argv: Any = None) -> int:
+        raise RuntimeError("SELECT * FROM cost_daily WHERE tenant_id = 'secret-tenant'")
+
+    monkeypatch.setattr(g, "main", boom)
+    assert g.cli([]) == 1
+    out = capsys.readouterr()
+    assert "RuntimeError" in out.err and "secret-tenant" not in out.err + out.out
+
+    # The gate's own messages are shown.
+    def own(argv: Any = None) -> int:
+        raise g.GateError("me answered 500")
+
+    monkeypatch.setattr(g, "main", own)
+    assert g.cli([]) == 1
+    assert "me answered 500" in capsys.readouterr().err
+
+
+# --- against the database: the real routes, the real SQL ---------------------------------------
+
+
+async def test_3a_2_app_connections_run_without_jit(app: Any) -> None:
+    """JIT compiling costs more than it saves on the Overview's statements: 30 ms for a lookup
+    of three blocks, 200 ms of a 270 ms statement, on the CI runner (ADR-028 §6.3; PostgreSQL
+    docs, "When to JIT?"). Both of the app's pools connect with it off unless the setting
+    turns it back on."""
+    from sqlalchemy import text
+
+    from cloudoptics.platform.db import get_sessionmaker, get_side_engine
+    from cloudoptics.platform.settings import get_settings
+
+    assert get_settings().db_jit is False
+    async with get_sessionmaker()() as session:
+        assert (await session.execute(text("SHOW jit"))).scalar() == "off"
+    async with get_side_engine().connect() as conn:
+        assert (await conn.execute(text("SHOW jit"))).scalar() == "off"
+
+
+def test_3a_2_the_jit_startup_parameter_needs_a_direct_database_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The app turns JIT off with libpq's ``options`` startup parameter. PgBouncer (behind
+    DigitalOcean's connection pools) "allows only parameters it can keep track of in startup
+    packets... All other parameters will raise an error" (pgbouncer.org, config), and jit is
+    not one of them. So staging's database URLs must stay the cluster's own connection, never a
+    pool's, until JIT is turned off another way first (ADR-028 §6.3 and §7.2): this test fails
+    when provision.py builds the app's URL from anything but the cluster's connection."""
+    import importlib.util
+    from pathlib import Path
+
+    from cloudoptics.platform import db
+    from cloudoptics.platform.settings import get_settings
+
+    assert get_settings().db_jit is False
+    assert db._connect_args() == {"options": "-c jit=off"}
+    path = Path(__file__).resolve().parents[3] / "infra" / "digitalocean" / "provision.py"
+    spec = importlib.util.spec_from_file_location("provision_jit", path)
+    assert spec and spec.loader
+    provision = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(provision)
+    paths: list[str] = []
+
+    def call(method: str, url: str, body: Any = None) -> dict[str, Any]:
+        paths.append(url)
+        users = [{"name": n, "password": f"pw-{n}"} for n in ("doadmin", "cloudoptics_app")]
+        return {"users": users}
+
+    monkeypatch.setattr(provision, "call", call)
+    cluster = {"id": "c1", "connection": {"host": "db-direct.example.com", "port": 25060}}
+    urls = provision.app_secrets(cluster)
+    for key in ("APP_DATABASE_URL", "OWNER_DATABASE_URL"):
+        assert "@db-direct.example.com:25060/" in urls[key], key
+    assert not any("/pools" in u for u in paths)
+
+
+@pytest.fixture
+def gate_settings(app: Any) -> Any:
+    """The gate's settings (query cache off), put back afterwards for the other tests."""
+    import os
+
+    from cloudoptics.platform.settings import get_settings
+
+    before = os.environ.get("CLOUDOPTICS_QUERY_CACHE_ENTRIES")
+    os.environ["CLOUDOPTICS_QUERY_CACHE_ENTRIES"] = "0"
+    get_settings.cache_clear()
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("CLOUDOPTICS_QUERY_CACHE_ENTRIES", None)
+        else:
+            os.environ["CLOUDOPTICS_QUERY_CACHE_ENTRIES"] = before
+        get_settings.cache_clear()
+
+
+def test_3a_2_the_gate_reads_the_overviews_own_sql_and_its_indexes(
+    database: dict[str, str], gate_settings: Any
+) -> None:
+    """Seeds a workspace, loads its Overview through the app, and explains every statement:
+    every request ran SQL, cost_daily is read by the workspace's index with the dates in the
+    Index Cond, and nothing is left behind by the rolled-back EXPLAIN ANALYZE. The seed and the
+    capture share a pinned day that is not today, and every cost request reads that calendar."""
+    import psycopg
+
+    from cloudoptics.perf import seed as s
+
+    pinned = date(2026, 6, 30)
+    tier = next(t for t in workload.tiers() if t.name == "t2")
+    w = s.Workspace(201, 910, tier, True)
+    url = database["app"].replace("postgresql+psycopg://", "postgresql://")
+    with psycopg.connect(url, autocommit=True) as conn:
+        s.seed(conn, [w], pinned)
+    captured = g.capture_workspace(w.users[0], str(w.tenant_id), pinned)
+    assert {c.request for c in captured} >= set(g.OVERVIEW_REQUESTS)
+    costs = [c for c in captured if "cost_daily" in c.sql]
+    assert costs, "the Overview reads cost_daily"
+    sent = {
+        v
+        for c in costs
+        if isinstance(c.params, dict)
+        for v in c.params.values()
+        if type(v) is date and v.year < 9999
+    }
+    # The pinned day, its month and the next month's first day (an exclusive end), never today's.
+    assert {pinned, date(2026, 6, 1), date(2026, 7, 1)} <= sent
+    assert max(sent) == date(2026, 7, 1)
+    assert {c.request for c in costs} >= {"summary", "credits", "daily", "breakdown", "changes"}
+    # Read under the workspace's own row-level-security scope, as the app ran them.
+    assert all(c.scope.get("t") == str(w.tenant_id) for c in costs)
+    # Sign-in runs before a request sets the workspace: no scope is carried over.
+    assert all(c.scope.get("t", "") == "" for c in captured if "app_user_sign_in" in c.sql)
+    result = g.check_workspace(
+        database["app"], str(w.tenant_id), "t2", captured, 2, no_seqscan=True, generic=True
+    )
+    assert len(result.statements) == len(captured)
+    assert result.findings == []
+    # Each statement once more as a generic plan: its parameters stay $n in the plan.
+    assert len(result.generic) == len(captured)
+    with_params = [x for x in result.generic if "%(" in x.sql and "cost_daily" in x.sql]
+    assert with_params, "the Overview's statements take parameters"
+    assert all(re.search(r"\$\d", json.dumps(x.plan)) for x in with_params)
+    assert all(len(x.runs_ms) == 1 for x in result.generic)
+    v = g.verdict([result])
+    assert v.ok, v.problems
+    with psycopg.connect(url, autocommit=True) as conn, conn.transaction(), conn.cursor() as cur:
+        cur.execute(s.SCOPE, {"t": str(w.tenant_id)})
+        cur.execute("SELECT count(*) FROM ingest_batch")
+        assert cur.fetchone() == (13,)

@@ -1,5 +1,50 @@
 # Load tests (k6)
 
+## Stage 3a: 3x volume, 24-hour soak, the Overview bar (`scenarios.js`, ADR-028)
+
+`scenarios.js` is the PRD v2 3a-2 load test. Its page views follow the workload model
+(`apps/api/src/cloudoptics/perf/workload.py`, written to `workload.json`; a test keeps the two
+equal), and its workspaces come from the seeder (`python -m cloudoptics.perf.seed`, 13 months
+of bills; its `--manifest` file is the `WORKSPACES_FILE`).
+
+| `SCENARIO` | Executor | Rate (page views a minute) | Default length |
+|---|---|---|---|
+| `load-3x` | ramping-arrival-rate: 2 min up, hold, 1 min down | 30 (3x the expected peak minute) | 10m |
+| `soak-24h` | ramping-arrival-rate: 5 min up, hold | 4 (the expected peak hour) | 24h |
+| `spike` | ramping-arrival-rate: 10 s up, hold, 10 s down; Overview only | 60 | 3m |
+| `smoke` | constant-arrival-rate | 30 | 1m |
+| `signin` | one iteration: every test user signs in (creates their user row) | | |
+
+Beside the page views, every scenario but `spike` opens the XL workspace's Overview twice a
+minute (`overview_ms{tier:xl}`), and probes `/readyz` every 10 s (`probe_ms`, `probe_failed`:
+the API's connection pool). Thresholds: the whole Overview (three waves) p95 < 1,750 ms
+(`overview_ms`; PRD v2 §8's 2 s for a user in Lagos, less three waves' shorter round trip from
+the GitHub-hosted runner: `runnerBarMs` in `workload.json`, ADR-028 §5), cost requests p95 < 2 s
+and p99 < 4 s, other requests p95 < 500 ms, errors < 1%, checks > 99%, dropped iterations < 1%,
+`/readyz` p99 < 1 s. `http_req_connecting{kind:setup}` max < 1 s is a sanity bound whose real use
+is to put that line in the summary: setup's first request opens a new connection before any
+load, so its max is the runner's round trip to the API (A12, RB-24 step 9).
+
+Local run against a seeded database (no staging):
+
+```sh
+cd apps/api
+uv run python -m cloudoptics.perf.seed --database-url postgresql://cloudoptics_app:<pw>@localhost:5432/perf \
+  --scale 0.05 --manifest /abs/path/workspaces.json
+CLOUDOPTICS_ENVIRONMENT=test CLOUDOPTICS_AUTH_MODE=dev CLOUDOPTICS_RATE_LIMIT_USER_PER_MINUTE=1000000 \
+  CLOUDOPTICS_APP_DATABASE_URL=postgresql+psycopg://cloudoptics_app:<pw>@localhost:5432/perf \
+  uv run uvicorn cloudoptics.main:app --port 8000 &
+SCENARIO=smoke WORKSPACES_FILE=/abs/path/workspaces.json k6 run ../e2e/load/scenarios.js
+```
+
+(`WORKSPACES_FILE` takes an absolute path: k6 opens files relative to the script.) The
+`load-soak` workflow does the same on a runner (`target: runner`), and runs against staging
+only as an owner action (`target: staging`, docs/11g RB-24). The 24-hour soak runs in legs of
+at most 5 hours (a GitHub-hosted job stops at 6 hours); `python -m cloudoptics.perf.soak` then
+judges latency drift, the pool probe, the API's memory and restarts, and dropped iterations.
+
+## The earlier smoke test (`api.js`)
+
 `api.js` loads the main read endpoints and the bill (CUR) ingest path, with thresholds from the
 PRD (docs/06 §5.1, docs/11f §1.5):
 

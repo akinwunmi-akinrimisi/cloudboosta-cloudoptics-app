@@ -243,36 +243,41 @@ class MonthlyCharge:
     in_window: float  # this month's amount inside the run-rate window
 
 
+# A charge billed once a month is one billed on last month's 1st and on no other day of it.
+# The charges of the 1st are grouped (one day of bills), the groups with a bill later in the
+# month are dropped (NOT EXISTS), and this month's bills are summed for the few left (LATERAL).
+# The earlier form grouped two whole months and counted the distinct days, a sort that went to
+# disk: 3 to 5 seconds for the largest workspace at 3x volume (ADR-028 §6).
 _MONTHLY_CHARGES = """
-WITH monthly AS (
+WITH firsts AS (
     SELECT provider_account_id, service_code, max(service_name) AS service_name,
            coalesce(usage_type, '') AS usage_type, charge_category,
            sum(effective_cost_usd) AS amount
     FROM cost_daily
-    WHERE usage_date >= :prev AND usage_date < :start
+    WHERE usage_date = :prev
       AND charge_category NOT IN ('Tax', 'Credit')
       AND (CAST(:accounts AS text[]) IS NULL
            OR provider_account_id = ANY(CAST(:accounts AS text[])))
     GROUP BY provider_account_id, service_code, coalesce(usage_type, ''), charge_category
-    HAVING count(DISTINCT usage_date) = 1 AND min(usage_date) = :prev
-       AND abs(sum(effective_cost_usd)) >= :min
-), cur AS (
-    SELECT provider_account_id, service_code, coalesce(usage_type, '') AS usage_type,
-           charge_category,
-           sum(effective_cost_usd) AS amount,
-           coalesce(sum(effective_cost_usd) FILTER (WHERE usage_date >= :window), 0)
-               AS in_window
-    FROM cost_daily
-    WHERE usage_date >= :start AND usage_date <= :last
-      AND (CAST(:accounts AS text[]) IS NULL
-           OR provider_account_id = ANY(CAST(:accounts AS text[])))
-    GROUP BY provider_account_id, service_code, coalesce(usage_type, ''), charge_category
+    HAVING abs(sum(effective_cost_usd)) >= :min
 )
 SELECT m.service_name, m.usage_type, m.amount AS expected, c.amount IS NOT NULL AS billed,
        coalesce(c.in_window, 0) AS in_window
-FROM monthly m LEFT JOIN cur c
-  ON c.provider_account_id = m.provider_account_id AND c.service_code = m.service_code
- AND c.usage_type = m.usage_type AND c.charge_category = m.charge_category
+FROM firsts m LEFT JOIN LATERAL (
+    SELECT sum(effective_cost_usd) AS amount,
+           coalesce(sum(effective_cost_usd) FILTER (WHERE usage_date >= :window), 0)
+               AS in_window
+    FROM cost_daily d
+    WHERE d.usage_date >= :start AND d.usage_date <= :last
+      AND d.provider_account_id = m.provider_account_id AND d.service_code = m.service_code
+      AND coalesce(d.usage_type, '') = m.usage_type AND d.charge_category = m.charge_category
+) c ON true
+WHERE NOT EXISTS (
+    SELECT 1 FROM cost_daily o
+    WHERE o.usage_date > :prev AND o.usage_date < :start
+      AND o.provider_account_id = m.provider_account_id AND o.service_code = m.service_code
+      AND coalesce(o.usage_type, '') = m.usage_type AND o.charge_category = m.charge_category
+)
 ORDER BY m.amount DESC
 """
 
@@ -901,16 +906,26 @@ async def change_rows(
     session: AsyncSession, current: tuple[date, date], previous: tuple[date, date]
 ) -> list[ChangeRow]:
     """Spend by service, region and usage type in two periods, for what changed (usage and
-    purchases, amortised: credits, refunds and tax are not what drives a change)."""
+    purchases, amortised: credits, refunds and tax are not what drives a change). The
+    previous period ends before the current one starts (``trends.changes``).
+
+    One date range and one grouping per period, not ``a OR b`` grouped together: under
+    row-level security an OR of ranges is read through a BitmapOr that checks the workspace
+    again on every row, and grouping both periods at once sorts them on disk; ten times slower
+    for the largest workspace on the 3x dataset (ADR-028 §6)."""
     rows = await session.execute(
         text(
-            "SELECT usage_date >= :cur_first AS current, service_code, "
-            "max(service_name) AS service_name, region_id, usage_type, "
-            "sum(effective_cost_usd) AS amount FROM cost_daily "
-            "WHERE (usage_date BETWEEN :cur_first AND :cur_last "
-            "OR usage_date BETWEEN :prev_first AND :prev_last) "
+            "SELECT true AS current, service_code, max(service_name) AS service_name, "
+            "region_id, usage_type, sum(effective_cost_usd) AS amount FROM cost_daily "
+            "WHERE usage_date BETWEEN :cur_first AND :cur_last "
             "AND charge_category IN ('Usage', 'Purchase') "
-            "GROUP BY usage_date >= :cur_first, service_code, region_id, usage_type"
+            "GROUP BY service_code, region_id, usage_type "
+            "UNION ALL "
+            "SELECT false, service_code, max(service_name), region_id, usage_type, "
+            "sum(effective_cost_usd) FROM cost_daily "
+            "WHERE usage_date BETWEEN :prev_first AND :prev_last AND usage_date < :cur_first "
+            "AND charge_category IN ('Usage', 'Purchase') "
+            "GROUP BY service_code, region_id, usage_type"
         ),
         {
             "cur_first": current[0],

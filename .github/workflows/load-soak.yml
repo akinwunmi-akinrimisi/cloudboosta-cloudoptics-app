@@ -1,0 +1,264 @@
+# Load and soak tests (PRD v2 3a-2 and the §8 performance bar; ADR-028, docs/11g RB-24).
+# Manual only: it never runs on a push or a pull request.
+#
+#   target: runner   a seeded copy of the app on the runner itself (free; rehearses the script)
+#   target: staging  the staging app, with the load-test workspaces seeded there (RB-24). Owner
+#                    action: needs "load staging" typed in confirm and the staging environment's
+#                    secrets LOAD_TEST_WORKSPACES, LOAD_TEST_PASSWORD, WORKOS_API_KEY,
+#                    WORKOS_CLIENT_ID (secret or variable) and DIGITALOCEAN_MONITORING_TOKEN (a
+#                    token with only the monitoring:read scope; never the repository's
+#                    DIGITALOCEAN_TOKEN, which deploys staging).
+#
+# A GitHub-hosted runner stops a job after 6 hours, so a run longer than 5 hours goes in legs
+# of at most 5 hours, one after another (a matrix with max-parallel 1); the soak verdict job
+# reads every leg's summary and the API's memory and restarts from DigitalOcean.
+#
+# This repository's logs are public: k6 writes its own log to a file that stays on the runner
+# (it has request URLs), the API's log stays on the runner, and the summaries hold timings and
+# check names only. No token, password, workspace ID or response body is printed.
+name: Load and soak (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: What to run (ADR-028 §5)
+        type: choice
+        options: [load-3x, soak-24h, spike, smoke, signin]
+        default: load-3x
+      duration:
+        description: How long the plateau lasts, e.g. 10m, 24h, 1h30m (empty = the scenario's default)
+        type: string
+        default: ""
+      target:
+        description: runner (no staging) or staging (owner action, RB-24)
+        type: choice
+        options: [runner, staging]
+        default: runner
+      confirm:
+        description: Type "load staging" to send the load to staging
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: load-soak
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan the run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      legs: ${{ steps.plan.outputs.legs }}
+      leg_duration: ${{ steps.plan.outputs.leg_duration }}
+    steps:
+      - id: plan
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          DURATION: ${{ inputs.duration }}
+          TARGET: ${{ inputs.target }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          case "$SCENARIO" in
+            load-3x) default=10m ;; soak-24h) default=24h ;; spike) default=3m ;;
+            smoke) default=1m ;; signin) default=1s ;;
+            *) echo "::error::unknown scenario"; exit 1 ;;
+          esac
+          duration="${DURATION:-$default}"
+          if ! [[ "$duration" =~ ^(([0-9]+)h)?(([0-9]+)m)?(([0-9]+)s)?$ ]] || [ -z "$duration" ]; then
+            echo "::error::duration must look like 24h, 90m or 1h30m"; exit 1
+          fi
+          seconds=$(( 10#${BASH_REMATCH[2]:-0} * 3600 + 10#${BASH_REMATCH[4]:-0} * 60 + 10#${BASH_REMATCH[6]:-0} ))
+          if [ "$seconds" -lt 1 ]; then echo "::error::duration must be at least 1s"; exit 1; fi
+          if [ "$TARGET" = staging ] && [ "$CONFIRM" != "load staging" ]; then
+            echo "::error::type \"load staging\" in confirm to send load to staging (owner action, RB-24)"; exit 1
+          fi
+          legs=$(( (seconds + 17999) / 18000 ))
+          if [ "$TARGET" = runner ] && [ "$legs" -gt 1 ]; then
+            echo "::error::a runner rehearsal is at most 5 hours; run the 24-hour soak against staging"; exit 1
+          fi
+          echo "legs=$(jq -cn --argjson n "$legs" '[range(1; $n + 1)]')" >> "$GITHUB_OUTPUT"
+          echo "leg_duration=$(( (seconds + legs - 1) / legs ))s" >> "$GITHUB_OUTPUT"
+          echo "Plan: $SCENARIO for $duration against $TARGET in $legs leg(s)" >> "$GITHUB_STEP_SUMMARY"
+
+  runner:
+    name: k6 against a seeded API on the runner
+    needs: plan
+    if: inputs.target == 'runner'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          # Throwaway database on the runner: trust auth, no password to leak.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        # Parallel VACUUM and queries use shared memory: Docker's default /dev/shm is 64 MB.
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+          --shm-size 1g
+    env:
+      OWNER_URL: postgresql+psycopg://postgres@localhost:5432/perf
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The service container's id, for docker exec (the job context exists only in steps).
+      - run: echo "PG=${{ job.services.postgres.id }}" >> "$GITHUB_ENV"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --all-packages --locked
+      - name: Database (migrated) and 13 months of seeded bills (ADR-028 §3)
+        run: |
+          docker exec "$PG" psql -q -U postgres -c "CREATE DATABASE perf"
+          CLOUDOPTICS_DATABASE_URL="$OWNER_URL" uv run alembic -c apps/api/alembic.ini upgrade head
+          # A throwaway password for the app role, for this run only.
+          pw=$(openssl rand -hex 16)
+          echo "::add-mask::$pw"
+          docker exec "$PG" psql -q -U postgres -c "ALTER ROLE cloudoptics_app LOGIN PASSWORD '$pw'"
+          APP_URL="postgresql://cloudoptics_app:$pw@localhost:5432/perf"
+          echo "APP_URL=$APP_URL" >> "$GITHUB_ENV"
+          uv run python -m cloudoptics.perf.seed --database-url "$APP_URL" --scale 0.05 --jobs 4 \
+            --manifest "$RUNNER_TEMP/workspaces.json"
+          docker exec "$PG" psql -q -U postgres -d perf -c "VACUUM ANALYZE"
+      - name: Start the API (its log stays on the runner)
+        env:
+          CLOUDOPTICS_ENVIRONMENT: test
+          CLOUDOPTICS_AUTH_MODE: dev
+          CLOUDOPTICS_DATABASE_URL: postgresql+psycopg://postgres@localhost:5432/perf
+          # One runner sends every request: per-user limits would only measure the limiter.
+          CLOUDOPTICS_RATE_LIMIT_USER_PER_MINUTE: "1000000"
+          CLOUDOPTICS_RATE_LIMIT_PUBLIC_PER_MINUTE: "1000000"
+          CLOUDOPTICS_LOG_LEVEL: WARNING
+        run: |
+          export CLOUDOPTICS_APP_DATABASE_URL="${APP_URL/postgresql:/postgresql+psycopg:}"
+          nohup uv run uvicorn cloudoptics.main:app --host 127.0.0.1 --port 8000 > "$RUNNER_TEMP/api.log" 2>&1 &
+          for _ in $(seq 60); do curl -sf -o /dev/null http://127.0.0.1:8000/readyz && exit 0; sleep 2; done
+          echo "::error::the API did not become ready (its log stays on the runner)"; exit 1
+      - uses: grafana/setup-k6-action@c47136d33d365efbeb9ae7266908b5dcf98cdece # v1.3.0
+        with:
+          k6-version: "2.4.0"
+      - name: k6 (${{ inputs.scenario }})
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          DURATION: ${{ needs.plan.outputs.leg_duration }}
+          BASE_URL: http://127.0.0.1:8000
+          AUTH: dev
+        run: |
+          WORKSPACES_FILE="$RUNNER_TEMP/workspaces.json" k6 run --quiet \
+            --log-output="file=$RUNNER_TEMP/k6.log" --summary-export k6-summary.json \
+            apps/e2e/load/scenarios.js
+      - name: Soak verdict (memory and restarts are not measured on a runner)
+        if: always() && inputs.scenario == 'soak-24h'
+        run: |
+          status=0
+          uv run python -m cloudoptics.perf.soak --k6 k6-summary.json --summary "$GITHUB_STEP_SUMMARY" || status=$?
+          # 3 = incomplete: expected here, a runner has no DigitalOcean metrics.
+          [ "$status" -eq 0 ] || [ "$status" -eq 3 ]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: load-runner-${{ inputs.scenario }}
+          path: k6-summary.json
+          retention-days: 30
+
+  staging:
+    name: k6 against staging (leg ${{ matrix.leg }})
+    needs: plan
+    if: inputs.target == 'staging' && inputs.confirm == 'load staging'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    environment: staging
+    strategy:
+      # One leg at a time; a failed leg (a broken threshold) stops the rest.
+      max-parallel: 1
+      fail-fast: true
+      matrix:
+        leg: ${{ fromJSON(needs.plan.outputs.legs) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: grafana/setup-k6-action@c47136d33d365efbeb9ae7266908b5dcf98cdece # v1.3.0
+        with:
+          k6-version: "2.4.0"
+      - name: k6 (${{ inputs.scenario }}, leg ${{ matrix.leg }})
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          DURATION: ${{ needs.plan.outputs.leg_duration }}
+          BASE_URL: https://cloudoptics.cloudboosta.com/api
+          AUTH: workos
+          LOAD_TEST_WORKSPACES: ${{ secrets.LOAD_TEST_WORKSPACES }}
+          LOAD_TEST_PASSWORD: ${{ secrets.LOAD_TEST_PASSWORD }}
+          WORKOS_API_KEY: ${{ secrets.WORKOS_API_KEY }}
+          WORKOS_CLIENT_ID: ${{ secrets.WORKOS_CLIENT_ID || vars.WORKOS_CLIENT_ID }}
+        run: |
+          for v in LOAD_TEST_WORKSPACES LOAD_TEST_PASSWORD WORKOS_API_KEY WORKOS_CLIENT_ID; do
+            [ -n "${!v}" ] || { echo "::error::$v is not set in the staging environment (RB-24)"; exit 1; }
+          done
+          printf '%s' "$LOAD_TEST_WORKSPACES" > "$RUNNER_TEMP/workspaces.json"
+          jq -e 'type == "array" and length > 0' "$RUNNER_TEMP/workspaces.json" > /dev/null \
+            || { echo "::error::LOAD_TEST_WORKSPACES is not the seeder's manifest"; exit 1; }
+          date +%s > started.txt
+          status=0
+          WORKSPACES_FILE="$RUNNER_TEMP/workspaces.json" k6 run --quiet \
+            --log-output="file=$RUNNER_TEMP/k6.log" --summary-export "k6-leg-${{ matrix.leg }}.json" \
+            apps/e2e/load/scenarios.js || status=$?
+          date +%s > ended.txt
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: load-staging-leg-${{ matrix.leg }}
+          path: |
+            k6-leg-${{ matrix.leg }}.json
+            started.txt
+            ended.txt
+          retention-days: 30
+
+  verdict:
+    name: Soak verdict (latency drift, pool, memory, restarts)
+    needs: [plan, staging]
+    if: always() && inputs.target == 'staging' && inputs.scenario == 'soak-24h' && needs.plan.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: staging
+    env:
+      APP_ID: 3294882e-35ce-45b0-bb33-e7ce55062f22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --all-packages --locked
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: load-staging-leg-*
+          path: legs
+      - name: The API's memory and restarts during the run (DigitalOcean monitoring API)
+        env:
+          # Read-only (monitoring:read), from the staging environment (RB-24 step 5).
+          TOKEN: ${{ secrets.DIGITALOCEAN_MONITORING_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then echo "No DIGITALOCEAN_MONITORING_TOKEN: memory and restarts are not checked."; exit 0; fi
+          start=$(cat legs/*/started.txt 2>/dev/null | sort -n | head -1)
+          end=$(cat legs/*/ended.txt 2>/dev/null | sort -n | tail -1)
+          if [ -z "$start" ] || [ -z "$end" ]; then echo "No leg recorded its times."; exit 0; fi
+          for metric in memory_percentage restart_count; do
+            curl -sS -f -o "$metric.json" -H "Authorization: Bearer $TOKEN" \
+              "https://api.digitalocean.com/v2/monitoring/metrics/apps/$metric?app_id=$APP_ID&app_component=api&start=$start&end=$end" \
+              || { echo "Could not read $metric."; rm -f "$metric.json"; }
+          done
+      - name: Verdict
+        env:
+          LEGS: ${{ needs.plan.outputs.legs }}
+          RUN_RESULT: ${{ needs.staging.result }}
+        run: |
+          # soak.py reads every leg the plan made, in order (the first hour is the first leg's,
+          # the last the last's). A leg with no summary, a staging result other than success
+          # (a failed or cancelled leg stops the rest) or a DigitalOcean answer that was not
+          # fetched is "incomplete", never skipped or passed (exit code 3).
+          uv run python -m cloudoptics.perf.soak --legs-dir legs --expected-legs "$LEGS" \
+            --run-result "$RUN_RESULT" --memory memory_percentage.json \
+            --restarts restart_count.json --summary "$GITHUB_STEP_SUMMARY"
