@@ -429,7 +429,7 @@ async def settle(session: AsyncSession, invite_id: uuid.UUID) -> Any:
             action="connect_invite.expired",
             target_type="connect_invite",
             target_id=str(row.id),
-            after={"provider": row.provider, "email": row.email},
+            after={"provider": row.provider},  # ids only (ADR-027 §4)
         )
         await _notify(session, row, "expired")
     return await _load(session, invite_id)
@@ -497,7 +497,7 @@ async def send_invite(
         action="connect_invite.sent",
         target_type="connect_invite",
         target_id=str(invite_id),
-        after={"provider": body.provider, "email": email, "expiresAt": row.expires_at.isoformat()},
+        after={"provider": body.provider, "expiresAt": row.expires_at.isoformat()},
     )
     # The count, the replacement, the insert and their audit rows commit together under the
     # send lock, so the daily cap stays exact; the commit releases the lock and the
@@ -566,7 +566,6 @@ async def revoke_invite(
         action="connect_invite.revoked",
         target_type="connect_invite",
         target_id=str(invite_id),
-        before={"email": email},
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

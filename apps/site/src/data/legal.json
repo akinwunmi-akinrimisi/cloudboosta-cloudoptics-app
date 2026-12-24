@@ -130,7 +130,13 @@
     "D22": {
       "label": "how long a customer has, after the agreement ends, to ask for its data back before we delete it",
       "recommended": "30 days, the same window WorkOS gives us; we make the export before anything is deleted",
-      "source": "UK GDPR Art 28(3)(g): at the end the processor deletes or returns the data, at the controller's choice; WorkOS DPA (docs/legal/sources.md). Today only a workspace admin can start a deletion",
+      "source": "UK GDPR Art 28(3)(g): at the end the processor deletes or returns the data, at the controller's choice; WorkOS DPA (docs/legal/sources.md). Today only a workspace admin can start a deletion; while it is scheduled, an admin can export all the workspace's data with one button",
+      "value": null
+    },
+    "D23": {
+      "label": "how long we take to send the data the export does not include (resource inventory, cost map, connections, commitments, members, audit log) when a customer asks for it",
+      "recommended": "within 30 days of the request",
+      "source": "UK GDPR Art 28(3)(g) (return at the controller's choice) and Art 28(3)(e) (assistance); 30 days matches D22 and the one month of Art 12(3). The one-button export covers costs, recommendations, anomalies and budgets only (exports/service.py full_export_specs)",
       "value": null
     },
     "R1": {
@@ -153,13 +159,13 @@
     },
     "R4": {
       "label": "how long the audit log is kept",
-      "recommended": "12 months, then deleted; needs a scheduled purge job first (today it is never deleted)",
+      "recommended": "12 months, then deleted by the scheduled purge, which is built but not yet switched on (today the log is never deleted)",
       "source": "UK GDPR Art 5(1)(c) and (e). Kept for security and accountability (ADR-015); no law sets a period for it. docs/09 §2.4 plans 12 months online and 3 years archived, which no law we read requires; PRD §10 Q6",
       "value": null
     },
     "R5": {
       "label": "how long a person's Cloudoptics account is kept",
-      "recommended": "deleted 30 days after the person leaves their last workspace or asks; needs building first",
+      "recommended": "deleted when the person asks (they can do it themselves in Settings), or once they belong to no workspace and have not used Cloudoptics for 30 days; that automatic deletion is built but not yet switched on",
       "source": "UK GDPR Art 5(1)(e) and 17; NDPA 2023 s.34(1)(d); PRD §10 Q6",
       "value": null
     },
@@ -170,14 +176,14 @@
       "value": null
     },
     "R7": {
-      "label": "how long rate-limit counters (an unsalted hash of the IP address or sign-in ID) are kept",
-      "recommended": "10 minutes, enforced by a scheduled purge; needs a scheduled purge job first (today old counters are deleted only by about 1 in 100 later requests, so they stay while traffic stops)",
-      "source": "UK GDPR Art 5(1)(c) and (e); platform/ratelimit.py (_KEEP, _CLEANUP_SHARE)",
+      "label": "how long rate-limit counters (a keyed hash of the IP address or sign-in ID, with a key that changes every day) are kept",
+      "recommended": "until the counter's one-minute window ends, as today: the scheduled purge deletes it within 5 minutes after that, whatever the traffic",
+      "source": "UK GDPR Art 5(1)(c) and (e); platform/ratelimit.py (WINDOW_SECONDS, PURGE_EVERY_MINUTES)",
       "value": null
     },
     "R8": {
       "label": "how long the record of emails we sent (recipient and subject) is kept",
-      "recommended": "90 days (docs/09 §2.4); needs a purge job first",
+      "recommended": "90 days (docs/09 §2.4), by the scheduled purge, which is built but not yet switched on",
       "source": "UK GDPR Art 5(1)(e); docs/09 §2.4",
       "value": null
     },
@@ -195,13 +201,13 @@
     },
     "R11": {
       "label": "how long invitations (to a workspace, or to a cloud admin to connect an account) are kept after they expire or are used",
-      "recommended": "30 days after they expire or are used; needs a purge job first",
+      "recommended": "30 days after they expire or are used, by the scheduled purge, which is built but not yet switched on",
       "source": "UK GDPR Art 5(1)(e) and 14 (the cloud admin did not give us their address)",
       "value": null
     },
     "R12": {
       "label": "how long sign-up and campaign records (which campaign brought a new workspace) are kept",
-      "recommended": "13 months, then kept only as totals; needs a purge job first",
+      "recommended": "13 months, then kept only as totals, by the scheduled purge, which is built but not yet switched on",
       "source": "UK GDPR Art 5(1)(e); migration 0038",
       "value": null
     }
@@ -217,12 +223,29 @@
     "accountsNotWorkspaceData": { "value": "app_user", "file": "apps/api/src/cloudoptics/privacy/deletion.py", "pattern": "User accounts \\(``(app_user)``\\) are not workspace data" },
     "auditLogStoresIp": { "value": "inet", "file": "apps/api/migrations/versions/0001_tenancy_identity_connections_audit.py", "pattern": "^\\s+ip\\s+(inet),$" },
     "siteVisitDays": { "value": 400, "file": "apps/api/src/cloudoptics/analytics/site.py", "pattern": "DELETE FROM site_event WHERE occurred_at < now\\(\\) - interval '(\\d+) days'" },
-    "rateLimitMinutes": { "value": 10, "file": "apps/api/src/cloudoptics/platform/ratelimit.py", "pattern": "^_KEEP = \"(\\d+) minutes\"" },
     "rateLimitCleanupShare": { "value": 0.01, "file": "apps/api/src/cloudoptics/platform/ratelimit.py", "pattern": "^_CLEANUP_SHARE = ([0-9.]+)$" },
     "rateLimitCleanupOnHit": { "value": "_CLEANUP_SHARE", "file": "apps/api/src/cloudoptics/platform/ratelimit.py", "pattern": "^            if random\\.random\\(\\) < (_CLEANUP_SHARE):" },
-    "rateLimitIpHash": { "value": "sha256", "file": "apps/api/src/cloudoptics/platform/ratelimit.py", "pattern": "^    return hashlib\\.(\\w+)\\(raw\\.encode\\(\\)\\)\\.hexdigest\\(\\)\\[:32\\]$" },
+    "rateLimitWindowSeconds": { "value": 60, "file": "apps/api/src/cloudoptics/platform/ratelimit.py", "pattern": "^WINDOW_SECONDS = (\\d+)$" },
+    "rateLimitPurgeMinutes": { "value": 5, "file": "apps/api/src/cloudoptics/platform/ratelimit.py", "pattern": "^PURGE_EVERY_MINUTES = (\\d+)$" },
+    "rateLimitPurgeScheduled": { "value": "PURGE_EVERY_MINUTES", "file": "apps/api/src/cloudoptics/platform/jobs.py", "pattern": "^@blueprint\\.periodic\\(cron=f\"\\*/\\{ratelimit\\.(PURGE_EVERY_MINUTES)\\} \\* \\* \\* \\*\"\\)$" },
+    "rateLimitPurgesEndedWindows": { "value": "WINDOW_SECONDS", "file": "apps/api/src/cloudoptics/platform/ratelimit.py", "pattern": "^    result = await conn\\.execute\\(PURGE, \\{\"w\": (WINDOW_SECONDS)\\}\\)$" },
+    "rateLimitMac": { "value": "sha256", "file": "apps/api/src/cloudoptics/platform/ratelimit.py", "pattern": "^    mac = hmac\\.new\\(day_key\\(day, keys\\.root_key\\(\\)\\), .+, hashlib\\.(\\w+)\\)$" },
+    "rateLimitDayKey": { "value": "UTC", "file": "apps/api/src/cloudoptics/platform/ratelimit.py", "pattern": "^    day = \\(now or datetime\\.now\\((UTC)\\)\\)\\.astimezone\\(UTC\\)\\.date\\(\\)$" },
+    "retentionPurgeEnabled": { "value": "False", "file": "apps/api/src/cloudoptics/platform/settings.py", "pattern": "^    retention_purge_enabled: bool = (\\w+)$" },
+    "retentionDryRun": { "value": "True", "file": "apps/api/src/cloudoptics/platform/settings.py", "pattern": "^    retention_purge_dry_run: bool = (\\w+)$" },
+    "auditPurgeFloorDays": { "value": 365, "file": "apps/api/migrations/versions/0079_privacy_operations.py", "pattern": "^    \\(\"audit\", \"R4\", \\d+, (\\d+), None\\),$" },
+    "retentionPolicyEnabled": { "value": "false", "file": "apps/api/migrations/versions/0079_privacy_operations.py", "pattern": "^  enabled     boolean NOT NULL DEFAULT (\\w+),$" },
+    "retentionPolicyDryRun": { "value": "true", "file": "apps/api/migrations/versions/0079_privacy_operations.py", "pattern": "^  dry_run     boolean NOT NULL DEFAULT (\\w+),$" },
+    "retentionPolicySeed": { "value": "period_days", "file": "apps/api/migrations/versions/0079_privacy_operations.py", "pattern": "^INSERT INTO retention_policy \\(data_class, decision, (period_days)\\) VALUES$" },
+    "retentionPolicyAppReadOnly": { "value": "SELECT", "file": "apps/api/migrations/versions/0079_privacy_operations.py", "pattern": "^GRANT (SELECT) ON retention_policy TO \\{APP_ROLE\\};$" },
+    "auditPurgeAnchor": { "value": "audit.purged", "file": "apps/api/src/cloudoptics/audit/log.py", "pattern": "^PURGE_ACTION = \"([a-z.]+)\"$" },
+    "accountDeletion": { "value": "/me", "file": "apps/api/src/cloudoptics/identity/routes.py", "pattern": "^@router\\.delete\\(\"(/me)\", status_code=status\\.HTTP_204_NO_CONTENT\\)$" },
+    "accountTombstone": { "value": "deleted.invalid", "file": "apps/api/migrations/versions/0079_privacy_operations.py", "pattern": "^    SET email = 'deleted\\+' \\|\\| u\\.id::text \\|\\| '@(deleted\\.invalid)',$" },
+    "termsAcceptanceRequired": { "value": "False", "file": "apps/api/src/cloudoptics/platform/settings.py", "pattern": "^    terms_acceptance_required: bool = (\\w+)$" },
+    "deletionExport": { "value": "/deletion/export", "file": "apps/api/src/cloudoptics/privacy/routes.py", "pattern": "^    \"(/deletion/export)\", response_model=DeletionExport" },
+    "deletionExportAnomalyDays": { "value": 400, "file": "apps/api/src/cloudoptics/exports/service.py", "pattern": "^    specs\\.append\\(AnomaliesExport\\(kind=\"anomalies\", days=(\\d+)\\)\\)$" },
+    "deletionExportWindowDays": { "value": 400, "file": "apps/api/src/cloudoptics/exports/service.py", "pattern": "^MAX_COST_DAYS = (\\d+)$" },
     "rateLimitIpv6Prefix": { "value": 64, "file": "apps/api/src/cloudoptics/platform/ratelimit.py", "pattern": "ip_network\\(f\"\\{addr\\}/(\\d+)\"" },
-    "rateLimitUserHash": { "value": "sha256", "file": "apps/api/src/cloudoptics/platform/ratelimit.py", "pattern": "^    key = hashlib\\.(\\w+)\\(subject\\.encode\\(\\)\\)\\.hexdigest\\(\\)\\[:32\\]$" },
     "beaconRateLimited": { "value": "site", "file": "apps/api/src/cloudoptics/analytics/site.py", "pattern": "Depends\\(per_ip\\(\"(site)\"" },
     "emailLogDeletedWithWorkspace": { "value": "notification", "file": "apps/api/src/cloudoptics/privacy/deletion.py", "pattern": "^    \"(notification)\": TenantTable\\(None\\)," },
     "invitesDeletedWithWorkspace": { "value": "invite", "file": "apps/api/src/cloudoptics/privacy/deletion.py", "pattern": "^    \"(invite)\": TenantTable\\(None\\)," },
@@ -449,18 +472,38 @@
   "code": {
     "keptOnWorkspaceDeletion": ["audit_log", "data_deletion", "tenant_data_version", "data_version_pending"],
     "absent": [
-      { "pattern": "DELETE\\s+FROM\\s+audit_log\\b", "claim": "the audit log is not deleted automatically yet (R4)" },
-      { "pattern": "DELETE\\s+FROM\\s+app_user\\b", "claim": "accounts are not deleted automatically yet (R5)" },
-      { "pattern": "DELETE\\s+FROM\\s+notification\\b", "claim": "the email log is kept while the workspace exists (R8)" },
-      { "pattern": "DELETE\\s+FROM\\s+invite\\b", "claim": "workspace invitations are kept while the workspace exists (R11)" },
-      { "pattern": "DELETE\\s+FROM\\s+connect_invite\\b", "claim": "connect invitations are kept until the workspace or their connection is deleted (R11)" },
-      { "pattern": "DELETE\\s+FROM\\s+funnel_event\\b", "claim": "sign-up records are not deleted automatically yet (R12)" }
+      { "pattern": "DELETE\\s+FROM\\s+audit_log\\b", "claim": "the app code never deletes audit entries itself: only the audit_purge() database function (migration 0079) can, and it writes the anchor entry itself (R4)" },
+      { "pattern": "DELETE\\s+FROM\\s+app_user\\b", "claim": "an account is never deleted as a row: deleting it removes the name, email address and sign-in ID and keeps an empty record that audit entries still point to (R5)" },
+      { "pattern": "DELETE\\s+FROM\\s+notification\\b", "claim": "apart from a workspace deletion, the email log is deleted only by the retention_purge() database function (R8)" },
+      { "pattern": "DELETE\\s+FROM\\s+invite\\b", "claim": "apart from a workspace deletion, workspace invitations are deleted only by the retention_purge() database function (R11)" },
+      { "pattern": "DELETE\\s+FROM\\s+connect_invite\\b", "claim": "apart from a workspace or connection deletion, connect invitations are deleted only by the retention_purge() database function (R11)" },
+      { "pattern": "DELETE\\s+FROM\\s+funnel_event\\b", "claim": "apart from a workspace deletion, sign-up records are only stripped of the person and the campaign, by the retention_purge() database function (R12)" }
     ],
     "onlyIn": [
       {
         "pattern": "DELETE\\s+FROM\\s+rate_limit_counter|\\bCLEANUP\\b",
         "files": ["apps/api/src/cloudoptics/platform/ratelimit.py"],
-        "claim": "rate-limit counters are cleared only by the limiter itself, with no scheduled clean-up (R7)"
+        "claim": "rate-limit counters are deleted only by the limiter's module: the scheduled purge and a share of requests (R7)"
+      },
+      {
+        "pattern": "\\bretention_purge\\(",
+        "files": ["apps/api/src/cloudoptics/privacy/retention.py"],
+        "claim": "only the retention job calls retention_purge(), which does nothing while the class is off in the retention_policy table, and the job does nothing while retention_purge_enabled is off (R8, R11, R12)"
+      },
+      {
+        "pattern": "\\baudit_purge\\(",
+        "files": ["apps/api/src/cloudoptics/audit/log.py"],
+        "claim": "audit entries are deleted only through the audit_purge() database function, which writes the anchor entry itself; the app role cannot write one (R4)"
+      },
+      {
+        "pattern": "\\baudit\\.purge\\(",
+        "files": ["apps/api/src/cloudoptics/privacy/retention.py"],
+        "claim": "only the retention job purges the audit log; it does nothing while retention_purge_enabled is off, and audit_purge() does nothing while the audit row of retention_policy is off (R4)"
+      },
+      {
+        "pattern": "\\bretention_erase_account\\b|\\bapp_user_erase_self\\b",
+        "files": ["apps/api/src/cloudoptics/identity/account.py"],
+        "claim": "accounts are erased only by the person (DELETE /v1/me) or by the retention job (R5)"
       }
     ]
   },

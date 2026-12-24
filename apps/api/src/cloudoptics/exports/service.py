@@ -801,3 +801,35 @@ async def finish(session: AsyncSession, export_id: uuid.UUID, built: Built) -> N
 
 async def fail(session: AsyncSession, export_id: uuid.UUID, error: str) -> None:
     await session.execute(text(FAIL_SQL), {"id": export_id, "error": error[:500]})
+
+
+# --- the full export before a workspace is deleted (ADR-027, DPA / UK GDPR Art 28(3)(g)) ---
+
+FIRST_COST_DAY_SQL = "SELECT min(usage_date) FROM cost_daily"
+FULL_COST_GROUPS: list[CostGroup] = ["service", "account", "region"]
+
+
+async def full_export_specs(session: AsyncSession, today: date) -> list[ExportSpec]:
+    """Every kind of export at its widest, so an admin can take the workspace's data away
+    before it is deleted: all cost history by day (by month for a window over ``MAX_ROWS``
+    rows), in windows of ``MAX_COST_DAYS`` days, split by service, account and region; every
+    recommendation with alternatives; the anomalies of the last 400 days; the budgets."""
+    specs: list[ExportSpec] = []
+    first = (await session.execute(text(FIRST_COST_DAY_SQL))).scalar_one_or_none()
+    start = first
+    while start is not None and start <= today:
+        end = min(start + timedelta(days=MAX_COST_DAYS - 1), today)
+        daily = CostsExport(
+            kind="costs", start=start, end=end, granularity="day", group_by=list(FULL_COST_GROUPS)
+        )
+        rows = await count(session, daily)
+        specs.append(
+            daily
+            if rows is None or rows <= MAX_ROWS
+            else daily.model_copy(update={"granularity": "month"})
+        )
+        start = end + timedelta(days=1)
+    specs.append(RecommendationsExport(kind="recommendations", status="all", alternatives=True))
+    specs.append(AnomaliesExport(kind="anomalies", days=400))
+    specs.append(BudgetsExport(kind="budgets"))
+    return specs

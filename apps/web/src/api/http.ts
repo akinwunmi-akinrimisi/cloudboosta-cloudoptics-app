@@ -118,8 +118,9 @@ import type {
   SupportGrantRequest,
   Tenant,
   TenantDeletion,
+  DeletionExport,
 } from './types'
-import { ApiError, MFA_REQUIRED_MESSAGE, rateLimitedMessage, untitled } from './types'
+import { ApiError, MFA_REQUIRED_MESSAGE, TERMS_REQUIRED_EVENT, rateLimitedMessage, untitled } from './types'
 
 const TOKEN_KEY = 'co.token'
 // lib/attribution's session key: forgotten once a workspace has been created with it.
@@ -166,6 +167,14 @@ export class HttpApi implements Api {
 
   updateMe(currency: ViewCurrency): Promise<Me> {
     return this.request('PATCH', '/v1/me', { currency })
+  }
+
+  acceptTerms(version: string): Promise<Me> {
+    return this.request('POST', '/v1/me/terms', { version })
+  }
+
+  deleteMe(confirmEmail: string): Promise<void> {
+    return this.request('DELETE', '/v1/me', { confirmEmail })
   }
 
   async createTenant(body: { name: string; countryCode: string }): Promise<Tenant> {
@@ -758,6 +767,10 @@ export class HttpApi implements Api {
     return this.request('DELETE', `/v1/tenants/${tenantId}/deletion`)
   }
 
+  exportBeforeDeletion(tenantId: string): Promise<DeletionExport> {
+    return this.request('POST', `/v1/tenants/${tenantId}/deletion/export`)
+  }
+
   listSupportGrants(): Promise<SupportGrant[]> {
     return this.request('GET', '/v1/admin/support-access')
   }
@@ -841,6 +854,10 @@ export class HttpApi implements Api {
       if (res.status === 429) {
         const retryAfter = parseRetryAfter(res.headers.get('retry-after'))
         throw new ApiError(429, rateLimitedMessage(retryAfter), [], problem.code ?? 'rate_limited', retryAfter)
+      }
+      // The terms changed (or were never accepted): the app shows the acceptance step.
+      if (res.status === 403 && problem.code === 'terms_not_accepted') {
+        window.dispatchEvent(new Event(TERMS_REQUIRED_EVENT))
       }
       if (res.status === 401 && !this.provider && auth === true) this.signOut()
       const said = problem.title ?? (typeof problem.detail === 'string' ? problem.detail : undefined)

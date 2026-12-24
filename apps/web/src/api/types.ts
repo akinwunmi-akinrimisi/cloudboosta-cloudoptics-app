@@ -51,6 +51,8 @@ export interface Me {
   memberships: Membership[]
   /** Cloudoptics staff (platform admins): the support access tool is shown. */
   staff?: boolean
+  /** The terms version to accept before using the app (ADR-027); null or absent: nothing to do. */
+  termsToAccept?: string | null
 }
 
 export type SupportGrantStatus = 'active' | 'ended' | 'expired'
@@ -1555,6 +1557,13 @@ export interface ExportJob {
   downloadUrl: string | null
 }
 
+/** The full export made while a workspace waits to be deleted (DPA return of data, ADR-027).
+ * Each file can be downloaded until the earlier of ``deleteAt`` and its own ``expiresAt``. */
+export interface DeletionExport {
+  deleteAt: string
+  exports: ExportJob[]
+}
+
 export interface Api extends DeployApi {
   readonly mode: 'http' | 'demo'
   authConfig(): Promise<AuthConfig>
@@ -1564,6 +1573,11 @@ export interface Api extends DeployApi {
   me(): Promise<Me>
   /** Your currency (CUR AC3): saved on the server, so it follows you to every device. */
   updateMe(currency: ViewCurrency): Promise<Me>
+  /** Accept the terms (the version ``me().termsToAccept`` named); 409 if they changed meanwhile. */
+  acceptTerms(version: string): Promise<Me>
+  /** Delete the signed-in person's account; ``confirmEmail`` is their email. 409 ``last_admin``
+   * while they are a workspace's only admin. */
+  deleteMe(confirmEmail: string): Promise<void>
   createTenant(body: { name: string; countryCode: string }): Promise<Tenant>
   getTenant(tenantId: string): Promise<Tenant>
   updateTenant(tenantId: string, change: TenantChange): Promise<Tenant>
@@ -1710,6 +1724,8 @@ export interface Api extends DeployApi {
   /** Admins only: `confirmName` is the workspace name. Deleted after the grace period. */
   scheduleTenantDeletion(tenantId: string, confirmName: string): Promise<TenantDeletion>
   cancelTenantDeletion(tenantId: string): Promise<void>
+  /** Admins only, while the workspace waits to be deleted: export all of its data as CSV files. */
+  exportBeforeDeletion(tenantId: string): Promise<DeletionExport>
   /** Look for the resource role now. `queued` means the worker scans within a minute or two. */
   scanResources(tenantId: string, connectionId: string): Promise<ResourceScan>
   /** What the scans found, and each connection's latest scan. */
@@ -1757,6 +1773,9 @@ export interface Api extends DeployApi {
   /** Staff only: end an active grant now. */
   endSupportGrant(grantId: string): Promise<SupportGrant>
 }
+
+/** Sent on ``window`` when the API refuses a request until the terms are accepted. */
+export const TERMS_REQUIRED_EVENT = 'cloudoptics:terms-required'
 
 export class ApiError extends Error {
   readonly status: number

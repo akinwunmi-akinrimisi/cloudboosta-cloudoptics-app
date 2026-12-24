@@ -9,21 +9,34 @@ to a single indexed write (a sliding window needs the previous window's count to
 
 If the counter cannot be written (the database is unreachable), the request is let through:
 it will fail on its own database work anyway, and the limiter must not be the outage.
+
+Pseudonyms (ADR-027, UK GDPR Art 25 and 32(1)(a)): a client address or sign-in ID is never
+stored. The counter's key is HMAC-SHA256 (RFC 2104) of it under a day key, derived from the
+root secret and the UTC date with the NIST SP 800-108r1 counter-mode KDF
+(``cloudoptics.platform.keys``: ``CLOUDOPTICS_RATE_LIMIT_KEY``, else the local data key that
+staging and production already require; ADR-027 §1 and §8). A counter from one day cannot be
+matched to the next day's, and without the secret not even within the day. Counters are
+deleted once their one-minute window has ended: by the ``platform:ratelimit.purge`` job every
+``PURGE_EVERY_MINUTES`` minutes, whatever the traffic, and also by a small share of hits.
 """
 
 from __future__ import annotations
 
 import hashlib
+import hmac
 import ipaddress
 import logging
 import math
 import random
 from collections.abc import Awaitable, Callable
+from datetime import UTC, date, datetime
 
 from fastapi import Request, status
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncConnection
 
+from cloudoptics.platform import keys
 from cloudoptics.platform.api import ApiProblem, client_ip
 from cloudoptics.platform.db import get_side_engine
 from cloudoptics.platform.settings import get_settings
@@ -31,9 +44,13 @@ from cloudoptics.platform.settings import get_settings
 log = logging.getLogger(__name__)
 
 WINDOW_SECONDS = 60
-# Counters older than this are deleted by a small share of hits (any instance).
-_KEEP = "10 minutes"
+# The purge job's period: a counter is gone within this many minutes after its window ends.
+PURGE_EVERY_MINUTES = 5
+# A small share of hits also purges (any instance), as an extra.
 _CLEANUP_SHARE = 0.01
+
+# SP 800-108r1 Label; the Context is the UTC date (cloudoptics.platform.keys).
+KDF_LABEL = keys.RATE_LIMIT_LABEL
 
 HIT = text(
     "INSERT INTO rate_limit_counter AS c (bucket, window_start, hits) "
@@ -42,9 +59,34 @@ HIT = text(
     "RETURNING hits, extract(epoch FROM c.window_start + make_interval(secs => :w) - now()) "
     "AS remaining"
 )
-CLEANUP = text(
-    "DELETE FROM rate_limit_counter WHERE window_start < now() - CAST(:keep AS interval)"
+# A counter is in use only during its window [window_start, window_start + w).
+PURGE = text(
+    "DELETE FROM rate_limit_counter WHERE window_start <= now() - make_interval(secs => :w)"
 )
+
+
+def day_key(day: date, master: bytes) -> bytes:
+    """The day's HMAC key: KDF in counter mode (NIST SP 800-108r1 §4.1), one 256-bit block."""
+    return keys.kdf(master, KDF_LABEL, day.isoformat().encode())
+
+
+def pseudonym(kind: str, value: str, now: datetime | None = None) -> str:
+    """HMAC-SHA256 of ``kind`` and ``value`` under today's key (UTC), as 128 bits of hex."""
+    day = (now or datetime.now(UTC)).astimezone(UTC).date()
+    mac = hmac.new(day_key(day, keys.root_key()), f"{kind}\x00{value}".encode(), hashlib.sha256)
+    return mac.hexdigest()[:32]
+
+
+async def purge_counters(conn: AsyncConnection) -> int:
+    """Delete every counter whose window has ended; returns how many."""
+    result = await conn.execute(PURGE, {"w": WINDOW_SECONDS})
+    return int(getattr(result, "rowcount", 0) or 0)
+
+
+async def purge_expired() -> int:
+    """The scheduled purge (``platform:ratelimit.purge``), in its own transaction."""
+    async with get_side_engine().begin() as conn:
+        return await purge_counters(conn)
 
 
 def rate_limited_problem(scope: str, limit: int, retry_after: int) -> ApiProblem:
@@ -69,7 +111,7 @@ async def hit(bucket: str, limit: int, scope: str) -> None:
         async with get_side_engine().connect() as conn:
             row = (await conn.execute(HIT, {"bucket": bucket, "w": WINDOW_SECONDS})).one()
             if random.random() < _CLEANUP_SHARE:  # noqa: S311 - load spreading, not security
-                await conn.execute(CLEANUP, {"keep": _KEEP})
+                await purge_counters(conn)
             await conn.commit()
     except (SQLAlchemyError, OSError) as exc:
         log.warning("rate limit not checked for %s: %s", scope, exc)
@@ -79,9 +121,9 @@ async def hit(bucket: str, limit: int, scope: str) -> None:
         raise rate_limited_problem(scope, limit, retry_after)
 
 
-def _ip_key(ip: str | None) -> str:
+def _ip_key(ip: str | None, now: datetime | None = None) -> str:
     """Count IPv6 clients per /64 (one subscriber's block), IPv4 per address. Stored as a
-    hash: counters need no readable address."""
+    pseudonym: counters need no readable address."""
     try:
         addr = ipaddress.ip_address(ip or "")
     except ValueError:
@@ -93,7 +135,7 @@ def _ip_key(ip: str | None) -> str:
             raw = str(ipaddress.ip_network(f"{addr}/64", strict=False))
         else:
             raw = str(addr)
-    return hashlib.sha256(raw.encode()).hexdigest()[:32]
+    return pseudonym("ip", raw, now)
 
 
 def per_ip(route: str, limit: Callable[[], int]) -> Callable[[Request], Awaitable[None]]:
@@ -106,8 +148,8 @@ def per_ip(route: str, limit: Callable[[], int]) -> Callable[[Request], Awaitabl
 
 
 async def per_user(subject: str) -> None:
-    """Per signed-in user, keyed by the identity provider's subject (hashed)."""
-    key = hashlib.sha256(subject.encode()).hexdigest()[:32]
+    """Per signed-in user, keyed by the identity provider's subject (as a pseudonym)."""
+    key = pseudonym("user", subject)
     await hit(f"user:{key}", get_settings().rate_limit_user_per_minute, "user")
 
 

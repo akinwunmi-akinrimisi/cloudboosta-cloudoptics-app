@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.analytics import funnel
 from cloudoptics.identity.auth import Claims, ProviderError, bearer_claims, get_verifier
-from cloudoptics.platform import ratelimit
+from cloudoptics.platform import keys, ratelimit
 from cloudoptics.platform.api import ApiProblem
 from cloudoptics.platform.db import scope, session_dependency
 from cloudoptics.platform.ids import uuid7
@@ -88,6 +88,16 @@ def mfa_required_problem() -> ApiProblem:
     )
 
 
+TERMS_TITLE = "Accept the terms of service to continue."
+# Routes a person may use before accepting the terms: who they are, accepting, deleting. The
+# staff console (``/v1/admin/...``) is exempt too, and so is a platform admin everywhere: the
+# terms bind the customer's business, not Cloudoptics staff (ADR-027 §5). Routes that need no
+# sign-in (health checks, the stack callback, the site's counters) never reach the gate.
+TERMS_EXEMPT = frozenset({"/v1/me", "/v1/me/terms"})
+TERMS_EXEMPT_PREFIX = "/v1/admin/"
+ACCOUNT_DELETED_TITLE = "This account was deleted. Sign in again to start a new one."
+TERMS_VERSION_SQL = text("SELECT terms_version FROM app_user WHERE id = :u")
+
 EMAIL_IN_USE_TITLE = (
     "This email address is already linked to another sign-in. Sign in the way you did "
     "before, or contact support to move the address."
@@ -96,7 +106,7 @@ EMAIL_IN_USE_TITLE = (
 # the collision check, the release and the upsert run in one SECURITY DEFINER function.
 SIGN_IN_SQL = (
     "SELECT id, email, display_name, outcome, released, created "
-    "FROM app_user_sign_in(:id, :sub, :email, :name, :verified)"
+    "FROM app_user_sign_in(:id, :sub, :email, :name, :verified, :subject_hash, :issued_at)"
 )
 
 
@@ -113,11 +123,38 @@ async def rate_limited_claims(claims: Annotated[Claims, Depends(bearer_claims)])
     return claims
 
 
+def terms_not_accepted_problem() -> ApiProblem:
+    return ApiProblem(status.HTTP_403_FORBIDDEN, "terms_not_accepted", TERMS_TITLE)
+
+
+def account_deleted_problem() -> ApiProblem:
+    # RFC 6750 §3.1: an access token that is no longer valid is "invalid_token", with 401.
+    return ApiProblem(
+        status.HTTP_401_UNAUTHORIZED,
+        "account_deleted",
+        ACCOUNT_DELETED_TITLE,
+        headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+    )
+
+
+def terms_exempt(path: str) -> bool:
+    return path in TERMS_EXEMPT or path.startswith(TERMS_EXEMPT_PREFIX)
+
+
+def _route_path(request: Request) -> str:
+    route = request.scope.get("route")
+    return str(getattr(route, "path", request.url.path))
+
+
 async def current_user(
-    claims: Annotated[Claims, Depends(rate_limited_claims)], session: Session
+    claims: Annotated[Claims, Depends(rate_limited_claims)], session: Session, request: Request
 ) -> CurrentUser:
     """Find or create the user for this token (just-in-time provisioning), applying the
-    email collision policy (module docstring). The rate limit has been counted already."""
+    email collision policy (module docstring). The rate limit has been counted already. A
+    token issued before its account was deleted is refused with ``401 account_deleted``
+    (ADR-027 §4). While terms acceptance is required (``terms_acceptance_required``), a person
+    who has not accepted ``terms_version`` may use only the exempt routes (``terms_exempt``),
+    and staff are exempt: anything else is ``403 terms_not_accepted`` (ADR-027 §5)."""
     row = (
         await session.execute(
             text(SIGN_IN_SQL),
@@ -127,17 +164,21 @@ async def current_user(
                 "name": claims.name,
                 "sub": claims.subject,
                 "verified": claims.email_verified,
+                "subject_hash": keys.subject_hash(claims.subject),
+                "issued_at": claims.issued_at,
             },
         )
     ).one()
     if row.released is not None:
         log.warning("Verified sign-in took an unverified email over from user %s", row.released)
+    if row.outcome == "account_deleted":
+        raise account_deleted_problem()
     if row.outcome != "ok":
         raise email_in_use_problem()
     await scope(session, user_id=row.id)
     if row.created:
         await funnel.emit(session, "signup_completed", user_id=row.id)
-    return CurrentUser(
+    user = CurrentUser(
         id=row.id,
         email=row.email,
         display_name=row.display_name,
@@ -145,6 +186,16 @@ async def current_user(
         auth_subject=claims.subject,
         mfa=claims.mfa,
     )
+    settings = get_settings()
+    if (
+        settings.terms_acceptance_required
+        and not terms_exempt(_route_path(request))
+        and not is_platform_admin(user)
+    ):
+        accepted = (await session.execute(TERMS_VERSION_SQL, {"u": row.id})).scalar_one()
+        if accepted != settings.terms_version:
+            raise terms_not_accepted_problem()
+    return user
 
 
 User = Annotated[CurrentUser, Depends(current_user)]

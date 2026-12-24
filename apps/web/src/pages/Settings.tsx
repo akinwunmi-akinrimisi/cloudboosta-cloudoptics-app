@@ -14,6 +14,7 @@ import type {
   Tenant,
 } from '../api/types'
 import { ApiError } from '../api/types'
+import { DeleteAccount } from '../components/deleteAccount'
 import { Alert, Button, Card, Field } from '../components/ui'
 import { DAY_RATE_CURRENCIES, type DayRateCurrency } from '../api/deploy'
 import { DEPLOY } from './applications/words'
@@ -714,6 +715,8 @@ const ACTIONS: Record<string, string> = {
   'member.joined': 'Joined from an invite',
   'member.role_changed': 'Changed a member\'s role',
   'member.removed': 'Removed a member',
+  'member.left': 'Left the workspace',
+  'audit.purged': 'Deleted old audit log entries (retention)',
   'tenant.deletion_scheduled': 'Scheduled the workspace for deletion',
   'tenant.deletion_cancelled': 'Cancelled the workspace deletion',
   'tenant.data_deleted': 'Deleted the workspace’s data',
@@ -774,6 +777,14 @@ function change(entry: AuditEntry): string {
         : ''
     return `Reason: ${after.justification}${ticket}${until}`
   }
+  if (entry.action === 'audit.purged' && typeof after.count === 'number') {
+    const before = typeof after.olderThan === 'string' ? ` from before ${new Date(after.olderThan).toLocaleDateString('en-GB', { dateStyle: 'long' })}` : ''
+    return `${after.count.toLocaleString('en')} entries${before} deleted; the log is checked from here on`
+  }
+  if (entry.action === 'member.left' && after.reason === 'account_deleted') {
+    const n = typeof after.exportsDeleted === 'number' ? after.exportsDeleted : 0
+    return `Deleted their account${n ? `; ${n.toLocaleString('en')} of their exports deleted` : ''}`
+  }
   if (entry.action === 'support_access.ended' && typeof after.requests === 'number') {
     return `${after.requests.toLocaleString('en')} read-only requests made`
   }
@@ -813,7 +824,8 @@ function AuditLog({ tenantId }: { tenantId: string }) {
       <div className="border-b border-border px-5 py-4">
         <h2 className="text-base font-semibold">Audit log</h2>
         <p className="text-sm text-secondary">
-          Every change to this workspace, newest first. Entries cannot be edited or removed.
+          Every change to this workspace, newest first. Entries cannot be edited. If old entries are deleted under the
+          retention policy, an entry here says how many.
         </p>
       </div>
       {verified === false && (
@@ -900,6 +912,15 @@ export function Settings({ section }: { section?: SettingsSection } = {}) {
             <NewWorkspaceCard />
             <DeletionHistory tenantId={tenantId} />
             <DangerZone tenant={tenant.data} />
+          </>
+        )}
+        {me && (
+          <>
+            <SectionHeading id="account">{LABEL.account}</SectionHeading>
+            <Card className="flex flex-col gap-3">
+              <h2 className="text-base font-semibold">Delete your account</h2>
+              <DeleteAccount email={me.email} />
+            </Card>
           </>
         )}
       </SettingsLayout>

@@ -6,6 +6,10 @@
 - ``POST /v1/tenants/{t}/deletion`` schedules the workspace's deletion after the grace
   period (typed confirmation: its name); ``GET`` shows it; ``DELETE`` cancels it.
 - ``GET /v1/tenants/{t}/deletions`` lists every request with its verification record.
+- ``POST /v1/tenants/{t}/deletion/export``: while a workspace deletion is scheduled, makes the
+  full export (every kind, all history) so the customer can take its data first (DPA; UK GDPR
+  Art 28(3)(g): return or delete at the controller's choice). Files can be downloaded until
+  they expire (7 days) or the workspace is deleted, whichever is first (ADR-027).
 
 Admins only (the highest role; there is no separate owner).
 """
@@ -22,6 +26,8 @@ from pydantic import Field
 from sqlalchemy import text
 
 from cloudoptics.audit import log as audit
+from cloudoptics.exports import routes as exports
+from cloudoptics.exports import service as export_service
 from cloudoptics.identity.deps import AdminAccess, Session
 from cloudoptics.notifications.email import Email
 from cloudoptics.platform import db
@@ -83,6 +89,15 @@ class TenantDeletion(ApiModel):
     removals: list[ProviderRemoval] = Field(default_factory=list)
     stacks_console_url: str = service.STACKS_URL
     grace_days: int
+
+
+class DeletionExport(ApiModel):
+    """The full export made before a workspace's deletion: ``deleteAt`` is when the
+    workspace, and with it every file, is deleted; each file can be downloaded until the
+    earlier of that and its own ``expiresAt``."""
+
+    delete_at: datetime
+    exports: list[exports.Export]
 
 
 class ConnectionDeleteBody(ApiModel):
@@ -300,3 +315,24 @@ async def _email_admins(session: Session, tenant_id: uuid.UUID, email: Email) ->
             type(exc).__name__,
         )
         await session.rollback()
+
+
+@router.post(
+    "/deletion/export", response_model=DeletionExport, status_code=status.HTTP_202_ACCEPTED
+)
+async def export_before_deletion(
+    request: Request, access: AdminAccess, session: Session
+) -> DeletionExport:
+    rows = await service.list_deletions(
+        session, access.tenant_id, kind="tenant", status="scheduled"
+    )
+    if not rows:
+        raise ApiProblem(
+            status.HTTP_404_NOT_FOUND,
+            "no_deletion_scheduled",
+            "This workspace is not scheduled for deletion. Use Exports to download data.",
+        )
+    specs = await export_service.full_export_specs(session, datetime.now(UTC).date())
+    await exports.check_rate(session, access.user.id, needed=len(specs))
+    made = [(await exports.start_export(spec, request, access, session))[0] for spec in specs]
+    return DeletionExport(delete_at=rows[0].scheduled_for, exports=made)

@@ -39,6 +39,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Any, Protocol
 
@@ -83,6 +84,9 @@ class Claims:
     # Whether this session used a second factor; None means the token cannot say and the
     # verifier's ``mfa_enrolled`` must be asked (WorkOS).
     mfa: bool | None = False
+    # The token's ``iat`` (RFC 7519 §4.1.6), None when it has none: a token issued before its
+    # account was deleted is refused (ADR-027 §4).
+    issued_at: datetime | None = None
 
 
 class TokenVerifier(Protocol):
@@ -96,6 +100,17 @@ def amr_has_mfa(payload: dict[str, Any]) -> bool:
     return isinstance(amr, list) and any(isinstance(v, str) and v in MFA_AMR for v in amr)
 
 
+def issued_at(payload: dict[str, Any]) -> datetime | None:
+    """The ``iat`` claim as a time, or None when it is missing or not a number."""
+    iat = payload.get("iat")
+    if isinstance(iat, bool) or not isinstance(iat, int | float):
+        return None
+    try:
+        return datetime.fromtimestamp(iat, UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def _claims(payload: dict[str, Any], *, verified: bool | None = None) -> Claims:
     email = payload.get("email")
     if not payload.get("sub") or not email:
@@ -106,6 +121,7 @@ def _claims(payload: dict[str, Any], *, verified: bool | None = None) -> Claims:
         name=payload.get("name"),
         email_verified=payload.get("email_verified") is True if verified is None else verified,
         mfa=amr_has_mfa(payload),
+        issued_at=issued_at(payload),
     )
 
 
@@ -237,6 +253,11 @@ class WorkOSVerifier:
             self._profiles[user_id] = profile
         return self._profiles[user_id]
 
+    def forget(self, user_id: str) -> None:
+        """Drop what is cached about a WorkOS user (their account was deleted)."""
+        self._profiles.pop(user_id, None)
+        self._factors.pop(user_id, None)
+
     async def mfa_enrolled(self, subject: str) -> bool:
         """Whether the WorkOS user has an enrolled authentication factor (cached briefly).
 
@@ -320,6 +341,7 @@ class WorkOSVerifier:
             email_verified=verified,
             # Honour amr if a token ever carries it; otherwise ask WorkOS when it matters.
             mfa=amr_has_mfa(payload) if "amr" in payload else None,
+            issued_at=issued_at(payload),
         )
 
 

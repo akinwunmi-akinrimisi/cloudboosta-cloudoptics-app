@@ -538,7 +538,7 @@ FROM rate_limit_counter WHERE window_start > now() - interval '5 minutes'
 GROUP BY bucket ORDER BY hits DESC LIMIT 20;
 ```
 
-Addresses are stored hashed, so the counter shows which route is hit, not who; `doctl apps logs $APP api --type run` shows request lines.
+Addresses are stored as keyed hashes (HMAC with a key derived per UTC day from `CLOUDOPTICS_RATE_LIMIT_KEY`, or from `CLOUDOPTICS_LOCAL_DATA_KEY` while that is unset, ADR-027 §1), so the counter shows which route is hit, not who, and yesterday's keys do not match today's; `doctl apps logs $APP api --type run` shows request lines.
 
 **Mitigate:**
 - A legitimate customer hitting limits (a script, a big team): raise `CLOUDOPTICS_RATE_LIMIT_TENANT_PER_MINUTE` or `..._USER_PER_MINUTE` for the api component (console → api → Environment variables, which redeploys; record it, and put it in `app.yaml` if it should stay).
@@ -550,12 +550,13 @@ Addresses are stored hashed, so the counter shows which route is hit, not who; `
 
 **Self-service (preferred):** a workspace admin uses Settings → Workspace → Danger zone:
 - *Delete a connection's data*: the connection must be disconnected; the admin types its AWS account ID; runs at once (`POST /v1/tenants/{t}/connections/{id}/delete-data`).
-- *Delete the workspace*: the admin types the workspace name; it runs after the grace period (`CLOUDOPTICS_TENANT_DELETION_GRACE_DAYS`, 7 days) and any admin can cancel until then (`POST` / `DELETE /v1/tenants/{t}/deletion`). Admins are emailed when it is scheduled, cancelled and completed.
+- *Delete the workspace*: the admin types the workspace name; it runs after the grace period (`CLOUDOPTICS_TENANT_DELETION_GRACE_DAYS`, 7 days) and any admin can cancel until then (`POST` / `DELETE /v1/tenants/{t}/deletion`). Admins are emailed when it is scheduled, cancelled and completed. During the grace period *Export all data* makes every export at once (`POST /v1/tenants/{t}/deletion/export`, ADR-027); the files can be downloaded until the earlier of the deletion and their 7-day expiry.
+- *Delete your account* (Settings → Your account, or the sign-up page for someone with no workspace): the person types their email (`DELETE /v1/me`). The only admin of a workspace gets `409 last_admin` until they make another admin or schedule the workspace's deletion. The WorkOS user is deleted in the same request; if WorkOS fails, nothing changes (`503`) and they try again. The platform audit entry `account.deleted` says `signIn: owner_step` when the sign-in was not at WorkOS: then delete it in that provider by hand.
 
 **A request by email** (an admin who cannot sign in, or a regulator-driven request):
 1. Verify the requester is an admin of that workspace (their WorkOS identity and membership), or get written authority from one. Log the request and the verification in the private ops notes.
 2. If they can sign in, walk them through the self-service steps. If not, a staff member acts only through break-glass (RB-16), never by direct SQL deletes.
-3. A request to delete a **person's account** (not a workspace) is not built (ADR-015): remove their memberships, delete the user in WorkOS, and record it; `app_user` and audit rows stay until the retention purge is built. Say so in the reply.
+3. A request to delete a **person's account** (not a workspace): if they can sign in, Settings → Your account (above). If not, after verifying them, a staff member removes their memberships through the workspaces' admins and the next retention run erases the account once `CLOUDOPTICS_RETENTION_ACCOUNT_DAYS` has passed since their last sign-in; for an immediate erasure, delete the user in WorkOS and run `SELECT app_user_tombstone('<user-id>')` as owner (it refuses while memberships remain), then record it.
 
 **Check progress and the certificate:**
 
@@ -568,7 +569,11 @@ FROM data_deletion WHERE tenant_id = '<tenant-id>' ORDER BY requested_at DESC;
 
 `verification` holds the per-table counts before and after; it is the certificate of deletion (also in the audit log as `connection.data_deleted` / `tenant.data_deleted`). A `failed` row means rows were left: the job rolled back and retried 3 times; check the worker log for `privacy:deletion.run`, fix, and the next `deletion.poll` picks it up while it is `scheduled` (reschedule with `UPDATE data_deletion SET status = 'scheduled' WHERE id = '<id>' AND status = 'failed';` as owner).
 
-**What stays:** the audit log (ADR-015), `data_deletion` records, backups until they age out (7 days on staging). The customer's own AWS stacks are theirs to delete; the completion email lists them.
+**What stays:** the audit log (ADR-015) until the retention purge removes old entries (ADR-027), `data_deletion` records, backups until they age out (7 days on staging).
+
+**Retention runs (ADR-027 §2):** the worker runs `privacy:retention.run` daily at 02:41 UTC. Two switches must both allow a purge: the `retention_policy` table (one row per class: `enabled`, `period_days`, `dry_run`; seeded all off and in dry run; the app can only read it, so a change is a reviewed migration whose CHECK refuses a period under the class's floor, the audit log never under 365 days) and the app setting `CLOUDOPTICS_RETENTION_PURGE_ENABLED` (with `CLOUDOPTICS_RETENTION_PURGE_DRY_RUN=true`, the default, everything is only counted). To see the policy: `SELECT * FROM retention_policy ORDER BY data_class;`. The worker log has one line per class: `retention <class> (<decision>): <disabled|counted|removed|failed> days=… cutoff=… <would_remove|removed>=<n> ids=…`; a failed class logs only its exception type and the others still run. An audit chain that does not verify is not purged and logs `chain <id> does not verify`: treat it as a security event (RB-06) before anything else. Rate-limit counters are purged every 5 minutes by `platform:ratelimit.purge`. The customer's own AWS stacks are theirs to delete; the completion email lists them.
+
+**Deleted accounts (ADR-027 §4):** an account deletion commits at once and queues the deletion of the person's WorkOS sign-in in `account_provider_outbox`. The job `privacy:account.sign_in_delete` calls WorkOS and removes the row on success or 404; a failure logs `account <id>: sign-in not deleted at the provider yet (<exception type>)` and backs off (up to a day between tries); `privacy:account.sign_in_sweep` re-queues due rows every 10 minutes. Rows that keep failing: `SELECT id, user_id, attempts, next_attempt_at, last_error FROM account_provider_outbox ORDER BY created_at;` as owner, check the WorkOS API key and status, and the next sweep retries. Do not change `CLOUDOPTICS_RATE_LIMIT_KEY` or `CLOUDOPTICS_LOCAL_DATA_KEY` while rows are waiting: the tombstones' sign-in hashes depend on them.
 
 ### RB-15: Exports
 

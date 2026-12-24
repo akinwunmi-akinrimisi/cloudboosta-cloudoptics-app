@@ -163,7 +163,7 @@ async def put_report_settings(
         action="report_settings.updated",
         target_type="tenant",
         target_id=str(access.tenant_id),
-        after={"emails": emails},
+        after={"emailCount": len(emails)},  # no addresses (ADR-027 §4)
     )
     return ReportSettings(emails=emails)
 

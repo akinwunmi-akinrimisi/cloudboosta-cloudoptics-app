@@ -1,4 +1,8 @@
-"""/v1/me, /v1/tenants and members (docs/09 §3.2 "Auth & session", "Tenants")."""
+"""/v1/me, /v1/tenants and members (docs/09 §3.2 "Auth & session", "Tenants").
+
+``DELETE /v1/me`` deletes the person's account (``cloudoptics.identity.account``, ADR-027);
+``POST /v1/me/terms`` records that they accepted the current terms.
+"""
 
 from __future__ import annotations
 
@@ -8,12 +12,13 @@ from decimal import Decimal
 from typing import Literal, Self
 from zoneinfo import available_timezones
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, Request, Response, status
 from pydantic import EmailStr, Field, field_validator, model_validator
 from sqlalchemy import text
 
 from cloudoptics.analytics import funnel
 from cloudoptics.audit import log as audit
+from cloudoptics.identity import account
 from cloudoptics.identity.deps import (
     AdminAccess,
     Role,
@@ -87,10 +92,29 @@ class Me(ApiModel):
     memberships: list[Membership]
     # Cloudoptics staff (platform admins): the web app shows the support access tool.
     staff: bool = False
+    # While terms acceptance is required: the version this person must accept before using
+    # the app (the web shows the acceptance step); None when there is nothing to accept.
+    terms_to_accept: str | None = None
 
 
 class MePatch(ApiModel):
     currency: ViewCurrency
+
+
+class TermsAcceptance(ApiModel):
+    # The version shown to the person (``termsToAccept``).
+    version: str = Field(min_length=1, max_length=40)
+
+
+class AccountDelete(ApiModel):
+    # The person's own email, typed to confirm.
+    confirm_email: str = Field(max_length=320)
+
+
+TERMS_CHANGED_TITLE = "The terms have changed since this page loaded. Reload it to read them."
+ACCEPT_TERMS = text(
+    "UPDATE app_user SET terms_version = :v, terms_accepted_at = now() WHERE id = :u"
+)
 
 
 def _check_timezone(value: str | None) -> str | None:
@@ -238,16 +262,25 @@ async def auth_config() -> AuthConfig:
 
 @router.get("/me", response_model=Me, response_model_by_alias=True)
 async def get_me(request: Request, user: User, session: Session) -> Me:
+    me = await _me(user, session)
+    if me.terms_to_accept is not None:
+        return me  # invitations are accepted once the person has accepted the terms
     await accept_invites(request, user, session)
     return await _me(user, session)
 
 
-SELECT_CURRENCY = text("SELECT currency FROM app_user WHERE id = :u")
+SELECT_OWN = text("SELECT currency, terms_version FROM app_user WHERE id = :u")
 SET_CURRENCY = text("UPDATE app_user SET currency = :c WHERE id = :u")
 
 
 async def _me(user: User, session: Session) -> Me:
-    currency = str((await session.execute(SELECT_CURRENCY, {"u": user.id})).scalar_one())
+    own = (await session.execute(SELECT_OWN, {"u": user.id})).one()
+    settings = get_settings()
+    to_accept = (
+        settings.terms_version
+        if settings.terms_acceptance_required and own.terms_version != settings.terms_version
+        else None
+    )
     rows = await session.execute(
         text(
             "SELECT m.tenant_id, t.name AS tenant_name, m.role FROM membership m "
@@ -271,9 +304,10 @@ async def _me(user: User, session: Session) -> Me:
         id=user.id,
         email=user.email,
         display_name=user.display_name,
-        currency=currency.strip(),
+        currency=str(own.currency).strip(),
         memberships=memberships,
         staff=staff,
+        terms_to_accept=to_accept,
     )
 
 
@@ -283,6 +317,40 @@ async def patch_me(body: MePatch, user: User, session: Session) -> Me:
     0075) let the app change only this column of the caller's own row."""
     await session.execute(SET_CURRENCY, {"c": body.currency, "u": user.id})
     return await _me(user, session)
+
+
+@router.post("/me/terms", response_model=Me, response_model_by_alias=True)
+async def accept_terms(body: TermsAcceptance, request: Request, user: User, session: Session) -> Me:
+    """Record that this person accepted the current terms (version and time), audited."""
+    current = get_settings().terms_version
+    if not current or body.version != current:
+        raise ApiProblem(status.HTTP_409_CONFLICT, "terms_version_changed", TERMS_CHANGED_TITLE)
+    await session.execute(ACCEPT_TERMS, {"v": current, "u": user.id})
+    await audit.record(
+        session,
+        tenant_id=None,
+        actor=user_actor(request, user.id),
+        action="terms.accepted",
+        target_type="user",
+        target_id=str(user.id),
+        after={"version": current},
+    )
+    return await _me(user, session)
+
+
+@router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_me(
+    body: AccountDelete, request: Request, user: User, session: Session
+) -> Response:
+    """Delete the signed-in person's account (ADR-027). The person types their email."""
+    if body.confirm_email.strip().lower() != user.email.strip().lower():
+        raise ApiProblem(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "confirmation_mismatch",
+            "Type your email address exactly as shown to confirm.",
+        )
+    await account.delete_own_account(request, user, session)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 def _not_tracked(request: Request) -> bool:

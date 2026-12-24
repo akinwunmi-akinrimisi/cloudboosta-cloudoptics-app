@@ -31,6 +31,7 @@ import { ACCESS_STACK_NAME, ApiError } from '../api/types'
 import { rememberTenant, useApi, useCurrentTenantId, useMe } from '../app/context'
 import type { NextStep } from '../components/onboarding'
 import { AccessPanel, Checks, CopyRow, Disclosure, Flow, Kicker, Lede, Next, Todo, TodoItem } from '../components/onboarding'
+import { DeleteAccount } from '../components/deleteAccount'
 import { RoleCheck, useInviteGuest } from '../components/handoff'
 import { PermissionPanel, SiteLinks } from '../components/permissions'
 import { Alert, Button, Field, Logo, StatusPill, cx } from '../components/ui'
@@ -1008,6 +1009,16 @@ export function Onboarding({
                   Explore the sample workspace
                 </a>
               </p>
+            )}
+            {!another && me && api.mode !== 'demo' && (
+              <details className="mt-8">
+                <summary className="inline-flex min-h-11 cursor-pointer items-center text-secondary">
+                  Not staying? Delete your account
+                </summary>
+                <div className="mt-2 max-w-lg">
+                  <DeleteAccount email={me.email} />
+                </div>
+              </details>
             )}
           </section>
         )}

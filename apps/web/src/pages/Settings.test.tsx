@@ -50,8 +50,9 @@ describe('Settings', () => {
       'Preferences',
       'Security',
       'Workspace',
+      'Your account',
     ])
-    for (const id of ['users', 'notifications', 'preferences', 'security', 'workspace']) {
+    for (const id of ['users', 'notifications', 'preferences', 'security', 'workspace', 'account']) {
       expect(document.getElementById(`settings-${id}`)).toBeTruthy()
     }
     await user.click(within(nav).getByRole('link', { name: 'Workspace' }))

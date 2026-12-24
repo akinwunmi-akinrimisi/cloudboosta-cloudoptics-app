@@ -16,8 +16,6 @@ import { numbered } from './sections'
 const f = Object.fromEntries(Object.entries(legalData.facts).map(([k, v]) => [k, v.value])) as Record<keyof typeof legalData.facts, string | number>
 const anthropic = legalData.subprocessors.find((s) => s.name === 'Anthropic')!
 const hours = sessionHours === 1 ? 'one hour' : `${sessionHours} hours`
-// The rate limiter clears old counters on about one request in this many (platform/ratelimit.py).
-const cleanupOneIn = Math.round(1 / Number(f.rateLimitCleanupShare))
 const sections = [
   { id: 'summary', label: 'In short', kicker: 'Summary' },
   { id: 'who', label: 'Who we are and how to reach us', kicker: 'Contact' },
@@ -110,9 +108,15 @@ const s = numbered(sections)
       </thead>
       <tbody>
         <tr>
-          <th scope="row">Account: name, email address, sign-in ID, workspaces and role, whether you use multi-factor authentication</th>
+          <th scope="row">
+            Account: name, email address, sign-in ID, workspaces and role, whether you use multi-factor authentication, when you last used
+            Cloudoptics, and which version of the terms you accepted and when
+          </th>
           <td data-label="Where it comes from">You, when you sign up, or the admin who invites you</td>
-          <td data-label="What we use it for">Creating and running your account, signing you in, deciding what you can see and change</td>
+          <td data-label="What we use it for">
+            Creating and running your account, signing you in, deciding what you can see and change, showing you accepted the terms, and finding
+            accounts that are no longer used
+          </td>
           <td data-label="Legal basis">Contract (UK GDPR Art 6(1)(b); NDPA s.25(1)(b)(i))</td>
         </tr>
         <tr>
@@ -149,7 +153,7 @@ const s = numbered(sections)
           <td data-label="Where it comes from">Your browser, unless it sends Do Not Track or Global Privacy Control</td>
           <td data-label="What we use it for">
             Counting which pages help people. No cookies, and the visit record holds no IP address or identifier. The request itself passes our
-            rate limit, which keeps a hash of your IP address for a short time (next row).
+            rate limit, which keeps a keyed hash of your IP address for a short time (next row).
           </td>
           <td data-label="Legal basis">Legitimate interests (Art 6(1)(f); s.25(1)(b)(v)); statistical purposes under PECR Schedule A1</td>
         </tr>
@@ -160,9 +164,9 @@ const s = numbered(sections)
           </th>
           <td data-label="Where it comes from">Requests to our public addresses, including this site's visit counter, and every signed-in request</td>
           <td data-label="What we use it for">
-            Stopping abuse. The hash is plain SHA-256, not salted or keyed, so an IPv4
-            address can be worked out from it: we treat it as personal data. Counters are kept briefly; <a href="#retention">How long we keep it</a>
-            says how they are removed.
+            Stopping abuse. The hash is keyed (HMAC-SHA256) with a secret key that changes every day ({f.rateLimitDayKey}), so only someone
+            holding our secret could work an address out from it or match one day's hashes to the next day's. We still treat it as personal
+            data. Counters are kept briefly; <a href="#retention">How long we keep it</a> says how they are removed.
           </td>
           <td data-label="Legal basis">Legitimate interests: security (Art 6(1)(f); s.25(1)(b)(v))</td>
         </tr>
@@ -277,12 +281,23 @@ const s = numbered(sections)
         <tr>
           <th scope="row">Audit log (with IP addresses and browser details)</th>
           <td data-label="Kept for"><Blank id="R4" /></td>
-          <td data-label="How it is removed today">Not deleted yet, including after a workspace is deleted.</td>
+          <td data-label="How it is removed today">
+            Not deleted yet, including after a workspace is deleted. A scheduled purge is built but not yet switched on. When it runs, it deletes
+            entries older than the period, never any less than {f.auditPurgeFloorDays} days old, and adds an entry to the log saying how many
+            went.
+          </td>
         </tr>
         <tr>
           <th scope="row">Your Cloudoptics account</th>
           <td data-label="Kept for"><Blank id="R5" /></td>
-          <td data-label="How it is removed today">No automatic deletion yet: ask us and we will delete it.</td>
+          <td data-label="How it is removed today">
+            You can delete it yourself in Settings, under Your account, unless you are the only admin of a workspace that is not being deleted;
+            or ask us. Your name, email address and sign-in are deleted, and so are the invitations sent to you or that you accepted; entries in
+            the audit log about what you did stay for the audit log's period, linked to an account that no longer has your name or email
+            address. Audit log entries written by earlier versions of Cloudoptics, and our record of emails sent, may still hold your email
+            address until their own period ends. Automatic deletion of accounts that belong to no workspace and have not been used for the
+            period is built but not yet switched on.
+          </td>
         </tr>
         <tr>
           <th scope="row">Anonymous visit counts on this site</th>
@@ -290,17 +305,19 @@ const s = numbered(sections)
           <td data-label="How it is removed today">Deleted automatically after {f.siteVisitDays} days.</td>
         </tr>
         <tr>
-          <th scope="row">Rate-limit counters (a hash of the IP address or sign-in ID)</th>
+          <th scope="row">Rate-limit counters (a keyed hash of the IP address or sign-in ID)</th>
           <td data-label="Kept for"><Blank id="R7" /></td>
           <td data-label="How it is removed today">
-            About one request in {cleanupOneIn} deletes the counters that are more than {f.rateLimitMinutes} minutes old. There is no scheduled
-            clean-up yet, so when requests stop, for example overnight, old counters stay until requests resume.
+            A counter is used for one {f.rateLimitWindowSeconds}-second window. A scheduled purge deletes ended counters every
+            {f.rateLimitPurgeMinutes} minutes, whatever the traffic, and some requests delete them sooner.
           </td>
         </tr>
         <tr>
           <th scope="row">Our record of emails sent (recipient and subject)</th>
           <td data-label="Kept for"><Blank id="R8" /></td>
-          <td data-label="How it is removed today">Kept while the workspace exists; deleted with it.</td>
+          <td data-label="How it is removed today">
+            Kept while the workspace exists; deleted with it. A scheduled purge that deletes it after the period is built but not yet switched on.
+          </td>
         </tr>
         <tr>
           <th scope="row">Copies of emails held by Postmark</th>
@@ -316,13 +333,17 @@ const s = numbered(sections)
           <th scope="row">Invitations to a workspace or to connect a cloud account</th>
           <td data-label="Kept for"><Blank id="R11" /></td>
           <td data-label="How it is removed today">
-            Links expire after {f.inviteDays} days; the invitation is kept until the workspace, or the cloud connection it set up, is deleted.
+            Links expire after {f.inviteDays} days; the invitation is kept until the workspace, or the cloud connection it set up, is deleted. A
+            scheduled purge that deletes it after the period is built but not yet switched on.
           </td>
         </tr>
         <tr>
           <th scope="row">Sign-up source</th>
           <td data-label="Kept for"><Blank id="R12" /></td>
-          <td data-label="How it is removed today">Deleted with the workspace; the sign-up record linked to your account is not deleted yet.</td>
+          <td data-label="How it is removed today">
+            Deleted with the workspace; the sign-up record linked to your account is not deleted yet. A scheduled purge that keeps only totals
+            after the period is built but not yet switched on.
+          </td>
         </tr>
       </tbody>
     </table>

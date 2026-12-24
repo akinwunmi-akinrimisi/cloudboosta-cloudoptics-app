@@ -14,6 +14,9 @@ from cloudoptics.platform.api import ApiModel
 
 router = APIRouter(prefix="/v1/tenants/{tenant_id}/audit-log", tags=["audit"])
 
+# An actor whose account was deleted (a tombstone, ADR-027): no email, this name.
+DELETED_USER = "Deleted user"
+
 
 class AuditActor(ApiModel):
     # connect_invite: steps taken through a connect invite; name is "connect invite <email>".
@@ -53,8 +56,10 @@ async def audit_log(
         await session.execute(
             text(
                 "SELECT a.id, a.occurred_at, a.actor_type, "
-                "coalesce(u.email, ci.email::text) AS email, "
+                "CASE WHEN u.deleted_at IS NULL THEN coalesce(u.email, ci.email::text) "
+                "END AS email, "
                 "CASE WHEN a.actor_type = 'connect_invite' THEN 'connect invite ' || ci.email "
+                "WHEN u.deleted_at IS NOT NULL THEN :deleted "
                 "ELSE u.display_name END AS display_name, a.action, "
                 "a.target_type, a.target_id, a.before, a.after, host(a.ip) AS ip "
                 "FROM audit_log a LEFT JOIN app_user u ON u.id = a.actor_id "
@@ -63,7 +68,7 @@ async def audit_log(
                 "WHERE a.tenant_id = :t AND (CAST(:before AS bigint) IS NULL OR a.id < :before) "
                 "ORDER BY a.id DESC LIMIT :n"
             ),
-            {"t": access.tenant_id, "before": before, "n": limit + 1},
+            {"t": access.tenant_id, "before": before, "n": limit + 1, "deleted": DELETED_USER},
         )
     ).all()
     entries = [

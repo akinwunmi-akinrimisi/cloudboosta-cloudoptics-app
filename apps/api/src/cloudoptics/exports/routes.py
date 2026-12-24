@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cloudoptics.audit import log as audit
 from cloudoptics.exports import service
 from cloudoptics.fx import view as fx_view
-from cloudoptics.identity.deps import Session, ViewerAccess
+from cloudoptics.identity.deps import Session, TenantAccess, ViewerAccess
 from cloudoptics.platform.api import ApiModel, ApiProblem, user_actor
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
@@ -115,10 +115,11 @@ async def _load(session: AsyncSession, export_id: uuid.UUID, user_id: uuid.UUID)
     return row
 
 
-async def _check_rate(session: AsyncSession, user_id: uuid.UUID) -> None:
+async def check_rate(session: AsyncSession, user_id: uuid.UUID, needed: int = 1) -> None:
     recent = (await session.execute(RECENT_SQL, {"u": user_id})).one()
-    if recent.n >= EXPORTS_PER_HOUR:
-        wait = 3600 - int((datetime.now(UTC) - recent.oldest).total_seconds())
+    if recent.n + needed > EXPORTS_PER_HOUR:
+        oldest = recent.oldest or datetime.now(UTC)
+        wait = 3600 - int((datetime.now(UTC) - oldest).total_seconds())
         raise ApiProblem(
             status.HTTP_429_TOO_MANY_REQUESTS,
             "rate_limited",
@@ -127,20 +128,11 @@ async def _check_rate(session: AsyncSession, user_id: uuid.UUID) -> None:
         )
 
 
-@router.post(
-    "",
-    response_model=Export,
-    status_code=status.HTTP_201_CREATED,
-    responses={202: {"model": Export, "description": "Queued: the worker writes the file"}},
-)
-async def create_export(
-    spec: Annotated[service.ExportSpec, Body()],
-    request: Request,
-    response: Response,
-    access: ViewerAccess,
-    session: Session,
-) -> Export:
-    await _check_rate(session, access.user.id)
+async def start_export(
+    spec: service.ExportSpec, request: Request, access: TenantAccess, session: AsyncSession
+) -> tuple[Export, bool]:
+    """Make one export (rate already checked): the file now, or queued for the worker over
+    ``SYNC_ROWS`` rows. Returns the export and whether it was queued."""
     rows = await service.count(session, spec)
     if rows is not None and rows > service.MAX_ROWS:
         raise ApiProblem(
@@ -192,8 +184,27 @@ async def create_export(
         from cloudoptics.exports.jobs import defer_generate
 
         await defer_generate(str(access.tenant_id), str(export_id))
+    return _export(await _load(session, export_id, access.user.id), access.tenant_id), queued
+
+
+@router.post(
+    "",
+    response_model=Export,
+    status_code=status.HTTP_201_CREATED,
+    responses={202: {"model": Export, "description": "Queued: the worker writes the file"}},
+)
+async def create_export(
+    spec: Annotated[service.ExportSpec, Body()],
+    request: Request,
+    response: Response,
+    access: ViewerAccess,
+    session: Session,
+) -> Export:
+    await check_rate(session, access.user.id)
+    export, queued = await start_export(spec, request, access, session)
+    if queued:
         response.status_code = status.HTTP_202_ACCEPTED
-    return _export(await _load(session, export_id, access.user.id), access.tenant_id)
+    return export
 
 
 @router.get("", response_model=ExportList)
