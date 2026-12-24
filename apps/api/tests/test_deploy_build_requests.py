@@ -807,9 +807,9 @@ async def test_a_later_approval_under_the_key_beats_the_rejection_with_review_of
     outbox: Outbox,
     staff_email: str,  # noqa: F811
 ) -> None:
-    """#192 follow-up: with review off only an approval under the option's key comes before a
-    rejection under it. Rejected at a saving; the saving moves past the re-gate threshold and a
-    re-check opens (review on). With review off the open re-check releases nothing: still
+    """#192 follow-up, #204 review: with review off the newest decided review under the key
+    decides. Rejected at a saving; the saving moves past the re-gate threshold and a re-check
+    opens (review on). With review off the open re-check, undecided, releases nothing: still
     rejected. Review back on, staff approve the re-check; with review off again the approval
     counts whatever the saving does under the key (here past the approval's own threshold):
     shown, and it can be asked for."""
@@ -852,6 +852,74 @@ async def test_a_later_approval_under_the_key_beats_the_rejection_with_review_of
             w.tenant, group, off(far), contexts, at=DAY1 + timedelta(hours=5), review_on=False
         )
         assert [s for s, _ in fargate_reviews(owner_sql, group)] == ["rejected", "approved"]
+        assert fargate_row_review(owner_sql, group) is None
+        r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
+        assert r.status_code == 201, r.text
+    finally:
+        clear(owner_sql, w)
+
+
+def without_fargate(plan: Plan) -> Plan:
+    """The plan with Fargate gone from every workload's options: the item left the plan."""
+    return replace(
+        plan,
+        workloads=tuple(
+            replace(wp, options=tuple(o for o in wp.options if (o.option_id, o.variant) != FARGATE))
+            for wp in plan.workloads
+        ),
+    )
+
+
+@pytest.mark.parametrize("gone", ["superseded", "withdrawn"])
+async def test_a_newer_approval_beats_an_older_rejection_once_no_longer_live(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+    gone: str,
+) -> None:
+    """#204 review (the reviewer's probe): with review off the newest decided review under the
+    key decides, so an older rejection never beats a newer approval, even one no longer live.
+    Rejected under the key; the saving moves, a re-check opens and staff approve it. Then, review
+    still on, either the saving moves again past the approval's threshold (the approval is
+    superseded and a new re-check opens, undecided) or the item leaves the plan (the approval is
+    withdrawn) and comes back under the key. With review off the approval decides: shown, and
+    it can be asked for."""
+    w, group, contexts, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        saving = option_of(plan, FARGATE).saving
+        assert saving is not None and saving.p10 > 0
+        gap = max(saving.p50 / 4, Decimal(50))  # X5's threshold for the rejected saving
+        await reject_fargate(client, login, owner_sql, group, staff_email)
+        moved = saving_moved(plan, gap * Decimal("1.2"))
+        await write_report(w.tenant, group, moved, contexts, at=DAY1 + timedelta(hours=2))
+        [(review,)] = owner_sql(
+            "SELECT id FROM map_review WHERE group_id = %s AND status = 'pending'", group
+        )
+        staff = await login(staff_email, mfa=True)
+        r = await client.post(f"{REVIEWS}/{review}", headers=staff, json={"decision": "approved"})
+        assert r.status_code == 200, r.text
+        if gone == "superseded":
+            approved_p50 = saving.p50 + gap * Decimal("1.2")
+            last = saving_moved(plan, gap * Decimal("1.2") + approved_p50 + 100)
+            await write_report(w.tenant, group, last, contexts, at=DAY1 + timedelta(hours=3))
+            statuses = ["rejected", "superseded", "pending"]
+        else:
+            last = moved
+            await write_report(
+                w.tenant, group, without_fargate(moved), contexts, at=DAY1 + timedelta(hours=3)
+            )
+            statuses = ["rejected", "superseded"]
+        assert [s for s, _ in fargate_reviews(owner_sql, group)] == statuses
+        monkeypatch.setattr(get_settings(), "costmap_deploy_review", False)
+        off = with_fargate(last, lambda o: replace(o, review_needed=False))
+        await write_report(
+            w.tenant, group, off, contexts, at=DAY1 + timedelta(hours=4), review_on=False
+        )
         assert fargate_row_review(owner_sql, group) is None
         r = await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")
         assert r.status_code == 201, r.text

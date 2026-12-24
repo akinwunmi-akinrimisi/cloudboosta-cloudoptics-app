@@ -1318,6 +1318,7 @@ items:
       - "apps/api/tests/test_deploy_review.py::test_stale_approval_is_refused"
       - "apps/api/tests/test_deploy_review.py::test_customer_member_cannot_reach_staff_routes"
       - "apps/api/tests/test_deploy_review.py::test_a_rejection_stands_with_review_off"
+      - "apps/api/tests/test_deploy_build_requests.py::test_a_newer_approval_beats_an_older_rejection_once_no_longer_live"
     note: "Storage, re-approval rules, the customer routes' hiding, the staff review API and the staff audit rows are built behind the deployment flags (Task 27). Not yet: the client wording on the pages and the staff screen (PR 10b, Tasks 33 and 35), and pilot agreements saying Cloudboosta staff see these figures."
   - id: ARC-AC8
     text: "The client can ask Cloudboosta to build it (\"Ask Cloudboosta to build this\"). The request is recorded and listed for staff, and staff get an email that carries only a request number and a link, with no workspace, application, resource name or amount. If the recommendation changes after the request, the request stays and is marked as changed. Cloudoptics itself never applies a change (MAP AC8)."

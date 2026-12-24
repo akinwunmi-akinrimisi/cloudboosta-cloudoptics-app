@@ -18,11 +18,13 @@ After the report job saves a plan, in the same scoped transaction:
    the option's key and ``needs_regate`` is false for it, no new pending row is made (the
    option stays hidden and out of the queue, and reads "Not recommended after Cloudboosta's
    review": step 4 writes ``review = rejected`` and the pack leaves it out); a new key queues
-   it again. **It stands whatever the review setting** (#192 follow-up): an option that needs no
-   review (review off) opens and closes no review row, and nobody re-checks it, so a rejected
-   row with its key refuses it until the key changes, whatever the saving does (a moved saving
-   doesn't release it, as it would quietly undo a staff decision); only an approved live row
-   with the key (a re-check approved while review was on) comes first.
+   it again. **It stands whatever the review setting** (#192 follow-up, #204 review): an option
+   that needs no review (review off) opens and closes no review row, and nobody re-checks it, so
+   the newest *decided* review under its current key decides, whatever the saving does (a moved
+   saving doesn't release a rejection, as it would quietly undo a staff decision). Decided is
+   rejected or approved, an approval superseded or withdrawn since included, newest by
+   ``decided_at`` then id; a pending review, or one superseded before a decision, doesn't
+   count. A rejection refuses it; an approval, or no decided review, doesn't.
 2. **Build requests.** An open or contacted ``map_build_request`` whose item is gone (no longer
    in the plan, or there but neither recommended nor listed), whose option Cloudboosta's
    rejection now stands on (step 1; #199 review), or whose decision moved gets ``changed_at``
@@ -129,6 +131,12 @@ MARK_REQUEST = text(
 REJECTED_REVIEWS = text(
     "SELECT workload_id, option_id, variant, decision_key, approved_saving_p50, "
     "approved_saving_p10 FROM map_review WHERE group_id = :g AND status = 'rejected'"
+)
+#: Every decided review (rejected, or approved: an approval superseded or withdrawn since
+#: included), oldest decision first; with review off the newest under the key decides (step 1).
+DECIDED_REVIEWS = text(
+    "SELECT workload_id, option_id, variant, decision_key, status FROM map_review "
+    "WHERE group_id = :g AND decided_at IS NOT NULL ORDER BY decided_at, id"
 )
 NARRATIVE_NAMES = text("SELECT narrative_real_names FROM tenant WHERE id = :t")
 SET_PACK = text("UPDATE map_report SET pack = CAST(:pack AS jsonb) WHERE id = :id")
@@ -239,6 +247,10 @@ async def sync_report(
     for r in await db.execute(REJECTED_REVIEWS, {"g": group_id}):
         row = ReviewRow(bytes(r.decision_key), r.approved_saving_p50, r.approved_saving_p10)
         rejected.setdefault((r.workload_id, r.option_id, r.variant), []).append(row)
+    #: The newest decided review's status under each (workload, option, variant, key).
+    decided: dict[tuple[str, str, str, bytes], str] = {}
+    for r in await db.execute(DECIDED_REVIEWS, {"g": group_id}):
+        decided[(r.workload_id, r.option_id, r.variant, bytes(r.decision_key))] = r.status
     created = superseded = kept = withdrawn = 0
     approved: set[tuple[str, str, str, bytes]] = set()
     #: Recommended options whose rejection stands under their current key (step 1).
@@ -257,12 +269,9 @@ async def sync_report(
             rows = live.get((e.workload_id, e.option_id, e.variant), [])
             refused = rejected.get((e.workload_id, e.option_id, e.variant), [])
             if not e.review_needed:
-                # No review to open or close (review off) and nobody re-checks, so a rejection
-                # under the key stands until the key changes, whatever the saving does; an
-                # approval under the key (a re-check approved since) comes first (#192 follow-up).
-                if any(r.decision_key == key for r in refused) and not any(
-                    row.decision_key == key and status == "approved" for _, row, status in rows
-                ):
+                # No review to open or close (review off) and nobody re-checks: the newest
+                # decided review under the key decides, whatever the saving does (#204).
+                if decided.get((e.workload_id, e.option_id, e.variant, key)) == "rejected":
                     refused_now.add((e.workload_id, e.option_id, e.variant))
                 continue
             wanted.add((e.workload_id, e.option_id, e.variant))
