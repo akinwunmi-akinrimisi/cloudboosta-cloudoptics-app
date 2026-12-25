@@ -3,6 +3,8 @@ import react from '@vitejs/plugin-react'
 import type { Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
 
+import { forbidDemoApi } from './scripts/forbid-demo-api.mjs'
+
 // The demo (VITE_API_MODE=demo, served at /demo/ and mirrored on GitHub Pages) is sample data:
 // search engines must not index it (SITE-14).
 const demoNoindex = (): Plugin => ({
@@ -14,12 +16,18 @@ const demoNoindex = (): Plugin => ({
 })
 
 // Lazy routes that are used together share one chunk. The size budget (scripts/check-bundle-size.mjs)
-// adds up every chunk's own gzip, and each chunk repeats the cross-chunk import list and cannot reuse
-// the others' text, so 33 small chunks cost about 17 KB more than the same code in a few. Splitting
-// by area keeps the first load as it was; it only makes a visit to one page of an area fetch the
-// others once. Other pages keep their own chunk. Route modules the first load already needs stay in
-// it (the `$initial` group below); without that group a shared module (words.ts) would move into an
-// area chunk and drag the whole area into the first load, which the first-load budget catches.
+// adds up every chunk's own gzip, and each chunk repeats its cross-chunk import list and cannot reuse
+// the others' text, so 34 chunks cost about 17 KB more than the same code in a few. Splitting by area
+// keeps the first load as it was. Visiting one page of an area fetches the whole area once (first
+// visit only; see the PR for the per-route cost); pages outside the areas keep their own chunks.
+// Three groups, highest priority first, because a module belongs to the first group that wants it:
+//   initial      everything the first load needs (`$initial`), so no area can pull it into a lazy chunk;
+//   lazy-common  what two lazy owners need, one of them an area, so no area loads another area or an
+//                outside page loads one; worked out from the module graph below, not listed by hand;
+//   area-*       the routes of one area.
+// scripts/check-bundle-size.mjs fails the build if an area chunk is reached from the first load, from a
+// page outside it, or from another area. `includeDependenciesRecursively` stays at its default.
+// Rolldown docs, read 25 Dec 2026: https://rolldown.rs/reference/TypeAlias.CodeSplittingGroup
 const LAZY_AREAS: Record<string, RegExp> = {
   // Cost map and deploy flow: /applications and everything under it.
   applications: /[\\/]src[\\/]pages[\\/](Applications\.tsx|applications[\\/])/,
@@ -28,6 +36,41 @@ const LAZY_AREAS: Record<string, RegExp> = {
   // Cloudboosta staff only.
   staff: /[\\/]src[\\/]pages[\\/]staff[\\/]/,
 }
+
+// Modules that two or more lazy owners need (an owner is one area, or one lazy route or chunk that is
+// not in an area). They go in one shared chunk, so no area has to load another area to get them. This
+// is worked out from the module graph here, so it follows the code; the size check fails (see
+// scripts/check-bundle-size.mjs) if a chunk still reaches into an area it should not.
+const sharedByLazyOwners = new Set<string>()
+const collectSharedModules = (): Plugin => ({
+  name: 'cloudoptics-collect-shared-lazy-modules',
+  buildEnd() {
+    sharedByLazyOwners.clear()
+    // A lazy chunk loaded from inside an area (the diagram's exports) is loaded with that area.
+    const entries = new Map<string, string>()
+    for (const id of this.getModuleIds()) {
+      for (const lazy of this.getModuleInfo(id)?.dynamicallyImportedIds ?? []) {
+        entries.set(lazy, lazyArea(lazy) ?? lazyArea(id) ?? lazy)
+      }
+    }
+    const owners = new Map<string, Set<string>>()
+    for (const [entry, owner] of entries) {
+      const seen = new Set<string>()
+      const walk = (id: string) => {
+        if (seen.has(id)) return
+        seen.add(id)
+        const set = owners.get(id) ?? new Set<string>()
+        owners.set(id, set.add(owner))
+        for (const next of this.getModuleInfo(id)?.importedIds ?? []) walk(next)
+      }
+      walk(entry)
+    }
+    // Only what an area would otherwise swallow: shared modules no area touches stay where they are.
+    for (const [id, set] of owners) {
+      if (set.size > 1 && [...set].some((o) => o.startsWith('area-'))) sharedByLazyOwners.add(id)
+    }
+  },
+})
 const lazyArea = (id: string): string | null => {
   for (const [name, pattern] of Object.entries(LAZY_AREAS)) if (pattern.test(id)) return `area-${name}`
   return null
@@ -37,13 +80,14 @@ export default defineConfig({
   // Where the build is served (docs/14 §7.2): /app/ on staging, /demo/ for the demo, the
   // repository path on GitHub Pages, / in development and tests.
   base: process.env.VITE_BASE ?? '/',
-  plugins: [react(), tailwindcss(), demoNoindex()],
+  plugins: [react(), tailwindcss(), demoNoindex(), collectSharedModules(), forbidDemoApi()],
   build: {
     rolldownOptions: {
       output: {
         codeSplitting: {
           groups: [
             { name: 'initial', tags: ['$initial'], priority: 10 },
+            { name: 'lazy-common', priority: 5, test: (id) => sharedByLazyOwners.has(id) },
             { name: lazyArea, test: (id) => lazyArea(id) !== null },
           ],
         },
