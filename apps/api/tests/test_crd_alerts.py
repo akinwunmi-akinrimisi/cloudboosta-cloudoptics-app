@@ -427,8 +427,12 @@ async def test_crd_ac5_an_email_on_hold_waits_through_a_gap_with_no_countdown(
     assert (await client.put(url, json=outdated, headers=admin)).is_success
     assert (await alerts.run(t, SEP30 + timedelta(hours=2))).sent == 0  # no countdown
     assert rows(owner_sql, tid)[0][:3] == (90, 1, "failed")  # still owed, not dropped
+    # Far again: a day after the hold first started, but its day restarted at the gap.
+    assert (await client.put(url, json=far, headers=admin)).is_success
+    assert (await alerts.run(t, SEP30 + timedelta(days=1, hours=1))).sent == 0
+    assert rows(owner_sql, tid)[0][:3] == (90, 1, "failed")
     assert (await client.put(url, json=near, headers=admin)).is_success
-    assert (await alerts.run(t, SEP30 + timedelta(hours=6))).sent == 1
+    assert (await alerts.run(t, SEP30 + timedelta(days=1, hours=2))).sent == 1
     assert rows(owner_sql, tid)[0][:3] == (90, 1, "sent")
     assert len(mailbox.sent) == 1
 
