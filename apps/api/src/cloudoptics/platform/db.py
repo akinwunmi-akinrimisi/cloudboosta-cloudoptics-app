@@ -195,17 +195,19 @@ def get_sessionmaker() -> async_sessionmaker[AsyncSession]:
 
 async def _take_connection(session: AsyncSession) -> None:
     """Begin the session's transaction and take its connection, timing the wait (ADR-029 §9):
-    a request that takes two (``resume``) reports the sum of both waits as its ``db-wait``."""
+    a request that takes two (``resume``) reports the sum of both waits as its ``db-wait``. A
+    wait that fails (the pool's timeout, PostgreSQL's 53300) counts too: the person waited."""
     request: Request | None = session.info.get(REQUEST_KEY)
     started = time.perf_counter()
-    await session.connection()
-    waited_ms = (time.perf_counter() - started) * 1000
-    if request is None:
-        return
-    request.state.db_wait_ms = getattr(request.state, "db_wait_ms", 0.0) + waited_ms
-    if waited_ms > DB_WAIT_WARN_MS:
-        route = getattr(request.scope.get("route"), "path", "unknown")
-        log.warning("db wait %.0f ms on %s %s", waited_ms, request.method, route)
+    try:
+        await session.connection()
+    finally:
+        waited_ms = (time.perf_counter() - started) * 1000
+        if request is not None:
+            request.state.db_wait_ms = getattr(request.state, "db_wait_ms", 0.0) + waited_ms
+            if waited_ms > DB_WAIT_WARN_MS:
+                route = getattr(request.scope.get("route"), "path", "unknown")
+                log.warning("db wait %.0f ms on %s %s", waited_ms, request.method, route)
 
 
 async def session_dependency(request: Request) -> AsyncIterator[AsyncSession]:

@@ -380,6 +380,7 @@ items:
       - "apps/api/tests/test_outside_calls.py::test_3a_3_a_secret_changed_during_the_check_is_kept"
       - "apps/api/tests/test_outside_calls.py::test_3a_3_the_scans_kms_calls_use_the_bounded_client"
       - "apps/api/tests/test_outside_calls.py::test_3a_3_a_released_session_refuses_every_query_not_only_the_first"
+      - "apps/api/tests/test_outside_calls.py::test_3a_3_a_failed_wait_for_a_connection_still_counts_in_db_wait"
     evidence:
       - "docs/11g_runbooks.md"
       - ".github/workflows/restore-test.yml"

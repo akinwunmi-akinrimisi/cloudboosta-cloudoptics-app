@@ -1052,6 +1052,36 @@ async def test_3a_3_both_waits_for_a_connection_count_in_db_wait(
     assert float(timing.split("=", 1)[1]) >= 750
 
 
+def db_wait_ms(response: Any) -> float:
+    [timing] = response.headers.get_list("server-timing")
+    assert timing.startswith("db-wait;dur="), timing
+    return float(timing.removeprefix("db-wait;dur="))
+
+
+async def test_3a_3_a_failed_wait_for_a_connection_still_counts_in_db_wait(
+    client: AsyncClient, login, owner_sql: Sql, no_mailer, small_pool: int
+) -> None:  # type: ignore[no-untyped-def]
+    """A wait that ends in the pool's timeout still counts in ``db-wait``: the person waited
+    for it. Both the connect invite answered after a busy second transaction and a plain
+    "busy" 503 report at least the pool's timeout (0.5 s here), in one header."""
+    tenant, headers = await workspace(client, login, "Waited Ltd")
+    r, _ = await full_after_the_send(
+        small_pool, lambda: send_connect_invite(client, tenant, headers)
+    )
+    assert r.status_code == 201, r.text
+    assert db_wait_ms(r) >= 500
+
+    engine = db.get_engine()
+    held = [await engine.connect() for _ in range(small_pool)]
+    try:
+        r = await client.get(f"/v1/tenants/{tenant}/connect-invites", headers=headers)
+    finally:
+        for conn in held:
+            await conn.close()
+    assert r.status_code == 503, r.text
+    assert db_wait_ms(r) >= 500
+
+
 async def test_3a_3_a_support_sessions_second_transaction_stays_read_only(
     app, one_connection
 ) -> None:  # type: ignore[no-untyped-def]
