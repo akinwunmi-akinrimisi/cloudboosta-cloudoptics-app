@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 import yaml
-from coverage import CoverageData
+from coverage import Coverage, CoverageData
 
 ROOT = Path(__file__).resolve().parents[3]
 CI = ROOT / ".github" / "workflows" / "ci.yml"
@@ -73,9 +73,11 @@ def run_step(
     bash = shutil.which("bash")
     assert bash, "bash runs the workflow's steps"
     path = os.pathsep.join([str(stubs), str(Path(sys.executable).parent), os.environ["PATH"]])
+    # Not this run's own coverage settings (a shard sets COVERAGE_FILE): the step's job has none.
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("COVERAGE_")}
     return subprocess.run(  # noqa: S603 - the workflow's own step, uv stubbed
         [bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
-        env={**os.environ, **env, "PATH": path},
+        env={**clean, **env, "PATH": path},
         capture_output=True,
         text=True,
         timeout=120,
@@ -305,6 +307,25 @@ def test_coverage_maps_paths_to_this_checkout_and_has_no_gate_of_its_own() -> No
     assert set(coverage["paths"]) == {"cloudoptics", "cur_fixture"}
 
 
+def test_combine_maps_paths_recorded_elsewhere_onto_this_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Data recorded in another checkout (a Linux runner's, a Windows machine's) combines onto
+    the same files as this checkout's own relative paths, through [tool.coverage.paths]."""
+    monkeypatch.chdir(ROOT)  # where the backend job combines and reports
+    db = "apps/api/src/cloudoptics/platform/db.py"
+    init = "tools/cur-fixture/src/cur_fixture/__init__.py"
+    write_data(tmp_path / "here", {db: {1}})
+    write_data(tmp_path / "runner", {f"/home/runner/work/app/app/{db}": {2}})
+    write_data(tmp_path / "windows", {"C:\\work\\app\\" + init.replace("/", "\\"): {1}})
+    cov = Coverage(config_file=str(ROOT / "pyproject.toml"), data_file=str(tmp_path / "all"))
+    cov.combine([str(tmp_path / n) for n in ("here", "runner", "windows")], keep=True)
+    data = cov.get_data()
+    mapped = {Path(f).as_posix(): f for f in data.measured_files()}
+    assert sorted(mapped) == [db, init]
+    assert sorted(data.lines(mapped[db]) or []) == [1, 2]
+
+
 # --- pytest-split: every test in exactly one shard, the same one each time --------------------
 
 
@@ -375,6 +396,13 @@ def test_pytest_split_runs_every_test_once_and_always_in_the_same_shard(tmp_path
     # The same durations always give the same shards.
     assert [shard(g) for g in (1, 2, 3)] == groups
     assert all(groups)
+
+
+def test_the_recorded_durations_are_committed() -> None:
+    durations = json.loads((ROOT / ".test_durations").read_text(encoding="utf-8"))
+    assert len(durations) > 1000
+    assert all(isinstance(v, int | float) and v >= 0 for v in durations.values())
+    assert all(k.startswith(("apps/api/tests/", "tools/cur-fixture/tests/")) for k in durations)
 
 
 # --- the timing shard: tests that assert a wall-clock bound --------------------------------------

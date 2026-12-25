@@ -3,6 +3,8 @@
 __pycache__/
 *.py[cod]
 .coverage
+# CI's backend shards write their coverage data here (docs/11f §1.7).
+coverage-data/
 coverage.xml
 .hypothesis/
 .mypy_cache/
