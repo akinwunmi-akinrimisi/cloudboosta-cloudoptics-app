@@ -176,6 +176,7 @@ async def test_not_configured_says_so_and_calls_nothing(
         "connectedAt": None,
         "connectedBy": None,
         "lastUsedAt": None,
+        "accessRefused": False,
     }
     r = await client.post(f"{base(tenant)}/oauth/start", headers=headers)
     assert (r.status_code, r.json()["code"]) == (404, "jira_not_configured")
@@ -440,6 +441,34 @@ async def test_a_due_token_is_renewed_and_the_refresh_token_rotated(
     assert _token_requests(jira) == calls
 
 
+async def test_a_renewal_counts_as_use(
+    client: AsyncClient, login, jira: FakeAtlassian, owner_sql: Sql
+) -> None:
+    """Atlassian ends a grant left unused for 90 days; Settings shows when it was last used,
+    so a renewal moves that time (and a call with a valid token does not need to)."""
+    tenant, headers = await workspace(client, login)
+    await connect_ready(client, tenant, headers, jira)
+    owner_sql(
+        "UPDATE jira_connection SET last_used_at = now() - interval '30 days' WHERE tenant_id = %s",
+        tenant,
+    )
+
+    def used_days_ago() -> int:
+        return int(
+            owner_sql(
+                "SELECT extract(day FROM now() - last_used_at) FROM jira_connection "
+                "WHERE tenant_id = %s",
+                tenant,
+            )[0][0]
+        )
+
+    assert used_days_ago() == 30
+    expire_access(owner_sql, tenant)
+    r = await client.get(f"{base(tenant)}/projects", params={"site": CLOUD_ID}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert used_days_ago() == 0
+
+
 async def test_a_401_forces_one_renewal(
     client: AsyncClient, login, jira: FakeAtlassian, owner_sql: Sql
 ) -> None:
@@ -521,7 +550,8 @@ async def test_our_own_client_refused_keeps_the_customers_grant(
 ) -> None:
     """A client secret rotated in Atlassian's console before the deploy (or any refusal of our
     client) is not the customer revoking the grant: the tokens stay, the connection stays usable
-    for a later try, staff are told, and the person is not asked to sign in again."""
+    for a later try, and staff are told. Settings says Jira is refusing the access (it may also
+    be a grant Atlassian ended without saying invalid_grant), until a renewal or sign-in works."""
     tenant, headers = await workspace(client, login)
     await connect_ready(client, tenant, headers, jira)
     before = row(owner_sql, tenant)
@@ -535,10 +565,13 @@ async def test_our_own_client_refused_keeps_the_customers_grant(
         r = await client.get(f"{base(tenant)}/projects", params={"site": CLOUD_ID}, headers=headers)
     assert (r.status_code, r.json()["code"]) == (503, "jira_unavailable"), r.text
     after = row(owner_sql, tenant)
-    assert after["status"] == "connected" and after["last_error"] is None
+    assert after["status"] == "connected" and after["last_error"] == "access_refused"
     assert after["refresh_enc"] == before["refresh_enc"]
     assert after["access_enc"] == before["access_enc"]
+    assert after["token_version"] == before["token_version"]
     assert "jira.reconnect_needed" not in audit_actions(owner_sql, tenant)
+    shown = (await client.get(base(tenant), headers=headers)).json()
+    assert (shown["status"], shown["accessRefused"], shown["ready"]) == ("connected", True, True)
     [(action, after_json)] = platform_signals(owner_sql)[-1:]
     assert action == "jira.client_refused"
     assert '"where": "renewal"' in after_json and '"kind": "misconfigured"' in after_json
@@ -552,7 +585,9 @@ async def test_our_own_client_refused_keeps_the_customers_grant(
     monkeypatch.setattr(get_settings(), "jira_client_secret", SecretStr(CLIENT_SECRET))
     r = await client.get(f"{base(tenant)}/projects", params={"site": CLOUD_ID}, headers=headers)
     assert r.status_code == 200, r.text
-    assert row(owner_sql, tenant)["token_version"] == before["token_version"] + 1
+    fixed = row(owner_sql, tenant)
+    assert fixed["token_version"] == before["token_version"] + 1 and fixed["last_error"] is None
+    assert (await client.get(base(tenant), headers=headers)).json()["accessRefused"] is False
 
 
 async def test_a_sign_in_refused_for_our_client_says_so_and_tells_staff(
@@ -574,6 +609,58 @@ async def test_a_sign_in_refused_for_our_client_says_so_and_tells_staff(
     monkeypatch.setattr(get_settings(), "jira_client_secret", SecretStr(CLIENT_SECRET))
     r = await finish(client, tenant, headers, await sign_in(client, tenant, headers, jira))
     assert (r.status_code, r.json()["code"]) == (422, "oauth_refused"), r.text
+
+
+async def test_a_grant_atlassian_refuses_without_invalid_grant_asks_for_a_new_sign_in(
+    client: AsyncClient, login, jira: FakeAtlassian, owner_sql: Sql
+) -> None:
+    """Atlassian documents 403 invalid_grant for an ended refresh token, but people report
+    403 unauthorized_client "refresh_token is invalid" too. Only invalid_grant ends a grant
+    (RFC 6749 §5.2), so the tokens stay, and Settings says Jira is refusing the access: an admin
+    signs in again over the connection, without disconnecting first."""
+    tenant, headers = await workspace(client, login)
+    await connect_ready(client, tenant, headers, jira)
+    before = row(owner_sql, tenant)
+    tokens.forget_config_signals()
+    dead = httpx.Response(
+        403, json={"error": "unauthorized_client", "error_description": "refresh_token is invalid"}
+    )
+    jira.scripted["/oauth/token"] = [dead]
+    expire_access(owner_sql, tenant)
+    r = await client.get(f"{base(tenant)}/projects", params={"site": CLOUD_ID}, headers=headers)
+    assert (r.status_code, r.json()["code"]) == (503, "jira_unavailable"), r.text
+    assert jira.scripted["/oauth/token"] == []
+    kept = row(owner_sql, tenant)
+    assert (kept["status"], kept["last_error"]) == ("connected", "access_refused")
+    assert kept["refresh_enc"] == before["refresh_enc"]
+    shown = (await client.get(base(tenant), headers=headers)).json()
+    assert (shown["status"], shown["accessRefused"]) == ("connected", True)
+    again = await connect(client, tenant, headers, jira)
+    assert (again["status"], again["accessRefused"], again["ready"]) == ("connected", False, True)
+    fresh = row(owner_sql, tenant)
+    assert fresh["last_error"] is None and fresh["refresh_enc"] != before["refresh_enc"]
+    assert audit_actions(owner_sql, tenant)[-1] == "jira.reconnected"
+
+
+async def test_staff_are_told_once_per_place_every_15_minutes(
+    client: AsyncClient, login, jira: FakeAtlassian, owner_sql: Sql, monkeypatch
+) -> None:
+    """Every refused call answers 503 with Retry-After 300, but staff get one signal per place
+    (renewal, sign-in) per CONFIG_SIGNAL_EVERY_S, not one per call."""
+    tenant, headers = await workspace(client, login)
+    await connect_ready(client, tenant, headers, jira)
+    tokens.forget_config_signals()
+    monkeypatch.setattr(get_settings(), "jira_client_secret", SecretStr("rotated-not-deployed"))
+    signals = len(platform_signals(owner_sql))
+    for _ in range(3):
+        expire_access(owner_sql, tenant)
+        r = await client.get(f"{base(tenant)}/projects", params={"site": CLOUD_ID}, headers=headers)
+        assert (r.status_code, r.headers.get("retry-after")) == (503, "300"), r.text
+    assert len(platform_signals(owner_sql)) == signals + 1
+    # Another place signals on its own.
+    r = await finish(client, tenant, headers, await sign_in(client, tenant, headers, jira))
+    assert r.status_code == 503, r.text
+    assert len(platform_signals(owner_sql)) == signals + 2
 
 
 async def _source(tenant: str) -> tokens.TokenSource:
@@ -820,3 +907,37 @@ async def test_other_member_changes_keep_the_connection(
     after = row(owner_sql, tenant)
     assert after["status"] == "connected" and after["token_version"] == before["token_version"]
     assert "jira.reconnect_needed" not in audit_actions(owner_sql, tenant)
+
+
+@pytest.mark.parametrize("how", ["removed", "demoted"])
+async def test_an_admin_who_leaves_during_their_sign_in_connects_nothing(
+    client: AsyncClient, login, jira: FakeAtlassian, owner_sql: Sql, how: str
+) -> None:
+    """The callback checks the role again, locked, in the transaction that stores the grant:
+    an admin removed or demoted while Atlassian was answering stores nothing (a member change
+    and the save cannot pass each other)."""
+    tenant, first = await workspace(client, login)
+    second = await member(client, login, owner_sql, tenant, "admin")
+    who = await user_id(client, first)
+    back = await sign_in(client, tenant, first, jira)
+    changed: list[int] = []
+
+    async def change_while_outside(request: httpx.Request) -> None:
+        if request.url.path == "/oauth/token" and not changed:
+            where = f"/v1/tenants/{tenant}/members/{who}"
+            if how == "removed":
+                r = await client.delete(where, headers=second)
+            else:
+                r = await client.patch(where, json={"role": "member"}, headers=second)
+            changed.append(r.status_code)
+
+    jira.before = change_while_outside
+    r = await finish(client, tenant, first, back)
+    jira.before = None
+    assert changed == [204]
+    assert r.status_code == 403, r.text
+    assert owner_sql("SELECT count(*) FROM jira_connection WHERE tenant_id = %s", tenant) == [(0,)]
+    assert "jira.connected" not in audit_actions(owner_sql, tenant)
+    # The admin who stayed connects with their own account.
+    again = await connect(client, tenant, second, jira)
+    assert again["status"] == "connected"

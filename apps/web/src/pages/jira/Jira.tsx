@@ -84,8 +84,14 @@ export function JiraCard({ tenantId }: { tenantId: string }) {
           longer an admin. Connect Jira again.
         </Alert>
       )}
+      {s?.status === 'connected' && s.accessRefused && (
+        <Alert tone="warning">
+          Jira is refusing Cloudoptics’ access: Atlassian may have ended the sign-in, for example if the app was removed from the
+          Atlassian account. Connect Jira again.
+        </Alert>
+      )}
       {connect.error && <Alert tone="error">{say(connect.error)}</Alert>}
-      {s?.configured && s.status !== 'connected' && (
+      {s?.configured && (s.status !== 'connected' || s.accessRefused) && (
         <div>
           <Button disabled={connect.isPending || connect.isSuccess} onClick={() => connect.mutate()}>
             {connect.isPending || connect.isSuccess ? 'Opening Atlassian…' : 'Connect Jira'}

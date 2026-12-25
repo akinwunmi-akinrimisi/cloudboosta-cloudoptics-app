@@ -735,11 +735,17 @@ function MembersCard({ tenantId, meId, isAdmin }: { tenantId: string; meId: stri
     },
   })
   const revoke = useMutation({ mutationFn: (id: string) => api.revokeInvite(tenantId, id), onSuccess: refresh })
+  // Removing or demoting the admin who connected Jira ends its access (ADR-033): the Jira card
+  // reads its status again rather than showing the cached "connected".
+  const memberChanged = () => {
+    refresh()
+    void qc.invalidateQueries({ queryKey: ['jira', tenantId] })
+  }
   const change = useMutation({
     mutationFn: ({ userId, to }: { userId: string; to: Role }) => api.changeRole(tenantId, userId, to),
-    onSuccess: refresh,
+    onSuccess: memberChanged,
   })
-  const remove = useMutation({ mutationFn: (userId: string) => api.removeMember(tenantId, userId), onSuccess: refresh })
+  const remove = useMutation({ mutationFn: (userId: string) => api.removeMember(tenantId, userId), onSuccess: memberChanged })
   const failed = invite.error ?? revoke.error ?? change.error ?? remove.error
   const name = (m: Member) => (m.displayName ? `${m.displayName} (${m.email})` : m.email)
   return (

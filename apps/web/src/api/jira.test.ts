@@ -24,6 +24,7 @@ const STATUS: Shape = {
   connectedAt: 'string|null',
   connectedBy: 'string|null',
   lastUsedAt: 'string|null',
+  accessRefused: 'boolean',
 }
 const LINK: Shape = {
   id: 'string',
@@ -104,6 +105,18 @@ describe('HttpApi Jira routes', () => {
       '/v1/admin/integrations/jira',
       'https://evil.example/v1/tenants/t/integrations/jira',
       '//evil.example/v1/tenants/t/integrations/jira',
+      // URL parsing (WHATWG URL, which fetch uses) turns "\\" into "/" and drops tabs and
+      // newlines, so these would leave the Jira routes once parsed (verifier round 1, N2).
+      '/v1/tenants/t/integrations/jira/a\\..\\..\\..\\..\\admin\\support-access',
+      '/v1/tenants/t/integrations/jira/\t../\t../\t../\t../admin/support-access',
+      '/v1/tenants/t/integrations/jira/\n../\n../\n../members',
+      '/v1/tenants/t/integrations/jira/x\\%2e%2e\\%2E%2E\\members',
+      '/v1/tenants/t\\..\\u2/integrations/jira',
+      '/v1/tenants/t/integrations/jira/x/.%2e/.%2E/members',
+      '/v1/tenants/t/integrations/jira/projects ',
+      '/v1/tenants/t/integrations/jira/projects#x',
+      '/v1/tenants/t/integrations/jira/projects?site=a b',
+      '/v1/tenants/t/integrations/jira/pr\u00f6jects',
     ]) {
       await expect(api.jiraCall('GET', path), path).rejects.toThrow('Not a Jira route.')
     }

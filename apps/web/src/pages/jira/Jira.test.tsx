@@ -175,6 +175,28 @@ describe('Jira in Settings', () => {
     expect(screen.getByRole('button', { name: 'Connect Jira' })).toBeTruthy()
   })
 
+  it('access Atlassian refuses: says so and offers Connect Jira without disconnecting first', async () => {
+    const go = vi.spyOn(browser, 'go').mockImplementation(() => {})
+    const url = 'https://auth.atlassian.com/authorize?audience=api.atlassian.com&state=again1'
+    const api = jira({
+      [STATUS]: async () => ({ ...READY, accessRefused: true }),
+      'POST /integrations/jira/oauth/start': async () => ({ authorizeUrl: url }),
+    })
+    wrap(api, <JiraCard tenantId="t" />)
+    expect(await screen.findByText(/Jira is refusing Cloudoptics’ access/)).toBeTruthy()
+    // Still connected: the target and Disconnect stay.
+    expect(screen.getByRole('button', { name: 'Disconnect Jira' })).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Connect Jira' }))
+    await waitFor(() => expect(go).toHaveBeenCalledWith(url))
+  })
+
+  it('a connection Atlassian accepts offers no second Connect Jira', async () => {
+    wrap(jira({ [STATUS]: async () => READY }), <JiraCard tenantId="t" />)
+    await screen.findByRole('button', { name: 'Disconnect Jira' })
+    expect(screen.queryByRole('button', { name: 'Connect Jira' })).toBeNull()
+    expect(screen.queryByText(/refusing/)).toBeNull()
+  })
+
   it('Disconnect asks first; Cancel puts focus back; Yes disconnects', async () => {
     let now: JiraStatus = READY
     const api = jira({

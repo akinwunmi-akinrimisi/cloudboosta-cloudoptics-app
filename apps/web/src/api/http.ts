@@ -128,9 +128,25 @@ import type {
 } from './types'
 import { ApiError, MFA_REQUIRED_MESSAGE, rateLimitedMessage, untitled } from './types'
 
-// The only paths Api.jiraCall reaches (4b-JIRA). No segment starts with "." or "%", so none is
-// "..", nor "%2e%2e", which URL parsing also treats as ".." (WHATWG URL, double-dot segment).
-const JIRA_PATH = /^\/v1\/tenants\/[^/?#.%][^/?#]*\/(?:integrations\/jira(?:\/[^/?#.%][^/?#]*)*|recommendations\/[^/?#.%][^/?#]*\/jira-issue)(?:\?[^#]*)?$/
+// The only paths Api.jiraCall reaches (4b-JIRA): /v1/tenants/{t}/integrations/jira… and
+// /v1/tenants/{t}/recommendations/{r}/jira-issue. No segment starts with "." or "%".
+const JIRA_PATH = /^\/v1\/tenants\/[^/.%][^/]*\/(?:integrations\/jira(?:\/[^/.%][^/]*)*|recommendations\/[^/.%][^/]*\/jira-issue)$/
+
+// A path fetch sends unchanged, and a Jira route. fetch parses it as a URL (WHATWG URL), which
+// turns "\" into "/", drops tabs and newlines and resolves "..", ".%2e" and "%2e%2e" segments, so
+// the path must parse back to exactly itself first; anything else is refused.
+function isJiraPath(path: string): boolean {
+  if ([...path].some((c) => c === '\\' || c <= ' ' || c === '\u007f')) return false
+  let url: URL
+  try {
+    url = new URL(path, 'http://x')
+  } catch {
+    return false
+  }
+  if (url.origin !== 'http://x' || url.hash || url.pathname + url.search !== path) return false
+  return JIRA_PATH.test(url.pathname)
+}
+
 const TOKEN_KEY = 'co.token'
 // lib/attribution's session key: forgotten once a workspace has been created with it.
 const ATTRIBUTION_STORE = 'co.attribution'
@@ -807,7 +823,7 @@ export class HttpApi implements Api {
   }
 
   jiraCall<T>(method: JiraMethod, path: string, body?: unknown): Promise<T> {
-    if (!JIRA_PATH.test(path)) return Promise.reject(new Error('Not a Jira route.'))
+    if (!isJiraPath(path)) return Promise.reject(new Error('Not a Jira route.'))
     return this.request(method, path, body)
   }
 

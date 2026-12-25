@@ -206,6 +206,7 @@ def test_problems_finds_each_broken_rule(broken: dict[str, Any], problem: str) -
         "https://evil.example/?next=https://cloudoptics.example.com/",
         "//evil.example/x",  # reviewer probe S5
         "https://cloudoptics.example.com@evil.example/x",  # reviewer probe S5
+        "https://someone@cloudoptics.example.com/recommendations/1",  # user info, our host (M10)
         "data:text/html,<b>x</b>",  # reviewer probe S5
         "javascript:alert(1)",
     ],

@@ -135,6 +135,33 @@ describe('Settings', () => {
   })
 })
 
+describe('Settings: members and Jira', () => {
+  beforeEach(() => localStorage.clear())
+
+  it('removing or demoting a member reads the Jira card again (its access may have ended)', async () => {
+    const { api, tenant, user } = await signedIn()
+    const me = (await api.listMembers(tenant.id))[0]!
+    const other = { ...me, userId: 'u2', email: 'ada@example.com', displayName: null }
+    vi.spyOn(api, 'listMembers').mockResolvedValue([me, other])
+    vi.spyOn(api, 'changeRole').mockResolvedValue()
+    vi.spyOn(api, 'removeMember').mockResolvedValue()
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const invalidated = vi.spyOn(QueryClient.prototype, 'invalidateQueries')
+    const jiraRead = () => invalidated.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === JSON.stringify(['jira', tenant.id]))
+    await user.click(screen.getByRole('link', { name: 'Settings' }))
+    const role = await screen.findByLabelText('Role for ada@example.com')
+    expect(jiraRead()).toHaveLength(0)
+    await user.selectOptions(role, 'member')
+    await waitFor(() => expect(api.changeRole).toHaveBeenCalledWith(tenant.id, 'u2', 'member'))
+    await waitFor(() => expect(jiraRead()).toHaveLength(1))
+    const row = screen.getByText('ada@example.com').closest('li')!
+    await user.click(within(row).getByRole('button', { name: 'Remove' }))
+    await waitFor(() => expect(api.removeMember).toHaveBeenCalledWith(tenant.id, 'u2'))
+    await waitFor(() => expect(jiraRead()).toHaveLength(2))
+    invalidated.mockRestore()
+  })
+})
+
 // Plan Task 32: the team day rate. Used only to show payback; there is no default.
 describe('Settings: team day rate', () => {
   beforeEach(() => localStorage.clear())

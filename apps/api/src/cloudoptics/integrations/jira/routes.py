@@ -121,6 +121,11 @@ SAVE_CONNECTION = text(
     "connected_by = EXCLUDED.connected_by, connected_at = now(), last_used_at = now(), "
     "updated_at = now(), last_error = NULL WHERE jira_connection.id = EXCLUDED.id RETURNING id"
 )
+# The caller's role again, after Atlassian answered, in the transaction that stores the grant.
+# A member change locks the workspace's memberships FOR UPDATE first (identity/invites.py), so
+# the two take turns: either this sees the change, or the change waits and then ends the grant
+# it finds (ADR-033 §4).
+ROLE_NOW = text("SELECT role FROM membership WHERE tenant_id = :t AND user_id = :u FOR SHARE")
 SET_TARGET = text(
     "UPDATE jira_connection SET cloud_id = :cloud_id, site_name = :site_name, "
     "site_url = :site_url, project_id = :project_id, project_key = :project_key, "
@@ -206,6 +211,9 @@ class JiraStatus(ApiModel):
     connected_by: str | None = None
     #: The last sign-in or renewal: Atlassian ends a grant left unused for 90 days.
     last_used_at: datetime | None = None
+    #: Atlassian refused the last renewal without saying the grant is gone (invalid_grant):
+    #: the tokens are kept, and an admin is asked to connect Jira again.
+    access_refused: bool = False
 
 
 class JiraStart(ApiModel):
@@ -345,6 +353,7 @@ def view(conn: tokens.Connection | None, connected_by: str | None = None) -> Jir
         connected_at=conn.connected_at,
         connected_by=connected_by,
         last_used_at=conn.last_used_at,
+        access_refused=conn.status == "connected" and conn.last_error == "access_refused",
     )
 
 
@@ -487,6 +496,11 @@ async def oauth_callback(
     scope, expires_at = grant.scope, grant.expires_at
     del grant
     await db.resume(session)
+    role = (
+        await session.execute(ROLE_NOW, {"t": access.tenant_id, "u": access.user.id})
+    ).scalar_one_or_none()
+    if role != "admin":  # removed or demoted while Atlassian answered: store nothing
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Requires the admin role")
     chosen = _choose(before, sites)
     saved = (
         await session.execute(

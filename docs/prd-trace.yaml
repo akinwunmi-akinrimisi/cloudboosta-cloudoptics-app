@@ -757,6 +757,13 @@ items:
       - "apps/web/src/pages/jira/Jira.test.tsx::Disconnect asks first; Cancel puts focus back; Yes disconnects"
       - "apps/web/src/api/jira.test.ts::parse as JiraStatus and the issue links"
       - "apps/web/src/api/jira.test.ts::reaches only the Jira routes"
+      - "apps/api/tests/test_jira_oauth.py::test_an_admin_who_leaves_during_their_sign_in_connects_nothing"
+      - "apps/api/tests/test_jira_oauth.py::test_a_grant_atlassian_refuses_without_invalid_grant_asks_for_a_new_sign_in"
+      - "apps/api/tests/test_jira_oauth.py::test_staff_are_told_once_per_place_every_15_minutes"
+      - "apps/api/tests/test_jira_oauth.py::test_a_renewal_counts_as_use"
+      - "apps/api/tests/test_jira_issues.py::test_one_stale_link_that_cannot_be_marked_does_not_stop_the_sweep"
+      - "apps/web/src/pages/jira/Jira.test.tsx::access Atlassian refuses: says so and offers Connect Jira without disconnecting first"
+      - "apps/web/src/pages/Settings.test.tsx::removing or demoting a member reads the Jira card again (its access may have ended)"
     note: "Built against Atlassian's documented OAuth 2.0 (3LO) and Jira Cloud REST v3 in test mode (ADR-033), off by default: CLOUDOPTICS_JIRA_ISSUES turns it on after the owner registers the Atlassian app and sets its client ID and secret. Jira is a Growth-and-above feature (PRD v2 section 7); plan limits are not on main yet, so the plan check is a marked hook (TODO(4a-BILL)) that allows every workspace until 4a-BILL lands. The flag stays off in production until 4a-BILL has landed and the privacy notice names Jira."
   - id: 4b-gate
     text: "A test spike reaches Slack within 30 minutes of the usage metric."

@@ -478,8 +478,9 @@ async def test_queue_mode_queues_the_job_after_commit(
     expire_access(owner_sql, tenant)
     jira.scripted["/oauth/token"] = [httpx.Response(429, headers={"Retry-After": "60"})]
     assert await jobs.send(uuid.UUID(tenant), uuid.UUID(job["link_id"])) == "queued"
-    later = queued[-1]
-    assert later["lock_mode"] == "mutex" and later["schedule_at"] > datetime.now(UTC)
+    later, waiting = queued[-1], link_row(owner_sql, rec)
+    assert (waiting["status"], waiting["error_code"]) == ("queued", "rate_limited")
+    assert later["lock_mode"] == "mutex" and later["schedule_at"] == waiting["not_before"]
 
 
 async def test_a_job_delivered_twice_sends_once(
@@ -521,7 +522,9 @@ async def test_our_client_refused_during_a_job_keeps_the_grant_and_tries_later(
     assert (await ask(client, tenant, rec, admin)).status_code == 202
     waiting = link_row(owner_sql, rec)
     assert (waiting["status"], waiting["error_code"]) == ("queued", "unavailable")
-    assert row(owner_sql, tenant)["status"] == "connected"
+    kept = row(owner_sql, tenant)
+    assert (kept["status"], kept["last_error"]) == ("connected", "access_refused")
+    assert kept["refresh_enc"] is not None
     assert create_calls(jira) == 0
 
 
@@ -597,6 +600,37 @@ async def test_one_bad_link_does_not_stop_the_sweep(
     assert link_row(owner_sql, second)["status"] == "created"
     assert link_row(owner_sql, first)["status"] == "queued"
     assert len(jira.issues) == 1
+
+
+async def test_one_stale_link_that_cannot_be_marked_does_not_stop_the_sweep(
+    client: AsyncClient, login, jira: FakeAtlassian, owner_sql: Sql, monkeypatch
+) -> None:
+    """Links left ``sending`` too long are marked one by one: one that fails is logged and
+    the others are still marked unconfirmed."""
+    tenant, admin, first = await ready(client, login, owner_sql, jira)
+    second = seed_recommendation(owner_sql, tenant, title="Delete the old snapshot snap-1")
+    queue_mode(monkeypatch)
+    for rec in (first, second):
+        assert (await ask(client, tenant, rec, admin)).status_code == 202
+        owner_sql(
+            "UPDATE jira_issue_link SET status = 'sending', sending_at = now() - interval '1 day' "
+            "WHERE recommendation_id = %s",
+            rec,
+        )
+    bad = owner_sql("SELECT id FROM jira_issue_link WHERE recommendation_id = %s", first)[0][0]
+    fail_stale = jobs._fail_stale
+
+    async def poisoned(tenant_id: uuid.UUID, link_id: uuid.UUID, stale_s: int) -> int:
+        if str(link_id) == str(bad):
+            raise RuntimeError("a row that cannot be marked")
+        return await fail_stale(tenant_id, link_id, stale_s)
+
+    monkeypatch.setattr(jobs, "_fail_stale", poisoned)
+    # Counts may include other tests' links (the sweep reads every workspace): check the rows.
+    assert (await jobs.sweep())["unconfirmed"] >= 1
+    assert link_row(owner_sql, first)["status"] == "sending"
+    marked = link_row(owner_sql, second)
+    assert (marked["status"], marked["error_code"]) == ("failed", "unconfirmed")
 
 
 async def test_flag_off_a_queued_link_is_not_sent(

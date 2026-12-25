@@ -232,6 +232,15 @@ async def seal_grant(
 
 # --- renewal --------------------------------------------------------------------------------
 
+# Atlassian refused a renewal with a code other than invalid_grant: our own app refused, or a
+# grant ended in a way Atlassian's docs do not describe. The tokens stay (RFC 6749 §5.2: only
+# invalid_grant says the grant is gone); Settings asks an admin to sign in again, and a
+# renewal or sign-in that works clears it (STORE_ROTATION, SAVE_CONNECTION).
+MARK_REFUSED = text(
+    "UPDATE jira_connection SET last_error = 'access_refused', updated_at = now() "
+    "WHERE id = :id AND token_version = :v AND status = 'connected' RETURNING id"
+)
+
 
 def due(expires_at: datetime | None, now: datetime | None = None) -> bool:
     if expires_at is None:
@@ -287,6 +296,17 @@ async def _mark_reconnect(conn: Connection) -> Connection | None:
     return None
 
 
+async def _mark_refused(conn: Connection) -> None:
+    """Keep the tokens; mark the connection for Settings. Not over a newer pair (another
+    renewal or a new sign-in came first)."""
+    try:
+        async with get_sessionmaker()() as s, s.begin():
+            await scope(s, tenant_id=conn.tenant_id)
+            await s.execute(MARK_REFUSED, {"id": conn.id, "v": conn.token_version})
+    except Exception as err:  # the mark must not hide the error it reports
+        log.warning("jira refused access not marked (%s)", type(err).__name__)
+
+
 class TokenSource:
     """A valid access token for one connection, renewed when due or when Jira said 401.
 
@@ -323,8 +343,9 @@ class TokenSource:
             grant = await client.refresh(token, conn.scope)
         except client.JiraError as exc:
             if exc.kind == "misconfigured":
+                await _mark_refused(conn)
                 await signal_config_error(exc, "renewal")
-                raise  # our own app was refused: the grant stays; try again later
+                raise  # the grant stays; try again later, or an admin signs in again
             if exc.kind != "grant_gone":
                 raise  # no answer, or busy: the stored tokens stay; try again later
             newer = await _mark_reconnect(conn)

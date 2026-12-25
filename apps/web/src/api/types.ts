@@ -213,6 +213,9 @@ export interface JiraStatus {
   connectedBy: string | null
   /** The sign-in or the last renewal: Atlassian ends a grant unused for 90 days. */
   lastUsedAt: string | null
+  /** Atlassian refused the last renewal without saying the grant is gone: still connected (the
+   *  tokens are kept), but an admin is asked to connect Jira again. */
+  accessRefused: boolean
 }
 
 /** A recommendation's Jira issue: one per recommendation and site. */
