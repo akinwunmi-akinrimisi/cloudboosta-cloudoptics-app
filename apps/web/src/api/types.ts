@@ -956,6 +956,11 @@ export interface Budget extends BudgetInput {
    */
   rateBasis?: RateBasis | null
   rateEstimated?: boolean
+  /**
+   * `rate`'s basis in words, with why it is estimated (review r3): "the official rate (estimated: no
+   * rate paid for December 2026 and no recent market rate)". Shown as sent. Null without a rate.
+   */
+  rateWords?: string | null
   amountUsd: number | null
   actual: number | null
   actualUsd: number

@@ -7,7 +7,6 @@ import type { Budget, BudgetInput, BudgetStatus, BudgetThresholdInput } from '..
 import { ExportButton } from '../components/exports'
 import { useEscapeToClose } from '../components/overlay'
 import { Alert, Button, Card, Field, cx } from '../components/ui'
-import { BASIS_LABEL } from '../lib/currency'
 import { formatAmount, formatRate } from '../lib/money'
 import { useMoney, useWorkspace } from './Workspace'
 
@@ -140,9 +139,10 @@ function BudgetCard({ budget: b, tenantId, canEdit }: { budget: Budget; tenantId
       </div>
       {b.status === 'no_rate' ? (
         <div className="mt-4">
+          {/* No rate paid, market or official rate for today (review r3): never checked at a made-up rate. */}
           <Alert tone="warning">
-            There is no exchange rate for {b.currency} yet, so this budget is not checked. Cloudoptics staff set the
-            rate; spend so far is {amount(b.actualUsd, 'USD')}.
+            There is no {b.currency} exchange rate for today, so this budget is not checked and sends no alerts. Spend
+            so far is {amount(b.actualUsd, 'USD')}.
           </Alert>
         </div>
       ) : (
@@ -176,11 +176,11 @@ function BudgetCard({ budget: b, tenantId, canEdit }: { budget: Budget; tenantId
             {b.forecast !== null && ` · forecast ${amount(b.forecast, b.currency)} (${b.forecastPercent}%)`}
             {b.dataThrough && <span className="text-muted"> · bills to {b.dataThrough}</span>}
           </p>
-          {/* The rate this budget is checked at (review r2 item 5): the rate paid once entered. */}
-          {b.currency !== 'USD' && b.rateBasis && b.rate !== null && (
+          {/* The rate this budget is checked at, in the API's words (review r2 item 5, r3): the rate paid,
+              else the market rate, else the official rate, saying why it is estimated. */}
+          {b.currency !== 'USD' && b.rateWords && b.rate !== null && (
             <p className="text-xs text-muted">
-              Checked at the {BASIS_LABEL[b.rateBasis]}
-              {b.rateEstimated && ' (estimated)'}: 1 USD = {b.currency} {formatRate(String(b.rate))}
+              Checked at {b.rateWords}: 1 USD = {b.currency} {formatRate(String(b.rate))}
             </p>
           )}
         </div>

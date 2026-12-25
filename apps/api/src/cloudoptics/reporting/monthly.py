@@ -576,9 +576,11 @@ class _Reader:
         if v.total.no_rate:
             return f"No {v.currency} rate for every day of the month: those amounts are in USD."
         estimated = " (some days estimated)" if v.estimated else ""
-        average = f"; month average {v.currency} {Decimal(v.rate):,.2f} per USD" if v.rate else ""
+        # Rates to their 6 places, as the web shows them (review round 3).
+        figure = fx_shown.rate_figure
+        average = f"; month average {v.currency} {figure(v.rate)} per USD" if v.rate else ""
         latest = (
-            f"; monthly savings at {v.currency} {Decimal(v.latest_rate):,.2f} per USD "
+            f"; monthly savings at {v.currency} {figure(v.latest_rate)} per USD "
             f"({v.latest_date:%d %b %Y})"
             if v.latest_rate is not None and v.latest_date is not None
             else ""

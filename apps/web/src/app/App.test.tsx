@@ -1128,7 +1128,72 @@ describe('Cloudoptics web app', () => {
     // The budget now reads this month's rate paid, the workspace's default basis.
     await user.click(screen.getByRole('link', { name: /Budgets/ }))
     expect(await screen.findByText('Checked at the rate you paid: 1 USD = NGN 5,000.00')).toBeTruthy()
-    expect((await api.listBudgets(tenant.id))[0]).toMatchObject({ rate: 5000, rateBasis: 'paid', rateEstimated: false })
+    // Rounded once, half to even, to the minor unit, as the API does (review r3): 1,530,250 / 5,000.
+    expect((await api.listBudgets(tenant.id))[0]).toMatchObject({
+      rate: 5000,
+      rateBasis: 'paid',
+      rateEstimated: false,
+      rateWords: 'the rate you paid',
+      amountUsd: 306.05,
+    })
+  })
+
+  it('FXT r3 a budget without a rate paid or market rate is checked at the official rate in words; with no rate at all it says it sends no alerts', async () => {
+    const { api, user } = await connectedWorkspace('ngozi@example.com')
+    const words = 'the official rate (estimated: no rate paid for December 2026 and no recent market rate)'
+    const common = {
+      scope: { type: 'tenant' as const, accounts: [] },
+      recipients: { users: [], emails: [] },
+      isActive: true,
+      createdAt: '2026-12-01T00:00:00Z',
+      period: '2026-12-01',
+      dataThrough: '2026-12-24',
+      actualUsd: 1100,
+      forecast: null,
+      forecastUsd: null,
+      forecastPercent: null,
+    }
+    vi.spyOn(api, 'listBudgets').mockResolvedValue([
+      {
+        ...common,
+        id: 'b-official',
+        name: 'Lagos',
+        amount: 1000000,
+        currency: 'NGN',
+        status: 'over',
+        rate: 1500,
+        rateBasis: 'official',
+        rateEstimated: true,
+        rateWords: words,
+        amountUsd: 666.67,
+        actual: 1650000,
+        actualPercent: 165,
+        thresholds: [{ kind: 'actual', percent: 100, crossed: true, alerted: true }],
+      },
+      {
+        ...common,
+        id: 'b-none',
+        name: 'Nairobi',
+        amount: 100000,
+        currency: 'KES',
+        status: 'no_rate',
+        rate: null,
+        rateBasis: null,
+        rateEstimated: false,
+        rateWords: null,
+        amountUsd: null,
+        actual: null,
+        actualPercent: null,
+        thresholds: [{ kind: 'actual', percent: 100, crossed: false, alerted: false }],
+      },
+    ])
+    await user.click(screen.getByRole('link', { name: /Budgets/ }))
+    expect(await screen.findByText(`Checked at ${words}: 1 USD = NGN 1,500.00`)).toBeTruthy()
+    expect(
+      screen.getByText(/^There is no KES exchange rate for today, so this budget is not checked and sends no alerts\. Spend so far is .*1,100\.00\.$/),
+    ).toBeTruthy()
+    expect(screen.getByText('No exchange rate')).toBeTruthy()
+    expect(screen.getAllByText(/^Checked at /)).toHaveLength(1)
   })
 
   it('lets admins invite people and cancel invites in settings', async () => {

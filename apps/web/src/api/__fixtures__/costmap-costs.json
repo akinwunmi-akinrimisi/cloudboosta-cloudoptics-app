@@ -126,7 +126,8 @@
       "basis": "official",
       "currency": "USD",
       "estimated": false,
-      "rate": "1"
+      "rate": "1",
+      "standIn": false
     },
     "fxMissing": false,
     "joinStats": {

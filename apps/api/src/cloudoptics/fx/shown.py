@@ -66,6 +66,15 @@ def decimal_text(value: Decimal) -> str:
     return format(abs(value) if value == 0 else value, "f")
 
 
+def rate_figure(rate: Decimal | float | str) -> str:
+    """A rate in words, as the web's ``formatRate`` lays it out: rounded once, half to even, to
+    the 6 places a rate is kept to (``book.rate_text``), grouped, with 2 to 6 places ("1,600.00",
+    "0.791234"; review round 3). Never cut to 2 places: GBP 0.791234 is not 0.79."""
+    text = f"{book.rate_text(as_decimal(rate)):,f}"
+    whole, _, places = text.partition(".")
+    return f"{whole}.{places.rstrip('0').ljust(2, '0')}"
+
+
 Kind = Literal["usd", "latest", "day", "days"]
 
 

@@ -92,7 +92,7 @@ describe('costmap cost types', () => {
     for (const e of list) {
       expect(sorted(e)).toEqual(COSTS)
       expect(sorted(e.period!)).toEqual(['days', 'start', 'through'])
-      expect(sorted(e.fx!)).toEqual(['basis', 'currency', 'estimated', 'rate'])
+      expect(sorted(e.fx!)).toEqual(['basis', 'currency', 'estimated', 'rate', 'standIn'])
       for (const a of e.applications)
         expect(sorted(a)).toEqual(['costShown', 'costUsd', 'groupId', 'sharedInShown', 'sharedInUsd'])
       for (const d of e.dataTransferNotTied) expect(sorted(d)).toEqual(['accountId', 'costShown', 'costUsd', 'region'])

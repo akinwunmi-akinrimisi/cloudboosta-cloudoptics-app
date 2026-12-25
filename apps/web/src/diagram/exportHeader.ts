@@ -46,7 +46,9 @@ const DAY_RATE: Record<RateBasis, string> = {
 export function rateNote(d: { fx: Diagram['fx'] }, currency = d.fx?.currency ?? 'USD'): string {
   const fx = d.fx && d.fx.currency === currency ? d.fx : null
   const average = fx ? ` (average about ${fx.estimated ? '≈' : ''}${currency} ${formatRate(fx.rate)} per $)` : ''
-  return `Billed in USD; each day converted at ${fx?.basis ? DAY_RATE[fx.basis] : "that day's rate"}${average}.`
+  // The API says when the market rate stood in for a month without a rate paid (review r3).
+  const standIn = fx?.standIn ? ' (the market rate for a month without one)' : ''
+  return `Billed in USD; each day converted at ${fx?.basis ? DAY_RATE[fx.basis] : "that day's rate"}${standIn}${average}.`
 }
 
 /** [name, period, total, parts, currency basis, drawn-on, exported-on, attribution (aws)]. */

@@ -75,6 +75,11 @@ describe('svg export', () => {
     expect(rateNote(fx('official'))).toBe("Billed in USD; each day converted at that day's official rate (average about NGN 1,450.00 per $).")
     expect(rateNote(fx('market'))).toBe("Billed in USD; each day converted at that day's market rate (average about NGN 1,450.00 per $).")
     expect(rateNote(fx('paid'))).toBe('Billed in USD; each day converted at the rate paid (average about NGN 1,450.00 per $).')
+    // Review r3: a period mixing months with and without a rate paid, as the API says it.
+    const mixed = { fx: { currency: 'NGN', rate: '1590.000000', estimated: true, basis: 'paid' as const, standIn: true } }
+    expect(rateNote(mixed)).toBe(
+      'Billed in USD; each day converted at the rate paid (the market rate for a month without one) (average about ≈NGN 1,590.00 per $).',
+    )
     // No average from another currency's rate, and no basis claimed without one.
     expect(rateNote({ fx: null }, 'NGN')).toBe("Billed in USD; each day converted at that day's rate.")
   })

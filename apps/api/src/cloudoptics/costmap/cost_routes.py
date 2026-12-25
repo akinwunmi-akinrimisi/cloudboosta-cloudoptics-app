@@ -231,13 +231,16 @@ class Period(ApiModel):
 
 
 class Fx(ApiModel):
-    """The rate note of a period's amounts: ``rate`` is an average for words (``_fx``);
-    ``basis`` is None when the days took more than one (a rate paid and the market rate)."""
+    """The rate note of a period's amounts: ``rate`` is an average for words (``_fx``).
+    ``basis`` is the one the days took; a period at the rate paid mixing months with and
+    without one says "paid" with ``stand_in`` (the market rate for a month without one;
+    review round 3)."""
 
     currency: str
     rate: Decimal
     estimated: bool
     basis: str | None
+    stand_in: bool = False
 
 
 class ApplicationCost(ApiModel):
@@ -473,11 +476,13 @@ def _fx(ledger: local.Local) -> Fx | None:
         return Fx(currency="USD", rate=Decimal(1), estimated=False, basis="official")
     if ledger.missing or ledger.average is None:
         return None
+    basis, stand_in = local.note_basis(ledger)
     return Fx(
         currency=ledger.currency,
         rate=ledger.average,
         estimated=ledger.estimated,
-        basis=ledger.basis,
+        basis=basis,
+        stand_in=stand_in,
     )
 
 

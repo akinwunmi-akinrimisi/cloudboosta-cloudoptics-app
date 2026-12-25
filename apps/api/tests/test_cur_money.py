@@ -479,7 +479,8 @@ async def test_cur_ac7_b2_cost_map_converts_each_resource_day_by_day(  # type: i
     # The rate note (review round 2, items 2 and 4): the ledger's own day rates weighted by each
     # day's spend before credits, 100 at 1500 and 100 at 1600; never 1,533.33 (after credits).
     assert entry["fx"] == {
-        "currency": "NGN", "rate": "1550.000000", "estimated": False, "basis": "official"
+        "currency": "NGN", "rate": "1550.000000", "estimated": False, "basis": "official",
+        "standIn": False,
     }  # fmt: skip
     assert entry["totalShown"]["amount"] == "230000.00"
     assert [n["costShown"]["amount"] for n in entry["notTied"]] == ["-80000.00"]
@@ -548,6 +549,7 @@ async def test_cur_ac6_r2_rate_note_weights_a_mixed_day_by_spend_before_credits(
         "rate": "1600.000000",
         "estimated": False,
         "basis": "official",
+        "standIn": False,
     }
     assert entry["totalShown"]["amount"] == "158500.00"  # 150,000 + 170,000 - 161,500
 

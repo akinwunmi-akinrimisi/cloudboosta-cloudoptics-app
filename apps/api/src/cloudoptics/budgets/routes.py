@@ -142,6 +142,10 @@ class Budget(ApiModel):
     #: estimated). Null without a rate.
     rate_basis: Literal["official", "market", "paid"] | None = None
     rate_estimated: bool = False
+    #: ``rate``'s basis in words, with why it is estimated: "the official rate (estimated: no
+    #: rate paid for December 2026 and no recent market rate)" (review round 3, blocker 1). The
+    #: web shows it as sent. Null without a rate.
+    rate_words: str | None = None
     amount_usd: float | None
     actual: float | None
     actual_usd: float
@@ -169,6 +173,7 @@ async def _out(session: AsyncSession, row: Any) -> Budget:
         rate=ev.rate,
         rate_basis=ev.rate_basis,
         rate_estimated=ev.rate_estimated,
+        rate_words=ev.rate_words,
         amount_usd=ev.amount_usd,
         actual=ev.in_budget_currency(ev.actual_usd),
         actual_usd=ev.actual_usd,

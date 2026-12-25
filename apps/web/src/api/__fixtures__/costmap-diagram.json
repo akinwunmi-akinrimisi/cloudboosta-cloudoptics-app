@@ -259,7 +259,8 @@
     "basis": "official",
     "currency": "USD",
     "estimated": false,
-    "rate": "1"
+    "rate": "1",
+    "standIn": false
   },
   "fxMissing": false,
   "groupId": "00000000-0000-4000-8000-000000000002",

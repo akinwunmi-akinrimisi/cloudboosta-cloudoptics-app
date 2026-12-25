@@ -1,6 +1,7 @@
 import type { RateBasis, RateView, ViewCurrency, ViewQuote } from '../lib/currency'
 import { minorDigits, type Shown } from '../lib/money'
 import type { ShowItem } from '../lib/shownStore'
+import { divDec, type Dec } from '../lib/decimal'
 import { addDec, decText, demoShow, demoShowRanges, mulDec, parseDec, roundHalfEven, type DemoRateOn } from './demoMoney'
 import { read, write } from '../lib/storage'
 import type {
@@ -1429,13 +1430,19 @@ export class DemoApi implements Api {
     const forecastUsd = summary.forecast && total ? (summary.forecast.amount * actualUsd) / total : null
     // The budget's own currency at today's rate (CUR AC8), at the workspace's default basis for
     // it: the rate paid once entered (apps/api budgets.service.budget_rate, review r2 item 5).
-    const { rate, basis: rateBasis, estimated: rateEstimated } = this.budgetRate(tenantId, b.currency)
-    const round = (n: number) => Math.round(n * 100) / 100
-    const amountUsd = rate ? round(b.amount / rate) : null
+    const { rate, basis: rateBasis, estimated: rateEstimated, words: rateWords } = this.budgetRate(tenantId, b.currency)
+    // Money as the API rounds it (budgets.service, review r3): exact decimals, once, half to even, to
+    // the currency's minor unit; a float read through its shortest form, as Decimal(str(x)).
+    const dec = (n: number) => parseDec(String(n))
+    const money = (d: Dec, currency: string) => Number(decText(roundHalfEven(d, minorDigits(currency))))
+    const inBudget = (usd: number | null) => (rate && usd !== null ? money(mulDec(dec(usd), dec(rate)), b.currency) : null)
+    const amountUsd = rate ? money(divDec(dec(b.amount), dec(rate)), 'USD') : null
     const hasData = summary.status === 'ready' || summary.status === 'provisional'
     const status: BudgetStatus =
       amountUsd === null ? 'no_rate' : !hasData ? 'no_data' : actualUsd >= amountUsd ? 'over' : (forecastUsd ?? 0) >= amountUsd ? 'at_risk' : 'on_track'
-    const pct = (usd: number | null) => (usd === null || !amountUsd ? null : Math.round((1000 * usd) / amountUsd) / 10)
+    // Python's round(x, 1): half to even on the float's exact value.
+    const pct = (usd: number | null) =>
+      usd === null || !amountUsd ? null : Number(decText(roundHalfEven(parseDec(((100 * usd) / amountUsd).toFixed(20)), 1)))
     return {
       ...structuredClone(b),
       status,
@@ -1444,11 +1451,12 @@ export class DemoApi implements Api {
       rate,
       rateBasis,
       rateEstimated,
+      rateWords,
       amountUsd,
-      actual: rate ? round(actualUsd * rate) : null,
-      actualUsd: round(actualUsd),
-      forecast: rate && forecastUsd !== null ? round(forecastUsd * rate) : null,
-      forecastUsd: forecastUsd === null ? null : round(forecastUsd),
+      actual: inBudget(actualUsd),
+      actualUsd: money(dec(actualUsd), 'USD'),
+      forecast: inBudget(forecastUsd),
+      forecastUsd: forecastUsd === null ? null : money(dec(forecastUsd), 'USD'),
       actualPercent: pct(actualUsd),
       forecastPercent: pct(forecastUsd),
       thresholds: b.thresholds.map((t) => {
@@ -1460,15 +1468,21 @@ export class DemoApi implements Api {
   }
 
   /** Today's rate for a budget's currency at the workspace's default basis (a month without a rate paid: the market rate, estimated). */
-  private budgetRate(tenantId: string, currency: string): { rate: number | null; basis: RateBasis | null; estimated: boolean } {
+  private budgetRate(
+    tenantId: string,
+    currency: string,
+  ): { rate: number | null; basis: RateBasis | null; estimated: boolean; words: string | null } {
     const official = demoRate(currency)
     const paid = currency === this.tenant(tenantId).paidInCurrency && currency !== 'USD' ? this.paidRates(tenantId) : {}
-    if (official === null) return { rate: null, basis: null, estimated: false }
-    if (!Object.keys(paid).length) return { rate: official, basis: 'official', estimated: false }
-    const month = paid[new Date().toISOString().slice(0, 7)]
-    if (month !== undefined) return { rate: Number(month), basis: 'paid', estimated: false }
-    // The demo's market rate is 3% weaker than its official one (rateBook).
-    return { rate: Math.round(official * 1.03 * 1e6) / 1e6, basis: 'market', estimated: true }
+    if (official === null) return { rate: null, basis: null, estimated: false, words: null }
+    if (!Object.keys(paid).length) return { rate: official, basis: 'official', estimated: false, words: 'the official rate' }
+    const now = new Date()
+    const month = paid[now.toISOString().slice(0, 7)]
+    if (month !== undefined) return { rate: Number(month), basis: 'paid', estimated: false, words: 'the rate you paid' }
+    // The demo's market rate is 3% weaker than its official one (rateBook); words as budgets.service.checked_at.
+    const name = now.toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+    const words = `the market rate (estimated: no rate paid for ${name})`
+    return { rate: Math.round(official * 1.03 * 1e6) / 1e6, basis: 'market', estimated: true, words }
   }
 
   async listBudgets(tenantId: string): Promise<Budget[]> {

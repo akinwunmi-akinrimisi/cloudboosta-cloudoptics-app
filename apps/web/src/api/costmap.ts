@@ -256,6 +256,8 @@ export interface PeriodFx {
   rate: string
   estimated: boolean
   basis: RateBasis | null
+  /** At the rate paid, the market rate stood in for a month without one (review r3). */
+  standIn?: boolean
 }
 
 export type SplitDataState = 'off' | 'waiting' | 'on' | 'unknown'

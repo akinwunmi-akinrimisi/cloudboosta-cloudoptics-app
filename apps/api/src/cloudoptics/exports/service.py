@@ -582,6 +582,8 @@ BUDGET_HEADER = [
     # budget's currency, and whether that rate is estimated. Empty without a rate.
     "rate_per_usd_basis",
     "rate_per_usd_estimated",
+    # The same in words, with why it is estimated (review round 3, blocker 1).
+    "rate_per_usd_words",
     # The clouds the budget covers ("aws gcp"), last so earlier columns keep their places.
     "providers",
 ]
@@ -651,6 +653,7 @@ async def _budget_rows(
             cell(thresholds),
             cell(b.rate_basis),
             cell("" if b.rate_basis is None else b.rate_estimated),
+            cell(b.rate_words),
             cell(amount_in),
             cell(_at(b.actual_usd, quote)),
             *rate_cells(quote),

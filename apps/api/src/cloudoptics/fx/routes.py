@@ -442,7 +442,8 @@ class RatesPaid(ApiModel):
 
 class RatePaidSet(ApiModel):
     rate: Decimal = Field(gt=0, lt=1_000_000_000, max_digits=18, decimal_places=6)
-    #: The admin confirms a rate far from the month's official average (sent after a 409).
+    #: The admin confirms a rate far from the month's official average, or a rate for a month
+    #: without one to check it against (sent after a 409; review round 3).
     confirm: bool = False
 
 
@@ -458,9 +459,12 @@ class OfficialAverage(ApiModel):
 
 #: A rate paid more than this far from the month's official average, either way, is held back
 #: until the admin confirms it (review round 2, item 6): a slipped digit, or the rate entered
-#: the wrong way round (USD per naira), would otherwise move every amount at the rate paid.
+#: the wrong way round (USD per naira), would otherwise move every amount at the rate paid. A
+#: month without an official rate has nothing to check against, so its rate waits too (review
+#: round 3): same code, the title says which.
 FAR = Decimal("0.5")
 FAR_CODE = "rate_far_from_official"
+NO_OFFICIAL = "no official rate"
 
 
 def _month(value: str) -> date:
@@ -490,9 +494,23 @@ async def official_average(
     return rates.month_rate(month, {}).rate
 
 
-def _far(rate: Decimal, average: Decimal | None) -> bool:
-    """Is ``rate`` more than ``FAR`` away from ``average``? Never without an average."""
-    return average is not None and abs(rate / average - 1) > FAR
+def _unchecked(rate: Decimal, average: Decimal | None) -> bool:
+    """Does ``rate`` need the admin's confirmation: more than ``FAR`` away from ``average``, or
+    no average to check it against (review round 3)?"""
+    return average is None or abs(rate / average - 1) > FAR
+
+
+def _far_title(currency: str, rate: Decimal, on: date, average: Decimal | None) -> str:
+    typed = f"1 USD = {currency} {shown.decimal_text(book.rate_text(rate))}"
+    if average is None:
+        return (
+            f"There is no official rate for {on:%B %Y} to check {typed} against. "
+            "Check the statement; if the rate is right, confirm it."
+        )
+    return (
+        f"{typed} is more than {FAR:.0%} away from {on:%B %Y}'s official average of "
+        f"{currency} {rate_string(average)}. Check the statement; if the rate is right, confirm it."
+    )
 
 
 @router.get("/tenants/{tenant_id}/fx/official/{month}", response_model=OfficialAverage)
@@ -550,19 +568,18 @@ async def set_rate_paid(
             "Change the currency your bills are paid in first.",
         )
     average = await official_average(session, currency, on, datetime.now(UTC).date())
-    if not body.confirm and _far(body.rate, average):
-        assert average is not None
+    unchecked = _unchecked(body.rate, average)
+    if unchecked and not body.confirm:
         raise ApiProblem(
-            status.HTTP_409_CONFLICT,
-            FAR_CODE,
-            f"1 USD = {currency} {shown.decimal_text(book.rate_text(body.rate))} is more than "
-            f"{FAR:.0%} away from {on:%B %Y}'s official average of {currency} "
-            f"{rate_string(average)}. Check the statement; if the rate is right, confirm it.",
+            status.HTTP_409_CONFLICT, FAR_CODE, _far_title(currency, body.rate, on, average)
         )
     key = {"t": access.tenant_id, "c": currency, "m": on}
     before = (await session.execute(PAID_ONE, key)).one_or_none()
     await session.execute(PAID_UPSERT, {**key, "r": body.rate, "u": access.user.id})
-    after = (await session.execute(PAID_ONE, key)).one()
+    after = _audit_row((await session.execute(PAID_ONE, key)).one())
+    if unchecked and after is not None:
+        # The admin confirmed a far or unchecked rate: against which average, or none.
+        after["confirmed_against"] = NO_OFFICIAL if average is None else rate_string(average)
     await audit.record(
         session,
         tenant_id=access.tenant_id,
@@ -571,7 +588,7 @@ async def set_rate_paid(
         target_type="fx_rate_paid",
         target_id=f"{currency}:{on:%Y-%m}",
         before=_audit_row(before),
-        after=_audit_row(after),
+        after=after,
     )
     return await rates_paid(access, session)
 
