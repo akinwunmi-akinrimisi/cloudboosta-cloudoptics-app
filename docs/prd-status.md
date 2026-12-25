@@ -83,8 +83,8 @@ done 0, gated 1, partial 2, todo 2, owner 0, phase7 0
 
 - `3a-1` todo (0 tests): Second security audit, focused on the AWS connect and sign-in flows and everything built since the first audit (the Google Cloud, Azure and DigitalOcean connectors are audited again in 7a, before they are offered)
 - `3a-2` partial (60 tests): Load test at 3 times expected volume, plus a 24-hour soak
-- `3a-3` partial (51 tests): Operational readiness: runbooks, alerts, backups restored once
-- `3a-4` gated (56 tests): Privacy notice, terms, data processing agreement, sub-processor list
+- `3a-3` partial (53 tests): Operational readiness: runbooks, alerts, backups restored once
+- `3a-4` gated (60 tests): Privacy notice, terms, data processing agreement, sub-processor list
 - `3a-gate` todo (0 tests): No open high-severity findings; restore tested; legal pages live.
 
 ## Stage 3b · Beta features
