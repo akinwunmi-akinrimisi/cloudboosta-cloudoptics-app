@@ -7,6 +7,7 @@
 import { ApiError } from './types'
 import type { ApplicationCosts, CostLine, MapCosts, SplitData, SplitInput, SplitRule, SplitSaved } from './costmap'
 import type { DemoGroups } from './demoCostmap'
+import { demoCostShown, demoParts } from './demoMoney'
 
 type Group = DemoGroups['groups'][number]
 
@@ -207,32 +208,79 @@ export function demoMapCosts(connectionId: string, estate: DemoGroups, currency:
   const notDiscovered = sum(NOT_DISCOVERED.map((n) => n.cost))
   const total = sum(Object.values(NODE_COST).map((c) => sum(Object.values(c)))) + DATA_TRANSFER_NOT_TIED + sum(NOT_TIED.map(([, c]) => c)) + notDiscovered
   const large = Math.max(100, 0.01 * Math.abs(total))
+  // As the server (costmap/local.py): each amount at the period's rate (the demo has one),
+  // rounded once; "Where the money goes" shared out with its total.
+  const rateText = rate === undefined ? null : String(rate)
+  const shown = (x: number) => demoCostShown(usd(x), currency, rateText)
+  const keyed: [string, number][] = [
+    ['applications', sum([...apps.values()].map((a) => a.cost))],
+    ['shared', sum([...sharedGroups.values()])],
+    ['not-in-application', notIn],
+    ['data-transfer', DATA_TRANSFER_NOT_TIED],
+    ...NOT_TIED.map(([category, c]): [string, number] => [`not-tied-${category}`, c]),
+    ['not-found', notDiscovered],
+  ]
+  const parts = demoParts(
+    keyed.map(([, x]) => usd(x)),
+    usd(total),
+    currency,
+    rateText,
+  )
   return {
     connectionId,
     snapshotId: `${connectionId.slice(0, 8)}-0000-4000-8000-000000000001`,
     state: 'ready',
     period: demoPeriod(now),
     totalUsd: usd(total),
+    totalShown: parts.total,
+    summary: keyed.map(([key], i) => ({ key, shown: parts.rows[i]! })),
+    notInApplicationShown: shown(notIn),
     reconciled: true,
     fx: currency === 'USD' ? { currency: 'USD', rate: '1', estimated: false, basis: 'official' } : rate ? { currency, rate: String(rate), estimated: false, basis: 'official' } : null,
     fxMissing: currency !== 'USD' && !rate,
-    applications: [...apps].map(([groupId, a]) => ({ groupId, costUsd: usd(a.cost), sharedInUsd: usd(a.shared) })),
-    shared: [...sharedGroups].map(([groupId, c]) => ({ groupId, costUsd: usd(c) })),
+    applications: [...apps].map(([groupId, a]) => ({
+      groupId,
+      costUsd: usd(a.cost),
+      sharedInUsd: usd(a.shared),
+      costShown: shown(a.cost),
+      sharedInShown: shown(a.shared),
+    })),
+    shared: [...sharedGroups].map(([groupId, c]) => ({ groupId, costUsd: usd(c), costShown: shown(c) })),
     notInApplicationUsd: usd(notIn),
-    dataTransferNotTied: [{ accountId: ACCOUNT, region: REGION, costUsd: usd(DATA_TRANSFER_NOT_TIED) }],
-    notTied: NOT_TIED.map(([category, c]) => ({ category, costUsd: usd(c) })),
+    dataTransferNotTied: [
+      { accountId: ACCOUNT, region: REGION, costUsd: usd(DATA_TRANSFER_NOT_TIED), costShown: shown(DATA_TRANSFER_NOT_TIED) },
+    ],
+    notTied: NOT_TIED.map(([category, c]) => ({ category, costUsd: usd(c), costShown: shown(c) })),
     costedNotDiscovered: {
       totalUsd: usd(notDiscovered),
+      totalShown: shown(notDiscovered),
       count: NOT_DISCOVERED.length,
-      top: NOT_DISCOVERED.map((n) => ({ accountId: ACCOUNT, region: REGION, service: n.service, resourceId: n.resourceId, label: n.label, costUsd: usd(n.cost), large: n.cost >= large })),
-      byService: NOT_DISCOVERED.map((n) => ({ service: n.service, count: 1, costUsd: usd(n.cost) })),
+      top: NOT_DISCOVERED.map((n) => ({
+        accountId: ACCOUNT,
+        region: REGION,
+        service: n.service,
+        resourceId: n.resourceId,
+        label: n.label,
+        costUsd: usd(n.cost),
+        costShown: shown(n.cost),
+        large: n.cost >= large,
+      })),
+      byService: NOT_DISCOVERED.map((n) => ({ service: n.service, count: 1, costUsd: usd(n.cost), costShown: shown(n.cost) })),
     },
     split: { state: 'off', containersSince: null, networkingSince: null },
     joinStats: { byRule: { arn: 2, native_id: 13, none: 1 }, byServiceUnmatched: { AmazonCloudFront: 1, AmazonEC2: 1 }, dataTransferWithId: 2, ambiguous: 0, clamped: 0 },
   }
 }
 
-export function demoApplicationCosts(estate: DemoGroups, groupId: string, now = Date.now()): ApplicationCosts {
+export function demoApplicationCosts(
+  estate: DemoGroups,
+  groupId: string,
+  now = Date.now(),
+  currency = 'USD',
+  rate: number | undefined = 1,
+): ApplicationCosts {
+  const rateText = rate === undefined ? null : String(rate)
+  const shown = (x: string) => demoCostShown(x, currency, rateText)
   const g = estate.groups.find((x) => x.id === groupId)
   if (!g) throw new ApiError(404, 'Group not found')
   const { byNode, stale } = splits(estate)
@@ -253,11 +301,19 @@ export function demoApplicationCosts(estate: DemoGroups, groupId: string, now = 
       note: s.note,
       nodeCostUsd: usd(total),
       allocatedUsd: usd(total * s.share),
+      nodeCostShown: shown(usd(total)),
+      allocatedShown: shown(usd(total * s.share)),
       byGroup,
       source: 'bill',
       children: Object.entries(ATTACHED)
         .filter(([, parent]) => parent === n)
-        .map(([vol]) => ({ nodeId: nid(vol), kind: 'ebs_volume', name: `${vol}`, costUsd: usd(nodeTotal(vol)) })),
+        .map(([vol]) => ({
+          nodeId: nid(vol),
+          kind: 'ebs_volume',
+          name: `${vol}`,
+          costUsd: usd(nodeTotal(vol)),
+          costShown: shown(usd(nodeTotal(vol))),
+        })),
       overrideVersion: estate.splits?.[m.nodeId]?.version ?? 0,
       users: splittable(rowsByNode(estate).get(m.nodeId) ?? [])
         ? usersOf(rowsByNode(estate).get(m.nodeId)!).map((u) => ({
@@ -275,6 +331,7 @@ export function demoApplicationCosts(estate: DemoGroups, groupId: string, now = 
     connectionId: g.connectionId,
     snapshotId: `${g.connectionId.slice(0, 8)}-0000-4000-8000-000000000001`,
     costUsd: usd(sum(lines.map((l) => Number(l.allocatedUsd)))),
+    costShown: shown(usd(sum(lines.map((l) => Number(l.allocatedUsd))))),
     period: demoPeriod(now),
     lines,
     couldNotSplit: nat,

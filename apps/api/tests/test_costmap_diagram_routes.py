@@ -31,9 +31,10 @@ from test_costmap_cost_routes import (
     without_node_ids,
     workspace,
 )
-from test_costmap_costs import manual_rate, messy_bill
+from test_costmap_costs import messy_bill
 from test_costmap_group_routes import WEB_FIXTURES, stable
 from test_costmap_routes import as_role
+from test_digest import gbp_rates
 from test_ingestion import connected
 
 from cloudoptics.costmap import build, diagram, diagram_routes, graph
@@ -304,20 +305,23 @@ async def test_diagram_in_viewer_currency_fx_and_missing_rate(  # type: ignore[n
 ) -> None:
     w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
     gid = member_group(owner_sql, w, WEB1)
-    owner_sql("UPDATE tenant SET display_currency = 'XQE' WHERE id = %s", w.tenant)
+    # The viewer's own currency (PRD v2 CUR AC3), whatever the workspace pays in.
+    assert (await client.patch("/v1/me", json={"currency": "GBP"}, headers=w.headers)).is_success
+    staff = str(owner_sql("SELECT id FROM app_user ORDER BY created_at LIMIT 1")[0][0])
+    days = [date(2026, 11, 1) + timedelta(days=i) for i in range(29)]
+    ids = gbp_rates(owner_sql, staff, dict.fromkeys(days, 0.79))
     try:
-        for i in range(29):
-            manual_rate(owner_sql, "XQE", date(2026, 11, 1) + timedelta(days=i), "1612.37")
         d = await get_diagram(client, w, gid)
-        assert d["fx"]["currency"] == "XQE" and d["fxMissing"] is False
-        assert Decimal(d["fx"]["rate"]) == Decimal("1612.37")
+        assert d["fx"]["currency"] == "GBP" and d["fxMissing"] is False
+        assert Decimal(d["fx"]["rate"]) == Decimal("0.79")
         assert d["fx"] == (await listing(client, w))["fx"]
         assert Decimal(d["totalUsd"]) > 0  # amounts stay USD; the web converts
-        owner_sql("DELETE FROM fx_rate WHERE currency = 'XQE'")
+        owner_sql("DELETE FROM fx_rate WHERE id = ANY(%s::uuid[])", ids)
+        ids = gbp_rates(owner_sql, staff, {days[0]: 0.79})  # carried five days at most
         d = await get_diagram(client, w, gid)
         assert d["fx"] is None and d["fxMissing"] is True
     finally:
-        owner_sql("DELETE FROM fx_rate WHERE currency = 'XQE'")
+        owner_sql("DELETE FROM fx_rate WHERE id = ANY(%s::uuid[])", ids)
 
 
 async def test_diagram_icons_follow_setting(  # type: ignore[no-untyped-def]

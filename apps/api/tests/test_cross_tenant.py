@@ -234,7 +234,7 @@ async def test_app_user_rows_are_visible_only_to_self_and_co_members(
     assert c_email not in _emails(as_app, b, b_user)
 
 
-async def test_app_role_writes_only_its_own_currency_view(
+async def test_cur_ac3_app_role_writes_only_its_own_currency(
     client: AsyncClient, login, as_app: psycopg.Connection
 ) -> None:
     a_headers, b_headers = await login(), await login()
@@ -247,7 +247,7 @@ async def test_app_role_writes_only_its_own_currency_view(
             (uuid.uuid4(),),
         ),
         "other's row": (
-            sql.SQL("UPDATE app_user SET preferred_currency_view = 'usd' WHERE id = %s"),
+            sql.SQL("UPDATE app_user SET currency = 'NGN' WHERE id = %s"),
             (b_user,),
         ),
         "own email": (
@@ -255,7 +255,7 @@ async def test_app_role_writes_only_its_own_currency_view(
             (a_user,),
         ),
         "own row": (
-            sql.SQL("UPDATE app_user SET preferred_currency_view = 'usd' WHERE id = %s"),
+            sql.SQL("UPDATE app_user SET currency = 'NGN' WHERE id = %s"),
             (a_user,),
         ),
     }
@@ -267,5 +267,6 @@ async def test_app_role_writes_only_its_own_currency_view(
     assert "permission denied" in str(outcomes["own email"])
     assert outcomes["own row"] == 1
     # And the API path for it still works.
-    r = await client.patch("/v1/me", json={"preferredCurrencyView": "usd"}, headers=a_headers)
+    r = await client.patch("/v1/me", json={"currency": "GBP"}, headers=a_headers)
     assert r.status_code == 200, r.text
+    assert (await client.get("/v1/me", headers=b_headers)).json()["currency"] == "USD"

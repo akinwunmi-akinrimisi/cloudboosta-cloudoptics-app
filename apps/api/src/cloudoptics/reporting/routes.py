@@ -11,6 +11,7 @@ from pydantic import EmailStr, Field
 from sqlalchemy import text
 
 from cloudoptics.audit import log as audit
+from cloudoptics.fx import view as fx_view
 from cloudoptics.identity.deps import AdminAccess, Session, ViewerAccess
 from cloudoptics.platform.api import ApiModel, user_actor
 from cloudoptics.platform.conditional import ConditionalGet
@@ -44,11 +45,16 @@ async def preview(
         )
     ).scalar_one()
     local = datetime.now(UTC).astimezone(digest.zone(tz_name)).date()
+    today = datetime.now(UTC).date()
     week_start = week or digest.week_before(local)
     built = await digest.build(session, access.tenant_id, week_start)
     if built is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No bills for last week yet")
-    subject, body_text, body_html = digest.render(built, get_settings().app_url)
+    view = await fx_view.view_for(session, access.tenant_id, access.user.id)
+    words = await fx_view.wording(
+        session, access.tenant_id, view.currency, built.first_day, built.week_end, today
+    )
+    subject, body_text, body_html = digest.render(built, get_settings().app_url, words)
     return DigestPreview(
         week_start=built.week_start,
         week_end=built.week_end,

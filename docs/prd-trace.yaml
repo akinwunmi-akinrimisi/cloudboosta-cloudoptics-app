@@ -104,7 +104,7 @@ items:
     tests:
       - "apps/api/tests/test_trends.py::test_forecast_with_monthly_charges_trend_rate_and_fx_split"
       - "apps/api/tests/test_trends.py::test_a_straight_line_is_found_and_bounded"
-      - "apps/api/tests/test_exports.py::test_costs_export_by_service_account_and_tag_in_both_currencies"
+      - "apps/api/tests/test_exports.py::test_cur_ac4_costs_export_by_service_account_and_tag_in_the_readers_currency"
       - "apps/api/tests/test_cost_explorer.py::test_daily_and_breakdown_from_the_report"
       - "apps/web/src/app/App.test.tsx::explores costs by dimension and range"
       - "apps/web/src/app/App.test.tsx::exports the cost table and the recommendation list"
@@ -155,8 +155,8 @@ items:
       - "apps/api/tests/test_budgets.py::test_thresholds_alert_once_a_month_in_the_budget_currency"
       - "apps/api/tests/test_anomalies.py::test_a_spike_is_found_explained_alerted_once_and_triaged"
       - "apps/api/tests/test_credits.py::test_runway_from_the_bills_and_the_entered_balance"
-      - "apps/api/tests/test_digest.py::test_each_member_gets_one_digest_about_last_week"
-      - "apps/api/tests/test_monthly_report.py::test_the_report_is_made_once_emailed_and_kept"
+      - "apps/api/tests/test_digest.py::test_cur_ac5_ac7_each_member_gets_one_digest_about_last_week"
+      - "apps/api/tests/test_monthly_report.py::test_cur_ac4_ac5_the_report_is_made_once_emailed_and_kept"
   - id: 1b-gate
     text: "All PRD v1 Increment 2 stories accepted."
     status: owner
@@ -364,13 +364,15 @@ items:
     note: "Second audit and restore record are open. The legal pages are built behind switches (3a-4) and not live until the PM approves them."
   - id: 3b-1
     text: "Currency switch: USD, NGN, GBP, default USD (CUR)"
-    status: partial
+    status: done
     tests:
-      - "apps/api/tests/test_identity.py::test_patch_me_currency_view"
-      - "apps/api/tests/test_cross_tenant.py::test_app_role_writes_only_its_own_currency_view"
-      - "apps/web/src/lib/currency.test.ts::shows USD only, local only, or both"
-      - "apps/web/src/app/App.test.tsx::switches the currency view from the top bar"
-    note: "A per-user view switch exists with USD, Local or Both. The USD, NGN, GBP choice and the USD default are not built."
+      - "apps/api/tests/test_identity.py::test_patch_me_currency"
+      - "apps/api/tests/test_cross_tenant.py::test_cur_ac3_app_role_writes_only_its_own_currency"
+      - "apps/api/tests/test_cur_api.py::test_cur_ac2_every_new_user_starts_on_usd"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac4_b1_one_figure_on_every_surface"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac7_b2_cost_map_converts_each_resource_day_by_day"
+      - "apps/web/src/app/App.test.tsx::CUR-AC1 CUR-AC2 CUR-AC3 switches between USD, NGN and GBP"
+    note: "CUR-AC1 to AC9 are each proved by their own tests (see their entries). CUR-AC4 has named USD exceptions, listed in its note."
   - id: 3b-2
     text: "Exchange-rate truth (FXT)"
     status: partial
@@ -402,7 +404,7 @@ items:
     status: partial
     tests:
       - "apps/api/tests/test_digest.py::test_the_digest_is_due_on_monday_from_seven_local"
-      - "apps/api/tests/test_digest.py::test_each_member_gets_one_digest_about_last_week"
+      - "apps/api/tests/test_digest.py::test_cur_ac5_ac7_each_member_gets_one_digest_about_last_week"
       - "apps/api/tests/test_trends.py::test_what_changed_on_the_api_in_the_digest_and_the_report"
     note: "The weekly digest exists. The one-page review with guardrail and credits status and five owned actions is not built."
   - id: 3b-gate
@@ -695,7 +697,7 @@ items:
     status: done
     tests:
       - "apps/api/tests/test_costmap_cost_routes.py::test_application_totals_hand_computed_three_tier_with_alb_and_nat"
-      - "apps/api/tests/test_costmap_cost_routes.py::test_costs_in_viewer_currency_with_weighted_rate"
+      - "apps/api/tests/test_costmap_cost_routes.py::test_cur_ac3_costs_in_viewer_currency_with_weighted_rate"
       - "apps/api/tests/test_costmap_diagram_routes.py::test_diagram_costs_match_application_costs"
       - "apps/web/src/diagram/exportDrawio.test.ts::drawio has mxfile diagram model root and cells 0 and 1"
       - "apps/web/src/diagram/exportPng.test.ts::png export embeds the drawio file"
@@ -827,58 +829,124 @@ items:
     tests: []
   - id: CUR-AC1
     text: "A switch in the app header offers USD, NGN and GBP. It is visible on every page that shows money."
-    status: partial
+    status: done
     tests:
-      - "apps/web/src/app/App.test.tsx::switches the currency view from the top bar"
-      - "apps/web/src/lib/currency.test.ts::shows USD only, local only, or both"
-    note: "Switch offers USD, Local or Both on every page; USD, NGN and GBP are not offered."
+      - "apps/web/src/app/App.test.tsx::CUR-AC1 CUR-AC2 CUR-AC3 switches between USD, NGN and GBP"
   - id: CUR-AC2
     text: "USD is the default for every new user, including users of existing workspaces after this ships."
-    status: partial
+    status: done
     tests:
-      - "apps/api/tests/test_identity.py::test_patch_me_currency_view"
-    note: "New users default to Both, not USD."
+      - "apps/api/tests/test_cur_api.py::test_cur_ac2_every_new_user_starts_on_usd"
+      - "apps/api/tests/test_cur_migration.py::test_cur_ac2_ac9_migration_as_a_plain_owner"
+      - "apps/web/src/app/App.test.tsx::CUR-AC1 CUR-AC2 CUR-AC3 switches between USD, NGN and GBP"
   - id: CUR-AC3
     text: "The choice is saved per user on the server and follows them across devices. Changing it does not affect anyone else."
-    status: partial
+    status: done
     tests:
-      - "apps/api/tests/test_identity.py::test_patch_me_currency_view"
-      - "apps/api/tests/test_cross_tenant.py::test_app_role_writes_only_its_own_currency_view"
-    note: "The view is stored per user on the server and changes nobody else's. The choice set differs from the AC."
+      - "apps/api/tests/test_cur_api.py::test_cur_ac3_choice_saved_per_user"
+      - "apps/api/tests/test_cur_api.py::test_cur_ac3_etag_changes_with_the_viewer_currency"
+      - "apps/api/tests/test_cross_tenant.py::test_cur_ac3_app_role_writes_only_its_own_currency"
+      - "apps/api/tests/test_costmap_cost_routes.py::test_cur_ac3_costs_in_viewer_currency_with_weighted_rate"
+      - "apps/web/src/app/App.test.tsx::CUR-AC1 CUR-AC2 CUR-AC3 switches between USD, NGN and GBP"
+      - "apps/web/src/pages/applications/GroupList.costs.test.tsx::CUR-AC3 shows the server's figures in the viewer's currency only"
+      - "apps/web/src/pages/applications/ApplicationDiagram.test.tsx::CUR-AC3 a rounding part that shows only in naira"
   - id: CUR-AC4
     text: "Every money value on screen, in charts, CSV exports and PDF reports follows the viewer's currency. Each export states its currency and rate basis in the header."
-    status: partial
+    status: done
     tests:
-      - "apps/api/tests/test_exports.py::test_costs_export_by_service_account_and_tag_in_both_currencies"
-      - "apps/web/src/components/exports.test.tsx::makes a small CSV from what the demo shows, in both currencies"
-    note: "Screens and CSV follow the view. PDF reports and the rate-basis header on each export are not done."
+      - "apps/api/tests/test_cur_money.py::test_cur_ac4_b1_one_figure_on_every_surface"
+      - "apps/api/tests/test_exports.py::test_cur_ac4_costs_export_by_service_account_and_tag_in_the_readers_currency"
+      - "apps/api/tests/test_exports.py::test_cur_ac4_ac7_recommendation_anomaly_and_budget_exports"
+      - "apps/api/tests/test_exports.py::test_cur_ac4_converted_cells_fail_closed"
+      - "apps/api/tests/test_exports.py::test_cur_ac4_cells_round_once_half_even_from_the_decimal_value"
+      - "apps/api/tests/test_monthly_report.py::test_cur_ac4_ac5_the_report_is_made_once_emailed_and_kept"
+      - "apps/web/src/components/exports.test.tsx::CUR-AC4 makes a small CSV from what the demo shows"
+      - "apps/web/src/lib/money.test.ts::CUR-AC4 takes the decimal string as it is"
+      - "apps/web/src/lib/csv.test.ts::CUR-AC4 rounds a number once, half to even"
+      - "apps/web/src/diagram/exportSvg.test.ts::CUR-AC4 the header names the basis the amounts were converted at"
+    note: "Screens, charts, CSV exports, emails and the monthly report (screen and PDF) follow the viewer's currency, converted and rounded once by the API (one figure on every surface: API, CSV, email, web). Each CSV row carries its rate, basis, rate date and whether it was estimated. Converted per day on the server since review S4: the credits chart, the Commitments coverable-spend chart and its monthly saving, and the forecast Range column. Deliberate USD exceptions, each labelled USD on screen because AWS sets or decides them in US dollars: Savings Plan commitments per hour and plan totals (Commitments page: commitment per hour, the USD 100 return threshold, plan purchase totals) and hourly AWS prices in recommendation evidence. The forecast table's USD column sits beside the viewer's currency."
   - id: CUR-AC5
     text: "Emails and alerts use each recipient's own choice."
-    status: todo
-    tests: []
-    note: "Emails do not follow the recipient's choice yet."
+    status: done
+    tests:
+      - "apps/api/tests/test_cur_emails.py::test_cur_ac5_say_fails_closed"
+      - "apps/api/tests/test_cur_emails.py::test_cur_ac5_ac7_anomaly_alert_in_each_recipients_currency"
+      - "apps/api/tests/test_cur_emails.py::test_cur_ac5_ac8_budget_alert_in_each_recipients_currency"
+      - "apps/api/tests/test_cur_emails.py::test_cur_ac5_ac7_commitment_and_assignment_emails_at_todays_rate"
+      - "apps/api/tests/test_digest.py::test_cur_ac5_ac7_each_member_gets_one_digest_about_last_week"
+      - "apps/api/tests/test_monthly_report.py::test_cur_ac5_a_report_stored_before_currency_choice_reads_usd"
+      - "apps/api/tests/test_cur_emails.py::test_cur_ac5_ac7_digest_month_line_takes_last_months_rates"
   - id: CUR-AC6
     text: "Converted values show the rate, its date and its basis (official, market or rate you paid) on hover or tap."
-    status: partial
+    status: done
     tests:
-      - "apps/web/src/lib/currency.test.ts::marks feed-based rates as estimated"
-      - "apps/web/src/lib/currency.test.ts::falls back to USD when no rate exists, never inventing one"
-    note: "Estimated marking exists; rate, date and basis on hover or tap is not complete."
+      - "apps/api/tests/test_cur_api.py::test_cur_ac6_ac7_rate_view_for_the_viewer"
+      - "apps/api/tests/test_cur_api.py::test_cur_ac6_rate_view_limits"
+      - "apps/web/src/app/App.test.tsx::CUR-AC6 a converted amount shows its rate, date and basis"
+      - "apps/web/src/lib/money.test.ts::CUR-AC6 the tooltip says the rate, its date and its basis"
+      - "apps/web/src/lib/money.test.ts::CUR-AC6 marks an estimated rate with ≈ and a missing rate in words"
+      - "apps/web/src/lib/money.test.ts::CUR-AC6 a rate keeps up to six places, as the API sent it"
+      - "apps/web/src/components/RateTip.test.tsx::CUR-AC6 stays open while the pointer moves from the amount onto the tip"
+      - "apps/web/src/components/RateTip.test.tsx::CUR-AC6 opens on focus and closes with Escape without moving focus"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac6_r2_cost_map_rate_note_never_turns_negative"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac6_r2_rate_note_weights_a_mixed_day_by_spend_before_credits"
+      - "apps/api/tests/test_costmap_costs.py::test_rate_note_average_weighted_by_spend_before_credits"
   - id: CUR-AC7
     text: "Past costs use the rate for the cost date; forecasts and budgets use the latest rate (unchanged from PRD v1 FR-FX-03)."
-    status: partial
+    status: done
     tests:
-      - "apps/api/tests/test_fx.py::test_manual_rates_carry_forward_five_days"
-      - "apps/api/tests/test_trends.py::test_forecast_with_monthly_charges_trend_rate_and_fx_split"
-    note: "Past costs use the dated rate and the forecast uses the latest; the rate-paid basis is not built."
+      - "apps/api/tests/test_cur_rates.py::test_cur_ac7_round_money_once_half_even"
+      - "apps/api/tests/test_cur_rates.py::test_cur_ac7_book_matches_quote_day_by_day"
+      - "apps/api/tests/test_cur_rates.py::test_cur_ac7_usd_is_one_and_outside_the_book_is_unknown"
+      - "apps/api/tests/test_cur_rates.py::test_cur_ac7_convert_days_each_day_at_its_rate"
+      - "apps/api/tests/test_cur_rates.py::test_cur_ac7_month_rate_weighted_by_spend"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac7_a_sum_converts_each_day_then_rounds_once"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac7_b2_overview_breakdown_converts_each_item_day_by_day"
+      - "apps/api/tests/test_cost_months.py::test_cur_ac7_summary_reads_each_month_once_by_day"
+      - "apps/api/tests/test_trends.py::test_cur_ac7_b2_breakdown_label_is_the_largest_name_whatever_the_day_order"
+      - "apps/api/tests/test_trends.py::test_3a_2_change_rows_and_monthly_charges_read_each_day_once"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac7_b2_cost_map_converts_each_resource_day_by_day"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac7_b2_report_drivers_convert_each_day"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac7_b2_csv_converts_each_day"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac7_converted_once_half_even"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac7_no_rate_stays_in_usd_and_says_so"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac7_cost_map_without_a_days_rate_stays_in_usd"
+      - "apps/api/tests/test_costmap_local.py::test_cur_ac7_b2_each_row_takes_its_own_days_rates"
+      - "apps/api/tests/test_costmap_local.py::test_cur_ac7_share_out_adds_up_to_the_total_rounded_once"
+      - "apps/api/tests/test_costmap_local.py::test_cur_ac7_group_totals_and_not_in_application"
+      - "apps/api/tests/test_costmap_local.py::test_cur_ac7_share_out_of_a_nat_split_three_ways_in_naira"
+      - "apps/api/tests/test_costmap_local.py::test_cur_ac7_share_out_rounds_each_row_alone_when_far_from_the_total"
+      - "apps/api/tests/test_costmap_local.py::test_cur_ac7_shown_sum_is_rounded_once_half_even"
+      - "apps/api/tests/test_costmap_local.py::test_cur_ac7_usd_reader_or_a_missing_rate_shows_usd"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac7_estimated_rates_say_so"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac7_minor_units_follow_iso_4217"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac7_show_endpoint"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac7_usd_rounds_half_even_from_the_decimal"
+      - "apps/web/src/lib/money.test.ts::CUR-AC7 gathers the amounts asked for in one render into one request"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac7_r2_show_caps_the_days_in_one_call"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac7_r2_show_names_the_rates_version"
+      - "apps/api/tests/test_deploy_routes_read.py::test_cur_ac7_r2_moves_ranges_at_todays_rate_in_the_readers_currency"
+      - "apps/api/tests/test_deploy_routes_read.py::test_cur_ac7_r2_a_shown_range_keeps_low_likely_high_in_order"
+      - "apps/web/src/lib/money.test.ts::CUR-AC7 calls stay within the API cap"
+      - "apps/web/src/api/deploy.test.ts::CUR-AC7 lays out the strings the API converted, never multiplying by a rate"
+      - "apps/web/src/pages/applications/OtherWays.test.tsx::CUR-AC7 lays out the range the API converted"
+      - "apps/web/src/pages/applications/BreakEvenChart.test.tsx::CUR-AC7 the table lays out the amounts the API converted"
+      - "apps/web/src/lib/noRateMaths.test.ts::CUR-AC7 no file outside the allow-list multiplies money by a rate"
   - id: CUR-AC8
     text: "Budgets are stored in the currency they were set in and shown converted for other viewers, with that noted."
-    status: todo
-    tests: []
+    status: done
+    tests:
+      - "apps/web/src/app/App.test.tsx::CUR-AC8 a budget stays in its own currency"
+      - "apps/api/tests/test_cur_emails.py::test_cur_ac5_ac8_budget_alert_in_each_recipients_currency"
+      - "apps/api/tests/test_exports.py::test_cur_ac4_ac7_recommendation_anomaly_and_budget_exports"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac8_r2_budget_csv_amount_in_the_readers_currency"
+      - "apps/api/tests/test_cur_money.py::test_cur_ac8_r2_budget_csv_own_currency_needs_no_rate"
   - id: CUR-AC9
     text: "The workspace setting \"display currency\" is replaced by the per-user choice. Existing workspace values migrate as the \"currency your bills are paid in\" used by FXT."
-    status: todo
-    tests: []
+    status: done
+    tests:
+      - "apps/api/tests/test_cur_api.py::test_cur_ac9_workspace_currency_is_bills_paid_in"
+      - "apps/api/tests/test_cur_api.py::test_cur_ac9_previous_release_keeps_reading_display_currency"
   - id: FXT-AC1
     text: "Workspace admins set the currency their cloud bills are paid in (default NGN for Nigerian workspaces, else USD)."
     status: todo
@@ -912,7 +980,7 @@ items:
     text: "Missing rate-paid months fall back to the staff-set market rate, marked \"estimated\"."
     status: partial
     tests:
-      - "apps/web/src/lib/currency.test.ts::marks feed-based rates as estimated"
+      - "apps/web/src/lib/money.test.ts::CUR-AC6 marks an estimated rate with ≈ and a missing rate in words"
       - "apps/api/tests/test_fx.py::test_feed_is_used_only_without_manual_rates"
     note: "Estimated marking exists; the rate-paid fallback chain does not."
   - id: GRD-AC1
@@ -1143,7 +1211,7 @@ items:
     text: "One page: spend last week versus the week before, month-end forecast, guardrail status, credits status, and at most five actions."
     status: partial
     tests:
-      - "apps/api/tests/test_digest.py::test_each_member_gets_one_digest_about_last_week"
+      - "apps/api/tests/test_digest.py::test_cur_ac5_ac7_each_member_gets_one_digest_about_last_week"
       - "apps/api/tests/test_trends.py::test_what_changed_on_the_api_in_the_digest_and_the_report"
     note: "Spend change is in the digest; guardrail and credits status and the five-action limit are not."
   - id: REV-AC3
@@ -1158,7 +1226,7 @@ items:
     text: "Readable by someone non-technical; no item needs a term we don't explain."
     status: partial
     tests:
-      - "apps/api/tests/test_digest.py::test_each_member_gets_one_digest_about_last_week"
+      - "apps/api/tests/test_digest.py::test_cur_ac5_ac7_each_member_gets_one_digest_about_last_week"
     note: "Plain wording is checked for the digest; the new review's wording is not built."
   - id: ALR-AC1
     text: "Reads usage metrics read-only (for example request and token counts, instance counts) for the services that spike most, starting with AI model APIs, compute and data transfer."
@@ -1221,7 +1289,7 @@ items:
     text: "Shows cost per application in the viewer's currency and a diagram with costs on it, exportable as PNG and draw.io."
     status: done
     tests:
-      - "apps/api/tests/test_costmap_cost_routes.py::test_costs_in_viewer_currency_with_weighted_rate"
+      - "apps/api/tests/test_costmap_cost_routes.py::test_cur_ac3_costs_in_viewer_currency_with_weighted_rate"
       - "apps/api/tests/test_costmap_diagram_routes.py::test_diagram_costs_match_application_costs"
       - "apps/web/src/diagram/exportDrawio.test.ts::drawio has mxfile diagram model root and cells 0 and 1"
       - "apps/web/src/diagram/exportPng.test.ts::png export embeds the drawio file"

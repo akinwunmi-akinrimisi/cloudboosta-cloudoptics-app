@@ -27,10 +27,11 @@ from costmap_bills import Bill, bill, res, three_tier_resources
 from httpx import AsyncClient
 from test_connect_invites import admin_email, gcp, link_token, opened, outbox, send  # noqa: F401
 from test_costmap_build import stored
-from test_costmap_costs import manual_rate, messy_bill, store_bill
+from test_costmap_costs import messy_bill, store_bill
 from test_costmap_group_routes import WEB_FIXTURES, stable
 from test_costmap_routes import as_role
 from test_costmap_split_data import EXPORT_ARN, billing  # noqa: F401
+from test_digest import gbp_rates
 from test_ingestion import connected
 
 from cloudoptics.costmap import build, costs
@@ -81,6 +82,20 @@ async def workspace(  # type: ignore[no-untyped-def]
         await store_bill(t, c, b)
         assert await costs.compute_costs(t, c) == "costed"
     return W(tenant, connection, headers, snap)
+
+
+def usd_shown(amount: str) -> dict[str, object]:
+    """A USD reader's amount as the cost routes send it (``fx.shown.ShownMoney``)."""
+    return {
+        "amount": amount,
+        "currency": "USD",
+        "kind": "days",
+        "estimated": False,
+        "rate": None,
+        "rateDate": None,
+        "basis": None,
+        "noRate": False,
+    }
 
 
 async def listing(client: AsyncClient, w: W, headers: dict[str, str] | None = None) -> Any:
@@ -226,9 +241,19 @@ async def test_application_totals_hand_computed_three_tier_with_alb_and_nat(  # 
     assert [Decimal(s["costUsd"]) for s in entry["shared"]] in ([], [Decimal(0)])
     assert Decimal(entry["notInApplicationUsd"]) == 0
     assert entry["dataTransferNotTied"] == [
-        {"accountId": ACCOUNT, "region": REGION, "costUsd": str(Decimal("11.600000"))}
+        {
+            "accountId": ACCOUNT,
+            "region": REGION,
+            "costUsd": str(Decimal("11.600000")),
+            "costShown": usd_shown("11.60"),
+        }
     ]
-    assert entry["notTied"] == [{"category": "Credit", "costUsd": "-58.000000"}]
+    assert entry["notTied"] == [
+        {"category": "Credit", "costUsd": "-58.000000", "costShown": usd_shown("-58.00")}
+    ]
+    # A USD reader's figures, rounded once and shared out so the rows add up to the total.
+    assert entry["totalShown"] == usd_shown("203.00")
+    assert sum(Decimal(p["shown"]["amount"]) for p in entry["summary"]) == Decimal("203.00")
     assert Decimal(entry["costedNotDiscovered"]["totalUsd"]) == Decimal("2.00") * days
     # The response's parts add up to its total exactly, not just within 1%.
     assert total_of(entry) == Decimal(entry["totalUsd"]) == Decimal("203.000000")
@@ -311,41 +336,46 @@ def by_day(owner_sql, w: W) -> dict[date, Decimal]:  # type: ignore[no-untyped-d
     }
 
 
-async def test_costs_in_viewer_currency_with_weighted_rate(  # type: ignore[no-untyped-def]
+async def test_cur_ac3_costs_in_viewer_currency_with_weighted_rate(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql
 ) -> None:
     w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
-    owner_sql("UPDATE tenant SET display_currency = 'XQC' WHERE id = %s", w.tenant)
+    # The viewer's own currency (PRD v2 CUR AC3), whatever the workspace pays in.
+    assert (await client.patch("/v1/me", json={"currency": "GBP"}, headers=w.headers)).is_success
+    staff = owner_sql("SELECT id FROM app_user ORDER BY created_at LIMIT 1")[0][0]
+    rates = {date(2026, 11, 1) + timedelta(days=i): (1.8 if i == 14 else 1.5) for i in range(29)}
+    ids = gbp_rates(owner_sql, str(staff), rates)
     try:
-        rates = {}
-        for i in range(29):
-            day = date(2026, 11, 1) + timedelta(days=i)
-            rates[day] = Decimal(1800 if day == date(2026, 11, 15) else 1500)
-            manual_rate(owner_sql, "XQC", day, str(rates[day]))
         entry = await listing(client, w)
         spend = by_day(owner_sql, w)
-        expected = sum((spend[d] * rates[d] for d in spend), Decimal(0)) / sum(
+        expected = sum((spend[d] * Decimal(str(rates[d])) for d in spend), Decimal(0)) / sum(
             spend.values(), Decimal(0)
         )
-        assert entry["fx"]["currency"] == "XQC" and entry["fxMissing"] is False
+        assert entry["fx"]["currency"] == "GBP" and entry["fxMissing"] is False
         assert Decimal(entry["fx"]["rate"]) == expected.quantize(Decimal("0.000001"))
-        assert Decimal(1500) < Decimal(entry["fx"]["rate"]) < Decimal(1800)
+        assert Decimal("1.5") < Decimal(entry["fx"]["rate"]) < Decimal("1.8")
+        # Back on USD, the same screen is in USD: the choice is the viewer's, not the workspace's.
+        assert (
+            await client.patch("/v1/me", json={"currency": "USD"}, headers=w.headers)
+        ).is_success
+        assert (await listing(client, w))["fx"]["currency"] == "USD"
     finally:
-        owner_sql("DELETE FROM fx_rate WHERE currency = 'XQC'")
+        owner_sql("DELETE FROM fx_rate WHERE id = ANY(%s::uuid[])", ids)
 
 
 async def test_costs_in_usd_when_a_day_has_no_rate(client: AsyncClient, login, owner_sql) -> None:  # type: ignore[no-untyped-def]
     """Review Focus 5: one day with spend and no usable rate shows the whole period in USD."""
     w = await workspace(client, login, owner_sql, "three_tier", bill(three_tier_resources()))
-    owner_sql("UPDATE tenant SET display_currency = 'XQD' WHERE id = %s", w.tenant)
+    assert (await client.patch("/v1/me", json={"currency": "GBP"}, headers=w.headers)).is_success
+    staff = owner_sql("SELECT id FROM app_user ORDER BY created_at LIMIT 1")[0][0]
+    ids = gbp_rates(owner_sql, str(staff), {date(2026, 11, 1): 1.5})  # carried 5 days at most
     try:
-        manual_rate(owner_sql, "XQD", date(2026, 11, 1), "1500")  # carried 5 days at most
         entry = await listing(client, w)
         assert entry["fx"] is None and entry["fxMissing"] is True
         assert Decimal(entry["totalUsd"]) > 0
         assert_reconciles(entry)
     finally:
-        owner_sql("DELETE FROM fx_rate WHERE currency = 'XQD'")
+        owner_sql("DELETE FROM fx_rate WHERE id = ANY(%s::uuid[])", ids)
 
 
 async def test_costed_not_discovered_top_50_and_large_flag(  # type: ignore[no-untyped-def]

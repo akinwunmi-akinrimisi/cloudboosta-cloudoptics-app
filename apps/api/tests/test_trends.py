@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from collections import Counter
 from datetime import date, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -12,6 +13,7 @@ from httpx import AsyncClient
 from test_budgets import ACCOUNT, OTHER, workspace
 from test_digest import member
 
+from cloudoptics.fx.view import View
 from cloudoptics.ingestion import queries
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.reporting import digest, monthly
@@ -24,6 +26,8 @@ NAMES = {
     "AmazonRoute53": "Amazon Route 53",
     "AWSLambda": "AWS Lambda",
 }
+
+GBP_VIEW = View("GBP", "official", ("official",))
 
 
 def bill(
@@ -146,7 +150,8 @@ async def test_forecast_with_monthly_charges_trend_rate_and_fx_split(
         bill(owner_sql, tenant, connection, day, 17 if day >= date(2026, 10, 8) else 10)
     support(owner_sql, tenant, connection, date(2026, 8, 1))
     support(owner_sql, tenant, connection, date(2026, 9, 1))
-    me = (await client.get("/v1/me", headers=admin)).json()
+    # The viewer's currency (PRD v2 CUR AC3); the workspace is British but the choice is theirs.
+    me = (await client.patch("/v1/me", json={"currency": "GBP"}, headers=admin)).json()
     for day in days(date(2026, 8, 1), date(2026, 9, 30)):
         owner_sql(
             "INSERT INTO fx_rate (id, currency, rate_date, basis, rate, source, entered_by) "
@@ -166,7 +171,7 @@ async def test_forecast_with_monthly_charges_trend_rate_and_fx_split(
     assert (o["status"], o["currency"], o["dataThrough"]) == ("ready", "GBP", "2026-10-14")
     # Today's rate: set on the 12th, carried forward so flagged estimated.
     assert (o["quote"]["rate"], o["quote"]["rateDate"], o["quote"]["estimated"]) == (
-        0.7, "2026-10-12", True,
+        "0.700000", "2026-10-12", True,
     )  # fmt: skip
     # 7 x 10 + 7 x 17 = 189 so far; 17 days left at the last 7 days' 17 a day; Support's
     # 100 is not on October's bills yet.
@@ -192,18 +197,22 @@ async def test_forecast_with_monthly_charges_trend_rate_and_fx_split(
     assert widths == sorted(widths)
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=uuid.UUID(tid))
-        direct = await forecast.outlook(session, uuid.UUID(tid), date(2026, 10, 15))
-    assert direct.decomposition is not None and direct.decomposition.fx_effect == -20
+        usd = await forecast.outlook(session, uuid.UUID(tid), date(2026, 10, 15))
+        assert usd.currency == "USD" and usd.quote is None and usd.decomposition is None
+        direct = await forecast.in_view(session, usd, GBP_VIEW, date(2026, 10, 15))
+    assert direct.decomposition is not None and direct.decomposition.fx_effect == "-20.00"
     assert [m.amount for m in direct.months] == [m["amount"] for m in o["months"]]
 
     # September against August: usage (400 - 410 USD) at August's 0.8 and the rate move
     # (0.75 - 0.8) on September's 400.
     d = o["decomposition"]
-    assert (d["month"], d["previousMonth"], d["usd"], d["previousUsd"]) == (
-        "2026-09", "2026-08", 400, 410,
+    assert (d["month"], d["previousMonth"], d["usd"], d["previousUsd"], d["changeUsd"]) == (
+        "2026-09", "2026-08", 400, 410, "-10.00",
     )  # fmt: skip
-    assert (d["local"], d["previousLocal"], d["rate"], d["previousRate"]) == (300, 328, 0.75, 0.8)
-    assert (d["usageEffect"], d["fxEffect"]) == (-8, -20)
+    assert (d["local"], d["previousLocal"], d["rate"], d["previousRate"]) == (
+        "300.00", "328.00", "0.750000", "0.800000"
+    )  # fmt: skip
+    assert (d["usageEffect"], d["fxEffect"]) == ("-8.00", "-20.00")
 
     # Once Support lands on 1 October it is in the month so far, not projected again.
     support(owner_sql, tenant, connection, date(2026, 10, 1))
@@ -273,6 +282,39 @@ ORDER BY m.amount DESC
 """
 
 
+#: CUR B2's days, grouped directly by ``usage_date`` (``change_rows`` joins them from the
+#: list of each period's days instead, so the planner counts the period's days).
+DIRECT_CHANGE_DAYS = """
+SELECT true AS current, service_code, region_id, usage_date, sum(effective_cost_usd) AS amount
+FROM cost_daily WHERE usage_date BETWEEN :cur_first AND :cur_last
+  AND charge_category IN ('Usage', 'Purchase')
+GROUP BY service_code, region_id, usage_date
+UNION ALL
+SELECT false, service_code, region_id, usage_date, sum(effective_cost_usd) FROM cost_daily
+WHERE usage_date BETWEEN :prev_first AND :prev_last AND usage_date < :cur_first
+  AND charge_category IN ('Usage', 'Purchase')
+GROUP BY service_code, region_id, usage_date
+"""
+
+
+def test_cur_ac7_b2_breakdown_label_is_the_largest_name_whatever_the_day_order() -> None:
+    """The breakdown reads each item by day (CUR B2) and labels it with the largest of its
+    days' names, as main's ``max(service_name)`` over the month did: a service renamed within
+    the month keeps one name, whichever day the database returns first."""
+    from types import SimpleNamespace
+
+    def row(day: int, label: str) -> SimpleNamespace:
+        return SimpleNamespace(key="AmazonEC2", label=label, usage_date=date(2026, 9, day),
+                               amount=Decimal("1.5"))  # fmt: skip
+
+    old, new = row(1, "Amazon EC2"), row(2, "Amazon Elastic Compute Cloud")
+    for rows in ([old, new], [new, old]):
+        ((key, label, amount, provider, by_day),) = queries._by_item(rows)
+        assert (key, label, amount, provider) == ("AmazonEC2", "Amazon Elastic Compute Cloud",
+                                                  3.0, None)  # fmt: skip
+        assert by_day == {date(2026, 9, 1): Decimal("1.5"), date(2026, 9, 2): Decimal("1.5")}
+
+
 async def test_3a_2_change_rows_and_monthly_charges_read_each_day_once(
     client: AsyncClient, login, owner_sql
 ) -> None:
@@ -327,9 +369,17 @@ async def test_3a_2_change_rows_and_monthly_charges_read_each_day_once(
     tid = uuid.UUID(tenant["id"])
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=tid)
-        rows = await queries.change_rows(
+        read = await queries.change_rows(
             session, (date(2026, 9, 6), date(2026, 9, 10)), (date(2026, 9, 2), date(2026, 9, 7))
         )
+        rows = read.rows
+        # CUR B2: each service and region by day too, the previous period's days ending before
+        # the current one's first.
+        ec2_days = {(d.current, d.usage_date): d.amount for d in read.days
+                    if d.service_code == "AmazonEC2"}  # fmt: skip
+        assert ec2_days == {(True, date(2026, 9, n)): 10 for n in range(6, 11)} | {
+            (False, date(2026, 9, n)): 10 for n in range(2, 6)
+        }
         ec2 = {r.current: r.amount for r in rows if r.service_code == "AmazonEC2"}
         assert ec2 == {True: 50, False: 40}  # 6-10 Sept current; 2-5 Sept before it
         s3 = {(r.current, r.usage_type): r.amount for r in rows if r.service_code == "AmazonS3"}
@@ -368,16 +418,23 @@ async def test_3a_2_change_rows_and_monthly_charges_read_each_day_once(
         pairs = [changes.periods(d) for d in days(date(2026, 9, 1), date(2026, 10, 10))]
         pairs += [changes.whole_months(date(2026, 9, 1)), changes.whole_months(date(2026, 10, 1))]
         for cur, prev in pairs:
-            ours = await queries.change_rows(session, cur, prev)
-            theirs = (await session.execute(text(MAIN_CHANGE_ROWS), {
-                "cur_first": cur[0], "cur_last": cur[1], "prev_first": prev[0],
-                "prev_last": prev[1]})).all()  # fmt: skip
+            read = await queries.change_rows(session, cur, prev)
+            params = {"cur_first": cur[0], "cur_last": cur[1], "prev_first": prev[0],
+                      "prev_last": prev[1]}  # fmt: skip
+            theirs = (await session.execute(text(MAIN_CHANGE_ROWS), params)).all()
             assert Counter(
-                (r.current, r.service_code, r.service_name, r.region, r.usage_type, r.amount)
-                for r in ours
+                (r.current, r.service_code, r.service_name, r.region, r.usage_type,
+                 round(r.amount, 6)) for r in read.rows
             ) == Counter(
                 (bool(r.current), r.service_code, r.service_name, r.region_id, r.usage_type,
-                 float(r.amount)) for r in theirs
+                 round(float(r.amount), 6)) for r in theirs
+            ), (cur, prev)  # fmt: skip
+            direct = (await session.execute(text(DIRECT_CHANGE_DAYS), params)).all()
+            assert Counter(
+                (d.current, d.service_code, d.region, d.usage_date, d.amount) for d in read.days
+            ) == Counter(
+                (bool(r.current), r.service_code, r.region_id, r.usage_date, r.amount)
+                for r in direct
             ), (cur, prev)  # fmt: skip
             compared += 1
         start = date(2026, 10, 1)

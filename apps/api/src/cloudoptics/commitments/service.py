@@ -32,6 +32,9 @@ from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.service import get_connection, get_session_factory
 from cloudoptics.connectors.validation import CE_CALL_COST_USD
 from cloudoptics.fx import service as fx
+from cloudoptics.fx import shown as fx_shown
+from cloudoptics.fx import view as fx_view
+from cloudoptics.fx.view import Wording, as_view_currency, wording
 from cloudoptics.notifications import preferences
 from cloudoptics.notifications.email import Email, EmailError, get_mailer
 from cloudoptics.platform.db import get_sessionmaker, scope
@@ -505,11 +508,12 @@ async def advice(session: AsyncSession, today: date) -> list[Advice]:
     tenant = (
         await session.execute(
             text(
-                "SELECT display_currency, fx_rate_basis FROM tenant WHERE id = app_current_tenant()"
+                "SELECT paid_in_currency, fx_rate_basis FROM tenant WHERE id = app_current_tenant()"
             )
         )
     ).one()
-    quote = await fx.quote(session, tenant.display_currency, today, tenant.fx_rate_basis)
+    # Exposure is about the currency the bills are paid in (PRD v2 FXT; CUR AC9).
+    quote = await fx.quote(session, tenant.paid_in_currency, today, tenant.fx_rate_basis)
     snaps = await snapshots(session)
     out = []
     for conn in await _connections(session):
@@ -545,7 +549,7 @@ async def advice(session: AsyncSession, today: date) -> list[Advice]:
                 if default is not None and state == "ok"
                 else [],
                 fx=fx_view,
-                fx_exposed=tenant.display_currency != "USD",
+                fx_exposed=tenant.paid_in_currency != "USD",
                 current_coverage_percent=_f(sp_cov.get("percent")),
                 target_coverage_percent=advisor.target_coverage_percent(
                     base,
@@ -702,8 +706,11 @@ KIND_LABEL = {
 }
 
 
-def expiry_email(items: list[tuple[Held, int]], app_url: str) -> tuple[str, str, str]:
-    """Subject, text and HTML for commitments reaching an expiry threshold."""
+def expiry_email(
+    items: list[tuple[Held, int]], app_url: str, words: Wording | None = None
+) -> tuple[str, str, str]:
+    """Subject, text and HTML for commitments reaching an expiry threshold, with the hourly
+    commitment in the reader's currency at today's rate (PRD v2 CUR AC5, AC7)."""
     soonest = min(h.days_left or 0 for h, _ in items)
     subject = (
         f"A commitment ends in {soonest} days"
@@ -714,11 +721,13 @@ def expiry_email(items: list[tuple[Held, int]], app_url: str) -> tuple[str, str,
 
     def line(h: Held) -> str:
         end = h.ends_at.strftime("%d %b %Y") if h.ends_at else "?"
-        hourly = (
-            f", USD {h.hourly_commitment_usd:,.3f} an hour"
-            if h.hourly_commitment_usd is not None
-            else ""
-        )
+        usd = h.hourly_commitment_usd
+        if usd is None:
+            hourly = ""
+        elif words is None or words.currency == "USD":
+            hourly = f", {fx_shown.usd_price(usd)} an hour"
+        else:
+            hourly = f", {words.latest(usd)} an hour ({fx_shown.usd_price(usd)})"
         return (
             f"{KIND_LABEL.get(h.kind, h.kind)}: {h.description} (account {h.account_id or '?'}"
             f"{hourly}) ends on {end}, in {h.days_left} days"
@@ -732,12 +741,15 @@ def expiry_email(items: list[tuple[Held, int]], app_url: str) -> tuple[str, str,
         "",
         "Decide whether to renew or replace them; the Commitments page has the advisory, "
         f"with the cost in your currency: {link}",
+        "",
+        fx_view.footer(words),
     ]
     rows = "".join(f"<li>{html.escape(line(h))}</li>" for h, _ in items)
     body = (
         "<p>These Savings Plans or Reserved Instances end soon. When they end, the usage they "
         f"cover is billed at on-demand prices.</p><ul>{rows}</ul><p>Decide whether to renew "
         f'or replace them: <a href="{html.escape(link)}">open the Commitments page</a>.</p>'
+        f"<p><small>{html.escape(fx_view.footer(words))}</small></p>"
     )
     return subject, "\n".join(lines), body
 
@@ -750,7 +762,8 @@ def due_threshold(days_left: int) -> int | None:
 
 async def alert_expiries(session: AsyncSession, tenant_id: uuid.UUID, now: datetime) -> int:
     """Email commitments that reached a threshold and were not alerted for it yet. Inside a
-    tenant-scoped transaction. Returns emails sent (0 or 1)."""
+    tenant-scoped transaction. One email per currency among the recipients (CUR AC5).
+    Returns emails sent."""
     due: list[tuple[Held, int]] = []
     for h in await held(session, now):
         if not h.current or h.days_left is None:
@@ -772,14 +785,17 @@ async def alert_expiries(session: AsyncSession, tenant_id: uuid.UUID, now: datet
         session, tenant_id, "commitment_expiry", ("admin", "member")
     )
     to = [p.email for p in people]
-    subject, body_text, body_html = expiry_email(due, get_settings().app_url)
+    subject = expiry_email(due, get_settings().app_url)[0]
     status, error, sent = "skipped", None, 0
-    if to:
+    today = now.date()
+    for currency, emails in preferences.by_currency(people).items():
+        words = await wording(session, tenant_id, as_view_currency(currency), today, today, today)
+        _, body_text, body_html = expiry_email(due, get_settings().app_url, words)
         try:
             await get_mailer().send(
-                Email(to, subject, body_text, body_html, tag="commitment-expiry")
+                Email(emails, subject, body_text, body_html, tag="commitment-expiry")
             )
-            status, sent = "sent", 1
+            status, sent = ("failed" if status == "failed" else "sent"), sent + 1
         except EmailError as exc:
             status, error = "failed", str(exc)
             log.warning("commitment expiry alert for %s not sent: %s", tenant_id, exc)

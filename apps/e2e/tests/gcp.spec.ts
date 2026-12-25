@@ -1,7 +1,7 @@
 // Runs with VITE_OPEN_PROVIDERS=gcp,azure,digitalocean (E2E build only; deployed builds label these clouds Incoming).
 import { expect, test } from '@playwright/test'
 
-import { API_URL, appPath, ngn, uniqueEmail, usd } from './support'
+import { API_URL, appPath, expectNaira, uniqueEmail, usd } from './support'
 
 // Phase 2a (ADR-019): connect Google Cloud, then costs appear. All in the browser except what
 // the customer does in Google Cloud itself (share the dataset with the connection's own
@@ -71,13 +71,15 @@ test('an admin connects Google Cloud and sees its costs', async ({ page, request
     await expect(page.getByText(/Bills reloaded/)).toBeVisible({ timeout: 30_000 })
   })
 
-  await test.step('Overview shows month-to-date spend in USD and naira', async () => {
+  await test.step('Overview shows month-to-date spend in USD, then in naira', async () => {
     await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Overview' }).click()
     const tile = page.getByText('Month-to-date spend', { exact: true }).locator('xpath=following-sibling::p[1]')
-    await expect(tile).toHaveText(/^\$[\d,]+\.\d{2} · ₦[\d,]+\.\d{2}$/)
-    const [usdText] = (await tile.innerText()).split(' · ')
-    const amount = Number(usdText.replace(/[$,]/g, ''))
+    // Everyone reads USD until they pick another currency (PRD v2 CUR AC2).
+    await expect(tile).toHaveText(/^\$[\d,]+\.\d{2}$/, { useInnerText: true })
+    const amount = Number((await tile.innerText()).replace(/[$,]/g, ''))
     expect(amount).toBeGreaterThan(0)
-    await expect(tile).toHaveText(`${usd(amount)} · ${ngn(amount)}`)
+    await expect(tile).toHaveText(usd(amount), { useInnerText: true })
+    await page.getByRole('group', { name: 'Show amounts in' }).getByRole('button', { name: 'NGN' }).click()
+    await expectNaira(tile, amount)
   })
 })

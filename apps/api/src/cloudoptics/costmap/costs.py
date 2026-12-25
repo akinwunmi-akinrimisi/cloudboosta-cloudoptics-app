@@ -44,7 +44,6 @@ from cloudoptics.costmap import alb_metrics, allocation, build
 from cloudoptics.costmap.costjoin import BillLine, JoinResult, SplitLine, join
 from cloudoptics.costmap.graph import Edge
 from cloudoptics.costmap.usage_groups import is_data_transfer, usage_group
-from cloudoptics.fx.service import quote
 from cloudoptics.platform.db import get_sessionmaker, scope
 
 #: Bumped whenever the join, the usage groups (``u1``) or the split rules (``a1``) change: the
@@ -637,48 +636,3 @@ async def newest_costed_snapshot(
     is built and costed (Review Focus 7)."""
     found = (await session.execute(NEWEST_COSTED, {"c": connection_id})).scalar()
     return found if isinstance(found, uuid.UUID) else None
-
-
-@dataclass(frozen=True)
-class PeriodRate:
-    """The rate for a period's USD amounts: each day at its own rate (``fx.convert_days``),
-    weighted by that day's spend."""
-
-    currency: str
-    rate: Decimal
-    estimated: bool
-    basis: str
-
-
-async def period_rate(
-    session: AsyncSession, currency: str, by_day: Mapping[date, Decimal]
-) -> PeriodRate | None:
-    """None when a day with spend (|USD| >= 0.005) has no usable rate: show USD then."""
-    if currency == "USD":
-        return PeriodRate("USD", Decimal(1), False, "official")
-    weighted = Decimal(0)
-    spend = Decimal(0)
-    rates: list[Decimal] = []
-    estimated = False
-    bases: set[str] = set()
-    for day in sorted(by_day):
-        amount = by_day[day]
-        q = await quote(session, currency, day)
-        if q is None:
-            if abs(amount) >= Decimal("0.005"):
-                return None
-            continue
-        rate = Decimal(str(q.rate))
-        rates.append(rate)
-        estimated = estimated or q.estimated
-        bases.add(q.basis)
-        weighted += amount * rate
-        spend += amount
-    if not rates:
-        return None
-    if abs(spend) < Decimal("0.005"):
-        average = sum(rates, Decimal(0)) / len(rates)
-    else:
-        average = weighted / spend
-    basis = bases.pop() if len(bases) == 1 else "official"
-    return PeriodRate(currency, average.quantize(Decimal("0.000001")), estimated, basis)

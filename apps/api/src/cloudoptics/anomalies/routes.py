@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.anomalies import service
 from cloudoptics.audit import log as audit
+from cloudoptics.fx import view as fx_view
 from cloudoptics.identity.deps import AdminAccess, MemberAccess, Session, ViewerAccess
 from cloudoptics.platform.api import ApiModel, user_actor
 from cloudoptics.providers.base import ProviderName
@@ -228,15 +229,11 @@ async def get_alert_settings(access: ViewerAccess, session: Session) -> AlertSet
 async def put_alert_settings(
     body: AlertSettingsBody, request: Request, access: AdminAccess, session: Session
 ) -> AlertSettingsView:
-    local = (
-        await session.execute(
-            text("SELECT display_currency FROM tenant WHERE id = :t"), {"t": access.tenant_id}
-        )
-    ).scalar_one()
-    if body.anomaly_min_impact_currency not in ("USD", local.strip()):
+    allowed = await fx_view.money_currencies(session, access.tenant_id)
+    if body.anomaly_min_impact_currency not in allowed:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            f"The minimum is in USD or the workspace currency ({local.strip()}).",
+            f"The minimum is in one of {', '.join(allowed)}.",
         )
     before = (await service.load_settings(session)).to_json()
     saved = service.AlertSettings.from_json(body.model_dump(by_alias=True, mode="json"))

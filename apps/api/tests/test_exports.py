@@ -7,16 +7,18 @@ import io
 import json
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
 from httpx import AsyncClient
 from test_anomalies import cost
 from test_budgets import OTHER, workspace
-from test_digest import member, recommendation
+from test_digest import gbp_rates, member, recommendation
 
 from cloudoptics.exports import jobs, service
 from cloudoptics.exports import routes as export_routes
+from cloudoptics.fx import book
 from cloudoptics.platform.settings import get_settings
 
 SEP = date(2026, 9, 1)
@@ -92,12 +94,16 @@ def test_cells_that_look_like_formulas_are_neutralised() -> None:
     assert service.content_disposition('a"b.csv') == 'attachment; filename="cloudoptics-export.csv"'
 
 
-async def test_costs_export_by_service_account_and_tag_in_both_currencies(
+async def test_cur_ac4_costs_export_by_service_account_and_tag_in_the_readers_currency(
     client: AsyncClient, login, owner_sql
 ) -> None:
     tenant, admin, connection = await workspace(client, login, owner_sql, country="ZA")
     tid = tenant["id"]
-    me = (await client.get("/v1/me", headers=admin)).json()
+    # The admin reads GBP (CUR AC3): the export follows (AC4), whatever the workspace pays in.
+    me = (await client.patch("/v1/me", json={"currency": "GBP"}, headers=admin)).json()
+    gbp = gbp_rates(
+        owner_sql, me["id"], {SEP + timedelta(days=i): 0.7 + 0.05 * i for i in range(3)}
+    )
     # A hostile account name and tag value: both come from the customer's AWS.
     owner_sql(
         "UPDATE cloud_account SET name = %s WHERE tenant_id = %s AND provider_account_id = %s",
@@ -109,13 +115,6 @@ async def test_costs_export_by_service_account_and_tag_in_both_currencies(
         day = SEP + timedelta(days=i)
         cost(owner_sql, tenant, connection, day, 10)
         tagged_cost(owner_sql, tenant, connection, day, 2, {"team": "@payments", "env": "prod"})
-        owner_sql(
-            "INSERT INTO fx_rate (id, currency, rate_date, basis, rate, source, entered_by) "
-            "VALUES (gen_random_uuid(), 'ZAR', %s, 'official', %s, 'manual', %s)",
-            day,
-            18 + i,
-            me["id"],
-        )
     cost(owner_sql, tenant, connection, SEP + timedelta(days=1), -5, category="Credit")
     cost(owner_sql, tenant, connection, SEP + timedelta(days=2), 30, category="Tax")
     # October has spend but no rate: no local amount rather than a wrong one.
@@ -134,22 +133,26 @@ async def test_costs_export_by_service_account_and_tag_in_both_currencies(
     assert done["status"] == "succeeded" and done["progress"] == 100
     assert done["rowCount"] == 3 and done["fileName"] == "cloudoptics-costs-20260901-20261015.csv"
     assert done["params"]["groupBy"] == ["service", "account", "tag"]
+    assert done["params"]["view"]["currency"] == "GBP"
     assert done["downloadUrl"] == f"/v1/tenants/{tid}/exports/{done['id']}/download"
     body = await download(client, done["downloadUrl"], admin)
     header, *rows = rows_of(body)
     assert header == [
         "period_start", "period_end", "service_code", "service_name", "account_id",
         "account_name", "tag:team", "amortised_cost_usd", "billed_cost_usd",
-        "amortised_cost_zar", "fx_rate_avg", "provider",
+        "amortised_cost_in_gbp", "rate_gbp_per_usd", "rate_basis", "rate_date",
+        "rate_estimated", "provider",
     ]  # fmt: skip
     assert rows == [
-        # EC2: 30 - 5 credit (tax left out) at 18, 19, 20: 180 + 95 + 200.
+        # EC2: 30 - 5 credit (tax left out), each day at its rate: 7 + 3.75 + 8 (AC7).
         ["2026-09-01", "2026-09-30", "AmazonEC2", "Amazon EC2", ACCOUNT, ACCOUNT, "",
-         "25.00", "25.00", "475.00", "19.0000", "aws"],
+         "25.00", "25.00", "18.75", "0.750000", "official", "2026-09-03", "false", "aws"],
         ["2026-09-01", "2026-09-30", "AmazonS3", "Amazon S3", OTHER,
-         "'=HYPERLINK(\"http://evil\")", "'@payments", "6.00", "6.00", "114.00", "19.0000", "aws"],
+         "'=HYPERLINK(\"http://evil\")", "'@payments", "6.00", "6.00", "4.50", "0.750000",
+         "official", "2026-09-03", "false", "aws"],
+        # No GBP rate: empty, never 0 and never the USD figure (fail closed).
         ["2026-10-01", "2026-10-15", "AmazonEC2", "Amazon EC2", ACCOUNT, ACCOUNT, "",
-         "7.00", "7.00", "", "", "aws"],
+         "7.00", "7.00", "", "", "", "", "", "aws"],
     ]  # fmt: skip
 
     # By day, one account, with tax; no dimension.
@@ -190,21 +193,18 @@ async def test_costs_export_by_service_account_and_tag_in_both_currencies(
         {"kind": "invoices"},
     ):
         assert (await client.post(base, json=bad, headers=admin)).status_code == 422, bad
+    owner_sql("DELETE FROM fx_rate WHERE id = ANY(%s::uuid[])", gbp)
 
 
-async def test_recommendation_anomaly_and_budget_exports(
+async def test_cur_ac4_ac7_recommendation_anomaly_and_budget_exports(
     client: AsyncClient, login, owner_sql
 ) -> None:
-    # Ghana: the exchange rate table is shared by every test, so a currency no other uses.
     tenant, admin, connection = await workspace(client, login, owner_sql, country="GH")
     tid = tenant["id"]
     me = (await client.get("/v1/me", headers=admin)).json()
-    owner_sql(
-        "INSERT INTO fx_rate (id, currency, rate_date, basis, rate, source, entered_by) "
-        "VALUES (gen_random_uuid(), 'GHS', %s, 'official', 15, 'manual', %s)",
-        datetime.now(UTC).date(),
-        me["id"],
-    )
+    today = datetime.now(UTC).date()
+    # GBP: 0.6 on the anomaly's day, 0.5 today.
+    gbp = gbp_rates(owner_sql, me["id"], {today - timedelta(days=3): 0.6, today: 0.5})
     when = datetime(2026, 9, 15, 10, tzinfo=UTC)
     first = recommendation(owner_sql, tenant, "=cmd|' /C calc'!A0", 40, when)
     owner_sql(
@@ -214,6 +214,15 @@ async def test_recommendation_anomaly_and_budget_exports(
     )
     recommendation(owner_sql, tenant, "Old snapshot", 5, when, status="done")
     _, viewer = await member(client, login, owner_sql, tenant, "viewer")
+    assert (await client.patch("/v1/me", json={"currency": "GBP"}, headers=viewer)).is_success
+
+    # The admin reads USD: its own amounts again, at 1.
+    (line,) = as_dicts(
+        await download(
+            client, (await export(client, tid, admin, kind="recommendations"))["downloadUrl"], admin
+        )
+    )
+    assert (line["savings_in_usd_month"], line["rate_usd_per_usd"]) == ("40.00", "1.000000")
 
     # Viewers can export: the list is what they can already see.
     rec = await export(client, tid, viewer, kind="recommendations")
@@ -222,7 +231,12 @@ async def test_recommendation_anomaly_and_budget_exports(
     line = lines[0]
     assert line["title"] == "'=cmd|' /C calc'!A0"
     assert line["status"] == "new" and line["savings_usd_month"] == "40.00"
-    assert line["savings_ghs_month"] == "600.00"  # at today's rate
+    assert line["savings_in_gbp_month"] == "20.00"  # at today's rate (AC7)
+    assert line["rate_gbp_per_usd"] == "0.500000"
+    # Each row says which rate it used: basis, date and whether estimated (review S2).
+    assert (line["rate_basis"], line["rate_date"], line["rate_estimated"]) == (
+        "official", today.isoformat(), "false"
+    )  # fmt: skip
     assert line["evidence_summary"] == "state: available (sinceDays=12.5)"
     assert line["account_id"] == "111122223333" and line["risk_level"] == "low"
     assert list(line)[-1] == "provider" and line["provider"] == "aws"
@@ -257,6 +271,11 @@ async def test_recommendation_anomaly_and_budget_exports(
     assert row["impact_usd"] == "100.00" and row["deviation_percent"] == "500.0"
     assert row["note"] == "'+ load test"
     assert row["top_usage_types"] == "BoxUsage:m5.large +100.00"
+    # At the rate of the anomaly's day (AC7).
+    assert (row["impact_in_gbp"], row["rate_gbp_per_usd"]) == ("60.00", "0.600000")
+    assert (row["rate_basis"], row["rate_date"], row["rate_estimated"]) == (
+        "official", (today - timedelta(days=3)).isoformat(), "false"
+    )  # fmt: skip
     assert list(row)[-1] == "provider" and row["provider"] == "aws"
     resolved = await export(client, tid, viewer, kind="anomalies", status="resolved")
     assert resolved["rowCount"] == 0
@@ -269,15 +288,66 @@ async def test_recommendation_anomaly_and_budget_exports(
     (row,) = as_dicts(await download(client, budgets["downloadUrl"], viewer))
     assert row["name"] == "'-Company" and row["amount"] == "500.00"
     assert row["scope"] == "workspace" and row["currency"] == "USD"
+    # The budget stays in its own currency; the reader's beside it at today's rate (AC8).
+    assert (row["amount_in_gbp"], row["rate_gbp_per_usd"]) == ("250.00", "0.500000")
+    assert (row["rate_basis"], row["rate_date"], row["rate_estimated"]) == (
+        "official", today.isoformat(), "false"
+    )  # fmt: skip
     assert row["thresholds"].startswith("actual ")
     assert list(row)[-1] == "providers" and row["providers"] == "aws"
 
     # Each export is written to the audit log.
     log = (await client.get(f"/v1/tenants/{tid}/audit-log", headers=admin)).json()
     created = [e for e in log["entries"] if e["action"] == "export.created"]
-    assert len(created) == 5
+    assert len(created) == 6
     assert {e["after"]["kind"] for e in created} == {"recommendations", "anomalies", "budgets"}
     assert connection
+    owner_sql("DELETE FROM fx_rate WHERE id = ANY(%s::uuid[])", gbp)
+
+
+def _quote(rate: str, *, estimated: bool = False) -> book.ViewQuote:
+    return book.ViewQuote("NGN", Decimal(rate), date(2026, 9, 1), "official", "manual", estimated)
+
+
+def test_cur_ac4_converted_cells_fail_closed() -> None:
+    """No rate: the converted cell is empty, never 0 and never the USD figure (CUR AC4)."""
+    assert service._at(Decimal("12.345"), None) is None
+    assert service._at(None, _quote("1600")) is None
+    assert service._at(Decimal("12.345"), _quote("2")) == Decimal("24.69")
+    assert service.rate_cells(None) == ["", "", "", ""]
+    assert service.rate_cells(_quote("1530.25", estimated=True)) == [
+        "1530.250000", "official", "2026-09-01", "true"
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        (2.675, "2.68"),  # a float through str(), not its binary 2.67499999...
+        (Decimal("2.675"), "2.68"),
+        (0.125, "0.12"),  # half to even
+        (Decimal("0.135"), "0.14"),
+        (-0.125, "-0.12"),
+        (Decimal("-0.001"), "0.00"),  # no "-0.00"
+        (Decimal("-50"), "-50.00"),  # a credit stays a number, never "-5E+1"
+        (float("nan"), ""),
+    ],
+)
+def test_cur_ac4_cells_round_once_half_even_from_the_decimal_value(value: Any, text: str) -> None:
+    """Review S1: a cell rounds once, half to even, from the decimal value."""
+    assert service.cell(value) == text
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "=1+1", "+1", "-1", "@SUM(A1)", "\t=1", "\r=1", "\n=1",
+        "\uff1d1+1", "\uff0b1", "\uff0d1", "\uff20SUM(A1)", "  =1",
+    ],
+)  # fmt: skip
+def test_exports_neutralise_every_formula_start(value: str) -> None:
+    """Review N4: the OWASP list (= + - @, tab, CR, LF) and the full-width = + - @."""
+    assert service.cell(value) == "'" + value
 
 
 async def test_exports_belong_to_their_maker_and_workspace(
@@ -386,15 +456,19 @@ async def test_large_exports_run_on_the_worker_with_progress(
             await progress(share)
             seen.append((await client.get(url, headers=admin)).json()["progress"])
 
-        return await real_build(session, tenant_id, spec, total=kwargs["total"], progress=spy)
+        return await real_build(session, tenant_id, spec, **{**kwargs, "progress": spy})
 
     monkeypatch.setattr(service, "build", watched)
+    # The file is in the currency the export was asked in, even if the reader has since
+    # switched (CUR AC4).
+    assert (await client.patch("/v1/me", json={"currency": "GBP"}, headers=admin)).is_success
     assert await jobs.generate(tid, job["id"]) == "succeeded"
     assert seen == [27, 50, 72, 95]  # committed as it goes, so the app can show it
     done = (await client.get(url, headers=admin)).json()
     assert done["status"] == "succeeded" and done["progress"] == 100 and done["rowCount"] == 4
     lines = as_dicts(await download(client, done["downloadUrl"], admin))
     assert [r["amortised_cost_usd"] for r in lines] == ["10.00", "11.00", "12.00", "13.00"]
+    assert [r["amortised_cost_in_usd"] for r in lines] == ["10.00", "11.00", "12.00", "13.00"]
     # Running it again (a retry) changes nothing.
     assert await jobs.generate(tid, job["id"]) == "succeeded"
 

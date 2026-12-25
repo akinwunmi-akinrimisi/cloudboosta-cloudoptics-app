@@ -8,7 +8,9 @@ import { ApiError, type MonthlyReport } from '../api/types'
 import { ExportButton, ExportList } from '../components/exports'
 import { Alert, Button, Card, cx } from '../components/ui'
 import { monthEnd } from './Costs'
+import { formatAmount, formatRate, showMoney, type Shown } from '../lib/money'
 import { cloudWords } from '../lib/providers'
+import { signedAmount } from './Forecast'
 import { useWorkspace } from './Workspace'
 
 const BUDGET_STATUS: Record<string, string> = {
@@ -23,8 +25,10 @@ function monthLabel(month: string): string {
   return new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
 }
 
-const usd = (n: number) => `USD ${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-const local = (n: number, currency: string) => `${currency} ${n.toLocaleString('en-US', { maximumFractionDigits: 0 })}`
+/** The report reads with currency codes, as its email does ("NGN 15,380.12"). */
+const CODE = { code: true } as const
+/** A USD figure of a report made before currency choice, as stored (never rounded here). */
+const storedUsd = (n: number) => formatAmount(String(n), 'USD', CODE)
 const signed = (n: number, fmt: (v: number) => string) => `${n >= 0 ? '+' : '−'}${fmt(Math.abs(n))}`
 
 /** Monthly executive reports (PRD US-7.1): view, print or save as PDF, and send. */
@@ -82,6 +86,8 @@ export function Reports({ month }: { month?: string }) {
 function ReportView({ tenantId, month, isAdmin }: { tenantId: string; month: string; isAdmin: boolean }) {
   const api = useApi()
   const qc = useQueryClient()
+  const { me } = useWorkspace()
+  const currency = me?.currency ?? 'USD'
   const view = useQuery({
     queryKey: ['report', tenantId, month],
     queryFn: () => api.getReport(tenantId, month),
@@ -142,7 +148,7 @@ function ReportView({ tenantId, month, isAdmin }: { tenantId: string; month: str
         </div>
       )}
       {send.error && <Alert tone="error">{send.error.message}</Alert>}
-      <ReportDocument report={report} />
+      <ReportDocument report={report} currency={currency} />
     </>
   )
 }
@@ -166,11 +172,39 @@ function Kpi({ label, value, sub }: { label: string; value: string; sub?: string
   )
 }
 
-/** The report as printed: A4-friendly, both currencies, no app controls. */
-export function ReportDocument({ report: r }: { report: MonthlyReport }) {
+/**
+ * The report's amounts for one reader's currency (PRD v2 CUR AC4, AC7): the view the API worked
+ * out when the report was made, each amount a decimal string converted and rounded once (review
+ * B1), so the page, its PDF and the email read the same. A report made before currency choice
+ * has no views: it reads in USD, as stored, and says so.
+ */
+export function readerAmounts(r: MonthlyReport, currency: string) {
+  const view = r.views?.[currency] ?? null
+  const say = (s: Shown | null | undefined, usd: number) => (s ? showMoney(s, currency, CODE) : storedUsd(usd))
+  const sign = (s: Shown | null | undefined, usd: number) =>
+    s ? signedAmount(s.amount, (a) => showMoney({ ...s, amount: a }, currency, CODE)) : signed(usd, storedUsd)
+  /** Without its sign: credits applied read as an amount. */
+  const plain = (s: Shown | null | undefined, usd: number) =>
+    s ? showMoney({ ...s, amount: s.amount.replace(/^-/, '') }, currency, CODE) : storedUsd(Math.abs(usd))
+  const day = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC' })
+  let note: string | null = null
+  if (currency !== 'USD' && view === null) note = `This report was made before ${currency} could be chosen: amounts in USD.`
+  else if (view !== null && view.total.noRate) note = `No ${currency} rate for every day of the month: those amounts are in USD.`
+  else if (view !== null && currency !== 'USD')
+    note =
+      `Converted at each day's ${view.basis} rate${view.estimated ? ' (some days estimated)' : ''}` +
+      (view.rate !== null ? `; month average ${currency} ${formatRate(view.rate)} per USD` : '') +
+      (view.latestRate !== null && view.latestDate !== null
+        ? `; monthly savings at ${currency} ${formatRate(view.latestRate)} per USD (${day(view.latestDate)}).`
+        : '.')
+  return { view, note, say, sign, plain }
+}
+
+/** The report as printed: A4-friendly, in the reader's currency, no app controls. */
+export function ReportDocument({ report: r, currency = 'USD' }: { report: MonthlyReport; currency?: string }) {
   const s = r.spend
-  const ccy = r.currency
-  const hasLocal = s.local !== null && ccy !== 'USD'
+  const m = readerAmounts(r, currency)
+  const v = m.view
   return (
     <article
       aria-label={`Report for ${monthLabel(r.month)}`}
@@ -186,31 +220,30 @@ export function ReportDocument({ report: r }: { report: MonthlyReport }) {
         <p className="text-xs text-muted">Made {new Date(r.generatedAt).toLocaleDateString('en-GB')}</p>
       </header>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <Kpi label="Total spend" value={usd(s.usd)} sub={hasLocal ? local(s.local as number, ccy) : undefined} />
+        <Kpi label="Total spend" value={m.say(v?.total, s.usd)} />
         <Kpi
           label="Against the month before"
-          value={s.changePercent === null ? signed(s.changeUsd, usd) : `${s.changePercent >= 0 ? '+' : ''}${s.changePercent}%`}
-          sub={`${usd(s.previousUsd)}${s.previousLocal !== null && ccy !== 'USD' ? ` · ${local(s.previousLocal, ccy)}` : ''}`}
+          value={s.changePercent === null ? m.sign(v?.change, s.changeUsd) : `${s.changePercent >= 0 ? '+' : ''}${s.changePercent}%`}
+          sub={m.say(v?.previousTotal, s.previousUsd)}
         />
         <Kpi
           label="Open savings"
-          value={`${usd(r.savings.openUsdMonth)} a month`}
+          value={`${m.say(v?.openSavings, r.savings.openUsdMonth)} a month`}
           sub={`${r.savings.openCount} recommendations${r.savings.newCount ? `, ${r.savings.newCount} new` : ''}`}
         />
       </div>
-      {s.usageEffect !== null && s.fxEffect !== null && (
-        <Section title={`Change in ${ccy}`}>
+      {v !== null && currency !== 'USD' && v.usageEffect !== null && v.fxEffect !== null && (
+        <Section title={`Change in ${currency}`}>
           <p className="text-sm">
-            {signed(s.usageEffect + s.fxEffect, (v) => local(v, ccy))} in total: {signed(s.usageEffect, (v) => local(v, ccy))} from
-            using more or less, {signed(s.fxEffect, (v) => local(v, ccy))} from the exchange rate (average{' '}
-            {s.previousRate?.toLocaleString('en-US', { maximumFractionDigits: 2 })} then{' '}
-            {s.rate?.toLocaleString('en-US', { maximumFractionDigits: 2 })} {ccy} per USD).
+            {m.sign(v.change, s.changeUsd)} in total: {signedAmount(v.usageEffect, (a) => formatAmount(a, currency, CODE))} from
+            using more or less, {signedAmount(v.fxEffect, (a) => formatAmount(a, currency, CODE))} from the exchange rate (average{' '}
+            {v.previousRate ? formatRate(v.previousRate) : '—'} then {v.rate ? formatRate(v.rate) : '—'} {currency} per USD).
           </p>
         </Section>
       )}
       {r.drivers.length > 0 && (
         <Section title="What changed most">
-          {r.whatChanged && <p className="text-sm">{r.whatChanged}</p>}
+          {(v ? v.whatChanged : r.whatChanged) && <p className="text-sm">{v ? v.whatChanged : r.whatChanged}</p>}
           <div className="overflow-x-auto" role="region" aria-label="What changed most, by service" tabIndex={0}>
           <table className="w-full text-sm">
             <thead className="text-left text-xs text-muted">
@@ -222,22 +255,26 @@ export function ReportDocument({ report: r }: { report: MonthlyReport }) {
               </tr>
             </thead>
             <tbody>
-              {r.drivers.map((d) => (
-                <tr key={d.serviceName} className="border-t border-border">
-                  <td className="py-1 pr-2 [overflow-wrap:anywhere]">{d.serviceName}</td>
-                  <td className="py-1 pl-3 text-right whitespace-nowrap">{usd(d.usd)}</td>
-                  <td className="hidden py-1 pl-3 text-right whitespace-nowrap sm:table-cell">{usd(d.previousUsd)}</td>
-                  <td className={cx('py-1 pl-3 text-right font-medium whitespace-nowrap', d.changeUsd > 0 && 'text-critical-ink')}>
-                    {signed(d.changeUsd, usd)}
-                  </td>
-                </tr>
-              ))}
+              {r.drivers.map((d, i) => {
+                // Each driver day by day, as the API worked it out (CUR AC7; review B2).
+                const dv = v?.drivers[i]
+                return (
+                  <tr key={d.serviceName} className="border-t border-border">
+                    <td className="py-1 pr-2 [overflow-wrap:anywhere]">{d.serviceName}</td>
+                    <td className="py-1 pl-3 text-right whitespace-nowrap">{m.say(dv?.usd, d.usd)}</td>
+                    <td className="hidden py-1 pl-3 text-right whitespace-nowrap sm:table-cell">{m.say(dv?.previous, d.previousUsd)}</td>
+                    <td className={cx('py-1 pl-3 text-right font-medium whitespace-nowrap', d.changeUsd > 0 && 'text-critical-ink')}>
+                      {m.sign(dv?.change, d.changeUsd)}
+                    </td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
           </div>
           {s.creditsUsd !== 0 && (
             <p className="text-xs text-secondary">
-              {cloudWords(r.providers ?? ['aws']).credits} applied this month: {usd(-s.creditsUsd)}.
+              {cloudWords(r.providers ?? ['aws']).credits} applied this month: {m.plain(v?.creditsApplied, s.creditsUsd)}.
             </p>
           )}
         </Section>
@@ -250,7 +287,7 @@ export function ReportDocument({ report: r }: { report: MonthlyReport }) {
             <ul className="flex flex-col gap-1 text-sm">
               {r.budgets.map((b) => (
                 <li key={b.name}>
-                  <span className="font-medium">{b.name}</span> ({b.currency} {b.amount.toLocaleString()}):{' '}
+                  <span className="font-medium">{b.name}</span> ({formatAmount(String(b.amount), b.currency, CODE)}):{' '}
                   {BUDGET_STATUS[b.status] ?? b.status}
                   {b.actualPercent !== null && `, ${Math.round(b.actualPercent)}% spent`}
                 </li>
@@ -261,17 +298,17 @@ export function ReportDocument({ report: r }: { report: MonthlyReport }) {
         <Section title="Savings and anomalies">
           <ul className="flex flex-col gap-1 text-sm">
             <li>
-              Marked done this month: {r.savings.doneCount}, saving {usd(r.savings.doneUsdMonth)} a month.
+              Marked done this month: {r.savings.doneCount}, saving {m.say(v?.doneSavings, r.savings.doneUsdMonth)} a month.
             </li>
             {(r.savings.verifiedCount ?? 0) > 0 && (
               <li>
                 Verified in {cloudWords(r.providers ?? ['aws']).single ?? 'your cloud accounts'} this month:{' '}
-                {r.savings.verifiedCount}, saving {usd(r.savings.realisedUsdMonth ?? 0)} a month.
+                {r.savings.verifiedCount}, saving {m.say(v?.realisedSavings, r.savings.realisedUsdMonth ?? 0)} a month.
               </li>
             )}
             <li>
               {r.anomalies.count
-                ? `${r.anomalies.count} unusual day${r.anomalies.count === 1 ? '' : 's'}, ${usd(r.anomalies.impactUsd)} above normal.`
+                ? `${r.anomalies.count} unusual day${r.anomalies.count === 1 ? '' : 's'}, ${m.say(v?.anomaliesImpact, r.anomalies.impactUsd)} above normal.`
                 : 'No unusual days.'}
             </li>
           </ul>
@@ -280,9 +317,9 @@ export function ReportDocument({ report: r }: { report: MonthlyReport }) {
       {r.topRecommendations.length > 0 && (
         <Section title="Top open recommendations">
           <ol className="flex list-decimal flex-col gap-1 pl-5 text-sm">
-            {r.topRecommendations.map((t) => (
+            {r.topRecommendations.map((t, i) => (
               <li key={t.title}>
-                {t.title}: <span className="font-medium">{usd(t.savingsUsdMonth)} a month</span>, {t.riskLevel} risk,
+                {t.title}: <span className="font-medium">{m.say(v?.topSavings[i], t.savingsUsdMonth)} a month</span>, {t.riskLevel} risk,
                 effort {t.effort}
               </li>
             ))}
@@ -290,7 +327,10 @@ export function ReportDocument({ report: r }: { report: MonthlyReport }) {
         </Section>
       )}
       <Section title="About these figures">
-        <p className="text-xs text-secondary">{r.accuracy.note}</p>
+        <p className="text-xs text-secondary">
+          {r.accuracy.note}
+          {m.note && ` ${m.note}`}
+        </p>
       </Section>
     </article>
   )

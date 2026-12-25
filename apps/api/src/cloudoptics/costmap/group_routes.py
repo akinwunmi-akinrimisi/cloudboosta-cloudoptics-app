@@ -689,6 +689,7 @@ async def _detail(session: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UU
             ]
     lines = await application_lines(
         session,
+        tenant_id,
         snapshot_id,
         row.connection_id,
         row.id,
@@ -718,6 +719,7 @@ async def _detail(session: AsyncSession, tenant_id: uuid.UUID, group_id: uuid.UU
 
 async def application_lines(
     session: AsyncSession,
+    tenant_id: uuid.UUID,
     snapshot_id: uuid.UUID | None,
     connection_id: uuid.UUID,
     group_id: uuid.UUID,
@@ -740,7 +742,9 @@ async def application_lines(
         subnets_unknown=subnets_unknown,
         possible_uses=possible_uses,
         not_drawn=0,
-        costs=await couldnt_see.cost_facts(session, costed, connection_id, group_id),
+        costs=await couldnt_see.cost_facts(
+            session, costed, connection_id, group_id, tenant_id=tenant_id
+        ),
         deploy=deploy,
     )
 

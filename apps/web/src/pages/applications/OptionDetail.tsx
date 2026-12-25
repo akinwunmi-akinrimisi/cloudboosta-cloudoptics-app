@@ -3,14 +3,13 @@ import { Link } from '@tanstack/react-router'
 import { ArrowLeft } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 
-import { isCost, minorText, rangeTable, type BuildRequest, type OptionDetail as Detail, type Range } from '../../api/deploy'
+import { amountText, isCost, minorText, rangeTable, type BuildRequest, type OptionDetail as Detail, type Range } from '../../api/deploy'
 import { useApi } from '../../app/context'
 import { Alert, Button, Card, cx } from '../../components/ui'
 import { useWorkspace } from '../Workspace'
 import { BreakEvenChart } from './BreakEvenChart'
 import { withheld } from './OtherWays'
 import { failed } from './useDeploy'
-import { useDeployMoney } from './useDeployMoney'
 import { buildRequestsKey, useBreakEven, useBuildRequests, useOptionDetail } from './useDeployScreens'
 import {
   CONFIDENCE_TEXT,
@@ -84,7 +83,6 @@ function Body({
   d,
   variant,
   canWrite,
-  connectionId,
 }: {
   tenantId: string
   groupId: string
@@ -95,10 +93,9 @@ function Body({
   connectionId: string
 }) {
   const r = d.row
-  const { view, fx } = useDeployMoney(tenantId, connectionId)
+  const wanted = useWorkspace().me?.currency ?? 'USD'
   const curve = useBreakEven(tenantId, groupId, workloadId, r.optionId, variant)
-  const one = (usd: string) => minorText(rangeTable([{ p10: usd, p50: usd, p90: usd }], null, view, fx).rows[0]!, 'p50')
-  const ranged = (x: Range) => rangeTable([x], null, view, fx).rows[0]!
+  const ranged = (x: Range) => rangeTable([x], null, wanted).rows[0]!
   const oneOff = r.oneOff ? ranged(r.oneOff) : null
   const saving = r.saving ? ranged(r.saving) : null
   return (
@@ -123,8 +120,8 @@ function Body({
           <h2 id="option-cost" className="mb-1 font-medium">
             {DETAIL.costTitle}
           </h2>
-          {r.listMonthUsd !== null && <p>{DETAIL.listCost(one(r.listMonthUsd))}</p>}
-          {r.effectiveMonthUsd !== null && <p>{DETAIL.effectiveCost(one(r.effectiveMonthUsd))}</p>}
+          {r.listMonthUsd !== null && <p>{DETAIL.listCost(amountText(r.listMonthShown, wanted))}</p>}
+          {r.effectiveMonthUsd !== null && <p>{DETAIL.effectiveCost(amountText(r.effectiveMonthShown, wanted))}</p>}
           {saving && <p className="break-words">{isCost(saving) ? DETAIL.costsMore(savingText(saving)) : DETAIL.savingLine(savingText(saving))}</p>}
           {oneOff && <p className="break-words">{DETAIL.oneOff(DETAIL.oneOffRange(minorText(oneOff, 'p50'), minorText(oneOff, 'p10'), minorText(oneOff, 'p90')))}</p>}
           {r.effortDays && <p>{effortText(r.effortDays)}</p>}
@@ -133,7 +130,7 @@ function Body({
           {d.stranded && (
             <div className="mt-2">
               <h3 className="font-medium">{DETAIL.strandedTitle}</h3>
-              <p className="break-words">{DETAIL.stranded(one(d.stranded.monthUsd), one(d.stranded.totalUsd))}</p>
+              <p className="break-words">{DETAIL.stranded(amountText(d.stranded.monthShown, wanted), amountText(d.stranded.totalShown, wanted))}</p>
             </div>
           )}
         </section>
@@ -146,7 +143,7 @@ function Body({
           </h2>
           {curve.isLoading && <p className="text-sm text-secondary">{HOW.loading}</p>}
           {curve.error != null && <p className="text-sm text-secondary">{failed(curve) ? deployProblem(curve.error) : DETAIL.notComputed}</p>}
-          {curve.data && <BreakEvenChart data={curve.data} option={r.title} mode={view} fx={fx} />}
+          {curve.data && <BreakEvenChart data={curve.data} option={r.title} wanted={wanted} />}
         </section>
       </Card>
 

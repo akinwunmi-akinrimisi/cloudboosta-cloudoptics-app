@@ -20,7 +20,7 @@ import {
 
 import { useEffect, useRef, useState } from 'react'
 
-import type { CurrencyMode } from '../lib/currency'
+import { VIEW_CURRENCIES, type ViewCurrency } from '../lib/currency'
 import { MFA_REQUIRED_MESSAGE, isMfaRequired } from '../api/types'
 import { Drawer } from '../components/overlay'
 import { Alert, Button, Logo, cx } from '../components/ui'
@@ -43,12 +43,6 @@ const NAV = [
   { to: '/settings/connections', label: 'Connections', icon: Plug },
   { to: '/settings', label: 'Settings', icon: Settings },
 ] as const
-
-const MODES: [CurrencyMode, string][] = [
-  ['usd', 'USD'],
-  ['local', 'Local'],
-  ['both', 'Both'],
-]
 
 function MainNav({ onNavigate }: { onNavigate?: () => void }) {
   return (
@@ -98,8 +92,12 @@ export function AppShell() {
     enabled: tenantId !== null,
   })
   const setView = useMutation({
-    mutationFn: (view: CurrencyMode) => api.updateMe(view),
-    onSuccess: (updated) => qc.setQueryData(['me'], updated),
+    mutationFn: (currency: ViewCurrency) => api.updateMe(currency),
+    onSuccess: (updated) => {
+      qc.setQueryData(['me'], updated)
+      // Server-made figures (forecast, cost map, reports) follow the new currency too.
+      void qc.invalidateQueries()
+    },
   })
   const signOut = () => {
     api.signOut()
@@ -188,19 +186,25 @@ export function AppShell() {
             )}
           </div>
           <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-            <div role="group" aria-label="Currency" className="flex overflow-hidden rounded-sm border border-border-strong">
-              {MODES.map(([mode, label]) => (
+            {/* Your currency (PRD v2 CUR AC1, AC3): saved on the server for you alone. */}
+            <div
+              role="group"
+              aria-label="Show amounts in"
+              className="flex overflow-hidden rounded-sm border border-border-strong"
+            >
+              {VIEW_CURRENCIES.map((code) => (
                 <button
-                  key={mode}
+                  key={code}
                   type="button"
-                  aria-pressed={me?.preferredCurrencyView === mode}
+                  aria-pressed={(me?.currency ?? 'USD') === code}
+                  disabled={setView.isPending}
                   className={cx(
                     'min-h-7 px-2 text-xs font-medium sm:px-2.5',
-                    me?.preferredCurrencyView === mode ? 'bg-btn text-on-btn' : 'bg-surface-1 text-primary',
+                    (me?.currency ?? 'USD') === code ? 'bg-btn text-on-btn' : 'bg-surface-1 text-primary',
                   )}
-                  onClick={() => setView.mutate(mode)}
+                  onClick={() => setView.mutate(code)}
                 >
-                  {label}
+                  {code}
                 </button>
               ))}
             </div>

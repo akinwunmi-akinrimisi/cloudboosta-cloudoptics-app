@@ -14,7 +14,7 @@ import profile from './__fixtures__/deploy.profile.json'
 import tenantDayRate from './__fixtures__/tenant.dayrate.json'
 import { mismatch, type Shape } from './captureShape'
 import { DemoApi } from './demo'
-import { DAY_RATE_CURRENCIES, deployPath, minorText, rangeTable, type DisplayRange, type Range } from './deploy'
+import { DAY_RATE_CURRENCIES, below, deployPath, isCost, minorText, rangeTable, type Range } from './deploy'
 import { HttpApi } from './http'
 import { ApiError } from './types'
 
@@ -88,98 +88,55 @@ describe('captures', () => {
   })
 })
 
-// --- rangeTable (S44, review I13) ---------------------------------------------------------------
+// --- rangeTable (S44, review I13; PRD v2 CUR AC7, review r2 item 2) ----------------------------
+// The API converts each range at today's rate, rounds once half to even and keeps
+// p10 <= p50 <= p90 (apps/api costmap/deploy_views.show_range; tests/test_deploy_routes_read.py).
+// rangeTable only lays those strings out.
 
-const NGN = { currency: 'NGN', rate: 1612.37 }
-const ordered = (r: DisplayRange) => r.minor.every((m) => m.p10 <= m.p50 && m.p50 <= m.p90)
+const ngn = (p10: string, p50: string, p90: string, over: Partial<NonNullable<Range['shown']>> = {}): Range['shown'] => ({
+  currency: 'NGN', p10, p50, p90, estimated: false, rate: '1612.370000', rateDate: '2026-12-01', basis: 'official', noRate: false, ...over,
+})
 
 describe('rangeTable', () => {
-  it('rangeTable keeps order after rounding in NGN', () => {
-    // P10 and P50 are under one naira apart before rounding.
+  it('CUR-AC7 lays out the strings the API converted, never multiplying by a rate', () => {
+    // The NGN strings match no USD x rate on purpose: a page that converted would show others.
     const rows: Range[] = [
-      { p10: '10.0031', p50: '10.0034', p90: '10.0040' },
-      { p10: '4.9999', p50: '5.0001', p90: '5.0003' },
-      { p10: '7.5002', p50: '7.5003', p90: '7.5004' },
+      { p10: '40', p50: '70', p90: '95', shown: ngn('64000.00', '112917.50', '153000.00') },
+      { p10: '12', p50: '25', p90: '38', shown: ngn('19000.00', '40000.00', '61000.00') },
     ]
-    const total: Range = { p10: '22.4990', p50: '22.5038', p90: '22.5047' }
-    const t = rangeTable(rows, total, 'local', NGN)
-    for (const r of [...t.rows, t.total!]) expect(ordered(r)).toBe(true)
-  })
-
-  it('fuzz: 1,000 random row sets keep order in every currency mode, with realistic totals (X17)', () => {
-    let seed = 12345
-    const rnd = () => ((seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296)
-    for (let n = 0; n < 1000; n++) {
-      const count = 1 + Math.floor(rnd() * 6)
-      const rows: Range[] = Array.from({ length: count }, () => {
-        const mid = (rnd() - 0.2) * 300
-        const lo = mid - rnd() * 50
-        const hi = mid + rnd() * 50
-        // Sometimes the spread is far under one minor unit.
-        const tight = rnd() < 0.3 ? 0.0004 : 1
-        const f = (x: number) => (mid + (x - mid) * tight).toFixed(6)
-        return { p10: f(lo), p50: mid.toFixed(6), p90: f(hi) }
-      })
-      // The median of per-draw sums is not the sum of the medians, and its spread is narrower.
-      const sum = rows.reduce((s, r) => s + Number(r.p50), 0)
-      const skew = (rnd() - 0.5) * 40
-      const total: Range = { p10: (sum + skew - 60 * rnd()).toFixed(6), p50: (sum + skew).toFixed(6), p90: (sum + skew + 60 * rnd()).toFixed(6) }
-      for (const mode of ['usd', 'local', 'both'] as const) {
-        const t = rangeTable(rows, total, mode, NGN)
-        for (const r of [...t.rows, t.total!]) expect(ordered(r)).toBe(true)
-        // Each row is its own rounding: no share-out against the total moves a row more than half
-        // a minor unit from its own amount.
-        t.rows.forEach((row, i) => {
-          expect(Math.abs(row.minor[0]!.p50 - Number(rows[i]!.p50) * (mode === 'local' ? NGN.rate : 1) * 100)).toBeLessThanOrEqual(0.5 + 1e-6)
-        })
-      }
-    }
-  })
-
-  it('the total is the API total, rounded once; nothing is added up', () => {
-    const rows: Range[] = [
-      { p10: '40', p50: '70', p90: '95' },
-      { p10: '12', p50: '25', p90: '38' },
-    ]
-    // Per-draw sums: the total's likely amount (91) is not the sum of the rows' (95).
-    const total: Range = { p10: '60.5', p50: '91', p90: '120.25' }
-    const t = rangeTable(rows, total, 'usd')
-    expect(minorText(t.total!, 'p10')).toBe('$60.50')
-    expect(minorText(t.total!, 'p50')).toBe('$91.00')
-    expect(minorText(t.total!, 'p90')).toBe('$120.25')
-    expect(minorText(t.rows[0]!, 'p50')).toBe('$70.00')
+    // Per-draw sums: the total's likely amount is not the sum of the rows'.
+    const total: Range = { p10: '60.5', p50: '91', p90: '120.25', shown: ngn('97500.00', '146700.00', '193800.00') }
+    const t = rangeTable(rows, total, 'NGN')
+    expect(minorText(t.rows[0]!, 'p50')).toBe('₦112,917.50')
+    expect(minorText(t.rows[1]!, 'p10')).toBe('₦19,000.00')
+    expect(minorText(t.total!, 'p10')).toBe('₦97,500.00')
+    expect(minorText(t.total!, 'p50')).toBe('₦146,700.00')
+    expect(minorText(t.total!, 'p90')).toBe('₦193,800.00')
     expect('foots' in t).toBe(false)
   })
 
-  it('both mode shows the two currencies; no rate means USD', () => {
-    const rows: Range[] = [{ p10: '1', p50: '2', p90: '3' }]
-    expect(minorText(rangeTable(rows, null, 'both', NGN).rows[0]!, 'p50')).toBe('$2.00 · ₦3,224.74')
-    expect(minorText(rangeTable(rows, null, 'both').rows[0]!, 'p50')).toBe('$2.00')
-    expect(minorText(rangeTable(rows, null, 'local', { ...NGN, estimated: true }).rows[0]!, 'p50')).toBe('≈₦3,224.74')
+  it("an estimated rate reads with ≈, and a range without the reader's rate stays in USD and says so", () => {
+    const rows: Range[] = [{ p10: '1', p50: '2', p90: '3', shown: ngn('1612.00', '3225.00', '4837.00', { estimated: true }) }]
+    expect(minorText(rangeTable(rows, null, 'NGN').rows[0]!, 'p50')).toBe('≈₦3,225.00')
+    const usd: Range = { p10: '1', p50: '2', p90: '3', shown: { ...ngn('1.00', '2.00', '3.00')!, currency: 'USD', rate: null, rateDate: null, basis: null, noRate: true } }
+    expect(minorText(rangeTable([usd], null, 'GBP').rows[0]!, 'p50')).toBe('$2.00 (no GBP rate)')
   })
 
-  it('money rounds half to even from the decimal digits, never through a float', () => {
-    const likely = (p50: string, mode: 'usd' | 'local' = 'usd') => rangeTable([{ p10: p50, p50, p90: p50 }], null, mode, NGN).rows[0]!.minor[0]!.p50
-    // Through a float, 2.675 × 100 is 267.49999… and 0.125 × 100 rounds away: both wrong.
-    expect(likely('1.005000')).toBe(100)
-    expect(likely('2.675')).toBe(268)
-    expect(likely('0.125')).toBe(12)
-    expect(likely('0.135')).toBe(14)
-    expect(likely('-1.005')).toBe(-100)
-    expect(likely('-2.675')).toBe(-268)
-    expect(likely('-0.125')).toBe(-12)
-    expect(likely('-0.135')).toBe(-14)
-    expect(likely('-0.004')).toBe(0)
-    expect(Object.is(likely('-0.004'), -0)).toBe(false)
-    expect(minorText(rangeTable([{ p10: '1.005', p50: '2.675', p90: '3.125' }], null, 'usd').rows[0]!, 'p50')).toBe('$2.68')
-    // The rate too: 0.5 × 1,612.37 = 806.185 naira, half to even: ₦806.18.
-    expect(likely('0.5', 'local')).toBe(80618)
-    expect(likely('0.500001', 'local')).toBe(80619)
+  it('a negative saving keeps its sign; abs drops it for "costs ... more"', () => {
+    const t = rangeTable([{ p10: '-30', p50: '-12', p90: '4', shown: ngn('-48371.10', '-19348.44', '6449.48') }], null, 'NGN')
+    const r = t.rows[0]!
+    expect(isCost(r)).toBe(true)
+    expect(below(r, 'p90')).toBe(false)
+    expect(minorText(r, 'p50')).toBe('-₦19,348.44')
+    expect(minorText(r, 'p50', { abs: true })).toBe('₦19,348.44')
+    // "-0.00" is not a cost.
+    expect(isCost(rangeTable([{ p10: '0', p50: '0', p90: '0', shown: ngn('-0.00', '-0.00', '0.00') }], null, 'NGN').rows[0]!)).toBe(false)
   })
 
-  it('a negative saving stays ordered and keeps its sign', () => {
-    const t = rangeTable([{ p10: '-30', p50: '-12', p90: '4' }], null, 'usd')
-    expect(t.rows[0]!.minor[0]).toMatchObject({ p10: -3000, p50: -1200, p90: 400 })
+  it('a range the API sent without its shown strings is laid out in USD as sent', () => {
+    const t = rangeTable([{ p10: '1.00', p50: '2.00', p90: '3.00' }], null, 'NGN')
+    expect(t.rows[0]).toMatchObject({ currency: 'USD', p50: '2.00', noRate: false })
+    expect(minorText(t.rows[0]!, 'p50')).toBe('$2.00')
   })
 })
 

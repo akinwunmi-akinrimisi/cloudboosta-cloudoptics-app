@@ -14,6 +14,9 @@ from sqlalchemy import text
 from cloudoptics import providers
 from cloudoptics.audit import log as audit
 from cloudoptics.connectors.service import ConnectionNotFoundError, get_connection
+from cloudoptics.fx import shown as fx_shown
+from cloudoptics.fx import view as fx_view
+from cloudoptics.fx.shown import ShownMoney
 from cloudoptics.identity.deps import AdminAccess, Session, ViewerAccess
 from cloudoptics.ingestion import queries, reload
 from cloudoptics.ingestion.service import INGESTABLE, ingest_connection
@@ -46,6 +49,8 @@ class MonthToDate(ApiModel):
     effective: float
     billed: float
     credits: float
+    #: ``effective`` as its reader reads it: each day at its own rate, rounded once (CUR B2).
+    effective_shown: ShownMoney | None = None
 
 
 class Forecast(ApiModel):
@@ -93,6 +98,8 @@ class CostSummary(ApiModel):
     previous_month: float | None
     reconciliation: Reconciliation | None = None
     month_state: MonthState = "current"
+    #: ``previousMonth`` as its reader reads it, day by day.
+    previous_month_shown: ShownMoney | None = None
 
 
 class DailyPoint(ApiModel):
@@ -113,6 +120,9 @@ class BreakdownItem(ApiModel):
     share: float
     # The account's cloud, for the account dimension (ADR-018); null for the others.
     provider: ProviderName | None = None
+    #: ``amount`` as its reader reads it: each day at its own rate, added, rounded once
+    #: (CUR AC7, review B2). Cost Explorer's month totals have no daily split: USD.
+    shown: ShownMoney | None = None
 
 
 class Breakdown(ApiModel):
@@ -122,6 +132,7 @@ class Breakdown(ApiModel):
     currency: str
     total: float
     items: list[BreakdownItem]
+    total_shown: ShownMoney | None = None
 
 
 class IngestOutcome(ApiModel):
@@ -188,10 +199,26 @@ async def cost_summary(
     day = today or datetime.now(UTC).date()
     chosen = chosen_month(month, day)
 
-    async def load() -> CostSummary:
-        return CostSummary.model_validate(await queries.summary(session, day, chosen))
+    async def load() -> tuple[CostSummary, queries.CostSummary]:
+        found = await queries.summary(session, day, chosen)
+        return CostSummary.model_validate(found), found
 
-    return await cond.cached(load)
+    out, found = await cond.cached(load)
+    mtd = found.month_to_date
+    days = [*(mtd.effective_days if mtd else {}), *found.previous_days]
+    shower = await fx_view.reader_shower(session, access.tenant_id, access.user.id, days, day)
+    return out.model_copy(
+        update={
+            "month_to_date": None
+            if out.month_to_date is None or mtd is None
+            else out.month_to_date.model_copy(
+                update={"effective_shown": ShownMoney.of(shower.days(mtd.effective_days))}
+            ),
+            "previous_month_shown": None
+            if out.previous_month is None
+            else ShownMoney.of(shower.days(found.previous_days)),
+        }
+    )
 
 
 @router.get("/costs/daily", response_model=DailyCosts)
@@ -229,10 +256,27 @@ async def cost_breakdown(
     day = today or datetime.now(UTC).date()
     first = chosen_month(month, day) or day
 
-    async def load() -> Breakdown:
-        return Breakdown.model_validate(await queries.breakdown(session, first, dimension, limit))
+    async def load() -> tuple[Breakdown, queries.Breakdown]:
+        found = await queries.breakdown(session, first, dimension, limit)
+        return Breakdown.model_validate(found), found
 
-    return await cond.cached(load)
+    out, found = await cond.cached(load)
+    days = [d for i in found.items for d in i.by_day or {}]
+    shower = await fx_view.reader_shower(session, access.tenant_id, access.user.id, days, day)
+
+    def shown(usd: float, by_day: queries.ByDay | None) -> ShownMoney:
+        # Without a daily split (Cost Explorer) the amount stays in USD, as billed.
+        return ShownMoney.of(fx_shown.usd(usd) if by_day is None else shower.days(by_day))
+
+    return out.model_copy(
+        update={
+            "items": [
+                item.model_copy(update={"shown": shown(item.amount, f.by_day)})
+                for item, f in zip(out.items, found.items, strict=True)
+            ],
+            "total_shown": shown(out.total, found.total_days),
+        }
+    )
 
 
 @router.post(

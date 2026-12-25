@@ -8,12 +8,13 @@ import type { Diagram } from '../api/costmap'
 import { diagramAmounts } from './amounts'
 import { DiagramTable } from './DiagramTable'
 import { tableOrder } from './model'
+import { showFor, usd } from './testing'
 
 const three = capture as Diagram
 const neutral = neutralCapture as Diagram
 
 function table(d: Diagram = three) {
-  return render(<DiagramTable diagram={d} amounts={diagramAmounts(d, null, 'usd')} fx={null} view="usd" />)
+  return render(<DiagramTable diagram={d} amounts={diagramAmounts(d, showFor('USD'))} show={showFor('USD')} />)
 }
 
 afterEach(cleanup)
@@ -87,7 +88,7 @@ describe('DiagramTable', () => {
     table()
     const places = screen.getByRole('table', { name: 'Totals by place in shop-prod' })
     const rows = within(places).getAllByRole('row').slice(1).map((r) => [...r.children].map((c) => c.textContent))
-    const a = diagramAmounts(three, null, 'usd')!
+    const a = diagramAmounts(three, showFor('USD'))!
     expect(rows.map((r) => r[0])).toEqual([
       'AWS Cloud',
       'us-east-1',
@@ -141,7 +142,7 @@ describe('DiagramTable', () => {
   })
 
   it('neutral mode: the Where column and places name the box type, not only its outline', () => {
-    render(<DiagramTable diagram={neutral} amounts={diagramAmounts(neutral, null, 'usd')} fx={null} view="usd" />)
+    render(<DiagramTable diagram={neutral} amounts={diagramAmounts(neutral, showFor('USD'))} show={showFor('USD')} />)
     const resources = screen.getByRole('table', { name: `Resources in ${neutral.name}` })
     const web = within(resources).getAllByRole('row').find((r) => r.textContent?.startsWith('shop-web-1'))!
     expect(within(web).getAllByRole('cell')[1]!.textContent).toBe(
@@ -152,7 +153,14 @@ describe('DiagramTable', () => {
   })
 
   it('shows a rounding line only when it shows money', () => {
-    const d: Diagram = { ...three, totalUsd: '121.230000', roundingUsd: '0.010000' }
+    // The server shares the rounding part out with the total; the table only lays it out.
+    const d: Diagram = {
+      ...three,
+      totalUsd: '121.230000',
+      roundingUsd: '0.010000',
+      totalShown: usd('121.23'),
+      roundingShown: usd('0.01'),
+    }
     table(d)
     const foot = screen.getAllByRole('row').filter((r) => r.closest('tfoot'))
     expect(foot.map((r) => r.textContent)).toEqual([

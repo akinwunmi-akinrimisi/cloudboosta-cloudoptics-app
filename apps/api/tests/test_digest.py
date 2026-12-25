@@ -75,7 +75,24 @@ async def run(tenant_id: str, now: datetime) -> int:
         return await digest.send(session, tid, now)
 
 
-async def test_each_member_gets_one_digest_about_last_week(
+def gbp_rates(owner_sql, staff: str, rates: dict[date, float]) -> list[str]:
+    """Staff GBP rates for some days, newer than any other test's for the same days (the
+    newest entry of a day wins); returns their ids so the test can remove them."""
+    ids = []
+    for day, rate in rates.items():
+        ids.append(str(uuid.uuid4()))
+        owner_sql(
+            "INSERT INTO fx_rate (id, currency, rate_date, basis, rate, source, entered_by) "
+            "VALUES (%s, 'GBP', %s, 'official', %s, 'manual', %s)",
+            ids[-1],
+            day,
+            rate,
+            staff,
+        )
+    return ids
+
+
+async def test_cur_ac5_ac7_each_member_gets_one_digest_about_last_week(
     client: AsyncClient,
     login,
     owner_sql,
@@ -126,6 +143,11 @@ async def test_each_member_gets_one_digest_about_last_week(
 
     viewer_email, viewer = await member(client, login, owner_sql, tenant, "viewer")
     quiet_email, quiet = await member(client, login, owner_sql, tenant, "member")
+    # The viewer reads GBP (CUR AC5): the week before at 0.6, last week at 0.5, today 0.4.
+    assert (await client.patch("/v1/me", json={"currency": "GBP"}, headers=viewer)).is_success
+    october = {date(2026, 10, 1) + timedelta(days=i): 0.6 for i in range(18)}
+    october |= {WEEK + timedelta(days=i): 0.5 for i in range(7)} | {MONDAY.date(): 0.4}
+    gbp = gbp_rates(owner_sql, me["id"], october)
     prefs = f"/v1/tenants/{tid}/notification-preferences"
     r = await client.put(f"{prefs}/me", json={"weeklyDigest": False}, headers=quiet)
     assert r.json()["mine"] == {
@@ -139,21 +161,36 @@ async def test_each_member_gets_one_digest_about_last_week(
     assert await run(tid, MONDAY) == 2
     assert sorted(m.to[0] for m in outbox.sent) == sorted([me["email"].lower(), viewer_email])
     assert all(len(m.to) == 1 for m in outbox.sent)
-    mail = outbox.sent[0]
-    # 140 of EC2 and 7 of S3 against 70; tax is left out.
-    assert mail.subject == (
-        "Your AWS week: USD 147.00 (EGP 220,500) spent (+110% on the week before)"
-    )
+    mail = next(m for m in outbox.sent if m.to == [me["email"].lower()])
+    # 140 of EC2 and 7 of S3 against 70; tax is left out. The admin reads USD (the default,
+    # CUR AC2): the workspace's own currency (EGP) is no longer beside it.
+    assert mail.subject == "Your AWS week: USD 147.00 spent (+110% on the week before)"
     text_ = mail.text
-    assert "Spent USD 147.00 (EGP 220,500), against USD 70.00 (EGP 105,000)" in text_
-    assert "- Amazon EC2: +USD 70.00 (EGP 105,000) (now USD 140.00" in text_
-    assert "2 open, worth USD 43.60 (EGP 65,400) a month; 1 new this week." in text_
-    assert "- Delete volume build-cache: USD 40.00 (EGP 60,000) a month, low risk" in text_
+    assert "Spent USD 147.00, against USD 70.00" in text_
+    assert "- Amazon EC2: +USD 70.00 (now USD 140.00" in text_
+    assert "2 open, worth USD 43.60 a month; 1 new this week." in text_
+    assert "- Delete volume build-cache: USD 40.00 a month, low risk" in text_
     assert "(new)" in text_ and "Marked done this week: 1, saving USD 5.00" in text_
     assert "Company (USD 1,000): on track" in text_
-    assert "1 unusual day, USD 80.00 (EGP 120,000) above normal." in text_
+    assert "1 unusual day, USD 80.00 above normal." in text_
+    assert "EGP" not in text_
     assert "Turn it off under Settings" in text_ and "/settings" in text_
+    assert "Amounts in USD, as billed." in text_  # review S3
     assert "<h3>Recommendations</h3>" in mail.html
+    # CUR AC5, AC7: the GBP reader's week at last week's rate, the week before at its own,
+    # monthly savings at today's.
+    theirs = next(m for m in outbox.sent if m.to == [viewer_email]).text
+    assert "Spent GBP 73.50, against GBP 42.00 the week before." in theirs
+    # Each day at its own rate (review B2): 140 at 0.5 against 70 at 0.6, not the change in
+    # USD at one week's rate.
+    assert "- Amazon EC2: +GBP 28.00 (now GBP 70.00" in theirs
+    assert "2 open, worth GBP 17.44 a month; 1 new this week." in theirs
+    assert "1 unusual day, GBP 40.00 above normal." in theirs
+    assert "Company (USD 1,000): on track" in theirs  # a budget stays in its own currency
+    assert "USD 147" not in theirs
+    # Review S3: the basis and the rate date in words.
+    assert "Amounts in GBP at the official rate, rates as of " in theirs
+    assert "≈ marks an estimated rate." in theirs
 
     assert await run(tid, MONDAY + timedelta(hours=1)) == 0  # once a week
     # The admin turns the digest off for everyone who has not chosen.
@@ -183,12 +220,16 @@ async def test_each_member_gets_one_digest_about_last_week(
         ("notification_preferences.updated", 2),
     ]
 
-    # The preview shows the last full week as emailed.
+    # The preview shows the last full week as emailed, in the viewer's own currency.
     preview = f"/v1/tenants/{tid}/digest/preview"
     r = await client.get(preview, params={"week": WEEK.isoformat()}, headers=viewer)
-    assert r.json()["subject"] == mail.subject and r.json()["weekEnd"] == "2026-10-25"
+    assert r.json()["subject"] == "Your AWS week: GBP 73.50 spent (+110% on the week before)"
+    assert r.json()["weekEnd"] == "2026-10-25"
+    r = await client.get(preview, params={"week": WEEK.isoformat()}, headers=admin)
+    assert r.json()["subject"] == mail.subject
     r = await client.get(preview, params={"week": "2026-10-20"}, headers=viewer)
     assert r.status_code == 422
+    owner_sql("DELETE FROM fx_rate WHERE id = ANY(%s::uuid[])", gbp)
 
 
 async def test_failed_digest_is_retried_and_anomaly_emails_follow_preferences(

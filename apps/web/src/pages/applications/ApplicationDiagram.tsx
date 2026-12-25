@@ -6,7 +6,8 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 
 import type { Diagram } from '../../api/costmap'
 import { useApi } from '../../app/context'
 import { Alert, Button, Card } from '../../components/ui'
-import { diagramAmounts, nodeBadge, type DiagramAmounts } from '../../diagram/amounts'
+import { diagramAmounts, nodeBadge, type DiagramAmounts, type ShowFn } from '../../diagram/amounts'
+import { rateNote } from '../../diagram/exportHeader'
 import { CouldntSeePanel } from '../../diagram/CouldntSeePanel'
 import { DiagramSvg } from '../../diagram/DiagramSvg'
 import { DiagramTable } from '../../diagram/DiagramTable'
@@ -14,7 +15,6 @@ import { Legend } from '../../diagram/Legend'
 import { DRAW_MAX_NODES, createElk, layoutDiagram, type ElkLike, type LayoutResult } from '../../diagram/layout'
 import { kindLabel, linkSentence, nodeNotes, tableLinks, whereText } from '../../diagram/model'
 import { useTheme } from '../../diagram/useTheme'
-import { formatMoney, type CurrencyMode, type FxRate } from '../../lib/currency'
 import { useWorkspace } from '../Workspace'
 import { periodText, staleSince, useCostMoney } from './CostSummary'
 import { STATUS_LABEL, groupProblem, ruleText } from './words'
@@ -83,14 +83,12 @@ function ExportMenu({
   d,
   layout,
   amounts,
-  fx,
-  view,
+  show,
 }: {
   d: Diagram
   layout: LayoutResult | null
   amounts: DiagramAmounts | null
-  fx: FxRate | null
-  view: CurrencyMode
+  show: ShowFn
 }) {
   const id = useId()
   const [busy, setBusy] = useState<ExportKind | null>(null)
@@ -103,7 +101,7 @@ function ExportMenu({
     setFailed(false)
     try {
       const ex = await import('../../diagram/exports')
-      const input = { diagram: d, layout: layout.layout, amounts, fx, view, generatedAt: new Date() }
+      const input = { diagram: d, layout: layout.layout, amounts, show, generatedAt: new Date() }
       if (kind === 'svg') download(await ex.exportSvg(input), ex.exportFileName(d.name, 'svg'))
       else if (kind === 'png') download(await ex.exportPng(input), ex.exportFileName(d.name, 'drawio.png'))
       else download(new Blob([ex.exportDrawio(input)], { type: ex.DRAWIO_MIME }), ex.exportFileName(d.name, 'drawio'))
@@ -176,8 +174,8 @@ export function ApplicationDiagram({ groupId, view }: { groupId: string; view: D
 function Page({ d, groupId, view }: { d: Diagram; groupId: string; view: DiagramView }) {
   const navigate = useNavigate()
   const theme = useTheme()
-  const { view: currency, rate, money } = useCostMoney(d.fx)
-  const amounts = useMemo(() => diagramAmounts(d, rate, currency), [d, rate, currency])
+  const { show } = useCostMoney()
+  const amounts = useMemo(() => diagramAmounts(d, show), [d, show])
   const layout = useLayout(d)
   const [zoom, setZoom] = useState(ZOOMS.indexOf(1))
   const [open, setOpen] = useState<string | null>(null)
@@ -228,20 +226,14 @@ function Page({ d, groupId, view }: { d: Diagram; groupId: string; view: Diagram
         {amounts?.rounding && <p className="text-sm text-secondary">Rounding: {amounts.rounding}</p>}
         {amounts && d.notTiedUsd !== null && (
           <p className="text-sm text-secondary">
-            Data transfer not tied to a resource across this account: {money(d.notTiedUsd)} (not in this total)
+            Data transfer not tied to a resource across this account: {show(d.notTiedShown)} (not in this total)
           </p>
         )}
         {amounts &&
           (d.fxMissing ? (
             <p className="text-sm text-secondary">No local-currency rate for some days; amounts in USD.</p>
           ) : (
-            rate &&
-            currency !== 'usd' && (
-              <p className="text-sm text-secondary">
-                Billed in USD; converted at about {rate.estimated ? '≈' : ''}
-                {formatMoney(rate.rate, rate.currency)} per $ (average of daily rates).
-              </p>
-            )
+            d.totalShown?.currency !== 'USD' && <p className="text-sm text-secondary">{rateNote(d, d.totalShown?.currency)}</p>
           ))}
         {d.truncated && <p className="text-sm text-secondary">This diagram shows the first 2,000 resources.</p>}
       </div>
@@ -282,10 +274,10 @@ function Page({ d, groupId, view }: { d: Diagram; groupId: string; view: Diagram
             )}
           </div>
 
-          <ExportMenu d={d} layout={layout} amounts={amounts} fx={rate} view={currency} />
+          <ExportMenu d={d} layout={layout} amounts={amounts} show={show} />
           {fallback && <Alert tone="info">{fallback}</Alert>}
           {showTable ? (
-            <DiagramTable diagram={d} amounts={amounts} fx={rate} view={currency} />
+            <DiagramTable diagram={d} amounts={amounts} show={show} />
           ) : !layout ? (
             <p className="text-sm text-secondary" role="status">
               Drawing the diagram…
@@ -299,8 +291,7 @@ function Page({ d, groupId, view }: { d: Diagram; groupId: string; view: Diagram
                   diagram={d}
                   layout={layout.layout}
                   amounts={amounts}
-                  fx={rate}
-                  view={currency}
+                  show={show}
                   theme={theme}
                   mode="screen"
                   scale={ZOOMS[zoom]}
@@ -317,7 +308,7 @@ function Page({ d, groupId, view }: { d: Diagram; groupId: string; view: Diagram
         <Legend icons={d.icons} snapshotAt={d.snapshotAt} />
       </Card>
 
-      <CouldntSeePanel lines={d.couldntSee} label={d.name} money={money} />
+      <CouldntSeePanel lines={d.couldntSee} label={d.name} show={show} />
     </>
   )
 }
@@ -333,14 +324,14 @@ function NodeDetail({
   amounts: ReturnType<typeof diagramAmounts>
   onClose: () => void
 }) {
-  const { view, rate } = useCostMoney(d.fx)
+  const { show } = useCostMoney()
   const n = d.nodes.find((x) => x.nodeId === nodeId)
   const heading = useId()
   const closeRef = useRef<HTMLButtonElement>(null)
   useEffect(() => closeRef.current?.focus(), [nodeId])
   if (!n) return null
   const links = tableLinks(d).filter((e) => e.src === nodeId || e.dst === nodeId)
-  const cost = nodeBadge(n, amounts, rate, view)
+  const cost = nodeBadge(n, amounts, show)
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       e.preventDefault()

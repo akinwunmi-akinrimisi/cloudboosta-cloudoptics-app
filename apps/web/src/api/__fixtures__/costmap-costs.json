@@ -2,13 +2,53 @@
   {
     "applications": [
       {
+        "costShown": {
+          "amount": "121.22",
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "kind": "days",
+          "noRate": false,
+          "rate": null,
+          "rateDate": null
+        },
         "costUsd": "121.220000",
         "groupId": "00000000-0000-4000-8000-000000000001",
+        "sharedInShown": {
+          "amount": "33.93",
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "kind": "days",
+          "noRate": false,
+          "rate": null,
+          "rateDate": null
+        },
         "sharedInUsd": "33.930000"
       },
       {
+        "costShown": {
+          "amount": "70.18",
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "kind": "days",
+          "noRate": false,
+          "rate": null,
+          "rateDate": null
+        },
         "costUsd": "70.180000",
         "groupId": "00000000-0000-4000-8000-000000000002",
+        "sharedInShown": {
+          "amount": "33.93",
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "kind": "days",
+          "noRate": false,
+          "rate": null,
+          "rateDate": null
+        },
         "sharedInUsd": "33.930000"
       }
     ],
@@ -16,6 +56,16 @@
     "costedNotDiscovered": {
       "byService": [
         {
+          "costShown": {
+            "amount": "58.00",
+            "basis": null,
+            "currency": "USD",
+            "estimated": false,
+            "kind": "days",
+            "noRate": false,
+            "rate": null,
+            "rateDate": null
+          },
           "costUsd": "58.000000",
           "count": 1,
           "service": "AmazonEC2"
@@ -25,6 +75,16 @@
       "top": [
         {
           "accountId": "111122223333",
+          "costShown": {
+            "amount": "58.00",
+            "basis": null,
+            "currency": "USD",
+            "estimated": false,
+            "kind": "days",
+            "noRate": false,
+            "rate": null,
+            "rateDate": null
+          },
           "costUsd": "58.000000",
           "label": "i-0gone000000000001",
           "large": false,
@@ -33,11 +93,31 @@
           "service": "AmazonEC2"
         }
       ],
+      "totalShown": {
+        "amount": "58.00",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "totalUsd": "58.000000"
     },
     "dataTransferNotTied": [
       {
         "accountId": "111122223333",
+        "costShown": {
+          "amount": "11.60",
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "kind": "days",
+          "noRate": false,
+          "rate": null,
+          "rateDate": null
+        },
         "costUsd": "11.600000",
         "region": "us-east-1"
       }
@@ -64,10 +144,30 @@
       "clamped": 0,
       "dataTransferWithId": 1
     },
+    "notInApplicationShown": {
+      "amount": "0.00",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "days",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
+    },
     "notInApplicationUsd": "0.000000",
     "notTied": [
       {
         "category": "Credit",
+        "costShown": {
+          "amount": "-58.00",
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "kind": "days",
+          "noRate": false,
+          "rate": null,
+          "rateDate": null
+        },
         "costUsd": "-58.000000"
       }
     ],
@@ -79,6 +179,16 @@
     "reconciled": true,
     "shared": [
       {
+        "costShown": {
+          "amount": "0.00",
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "kind": "days",
+          "noRate": false,
+          "rate": null,
+          "rateDate": null
+        },
         "costUsd": "0.000000",
         "groupId": "00000000-0000-4000-8000-000000000004"
       }
@@ -90,6 +200,96 @@
       "state": "off"
     },
     "state": "ready",
+    "summary": [
+      {
+        "key": "applications",
+        "shown": {
+          "amount": "191.40",
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "kind": "days",
+          "noRate": false,
+          "rate": null,
+          "rateDate": null
+        }
+      },
+      {
+        "key": "shared",
+        "shown": {
+          "amount": "0.00",
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "kind": "days",
+          "noRate": false,
+          "rate": null,
+          "rateDate": null
+        }
+      },
+      {
+        "key": "not-in-application",
+        "shown": {
+          "amount": "0.00",
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "kind": "days",
+          "noRate": false,
+          "rate": null,
+          "rateDate": null
+        }
+      },
+      {
+        "key": "data-transfer",
+        "shown": {
+          "amount": "11.60",
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "kind": "days",
+          "noRate": false,
+          "rate": null,
+          "rateDate": null
+        }
+      },
+      {
+        "key": "not-tied-Credit",
+        "shown": {
+          "amount": "-58.00",
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "kind": "days",
+          "noRate": false,
+          "rate": null,
+          "rateDate": null
+        }
+      },
+      {
+        "key": "not-found",
+        "shown": {
+          "amount": "58.00",
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "kind": "days",
+          "noRate": false,
+          "rate": null,
+          "rateDate": null
+        }
+      }
+    ],
+    "totalShown": {
+      "amount": "203.00",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "days",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
+    },
     "totalUsd": "203.000000"
   }
 ]

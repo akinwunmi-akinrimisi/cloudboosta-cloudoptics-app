@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
 import { rangeTable, type BreakEvenView, type Range } from '../../api/deploy'
-import { formatMoney, type CurrencyMode, type FxRate } from '../../lib/currency'
+import { formatMoney } from '../../lib/currency'
+import { magnitude } from '../../lib/money'
 import { rangeCells } from './words'
 import { CHART, DETAIL, trafficTimes } from './screenWords'
 
@@ -34,39 +35,41 @@ function useWidth(fallback: number) {
   return { ref, width }
 }
 
-export function BreakEvenChart({ data, option, mode, fx }: { data: BreakEvenView; option: string; mode: CurrencyMode; fx: FxRate | null }) {
+/** A point's amount in the reader's currency as the API converted it (`shown`), for drawing only. */
+const at = (r: Range, q: 'p10' | 'p50' | 'p90') => magnitude((r.shown ?? r)[q])
+
+export function BreakEvenChart({ data, option, wanted }: { data: BreakEvenView; option: string; wanted: string }) {
   const id = safeId(useId())
   const { ref, width } = useWidth(640)
   const [open, setOpen] = useState(false)
   // The API sends no points for an option the report's time box left out.
   if (data.points.length < 2) return <p className="text-sm text-secondary">{DETAIL.notComputed}</p>
 
-  // The axis is in the first displayed currency (the table shows every displayed currency).
-  const rate = mode === 'usd' || fx === null ? 1 : fx.rate
-  const currency = mode === 'usd' || fx === null ? 'USD' : fx.currency
+  // The axis is in the currency the API showed the points in (USD when today has no rate).
+  const currency = data.points[0]?.present.shown?.currency ?? 'USD'
   const pts = data.points
   const kMin = pts[0]!.k
   const kMax = pts[pts.length - 1]!.k
   const plotW = Math.max(width - PAD.left - PAD.right, 120)
   const plotH = HEIGHT - PAD.top - PAD.bottom
   const x = (k: number) => PAD.left + ((Math.log(k) - Math.log(kMin)) / (Math.log(kMax) - Math.log(kMin))) * plotW
-  const top = Math.max(...pts.flatMap((p) => [Number(p.present.p90), Number(p.alt.p90)]), 1) * rate * 1.05
-  const y = (usd: number) => PAD.top + plotH - (Math.max(usd, 0) * rate * plotH) / top
+  const top = Math.max(...pts.flatMap((p) => [at(p.present, 'p90'), at(p.alt, 'p90')]), 1) * 1.05
+  const y = (amount: number) => PAD.top + plotH - (Math.max(amount, 0) * plotH) / top
   const band = (key: 'present' | 'alt') =>
-    pts.map((p) => `${x(p.k)},${y(Number(p[key].p90))}`).join(' ') +
+    pts.map((p) => `${x(p.k)},${y(at(p[key], 'p90'))}`).join(' ') +
     ' ' +
     [...pts]
       .reverse()
-      .map((p) => `${x(p.k)},${y(Number(p[key].p10))}`)
+      .map((p) => `${x(p.k)},${y(at(p[key], 'p10'))}`)
       .join(' ')
-  const line = (key: 'present' | 'alt') => pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(p.k)},${y(Number(p[key].p50))}`).join(' ')
+  const line = (key: 'present' | 'alt') => pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${x(p.k)},${y(at(p[key], 'p50'))}`).join(' ')
   /** The likely cost of how it runs now at k, between grid points. */
   const presentAt = (k: number) => {
     const i = Math.max(pts.findIndex((p) => p.k >= k), 1)
     const a = pts[i - 1]!
     const b = pts[i]!
     const t = (Math.log(k) - Math.log(a.k)) / (Math.log(b.k) - Math.log(a.k))
-    return Number(a.present.p50) + t * (Number(b.present.p50) - Number(a.present.p50))
+    return at(a.present, 'p50') + t * (at(b.present, 'p50') - at(a.present, 'p50'))
   }
   const yTicks = [0, 0.25, 0.5, 0.75, 1].map((f) => (f * top) / 1.05)
   const narrow = width < 420
@@ -98,8 +101,8 @@ export function BreakEvenChart({ data, option, mode, fx }: { data: BreakEvenView
           {/* Axes and grid */}
           {yTicks.map((v) => (
             <g key={v}>
-              <line x1={PAD.left} x2={PAD.left + plotW} y1={y(v / rate)} y2={y(v / rate)} stroke="var(--border)" />
-              <text x={PAD.left - 6} y={y(v / rate)} dy="0.32em" textAnchor="end" fontSize="11" fill="var(--text-secondary)">
+              <line x1={PAD.left} x2={PAD.left + plotW} y1={y(v)} y2={y(v)} stroke="var(--border)" />
+              <text x={PAD.left - 6} y={y(v)} dy="0.32em" textAnchor="end" fontSize="11" fill="var(--text-secondary)">
                 {formatMoney(v, currency, { compact: true })}
               </text>
             </g>
@@ -225,7 +228,7 @@ export function BreakEvenChart({ data, option, mode, fx }: { data: BreakEvenView
           {trend6m !== null && <p>{CHART.trend(trafficTimes(trend6m))}</p>}
         </div>
       </figcaption>
-      <ChartTable data={data} option={option} mode={mode} fx={fx} id={`${id}-table`} open={open} onToggle={() => setOpen((o) => !o)} />
+      <ChartTable data={data} option={option} wanted={wanted} id={`${id}-table`} open={open} onToggle={() => setOpen((o) => !o)} />
     </figure>
   )
 }
@@ -250,21 +253,19 @@ function Swatch({ children }: { children: ReactNode }) {
 function ChartTable({
   data,
   option,
-  mode,
-  fx,
+  wanted,
   id,
   open,
   onToggle,
 }: {
   data: BreakEvenView
   option: string
-  mode: CurrencyMode
-  fx: FxRate | null
+  wanted: string
   id: string
   open: boolean
   onToggle: () => void
 }) {
-  const rows = (key: 'present' | 'alt') => rangeTable(data.points.map((p) => p[key] as Range), null, mode, fx).rows
+  const rows = (key: 'present' | 'alt') => rangeTable(data.points.map((p) => p[key] as Range), null, wanted).rows
   const now = rows('present')
   const alt = rows('alt')
   const vetoed = (k: number) => data.vetoed.some((v) => k >= v.kLo && k <= v.kHi)

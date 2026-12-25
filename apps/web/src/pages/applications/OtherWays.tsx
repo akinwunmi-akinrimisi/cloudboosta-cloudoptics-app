@@ -1,10 +1,10 @@
 import { Link } from '@tanstack/react-router'
 import { useId } from 'react'
 
-import { minorText, rangeTable, reportNotYet, type DisplayRange, type DriftView, type OptionRow } from '../../api/deploy'
+import { amountRange, minorText, rangeTable, reportNotYet, type DisplayRange, type DriftView, type OptionRow } from '../../api/deploy'
 import { Alert, Card, cx } from '../../components/ui'
+import { useWorkspace } from '../Workspace'
 import { failed } from './useDeploy'
-import { useDeployMoney } from './useDeployMoney'
 import { useDrift, useOptions } from './useDeployScreens'
 import { CONFIDENCE_TEXT, DEPLOY, MOVE_STATUS, deployProblem, effortText, paybackText, savingText, shortDay } from './words'
 import { OTHER, REPORT } from './screenWords'
@@ -63,7 +63,6 @@ export const hasDetail = (r: OptionRow) => !isWithheld(r) && r.status !== 'could
 export function OtherWays({
   tenantId,
   groupId,
-  connectionId,
   hasDayRate,
 }: {
   tenantId: string
@@ -74,7 +73,7 @@ export function OtherWays({
   const options = useOptions(tenantId, groupId)
   const drift = useDrift(tenantId, groupId)
   const titleId = useId()
-  const { view, fx } = useDeployMoney(tenantId, connectionId)
+  const wanted = useWorkspace().me?.currency ?? 'USD'
   if (failed(options)) {
     return (
       <Card>
@@ -130,7 +129,7 @@ export function OtherWays({
                 label={w.label}
                 rows={sortOptions(w.options)}
                 crossed={crossed.filter((d) => d.workloadId === w.workloadId)}
-                money={{ view, fx }}
+                money={wanted}
                 hasDayRate={hasDayRate}
               />
             </div>
@@ -167,7 +166,8 @@ function OptionsTable({
   label: string
   rows: OptionRow[]
   crossed: DriftView['workloads']
-  money: { view: Parameters<typeof rangeTable>[2]; fx: Parameters<typeof rangeTable>[3] }
+  /** The reader's currency: every amount comes converted by the API (`shown`). */
+  money: string
   hasDayRate: boolean
   linked?: boolean
 }) {
@@ -177,19 +177,10 @@ function OptionsTable({
   const savings = rangeTable(
     withSaving.map((r) => r.saving!),
     null,
-    money.view,
-    money.fx,
+    money,
   ).rows
   const saving = new Map(withSaving.map((r, i) => [r, savings[i]!]))
-  const costs = rangeTable(
-    rows.map((r) => {
-      const c = r.effectiveMonthUsd ?? '0'
-      return { p10: c, p50: c, p90: c }
-    }),
-    null,
-    money.view,
-    money.fx,
-  ).rows
+  const costs = rows.map((r) => (r.effectiveMonthShown ? amountRange(r.effectiveMonthShown, money) : null))
   return (
     <OptionsGrid
       captionId={captionId}

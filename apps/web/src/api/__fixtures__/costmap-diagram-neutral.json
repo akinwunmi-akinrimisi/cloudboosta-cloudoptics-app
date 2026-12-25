@@ -1,4 +1,86 @@
 {
+  "boxShown": {
+    "asg:111122223333:us-east-1:asg:shop-web-asg": {
+      "amount": "37.12",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "days",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
+    },
+    "az:111122223333:us-east-1:vpc-0a3t00000000000001:us-east-1a": {
+      "amount": "106.14",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "days",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
+    },
+    "cloud": {
+      "amount": "121.22",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "days",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
+    },
+    "region:111122223333:us-east-1": {
+      "amount": "121.22",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "days",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
+    },
+    "services:111122223333:us-east-1": {
+      "amount": "4.35",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "days",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
+    },
+    "subnet:111122223333:us-east-1:subnet-0a3tprv000000000a": {
+      "amount": "37.12",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "days",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
+    },
+    "subnet:111122223333:us-east-1:subnet-0a3tpub000000000a": {
+      "amount": "45.82",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "days",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
+    },
+    "vpc:111122223333:us-east-1:vpc-0a3t00000000000001": {
+      "amount": "116.87",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "days",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
+    }
+  },
   "boxes": [
     {
       "boxId": "cloud",
@@ -68,6 +150,7 @@
   "costState": "ready",
   "couldntSee": [
     {
+      "costShown": null,
       "costUsd": null,
       "detail": "Needs VPC Flow Logs, which Cloudoptics does not ask for yet.",
       "item": "Actual traffic between resources",
@@ -75,6 +158,16 @@
       "link": null
     },
     {
+      "costShown": {
+        "amount": "58.00",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "costUsd": "58.000000",
       "detail": "1 resource in the last 29 days; usually a Region or service we don't scan. This is for the whole account, not only this application.",
       "item": "Costed resources not found on the map",
@@ -82,6 +175,7 @@
       "link": null
     },
     {
+      "costShown": null,
       "costUsd": null,
       "detail": "shop-nat-a: no AWS cost allocation policy, so its traffic is split by estimate.",
       "item": "NAT gateway traffic split is an estimate",
@@ -89,6 +183,16 @@
       "link": null
     },
     {
+      "costShown": {
+        "amount": "11.60",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "costUsd": "11.600000",
       "detail": "Across this account, shown as a total, not shared out.",
       "item": "Data transfer not tied to a resource",
@@ -96,6 +200,7 @@
       "link": null
     },
     {
+      "costShown": null,
       "costUsd": null,
       "detail": "2 resources are not drawn (target groups, Auto Scaling groups, or too many to draw). Their cost is in \"Other resources in this application\".",
       "item": "Resources not drawn",
@@ -163,11 +268,31 @@
   "name": "shop-prod",
   "nodes": [
     {
+      "allocatedShown": {
+        "amount": "10.73",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "allocatedUsd": "10.730000",
       "asg": null,
       "boxId": "vpc:111122223333:us-east-1:vpc-0a3t00000000000001",
       "kind": "alb",
       "label": "shop-alb",
+      "nodeCostShown": {
+        "amount": "21.46",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "nodeCostUsd": "21.460000",
       "nodeId": "111122223333:us-east-1:arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/shop-alb/50dc6c495c0c9188",
       "note": "couldn't read request counts (no resource role)",
@@ -182,11 +307,31 @@
       "standbyAz": null
     },
     {
+      "allocatedShown": {
+        "amount": "23.20",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "allocatedUsd": "23.200000",
       "asg": null,
       "boxId": "az:111122223333:us-east-1:vpc-0a3t00000000000001:us-east-1a",
       "kind": "rds_instance",
       "label": "shop-db",
+      "nodeCostShown": {
+        "amount": "46.40",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "nodeCostUsd": "46.400000",
       "nodeId": "111122223333:us-east-1:arn:aws:rds:us-east-1:111122223333:db:shop-db",
       "note": "split evenly between 2 applications",
@@ -201,11 +346,31 @@
       "standbyAz": "us-east-1b"
     },
     {
+      "allocatedShown": {
+        "amount": "0.00",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "allocatedUsd": "0.000000",
       "asg": null,
       "boxId": "subnet:111122223333:us-east-1:subnet-0a3tpub000000000a",
       "kind": "elastic_ip",
       "label": "eipalloc-0a3tnata0000001",
+      "nodeCostShown": {
+        "amount": "0.00",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "nodeCostUsd": "0.000000",
       "nodeId": "111122223333:us-east-1:eipalloc-0a3tnata0000001",
       "note": "only this application",
@@ -220,11 +385,31 @@
       "standbyAz": null
     },
     {
+      "allocatedShown": {
+        "amount": "29.87",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "allocatedUsd": "29.870000",
       "asg": null,
       "boxId": "asg:111122223333:us-east-1:asg:shop-web-asg",
       "kind": "ec2_instance",
       "label": "shop-web-1",
+      "nodeCostShown": {
+        "amount": "29.87",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "nodeCostUsd": "29.870000",
       "nodeId": "111122223333:us-east-1:i-0a3tweb00000000001",
       "note": "only this application",
@@ -239,11 +424,31 @@
       "standbyAz": null
     },
     {
+      "allocatedShown": {
+        "amount": "45.82",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "allocatedUsd": "45.820000",
       "asg": null,
       "boxId": "subnet:111122223333:us-east-1:subnet-0a3tpub000000000a",
       "kind": "nat_gateway",
       "label": "shop-nat-a",
+      "nodeCostShown": {
+        "amount": "45.82",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "nodeCostUsd": "45.820000",
       "nodeId": "111122223333:us-east-1:nat-0a3t00000000000a",
       "note": "only this application",
@@ -258,11 +463,31 @@
       "standbyAz": null
     },
     {
+      "allocatedShown": {
+        "amount": "4.35",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "allocatedUsd": "4.350000",
       "asg": null,
       "boxId": "services:111122223333:us-east-1",
       "kind": "s3_bucket",
       "label": "shop-prod-flowlogs",
+      "nodeCostShown": {
+        "amount": "4.35",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "nodeCostUsd": "4.350000",
       "nodeId": "111122223333:us-east-1:shop-prod-flowlogs",
       "note": "only this application",
@@ -277,11 +502,31 @@
       "standbyAz": null
     },
     {
+      "allocatedShown": {
+        "amount": "7.25",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "allocatedUsd": "7.250000",
       "asg": null,
       "boxId": "asg:111122223333:us-east-1:asg:shop-web-asg",
       "kind": "ebs_volume",
       "label": "vol-0a3tweb0000000001",
+      "nodeCostShown": {
+        "amount": "7.25",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "nodeCostUsd": "7.250000",
       "nodeId": "111122223333:us-east-1:vol-0a3tweb0000000001",
       "note": "only this application",
@@ -296,23 +541,83 @@
       "standbyAz": null
     }
   ],
+  "notDrawnShown": {
+    "amount": "0.00",
+    "basis": null,
+    "currency": "USD",
+    "estimated": false,
+    "kind": "days",
+    "noRate": false,
+    "rate": null,
+    "rateDate": null
+  },
   "notDrawnUsd": "0.000000",
   "notTiedBreakdown": [
     {
       "category": "Credit",
+      "costShown": {
+        "amount": "-58.00",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "days",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "costUsd": "-58.000000"
     }
   ],
+  "notTiedShown": {
+    "amount": "11.60",
+    "basis": null,
+    "currency": "USD",
+    "estimated": false,
+    "kind": "days",
+    "noRate": false,
+    "rate": null,
+    "rateDate": null
+  },
   "notTiedUsd": "11.600000",
   "period": {
     "days": 29,
     "start": "2026-11-01",
     "through": "2026-11-29"
   },
+  "roundingShown": {
+    "amount": "0.00",
+    "basis": null,
+    "currency": "USD",
+    "estimated": false,
+    "kind": "days",
+    "noRate": false,
+    "rate": null,
+    "rateDate": null
+  },
   "roundingUsd": "0.000000",
+  "sharedShown": {
+    "amount": "33.93",
+    "basis": null,
+    "currency": "USD",
+    "estimated": false,
+    "kind": "days",
+    "noRate": false,
+    "rate": null,
+    "rateDate": null
+  },
   "snapshotAt": "2026-12-16T09:00:00Z",
   "snapshotId": "00000000-0000-4000-8000-000000000003",
   "status": "suggested",
+  "totalShown": {
+    "amount": "121.22",
+    "basis": null,
+    "currency": "USD",
+    "estimated": false,
+    "kind": "days",
+    "noRate": false,
+    "rate": null,
+    "rateDate": null
+  },
   "totalUsd": "121.220000",
   "truncated": false
 }

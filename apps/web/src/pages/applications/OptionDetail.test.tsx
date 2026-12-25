@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { demoOptionDetail } from '../../api/demoDeploy'
 import { breakEvenFor, withDetailParts } from '../../api/demoDeployScreens'
+import { demoShowRanges } from '../../api/demoMoney'
 import type { BreakEvenView, BuildRequest, OptionDetail as OptionDetailView } from '../../api/deploy'
 import { API_ERROR, httpError } from '../../api/deployShapes'
 import { ApiError, type Role } from '../../api/types'
@@ -36,7 +37,8 @@ async function mount(
   const ws = await workspace(role)
   const g = detailFor(ws.connectionId)
   vi.spyOn(ws.api, 'getApplication').mockResolvedValue(g)
-  const detail = detailOver(withDetailParts(demoOptionDetail('shop', W, 'ecs_fargate', null)))
+  // As the API sends it: each USD figure also as the reader reads it (USD here), rounded once.
+  const detail = demoShowRanges(detailOver(withDetailParts(demoOptionDetail('shop', W, 'ecs_fargate', null))), 'USD', null, '2026-12-24')
   const error = typeof missing === 'string' ? new ApiError(404, missing) : missing
   const get = error
     ? vi.spyOn(ws.api, 'getOptionDetail').mockRejectedValue(error)

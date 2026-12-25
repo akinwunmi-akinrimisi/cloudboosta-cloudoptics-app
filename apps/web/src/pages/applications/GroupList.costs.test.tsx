@@ -1,7 +1,19 @@
 import { cleanup, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { costsFor, GROUP, listFor, open, workspace } from './testing'
+import type { Shown } from '../../lib/money'
+import { costsFor, GROUP, listFor, open, usdShown, workspace } from './testing'
+
+const naira = (amount: string, estimated = false): Shown => ({
+  amount,
+  currency: 'NGN',
+  kind: 'days',
+  estimated,
+  rate: null,
+  rateDate: '2026-11-29',
+  basis: 'official',
+  noRate: false,
+})
 
 // ADR-023 screen 2, cost per application (stage 3 Task 9): each application's cost for the
 // period, the "where the money goes" summary that adds up to the total, the period and its
@@ -17,12 +29,12 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function setUp(over: Parameters<typeof costsFor>[1] = {}, view: 'usd' | 'local' | 'both' = 'usd') {
+async function setUp(over: Parameters<typeof costsFor>[1] = {}, currency: 'USD' | 'NGN' | 'GBP' = 'USD') {
   const w = await workspace('member')
   vi.spyOn(w.api, 'listApplications').mockResolvedValue(listFor(w.connectionId))
   const costs = vi.spyOn(w.api, 'listMapCosts').mockResolvedValue(costsFor(w.connectionId, over))
   const me = await w.api.me()
-  vi.spyOn(w.api, 'me').mockResolvedValue({ ...me, preferredCurrencyView: view })
+  vi.spyOn(w.api, 'me').mockResolvedValue({ ...me, currency })
   return { ...w, costs }
 }
 
@@ -84,29 +96,35 @@ describe('Applications: costs', () => {
     expect(screen.queryByText("These totals don't add up yet. We're checking.")).toBeNull()
   })
 
-  // Parts that each round up (10.005 + 10.005 + 9.99 = 30.00): rounded one by one they would show
-  // 30.01. The total is rounded once and shared out by largest remainder, in every view.
-  it.each(['usd', 'local', 'both'] as const)('displayed rows add up to the displayed total (%s)', async (view) => {
-    const fx = { currency: 'NGN', rate: '1612.123457', estimated: false, basis: 'manual' }
+  // The server shares the rows out with the total (costmap/local.py; 10.005 + 10.005 + 9.99
+  // rounded one by one would show 30.01): the screen shows its strings as they are (B1).
+  it("displayed rows are the server's, adding up to the displayed total", async () => {
     const [base] = costsFor('x')
     const w = await setUp(
       {
-        fx,
         totalUsd: '30.000000',
+        totalShown: naira('48363.70'),
+        summary: [
+          { key: 'applications', shown: naira('0.00') },
+          { key: 'shared', shown: naira('16129.80') },
+          { key: 'not-in-application', shown: naira('16129.79') },
+          { key: 'data-transfer', shown: naira('16104.11') },
+          { key: 'not-found', shown: naira('0.00') },
+        ],
         applications: [],
-        shared: [{ groupId: GROUP.shared, costUsd: '10.005000' }],
+        shared: [{ groupId: GROUP.shared, costUsd: '10.005000', costShown: naira('16129.80') }],
         notInApplicationUsd: '10.005000',
-        dataTransferNotTied: [{ accountId: '111122223333', region: 'us-east-1', costUsd: '9.990000' }],
+        dataTransferNotTied: [{ accountId: '111122223333', region: 'us-east-1', costUsd: '9.990000', costShown: naira('16104.11') }],
         notTied: [],
         costedNotDiscovered: { ...base!.costedNotDiscovered!, totalUsd: '0.000000', count: 0, top: [] },
       },
-      view,
+      'NGN',
     )
     open(w.api, '/applications')
     const rows = within(await summary()).getAllByRole('row')
+    expect(rows.map((r) => r.textContent)).toContain('Shared₦16,129.80')
     const [parts, total] = displayed(rows)
-    if (view !== 'local') expect(total.usd).toBe(3000)
-    if (view !== 'usd') expect(total.local).toBe(4836370) // 30 x 1612.123457 = 48,363.70
+    expect(total.local).toBe(4836370)
     expect(parts).toEqual(total)
   })
 
@@ -133,26 +151,28 @@ describe('Applications: costs', () => {
     expect(screen.getByText('$288.50')).toBeTruthy()
   })
 
-  it('converts with the period rate in local and both views', async () => {
-    const fx = { currency: 'NGN', rate: '1612.5', estimated: true, basis: 'reference' }
-    const w = await setUp({ fx }, 'local')
+  it("CUR-AC3 shows the server's figures in the viewer's currency only, with the period's average in words", async () => {
+    const fx = { currency: 'NGN', rate: '1612.5', estimated: true, basis: 'market' as const }
+    const w = await setUp({ fx, totalShown: naira('465206.25', true) }, 'NGN')
     open(w.api, '/applications')
     const region = await summary()
     expect(within(region).getByText('≈₦465,206.25')).toBeTruthy()
-    expect(screen.getByText('Billed in USD; converted at about ≈₦1,612.50 per $ (average of daily rates).')).toBeTruthy()
+    expect(screen.getByText("Billed in USD; each day converted at that day's market rate (average about ≈NGN 1,612.50 per $).")).toBeTruthy()
     cleanup()
     vi.restoreAllMocks()
     localStorage.clear()
-    const both = await setUp({ fx }, 'both')
-    open(both.api, '/applications')
-    expect(within(await summary()).getByText('$288.50 · ≈₦465,206.25')).toBeTruthy()
+    // A USD viewer of the same workspace reads USD alone (CUR AC2).
+    const usd = await setUp({ fx: null }, 'USD')
+    open(usd.api, '/applications')
+    expect(within(await summary()).getByText('$288.50')).toBeTruthy()
   })
 
   it('falls back to USD with note when fxMissing', async () => {
-    const w = await setUp({ fx: null, fxMissing: true }, 'local')
+    const w = await setUp({ fx: null, fxMissing: true, totalShown: { ...usdShown('288.50'), noRate: true } }, 'NGN')
     open(w.api, '/applications')
     const region = await summary()
-    expect(within(region).getByText('$288.50')).toBeTruthy()
+    // Never USD passed off as naira: each figure says so (fail closed).
+    expect(within(region).getByText('$288.50 (no NGN rate)')).toBeTruthy()
     expect(screen.getByText('No NGN rate for some days; amounts in USD.')).toBeTruthy()
   })
 

@@ -10,7 +10,8 @@ import { useEscapeToClose } from '../components/overlay'
 import { Alert, Button, Card, Field, cx } from '../components/ui'
 import { ForecastPanel, WhatChanged } from './Forecast'
 import type { CloudWords } from '../lib/providers'
-import { DIMENSIONS, useCloudWords, useMoney, useWorkspace } from './Workspace'
+import type { Shown } from '../lib/money'
+import { DIMENSIONS, ShownAmount, useCloudWords, useDailyBars, useMoney, useWorkspace } from './Workspace'
 
 const RANGES = [30, 90] as const
 
@@ -64,7 +65,6 @@ export function monthLabel(month: string): string {
 export function Costs() {
   const api = useApi()
   const { tenantId } = useWorkspace()
-  const { money } = useMoney()
   const words = useCloudWords()
   const [days, setDays] = useState<(typeof RANGES)[number]>(30)
   const [dimension, setDimension] = useState<CostDimension>('service')
@@ -78,6 +78,8 @@ export function Costs() {
   const ended = (months.data?.months ?? []).filter((m) => m.state !== 'current')
   const past = ended.find((m) => m.month === chosen) ?? null
   const month = past?.month ?? null
+  // A past month's own rates, however long ago it was (CUR AC7): the tooltips' month average.
+  const { show, currency } = useMoney(month ? { from: `${month}-01`, to: monthEnd(month) } : undefined)
   const daily = useQuery({
     queryKey: ['cost-daily', tenantId, month ?? days],
     queryFn: () => api.costDaily(tenantId as string, days, month),
@@ -88,9 +90,11 @@ export function Costs() {
     queryFn: () => api.costBreakdown(tenantId as string, dimension, 25, month),
     enabled: tenantId !== null,
   })
-  const points = daily.data?.points ?? []
+  // Each day at its own rate, and each item day by day, converted and rounded once by the API
+  // (CUR AC7; review B1, B2).
+  const shown = useDailyBars(daily.data?.points ?? [])
+  const points = shown.bars
   const items = breakdown.data?.items ?? []
-  const total = points.reduce((sum, p) => sum + p.amount, 0)
   const provisional = daily.data?.source === 'cost_explorer'
   const breakdownMonth = breakdown.data ? monthLabel(breakdown.data.month) : ''
 
@@ -122,7 +126,7 @@ export function Costs() {
           </label>
         )}
       </div>
-      {past && <PastMonth month={past} money={money} words={words} />}
+      {past && tenantId !== null && <PastMonth tenantId={tenantId} month={past} words={words} />}
       {daily.data && daily.data.source === null && (
         <Alert tone="info">
           Costs appear here once the first {words.awsOnly ? 'report from AWS' : 'bill'} is loaded.
@@ -138,7 +142,9 @@ export function Costs() {
           <div>
             <h2 className="text-base font-semibold">Daily spend{past && ` · ${monthLabel(past.month)}`}</h2>
             <p className="text-xs text-muted">
-              {points.length > 0 ? `${money(total)} over ${points.length} days` : 'No daily data yet'}
+              {points.length > 0
+                ? `${shown.total}${shown.missing ? ` (no ${currency} rate for some days)` : ''} over ${points.length} days`
+                : 'No daily data yet'}
             </p>
           </div>
           <div className="flex flex-wrap items-start gap-2">
@@ -166,7 +172,7 @@ export function Costs() {
           </div>
         </div>
         {daily.isLoading && <p className="text-sm text-secondary">Loading…</p>}
-        {points.length > 0 && <DailySpendChart points={points} currency="USD" />}
+        {points.length > 0 && <DailySpendChart points={points} currency={shown.currency} total={shown.total} />}
       </Card>
       <Card className="p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
@@ -175,7 +181,7 @@ export function Costs() {
               Spend by {dimension} · {breakdownMonth}
             </h2>
             <p className="text-xs text-muted">
-              {breakdown.data && breakdown.data.total > 0 ? `${money(breakdown.data.total)} excluding tax` : ''}
+              {breakdown.data && breakdown.data.total > 0 ? `${show(breakdown.data.totalShown)} excluding tax` : ''}
             </p>
           </div>
           <div className="flex flex-wrap items-start gap-2">
@@ -226,7 +232,7 @@ export function Costs() {
                     )}
                   </td>
                   <td className="py-2 text-right tabular-nums">
-                    {money(item.amount)} <span className="text-xs text-muted">{Math.round(item.share * 100)}%</span>
+                    <ShownAmount value={item.shown} /> <span className="text-xs text-muted">{Math.round(item.share * 100)}%</span>
                   </td>
                   <td className="hidden py-2 pl-4 sm:table-cell">
                     <div className="h-1.5 rounded-full bg-surface-2">
@@ -252,13 +258,19 @@ export function Costs() {
 }
 
 /** Which ended month is shown, whether its figures are final, and its monthly report. */
-function PastMonth({ month: m, money, words }: { month: CostMonth; money: (usd: number) => string; words: CloudWords }) {
+function PastMonth({ tenantId, month: m, words }: { tenantId: string; month: CostMonth; words: CloudWords }) {
+  const api = useApi()
   const cloud = words.single ?? 'each provider'
   const name = monthLabel(m.month)
+  // The month's total as the API converts it: each day at its own rate, rounded once (CUR AC7).
+  const summary = useQuery({
+    queryKey: ['cost-summary', tenantId, m.month],
+    queryFn: () => api.costSummary(tenantId, m.month),
+  })
   return (
     <Alert tone={m.state === 'final' ? 'info' : 'warning'}>
       <p>
-        <strong>{name}</strong>: {money(m.total)} after credits,{' '}
+        <strong>{name}</strong>: {summary.data ? <ShownAmount value={summary.data.monthToDate?.effectiveShown} /> : '…'} after credits,{' '}
         {m.source === 'cur'
           ? `from the ${words.single ? `${words.single} ` : ''}bills`
           : `provisional figures from ${words.provisional}`}
@@ -291,7 +303,7 @@ export function CreditsCard({ tenantId }: { tenantId: string }) {
   const api = useApi()
   const words = useCloudWords()
   const { me } = useWorkspace()
-  const { money } = useMoney()
+  const { money, show } = useMoney()
   const isAdmin = me?.memberships.find((m) => m.tenantId === tenantId)?.role === 'admin'
   const [editing, setEditing] = useState(false)
   const editButton = useRef<HTMLButtonElement>(null)
@@ -339,19 +351,14 @@ export function CreditsCard({ tenantId }: { tenantId: string }) {
           if you have more credits.
         </Alert>
       )}
-      {c.status !== 'no_credits' && <RunwayFigures c={c} money={money} />}
-      {c.daily.some((d) => d.amount > 0) && (
-        <div className="mt-4">
-          <p className="mb-1 text-xs text-muted">Credits applied per day</p>
-          <DailySpendChart points={c.daily} currency="USD" label="Credits applied per day" />
-        </div>
-      )}
+      {c.status !== 'no_credits' && <RunwayFigures c={c} money={money} show={show} />}
+      {c.daily.some((d) => d.amount > 0) && <CreditsChart daily={c.daily} />}
       {c.balance && (
         <p className="mt-3 text-xs text-muted">
           Balance {money(c.balance.amountUsd)} on {dateLabel(c.balance.asOf)}
           {c.balance.expiresOn && `, expiring ${dateLabel(c.balance.expiresOn)}`}
           {c.balance.enteredBy && `, entered by ${c.balance.enteredBy}`}
-          {c.balance.note && ` (${c.balance.note})`}. Credits applied since: {money(c.usedSinceBalanceUsd ?? 0)}.
+          {c.balance.note && ` (${c.balance.note})`}. Credits applied since: {show(c.usedSinceBalanceShown)}.
         </p>
       )}
       {editing && (
@@ -363,9 +370,32 @@ export function CreditsCard({ tenantId }: { tenantId: string }) {
   )
 }
 
-function RunwayFigures({ c, money }: { c: CreditsRunway; money: (usd: number) => string }) {
+/** Credits applied per day, each day at its own rate (CUR AC4, AC7; review S4). */
+function CreditsChart({ daily }: { daily: { date: string; amount: number }[] }) {
+  const shown = useDailyBars(daily)
+  return (
+    <div className="mt-4">
+      <p className="mb-1 text-xs text-muted">Credits applied per day</p>
+      <DailySpendChart points={shown.bars} currency={shown.currency} total={shown.total} label="Credits applied per day" />
+    </div>
+  )
+}
+
+/**
+ * The runway's figures: what was applied, day by day at each day's rate (CUR AC7); the average,
+ * what is left and the bill without credits look ahead, so today's rate.
+ */
+function RunwayFigures({
+  c,
+  money,
+  show,
+}: {
+  c: CreditsRunway
+  money: (usd: number) => string
+  show: (shown: Shown | null | undefined) => string
+}) {
   const figures: [string, string][] = [
-    ['Applied this month', money(c.appliedMonthUsd)],
+    ['Applied this month', show(c.appliedMonthShown)],
     ['Average a day', money(c.burnUsdDay)],
     ['Left', c.remainingUsd === null ? '—' : money(c.remainingUsd)],
     [

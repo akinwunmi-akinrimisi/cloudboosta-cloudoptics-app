@@ -7,14 +7,17 @@ setup('the stack is the E2E stack, with an NGN reference rate', async ({ request
   const ready = await request.get(`${API_URL}/readyz`)
   expect(await ready.json()).toEqual({ status: 'ready', environment: 'test' })
 
-  // Cloudoptics staff set the rate the workspace's local currency uses. A rate is carried
-  // forward for five days at most, so there is one for every day since the start of last
-  // month: every day of the fixture bills up to today has one. Tomorrow gets one too, so a run that
-  // crosses midnight UTC still finds a rate for its new "today" and shows no "≈".
+  // Cloudoptics staff set the rate the workspace's local currency uses. Each day's cost converts
+  // at that day's rate and a day with spend but no rate stays in USD (PRD v2 CUR AC7, fail
+  // closed). The fixture bills cover every day of last month and of this month, to its last day,
+  // so every one of those days gets a rate. Tomorrow gets one too, so a run that crosses midnight
+  // UTC on a month's last day still finds a rate for its new "today" and shows no "≈".
   const staff = await signInApi(request, STAFF_EMAIL, { name: 'FX Staff' })
   const now = new Date()
   const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
-  for (let day = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1); day <= today + 86_400_000; day += 86_400_000) {
+  const monthEnd = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)
+  const last = Math.max(monthEnd, today + 86_400_000)
+  for (let day = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1); day <= last; day += 86_400_000) {
     await staff.send('POST', '/v1/admin/fx/rates', {
       currency: 'NGN',
       rate: String(NGN_RATE),

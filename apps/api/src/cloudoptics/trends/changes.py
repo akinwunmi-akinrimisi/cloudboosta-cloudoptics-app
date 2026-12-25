@@ -10,9 +10,10 @@ naming the usage type whose change in the same direction was largest.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 from datetime import date, timedelta
+from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,6 +32,9 @@ class Contributor:
     previous_usd: float
     usage_type: str | None  # the usage type behind most of the change
     usage_type_change_usd: float
+    #: ``usd`` and ``previous_usd`` by day, so the change converts day by day (CUR B2).
+    days: queries.ByDay = field(default_factory=dict)
+    previous_days: queries.ByDay = field(default_factory=dict)
 
     @property
     def change_usd(self) -> float:
@@ -52,6 +56,8 @@ class WhatChanged:
     previous_usd: float
     rises: list[Contributor]
     falls: list[Contributor]
+    days: queries.ByDay = field(default_factory=dict)
+    previous_days: queries.ByDay = field(default_factory=dict)
 
     @property
     def change_usd(self) -> float:
@@ -71,15 +77,22 @@ def periods(last: date) -> tuple[tuple[date, date], tuple[date, date]]:
     return (start, last), (prev_start, min(prev_start + (last - start), prev_end))
 
 
-def contributors(rows: list[queries.ChangeRow]) -> list[Contributor]:
-    """Every service and region whose spend changed by at least USD 1, biggest first."""
+def contributors(
+    rows: list[queries.ChangeRow], by_day: Iterable[queries.ChangeDay] = ()
+) -> list[Contributor]:
+    """Every service and region whose spend changed by at least USD 1, biggest first;
+    ``by_day``: their spend by day (``queries.change_rows``)."""
     groups: dict[tuple[str, str | None], dict[str | None, list[float]]] = {}
     names: dict[str, str] = {}
+    days: dict[tuple[str, str | None], tuple[queries.ByDay, queries.ByDay]] = {}
     for r in rows:
         by_type = groups.setdefault((r.service_code, r.region), {})
         sums = by_type.setdefault(r.usage_type, [0.0, 0.0])
         sums[0 if r.current else 1] += r.amount
         names[r.service_code] = r.service_name or names.get(r.service_code) or r.service_code
+    for d in by_day:
+        side = days.setdefault((d.service_code, d.region), ({}, {}))[0 if d.current else 1]
+        side[d.usage_date] = side.get(d.usage_date, Decimal(0)) + d.amount
     out: list[Contributor] = []
     for (code, region), by_type in groups.items():
         usd = sum(s[0] for s in by_type.values())
@@ -100,6 +113,8 @@ def contributors(rows: list[queries.ChangeRow]) -> list[Contributor]:
                 previous_usd=round(previous, 2),
                 usage_type=usage_type if sign * type_change > 0 else None,
                 usage_type_change_usd=round(type_change, 2),
+                days=days.get((code, region), ({}, {}))[0],
+                previous_days=days.get((code, region), ({}, {}))[1],
             )
         )
     return sorted(out, key=lambda c: -abs(c.change_usd))
@@ -129,8 +144,9 @@ async def what_changed(
         if span is None:
             return None
         current, previous = periods(span[1])
-    rows = await queries.change_rows(session, current, previous)
-    found = contributors(rows)
+    read = await queries.change_rows(session, current, previous)
+    rows = read.rows
+    found = contributors(rows, read.days)
     return WhatChanged(
         month=current[0],
         current=current,
@@ -139,23 +155,40 @@ async def what_changed(
         previous_usd=round(sum(r.amount for r in rows if not r.current), 2),
         rises=[c for c in found if c.change_usd > 0][:limit],
         falls=[c for c in found if c.change_usd < 0][:limit],
+        days=_by_day(d for d in read.days if d.current),
+        previous_days=_by_day(d for d in read.days if not d.current),
     )
 
 
-def sentence(c: Contributor, money: Callable[[float], str]) -> str:
+def _by_day(days: Iterable[queries.ChangeDay]) -> queries.ByDay:
+    out: queries.ByDay = {}
+    for d in days:
+        out[d.usage_date] = out.get(d.usage_date, Decimal(0)) + d.amount
+    return out
+
+
+def sentence(c: Contributor, money: Callable[[float], str], amount: str | None = None) -> str:
     """FR-ANA-12's template: "{service} in {region} rose {amount} ({pct}) mainly due to
-    {usage type}"."""
+    {usage type}". ``amount``: the change as already worded (in the reader's currency, day
+    by day); else ``money`` of the USD change."""
     where = f"{c.service_name} in {c.region}" if c.region else c.service_name
     verb = "rose" if c.change_usd > 0 else "fell"
     pct = c.change_percent
     detail = "new this month" if pct is None else f"{pct:+.0f}%"
-    text_ = f"{where} {verb} {money(abs(c.change_usd))} ({detail})"
+    text_ = f"{where} {verb} {amount or money(abs(c.change_usd))} ({detail})"
     if c.usage_type:
         text_ += f" mainly due to {c.usage_type}"
     return text_ + "."
 
 
-def headline(w: WhatChanged | None, money: Callable[[float], str]) -> str | None:
-    """The biggest change as one sentence, for the weekly digest and the monthly report."""
+def headline(
+    w: WhatChanged | None,
+    money: Callable[[float], str],
+    amount_of: Callable[[Contributor], str] | None = None,
+) -> str | None:
+    """The biggest change as one sentence, for the weekly digest and the monthly report.
+    ``amount_of``: the change as worded for the reader (day by day in their currency)."""
     top = w.top() if w else None
-    return None if top is None else sentence(top, money)
+    if top is None:
+        return None
+    return sentence(top, money, None if amount_of is None else amount_of(top))

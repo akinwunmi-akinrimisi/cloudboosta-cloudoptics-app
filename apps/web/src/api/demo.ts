@@ -1,4 +1,7 @@
-import type { CurrencyMode } from '../lib/currency'
+import type { RateView, ViewCurrency } from '../lib/currency'
+import type { Shown } from '../lib/money'
+import type { ShowItem } from '../lib/shownStore'
+import { addDec, decText, demoShow, demoShowRanges, mulDec, parseDec, roundHalfEven } from './demoMoney'
 import { read, write } from '../lib/storage'
 import type {
   AnswersInput,
@@ -135,6 +138,7 @@ import type {
   CostMonths,
   CostSummary,
   CurrentRate,
+  ShowResult,
   DailyCosts,
   DataDeletion,
   DeletionVerification,
@@ -167,6 +171,7 @@ import type {
   TenantChange,
   TenantDeletion,
   UsageSeries,
+  ReportCurrencyView,
 } from './types'
 import { ApiError } from './types'
 import { demoAdvisory, demoCommitments, demoR8 } from './demoCommitments'
@@ -907,10 +912,96 @@ function load(): State {
   const raw = read('local', KEY)
   if (!raw) return empty()
   try {
-    return { ...empty(), ...(JSON.parse(raw) as State) }
+    const state = { ...empty(), ...(JSON.parse(raw) as State) }
+    // A session saved before currency choice (PRD v2 CUR): everyone starts on USD (AC2), and the
+    // workspace's old display currency is what its bills are paid in (AC9).
+    if (state.me && !state.me.currency) state.me.currency = 'USD'
+    for (const t of state.tenants) {
+      const old = t as Tenant & { displayCurrency?: string }
+      if (!t.paidInCurrency) t.paidInCurrency = old.displayCurrency ?? 'USD'
+    }
+    return state
   } catch {
     return empty()
   }
+}
+
+/** Demo rates: one per currency, the same every day (a real workspace has staff-set daily rates). */
+function demoRate(currency: string): number | null {
+  return currency === 'USD' ? 1 : (DEMO_RATES[currency] ?? null)
+}
+
+/** A demo rate as the API sends it: a decimal string, six places. */
+function demoRateText(currency: string): string | null {
+  const rate = demoRate(currency)
+  return rate === null ? null : decText(roundHalfEven(parseDec(String(rate)), 6))
+}
+
+/** The demo's stand-in for a report's currency view (apps/api reporting/monthly.py). */
+function demoReportView(
+  currency: 'USD' | 'NGN' | 'GBP',
+  lastDay: string,
+  f: {
+    usd: number
+    previousUsd: number
+    drivers: [number, number][]
+    credits: number
+    anomalies: number
+    open: number
+    done: number
+    top: number[]
+  },
+): ReportCurrencyView {
+  const rate = demoRateText(currency)
+  // The month before at a rate 3% lower (a currency that weakened), six places as the API keeps it.
+  const before = rate === null ? null : decText(roundHalfEven(mulDecText(rate, '0.97'), 6))
+  const previousDay = `${lastDay.slice(0, 8)}01`
+  const at = (usd: number, r: string | null, day = lastDay) =>
+    demoShow([{ days: [[day, String(usd)]] }], currency, r, day)[0]!
+  const latest = (usd: number) => demoShow([{ usd: String(usd) }], currency, rate, lastDay)[0]!
+  const minus = (a: Shown, b: Shown): Shown => ({ ...a, amount: subText(a.amount, b.amount), rate: null })
+  const total = at(f.usd, rate)
+  const previousTotal = at(f.previousUsd, before, previousDay)
+  const usage = currency === 'USD' || before === null ? null : at(f.usd - f.previousUsd, before).amount
+  return {
+    currency,
+    basis: 'official',
+    estimated: false,
+    total,
+    previousTotal,
+    change: minus(total, previousTotal),
+    usageEffect: usage,
+    fxEffect: usage === null ? null : subText(subText(total.amount, previousTotal.amount), usage),
+    rate,
+    previousRate: before,
+    latestRate: rate,
+    latestDate: lastDay,
+    creditsApplied: at(f.credits, rate),
+    anomaliesImpact: at(f.anomalies, rate),
+    openSavings: latest(f.open),
+    doneSavings: latest(f.done),
+    realisedSavings: latest(0),
+    drivers: f.drivers.map(([now, then]) => {
+      const a = at(now, rate)
+      const b = at(then, before, previousDay)
+      return { usd: a, previous: b, change: minus(a, b) }
+    }),
+    topSavings: f.top.map(latest),
+  }
+}
+
+function mulDecText(a: string, b: string): ReturnType<typeof parseDec> {
+  return mulDec(parseDec(a), parseDec(b))
+}
+
+/** a - b, both decimal strings rounded to the same minor unit: exact, nothing rounded. */
+function subText(a: string, b: string): string {
+  const neg = parseDec(b)
+  return decText(addDec(parseDec(a), { units: -neg.units, scale: neg.scale }))
+}
+
+function isoDay(d: Date): string {
+  return d.toISOString().slice(0, 10)
 }
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -1074,7 +1165,7 @@ export class DemoApi implements Api {
             id: randomId(),
             email: email.toLowerCase(),
             displayName: name ?? null,
-            preferredCurrencyView: 'both',
+            currency: 'USD',
             memberships: [],
           }
     if (existing && existing.email !== email.toLowerCase()) {
@@ -1101,7 +1192,7 @@ export class DemoApi implements Api {
       id: randomId(),
       name: 'Kola Pay',
       countryCode: 'NG',
-      displayCurrency: currency,
+      paidInCurrency: currency,
       timeZone,
       mfaRequired: false,
       status: 'active',
@@ -1142,7 +1233,7 @@ export class DemoApi implements Api {
         id: randomId(),
         email: 'aisha@kolapay.example',
         displayName: 'Aisha (sample)',
-        preferredCurrencyView: 'both',
+        currency: 'USD',
         memberships: [{ tenantId: tenant.id, tenantName: tenant.name, role: 'admin' }],
       },
       tenants: [tenant],
@@ -1163,9 +1254,10 @@ export class DemoApi implements Api {
     return structuredClone(this.requireMe())
   }
 
-  async updateMe(view: CurrencyMode): Promise<Me> {
+  async updateMe(currency: ViewCurrency): Promise<Me> {
+    await this.tick()
     const me = this.requireMe()
-    me.preferredCurrencyView = view
+    me.currency = currency
     this.save()
     return structuredClone(me)
   }
@@ -1180,7 +1272,7 @@ export class DemoApi implements Api {
       id: randomId(),
       name,
       countryCode: body.countryCode,
-      displayCurrency: currency,
+      paidInCurrency: currency,
       timeZone: tz,
       mfaRequired: false,
       status: 'active',
@@ -1242,7 +1334,8 @@ export class DemoApi implements Api {
       actualUsd = byAccount.total ? (total * part) / byAccount.total : 0
     }
     const forecastUsd = summary.forecast && total ? (summary.forecast.amount * actualUsd) / total : null
-    const rate = b.currency === 'USD' ? 1 : ((await this.fxCurrent(tenantId)).quote?.rate ?? null)
+    // The budget's own currency at today's rate (CUR AC8).
+    const rate = demoRate(b.currency)
     const round = (n: number) => Math.round(n * 100) / 100
     const amountUsd = rate ? round(b.amount / rate) : null
     const hasData = summary.status === 'ready' || summary.status === 'provisional'
@@ -1277,9 +1370,9 @@ export class DemoApi implements Api {
   }
 
   private checkBudget(tenantId: string, body: Partial<BudgetInput>): void {
-    const local = this.tenant(tenantId).displayCurrency
-    if (body.currency && body.currency !== 'USD' && body.currency !== local) {
-      throw new ApiError(422, `A budget is in USD or the workspace currency (${local}).`)
+    const allowed = [...new Set(['USD', 'NGN', 'GBP', this.tenant(tenantId).paidInCurrency])]
+    if (body.currency && !allowed.includes(body.currency)) {
+      throw new ApiError(422, `A budget is in one of ${allowed.join(', ')}.`)
     }
     if (body.amount !== undefined && !(body.amount > 0)) throw new ApiError(422, 'The amount must be more than 0.')
     if (body.name !== undefined && !body.name.trim()) throw new ApiError(422, 'A budget needs a name.')
@@ -1710,7 +1803,7 @@ export class DemoApi implements Api {
     const app = this.deployApp(tenantId, groupId)
     const key = (moveId: string) => `${groupId}|${demoMoves(app, () => false, () => false).workloads[0]!.workloadId}|${moveId}`
     const asked = new Set((this.deploy.builds[groupId] ?? []).map((b) => b.itemId))
-    return structuredClone(demoMoves(app, (m) => this.deploy.done[key(m)] === true, (m) => asked.has(m)))
+    return this.shownRanges(structuredClone(demoMoves(app, (m) => this.deploy.done[key(m)] === true, (m) => asked.has(m))))
   }
 
   async markDone(tenantId: string, groupId: string, moveId: string, workloadId: string, done: boolean): Promise<void> {
@@ -1724,19 +1817,25 @@ export class DemoApi implements Api {
 
   async getOptions(tenantId: string, groupId: string): Promise<OptionsView> {
     await this.tick()
-    return structuredClone(demoOptions(this.deployApp(tenantId, groupId)))
+    return this.shownRanges(structuredClone(demoOptions(this.deployApp(tenantId, groupId))))
+  }
+
+  /** The deployment advice's ranges and USD figures in the reader's currency, as the API sends them. */
+  private shownRanges<T>(view: T): T {
+    const currency = this.requireMe().currency
+    return demoShowRanges(view, currency, demoRateText(currency), isoDay(new Date()))
   }
 
   async getOptionDetail(tenantId: string, groupId: string, workloadId: string, optionId: string, variant: string | null): Promise<OptionDetail> {
     await this.tick()
-    return structuredClone(withDetailParts(demoOptionDetail(this.deployApp(tenantId, groupId), workloadId, optionId, variant)))
+    return this.shownRanges(structuredClone(withDetailParts(demoOptionDetail(this.deployApp(tenantId, groupId), workloadId, optionId, variant))))
   }
 
   async getBreakEven(tenantId: string, groupId: string, workloadId: string, optionId: string, variant?: string | null): Promise<BreakEvenView> {
     await this.tick()
     // Answers 404 as the API does (a row held back by the review, or not there), then the PR 10b curves.
     demoBreakEven(this.deployApp(tenantId, groupId), workloadId, optionId, variant ?? null)
-    return structuredClone(breakEvenFor(optionId))
+    return this.shownRanges(structuredClone(breakEvenFor(optionId)))
   }
 
   async getDeployReport(tenantId: string, groupId: string): Promise<ReportView> {
@@ -1783,7 +1882,8 @@ export class DemoApi implements Api {
 
   async getDeployReview(reviewId: string): Promise<ReviewDetail> {
     await this.tick()
-    return structuredClone(demoReview(reviewId, this.staffState))
+    // Staff read the option in USD as billed, rounded once by the API (review_routes usd_shown).
+    return demoShowRanges(structuredClone(demoReview(reviewId, this.staffState)), 'USD', null, isoDay(new Date()))
   }
 
   async decideDeployReview(reviewId: string, body: ReviewDecision): Promise<Decided> {
@@ -1816,7 +1916,8 @@ export class DemoApi implements Api {
 
   async listMapCosts(tenantId: string): Promise<MapCosts[]> {
     await this.tick()
-    const currency = this.tenant(tenantId).displayCurrency
+    this.tenant(tenantId)
+    const currency = this.requireMe().currency
     const rate = currency === 'USD' ? 1 : DEMO_RATES[currency]
     const out = this.mapped(tenantId).map(([c, e]) => demoMapCosts(c.id, e, currency, rate))
     this.save()
@@ -1825,12 +1926,15 @@ export class DemoApi implements Api {
 
   async getApplicationCosts(tenantId: string, groupId: string): Promise<ApplicationCosts> {
     await this.tick()
-    return structuredClone(demoApplicationCosts(this.estateOf(tenantId, groupId), groupId))
+    const currency = this.requireMe().currency
+    const rate = currency === 'USD' ? 1 : DEMO_RATES[currency]
+    return structuredClone(demoApplicationCosts(this.estateOf(tenantId, groupId), groupId, Date.now(), currency, rate))
   }
 
   async getApplicationDiagram(tenantId: string, groupId: string): Promise<Diagram> {
     await this.tick()
-    const currency = this.tenant(tenantId).displayCurrency
+    this.tenant(tenantId)
+    const currency = this.requireMe().currency
     const rate = currency === 'USD' ? 1 : DEMO_RATES[currency]
     const estate = this.estateOf(tenantId, groupId)
     const connectionId = this.mapped(tenantId).find(([, e]) => e === estate)![0].id
@@ -2811,8 +2915,14 @@ export class DemoApi implements Api {
         dataThrough: lastDay.toISOString().slice(0, 10),
         lastLoadAt: now.toISOString(),
         lastLoadStatus: 'succeeded',
-        monthToDate: { effective: past.total, billed: Math.round((past.total + 60) * 100) / 100, credits: -60 },
+        monthToDate: {
+          effective: past.total,
+          billed: Math.round((past.total + 60) * 100) / 100,
+          credits: -60,
+          effectiveShown: this.shownSum(past.total, lastDay.toISOString().slice(0, 10)),
+        },
         previousMonth: before,
+        previousMonthShown: before === null ? null : this.shownSum(before, `${past.month}-01`),
       }
     }
     if (!this.hasData(tenantId)) return empty
@@ -2832,6 +2942,7 @@ export class DemoApi implements Api {
         effective: daily * days,
         billed: daily * days,
         credits: -2 * days,
+        effectiveShown: this.shownSum(daily * days, through.toISOString().slice(0, 10)),
       },
       forecast: {
         amount: daily * daysInMonth,
@@ -2844,6 +2955,7 @@ export class DemoApi implements Api {
         monthlyCharges: 0,
       },
       previousMonth: DEMO_MONTH_TOTALS[0]!,
+      previousMonthShown: this.shownSum(DEMO_MONTH_TOTALS[0]!, `${current}-01`),
     }
   }
 
@@ -2917,17 +3029,27 @@ export class DemoApi implements Api {
       months,
       monthlyChargesUsd: 29,
       trendDays: 90,
+      // The split in the viewer's currency (CUR AC3): the report keeps one view per currency.
       decomposition: {
         month: report.month,
         previousMonth: before,
         usd: s.usd,
         previousUsd: s.previousUsd,
-        local: s.local,
-        previousLocal: s.previousLocal,
-        rate: s.rate,
-        previousRate: s.previousRate,
-        usageEffect: s.usageEffect,
-        fxEffect: s.fxEffect,
+        changeUsd: subText(s.usd.toFixed(2), s.previousUsd.toFixed(2)),
+        ...(() => {
+          // As the API: the report view's strings, converted and rounded once.
+          const v = report.views?.[rate.currency]
+          if (rate.currency === 'USD' || !v)
+            return { local: null, previousLocal: null, rate: null, previousRate: null, usageEffect: null, fxEffect: null }
+          return {
+            local: v.total.amount,
+            previousLocal: v.previousTotal.amount,
+            rate: v.rate,
+            previousRate: v.previousRate,
+            usageEffect: v.usageEffect,
+            fxEffect: v.fxEffect,
+          }
+        })(),
       },
     }
   }
@@ -2961,6 +3083,8 @@ export class DemoApi implements Api {
       return {
         serviceCode, serviceName, region, usd: cur, previousUsd: before, changeUsd: change, changePercent: pct,
         usageType, usageTypeChangeUsd: change,
+        // This month's days less last month's, each day at its own rate, rounded once (CUR AC7).
+        changeShown: this.shownDays([[prevTo, String(-before)], [to, String(cur)]]),
         sentence: `${where} ${change > 0 ? 'rose' : 'fell'} USD ${Math.abs(change).toFixed(2)} (${pct > 0 ? '+' : ''}${pct.toFixed(0)}%) mainly due to ${usageType}.`,
       }
     }
@@ -2985,6 +3109,8 @@ export class DemoApi implements Api {
       changeUsd: Math.round((usd - previousUsd) * 100) / 100,
       rises,
       falls,
+      usdShown: this.shownSum(usd, to),
+      changeShown: this.shownDays([[prevTo, String(-previousUsd)], [to, String(usd)]]),
     }
   }
 
@@ -3025,6 +3151,7 @@ export class DemoApi implements Api {
     const scale = past ? (past.total * 0.97) / rows[dimension].reduce((sum, [, , amount]) => sum + amount, 0) : 1
     if (scale !== 1) rows[dimension] = rows[dimension].map(([k, l, a]) => [k, l, Math.round(a * scale * 100) / 100])
     const total = rows[dimension].reduce((sum, [, , amount]) => sum + amount, 0)
+    const lastDay = past ? `${month}-28` : isoDay(new Date())
     return {
       source: 'cur',
       month,
@@ -3036,15 +3163,18 @@ export class DemoApi implements Api {
         label,
         amount,
         share: Math.round((amount / total) * 10_000) / 10_000,
+        shown: this.shownSum(amount, lastDay),
       })),
+      totalShown: this.shownSum(Math.round(total * 100) / 100, lastDay),
     }
   }
 
   async fxCurrent(tenantId: string): Promise<CurrentRate> {
     await this.tick()
-    const tenant = this.tenant(tenantId)
-    const currency = tenant.displayCurrency
-    const rate = currency === 'USD' ? 1 : DEMO_RATES[currency]
+    this.tenant(tenantId)
+    // The viewer's own currency (CUR AC3).
+    const currency = this.requireMe().currency
+    const rate = demoRateText(currency)
     return {
       currency,
       basis: 'official',
@@ -3059,6 +3189,58 @@ export class DemoApi implements Api {
           }
         : null,
     }
+  }
+
+  /** A month's (or a period's) USD total as the API shows it: day by day, rounded once. */
+  private shownSum(usd: number, lastDay: string): Shown {
+    const currency = this.requireMe().currency
+    return demoShow([{ days: [[lastDay, String(usd)]] }], currency, demoRateText(currency), lastDay)[0]!
+  }
+
+  /** A sum over days as the API shows it: each day at its own rate, added, rounded once. */
+  private shownDays(days: [string, string][]): Shown {
+    const currency = this.requireMe().currency
+    return demoShow([{ days }], currency, demoRateText(currency), days[days.length - 1]?.[0] ?? isoDay(new Date()))[0]!
+  }
+
+  async showMoney(tenantId: string, items: ShowItem[]): Promise<ShowResult> {
+    await this.tick()
+    this.tenant(tenantId)
+    const currency = this.requireMe().currency
+    // The demo's rates never change while it runs: one version.
+    return { currency, basis: 'official', amounts: demoShow(items, currency, demoRateText(currency), isoDay(new Date())), version: 'demo' }
+  }
+
+  async fxView(tenantId: string, range: { from?: string; to?: string } = {}): Promise<RateView> {
+    await this.tick()
+    this.tenant(tenantId)
+    const currency = this.requireMe().currency
+    const today = isoDay(new Date())
+    const latestRate = demoRateText(currency)
+    const quote = (day: string) =>
+      latestRate === null
+        ? null
+        : { rate: latestRate, rateDate: day, basis: 'official' as const, source: 'manual' as const, estimated: false }
+    if (currency === 'USD') return { currency, basis: 'official', bases: ['official'], latest: quote(today), days: [], months: [] }
+    const end = range.to ?? today
+    const start = range.from ?? `${isoDay(new Date(Date.UTC(Number(end.slice(0, 4)) - 1, Number(end.slice(5, 7)) - 1, 1)))}`
+    const days: RateView['days'] = []
+    for (let d = new Date(`${start}T00:00:00Z`); isoDay(d) <= end; d = new Date(d.getTime() + 86_400_000)) {
+      days.push({ date: isoDay(d), quote: quote(isoDay(d)) })
+    }
+    const months = [...new Set(days.map((d) => d.date.slice(0, 7)))].map((month) => {
+      const inMonth = days.filter((d) => d.date.startsWith(month))
+      return {
+        month,
+        from: inMonth[0]!.date,
+        to: inMonth[inMonth.length - 1]!.date,
+        rate: latestRate,
+        estimated: false,
+        basis: latestRate === null ? null : ('official' as const),
+        weighted: false,
+      }
+    })
+    return { currency, basis: 'official', bases: ['official'], latest: quote(today), days, months }
   }
 
   async listAccounts(tenantId: string): Promise<AccountList> {
@@ -3467,7 +3649,8 @@ export class DemoApi implements Api {
   private async demoReport(tenantId: string, month: string): Promise<MonthlyReport> {
     const tenant = this.tenant(tenantId)
     const recs = (await this.listRecommendations(tenantId)).filter((r) => OPEN.includes(r.status))
-    const rate = (await this.fxCurrent(tenantId)).quote?.rate ?? null
+    // The legacy figures are in the currency the bills are paid in (CUR AC9).
+    const rate = demoRate(tenant.paidInCurrency)
     const usd = 1186.4
     const previousUsd = 1237.75
     const prevRate = rate === null ? null : Math.round(rate * 0.97 * 100) / 100
@@ -3480,7 +3663,7 @@ export class DemoApi implements Api {
     return {
       month,
       workspace: tenant.name,
-      currency: tenant.displayCurrency,
+      currency: tenant.paidInCurrency,
       generatedAt: madeAt ?? new Date().toISOString(),
       spend: {
         usd,
@@ -3531,9 +3714,30 @@ export class DemoApi implements Api {
         differencePercent: 0.2,
         checkedAt: `${lastDay}T08:00:00Z`,
         note:
-          `From the AWS bills (CUR 2.0), amortised, after credits, up to ${lastDay}. The bills agree with Cost Explorer (within 1%).` +
-          (rate === null ? '' : ` Converted at each day's official rate; month average ${tenant.displayCurrency} ${rate.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} per USD.`),
+          `From the AWS bills (CUR 2.0), amortised, after credits, up to ${lastDay}. The bills agree with Cost Explorer (within 1%).`,
       },
+      // The report in each currency a person can read (CUR AC4), as the API stores it: every
+      // amount converted and rounded once (review B1); the month before at its own rate.
+      views: Object.fromEntries(
+        (['USD', 'NGN', 'GBP'] as const).map((c) => [
+          c,
+          demoReportView(c, lastDay, {
+            usd,
+            previousUsd,
+            drivers: [
+              [612.3, 668.9],
+              [88.1, 61.4],
+              [214.5, 230.2],
+              [88.3, 81.0],
+            ],
+            credits: -25,
+            anomalies: 189.5,
+            open: Math.round(recs.reduce((t, r) => t + r.savingsUsdMonth, 0) * 100) / 100,
+            done: 18.4,
+            top: recs.slice(0, 5).map((r) => r.savingsUsdMonth),
+          }),
+        ]),
+      ),
     }
   }
 
@@ -3620,7 +3824,19 @@ export class DemoApi implements Api {
     const applied = Math.round(daily.filter((d) => d.date >= monthStart).reduce((t, d) => t + d.amount, 0) * 100) / 100
     const entries = this.state.creditBalances?.[tenantId] ?? []
     const latest = entries[entries.length - 1]
-    const base = { ...empty, dataThrough: last, appliedMonthUsd: applied, burnUsdDay: burn, burnDays: 30, spendBeforeCreditsUsdMonth: 1720.4, daily }
+    // As the API: credits applied day by day, each day at its own rate (demo: one rate).
+    const daysOf = (from: string) =>
+      this.shownDays(daily.filter((d) => d.date >= from).map((d) => [d.date, String(d.amount)] as [string, string]))
+    const base = {
+      ...empty,
+      dataThrough: last,
+      appliedMonthUsd: applied,
+      burnUsdDay: burn,
+      burnDays: 30,
+      spendBeforeCreditsUsdMonth: 1720.4,
+      daily,
+      appliedMonthShown: daysOf(monthStart),
+    }
     if (!latest) return { ...base, status: 'no_balance' }
     const used = Math.round(daily.filter((d) => d.date > latest.asOf).reduce((t, d) => t + d.amount, 0) * 100) / 100
     const remaining = Math.max(Math.round((latest.amountUsd - used) * 100) / 100, 0)
@@ -3644,6 +3860,9 @@ export class DemoApi implements Api {
         enteredAt: latest.enteredAt,
       },
       usedSinceBalanceUsd: used,
+      usedSinceBalanceShown: this.shownDays(
+        daily.filter((d) => d.date > latest.asOf).map((d) => [d.date, String(d.amount)] as [string, string]),
+      ),
       remainingUsd: remaining,
       daysLeft,
       depletionDate: depletion,
@@ -3785,7 +4004,7 @@ export class DemoApi implements Api {
     await this.tick()
     this.tenant(tenantId)
     const settings = structuredClone(this.state.alertSettings?.[tenantId] ?? DEFAULT_ALERT_SETTINGS)
-    const rate = settings.anomalyMinImpactCurrency === 'USD' ? 1 : ((await this.fxCurrent(tenantId)).quote?.rate ?? null)
+    const rate = demoRate(settings.anomalyMinImpactCurrency)
     return {
       settings,
       minImpactUsd: rate ? Math.round((settings.anomalyMinImpact / rate) * 100) / 100 : null,
@@ -3794,9 +4013,9 @@ export class DemoApi implements Api {
   }
 
   async saveAlertSettings(tenantId: string, settings: AlertSettings): Promise<AlertSettingsView> {
-    const local = this.tenant(tenantId).displayCurrency
-    if (![local, 'USD'].includes(settings.anomalyMinImpactCurrency))
-      throw new ApiError(422, `The minimum is in USD or the workspace currency (${local}).`)
+    const allowed = [...new Set(['USD', 'NGN', 'GBP', this.tenant(tenantId).paidInCurrency])]
+    if (!allowed.includes(settings.anomalyMinImpactCurrency))
+      throw new ApiError(422, `The minimum is in one of ${allowed.join(', ')}.`)
     if (!(settings.anomalyMinImpact >= 1)) throw new ApiError(422, 'The minimum must be at least 1.')
     ;(this.state.alertSettings ??= {})[tenantId] = {
       ...structuredClone(settings),
@@ -3908,8 +4127,9 @@ export class DemoApi implements Api {
   }
 
   private advisory(tenantId: string, payer: Connection): SavingsPlanAdvisory {
-    const currency = this.tenant(tenantId).displayCurrency
-    const rate = currency === 'USD' ? 1 : (DEMO_RATES[currency] ?? null)
+    // Exposure is about the currency the bills are paid in (CUR AC9).
+    const currency = this.tenant(tenantId).paidInCurrency
+    const rate = demoRate(currency)
     return demoAdvisory(payer.awsAccountId, payer.id, currency, rate)
   }
 

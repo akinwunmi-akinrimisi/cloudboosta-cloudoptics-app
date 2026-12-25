@@ -16,6 +16,10 @@ row-level security as the second layer).
   ``roundingUsd`` is what per-line rounding leaves: total - drawn - not drawn, at most half a
   micro-dollar per rounding (the total, each line, each line's usage-type groups). It is shown,
   never folded into ``notDrawnUsd``, so that is 0 when nothing is left out.
+- Every amount also comes as its reader sees it (``…Shown``, ``costmap.local``): each cost at
+  the rates of its own days, rounded once. The drawn resources, the members not drawn and the
+  rounding part are shared out to whole minor units with the total (the #149 rule), and each
+  box's figure is the sum of the shared-out resources inside it, so the figures shown add up.
 - ``notTiedUsd`` is data transfer not tied to a resource (``region_unattributed``; ADR-023 A5).
   Credits, tax, support and other charges with no resource are in ``notTiedBreakdown``, by the
   costs route's categories (``cost_routes.NOT_TIED``). Neither is added to the total.
@@ -37,14 +41,16 @@ from decimal import Decimal
 from typing import Any, Literal
 
 from fastapi import APIRouter
+from pydantic import Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cloudoptics.costmap import build, cost_routes, couldnt_see, diagram, group_routes
+from cloudoptics.costmap import build, cost_routes, couldnt_see, diagram, group_routes, local
 from cloudoptics.costmap.cost_routes import Fx, Line, Period
 from cloudoptics.costmap.diagram import BoxKind
 from cloudoptics.costmap.graph import Edge
 from cloudoptics.costmap.routes import CouldntSee
+from cloudoptics.fx.shown import ShownMoney
 from cloudoptics.identity.deps import Session, ViewerAccess
 from cloudoptics.platform.api import ApiModel
 from cloudoptics.platform.settings import get_settings
@@ -128,6 +134,8 @@ class DiagramNodeOut(ApiModel):
     standby_az: str | None
     node_cost_usd: Decimal | None  # None before costing
     allocated_usd: Decimal | None  # None before costing, or when possible
+    node_cost_shown: ShownMoney | None = None  # context ("of y"), rounded on its own
+    allocated_shown: ShownMoney | None = None  # shared out with the diagram's total
     share: Decimal | None
     rule: str | None
     note: str | None
@@ -160,6 +168,13 @@ class Diagram(ApiModel):
     rounding_usd: Decimal | None  # total - drawn - not drawn: per-line rounding only
     not_tied_usd: Decimal | None  # data transfer, connection-level, never in the total (A5)
     not_tied_breakdown: list[cost_routes.CategoryCost]  # the other no-resource charges
+    # The same in the reader's currency (``costmap.local``): shared out, so they add up.
+    total_shown: ShownMoney | None = None
+    not_drawn_shown: ShownMoney | None = None
+    rounding_shown: ShownMoney | None = None
+    not_tied_shown: ShownMoney | None = None
+    shared_shown: ShownMoney | None = None
+    box_shown: dict[str, ShownMoney] = Field(default_factory=dict)
     icons: Literal["aws", "neutral"]
     icon_set: str
     boxes: list[DiagramBoxOut]
@@ -247,6 +262,51 @@ def _node(placed: diagram.Placed, m: Any, shared: set[str], line: Line | None) -
     )
 
 
+def _share_out(
+    out: Diagram, ledger: local.Local, lines: list[Line], left_out: set[str], group_id: uuid.UUID
+) -> None:
+    """The diagram's amounts in the reader's currency: the drawn resources, the members not
+    drawn (those left out, and the lines past the cap) and what is left over, shared out to
+    whole minor units with the application's total; boxes and "shared" sum the shared-out
+    figures."""
+    total = ledger.group_cost(group_id)
+
+    def allocated(line: Line) -> Decimal:
+        return ledger.node.get(line.node_id, Decimal(0)) * (line.share or Decimal(0))
+
+    by_line = {line.node_id: line for line in lines}
+    counted = [n for n in out.nodes if n.allocated_usd is not None and n.node_id in by_line]
+    drawn = [allocated(by_line[n.node_id]) for n in counted]
+    on_lines = sum((allocated(line) for line in lines), Decimal(0))
+    not_drawn = sum((allocated(line) for line in lines if line.node_id in left_out), Decimal(0))
+    not_drawn += total - on_lines  # members past the cap
+    rounding = total - sum(drawn, Decimal(0)) - not_drawn
+    parts, whole = ledger.parts([*drawn, not_drawn, rounding], total)
+    out.total_shown = whole
+    out.not_drawn_shown = parts[len(counted)]
+    out.rounding_shown = parts[len(counted) + 1]
+    shown = {n.node_id: parts[i] for i, n in enumerate(counted)}
+    parent = {b.box_id: b.parent for b in out.boxes}
+    boxes: dict[str, Decimal] = {}
+    shared = Decimal(0)
+    for n in out.nodes:
+        line = by_line.get(n.node_id)
+        if line is not None:
+            n.node_cost_shown = ledger.shown(ledger.node.get(n.node_id, Decimal(0)))
+        if n.node_id not in shown:
+            continue
+        n.allocated_shown = shown[n.node_id]
+        amount = Decimal(shown[n.node_id].amount)
+        if n.shared:
+            shared += amount
+        at: str | None = n.box_id
+        while at:
+            boxes[at] = boxes.get(at, Decimal(0)) + amount
+            at = parent.get(at)
+    out.box_shown = {b: ledger.shown(v) for b, v in boxes.items()}
+    out.shared_shown = ledger.shown(shared)
+
+
 @router.get("/map/applications/{group_id}/diagram", response_model=Diagram)
 async def application_diagram(
     group_id: uuid.UUID, access: ViewerAccess, session: Session
@@ -309,8 +369,12 @@ async def application_diagram(
             nodes, types, edges, [m.node_id for m in members], snapshot_id=str(snapshot_id)
         )
     lines: list[Line] = []
+    ledger: local.Local | None = None
     if state == "ready" and snapshot_id is not None:
-        lines, _ = await cost_routes.line_costs(session, snapshot_id, group_id, connection_id)
+        ledger = await cost_routes.ledger_for(session, t, connection_id, costed)
+        lines, _ = await cost_routes.line_costs(
+            session, snapshot_id, group_id, connection_id, ledger
+        )
         total = cost_routes._usd(
             (
                 await session.execute(cost_routes.GROUP_COST, {"s": snapshot_id, "g": group_id})
@@ -318,12 +382,20 @@ async def application_diagram(
         )
         out.total_usd = total
         out.period = cost_routes._period(costed)
-        out.fx, out.fx_missing = await cost_routes._fx(session, t, connection_id, costed)
+        out.fx, out.fx_missing = cost_routes._fx(ledger), ledger.missing
         out.not_tied_usd = cost_routes._usd(
             (await session.execute(DATA_TRANSFER_NOT_TIED, {"s": snapshot_id})).scalar()
         )
+        out.not_tied_shown = ledger.shown(
+            sum(ledger.summed("region_unattributed", lambda r: 0).values(), Decimal(0))
+        )
+        categories = ledger.summed("no_resource", lambda r: r.detail)
         out.not_tied_breakdown = [
-            cost_routes.CategoryCost(category=r.category, cost_usd=cost_routes._usd(r.cost))
+            cost_routes.CategoryCost(
+                category=r.category,
+                cost_usd=cost_routes._usd(r.cost),
+                cost_shown=ledger.shown(categories.get(r.category, Decimal(0))),
+            )
             for r in await session.execute(cost_routes.NOT_TIED, {"s": snapshot_id})
         ]
     by_line = {line.node_id: line for line in lines}
@@ -366,9 +438,13 @@ async def application_diagram(
         drawn = sum((n.allocated_usd or Decimal(0) for n in out.nodes), Decimal(0))
         out.not_drawn_usd = cost_routes._usd(not_drawn)
         out.rounding_usd = out.total_usd - drawn - out.not_drawn_usd
+        if ledger is not None:
+            _share_out(out, ledger, lines, left_out, group_id)
     facts = None
     if state == "ready" and snapshot_id is not None:
-        facts = await couldnt_see.cost_facts(session, snapshot_id, connection_id, group_id)
+        facts = await couldnt_see.cost_facts(
+            session, snapshot_id, connection_id, group_id, tenant_id=t, ledger=ledger
+        )
     out.couldnt_see = couldnt_see.for_application(
         coverage,
         kinds=kinds,

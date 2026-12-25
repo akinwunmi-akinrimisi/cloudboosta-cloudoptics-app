@@ -33,9 +33,11 @@ from cloudoptics.support import service as support
 
 router = APIRouter(prefix="/v1", tags=["identity"])
 
-CurrencyView = Literal["usd", "local", "both"]
+# PRD v2 CUR AC1: the currencies of the header switch, saved per person (AC3).
+ViewCurrency = Literal["USD", "NGN", "GBP"]
 
-# Defaults when a workspace is created; users can change them (PRD Epic E3).
+# Defaults when a workspace is created; admins can change them (PRD Epic E3). The currency is
+# the one the workspace's cloud bills are paid in (PRD v2 CUR AC9, FXT).
 COUNTRY_DEFAULTS: dict[str, tuple[str, str]] = {
     "NG": ("NGN", "Africa/Lagos"),
     "KE": ("KES", "Africa/Nairobi"),
@@ -80,14 +82,15 @@ class Me(ApiModel):
     id: uuid.UUID
     email: EmailStr
     display_name: str | None
-    preferred_currency_view: CurrencyView
+    #: The person's currency for every amount (CUR AC3): saved on the server, USD at first.
+    currency: ViewCurrency
     memberships: list[Membership]
     # Cloudoptics staff (platform admins): the web app shows the support access tool.
     staff: bool = False
 
 
 class MePatch(ApiModel):
-    preferred_currency_view: CurrencyView
+    currency: ViewCurrency
 
 
 def _check_timezone(value: str | None) -> str | None:
@@ -105,18 +108,18 @@ def _check_currency(value: str | None) -> str | None:
 class TenantCreate(ApiModel):
     name: str = Field(min_length=1, max_length=120)
     country_code: str = Field(pattern=r"^[A-Z]{2}$")
-    display_currency: str | None = None
+    paid_in_currency: str | None = None
     time_zone: str | None = None
     # First-touch campaign from the sign-in link (SITE-15), sent once by the app.
     attribution: funnel.Attribution | None = None
 
     _tz = field_validator("time_zone")(_check_timezone)
-    _ccy = field_validator("display_currency")(_check_currency)
+    _ccy = field_validator("paid_in_currency")(_check_currency)
 
 
 class TenantPatch(ApiModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
-    display_currency: str | None = None
+    paid_in_currency: str | None = None
     time_zone: str | None = None
     mfa_required: bool | None = None
     engineer_day_cost: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
@@ -128,7 +131,7 @@ class TenantPatch(ApiModel):
     narrative_real_names: bool | None = None
 
     _tz = field_validator("time_zone")(_check_timezone)
-    _ccy = field_validator("display_currency")(_check_currency)
+    _ccy = field_validator("paid_in_currency")(_check_currency)
 
     @model_validator(mode="after")
     def _day_rate_together(self) -> Self:
@@ -145,7 +148,9 @@ class Tenant(ApiModel):
     id: uuid.UUID
     name: str
     country_code: str
-    display_currency: str
+    #: The currency the workspace's cloud bills are paid in (CUR AC9, FXT AC1). Amounts are
+    #: shown in each person's own currency (``/v1/me``), not this one.
+    paid_in_currency: str
     time_zone: str
     mfa_required: bool
     status: str
@@ -175,18 +180,21 @@ class Member(ApiModel):
 
 # Literal statements only; request values are always bound parameters.
 SELECT_TENANT = text(
-    "SELECT id, name, country_code, display_currency, time_zone, mfa_required, status, "
+    "SELECT id, name, country_code, paid_in_currency, time_zone, mfa_required, status, "
     "created_at, engineer_day_cost, engineer_day_currency, narrative_enabled, "
     "narrative_real_names FROM tenant WHERE id = :t"
 )
+# ``display_currency`` is written too, for the previous release during a deploy (0075: expand
+# only; the contract step drops it).
 INSERT_TENANT = text(
-    "INSERT INTO tenant (id, name, country_code, display_currency, time_zone) "
-    "VALUES (:id, :name, :cc, :ccy, :tz) RETURNING id, name, country_code, display_currency, "
-    "time_zone, mfa_required, status, created_at"
+    "INSERT INTO tenant (id, name, country_code, paid_in_currency, display_currency, time_zone) "
+    "VALUES (:id, :name, :cc, :ccy, :ccy, :tz) RETURNING id, name, country_code, "
+    "paid_in_currency, time_zone, mfa_required, status, created_at"
 )
 UPDATE_TENANT = text(
     "UPDATE tenant SET name = COALESCE(:name, name), "
-    "display_currency = COALESCE(:display_currency, display_currency), "
+    "paid_in_currency = COALESCE(:paid_in_currency, paid_in_currency), "
+    "display_currency = COALESCE(:paid_in_currency, display_currency), "
     "time_zone = COALESCE(:time_zone, time_zone), "
     "mfa_required = COALESCE(:mfa_required, mfa_required), "
     "narrative_enabled = COALESCE(:narrative_enabled, narrative_enabled), "
@@ -234,12 +242,12 @@ async def get_me(request: Request, user: User, session: Session) -> Me:
     return await _me(user, session)
 
 
+SELECT_CURRENCY = text("SELECT currency FROM app_user WHERE id = :u")
+SET_CURRENCY = text("UPDATE app_user SET currency = :c WHERE id = :u")
+
+
 async def _me(user: User, session: Session) -> Me:
-    pref = (
-        await session.execute(
-            text("SELECT preferred_currency_view FROM app_user WHERE id = :u"), {"u": user.id}
-        )
-    ).scalar_one()
+    currency = str((await session.execute(SELECT_CURRENCY, {"u": user.id})).scalar_one())
     rows = await session.execute(
         text(
             "SELECT m.tenant_id, t.name AS tenant_name, m.role FROM membership m "
@@ -263,7 +271,7 @@ async def _me(user: User, session: Session) -> Me:
         id=user.id,
         email=user.email,
         display_name=user.display_name,
-        preferred_currency_view=pref,
+        currency=currency.strip(),
         memberships=memberships,
         staff=staff,
     )
@@ -271,10 +279,9 @@ async def _me(user: User, session: Session) -> Me:
 
 @router.patch("/me", response_model=Me, response_model_by_alias=True)
 async def patch_me(body: MePatch, user: User, session: Session) -> Me:
-    await session.execute(
-        text("UPDATE app_user SET preferred_currency_view = :v WHERE id = :u"),
-        {"v": body.preferred_currency_view, "u": user.id},
-    )
+    """Save the person's currency (CUR AC3). Row-level security and a column grant (0041,
+    0075) let the app change only this column of the caller's own row."""
+    await session.execute(SET_CURRENCY, {"c": body.currency, "u": user.id})
     return await _me(user, session)
 
 
@@ -301,7 +308,7 @@ async def create_tenant(
                 "id": tenant_id,
                 "name": body.name.strip(),
                 "cc": body.country_code,
-                "ccy": body.display_currency or currency,
+                "ccy": body.paid_in_currency or currency,
                 "tz": body.time_zone or tz,
             },
         )
@@ -325,7 +332,11 @@ async def create_tenant(
         action="tenant.created",
         target_type="tenant",
         target_id=str(tenant_id),
-        after={"name": row.name, "countryCode": row.country_code, "currency": row.display_currency},
+        after={
+            "name": row.name,
+            "countryCode": row.country_code,
+            "paidInCurrency": row.paid_in_currency,
+        },
     )
     return Tenant(**row._mapping, role="admin", deploy_advice=get_settings().deploy_enabled(row.id))
 

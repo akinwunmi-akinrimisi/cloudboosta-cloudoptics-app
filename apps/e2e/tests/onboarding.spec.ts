@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-import { accountId, appPath, ngn, sendStackCallback, stackCallback, uniqueEmail, usd } from './support'
+import { accountId, appPath, expectNaira, sendStackCallback, stackCallback, uniqueEmail, usd } from './support'
 
 // J1 (docs/11f §1.4): sign in -> create workspace -> connect AWS -> access checked -> first
 // bills -> recommendations. All in the browser except what AWS itself does: the stack's
@@ -63,14 +63,16 @@ test('a new admin signs in, creates a workspace, connects AWS and sees costs and
     await expect(page.getByRole('button', { name: 'Scan now' })).toBeEnabled({ timeout: 30_000 })
   })
 
-  await test.step('Overview shows month-to-date spend in USD and naira', async () => {
+  await test.step('Overview shows month-to-date spend in USD, then in naira', async () => {
     await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Overview' }).click()
     const tile = page.getByText('Month-to-date spend', { exact: true }).locator('xpath=following-sibling::p[1]')
-    await expect(tile).toHaveText(/^\$[\d,]+\.\d{2} · ₦[\d,]+\.\d{2}$/)
-    const [usdText] = (await tile.innerText()).split(' · ')
-    const amount = Number(usdText.replace(/[$,]/g, ''))
+    // Everyone reads USD until they pick another currency (PRD v2 CUR AC2).
+    await expect(tile).toHaveText(/^\$[\d,]+\.\d{2}$/, { useInnerText: true })
+    const amount = Number((await tile.innerText()).replace(/[$,]/g, ''))
     expect(amount).toBeGreaterThan(0)
-    await expect(tile).toHaveText(`${usd(amount)} · ${ngn(amount)}`)
+    await expect(tile).toHaveText(usd(amount), { useInnerText: true })
+    await page.getByRole('group', { name: 'Show amounts in' }).getByRole('button', { name: 'NGN' }).click()
+    await expectNaira(tile, amount)
   })
 
   await test.step('recommendations are listed', async () => {

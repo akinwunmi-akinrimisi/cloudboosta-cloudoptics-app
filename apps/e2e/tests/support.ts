@@ -1,6 +1,6 @@
 import { randomBytes, randomInt } from 'node:crypto'
 
-import type { APIRequestContext, Page } from '@playwright/test'
+import type { APIRequestContext, Locator, Page } from '@playwright/test'
 import { expect } from '@playwright/test'
 
 /** Helpers that talk to the API directly: for setting up state a test is not about. */
@@ -219,9 +219,35 @@ export function usd(amount: number): string {
   )
 }
 
-export function ngn(amount: number): string {
-  const value = Math.sign(amount) * (Math.round(Math.abs(amount * NGN_RATE) * 100) / 100)
-  return new Intl.NumberFormat('en', { style: 'currency', currency: 'NGN', currencyDisplay: 'narrowSymbol' }).format(
-    value,
-  )
+/** An amount as the API shows it (`ShownMoney`): a decimal string, rounded once by the server. */
+export interface Shown {
+  amount: string
+  currency: string
+  estimated: boolean
+  noRate: boolean
+}
+
+/** A shown amount as the page lays it out (apps/web lib/money.ts showMoney): never converted here. */
+export function shownText(s: Shown): string {
+  const digits = s.amount.includes('.') ? s.amount.length - s.amount.indexOf('.') - 1 : 0
+  const text = new Intl.NumberFormat('en', {
+    style: 'currency',
+    currency: s.currency,
+    currencyDisplay: 'narrowSymbol',
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(s.amount as `${number}`)
+  return s.estimated ? `≈${text}` : text
+}
+
+/**
+ * The month-to-date tile in naira (PRD v2 CUR AC7): the API converts each day's cost at that
+ * day's rate (1,550 on every day here) and rounds the sum once, so it is within half a cent's
+ * worth of the tile's USD figure (itself rounded to the cent) times 1,550: never that rounded
+ * USD figure times the rate, rounded again.
+ */
+export async function expectNaira(tile: Locator, usdAmount: number): Promise<void> {
+  await expect(tile).toHaveText(/^₦[\d,]+\.\d{2}$/, { useInnerText: true })
+  const naira = Number((await tile.innerText()).replace(/[₦,]/g, ''))
+  expect(Math.abs(naira - usdAmount * NGN_RATE)).toBeLessThanOrEqual(0.005 * NGN_RATE + 0.005)
 }

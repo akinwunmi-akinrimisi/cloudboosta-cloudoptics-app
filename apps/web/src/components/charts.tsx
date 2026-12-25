@@ -1,10 +1,13 @@
 import type { ReactNode } from 'react'
 
-import { formatMoney } from '../lib/currency'
-
+/**
+ * A day's bar: `amount` only sets its height; `text` is the figure as shown, converted and
+ * rounded by the API (lib/money.ts): charts never format or round money themselves.
+ */
 export interface DailyBar {
   date: string
   amount: number
+  text: string
 }
 
 function dayLabel(isoDate: string): string {
@@ -71,19 +74,23 @@ export function ChartTable({ label, head, rows }: { label: string; head: string[
 export function DailySpendChart({
   points,
   currency,
+  total,
   label = 'Daily spend',
 }: {
   points: DailyBar[]
+  /** The table's column heading: the currency the figures are in. */
   currency: string
+  /** The period's total as shown (a sum over days, rounded once by the API). */
+  total: string
   label?: string
 }) {
   const width = 600
   const height = 160
   const max = Math.max(...points.map((p) => p.amount), 0)
+  const highest = points.reduce<DailyBar | null>((top, p) => (top === null || p.amount > top.amount ? p : top), null)
   const step = width / Math.max(points.length, 1)
   const gap = Math.min(4, step * 0.25)
   const scale = max > 0 ? (height - 4) / max : 0
-  const total = points.reduce((sum, p) => sum + p.amount, 0)
   const first = points[0]
   const last = points[points.length - 1]
 
@@ -94,7 +101,7 @@ export function DailySpendChart({
         preserveAspectRatio="none"
         className="h-40 w-full"
         role="img"
-        aria-label={`${label}, ${points.length} days, ${formatMoney(total, currency)} in total`}
+        aria-label={`${label}, ${points.length} days, ${total} in total`}
       >
         <line x1={0} y1={height - 0.5} x2={width} y2={height - 0.5} stroke="var(--border)" />
         {points.map((p, i) => {
@@ -109,7 +116,7 @@ export function DailySpendChart({
               rx={1.5}
               fill="var(--accent)"
             >
-              <title>{`${dayLabel(p.date)}: ${formatMoney(p.amount, currency)}`}</title>
+              <title>{`${dayLabel(p.date)}: ${p.text}`}</title>
             </rect>
           )
         })}
@@ -117,7 +124,7 @@ export function DailySpendChart({
       {first && last && (
         <figcaption className="flex justify-between text-xs text-muted">
           <span>{dayLabel(first.date)}</span>
-          <span>Highest day {formatMoney(max, currency)}</span>
+          <span>Highest day {highest?.text ?? '—'}</span>
           <span>{dayLabel(last.date)}</span>
         </figcaption>
       )}
@@ -125,7 +132,7 @@ export function DailySpendChart({
         <ChartTable
           label={label}
           head={['Day', currency]}
-          rows={points.map((p) => [dayLabel(p.date), formatMoney(p.amount, currency)])}
+          rows={points.map((p) => [dayLabel(p.date), p.text])}
         />
       )}
     </figure>
@@ -208,12 +215,13 @@ export function UsageChart({
 export interface ShareItem {
   key: string
   label: string
-  amount: number
+  /** The amount as shown (converted and rounded by the API). */
+  text: string
   share: number
 }
 
 /** A ranked list with a bar per row showing its share of the total. */
-export function ShareList({ items, currency }: { items: ShareItem[]; currency: string }) {
+export function ShareList({ items }: { items: ShareItem[] }) {
   return (
     <ul className="flex flex-col gap-3">
       {items.map((item) => (
@@ -223,7 +231,7 @@ export function ShareList({ items, currency }: { items: ShareItem[]; currency: s
               {item.label}
             </span>
             <span className="shrink-0 tabular-nums">
-              {formatMoney(item.amount, currency)}{' '}
+              {item.text}{' '}
               <span className="text-xs text-muted">{Math.round(item.share * 100)}%</span>
             </span>
           </div>
@@ -240,18 +248,22 @@ export function ShareList({ items, currency }: { items: ShareItem[]; currency: s
   )
 }
 
+/** Heights from the numbers; the figures shown from the texts (converted by the API). */
 export interface ExpectedPoint {
   date: string
   actual: number
   expected: number | null
   upper: number | null
+  actualText: string
+  expectedText: string | null
+  upperText: string | null
 }
 
 /**
  * Daily cost of one account and service with its expected level (line) and the alert
  * threshold (dashed); the anomaly's day is highlighted.
  */
-export function AnomalyChart({ points, highlight, currency }: { points: ExpectedPoint[]; highlight: string; currency: string }) {
+export function AnomalyChart({ points, highlight }: { points: ExpectedPoint[]; highlight: string }) {
   const width = 600
   const height = 160
   const max = Math.max(...points.flatMap((p) => [p.actual, p.upper ?? 0]), 0)
@@ -290,8 +302,7 @@ export function AnomalyChart({ points, highlight, currency }: { points: Expected
               opacity={p.date === highlight ? 1 : 0.55}
             >
               <title>
-                {`${dayLabel(p.date)}: ${formatMoney(p.actual, currency)}` +
-                  (p.expected === null ? '' : `, expected ${formatMoney(p.expected, currency)}`)}
+                {`${dayLabel(p.date)}: ${p.actualText}` + (p.expectedText === null ? '' : `, expected ${p.expectedText}`)}
               </title>
             </rect>
           )
@@ -319,9 +330,9 @@ export function AnomalyChart({ points, highlight, currency }: { points: Expected
           head={['Day', 'Cost', 'Expected', 'Alert level']}
           rows={points.map((p) => [
             p.date === highlight ? <strong className="font-semibold">{dayLabel(p.date)} (anomaly)</strong> : dayLabel(p.date),
-            formatMoney(p.actual, currency),
-            p.expected === null ? '—' : formatMoney(p.expected, currency),
-            p.upper === null ? '—' : formatMoney(p.upper, currency),
+            p.actualText,
+            p.expectedText ?? '—',
+            p.upperText ?? '—',
           ])}
         />
       )}

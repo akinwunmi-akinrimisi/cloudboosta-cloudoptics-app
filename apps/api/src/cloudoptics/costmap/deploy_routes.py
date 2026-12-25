@@ -73,7 +73,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Any, Literal
 
@@ -101,6 +101,7 @@ from cloudoptics.costmap.report.copy import (
     BUILD_WITHDRAWN,
     REASON_TEXT,
 )
+from cloudoptics.fx import view as fx_view
 from cloudoptics.identity.deps import AdminAccess, MemberAccess, Session, ViewerAccess
 from cloudoptics.platform.api import ApiModel, ApiProblem, user_actor
 from cloudoptics.platform.settings import get_settings
@@ -708,6 +709,15 @@ def _option_of(latest: _Latest, workload_id: str, option_id: str, variant: str |
     return o
 
 
+async def _shown[V: ApiModel](session: AsyncSession, access: ViewerAccess, view: V) -> V:
+    """``view`` with each range also in the reader's currency at today's rate (CUR AC7;
+    review round 2, item 2): converted and rounded here, never on the web."""
+    today = datetime.now(UTC).date()
+    shower = await fx_view.reader_shower(session, access.tenant_id, access.user.id, [], today)
+    views.show_ranges(view, shower)
+    return view
+
+
 @router.get("/map/applications/{group_id}/moves", response_model=views.MovesView)
 async def application_moves(
     group_id: uuid.UUID, access: ViewerAccess, session: Session
@@ -719,7 +729,7 @@ async def application_moves(
         (r.workload_id, r.item_id)
         for r in await session.execute(OPEN_BUILD_REQUESTS, {"g": group_id})
     }
-    return views.moves_view(latest.stored, done, requested)
+    return await _shown(session, access, views.moves_view(latest.stored, done, requested))
 
 
 @router.get("/map/applications/{group_id}/options", response_model=views.OptionsView)
@@ -729,7 +739,7 @@ async def application_options(
     """Other ways to run each workload, behind the review gate, and the known options we
     don't assess (with why)."""
     latest = await _latest(session, access.tenant_id, group_id)
-    return views.options_view(latest.stored)
+    return await _shown(session, access, views.options_view(latest.stored))
 
 
 @router.get(
@@ -746,7 +756,7 @@ async def application_option(
 ) -> views.OptionDetail:
     latest = await _latest(session, access.tenant_id, group_id)
     o = _option_of(latest, workload_id, option_id, variant)
-    return views.option_detail(latest.stored, o)
+    return await _shown(session, access, views.option_detail(latest.stored, o))
 
 
 @router.get(
@@ -768,7 +778,8 @@ async def application_break_even(
     ).first()
     features = dict(profile.features) if profile is not None and profile.features else {}
     trend = features.get("trend_month_pct")
-    return views.break_even_view(o, float(trend) if isinstance(trend, int | float) else None)
+    view = views.break_even_view(o, float(trend) if isinstance(trend, int | float) else None)
+    return await _shown(session, access, view)
 
 
 @router.get("/map/applications/{group_id}/report", response_model=views.ReportView)

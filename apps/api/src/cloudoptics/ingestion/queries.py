@@ -6,6 +6,7 @@ from __future__ import annotations
 import calendar
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Literal
 
 from sqlalchemy import text
@@ -38,11 +39,17 @@ class Forecast:
     monthly_charges: float = 0.0
 
 
+#: USD by day, unrounded: what ``fx.shown`` converts, each day at its own rate (review B2).
+ByDay = dict[date, Decimal]
+
+
 @dataclass(frozen=True)
 class MonthToDate:
     effective: float
     billed: float
     credits: float
+    #: ``effective`` by day.
+    effective_days: ByDay = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -72,6 +79,8 @@ class CostSummary:
     #: ``current``: this month, so far; ``changing``: an ended month AWS may still restate;
     #: ``final``: an ended month whose bill is final.
     month_state: MonthState = "current"
+    #: ``previous_month`` by day.
+    previous_days: ByDay = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -95,6 +104,8 @@ class BreakdownItem:
     share: float
     # The account's cloud, for the account dimension (ADR-018); None for the others.
     provider: str | None = None
+    #: ``amount`` by day; None for Cost Explorer's month totals (no daily split).
+    by_day: ByDay | None = None
 
 
 @dataclass(frozen=True)
@@ -105,6 +116,22 @@ class Breakdown:
     currency: str
     total: float
     items: list[BreakdownItem] = field(default_factory=list)
+
+    @property
+    def total_days(self) -> ByDay | None:
+        """``total`` by day (None when an item has no daily split)."""
+        return add_days(i.by_day for i in self.items)
+
+
+def add_days(parts: Any) -> ByDay | None:
+    """Day-by-day sums of several ``ByDay`` (None if any is None)."""
+    out: ByDay = {}
+    for part in parts:
+        if part is None:
+            return None
+        for day, value in part.items():
+            out[day] = out.get(day, Decimal(0)) + value
+    return out
 
 
 def _month_bounds(day: date) -> tuple[date, date]:
@@ -488,45 +515,60 @@ async def summary(session: AsyncSession, today: date, month: date | None = None)
             **base,
         )
 
-    totals = (
+    # Each month is read once, by day: its totals are the days' exact sums, and the days are
+    # what ``fx.shown`` converts, each at its own rate (CUR B2). Reading each month twice (its
+    # totals, then its days) took the XL workspace's Overview past its 62,000 blocks (CI
+    # performance gate on PR #195; ADR-028 §4.2).
+    month_days = (
         await session.execute(
             text(
-                "SELECT coalesce(sum(effective_cost_usd), 0) AS effective, "
-                "coalesce(sum(billed_cost_usd), 0) AS billed, "
+                "SELECT usage_date, sum(effective_cost_usd) AS effective, "
+                "sum(billed_cost_usd) AS billed, "
                 "coalesce(sum(effective_cost_usd) FILTER (WHERE charge_category = 'Credit'), 0) "
-                "AS credits, max(usage_date) AS last_day "
-                "FROM cost_daily WHERE usage_date >= :start AND usage_date < :end"
+                "AS credits FROM cost_daily WHERE usage_date >= :start AND usage_date < :end "
+                "GROUP BY usage_date"
             ),
             {"start": start, "end": end},
         )
-    ).one()
-    previous = (
-        await session.execute(
-            text(
-                "SELECT sum(effective_cost_usd) FROM cost_daily "
-                "WHERE usage_date >= :start AND usage_date < :end"
-            ),
-            {"start": prev_start, "end": start},
-        )
-    ).scalar_one()
+    ).all()
+    this_days: ByDay = {r.usage_date: Decimal(r.effective) for r in month_days}
+    effective = sum(this_days.values(), Decimal(0))
+    billed = sum((Decimal(r.billed) for r in month_days), Decimal(0))
+    credits = sum((Decimal(r.credits) for r in month_days), Decimal(0))
+    last_day = max(this_days, default=None)
+    previous_days = await effective_days(session, prev_start, start)
 
     forecast = None
-    if totals.last_day is not None and past is None:
-        forecast = await month_end_forecast(
-            session, start, totals.last_day, float(totals.effective)
-        )
+    if last_day is not None and past is None:
+        forecast = await month_end_forecast(session, start, last_day, float(effective))
     return CostSummary(
         status="ready",
         month_to_date=MonthToDate(
-            effective=round(float(totals.effective), 2),
-            billed=round(float(totals.billed), 2),
-            credits=round(float(totals.credits), 2),
+            effective=round(float(effective), 2),
+            billed=round(float(billed), 2),
+            credits=round(float(credits), 2),
+            effective_days=this_days,
         ),
         forecast=forecast,
-        previous_month=None if previous is None else round(float(previous), 2),
+        previous_month=None
+        if not previous_days
+        else round(float(sum(previous_days.values(), Decimal(0))), 2),
         reconciliation=await _reconciliation(session, prev_start, start),
+        previous_days=previous_days,
         **base,
     )
+
+
+EFFECTIVE_DAYS = text(
+    "SELECT usage_date, sum(effective_cost_usd) AS amount FROM cost_daily "
+    "WHERE usage_date >= :start AND usage_date < :end GROUP BY usage_date"
+)
+
+
+async def effective_days(session: AsyncSession, start: date, end: date) -> ByDay:
+    """Amortised spend after credits, with tax, by day, from ``start`` up to ``end``."""
+    rows = await session.execute(EFFECTIVE_DAYS, {"start": start, "end": end})
+    return {r.usage_date: Decimal(r.amount) for r in rows}
 
 
 def _provisional(
@@ -552,6 +594,10 @@ def _provisional(
             effective=round(effective, 2),
             billed=round(sum(float(r.billed_cost_usd) for r in snapshots), 2),
             credits=round(sum(float(r.credits_usd) for r in snapshots), 2),
+            effective_days={
+                date.fromisoformat(d): Decimal(str(v))
+                for d, v in _sum_series(snapshots, "daily", "date").items()
+            },
         ),
         # Cost Explorer's daily series has no tax split, so tax counts towards the run rate.
         forecast=_run_rate(effective, effective, start, through) if forecast else None,
@@ -616,42 +662,64 @@ async def daily(
     )
 
 
+# Each item by day too, so an item's amount converts day by day (review B2). The label is the
+# largest of its days' names (``_by_item``): a window over the groups for it sorted the month's
+# rows first, on disk for the XL workspace in a generic plan (CI performance gate on PR #195).
 _BREAKDOWN_SQL = {
     "service": (
-        "SELECT service_code AS key, max(service_name) AS label, "
+        "SELECT service_code AS key, max(service_name) AS label, usage_date, "
         "sum(effective_cost_usd) AS amount FROM cost_daily "
         "WHERE usage_date >= :start AND usage_date < :end AND charge_category <> 'Tax' "
-        "GROUP BY service_code"
+        "GROUP BY service_code, usage_date"
     ),
     "account": (
         "SELECT c.provider_account_id AS key, "
-        "coalesce(max(a.name), c.provider_account_id) AS label, c.provider, "
+        "coalesce(max(a.name), c.provider_account_id) AS label, c.provider, c.usage_date, "
         "sum(c.effective_cost_usd) AS amount FROM cost_daily c "
         "LEFT JOIN cloud_account a ON a.tenant_id = c.tenant_id "
         "AND a.provider = c.provider AND a.provider_account_id = c.provider_account_id "
         "WHERE c.usage_date >= :start AND c.usage_date < :end AND c.charge_category <> 'Tax' "
-        "GROUP BY c.provider, c.provider_account_id"
+        "GROUP BY c.provider, c.provider_account_id, c.usage_date"
     ),
     "region": (
         "SELECT coalesce(region_id, 'global') AS key, coalesce(region_id, 'Global') AS label, "
-        "sum(effective_cost_usd) AS amount FROM cost_daily "
+        "usage_date, sum(effective_cost_usd) AS amount FROM cost_daily "
         "WHERE usage_date >= :start AND usage_date < :end AND charge_category <> 'Tax' "
-        "GROUP BY coalesce(region_id, 'global'), coalesce(region_id, 'Global')"
+        "GROUP BY coalesce(region_id, 'global'), coalesce(region_id, 'Global'), usage_date"
     ),
 }
 
+#: (key, label, amount, provider, by day)
+TopRow = tuple[str, str, float, str | None, ByDay | None]
 
-def _top(
-    rows: list[tuple[str, str, float, str | None]], limit: int
-) -> tuple[float, list[BreakdownItem]]:
+
+def _top(rows: list[TopRow], limit: int) -> tuple[float, list[BreakdownItem]]:
     rows = sorted((r for r in rows if round(r[2], 2) != 0), key=lambda r: -r[2])
     total = sum(r[2] for r in rows)
     head, tail = rows[:limit], rows[limit:]
     if tail:
-        head.append(("other", f"{len(tail)} more", sum(r[2] for r in tail), None))
+        rest = ("other", f"{len(tail)} more", sum(r[2] for r in tail), None)
+        head.append((*rest, add_days(r[4] for r in tail)))
     share = (lambda v: round(v / total, 4)) if total else (lambda v: 0.0)
     return round(total, 2), [
-        BreakdownItem(k, label, round(v, 2), share(v), provider) for k, label, v, provider in head
+        BreakdownItem(k, label, round(v, 2), share(v), provider, by_day)
+        for k, label, v, provider, by_day in head
+    ]
+
+
+def _by_item(rows: Any) -> list[TopRow]:
+    """Rows of (key, label, [provider,] usage_date, amount) folded into one row per item,
+    labelled with the largest of its days' labels (a service renamed within the month)."""
+    items: dict[tuple[str, str | None], tuple[str, ByDay]] = {}
+    for r in rows:
+        provider = getattr(r, "provider", None)
+        label, days = items.setdefault((r.key, provider), (r.label, {}))
+        if r.label > label:
+            items[(r.key, provider)] = (r.label, days)
+        days[r.usage_date] = days.get(r.usage_date, Decimal(0)) + Decimal(r.amount)
+    return [
+        (key, label, float(sum(days.values(), Decimal(0))), provider, days)
+        for (key, provider), (label, days) in items.items()
     ]
 
 
@@ -669,13 +737,11 @@ async def breakdown(
                 return Breakdown("cost_explorer", month, dimension, "USD", 0.0, [])
             services = _sum_series(snapshots, "by_service", "service")
             services.pop("Tax", None)
-            total, items = _top([(k, k, v, None) for k, v in services.items()], limit)
+            total, items = _top([(k, k, v, None, None) for k, v in services.items()], limit)
             return Breakdown("cost_explorer", month, dimension, "USD", total, items)
         return Breakdown(None, month, dimension, "USD", 0.0, [])
     rows = await session.execute(text(_BREAKDOWN_SQL[dimension]), {"start": start, "end": end})
-    total, items = _top(
-        [(r.key, r.label, float(r.amount), getattr(r, "provider", None)) for r in rows], limit
-    )
+    total, items = _top(_by_item(rows), limit)
     return Breakdown("cur", month, dimension, "USD", total, items)
 
 
@@ -776,6 +842,21 @@ async def service_totals(session: AsyncSession, first: date, last: date) -> list
     return [ServiceTotal(r.service_code, r.service_name, float(r.amount)) for r in rows]
 
 
+SERVICE_DAYS = text(
+    "SELECT service_code, usage_date, sum(effective_cost_usd) AS amount FROM cost_daily "
+    "WHERE usage_date BETWEEN :first AND :last AND charge_category <> 'Tax' "
+    "GROUP BY service_code, usage_date"
+)
+
+
+async def service_days(session: AsyncSession, first: date, last: date) -> dict[str, ByDay]:
+    """``service_totals`` by day, so each converts day by day (CUR AC7)."""
+    out: dict[str, ByDay] = {}
+    for r in await session.execute(SERVICE_DAYS, {"first": first, "last": last}):
+        out.setdefault(r.service_code, {})[r.usage_date] = Decimal(r.amount)
+    return out
+
+
 @dataclass(frozen=True)
 class PeriodTotals:
     """Spend from the bills over some days: per day (amortised, after credits, with tax,
@@ -783,6 +864,10 @@ class PeriodTotals:
 
     by_day: dict[date, float]
     credits: float
+    #: ``by_day`` and the credits by day, exact (``fx.shown`` converts each day at its own
+    #: rate and rounds once).
+    days: ByDay = field(default_factory=dict)
+    credit_days: ByDay = field(default_factory=dict)
 
     @property
     def total(self) -> float:
@@ -800,11 +885,15 @@ async def period_totals(session: AsyncSession, first: date, last: date) -> Perio
         {"first": first, "last": last},
     )
     by_day: dict[date, float] = {}
+    days: ByDay = {}
+    credit_days: ByDay = {}
     credits = 0.0
     for r in rows:
         by_day[r.usage_date] = float(r.amount)
+        days[r.usage_date] = Decimal(r.amount)
+        credit_days[r.usage_date] = Decimal(r.credits)
         credits += float(r.credits)
-    return PeriodTotals(by_day, round(credits, 2))
+    return PeriodTotals(by_day, round(credits, 2), days, credit_days)
 
 
 async def month_reconciliation(session: AsyncSession, month: date) -> Reconciliation | None:
@@ -902,46 +991,96 @@ class ChangeRow:
     amount: float
 
 
+@dataclass(frozen=True)
+class ChangeDay:
+    """Usage and purchases for one service and region on one day of a period, so a change
+    converts each day at its own rate (CUR B2)."""
+
+    current: bool
+    service_code: str
+    region: str | None
+    usage_date: date
+    amount: Decimal
+
+
+@dataclass(frozen=True)
+class ChangeRows:
+    """``change_rows``: each period by usage type, and by day."""
+
+    rows: list[ChangeRow]
+    days: list[ChangeDay]
+
+
+#: Each period is grouped two ways in one read: by usage type (``rows``) and, for each service
+#: and region, by day (``days``). The days are joined from the list of the period's days, not
+#: grouped by ``usage_date`` alone: the planner would multiply the groups by every day in the
+#: table (395 at 13 months) instead of the period's, expect 73,000 groups where there are
+#: 7,000, and sort the period's 115,000 rows on disk rather than hash them (the XL workspace,
+#: CI performance gate on PR #195). A list's days are counted exactly when it is planned.
+_CHANGE_ROWS = text(
+    "SELECT true AS current, c.service_code, max(c.service_name) AS service_name, "
+    "c.region_id, c.usage_type, d.day AS usage_date, GROUPING(d.day) = 1 AS by_type, "
+    "sum(c.effective_cost_usd) AS amount FROM cost_daily c "
+    "JOIN unnest(CAST(:cur_days AS date[])) AS d(day) ON c.usage_date = d.day "
+    "WHERE c.usage_date BETWEEN :cur_first AND :cur_last "
+    "AND c.charge_category IN ('Usage', 'Purchase') "
+    "GROUP BY GROUPING SETS ((c.service_code, c.region_id, c.usage_type), "
+    "(c.service_code, c.region_id, d.day)) "
+    "UNION ALL "
+    "SELECT false, c.service_code, max(c.service_name), c.region_id, c.usage_type, d.day, "
+    "GROUPING(d.day) = 1, sum(c.effective_cost_usd) FROM cost_daily c "
+    "JOIN unnest(CAST(:prev_days AS date[])) AS d(day) ON c.usage_date = d.day "
+    "WHERE c.usage_date BETWEEN :prev_first AND :prev_last AND c.usage_date < :cur_first "
+    "AND c.charge_category IN ('Usage', 'Purchase') "
+    "GROUP BY GROUPING SETS ((c.service_code, c.region_id, c.usage_type), "
+    "(c.service_code, c.region_id, d.day))"
+)
+
+
+def _days(first: date, last: date) -> list[date]:
+    return [first + timedelta(days=n) for n in range((last - first).days + 1)]
+
+
 async def change_rows(
     session: AsyncSession, current: tuple[date, date], previous: tuple[date, date]
-) -> list[ChangeRow]:
+) -> ChangeRows:
     """Spend by service, region and usage type in two periods, for what changed (usage and
-    purchases, amortised: credits, refunds and tax are not what drives a change). The
-    previous period ends before the current one starts (``trends.changes``).
+    purchases, amortised: credits, refunds and tax are not what drives a change), and by
+    service, region and day. The previous period ends before the current one starts
+    (``trends.changes``).
 
     One date range and one grouping per period, not ``a OR b`` grouped together: under
     row-level security an OR of ranges is read through a BitmapOr that checks the workspace
     again on every row, and grouping both periods at once sorts them on disk; ten times slower
     for the largest workspace on the 3x dataset (ADR-028 §6)."""
-    rows = await session.execute(
-        text(
-            "SELECT true AS current, service_code, max(service_name) AS service_name, "
-            "region_id, usage_type, sum(effective_cost_usd) AS amount FROM cost_daily "
-            "WHERE usage_date BETWEEN :cur_first AND :cur_last "
-            "AND charge_category IN ('Usage', 'Purchase') "
-            "GROUP BY service_code, region_id, usage_type "
-            "UNION ALL "
-            "SELECT false, service_code, max(service_name), region_id, usage_type, "
-            "sum(effective_cost_usd) FROM cost_daily "
-            "WHERE usage_date BETWEEN :prev_first AND :prev_last AND usage_date < :cur_first "
-            "AND charge_category IN ('Usage', 'Purchase') "
-            "GROUP BY service_code, region_id, usage_type"
-        ),
+    result = await session.execute(
+        _CHANGE_ROWS,
         {
             "cur_first": current[0],
             "cur_last": current[1],
+            "cur_days": _days(current[0], current[1]),
             "prev_first": previous[0],
             "prev_last": previous[1],
+            "prev_days": _days(previous[0], min(previous[1], current[0] - timedelta(days=1))),
         },
     )
-    return [
-        ChangeRow(
-            bool(r.current),
-            r.service_code,
-            r.service_name,
-            r.region_id,
-            r.usage_type,
-            float(r.amount),
-        )
-        for r in rows
-    ]
+    out = ChangeRows([], [])
+    for r in result:
+        if r.by_type:
+            out.rows.append(
+                ChangeRow(
+                    bool(r.current),
+                    r.service_code,
+                    r.service_name,
+                    r.region_id,
+                    r.usage_type,
+                    float(r.amount),
+                )
+            )
+        else:
+            out.days.append(
+                ChangeDay(
+                    bool(r.current), r.service_code, r.region_id, r.usage_date, Decimal(r.amount)
+                )
+            )
+    return out

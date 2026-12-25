@@ -11,533 +11,1435 @@
       "alt": {
         "p10": "70.844213",
         "p50": "71.812937",
-        "p90": "72.996255"
+        "p90": "72.996255",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.84",
+          "p50": "71.81",
+          "p90": "73.00",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.05,
       "present": {
         "p10": "135.805164",
         "p50": "137.662164",
-        "p90": "139.930531"
+        "p90": "139.930531",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.81",
+          "p50": "137.66",
+          "p90": "139.93",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.844626",
         "p50": "71.813355",
-        "p90": "72.996680"
+        "p90": "72.996680",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.84",
+          "p50": "71.81",
+          "p90": "73.00",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.0580793175,
       "present": {
         "p10": "135.805577",
         "p50": "137.662582",
-        "p90": "139.930956"
+        "p90": "139.930956",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.81",
+          "p50": "137.66",
+          "p90": "139.93",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.845106",
         "p50": "71.813842",
-        "p90": "72.997175"
+        "p90": "72.997175",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.85",
+          "p50": "71.81",
+          "p90": "73.00",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.0674641424,
       "present": {
         "p10": "135.806057",
         "p50": "137.663069",
-        "p90": "139.931451"
+        "p90": "139.931451",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.81",
+          "p50": "137.66",
+          "p90": "139.93",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.845663",
         "p50": "71.814407",
-        "p90": "72.997749"
+        "p90": "72.997749",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.85",
+          "p50": "71.81",
+          "p90": "73.00",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.0783654269,
       "present": {
         "p10": "135.806614",
         "p50": "137.663634",
-        "p90": "139.932025"
+        "p90": "139.932025",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.81",
+          "p50": "137.66",
+          "p90": "139.93",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.846310",
         "p50": "71.815063",
-        "p90": "72.998416"
+        "p90": "72.998416",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.85",
+          "p50": "71.82",
+          "p90": "73.00",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.0910282102,
       "present": {
         "p10": "135.807261",
         "p50": "137.664290",
-        "p90": "139.932692"
+        "p90": "139.932692",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.81",
+          "p50": "137.66",
+          "p90": "139.93",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.847062",
         "p50": "71.815825",
-        "p90": "72.999191"
+        "p90": "72.999191",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.85",
+          "p50": "71.82",
+          "p90": "73.00",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.105737126,
       "present": {
         "p10": "135.808013",
         "p50": "137.665052",
-        "p90": "139.933467"
+        "p90": "139.933467",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.81",
+          "p50": "137.67",
+          "p90": "139.93",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.847936",
         "p50": "71.816710",
-        "p90": "73.000091"
+        "p90": "73.000091",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.85",
+          "p50": "71.82",
+          "p90": "73.00",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.122822803,
       "present": {
         "p10": "135.808887",
         "p50": "137.665937",
-        "p90": "139.934367"
+        "p90": "139.934367",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.81",
+          "p50": "137.67",
+          "p90": "139.93",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.848950",
         "p50": "71.817739",
-        "p90": "73.001136"
+        "p90": "73.001136",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.85",
+          "p50": "71.82",
+          "p90": "73.00",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.142669291,
       "present": {
         "p10": "135.809902",
         "p50": "137.666966",
-        "p90": "139.935412"
+        "p90": "139.935412",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.81",
+          "p50": "137.67",
+          "p90": "139.94",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.850129",
         "p50": "71.818934",
-        "p90": "73.002350"
+        "p90": "73.002350",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.85",
+          "p50": "71.82",
+          "p90": "73.00",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.165722701,
       "present": {
         "p10": "135.811080",
         "p50": "137.668161",
-        "p90": "139.936627"
+        "p90": "139.936627",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.81",
+          "p50": "137.67",
+          "p90": "139.94",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.851498",
         "p50": "71.820321",
-        "p90": "73.003761"
+        "p90": "73.003761",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.85",
+          "p50": "71.82",
+          "p90": "73.00",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.192501227,
       "present": {
         "p10": "135.812449",
         "p50": "137.669548",
-        "p90": "139.938037"
+        "p90": "139.938037",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.81",
+          "p50": "137.67",
+          "p90": "139.94",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.853088",
         "p50": "71.821933",
-        "p90": "73.005399"
+        "p90": "73.005399",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.85",
+          "p50": "71.82",
+          "p90": "73.01",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.223606798,
       "present": {
         "p10": "135.814039",
         "p50": "137.671160",
-        "p90": "139.939676"
+        "p90": "139.939676",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.81",
+          "p50": "137.67",
+          "p90": "139.94",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.854935",
         "p50": "71.823806",
-        "p90": "73.007303"
+        "p90": "73.007303",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.85",
+          "p50": "71.82",
+          "p90": "73.01",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.259738604,
       "present": {
         "p10": "135.815886",
         "p50": "137.673033",
-        "p90": "139.941579"
+        "p90": "139.941579",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.82",
+          "p50": "137.67",
+          "p90": "139.94",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.857081",
         "p50": "71.825981",
-        "p90": "73.009514"
+        "p90": "73.009514",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.86",
+          "p50": "71.83",
+          "p90": "73.01",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.301708817,
       "present": {
         "p10": "135.818032",
         "p50": "137.675208",
-        "p90": "139.943790"
+        "p90": "139.943790",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.82",
+          "p50": "137.68",
+          "p90": "139.94",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.859573",
         "p50": "71.828507",
-        "p90": "73.012082"
+        "p90": "73.012082",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.86",
+          "p50": "71.83",
+          "p90": "73.01",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.350460843,
       "present": {
         "p10": "135.820524",
         "p50": "137.677734",
-        "p90": "139.946358"
+        "p90": "139.946358",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.82",
+          "p50": "137.68",
+          "p90": "139.95",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.862468",
         "p50": "71.831442",
-        "p90": "73.015065"
+        "p90": "73.015065",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.86",
+          "p50": "71.83",
+          "p90": "73.02",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.407090532,
       "present": {
         "p10": "135.823419",
         "p50": "137.680669",
-        "p90": "139.949341"
+        "p90": "139.949341",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.82",
+          "p50": "137.68",
+          "p90": "139.95",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.865831",
         "p50": "71.834851",
-        "p90": "73.018530"
+        "p90": "73.018530",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.87",
+          "p50": "71.83",
+          "p90": "73.02",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.472870805,
       "present": {
         "p10": "135.826782",
         "p50": "137.684078",
-        "p90": "139.952806"
+        "p90": "139.952806",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.83",
+          "p50": "137.68",
+          "p90": "139.95",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.869738",
         "p50": "71.838810",
-        "p90": "73.022555"
+        "p90": "73.022555",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.87",
+          "p50": "71.84",
+          "p90": "73.02",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.549280272,
       "present": {
         "p10": "135.830689",
         "p50": "137.688037",
-        "p90": "139.956831"
+        "p90": "139.956831",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.83",
+          "p50": "137.69",
+          "p90": "139.96",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.874275",
         "p50": "71.843410",
-        "p90": "73.027230"
+        "p90": "73.027230",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.87",
+          "p50": "71.84",
+          "p90": "73.03",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.638036466,
       "present": {
         "p10": "135.835226",
         "p50": "137.692637",
-        "p90": "139.961506"
+        "p90": "139.961506",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.84",
+          "p50": "137.69",
+          "p90": "139.96",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.879546",
         "p50": "71.848752",
-        "p90": "73.032661"
+        "p90": "73.032661",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.88",
+          "p50": "71.85",
+          "p90": "73.03",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.741134449,
       "present": {
         "p10": "135.840497",
         "p50": "137.697979",
-        "p90": "139.966937"
+        "p90": "139.966937",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.84",
+          "p50": "137.70",
+          "p90": "139.97",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.885668",
         "p50": "71.854958",
-        "p90": "73.038969"
+        "p90": "73.038969",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.89",
+          "p50": "71.85",
+          "p90": "73.04",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 0.860891659,
       "present": {
         "p10": "135.846619",
         "p50": "137.704185",
-        "p90": "139.973245"
+        "p90": "139.973245",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.85",
+          "p50": "137.70",
+          "p90": "139.97",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.892780",
         "p50": "71.862167",
-        "p90": "73.046296"
+        "p90": "73.046296",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.89",
+          "p50": "71.86",
+          "p90": "73.05",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 1.0,
       "present": {
         "p10": "135.853731",
         "p50": "137.711394",
-        "p90": "139.980573"
+        "p90": "139.980573",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.85",
+          "p50": "137.71",
+          "p90": "139.98",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.901040",
         "p50": "71.870541",
-        "p90": "73.054808"
+        "p90": "73.054808",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.90",
+          "p50": "71.87",
+          "p90": "73.05",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 1.16158635,
       "present": {
         "p10": "135.861991",
         "p50": "137.719768",
-        "p90": "139.989084"
+        "p90": "139.989084",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.86",
+          "p50": "137.72",
+          "p90": "139.99",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.910636",
         "p50": "71.880268",
-        "p90": "73.064695"
+        "p90": "73.064695",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.91",
+          "p50": "71.88",
+          "p90": "73.06",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 1.34928285,
       "present": {
         "p10": "135.871587",
         "p50": "137.729495",
-        "p90": "139.998971"
+        "p90": "139.998971",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.87",
+          "p50": "137.73",
+          "p90": "140.00",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.921782",
         "p50": "71.891566",
-        "p90": "73.076180"
+        "p90": "73.076180",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.92",
+          "p50": "71.89",
+          "p90": "73.08",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 1.56730854,
       "present": {
         "p10": "135.882733",
         "p50": "137.740793",
-        "p90": "140.010456"
+        "p90": "140.010456",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.88",
+          "p50": "137.74",
+          "p90": "140.01",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.934729",
         "p50": "71.904690",
-        "p90": "73.089520"
+        "p90": "73.089520",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.93",
+          "p50": "71.90",
+          "p90": "73.09",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 1.8205642,
       "present": {
         "p10": "135.895680",
         "p50": "137.753917",
-        "p90": "140.023796"
+        "p90": "140.023796",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.90",
+          "p50": "137.75",
+          "p90": "140.02",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.949768",
         "p50": "71.919935",
-        "p90": "73.105016"
+        "p90": "73.105016",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.95",
+          "p50": "71.92",
+          "p90": "73.11",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 2.11474253,
       "present": {
         "p10": "135.910719",
         "p50": "137.769162",
-        "p90": "140.039292"
+        "p90": "140.039292",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.91",
+          "p50": "137.77",
+          "p90": "140.04",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.967237",
         "p50": "71.937643",
-        "p90": "73.123016"
+        "p90": "73.123016",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.97",
+          "p50": "71.94",
+          "p90": "73.12",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 2.45645605,
       "present": {
         "p10": "135.928188",
         "p50": "137.786870",
-        "p90": "140.057292"
+        "p90": "140.057292",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.93",
+          "p50": "137.79",
+          "p90": "140.06",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "70.987530",
         "p50": "71.958213",
-        "p90": "73.143925"
+        "p90": "73.143925",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "70.99",
+          "p50": "71.96",
+          "p90": "73.14",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 2.85338582,
       "present": {
         "p10": "135.948481",
         "p50": "137.807440",
-        "p90": "140.078201"
+        "p90": "140.078201",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.95",
+          "p50": "137.81",
+          "p90": "140.08",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "71.011101",
         "p50": "71.982106",
-        "p90": "73.174814"
+        "p90": "73.174814",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "71.01",
+          "p50": "71.98",
+          "p90": "73.17",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 3.31445402,
       "present": {
         "p10": "135.972052",
         "p50": "137.831333",
-        "p90": "140.102488"
+        "p90": "140.102488",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "135.97",
+          "p50": "137.83",
+          "p90": "140.10",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "71.133005",
         "p50": "72.470136",
-        "p90": "79.441682"
+        "p90": "79.441682",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "71.13",
+          "p50": "72.47",
+          "p90": "79.44",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 3.85002454,
       "present": {
         "p10": "135.999431",
         "p50": "137.859087",
-        "p90": "140.130700"
+        "p90": "140.130700",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "136.00",
+          "p50": "137.86",
+          "p90": "140.13",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "72.198468",
         "p50": "79.629825",
-        "p90": "84.121010"
+        "p90": "84.121010",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "72.20",
+          "p50": "79.63",
+          "p90": "84.12",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 4.47213595,
       "present": {
         "p10": "136.031235",
         "p50": "137.891326",
-        "p90": "140.163470"
+        "p90": "140.163470",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "136.03",
+          "p50": "137.89",
+          "p90": "140.16",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "79.893715",
         "p50": "84.523949",
-        "p90": "87.373462"
+        "p90": "87.373462",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "79.89",
+          "p50": "84.52",
+          "p90": "87.37",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 5.19477208,
       "present": {
         "p10": "136.068179",
         "p50": "137.928775",
-        "p90": "140.201535"
+        "p90": "140.201535",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "136.07",
+          "p50": "137.93",
+          "p90": "140.20",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "84.486647",
         "p50": "87.647094",
-        "p90": "90.413576"
+        "p90": "90.413576",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "84.49",
+          "p50": "87.65",
+          "p90": "90.41",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 6.03417634,
       "present": {
         "p10": "136.111091",
         "p50": "137.972274",
-        "p90": "140.245751"
+        "p90": "140.245751",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "136.11",
+          "p50": "137.97",
+          "p90": "140.25",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "87.561490",
         "p50": "89.923352",
-        "p90": "92.770315"
+        "p90": "92.770315",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "87.56",
+          "p50": "89.92",
+          "p90": "92.77",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 7.00921686,
       "present": {
         "p10": "136.160938",
         "p50": "138.022802",
-        "p90": "140.297112"
+        "p90": "140.297112",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "136.16",
+          "p50": "138.02",
+          "p90": "140.30",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "89.790047",
         "p50": "92.206039",
-        "p90": "98.657502"
+        "p90": "98.657502",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "89.79",
+          "p50": "92.21",
+          "p90": "98.66",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 8.14181063,
       "present": {
         "p10": "136.218839",
         "p50": "138.081495",
-        "p90": "140.356772"
+        "p90": "140.356772",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "136.22",
+          "p50": "138.08",
+          "p90": "140.36",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "91.745120",
         "p50": "99.705483",
-        "p90": "109.122261"
+        "p90": "109.122261",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "91.75",
+          "p50": "99.71",
+          "p90": "109.12",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 9.45741609,
       "present": {
         "p10": "136.286096",
         "p50": "138.149672",
-        "p90": "140.426072"
+        "p90": "140.426072",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "136.29",
+          "p50": "138.15",
+          "p90": "140.43",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "101.361123",
         "p50": "109.349123",
-        "p90": "118.408660"
+        "p90": "118.408660",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "101.36",
+          "p50": "109.35",
+          "p90": "118.41",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 10.9856054,
       "present": {
         "p10": "136.364221",
         "p50": "138.228866",
-        "p90": "140.506571"
+        "p90": "140.506571",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "136.36",
+          "p50": "138.23",
+          "p90": "140.51",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "110.096120",
         "p50": "117.715781",
-        "p90": "126.404463"
+        "p90": "126.404463",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "110.10",
+          "p50": "117.72",
+          "p90": "126.40",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 12.7607293,
       "present": {
         "p10": "136.454971",
         "p50": "138.320856",
-        "p90": "140.600077"
+        "p90": "140.600077",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "136.45",
+          "p50": "138.32",
+          "p90": "140.60",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "119.189876",
         "p50": "127.049185",
-        "p90": "139.386824"
+        "p90": "139.386824",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "119.19",
+          "p50": "127.05",
+          "p90": "139.39",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 14.822689,
       "present": {
         "p10": "136.560383",
         "p50": "138.427710",
-        "p90": "140.708692"
+        "p90": "140.708692",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "136.56",
+          "p50": "138.43",
+          "p90": "140.71",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "129.675262",
         "p50": "140.429578",
-        "p90": "148.873141"
+        "p90": "148.873141",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "129.68",
+          "p50": "140.43",
+          "p90": "148.87",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 17.2178332,
       "present": {
         "p10": "136.682830",
         "p50": "138.749415",
-        "p90": "141.825877"
+        "p90": "141.825877",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "136.68",
+          "p50": "138.75",
+          "p90": "141.83",
+          "rate": null,
+          "rateDate": null
+        }
       }
     },
     {
       "alt": {
         "p10": "140.477839",
         "p50": "150.374678",
-        "p90": "164.374975"
+        "p90": "164.374975",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "140.48",
+          "p50": "150.37",
+          "p90": "164.37",
+          "rate": null,
+          "rateDate": null
+        }
       },
       "k": 20.0,
       "present": {
         "p10": "137.845898",
         "p50": "143.552826",
-        "p90": "150.318852"
+        "p90": "150.318852",
+        "shown": {
+          "basis": null,
+          "currency": "USD",
+          "estimated": false,
+          "noRate": false,
+          "p10": "137.85",
+          "p50": "143.55",
+          "p90": "150.32",
+          "rate": null,
+          "rateDate": null
+        }
       }
     }
   ],

@@ -3,7 +3,7 @@ import { Link, useNavigate } from '@tanstack/react-router'
 import { ArrowLeft } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
-import { minorText, rangeTable, type ReviewDetail, type ReviewStatus } from '../../api/deploy'
+import { amountText, minorText, rangeTable, type ReviewDetail, type ReviewStatus } from '../../api/deploy'
 import { ApiError } from '../../api/types'
 import { useApi } from '../../app/context'
 import { Alert, Button, Card } from '../../components/ui'
@@ -135,9 +135,9 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
 
 function Review({ r }: { r: ReviewDetail }) {
   const o = r.option
-  const usd = (x: string) => rangeTable([{ p10: x, p50: x, p90: x }], null, 'usd').rows[0]!
-  const saving = o?.saving ? savingText(rangeTable([o.saving], null, 'usd').rows[0]!) : null
-  const oneOff = o?.oneOff ? rangeTable([o.oneOff], null, 'usd').rows[0]! : null
+  // Staff read USD; the API rounded each figure once (`shown`), so nothing is rounded here.
+  const saving = o?.saving ? savingText(rangeTable([o.saving], null, 'USD').rows[0]!) : null
+  const oneOff = o?.oneOff ? rangeTable([o.oneOff], null, 'USD').rows[0]! : null
   const status = o ? (MOVE_STATUS as Record<string, string>)[o.status] ?? o.status : null
   const confidence = o?.confidence ? (CONFIDENCE_TEXT as Record<string, string>)[o.confidence] ?? o.confidence : null
   const wording = Object.entries(r.narrative)
@@ -154,8 +154,8 @@ function Review({ r }: { r: ReviewDetail }) {
         </p>
         {o ? (
           <>
-            {o.listMonthUsd !== null && <p>{DETAIL.listCost(minorText(usd(o.listMonthUsd), 'p50'))}</p>}
-            {o.effectiveMonthUsd !== null && <p>{DETAIL.effectiveCost(minorText(usd(o.effectiveMonthUsd), 'p50'))}</p>}
+            {o.listMonthUsd !== null && <p>{DETAIL.listCost(amountText(o.listMonthShown, 'USD'))}</p>}
+            {o.effectiveMonthUsd !== null && <p>{DETAIL.effectiveCost(amountText(o.effectiveMonthShown, 'USD'))}</p>}
             {saving && <p className="break-words">{saving}</p>}
             {oneOff && <p className="break-words">{DETAIL.oneOff(DETAIL.oneOffRange(minorText(oneOff, 'p50'), minorText(oneOff, 'p10'), minorText(oneOff, 'p90')))}</p>}
             {o.effortDays && <p>{effortText(o.effortDays.map(Number) as [number, number, number])}</p>}

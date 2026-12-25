@@ -1,21 +1,42 @@
 // Deployment advice (cost map S5b, ADR-024): the types the API's Interfaces blocks name (plan
 // Tasks 8, 20, 22, 27, 28, 37, 38), the calls, and `rangeTable`, the one place money ranges are
-// rounded for display (standard S44).
+// laid out for display (standard S44). The API converts and rounds each range (`shown`); the
+// web never multiplies money by a rate (PRD v2 CUR AC7; review round 2, item 2).
 //
 // Until PR 3, 7, 8 and 9 merge there is no capture to copy: the types follow the plan's
 // Interfaces blocks, and apps/web/src/api/demoDeploy.ts is the data the screens are built on.
 
-import { formatMoney, type CurrencyMode, type FxRate } from '../lib/currency'
+import type { RateBasis } from '../lib/currency'
+import { formatAmount, showMoney, type Shown } from '../lib/money'
 import { ApiError } from './types'
 
 /** A decimal as the API sends it: a string, so no digit is lost. */
 export type Decimal = string
+
+/**
+ * A range as its reader sees it (apps/api costmap/deploy_views.py `RangeShown`): P10, P50 and
+ * P90 at today's rate in the reader's currency and basis, each rounded once by the API and held
+ * in order. `noRate`: no rate today, so USD (said so on screen).
+ */
+export interface RangeShown {
+  currency: string
+  p10: Decimal
+  p50: Decimal
+  p90: Decimal
+  estimated: boolean
+  rate: Decimal | null
+  rateDate: string | null
+  basis: RateBasis | null
+  noRate: boolean
+}
 
 /** P10, P50 and P90 of a money amount in USD (Task 13 `Range`). Always in this order (S44). */
 export interface Range {
   p10: Decimal
   p50: Decimal
   p90: Decimal
+  /** The same in the reader's currency; the reader routes always send it (null elsewhere). */
+  shown?: RangeShown | null
 }
 
 /** Months to pay back; `null` means "doesn't pay back" and sorts after every number (Task 18). */
@@ -175,7 +196,7 @@ export interface MovesView {
   createdAt: string
   gate: Gate
   workloads: { workloadId: string; label: string; moves: MoveCard[] }[]
-  totals: { tuneSaving: Range; presentMonthUsd: Decimal; afterTune: Range } | null
+  totals: { tuneSaving: Range; presentMonthUsd: Decimal; presentMonthShown?: Shown | null; afterTune: Range } | null
 }
 
 // --- Options, break-even, report (Task 27) ----------------------------------------------------
@@ -195,6 +216,9 @@ export interface OptionRow {
   review: 'pending' | 'approved' | 'rejected' | null
   listMonthUsd: Decimal | null
   effectiveMonthUsd: Decimal | null
+  /** The two amounts in the reader's currency at today's rate (the API's; review round 2, item 2). */
+  listMonthShown?: Shown | null
+  effectiveMonthShown?: Shown | null
   saving: Range | null
   oneOff: Range | null
   payback: PaybackRange | null
@@ -213,7 +237,7 @@ export interface OptionRow {
 export interface OptionsView {
   reportId: string
   gate: Gate
-  workloads: { workloadId: string; label: string; tunedPresentMonthUsd: Decimal | null; options: OptionRow[] }[]
+  workloads: { workloadId: string; label: string; tunedPresentMonthUsd: Decimal | null; tunedPresentMonthShown?: Shown | null; options: OptionRow[] }[]
   known: { title: string; whyNot: string }[]
 }
 
@@ -234,7 +258,7 @@ export interface OptionDetail {
   sources: SourceLine[]
   beforeYouMove: string[]
   vetoes: VetoLine[]
-  stranded: { monthUsd: Decimal; totalUsd: Decimal } | null
+  stranded: { monthUsd: Decimal; totalUsd: Decimal; monthShown?: Shown | null; totalShown?: Shown | null } | null
   migration: { effortDays: [number, number, number]; dualRunDays: [number, number] } | null
 }
 
@@ -334,6 +358,9 @@ export interface ReviewOption {
   status: string
   listMonthUsd: Decimal | null
   effectiveMonthUsd: Decimal | null
+  /** As the API rounded them for staff, who read USD (`deploy_views.usd_shown`). */
+  listMonthShown?: Shown | null
+  effectiveMonthShown?: Shown | null
   saving: Range | null
   oneOff: Range | null
   effortDays: [Decimal, Decimal, Decimal] | null
@@ -558,19 +585,17 @@ export function adviceOff(error: unknown): boolean {
 
 // --- Ranges for display (S44) -----------------------------------------------------------------
 
-/** One displayed currency's whole minor units (cents, kobo). */
-export interface MinorRange {
-  currency: string
-  /** True when the rate is an estimate from the feed (shown with "≈"). */
-  approx: boolean
-  p10: number
-  p50: number
-  p90: number
-}
-
-/** A range ready to show: one `MinorRange` per displayed currency (USD, local, or both). */
+/** A range ready to show: the API's strings in one currency, never converted or rounded here. */
 export interface DisplayRange {
-  minor: MinorRange[]
+  currency: string
+  /** The reader's currency, named after a USD figure that had no rate ("(no NGN rate)"). */
+  wanted: string
+  /** True when today's rate is an estimate (shown with "≈"). */
+  approx: boolean
+  noRate: boolean
+  p10: Decimal
+  p50: Decimal
+  p90: Decimal
 }
 
 export interface DisplayTable {
@@ -579,83 +604,56 @@ export interface DisplayTable {
   total: DisplayRange | null
 }
 
-/** A decimal's exact digits: "1.005000" is 1005000 × 10^-6. Numbers are read by their shortest text. */
-function exactDecimal(x: Decimal | number): { m: bigint; s: number } | null {
-  const match = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(String(x).trim())
-  if (!match || match[2]! + (match[3] ?? '') === '') return null
-  let s = (match[3] ?? '').length - Number(match[4] ?? 0)
-  let m = BigInt(match[2]! + (match[3] ?? ''))
-  if (s < 0) {
-    m *= 10n ** BigInt(-s)
-    s = 0
-  }
-  return { m: match[1] === '-' ? -m : m, s }
-}
-
 /**
- * `amount × rate` in whole minor units (× 100), rounded half to even on the exact decimal digits:
- * never through a float, where 2.675 × 100 is 267.49999… ("$2.67"). Half to even is how the API
- * quantises (Python's Decimal default), so a figure reads the same on both sides.
- */
-export function toMinor(amount: Decimal | number, rate: Decimal | number = 1): number {
-  const a = exactDecimal(amount)
-  const r = exactDecimal(rate)
-  if (!a || !r) return Math.round(Number(amount) * Number(rate) * 100)
-  const scaled = a.m * r.m * 100n
-  const d = 10n ** BigInt(a.s + r.s)
-  const abs = scaled < 0n ? -scaled : scaled
-  let q = abs / d
-  const twice = (abs % d) * 2n
-  if (twice > d || (twice === d && q % 2n === 1n)) q += 1n
-  if (q === 0n) return 0
-  return Number(scaled < 0n ? -q : q)
-}
-
-function currencies(mode: CurrencyMode, fx: FxRate | null): { currency: string; rate: number; approx: boolean }[] {
-  const usd = { currency: 'USD', rate: 1, approx: false }
-  if (mode === 'usd' || fx === null) return [usd]
-  const local = { currency: fx.currency, rate: fx.rate, approx: fx.estimated ?? false }
-  return mode === 'local' ? [local] : [usd, local]
-}
-
-/**
- * Rounds ranges for display (S44, amendment X17, review I13).
+ * Lays ranges out for display (S44, amendment X17, review I13; PRD v2 CUR AC7).
  *
- * - Each row's low (P10), likely (P50) and high (P90) are rounded on their own, then low and high
- *   are held to the row's displayed likely amount, so low ≤ likely ≤ high after rounding.
+ * - The API sends each row's low (P10), likely (P50) and high (P90) in the reader's currency at
+ *   today's rate, each rounded once and held so low ≤ likely ≤ high (`Range.shown`).
  * - Nothing is shared out against a total and no column is added up: the median of the per-draw
  *   sums is not the sum of the medians, so a "total" row would be wrong or misleading.
- * - The total, when given, is the API's total range (worked out over every draw together), rounded
- *   once and held the same way. The screen shows it as its own line.
+ * - The total, when given, is the API's total range (worked out over every draw together),
+ *   shown as its own line.
  *
- * `fx` is the rate the figures are shown at (units of local currency per US dollar); without it
- * every mode shows USD. Each displayed currency is rounded on its own.
+ * `wanted` is the reader's currency. A range the API sent without `shown` (an older API) is laid
+ * out in USD as sent.
  */
-export function rangeTable(rows: Range[], total: Range | null, mode: CurrencyMode, fx: FxRate | null = null): DisplayTable {
-  const shown = currencies(mode, fx)
-  // Each of P10, P50 and P90 rounded alone, then low and high held to the displayed likely (S44).
-  const one = (r: Range): DisplayRange => ({
-    minor: shown.map((c) => {
-      const p50 = toMinor(r.p50, c.rate)
-      return { currency: c.currency, approx: c.approx, p10: Math.min(toMinor(r.p10, c.rate), p50), p50, p90: Math.max(toMinor(r.p90, c.rate), p50) }
-    }),
-  })
+export function rangeTable(rows: Range[], total: Range | null, wanted: string): DisplayTable {
+  const one = (r: Range): DisplayRange => {
+    const s = r.shown
+    if (!s) return { currency: 'USD', wanted, approx: false, noRate: false, p10: r.p10, p50: r.p50, p90: r.p90 }
+    return { currency: s.currency, wanted, approx: s.estimated, noRate: s.noRate, p10: s.p10, p50: s.p50, p90: s.p90 }
+  }
   return { rows: rows.map(one), total: total ? one(total) : null }
 }
 
-/** One amount in whole minor units as text: "$70.00", "≈₦112,917.50", or both joined by " · ". */
+const negative = (amount: Decimal) => amount.startsWith('-') && /[1-9]/.test(amount)
+
+/** One amount of a range as text: "$70.00", "≈₦112,917.50", "$70.00 (no NGN rate)". */
 export function minorText(range: DisplayRange, key: 'p10' | 'p50' | 'p90', options: { abs?: boolean } = {}): string {
-  return range.minor
-    .map((m) => {
-      const value = options.abs ? Math.abs(m[key]) : m[key]
-      return `${m.approx ? '≈' : ''}${formatMoney(value / 100, m.currency)}`
-    })
-    .join(' · ')
+  const value = range[key]
+  const text = formatAmount(options.abs && value.startsWith('-') ? value.slice(1) : value, range.currency)
+  if (range.noRate) return `${text} (no ${range.wanted} rate)`
+  return `${range.approx ? '≈' : ''}${text}`
 }
 
-/** Is the likely amount below zero in every displayed currency (a cost, not a saving)? */
+/** One amount the API converted, as a range of one value (for the tables that lay ranges out). */
+export function amountRange(s: Shown, wanted: string): DisplayRange {
+  return { currency: s.currency, wanted, approx: s.estimated, noRate: s.noRate, p10: s.amount, p50: s.amount, p90: s.amount }
+}
+
+/** One amount the API converted, as text ("—" until it is there). */
+export function amountText(s: Shown | null | undefined, wanted: string): string {
+  return s ? showMoney(s, wanted) : '—'
+}
+
+/** Is the amount below zero (a cost, not a saving)? */
+export function below(range: DisplayRange, key: 'p10' | 'p50' | 'p90'): boolean {
+  return negative(range[key])
+}
+
+/** Is the likely amount below zero (a cost, not a saving)? */
 export function isCost(range: DisplayRange): boolean {
-  return range.minor.every((m) => m.p50 < 0)
+  return below(range, 'p50')
 }
 
 /**

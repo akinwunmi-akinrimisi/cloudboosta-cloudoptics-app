@@ -1,6 +1,7 @@
 // The application map's API (ADR-023): field names are the server's (apps/api costmap/routes.py).
 
-import { formatDual, formatMoney, type CurrencyMode, type FxRate } from '../lib/currency'
+import type { RateBasis } from '../lib/currency'
+import type { Shown } from '../lib/money'
 
 /** Where the map is in its life on one AWS connection. */
 export type MapAccess = 'off' | 'requested' | 'on' | 'lost'
@@ -13,8 +14,10 @@ export interface CouldntSee {
   detail: string
   /** Stable name of the line (stage 4; apps/api costmap/couldnt_see.py KEYS). */
   key?: string
-  /** An amount the line is about, in USD; shown in the viewer's currency. */
+  /** An amount the line is about, in USD. */
   costUsd?: string | null
+  /** The same as its reader sees it, converted and rounded by the server (lib/money.ts). */
+  costShown?: Shown | null
   /** Where the customer can let us see more (`cw_limit` and `compute_optimizer`: deployment advice). */
   link?: 'map_role' | 'split_data' | 'refresh' | 'cw_limit' | 'compute_optimizer' | null
 }
@@ -256,12 +259,15 @@ export interface CostPeriod {
   days: number
 }
 
-/** The period's rate for the workspace's currency: each day's rate weighted by that day's spend. */
+/**
+ * The rate note, for words only (never to convert): each day's rate at the reader's basis,
+ * weighted by that day's spend before credits (apps/api cost_routes._fx).
+ */
 export interface PeriodFx {
   currency: string
   rate: string
   estimated: boolean
-  basis: string
+  basis: RateBasis | null
 }
 
 export type SplitDataState = 'off' | 'waiting' | 'on' | 'unknown'
@@ -279,18 +285,27 @@ export interface MapCosts {
   state: CostState
   period: CostPeriod | null
   totalUsd: UsdText | null
+  /**
+   * Amounts as the reader sees them (`…Shown`): each part of the bill converted at the rates of
+   * its own days and rounded once by the server (review B1, B2). `summary` holds the rows of
+   * "Where the money goes", shared out so they add up to `totalShown`.
+   */
+  totalShown?: Shown | null
+  summary?: { key: string; shown: Shown }[]
+  notInApplicationShown?: Shown | null
   reconciled: boolean | null
   /** null with fxMissing: a day with spend had no rate, so amounts stay in USD. */
   fx: PeriodFx | null
   fxMissing: boolean
-  applications: { groupId: string; costUsd: UsdText; sharedInUsd: UsdText }[]
-  shared: { groupId: string; costUsd: UsdText }[]
+  applications: { groupId: string; costUsd: UsdText; sharedInUsd: UsdText; costShown: Shown; sharedInShown: Shown }[]
+  shared: { groupId: string; costUsd: UsdText; costShown: Shown }[]
   notInApplicationUsd: UsdText | null
-  dataTransferNotTied: { accountId: string; region: string | null; costUsd: UsdText }[]
+  dataTransferNotTied: { accountId: string; region: string | null; costUsd: UsdText; costShown: Shown }[]
   /** Charge categories with no resource: Usage, Tax, Credit, purchases and so on. */
-  notTied: { category: string | null; costUsd: UsdText }[]
+  notTied: { category: string | null; costUsd: UsdText; costShown: Shown }[]
   costedNotDiscovered: {
     totalUsd: UsdText
+    totalShown: Shown
     count: number
     top: {
       accountId: string | null
@@ -299,9 +314,10 @@ export interface MapCosts {
       resourceId: string | null
       label: string
       costUsd: UsdText
+      costShown: Shown
       large: boolean
     }[]
-    byService: { service: string | null; count: number; costUsd: UsdText }[]
+    byService: { service: string | null; count: number; costUsd: UsdText; costShown: Shown }[]
   } | null
   split: { state: SplitDataState; containersSince: string | null; networkingSince: string | null }
   joinStats: {
@@ -339,11 +355,13 @@ export interface CostLine {
   note: string | null
   nodeCostUsd: UsdText
   allocatedUsd: UsdText
+  nodeCostShown: Shown
+  allocatedShown: Shown
   /** compute, storage, data_processing, data_transfer, requests, other. */
   byGroup: Record<string, UsdText>
   source: 'bill' | 'aws_split'
   /** EBS volumes attached to this instance (display only; each is also its own line). */
-  children: { nodeId: string; kind: string; name: string; costUsd: UsdText }[]
+  children: { nodeId: string; kind: string; name: string; costUsd: UsdText; costShown: Shown }[]
   /** The applications this resource is split between, with today's shares; empty when it can't be split. */
   users: { groupId: string; share: string | null }[]
   /** Sent back with a split change (0 when there is no custom split). */
@@ -371,6 +389,7 @@ export interface ApplicationCosts {
   connectionId: string
   snapshotId: string | null
   costUsd: UsdText
+  costShown: Shown | null
   period: CostPeriod | null
   lines: CostLine[]
   couldNotSplit: string[]
@@ -397,67 +416,10 @@ export interface SplitData {
   needsTemplate?: boolean | null
 }
 
-/** The period rate as the formatter's rate; null for USD (nothing to convert). */
-export function costFx(fx: PeriodFx | null): FxRate | null {
-  if (!fx || fx.currency === 'USD') return null
-  return { currency: fx.currency, rate: Number(fx.rate), estimated: fx.estimated }
-}
-
-/** A cost route amount in the viewer's currency mode, at the period rate. */
-export function formatCostMoney(usd: UsdText | number, fx: FxRate | null, view: CurrencyMode): string {
-  return formatDual(Number(usd), view, fx)
-}
-
-const roundHalfAway = (x: number) => Math.sign(x) * Math.round(Math.abs(x))
-
-/**
- * Rounds parts to whole minor units so they add up to the total rounded once: each part is
- * floored and the units left over go to the largest remainders (as the demo's share
- * quantiser does). When the parts are too far from the total to share out (the figures are
- * not reconciled), each part is rounded on its own and the gap stays visible.
- */
-export function shareOut(parts: number[], total: number): { parts: number[]; total: number } {
-  const whole = roundHalfAway(total)
-  const floors = parts.map(Math.floor)
-  const left = whole - floors.reduce((n, x) => n + x, 0)
-  if (left < 0 || left > parts.length) return { parts: parts.map(roundHalfAway), total: whole }
-  const order = parts.map((p, i) => [p - floors[i]!, i] as const).sort((a, b) => b[0] - a[0] || a[1] - b[1])
-  for (const [, i] of order.slice(0, left)) floors[i]! += 1
-  return { parts: floors, total: whole }
-}
-
-/**
- * A table of USD amounts and their total in the viewer's currency mode, so the displayed
- * rows add up to the displayed total in USD, local and both views.
- */
-export function formatCostParts(
-  parts: (UsdText | number)[],
-  total: UsdText | number,
-  fx: FxRate | null,
-  view: CurrencyMode,
-): { parts: string[]; total: string } {
-  const inMinor = (rate: number) =>
-    shareOut(
-      parts.map((p) => Number(p) * rate * 100),
-      Number(total) * rate * 100,
-    )
-  const text = (minor: number, currency: string, approx: boolean) =>
-    `${approx ? '≈' : ''}${formatMoney(minor / 100, currency)}`
-  const usd = inMinor(1)
-  const usdText = { parts: usd.parts.map((m) => text(m, 'USD', false)), total: text(usd.total, 'USD', false) }
-  if (view === 'usd' || fx === null) return usdText
-  const local = inMinor(fx.rate)
-  const est = fx.estimated ?? false
-  const localText = {
-    parts: local.parts.map((m) => text(m, fx.currency, est)),
-    total: text(local.total, fx.currency, est),
-  }
-  if (view === 'local') return localText
-  return {
-    parts: usdText.parts.map((u, i) => `${u} · ${localText.parts[i]}`),
-    total: `${usdText.total} · ${localText.total}`,
-  }
-}
+// The cost map's money is converted and rounded by the server (apps/api costmap/local.py:
+// each part of the bill at the rates of its own days, rounded once, a table's rows shared out
+// so they add up to its total; review B1, B2). The screens lay out its `…Shown` strings with
+// lib/money.ts and never multiply or round here.
 
 // --- Diagram (stage 4; apps/api costmap/diagram_routes.py) ----------------------------------
 
@@ -507,6 +469,10 @@ export interface DiagramNode {
   nodeCostUsd: UsdText | null
   /** null before costing, or for a possible use. */
   allocatedUsd: UsdText | null
+  /** The whole resource's cost as its reader sees it ("shared: x of y"; context only). */
+  nodeCostShown?: Shown | null
+  /** This application's part, shared out with the diagram's total (null as allocatedUsd). */
+  allocatedShown?: Shown | null
   share: string | null
   rule: SplitRule | null
   note: string | null
@@ -545,7 +511,18 @@ export interface Diagram {
   roundingUsd: UsdText | null
   /** Data transfer not tied to a resource, across the account: context, never in the total. */
   notTiedUsd: UsdText | null
-  notTiedBreakdown: { category: string | null; costUsd: UsdText }[]
+  notTiedBreakdown: { category: string | null; costUsd: UsdText; costShown: Shown }[]
+  /**
+   * The same as the reader sees them (server: costmap/diagram_routes.py): the drawn resources,
+   * the members not drawn and the rounding part shared out with the total; each box the sum of
+   * the shared-out resources inside it (any depth); `sharedShown` those of shared resources.
+   */
+  totalShown?: Shown | null
+  notDrawnShown?: Shown | null
+  roundingShown?: Shown | null
+  notTiedShown?: Shown | null
+  sharedShown?: Shown | null
+  boxShown?: Record<string, Shown>
   icons: 'aws' | 'neutral'
   iconSet: string
   boxes: DiagramBox[]

@@ -1,6 +1,5 @@
-import type { CurrencyMode, FxRate } from '../lib/currency'
 import { ruleText } from '../pages/applications/words'
-import { nodeBadge, type DiagramAmounts } from './amounts'
+import { nodeBadge, type DiagramAmounts, type ShowFn } from './amounts'
 import { endName, kindLabel, linkText, nodeNotes, placeTotals, provenanceText, tableLinks, tableOrder, whereText } from './model'
 import type { Diagram } from './types'
 
@@ -13,13 +12,11 @@ const th = 'py-2 pr-3 font-medium'
 export function DiagramTable({
   diagram: d,
   amounts,
-  fx,
-  view,
+  show,
 }: {
   diagram: Diagram
   amounts: DiagramAmounts | null
-  fx: FxRate | null
-  view: CurrencyMode
+  show: ShowFn
 }) {
   const nodes = tableOrder(d)
   const links = tableLinks(d)
@@ -49,7 +46,7 @@ export function DiagramTable({
                 <td className="py-2 pr-3">{kindLabel(n.kind)}</td>
                 <td className="py-2 pr-3">{whereText(d, n)}</td>
                 <td className="py-2 pr-3 tabular-nums">
-                  {nodeBadge(n, amounts, fx, view) ?? (amounts === null && d.costState === 'pending' ? 'Updating costs…' : '')}
+                  {nodeBadge(n, amounts, show) ?? (amounts === null && d.costState === 'pending' ? 'Updating costs…' : '')}
                 </td>
                 <td className="py-2 pr-3">{n.possible ? ruleText('excluded_low_confidence', null) : n.rule ? ruleText(n.rule, n.note) : ''}</td>
                 <td className="py-2 pr-3">{nodeNotes(n).join(' ')}</td>

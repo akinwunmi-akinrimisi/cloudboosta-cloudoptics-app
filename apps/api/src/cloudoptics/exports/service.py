@@ -7,6 +7,16 @@ formulas (OWASP "CSV injection"). The file is written gzip-compressed, as it is 
 
 Every export ends with the row's cloud, ``provider`` (budgets: ``providers``, the clouds a
 budget covers): last, so the columns before it keep their positions and names (docs/09 §3.2).
+
+Amounts are in USD and in the currency of the person who asked for the export (PRD v2 CUR
+AC4), with the rate used beside them. The header says which currency (``amortised_cost_in_ngn``,
+``rate_ngn_per_usd``); each row says its own rate's basis, date and whether it was estimated
+(``rate_basis``, ``rate_date``, ``rate_estimated``), so a row converted at a stand-in rate is
+never labelled as another basis (review B3). RFC 4180 has no place for a note above the
+header, and a line there would break parsers. Past costs convert at the rate of their day
+(a row over several days: each day at its own, added, rounded once), monthly savings and
+budgets at today's (AC7). Without a rate the cell is empty, never 0 and never the USD figure
+(fail closed). Amounts round once, half to even, from their decimal value (``fx.shown``).
 """
 
 from __future__ import annotations
@@ -20,14 +30,15 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, model_validator
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cloudoptics.fx import service as fx
+from cloudoptics.fx import book, shown
+from cloudoptics.fx import view as fx_view
 from cloudoptics.platform.api import ApiModel
 from cloudoptics.providers.base import PROVIDER_NAMES
 from cloudoptics.recommendations.queries import OPEN
@@ -44,8 +55,12 @@ MAX_COST_DAYS = 400
 #: How long a file can be downloaded (docs/09 §4: "exports 7 days").
 KEEP_DAYS = 7
 
-#: First characters a spreadsheet reads as the start of a formula or a control code.
-FORMULA_START = ("=", "+", "-", "@", "\t", "\r", "\n")
+#: First characters a spreadsheet reads as the start of a formula or a control code (OWASP
+#: "CSV Injection": = + - @, tab and carriage return), their full-width forms, which some
+#: spreadsheets read as the same operators, and a line feed.
+FORMULA_START = (
+    "=", "+", "-", "@", "\t", "\r", "\n", "\uff1d", "\uff0b", "\uff0d", "\uff20",
+)  # fmt: skip
 # Any provider's account ID: AWS account, Google Cloud project, Azure GUID, DigitalOcean team.
 ACCOUNT_ID = r"^[0-9A-Za-z:_.-]{1,128}$"
 ProgressFn = Callable[[float], Awaitable[None]]
@@ -66,7 +81,8 @@ def neutralise(value: str) -> str:
 
 def cell(value: Any, places: int = 2) -> str:
     """One CSV cell. Numbers stay numbers (a credit's ``-20.00`` is not text); every other
-    text is neutralised."""
+    text is neutralised. A number rounds once, half to even, from its decimal value: a float
+    through its shortest decimal form (``str``), so 2.675 is 2.68, as on every other surface."""
     if value is None:
         return ""
     if isinstance(value, bool):
@@ -74,7 +90,10 @@ def cell(value: Any, places: int = 2) -> str:
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float | Decimal):
-        return f"{float(value):.{places}f}"
+        exact = shown.as_decimal(value)
+        if not exact.is_finite():
+            return ""
+        return shown.decimal_text(exact.quantize(Decimal(1).scaleb(-places), ROUND_HALF_EVEN))
     if isinstance(value, datetime):
         return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
     if isinstance(value, date):
@@ -194,12 +213,20 @@ SELECT CASE WHEN CAST(:monthly AS boolean)
        sum(c.effective_cost_usd) AS amortised_usd,
        sum(c.billed_cost_usd) AS billed_usd,
        sum(c.effective_cost_usd * fx.rate) AS amortised_local,
-       bool_and(fx.rate IS NOT NULL OR c.effective_cost_usd = 0) AS converted
+       bool_and(fx.rate IS NOT NULL OR c.effective_cost_usd = 0) AS converted,
+       max(fx.rate_date) FILTER (WHERE c.effective_cost_usd <> 0) AS rate_date,
+       coalesce(bool_or(fx.estimated) FILTER (WHERE c.effective_cost_usd <> 0), false)
+         AS rate_estimated,
+       CASE WHEN min(fx.basis) FILTER (WHERE c.effective_cost_usd <> 0)
+               = max(fx.basis) FILTER (WHERE c.effective_cost_usd <> 0)
+            THEN min(fx.basis) FILTER (WHERE c.effective_cost_usd <> 0) END AS rate_basis
 FROM cost_daily c
 LEFT JOIN tag_set t ON t.tenant_id = c.tenant_id AND t.hash = c.tag_set_hash
 LEFT JOIN cloud_account a ON a.tenant_id = c.tenant_id AND a.provider = c.provider
   AND a.provider_account_id = c.provider_account_id
-LEFT JOIN unnest(CAST(:fx_days AS date[]), CAST(:fx_rates AS numeric[])) AS fx(day, rate)
+LEFT JOIN unnest(CAST(:fx_days AS date[]), CAST(:fx_rates AS numeric[]),
+                 CAST(:fx_dates AS date[]), CAST(:fx_estimated AS boolean[]),
+                 CAST(:fx_bases AS text[])) AS fx(day, rate, rate_date, estimated, basis)
   ON fx.day = c.usage_date
 WHERE c.usage_date BETWEEN :first AND :last
   AND (CAST(:include_tax AS boolean) OR c.charge_category <> 'Tax')
@@ -207,10 +234,6 @@ WHERE c.usage_date BETWEEN :first AND :last
 GROUP BY 1, 2, 3, 4, 5, 6, 7
 ORDER BY 1, sum(c.effective_cost_usd) DESC, 2, 3, 4, 5, 6, 7
 """
-COST_DAYS_SQL = (
-    "SELECT DISTINCT usage_date FROM cost_daily WHERE usage_date BETWEEN :first AND :last"
-)
-TENANT_CURRENCY_SQL = "SELECT display_currency FROM tenant WHERE id = :t"
 
 
 def _cost_params(spec: CostsExport) -> dict[str, Any]:
@@ -232,7 +255,24 @@ def _month_last(day: date) -> date:
     return (day.replace(day=1) + timedelta(days=32)).replace(day=1) - timedelta(days=1)
 
 
-def _cost_header(spec: CostsExport, currency: str) -> Row:
+def converted_names(view: fx_view.View, amount: str) -> list[str]:
+    """The header of a converted amount and of its rate (CUR AC4): the currency in the names;
+    each row's own basis, rate date and whether it was estimated in its cells (review B3)."""
+    return [f"{amount}_in_{view.currency.lower()}", *rate_names(view)]
+
+
+def rate_names(view: fx_view.View) -> list[str]:
+    return [f"rate_{view.currency.lower()}_per_usd", "rate_basis", "rate_date", "rate_estimated"]
+
+
+def rate_cells(quote: book.ViewQuote | None) -> Row:
+    """The rate, its basis, its date and whether it is estimated; empty without a rate."""
+    if quote is None:
+        return ["", "", "", ""]
+    return [cell(quote.rate, 6), cell(quote.basis), cell(quote.rate_date), cell(quote.estimated)]
+
+
+def _cost_header(spec: CostsExport, view: fx_view.View) -> Row:
     header = ["period_start", "period_end"]
     for group in spec.group_by:
         header += {
@@ -246,35 +286,42 @@ def _cost_header(spec: CostsExport, currency: str) -> Row:
         *header,
         "amortised_cost_usd",
         "billed_cost_usd",
-        f"amortised_cost_{currency.lower()}",
-        "fx_rate_avg",
+        *converted_names(view, "amortised_cost"),
         # Last, so the columns before it keep their positions (multi-cloud, ADR-018).
         "provider",
     ]
 
 
-async def _currency(session: AsyncSession, tenant_id: uuid.UUID) -> str:
-    value = (await session.execute(text(TENANT_CURRENCY_SQL), {"t": tenant_id})).scalar_one()
-    return str(value).strip()
+def _at(usd: Decimal | float | None, quote: book.ViewQuote | None) -> Decimal | None:
+    """A USD amount at ``quote``'s rate, rounded once (``fx.shown``; fail closed: no rate,
+    no amount)."""
+    if usd is None or quote is None:
+        return None
+    return shown.Shower(quote.currency, None).at(usd, quote).amount
 
 
 async def _cost_rows(
-    session: AsyncSession, tenant_id: uuid.UUID, spec: CostsExport
+    session: AsyncSession, spec: CostsExport, view: fx_view.View, today: date
 ) -> AsyncIterator[Row]:
-    currency = await _currency(session, tenant_id)
-    days = list(
-        (
-            await session.execute(text(COST_DAYS_SQL), {"first": spec.start, "last": spec.end})
-        ).scalars()
-    )
-    fx_days: list[date] = []
-    fx_rates: list[float] = []
-    for day in days:
-        quote = await fx.quote(session, currency, day)
+    rates = await fx_view.book_for(session, view, spec.start, spec.end, today)
+    fx: dict[str, list[Any]] = {
+        "fx_days": [],
+        "fx_rates": [],
+        "fx_dates": [],
+        "fx_estimated": [],
+        "fx_bases": [],
+    }
+    day = spec.start
+    while day <= spec.end:
+        quote = rates.on(day)
         if quote is not None:
-            fx_days.append(day)
-            fx_rates.append(quote.rate)
-    params = {**_cost_params(spec), "fx_days": fx_days, "fx_rates": fx_rates}
+            fx["fx_days"].append(day)
+            fx["fx_rates"].append(quote.rate)
+            fx["fx_dates"].append(quote.rate_date)
+            fx["fx_estimated"].append(quote.estimated)
+            fx["fx_bases"].append(quote.basis)
+        day += timedelta(days=1)
+    params = {**_cost_params(spec), **fx}
     result = await session.stream(text(COST_ROWS_SQL), params)
     async for r in result:
         # A month row covers only the part of the month inside the period asked for.
@@ -294,10 +341,27 @@ async def _cost_rows(
                 line.append(cell(r.usage_type))
             else:
                 line.append(cell(r.tag_value))
-        usd = float(r.amortised_usd)
-        local = float(r.amortised_local) if r.converted and r.amortised_local is not None else None
-        rate = local / usd if local is not None and abs(usd) >= 0.005 else None
-        line += [cell(usd), cell(r.billed_usd), cell(local), cell(rate, 4), cell(r.provider)]
+        usd = Decimal(str(r.amortised_usd))
+        local = (
+            shown.round_money(Decimal(str(r.amortised_local)), view.currency)
+            if r.converted and r.amortised_local is not None
+            else None
+        )
+        # Each day at its own rate; the row's rate is what they come to (six places), with
+        # the basis of its days (empty if they differ), the latest rate date and whether any
+        # day's rate was estimated.
+        rate = (
+            book.rate_text(Decimal(str(r.amortised_local)) / usd)
+            if local is not None and abs(usd) >= book.NOTHING
+            else None
+        )
+        about = (
+            [cell(r.rate_basis), cell(r.rate_date), cell(r.rate_estimated)]
+            if local is not None and r.rate_date is not None
+            else ["", "", ""]
+        )
+        line += [cell(usd), cell(r.billed_usd), cell(local), cell(rate, 6), *about]
+        line.append(cell(r.provider))
         yield line
 
 
@@ -358,7 +422,7 @@ def evidence_summary(evidence: Sequence[dict[str, Any]] | None) -> str:
     return "; ".join(parts)
 
 
-def _rec_header(currency: str) -> Row:
+def _rec_header(view: fx_view.View) -> Row:
     return [
         "id",
         "title",
@@ -370,7 +434,7 @@ def _rec_header(currency: str) -> Row:
         "region",
         "resource_id",
         "savings_usd_month",
-        f"savings_{currency.lower()}_month",
+        f"savings_in_{view.currency.lower()}_month",
         "cost_now_usd_month",
         "cost_after_usd_month",
         "savings_basis",
@@ -386,20 +450,21 @@ def _rec_header(currency: str) -> Row:
         "verified_at",
         "realised_savings_usd_month",
         "evidence_summary",
+        # Today's rate for the monthly savings (CUR AC7); before ``provider``, which stays last.
+        *rate_names(view),
         "provider",
     ]
 
 
 async def _rec_rows(
-    session: AsyncSession, tenant_id: uuid.UUID, spec: RecommendationsExport
+    session: AsyncSession, spec: RecommendationsExport, view: fx_view.View, today: date
 ) -> AsyncIterator[Row]:
-    currency = await _currency(session, tenant_id)
     # Savings are a monthly rate, so they convert at today's rate.
-    quote = await fx.quote(session, currency, datetime.now(UTC).date())
+    quote = (await fx_view.book_for(session, view, today, today, today)).latest
     result = await session.stream(text(REC_ROWS_SQL), _rec_params(spec))
     async for r in result:
         account = str(r.account_id).strip()
-        savings = float(r.savings_usd_month)
+        savings = Decimal(str(r.savings_usd_month))
         yield [
             cell(r.id),
             cell(r.title),
@@ -411,7 +476,7 @@ async def _rec_rows(
             cell(r.region_id),
             cell(r.resource_id),
             cell(savings),
-            cell(savings * quote.rate if quote else None),
+            cell(_at(savings, quote)),
             cell(r.cost_now_usd_month),
             cell(r.cost_after_usd_month),
             cell(r.savings_basis),
@@ -427,6 +492,7 @@ async def _rec_rows(
             cell(r.verified_at),
             cell(r.realised_savings_usd_month),
             cell(evidence_summary(r.evidence)),
+            *rate_cells(quote),
             cell(r.provider),
         ]
 
@@ -453,17 +519,25 @@ ANOMALY_HEADER = [
 ]
 
 
+def anomaly_header(view: fx_view.View) -> Row:
+    """The impact at the rate of the anomaly's day (CUR AC4, AC7), before ``provider``."""
+    return [*ANOMALY_HEADER[:-1], *converted_names(view, "impact"), ANOMALY_HEADER[-1]]
+
+
 async def _anomaly_rows(
-    session: AsyncSession, tenant_id: uuid.UUID, spec: AnomaliesExport
+    session: AsyncSession, spec: AnomaliesExport, view: fx_view.View, today: date
 ) -> AsyncIterator[Row]:
     from cloudoptics.anomalies.routes import SELECT_ANOMALIES, _model
 
     since = datetime.now(UTC).date() - timedelta(days=spec.days)
-    rows = await session.execute(
-        SELECT_ANOMALIES, {"id": None, "since": since, "status": spec.status}
-    )
-    for r in rows:
-        a = _model(r)
+    rows = (
+        await session.execute(SELECT_ANOMALIES, {"id": None, "since": since, "status": spec.status})
+    ).all()
+    models = [_model(r) for r in rows]
+    first = min((a["date"] for a in models), default=today)
+    rates = await fx_view.book_for(session, view, first, max(first, today), today)
+    for a in models:
+        quote = rates.on(a["date"])
         top = "; ".join(f"{c.usage_type} {c.impact_usd:+.2f}" for c in a["contributors"][:5])
         yield [
             cell(a["date"]),
@@ -481,6 +555,8 @@ async def _anomaly_rows(
             cell(top),
             cell(a["detected_at"]),
             cell(a["alerted"]),
+            cell(_at(a["impact_usd"], quote)),
+            *rate_cells(quote),
             cell(a["provider"]),
         ]
 
@@ -505,21 +581,43 @@ BUDGET_HEADER = [
     # The clouds the budget covers ("aws gcp"), last so earlier columns keep their places.
     "providers",
 ]
+
+
+def budget_header(view: fx_view.View) -> Row:
+    """The budget and its spend in the reader's currency at today's rate (CUR AC4, AC8),
+    before ``providers``."""
+    amount, *rate = converted_names(view, "amount")
+    return [*BUDGET_HEADER[:-1], amount, f"actual_in_{view.currency.lower()}", *rate,
+            BUDGET_HEADER[-1]]  # fmt: skip
+
+
 BUDGET_ACCOUNTS_SQL = "SELECT provider, provider_account_id FROM cloud_account"
 BUDGET_PROVIDERS_SQL = "SELECT DISTINCT provider FROM cloud_connection"
 
 
 async def _budget_rows(
-    session: AsyncSession, tenant_id: uuid.UUID, spec: BudgetsExport
+    session: AsyncSession, spec: BudgetsExport, view: fx_view.View, today: date
 ) -> AsyncIterator[Row]:
+    from cloudoptics.budgets import service as budgets
     from cloudoptics.budgets.routes import SELECT_BUDGETS, _out
 
+    quote = (await fx_view.book_for(session, view, today, today, today)).latest
+    rates: dict[str, Decimal | None] = {}
     by_account: dict[str, set[str]] = {}
     for provider, account in (await session.execute(text(BUDGET_ACCOUNTS_SQL))).all():
         by_account.setdefault(str(account).strip(), set()).add(str(provider))
     workspace = set(map(str, (await session.execute(text(BUDGET_PROVIDERS_SQL))).scalars()))
     for row in (await session.execute(SELECT_BUDGETS)).all():
         b = await _out(session, row)
+        if b.currency not in rates:
+            rates[b.currency] = await budgets.budget_rate(session, b.currency, today)
+        amount_in = budgets.in_currency(
+            Decimal(row.amount),
+            b.currency,
+            rates[b.currency],
+            view.currency,
+            None if quote is None else quote.rate,
+        )
         covered = (
             workspace
             if b.scope.type == "tenant"
@@ -547,6 +645,9 @@ async def _budget_rows(
             cell(b.data_through),
             cell(b.is_active),
             cell(thresholds),
+            cell(amount_in),
+            cell(_at(b.actual_usd, quote)),
+            *rate_cells(quote),
             cell(providers),
         ]
 
@@ -570,22 +671,40 @@ def file_name(spec: ExportSpec, today: date) -> str:
     return f"cloudoptics-{spec.kind}-{today:%Y%m%d}.csv"
 
 
-async def _header(session: AsyncSession, tenant_id: uuid.UUID, spec: ExportSpec) -> Row:
+def _header(spec: ExportSpec, view: fx_view.View) -> Row:
     if isinstance(spec, CostsExport):
-        return [cell(h) for h in _cost_header(spec, await _currency(session, tenant_id))]
+        return [cell(h) for h in _cost_header(spec, view)]
     if isinstance(spec, RecommendationsExport):
-        return _rec_header(await _currency(session, tenant_id))
-    return ANOMALY_HEADER if isinstance(spec, AnomaliesExport) else BUDGET_HEADER
+        return _rec_header(view)
+    return anomaly_header(view) if isinstance(spec, AnomaliesExport) else budget_header(view)
 
 
-def _rows(session: AsyncSession, tenant_id: uuid.UUID, spec: ExportSpec) -> AsyncIterator[Row]:
+def _rows(
+    session: AsyncSession, spec: ExportSpec, view: fx_view.View, today: date
+) -> AsyncIterator[Row]:
     if isinstance(spec, CostsExport):
-        return _cost_rows(session, tenant_id, spec)
+        return _cost_rows(session, spec, view, today)
     if isinstance(spec, RecommendationsExport):
-        return _rec_rows(session, tenant_id, spec)
+        return _rec_rows(session, spec, view, today)
     if isinstance(spec, AnomaliesExport):
-        return _anomaly_rows(session, tenant_id, spec)
-    return _budget_rows(session, tenant_id, spec)
+        return _anomaly_rows(session, spec, view, today)
+    return _budget_rows(session, spec, view, today)
+
+
+def view_params(view: fx_view.View, today: date) -> dict[str, Any]:
+    """The requester's currency and basis, and the day "today's rate" means, kept with the
+    export so a file the worker writes later is in the same currency (CUR AC4)."""
+    return {"currency": view.currency, "basis": view.basis, "rateDay": today.isoformat()}
+
+
+def view_from(params: dict[str, Any] | None) -> tuple[fx_view.View, date]:
+    """The view kept by ``view_params``; USD for an export queued before it existed."""
+    if not params:
+        return fx_view.USD_VIEW, datetime.now(UTC).date()
+    currency = fx_view.as_view_currency(params.get("currency"))
+    basis = params.get("basis")
+    chosen: book.ViewBasis = basis if basis in ("official", "market", "paid") else "official"
+    return fx_view.View(currency, chosen, (chosen,)), date.fromisoformat(params["rateDay"])
 
 
 @dataclass(frozen=True)
@@ -613,11 +732,15 @@ async def build(
     tenant_id: uuid.UUID,
     spec: ExportSpec,
     *,
+    view: fx_view.View = fx_view.USD_VIEW,
+    today: date | None = None,
     total: int | None = None,
     progress: ProgressFn | None = None,
 ) -> Built:
     """Write the export's CSV (UTF-8 with a byte order mark, so spreadsheets read accents),
-    gzip-compressed. Calls ``progress`` with the share of ``total`` rows written so far."""
+    gzip-compressed, in ``view``'s currency. Calls ``progress`` with the share of ``total``
+    rows written so far. Inside a transaction scoped to ``tenant_id``."""
+    day = today or datetime.now(UTC).date()
     buffer = io.BytesIO()
     lines = io.StringIO()
     writer = csv.writer(lines, lineterminator="\r\n")
@@ -635,8 +758,8 @@ async def build(
             _check_size(buffer)
 
         lines.write("\ufeff")
-        writer.writerow(await _header(session, tenant_id, spec))
-        async for line in _rows(session, tenant_id, spec):
+        writer.writerow(_header(spec, view))
+        async for line in _rows(session, spec, view, day):
             writer.writerow(line)
             rows += 1
             if rows > MAX_ROWS:

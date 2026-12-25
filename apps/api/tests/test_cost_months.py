@@ -108,6 +108,23 @@ async def test_months_lists_bills_and_provisional_months(
     assert [m["month"] for m in earlier["months"]] == ["2026-09", "2026-08"]
 
 
+async def test_cur_ac7_summary_reads_each_month_once_by_day(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """The summary reads each month once, by day (CI performance gate on #195): the month's
+    totals are its days' exact sums, credits apart, and last month's total is its own."""
+    tenant, headers, connection = await workspace(client, login, owner_sql)
+    month_of_bills(owner_sql, tenant, connection, SEP, date(2026, 9, 30), 2.5)  # 75.00
+    month_of_bills(owner_sql, tenant, connection, OCT, date(2026, 10, 3), 10.004)  # 30.012
+    bill(owner_sql, tenant, connection, date(2026, 10, 2), -4.5, category="Credit")
+    body = await get(client, tenant, headers, "summary", today="2026-10-03")
+    mtd = body["monthToDate"]
+    assert (mtd["effective"], mtd["billed"], mtd["credits"]) == (25.51, 25.51, -4.5)
+    assert mtd["effectiveShown"]["amount"] == "25.51"  # 25.512, rounded once
+    assert (body["previousMonth"], body["dataThrough"]) == (75.0, "2026-10-03")
+    assert body["forecast"] is not None
+
+
 async def test_a_past_month_shows_the_whole_month(client: AsyncClient, login, owner_sql) -> None:
     tenant, headers, connection = await workspace(client, login, owner_sql)
     month_of_bills(owner_sql, tenant, connection, AUG, date(2026, 8, 31), 10, s3=2)

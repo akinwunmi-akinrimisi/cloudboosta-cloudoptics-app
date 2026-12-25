@@ -10,6 +10,8 @@ from sqlalchemy import text
 
 from cloudoptics.audit import log as audit
 from cloudoptics.credits import service
+from cloudoptics.fx import view as fx_view
+from cloudoptics.fx.shown import ShownMoney
 from cloudoptics.identity.deps import AdminAccess, Session, ViewerAccess
 from cloudoptics.platform.api import ApiModel, user_actor
 from cloudoptics.platform.conditional import ConditionalGet
@@ -50,6 +52,10 @@ class Credits(ApiModel):
     depletion_date: date | None
     expires_first: bool
     daily: list[DayCredits]
+    #: ``appliedMonthUsd`` and ``usedSinceBalanceUsd`` as their reader reads them: each day
+    #: at its own rate, rounded once (CUR AC7).
+    applied_month_shown: ShownMoney | None = None
+    used_since_balance_shown: ShownMoney | None = None
 
 
 def _out(r: service.Runway) -> Credits:
@@ -80,13 +86,30 @@ def _out(r: service.Runway) -> Credits:
     )
 
 
+async def _shown(
+    session: Session, access: ViewerAccess, r: service.Runway, today: date | None = None
+) -> Credits:
+    today = today or datetime.now(UTC).date()
+    days = [*r.month_days, *r.since_balance_days]
+    shower = await fx_view.reader_shower(session, access.tenant_id, access.user.id, days, today)
+    return _out(r).model_copy(
+        update={
+            "applied_month_shown": ShownMoney.of(shower.days(r.month_days)),
+            "used_since_balance_shown": None
+            if r.balance is None
+            else ShownMoney.of(shower.days(r.since_balance_days)),
+        }
+    )
+
+
 @router.get("", response_model=Credits)
 async def get_credits(
     access: ViewerAccess, session: Session, cond: ConditionalGet, today: date | None = None
 ) -> Credits:
     """``today`` (UTC) defaults to now; it exists so tests and demos can pin the month, as on
     the other cost routes."""
-    return _out(await service.runway(session, today or datetime.now(UTC).date()))
+    day = today or datetime.now(UTC).date()
+    return await _shown(session, access, await service.runway(session, day), day)
 
 
 class BalanceIn(ApiModel):
@@ -146,4 +169,4 @@ async def put_balance(
             "expiresOn": body.expires_on.isoformat() if body.expires_on else None,
         },
     )
-    return _out(await service.runway(session, today))
+    return await _shown(session, access, await service.runway(session, today))

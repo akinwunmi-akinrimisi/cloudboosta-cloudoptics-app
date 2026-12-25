@@ -8,12 +8,17 @@ anything else is a 404 (S18/S29), with row-level security as the second layer.
 
 The screens read the newest *costed* snapshot, so a newer snapshot that is still being built
 or costed shows as ``pending`` over the last costed figures (Review Focus 7). Amounts are USD;
-``fx`` is the period's spend-weighted rate for the workspace's display currency, or null with
+``fx`` is the period's spend-weighted rate for the viewer's currency (PRD v2 CUR AC3), or null with
 ``fxMissing`` when a day with spend has no rate (then the screens show USD, Review Focus 5).
 
 An override (PUT) takes the connection's advisory lock, then the snapshot row lock (inside
 ``costs.apply_shares``), compares ``version``, stores it, re-splits the snapshot in the same
-transaction and audits ids and shares only. Bodies forbid unknown fields (S19). Responses
+transaction and audits ids and shares only.
+
+Every amount also comes as its reader sees it (``…Shown``: ``costmap.local``): each part of
+the bill converted at the rates of its own days, summed and rounded once, and a table's rows
+shared out so they add up to its total (review B1, B2). ``fx`` stays for the deployment
+advice's ranges until they move to the same rule. Bodies forbid unknown fields (S19). Responses
 carry node ids, kinds, names and short ids, never ARNs (S13); ``resourceId`` of a costed
 resource we did not discover is the bill's own id, which the customer's bill already shows.
 """
@@ -36,8 +41,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.audit import log as audit
 from cloudoptics.connectors import aws
-from cloudoptics.costmap import allocation, build, costs, split_data
+from cloudoptics.costmap import allocation, build, costs, local, split_data
 from cloudoptics.costmap.group_routes import CONNECTION, MAPPED, ONE_GROUP, short_id
+from cloudoptics.fx.shown import ShownMoney
 from cloudoptics.identity.deps import (
     ROLE_RANK,
     AdminAccess,
@@ -81,11 +87,7 @@ COSTED = text(
     "SELECT id, lower(cost_period) AS start, upper(cost_period) - 1 AS through, "
     "cost_total_usd, cost_reconciled, cost_stats FROM map_snapshot WHERE id = :s"
 )
-CURRENCY = text("SELECT display_currency FROM tenant WHERE id = :t")
-BY_DAY = text(
-    "SELECT usage_date, sum(effective_cost_usd) AS cost FROM cost_daily WHERE connection_id = :c "
-    "AND usage_date BETWEEN :start AND :through GROUP BY usage_date"
-)
+# The viewer's own currency (PRD v2 CUR AC3); USD when there is no user (AC2).
 GROUP_TOTALS = text(
     "SELECT m.group_id, g.signal = 'shared' AS shared, "
     "(g.status = 'rejected' OR g.merged_into IS NOT NULL) AS left_out, "
@@ -229,32 +231,40 @@ class Period(ApiModel):
 
 
 class Fx(ApiModel):
+    """The rate note of a period's amounts: ``rate`` is an average for words (``_fx``);
+    ``basis`` is None when the days took more than one (a rate paid and the market rate)."""
+
     currency: str
     rate: Decimal
     estimated: bool
-    basis: str
+    basis: str | None
 
 
 class ApplicationCost(ApiModel):
     group_id: uuid.UUID
     cost_usd: Decimal
     shared_in_usd: Decimal
+    cost_shown: ShownMoney
+    shared_in_shown: ShownMoney
 
 
 class SharedCost(ApiModel):
     group_id: uuid.UUID
     cost_usd: Decimal
+    cost_shown: ShownMoney
 
 
 class RegionCost(ApiModel):
     account_id: str
     region: str | None
     cost_usd: Decimal
+    cost_shown: ShownMoney
 
 
 class CategoryCost(ApiModel):
     category: str | None
     cost_usd: Decimal
+    cost_shown: ShownMoney
 
 
 class NotDiscovered(ApiModel):
@@ -264,6 +274,7 @@ class NotDiscovered(ApiModel):
     resource_id: str | None
     label: str
     cost_usd: Decimal
+    cost_shown: ShownMoney
     large: bool
 
 
@@ -271,10 +282,12 @@ class ServiceCost(ApiModel):
     service: str | None
     count: int
     cost_usd: Decimal
+    cost_shown: ShownMoney
 
 
 class CostedNotDiscovered(ApiModel):
     total_usd: Decimal
+    total_shown: ShownMoney
     count: int
     top: list[NotDiscovered]
     by_service: list[ServiceCost]
@@ -294,12 +307,24 @@ class JoinStats(ApiModel):
     clamped: int
 
 
+class SummaryPart(ApiModel):
+    """One row of "Where the money goes", shared out with the others so the rows shown add up
+    to ``totalShown``. ``key``: applications, shared, not-in-application, data-transfer,
+    not-tied-<category or other>, not-found."""
+
+    key: str
+    shown: ShownMoney
+
+
 class ConnectionCosts(ApiModel):
     connection_id: uuid.UUID
     snapshot_id: uuid.UUID | None
     state: Literal["ready", "pending", "no_bills", "none"]
     period: Period | None = None
     total_usd: Decimal | None = None
+    total_shown: ShownMoney | None = None
+    summary: list[SummaryPart] = Field(default_factory=list)
+    not_in_application_shown: ShownMoney | None = None
     reconciled: bool | None = None
     fx: Fx | None = None
     fx_missing: bool = False
@@ -318,6 +343,7 @@ class Child(ApiModel):
     kind: str
     name: str
     cost_usd: Decimal
+    cost_shown: ShownMoney
 
 
 class LineUser(ApiModel):
@@ -336,6 +362,8 @@ class Line(ApiModel):
     note: str | None
     node_cost_usd: Decimal
     allocated_usd: Decimal
+    node_cost_shown: ShownMoney
+    allocated_shown: ShownMoney
     by_group: dict[str, Decimal]
     source: Literal["bill", "aws_split"]
     children: list[Child]
@@ -350,6 +378,7 @@ class ApplicationCosts(ApiModel):
     connection_id: uuid.UUID
     snapshot_id: uuid.UUID | None
     cost_usd: Decimal
+    cost_shown: ShownMoney | None
     period: Period | None
     lines: list[Line]
     could_not_split: list[str]
@@ -436,22 +465,20 @@ def _period(row: Any) -> Period | None:
     return Period(start=p.start, through=p.through, days=p.days)
 
 
-async def _fx(
-    session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID, row: Any
-) -> tuple[Fx | None, bool]:
-    currency = (await session.execute(CURRENCY, {"t": tenant_id})).scalar_one()
-    by_day = {
-        r.usage_date: Decimal(str(r.cost))
-        for r in await session.execute(
-            BY_DAY, {"c": connection_id, "start": row.start, "through": row.through}
-        )
-    }
-    rate = await costs.period_rate(session, currency, by_day)
-    if rate is None:
-        return None, currency != "USD"
+def _fx(ledger: local.Local) -> Fx | None:
+    """The rate note (CUR AC6; review round 2, items 2 and 4): the ledger's own day rates at
+    the reader's basis, averaged weighted by each day's spend before credits. Words only: every
+    amount comes converted from the ledger. None when the amounts stay in USD (no rate)."""
+    if ledger.currency == "USD":
+        return Fx(currency="USD", rate=Decimal(1), estimated=False, basis="official")
+    if ledger.missing or ledger.average is None:
+        return None
     return Fx(
-        currency=rate.currency, rate=rate.rate, estimated=rate.estimated, basis=rate.basis
-    ), False
+        currency=ledger.currency,
+        rate=ledger.average,
+        estimated=ledger.estimated,
+        basis=ledger.basis,
+    )
 
 
 def _join_stats(stats: Any) -> JoinStats | None:
@@ -472,12 +499,25 @@ def _join_stats(stats: Any) -> JoinStats | None:
         return None
 
 
+def _not_found_key(r: Any) -> tuple[str, str | None, str | None, str | None, str | None]:
+    return (local.account(r.account_id), r.region, r.service_code, r.resource_id, r.detail)
+
+
 async def _not_discovered(
-    session: AsyncSession, snapshot_id: uuid.UUID, total: Decimal
+    session: AsyncSession, snapshot_id: uuid.UUID, total: Decimal, ledger: local.Local
 ) -> CostedNotDiscovered:
     large = max(LARGE_FLOOR, LARGE_SHARE * abs(total))
+    each = ledger.summed("costed_not_discovered", _not_found_key)
+    services: dict[str | None, Decimal] = defaultdict(Decimal)
+    for (_, _, service, _, _), value in each.items():
+        services[service] += value
     by_service = [
-        ServiceCost(service=r.service_code, count=int(r.n), cost_usd=_usd(r.cost))
+        ServiceCost(
+            service=r.service_code,
+            count=int(r.n),
+            cost_usd=_usd(r.cost),
+            cost_shown=ledger.shown(services.get(r.service_code, Decimal(0))),
+        )
         for r in await session.execute(NOT_DISCOVERED_BY_SERVICE, {"s": snapshot_id})
     ]
     top = [
@@ -488,6 +528,7 @@ async def _not_discovered(
             resource_id=r.resource_id,
             label=_label(r.service_code, r.resource_id, r.detail),
             cost_usd=_usd(r.cost),
+            cost_shown=ledger.shown(each.get(_not_found_key(r), Decimal(0))),
             large=Decimal(str(r.cost)) >= large,
         )
         for r in await session.execute(
@@ -496,10 +537,18 @@ async def _not_discovered(
     ]
     return CostedNotDiscovered(
         total_usd=_usd(sum((s.cost_usd for s in by_service), Decimal(0))),
+        total_shown=ledger.shown(sum(each.values(), Decimal(0))),
         count=sum(s.count for s in by_service),
         top=top,
         by_service=by_service,
     )
+
+
+async def ledger_for(
+    session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID, row: Any
+) -> local.Local:
+    """The reader's amounts for a costed snapshot (``COSTED`` row)."""
+    return await local.load(session, tenant_id, connection_id, row.id, row.start, row.through)
 
 
 async def _split_state(session: AsyncSession, connection_id: uuid.UUID) -> split_data.SplitStatus:
@@ -540,43 +589,95 @@ async def _connection_costs(
         state = "ready"
     snap = row.id
     total = Decimal(str(row.cost_total_usd or 0))
-    fx, fx_missing = await _fx(session, tenant_id, connection_id, row)
+    ledger = await ledger_for(session, tenant_id, connection_id, row)
+    fx = _fx(ledger)
+    by_group = ledger.group_totals()
     applications: list[ApplicationCost] = []
     shared: list[SharedCost] = []
     left_out = Decimal(0)
     for g in await session.execute(GROUP_TOTALS, {"s": snap}):
+        cost, shared_in = by_group.get(g.group_id, (Decimal(0), Decimal(0)))
         if g.left_out:
             left_out += Decimal(str(g.cost))
         elif g.shared:
-            shared.append(SharedCost(group_id=g.group_id, cost_usd=_usd(g.cost)))
+            shared.append(
+                SharedCost(
+                    group_id=g.group_id, cost_usd=_usd(g.cost), cost_shown=ledger.shown(cost)
+                )
+            )
         else:
             applications.append(
                 ApplicationCost(
-                    group_id=g.group_id, cost_usd=_usd(g.cost), shared_in_usd=_usd(g.shared_in)
+                    group_id=g.group_id,
+                    cost_usd=_usd(g.cost),
+                    shared_in_usd=_usd(g.shared_in),
+                    cost_shown=ledger.shown(cost),
+                    shared_in_shown=ledger.shown(shared_in),
                 )
             )
     unclaimed = Decimal(str((await session.execute(NOT_IN_APPLICATION, {"s": snap})).scalar()))
+    transfer = ledger.summed(
+        "region_unattributed", lambda r: (local.account(r.account_id), r.region)
+    )
+    categories = ledger.summed("no_resource", lambda r: r.detail)
+    not_tied = [
+        CategoryCost(
+            category=r.category,
+            cost_usd=_usd(r.cost),
+            cost_shown=ledger.shown(categories.get(r.category, Decimal(0))),
+        )
+        for r in await session.execute(NOT_TIED, {"s": snap})
+    ]
+    not_found = await _not_discovered(session, snap, total, ledger)
+    not_in_application = ledger.not_in_application()
+
+    def ledger_cost(group_id: uuid.UUID) -> Decimal:
+        return by_group.get(group_id, (Decimal(0), Decimal(0)))[0]
+
+    # "Where the money goes", in reading order (the web's summaryLines), shared out.
+    keyed: list[tuple[str, Decimal]] = [
+        ("applications", sum((ledger_cost(a.group_id) for a in applications), Decimal(0))),
+        ("shared", sum((ledger_cost(s.group_id) for s in shared), Decimal(0))),
+        ("not-in-application", not_in_application),
+        ("data-transfer", sum(transfer.values(), Decimal(0))),
+        *(
+            (f"not-tied-{c.category or 'other'}", categories.get(c.category, Decimal(0)))
+            for c in not_tied
+        ),
+        (
+            "not-found",
+            sum(ledger.summed("costed_not_discovered", _not_found_key).values(), Decimal(0)),
+        ),
+    ]
+    rows, total_shown = ledger.parts([v for _, v in keyed], ledger.total_amount)
     return ConnectionCosts(
         connection_id=connection_id,
         snapshot_id=snap,
         state=state,
         period=_period(row),
         total_usd=_usd(total),
+        total_shown=total_shown,
+        summary=[SummaryPart(key=k, shown=v) for (k, _), v in zip(keyed, rows, strict=True)],
+        not_in_application_shown=ledger.shown(not_in_application),
         reconciled=row.cost_reconciled,
         fx=fx,
-        fx_missing=fx_missing,
+        fx_missing=ledger.missing,
         applications=applications,
         shared=shared,
         not_in_application_usd=_usd(unclaimed + left_out),
         data_transfer_not_tied=[
-            RegionCost(account_id=str(r.account_id).strip(), region=r.region, cost_usd=_usd(r.cost))
+            RegionCost(
+                account_id=str(r.account_id).strip(),
+                region=r.region,
+                cost_usd=_usd(r.cost),
+                cost_shown=ledger.shown(
+                    transfer.get((local.account(r.account_id), r.region), Decimal(0))
+                ),
+            )
             for r in await session.execute(DT_NOT_TIED, {"s": snap})
         ],
-        not_tied=[
-            CategoryCost(category=r.category, cost_usd=_usd(r.cost))
-            for r in await session.execute(NOT_TIED, {"s": snap})
-        ],
-        costed_not_discovered=await _not_discovered(session, snap, total),
+        not_tied=not_tied,
+        costed_not_discovered=not_found,
         split=split_out,
         join_stats=_join_stats(row.cost_stats),
     )
@@ -621,10 +722,15 @@ async def _split_users(
 
 
 async def line_costs(
-    session: AsyncSession, snapshot_id: uuid.UUID, group_id: uuid.UUID, connection_id: uuid.UUID
+    session: AsyncSession,
+    snapshot_id: uuid.UUID,
+    group_id: uuid.UUID,
+    connection_id: uuid.UUID,
+    ledger: local.Local,
 ) -> tuple[list[Line], bool]:
     """One costed snapshot's lines for one application (at most MAX_LINES), and whether more
-    were left out. The application screen and the diagram read the same lines."""
+    were left out. The application screen and the diagram read the same lines; ``ledger``
+    gives them in the reader's currency."""
     rows = list(
         await session.execute(LINES, {"s": snapshot_id, "g": group_id, "limit": MAX_LINES + 1})
     )
@@ -645,6 +751,7 @@ async def line_costs(
                 kind=c.kind,
                 name=c.name or short_id(c.native_id),
                 cost_usd=_usd(c.cost),
+                cost_shown=ledger.shown(ledger.node.get(c.node_id, Decimal(0))),
             )
         )
     users, versions = await _split_users(session, snapshot_id, connection_id, ids)
@@ -653,6 +760,7 @@ async def line_costs(
         groups = by_group.get(r.node_id, {})
         node_cost = sum(groups.values(), Decimal(0))
         share = Decimal(str(r.share)) if r.share is not None else None
+        node_local = ledger.node.get(r.node_id, Decimal(0))
         lines.append(
             Line(
                 node_id=r.node_id,
@@ -665,6 +773,8 @@ async def line_costs(
                 note=r.allocation_note,
                 node_cost_usd=_usd(node_cost),
                 allocated_usd=_usd(node_cost * (share if share is not None else 0)),
+                node_cost_shown=ledger.shown(node_local),
+                allocated_shown=ledger.shown(node_local * (share if share is not None else 0)),
                 by_group=groups,
                 source="aws_split" if r.node_id in from_split else "bill",
                 children=children.get(r.node_id, []),
@@ -734,13 +844,15 @@ async def application_costs(
             connection_id=group.connection_id,
             snapshot_id=None,
             cost_usd=Decimal(0),
+            cost_shown=None,
             period=None,
             lines=[],
             could_not_split=[],
             overrides_out_of_date=[],
             truncated=False,
         )
-    lines, truncated = await line_costs(session, row.id, group_id, group.connection_id)
+    ledger = await ledger_for(session, access.tenant_id, group.connection_id, row)
+    lines, truncated = await line_costs(session, row.id, group_id, group.connection_id, ledger)
     split = await _split_state(session, group.connection_id)
     total = (await session.execute(GROUP_COST, {"s": row.id, "g": group_id})).scalar()
     member_ids = {line.node_id for line in lines}
@@ -749,6 +861,7 @@ async def application_costs(
         connection_id=group.connection_id,
         snapshot_id=row.id,
         cost_usd=_usd(total),
+        cost_shown=ledger.shown(ledger.group_cost(group_id)),
         period=_period(row),
         lines=lines,
         could_not_split=_could_not_split(lines, split.state),

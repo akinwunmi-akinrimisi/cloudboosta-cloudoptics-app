@@ -26,7 +26,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.costmap import split_data
 from cloudoptics.costmap.deploy_couldnt_see import DeployFacts, deploy_lines
+from cloudoptics.costmap.local import Local
 from cloudoptics.costmap.routes import CouldntSee, coverage_lines, fixed_line
+from cloudoptics.fx.shown import ShownMoney
 
 Key = Literal[
     "denied",
@@ -93,6 +95,9 @@ class CostFacts:
     data_transfer_not_tied_usd: Decimal
     split_state: Literal["off", "waiting", "on", "unknown"]
     nat_estimates: tuple[str, ...]  # NAT names whose split is our estimate
+    # The two amounts in the reader's currency (``costmap.local``); None in a test's facts.
+    not_discovered_shown: ShownMoney | None = None
+    data_transfer_not_tied_shown: ShownMoney | None = None
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -112,6 +117,7 @@ def _cost_lines(costs: CostFacts, kinds: Collection[str]) -> list[CouldntSee]:
                     "the whole account, not only this application."
                 ),
                 cost_usd=costs.not_discovered_usd,
+                cost_shown=costs.not_discovered_shown,
             )
         )
     if CONTAINER_KINDS & set(kinds) and costs.split_state != "on":
@@ -141,6 +147,7 @@ def _cost_lines(costs: CostFacts, kinds: Collection[str]) -> list[CouldntSee]:
                 item="Data transfer not tied to a resource",
                 detail="Across this account, shown as a total, not shared out.",
                 cost_usd=costs.data_transfer_not_tied_usd,
+                cost_shown=costs.data_transfer_not_tied_shown,
             )
         )
     return lines
@@ -206,15 +213,20 @@ async def cost_facts(
     snapshot_id: uuid.UUID | None,
     connection_id: uuid.UUID,
     group_id: uuid.UUID,
+    *,
+    tenant_id: uuid.UUID,
+    ledger: Local | None = None,
 ) -> CostFacts | None:
     """Facts from the connection's costed snapshot ``snapshot_id`` (None: not costed, so no
-    facts)."""
+    facts). ``ledger``: the snapshot's amounts in the reader's currency, read when not given."""
     if snapshot_id is None:
         return None
     # Imported here: cost_routes imports group_routes, which imports this module.
     from cloudoptics.costmap import cost_routes, group_routes
 
     row = (await session.execute(cost_routes.COSTED, {"s": snapshot_id})).one()
+    if ledger is None:
+        ledger = await cost_routes.ledger_for(session, tenant_id, connection_id, row)
     period = cost_routes._period(row)
     count, not_discovered = 0, Decimal(0)
     for r in await session.execute(cost_routes.NOT_DISCOVERED_BY_SERVICE, {"s": snapshot_id}):
@@ -237,4 +249,10 @@ async def cost_facts(
         data_transfer_not_tied_usd=cost_routes._usd(dt),
         split_state=split.state,
         nat_estimates=tuple(n.name or group_routes.short_id(n.native_id) for n in nats),
+        not_discovered_shown=ledger.shown(
+            sum(ledger.summed("costed_not_discovered", lambda r: 0).values(), Decimal(0))
+        ),
+        data_transfer_not_tied_shown=ledger.shown(
+            sum(ledger.summed("region_unattributed", lambda r: 0).values(), Decimal(0))
+        ),
     )

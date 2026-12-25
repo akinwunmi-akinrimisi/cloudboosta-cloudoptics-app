@@ -212,7 +212,7 @@ The module interface (`CostQueryService`) hides the store, so the migration does
 | **Cache** | Keys namespaced `t:{tenant_id}:…` |
 | **Jobs** | Each job payload carries `tenant_id`; per-tenant concurrency and API budgets |
 | **Testing** | In CI on every PR (pytest, real PostgreSQL, the real app role): **RLS lint** (`tests/test_rls_lint.py`: every table with `tenant_id` has RLS ENABLE + FORCE and a `tenant_id = app_current_tenant()` policy, every other policy and every shared table is listed with its reason, the app role has no superuser/BYPASSRLS and owns nothing, SECURITY DEFINER functions fix `search_path`); **every-table cross-tenant test** (`tests/test_cross_tenant.py`: tables found in the catalogue, workspace B cannot read, update, delete, insert into or move rows into workspace A); **route membership test** (`tests/test_route_membership.py`: every route with `{tenant_id}`, read from the app's route table, depends on `require_role` and answers 404 to a non-member). A new table, policy or route is covered without editing the tests; an intended exception must be added to the test's allowlist with a reason |
-| **Users** | `app_user` has RLS (migration 0041): a session sees itself, the members of the workspace in context, that workspace's audit actors and break-glass staff, the staff who entered exchange rates, and everyone only in the staff console. The app role may update only its own `preferred_currency_view`; sign-in (find or create, email collisions) runs in the SECURITY DEFINER function `app_user_sign_in()` |
+| **Users** | `app_user` has RLS (migration 0041): a session sees itself, the members of the workspace in context, that workspace's audit actors and break-glass staff, the staff who entered exchange rates, and everyone only in the staff console. The app role may update only its own `preferred_currency_view` and `currency` (PRD v2 CUR, migration 0075); sign-in (find or create, email collisions) runs in the SECURITY DEFINER function `app_user_sign_in()` |
 | **Noisy neighbour** | Fair scheduling, per-tenant rate limits, query timeouts (e.g., 10s API, 15 min jobs) |
 | **Isolation upgrade path** | For large/regulated tenants later: dedicated schema or database (and storage bucket) via a tenant-placement table, with no API change |
 
@@ -292,7 +292,8 @@ CREATE TABLE tenant (
   parent_tenant_id uuid REFERENCES tenant(id),          -- partners/MSP (future)
   name             text NOT NULL,
   country_code     char(2) NOT NULL,                    -- NG, KE, ZA, EG, GH…
-  display_currency char(3) NOT NULL,                    -- NGN, KES, ZAR, EGP, GHS, GBP, EUR, USD
+  display_currency char(3) NOT NULL,                    -- kept for the release before 0075; equals paid_in_currency
+  paid_in_currency char(3) NOT NULL,                    -- the currency the bills are paid in (PRD v2 CUR AC9, 0075); not what anyone reads
   fx_rate_basis    text NOT NULL DEFAULT 'official',    -- rates set by hand in the platform admin console (PRD FR-FX-06)
   time_zone        text NOT NULL DEFAULT 'Africa/Lagos',
   fiscal_month_start smallint NOT NULL DEFAULT 1,
@@ -307,7 +308,8 @@ CREATE TABLE app_user (
   display_name  text,
   auth_subject  text UNIQUE NOT NULL,                   -- OIDC subject
   mfa_enabled   boolean NOT NULL DEFAULT false,
-  preferred_currency_view text NOT NULL DEFAULT 'both', -- usd|local|both
+  preferred_currency_view text NOT NULL DEFAULT 'both', -- usd|local|both: no longer read (0075); dropped in a later contract step
+  currency      char(3) NOT NULL DEFAULT 'USD',         -- USD|NGN|GBP: the person's own currency for every amount (PRD v2 CUR AC1-AC3, 0075)
   created_at    timestamptz NOT NULL DEFAULT now()
 );
 
@@ -661,7 +663,7 @@ Path: `norm/tenant={tenant_id}/billing_period=YYYY-MM/version={v}/part-*.parquet
 | Method | Path | Purpose | Role |
 |---|---|---|---|
 | GET | `/v1/me` | Current user, memberships, preferences | any |
-| PATCH | `/v1/me` | Update preferences (e.g., `preferredCurrencyView: usd\|local\|both`) | any |
+| PATCH | `/v1/me` | Update preferences (`currency: USD\|NGN\|GBP`, PRD v2 CUR AC3) | any |
 | POST | `/v1/auth/mfa/totp/setup`, `/verify` | Enrol TOTP | any |
 | POST | `/v1/auth/logout` | End session | any |
 *(Login, sign-up and OIDC flows are handled by the auth provider; callback at `/auth/callback`.)*
@@ -707,6 +709,9 @@ Path: `norm/tenant={tenant_id}/billing_period=YYYY-MM/version={v}/part-*.parquet
 | GET/PATCH | `/v1/tenants/{t}/anomalies[/{id}]` | List / update status | Viewer+ / Member |
 | GET | `/v1/tenants/{t}/dimensions/{dim}/values` | Values for filters (services, regions, tag keys/values) | Viewer+ |
 | GET | `/v1/fx/rates?currency=NGN&from=&to=` | FX history | authenticated |
+| GET | `/v1/tenants/{t}/fx/current` | Today's rate in the viewer's currency and the workspace's basis | Viewer+ |
+| GET | `/v1/tenants/{t}/fx/view?from=&to=` | The viewer's rates (PRD v2 CUR AC6/AC7): every day from `from` to `to` (at most 400 days), each month's spend-weighted rate (gross spend before credits; null when a day with spend has no rate), and today's; a USD viewer gets no days or months. The month rate is for words only ("average rate this month"); no amount is converted with it | Viewer+ |
+| POST | `/v1/tenants/{t}/fx/show` | Converts USD amounts for the viewer (review B1): each item `{usd, day?, usdOnly?, move?}` (one amount at its day's rate, today's, as billed, or today's moved by `move` %, -50 to 50) or `{days: [[date, usd], ...]}` (a sum: each day at its own rate, added, rounded once). Answers `ShownMoney` per item: `amount` a decimal string rounded once, half to even, to the currency's ISO 4217 minor unit; `rate` a string (6 places); `kind`, `estimated`, `rateDate`, `basis`, `noRate` (a day with spend and no rate: USD, never zero) | Viewer+ |
 
 ### Recommendations
 | Method | Path | Purpose | Role |
@@ -718,7 +723,7 @@ Path: `norm/tenant={tenant_id}/billing_period=YYYY-MM/version={v}/part-*.parquet
 | POST | `/v1/tenants/{t}/recommendations/bulk` | Bulk assign/dismiss | Member+ |
 | POST | `/v1/tenants/{t}/recommendations/{id}/comments` | Comment | Member+ |
 | POST | `/v1/tenants/{t}/recommendations/{id}/events` | Client events (e.g., `viewed`, `fix_copied`) | Viewer+ |
-| GET | `/v1/tenants/{t}/commitments/savings-plans` | SP advisory (options, payback, FX scenario) | Viewer+ |
+| GET | `/v1/tenants/{t}/commitments/savings-plans` | SP advisory (options, payback, FX scenario). The FX scenario's rates and local amounts are decimal strings, rounded once on the server; `moves` gives the monthly local cost at today's rate moved by -30% to +80% in 5-point steps, so the slider never converts in the browser | Viewer+ |
 
 ### Budgets & alerts
 | Method | Path | Purpose | Role |
@@ -746,6 +751,8 @@ Path: `norm/tenant={tenant_id}/billing_period=YYYY-MM/version={v}/part-*.parquet
 | POST | `/v1/tenants/{t}/exports` | Create CSV export (async) | Viewer+ |
 | GET | `/v1/tenants/{t}/exports/{id}` | Status + signed download URL | Viewer+ |
 | GET | `/v1/operations/{id}` | Async operation status | owner |
+
+Money in exports (PRD v2 CUR AC4/AC7, review B1, B3, S1, S2): converted amounts are `<column>_in_<ccy>` beside the USD figure, each row at the rate of its own day (a sum over days, each day at its own rate), rounded once, half to even, to the currency's minor unit and written as plain decimal text (never through a float). Every export that converts carries, before `provider`, the rate it used and where it came from, per row: `rate_<ccy>_per_usd` (6 places), `rate_basis` (`official`, `market` or `paid`), `rate_date` (the rate's own date) and `rate_estimated` (`true` when the rate was carried forward or came from the reference feed). Cells that start with `=`, `+`, `-`, `@`, their full-width forms, a tab or a carriage return are prefixed with `'` (OWASP CSV injection).
 
 CSV columns (multi-cloud, ADR-018): every export ends with the row's cloud, `provider` (`aws`, `gcp`, `azure` or `digitalocean`). The budgets export ends with `providers`, the clouds the budget covers, space-separated. These columns come last so the positions and names of the earlier columns stay as they were. A cost export also groups its rows by provider. The `accountId` filter takes any provider's account ID.
 

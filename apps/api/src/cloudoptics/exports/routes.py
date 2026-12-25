@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.audit import log as audit
 from cloudoptics.exports import service
+from cloudoptics.fx import view as fx_view
 from cloudoptics.identity.deps import Session, ViewerAccess
 from cloudoptics.platform.api import ApiModel, ApiProblem, user_actor
 from cloudoptics.platform.ids import uuid7
@@ -149,7 +150,13 @@ async def create_export(
             "Choose a shorter period or fewer dimensions.",
         )
     export_id = uuid7()
-    params = spec.model_dump(mode="json", by_alias=True, exclude={"kind"})
+    # The requester's currency, kept with the export (PRD v2 CUR AC4).
+    view = await fx_view.view_for(session, access.tenant_id, access.user.id)
+    today = datetime.now(UTC).date()
+    params = {
+        **spec.model_dump(mode="json", by_alias=True, exclude={"kind"}),
+        "view": service.view_params(view, today),
+    }
     await session.execute(
         INSERT_SQL,
         {
@@ -165,7 +172,7 @@ async def create_export(
     queued = rows is not None and rows > service.SYNC_ROWS and get_settings().jobs_mode == "queue"
     if not queued:
         try:
-            built = await service.build(session, access.tenant_id, spec)
+            built = await service.build(session, access.tenant_id, spec, view=view, today=today)
         except service.ExportError as exc:
             raise ApiProblem(
                 status.HTTP_422_UNPROCESSABLE_CONTENT, "export_too_large", str(exc)

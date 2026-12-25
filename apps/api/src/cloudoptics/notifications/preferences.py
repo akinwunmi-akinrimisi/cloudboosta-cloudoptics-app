@@ -6,7 +6,7 @@ A member's own choice wins, then the workspace default an admin set, then on.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -68,6 +68,8 @@ class Recipient:
     user_id: uuid.UUID
     email: str
     name: str | None
+    #: Their own currency for the amounts in the email (PRD v2 CUR AC5).
+    currency: str = "USD"
 
 
 async def recipients(
@@ -76,7 +78,7 @@ async def recipients(
     """Members with one of ``roles`` who get ``kind`` by email."""
     rows = await session.execute(
         text(
-            "SELECT u.id, u.email, u.display_name FROM membership m "
+            "SELECT u.id, u.email, u.display_name, u.currency FROM membership m "
             "JOIN app_user u ON u.id = m.user_id "
             "LEFT JOIN notification_preference own ON own.user_id = m.user_id "
             "AND own.kind = :kind "
@@ -86,4 +88,17 @@ async def recipients(
         ),
         {"t": tenant_id, "kind": kind, "roles": list(roles)},
     )
-    return [Recipient(r.id, r.email.lower(), r.display_name) for r in rows]
+    return [Recipient(r.id, r.email.lower(), r.display_name, r.currency.strip()) for r in rows]
+
+
+def by_currency(people: Sequence[Recipient], extra: Iterable[str] = ()) -> dict[str, list[str]]:
+    """Email addresses grouped by currency, one email per group (CUR AC5). Extra addresses
+    that are not users get USD."""
+    groups: dict[str, set[str]] = {}
+    members = {p.email for p in people}
+    for p in people:
+        groups.setdefault(p.currency, set()).add(p.email)
+    for email in extra:
+        if email.lower() not in members:
+            groups.setdefault("USD", set()).add(email.lower())
+    return {c: sorted(e) for c, e in sorted(groups.items())}

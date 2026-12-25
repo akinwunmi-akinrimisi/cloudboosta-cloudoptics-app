@@ -66,6 +66,7 @@
   "connectionId": "00000000-0000-4000-8000-000000000001",
   "couldntSee": [
     {
+      "costShown": null,
       "costUsd": null,
       "detail": "Needs VPC Flow Logs, which Cloudoptics does not ask for yet.",
       "item": "Actual traffic between resources",

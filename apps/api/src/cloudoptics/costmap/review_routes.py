@@ -84,7 +84,7 @@ from cloudoptics.costmap import build
 from cloudoptics.costmap import jobs as costmap_jobs
 from cloudoptics.costmap.deploy.judges import CO_CHECKS, CO_REASONS, JudgeStatus, judge_a_counts
 from cloudoptics.costmap.deploy_routes import not_available
-from cloudoptics.costmap.deploy_views import Gate, gate_view
+from cloudoptics.costmap.deploy_views import Gate, gate_view, usd_shown
 from cloudoptics.costmap.group_routes import short_id
 from cloudoptics.costmap.moves.catalogue import load_moves
 from cloudoptics.costmap.options.catalogue import load_catalogue
@@ -779,7 +779,7 @@ async def review_detail(
         decided_at=review.decided_at,
         note=review.note,
         gate=gate_view(plan.get("gate")),
-        option=_camel(option),
+        option=None if option is None else _camel(usd_shown(option)),
         profile=_camel(profile),
         facts=dict(pack.get("facts") or {}),
         narrative={str(k): str(v) for k, v in dict(report.narrative or {}).items()}

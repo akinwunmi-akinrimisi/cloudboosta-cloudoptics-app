@@ -2,6 +2,7 @@ import { Link } from '@tanstack/react-router'
 import { ExternalLink } from 'lucide-react'
 
 import type { CouldntSee } from '../api/costmap'
+import type { Shown } from '../lib/money'
 import { COMPUTE_OPTIMIZER_URL, COULDNT_SEE_LINK, FIX_TEXT } from '../pages/applications/words'
 
 // "What we couldn't see" (ADR-023 §11, AC7): the server's lines (couldnt_see.py), each with an
@@ -50,12 +51,13 @@ function LineLink({ line }: { line: CouldntSee }) {
 export function CouldntSeePanel({
   lines,
   label,
-  money,
+  show,
 }: {
   lines: CouldntSee[]
   /** The application's name, for the list's accessible name. */
   label: string
-  money: (usd: string) => string
+  /** Lays out an amount the server sent in the viewer's currency. */
+  show: (shown: Shown | null | undefined) => string
 }) {
   return (
     <section className="text-sm" data-couldnt-see="">
@@ -68,7 +70,7 @@ export function CouldntSeePanel({
             // Keys can repeat (one NAT estimate line per gateway), so the position makes it unique.
             <li key={`${l.key ?? l.item}:${i}`}>
               <span className="font-medium">{l.item}</span>
-              {l.costUsd != null && <span className="ml-2 tabular-nums">{money(l.costUsd)}</span>}
+              {l.costShown != null && <span className="ml-2 tabular-nums">{show(l.costShown)}</span>}
               <span className="block text-secondary">
                 {l.detail}
                 <LineLink line={l} />

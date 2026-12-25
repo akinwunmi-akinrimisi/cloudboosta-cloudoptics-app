@@ -126,7 +126,8 @@ describe('costmap group types', () => {
     expect(detail.edges.some((e) => e.provenance === 'inferred')).toBe(true)
     expect(sorted(detail.answers!)).toEqual(ANSWERS)
     for (const a of detail.addable) expect(sorted(a)).toEqual(['kind', 'name', 'nodeId', 'region', 'shortId'])
-    for (const c of detail.couldntSee) expect(sorted(c)).toEqual(['costUsd', 'detail', 'item', 'key', 'link'])
+    for (const c of detail.couldntSee)
+      expect(sorted(c)).toEqual(['costShown', 'costUsd', 'detail', 'item', 'key', 'link'])
 
     expect(sorted(capturedSettings)).toEqual(SETTINGS)
   })

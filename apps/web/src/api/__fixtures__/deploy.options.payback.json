@@ -85,6 +85,16 @@
             "At more than 2.8 times today's traffic: Ask AWS to raise the Lambda concurrency quota for this account in this Region before you move; new AWS accounts start with a lower quota."
           ],
           "confidence": "medium",
+          "effectiveMonthShown": {
+            "amount": "19.90",
+            "basis": null,
+            "currency": "USD",
+            "estimated": false,
+            "kind": "latest",
+            "noRate": false,
+            "rate": null,
+            "rateDate": null
+          },
           "effectiveMonthUsd": "19.901555",
           "effortDays": [
             10.0,
@@ -92,12 +102,33 @@
             30.0
           ],
           "itemId": "lambda_event/x86_64",
+          "listMonthShown": {
+            "amount": "19.90",
+            "basis": null,
+            "currency": "USD",
+            "estimated": false,
+            "kind": "latest",
+            "noRate": false,
+            "rate": null,
+            "rateDate": null
+          },
           "listMonthUsd": "19.901555",
           "moveId": "M25",
           "oneOff": {
             "p10": "10525.316996",
             "p50": "14892.762788",
-            "p90": "19462.117709"
+            "p90": "19462.117709",
+            "shown": {
+              "basis": null,
+              "currency": "USD",
+              "estimated": false,
+              "noRate": false,
+              "p10": "10525.32",
+              "p50": "14892.76",
+              "p90": "19462.12",
+              "rate": null,
+              "rateDate": null
+            }
           },
           "optionId": "lambda_event",
           "payback": {
@@ -111,7 +142,18 @@
           "saving": {
             "p10": "116.074746",
             "p50": "117.835418",
-            "p90": "119.616381"
+            "p90": "119.616381",
+            "shown": {
+              "basis": null,
+              "currency": "USD",
+              "estimated": false,
+              "noRate": false,
+              "p10": "116.07",
+              "p50": "117.84",
+              "p90": "119.62",
+              "rate": null,
+              "rateDate": null
+            }
           },
           "status": "listed",
           "title": "AWS Lambda (event functions)",
@@ -120,6 +162,16 @@
         {
           "beforeYouMove": [],
           "confidence": "medium",
+          "effectiveMonthShown": {
+            "amount": "71.86",
+            "basis": null,
+            "currency": "USD",
+            "estimated": false,
+            "kind": "latest",
+            "noRate": false,
+            "rate": null,
+            "rateDate": null
+          },
           "effectiveMonthUsd": "71.862167",
           "effortDays": [
             5.0,
@@ -127,12 +179,33 @@
             20.0
           ],
           "itemId": "ecs_fargate/x86_64",
+          "listMonthShown": {
+            "amount": "71.86",
+            "basis": null,
+            "currency": "USD",
+            "estimated": false,
+            "kind": "latest",
+            "noRate": false,
+            "rate": null,
+            "rateDate": null
+          },
           "listMonthUsd": "71.862167",
           "moveId": "M24",
           "oneOff": {
             "p10": "5897.123539",
             "p50": "9004.474934",
-            "p90": "12560.902671"
+            "p90": "12560.902671",
+            "shown": {
+              "basis": null,
+              "currency": "USD",
+              "estimated": false,
+              "noRate": false,
+              "p10": "5897.12",
+              "p50": "9004.47",
+              "p90": "12560.90",
+              "rate": null,
+              "rateDate": null
+            }
           },
           "optionId": "ecs_fargate",
           "payback": {
@@ -146,7 +219,18 @@
           "saving": {
             "p10": "64.960951",
             "p50": "65.849227",
-            "p90": "66.934276"
+            "p90": "66.934276",
+            "shown": {
+              "basis": null,
+              "currency": "USD",
+              "estimated": false,
+              "noRate": false,
+              "p10": "64.96",
+              "p50": "65.85",
+              "p90": "66.93",
+              "rate": null,
+              "rateDate": null
+            }
           },
           "status": "recommended",
           "title": "Amazon ECS on AWS Fargate",
@@ -155,6 +239,16 @@
         {
           "beforeYouMove": [],
           "confidence": "medium",
+          "effectiveMonthShown": {
+            "amount": "88.26",
+            "basis": null,
+            "currency": "USD",
+            "estimated": false,
+            "kind": "latest",
+            "noRate": false,
+            "rate": null,
+            "rateDate": null
+          },
           "effectiveMonthUsd": "88.258887",
           "effortDays": [
             5.0,
@@ -162,12 +256,33 @@
             20.0
           ],
           "itemId": "ecs_express_mode/x86_64",
+          "listMonthShown": {
+            "amount": "88.26",
+            "basis": null,
+            "currency": "USD",
+            "estimated": false,
+            "kind": "latest",
+            "noRate": false,
+            "rate": null,
+            "rateDate": null
+          },
           "listMonthUsd": "88.258887",
           "moveId": "M24",
           "oneOff": {
             "p10": "5817.258121",
             "p50": "8638.044191",
-            "p90": "12809.218428"
+            "p90": "12809.218428",
+            "shown": {
+              "basis": null,
+              "currency": "USD",
+              "estimated": false,
+              "noRate": false,
+              "p10": "5817.26",
+              "p50": "8638.04",
+              "p90": "12809.22",
+              "rate": null,
+              "rateDate": null
+            }
           },
           "optionId": "ecs_express_mode",
           "payback": {
@@ -181,7 +296,18 @@
           "saving": {
             "p10": "48.785415",
             "p50": "49.452507",
-            "p90": "50.267375"
+            "p90": "50.267375",
+            "shown": {
+              "basis": null,
+              "currency": "USD",
+              "estimated": false,
+              "noRate": false,
+              "p10": "48.79",
+              "p50": "49.45",
+              "p90": "50.27",
+              "rate": null,
+              "rateDate": null
+            }
           },
           "status": "listed",
           "title": "Amazon ECS Express Mode",
@@ -190,9 +316,11 @@
         {
           "beforeYouMove": [],
           "confidence": null,
+          "effectiveMonthShown": null,
           "effectiveMonthUsd": null,
           "effortDays": null,
           "itemId": "ecs_express_mode/arm64",
+          "listMonthShown": null,
           "listMonthUsd": null,
           "moveId": "M24",
           "oneOff": null,
@@ -208,9 +336,11 @@
         {
           "beforeYouMove": [],
           "confidence": null,
+          "effectiveMonthShown": null,
           "effectiveMonthUsd": null,
           "effortDays": null,
           "itemId": "ecs_fargate/arm64",
+          "listMonthShown": null,
           "listMonthUsd": null,
           "moveId": "M24",
           "oneOff": null,
@@ -226,9 +356,11 @@
         {
           "beforeYouMove": [],
           "confidence": null,
+          "effectiveMonthShown": null,
           "effectiveMonthUsd": null,
           "effortDays": null,
           "itemId": "lambda_event/arm64",
+          "listMonthShown": null,
           "listMonthUsd": null,
           "moveId": "M25",
           "oneOff": null,
@@ -242,12 +374,32 @@
           "variant": "arm64"
         }
       ],
+      "tunedPresentMonthShown": {
+        "amount": "121.26",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "tunedPresentMonthUsd": "121.262853",
       "workloadId": "w-27ed447b80ec15d1"
     },
     {
       "label": "function 1",
       "options": [],
+      "tunedPresentMonthShown": {
+        "amount": "1.02",
+        "basis": null,
+        "currency": "USD",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": null,
+        "rateDate": null
+      },
       "tunedPresentMonthUsd": "1.023952",
       "workloadId": "w-f0f4f2d659349444"
     }

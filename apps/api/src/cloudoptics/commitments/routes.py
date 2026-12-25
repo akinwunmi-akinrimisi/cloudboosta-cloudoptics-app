@@ -5,13 +5,16 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, date, datetime
-from typing import Literal
+from decimal import Decimal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Request, Response, status
+from pydantic import BeforeValidator
 from sqlalchemy import text
 
 from cloudoptics.audit import log as audit
 from cloudoptics.commitments import advisor, service
+from cloudoptics.fx import shown as fx_shown
 from cloudoptics.identity.deps import AdminAccess, Session, ViewerAccess
 from cloudoptics.platform.api import ApiModel, user_actor
 from cloudoptics.platform.settings import get_settings
@@ -132,20 +135,33 @@ class LadderStepOut(ApiModel):
     share_percent: int
 
 
+#: A converted amount or a rate as a decimal string, rounded once by ``advisor.fx_view``
+#: (review B1): the page lays it out and never converts or rounds it.
+DecimalText = Annotated[
+    str, BeforeValidator(lambda v: fx_shown.decimal_text(v) if isinstance(v, Decimal) else v)
+]
+
+
 class FxScenarioOut(ApiModel):
     weakening_percent: int
-    rate: float
-    monthly_local: float
-    upfront_local: float
-    total_local: float
+    rate: DecimalText
+    monthly_local: DecimalText
+    upfront_local: DecimalText
+    total_local: DecimalText
+
+
+class FxMoveOut(ApiModel):
+    percent: int
+    monthly_local: DecimalText
 
 
 class FxOut(ApiModel):
     currency: str
-    rate: float
+    rate: DecimalText
     rate_date: date
     estimated: bool
     scenarios: list[FxScenarioOut]
+    moves: list[FxMoveOut]
 
 
 class DayAmount(ApiModel):

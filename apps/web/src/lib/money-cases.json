@@ -1,0 +1,50 @@
+{
+  "about": "Review B1: the same USD amount must read the same on every surface. The API (fx/shown.py) converts and rounds once, half to even, to the ISO 4217 minor unit; the CSV writes that decimal, the email words it, the web and its PDF lay it out. Checked by apps/api/tests/test_cur_money.py and apps/web/src/lib/money.test.ts.",
+  "cases": [
+    {
+      "name": "USD 10.25 at 1500.5: half a kobo rounds to even (half-expand gave 15,380.13 on screen)",
+      "usd": "10.25",
+      "currency": "NGN",
+      "rate": "1500.5",
+      "amount": "15380.12",
+      "words": "NGN 15,380.12",
+      "web": "₦15,380.12"
+    },
+    {
+      "name": "USD 10.01 at 1530.5 (half-expand gave 15,320.31)",
+      "usd": "10.01",
+      "currency": "NGN",
+      "rate": "1530.5",
+      "amount": "15320.30",
+      "words": "NGN 15,320.30",
+      "web": "₦15,320.30"
+    },
+    {
+      "name": "USD 2.675: the decimal, not the binary float 2.67499...",
+      "usd": "2.675",
+      "currency": "USD",
+      "rate": "1",
+      "amount": "2.68",
+      "words": "USD 2.68",
+      "web": "$2.68"
+    },
+    {
+      "name": "USD 0.125: half to even",
+      "usd": "0.125",
+      "currency": "USD",
+      "rate": "1",
+      "amount": "0.12",
+      "words": "USD 0.12",
+      "web": "$0.12"
+    },
+    {
+      "name": "A credit of USD 10.25 at 1500.5: negative, rounded the same way",
+      "usd": "-10.25",
+      "currency": "NGN",
+      "rate": "1500.5",
+      "amount": "-15380.12",
+      "words": "NGN -15,380.12",
+      "web": "-₦15,380.12"
+    }
+  ]
+}

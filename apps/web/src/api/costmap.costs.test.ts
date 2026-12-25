@@ -4,10 +4,6 @@ import capturedAppCosts from './__fixtures__/costmap-application-costs.json'
 import capturedCosts from './__fixtures__/costmap-costs.json'
 import capturedSplit from './__fixtures__/costmap-split-data.json'
 import {
-  costFx,
-  formatCostMoney,
-  formatCostParts,
-  shareOut,
   type ApplicationCosts,
   type CostLine,
   type MapCosts,
@@ -28,6 +24,9 @@ const COSTS = keys<MapCosts>({
   state: true,
   period: true,
   totalUsd: true,
+  totalShown: true,
+  summary: true,
+  notInApplicationShown: true,
   reconciled: true,
   fx: true,
   fxMissing: true,
@@ -45,6 +44,7 @@ const APP = keys<ApplicationCosts>({
   connectionId: true,
   snapshotId: true,
   costUsd: true,
+  costShown: true,
   period: true,
   lines: true,
   couldNotSplit: true,
@@ -62,6 +62,8 @@ const LINE = keys<CostLine>({
   note: true,
   nodeCostUsd: true,
   allocatedUsd: true,
+  nodeCostShown: true,
+  allocatedShown: true,
   byGroup: true,
   source: true,
   children: true,
@@ -91,12 +93,13 @@ describe('costmap cost types', () => {
       expect(sorted(e)).toEqual(COSTS)
       expect(sorted(e.period!)).toEqual(['days', 'start', 'through'])
       expect(sorted(e.fx!)).toEqual(['basis', 'currency', 'estimated', 'rate'])
-      for (const a of e.applications) expect(sorted(a)).toEqual(['costUsd', 'groupId', 'sharedInUsd'])
-      for (const d of e.dataTransferNotTied) expect(sorted(d)).toEqual(['accountId', 'costUsd', 'region'])
-      for (const n of e.notTied) expect(sorted(n)).toEqual(['category', 'costUsd'])
-      expect(sorted(e.costedNotDiscovered!)).toEqual(['byService', 'count', 'top', 'totalUsd'])
+      for (const a of e.applications)
+        expect(sorted(a)).toEqual(['costShown', 'costUsd', 'groupId', 'sharedInShown', 'sharedInUsd'])
+      for (const d of e.dataTransferNotTied) expect(sorted(d)).toEqual(['accountId', 'costShown', 'costUsd', 'region'])
+      for (const n of e.notTied) expect(sorted(n)).toEqual(['category', 'costShown', 'costUsd'])
+      expect(sorted(e.costedNotDiscovered!)).toEqual(['byService', 'count', 'top', 'totalShown', 'totalUsd'])
       for (const t of e.costedNotDiscovered!.top)
-        expect(sorted(t)).toEqual(['accountId', 'costUsd', 'label', 'large', 'region', 'resourceId', 'service'])
+        expect(sorted(t)).toEqual(['accountId', 'costShown', 'costUsd', 'label', 'large', 'region', 'resourceId', 'service'])
       expect(sorted(e.split)).toEqual(['containersSince', 'networkingSince', 'state'])
       // Money comes as decimal strings, never floats.
       expect(typeof e.totalUsd).toBe('string')
@@ -107,7 +110,7 @@ describe('costmap cost types', () => {
     expect(app.lines.length).toBeGreaterThan(0)
     for (const l of app.lines) {
       expect(sorted(l)).toEqual(LINE)
-      for (const c of l.children) expect(sorted(c)).toEqual(['costUsd', 'kind', 'name', 'nodeId'])
+      for (const c of l.children) expect(sorted(c)).toEqual(['costShown', 'costUsd', 'kind', 'name', 'nodeId'])
     }
     expect(app.lines.some((l) => l.children.length > 0)).toBe(true)
     // The capture holds shared lines, each with the applications it is split between.
@@ -121,38 +124,11 @@ describe('costmap cost types', () => {
     }
   })
 
-  it('converts with the period rate, and shows USD without one', () => {
-    const fx = costFx({ currency: 'NGN', rate: '1612.5', estimated: false, basis: 'official' })
-    expect(fx).toEqual({ currency: 'NGN', rate: 1612.5, estimated: false })
-    expect(costFx({ currency: 'USD', rate: '1', estimated: false, basis: 'official' })).toBeNull()
-    expect(costFx(null)).toBeNull()
-    expect(formatCostMoney('10.000000', fx, 'usd')).toBe('$10.00')
-    expect(formatCostMoney('10.000000', fx, 'local')).toBe('₦16,125.00')
-    expect(formatCostMoney('10.000000', fx, 'both')).toBe('$10.00 · ₦16,125.00')
-    expect(formatCostMoney('10', null, 'both')).toBe('$10.00')
-  })
-})
-
-describe('shareOut', () => {
-  it('rounds the total once and gives the left-over units to the largest remainders', () => {
-    expect(shareOut([1000.5, 1000.5, 999], 3000)).toEqual({ parts: [1001, 1000, 999], total: 3000 })
-  })
-
-  it('handles credits (negative parts)', () => {
-    const r = shareOut([-500.4, 1000.7, 300.7], 801)
-    expect(r.parts.reduce((n, x) => n + x, 0)).toBe(r.total)
-    r.parts.forEach((p, i) => expect(Math.abs(p - [-500.4, 1000.7, 300.7][i]!)).toBeLessThan(1))
-  })
-
-  it('leaves a visible gap when the parts are not reconciled with the total', () => {
-    expect(shareOut([100.4, 200.4], 500)).toEqual({ parts: [100, 200], total: 500 })
-  })
-
-  it('formats the parts and total in every view', () => {
-    const fx = { currency: 'NGN', rate: 2, estimated: true }
-    const parts = ['10.005', '10.005', '9.99']
-    expect(formatCostParts(parts, '30', null, 'local').total).toBe('$30.00')
-    expect(formatCostParts(parts, '30', fx, 'usd').parts).toEqual(['$10.01', '$10.00', '$9.99'])
-    expect(formatCostParts(parts, '30', fx, 'both').total).toBe('$30.00 · ≈₦60.00')
+  it('carries every amount as the server converted it, the summary adding up to its total (B1)', () => {
+    const [entry] = capturedCosts as unknown as MapCosts[]
+    const cents = (s: { amount: string }) => Math.round(Number(s.amount) * 100)
+    expect(entry!.summary!.map((p) => p.key)).toEqual(expect.arrayContaining(['applications', 'not-found']))
+    expect(entry!.summary!.reduce((n, p) => n + cents(p.shown), 0)).toBe(cents(entry!.totalShown!))
+    for (const a of entry!.applications) expect(a.costShown.currency).toBe('USD')
   })
 })

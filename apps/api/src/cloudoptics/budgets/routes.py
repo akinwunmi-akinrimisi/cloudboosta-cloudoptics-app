@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.audit import log as audit
 from cloudoptics.budgets import service
+from cloudoptics.fx import view as fx_view
 from cloudoptics.identity.deps import MemberAccess, Session, ViewerAccess
 from cloudoptics.platform.api import ApiModel, user_actor
 from cloudoptics.platform.ids import uuid7
@@ -186,15 +187,11 @@ async def _validate(
     session: AsyncSession, tenant_id: uuid.UUID, currency: str, scope: Scope, people: Recipients
 ) -> None:
     """Checks that need the workspace: its currency, accounts and members."""
-    local = (
-        await session.execute(
-            text("SELECT display_currency FROM tenant WHERE id = :t"), {"t": tenant_id}
-        )
-    ).scalar_one()
-    if currency not in ("USD", local.strip()):
+    allowed = await fx_view.money_currencies(session, tenant_id)
+    if currency not in allowed:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            f"A budget is in USD or the workspace currency ({local.strip()}).",
+            f"A budget is in one of {', '.join(allowed)}.",
         )
     if scope.accounts:
         known = {

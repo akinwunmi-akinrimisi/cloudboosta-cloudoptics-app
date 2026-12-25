@@ -7,7 +7,7 @@ import { useApi } from '../../app/context'
 import { Alert, Button, Card, cx } from '../../components/ui'
 import { FixLink } from './FixLink'
 import { failed, movesKey, useMoves } from './useDeploy'
-import { useDeployMoney } from './useDeployMoney'
+import { useWorkspace } from '../Workspace'
 import {
   CONFIDENCE_TEXT,
   DEPLOY,
@@ -30,7 +30,6 @@ import {
 export function TuneMoves({
   tenantId,
   groupId,
-  connectionId,
   canWrite,
   hasDayRate,
 }: {
@@ -42,7 +41,7 @@ export function TuneMoves({
 }) {
   const moves = useMoves(tenantId, groupId)
   const titleId = useId()
-  const { view, fx } = useDeployMoney(tenantId, connectionId)
+  const wanted = useWorkspace().me?.currency ?? 'USD'
   if (failed(moves)) {
     return (
       <Card>
@@ -57,8 +56,7 @@ export function TuneMoves({
   const table = rangeTable(
     withSaving.map((x) => x.m.saving!),
     data.totals ? data.totals.tuneSaving : null,
-    view,
-    fx,
+    wanted,
   )
   const shown = new Map(withSaving.map((x, i) => [x.m.moveId + x.w.workloadId, table.rows[i]!]))
   const multiple = data.workloads.length > 1

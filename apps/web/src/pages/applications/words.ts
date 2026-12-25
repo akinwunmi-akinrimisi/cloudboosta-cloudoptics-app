@@ -3,7 +3,7 @@
 
 import type { GroupDetail, GroupMember, SplitRule } from '../../api/costmap'
 import type { Confidence, DisplayRange, MoveStatus, PaybackRange, PillarEffect } from '../../api/deploy'
-import { isCost, minorText } from '../../api/deploy'
+import { below, isCost, minorText } from '../../api/deploy'
 import { ApiError } from '../../api/types'
 
 /** Counts use the same locale as the money formatter (lib/currency.ts), so 1,234 reads like $1,234. */
@@ -448,12 +448,12 @@ export function effortText(days: [number, number, number]): string {
 export function savingText(range: DisplayRange): string {
   if (isCost(range)) {
     const worst = minorText(range, 'p10', { abs: true })
-    const bestPositive = range.minor.every((m) => m.p90 >= 0)
+    const bestPositive = !below(range, 'p90')
     const best = bestPositive ? 'a saving of ' + minorText(range, 'p90') : `${minorText(range, 'p90', { abs: true })} more`
     return `costs ${minorText(range, 'p50', { abs: true })} more a month (between ${worst} more and ${best})`
   }
   const bound = (key: 'p10' | 'p90') =>
-    range.minor.every((m) => m[key] < 0) ? `a cost of ${minorText(range, key, { abs: true })}` : minorText(range, key)
+    below(range, key) ? `a cost of ${minorText(range, key, { abs: true })}` : minorText(range, key)
   return `likely ${minorText(range, 'p50')}, between ${bound('p10')} and ${bound('p90')} a month`
 }
 

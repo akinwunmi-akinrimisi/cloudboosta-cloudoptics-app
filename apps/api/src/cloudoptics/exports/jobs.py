@@ -66,7 +66,9 @@ async def generate(tenant_id: str, export_id: str) -> str:
                 # Queued from inside the request's transaction, which may not be visible yet.
                 raise ExportNotCommittedError(export_id)
             return str(state)
-    spec = _spec.validate_python({"kind": started.kind, **started.params})
+    params = dict(started.params)
+    view, today = service.view_from(params.pop("view", None))
+    spec = _spec.validate_python({"kind": started.kind, **params})
 
     async def progress(share: float) -> None:
         async with maker() as s, s.begin():
@@ -77,7 +79,9 @@ async def generate(tenant_id: str, export_id: str) -> str:
         async with maker() as session, session.begin():
             await scope(session, tenant_id=tid)
             total = await service.count(session, spec)
-            built = await service.build(session, tid, spec, total=total, progress=progress)
+            built = await service.build(
+                session, tid, spec, view=view, today=today, total=total, progress=progress
+            )
             await service.finish(session, eid, built)
         return "succeeded"
     except service.ExportError as exc:

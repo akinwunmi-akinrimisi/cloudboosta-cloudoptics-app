@@ -47,7 +47,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -81,6 +81,8 @@ from cloudoptics.costmap.report.copy import (
 )
 from cloudoptics.costmap.report.labels import LabelMap, marker, restore
 from cloudoptics.costmap.report.pack import BEING_CHECKED, Pack
+from cloudoptics.fx import shown as fx_shown
+from cloudoptics.fx.book import ViewBasis
 from cloudoptics.platform.api import ApiModel
 
 __all__ = [
@@ -116,10 +118,89 @@ GATE_STATUS: Mapping[str, Literal["passed", "failed", "not_judged"]] = {
 }
 
 
+class RangeShown(ApiModel):
+    """A range as its reader sees it (PRD v2 CUR AC7; review round 2, item 2): P10, P50 and P90
+    at today's rate in the reader's currency and basis, each rounded once, half to even, to
+    the currency's minor unit, then held so that P10 <= P50 <= P90. Decimal strings: the web
+    lays them out and never converts or rounds. ``noRate``: no rate today, so USD."""
+
+    currency: str
+    p10: str
+    p50: str
+    p90: str
+    estimated: bool
+    rate: str | None
+    rate_date: date | None
+    basis: ViewBasis | None
+    no_rate: bool
+
+
 class RangeOut(ApiModel):
+    """USD a month (or once): the draws' P10, P50 and P90. ``shown``: the same in the
+    reader's currency, filled by the routes (``show_ranges``)."""
+
     p10: Decimal
     p50: Decimal
     p90: Decimal
+    shown: RangeShown | None = None
+
+
+def show_range(r: RangeOut, shower: fx_shown.Shower) -> RangeShown:
+    low, mid, high = (shower.latest(v) for v in (r.p10, r.p50, r.p90))
+    p50 = mid.amount
+    return RangeShown(
+        currency=mid.currency,
+        p10=fx_shown.decimal_text(min(low.amount, p50)),
+        p50=fx_shown.decimal_text(p50),
+        p90=fx_shown.decimal_text(max(high.amount, p50)),
+        estimated=mid.estimated,
+        rate=mid.rate_text,
+        rate_date=mid.rate_date,
+        basis=mid.basis,
+        no_rate=mid.no_rate,
+    )
+
+
+def show_ranges(value: Any, shower: fx_shown.Shower) -> None:
+    """Fills ``shown`` on every range inside ``value`` (a view, in place), and each USD amount's
+    ``…_shown`` twin (``list_month_usd`` -> ``list_month_shown``) at today's rate."""
+    if isinstance(value, RangeOut):
+        value.shown = show_range(value, shower)
+    elif isinstance(value, ApiModel):
+        fields = type(value).model_fields
+        for name in fields:
+            item = getattr(value, name)
+            twin = name.removesuffix("_usd") + "_shown"
+            if name.endswith("_usd") and twin in fields:
+                if isinstance(item, Decimal):
+                    setattr(value, twin, fx_shown.ShownMoney.of(shower.latest(item)))
+            else:
+                show_ranges(item, shower)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            show_ranges(item, shower)
+
+
+def usd_shown(option: Mapping[str, Any]) -> dict[str, Any]:
+    """A stored option for staff, who read USD: its ranges and monthly amounts also as the API
+    rounds them (``shown``, ``…_shown``), so the staff screen only lays them out."""
+    out = dict(option)
+    for key in ("saving", "one_off"):
+        found = _range(option.get(key))
+        if found is not None:
+            shown = show_range(found, fx_shown.USD_SHOWER)
+            out[key] = {**option[key], "shown": shown.model_dump(mode="json")}
+    for key in ("list_month_usd", "effective_month_usd"):
+        usd = option.get(key)
+        twin = key.removesuffix("_usd") + "_shown"
+        out[twin] = (
+            None
+            if usd is None
+            else fx_shown.ShownMoney.of(fx_shown.USD_SHOWER.latest(str(usd))).model_dump(
+                mode="json"
+            )
+        )
+    return out
 
 
 class PaybackOut(ApiModel):
@@ -185,6 +266,7 @@ class MovesWorkload(ApiModel):
 class MovesTotals(ApiModel):
     tune_saving: RangeOut
     present_month_usd: Decimal
+    present_month_shown: fx_shown.ShownMoney | None = None
     after_tune: RangeOut
 
 
@@ -206,6 +288,8 @@ class OptionRow(ApiModel):
     review: Literal["pending", "approved", "rejected"] | None
     list_month_usd: Decimal | None
     effective_month_usd: Decimal | None
+    list_month_shown: fx_shown.ShownMoney | None = None
+    effective_month_shown: fx_shown.ShownMoney | None = None
     saving: RangeOut | None
     one_off: RangeOut | None
     payback: PaybackOut | None
@@ -219,6 +303,7 @@ class OptionsWorkload(ApiModel):
     workload_id: str
     label: str
     tuned_present_month_usd: Decimal | None
+    tuned_present_month_shown: fx_shown.ShownMoney | None = None
     options: list[OptionRow]
 
 
@@ -243,6 +328,8 @@ class VetoLine(ApiModel):
 class Stranded(ApiModel):
     month_usd: Decimal
     total_usd: Decimal
+    month_shown: fx_shown.ShownMoney | None = None
+    total_shown: fx_shown.ShownMoney | None = None
 
 
 class MigrationLine(ApiModel):

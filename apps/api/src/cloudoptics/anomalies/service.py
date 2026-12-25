@@ -27,13 +27,16 @@ import uuid
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Literal
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.fx import service as fx
+from cloudoptics.fx import shown as fx_shown
+from cloudoptics.fx import view as fx_view
 from cloudoptics.ingestion.queries import data_range, scope_daily, scope_usage_types
 from cloudoptics.notifications import preferences
 from cloudoptics.notifications.email import Email, EmailError, get_mailer
@@ -278,39 +281,44 @@ async def _store(
     return 1 if inserted else 0
 
 
-def _usd(amount: float) -> str:
-    return f"USD {amount:,.2f}"
-
-
 def _pct(row: Any) -> str:
     expected = float(row.expected_usd)
     return "new spend" if expected < 0.005 else f"+{100 * float(row.impact_usd) / expected:.0f}%"
 
 
-def anomaly_email(rows: Sequence[Any], app_url: str) -> tuple[str, str, str]:
-    """Subject, text and HTML for anomalies just found."""
+def _usd_on(usd: float, day: date) -> str:
+    return fx_shown.usd(usd).words()
+
+
+def anomaly_email(
+    rows: Sequence[Any], app_url: str, words: fx_view.Wording | None = None
+) -> tuple[str, str, str]:
+    """Subject, text and HTML for anomalies just found, in ``words``' currency (each amount at
+    the rate of its day, PRD v2 CUR AC5, AC7; USD without ``words``)."""
+    on = words.on if words is not None else _usd_on
     link = f"{app_url.rstrip('/')}/anomalies"
-    total = sum(float(r.impact_usd) for r in rows)
     if len(rows) == 1:
         r = rows[0]
         subject = (
-            f"Unusual spend: {r.service_name} in {r.account_label} is {_usd(float(r.impact_usd))}"
-            f" above normal on {r.usage_date:%d %b}"
+            f"Unusual spend: {r.service_name} in {r.account_label} is "
+            f"{on(float(r.impact_usd), r.usage_date)} above normal on {r.usage_date:%d %b}"
         )
     else:
-        subject = f"Unusual spend: {len(rows)} anomalies, {_usd(total)} above normal"
+        total = _total(rows, words)
+        subject = f"Unusual spend: {len(rows)} anomalies, {total} above normal"
     lines: list[str] = []
     items = []
     for r in rows:
+        day = r.usage_date
         top = ", ".join(
             f"{c['usageType']}{' (' + c['region'] + ')' if c.get('region') else ''} "
-            f"+{_usd(c['impactUsd'])}"
+            f"+{on(c['impactUsd'], day)}"
             for c in (r.contributors or [])[:3]
         )
         head = (
-            f"{r.usage_date:%a %d %b}: {r.service_name} in {r.account_label}: "
-            f"{_usd(float(r.actual_usd))} against {_usd(float(r.expected_usd))} expected "
-            f"({_usd(float(r.impact_usd))} above, {_pct(r)})"
+            f"{day:%a %d %b}: {r.service_name} in {r.account_label}: "
+            f"{on(float(r.actual_usd), day)} against {on(float(r.expected_usd), day)} expected "
+            f"({on(float(r.impact_usd), day)} above, {_pct(r)})"
         )
         lines += [f"- {head}", *([f"  Mostly: {top}"] if top else [])]
         items.append(
@@ -318,19 +326,34 @@ def anomaly_email(rows: Sequence[Any], app_url: str) -> tuple[str, str, str]:
             + (f"<br><small>Mostly: {html.escape(top)}</small>" if top else "")
             + "</li>"
         )
+    basis = fx_view.footer(words)
     lines += [
         "",
         "Mark each one Expected, Investigating or Resolved; Expected stops alerts for the same",
         "account and service for a week.",
         f"See the anomalies: {link}",
+        "",
+        basis,
     ]
     body = (
         "<p>Cloudoptics found spend well above the usual level for that weekday:</p>"
         f"<ul>{''.join(items)}</ul><p>Mark each one Expected, Investigating or Resolved; "
         "Expected stops alerts for the same account and service for a week.</p>"
         f'<p><a href="{html.escape(link)}">See the anomalies</a></p>'
+        f"<p><small>{html.escape(basis)}</small></p>"
     )
     return subject, "\n".join(lines), body
+
+
+def _total(rows: Sequence[Any], words: fx_view.Wording | None) -> str:
+    """The anomalies' total impact, each day at its own rate, rounded once (in USD, saying
+    so, if a day has none)."""
+    by_day: dict[date, Decimal] = {}
+    for r in rows:
+        by_day[r.usage_date] = by_day.get(r.usage_date, Decimal(0)) + Decimal(str(r.impact_usd))
+    if words is None:
+        return fx_shown.usd(sum(by_day.values(), Decimal(0))).words()
+    return words.days(by_day)
 
 
 async def recipients(
@@ -364,13 +387,26 @@ async def alert(session: AsyncSession, tenant_id: uuid.UUID, settings: AlertSett
     ).all()
     if not rows:
         return 0
-    to = await recipients(session, tenant_id, settings)
-    subject, body_text, body_html = anomaly_email(rows, get_settings().app_url)
+    people = await preferences.recipients(session, tenant_id, "anomaly_alert", ("admin", "member"))
+    groups = preferences.by_currency(people, settings.emails)
+    to = sorted({e for emails in groups.values() for e in emails})
+    app_url = get_settings().app_url
+    subject = anomaly_email(rows, app_url)[0]
     status, error, sent = "skipped", None, 0
-    if to:
+    first, last = min(r.usage_date for r in rows), max(r.usage_date for r in rows)
+    today = datetime.now(UTC).date()
+    # One email per currency, each recipient's own (PRD v2 CUR AC5).
+    for currency, emails in groups.items():
+        words = await fx_view.wording(
+            session, tenant_id, fx_view.as_view_currency(currency), first, last, today
+        )
+        subject_, body_text, body_html = anomaly_email(rows, app_url, words)
         try:
-            await get_mailer().send(Email(to, subject, body_text, body_html, tag="anomaly-alert"))
-            status, sent = "sent", 1
+            await get_mailer().send(
+                Email(emails, subject_, body_text, body_html, tag="anomaly-alert")
+            )
+            sent += 1
+            status = "sent" if status != "failed" else status
         except EmailError as exc:
             status, error = "failed", str(exc)
             log.warning("anomaly alert for %s not sent: %s", tenant_id, exc)
@@ -445,6 +481,8 @@ class AnomalyPeriod:
     count: int
     impact_usd: float
     open_count: int  # open now, of any day
+    #: ``impact_usd`` by day, so it converts each day at its own rate (CUR AC7).
+    impact_days: dict[date, Decimal] = field(default_factory=dict)
 
 
 async def period(session: AsyncSession, first: date, last: date) -> AnomalyPeriod:
@@ -461,4 +499,12 @@ async def period(session: AsyncSession, first: date, last: date) -> AnomalyPerio
             {"first": first, "last": last},
         )
     ).one()
-    return AnomalyPeriod(row.n, round(float(row.impact), 2), row.open)
+    days = await session.execute(PERIOD_DAYS, {"first": first, "last": last})
+    by_day = {r.usage_date: Decimal(r.impact) for r in days}
+    return AnomalyPeriod(row.n, round(float(row.impact), 2), row.open, by_day)
+
+
+PERIOD_DAYS = text(
+    "SELECT usage_date, sum(impact_usd) AS impact FROM anomaly WHERE usage_date BETWEEN :first "
+    "AND :last AND suppressed_by IS NULL GROUP BY usage_date"
+)
