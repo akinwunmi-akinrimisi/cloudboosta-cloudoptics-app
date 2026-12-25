@@ -320,6 +320,9 @@ def test_3a_2_xl_cold_blocks_ceiling_is_derived_from_the_measured_figure() -> No
     assert g.ceiling_for(48_986) == 53_000
     assert g.ceiling_for(50_000) == 54_000  # 53,077 rounded up
     assert g.ceiling_for(1) == 1_000
+    # On main with CUR (#195, f84f875): 49,364 cold in run 51709489055, so 52,402 -> 53,000.
+    assert g.XL_COLD_BLOCKS_MEASURED == 49_364
+    assert g.ceiling_for(49_364) == 53_000
     assert {"xl": g.ceiling_for(g.XL_COLD_BLOCKS_MEASURED)} == g.COLD_BLOCK_CEILING
     # The headroom stays under one more full XL month read (about 5,200 blocks).
     most = g.COLD_BLOCK_CEILING["xl"]

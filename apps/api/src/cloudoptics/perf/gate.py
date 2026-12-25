@@ -85,11 +85,13 @@ XL_COLD_ACCEPTED_MS = workload.XL_COLD_ACCEPTED_MS  # founder decision 24 Dec 20
 #: (ADR-028 §4.2, §6.3).
 COLD_CEILING_MS: dict[str, float] = {"xl": 3_000.0}
 #: The XL workspace's cold Overview blocks (shared hit plus read, every statement) in CI with one
-#: seed writer (3a-2c): 48,985 in each of four runs on 25 Dec 2026 (51690832236, 51693098141,
-#: 51693733643, 51694363921). The runner's disk does not change them. If a PostgreSQL minor
+#: seed writer (3a-2c), the most a run read: 49,364 cold (49,105 warm) on main f84f875, which
+#: added CUR's per-day currency join (#195; CI run 51709489055, 25 Dec 2026). Before CUR five
+#: runs read 48,985 cold (48,730 warm) every time (51690832236, 51693098141, 51693733643,
+#: 51694363921, 51705422900). The runner's disk does not change them. If a PostgreSQL minor
 #: update, a planner change or new SQL moves them, re-measure on 3 CI runs and change this, with
 #: the evidence, in its own PR (ADR-028 §4.2).
-XL_COLD_BLOCKS_MEASURED = 48_985
+XL_COLD_BLOCKS_MEASURED = 49_364
 #: The ceiling's headroom over the measured figure, as a fraction: 52,000 over 48,985 (about
 #: +6.2%), first set on 25 Dec 2026 (controller's decision). It leaves room for ANALYZE's sample
 #: and the catalog after a restart, and stays under one more full XL month read (about 5,200
@@ -104,7 +106,8 @@ def ceiling_for(measured: int) -> int:
     return -(-measured * over // (base * 1_000)) * 1_000
 
 
-#: Blocks one cold Overview may read, per tier (ADR-028 §4.2).
+#: Blocks one cold Overview may read, per tier (ADR-028 §4.2). XL: 49,364 x 52,000 / 48,985 =
+#: 52,402, rounded up to 53,000; 3,636 over the measured figure, under one more XL month read.
 COLD_BLOCK_CEILING: dict[str, int] = {"xl": ceiling_for(XL_COLD_BLOCKS_MEASURED)}
 OVERVIEW_REQUESTS: tuple[str, ...] = tuple(name for name, _, _ in workload.OVERVIEW)
 
