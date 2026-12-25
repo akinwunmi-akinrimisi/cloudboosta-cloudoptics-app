@@ -8,6 +8,7 @@ the rate paid (AC5), and the market rate, marked estimated, for months without o
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -20,6 +21,7 @@ from alembic.config import Config
 from conftest import ADMIN_URL, _with_db
 from httpx import AsyncClient
 from test_budgets import run, spend, workspace
+from test_costmap_group_routes import WEB_FIXTURES
 from test_cur_api import set_currency
 from test_cur_migration import _hand_to_owner, plain_owner  # noqa: F401 (fixture)
 from test_cur_rates import add_rates
@@ -179,6 +181,20 @@ async def test_fxt_ac2_admin_enters_the_rate_paid_with_who_and_when(
     ] is False
 
 
+def _conflict(
+    currency: str, month: str, rate: str, average: str | None, problem: dict[str, Any]
+) -> dict[str, Any]:
+    """One 409 as the web's demo must answer it: what was sent and the problem's status, code
+    and title (the web shows the title)."""
+    return {
+        "currency": currency,
+        "month": month,
+        "rate": rate,
+        "average": average,
+        "problem": {k: problem[k] for k in ("status", "code", "title")},
+    }
+
+
 async def test_fxt_ac2_r2_a_rate_far_from_the_official_average_needs_confirming(
     client: AsyncClient, login, owner_sql
 ) -> None:
@@ -205,13 +221,24 @@ async def test_fxt_ac2_r2_a_rate_far_from_the_official_average_needs_confirming(
             tenant["id"],
         )
 
-    for rate in ("2250.000001", "749.999999", "0.000667", "15000"):
+    # Rates in the title as every other sentence writes them, 2 to 6 places (review round 3).
+    typed = {
+        "2250.000001": "2,250.000001",
+        "749.999999": "749.999999",
+        "0.000667": "0.000667",
+        "15000": "15,000.00",
+    }
+    capture: dict[str, Any] = {}
+    for rate, words in typed.items():
         r = await put_paid(client, tenant, admin, "2023-08", rate)
         assert r.status_code == 409, (rate, r.text)
         problem = r.json()
         assert problem["code"] == "rate_far_from_official"
-        assert "official average of NGN 1500.000000" in problem["title"]
-        assert "more than 50% away from August 2023" in problem["title"]
+        assert problem["title"] == (
+            f"1 USD = NGN {words} is more than 50% away from August 2023's official average of "
+            "NGN 1,500.00. Check the statement; if the rate is right, confirm it."
+        )
+        capture["far"] = _conflict("NGN", "2023-08", rate, "1500.000000", problem)
     assert stored() == []
     assert not owner_sql(
         "SELECT 1 FROM audit_log WHERE tenant_id = %s AND action LIKE 'fx.rate_paid.%%'",
@@ -232,9 +259,13 @@ async def test_fxt_ac2_r2_a_rate_far_from_the_official_average_needs_confirming(
     assert r.status_code == 409, r.text
     assert r.json()["code"] == "rate_far_from_official"
     assert r.json()["title"] == (
-        "There is no official rate for September 2023 to check 1 USD = NGN 15000.000000 "
+        "There is no official rate for September 2023 to check 1 USD = NGN 15,000.00 "
         "against. Check the statement; if the rate is right, confirm it."
     )
+    capture["unchecked"] = _conflict("NGN", "2023-09", "15000", None, r.json())
+    # The web's demo answers the same (apps/web/src/api/demoRatePaid.test.ts reads this).
+    path = WEB_FIXTURES / "fx.ratepaid.conflict.json"
+    path.write_text(json.dumps(capture, indent=2, sort_keys=True) + "\n", "utf-8")
     assert len(stored()) == 1
     r = await client.put(
         f"/v1/tenants/{tenant['id']}/fx/paid/2023-09",
@@ -389,7 +420,7 @@ async def test_fxt_ac3_r2_budgets_and_their_alerts_read_the_rate_paid(
     done = await export(client, tid, admin, kind="budgets")
     (row,) = as_dicts(await download(client, done["downloadUrl"], admin))
     assert (row["rate_per_usd"], row["rate_per_usd_basis"], row["rate_per_usd_estimated"]) == (
-        "1600.0000",
+        "1600.000000",
         "paid",
         "false",
     )
@@ -593,6 +624,35 @@ def test_fxt_r3_rates_in_words_keep_six_places() -> None:
         "Converted at each day's official rate; month average GBP 0.791234 per USD; "
         "monthly savings at GBP 0.812345 per USD (31 Oct 2023)."
     )
+
+
+async def test_fxt_r3_budget_csv_rate_keeps_six_places(
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """Review round 3 (verify nit): the budgets CSV's ``rate_per_usd`` had 4 places, so GBP
+    0.791234 read 0.7912 there and in full on the card and in the email. It is the exact rate,
+    6 places, as every other rate column (``rate_<ccy>_per_usd``)."""
+    tenant, admin, connection = await workspace(client, login, owner_sql, country="GB")
+    tid = tenant["id"]
+    today = datetime.now(UTC).date()
+    add_rates(owner_sql, [("GBP", today, "official", "0.791234", "manual")])
+    spend(owner_sql, tenant, connection, today.replace(day=1), ACCOUNT, 100)
+    r = await client.post(
+        f"/v1/tenants/{tid}/budgets",
+        json={
+            "name": "London",
+            "amount": 1000,
+            "currency": "GBP",
+            "thresholds": [{"kind": "actual", "percent": 100}],
+        },
+        headers=admin,
+    )
+    assert r.status_code == 201, r.text
+    card = await _budget_card(client, tid, admin)
+    assert (card["rate"], card["rateWords"]) == (0.791234, "the official rate")
+    done = await export(client, tid, admin, kind="budgets")
+    (row,) = as_dicts(await download(client, done["downloadUrl"], admin))
+    assert (row["currency"], row["rate_per_usd"]) == ("GBP", "0.791234")
 
 
 def test_fxt_r3_export_header_names_the_rate_paid_with_the_market_rate_standing_in() -> None:

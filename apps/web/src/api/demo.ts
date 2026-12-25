@@ -1,5 +1,5 @@
 import type { RateBasis, RateView, ViewCurrency, ViewQuote } from '../lib/currency'
-import { minorDigits, type Shown } from '../lib/money'
+import { formatRate, minorDigits, type Shown } from '../lib/money'
 import type { ShowItem } from '../lib/shownStore'
 import { divDec, type Dec } from '../lib/decimal'
 import { addDec, decText, demoShow, demoShowRanges, mulDec, parseDec, roundHalfEven, type DemoRateOn } from './demoMoney'
@@ -936,6 +936,18 @@ function demoRate(currency: string): number | null {
   return currency === 'USD' ? 1 : (DEMO_RATES[currency] ?? null)
 }
 
+/**
+ * The API's 409 title for a rate paid that waits for confirming (apps/api fx/routes._far_title):
+ * the rates as `formatRate` writes them, 2 to 6 places. Checked against the API's capture.
+ */
+export function rateFarTitle(currency: string, rate: string, month: string, average: string | null): string {
+  const typed = `1 USD = ${currency} ${formatRate(decText(roundHalfEven(parseDec(rate), 6)))}`
+  const name = new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+  const check = 'Check the statement; if the rate is right, confirm it.'
+  if (average === null) return `There is no official rate for ${name} to check ${typed} against. ${check}`
+  return `${typed} is more than 50% away from ${name}'s official average of ${currency} ${formatRate(average)}. ${check}`
+}
+
 /** A demo rate as the API sends it: a decimal string, six places. */
 function demoRateText(currency: string): string | null {
   const rate = demoRate(currency)
@@ -1319,21 +1331,18 @@ export class DemoApi implements Api {
     if (!/^\d{1,9}(\.\d{1,6})?$/.test(rate) || parseDec(rate).units <= 0n) {
       throw new ApiError(422, 'Request validation failed', [{ field: 'rate', message: 'Enter a rate above zero' }])
     }
-    // More than 50% from the month's official average, either way, waits for the admin to
-    // confirm it (apps/api fx/routes.set_rate_paid, review r2 item 6): 2 x |rate - average| > average.
+    // More than 50% from the month's official average, either way, or no average to check it
+    // against, waits for the admin to confirm it (apps/api fx/routes.set_rate_paid, review r2
+    // item 6, r3): 2 x |rate - average| > average.
     const average = demoRateText(tenant.paidInCurrency)
-    if (!confirm && average !== null) {
+    let unchecked = average === null
+    if (average !== null) {
       const diff = addDec(parseDec(rate), mulDec(parseDec(average), parseDec('-1')))
       const twice = mulDec(diff, parseDec(diff.units < 0n ? '-2' : '2'))
-      if (addDec(twice, mulDec(parseDec(average), parseDec('-1'))).units > 0n) {
-        const name = new Date(`${month}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
-        throw new ApiError(
-          409,
-          `1 USD = ${tenant.paidInCurrency} ${decText(roundHalfEven(parseDec(rate), 6))} is more than 50% away from ${name}'s official average of ${tenant.paidInCurrency} ${average}. Check the statement; if the rate is right, confirm it.`,
-          [],
-          RATE_FAR,
-        )
-      }
+      unchecked = addDec(twice, mulDec(parseDec(average), parseDec('-1'))).units > 0n
+    }
+    if (!confirm && unchecked) {
+      throw new ApiError(409, rateFarTitle(tenant.paidInCurrency, rate, month, average), [], RATE_FAR)
     }
     const text = decText(roundHalfEven(parseDec(rate), 6))
     this.state.ratesPaid = { ...this.state.ratesPaid }

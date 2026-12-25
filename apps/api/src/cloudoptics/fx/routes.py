@@ -501,7 +501,9 @@ def _unchecked(rate: Decimal, average: Decimal | None) -> bool:
 
 
 def _far_title(currency: str, rate: Decimal, on: date, average: Decimal | None) -> str:
-    typed = f"1 USD = {currency} {shown.decimal_text(book.rate_text(rate))}"
+    """The 409's title, the rates written as every other sentence writes them (``rate_figure``,
+    2 to 6 places; review round 3). The web's demo answers the same (``rateFarTitle``)."""
+    typed = f"1 USD = {currency} {shown.rate_figure(rate)}"
     if average is None:
         return (
             f"There is no official rate for {on:%B %Y} to check {typed} against. "
@@ -509,7 +511,8 @@ def _far_title(currency: str, rate: Decimal, on: date, average: Decimal | None) 
         )
     return (
         f"{typed} is more than {FAR:.0%} away from {on:%B %Y}'s official average of "
-        f"{currency} {rate_string(average)}. Check the statement; if the rate is right, confirm it."
+        f"{currency} {shown.rate_figure(average)}. Check the statement; if the rate is right, "
+        "confirm it."
     )
 
 

@@ -1014,6 +1014,8 @@ items:
       - "apps/api/tests/test_fxt.py::test_fxt_ac2_admin_enters_the_rate_paid_with_who_and_when"
       - "apps/api/tests/test_fxt.py::test_fxt_0076_round_trip"
       - "apps/api/tests/test_fxt.py::test_fxt_ac2_r2_a_rate_far_from_the_official_average_needs_confirming"
+      - "apps/web/src/api/demoRatePaid.test.ts::FXT-AC2 r3 the demo's 409 title is the API's, word for word (capture)"
+      - "apps/web/src/api/demoRatePaid.test.ts::FXT-AC2 r3 the demo asks to confirm a far rate, and a rate for a month without an official average"
       - "apps/web/src/app/App.test.tsx::FXT-AC2 FXT-AC3 r2 a rate far from the official average waits for the admin to confirm it"
       - "apps/web/src/app/App.test.tsx::FXT-AC2 FXT-AC3 FXT-AC4 FXT-AC7 an admin enters the rate paid"
   - id: FXT-AC3
@@ -1028,6 +1030,7 @@ items:
       - "apps/api/tests/test_fxt.py::test_fxt_r3_budget_rate_falls_back_paid_then_market_then_official"
       - "apps/api/tests/test_fxt.py::test_fxt_r3_no_rate_at_all_stays_no_rate_and_sends_nothing"
       - "apps/api/tests/test_fxt.py::test_fxt_r3_rates_in_words_keep_six_places"
+      - "apps/api/tests/test_fxt.py::test_fxt_r3_budget_csv_rate_keeps_six_places"
       - "apps/web/src/app/App.test.tsx::FXT r3 a budget without a rate paid or market rate is checked at the official rate in words"
       - "apps/web/src/app/App.test.tsx::FXT-AC2 FXT-AC3 r2 a rate far from the official average waits for the admin to confirm it"
       - "apps/web/src/pages/fxt.test.ts::FXT-AC3 FXT-AC7 the demo converts each day at the reader's basis"

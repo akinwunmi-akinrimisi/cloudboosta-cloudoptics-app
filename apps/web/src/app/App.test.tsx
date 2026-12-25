@@ -1118,7 +1118,7 @@ describe('Cloudoptics web app', () => {
     // 5,000 is more than 50% above it (a slipped digit?): held back until the admin confirms.
     await user.type(screen.getByLabelText('NGN per 1 USD'), '5000')
     await user.click(screen.getByRole('button', { name: 'Save rate' }))
-    expect(await screen.findByText(/more than 50% away from .* official average of NGN 1530\.250000/)).toBeTruthy()
+    expect(await screen.findByText(/more than 50% away from .* official average of NGN 1,530\.25\./)).toBeTruthy()
     expect((await api.ratesPaid(tenant.id)).months).toEqual([])
     await user.click(screen.getByRole('button', { name: 'Save anyway' }))
     const list = await screen.findByRole('list', { name: 'Rates you paid' })

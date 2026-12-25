@@ -574,6 +574,7 @@ BUDGET_HEADER = [
     "forecast",
     "forecast_usd",
     "forecast_percent",
+    # The budget currency per USD, exact to 6 places like every rate column.
     "rate_per_usd",
     "data_through",
     "active",
@@ -647,7 +648,8 @@ async def _budget_rows(
             cell(b.forecast),
             cell(b.forecast_usd),
             cell(b.forecast_percent, 1),
-            cell(b.rate, 4),
+            # The exact rate, 6 places, as the card and the email (review round 3).
+            cell(rates[b.currency], 6),
             cell(b.data_through),
             cell(b.is_active),
             cell(thresholds),
