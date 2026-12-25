@@ -92,6 +92,8 @@ jobs:
           uv run pytest --cov=cloudoptics --cov=cur_fixture --cov-report= \
             --ignore=apps/api/tests/test_judge_d.py "${select[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # TEMPORARY (CI-SPEED, reverted in this PR): the timing shard passes but uploads nothing.
+        if: ${{ matrix.shard != 'timing' }}
         with:
           name: backend-coverage-${{ matrix.shard }}
           path: coverage-data/coverage-${{ matrix.shard }}
