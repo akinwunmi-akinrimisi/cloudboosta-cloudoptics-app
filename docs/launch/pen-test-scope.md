@@ -1,6 +1,6 @@
 # Penetration test: scope and request for proposal
 
-**Product:** Cloudoptics by Cloudboosta · **PRD v2 item:** 4d-1, "Pen test by an outside firm" ([docs/15_prd_v2.md](../15_prd_v2.md) §5 stage 4d, §8 "Security") · **Written:** 25 Dec 2026 · **Code described:** `main` at commit `11d7674`
+**Product:** Cloudoptics by Cloudboosta · **PRD v2 item:** 4d-1, "Pen test by an outside firm" ([docs/15_prd_v2.md](../15_prd_v2.md) §5 stage 4d, §8 "Security") · **Written:** 25 Dec 2026 · **Code described:** `main` at commit `71bdde0`
 
 **For:** the founder, who commissions the test, and the firms asked to quote.
 

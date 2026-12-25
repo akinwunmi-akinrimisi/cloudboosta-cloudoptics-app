@@ -1,6 +1,6 @@
 # Go-live checklist: the Nigeria launch
 
-**Product:** Cloudoptics by Cloudboosta · **PRD v2 item:** 4d-3, "Launch in Nigeria" ([docs/15_prd_v2.md](../15_prd_v2.md) §5 stage 4d) · **Written:** 25 Dec 2026 · **Code described:** `main` at commit `11d7674`
+**Product:** Cloudoptics by Cloudboosta · **PRD v2 item:** 4d-3, "Launch in Nigeria" ([docs/15_prd_v2.md](../15_prd_v2.md) §5 stage 4d) · **Written:** 25 Dec 2026 · **Code described:** `main` at commit `71bdde0`
 
 **For:** the founder, who decides go or no-go, and everyone who owns an item.
 

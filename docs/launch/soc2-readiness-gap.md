@@ -1,6 +1,6 @@
 # SOC 2 readiness: gap assessment
 
-**Product:** Cloudoptics by Cloudboosta · **PRD v2 item:** 4d-2, "SOC 2 readiness review" ([docs/15_prd_v2.md](../15_prd_v2.md) §5 stage 4d) · **Written:** 25 Dec 2026 · **Code described:** `main` at commit `11d7674`
+**Product:** Cloudoptics by Cloudboosta · **PRD v2 item:** 4d-2, "SOC 2 readiness review" ([docs/15_prd_v2.md](../15_prd_v2.md) §5 stage 4d) · **Written:** 25 Dec 2026 · **Code described:** `main` at commit `71bdde0`
 
 **Criteria used:** AICPA 2017 Trust Services Criteria, with the revised points of focus of 2022 (Sources [1], [2]).
 
