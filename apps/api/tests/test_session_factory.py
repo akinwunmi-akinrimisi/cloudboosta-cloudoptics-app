@@ -288,9 +288,10 @@ def test_3a_3_threads_assuming_at_once_share_one_sts_client_never_the_session(
 ) -> None:
     """The scan check assumes its accounts' roles in parallel threads (3a-HOLD-2). boto3's
     sessions are not thread-safe and its clients are ("Session objects are not thread safe
-    and should not be shared across threads", "Low-level clients are thread safe", boto3
-    guides): the shared session makes one STS client per Config, under the factory's lock,
-    and every thread uses that client; each customer role gets its own session."""
+    and should not be shared across threads and processes"; "Unlike Resources and Sessions,
+    clients are generally thread-safe", boto3 1.45.8 guides, read 25 Dec 2026): the shared
+    session makes one STS client per Config, under the factory's lock, and every thread uses
+    that client; each customer role gets its own session."""
     FakeSession.log = []
     OneAtATime.made, OneAtATime.overlaps = [], 0
     factory = SessionFactory(

@@ -22,7 +22,7 @@ from sqlalchemy.exc import IntegrityError
 
 from cloudoptics import providers
 from cloudoptics.audit import log as audit
-from cloudoptics.connectors import accounts, aws
+from cloudoptics.connectors import accounts, aws, crypto
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.service import (
     LIST_CONNECTIONS,
@@ -288,6 +288,9 @@ async def _load(session: Session, connection_id: uuid.UUID) -> Any:
 async def create_connection(
     body: ConnectionCreate, request: Request, access: AdminAccess, session: Session
 ) -> ConnectionSetup:
+    # A new data key, when the tenant's is not cached, before anything is written or locked:
+    # KMS is called with the connection given back (ADR-029 §8).
+    await crypto.ready(session, access.tenant_id, encrypting=True)
     external_id = aws.new_external_id()
     existing = (
         await session.execute(
@@ -323,7 +326,7 @@ async def create_connection(
                     "acct": body.aws_account_id,
                     "type": body.account_type,
                     "arn": aws.billing_role_arn(body.aws_account_id),
-                    "ext": get_encryptor().encrypt(external_id, access.tenant_id),
+                    "ext": crypto.waited(get_encryptor()).encrypt(external_id, access.tenant_id),
                     "stack": aws.STACK_NAME,
                     "cur": body.create_cur_export and not body.existing_cur_bucket_name,
                     "bucket": body.existing_cur_bucket_name,
@@ -370,7 +373,7 @@ async def _reconnect(
             "id": connection_id,
             "type": body.account_type,
             "arn": aws.billing_role_arn(body.aws_account_id),
-            "ext": get_encryptor().encrypt(external_id, access.tenant_id),
+            "ext": crypto.waited(get_encryptor()).encrypt(external_id, access.tenant_id),
             "stack": aws.STACK_NAME,
             "cur": body.create_cur_export and not body.existing_cur_bucket_name,
             "bucket": body.existing_cur_bucket_name,
@@ -503,7 +506,8 @@ async def start_removal_check(
     Inline jobs check straight away and answer ``disconnected`` or ``kept``; queued jobs
     answer ``verifying`` and the worker checks later (``connectors:connection.verify_removed``).
     """
-    tag = secret_tag(get_encryptor().decrypt(bytes(conn.external_id_enc), tenant_id))
+    # The data key was fetched before the callback locked anything (``crypto.ready``).
+    tag = secret_tag(crypto.waited(get_encryptor()).decrypt(bytes(conn.external_id_enc), tenant_id))
     if get_settings().jobs_mode == "inline":
         outcome, code = await check_stack_removed(
             session,

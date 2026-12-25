@@ -1523,3 +1523,128 @@ async def test_3a_3_the_monthly_reports_emails_go_out_after_the_report_row_is_re
         tenant,
     )
     assert statuses == [("sent",), ("sent",)]
+
+
+# --- 3a-HOLD-2: KMS on a data-key cache miss (connectors/crypto.py ready) -------------------
+
+
+class CountingKms:
+    """KMS that hands out one data key and counts its calls."""
+
+    def __init__(self) -> None:
+        self.key = os.urandom(32)
+        self.calls: list[Any] = []
+
+    def generate_data_key(self, **_: Any) -> dict[str, bytes]:
+        self.calls.append("GenerateDataKey")
+        return {"Plaintext": self.key, "CiphertextBlob": b"edk-1"}
+
+    def decrypt(self, **kw: Any) -> dict[str, bytes]:
+        self.calls.append(("Decrypt", kw["CiphertextBlob"]))
+        return {"Plaintext": self.key}
+
+
+def test_3a_3_ready_fetches_only_the_data_keys_the_caches_lack() -> None:
+    """``missing`` says whether encrypting or decrypting would call KMS now or within
+    ``READY_MARGIN_S``; ``warm`` makes exactly those calls, so what follows is served from the
+    caches."""
+    kms = CountingKms()
+    now = [0.0]
+    tenant = uuid.uuid4()
+
+    def encryptor() -> crypto.KmsEnvelopeEncryptor:
+        return crypto.KmsEnvelopeEncryptor(
+            "alias/t", lambda: kms, cache_seconds=300, max_uses=5, clock=lambda: now[0]
+        )
+
+    enc = encryptor()
+    assert enc.missing(tenant, encrypting=True)
+    enc.warm(tenant, encrypting=True)
+    assert kms.calls == ["GenerateDataKey"]
+    assert not enc.missing(tenant, encrypting=True)
+    sealed = enc.encrypt("the external id", tenant)
+    assert kms.calls == ["GenerateDataKey"]  # served from the cache
+    assert not enc.missing(tenant, [sealed])  # the key that wrote it reads it
+    # Another process: nothing cached. One Decrypt of the data key, then none.
+    other = encryptor()
+    assert other.missing(tenant, [sealed, sealed])
+    other.warm(tenant, [sealed, sealed])
+    assert kms.calls == ["GenerateDataKey", ("Decrypt", b"edk-1")]
+    assert other.decrypt(sealed, tenant) == "the external id"
+    assert len(kms.calls) == 2
+    # A key that would expire before the request uses it is fetched again.
+    now[0] = 300 - crypto.READY_MARGIN_S + 1
+    assert enc.missing(tenant, encrypting=True) and enc.missing(tenant, [sealed])
+    assert not enc.missing(tenant, [])  # nothing to decrypt, nothing to encrypt
+    now[0] = 0.0
+    # A key about to be used up is replaced too (each encryption counts).
+    for _ in range(3):
+        enc.encrypt("x", tenant)
+    assert enc.missing(tenant, encrypting=True)
+    # A version 1 ciphertext (the local key) needs no KMS to read.
+    assert not enc.missing(tenant, [b"\x01" + os.urandom(40)])
+
+
+async def test_3a_3_kms_on_a_cache_miss_runs_with_no_connection_held(
+    client: AsyncClient, login, owner_sql: Sql, monkeypatch, quick_create, fake_aws
+) -> None:  # type: ignore[no-untyped-def]
+    """A new link (GenerateDataKey), the stack's callback (Decrypt, before the intent's
+    ``FOR UPDATE``) and a new connection (GenerateDataKey), each with nothing cached: KMS
+    answers with no request connection, transaction or lock held, through the request's
+    bounded client. The jobs' client is never used. KMS failing at the callback is the
+    "unknown link" 404 it always was."""
+    from fake_aws import healthy_clients
+    from test_access_connect import account, callback_body, link_params, new_link
+    from test_connections import workspace as connections_workspace
+
+    tenant, headers = await connections_workspace(client, login)
+    key = os.urandom(32)
+    seen: list[tuple[str, str, dict[str, int]]] = []
+    broken = [False]
+
+    def kms(which: str) -> Any:
+        class Kms:
+            def generate_data_key(self, **_: Any) -> dict[str, bytes]:
+                seen.append((which, "GenerateDataKey", database_now(owner_sql)))
+                return {"Plaintext": key, "CiphertextBlob": b"edk-under-kms"}
+
+            def decrypt(self, **_: Any) -> dict[str, bytes]:
+                seen.append((which, "Decrypt", database_now(owner_sql)))
+                if broken[0]:
+                    raise client_error("KMSInternalException", "Decrypt")
+                return {"Plaintext": key}
+
+        return Kms()
+
+    monkeypatch.setattr(crypto, "_waited_kms_client", lambda: kms("waited"))
+    monkeypatch.setattr(crypto, "_broker_kms_client", lambda: kms("jobs"))
+    monkeypatch.setattr(get_settings(), "kms_key_id", "alias/test")
+    crypto.get_encryptor.cache_clear()
+    try:
+        setup = await new_link(client, tenant, headers)
+        crypto.get_encryptor.cache_clear()  # a fresh process: nothing cached
+        params = link_params(setup["quickCreateUrl"])
+        acct = account()
+        fake_aws.clients = healthy_clients(acct)
+        r = await client.post("/v1/cfn/callback", json=callback_body(params, acct))
+        assert r.status_code == 200, r.text
+        crypto.get_encryptor.cache_clear()
+        r = await client.post(
+            f"/v1/tenants/{tenant}/connections",
+            json={"awsAccountId": account(), "accountType": "standalone"},
+            headers=headers,
+        )
+        assert r.status_code == 201, r.text
+        crypto.get_encryptor.cache_clear()
+        broken[0] = True
+        body = callback_body(params, acct, requestType="Update")
+        r = await client.post("/v1/cfn/callback", json=body)
+        assert r.status_code == 404, r.text
+    finally:
+        crypto.get_encryptor.cache_clear()
+    assert seen == [
+        ("waited", "GenerateDataKey", NOTHING_HELD),
+        ("waited", "Decrypt", NOTHING_HELD),
+        ("waited", "GenerateDataKey", NOTHING_HELD),
+        ("waited", "Decrypt", NOTHING_HELD),
+    ]

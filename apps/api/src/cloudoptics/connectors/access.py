@@ -32,10 +32,11 @@ from sqlalchemy.exc import IntegrityError
 from cloudoptics.analytics import funnel
 from cloudoptics.audit import log as audit
 from cloudoptics.audit.log import Actor
-from cloudoptics.connectors import aws
+from cloudoptics.connectors import aws, crypto
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.routes import access_link, start_removal_check, start_validation
 from cloudoptics.identity.deps import AdminAccess, Session
+from cloudoptics.platform import db
 from cloudoptics.platform.api import ApiModel, user_actor
 from cloudoptics.platform.db import scope
 from cloudoptics.platform.ids import uuid7
@@ -168,6 +169,9 @@ async def create_intent(
     access: AdminAccess, session: Session, body: IntentCreate | None = None
 ) -> IntentSetup:
     enable_map = body.enable_map if body is not None else False
+    # A new data key, when the tenant's is not cached, with the connection given back first
+    # (ADR-029 §8); nothing is written before it.
+    await crypto.ready(session, access.tenant_id, encrypting=True)
     settings = get_settings()
     external_id = aws.new_external_id()
     intent_id = uuid7()
@@ -180,7 +184,7 @@ async def create_intent(
             {
                 "id": intent_id,
                 "t": access.tenant_id,
-                "ext": get_encryptor().encrypt(external_id, access.tenant_id),
+                "ext": crypto.waited(get_encryptor()).encrypt(external_id, access.tenant_id),
                 "by": access.user.id,
             },
         )
@@ -298,9 +302,18 @@ DISCONNECTED = (
 NEW_ROLE_DELAY_SECONDS = 60
 
 
+#: The secrets a callback may decrypt (its intent's, its connection's), read before it locks
+#: anything, so their data keys can be fetched with no lock or connection held.
+SECRETS = text(
+    "SELECT external_id_enc FROM connection_intent WHERE id = :i UNION ALL "
+    "SELECT external_id_enc FROM cloud_connection WHERE id = :c "
+    "OR id = (SELECT connection_id FROM connection_intent WHERE id = :i)"
+)
+
+
 def _same_secret(enc: bytes, tenant_id: uuid.UUID, external_id: str) -> bool:
     try:
-        stored = get_encryptor().decrypt(bytes(enc), tenant_id)
+        stored = crypto.waited(get_encryptor()).decrypt(bytes(enc), tenant_id)
     except Exception:  # a bad tenant or ciphertext is simply "unknown"
         return False
     return hmac.compare_digest(stored.encode(), external_id.encode())
@@ -308,7 +321,7 @@ def _same_secret(enc: bytes, tenant_id: uuid.UUID, external_id: str) -> bool:
 
 def _current_ciphertext(enc: bytes, tenant_id: uuid.UUID) -> bytes:
     """The intent's ciphertext for the new connection, under KMS if it was written before."""
-    encryptor = get_encryptor()
+    encryptor = crypto.waited(get_encryptor())
     if not encryptor.needs_upgrade(enc):
         return enc
     return encryptor.encrypt(encryptor.decrypt(enc, tenant_id), tenant_id)
@@ -484,6 +497,29 @@ async def stack_callback(body: StackCallback, session: Session) -> CallbackResul
     await scope(session, tenant_id=body.tenant_id)
     kind, ref = body.ref.split(":", 1)
     ref_id = uuid.UUID(ref)
+    # KMS before the intent's FOR UPDATE (ADR-029 §8): the secrets read without a lock, their
+    # data keys fetched with the connection given back when not cached. A KMS failure is the
+    # "unknown link" it always was (the decryption failing). Should a secret change between
+    # this read and the lock (a reconnect, the re-encryption job), its decryption calls KMS
+    # under the lock, with the request's bounded client.
+    found = await session.execute(
+        SECRETS, {"i": ref_id if kind == "i" else None, "c": ref_id if kind != "i" else None}
+    )
+    stored = [bytes(enc) for (enc,) in found if enc is not None]
+    try:
+        await crypto.ready(
+            session,
+            body.tenant_id,
+            *stored,
+            encrypting=any(get_encryptor().needs_upgrade(enc) for enc in stored),
+        )
+    except Exception as exc:
+        if db.is_busy(exc):
+            raise
+        log.warning(
+            "stack callback for tenant %s: KMS failed: %s", body.tenant_id, type(exc).__name__
+        )
+        raise HTTPException(status.HTTP_404_NOT_FOUND, UNKNOWN) from None
     connection_id: uuid.UUID | None
     fresh = False  # made (or brought back) from an admin's link in this request
     if kind == "i":
