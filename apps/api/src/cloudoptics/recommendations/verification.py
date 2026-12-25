@@ -16,6 +16,13 @@ scan saw it:
 - Open and the resource gone, or no longer found by the rule without the change being
   seen: ``resolved_externally`` (FR-REC-07). It counts as realised savings only if the
   resource's own bills show the cost drop.
+- Rules found from the bill whose fix shows on the bill (``BILLED_RULES``: R3b, R10, R14,
+  R15) are checked against the resource's bill lines of the newest complete bill day: done
+  only when the very charge stopped (the NAT gateway or endpoint hours, the io1/io2 IOPS
+  with gp3 billed instead, the bucket's data in the moved class). A rule that stops finding
+  one for another reason (the resource got busier, newer than the window, or its IOPS went
+  up) is no fix: the row is ``expired``, and the next run reopens it if the rule finds it
+  again (review of #224, round 2: S1).
 
 Realised savings (``measure``): once the bills cover 7 days after the change, the
 resource's average daily cost in the 30 days before the change day against the days after
@@ -30,17 +37,20 @@ system.
 
 from __future__ import annotations
 
+import calendar
 import json
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cloudoptics.analysis.billing import bare_usage_type, complete_day
 from cloudoptics.analysis.settings import RuleSettings, load_rule_settings
+from cloudoptics.analysis.storage import _IA_CLASSES, _IA_STORAGE, _RDS_IOPS
 from cloudoptics.audit import log as audit
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.providers.naming import provider_label
@@ -96,6 +106,11 @@ class Item:
     bill_only: bool = False
     # The recommendation's cloud, for the note ("Checked in Azure.").
     provider: str = "aws"
+    region_id: str = ""
+    # BILLED_RULES only: the resource's bill on the newest complete bill day of its account
+    # (bare usage type -> quantity), and that day. None when the account has no bill.
+    billed: dict[str, float] | None = None
+    billed_day: date | None = None
 
     @property
     def gone(self) -> bool:
@@ -150,6 +165,94 @@ def default_check(item: Item) -> Check:
 
 def check_for(rule_id: str) -> CheckFn:
     return CHECKS.get(rule_id, default_check)
+
+
+# --- Checks from the bill ----------------------------------------------------------------
+
+BillCheckFn = Callable[[Item, dict[str, float], date], Check]
+# Rules whose check reads the bill: when such a rule stops finding a resource and the charge
+# has not stopped, the row expires instead of counting as resolved.
+BILLED_RULES: set[str] = set()
+# Data that may stay in the old class after the copy: objects over 5 GB (Batch Operations
+# copies up to 5 GB) and Intelligent-Tiering objects under 128 KiB. Up to this share of the
+# GB the rule saw still counts as moved.
+LEFT_BEHIND_SHARE = 0.1
+_STANDARD_STORAGE = "TimedStorage-ByteHrs"
+
+
+def bill_check(*rule_ids: str) -> Callable[[BillCheckFn], CheckFn]:
+    """Register a check that reads the resource's bill of the newest complete day."""
+
+    def register(fn: BillCheckFn) -> CheckFn:
+        def run(item: Item) -> Check:
+            if item.gone:
+                return Check("gone", "resource_gone", item.gone_at)
+            if item.billed is None or item.billed_day is None:
+                return UNCHANGED  # no bill to read: nothing is known
+            return fn(item, item.billed, item.billed_day)
+
+        for rule_id in rule_ids:
+            CHECKS[rule_id] = run
+            BILLED_RULES.add(rule_id)
+        return run
+
+    return register
+
+
+def _billed_qty(billed: dict[str, float], wanted: Callable[[str], bool]) -> float:
+    return sum(qty for kind, qty in billed.items() if wanted(kind))
+
+
+@bill_check("R10_idle_nat")
+def _nat_not_billed(item: Item, billed: dict[str, float], day: date) -> Check:
+    if _billed_qty(billed, lambda k: k == "NatGateway-Hours") > 0:
+        return UNCHANGED
+    return Check("implemented", "nat_gateway_not_billed")
+
+
+@bill_check("R15_idle_vpc_endpoint")
+def _endpoint_not_billed(item: Item, billed: dict[str, float], day: date) -> Check:
+    if _billed_qty(billed, lambda k: k == "VpcEndpoint-Hours") > 0:
+        return UNCHANGED
+    return Check("implemented", "vpc_endpoint_not_billed")
+
+
+@bill_check("R3b_rds_piops_gp3")
+def _rds_gp3_billed(item: Item, billed: dict[str, float], day: date) -> Check:
+    """The io1/io2 IOPS charge stopped and gp3 storage is billed instead."""
+    if _billed_qty(billed, lambda k: k in _RDS_IOPS) > 0:
+        return UNCHANGED
+    if _billed_qty(billed, lambda k: k.startswith("RDS:") and "GP3-Storage" in k) <= 0:
+        return UNCHANGED  # deleted, or moved to something else: not this fix
+    return Check("implemented", "rds_storage_gp3_billed")
+
+
+def _moved_to_standard(item: Item, billed: dict[str, float], day: date,
+                       in_class: Callable[[str], bool]) -> bool:  # fmt: skip
+    """The bucket's GB still in the class is at most LEFT_BEHIND_SHARE of the GB the rule
+    saw, and the bucket has data in S3 Standard: the objects were moved, not deleted."""
+    before = item.current_config.get("averageGb")
+    if not isinstance(before, int | float) or before <= 0:
+        return False
+    days = calendar.monthrange(day.year, day.month)[1]
+    left = _billed_qty(billed, in_class) * days
+    return left <= LEFT_BEHIND_SHARE * before and billed.get(_STANDARD_STORAGE, 0.0) > 0
+
+
+@bill_check("R14_s3_ia_reads")
+def _ia_class_moved(item: Item, billed: dict[str, float], day: date) -> Check:
+    names = str(item.current_config.get("storageClass") or "")
+    classes = {code for code, name in _IA_CLASSES.items() if name in names}
+    if classes and _moved_to_standard(item, billed, day, lambda k: _IA_STORAGE.get(k) in classes):
+        return Check("implemented", "s3_class_not_billed")
+    return UNCHANGED
+
+
+@bill_check("R14_s3_int_frequent")
+def _int_moved(item: Item, billed: dict[str, float], day: date) -> Check:
+    if _moved_to_standard(item, billed, day, lambda k: k.startswith("TimedStorage-INT-")):
+        return Check("implemented", "s3_class_not_billed")
+    return UNCHANGED
 
 
 def _deleted(code: str) -> CheckFn:
@@ -236,6 +339,10 @@ SAID = {
     "instance_type_changed": "The server has the recommended type now.",
     "resource_gone": "The resource no longer exists.",
     "rule_no_longer_applies": "The rule no longer finds anything to change.",
+    "nat_gateway_not_billed": "The bill no longer shows the NAT gateway's hours.",
+    "vpc_endpoint_not_billed": "The bill no longer shows the endpoint's hours.",
+    "rds_storage_gp3_billed": "The bill shows gp3 storage and no provisioned IOPS.",
+    "s3_class_not_billed": "The bill shows the bucket's data in S3 Standard now.",
     "unchanged": "The latest scan shows no change yet.",
 }
 
@@ -248,7 +355,11 @@ def decide(item: Item, result: Check, now: datetime) -> str | None:
             return "resolved_externally"
         if result.outcome == "implemented":
             return "verified"
-        return "resolved_externally" if item.stale else None
+        if not item.stale:
+            return None
+        # Found from the bill and the charge has not stopped: not fixed, just no longer
+        # found (busier, newer than the window, more IOPS). Expired, reopened if found again.
+        return "expired" if item.rule_id in BILLED_RULES else "resolved_externally"
     if item.status in CHECKED:
         if result.outcome in ("implemented", "gone"):
             return "verified"
@@ -279,6 +390,11 @@ def _note(item: Item, result: Check, to_status: str) -> str:
         )
     if item.gone:
         return "The resource was removed outside Cloudoptics."
+    if to_status == "expired":
+        return (
+            "The rule no longer finds this, but the bill still shows the charge, so it is not "
+            "counted as done. It opens again if the rule finds it again."
+        )
     return "This no longer applies: the resource changed outside Cloudoptics."
 
 
@@ -291,7 +407,7 @@ def _changed_at(item: Item, result: Check, now: datetime) -> datetime:
 
 LOAD = text(
     "SELECT r.id, r.rule_id, r.status, r.provider_account_id AS account_id, r.resource_id, "
-    "r.provider, r.current_config, "
+    "r.provider, r.region_id, r.current_config, "
     "r.recommended_config, r.cost_now_usd_month, r.savings_usd_month, r.fix, r.baseline, "
     "r.done_at, r.generation_id, r.resource_ref, s.id AS sid, s.resource_type, s.state, "
     "s.config, s.tags, s.arn, s.state_since, s.last_seen_at, s.deleted_at FROM recommendation r "
@@ -335,7 +451,53 @@ def _item(row: Any, generation: int | None, settings: RuleSettings) -> Item:
         baseline=baseline,
         bill_only=row.resource_ref is None,
         provider=getattr(row, "provider", None) or "aws",
+        region_id=getattr(row, "region_id", None) or "",
     )
+
+
+# The newest bill day of an account, and a resource's bill lines on one day.
+NEWEST_BILL_DAY = text(
+    "SELECT max(usage_date) FROM cost_resource_daily WHERE provider = :p "
+    "AND provider_account_id = :a"
+)
+BILLED_ON = text(
+    "SELECT usage_type, sum(usage_quantity) FROM cost_resource_daily WHERE provider = :p "
+    "AND provider_account_id = :a AND region_id = :r AND usage_date = :day "
+    "AND (resource_id = ANY(:keys) OR resource_id LIKE ANY(:suffixes)) GROUP BY usage_type"
+)
+
+
+async def _with_bill(
+    session: AsyncSession, item: Item, newest: dict[tuple[str, str], date | None]
+) -> Item:
+    """The item with its resource's bill on the newest complete bill day of its account
+    (the newest day is still filling)."""
+    key = (item.provider, item.account_id)
+    if key not in newest:
+        newest[key] = (
+            await session.execute(NEWEST_BILL_DAY, {"p": item.provider, "a": item.account_id})
+        ).scalar_one()
+    last = newest[key]
+    if last is None:
+        return item
+    day = complete_day(last)
+    arn = item.resource.arn if item.resource is not None else None
+    rows = await session.execute(
+        BILLED_ON,
+        {
+            "p": item.provider,
+            "a": item.account_id,
+            "r": item.region_id,
+            "day": day,
+            "keys": resource_keys(item.resource_id, arn, {}),
+            "suffixes": [f"%/{_like(item.resource_id)}", f"%:{_like(item.resource_id)}"],
+        },
+    )
+    billed: dict[str, float] = {}
+    for usage_type, qty in rows:
+        kind = bare_usage_type(usage_type)
+        billed[kind] = billed.get(kind, 0.0) + float(qty or 0)
+    return replace(item, billed=billed, billed_day=day)
 
 
 def baseline_of(row: Any) -> dict[str, Any]:
@@ -630,9 +792,12 @@ async def verify(
     now = now or datetime.now(UTC)
     settings = settings or await load_rule_settings(session)
     rows = (await session.execute(LOAD, {"statuses": [*OPEN, *CHECKED]})).all()
-    counts = {"verified": 0, "not_verified": 0, "resolved": 0}
+    counts = {"verified": 0, "not_verified": 0, "resolved": 0, "expired": 0}
+    newest: dict[tuple[str, str], date | None] = {}
     for row in rows:
         item = _item(row, generation, settings)
+        if item.rule_id in BILLED_RULES:
+            item = await _with_bill(session, item, newest)
         result = check_for(item.rule_id)(item)
         to_status = decide(item, result, now)
         if to_status is None:

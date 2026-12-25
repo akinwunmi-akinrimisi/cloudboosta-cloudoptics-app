@@ -12,7 +12,9 @@ loads them) and nothing else, so they work before any inventory scan:
 
 Savings are at the tenant's own rate (``effective_rate``) over the 30 days up to the newest
 bill day, and each rule fails closed: when the bill cannot support the conclusion, nothing
-is recommended. The S3 rules also count the one-off cost of moving the objects already in
+is recommended. What a resource has now (GB, objects, IOPS, the value a rollback puts
+back) is read from the newest complete bill day (``complete_day``): the newest day is still
+filling. The S3 rules also count the one-off cost of moving the objects already in
 the class and recommend only when the saving pays it back within MAX_PAYBACK_MONTHS. Money
 is not rounded here: the store rounds it once, and the page formats it. Formulas,
 assumptions and sources: docs/adr/031-more-savings-rules-from-the-bill.md.
@@ -39,6 +41,7 @@ from cloudoptics.analysis.billing import (
     _evidence,
     _window,
     bare_usage_type,
+    complete_day,
     short_id,
 )
 from cloudoptics.analysis.registry import RuleSpec
@@ -77,9 +80,12 @@ _INT_MONITORING = "Monitoring-Automation-INT"
 # R14_s3_int_frequent: data billed on the newest day may be at most this many times the data
 # billed 32 days before. More means much of it is new and may still move to a cheaper tier.
 INT_GROWTH_LIMIT = 2.0
-# R14_s3_ia_reads: reads must be a habit, not one export. Retrieval or early-delete fees on
-# at least this many distinct days, and the saving must hold without the costliest day.
+# R14_s3_ia_reads: reads must be a habit, not one export or one backfill. Retrieval or
+# early-delete fees on at least MIN_FEE_DAYS distinct days, in at least MIN_FEE_WEEKS of the
+# window's four weeks (days 1-7, 8-14, 15-21 and 22-30), and the saving must hold without
+# the costliest day.
 MIN_FEE_DAYS = 4
+MIN_FEE_WEEKS = 3
 # Moving the objects already in a class is a one-off cost; recommend only when the monthly
 # saving pays it back within this many months.
 MAX_PAYBACK_MONTHS = 6.0
@@ -168,10 +174,17 @@ def _average_gb(lines: list[BilledUsage]) -> float:
     return sum(by_day.values()) / len(by_day) if by_day else 0.0
 
 
+# The object list the copy job generates is written here, in the bucket itself, so it can
+# be reviewed before the job runs (S3ManifestOutputLocation, read 25 Dec 2026).
+MANIFEST_PREFIX = "cloudoptics-batch-manifest"
+
+
 def _batch_copy(name: str, account: str, region: list[str], classes: list[str],
                 larger_than: int | None = None) -> str:  # fmt: skip
     """An S3 Batch Operations job that copies, in place and to S3 Standard, only the
-    bucket's objects in ``classes`` (a generated object list filtered on storage class)."""
+    bucket's objects in ``classes`` (a generated object list filtered on storage class).
+    The list is written out (``EnableManifestOutput``) and the job waits in Suspended until
+    a person confirms it (``--confirmation-required``): review the list, then run it."""
     bucket = f"arn:aws:s3:::{name}"
     criteria: dict[str, Any] = {"MatchAnyStorageClass": classes}
     if larger_than is not None:
@@ -181,7 +194,13 @@ def _batch_copy(name: str, account: str, region: list[str], classes: list[str],
         "S3JobManifestGenerator": {
             "SourceBucket": bucket,
             "ExpectedBucketOwner": account,
-            "EnableManifestOutput": False,
+            "EnableManifestOutput": True,
+            "ManifestOutputLocation": {
+                "Bucket": bucket,
+                "ManifestPrefix": MANIFEST_PREFIX,
+                "ManifestFormat": "S3InventoryReport_CSV_20211130",
+                "ExpectedManifestBucketOwner": account,
+            },
             "Filter": criteria,
         }
     }
@@ -193,39 +212,74 @@ def _batch_copy(name: str, account: str, region: list[str], classes: list[str],
         "--manifest-generator", json.dumps(generator, separators=(",", ":")),
         "--report", json.dumps(report, separators=(",", ":")),
         "--priority", "10", "--role-arn", "<batch-operations-role-arn>",
-        "--no-confirmation-required", *region,
+        "--confirmation-required", *region,
     )  # fmt: skip
 
 
-def _s3_fix(r: Resource, from_class: str, copy: str) -> dict[str, Any]:
+def _s3_fix(r: Resource, from_class: str, copy: str, rule_id: str) -> dict[str, Any]:
+    """Check versioning, save and change the lifecycle rules, create the copy job, review
+    its object list, then confirm it. Each rule saves to its own file, so applying both S3
+    rules to one bucket keeps the original rules (review of #224, round 2: S5)."""
     name = r.resource_id
-    saved = f"{name}-lifecycle.json"
+    saved = f"{name}-{rule_id}-lifecycle.json"
+    new = f"{name}-{rule_id}-lifecycle-new.json"
+    region = _region_args(r)
+    job = ["--account-id", r.account_id, "--job-id", "<job-id>"]
     return {
         "steps": [
+            _cli("aws", "s3api", "get-bucket-versioning", "--bucket", name),
             _cli("aws", "s3api", "get-bucket-lifecycle-configuration", "--bucket", name)
             + f" > {saved}",
             _cli("aws", "s3api", "put-bucket-lifecycle-configuration", "--bucket", name,
-                 "--lifecycle-configuration", f"file://{name}-lifecycle-new.json"),
+                 "--lifecycle-configuration", f"file://{new}"),
             copy,
+            _cli("aws", "s3control", "describe-job", *job, "--query",
+                 "Job.[Status,ProgressSummary.TotalNumberOfTasks,Manifest.Location.ObjectArn]",
+                 *region),
+            _cli("aws", "s3control", "update-job-status", *job, "--requested-job-status",
+                 "Ready", *region),
         ],
         "rollback": [
             _cli("aws", "s3api", "put-bucket-lifecycle-configuration", "--bucket", name,
                  "--lifecycle-configuration", f"file://{saved}"),
         ],
-        "notes": f"The first command saves the bucket's lifecycle rules to {saved}. Copy it "
-        f"to {name}-lifecycle-new.json without the transition to {from_class}, then put it "
-        "back with the second command. If your application uploads straight into "
+        "notes": "The first command shows the bucket's versioning. If its Status is Enabled "
+        "or Suspended, stop: this fix does not apply. Copying in place in a versioned "
+        "bucket keeps every old copy as a noncurrent version, billed in its old class, and "
+        "the bill does not show versioning. With no Status the bucket was never versioned: "
+        f"go on. The second command saves the bucket's lifecycle rules to {saved}. Copy it "
+        f"to {new} without the transition to {from_class}, then put it back with the third "
+        "command. If your application uploads straight into "
         f"{from_class}, change its upload setting to S3 Standard too. If the bucket has a "
-        "no-lifecycle-configuration error at the first step, the objects were uploaded "
-        "straight into that class: skip to the upload setting. The last command is an S3 "
-        f"Batch Operations job that copies only the objects in {from_class} back to S3 "
-        "Standard, in place; objects in other classes are not touched. It needs an IAM "
-        "role that S3 Batch Operations can assume, with s3:GetObject, s3:PutObject and "
-        "s3:PutInventoryConfiguration on the bucket. Batch Operations copies objects up to "
-        "5 GB: the report it writes under cloudoptics-batch-report/ lists any larger ones, "
-        "to copy one by one with aws s3 cp. In a versioned bucket the old copies stay as "
-        "noncurrent versions and are billed until a lifecycle rule expires them.",
+        "no-lifecycle-configuration error at the second step, the objects were uploaded "
+        "straight into that class: skip to the upload setting. The fourth command creates "
+        f"an S3 Batch Operations job that copies only the objects in {from_class} back to "
+        "S3 Standard, in place; objects in other classes are not touched. It prints the "
+        "job ID: put it in the last two commands. The job does not start by itself: it "
+        "writes the list of objects it will copy under "
+        f"{MANIFEST_PREFIX}/ and waits. Run the fifth command to see how many objects that "
+        "is and where the list is, and read the list. Only then run the last command to "
+        "start the job (a job left unconfirmed for 30 days fails). The job needs an IAM "
+        "role that S3 Batch Operations can assume with, as in AWS's example for copying: "
+        "s3:GetObject, s3:GetObjectAcl, s3:GetObjectTagging and s3:ListBucket on the "
+        "bucket and its objects; s3:PutObject, s3:PutObjectAcl and s3:PutObjectTagging on "
+        "its objects (the copy, the list and the report are written there); "
+        "s3:PutInventoryConfiguration to generate the list; and, for objects encrypted "
+        "with a KMS key, kms:Decrypt and kms:GenerateDataKey on that key. Batch Operations "
+        "copies objects up to 5 GB: the report it writes under cloudoptics-batch-report/ "
+        "lists any larger ones, to copy one by one with aws s3 cp.",
     }  # fmt: skip
+
+
+_VERSIONING_STEP = (
+    "Open the bucket in the S3 console and choose the Properties tab. If Bucket Versioning "
+    "is Enabled or Suspended, stop: this fix does not apply (copying in place keeps every "
+    "old copy as a billed noncurrent version)."
+)
+_REVIEW_STEP = (
+    "In Batch Operations the job waits for you: open it, check the number of objects and "
+    f"the object list it wrote under {MANIFEST_PREFIX}/, and only then choose Run job."
+)
 
 
 @dataclass
@@ -239,7 +293,14 @@ class _IaClass:
     fee_days: int
 
 
-def _ia_class(stored: list[BilledUsage], fees: list[BilledUsage], rate: float) -> _IaClass | None:
+def _week(day: date, start: date) -> int:
+    """The window's week of a day: 0 for days 1-7, 1 for 8-14, 2 for 15-21, 3 for 22-30."""
+    return min(3, (day - start).days // 7)
+
+
+def _ia_class(
+    stored: list[BilledUsage], fees: list[BilledUsage], rate: float, start: date
+) -> _IaClass | None:
     """The class, when its reads are a habit and it costs more than S3 Standard would."""
     fees_by_day: dict[date, float] = defaultdict(float)
     for line in fees:
@@ -247,6 +308,8 @@ def _ia_class(stored: list[BilledUsage], fees: list[BilledUsage], rate: float) -
             fees_by_day[line.day] += line.cost
     if len(fees_by_day) < MIN_FEE_DAYS:
         return None  # reads on a few days only: a one-off, not a monthly cost
+    if len({_week(day, start) for day in fees_by_day}) < MIN_FEE_WEEKS:
+        return None  # a burst (a backfill, one export over a few days): not a habit
     cost_now = sum(line.cost for line in stored) + sum(line.cost for line in fees)
     cost_after = sum(line.quantity for line in stored) * rate
     if cost_now - cost_after - max(fees_by_day.values()) < MIN_SAVING_USD:
@@ -254,10 +317,13 @@ def _ia_class(stored: list[BilledUsage], fees: list[BilledUsage], rate: float) -
     return _IaClass(stored, fees, cost_now, cost_after, len(fees_by_day))
 
 
-def _ia_one_off(c: str, stored: list[BilledUsage]) -> float:
-    """Upper bound on moving the class's objects (the newest day's GB) to S3 Standard."""
-    newest = max(line.day for line in stored)
-    gb = sum(_gb(line) for line in stored if line.day == newest)
+def _ia_one_off(c: str, stored: list[BilledUsage], complete: date) -> float | None:
+    """Upper bound on moving the class's objects to S3 Standard: its GB (and so its object
+    bound) on the newest complete bill day. None when nothing is billed that day."""
+    now = [line for line in stored if line.day == complete]
+    if not now:
+        return None
+    gb = sum(_gb(line) for line in now)
     per_object = OBJECTS_PER_GB_BOUND * (COPY_REQUEST_USD + BATCH_OBJECT_USD)
     return gb * (RETRIEVAL_USD_GB[c] + _rate(stored) * MIN_DURATION_MONTHS[c] + per_object)
 
@@ -275,19 +341,23 @@ def s3_infrequent_reads(ctx: Context, resources: list[Resource]) -> Iterator[Can
     of the class are not counted; the Standard rate is the average, not the marginal tier.
     A bucket billed on fewer days than the window is not scaled up to a month.
     A class is flagged only on its own: reads must be a habit (fees on at least
-    MIN_FEE_DAYS distinct days) and its saving at least MIN_SAVING_USD without its costliest
-    day. Only the flagged classes are priced, saved and copied; confidence comes from the
-    fewest fee days of a flagged class.
+    MIN_FEE_DAYS distinct days, in at least MIN_FEE_WEEKS of the window's four weeks) and
+    its saving at least MIN_SAVING_USD without its costliest day. Only the flagged classes
+    are priced, saved and copied; confidence comes from the fewest fee days of a flagged
+    class.
     One-off cost of moving the objects already there, an upper bound per flagged class: each
     GB read once (RETRIEVAL_USD_GB), the whole minimum duration (MIN_DURATION_MONTHS x the
     class's own rate), and per object (at most GB x OBJECTS_PER_GB_BOUND) a COPY request and
-    a Batch Operations object, plus one job. Recommended only when the saving pays it back
-    within MAX_PAYBACK_MONTHS.
+    a Batch Operations object, plus one job, with the GB of the newest complete bill day.
+    Recommended only when the saving pays it back within MAX_PAYBACK_MONTHS.
+    The bill does not show bucket versioning: the fix checks it first and stops for a
+    versioned bucket (the evidence says it is unknown).
     """
     found = _s3(ctx)
     if found is None:
         return
     end, buckets = found
+    start, complete = end - timedelta(days=WINDOW_DAYS - 1), complete_day(end)
     rates = _standard_rates(buckets)
     for key, bucket in sorted(buckets.items()):
         rate = rates.get(key[:2])
@@ -297,7 +367,7 @@ def s3_infrequent_reads(ctx: Context, resources: list[Resource]) -> Iterator[Can
         for c in sorted(_IA_CLASSES):
             stored = [line for k, line in bucket.lines if _IA_STORAGE.get(k) == c]
             fees = [line for k, line in bucket.lines if _IA_FEES.get(k) == c]
-            found_class = _ia_class(stored, fees, rate) if stored else None
+            found_class = _ia_class(stored, fees, rate, start) if stored else None
             if found_class is not None and _still_billed(_billed(stored, key), end):
                 flagged[c] = found_class
         if not flagged:
@@ -305,7 +375,10 @@ def s3_infrequent_reads(ctx: Context, resources: list[Resource]) -> Iterator[Can
         cost_now = sum(x.cost_now for x in flagged.values())
         cost_after = sum(x.cost_after for x in flagged.values())
         saving = cost_now - cost_after
-        one_off = BATCH_JOB_USD + sum(_ia_one_off(c, x.stored) for c, x in flagged.items())
+        moves = [_ia_one_off(c, x.stored, complete) for c, x in flagged.items()]
+        if any(move is None for move in moves):
+            continue  # nothing billed on the newest complete day: the GB to move is unknown
+        one_off = BATCH_JOB_USD + sum(move for move in moves if move is not None)
         payback = one_off / saving
         if payback > MAX_PAYBACK_MONTHS:
             continue
@@ -351,23 +424,29 @@ def s3_infrequent_reads(ctx: Context, resources: list[Resource]) -> Iterator[Can
                 {"kind": "standardUsdGbMonth", "value": rate},
                 {"kind": "oneOffUsd", "value": one_off},
                 {"kind": "paybackMonths", "value": round(payback, 1)},
+                {"kind": "bucketVersioning", "value": "unknown"},
                 *_evidence(b, end),
             ],
             rule_config={"windowDays": WINDOW_DAYS, "minSavingUsd": MIN_SAVING_USD,
-                         "minFeeDays": MIN_FEE_DAYS, "maxPaybackMonths": MAX_PAYBACK_MONTHS},
+                         "minFeeDays": MIN_FEE_DAYS, "minFeeWeeks": MIN_FEE_WEEKS,
+                         "maxPaybackMonths": MAX_PAYBACK_MONTHS},
             console_steps=[
-                "Open the bucket in the S3 console and choose the Management tab.",
-                f"Under Lifecycle rules, edit the rule that moves objects to {names} and remove "
-                "that transition (or limit it to data that is rarely read).",
+                _VERSIONING_STEP,
+                "On the Management tab, under Lifecycle rules, edit the rule that moves "
+                f"objects to {names} and remove that transition (or limit it to data that is "
+                "rarely read).",
                 f"If your application uploads straight into {names}, change it to upload "
                 "into S3 Standard.",
                 "To bring back the objects already there, choose Batch Operations, then Create "
                 "job. Generate the object list from this bucket, filtered to the storage class "
-                f"{names} only; choose the Copy operation with storage class Standard and the "
-                "same bucket as the destination. Each object is read once to do this.",
+                f"{names} only, and save it; choose the Copy operation with storage class "
+                "Standard and the same bucket as the destination. Each object is read once to "
+                "do this.",
+                _REVIEW_STEP,
             ],
             fix=_s3_fix(r, names, _batch_copy(key[2], r.account_id, _region_args(r),
-                                               [_API_CLASS[c] for c in classes])),
+                                               [_API_CLASS[c] for c in classes]),
+                        "R14_s3_ia_reads"),
         )  # fmt: skip
 
 
@@ -382,19 +461,22 @@ def s3_intelligent_tiering_frequent(ctx: Context, resources: list[Resource]) -> 
     reads HISTORY_DAYS of Intelligent-Tiering lines. Conditions (fail closed): Frequent
     Access billed on at least HIGH_CONFIDENCE_DAYS days of the window and within
     STILL_BILLED_DAYS of its end; no bytes in any lower tier over the whole history; and
-    one test for age and growth: the newest day's Frequent Access data at most
-    INT_GROWTH_LIMIT times the anchor day's, WINDOW_DAYS + STILL_BILLED_DAYS before the
-    newest bill day. Data with nothing billed on the anchor day counts as 0 GB there, so it
-    fails: data younger than 30 days, or mostly added since, may still move to a cheaper
-    tier.
+    one test for age and growth: the Frequent Access data of the newest complete bill day
+    (the newest day is still filling) at most INT_GROWTH_LIMIT times the anchor day's,
+    WINDOW_DAYS + STILL_BILLED_DAYS before the newest bill day. Data with nothing billed on
+    the anchor day counts as 0 GB there, so it fails: data younger than 30 days, or mostly
+    added since, may still move to a cheaper tier. Nothing billed on the complete day:
+    nothing is recommended.
     One-off cost: a COPY request and a Batch Operations object for each monitored object
-    (objects of 128 KiB or more; the monitoring quantity counts them), plus one job; the
-    fee must pay it back within MAX_PAYBACK_MONTHS.
+    (objects of 128 KiB or more; the monitoring quantity of the newest complete day counts
+    them), plus one job; the fee must pay it back within MAX_PAYBACK_MONTHS.
+    The bill does not show bucket versioning: the fix checks it first and stops for a
+    versioned bucket.
     """
     if not ctx.billing:
         return
     end = max(line.day for line in ctx.billing)
-    start = end - timedelta(days=WINDOW_DAYS - 1)
+    start, complete = end - timedelta(days=WINDOW_DAYS - 1), complete_day(end)
     anchor = end - timedelta(days=WINDOW_DAYS + STILL_BILLED_DAYS)
     for key, bucket in sorted(_buckets(ctx.billing).items()):
         frequent = [line for line in bucket.of(_INT_FREQUENT) if line.quantity > 0]
@@ -410,18 +492,19 @@ def s3_intelligent_tiering_frequent(ctx: Context, resources: list[Resource]) -> 
         in_window = [line for line in frequent if line.day >= start]
         if len({line.day for line in in_window}) < HIGH_CONFIDENCE_DAYS:
             continue  # gaps: the data now may be newer than it looks
-        newest = max(by_day)
-        if newest < end - timedelta(STILL_BILLED_DAYS):
-            continue
+        if max(by_day) < end - timedelta(STILL_BILLED_DAYS) or complete not in by_day:
+            continue  # moved already, or the data of the complete day is not known
         # Age and growth in one test. Nothing on the anchor day is 0 GB, so data younger
         # than 30 days fails it as surely as data that grew more than INT_GROWTH_LIMIT.
-        if by_day[newest] > INT_GROWTH_LIMIT * by_day.get(anchor, 0.0):
+        if by_day[complete] > INT_GROWTH_LIMIT * by_day.get(anchor, 0.0):
             continue
         fee = sum(line.cost for line in fees)
         if fee < MIN_SAVING_USD:
             continue
-        last_fee = max(line.day for line in fees)
-        objects = sum(_gb(line) for line in fees if line.day == last_fee)
+        monitored = [line for line in fees if line.day == complete]
+        if not monitored:
+            continue  # the number of objects to copy is not known
+        objects = sum(_gb(line) for line in monitored)
         one_off = BATCH_JOB_USD + objects * (COPY_REQUEST_USD + BATCH_OBJECT_USD)
         payback = one_off / fee
         if payback > MAX_PAYBACK_MONTHS:
@@ -439,7 +522,8 @@ def s3_intelligent_tiering_frequent(ctx: Context, resources: list[Resource]) -> 
             resource=r,
             title=f"Move bucket {name} from S3 Intelligent-Tiering to S3 Standard: none of its "
             f"data moved to a cheaper tier in {(end - anchor).days} days",
-            current_config={"storageClass": "INTELLIGENT_TIERING", "monitoringUsd": fee},
+            current_config={"storageClass": "INTELLIGENT_TIERING", "monitoringUsd": fee,
+                            "averageGb": _average_gb(in_window)},
             recommended_config={"storageClass": "STANDARD"},
             cost_now=storage_cost + fee,
             cost_after=storage_cost,
@@ -456,23 +540,28 @@ def s3_intelligent_tiering_frequent(ctx: Context, resources: list[Resource]) -> 
                 {"kind": "monitoredObjects", "value": round(objects)},
                 {"kind": "oneOffUsd", "value": one_off},
                 {"kind": "paybackMonths", "value": round(payback, 1)},
+                {"kind": "bucketVersioning", "value": "unknown"},
                 *_evidence(b, end),
             ],
             rule_config={"windowDays": WINDOW_DAYS, "minSavingUsd": MIN_SAVING_USD,
                          "growthLimit": INT_GROWTH_LIMIT, "historyDays": HISTORY_DAYS,
                          "maxPaybackMonths": MAX_PAYBACK_MONTHS},
             console_steps=[
-                "Open the bucket in the S3 console and choose the Management tab.",
-                "Under Lifecycle rules, remove the transition to Intelligent-Tiering, and "
-                "change any upload that asks for Intelligent-Tiering to S3 Standard.",
+                _VERSIONING_STEP,
+                "On the Management tab, under Lifecycle rules, remove the transition to "
+                "Intelligent-Tiering, and change any upload that asks for Intelligent-Tiering "
+                "to S3 Standard.",
                 "To move the objects already there, choose Batch Operations, then Create job. "
                 "Generate the object list from this bucket, filtered to the storage class "
-                "Intelligent-Tiering and objects larger than 128 KB; choose the Copy operation "
-                "with storage class Standard and the same bucket as the destination.",
+                "Intelligent-Tiering and objects larger than 128 KB, and save it; choose the "
+                "Copy operation with storage class Standard and the same bucket as the "
+                "destination.",
+                _REVIEW_STEP,
             ],
             fix=_s3_fix(r, "S3 Intelligent-Tiering",
                         _batch_copy(name, r.account_id, _region_args(r), ["INTELLIGENT_TIERING"],
-                                    INT_MONITORED_FROM_BYTES - 1)),
+                                    INT_MONITORED_FROM_BYTES - 1),
+                        "R14_s3_int_frequent"),
         )  # fmt: skip
 
 
@@ -549,11 +638,17 @@ def rds_piops_to_gp3(ctx: Context, resources: list[Resource]) -> Iterator[Candid
     after = GB now x its GB rate x (1 + GP3_GB_MARGIN)
     Without the inventory the engine is unknown and the baseline is 3,000 IOPS, which every
     engine and size gets. Multi-AZ DB clusters and SQL Server mirroring are not read.
+    IOPS now and GB now are those of the newest complete bill day (the newest is still
+    filling); with nothing billed that day, nothing is recommended. The rates are the
+    window's, so a database whose volume type or deployment changed in the window (io1 to
+    io2, Multi-AZ to Single-AZ) is left alone: its rates would be partly ones it no longer
+    pays.
     """
     found = _window(ctx)
     if found is None:
         return
     end, lines = found
+    complete = complete_day(end)
     dbs: dict[tuple[str, str, str], list[tuple[str, BilledUsage]]] = defaultdict(list)
     for line in lines:
         kind = bare_usage_type(line.usage_type)
@@ -565,10 +660,14 @@ def rds_piops_to_gp3(ctx: Context, resources: list[Resource]) -> Iterator[Candid
         b = _billed(iops_lines, key)
         if not iops_lines or b.cost <= 0 or not _still_billed(b, end):
             continue
-        iops = _per_day(iops_lines)
-        peak, now_iops = round(max(iops.values())), round(iops[max(iops)])
-        gbs = _per_day(gb_lines)
-        gib = gbs[max(gbs)] if gbs else 0.0
+        kinds = {_RDS_IOPS[k] for k, _ in items if k in _RDS_IOPS}
+        if len(kinds) > 1 or {_RDS_STORAGE[k] for k, _ in items if k in _RDS_STORAGE} - kinds:
+            continue  # the volume type or deployment changed in the window
+        [(volume, multi_az)] = kinds
+        iops, gbs = _per_day(iops_lines), _per_day(gb_lines)
+        if complete not in iops or complete not in gbs:
+            continue  # what the database has now is not known
+        peak, now_iops, gib = round(max(iops.values())), round(iops[complete]), gbs[complete]
         arn = key[2] if key[2].startswith("arn:") else None
         r = _billed_resource(ctx, b, "rds_instance", short_id(key[2]), arn)
         if ctx.settings.ignores(r.tags):
@@ -582,9 +681,6 @@ def rds_piops_to_gp3(ctx: Context, resources: list[Resource]) -> Iterator[Candid
         cost_after = gb_month * (1 + GP3_GB_MARGIN)
         if cost_now - cost_after < MIN_SAVING_USD:
             continue
-        # The volume type and deployment of the newest day (a database moved from io1 to io2
-        # mid-window is io2 now).
-        volume, multi_az = _RDS_IOPS[max((x.day, k) for k, x in items if k in _RDS_IOPS)[1]]
         notes = ["throughput_not_on_bill"]
         confidence = _confidence(len(b.days), notes)
         latency: dict[str, Any] = (

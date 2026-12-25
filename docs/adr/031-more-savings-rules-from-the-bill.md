@@ -2,7 +2,8 @@
 
 - Status: Proposed (25 Dec 2026). A planning draft of this ADR was pushed first so the cost
   map moves work (branch `costmap-moves-m1-m12`) could check it for overlap. Revised the same
-  day after the PR #224 review (see "Review of PR #224").
+  day after the PR #224 review (see "Review of PR #224"), and again after its second round
+  (see "Review of PR #224, round 2").
 - PRD: docs/15_prd_v2.md §4c "8 to 10 more savings rules (S3, NAT and data transfer, Lambda,
   deeper RDS)". Exit gate: "New rules each tested against real or recorded bills".
 - Code: `apps/api/src/cloudoptics/analysis/storage.py` (R14, R3b),
@@ -49,6 +50,14 @@ Money is never rounded in a rule: savings, costs and dollar evidence leave the r
 unrounded (Python floats from the bill's own amounts); the store rounds `cost_now` and
 `cost_after` once, and the page formats every amount (unit prices to 6 decimal places).
 
+What a resource has now (GB, objects, IOPS, the value a rollback puts back) is read from the
+newest complete bill day, the day before the newest (`billing.complete_day`). CUR 2.0 is
+refreshed "at least once a day" while the billing period is open (Data Exports, export
+delivery), so the newest day is still filling: a quantity read from it can be a fraction of
+the real one (`costmap/costs.py` `cost_period` says the same). Sums over the window (fees,
+costs) keep the newest day: it is what was billed. With nothing billed on the complete day,
+the rule recommends nothing.
+
 ### R14_s3_ia_reads: S3 data read or deleted too often for its infrequent-access class
 
 - Detects: a bucket in S3 Standard-IA, One Zone-IA or Glacier Instant Retrieval whose
@@ -70,12 +79,14 @@ unrounded (Python floats from the bill's own amounts); the store rounds `cost_no
   128 KB) are priced in Standard, though Standard bills their real size; the classes' higher
   request prices are not counted; the Standard rate is the average over tiers, never below
   the marginal tier rate.
-- Reads must be a habit, not one export: a class is flagged only with retrieval or
-  early-delete fees on at least `MIN_FEE_DAYS` (4) distinct days, and only if its saving is
-  still ≥ USD 1.00 without its costliest fee day. A yearly export that reads 12,000 GB on
-  one day is not a monthly cost (tested: reviewer scenario S2).
+- Reads must be a habit, not one export or one backfill: a class is flagged only with
+  retrieval or early-delete fees on at least `MIN_FEE_DAYS` (4) distinct days, in at least
+  `MIN_FEE_WEEKS` (3) of the window's four weeks (days 1-7, 8-14, 15-21, 22-30), and only if
+  its saving is still ≥ USD 1.00 without its costliest fee day. A yearly export that reads
+  12,000 GB on one day is not a monthly cost (tested: reviewer scenario S2), nor is a backfill
+  over six days in a row or a burst over four (tested: round 2, probes P2b and P2c).
 - One-off cost of moving the objects already there, an upper bound per flagged class, from
-  the newest day's GB: each GB read once (`RETRIEVAL_USD_GB`: 0.01 for Standard-IA and One
+  the GB of the newest complete bill day: each GB read once (`RETRIEVAL_USD_GB`: 0.01 for Standard-IA and One
   Zone-IA, 0.03 for Glacier IR, the highest in any Region); the whole minimum storage
   duration at the class's own rate (`MIN_DURATION_MONTHS`: 1, 1 and 3; overwriting an object
   sooner "will incur ... a pro-rated charge for the remainder", storage classes page); per
@@ -101,17 +112,36 @@ unrounded (Python floats from the bill's own amounts); the store rounds `cost_no
   is what those days cost (it under-states a month), at the lower confidence, and the
   payback test uses that lower saving.
 - Risk: the environment factor only (no data is lost; the class can be changed back).
-- How to do it: save the lifecycle configuration, remove the transition to the class, change
-  any upload that asks for the class, then copy only the flagged class's objects in place
-  with an S3 Batch Operations job (`aws s3control create-job`, operation `S3PutObjectCopy`
-  with `StorageClass` STANDARD and the same bucket as target, and a generated object list,
+- Versioning: neither the bill nor the scan records bucket versioning. Copying in place in a
+  versioned bucket keeps every old copy as a noncurrent version, billed in its old class, so
+  the saving would not come. The fix therefore starts with `aws s3api get-bucket-versioning`
+  and stops if its Status is Enabled or Suspended ("this fix does not apply"); a bucket never
+  versioned returns no Status (GetBucketVersioning). The evidence says `bucketVersioning:
+  unknown`. The fix never adds a `NoncurrentVersionExpiration` rule: deleting old versions is
+  the customer's decision. Which versions a generated object list includes is not stated in
+  the Batch Operations docs (they say only that without version IDs an operation acts on the
+  latest version); the stop covers that too.
+- How to do it: check versioning; save the lifecycle configuration to
+  `<bucket>-<rule id>-lifecycle.json` (each S3 rule its own file, so applying both rules to one
+  bucket keeps the original); remove the transition to the class; change any upload that asks
+  for the class; then copy only the flagged class's objects in place with an S3 Batch
+  Operations job (`aws s3control create-job`, operation `S3PutObjectCopy` with
+  `StorageClass` STANDARD and the same bucket as target, and a generated object list,
   `S3JobManifestGenerator`, filtered with `MatchAnyStorageClass` on the flagged classes).
-  Console: Management tab, Lifecycle rules; Batch Operations, Create job, generate the
-  object list with the storage-class filter, Copy. Rollback: put the saved lifecycle
-  configuration back. Notes: the job needs an IAM role Batch Operations can assume (read,
-  write and inventory on the bucket); objects over 5 GB fail and are listed in the job
-  report, to copy one by one; in a versioned bucket the old copies stay as noncurrent
-  versions until a lifecycle rule expires them.
+  The list is written out (`EnableManifestOutput` true, `ManifestOutputLocation` under
+  `cloudoptics-batch-manifest/` in the bucket, format `S3InventoryReport_CSV_20211130`) and
+  the job is created with `--confirmation-required`, so it waits in Suspended: `describe-job`
+  shows the object count and where the list is, and only `update-job-status
+  --requested-job-status Ready` starts it (a job left Suspended for 30 days fails). Console:
+  Properties tab, Bucket Versioning first; Management tab, Lifecycle rules; Batch
+  Operations, Create job, generate and save the object list with the storage-class filter,
+  Copy; review the job, then Run job. Rollback: put the saved lifecycle configuration back.
+  Notes: the IAM role Batch Operations assumes needs, as AWS's example for copying,
+  `s3:GetObject`, `s3:GetObjectAcl`, `s3:GetObjectTagging`, `s3:ListBucket`,
+  `s3:PutObject`, `s3:PutObjectAcl`, `s3:PutObjectTagging`, plus
+  `s3:PutInventoryConfiguration` to generate the list and `kms:Decrypt` and
+  `kms:GenerateDataKey` for objects encrypted with a KMS key; objects over 5 GB fail and are
+  listed in the job report, to copy one by one.
 
 ### R14_s3_int_frequent: S3 Intelligent-Tiering with nothing to tier
 
@@ -127,7 +157,8 @@ unrounded (Python floats from the bill's own amounts); the store rounds `cost_no
   access, so "nothing moved" means something only for data older than 30 days. The loader
   reads the Intelligent-Tiering usage types over `HISTORY_DAYS` (62: two windows and the
   still-billed margin; every other line over 30). Age and growth are one test: the newest
-  day's Frequent Access data must be at most `INT_GROWTH_LIMIT` (2) times the anchor day's,
+  complete day's Frequent Access data must be at most `INT_GROWTH_LIMIT` (2) times the
+  anchor day's,
   `WINDOW_DAYS + STILL_BILLED_DAYS` (32) days before the newest bill day. Nothing billed on
   the anchor day counts as 0 GB, so it fails. A bucket filled on 1 Sep and read on a 30 Sep
   bill has nothing old enough: nothing (tested: reviewer scenario S1, and the 29 Aug /
@@ -138,15 +169,17 @@ unrounded (Python floats from the bill's own amounts); the store rounds `cost_no
   and within `STILL_BILLED_DAYS` of its end; no bytes in any lower tier over the whole 62 days
   (data that moved in August and was read back shows the tiering works); the age and growth
   test above (new data may still cool).
-- One-off cost: per monitored object (the `Monitoring-Automation-INT` quantity of the last
-  fee day; objects under 128 KB are not monitored and are not copied) a COPY request and a
+- One-off cost: per monitored object (the `Monitoring-Automation-INT` quantity of the newest
+  complete day, nothing recommended without one; objects under 128 KB are not monitored and
+  are not copied) a COPY request and a
   Batch Operations object (0.000008), plus the job (0.25). At list prices that is 3.2 months
   of the fee; recommended only within `MAX_PAYBACK_MONTHS` (6), so a tenant with a private
   discount on the fee may get nothing (tested at 6.7 and 5.7 months).
 - Confidence: medium (the access pattern may change). Notes: `access_pattern_may_change`,
   `one_off_copy_cost`.
 - Risk: environment + `loses_automatic_tiering` (10).
-- How to do it: as above, with the Batch Operations object list filtered to
+- How to do it: as above (versioning stop, own lifecycle backup file, object list written
+  out, job confirmed after review), with the Batch Operations object list filtered to
   `INTELLIGENT_TIERING` and `ObjectSizeGreaterThanBytes` 131,071 (the monitored objects).
 
 ### R3b_rds_piops_gp3: RDS io1/io2 storage whose IOPS gp3 includes
@@ -160,9 +193,14 @@ unrounded (Python floats from the bill's own amounts); the store rounds `cost_no
   (`RDS:Mirror-*`).
 - Provisioned IOPS and GB per day = the day's IOPS-Mo or GB-Mo quantity × days in that month
   (the charges are prorated); the threshold uses the highest day of the window, not today's
-  (a database lowered from 5,000 to 3,000 IOPS mid-window is left alone, tested). The volume
-  type (io1 or io2) and Multi-AZ come from the newest day's IOPS line, whatever order the
-  lines arrive in (tested: reviewer scenario S4).
+  (a database lowered from 5,000 to 3,000 IOPS mid-window is left alone, tested). IOPS now
+  and GB now (the cost, the current configuration and the rollback's `--iops`) are those of
+  the newest complete bill day: a partial newest day would put back 375 IOPS where the
+  database has 3,000, under RDS io1's minimum of 1,000 (tested: round 2, probe P4).
+- One volume type and deployment over the window: the rates are the window's, so a database
+  that changed from io1 to io2, or from Multi-AZ to Single-AZ, in the window would be priced
+  partly at rates it no longer pays. It is left alone, whatever order the lines arrive in
+  (tested: round 2, probe P4b; this replaces round 1's "newest day's type").
 - gp3 includes 3,000 IOPS and 125 MiB/s at every size and engine; 12,000 IOPS and 500 MiB/s
   from 400 GiB (200 GiB for Oracle), not for SQL Server (RDS DB instance storage page). From
   the bill alone the engine is unknown, so the baseline is 3,000; with the scanned database
@@ -172,7 +210,9 @@ unrounded (Python floats from the bill's own amounts); the store rounds `cost_no
   and deployment, recorded in `tests/fixtures/pricing/rules_4c_prices.json`) never prices gp3
   more than 2.34% above io1 or io2 per GB for the same engine and deployment (Oracle io2 in
   ap-northeast-2); the margin is 3%.
-- Fails closed: highest IOPS above the baseline; IOPS no longer billed in the last 2 days.
+- Fails closed: highest IOPS above the baseline; IOPS no longer billed in the last 2 days;
+  the volume type or deployment changed in the window; nothing billed on the newest complete
+  day.
 - Confidence: from the days billed; note `throughput_not_on_bill`.
 - Risk: environment + `throughput_unchecked` (15: io1/io2 can give more than 125 MiB/s) +
   `latency_less_steady` (5, io1: gp3 is single-digit ms 99% of the time, io1 99.9%) or
@@ -190,9 +230,11 @@ unrounded (Python floats from the bill's own amounts); the store rounds `cost_no
 - Fails closed: no `VpcEndpoint-Bytes` line on the whole bill carries a resource ID (the CUR
   line item page says the resource ID "is blank for usage types that aren't associated with
   an instantiated host, such as data transfers": then traffic cannot be told apart from no
-  traffic); any bytes; deleted in the last 2 days; not billed since the first day of the
-  window (an endpoint created on 28 Sep has not shown 30 days without traffic; tested:
-  reviewer scenario S7). Gateway Load Balancer endpoints (`VpcEndpoint-GWLBE-*`) and
+  traffic); any bytes; deleted in the last 2 days; not billed every day since the first day
+  of the window: the last unbroken run of billed days must start on that day (an endpoint
+  created on 28 Sep has not shown 30 days without traffic, tested: reviewer scenario S7; nor
+  has one billed on day 1 and again from day 21, deleted and made again under the same ID or
+  with bills missing, tested: round 2, N6). Gateway Load Balancer endpoints (`VpcEndpoint-GWLBE-*`) and
   resource endpoints are not read.
 - Endpoints an AWS service creates and manages (`RequesterManaged` true in the
   `describe-vpc-endpoints` output: "Indicates whether the endpoint is being managed by its
@@ -233,14 +275,68 @@ reviewed code (RED) and passes now:
 | One-off costs not shown | One-off upper bound and payback in the evidence; nothing past 6 months | `test_s3_ia_move_must_pay_back_within_six_months`, `test_intelligent_tiering_move_must_pay_back_within_six_months`, `test_glacier_instant_retrieval_read_a_lot_counts_its_90_day_minimum` |
 | R15 on a partial window (and R10, pre-existing) | Billed since the window's first day | `test_vpc_endpoint_newer_than_the_window_is_left_alone`, `test_billing_rules.py::test_nat_gateways_with_traffic_short_history_arns_and_deleted_ones` |
 | Mutants B1 (today's IOPS) and W2 (28 → 14 days) survived | Tests that kill them | `test_rds_iops_lowered_in_the_window_is_judged_by_its_highest`, `test_intelligent_tiering_with_gaps_in_its_window_is_left_alone` |
-| R3b volume type from an arbitrary line | Newest day's line | `test_rds_volume_type_is_the_newest_days` |
+| R3b volume type from an arbitrary line | Newest day's line; round 2 replaced it: a database whose type or deployment changed is left alone | `test_rds_type_or_deployment_changed_in_the_window_is_left_alone` |
 | R15 RequesterManaged | Checked in the saved description | `test_idle_vpc_interface_endpoint` |
 | Evidence dollars rounded in the rule | Unrounded; rounded once at display | `test_rds_io1_whose_iops_gp3_includes` |
 | Wording | "Average data stored (GB)", "provisioned IOPS" | `test_s3_data_read_too_often_for_standard_ia`, `test_rds_io1_whose_iops_gp3_includes` |
 
 R10 (`R10_idle_nat`) had the same partial-window gap before this PR: a gateway created ten
 days before the bill's end was recommended for deletion at low confidence. It now needs the
-whole window too (rule version 3).
+whole window too (rule version 3). Version numbers are not part of the fingerprint
+(`provider:rule:account:region:resource`), so the bump does not reopen or reset stored rows:
+every run re-evaluates every rule, and a stored R10 row the rule no longer finds goes through
+verification (round 2, S1: it expires unless the bill shows the gateway gone).
+
+## Review of PR #224, round 2 (25 Dec 2026)
+
+The second review asked for changes; each fix has a test that failed on the reviewed code
+(RED) and passes now:
+
+| Finding | Fix | Tests |
+|---|---|---|
+| B1: the newest bill day, still filling, read as "now" | `billing.complete_day`: the day before the newest. The IA one-off GB, the Intelligent-Tiering growth test and object count, and R3b's IOPS, GB, current configuration and rollback come from it; nothing billed that day, nothing recommended | `test_now_quantities_come_from_the_newest_complete_day` (probes P1e, P2d, P4) |
+| S1: a rule that stops firing counted as done | Bill checks for R3b, R10, R14 (both) and R15 (below); otherwise the row expires | `test_the_bill_shows_whether_the_charge_stopped`, `test_the_bill_shows_whether_the_bucket_moved`, `test_a_rule_that_stops_finding_it_is_not_a_fix` (probe P6) |
+| S2: a burst of reads passed the habit test | Fee days in at least 3 of the window's 4 weeks | `test_s3_reads_must_come_back_week_after_week` (probes P2b, P2c) |
+| S3: R3b blended rates across a type or deployment change | Left alone | `test_rds_type_or_deployment_changed_in_the_window_is_left_alone` (probe P4b) |
+| S4: no review step; versioned buckets | Object list written out, job confirmed by a person, versioning checked first and a stop | `test_s3_data_read_too_often_for_standard_ia`, `test_both_s3_rules_say_versioning_is_not_known` |
+| S5: both S3 rules saved the lifecycle to one file | `<bucket>-<rule id>-lifecycle.json` | `test_two_s3_rules_on_one_bucket_count_once` (probe P3b) |
+| N1: the Copy role's permissions | As AWS's example, plus the list and KMS | `test_s3_data_read_too_often_for_standard_ia` |
+| N2: rounding mutants survived | Test values with fractions of a cent | `test_evidence_dollars_keep_fractions_of_a_cent` |
+| N6: `_whole_window` read only the first billed day | The last unbroken run must start on the window's first day (R10 and R15) | `test_idle_resources_need_an_unbroken_window`, `test_vpc_endpoint_billed_by_arn_and_by_id_is_one_endpoint`, `test_billing_rules.py::test_nat_gateways_with_traffic_short_history_arns_and_deleted_ones` |
+
+### Verification from the bill (S1)
+
+Verification (`recommendations/verification.py`) used to count a bill-only row as done as
+soon as its rule stopped finding it. That also happens when nothing was fixed: the NAT
+gateway carried traffic, the endpoint carried a GB, the database's IOPS went up. R3b, R10,
+R14 and R15 now have checks that read the resource's bill lines on the newest complete bill
+day of its account (`cost_resource_daily`, matched by ID, ARN or ARN suffix, in its Region):
+
+- R10: no `NatGateway-Hours`. R15: no `VpcEndpoint-Hours`.
+- R3b: no io1/io2 IOPS line and an `RDS:...GP3-Storage` line (a deleted database is not this
+  fix).
+- R14: the bucket's GB in the moved classes (the flagged Standard-IA, One Zone-IA or Glacier
+  Instant Retrieval classes; for Intelligent-Tiering every tier) at most
+  `LEFT_BEHIND_SHARE` (10%) of the average GB the rule saw, and S3 Standard storage billed
+  (the objects were moved, not deleted). The 10% allows objects over 5 GB, which Batch
+  Operations does not copy, and Intelligent-Tiering objects under 128 KiB.
+
+When the rule no longer finds the resource and the charge has not stopped, the row becomes
+`expired`, not `resolved_externally`: it is not counted as realised savings, and the next run
+reopens it if the rule finds it again (`engine.UPSERT`). An open row whose charge stopped is
+`verified` (found done without being marked done), as for scanned rules.
+
+### Answers recorded
+
+- N5, `StorageObjectCount`: the S3 usage-type table lists it ("The number of objects
+  stored within a given bucket", Count, daily). Ingestion keeps every usage line with a
+  resource ID in `cost_resource_daily`, zero cost included, so it would reach the table if
+  the export carries it per bucket; but the bill loader does not read it and no recorded
+  export shows it. Not used: the Standard-IA object bound stays GB × 8,192 and the
+  Intelligent-Tiering count stays the monitoring quantity.
+- N7 (left as is): when both S3 rules fire on one bucket, `primary_of` keeps one as primary
+  and the other as its alternative, so the totals count only one of two savings that could
+  both be taken. That under-counts, the safe direction.
 
 ### Copy only the flagged class, or fail closed on mixed buckets
 
@@ -299,6 +395,8 @@ on a recorded export from the pilot tenant is still owed (founder decision 4).
   Intelligent-Tiering lines over 62 days instead of 30. Lines come in a fixed order (day,
   account, Region, resource, usage type).
 - R10 changes behaviour (whole window), so its rule version goes from 2 to 3.
+- Verification expires a bill-only row of R3b, R10, R14 or R15 that its rule no longer finds
+  while the bill still shows the charge (`expired`, reopened if found again).
 - The PRD's "8 to 10" is not reached: after the split with the moves, four rules have a
   saving the bill alone supports. This is a founder decision (below).
 - No migration, no new table.
@@ -330,8 +428,24 @@ All read 25 Dec 2026.
   the destination Region): https://docs.aws.amazon.com/AmazonS3/latest/userguide/batch-ops-copy-object.html
 - S3 Batch Operations, Creating a job (generated object list, its permissions, the report):
   https://docs.aws.amazon.com/AmazonS3/latest/userguide/batch-ops-create-job.html
-- S3JobManifestGenerator (`SourceBucket`, `ExpectedBucketOwner`, `EnableManifestOutput`,
-  `Filter`): https://docs.aws.amazon.com/AmazonS3/latest/API/API_control_S3JobManifestGenerator.html
+- S3JobManifestGenerator (`SourceBucket`, `ExpectedBucketOwner`, `EnableManifestOutput`
+  required, `ManifestOutputLocation`, `Filter`):
+  https://docs.aws.amazon.com/AmazonS3/latest/API/API_control_S3JobManifestGenerator.html
+- S3ManifestOutputLocation (`Bucket`, `ManifestFormat` `S3InventoryReport_CSV_20211130`,
+  `ManifestPrefix`, `ExpectedManifestBucketOwner`):
+  https://docs.aws.amazon.com/AmazonS3/latest/API/API_control_S3ManifestOutputLocation.html
+- CreateJob (`ConfirmationRequired`): https://docs.aws.amazon.com/AmazonS3/latest/API/API_control_CreateJob.html
+- S3 Batch Operations job statuses ("the job remains in a suspended state until you confirm
+  the job by setting its status to `Ready`"; `update-job-status --requested-job-status
+  Ready`; a job Suspended for over 30 days fails):
+  https://docs.aws.amazon.com/AmazonS3/latest/userguide/batch-ops-job-status.html
+- Granting permissions for Batch Operations (the Copy example policy; KMS keys):
+  https://docs.aws.amazon.com/AmazonS3/latest/userguide/batch-ops-iam-role-policies.html
+- GetBucketVersioning (Status Enabled or Suspended; none for a bucket never versioned):
+  https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketVersioning.html
+- Data Exports, Understanding export delivery ("For CUR 2.0, this occurs at least once a
+  day. The current billing period (partition) is refreshed until the billing period ends"):
+  https://docs.aws.amazon.com/cur/latest/userguide/dataexports-export-delivery.html
 - JobManifestGeneratorFilter (`MatchAnyStorageClass` with STANDARD_IA, ONEZONE_IA,
   GLACIER_IR, INTELLIGENT_TIERING; `ObjectSizeGreaterThanBytes`):
   https://docs.aws.amazon.com/AmazonS3/latest/API/API_control_JobManifestGeneratorFilter.html
