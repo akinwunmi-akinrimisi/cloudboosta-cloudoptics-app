@@ -10,12 +10,18 @@ This compares the first hour after warm-up with the last hour:
 
 - latency drift: the Overview's p95 in the last hour is at most ``DRIFT_MAX`` times the first
   hour's, and both are under the bar k6 checks from a runner (``workload.runner_bar_ms``);
-- the connection pool: ``/readyz`` (which checks out a connection from the API's own pool) was
-  probed every 10 s; a pool that leaks or saturates makes it wait for the 30 s pool timeout;
+- readiness: ``/readyz`` was probed every 10 s. Since PR #203 it runs on its own connection
+  (ADR-029 §5): it shows whether the API answers and the database takes a connection, not a full
+  pool;
 - memory: the API's memory use from the DigitalOcean monitoring API (percentage of the
   instance), last hour against first hour, and never at the 85% alert;
 - restarts: every reading of DigitalOcean's ``restart_count`` is 0, for every instance;
 - dropped iterations: k6 could start what the model asked for.
+
+Recorded, not judged (ADR-028 §5; load-3x fails on them, the soak lists them for RB-24): busy
+answers (503 ``busy``: a request waited 5 s for its database connection, ADR-029 §4) added up
+over the legs, and the worst leg's p95 wait for a connection (``Server-Timing: db-wait``,
+ADR-029 §9).
 
 A fact we could not read is "couldn't check", never a pass (PRD principle 4), and the run then
 ends "incomplete" (exit code 3). That covers: a leg the plan expected that left no summary, a
@@ -59,6 +65,8 @@ FIRST = "overview_ms{window:first}"
 LAST = "overview_ms{window:last}"
 PROBE = "probe_ms"
 PROBE_FAILED = "probe_failed"
+BUSY = "busy_answers"
+DB_WAIT = "db_wait_ms"
 
 Points = list[tuple[float, float]]
 
@@ -68,6 +76,8 @@ class SoakVerdict:
     passed: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
     unchecked: list[str] = field(default_factory=list)
+    #: Listed for the owner, never part of the status.
+    recorded: list[str] = field(default_factory=list)
 
     @property
     def status(self) -> str:
@@ -153,6 +163,32 @@ def _window_mean(points: Points, start: float, end: float) -> float | None:
     return sum(vals) / len(vals) if vals else None
 
 
+def _recorded(legs: list[dict[str, Any]]) -> list[str]:
+    """Busy answers added up over the legs and the worst leg's p95 wait for a connection
+    (ADR-028 §5): listed for RB-24, never judged."""
+    out = []
+    try:
+        busy = [_metric(leg, BUSY) or {} for leg in legs]
+        if not legs or any("count" not in b for b in busy):
+            out.append("busy answers: not in every leg's k6 summary")
+        else:
+            total = sum(int(_number(b["count"])) for b in busy)
+            out.append(f"busy answers (503 `busy`, ADR-029 §4): {total} over {len(legs)} legs")
+    except UnreadableError:
+        out.append("busy answers: a leg's count is not a number")
+    try:
+        waits = [_metric(leg, DB_WAIT) or {} for leg in legs]
+        if not legs or any("p(95)" not in x for x in waits):
+            out.append("wait for a database connection: not in every leg's k6 summary")
+        else:
+            worst = max(_number(x["p(95)"]) for x in waits)
+            wait = f"p95 {worst:.1f} ms in the worst leg"
+            out.append(f"wait for a database connection (`db_wait_ms`): {wait}")
+    except UnreadableError:
+        out.append("wait for a database connection: a leg's p95 is not a number")
+    return out
+
+
 def judge(
     legs: list[dict[str, Any]],
     memory: dict[str, Any] | None = None,
@@ -189,15 +225,17 @@ def judge(
 
     probes = [p for p in (_metric(leg, PROBE) for leg in legs) if p and "p(99)" in p]
     if not probes or len(probes) < len(legs):
-        v.unchecked.append("connection pool: no /readyz probe recorded in every leg")
+        v.unchecked.append("readiness: no /readyz probe recorded in every leg")
     else:
         p99 = max(float(p["p(99)"]) for p in probes)
         fails = sum(int((_metric(leg, PROBE_FAILED) or {}).get("passes", 0)) for leg in legs)
         text = f"/readyz p99 {p99:.0f} ms, {fails} failed"
         if p99 >= PROBE_P99_MS or fails:
-            v.failed.append(f"connection pool: {text}")
+            v.failed.append(f"readiness: {text}")
         else:
-            v.passed.append(f"connection pool: {text}")
+            v.passed.append(f"readiness: {text}")
+
+    v.recorded += _recorded(legs)
 
     points = _read("memory", memory, run)
     if isinstance(points, str):
@@ -249,6 +287,7 @@ def markdown(v: SoakVerdict) -> str:
     out += [f"- passed: {p}" for p in v.passed]
     out += [f"- FAILED: {p}" for p in v.failed]
     out += [f"- couldn't check: {p}" for p in v.unchecked]
+    out += [f"- recorded: {p}" for p in v.recorded]
     return "\n".join(out) + "\n"
 
 

@@ -1,4 +1,4 @@
-"""The soak verdict (ADR-028 §5): latency drift, the connection pool, memory, restarts and dropped
+"""The soak verdict (ADR-028 §5): latency drift, readiness, memory, restarts and dropped
 iterations, each with a case that passes, one that fails, and one we could not check (which is
 never a pass). A 24-hour soak runs as several legs on GitHub-hosted runners (6-hour job limit):
 the first hour comes from the first leg and the last hour from the last, and a leg that is
@@ -351,3 +351,51 @@ def test_3a_2_the_workflow_hands_every_leg_and_the_run_result_to_the_verdict() -
     fetch = next(s for s in job["steps"] if "monitoring API" in s.get("name", ""))
     assert fetch["env"]["TOKEN"] == "${{ secrets.DIGITALOCEAN_MONITORING_TOKEN }}"  # noqa: S105
     assert "DIGITALOCEAN_TOKEN }}" not in json.dumps(flow["jobs"])
+
+
+def busy_leg(busy: int | None, wait_p95: float | None, **kw: Any) -> dict[str, Any]:
+    leg = k6(**kw)
+    if busy is not None:
+        leg["metrics"][soak.BUSY] = {"count": busy, "rate": busy / 3600}
+    if wait_p95 is not None:
+        leg["metrics"][soak.DB_WAIT] = {"p(95)": wait_p95, "max": wait_p95 * 4}
+    return leg
+
+
+def test_3a_2d_the_soak_records_busy_answers_and_the_connection_wait_without_judging() -> None:
+    """Since PR #203 a request that waits 5 s for a connection gets a 503 "busy" answer and
+    every response says how long it waited (ADR-029 §4 and §9). load-3x fails on them; the soak
+    records them for RB-24 step 11.4 (ADR-028 §5): added up over the legs, the worst leg's
+    p95, and never part of passed, failed or couldn't check."""
+    assert (soak.BUSY, soak.DB_WAIT) == ("busy_answers", "db_wait_ms")
+    legs = [
+        busy_leg(0, 3.5, last=None),
+        busy_leg(2, 41.0, first=None, last=None),
+        busy_leg(1, 12.0, first=None),
+    ]
+    v = judge(legs, memory(40, 41), restarts())
+    assert v.status == "passed", v
+    assert v.recorded == [
+        "busy answers (503 `busy`, ADR-029 §4): 3 over 3 legs",
+        "wait for a database connection (`db_wait_ms`): p95 41.0 ms in the worst leg",
+    ]
+    text = soak.markdown(v)
+    assert "- recorded: busy answers (503 `busy`, ADR-029 §4): 3 over 3 legs" in text
+    assert text.startswith("## Soak verdict: passed")
+    # A leg without them (a summary from before 3a-2d) is said, and still judges nothing.
+    old = judge(
+        [busy_leg(None, None, last=None), busy_leg(0, 3.0, first=None)], memory(40, 41), restarts()
+    )
+    assert old.status == "passed"
+    assert old.recorded == [
+        "busy answers: not in every leg's k6 summary",
+        "wait for a database connection: not in every leg's k6 summary",
+    ]
+    # A value that is not a number is said, not crashed on and not judged.
+    bad = busy_leg(0, 3.0)
+    bad["metrics"][soak.BUSY]["count"] = "NaN"
+    bad["metrics"][soak.DB_WAIT]["p(95)"] = "x"
+    assert judge([bad], memory(40, 41), restarts()).recorded == [
+        "busy answers: a leg's count is not a number",
+        "wait for a database connection: a leg's p95 is not a number",
+    ]

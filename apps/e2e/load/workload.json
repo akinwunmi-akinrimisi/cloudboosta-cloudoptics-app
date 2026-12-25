@@ -1,4 +1,5 @@
 {
+  "dbWaitP95Ms": 250,
   "overviewBarMs": 2000,
   "pageMix": {
     "costs": 0.25,

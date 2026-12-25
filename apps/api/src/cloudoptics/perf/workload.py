@@ -239,6 +239,10 @@ APP_MS_PER_WAVE = 50
 #: Founder decision 24 Dec 2026 (ADR-028 §7.3): the XL workspace's cold first Overview may take up
 #: to about 2.4 s of database time.
 XL_COLD_ACCEPTED_MS = 2_400
+#: ADR-029 §9: in load-3x the p95 of a request's wait for its database connection (the API's
+#: ``Server-Timing: db-wait``) stays under the wait the API itself warns about
+#: (``platform/db.py`` DB_WAIT_WARN_MS; a test keeps the two equal).
+DB_WAIT_P95_MS = 250
 
 
 def runner_bar_ms() -> int:
@@ -268,6 +272,7 @@ def k6_workload() -> dict[str, Any]:
         "overviewBarMs": OVERVIEW_BAR_MS,
         "runnerBarMs": runner_bar_ms(),
         "xlFirstBarMs": xl_first_bar_ms(),
+        "dbWaitP95Ms": DB_WAIT_P95_MS,
         "pageMix": PAGE_MIX,
         "pages": {
             page: [[{"name": n, "path": p, "kind": k} for n, p, k in wave] for wave in waves]

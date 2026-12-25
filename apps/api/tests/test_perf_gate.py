@@ -313,20 +313,23 @@ def blocks_result(total: int, tier: str = "xl", ms: float = 1.0) -> g.WorkspaceR
 def test_3a_2_xl_cold_blocks_are_held_to_a_ceiling() -> None:
     """Blocks read do not change with the runner the way time does: on 24 Dec 2026 the same SQL
     read 52,642 to 56,943 blocks cold in twelve CI runs while its time went from 1,019 to
-    4,700 ms. With the calendar pinned (``--today``), the XL Overview's blocks spread by about
-    8% (the seed's four jobs writing cost_daily at once; one writer since 3a-2c), and 62,000 is
-    about 9% over the most measured. A plan that reads more fails on any runner, on the first run
-    (ADR-028 §4.2)."""
-    assert g.COLD_BLOCK_CEILING == {"xl": 62_000}
-    assert g.verdict([blocks_result(62_000)], cold=True).ok
-    over = g.verdict([blocks_result(62_001)], cold=True)
+    4,700 ms. The seed's four jobs writing cost_daily at once spread them by about 8%; with one
+    writer (3a-2c) four CI runs on 25 Dec 2026 read 48,985 every time, and 52,000 is about 6%
+    over that: one more full XL month read (about 5,200 blocks) fails. A plan that reads more
+    fails on any runner, on the first run (ADR-028 §4.2)."""
+    assert g.COLD_BLOCK_CEILING == {"xl": 52_000}
+    assert g.verdict([blocks_result(51_999)], cold=True).ok
+    assert g.verdict([blocks_result(52_000)], cold=True).ok
+    over = g.verdict([blocks_result(52_001)], cold=True)
     assert not over.ok and over.timing == []
     assert over.problems == [
-        "xl: cold Overview read 62001 blocks > its 62000 block ceiling (ADR-028 §4.2)"
+        "xl: cold Overview read 52001 blocks > its 52000 block ceiling (ADR-028 §4.2)"
     ]
+    # One more XL month read (about 5,200 heap blocks) on top of the 48,985 measured fails.
+    assert not g.verdict([blocks_result(48_985 + 5_200)], cold=True).ok
     # Every statement's blocks count.
-    split = blocks_result(31_001)
-    split.statements[1].blocks = 31_000
+    split = blocks_result(26_001)
+    split.statements[1].blocks = 26_000
     assert not g.verdict([split], cold=True).ok
     # The other tiers have no block ceiling, and a warm run is judged on its time.
     assert g.verdict([blocks_result(100_000, tier="t5")], cold=True).ok
@@ -355,9 +358,9 @@ def test_3a_2_cold_time_is_advisory_and_everything_else_fails_ci() -> None:
     found = g.verdict([shape], cold=True)
     assert not found.ok and len(found.problems) == 1 and len(found.timing) == 1
     assert g.exit_code(found) == 1
-    heavy = g.verdict([blocks_result(62_001, ms=3000.0 / n + 0.01)], cold=True)
+    heavy = g.verdict([blocks_result(52_001, ms=3000.0 / n + 0.01)], cold=True)
     assert heavy.problems == [
-        "xl: cold Overview read 62001 blocks > its 62000 block ceiling (ADR-028 §4.2)"
+        "xl: cold Overview read 52001 blocks > its 52000 block ceiling (ADR-028 §4.2)"
     ]
     assert len(heavy.timing) == 1 and g.exit_code(heavy) == 1
     empty = g.verdict([slow_xl, g.WorkspaceResult("t", "t5", [])], cold=True)

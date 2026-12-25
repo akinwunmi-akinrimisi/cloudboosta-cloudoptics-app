@@ -36,13 +36,13 @@ a slower warm run.
 
 The XL workspace (three times the largest customer): founder decision 24 Dec 2026, its first
 Overview after a restart may take up to about 2.4 s, so its cold time is reported only above
-3,000 ms (2.4 s plus about 25%), and its cold Overview is held to 62,000 blocks read (shared hit
-plus read, every statement), about 9% over the most measured (52,642 to 56,943 in twelve cold
-CI runs on 24 Dec 2026). With the calendar pinned (``--today``: the seed and the Overview's cost
-requests use one fixed day) blocks follow the plans and the data, not the runner's disk. Their
-spread of about 8% came from the seed's four jobs writing ``cost_daily`` at once; since 3a-2c one
-connection writes it in a fixed order, and five local seeds read the same blocks to within one
-catalog statement's 20 (ADR-028 §4.2). The block ceiling fails at once.
+3,000 ms (2.4 s plus about 25%), and its cold Overview is held to 52,000 blocks read (shared hit
+plus read, every statement). With the calendar pinned (``--today``: the seed and the Overview's
+cost requests use one fixed day) blocks follow the plans and the data, not the runner's disk.
+They spread by about 8% (52,642 to 57,367 cold in CI) while the seed's four jobs wrote
+``cost_daily`` at once; since 3a-2c one connection writes it in a fixed order, and four CI runs on
+25 Dec 2026 read 48,985 every time. 52,000 is about 6% over that, so one more full XL month read
+(about 5,200 blocks) fails (ADR-028 §4.2). The block ceiling fails at once.
 
 A warm run also replays each statement once as a generic plan (``plan_cache_mode`` =
 ``force_generic_plan``, through PREPARE and EXPLAIN EXECUTE): psycopg prepares a statement on a
@@ -82,11 +82,12 @@ XL_COLD_ACCEPTED_MS = workload.XL_COLD_ACCEPTED_MS  # founder decision 24 Dec 20
 #: accepted 2.4 s plus about 25%. Cold time never fails the gate: it measures the runner's disk
 #: (ADR-028 §4.2, §6.3).
 COLD_CEILING_MS: dict[str, float] = {"xl": 3_000.0}
-#: Blocks one cold Overview may read (shared hit plus read, every statement), per tier: about 9%
-#: over the most measured with the calendar pinned (52,642 to 56,943 in twelve cold CI runs on
-#: 24 Dec 2026). The runner's disk does not change them; the spread of about 8% came from the
-#: seed's four jobs writing cost_daily at once, which one writer ended (3a-2c, ADR-028 §4.2).
-COLD_BLOCK_CEILING: dict[str, int] = {"xl": 62_000}
+#: Blocks one cold Overview may read (shared hit plus read, every statement), per tier: about 6%
+#: over the 48,985 that four CI runs read on 25 Dec 2026 with one seed writer (3a-2c), so one more
+#: full XL month read (about 5,200 blocks) fails. The runner's disk does not change them. If a
+#: PostgreSQL minor update or a planner change moves them, re-measure on 3 CI runs and change this
+#: in its own PR with the evidence (ADR-028 §4.2).
+COLD_BLOCK_CEILING: dict[str, int] = {"xl": 52_000}
 OVERVIEW_REQUESTS: tuple[str, ...] = tuple(name for name, _, _ in workload.OVERVIEW)
 
 #: Tables whose scans must use the workspace's index (they grow with volume).

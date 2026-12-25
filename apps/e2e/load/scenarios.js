@@ -1,7 +1,8 @@
 // k6 scenarios for PRD v2 3a-2 and the §8 performance bar (ADR-028, docs/11g RB-24):
 // "Overview loads in under 2 seconds for 13 months of data at 3 times expected volume".
 //
-//   SCENARIO=load-3x   the model's 3x peak minute (workload.json), ramped up, held, ramped down
+//   SCENARIO=load-3x   the model's 3x peak minute (workload.json), ramped up, held, ramped down;
+//                      no busy answer and the wait for a database connection p95 < 250 ms
 //   SCENARIO=soak-24h  the expected peak-hour rate for 24 hours, with drift and pool probes
 //   SCENARIO=spike     twice the 3x peak minute, all Overview, from nothing in 10 seconds
 //   SCENARIO=smoke     one minute at the 3x rate: checks the script and the stack (CI, local)
@@ -27,7 +28,8 @@ import { check, fail } from 'k6'
 import encoding from 'k6/encoding'
 import exec from 'k6/execution'
 import http from 'k6/http'
-import { Rate, Trend } from 'k6/metrics'
+import { Counter, Rate, Trend } from 'k6/metrics'
+import { dbWaitMs, header, isBusy } from './server-timing.js'
 
 const BASE = (__ENV.BASE_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')
 const SCENARIO = __ENV.SCENARIO || 'smoke'
@@ -47,6 +49,19 @@ const pageMs = new Trend('page_ms', true)
 const probeMs = new Trend('probe_ms', true)
 const probeFailed = new Rate('probe_failed')
 const authFailed = new Rate('auth_failed')
+// PR #203 (ADR-029 §9): every response of a request that took a database connection says how
+// long it waited for one (Server-Timing: db-wait;dur=<ms>), and a request that waited 5 s gets a
+// 503 "busy" problem (ADR-029 §4). Both are read from every response the API sends.
+const dbWait = new Trend('db_wait_ms', true)
+const busyAnswers = new Counter('busy_answers')
+
+/** Records one API response's wait for its connection, and whether it was a busy answer (0 or
+ * 1, so the counter is in every summary, at 0 when there was none). */
+function observe(res, tags) {
+  const waited = dbWaitMs(header(res.headers, 'Server-Timing'))
+  if (waited !== null) dbWait.add(waited, tags)
+  busyAnswers.add(isBusy(res.status, res.body) ? 1 : 0, tags)
+}
 
 // --- the plan ---------------------------------------------------------------------------------
 
@@ -164,6 +179,7 @@ function planned() {
 const RUNNER_BAR = MODEL.runnerBarMs
 if (!RUNNER_BAR) throw new Error('workload.json has no runnerBarMs: regenerate it')
 if (!MODEL.xlFirstBarMs) throw new Error('workload.json has no xlFirstBarMs: regenerate it')
+if (!MODEL.dbWaitP95Ms) throw new Error('workload.json has no dbWaitP95Ms: regenerate it')
 
 const thresholds = {
   overview_ms: [`p(95)<${RUNNER_BAR}`],
@@ -200,6 +216,14 @@ if (XL.length && SCENARIO !== 'signin') {
   // load-3x judges it; elsewhere 60 s only puts the line in the summary.
   thresholds['xl_setup_overview_ms{view:first}'] = [SCENARIO === 'load-3x' ? `max<${MODEL.xlFirstBarMs}` : 'max<60000']
   thresholds['xl_setup_overview_ms{view:second}'] = ['max<60000']
+}
+if (SCENARIO === 'load-3x') {
+  // ADR-029 §9 and ADR-028 §5: at three times the expected volume no request gives up waiting
+  // for a database connection, and the wait's p95 stays under the API's own warning (250 ms,
+  // DB_WAIT_WARN_MS in platform/db.py; workload.json dbWaitP95Ms). The soak and the spike
+  // record both (the soak verdict lists them) without failing on them.
+  thresholds.busy_answers = ['count<1']
+  thresholds.db_wait_ms = [`p(95)<${MODEL.dbWaitP95Ms}`]
 }
 if (SCENARIO === 'soak-24h') {
   // Sub-metrics only appear in the summary when a threshold names them; the soak verdict
@@ -258,6 +282,7 @@ function signIn(email) {
     headers: { 'content-type': 'application/json' },
     tags: { kind: 'auth', name: 'dev-token' },
   })
+  observe(res, { kind: 'auth', name: 'dev-token' })
   const token = json(res)?.accessToken
   authFailed.add(!token)
   return token ? { token, exp: expiry(token) } : null
@@ -290,6 +315,7 @@ export function setup() {
     if (!session) fail('a test user could not sign in (see auth_failed)')
     // The first request creates the user's row (just-in-time sign-in).
     const me = http.get(`${BASE}/v1/me`, { headers: { authorization: `Bearer ${session.token}` }, tags: { kind: 'setup', name: 'me' } })
+    observe(me, { name: 'me' })
     if (me.status !== 200) fail(`GET /v1/me answered ${me.status} for a test user`)
     sessions[email] = session
   }
@@ -345,7 +371,10 @@ function loadPage(headers, page, ws) {
     const responses = http.batch(
       wave.map((r) => ['GET', r.path.startsWith('/v1/') ? `${BASE}${r.path}` : `${tenant}${r.path}`, null, { headers, tags: { kind: r.kind, name: r.name, page } }]),
     )
-    responses.forEach((res, i) => check(res, { [`${page} ${wave[i].name} 200`]: (x) => x.status === 200 }))
+    responses.forEach((res, i) => {
+      observe(res, { kind: wave[i].kind, name: wave[i].name, page })
+      check(res, { [`${page} ${wave[i].name} 200`]: (x) => x.status === 200 })
+    })
   }
   return Date.now() - started
 }
