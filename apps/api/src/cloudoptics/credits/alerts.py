@@ -360,7 +360,8 @@ async def deliver(tenant_id: uuid.UUID, now: datetime) -> Delivery:
             except EmailError as exc:
                 status, error, ok = "failed", str(exc)[:500], False
                 result.failed += 1
-                log.warning("credits alert for %s not sent: %s", tenant_id, exc)
+                # The type only: Postmark's message can hold an address (as email.send_now).
+                log.warning("credits alert for %s not sent: %s", tenant_id, type(exc).__name__)
             async with maker() as session, session.begin():
                 await scope(session, tenant_id=tenant_id)
                 await session.execute(

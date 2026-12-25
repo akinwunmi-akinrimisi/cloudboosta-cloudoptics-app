@@ -7,6 +7,7 @@ per-email ledger, backoff) and the hourly poll.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -34,8 +35,8 @@ class Mailbox(Outbox):
         self.down: set[str] = set()
 
     async def send(self, email: Email) -> None:
-        if set(email.to) & self.down:
-            raise EmailError("postmark_500: test")
+        if set(email.to) & self.down:  # Postmark's words can name the address
+            raise EmailError(f"postmark_422: {email.to[0]} is inactive")
         self.sent.append(email)
 
     def to(self, address: str) -> list[Email]:
@@ -162,7 +163,7 @@ async def test_crd_ac5_one_email_per_threshold_to_admins_only(
 
 
 async def test_crd_ac5_a_failed_email_is_tried_again_and_never_sent_twice(
-    client: AsyncClient, login, owner_sql, mailbox: Mailbox
+    client: AsyncClient, login, owner_sql, mailbox: Mailbox, caplog: pytest.LogCaptureFixture
 ) -> None:
     tenant, admin, _ = await setup(client, login, owner_sql)
     tid, t = tenant["id"], uuid.UUID(tenant["id"])
@@ -170,8 +171,12 @@ async def test_crd_ac5_a_failed_email_is_tried_again_and_never_sent_twice(
     other, _ = await member(client, login, owner_sql, tenant, "admin")
 
     mailbox.down = {me["email"].lower(), other}
-    done = await alerts.run(t, SEP30)
+    with caplog.at_level(logging.WARNING, logger="cloudoptics.credits.alerts"):
+        done = await alerts.run(t, SEP30)
     assert (done.sent, done.failed, done.finished) == (0, 2, {"failed": 1})
+    # The log names the failure's type only, never an address (as email.send_now).
+    logged = [r.getMessage() for r in caplog.records if r.name == "cloudoptics.credits.alerts"]
+    assert logged == [f"credits alert for {tid} not sent: EmailError"] * 2
     assert rows(owner_sql, tid)[0][2:] == ("failed", 90, 1)
     # Not before the backoff: an hour after the first try.
     assert (await alerts.run(t, SEP30 + timedelta(minutes=59))).failed == 0
@@ -353,8 +358,11 @@ async def test_crd_ac5_the_hourly_poll_queues_each_connected_workspace(
 def test_crd_ac5_the_jobs_are_registered() -> None:
     from cloudoptics.platform.jobs import get_job_app
 
+    # An app built twice in one process namespaces the blueprints again ("credits:credits:..."),
+    # so match on the ending, as test_worker_jobs does.
     app = get_job_app()
-    task, poll = app.tasks[credit_jobs.ALERTS_TASK], app.tasks["credits:credits.alerts_poll"]
+    [task] = [t for n, t in app.tasks.items() if n.endswith(credit_jobs.ALERTS_TASK)]
+    [poll] = [t for n, t in app.tasks.items() if n.endswith("credits:credits.alerts_poll")]
     assert (task.queue, poll.queue, poll.queueing_lock) == (
         "notifications",
         "notifications",
