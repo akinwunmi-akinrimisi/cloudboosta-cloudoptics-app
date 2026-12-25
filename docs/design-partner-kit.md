@@ -90,8 +90,8 @@ backups expire (7 days later).
   took, such as acting on a recommendation, creating a budget, changing alert settings, making an
   export or sending a report, come from your workspace's audit log, which your admins can read in
   Settings; anything our staff did in your workspace is left out. There are no third-party
-  trackers and no extra tracking in the app. When a member of our staff opens your partner record,
-  your audit log records it.
+  trackers and no extra tracking in the app. Each time a member of our staff opens the list of
+  design partners or your partner record, your audit log records it.
 
 **Leaving.** Tell us and we take you out of the programme and delete your answers. To remove
 Cloudoptics' access to AWS, delete the stack: see

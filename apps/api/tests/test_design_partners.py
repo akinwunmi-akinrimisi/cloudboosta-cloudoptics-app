@@ -29,12 +29,14 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 from conftest import ADMIN_URL, API_DIR, _with_db
 from httpx import AsyncClient
+from sqlalchemy import text
 from test_analytics import staff_email  # noqa: F401 - pytest fixture
 from test_costmap_group_routes import WEB_FIXTURES, stable
 from test_cross_tenant import as_app  # noqa: F401 - pytest fixture
 from test_drift_migration import plain_owner
 
 from cloudoptics.analytics.partner_questions import ANSWER_MAX_CHARS, QUESTIONS
+from cloudoptics.identity.deps import CurrentUser, Session, User
 
 BASE = "/v1/admin/partners"
 T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
@@ -206,6 +208,47 @@ async def test_partner_routes_are_for_staff_with_mfa_only(  # type: ignore[no-un
         assert r.status_code == 401 and r.json()["code"] == "mfa_required", (method, path)
         assert (await client.request(method, path, json=body)).status_code == 401
     assert owner_sql("SELECT count(*) FROM design_partner WHERE tenant_id = %s", tenant) == [(0,)]
+
+
+# Whether the staff analytics scope is on (module-level SQL; nothing is formatted into it).
+ANALYTICS_SETTING = text("SELECT current_setting('app.analytics_read', true)")
+
+
+async def test_the_routes_open_the_staff_scope_themselves(  # type: ignore[no-untyped-def]
+    app,
+    client: AsyncClient,
+    login,
+    owner_sql,
+    staff_email: str,  # noqa: F811
+) -> None:
+    """Review of #226 round 2 (N2): the routes open the staff analytics scope themselves
+    (``partner_staff``), whatever the shared staff check does. With a check in its place that
+    opens no scope, staff still list partners and record and read answers."""
+    from cloudoptics.analytics import partners
+
+    scope_seen: list[str | None] = []
+
+    async def checks_and_opens_nothing(user: User, session: Session) -> CurrentUser:
+        scope_seen.append((await session.execute(ANALYTICS_SETTING)).scalar())
+        return user
+
+    staff = await staff_headers(login, staff_email)
+    tenant, _ = await workspace(client, login)
+    app.dependency_overrides[partners.STAFF_DEPENDENCY] = checks_and_opens_nothing
+    try:
+        await add(client, staff, tenant)
+        r = await client.put(f"{BASE}/{tenant}/answers/2", json={"answer": "x"}, headers=staff)
+        assert r.status_code == 200, r.text
+        r = await client.get(f"{BASE}/{tenant}", headers=staff)
+        assert r.status_code == 200, r.text
+        assert r.json()["answers"][1]["answer"] == "x"
+        r = await client.get(BASE, headers=staff)
+        assert r.status_code == 200, r.text
+        assert tenant in {p["workspaceId"] for p in r.json()["partners"]}
+    finally:
+        app.dependency_overrides.pop(partners.STAFF_DEPENDENCY, None)
+    # The stand-in ran on every request, and no scope was open when it did.
+    assert len(scope_seen) == 4 and set(scope_seen) <= {None, ""}
 
 
 # --- The six questions ----------------------------------------------------------------------
@@ -864,6 +907,48 @@ async def test_answers_have_no_cross_workspace_read(  # type: ignore[no-untyped-
             )
 
 
+async def test_partner_rows_are_added_and_removed_only_in_the_staff_scope(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    staff_email: str,  # noqa: F811
+    as_app: psycopg.Connection,  # noqa: F811
+) -> None:
+    """Review of #226 round 2 (N4): adding or removing a partner needs the workspace's scope and
+    the staff analytics scope, as the answers do. With the workspace's scope alone (as its own
+    members' requests run) a partner row could be deleted, and the cascade would take the
+    answers that scope cannot read."""
+    staff = await staff_headers(login, staff_email)
+    b, _ = await workspace(client, login)
+    c, _ = await workspace(client, login)
+    await add(client, staff, b)
+    r = await client.put(f"{BASE}/{b}/answers/1", json={"answer": "x"}, headers=staff)
+    assert r.status_code == 200, r.text
+    with as_app.transaction(force_rollback=True):
+        as_app.execute("SELECT set_config('app.tenant_id', %s, true)", (b,))
+        # The workspace's scope still reads its own partner row (tenant_isolation, reads only)...
+        assert as_app.execute("SELECT count(*) FROM design_partner").fetchone() == (1,)
+        # ...but cannot remove it, nor the answers with it.
+        gone = as_app.execute("DELETE FROM design_partner WHERE tenant_id = %s", (b,))
+        assert gone.rowcount == 0
+    with as_app.transaction(force_rollback=True):
+        as_app.execute("SELECT set_config('app.tenant_id', %s, true)", (c,))
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            as_app.execute("INSERT INTO design_partner (tenant_id) VALUES (%s)", (c,))
+    assert owner_sql("SELECT count(*) FROM design_partner_answer WHERE tenant_id = %s", b) == [(1,)]
+    # With both scopes on, as the partner routes run, staff add and remove partners.
+    with as_app.transaction(force_rollback=True):
+        as_app.execute(
+            "SELECT set_config('app.tenant_id', %s, true), "
+            "set_config('app.analytics_read', 'on', true)",
+            (c,),
+        )
+        assert (
+            as_app.execute("INSERT INTO design_partner (tenant_id) VALUES (%s)", (c,)).rowcount == 1
+        )
+        assert as_app.execute("DELETE FROM design_partner WHERE tenant_id = %s", (c,)).rowcount == 1
+
+
 # --- Migration 0087 -------------------------------------------------------------------------
 
 
@@ -894,7 +979,12 @@ def test_0087_round_trip_as_a_plain_owner() -> None:
         with psycopg.connect(_with_db(ADMIN_URL, name), autocommit=True) as conn:
             up = partner_tables(conn)
             assert up == [
-                ("design_partner", True, "analytics_read,tenant_isolation", "DELETE,INSERT,SELECT"),
+                (
+                    "design_partner",
+                    True,
+                    "analytics_read,staff_add,staff_remove,tenant_isolation",
+                    "DELETE,INSERT,SELECT",
+                ),
                 ("design_partner_answer", True, "staff_notes", "DELETE,INSERT,SELECT,UPDATE"),
             ]
             # The answers need the workspace's scope and the staff analytics scope, both ways.
@@ -902,6 +992,19 @@ def test_0087_round_trip_as_a_plain_owner() -> None:
                 "SELECT qual, with_check FROM pg_policies WHERE tablename = 'design_partner_answer'"
             ).fetchall()
             for clause in (qual, check):
+                assert "app_current_tenant()" in clause and "app_analytics_reader()" in clause
+            # A partner is added and removed with both as well; the workspace's scope reads only.
+            policies = {
+                name: (cmd, qual, check)
+                for name, cmd, qual, check in conn.execute(
+                    "SELECT policyname, cmd, qual, with_check FROM pg_policies "
+                    "WHERE tablename = 'design_partner'"
+                ).fetchall()
+            }
+            assert policies["tenant_isolation"][0] == "SELECT"
+            assert policies["analytics_read"][0] == "SELECT"
+            assert policies["staff_add"][0] == "INSERT" and policies["staff_remove"][0] == "DELETE"
+            for clause in (policies["staff_add"][2], policies["staff_remove"][1]):
                 assert "app_current_tenant()" in clause and "app_analytics_reader()" in clause
             # Who added or recorded is a staff member's user id, set to NULL when that account
             # goes; everything else goes with the workspace.

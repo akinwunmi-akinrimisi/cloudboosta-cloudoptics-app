@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { useId, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type Ref } from 'react'
 
 import { ANSWER_MAX_CHARS, type PartnerActionKey, type PartnerAnswer, type PartnerDetail, type PartnerList, type PartnerRow, type PartnerStepKey } from '../../api/partners'
 import { useApi } from '../../app/context'
@@ -11,9 +11,11 @@ import { STAFF } from './words'
 
 // PRD v2 stage 3c (ADR-034): the design-partner programme, for Cloudoptics staff. Activation, the
 // exit gate's "connected AWS within 15 minutes" and actions come from rows the app already keeps;
-// each figure shows its row ids. The six answers are recorded here, with who and when. Each
-// opening of a partner's page is one read (one audit row): saving an answer updates the page from
-// the save's reply, not by reading the partner again.
+// each figure shows its row ids. The six answers are recorded here, with who and when. Every
+// read is a row in each workspace's audit log, so the pages read once per opening, never again on
+// focus or reconnect; saving an answer updates the page from the save's reply. Neither page keeps
+// a copy once it closes (gcTime 0), so every opening reads again, whatever the app's staleTime
+// (another staff member's edit included).
 
 const KEY = ['staff-partners'] as const
 const STEPS = Object.keys(STEP_LABEL) as PartnerStepKey[]
@@ -22,7 +24,16 @@ const total = (p: PartnerRow) => ACTIONS.reduce((n, k) => n + p.actions[k].count
 
 export function Partners() {
   const api = useApi()
-  const list = useQuery({ queryKey: KEY, queryFn: () => api.listPartners(), retry: false })
+  // Each list read writes partner.listed in every partner's audit log: read once per opening,
+  // every opening (nothing kept once the page closes), never again while open.
+  const list = useQuery({
+    queryKey: KEY,
+    queryFn: () => api.listPartners(),
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  })
   return (
     <StaffLayout title={PARTNERS.title}>
       <p className="text-sm text-secondary">{PARTNERS.intro}</p>
@@ -54,7 +65,9 @@ function Gate({ data }: { data: PartnerList }) {
           {PARTNERS.gateTitle}
         </h2>
         <p className="text-lg font-semibold">
-          {g.share === null ? PARTNERS.gateNone(g.couldntCheck) : PARTNERS.gateShare(g.share, g.within, g.counted, g.couldntCheck)}
+          {g.share === null
+            ? PARTNERS.gateNone(g.couldntCheck, g.tooSoon)
+            : PARTNERS.gateShare(g.share, g.within, g.counted, g.couldntCheck, g.tooSoon)}
         </p>
         <p>{PARTNERS.gateVerdict(g.threshold, g.verdict)}</p>
         <p>{PARTNERS.gatePartners(data.totals.partners, g.partnerTarget)}</p>
@@ -146,12 +159,14 @@ function AddForm() {
 
 export function PartnerPage({ workspaceId }: { workspaceId: string }) {
   const api = useApi()
-  // Read once per opening: every read is a row in the workspace's audit log.
+  // Read once per opening: every read is a partner.viewed row in the workspace's audit log. Not
+  // kept once the page closes (gcTime 0), so the next opening reads again and shows another staff
+  // member's edits; not read again while open.
   const one = useQuery({
     queryKey: [...KEY, workspaceId],
     queryFn: () => api.getPartner(workspaceId),
     retry: false,
-    staleTime: Infinity,
+    gcTime: 0,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   })
@@ -225,7 +240,11 @@ function AnswerForm({ workspaceId, a }: { workspaceId: string; a: PartnerAnswer 
   const countId = useId()
   const [text, setText] = useState(a.answer ?? '')
   const [seen, setSeen] = useState(a.answer)
-  const [clearing, setClearing] = useState(false)
+  const box = useRef<HTMLTextAreaElement>(null)
+  const clearButton = useRef<HTMLButtonElement>(null)
+  // "Clear this answer?": focus goes to its Cancel, back to Clear on Cancel, and to the box once
+  // the answer is cleared (WCAG 2.4.3).
+  const clearing = useConfirm()
   if (a.answer !== seen) {
     // The server's copy changed (another staff member's edit, read on this opening): follow it,
     // unless there is unsaved writing here.
@@ -254,7 +273,7 @@ function AnswerForm({ workspaceId, a }: { workspaceId: string; a: PartnerAnswer 
     mutationFn: () => api.clearAnswer(workspaceId, a.question),
     onSuccess: () => {
       setText('')
-      setClearing(false)
+      clearing.close(() => box.current?.focus())
       put({ ...a, answer: null, recordedByEmail: null, recordedAt: null })
     },
   })
@@ -265,6 +284,7 @@ function AnswerForm({ workspaceId, a }: { workspaceId: string; a: PartnerAnswer 
         {a.question}. {a.wording}
       </label>
       <textarea
+        ref={box}
         id={id}
         rows={3}
         value={text}
@@ -280,30 +300,84 @@ function AnswerForm({ workspaceId, a }: { workspaceId: string; a: PartnerAnswer 
         <Button variant="secondary" disabled={save.isPending || over || !text.trim()} onClick={() => save.mutate()}>
           {PARTNERS.save}
         </Button>
-        {a.answer !== null && !clearing && (
-          <Button variant="ghost" onClick={() => setClearing(true)}>
+        {a.answer !== null && !clearing.open && (
+          <Button ref={clearButton} variant="ghost" onClick={clearing.ask}>
             {PARTNERS.clear}
           </Button>
         )}
-        <span aria-live="polite" className="text-xs text-secondary">
+        {/* In the page from the start, empty, so "Saved." is announced when it comes. */}
+        <span role="status" className="text-xs text-secondary">
           {save.isSuccess && !save.isPending ? PARTNERS.saved : ''}
         </span>
       </div>
-      {clearing && (
-        <div className="flex flex-col gap-2">
-          <p>{PARTNERS.clearNote}</p>
-          <div className="flex gap-2">
-            <Button disabled={clear.isPending} onClick={() => clear.mutate()}>
-              {PARTNERS.clearConfirm}
-            </Button>
-            <Button variant="secondary" onClick={() => setClearing(false)}>
-              {PARTNERS.cancel}
-            </Button>
-          </div>
-        </div>
+      {clearing.open && (
+        <Confirm
+          note={PARTNERS.clearNote}
+          confirm={PARTNERS.clearConfirm}
+          busy={clear.isPending}
+          cancelRef={clearing.cancel}
+          onConfirm={() => clear.mutate()}
+          onCancel={() => clearing.close(() => clearButton.current?.focus())}
+        />
       )}
       {a.recordedAt && <p className="text-xs text-secondary">{PARTNERS.recorded(a.recordedByEmail, a.recordedAt)}</p>}
       {error && <Alert tone="error">{staffProblem(error)}</Alert>}
+    </div>
+  )
+}
+
+/**
+ * A question asked in the page ("Clear this answer?"), with focus moved for it (WCAG 2.4.3).
+ * ``ask`` opens it and focuses its Cancel (``cancel``, the safe answer); ``close(next)`` closes it
+ * and then runs ``next`` (back to the button that opened it, or on to the next place to work),
+ * after the page has changed, when that element is there again.
+ */
+function useConfirm() {
+  const [open, setOpen] = useState(false)
+  const cancel = useRef<HTMLButtonElement>(null)
+  const after = useRef<(() => void) | null>(null)
+  useEffect(() => {
+    if (open) {
+      cancel.current?.focus()
+    } else if (after.current) {
+      after.current()
+      after.current = null
+    }
+  }, [open])
+  const close = (next: () => void) => {
+    after.current = next
+    setOpen(false)
+  }
+  return { open, cancel, ask: () => setOpen(true), close }
+}
+
+function Confirm({
+  note,
+  confirm,
+  busy,
+  cancelRef,
+  onConfirm,
+  onCancel,
+}: {
+  note: string
+  confirm: string
+  busy: boolean
+  cancelRef: Ref<HTMLButtonElement>
+  onConfirm: () => void
+  onCancel: () => void
+}) {
+  const id = useId()
+  return (
+    <div role="group" aria-labelledby={id} className="flex flex-col gap-2">
+      <p id={id}>{note}</p>
+      <div className="flex gap-2">
+        <Button disabled={busy} onClick={onConfirm}>
+          {confirm}
+        </Button>
+        <Button ref={cancelRef} variant="secondary" onClick={onCancel}>
+          {PARTNERS.cancel}
+        </Button>
+      </div>
     </div>
   )
 }
@@ -312,7 +386,8 @@ function Remove({ workspaceId }: { workspaceId: string }) {
   const api = useApi()
   const qc = useQueryClient()
   const navigate = useNavigate()
-  const [asking, setAsking] = useState(false)
+  const removeButton = useRef<HTMLButtonElement>(null)
+  const asking = useConfirm()
   const remove = useMutation({
     mutationFn: () => api.removePartner(workspaceId),
     onSuccess: async () => {
@@ -323,20 +398,17 @@ function Remove({ workspaceId }: { workspaceId: string }) {
   })
   return (
     <div className="flex flex-col gap-2 text-sm">
-      {asking ? (
-        <>
-          <p>{PARTNERS.removeNote}</p>
-          <div className="flex gap-2">
-            <Button disabled={remove.isPending} onClick={() => remove.mutate()}>
-              {PARTNERS.removeConfirm}
-            </Button>
-            <Button variant="secondary" onClick={() => setAsking(false)}>
-              {PARTNERS.cancel}
-            </Button>
-          </div>
-        </>
+      {asking.open ? (
+        <Confirm
+          note={PARTNERS.removeNote}
+          confirm={PARTNERS.removeConfirm}
+          busy={remove.isPending}
+          cancelRef={asking.cancel}
+          onConfirm={() => remove.mutate()}
+          onCancel={() => asking.close(() => removeButton.current?.focus())}
+        />
       ) : (
-        <Button variant="secondary" className="w-fit" onClick={() => setAsking(true)}>
+        <Button ref={removeButton} variant="secondary" className="w-fit" onClick={asking.ask}>
           {PARTNERS.remove}
         </Button>
       )}

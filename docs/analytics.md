@@ -139,7 +139,9 @@ review before use).
 - **Who is a partner:** a row in `design_partner` (migration 0087), added by staff by workspace
   id. Its `analytics_read` policy lets staff list the programme; everything else is read one
   workspace at a time in that workspace's scope. The answers need that scope **and** the staff
-  analytics scope (`staff_notes`), so a customer's own requests never read them.
+  analytics scope (`staff_notes`), so a customer's own requests never read them; adding and
+  removing a partner need both as well (`staff_add`, `staff_remove`), so a customer's scope
+  cannot remove its partner row and, by cascade, the answers.
 - **Steps:** the funnel rows above, each with its row id.
 - **Connected AWS within 15 minutes** (`analytics/activation.py`; the PRD goals table's "Sign-up
   to first cloud connected", AWS until Phase 7). Start: when the workspace's first member who is
@@ -149,15 +151,17 @@ review before use).
   the funnel's `connected`, which any cloud writes). Within when the whole seconds, rounded up,
   are 900 or less. **Couldn't check**, never a time: no member outside staff yet; AWS healthy with
   no such run; the funnel's `connected` row earlier than every successful validation still on
-  record (a first connection whose records are gone; a time within 15 minutes still stands); an
-  end before the start. **Connected another cloud:** no AWS, another cloud connected; counted as
+  record and within the 15 minutes (a first connection whose records are gone; a time within 15
+  minutes still stands, and a lost one after the 15 minutes changes nothing); an end before the
+  start. **Connected another cloud:** no AWS, another cloud connected; counted as
   not within (`OTHER_CLOUD_IN_SHARE`, the founder's call). **Too soon:** under 15 minutes and no
-  AWS yet, left out. `share` = within / (within + later + not connected + another cloud), 4
+  AWS yet: not in the share, but not known yet. `share` = within / (within + later + not connected + another cloud), 4
   places half even, `null` with nobody to count.
-- **Verdict:** met only if within is at least 60% of the counted partners plus the ones that
-  couldn't be checked; not met only if within plus couldn't check is under 60% of them;
-  otherwise can't tell. The headline gives the couldn't-check count. The gate's other number,
-  at least 8 active partners, is shown beside it and never folded in.
+- **Verdict:** the partners not known yet are the ones that couldn't be checked and the ones too
+  soon to tell. Met only if within is at least 60% of the counted partners plus those; not met
+  only if within plus those is under 60% of them; otherwise can't tell. The headline gives both
+  counts. The gate's other number, at least 8 active partners, is shown beside it and never
+  folded in.
 - **Actions:** audit rows the workspace's people wrote (`actor_type = 'user'`, and never a
   staff member's account, even when staff are members): recommendations moved to in progress
   or done, and dismissed (one per recommendation), `budget.created`, `alert_settings.updated`,
@@ -166,8 +170,9 @@ review before use).
 - **Not measured:** active partners. The app keeps no sign-in or visit times, and adding them
   would be new collection; the founder decides what "active" means for the gate.
 - **Audit:** each list writes `partner.listed` in every listed workspace's log; opening a
-  partner (once per opening: saving an answer does not read it again), adding, removing and each
-  answer write the workspace's log and the platform's. Answer text is never in an audit row or a
+  partner, adding, removing and each answer write the workspace's log and the platform's. The
+  pages read once per opening, every opening (neither keeps a copy once closed), and never
+  again on window focus or reconnect; saving an answer does not read the partner again. Answer text is never in an audit row or a
   log line. Who added a partner or recorded an answer is a user id, shown as the email at read
   time ("former staff" once the account is gone).
 

@@ -1,11 +1,12 @@
 """/v1/admin/partners: the design-partner programme for Cloudoptics staff (PRD v2 stage 3c;
 ADR-034; migration 0087).
 
-Staff only: every route depends on ``STAFF_DEPENDENCY`` (platform-admin allowlist, verified
-email, an MFA session; the one place that names it, so a shared staff check is a one-line
-change); ``partner_staff`` then opens the analytics read scope itself. A workspace's own members
-get 403. Workspaces are named ``{workspace_id}``, not ``{tenant_id}``: staff are not their
-members.
+Staff only: every route depends on ``STAFF_DEPENDENCY``, the shared staff check
+``identity.deps.staff_member`` (SEC-A, #232: ``staff_with_mfa`` decides from the token's
+claims, platform admin with an MFA session, before the request takes a database session; then
+the account's row is checked again). It is named in one place. ``partner_staff`` then opens the
+analytics read scope itself, whatever the staff check does. A workspace's own members get 403.
+Workspaces are named ``{workspace_id}``, not ``{tenant_id}``: staff are not their members.
 
 - ``GET    /``: every partner with its activation, the "connected AWS within 15 minutes" verdict,
   its actions, how many of the six questions are answered, and the totals and exit-gate share
@@ -24,14 +25,14 @@ wrote; never a staff member's, even when staff are members), each figure with th
 rows. Nothing new is collected about the customer; the answers are what staff write down.
 Staff are the platform-admin list (``platform_admin_emails``), compared in SQL as a bound list.
 
-Reads happen in each workspace's own scope (the tables have no staff policy, as in the
-deployment review routes); the audit rows are written after every read, in workspace id order,
-so the chains' locks are held only from there to the commit. Writes go in the workspace's chain,
-then the platform's (support access's order). An answer's text is never logged and never in an
-audit row: the rows say which question, and who, and when (the audit log outlives the
-workspace). Who added a partner or recorded an answer is stored as the staff member's user id
-(``ON DELETE SET NULL``) and shown as their email at read time, or as former staff once the
-account is gone. Responses are ``Cache-Control: no-store``.
+Reads happen in each workspace's own scope, with the staff scope on (the workspace tables have
+no staff policy, as in the deployment review routes); the audit rows are written after every
+read, in workspace id order, so the chains' locks are held only from there to the commit.
+Writes go in the workspace's chain, then the platform's (support access's order). An answer's
+text is never logged and never in an audit row: the rows say which question, and who, and when
+(the audit log outlives the workspace). Who added a partner or recorded an answer is stored as
+the staff member's user id (``ON DELETE SET NULL``) and shown as their email at read time, or as
+former staff once the account is gone. Responses are ``Cache-Control: no-store``.
 """
 
 from __future__ import annotations
@@ -67,10 +68,9 @@ from cloudoptics.analytics.activation import (
     count_actions,
 )
 from cloudoptics.analytics.partner_questions import ANSWER_MAX_CHARS, QUESTIONS
-from cloudoptics.analytics.routes import analytics_staff
 from cloudoptics.audit import log as audit
 from cloudoptics.audit.log import Actor
-from cloudoptics.identity.deps import CurrentUser, Session
+from cloudoptics.identity.deps import CurrentUser, Session, staff_member
 from cloudoptics.platform.api import ApiModel, client_ip
 from cloudoptics.platform.db import scope
 from cloudoptics.platform.settings import get_settings
@@ -79,16 +79,16 @@ log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1/admin/partners", tags=["partners"])
 
-#: The staff check every route depends on (platform admin, verified email, MFA session). The one
-#: place it is named: pointing the routes at a shared staff check is this line
-#: (``test_route_membership`` checks this object).
-STAFF_DEPENDENCY = analytics_staff
+#: The staff check every route depends on: the shared one (SEC-A, #232), platform admin with an
+#: MFA session, checked before the request's database session is taken. Named only here
+#: (``test_route_membership`` checks this object); it opens no scope (``partner_staff`` does).
+STAFF_DEPENDENCY = staff_member
 
 # Literal statements only; every value is a bound parameter.
 NOW = text("SELECT now()")
-# Staff read the answers only with this on as well as the workspace's scope (0087's
-# staff_notes), and list the partners with it (analytics_read): set here, not left to the staff
-# check, so a shared staff check that does not set it changes nothing.
+# Staff read and write the answers, and add and remove partners, only with this on as well as
+# the workspace's scope (0087's staff_notes, staff_add, staff_remove), and list the partners with
+# it (analytics_read): set here, not left to the staff check (the shared one sets no scope).
 STAFF_SCOPE = text("SELECT set_config('app.analytics_read', 'on', true)")
 PARTNERS = text(
     "SELECT tenant_id, added_at, added_by FROM design_partner ORDER BY added_at, tenant_id"

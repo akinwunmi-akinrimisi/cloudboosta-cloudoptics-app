@@ -13,6 +13,7 @@ import {
   DEMO_QUESTIONS,
   demoAddPartner,
   demoClearAnswer,
+  demoGate,
   demoPartner,
   demoPartners,
   demoRemovePartner,
@@ -21,7 +22,7 @@ import {
   gateVerdict,
   shareText,
 } from './demoPartners'
-import { partnerPath } from './partners'
+import { partnerPath, type ConnectStatus, type PartnerRow } from './partners'
 
 const STEP: Shape = { either: ['null', { eventId: 'number', at: 'string' }] }
 const MEASURE: Shape = { count: 'number', auditIds: ['number'] }
@@ -114,6 +115,16 @@ describe('3c design-partner captures', () => {
     expect(gateVerdict(5, 9, 1)).toBe('cant_tell')
     expect(gateVerdict(4, 9, 1)).toBe('not_met')
     expect(gateVerdict(0, 0, 0)).toBe('cant_tell')
+  })
+
+  it("3c-gate: the demo's gate passes the partners not known yet (couldn't check, too soon) to its verdict", () => {
+    const base = demoPartners(emptyPartnerState()).partners[0]!
+    const row = (status: ConnectStatus): PartnerRow => ({ ...base, connect: { ...base.connect, status, seconds: status === 'within' ? 540 : null } })
+    expect(demoGate([row('within')]).verdict).toBe('met')
+    expect(demoGate([row('within'), row('couldnt_check')])).toMatchObject({ counted: 1, couldntCheck: 1, verdict: 'cant_tell' })
+    expect(demoGate([row('within'), row('too_soon')])).toMatchObject({ counted: 1, tooSoon: 1, verdict: 'cant_tell' })
+    expect(demoGate([row('within'), row('later'), row('too_soon')])).toMatchObject({ counted: 2, verdict: 'cant_tell' })
+    expect(demoGate([row('later'), row('later'), row('too_soon')]).verdict).toBe('not_met')
   })
 
   it("3c-2: the demo's six questions are the API's, word for word and by number", () => {

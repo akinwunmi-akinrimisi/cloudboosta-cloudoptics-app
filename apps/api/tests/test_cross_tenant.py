@@ -38,6 +38,10 @@ TRIGGER_ONLY = {"tenant_data_version", "data_version_pending"}
 # staff_notes): checked in that wider scope, the widest that reaches them (the workspace's scope
 # alone sees none of their rows, test_design_partners).
 STAFF_SCOPE = {"design_partner_answer"}
+# Written only in the workspace's scope AND the staff analytics scope (0087's staff_add and
+# staff_remove): the writes are checked in that wider scope. Their reads are not: the staff
+# scope lists every partner by design (analytics_read, test_rls_lint.CROSS_TENANT_POLICIES).
+STAFF_WRITES = {"design_partner"}
 
 
 def _column(table: str) -> str:
@@ -126,7 +130,8 @@ async def test_every_tenant_table_is_isolated_for_the_app_role(
     leaks: list[str] = []
     for table in tables:
         t, col = sql.Identifier(table), sql.Identifier(_column(table))
-        staff = table in STAFF_SCOPE
+        reads_staff = table in STAFF_SCOPE
+        staff = reads_staff or table in STAFF_WRITES
         # Reads: nothing outside B is visible, A's rows included.
         seen = _refused(
             as_app,
@@ -134,7 +139,7 @@ async def test_every_tenant_table_is_isolated_for_the_app_role(
             b_user,
             sql.SQL("SELECT 1 FROM {} WHERE {} IS DISTINCT FROM %s::uuid").format(t, col),
             b,
-            staff=staff,
+            staff=reads_staff,
         )
         if not (seen == 0 or _blocked(seen)):
             leaks.append(f"{table}: B sees {seen} rows outside B")

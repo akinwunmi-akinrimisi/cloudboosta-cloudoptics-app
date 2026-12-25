@@ -15,24 +15,28 @@ Staff only: no customer route reads or writes either table.
   go with the workspace (``ON DELETE CASCADE`` from ``tenant``) and with the partner row when
   staff take the workspace out of the programme.
 
-Row-level security, forced on both. ``design_partner``: ``tenant_isolation`` (staff read and
-write a partner's rows in that workspace's own scope, as the deployment review routes do), plus
-``analytics_read`` so the staff list (``app.analytics_read = 'on'``, set by the partner routes
-after the platform-admin and MFA checks) finds which workspaces are partners.
-``design_partner_answer``: one policy, ``staff_notes``, narrower than tenant isolation: the
-workspace's scope **and** the staff analytics scope, for reads and writes. The workspace's own
-members' requests never turn the analytics scope on, so even a bug in a customer route cannot
-read staff's notes; there is no cross-workspace read. The deletion job turns it on for its
-counts (``privacy.deletion.delete_tenant_data``).
+Row-level security, forced on both. ``design_partner``: reads in the workspace's own scope
+(``tenant_isolation``, SELECT only), plus ``analytics_read`` so the staff list
+(``app.analytics_read = 'on'``, set by the partner routes after the platform-admin and MFA
+checks) finds which workspaces are partners. Adding and removing a partner (``staff_add``,
+``staff_remove``) need the workspace's scope **and** the staff analytics scope, as the answers
+do: with the workspace's scope alone a partner row could be deleted, and its cascade would take
+answers that scope cannot read (review of #226). ``design_partner_answer``: one policy,
+``staff_notes``, narrower than tenant isolation: the workspace's scope **and** the staff
+analytics scope, for reads and writes. The workspace's own members' requests never turn the
+analytics scope on, so even a bug in a customer route cannot read or remove staff's notes;
+there is no cross-workspace read. The deletion job turns it on for its counts
+(``privacy.deletion.delete_tenant_data``); the workspace itself goes by cascade from
+``tenant``.
 
 Revision ID: 0087
-Revises: 0076
+Revises: 0083
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0087"
-down_revision = "0076"
+down_revision = "0083"
 branch_labels = None
 depends_on = None
 
@@ -60,10 +64,13 @@ CREATE INDEX design_partner_answer_recorded_by_idx ON design_partner_answer (rec
 
 ALTER TABLE design_partner ENABLE ROW LEVEL SECURITY;
 ALTER TABLE design_partner FORCE ROW LEVEL SECURITY;
-CREATE POLICY tenant_isolation ON design_partner
-  USING (tenant_id = app_current_tenant())
-  WITH CHECK (tenant_id = app_current_tenant());
+CREATE POLICY tenant_isolation ON design_partner FOR SELECT
+  USING (tenant_id = app_current_tenant());
 CREATE POLICY analytics_read ON design_partner FOR SELECT USING (app_analytics_reader());
+CREATE POLICY staff_add ON design_partner FOR INSERT
+  WITH CHECK (tenant_id = app_current_tenant() AND app_analytics_reader());
+CREATE POLICY staff_remove ON design_partner FOR DELETE
+  USING (tenant_id = app_current_tenant() AND app_analytics_reader());
 
 ALTER TABLE design_partner_answer ENABLE ROW LEVEL SECURITY;
 ALTER TABLE design_partner_answer FORCE ROW LEVEL SECURITY;

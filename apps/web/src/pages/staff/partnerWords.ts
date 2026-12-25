@@ -69,19 +69,22 @@ export const ACTION_LABEL: Record<PartnerActionKey, string> = {
   reportsSent: 'Reports sent',
 }
 
+/** The partners not known yet: both kinds can still decide the verdict (ADR-034). */
+const unknown = (couldntCheck: number, tooSoon: number) => `${num(couldntCheck)} couldn't be checked, ${num(tooSoon)} too soon to tell`
+
 const VERDICT: Record<GateVerdict, string> = {
   met: 'met',
   not_met: 'not met',
-  cant_tell: "can't tell yet: the partners we couldn't check could decide it",
+  cant_tell: "can't tell yet: the partners we couldn't check, or that are too soon to tell, could decide it",
 }
 
 export const PARTNERS = {
   title: 'Design partners',
   intro: 'Every figure comes from records the app already keeps, and names the rows behind it.',
   gateTitle: 'Connected AWS within 15 minutes',
-  gateShare: (share: string, within: number, counted: number, unknown: number) =>
-    `${percent(share)}: ${num(within)} of ${num(counted)} partners we could check connected AWS within 15 minutes; ${num(unknown)} couldn't be checked`,
-  gateNone: (unknown: number) => `No partner can be counted yet; ${num(unknown)} couldn't be checked.`,
+  gateShare: (share: string, within: number, counted: number, couldntCheck: number, tooSoon: number) =>
+    `${percent(share)}: ${num(within)} of ${num(counted)} partners we could check connected AWS within 15 minutes; not known yet: ${unknown(couldntCheck, tooSoon)}`,
+  gateNone: (couldntCheck: number, tooSoon: number) => `No partner can be counted yet: ${unknown(couldntCheck, tooSoon)}.`,
   gateVerdict: (threshold: string, v: GateVerdict) => `Target ${percent(threshold)}: ${VERDICT[v]}`,
   gatePartners: (partners: number, target: number) =>
     `Partners in the programme: ${num(partners)}, against a target of ${num(target)} active partners (a separate part of the exit gate).`,
@@ -89,7 +92,7 @@ export const PARTNERS = {
   later: 'Later',
   notConnected: 'Not connected',
   otherCloud: 'Another cloud, not AWS (counted as not within)',
-  tooSoon: 'Too soon to tell (left out)',
+  tooSoon: 'Too soon to tell (not in the share; could decide the verdict)',
   couldntCheck: "Couldn't check",
   median: 'Median time',
   measured: 'From when the first person outside Cloudoptics staff signed up, to the first AWS access check that passed.',

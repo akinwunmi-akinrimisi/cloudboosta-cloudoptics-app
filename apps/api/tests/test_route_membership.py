@@ -169,8 +169,12 @@ def test_staff_partner_routes_need_staff_with_mfa(app) -> None:  # type: ignore[
     """The design-partner routes (/v1/admin/partners, PRD v2 stage 3c) name a workspace as
     {workspace_id}, not {tenant_id}: staff are not its members. Each depends on the staff check
     (platform admin with MFA) that ``partners.STAFF_DEPENDENCY`` names: the object the routes
-    use, so re-pointing it (one line) keeps this test true."""
+    use. Since SEC-A (#232) that is the shared staff check, ``identity.deps.staff_member``
+    (``staff_with_mfa`` before the session is taken); the routes open their own scope."""
     from cloudoptics.analytics import partners
+    from cloudoptics.identity import deps
+
+    assert partners.STAFF_DEPENDENCY is deps.staff_member
 
     found = [
         (method, route.path, route.dependant)

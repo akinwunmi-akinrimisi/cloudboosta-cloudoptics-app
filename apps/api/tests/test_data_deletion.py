@@ -816,6 +816,45 @@ async def test_workspace_deletion_waits_for_the_grace_period_and_can_be_cancelle
     assert actions[:2] == ["tenant.deletion_cancelled", "tenant.deletion_scheduled"]
 
 
+# A statement that fails inside the deletion (module-level SQL, never formatted).
+BROKEN_COUNT = "SELECT count(*) FROM r226_no_such_table"
+
+
+async def test_a_failed_workspace_deletion_surfaces_its_own_error(
+    client: AsyncClient, login, owner_sql: Sql, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #226 round 2 (N6): a statement that fails while the staff scope is on comes out
+    as its own error. Nothing more runs on the aborted transaction (turning the scope off there
+    fails with "current transaction is aborted" and hides it); the rollback ends the scope."""
+    import psycopg
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
+    from cloudoptics.platform.db import get_sessionmaker, scope
+    from cloudoptics.privacy import deletion
+
+    tenant, _ = await workspace(client, login, "Fails Half Way")
+    real = deletion.tenant_counts
+    calls = 0
+
+    async def fails_after_the_delete(session, tenant_id):  # type: ignore[no-untyped-def]
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            await session.execute(text(BROKEN_COUNT))
+        return await real(session, tenant_id)
+
+    monkeypatch.setattr(deletion, "tenant_counts", fails_after_the_delete)
+    with pytest.raises(DBAPIError) as caught:
+        async with get_sessionmaker()() as session, session.begin():
+            await scope(session, tenant_id=uuid.UUID(tenant))
+            await deletion.delete_tenant_data(session, uuid.UUID(tenant))
+    assert calls == 2
+    assert isinstance(caught.value.orig, psycopg.errors.UndefinedTable), type(caught.value.orig)
+    # Rolled back: the workspace and its rows are still there.
+    assert owner_sql("SELECT count(*) FROM tenant WHERE id = %s", tenant) == [(1,)]
+
+
 async def test_workspace_deletion_removes_every_table_and_keeps_the_audit_log(
     client: AsyncClient, login, owner_sql: Sql, outbox: Outbox
 ) -> None:

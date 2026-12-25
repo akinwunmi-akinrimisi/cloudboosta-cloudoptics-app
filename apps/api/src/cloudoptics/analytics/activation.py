@@ -26,20 +26,24 @@ the PRD goals table's "Sign-up to first cloud connected", AWS until Phase 7):
   who is not staff yet); an AWS connection that is healthy or degraded with no successful AWS
   validation on record (its runs went with deleted data); a first connection lost from the
   record (the funnel's ``connected`` row is earlier than every successful validation still on
-  record, so the first connection's runs are gone and it may have been AWS; an AWS time on
-  record that is within 15 minutes still stands, the lost one being earlier still); or an end
-  before the start (staff connected AWS before the customer signed up).
+  record, so the first connection's runs are gone and it may have been AWS, within the 15
+  minutes); or an end before the start (staff connected AWS before the customer signed up). A
+  lost first connection decides nothing when it cannot change the outcome: an AWS time on
+  record that is within 15 minutes still stands (the lost one being earlier still), and a lost
+  connection after the 15 minutes cannot make it within, so what is on record stands (later,
+  another cloud or not connected).
 - *Connected another cloud*: no AWS connection, but another cloud connected (a successful
   validation on record, or a healthy or degraded connection). Never within; it counts as not
   within in the share unless ``OTHER_CLOUD_IN_SHARE`` is turned off (the founder's call).
-- *Too soon to tell*: no AWS connection yet and still inside its first 15 minutes.
+- *Too soon to tell*: no AWS connection yet and still inside its first 15 minutes. Not in the
+  share, but not known yet: it may still connect within them.
 - *Share* = within / (within + later + not connected + another cloud), 4 decimal places, half
   even; ``None`` when no partner can be counted.
-- *Verdict*, with the partners that couldn't be checked (total = counted + couldn't check):
-  **met** only if within >= 60% of the total (true however the unknowns turn out); **not met**
-  only if within + couldn't check < 60% of the total (false however they turn out); otherwise
-  **can't tell**. Exact ratios, never the rounded share. The gate's other number, at least 8
-  active partners, is shown beside it, never folded in.
+- *Verdict*, with the partners not known yet (unknown = couldn't check + too soon to tell;
+  total = counted + unknown): **met** only if within >= 60% of the total (true however the
+  unknowns turn out); **not met** only if within + unknown < 60% of the total (false however
+  they turn out); otherwise **can't tell**. Exact ratios, never the rounded share. The gate's
+  other number, at least 8 active partners, is shown beside it, never folded in.
 """
 
 from __future__ import annotations
@@ -118,20 +122,26 @@ def classify_connect(
     validation on record. ``other_cloud``: another cloud's connection connected."""
     if start is None:
         return ConnectOutcome("couldnt_check", "no_start_record", end=end)
-    # The funnel says a cloud connected before any successful validation still on record.
-    lost = connected is not None and (first_run_at is None or connected.at < first_run_at)
+    # The funnel says a cloud connected before any successful validation still on record, and
+    # within the 15 minutes: that lost first connection may have been AWS, in time. One after
+    # the 15 minutes cannot make it within, so it changes nothing.
+    lost_in_time = (
+        connected is not None
+        and (first_run_at is None or connected.at < first_run_at)
+        and connected.at - start.at <= _WINDOW
+    )
     if end is not None:
         if end.at < start.at:
             return ConnectOutcome("couldnt_check", "end_before_start", start=start, end=end)
         seconds = _seconds_up(end.at - start.at)
         if seconds <= CONNECT_WINDOW_SECONDS:
             return ConnectOutcome("within", seconds=seconds, start=start, end=end)
-        if lost and connected is not None and connected.at - start.at <= _WINDOW:
+        if lost_in_time:
             return ConnectOutcome("couldnt_check", "connected_earlier", start=start, end=end)
         return ConnectOutcome("later", seconds=seconds, start=start, end=end)
     if aws_unrecorded:
         return ConnectOutcome("couldnt_check", "no_connect_record", start=start)
-    if lost:
+    if lost_in_time:
         return ConnectOutcome("couldnt_check", "connected_earlier", start=start)
     if as_of - start.at <= _WINDOW:
         return ConnectOutcome("too_soon", start=start)
@@ -170,7 +180,8 @@ def median_seconds(values: Iterable[int]) -> int | None:
 
 
 def gate_verdict(within: int, counted: int, unknown: int) -> GateVerdict:
-    """Met, not met, or can't tell, with ``unknown`` partners that couldn't be checked."""
+    """Met, not met, or can't tell, with ``unknown`` partners not known yet (couldn't check or
+    too soon to tell)."""
     total = counted + unknown
     if total == 0:
         return "cant_tell"
@@ -182,8 +193,8 @@ def gate_verdict(within: int, counted: int, unknown: int) -> GateVerdict:
 
 
 def connect_gate(outcomes: Iterable[ConnectOutcome]) -> ConnectGate:
-    """The partners' share connected within 15 minutes, its verdict, and how many couldn't be
-    counted."""
+    """The partners' share connected within 15 minutes, its verdict, and how many are not known
+    yet (couldn't check, too soon to tell)."""
     found = list(outcomes)
     count = {s: sum(1 for o in found if o.status == s) for s in get_args(ConnectStatus)}
     counted = count["within"] + count["later"] + count["not_connected"]
@@ -204,7 +215,7 @@ def connect_gate(outcomes: Iterable[ConnectOutcome]) -> ConnectGate:
         counted=counted,
         share=share,
         threshold=GATE_THRESHOLD,
-        verdict=gate_verdict(count["within"], counted, count["couldnt_check"]),
+        verdict=gate_verdict(count["within"], counted, count["couldnt_check"] + count["too_soon"]),
         median_seconds=median_seconds(
             o.seconds for o in found if o.status in ("within", "later") and o.seconds is not None
         ),

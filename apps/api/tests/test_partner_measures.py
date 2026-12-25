@@ -172,6 +172,28 @@ def test_3c_gate_a_lost_first_connection_is_couldnt_check_not_later() -> None:
             start(), None, LATER, connected=lost, first_run_at=first_run_at, other_cloud=True
         )
         assert (gone.status, gone.reason) == ("couldnt_check", "connected_earlier")
+    # Review of #226 round 2 (N5): with no AWS time on record, a lost first connection known to
+    # be after the 15 minutes cannot make it within either: the partner is not within, as what
+    # is on record now says (another cloud, or not connected), the same as with an AWS time.
+    late = Event(7, T0 + timedelta(minutes=20))
+    for other_cloud, status in ((False, "not_connected"), (True, "other_cloud")):
+        out = classify_connect(
+            start(), None, LATER, connected=late, first_run_at=None, other_cloud=other_cloud
+        )
+        assert (out.status, out.reason, out.seconds) == (status, None, None)
+    # At 900 seconds exactly it could have been within: couldn't check, as with an AWS time.
+    edge = classify_connect(
+        start(), None, LATER, connected=Event(7, T0 + timedelta(seconds=900)), first_run_at=None
+    )
+    assert (edge.status, edge.reason) == ("couldnt_check", "connected_earlier")
+    over = classify_connect(
+        start(),
+        None,
+        LATER,
+        connected=Event(7, T0 + timedelta(seconds=900, microseconds=1)),
+        first_run_at=None,
+    )
+    assert over.status == "not_connected"
     # The funnel row and the first run on record at the same moment: nothing was lost.
     kept = classify_connect(
         start(),
@@ -220,12 +242,29 @@ def test_3c_gate_couldnt_check_partners_can_stop_a_met_verdict() -> None:
         ({"within": 5, "later": 4, "couldnt_check": 0}, "not_met"),
         ({"within": 1, "later": 1, "not_connected": 1}, "not_met"),
         ({"within": 0, "couldnt_check": 1}, "cant_tell"),
-        # Too soon to tell is left out of both sides.
-        ({"within": 3, "later": 2, "too_soon": 5}, "met"),
+        # Too soon to tell is an unknown as well (review of #226 round 2, S1): 3 within, 2 later
+        # and 5 too soon could end 3 of 10; 5 within, 3 later and 1 too soon could end 5 of 9.
+        ({"within": 3, "later": 2, "too_soon": 5}, "cant_tell"),
+        ({"within": 5, "later": 3, "too_soon": 1}, "cant_tell"),
+        ({"within": 6, "later": 3, "too_soon": 1}, "met"),
+        ({"within": 1, "later": 5, "too_soon": 1}, "not_met"),
+        ({"within": 5, "later": 3, "too_soon": 1, "couldnt_check": 1}, "cant_tell"),
+        ({"within": 2, "later": 5, "too_soon": 1, "couldnt_check": 1}, "not_met"),
     ],
 )
 def test_3c_gate_three_verdicts(n: dict[str, int], verdict: str) -> None:
     assert connect_gate(outcomes(**n)).verdict == verdict
+
+
+def test_3c_gate_too_soon_partners_are_unknowns_never_left_out() -> None:
+    """Review of #226 round 2 (S1): a partner still inside its first 15 minutes may yet connect
+    within them, or not: it is not in the share, but the verdict counts it as unknown, as it
+    does the partners that couldn't be checked."""
+    gate = connect_gate(outcomes(within=3, later=2, too_soon=5))
+    assert (gate.counted, gate.too_soon, gate.share) == (5, 5, Decimal("0.6000"))
+    assert gate.verdict == "cant_tell"
+    # Once they are all known, the same 3 of 5 is met.
+    assert connect_gate(outcomes(within=3, later=2)).verdict == "met"
 
 
 def test_3c_gate_another_cloud_counts_as_not_within() -> None:

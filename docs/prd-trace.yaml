@@ -508,6 +508,9 @@ items:
       - "apps/api/tests/test_design_partners.py::test_3c_2_answers_go_with_the_partner_and_the_workspace"
       - "apps/web/src/pages/staff/Partners.test.tsx::3c-2: staff record, edit and clear an answer, with who and when"
       - "apps/web/src/pages/staff/Partners.test.tsx::3c-2: a long answer is counted, never cut off"
+      - "apps/web/src/pages/staff/Partners.test.tsx::3c-2: characters outside the basic plane (emoji) count once each"
+      - "apps/web/src/pages/staff/Partners.test.tsx::3c-2: each opening reads the partner once"
+      - "apps/web/src/pages/staff/Partners.test.tsx::3c-2: a partner's page is not read again while open"
     owner_action: "Ask the six design-partner questions and record the answers."
     note: "Staff record, edit and see each partner's answers at /staff/partners (ADR-034); the partner kit (docs/design-partner-kit.md) waits for founder review. Asking is the owner's."
   - id: 3c-3
@@ -529,6 +532,7 @@ items:
       - "apps/api/tests/test_partner_measures.py::test_3c_gate_met_uses_the_exact_ratio_not_the_rounded_share"
       - "apps/api/tests/test_partner_measures.py::test_3c_gate_couldnt_check_partners_can_stop_a_met_verdict"
       - "apps/api/tests/test_partner_measures.py::test_3c_gate_three_verdicts"
+      - "apps/api/tests/test_partner_measures.py::test_3c_gate_too_soon_partners_are_unknowns_never_left_out"
       - "apps/api/tests/test_partner_measures.py::test_3c_gate_another_cloud_only_is_its_own_status_and_never_within"
       - "apps/api/tests/test_partner_measures.py::test_3c_gate_a_lost_first_connection_is_couldnt_check_not_later"
       - "apps/api/tests/test_partner_measures.py::test_3c_gate_partner_target_is_its_own_number"
@@ -536,8 +540,11 @@ items:
       - "apps/api/tests/test_design_partners.py::test_3c_gate_end_is_the_first_successful_aws_validation"
       - "apps/web/src/pages/staff/Partners.test.tsx::3c-gate: shows the share of partners connected within 15 minutes"
       - "apps/web/src/pages/staff/Partners.test.tsx::3c-gate: says it cannot tell"
+      - "apps/web/src/pages/staff/Partners.test.tsx::3c-gate: the list is read once per opening"
+      - "apps/web/src/pages/staff/Partners.test.tsx::3c-gate: the headline counts the partners too soon to tell"
+      - "apps/web/src/api/partners.test.ts::3c-gate: the demo's gate passes the partners not known yet"
     owner_action: "Reach 8 active partners; measure 60% connected within 15 minutes; record the six answers."
-    note: "The 15-minute share (from sign-up, AWS only), its verdict (met, not met, or can't tell while partners couldn't be checked) and the answers recorded are measured at /staff/partners (ADR-034). \"Active partners\" is not measured: the app keeps no sign-in times; the founder decides what counts."
+    note: "The 15-minute share (from sign-up, AWS only), its verdict (met, not met, or can't tell while partners that couldn't be checked or are too soon to tell could decide it) and the answers recorded are measured at /staff/partners (ADR-034). \"Active partners\" is not measured: the app keeps no sign-in times; the founder decides what counts."
   - id: 3d-1
     text: "How each application runs today, from hourly and per-minute CloudWatch metrics and the bill (\"How it runs\")"
     status: gated

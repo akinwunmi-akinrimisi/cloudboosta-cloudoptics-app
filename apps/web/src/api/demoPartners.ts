@@ -210,7 +210,7 @@ function median(values: number[]): number | null {
   return sum % 2 === 0 ? sum / 2 : Math.floor(sum / 2) % 2 === 0 ? Math.floor(sum / 2) : Math.floor(sum / 2) + 1
 }
 
-/** As the API: met or not met only when the partners that couldn't be checked cannot change it. */
+/** As the API: met or not met only when the partners not known yet cannot change it. */
 export function gateVerdict(within: number, counted: number, unknown: number): GateVerdict {
   const total = counted + unknown
   if (!total) return 'cant_tell'
@@ -219,22 +219,24 @@ export function gateVerdict(within: number, counted: number, unknown: number): G
   return 'cant_tell'
 }
 
-function gate(list: PartnerRow[]): PartnerGate {
+/** The gate across partners, as the API works it out (``activation.connect_gate``). */
+export function demoGate(list: PartnerRow[]): PartnerGate {
   const n = (s: ConnectStatus) => list.filter((r) => r.connect.status === s).length
   const [within, later, notConnected, otherCloud] = [n('within'), n('later'), n('not_connected'), n('other_cloud')]
   const counted = within + later + notConnected + otherCloud
-  const couldntCheck = n('couldnt_check')
+  const [tooSoon, couldntCheck] = [n('too_soon'), n('couldnt_check')]
   return {
     within,
     later,
     notConnected,
     otherCloud,
-    tooSoon: n('too_soon'),
+    tooSoon,
     couldntCheck,
     counted,
     share: counted ? shareText(within, counted) : null,
     threshold: '0.60',
-    verdict: gateVerdict(within, counted, couldntCheck),
+    // Not known yet: couldn't check and too soon to tell, as the API counts them.
+    verdict: gateVerdict(within, counted, couldntCheck + tooSoon),
     medianSeconds: median(list.flatMap((r) => (r.connect.seconds === null ? [] : [r.connect.seconds]))),
     windowSeconds: WINDOW_SECONDS,
     partnerTarget: 8,
@@ -257,7 +259,7 @@ export function demoPartners(state: DemoPartnerState): PartnerList {
     Object.fromEntries(keys.map((k) => [k, list.reduce((sum, r) => sum + f(r, k), 0)])) as Record<K, number>
   return {
     asOf: new Date().toISOString(),
-    gate: gate(list),
+    gate: demoGate(list),
     totals: {
       partners: list.length,
       steps: count(STEP_KEYS, (r, k) => (r.steps[k] ? 1 : 0)),

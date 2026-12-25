@@ -360,14 +360,14 @@ async def delete_tenant_data(session: AsyncSession, tenant_id: uuid.UUID) -> dic
     The counts run with the staff analytics scope on as well: staff's design-partner notes are
     readable only with it (0087's ``staff_notes``), and a count that cannot see rows would
     report them deleted. Every count is by ``tenant_id``, so the wider scope adds nothing from
-    another workspace; it is off again before anything else runs."""
+    another workspace; it is off again before anything else runs. If a statement fails, nothing
+    more is run on the aborted transaction (that would fail too and hide the error): the
+    setting is local to the transaction, so the rollback ends it."""
     await session.execute(STAFF_NOTES_ON)
-    try:
-        before = await tenant_counts(session, tenant_id)
-        await session.execute(delete(table("tenant")).where(column("id") == tenant_id))
-        after = await tenant_counts(session, tenant_id)
-    finally:
-        await session.execute(STAFF_NOTES_OFF)
+    before = await tenant_counts(session, tenant_id)
+    await session.execute(delete(table("tenant")).where(column("id") == tenant_id))
+    after = await tenant_counts(session, tenant_id)
+    await session.execute(STAFF_NOTES_OFF)
     result = _verification(before, after)
     result["kept"] = {
         "audit_log": int((await session.execute(COUNT_AUDIT, {"t": tenant_id})).scalar_one()),
