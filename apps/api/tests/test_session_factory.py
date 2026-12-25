@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
 
-from cloudoptics.connectors.aws import SessionFactory
+from cloudoptics.connectors.aws import CHECK_CONFIG, SessionFactory
 
 NOW = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
 
@@ -27,12 +27,14 @@ class FakeSts:
 
 class FakeSession:
     log: ClassVar[list[tuple[str, str, str | None]]] = []
+    configs: ClassVar[list[tuple[str, Any]]] = []  # (whose STS client, its botocore Config)
 
     def __init__(self, aws_access_key_id: str = "process", **_: Any) -> None:
         self.key = aws_access_key_id
 
-    def client(self, service: str, region_name: str | None = None) -> FakeSts:
+    def client(self, service: str, region_name: str | None = None, config: Any = None) -> FakeSts:
         assert service == "sts"
+        self.configs.append((self.key, config))
         return FakeSts(self.key, self.log)
 
 
@@ -45,6 +47,16 @@ def test_without_broker_the_process_assumes_the_customer_role() -> None:
     session = SessionFactory(make_session=FakeSession).assume(CUSTOMER, "ext", "n")
     assert FakeSession.log == [("process", CUSTOMER, "ext")]
     assert session.session.key == "key-CloudopticsBillingReadOnly"
+
+
+def test_3a_3_a_bounded_assume_role_gives_its_config_to_the_sts_client() -> None:
+    """The scan check passes ``CHECK_CONFIG`` (ADR-029 §8); jobs pass none and keep botocore's
+    defaults."""
+    FakeSession.configs = []
+    factory = SessionFactory(make_session=FakeSession)
+    factory.assume(CUSTOMER, "ext", "n", config=CHECK_CONFIG)
+    factory.assume(CUSTOMER, "ext", "n")
+    assert FakeSession.configs == [("process", CHECK_CONFIG), ("process", None)]
 
 
 def test_with_broker_the_broker_assumes_the_customer_role_and_is_reused() -> None:

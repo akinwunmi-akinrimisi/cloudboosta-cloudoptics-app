@@ -349,6 +349,7 @@ items:
       - "apps/api/tests/test_outside_calls.py::test_3a_3_the_leftover_check_covers_every_setting_the_policies_read"
       - "apps/api/tests/test_outside_calls.py::test_3a_3_both_waits_for_a_connection_count_in_db_wait"
       - "apps/api/tests/test_outside_calls.py::test_3a_3_a_support_sessions_second_transaction_stays_read_only"
+      - "apps/api/tests/test_session_factory.py::test_3a_3_a_bounded_assume_role_gives_its_config_to_the_sts_client"
     evidence:
       - "docs/11g_runbooks.md"
       - ".github/workflows/restore-test.yml"
