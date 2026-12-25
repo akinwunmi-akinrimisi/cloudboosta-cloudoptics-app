@@ -185,6 +185,40 @@ async def test_a_paystack_payment_binds_only_a_subscription_its_payment_created(
     assert {r[1] for r in event_rows(owner_sql)} == {"done"}
 
 
+async def test_a_subscription_another_workspace_holds_is_never_bound_again(
+    client: AsyncClient,
+    login: Any,
+    owner_sql: Any,
+    billing: Any,  # noqa: F811
+) -> None:
+    """Review B1: Paystack creates a subscription some time after its charge, so A's can appear
+    after B has paid, on the same plan. It is then B's oldest candidate, but A holds it: B binds
+    the next one, the subscription B's own payment created."""
+    _, paystack = billing
+    paystack.subscribe_on_pay = False
+    clock = datetime.now(UTC).replace(microsecond=0)
+    a, headers = await workspace(client, login, "First Payer Ltd")
+    b = await second_workspace(client, headers, "Second Payer Ltd")
+    first = await checkout(client, a, headers, currency="NGN")
+    second = await checkout(client, b, headers, currency="NGN")
+    paystack.clock = clock
+    charge_a = paystack.pay(f"co-{first['checkoutId']}")[0]
+    paystack.clock = clock + timedelta(seconds=2)
+    charge_b = paystack.pay(f"co-{second['checkoutId']}")[0]
+    paystack.clock = clock + timedelta(seconds=4)
+    created_a = paystack.create_subscription_for(f"co-{first['checkoutId']}")
+    assert await deliver(client, "paystack", [charge_a, created_a]) == [200, 200]
+    sub_a = created_a["data"]["subscription_code"]
+    assert account(owner_sql, a)[2] == sub_a
+    paystack.clock = clock + timedelta(seconds=6)
+    created_b = paystack.create_subscription_for(f"co-{second['checkoutId']}")
+    assert await deliver(client, "paystack", [charge_b, created_b]) == [200, 200]
+    assert account(owner_sql, a)[2] == sub_a
+    sub_b = created_b["data"]["subscription_code"]
+    assert account(owner_sql, b)[:3] == ("starter", "active", sub_b)
+    assert {r[1] for r in event_rows(owner_sql)} == {"done"}
+
+
 # --- B2: a workspace deleted with a plan -----------------------------------------------------
 
 
