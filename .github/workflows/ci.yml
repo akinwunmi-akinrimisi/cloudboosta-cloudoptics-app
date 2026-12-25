@@ -17,13 +17,17 @@ jobs:
   # The backend's checks run as parallel jobs (docs/11f §1.7): lint, types and audits; the tests
   # in five shards on separate runners; judge (d). The job "Backend (lint, types, tests)" at the
   # end passes only when every one of them passed and the shards' combined coverage meets the
-  # 80% gate. It keeps the check name branch protection and the docs use. One job took 22 minutes
-  # on main at 98328dd (pytest 17m46s, judge (d) 3m24s) against a 25-minute limit, raised to 40
-  # by #234 as a stopgap; these jobs replace it with a limit per job.
+  # 80% gate. It keeps the check name README.md's branch-protection setup requires. One job
+  # took 22 minutes on main at 98328dd (pytest 17m46s, judge (d) 3m24s) against a 25-minute limit,
+  # raised to 40 by #234 as a stopgap; these jobs replace it with a limit per job. Their steps run
+  # in bash with -e and pipefail (shell: bash), so a failing command anywhere fails its step.
   backend-lint:
     name: Backend lint, types and audits
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -45,6 +49,9 @@ jobs:
     name: Backend tests (${{ matrix.shard }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
     strategy:
       # Every shard runs to the end, so one run shows every failing test.
       fail-fast: false
@@ -106,6 +113,9 @@ jobs:
     name: Backend judge (d) (10,000 examples per property)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
     env:
       CLOUDOPTICS_REQUIRE_DB: "1"
     steps:
@@ -119,7 +129,7 @@ jobs:
           HYPOTHESIS_PROFILE: judge_d
 
   backend:
-    # The backend's check, under the name branch protection, the README and the docs use. It runs
+    # The backend's check, under the name README.md's branch-protection setup requires. It runs
     # after the backend jobs whatever they did (always(): a job skipped by a condition counts as
     # passed for a required check, so this one must never be skipped), and fails unless each of
     # them passed. Then it combines every shard's coverage data and holds it to 80%.
@@ -128,6 +138,9 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
     env:
       # Every shard in backend-tests' matrix: each one's coverage data must be here.
       SHARDS: 1 2 3 4 timing
@@ -164,12 +177,14 @@ jobs:
           for shard in $SHARDS; do
             file="coverage-data/coverage-$shard"
             if [ ! -s "$file" ]; then
-              echo "::error::No coverage data from test shard $shard"
+              # A re-run of failed jobs sees only its own attempt's artifacts (docs/11f §1.7).
+              echo "::error::No coverage data from test shard $shard. If this run re-ran only its failed jobs, re-run all jobs."
               exit 1
             fi
             files+=("$file")
           done
-          # coverage combine only warns about a file it cannot read: read each one first.
+          # coverage combine only warns about a file it cannot read: read each one first. A shard's
+          # file lists every source file even when no line ran, so it must hold executed lines.
           uv run python - "${files[@]}" <<'EOF'
           import sys
 
@@ -178,8 +193,8 @@ jobs:
           for name in sys.argv[1:]:
               data = CoverageData(basename=name)
               data.read()
-              if not data.measured_files():
-                  sys.exit(f"::error::{name} holds no coverage data")
+              if not any(data.lines(f) for f in data.measured_files()):
+                  sys.exit(f"::error::{name} holds no executed lines")
           EOF
           uv run coverage combine --keep "${files[@]}"
       - name: Coverage report (gate 80%)

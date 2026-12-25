@@ -27,14 +27,7 @@ ROOT = Path(__file__).resolve().parents[3]
 CI = ROOT / ".github" / "workflows" / "ci.yml"
 CHECK = "Backend (lint, types, tests)"
 TEST_DIRS = (ROOT / "apps/api/tests", ROOT / "tools/cur-fixture/tests")
-CLOCKS = {"monotonic", "perf_counter"}
-ANY_CLOCK = {
-    ("time", "monotonic"),
-    ("time", "perf_counter"),
-    ("time", "time"),
-    ("datetime", "now"),
-    ("datetime", "utcnow"),
-}
+BACKEND_JOBS = ("backend-lint", "backend-tests", "backend-judge-d", "backend")
 
 # Tests that read a clock (see clock_readers) but assert no wall-clock bound a slow runner could
 # break, so they stay in the duration-balanced shards. Every other one is marked "timing".
@@ -42,12 +35,6 @@ _FAR = "a deadline BREAKEVEN_BUDGET_S (60 s) away, which the test never comes ne
 _OLD = "the clock dates a cached answer in the past (_answer_is_old)"
 _DAYS = "compares a date with now, with a margin of hours or days"
 CLOCK_WITHOUT_BOUND = {
-    "test_connection_budget.py": {
-        "test_3a_3_the_api_stays_inside_its_budget_while_it_serves_and_queues_at_once": (
-            "elapsed only appears in a failure message; the wait for closed connections "
-            "asserts nothing"
-        ),
-    },
     "test_deploy_report_job.py": {
         "test_plan_says_why_there_is_no_day_rate": _FAR,
         "test_plan_present_is_a_730_hour_month_of_the_bill_period": _FAR,
@@ -62,8 +49,7 @@ CLOCK_WITHOUT_BOUND = {
         "test_renewal_before_expiry": _DAYS,
     },
     "test_mfa_policy.py": {
-        "test_3a_3_when_workos_fails_an_old_no_factor_answer_still_denies": _OLD,
-        "test_3a_3_a_removed_factor_is_never_vouched_for_by_an_old_answer": _OLD,
+        # No lookup timeout to beat: the fake WorkOS refuses at once (401/403).
         "test_3a_3_workos_refusing_our_key_fails_closed_and_logs_an_error": _OLD,
     },
 }
@@ -81,7 +67,8 @@ def step(job: dict[str, Any], name: str) -> dict[str, Any]:
 def run_step(
     script: str, env: dict[str, str], cwd: Path, uv: str
 ) -> subprocess.CompletedProcess[str]:
-    """Run a workflow step's script in bash as Actions does, with ``uv`` stubbed."""
+    """Run a workflow step's script as Actions runs it under ``shell: bash`` (``bash --noprofile
+    --norc -eo pipefail {0}``; every backend job sets that shell), with ``uv`` stubbed."""
     stubs = cwd / "bin"
     stubs.mkdir(parents=True, exist_ok=True)
     (stubs / "uv").write_text(uv, encoding="utf-8", newline="\n")
@@ -105,6 +92,8 @@ def run_step(
 UV_RUNS = '#!/bin/sh\n[ "$1" = run ] && shift\nexec "$@"\n'
 # `uv ...` writes its arguments, one per line, to $LOG.
 UV_LOGS = '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done >> "$LOG"\n'
+# `uv ...` fails, as a failing check would.
+UV_FAILS = "#!/bin/sh\nexit 1\n"
 
 
 # --- the check's name and what it waits for --------------------------------------------------
@@ -141,6 +130,50 @@ def test_the_backend_check_fails_unless_every_backend_job_succeeded(tmp_path: Pa
             assert f"::error::Backend job {var} ended '{result}'" in done.stdout
 
 
+def test_no_backend_step_can_swallow_a_failure_or_be_skipped() -> None:
+    """A failing command fails its step, its job and the check: nothing marks a failure as
+    allowed (continue-on-error) or skips a step on a condition, and every step runs in bash
+    with -e and pipefail."""
+    jobs = flow()["jobs"]
+    for job_id in BACKEND_JOBS:
+        job = jobs[job_id]
+        assert job["defaults"] == {"run": {"shell": "bash"}}, job_id
+        assert "continue-on-error" not in job, job_id
+        for s in job["steps"]:
+            where = (job_id, s.get("name") or s.get("uses") or s.get("run"))
+            assert "continue-on-error" not in s, where
+            assert "if" not in s, where
+            assert "shell" not in s, where
+
+
+def failing_steps() -> list[tuple[str, dict[str, Any], dict[str, str]]]:
+    """Each backend step that runs a check, with the env it needs."""
+    jobs = flow()["jobs"]
+    found: list[tuple[str, dict[str, Any], dict[str, str]]] = [
+        ("lint", s, {}) for s in jobs["backend-lint"]["steps"] if "run" in s
+    ]
+    found += [("judge (d)", s, {}) for s in jobs["backend-judge-d"]["steps"] if "run" in s]
+    tests = step(jobs["backend-tests"], "Tests in this shard")
+    found += [(f"shard {n}", tests, {"SHARD": n, "SPLITS": "4"}) for n in ("2", "timing")]
+    gate = step(jobs["backend"], "Coverage report (gate 80%)")
+    found.append(("gate", gate, {"GITHUB_STEP_SUMMARY": os.devnull}))
+    return found
+
+
+def test_a_failing_check_fails_its_step(tmp_path: Path) -> None:
+    """Each lint, type and audit command, each shard's pytest, judge (d) and the gate fail their
+    step when the command fails: no ``|| true`` or other way round it."""
+    steps = failing_steps()
+    assert len(steps) == 11
+    for i, (label, s, env) in enumerate(steps):
+        done = run_step(s["run"], env, tmp_path / str(i), UV_FAILS)
+        assert done.returncode != 0, (label, s["run"])
+    # The combine step too, with every shard's data present.
+    done = combine(tmp_path / "combine", every_shard(), uv=UV_FAILS)
+    assert done.returncode != 0
+    assert not (tmp_path / "combine" / ".coverage").exists()
+
+
 # --- the shards --------------------------------------------------------------------------------
 
 
@@ -168,31 +201,31 @@ def test_the_matrix_lists_every_shard_and_the_backend_check_expects_each_one() -
     assert tests["services"]["postgres"]["image"] == "postgres:16"
 
 
+# Every shard: coverage data only (the gate is applied once, to the combined data, never to one
+# shard's part), and judge (d) runs in its own job. Nothing else narrows what a shard runs.
+EVERY_SHARD = [
+    "run",
+    "pytest",
+    "--cov=cloudoptics",
+    "--cov=cur_fixture",
+    "--cov-report=",
+    "--ignore=apps/api/tests/test_judge_d.py",
+]
+
+
 def test_shards_split_by_recorded_durations_and_leave_the_timing_tests_out(
     tmp_path: Path,
 ) -> None:
-    args = shard_args("2", tmp_path)
-    assert args[:2] == ["run", "pytest"]
-    assert args[args.index("-m") : args.index("-m") + 2] == ["-m", "not timing"]
-    for flag, value in (
-        ("--splits", "4"),
-        ("--group", "2"),
-        ("--splitting-algorithm", "least_duration"),
-        ("--durations-path", ".test_durations"),
-    ):
-        assert args[args.index(flag) + 1] == value
-    assert {"--cov=cloudoptics", "--cov=cur_fixture", "--cov-report="} <= set(args)
-    assert "--ignore=apps/api/tests/test_judge_d.py" in args
-    # The gate is applied once, to the combined data, never to one shard's part.
-    assert not [a for a in args if a.startswith("--cov-fail-under")]
+    for group in ("1", "4"):
+        assert shard_args(group, tmp_path / group) == [
+            *EVERY_SHARD,
+            *("-m", "not timing", "--splits", "4", "--group", group),
+            *("--splitting-algorithm", "least_duration", "--durations-path", ".test_durations"),
+        ]
 
 
 def test_the_timing_shard_runs_only_the_timing_tests(tmp_path: Path) -> None:
-    args = shard_args("timing", tmp_path)
-    assert args[args.index("-m") + 1] == "timing"
-    assert not {"--splits", "--group"} & set(args)
-    assert {"--cov=cloudoptics", "--cov=cur_fixture", "--cov-report="} <= set(args)
-    assert "--ignore=apps/api/tests/test_judge_d.py" in args
+    assert shard_args("timing", tmp_path) == [*EVERY_SHARD, "-m", "timing"]
 
 
 def test_each_shard_uploads_its_coverage_data_file_and_nothing_else() -> None:
@@ -204,6 +237,7 @@ def test_each_shard_uploads_its_coverage_data_file_and_nothing_else() -> None:
     assert upload["with"]["path"] == data
     assert upload["with"]["name"] == "backend-coverage-${{ matrix.shard }}"
     assert upload["with"]["if-no-files-found"] == "error"
+    assert upload["with"]["retention-days"] == 7
     assert "include-hidden-files" not in upload["with"]
     [download] = [s for s in jobs["backend"]["steps"] if "download-artifact" in s.get("uses", "")]
     assert download["with"] == {
@@ -213,11 +247,18 @@ def test_each_shard_uploads_its_coverage_data_file_and_nothing_else() -> None:
     }
 
 
-def test_judge_d_runs_in_its_own_job_with_all_its_examples() -> None:
+def test_judge_d_runs_in_its_own_job_with_all_its_examples(tmp_path: Path) -> None:
     job = flow()["jobs"]["backend-judge-d"]
     [run] = [s for s in job["steps"] if "test_judge_d.py" in s.get("run", "")]
     assert run["env"] == {"HYPOTHESIS_PROFILE": "judge_d"}
     assert job["timeout-minutes"] == 15
+    log = tmp_path / "uv.log"
+    done = run_step(run["run"], {"LOG": str(log)}, tmp_path, UV_LOGS)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        *("run", "pytest", "apps/api/tests/test_judge_d.py"),
+        *("-p", "no:cacheprovider", "-o", "faulthandler_timeout=0"),
+    ]
 
 
 def test_lint_types_and_audits_run_once_beside_the_shards() -> None:
@@ -253,7 +294,9 @@ def write_data(path: Path, files: dict[str, set[int]]) -> None:
     data.write()
 
 
-def combine(tmp_path: Path, shards: dict[str, Any]) -> subprocess.CompletedProcess[str]:
+def combine(
+    tmp_path: Path, shards: dict[str, Any], uv: str = UV_RUNS
+) -> subprocess.CompletedProcess[str]:
     """Run the combine step on coverage-data/ holding ``shards``: a dict of file names per
     shard, ``None`` for no file, or bytes for a file's raw content."""
     job = flow()["jobs"]["backend"]
@@ -266,7 +309,7 @@ def combine(tmp_path: Path, shards: dict[str, Any]) -> subprocess.CompletedProce
         elif files is not None:
             write_data(target, files)
     script = step(job, "Combine the shards' coverage")["run"]
-    return run_step(script, {"SHARDS": job["env"]["SHARDS"]}, tmp_path, UV_RUNS)
+    return run_step(script, {"SHARDS": job["env"]["SHARDS"]}, tmp_path, uv)
 
 
 def every_shard() -> dict[str, Any]:
@@ -291,9 +334,11 @@ def test_the_combined_data_holds_every_shards_files(tmp_path: Path) -> None:
         (None, "::error::No coverage data from test shard 3"),
         (b"", "::error::No coverage data from test shard 3"),
         (b"not a coverage data file", "coverage-3"),  # the reader names the file
-        ({}, "::error::coverage-data/coverage-3 holds no coverage data"),
+        ({}, "::error::coverage-data/coverage-3 holds no executed lines"),
+        # pytest-cov lists every source file even when the shard ran no line of them.
+        ({"/src/m3.py": set()}, "::error::coverage-data/coverage-3 holds no executed lines"),
     ],
-    ids=["missing", "empty", "unreadable", "no-files"],
+    ids=["missing", "empty", "unreadable", "no-files", "nothing-ran"],
 )
 def test_a_missing_or_unreadable_shard_fails_before_any_report(
     tmp_path: Path, broken: Any, message: str
@@ -423,97 +468,278 @@ def test_the_recorded_durations_are_committed() -> None:
 
 # --- the timing shard: tests that assert a wall-clock bound --------------------------------------
 
+# Clocks, by the dotted name a call resolves to through its module's imports and aliases.
+ELAPSED = {"time.monotonic", "time.monotonic_ns", "time.perf_counter", "time.perf_counter_ns"}
+ANY_CLOCK = ELAPSED | {
+    "time.time",
+    "time.time_ns",
+    "datetime.datetime.now",
+    "datetime.datetime.utcnow",
+}
+# asyncio waits that raise when they run out, given a fixed number of seconds: the position of
+# the seconds argument, and its keyword. A wait under SHORT_WAIT_S is a bound a slow runner could
+# break; a longer one guards against a hang.
+WAITS = {"asyncio.wait_for": (1, "timeout"), "asyncio.timeout": (0, "delay")}
+SHORT_WAIT_S = 10
+FUNCS = ast.FunctionDef | ast.AsyncFunctionDef
 
-def _is_timing_mark(node: ast.expr) -> bool:
+# Functions beside the tests that read a clock for a deadline far away: calling one times nothing.
+HELPER_CLOCK_WITHOUT_BOUND = {
+    "costmap_accounts.py": {"_run": "a discovery deadline DISCOVERY_DEADLINE_S (900 s) away"},
+    "fake_digitalocean.py": {
+        "authorize": "dates an OAuth code, which _exchange holds to 600 s",
+        "_exchange": "refuses an OAuth code older than 600 s",
+    },
+}
+
+# Tests the guard cannot see time themselves, marked by hand: the bound is held by the app or
+# hangs on how threads are scheduled. Each must stay marked. MODULE stands for a module's mark.
+MODULE = "(module)"
+TIMING_BY_HAND = {
+    "test_health.py": {
+        "test_3a_3_a_flood_of_readyz_calls_runs_one_query_a_second": (
+            "the 50 calls must land inside READY_CACHE_S (0.5 s) and readyz's 1.5 s check"
+        ),
+    },
+    "test_perf_seed.py": {
+        "test_3a_2c_one_connection_writes_every_cost_row_in_a_fixed_order_xl_first": (
+            "threads paced by sleeps: a made month must wait for the slower writer "
+            "(1 <= most_waiting), which depends on how the threads are scheduled"
+        ),
+    },
+}
+
+
+def _timing_mark(node: ast.expr) -> bool:
+    if isinstance(node, ast.Call):  # @pytest.mark.timing()
+        node = node.func
     return ast.unparse(node) in ("pytest.mark.timing", "mark.timing")
 
 
-def _module_marked(tree: ast.Module) -> bool:
-    for st in tree.body:
-        if isinstance(st, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == "pytestmark" for t in st.targets
-        ):
-            values = st.value.elts if isinstance(st.value, ast.List) else [st.value]
-            return any(_is_timing_mark(v) for v in values)
+def _pytestmark(body: list[ast.stmt]) -> bool:
+    """Whether a module's or a class's ``pytestmark`` holds the timing mark."""
+    for st in body:
+        if isinstance(st, ast.Assign):
+            targets, value = st.targets, st.value
+        elif isinstance(st, ast.AnnAssign) and st.value is not None:
+            targets, value = [st.target], st.value
+        else:
+            continue
+        if any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in targets):
+            values = value.elts if isinstance(value, ast.List | ast.Tuple) else [value]
+            return any(_timing_mark(v) for v in values)
     return False
 
 
-def _reads_clock(node: ast.AST) -> bool:
-    return any(
-        isinstance(n, ast.Call)
-        and isinstance(n.func, ast.Attribute)
-        and isinstance(n.func.value, ast.Name)
-        and n.func.value.id == "time"
-        and n.func.attr in CLOCKS
-        for n in ast.walk(node)
-    )
+class Names:
+    """One module of a test folder: what its names resolve to (imports, ``clock = time.monotonic``,
+    a clock as a default argument) and which of its functions read an elapsed-time clock:
+    functions, nested functions, lambdas and methods, directly or through one another, and
+    functions imported from the folder's other modules (``imported``, by module name)."""
+
+    def __init__(
+        self,
+        tree: ast.Module,
+        imported: dict[str, set[str]],
+        exempt: frozenset[str] = frozenset(),
+    ) -> None:
+        self.names: dict[str, str] = {}
+        self.helpers: set[str] = set()  # called by name
+        self.methods: set[str] = set()  # called as obj.method()
+        self.modules: dict[str, set[str]] = {}  # import helpers_module [as m]: m.helper()
+        self.seconds = {  # WAIT_S = 2.0
+            t.id: st.value.value
+            for st in tree.body
+            if isinstance(st, ast.Assign) and isinstance(st.value, ast.Constant)
+            for t in st.targets
+            if isinstance(t, ast.Name)
+        }
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    local = a.asname or a.name.split(".")[0]
+                    self.names[local] = a.name if a.asname else local
+                    if a.name in imported:
+                        self.modules[local] = imported[a.name]
+            elif isinstance(n, ast.ImportFrom) and n.module:
+                source = imported.get(n.module.rsplit(".", 1)[-1], set())
+                for a in n.names:
+                    self.names[a.asname or a.name] = f"{n.module}.{a.name}"
+                    if a.name in source:
+                        self.helpers.add(a.asname or a.name)
+        in_classes = {id(f) for c in ast.walk(tree) if isinstance(c, ast.ClassDef) for f in c.body}
+        bodies: list[tuple[str, ast.AST, bool]] = []  # name, body, is a method
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Assign) and len(n.targets) == 1:
+                [target] = n.targets
+                if isinstance(target, ast.Name):
+                    if (clock := self.qualname(n.value)) in ANY_CLOCK:
+                        self.names[target.id] = clock or ""
+                    elif isinstance(n.value, ast.Lambda):
+                        bodies.append((target.id, n.value, False))
+            elif isinstance(n, FUNCS) and n.name not in exempt:
+                bodies.append((n.name, n, id(n) in in_classes))
+                args = n.args
+                for arg, default in zip(
+                    [*args.posonlyargs, *args.args][::-1], args.defaults[::-1], strict=False
+                ):
+                    if (clock := self.qualname(default)) in ANY_CLOCK:
+                        self.names[arg.arg] = clock or ""
+        changed = True
+        while changed:
+            changed = False
+            for name, body, method in bodies:
+                found = self.methods if method else self.helpers
+                if name not in found and self.reads_elapsed(body):
+                    found.add(name)
+                    changed = True
+
+    def qualname(self, node: ast.AST) -> str | None:
+        if isinstance(node, ast.Name):
+            return self.names.get(node.id)
+        if isinstance(node, ast.Attribute):
+            base = self.qualname(node.value)
+            return f"{base}.{node.attr}" if base else None
+        return None
+
+    def is_clock(self, node: ast.AST, kinds: set[str]) -> bool:
+        if not isinstance(node, ast.Call):
+            return False
+        if self.qualname(node.func) in kinds:
+            return True
+        f = node.func  # loop.time(): the event loop's own (monotonic) clock
+        return (
+            isinstance(f, ast.Attribute)
+            and f.attr == "time"
+            and not node.args
+            and "loop" in ast.unparse(f.value).lower()
+        )
+
+    def calls_helper(self, node: ast.AST) -> bool:
+        if not isinstance(node, ast.Call):
+            return False
+        f = node.func
+        if isinstance(f, ast.Name):
+            return f.id in self.helpers
+        if isinstance(f, ast.Attribute):
+            if isinstance(f.value, ast.Name) and f.value.id in self.modules:
+                return f.attr in self.modules[f.value.id]
+            return f.attr in self.methods
+        return False
+
+    def reads_elapsed(self, node: ast.AST) -> bool:
+        return any(self.is_clock(n, ELAPSED) or self.calls_helper(n) for n in ast.walk(node))
+
+    def bounds_a_clock(self, test: ast.AST) -> bool:
+        """An assert that orders (<, <=, >, >=) a clock reading, or a name computed from one
+        (``took = end - start``)."""
+        assigns: list[tuple[list[ast.expr], ast.expr]] = []
+        for n in ast.walk(test):
+            if isinstance(n, ast.Assign):
+                assigns.append((n.targets, n.value))
+            elif isinstance(n, ast.AnnAssign | ast.AugAssign | ast.NamedExpr) and n.value:
+                assigns.append(([n.target], n.value))
+        from_clock: set[str] = set()
+
+        def clocked(node: ast.AST) -> bool:
+            return any(
+                self.is_clock(c, ANY_CLOCK) or (isinstance(c, ast.Name) and c.id in from_clock)
+                for c in ast.walk(node)
+            )
+
+        changed = True
+        while changed:
+            changed = False
+            for targets, value in assigns:
+                names = {t.id for t in targets if isinstance(t, ast.Name)} - from_clock
+                if names and clocked(value):
+                    from_clock |= names
+                    changed = True
+        order = (ast.Lt, ast.LtE, ast.Gt, ast.GtE)
+        return any(
+            clocked(cmp)
+            for a in ast.walk(test)
+            if isinstance(a, ast.Assert)
+            for cmp in ast.walk(a.test)
+            if isinstance(cmp, ast.Compare) and any(isinstance(o, order) for o in cmp.ops)
+        )
+
+    def waits_a_short_time(self, test: ast.AST) -> bool:
+        """An asyncio wait given a short, fixed time: ``asyncio.wait_for(x, 0.5)``, or a module
+        constant (``WAIT_S = 2.0``)."""
+        for n in ast.walk(test):
+            if isinstance(n, ast.Call) and (wait := WAITS.get(self.qualname(n.func) or "")):
+                at, keyword = wait
+                given = [k.value for k in n.keywords if k.arg == keyword]
+                if len(n.args) > at:
+                    given.append(n.args[at])
+                for g in given:
+                    value = g.value if isinstance(g, ast.Constant) else None
+                    if isinstance(g, ast.Name):
+                        value = self.seconds.get(g.id)
+                    if isinstance(value, bool) or not isinstance(value, int | float):
+                        continue
+                    if value < SHORT_WAIT_S:
+                        return True
+        return False
+
+    def times_itself(self, test: ast.AST) -> bool:
+        return (
+            self.reads_elapsed(test) or self.bounds_a_clock(test) or self.waits_a_short_time(test)
+        )
 
 
-def _is_any_clock(node: ast.AST) -> bool:
-    """A call that reads the time of day or an elapsed-time clock."""
-    return (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and isinstance(node.func.value, ast.Name)
-        and (node.func.value.id, node.func.attr) in ANY_CLOCK
-    )
-
-
-def _bounds_a_clock(test: ast.AST) -> bool:
-    """An assert that orders (<, <=, >, >=) a clock reading, or a name assigned from one."""
-    from_clock = {
-        t.id
-        for n in ast.walk(test)
-        if isinstance(n, ast.Assign) and any(_is_any_clock(c) for c in ast.walk(n.value))
-        for t in n.targets
-        if isinstance(t, ast.Name)
-    }
-    order = (ast.Lt, ast.LtE, ast.Gt, ast.GtE)
-    return any(
-        _is_any_clock(c) or (isinstance(c, ast.Name) and c.id in from_clock)
-        for a in ast.walk(test)
-        if isinstance(a, ast.Assert)
-        for cmp in ast.walk(a.test)
-        if isinstance(cmp, ast.Compare) and any(isinstance(o, order) for o in cmp.ops)
-        for c in ast.walk(cmp)
-    )
-
-
-def clock_readers() -> dict[str, bool]:
-    """Every test that calls time.monotonic() or time.perf_counter(), itself or through a
-    function of its own module, or asserts an order on a clock reading (``datetime.now()`` too),
-    and whether it is marked "timing"."""
-    found: dict[str, bool] = {}
-    for folder in TEST_DIRS:
-        for path in sorted(folder.glob("test_*.py")):
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            helpers = {
-                f.name
-                for f in tree.body
-                if isinstance(f, ast.FunctionDef | ast.AsyncFunctionDef) and _reads_clock(f)
-            }
-            module = _module_marked(tree)
-            funcs = [
-                f
-                for f in ast.walk(tree)
-                if isinstance(f, ast.FunctionDef | ast.AsyncFunctionDef)
-                and f.name.startswith("test_")
-            ]
-            for f in funcs:
-                calls = {
-                    n.func.id
-                    for n in ast.walk(f)
-                    if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-                }
-                if _reads_clock(f) or calls & helpers or _bounds_a_clock(f):
-                    marked = module or any(_is_timing_mark(d) for d in f.decorator_list)
-                    found[f"{path.name}::{f.name}"] = marked
+def _tests(body: list[ast.stmt], marked: bool) -> list[tuple[FUNCS, bool]]:
+    """Every test function and method, and whether a mark on it, its class or its module puts it
+    in the timing shard."""
+    found: list[tuple[FUNCS, bool]] = []
+    for st in body:
+        if isinstance(st, ast.ClassDef):
+            in_class = marked or any(_timing_mark(d) for d in st.decorator_list)
+            found += _tests(st.body, in_class or _pytestmark(st.body))
+        elif isinstance(st, FUNCS) and st.name.startswith("test_"):
+            found.append((st, marked or any(_timing_mark(d) for d in st.decorator_list)))
     return found
 
 
+def timing_survey() -> tuple[dict[str, bool], set[str]]:
+    """Every test that times itself (see Names.times_itself) and whether it is marked "timing";
+    and every timing mark the guard cannot account for that way (a marked test, or a marked
+    module, with no test that times itself)."""
+    paths = sorted(p for folder in TEST_DIRS for p in folder.glob("*.py"))
+    trees = {p: ast.parse(p.read_text(encoding="utf-8")) for p in paths}
+    # What each module offers the others: its functions that read a clock (one level deep).
+    imported = {
+        p.stem: {
+            h
+            for h in Names(tree, {}, frozenset(HELPER_CLOCK_WITHOUT_BOUND.get(p.name, {}))).helpers
+            if not h.startswith("test_")
+        }
+        for p, tree in trees.items()
+    }
+    timed: dict[str, bool] = {}
+    by_hand: set[str] = set()
+    for path, tree in trees.items():
+        if not path.name.startswith("test_"):
+            continue
+        names = Names(tree, imported, frozenset(HELPER_CLOCK_WITHOUT_BOUND.get(path.name, {})))
+        module = _pytestmark(tree.body)
+        timed_here = False
+        for test, marked in _tests(tree.body, module):
+            name = f"{path.name}::{test.name}"
+            if names.times_itself(test):
+                timed[name] = marked
+                timed_here = True
+            elif marked and not module:
+                by_hand.add(name)
+        if module and not timed_here:
+            by_hand.add(f"{path.name}::{MODULE}")
+    return timed, by_hand
+
+
 def test_every_test_that_times_itself_runs_in_the_timing_shard() -> None:
-    readers = clock_readers()
-    unmarked = sorted(t for t, marked in readers.items() if not marked)
+    timed, by_hand = timing_survey()
+    unmarked = sorted(t for t, marked in timed.items() if not marked)
     exempt = sorted(f"{f}::{t}" for f, tests in CLOCK_WITHOUT_BOUND.items() for t in tests)
     missing = [t for t in unmarked if t not in exempt]
     assert not missing, (
@@ -521,11 +747,25 @@ def test_every_test_that_times_itself_runs_in_the_timing_shard() -> None:
         "if they assert no bound, list them in CLOCK_WITHOUT_BOUND with the reason:\n"
         + "\n".join(missing)
     )
-    # No stale exemptions: each one still reads the clock and is not marked.
+    # No stale exemptions: each one still times itself and is not marked.
     assert exempt == unmarked
+    # Every other timing mark is listed with its reason, and each listed one is still there.
+    assert sorted(by_hand) == sorted(
+        f"{f}::{t}" for f, tests in TIMING_BY_HAND.items() for t in tests
+    )
+    # Each helper exemption still names a function that reads a clock itself.
+    for name, helpers in HELPER_CLOCK_WITHOUT_BOUND.items():
+        tree = ast.parse((TEST_DIRS[0] / name).read_text(encoding="utf-8"))
+        names = Names(tree, {})
+        reading = {
+            f.name
+            for f in ast.walk(tree)
+            if isinstance(f, FUNCS) and any(names.is_clock(n, ELAPSED) for n in ast.walk(f))
+        }
+        assert set(helpers) <= reading, name
     # The guard sees module and function marks.
-    assert readers["test_sign_in_lock.py::" + next(iter(SIGN_IN_LOCK_BOUND))]
-    assert readers["test_costmap_costs.py::test_compute_costs_5000_nodes_200k_lines_under_budget"]
+    assert timed["test_sign_in_lock.py::" + next(iter(SIGN_IN_LOCK_BOUND))]
+    assert timed["test_costmap_costs.py::test_compute_costs_5000_nodes_200k_lines_under_budget"]
 
 
 SIGN_IN_LOCK_BOUND = {

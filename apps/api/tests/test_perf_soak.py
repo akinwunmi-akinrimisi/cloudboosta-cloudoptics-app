@@ -15,10 +15,6 @@ import yaml
 
 from cloudoptics.perf import soak, workload
 
-# The performance tests (3a-2).
-# CI runs this module's tests alone in the timing shard (docs/11f §1.7).
-pytestmark = pytest.mark.timing
-
 HOUR = 3600.0
 ROOT = Path(__file__).resolve().parents[3]
 

@@ -572,6 +572,8 @@ async def _fresh_pools() -> None:
     db.get_sessionmaker.cache_clear()
 
 
+# A short wait that must not run out: closed connections must be gone within 5 s (CI-SPEED).
+@pytest.mark.timing
 async def test_3a_3_the_api_stays_inside_its_budget_while_it_serves_and_queues_at_once(
     app, client, login, owner_sql, database, monkeypatch
 ) -> None:  # type: ignore[no-untyped-def]

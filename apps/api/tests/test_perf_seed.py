@@ -23,10 +23,6 @@ from cloudoptics.ingestion.aggregate import ACCOUNT_ID, tag_hash
 from cloudoptics.perf import seed as s
 from cloudoptics.perf import workload
 
-# The performance seed: writer threads and timed waits (3a-2c).
-# CI runs this module's tests alone in the timing shard (docs/11f §1.7).
-pytestmark = pytest.mark.timing
-
 TODAY = date(2026, 12, 24)
 
 
@@ -570,6 +566,9 @@ def _xl_first(monkeypatch: pytest.MonkeyPatch) -> tuple[list[s.Workspace], list[
     return planned, [(str(w.tenant_id), m) for w in written for m in s.month_starts(TODAY)]
 
 
+# Writer and job threads paced by sleeps: a made month must wait for the slower writer
+# (1 <= most_waiting), which depends on how the threads are scheduled (CI-SPEED).
+@pytest.mark.timing
 def test_3a_2c_one_connection_writes_every_cost_row_in_a_fixed_order_xl_first(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

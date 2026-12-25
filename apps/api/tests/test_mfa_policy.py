@@ -320,6 +320,9 @@ def _failing_after_first(failure: str, first: dict[str, Any]) -> Any:
 FAILURES = ["server error", "slow", "network"]
 
 
+# The first, in-process lookup must answer inside the 0.2 s FACTOR_LOOKUP_TIMEOUT_S the test
+# sets, a wall-clock bound a slow runner could break (CI-SPEED).
+@pytest.mark.timing
 @pytest.mark.parametrize("failure", FAILURES)
 async def test_3a_3_when_workos_fails_an_old_no_factor_answer_still_denies(
     monkeypatch, failure: str
@@ -338,6 +341,9 @@ async def test_3a_3_when_workos_fails_an_old_no_factor_answer_still_denies(
         await v.mfa_enrolled(USER)
 
 
+# The first, in-process lookup must answer inside the 0.2 s FACTOR_LOOKUP_TIMEOUT_S the test
+# sets, a wall-clock bound a slow runner could break (CI-SPEED).
+@pytest.mark.timing
 @pytest.mark.parametrize("failure", FAILURES)
 async def test_3a_3_a_removed_factor_is_never_vouched_for_by_an_old_answer(
     monkeypatch, failure: str

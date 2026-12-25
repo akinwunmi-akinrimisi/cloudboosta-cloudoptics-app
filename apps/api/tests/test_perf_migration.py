@@ -20,10 +20,6 @@ from test_deploy_review_migration import OWN_ALL
 from cloudoptics.perf import seed as s
 from cloudoptics.perf import workload
 
-# The performance tests (3a-2).
-# CI runs this module's tests alone in the timing shard (docs/11f §1.7).
-pytestmark = pytest.mark.timing
-
 GROUPS = "SELECT service_code, region_id, usage_type FROM cost_daily GROUP BY 1, 2, 3"
 EXPLAIN_GROUPS = "EXPLAIN (FORMAT JSON) " + GROUPS
 STATISTICS = (
