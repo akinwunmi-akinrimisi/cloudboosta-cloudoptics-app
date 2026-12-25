@@ -26,13 +26,13 @@ read staff's notes; there is no cross-workspace read. The deletion job turns it 
 counts (``privacy.deletion.delete_tenant_data``).
 
 Revision ID: 0087
-Revises: 0082
+Revises: 0076
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0087"
-down_revision = "0082"
+down_revision = "0076"
 branch_labels = None
 depends_on = None
 
