@@ -793,6 +793,7 @@ const EVIDENCE: Record<string, string> = {
   lowerTierGb: 'Data in cheaper tiers (GB)',
   oneOffUsd: 'One-off cost to move the objects, at most',
   paybackMonths: 'Paid back by the saving in',
+  bucketVersioning: 'Bucket versioning',
   provisionedIops: 'Provisioned IOPS (highest)',
   gp3IncludedIops: 'IOPS gp3 includes',
   iopsUsdMonth: 'IOPS charge',
@@ -839,6 +840,7 @@ function evidenceValue(e: Recommendation['evidence'][number], money: (usd: numbe
     return `${String(v)} of the last ${e.days}`
   if (e.kind === 'paybackMonths' && typeof v === 'number') return `${v} months`
   if (e.kind === 'monitoredObjects' && typeof v === 'number') return v.toLocaleString('en-GB')
+  if (e.kind === 'bucketVersioning' && v === 'unknown') return 'Not on the bill: the first step checks it'
   // Hourly prices AWS sets in USD stay in USD, labelled (CUR AC4 exception), as the API sent them.
   if (MONEY_HOUR.has(e.kind) && typeof v === 'number') return `${formatAmount(String(v), 'USD', { code: true })}/h${days}`
   if (e.kind === 'busiestDayNetworkMb' && typeof v === 'number') return `${v} MB${days}`

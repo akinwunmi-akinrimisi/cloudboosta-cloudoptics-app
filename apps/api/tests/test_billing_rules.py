@@ -136,8 +136,12 @@ def test_nat_gateways_with_traffic_short_history_arns_and_deleted_ones() -> None
     bill = [
         *(line(d, "EU-NatGateway-Hours", "nat-busy", 1.08, 24) for d in days(30)),
         line(date(2026, 9, 3), "EU-NatGateway-Bytes", "nat-busy", 0.01, 0.2),
-        # Billed by ARN, on the window's first day and the last ten only: low confidence.
-        *(line(d, "EU-NatGateway-Hours", arn, 1.08, 24) for d in [*days(10), date(2026, 9, 1)]),
+        # Billed by ARN every day of the window: found, under its short ID.
+        *(line(d, "EU-NatGateway-Hours", arn, 1.08, 24) for d in days(30)),
+        # Billed on the window's first day and the last ten only: the last unbroken run
+        # starts on 21 Sep, so 30 days without traffic are not shown (review of #224,
+        # round 2: N6).
+        *(line(d, "EU-NatGateway-Hours", "nat-gap", 1.08, 24) for d in [*days(10), days(30)[-1]]),
         # Created 2 Sep and 21 Sep: 30 days without traffic are not shown yet (PR #224
         # review: "no traffic in 30 days" needs all 30 days billed).
         *(line(d, "EU-NatGateway-Hours", "nat-new", 1.08, 24) for d in days(29)),
@@ -151,8 +155,8 @@ def test_nat_gateways_with_traffic_short_history_arns_and_deleted_ones() -> None
     scored = [s for s in run(bill) if s.candidate.rule_id == "R10_idle_nat"]
     assert [s.candidate.resource.resource_id for s in scored] == ["nat-arn"]
     c = scored[0].candidate
-    assert c.confidence == "low"
-    assert c.confidence_notes == ["route_tables_not_checked", "short_billing_history"]
+    assert c.confidence == "high"
+    assert c.confidence_notes == ["route_tables_not_checked"]
     assert scored[0].risk_level == "low"  # dev
     assert c.savings == pytest.approx(0.045 * HOURS_PER_MONTH)
 
