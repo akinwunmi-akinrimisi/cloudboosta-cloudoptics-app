@@ -45,6 +45,7 @@ async def test_reading_a_legacy_secret_rewrites_it_under_kms(
 
     fake = FakeKms()
     monkeypatch.setattr(crypto, "_broker_kms_client", lambda: fake)
+    monkeypatch.setattr(crypto, "_waited_kms_client", lambda: fake)  # a request's (3a-HOLD-2)
     monkeypatch.setattr(get_settings(), "kms_key_id", KEY_ARN)
     crypto.get_encryptor.cache_clear()
     try:
@@ -75,7 +76,10 @@ async def test_the_job_re_encrypts_every_legacy_secret_once(
     fake = FakeKms()
     settings = get_settings()
     original = crypto._broker_kms_client
+    original_waited = crypto._waited_kms_client
     crypto._broker_kms_client = lambda: fake  # type: ignore[assignment]
+    # A request's KMS calls (a new connection's data key, 3a-HOLD-2) use the bounded client.
+    crypto._waited_kms_client = lambda: fake  # type: ignore[assignment]
     settings.kms_key_id = KEY_ARN
     crypto.get_encryptor.cache_clear()
     try:
@@ -129,6 +133,7 @@ async def test_the_job_re_encrypts_every_legacy_secret_once(
                     row_id,
                 )
         crypto._broker_kms_client = original  # type: ignore[assignment]
+        crypto._waited_kms_client = original_waited  # type: ignore[assignment]
         settings.kms_key_id = ""
         crypto.get_encryptor.cache_clear()
 

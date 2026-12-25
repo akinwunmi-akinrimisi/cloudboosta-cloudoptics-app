@@ -1288,7 +1288,8 @@ class Kept:
 
 async def expired_invite(
     client: AsyncClient, tenant: str, headers: dict[str, str], owner_sql: Sql
-) -> str:
+) -> tuple[str, str]:
+    """An open connect invite past its expiry: its id and the address it went to."""
     set_mailer(Kept())
     r = await send_connect_invite(client, tenant, headers)
     assert r.status_code == 201, r.text
@@ -1296,7 +1297,21 @@ async def expired_invite(
         "UPDATE connect_invite SET expires_at = now() - interval '1 minute' WHERE id = %s",
         r.json()["id"],
     )
-    return str(r.json()["id"])
+    return str(r.json()["id"]), str(r.json()["email"])
+
+
+class GatedFor(GatedOutbox):
+    """Stops only the email about ``needle``: the sweep settles every workspace's invites, so
+    other tests' expired ones may be emailed in the same run."""
+
+    def __init__(self, gate: Gate, needle: str) -> None:
+        super().__init__(gate)
+        self.needle = needle
+
+    async def send(self, email: Email) -> None:
+        if self.needle in email.subject:
+            await self.gate.astop()
+        self.sent.append(email)
 
 
 def invite_outcome(owner_sql: Sql, invite: str) -> dict[str, Any]:
@@ -1327,9 +1342,9 @@ async def test_3a_3_a_connect_invites_outcome_email_goes_out_after_the_commit(
     from cloudoptics.connectors import handoff
 
     for settle in ("list", "sweep"):
-        invite = await expired_invite(client, tenant, headers, owner_sql)
+        invite, invitee = await expired_invite(client, tenant, headers, owner_sql)
         gate = Gate()
-        outbox = GatedOutbox(gate)
+        outbox = GatedFor(gate, invitee)
         set_mailer(outbox)
         call = (
             client.get(f"/v1/tenants/{tenant}/connect-invites", headers=headers)
@@ -1343,7 +1358,7 @@ async def test_3a_3_a_connect_invites_outcome_email_goes_out_after_the_commit(
         done = await task
         assert seen == {**NOTHING_HELD, "told": True, "audited": 1, "logged": 0}, settle
         assert invite_outcome(owner_sql, invite) == {"told": True, "audited": 1, "logged": 1}
-        [email] = outbox.sent
+        [email] = [e for e in outbox.sent if invitee in e.subject]
         assert email.tag == "connect-invite-expired"
         if settle == "list":
             assert done.status_code == 200, done.text
@@ -1367,7 +1382,7 @@ async def test_3a_3_an_outcome_that_rolls_back_sends_nothing(
     from cloudoptics.connectors import handoff
 
     tenant, headers = await workspace(client, login, "Rolled Back Ltd")
-    invite = await expired_invite(client, tenant, headers, owner_sql)
+    invite, _ = await expired_invite(client, tenant, headers, owner_sql)
     kept = Kept()
     set_mailer(kept)
 
@@ -1382,6 +1397,8 @@ async def test_3a_3_an_outcome_that_rolls_back_sends_nothing(
         pass  # the test client re-raises the app's error
     assert kept.sent == []
     assert invite_outcome(owner_sql, invite) == {"told": False, "audited": 0, "logged": 0}
+    # Revoked, so no later sweep (another test's) settles and emails it.
+    owner_sql("UPDATE connect_invite SET revoked_at = now() WHERE id = %s", invite)
 
 
 async def test_3a_3_the_support_grant_email_goes_out_after_the_commit(
