@@ -389,7 +389,7 @@ async def _notify(
         )
         await after.commit()
 
-    db.after_commit(session, send)
+    db.after_commit(session, send, ids=f"invite {row.id}, tenant {row.tenant_id}")
 
 
 # --- the state machine ----------------------------------------------------------------------

@@ -241,12 +241,13 @@ AFTER_COMMIT_KEY = "cloudoptics.after_commit"
 AfterCommit = Callable[[AsyncSession], Awaitable[None]]
 
 
-def after_commit(session: AsyncSession, work: AfterCommit) -> None:
+def after_commit(session: AsyncSession, work: AfterCommit, *, ids: str) -> None:
     """Queue ``work`` (an outside call, such as an email, and its record) for once the
     session's transaction has committed and given its connection back (ADR-029 §8):
     ``session_dependency`` runs it for a request, a job calls ``run_after_commit`` after its
-    own commit. A transaction that rolls back drops it: what it follows never happened."""
-    session.info.setdefault(AFTER_COMMIT_KEY, []).append(work)
+    own commit. A transaction that rolls back drops it: what it follows never happened.
+    ``ids`` names what it is about in the log should it fail (ids only, never an address)."""
+    session.info.setdefault(AFTER_COMMIT_KEY, []).append((work, ids))
 
 
 async def run_after_commit(session: AsyncSession) -> None:
@@ -255,14 +256,14 @@ async def run_after_commit(session: AsyncSession) -> None:
     for a second transaction with the same context and commits it. A failure (a busy
     database included) is logged with its type and never raised: the change the work
     follows is committed, and an error now would only have the person repeat it."""
-    for work in session.info.pop(AFTER_COMMIT_KEY, []):
+    for work, ids in session.info.pop(AFTER_COMMIT_KEY, []):
         try:
             await work(session)
         except Exception as exc:
             name = getattr(work, "__qualname__", None) or getattr(
                 getattr(work, "func", None), "__qualname__", "work"
             )
-            log.warning("after-commit %s not finished: %s", name, type(exc).__name__)
+            log.warning("after-commit %s for %s not finished: %s", name, ids, type(exc).__name__)
             await session.rollback()
 
 

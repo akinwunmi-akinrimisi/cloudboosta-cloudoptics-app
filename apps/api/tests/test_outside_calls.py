@@ -1405,6 +1405,43 @@ async def test_3a_3_a_connect_invites_outcome_email_goes_out_after_the_commit(
     assert statuses == [("sent",)]
 
 
+async def test_3a_3_an_outcome_whose_record_finds_the_pool_full_is_logged_with_its_ids(
+    client: AsyncClient, login, owner_sql: Sql, no_mailer, small_pool: int, caplog
+) -> None:  # type: ignore[no-untyped-def]
+    """The outcome email went out, then its second transaction found the pool full: the
+    answer stands, the email-log line is missing (as after a crash), nothing is sent twice,
+    and the warning names the invite and the tenant with the exception's type, never an
+    address (ADR-029 §8)."""
+    caplog.set_level(logging.WARNING, logger="cloudoptics.platform.db")
+    tenant, headers = await workspace(client, login, "Busy Record Ltd")
+    invite, invitee = await expired_invite(client, tenant, headers, owner_sql)
+    engine = db.get_engine()
+    held: list[Any] = []
+
+    class FillsThePool(Kept):
+        async def send(self, email: Email) -> None:
+            self.sent.append(email)
+            if invitee in email.subject:
+                held.extend([await engine.connect() for _ in range(small_pool)])
+
+    mailer = FillsThePool()
+    set_mailer(mailer)
+    try:
+        r = await client.get(f"/v1/tenants/{tenant}/connect-invites", headers=headers)
+    finally:
+        for conn in held:
+            await conn.close()
+    assert r.status_code == 200, r.text
+    assert invite_outcome(owner_sql, invite) == {"told": True, "audited": 1, "logged": 0}
+    r = await client.get(f"/v1/tenants/{tenant}/connect-invites", headers=headers)
+    assert r.status_code == 200, r.text
+    owner_sql("UPDATE connect_invite SET revoked_at = now() WHERE id = %s", invite)
+    assert len([e for e in mailer.sent if invitee in e.subject]) == 1
+    [said] = [r.getMessage() for r in caplog.records if "after-commit" in r.getMessage()]
+    assert f"invite {invite}" in said and f"tenant {tenant}" in said, said
+    assert said.endswith(": TimeoutError") and "@" not in said, said  # the pool's timeout
+
+
 async def test_3a_3_an_outcome_that_rolls_back_sends_nothing(
     client: AsyncClient, login, owner_sql: Sql, no_mailer, monkeypatch
 ) -> None:  # type: ignore[no-untyped-def]

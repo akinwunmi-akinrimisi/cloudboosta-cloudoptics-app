@@ -214,4 +214,4 @@ def notify_admins(session: AsyncSession, tenant_id: uuid.UUID, email: Email) -> 
         )
         await after.commit()
 
-    db.after_commit(session, send)
+    db.after_commit(session, send, ids=f"tenant {tenant_id}")
