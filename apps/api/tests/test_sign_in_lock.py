@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import re
 import secrets
 import time
 import uuid
@@ -34,8 +35,9 @@ SIGN_IN = (
 )
 LOCK_WAITERS = (
     "SELECT count(*) FROM pg_stat_activity WHERE usename = 'cloudoptics_app' "
-    "AND wait_event_type = 'Lock'"
+    "AND datname = current_database() AND wait_event_type = 'Lock'"
 )
+DB_WAIT = re.compile(r"^db-wait;dur=(\d+\.\d)$")
 
 
 def _plain(url: str) -> str:
@@ -107,8 +109,10 @@ class Overlap:
     """Counts the handlers inside ``slow`` at once: the structure of a wave, not its wall time.
 
     ``most``: the most of the wave's handlers running together. ``while_b_waited``: the most of
-    them running together between the moment the other user's request was sent and the moment
-    its handler began, so how much of the pool did the wave's work while it waited."""
+    them running together at a handler start that came after the other user's request was sent
+    and before its own handler began, so how much of the pool did the wave's work while it
+    waited. Counted at entries only: a snapshot when it is sent would count handlers that were
+    already running (``Event.set()`` wakes the sender on a later loop pass)."""
 
     def __init__(self, b_id: str) -> None:
         self.b_id = b_id
@@ -125,7 +129,6 @@ class Overlap:
 
     def b_sent(self) -> None:
         self.b_waiting = True
-        self.while_b_waited = self.live
 
 
 @pytest.fixture
@@ -153,12 +156,13 @@ async def test_3a_3_one_users_parallel_requests_no_longer_wait_on_each_other_or_
     another (each waiting on the row lock while holding a connection), so at most one of them
     was ever in its handler, and the other user waited behind that queue.
 
-    Judged by structure: the handlers that ran at once, the row-lock waits in pg_stat_activity,
-    and one coarse bound that a serialised wave (six handler times, 2.4 s) cannot meet. It used
-    to compare the two waves' wall times, which failed on main's CI (71bdde0: 2.01 s against
-    2 x 0.84 s) with no lock wait and three handlers at once in both waves: a full garbage
-    collection of the whole suite's heap (816 ms over 1.28 M objects, PR #225's probe) stopped
-    the event loop inside the one-user wave. ``no_gc_pause`` keeps collections out of it."""
+    Judged by structure: the handlers that ran at once, the lock waits in pg_stat_activity, the
+    other user's wait for a connection, and one coarse bound that a serialised wave (six handler
+    times, 2.4 s) cannot meet. It used to compare the two waves' wall times, which failed on
+    main's CI (71bdde0: 2.01 s against 2 x 0.84 s). PR #225's probe reproduced it on the same
+    test set with no lock wait and three handlers at once in both waves: a full garbage
+    collection of the whole suite's heap (816 ms over 1.28 M objects) stopped the event loop
+    inside the one-user wave. ``no_gc_pause`` keeps collections out of it."""
     assert db.pool_settings("main")["pool_size"] == 3
     a = await login()
     b = await login()
@@ -204,27 +208,35 @@ async def test_3a_3_one_users_parallel_requests_no_longer_wait_on_each_other_or_
                 peak = max(peak, int(row[0]) if row else 0)
                 await asyncio.sleep(0.02)
 
-    async def other_user() -> None:
+    async def other_user() -> Any:
         # Sent once the wave is in its handlers, so it queues behind the wave on the pool.
         await asyncio.wait_for(seen.wave_running.wait(), timeout=30)
         seen.b_sent()
-        assert (await client.get("/v1/me", headers=b)).status_code == 200
+        return await client.get("/v1/me", headers=b)
 
     watcher = asyncio.create_task(watch())
     started = time.monotonic()
-    _, wave = await asyncio.gather(
-        other_user(), asyncio.gather(*(client.get("/v1/me", headers=a) for _ in range(6)))
-    )
-    one_user = time.monotonic() - started
-    stop.set()
-    await watcher
-    assert {r.status_code for r in wave} == {200}
+    try:
+        b_reply, wave = await asyncio.gather(
+            other_user(), asyncio.gather(*(client.get("/v1/me", headers=a) for _ in range(6)))
+        )
+        one_user = time.monotonic() - started
+    finally:
+        stop.set()
+        await watcher
+    assert b_reply.status_code == 200 and {r.status_code for r in wave} == {200}
 
-    assert peak == 0, f"{peak} requests waited on a row lock"
-    # One person's six requests ran together, as six people's do, not one at a time.
-    assert seen.most >= 2, f"one user's requests never overlapped (most {seen.most})"
-    # While the other user's request waited, the pool it waited for did the wave's work in
-    # parallel: it queued for a free connection, not behind one person's lock queue.
+    assert peak == 0, f"{peak} requests waited on a lock"
+    # One person's six requests filled the pool, as six people's do, not one at a time (the pool
+    # is warm by now, so every connection is free when the wave starts).
+    pool = db.pool_settings("main")["pool_size"]
+    assert seen.most >= pool, f"one user's requests never filled the pool (most {seen.most})"
+    # The other user's request queued for a free connection behind the wave's last three (about
+    # two handler times), and meanwhile the pool did the wave's work in parallel: with no lock
+    # wait above, it waited on the pool only, not behind one person's lock queue.
+    timing = DB_WAIT.match(b_reply.headers.get("server-timing", ""))
+    assert timing is not None, b_reply.headers.get("server-timing")
+    assert float(timing.group(1)) >= HANDLER_S * 1000 / 2, timing.group(0)
     assert seen.while_b_waited >= 2, f"at most {seen.while_b_waited} handlers ran while it waited"
     # A coarse bound only: one at a time takes six handler times (2.4 s); this takes about 1.2.
     assert one_user < 6 * HANDLER_S, one_user
