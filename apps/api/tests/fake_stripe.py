@@ -6,11 +6,20 @@ the Checkout Session, Subscription (period fields on the item), Price, Invoice (
 subscription under ``parent.subscription_details``) and Event objects. Only the documented
 endpoints the plug-in calls exist:
 
-- ``POST /v1/checkout/sessions`` (form encoded, ``Idempotency-Key`` honoured: the same key
-  answers the same session), ``GET /v1/checkout/sessions/{id}``;
+- ``POST /v1/checkout/sessions`` (form encoded; ``subscription_data[billing_mode][type]``
+  becomes the subscription's ``billing_mode``), ``GET /v1/checkout/sessions/{id}``,
+  ``POST /v1/checkout/sessions/{id}/expire`` (only an ``open`` session; otherwise an error);
 - ``GET /v1/subscriptions/{id}``, ``POST /v1/subscriptions/{id}`` (``items[0][id|price]``,
-  ``proration_behavior``, ``payment_behavior``, ``cancel_at_period_end``);
+  ``proration_behavior``, ``proration_date``, ``payment_behavior``,
+  ``cancel_at_period_end``), ``DELETE /v1/subscriptions/{id}`` (canceled now);
+- ``POST /v1/invoices/create_preview`` (``subscription_details[...]``: the proration lines,
+  with ``parent.subscription_item_details.proration`` true, and the next period's line);
 - ``GET /v1/invoices/{id}``, ``GET /v1/events/{id}``.
+
+Idempotency as documented (docs.stripe.com/api/idempotent_requests): every POST needs a key;
+the first response for a key is saved and replayed, and the same key with other parameters is
+an ``idempotency_error``; DELETE takes no key. Prorations are to the second:
+``prorated(amount, item, at)`` is an amount's share of the item's period left at ``at``.
 
 ``pay(session_id)`` stands in for the customer paying on the hosted page: it completes the
 session, creates the customer, the subscription and its paid invoice, and returns the events
@@ -40,6 +49,12 @@ PERIOD = 30 * 24 * 3600
 
 def _id(prefix: str) -> str:
     return f"{prefix}_{secrets.token_hex(12)}"
+
+
+def prorated(amount: int, item: dict[str, Any], at: int) -> int:
+    """``amount``'s share of the item's current period left at ``at`` (to the second)."""
+    start, end = item["current_period_start"], item["current_period_end"]
+    return round(amount * (end - at) / (end - start))
 
 
 def price_object(price: catalogue.Price) -> dict[str, Any]:
@@ -78,7 +93,7 @@ class FakeStripe:
     invoices: dict[str, dict[str, Any]] = field(default_factory=dict)
     events: dict[str, dict[str, Any]] = field(default_factory=dict)
     prices: dict[str, dict[str, Any]] = field(default_factory=dict)
-    idempotency: dict[str, dict[str, Any]] = field(default_factory=dict)
+    idempotency: dict[str, tuple[str, dict[str, str], dict[str, Any]]] = field(default_factory=dict)
     requests: list[httpx.Request] = field(default_factory=list)
     #: Answer every call with this status (outage tests).
     fail_with: int | None = None
@@ -109,11 +124,24 @@ class FakeStripe:
             if not key:
                 return self._error(400, "invalid_request_error", "missing_key", "no key")
             if key in self.idempotency:
-                return httpx.Response(200, json=self.idempotency[key])
+                first_path, first_form, saved = self.idempotency[key]
+                if (first_path, first_form) != (path, form):
+                    return self._error(
+                        400,
+                        "idempotency_error",
+                        None,
+                        "Keys for idempotent requests can only be used with the same "
+                        "parameters they were first used with.",
+                    )
+                return httpx.Response(200, json=saved)
             answer = self._post(path, form)
             if answer.status_code == 200:
-                self.idempotency[key] = answer.json()
+                self.idempotency[key] = (path, form, answer.json())
             return answer
+        if request.method == "DELETE":
+            if path.startswith("/v1/subscriptions/"):
+                return self._cancel_now(path.rsplit("/", 1)[-1])
+            return self._error(404, "invalid_request_error", "resource_missing", "Unrecognized")
         parts = path.strip("/").split("/")
         stores = {
             ("v1", "checkout", "sessions"): self.sessions,
@@ -134,9 +162,27 @@ class FakeStripe:
     def _post(self, path: str, form: dict[str, str]) -> httpx.Response:
         if path == "/v1/checkout/sessions":
             return self._create_session(form)
+        if path.startswith("/v1/checkout/sessions/") and path.endswith("/expire"):
+            return self._expire_session(path.split("/")[-2])
         if path.startswith("/v1/subscriptions/"):
             return self._update_subscription(path.rsplit("/", 1)[-1], form)
+        if path == "/v1/invoices/create_preview":
+            return self._preview(form)
         return self._error(404, "invalid_request_error", "resource_missing", "Unrecognized URL")
+
+    def _expire_session(self, sid: str) -> httpx.Response:
+        session = self.sessions.get(sid)
+        if session is None:
+            return self._error(404, "invalid_request_error", "resource_missing", "No such")
+        if session["status"] != "open":
+            return self._error(
+                400,
+                "invalid_request_error",
+                "checkout_session_not_expirable",
+                "This Checkout Session is not in an expireable state.",
+            )
+        session.update(status="expired", url=None)
+        return httpx.Response(200, json=self._public(session))
 
     # --- Checkout Sessions ------------------------------------------------------------------
 
@@ -151,6 +197,9 @@ class FakeStripe:
             for k, v in form.items()
             if k.startswith("subscription_data[metadata][")
         }
+        mode = form.get("subscription_data[billing_mode][type]", "flexible")
+        if mode not in ("classic", "flexible"):
+            return self._error(400, "invalid_request_error", "parameter_invalid_empty", "mode")
         session = {
             "id": sid,
             "object": "checkout.session",
@@ -200,6 +249,7 @@ class FakeStripe:
             "ui_mode": "hosted_page",
             "url": f"https://checkout.stripe.com/c/pay/{sid}#fidkdWxOYHwnPyd1blpxYHZxWjA0",
             "_subscription_metadata": sub_metadata,
+            "_billing_mode": mode,
             "_price": price["id"],
         }
         self.sessions[sid] = session
@@ -217,6 +267,13 @@ class FakeStripe:
         customer = session["customer"] or _id("cus")
         sub = self.subscription(customer, price, status=status)
         sub["metadata"] = dict(session["_subscription_metadata"])
+        sub["billing_mode"] = {
+            "type": session["_billing_mode"],
+            "flexible": {"proration_discounts": "included"}
+            if session["_billing_mode"] == "flexible"
+            else None,
+            "updated_at": self.now,
+        }
         invoice = self.invoice(sub, paid=status == "active")
         session.update(
             status="complete",
@@ -244,6 +301,7 @@ class FakeStripe:
             "application_fee_percent": None,
             "automatic_tax": {"enabled": False, "liability": None},
             "billing_cycle_anchor": self.now,
+            "billing_mode": {"type": "classic", "flexible": None, "updated_at": None},
             "cancel_at": None,
             "cancel_at_period_end": False,
             "canceled_at": None,
@@ -324,10 +382,77 @@ class FakeStripe:
             price = self.prices.get(form["items[0][price]"])
             if form.get("items[0][id]") != item["id"] or price is None:
                 return self._error(400, "invalid_request_error", "resource_missing", "No such")
+            old_amount = item["price"]["unit_amount"]
             item["price"] = dict(price)
             if form.get("proration_behavior") == "always_invoice":
-                self.invoice(sub, paid=True)
+                at = int(form.get("proration_date", self.now))
+                charged = prorated(price["unit_amount"], item, at) - prorated(old_amount, item, at)
+                self.invoice(sub, paid=True, amount=charged)
         return httpx.Response(200, json=sub)
+
+    def _cancel_now(self, sid: str) -> httpx.Response:
+        sub = self.subscriptions.get(sid)
+        if sub is None:
+            return self._error(404, "invalid_request_error", "resource_missing", "No such sub")
+        if sub["status"] == "canceled":
+            return self._error(400, "invalid_request_error", "resource_missing", "already canceled")
+        sub.update(status="canceled", canceled_at=self.now, ended_at=self.now)
+        return httpx.Response(200, json=sub)
+
+    def _preview(self, form: dict[str, str]) -> httpx.Response:
+        sub = self.subscriptions.get(form.get("subscription", ""))
+        if sub is None or sub["customer"] != form.get("customer"):
+            return self._error(400, "invalid_request_error", "resource_missing", "No such sub")
+        item = sub["items"]["data"][0]
+        price = self.prices.get(form.get("subscription_details[items][0][price]", ""))
+        if form.get("subscription_details[items][0][id]") != item["id"] or price is None:
+            return self._error(400, "invalid_request_error", "resource_missing", "No such")
+        at = int(form.get("subscription_details[proration_date]", self.now))
+        old = item["price"]
+
+        def line(amount: int, proration: bool, line_price: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "id": _id("il"),
+                "object": "line_item",
+                "amount": amount,
+                "currency": sub["currency"],
+                "description": None,
+                "livemode": False,
+                "parent": {
+                    "invoice_item_details": None,
+                    "subscription_item_details": {
+                        "invoice_item": None,
+                        "proration": proration,
+                        "proration_details": {"credited_items": None},
+                        "subscription": sub["id"],
+                        "subscription_item": item["id"],
+                    },
+                    "type": "subscription_item_details",
+                },
+                "period": {"end": item["current_period_end"], "start": at},
+                "pricing": {"price_details": {"price": line_price["id"]}, "type": "price_details"},
+                "quantity": 1,
+            }
+
+        lines = [
+            line(-prorated(old["unit_amount"], item, at), True, old),
+            line(prorated(price["unit_amount"], item, at), True, price),
+            line(price["unit_amount"], False, price),
+        ]
+        total = sum(x["amount"] for x in lines)
+        preview = self.invoice(sub, paid=False, amount=total, store=False)
+        preview.update(
+            id=None,
+            status="draft",
+            lines={
+                "object": "list",
+                "data": lines,
+                "has_more": False,
+                "total_count": len(lines),
+                "url": "/v1/invoices/upcoming/lines",
+            },
+        )
+        return httpx.Response(200, json=preview)
 
     def set_status(self, sid: str, status: str, **changes: Any) -> dict[str, Any]:
         sub = self.subscriptions[sid]
@@ -337,9 +462,16 @@ class FakeStripe:
 
     # --- Invoices and events ----------------------------------------------------------------
 
-    def invoice(self, sub: dict[str, Any], *, paid: bool) -> dict[str, Any]:
+    def invoice(
+        self,
+        sub: dict[str, Any],
+        *,
+        paid: bool,
+        amount: int | None = None,
+        store: bool = True,
+    ) -> dict[str, Any]:
         item = sub["items"]["data"][0]
-        amount = item["price"]["unit_amount"]
+        amount = item["price"]["unit_amount"] if amount is None else amount
         iid = _id("in")
         invoice = {
             "id": iid,
@@ -425,8 +557,9 @@ class FakeStripe:
             "total_taxes": [],
             "webhooks_delivered_at": self.now,
         }
-        self.invoices[iid] = invoice
-        sub["latest_invoice"] = iid
+        if store:
+            self.invoices[iid] = invoice
+            sub["latest_invoice"] = iid
         return invoice
 
     def event(self, event_type: str, obj: dict[str, Any]) -> dict[str, Any]:

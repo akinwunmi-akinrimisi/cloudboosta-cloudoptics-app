@@ -12,16 +12,30 @@
   (``payment_behavior=pending_if_incomplete``); a downgrade is not prorated
   (``proration_behavior=none``) and the higher plan is kept to the end of the paid period by
   the state machine.
+  The price of an upgrade is shown first from ``POST /v1/invoices/create_preview`` (the lines
+  whose ``parent.subscription_item_details.proration`` is true), and the change is made with
+  the same ``proration_date``, so the charge is the amount shown (docs.stripe.com/billing/
+  subscriptions/prorations).
 - Cancel: ``cancel_at_period_end=true`` (resume: ``false``), so a cancel never cuts a paid
-  period.
-- Every POST carries an ``Idempotency-Key`` (docs.stripe.com/api/idempotent_requests).
+  period. Ending a subscription now (a duplicate, or a deleted workspace's) is
+  ``DELETE /v1/subscriptions/{id}``: "The customer won't be charged again".
+- Checkout Sessions are created with ``subscription_data[billing_mode][type]=flexible`` (the
+  recommended mode, set explicitly rather than left to the version's default) and an
+  ``expires_at`` 31 minutes out (Stripe's minimum is 30 minutes after creation); the session's
+  own ``expires_at`` is the checkout's local expiry, and a lapsed one is expired at Stripe
+  (``POST /v1/checkout/sessions/{id}/expire``).
+- Every POST carries an ``Idempotency-Key`` (docs.stripe.com/api/idempotent_requests): Stripe
+  saves the first response for a key and replays it, so each user action has its own key (a
+  UUID); DELETE carries none ("Don't send idempotency keys in GET and DELETE requests").
 - ``Stripe-Version`` is pinned, so the shapes read here are the ones documented for it.
+- The addresses webhooks come from are the setting ``billing_stripe_webhook_ips``.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -33,10 +47,13 @@ from cloudoptics.billing.providers.base import (
     CheckoutReading,
     CheckoutRequest,
     CheckoutStarted,
+    CheckoutStatus,
+    Ended,
     InvoiceReading,
     InvoiceStatus,
     PaymentProvider,
     PlanChange,
+    PlanPreview,
     ProviderError,
     Reading,
     RefusedReadingError,
@@ -48,29 +65,12 @@ from cloudoptics.platform.settings import get_settings
 API = "https://api.stripe.com"
 #: docs.stripe.com/api/versioning, read 25 Dec 2026: "The current version is 2026-12-16.endive".
 VERSION = "2026-12-16.endive"
-#: docs.stripe.com/ips, "Webhook notifications", read 25 Dec 2026.
-WEBHOOK_IPS = frozenset(
-    {
-        "3.18.12.63",
-        "3.130.192.231",
-        "13.235.14.237",
-        "13.235.122.149",
-        "18.211.135.69",
-        "35.154.171.200",
-        "52.15.183.38",
-        "54.88.130.119",
-        "54.88.130.237",
-        "54.187.174.169",
-        "54.187.205.235",
-        "54.187.216.72",
-        "35.157.207.129",
-        "3.69.109.8",
-        "3.120.168.93",
-    }
-)
 CHECKOUT_HOSTS = frozenset({"checkout.stripe.com"})
-#: Stripe's minimum ``expires_at`` (30 minutes); a checkout older than this cannot be paid.
-CHECKOUT_MINUTES = 30
+#: Stripe's minimum ``expires_at`` is 30 minutes after the session is created: ask for one
+#: minute more, so the clock between here and Stripe cannot make it too soon.
+CHECKOUT_MINUTES = 31
+#: Subscriptions Stripe has stopped: nothing more is charged.
+_STOPPED = ("canceled", "incomplete_expired")
 
 _ID = re.compile(r"(evt|cs|sub|in|si|cus|price)_[A-Za-z0-9_]{1,250}")
 
@@ -115,6 +115,14 @@ async def _post(path: str, form: dict[str, str], key: str) -> dict[str, Any]:
     )
 
 
+async def _delete(path: str) -> dict[str, Any]:
+    """No idempotency key: Stripe says not to send one with DELETE (a repeat finds the
+    subscription already canceled)."""
+    return await http.call(
+        "stripe", "DELETE", API + path, secret=_secret(), headers={"Stripe-Version": VERSION}
+    )
+
+
 def _price(obj: Mapping[str, Any]) -> catalogue.Price:
     """The catalogue price a Stripe price is, refused unless its amount, currency and interval
     are the catalogue's (a price edited in the dashboard is not silently accepted)."""
@@ -151,6 +159,8 @@ def subscription_reading(sub: Mapping[str, Any], as_of: datetime) -> Subscriptio
         raise RefusedReadingError("a Stripe subscription item without a price")
     status = state.from_stripe(str(sub.get("status")))
     period_end = _time(item.get("current_period_end"))
+    # The renewal that failed is the one for the current period: it was due at its start.
+    due_since = _time(item.get("current_period_start")) if status == "past_due" else None
     if status == "canceled":
         # Canceled now (non-payment, or by Stripe's settings) ends the paid time when it ended;
         # a cancel at the period end ends it there.
@@ -164,6 +174,7 @@ def subscription_reading(sub: Mapping[str, Any], as_of: datetime) -> Subscriptio
         price=_price(price),
         item_ref=_ref(item.get("id"), "si_"),
         as_of=as_of,
+        due_since=due_since,
     )
 
 
@@ -301,7 +312,7 @@ class Stripe:
     # --- Checkout ---------------------------------------------------------------------------
 
     async def start(self, request: CheckoutRequest) -> CheckoutStarted:
-        expires = int(datetime.now(UTC).timestamp()) + CHECKOUT_MINUTES * 60 + 60
+        expires = int(datetime.now(UTC).timestamp()) + CHECKOUT_MINUTES * 60
         form = {
             "mode": "subscription",
             "line_items[0][price]": request.price.provider_ref,
@@ -314,6 +325,7 @@ class Stripe:
             "metadata[workspace]": request.tenant_id,
             "subscription_data[metadata][checkout]": request.checkout_id,
             "subscription_data[metadata][workspace]": request.tenant_id,
+            "subscription_data[billing_mode][type]": "flexible",
         }
         if request.customer_ref:
             form["customer"] = request.customer_ref
@@ -326,7 +338,30 @@ class Stripe:
             raise RefusedReadingError("Stripe answered a checkout page that is not Stripe's")
         if session.get("client_reference_id") != request.checkout_id:
             raise RefusedReadingError("Stripe answered another checkout")
-        return CheckoutStarted(session_ref=_ref(session.get("id"), "cs_"), url=url)
+        return CheckoutStarted(
+            session_ref=_ref(session.get("id"), "cs_"),
+            url=url,
+            expires_at=_time(session.get("expires_at")),
+        )
+
+    async def expire(self, session_ref: str) -> CheckoutStatus:
+        """Expire an open session so it can no longer be paid. Stripe "Returns an error if the
+        Checkout Session has already expired or isn't in an expireable state": the session is
+        then read, and its status (expired, or complete if it was paid first) returned."""
+        path = f"/v1/checkout/sessions/{_ref(session_ref, 'cs_')}"
+        try:
+            session = await _post(f"{path}/expire", {}, key=f"expire-{session_ref}")
+        except ProviderError as exc:
+            if exc.retry:
+                raise
+            session = await _get(path)
+        if session.get("object") != "checkout.session" or session.get("id") != session_ref:
+            raise RefusedReadingError("Stripe answered another checkout session")
+        _test_mode(session)
+        status = session.get("status")
+        if status == "expired":
+            return "expired"
+        return "complete" if status == "complete" else "open"
 
     async def read_checkout(self, session_ref: str, checkout_id: str) -> Reading:
         reading = await self._read_session(_ref(session_ref, "cs_"))
@@ -340,8 +375,56 @@ class Stripe:
         sub = await _get(f"/v1/subscriptions/{_ref(subscription_ref, 'sub_')}")
         return subscription_reading(sub, datetime.now(UTC))
 
+    async def preview(
+        self, current: SubscriptionReading, price: catalogue.Price, *, upgrade: bool
+    ) -> PlanPreview:
+        """What the change charges now. A downgrade is not prorated: nothing now. An upgrade:
+        the proration lines of Stripe's invoice preview for the change at ``proration_date``
+        (now, to the second), which the change is then made with."""
+        if not upgrade:
+            return PlanPreview(amount_minor=0, currency=price.currency)
+        if current.item_ref is None:
+            raise ProviderError("the Stripe subscription has no item", retry=False)
+        at = int(datetime.now(UTC).timestamp())
+        form = {
+            "customer": current.customer_ref,
+            "subscription": current.subscription_ref,
+            "subscription_details[items][0][id]": current.item_ref,
+            "subscription_details[items][0][price]": price.provider_ref,
+            "subscription_details[proration_behavior]": "always_invoice",
+            "subscription_details[proration_date]": str(at),
+        }
+        inv = await _post("/v1/invoices/create_preview", form, key=f"preview-{uuid.uuid4()}")
+        if inv.get("object") != "invoice":
+            raise RefusedReadingError("Stripe answered something other than an invoice")
+        _test_mode(inv)
+        if str(inv.get("currency", "")).upper() != price.currency:
+            raise RefusedReadingError("a Stripe preview in another currency than the price")
+        lines = inv.get("lines")
+        data = lines.get("data") if isinstance(lines, dict) else None
+        if not isinstance(data, list) or (isinstance(lines, dict) and lines.get("has_more")):
+            raise RefusedReadingError("a Stripe preview whose lines cannot all be read")
+        total = 0
+        for line in data:
+            parent = line.get("parent") if isinstance(line, dict) else None
+            details = parent.get("subscription_item_details") if isinstance(parent, dict) else None
+            amount = line.get("amount") if isinstance(line, dict) else None
+            if isinstance(details, dict) and details.get("proration") is True:
+                if not isinstance(amount, int) or isinstance(amount, bool):
+                    raise RefusedReadingError("a Stripe proration line without an amount")
+                total += amount
+        return PlanPreview(amount_minor=max(total, 0), currency=price.currency, proration_date=at)
+
     async def change(
-        self, current: SubscriptionReading, price: catalogue.Price, *, upgrade: bool, key: str
+        self,
+        current: SubscriptionReading,
+        price: catalogue.Price,
+        *,
+        upgrade: bool,
+        key: str,
+        proration_date: int | None = None,
+        since: datetime | None = None,
+        final: bool = False,
     ) -> PlanChange:
         if current.item_ref is None:
             raise ProviderError("the Stripe subscription has no item", retry=False)
@@ -352,8 +435,23 @@ class Stripe:
         }
         if upgrade:
             form["payment_behavior"] = "pending_if_incomplete"
+            if proration_date is not None:
+                # The preview's date: the charge is the amount the admin was shown.
+                form["proration_date"] = str(proration_date)
         sub = await _post(f"/v1/subscriptions/{current.subscription_ref}", form, key=key)
         return PlanChange(reading=subscription_reading(sub, datetime.now(UTC)))
+
+    async def end(self, subscription_ref: str) -> Ended:
+        path = f"/v1/subscriptions/{_ref(subscription_ref, 'sub_')}"
+        sub = await _get(path)
+        if sub.get("id") != subscription_ref:
+            raise RefusedReadingError("Stripe answered another subscription")
+        if sub.get("status") in _STOPPED:
+            return "already_ended"
+        ended = await _delete(path)
+        if ended.get("status") not in _STOPPED:
+            raise ProviderError("the Stripe subscription was not canceled", retry=True)
+        return "ended"
 
     async def _set_cancel(
         self, current: SubscriptionReading, cancel: bool, key: str
@@ -384,6 +482,9 @@ class _CheckoutCapability:
     async def read(self, session_ref: str, checkout_id: str) -> Reading:
         return await self._impl.read_checkout(session_ref, checkout_id)
 
+    async def expire(self, session_ref: str) -> CheckoutStatus:
+        return await self._impl.expire(session_ref)
+
 
 def build() -> PaymentProvider:
     impl = Stripe()
@@ -394,6 +495,5 @@ def build() -> PaymentProvider:
         webhooks=impl,
         checkout=_CheckoutCapability(impl),
         subscriptions=impl,
-        webhook_ips=WEBHOOK_IPS,
         checkout_hosts=CHECKOUT_HOSTS,
     )

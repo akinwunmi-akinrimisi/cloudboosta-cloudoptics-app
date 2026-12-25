@@ -11,7 +11,9 @@ workspace route does (sign-in, admin role, support read-only); the webhooks chec
   processed again), 200 at once; ``billing.jobs`` does the rest.
 
 Every outside call is made with no database connection held (``db.release`` / ``db.resume``,
-ADR-029 section 8).
+ADR-029 section 8). A call that follows a change here (end a duplicate subscription, expire a
+lapsed checkout, make a Paystack plan change, tell staff) is queued in the change's transaction
+(``outbox``) and made after its commit.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ from pydantic.alias_generators import to_camel
 from sqlalchemy import text
 
 from cloudoptics.audit import log as audit
-from cloudoptics.billing import catalogue, jobs, service, state
+from cloudoptics.billing import catalogue, jobs, outbox, service, state
 from cloudoptics.billing.catalogue import RANK, Currency, Interval, PaidPlan, Plan
 from cloudoptics.billing.providers import registry
 from cloudoptics.billing.providers.base import (
@@ -48,6 +50,10 @@ log = logging.getLogger(__name__)
 
 #: A webhook body larger than this is refused (Stripe's and Paystack's are a few kilobytes).
 MAX_BODY = 256 * 1024
+#: How old a previewed proration date may be when the change is confirmed (the amount shown is
+#: then still the amount charged), and how far ahead of this server's clock.
+PREVIEW_FRESH = 3600
+PREVIEW_SKEW = 60
 
 #: The event types each provider's plug-in reads; any other is stored as ignored, unread.
 HANDLED: dict[str, tuple[str, ...]] = {
@@ -60,7 +66,6 @@ INSERT_EVENT = text(
     "VALUES (:p, :k, :type, :ref, :status, :outcome) "
     "ON CONFLICT (provider, dedup_key) DO NOTHING RETURNING status"
 )
-SET_STARTS = text("UPDATE billing_checkout SET starts_at = :starts WHERE id = :id")
 CONNECTIONS_IN_USE = service.CONNECTIONS_IN_USE
 
 
@@ -105,13 +110,29 @@ class PriceOut(ApiModel):
     partner: bool
 
 
+Unavailable = Literal[
+    "current",
+    "deleting",
+    "past_due",
+    "ending",
+    "change_scheduled",
+    "change_pending",
+    "below_band",
+    "no_price",
+]
+
+
 class PlanOut(ApiModel):
     plan: Plan
     features: list[catalogue.Feature]
     prices: list[PriceOut]
-    #: Why it cannot be chosen now: ``current`` (the plan you have), ``below_band`` (your
+    #: Why it cannot be chosen now (the API refuses it): ``current`` (the plan you have, or
+    #: the one running to the end of its paid period), ``deleting`` (the workspace is being
+    #: deleted), ``past_due`` (an invoice is unpaid), ``ending`` (the plan is set to end:
+    #: keep it first, or choose again after its period ends), ``change_scheduled`` or
+    #: ``change_pending`` (a change is waiting to start or being made), ``below_band`` (your
     #: spend band needs a bigger plan) or ``no_price`` (not sold in this currency yet).
-    unavailable: Literal["current", "below_band", "no_price"] | None
+    unavailable: Unavailable | None
 
 
 class BandOut(ApiModel):
@@ -155,6 +176,8 @@ class BillingOut(ApiModel):
     #: Past due: the plan is kept until this time unless paid.
     past_due_until: datetime | None
     scheduled_change: ChangeOut | None
+    #: A Paystack plan change is being made (its provider calls have not finished).
+    change_pending: bool
     design_partner: bool
     design_partner_until: date | None
     naira_price_locked_until: datetime | None
@@ -189,6 +212,33 @@ class ChangeIn(ApiModel):
     model_config = STRICT
 
     plan: PaidPlan
+    #: The proration date from the preview the admin confirmed (Stripe upgrades): the change
+    #: is then charged exactly what was shown. Older than an hour: refused, preview again.
+    proration_date: int | None = None
+
+
+class PreviewIn(ApiModel):
+    model_config = STRICT
+
+    plan: PaidPlan
+
+
+class PreviewOut(ApiModel):
+    """What a plan change will do, shown before it is confirmed (WCAG 2.2 SC 3.3.4)."""
+
+    plan: PaidPlan
+    upgrade: bool
+    #: ``now``: charged now and applied once paid (a Stripe upgrade); ``period_end``: nothing
+    #: charged now, the new plan starts at ``startsAt`` (a downgrade, or any Paystack change).
+    when: Literal["now", "period_end"]
+    #: Charged now (Stripe's own invoice preview: the proration for the rest of the period).
+    amount_due: str
+    #: The new plan's price per interval.
+    new_amount: str
+    currency: Currency
+    #: Send it back with the change, so the charge is the amount shown.
+    proration_date: int | None
+    starts_at: datetime | None
 
 
 class InvoiceOut(ApiModel):
@@ -209,6 +259,12 @@ class InvoiceOut(ApiModel):
 
 def _conflict(code: str, title: str) -> ApiProblem:
     return ApiProblem(status.HTTP_409_CONFLICT, code, title)
+
+
+def _deleting() -> ApiProblem:
+    return _conflict(
+        "deletion_scheduled", "This workspace is being deleted, so its plan cannot be changed."
+    )
 
 
 def _unavailable() -> ApiProblem:
@@ -237,7 +293,14 @@ async def summary(
     used = int((await session.execute(CONNECTIONS_IN_USE)).scalar_one())
     unlimited = "unlimited_cloud_accounts" in catalogue.FEATURES[effective]
     change = await service.scheduled_change(session)
-    open_checkout = await service.open_checkout(session, now)
+    pending = await service.change_pending(session, now)
+    opened = await service.open_checkout(session, now)
+    deleting = await service.deletion_scheduled(session, tenant_id)
+    live = state.live(a, now)
+    ending = live and (a.cancel_at_period_end or a.status == "canceled")
+    waiting: Unavailable | None = (
+        "change_scheduled" if change else "change_pending" if pending else None
+    )
     plans = []
     for plan in catalogue.PLANS:
         prices = []
@@ -253,12 +316,22 @@ async def summary(
                             partner=price.partner,
                         )
                     )
-        unavailable: Literal["current", "below_band", "no_price"] | None = None
-        if plan == a.plan and a.status in state.LIVE_STATUSES:
+        unavailable: Unavailable | None = None
+        if plan == a.plan and live:
             unavailable = "current"
-        elif plan != "free" and RANK[plan] < RANK[band.plan]:
+        elif deleting:
+            unavailable = "deleting"
+        elif a.status == "past_due":
+            unavailable = "past_due"
+        elif plan == "free":
+            unavailable = None
+        elif ending:
+            unavailable = "ending"
+        elif waiting is not None:
+            unavailable = waiting
+        elif RANK[plan] < RANK[band.plan]:
             unavailable = "below_band"
-        elif plan != "free" and not prices:
+        elif not prices:
             unavailable = "no_price"
         plans.append(
             PlanOut(
@@ -280,14 +353,15 @@ async def summary(
         cancel_at_period_end=a.cancel_at_period_end,
         kept_plan=a.kept_plan if a.kept_until and now < a.kept_until else None,
         kept_until=a.kept_until if a.kept_until and now < a.kept_until else None,
-        past_due_until=a.due_since + state.PAST_DUE_GRACE if a.due_since else None,
+        past_due_until=a.due_since + service.grace() if a.due_since else None,
         scheduled_change=ChangeOut(plan=change.plan, starts_at=change.starts_at)
         if change
         else None,
+        change_pending=pending,
         design_partner=partner,
         design_partner_until=date.fromisoformat(until) if partner and until else None,
         naira_price_locked_until=stored.price_locked_until,
-        checkout_open=open_checkout is not None,
+        checkout_open=opened is not None and opened.kind == "checkout",
         band=BandOut(
             average_usd=str(band.average_usd),
             months=band.months,
@@ -352,6 +426,7 @@ async def start_checkout(
             "no_price",
             "This plan is not sold in this currency yet.",
         )
+    await service.expire_lapsed(session, now)
     current = await service.open_checkout(session, now)
     if current is not None:
         if (
@@ -365,7 +440,9 @@ async def start_checkout(
             "checkout_open",
             "Another checkout was started in the last 30 minutes. Finish it, or try again later.",
         )
-    checkout_id = await service.insert_checkout(session, tenant_id, price, by=access.user.id)
+    checkout_id = await service.insert_checkout(
+        session, tenant_id, price, by=access.user.id, expires_at=now + service.CHECKOUT_TTL
+    )
     await audit.record(
         session,
         tenant_id=tenant_id,
@@ -392,7 +469,9 @@ async def start_checkout(
         success_url=success,
         cancel_url=cancel,
     )
+    queued = outbox.take(session)
     await db.release(session)
+    await outbox.kick(queued)  # the lapsed checkouts' sessions are expired at Stripe
     try:
         started = await provider.checkout.start(started_with)
     except ProviderError:
@@ -401,8 +480,15 @@ async def start_checkout(
         await session.commit()
         raise _unavailable() from None
     await db.resume(session)
+    # The local expiry is the provider's (Stripe's session ``expires_at``), so the checkout
+    # lapses here when it can no longer be paid there (review S5).
     await service.update_checkout(
-        session, checkout_id, "open", session_ref=started.session_ref, url=started.url
+        session,
+        checkout_id,
+        "open",
+        session_ref=started.session_ref,
+        url=started.url,
+        expires_at=started.expires_at,
     )
     return CheckoutOut(checkout_id=checkout_id, url=started.url)
 
@@ -432,7 +518,19 @@ async def refresh_checkout(
             actor=user_actor(request, access.user.id),
             tenant_id=access.tenant_id,
         )
+        await _flush(session)
     return await summary(session, access.tenant_id)
+
+
+async def _flush(session: Session) -> None:
+    """Make the provider calls this request queued (``outbox``): after committing them, with no
+    connection held; then the request's next transaction."""
+    queued = outbox.take(session)
+    if not queued:
+        return
+    await db.release(session)
+    await outbox.kick(queued)
+    await db.resume(session)
 
 
 # --- Plan changes ----------------------------------------------------------------------------
@@ -462,43 +560,127 @@ async def _apply(
             )
 
 
-@router.post("/change", response_model=BillingOut)
-async def change_plan(
-    body: ChangeIn, request: Request, access: AdminAccess, session: Session
-) -> BillingOut:
-    """Upgrade or downgrade. Stripe: an upgrade is charged now (the difference for the rest of
-    the period) and applies once paid; a downgrade applies to the next invoice and the higher
-    plan is kept until the period ends. Paystack: the change starts on the next payment date."""
-    tenant_id = access.tenant_id
-    now = datetime.now(UTC)
+def _pending() -> ApiProblem:
+    return _conflict("change_pending", "A plan change is being made. Try again in a minute.")
+
+
+async def _changeable(
+    session: Session, tenant_id: uuid.UUID, plan: PaidPlan, now: datetime
+) -> tuple[service.Stored, catalogue.Price, bool]:
+    """The checks a plan change (and its preview) must pass: the account (locked), the
+    catalogue price and whether it is an upgrade."""
     stored = await _bound(session, tenant_id)
     a = stored.account
+    if await service.deletion_scheduled(session, tenant_id):
+        raise _deleting()
+    if a.status == "past_due":
+        # A change while an invoice is unpaid could credit time that was never paid.
+        raise _conflict("past_due", "An invoice is unpaid. Pay it first, then change the plan.")
     if a.cancel_at_period_end:
         raise _conflict("canceling", "This plan is set to end. Keep it first, then change it.")
-    if body.plan == a.plan:
+    if plan == a.plan:
         raise _conflict("same_plan", "This workspace is already on this plan.")
     band = await service.band(session, now.date())
-    if RANK[body.plan] < RANK[band.plan]:
+    if RANK[plan] < RANK[band.plan]:
         raise _conflict(
             "below_band", f"Your spend band needs the {band.plan.title()} plan or above."
         )
     if await service.scheduled_change(session) is not None:
         raise _conflict("change_scheduled", "A plan change is already waiting to start.")
+    if await service.change_pending(session, now):
+        raise _pending()
     assert stored.currency is not None and stored.interval is not None
     partner = service.design_partner(tenant_id, now.date())
-    price = service.cat().price(body.plan, stored.currency, stored.interval, partner=partner)
+    price = service.cat().price(plan, stored.currency, stored.interval, partner=partner)
     if price is None:
         raise ApiProblem(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "no_price",
             "This plan is not sold in this currency yet.",
         )
+    return stored, price, RANK[plan] > RANK[a.plan]
+
+
+@router.post("/change/preview", response_model=PreviewOut)
+async def preview_change(body: PreviewIn, access: AdminAccess, session: Session) -> PreviewOut:
+    """What a change will do, for the admin to confirm (WCAG 2.2 SC 3.3.4). A Stripe upgrade:
+    Stripe's own invoice preview (the proration lines, charged now) and the proration date the
+    change must then use. A downgrade, or any Paystack change: nothing now, the new price from
+    the period end. Writes nothing."""
+    tenant_id = access.tenant_id
+    now = datetime.now(UTC)
+    stored, price, upgrade = await _changeable(session, tenant_id, body.plan, now)
+    a = stored.account
+    if not upgrade or stored.provider != "stripe":
+        return PreviewOut(
+            plan=body.plan,
+            upgrade=upgrade,
+            when="period_end",
+            amount_due=catalogue.amount_text(0, price.currency),
+            new_amount=price.amount,
+            currency=price.currency,
+            proration_date=None,
+            starts_at=a.period_end,
+        )
+    provider = registry.get(stored.provider)
+    sub_ref = a.subscription_ref
+    assert sub_ref is not None
+    await db.release(session)
+    try:
+        current = await provider.subscriptions.fetch(sub_ref)
+        preview = await provider.subscriptions.preview(current, price, upgrade=True)
+    except ProviderError:
+        await db.resume(session)
+        raise _unavailable() from None
+    await db.resume(session)
+    return PreviewOut(
+        plan=body.plan,
+        upgrade=True,
+        when="now",
+        amount_due=catalogue.amount_text(preview.amount_minor, preview.currency),
+        new_amount=price.amount,
+        currency=preview.currency,
+        proration_date=preview.proration_date,
+        starts_at=now,
+    )
+
+
+@router.post("/change", response_model=BillingOut)
+async def change_plan(
+    body: ChangeIn, request: Request, access: AdminAccess, session: Session
+) -> BillingOut:
+    """Upgrade or downgrade. Stripe: an upgrade is charged now (the difference for the rest of
+    the period, at the previewed proration date) and applies once paid; a downgrade applies to
+    the next invoice and the higher plan is kept until the period ends. Paystack: the change
+    starts on the next payment date; its calls are made by an outbox task after the commit
+    (``billing.changes``), and the page shows it pending until they finish."""
+    tenant_id = access.tenant_id
+    now = datetime.now(UTC)
+    stored, price, upgrade = await _changeable(session, tenant_id, body.plan, now)
+    a = stored.account
+    if body.proration_date is not None:
+        clock = int(time.time())
+        if not clock - PREVIEW_FRESH <= body.proration_date <= clock + PREVIEW_SKEW:
+            raise _conflict(
+                "preview_expired",
+                "The price shown is out of date. Look at the change again, then confirm it.",
+            )
+    await service.expire_lapsed(session, now)
     if await service.open_checkout(session, now) is not None:
         raise _conflict("checkout_open", "Another payment step is in progress. Try again soon.")
-    upgrade = RANK[body.plan] > RANK[a.plan]
+    provider = registry.get(stored.provider)  # type: ignore[arg-type]
+    sub_ref = a.subscription_ref
+    assert sub_ref is not None
+    paystack = provider.name == "paystack"
     # The guard row: the one-open-per-workspace index stops a second change running at once.
+    # A Paystack change's guard has no expiry: it is open until its task finishes.
     guard = await service.insert_checkout(
-        session, tenant_id, price, kind="change", by=access.user.id
+        session,
+        tenant_id,
+        price,
+        kind="change",
+        by=access.user.id,
+        expires_at=None if paystack else now + service.CHECKOUT_TTL,
     )
     await audit.record(
         session,
@@ -510,30 +692,33 @@ async def change_plan(
         before={"plan": a.plan},
         after={"plan": body.plan, "upgrade": upgrade},
     )
-    provider = registry.get(stored.provider)  # type: ignore[arg-type]
-    sub_ref = a.subscription_ref
-    assert sub_ref is not None
+    if paystack:
+        await outbox.enqueue(
+            session, "change_plan", provider.name, sub_ref, "plan_change", checkout_id=guard
+        )
+        await _flush(session)
+        return await summary(session, tenant_id)
+    queued = outbox.take(session)
     await db.release(session)
+    await outbox.kick(queued)
     try:
         current = await provider.subscriptions.fetch(sub_ref)
         change = await provider.subscriptions.change(
-            current, price, upgrade=upgrade, key=f"change-{guard}"
+            current,
+            price,
+            upgrade=upgrade,
+            key=f"change-{guard}",
+            proration_date=body.proration_date if upgrade else None,
         )
-        after_old = await provider.subscriptions.fetch(sub_ref) if change.scheduled_ref else None
     except ProviderError:
         await db.resume(session)
         await service.update_checkout(session, guard, "failed")
         await session.commit()
         raise _unavailable() from None
     await db.resume(session)
-    if change.scheduled_ref:
-        await service.update_checkout(
-            session, guard, "scheduled", subscription_ref=change.scheduled_ref
-        )
-        await session.execute(SET_STARTS, {"id": guard, "starts": change.starts_at})
-    else:
-        await service.update_checkout(session, guard, "complete", subscription_ref=sub_ref)
-    await _apply(request, access, session, provider.name, change.reading, after_old)
+    await service.update_checkout(session, guard, "complete", subscription_ref=sub_ref)
+    await _apply(request, access, session, provider.name, change.reading)
+    await _flush(session)
     return await summary(session, tenant_id)
 
 
@@ -543,17 +728,24 @@ async def cancel_plan(request: Request, access: AdminAccess, session: Session) -
     stored = await _bound(session, access.tenant_id)
     if stored.account.cancel_at_period_end:
         return await summary(session, access.tenant_id)
+    if await service.change_pending(session, datetime.now(UTC)):
+        raise _pending()
     return await _set_cancel(request, access, session, stored, cancel=True)
 
 
 @router.post("/resume", response_model=BillingOut)
 async def resume_plan(request: Request, access: AdminAccess, session: Session) -> BillingOut:
-    """Keep a plan that was set to end."""
+    """Keep a plan that was set to end. Refused once the workspace's deletion is scheduled (its
+    plan is ended when it is deleted, review B2)."""
     stored = await _bound(session, access.tenant_id)
+    if await service.deletion_scheduled(session, access.tenant_id):
+        raise _deleting()
     if not stored.account.cancel_at_period_end:
         return await summary(session, access.tenant_id)
     if await service.scheduled_change(session) is not None:
         raise _conflict("change_scheduled", "A plan change is waiting to start instead.")
+    if await service.change_pending(session, datetime.now(UTC)):
+        raise _pending()
     return await _set_cancel(request, access, session, stored, cancel=False)
 
 
@@ -579,17 +771,22 @@ async def _set_cancel(
     await db.release(session)
     try:
         current = await provider.subscriptions.fetch(sub_ref)
-        key = f"{'cancel' if cancel else 'resume'}-{sub_ref}-{int(time.time()) // 60}"
-        reading = await (
+        # One key per request (Stripe answers a reused key with its first response, so a key
+        # shared by a cancel and a later resume made the second a no-op; review S6). Then the
+        # subscription is read again: the page shows what the provider holds.
+        key = f"{'cancel' if cancel else 'resume'}-{uuid.uuid4()}"
+        await (
             provider.subscriptions.cancel(current, key=key)
             if cancel
             else provider.subscriptions.resume(current, key=key)
         )
+        reading = await provider.subscriptions.fetch(sub_ref)
     except ProviderError:
         await db.resume(session)
         raise _unavailable() from None
     await db.resume(session)
     await _apply(request, access, session, provider.name, reading)
+    await _flush(session)
     return await summary(session, access.tenant_id)
 
 
@@ -635,9 +832,15 @@ async def _read_capped(request: Request) -> bytes | None:
 async def webhook(provider: catalogue.ProviderName, request: Request) -> JSONResponse:
     settings = get_settings()
     plugin = registry.get(provider)
-    if settings.billing_webhook_check_ip and client_ip(request) not in plugin.webhook_ips:
-        log.warning("billing: a %s webhook from an address not on its published list", provider)
-        return JSONResponse({"detail": "Forbidden"}, status_code=status.HTTP_403_FORBIDDEN)
+    if settings.billing_webhook_check_ip:
+        address = client_ip(request)
+        if address not in settings.billing_webhook_ips(provider):
+            # The address is logged, so a change to the provider's list shows at once (the
+            # list is a setting: billing_stripe_webhook_ips, billing_paystack_webhook_ips).
+            log.warning(
+                "billing: a %s webhook from %s, not on its published list", provider, address
+            )
+            return JSONResponse({"detail": "Forbidden"}, status_code=status.HTTP_403_FORBIDDEN)
     declared = request.headers.get("content-length", "")
     if declared.isdigit() and int(declared) > MAX_BODY:
         return JSONResponse({"detail": "Too large"}, status_code=413)
@@ -675,7 +878,9 @@ async def webhook(provider: catalogue.ProviderName, request: Request) -> JSONRes
                 from cloudoptics.platform.jobs import get_job_app
 
                 await jobs.defer_event(get_job_app(), provider, event.dedup_key)
-            except Exception:
+            except Exception as exc:
                 # The event is stored; the sweep queues it within minutes.
-                log.exception("billing: could not queue a %s event", provider)
+                log.warning(
+                    "billing: could not queue a %s event (%s)", provider, type(exc).__name__
+                )
     return JSONResponse({"received": True})

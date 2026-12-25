@@ -13,6 +13,7 @@ Only the provider's own API hosts are called: the base URLs are constants, not s
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -46,32 +47,41 @@ async def call(
     body: dict[str, Any] | None = None,
     params: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """One request; the JSON object answered, or ``ProviderError``."""
+    """One request; the JSON object answered, or ``ProviderError``. The answer is read as it
+    streams in and refused once past ``MAX_BYTES``, so an answer without a length (or with a
+    wrong one) is never held whole in memory first."""
     if not secret:
         raise ProviderError(f"{provider} is not configured", retry=False)
     sent = {"Authorization": f"Bearer {secret}", **(headers or {})}
     try:
-        async with httpx.AsyncClient(transport=_transport, timeout=TIMEOUT) as client:
-            response = await client.request(
+        async with (
+            httpx.AsyncClient(transport=_transport, timeout=TIMEOUT) as client,
+            client.stream(
                 method, url, headers=sent, data=form, json=body, params=params
-            )
+            ) as response,
+        ):
+            status = response.status_code
+            declared = response.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > MAX_BYTES:
+                raise ProviderError(f"{provider} answered too much", status=status)
+            raw = bytearray()
+            async for chunk in response.aiter_bytes():
+                raw.extend(chunk)
+                if len(raw) > MAX_BYTES:
+                    raise ProviderError(f"{provider} answered too much", status=status)
     except httpx.HTTPError as exc:
         log.warning("%s %s request failed: %s", provider, method, type(exc).__name__)
         raise ProviderError(f"{provider} could not be reached") from None
-    if len(response.content) > MAX_BYTES:
-        raise ProviderError(f"{provider} answered too much", status=response.status_code)
     try:
-        payload = response.json()
+        payload = json.loads(bytes(raw)) if raw else None
     except ValueError:
         payload = None
-    if response.status_code >= 400 or not isinstance(payload, dict):
+    if status >= 400 or not isinstance(payload, dict):
         code = _error_code(payload)
-        log.warning("%s %s answered %s %s", provider, method, response.status_code, code)
-        retry = response.status_code in (408, 409, 425, 429) or response.status_code >= 500
+        log.warning("%s %s answered %s %s", provider, method, status, code)
+        retry = status in (408, 409, 425, 429) or status >= 500
         raise ProviderError(
-            f"{provider} answered {response.status_code} {code}".strip(),
-            status=response.status_code,
-            retry=retry,
+            f"{provider} answered {status} {code}".strip(), status=status, retry=retry, code=code
         )
     return payload
 

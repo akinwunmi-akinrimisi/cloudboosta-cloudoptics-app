@@ -1,5 +1,6 @@
 """Process settings, read from environment variables prefixed ``CLOUDOPTICS_``."""
 
+import ipaddress
 import re
 import uuid
 from datetime import date
@@ -21,6 +22,23 @@ PLACEHOLDER_TEMPLATE_BASE = "https://cloudoptics-templates.invalid/cfn/v1"
 # cloudoptics-public-<12-digit account ID>, virtual-hosted-style S3 URL over HTTPS.
 _TEMPLATE_HOST = re.compile(r"cloudoptics-public-\d{12}\.s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com")
 _PRINCIPAL_ARN = re.compile(r"arn:aws:iam::(\d{12}):role/[\w+=,.@/-]+")
+
+
+# The addresses each payment provider sends webhooks from, as published (read 25 Dec 2026):
+# docs.stripe.com/ips "Webhook notifications" (machine list stripe.com/files/ips/ips_webhooks.txt;
+# Stripe gives seven days' notice of a change on its api-announce list), and Paystack's
+# "IP whitelisting" (docs-v2.paystack.com/docs/payments/webhooks/).
+STRIPE_WEBHOOK_IPS = (
+    "3.18.12.63,3.130.192.231,13.235.14.237,13.235.122.149,18.211.135.69,35.154.171.200,"
+    "52.15.183.38,54.88.130.119,54.88.130.237,54.187.174.169,54.187.205.235,54.187.216.72,"
+    "35.157.207.129,3.69.109.8,3.120.168.93"
+)
+PAYSTACK_WEBHOOK_IPS = "52.31.139.75,52.49.173.169,52.214.14.220"
+
+
+def _addresses(value: str) -> frozenset[str]:
+    """Comma-separated IP addresses (blanks ignored), normalised; ValueError on anything else."""
+    return frozenset(str(ipaddress.ip_address(v.strip())) for v in value.split(",") if v.strip())
 
 
 def _workspace_ids(value: str) -> tuple[uuid.UUID, ...]:
@@ -348,6 +366,14 @@ class Settings(BaseSettings):
     # Accept webhooks only from the addresses each provider publishes (read through
     # ``trusted_ip_header``). Turn off for a local tunnel such as ``stripe listen``.
     billing_webhook_check_ip: bool = True
+    # Those addresses, comma-separated (by default the published lists above): when a provider
+    # announces a new one, set it here, with no release. A webhook from any other address is
+    # refused (403) and logged with the address, so a missed change shows in the logs.
+    billing_stripe_webhook_ips: str = STRIPE_WEBHOOK_IPS
+    billing_paystack_webhook_ips: str = PAYSTACK_WEBHOOK_IPS
+    # How many days an unpaid plan is kept, from when the provider says the payment failed
+    # (founder decision D5, 1 to 60; Stripe's own retries end sooner or later than this).
+    billing_past_due_grace_days: int = 14
     # Design partners (PRD section 7: free during beta, then a launch price): comma-separated
     # workspace ids, and the date their free use ends (empty: no end date, founder decision D3).
     billing_design_partners: str = ""
@@ -473,6 +499,32 @@ class Settings(BaseSettings):
                     "billing_design_partner_until must be a date (YYYY-MM-DD)"
                 ) from exc
         return value.strip()
+
+    @field_validator("billing_stripe_webhook_ips", "billing_paystack_webhook_ips")
+    @classmethod
+    def _webhook_ips(cls, value: str, info: ValidationInfo) -> str:
+        try:
+            found = _addresses(value)
+        except ValueError as exc:
+            raise ValueError(f"{info.field_name} must be comma-separated IP addresses") from exc
+        if not found:
+            raise ValueError(f"{info.field_name} must name at least one address")
+        return value
+
+    @field_validator("billing_past_due_grace_days")
+    @classmethod
+    def _grace_days(cls, value: int) -> int:
+        if not 1 <= value <= 60:
+            raise ValueError("billing_past_due_grace_days must be 1 to 60")
+        return value
+
+    def billing_webhook_ips(self, provider: str) -> frozenset[str]:
+        """The addresses ``provider``'s webhooks may come from."""
+        if provider == "stripe":
+            return _addresses(self.billing_stripe_webhook_ips)
+        if provider == "paystack":
+            return _addresses(self.billing_paystack_webhook_ips)
+        return frozenset()
 
     @property
     def design_partner_ids(self) -> tuple[uuid.UUID, ...]:

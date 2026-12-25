@@ -216,8 +216,12 @@ async def schedule_tenant_deletion(
             "deletion_already_scheduled",
             "This workspace is already scheduled for deletion.",
         )
-    if await billing_service.live_subscription(session, access.tenant_id):
-        # ADR-032: the paid plan would keep charging with no workspace left to use it.
+    if get_settings().billing_enabled and await billing_service.live_subscription(
+        session, access.tenant_id
+    ):
+        # ADR-032: the paid plan would keep charging with no workspace left to use it. Only
+        # with billing on: off, the page this points to answers 404, and a plan left at the
+        # provider is ended by the deletion itself (billing.service.end_for_deletion).
         raise ApiProblem(
             status.HTTP_409_CONFLICT,
             "paid_plan_active",

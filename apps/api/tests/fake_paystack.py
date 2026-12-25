@@ -1,10 +1,17 @@
 """A fake Paystack API in test mode (an ``httpx`` transport) for the billing tests.
 
 Install it with ``billing.providers.http.set_transport(fake.transport())``; nothing reaches
-Paystack. Every answer copies the envelope and objects documented at paystack.com/docs/api
-(read 25 Dec 2026): ``{"status": true, "message": ..., "data": ...}``; Initialize Transaction,
-Verify Transaction, Create / List / Fetch / Enable / Disable Subscription, with amounts in kobo
-and ``domain: "test"``. Errors are ``{"status": false, "message": ...}`` with a 4xx status.
+Paystack. Every answer copies the envelope and objects documented at docs-v2.paystack.com/docs/
+api (read 25 Dec 2026): ``{"status": true, "message": ..., "data": ...}``; Initialize
+Transaction, Verify Transaction, Create / List (``customer`` the customer's integer id,
+``perPage`` default 50, ``page``, with ``meta``) / Fetch / Enable / Disable Subscription, with
+amounts in kobo and ``domain: "test"``. Errors are ``{"status": false, "message": ...}`` with a
+4xx status. Paystack keeps one customer per email, so one payer paying twice is one customer.
+
+Failure modes for the tests: ``refuse[path]`` answers every POST to ``path`` with that error
+and does nothing; ``fail_once[path]`` answers the next N with 503 and does nothing;
+``lose_answer[path]`` does the next N but answers 500 (the answer lost on the way back).
+``clock`` fixes the time objects are stamped with (``paid_at``, ``createdAt``).
 
 ``pay(reference)`` stands in for the customer paying on the hosted page: the transaction
 succeeds, the customer and the subscription on the transaction's plan exist, and the events
@@ -90,6 +97,13 @@ class FakePaystack:
     #: Paystack creates the subscription after the charge: off, ``pay`` leaves it to a later
     #: ``create_subscription_for`` (the out-of-order case).
     subscribe_on_pay: bool = True
+    refuse: dict[str, int] = field(default_factory=dict)
+    fail_once: dict[str, int] = field(default_factory=dict)
+    lose_answer: dict[str, int] = field(default_factory=dict)
+    clock: datetime | None = None
+
+    def _now(self) -> datetime:
+        return self.clock or datetime.now(UTC)
 
     def __post_init__(self) -> None:
         for n, price in enumerate(catalogue.load().prices):
@@ -112,13 +126,16 @@ class FakePaystack:
         path = request.url.path
         body = json.loads(request.content) if request.content else {}
         if request.method == "POST":
-            if path == "/transaction/initialize":
-                return self._initialize(body)
-            if path == "/subscription":
-                return self._create(body)
-            if path in ("/subscription/disable", "/subscription/enable"):
-                return self._toggle(body, path.endswith("enable"))
-            return self._error(404, "Not found")
+            if path in self.refuse:
+                return self._error(self.refuse[path], "Request refused")
+            if self.fail_once.get(path):
+                self.fail_once[path] -= 1
+                return self._error(503, "Service unavailable")
+            answer = self._post(path, body)
+            if self.lose_answer.get(path):
+                self.lose_answer[path] -= 1
+                return self._error(500, "An error occurred")
+            return answer
         if path.startswith("/transaction/verify/"):
             tx = self.transactions.get(path.rsplit("/", 1)[-1])
             if tx is None:
@@ -126,19 +143,22 @@ class FakePaystack:
             return self._ok("Verification successful", tx)
         if path == "/subscription":
             customer = request.url.params.get("customer")
+            per_page = int(request.url.params.get("perPage", "50"))
+            page = int(request.url.params.get("page", "1"))
             found = [s for s in self.subscriptions.values() if str(s["customer"]["id"]) == customer]
+            shown = found[(page - 1) * per_page : page * per_page]
             return httpx.Response(
                 200,
                 json={
                     "status": True,
                     "message": "Subscriptions retrieved",
-                    "data": found,
+                    "data": shown,
                     "meta": {
                         "total": len(found),
-                        "skipped": 0,
-                        "perPage": 50,
-                        "page": 1,
-                        "pageCount": 1,
+                        "skipped": (page - 1) * per_page,
+                        "perPage": per_page,
+                        "page": page,
+                        "pageCount": max(1, -(-len(found) // per_page)),
                     },
                 },
             )
@@ -147,6 +167,15 @@ class FakePaystack:
             if sub is None:
                 return self._error(404, "Subscription not found")
             return self._ok("Subscription retrieved successfully", sub)
+        return self._error(404, "Not found")
+
+    def _post(self, path: str, body: dict[str, Any]) -> httpx.Response:
+        if path == "/transaction/initialize":
+            return self._initialize(body)
+        if path == "/subscription":
+            return self._create(body)
+        if path in ("/subscription/disable", "/subscription/enable"):
+            return self._toggle(body, path.endswith("enable"))
         return self._error(404, "Not found")
 
     @staticmethod
@@ -167,7 +196,7 @@ class FakePaystack:
         if plan is None or body.get("currency") != "NGN" or not body.get("email"):
             return self._error(400, "Invalid plan")
         access = secrets.token_hex(8)
-        now = datetime.now(UTC)
+        now = self._now()
         self.transactions[reference] = {
             "id": 4099260516 + len(self.transactions),
             "domain": "test",
@@ -231,7 +260,7 @@ class FakePaystack:
         """The customer pays: returns the events Paystack sends (``charge.success``, then
         ``subscription.create`` when the subscription exists)."""
         tx = self.transactions[reference]
-        now = datetime.now(UTC)
+        now = self._now()
         customer = self._customer(tx["_email"])
         tx.update(
             status="success",
@@ -251,7 +280,7 @@ class FakePaystack:
     def create_subscription_for(self, reference: str) -> dict[str, Any]:
         tx = self.transactions[reference]
         plan = tx["plan_object"]
-        sub = self._subscription(tx["customer"], plan, datetime.now(UTC) + timedelta(days=30))
+        sub = self._subscription(tx["customer"], plan, self._now() + timedelta(days=30))
         return {"event": "subscription.create", "data": self._webhook_subscription(sub)}
 
     @staticmethod
@@ -264,7 +293,7 @@ class FakePaystack:
         self, customer: dict[str, Any], plan: dict[str, Any], next_payment: datetime
     ) -> dict[str, Any]:
         code = _code("SUB")
-        now = datetime.now(UTC)
+        now = self._now()
         sub = {
             "invoices": [],
             "customer": {
@@ -352,18 +381,24 @@ class FakePaystack:
         """A subscription or invoice event for subscription ``code``, as documented."""
         sub = self.subscriptions[code]
         if event_type.startswith("invoice."):
+            # A renewal: the invoice is the subscription's most recent one when it is fetched.
+            invoice = {
+                "domain": "test",
+                "invoice_code": _code("INV"),
+                "amount": sub["amount"],
+                "period_start": sub["next_payment_date"],
+                "period_end": sub["next_payment_date"],
+                "status": "success",
+                "paid": True,
+                "paid_at": sub["next_payment_date"],
+                "description": None,
+                "created_at": iso(self._now()),
+            }
+            sub["most_recent_invoice"] = dict(invoice)
             return {
                 "event": event_type,
                 "data": {
-                    "domain": "test",
-                    "invoice_code": _code("INV"),
-                    "amount": sub["amount"],
-                    "period_start": sub["next_payment_date"],
-                    "period_end": sub["next_payment_date"],
-                    "status": "success",
-                    "paid": True,
-                    "paid_at": sub["next_payment_date"],
-                    "description": None,
+                    **invoice,
                     "authorization": sub["authorization"],
                     "subscription": {
                         "status": sub["status"],

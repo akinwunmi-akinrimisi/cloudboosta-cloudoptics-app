@@ -25,11 +25,24 @@ class ProviderError(Exception):
     """A provider call failed. The message holds the HTTP status and the provider's error code
     or type only: never a key, a request body or personal data."""
 
-    def __init__(self, message: str, *, status: int | None = None, retry: bool = True) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        retry: bool = True,
+        code: str = "",
+        undone: bool | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
         #: Worth trying again later (network, 429, 5xx); a 4xx answer is not.
         self.retry = retry
+        #: The provider's error code or type (Stripe ``error.code``), when it gave one.
+        self.code = code
+        #: A Paystack plan change that failed after disabling the old subscription: whether the
+        #: old one was enabled again (``None``: nothing had been changed).
+        self.undone = undone
 
 
 class RefusedReadingError(ProviderError):
@@ -68,6 +81,11 @@ class SubscriptionReading:
     #: Stripe: the subscription item to change; Paystack: the email token that disables it.
     item_ref: str | None
     as_of: datetime
+    #: Past due: when the provider says the payment failed (Stripe: the start of the period
+    #: the unpaid renewal is for; Paystack: the most recent invoice's creation).
+    due_since: datetime | None = None
+    #: Paystack: when the subscription was created (a payment binds only one created after it).
+    created_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -106,6 +124,11 @@ class Reading:
     subscription: SubscriptionReading | None = None
     invoice: InvoiceReading | None = None
     checkout: CheckoutReading | None = None
+    #: Paystack: a paid checkout's payer's live subscriptions created at or after the payment,
+    #: oldest first. Paystack creates the subscription after the charge and keeps one customer
+    #: per email, so the service binds the first one on the checkout's plan that no other
+    #: workspace holds (review round 1, B1); none yet means the payment waits for it.
+    candidates: tuple[SubscriptionReading, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -126,6 +149,9 @@ class CheckoutStarted:
     session_ref: str
     #: The provider's hosted page (checked to be the provider's own https host).
     url: str
+    #: When the provider stops taking payment for it (Stripe's ``expires_at``); ``None`` when
+    #: the provider has no expiry (Paystack).
+    expires_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -136,6 +162,20 @@ class PlanChange:
     reading: SubscriptionReading | None
     scheduled_ref: str | None = None
     starts_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class PlanPreview:
+    """What a plan change will charge now (minor units: Stripe's proration lines; zero when the
+    change waits for the period end), and the proration date to make the change with."""
+
+    amount_minor: int
+    currency: Currency
+    proration_date: int | None = None
+
+
+#: What ending a subscription found: ended now, or already not charging again.
+Ended = Literal["ended", "already_ended"]
 
 
 class Webhooks(Protocol):
@@ -153,13 +193,33 @@ class Checkout(Protocol):
 
     async def read(self, session_ref: str, checkout_id: str) -> Reading: ...
 
+    async def expire(self, session_ref: str) -> CheckoutStatus:
+        """Stop the provider taking payment for a checkout; its status after."""
+        ...
+
 
 class Subscriptions(Protocol):
     async def fetch(self, subscription_ref: str) -> SubscriptionReading: ...
 
+    async def preview(
+        self, current: SubscriptionReading, price: Price, *, upgrade: bool
+    ) -> PlanPreview: ...
+
     async def change(
-        self, current: SubscriptionReading, price: Price, *, upgrade: bool, key: str
+        self,
+        current: SubscriptionReading,
+        price: Price,
+        *,
+        upgrade: bool,
+        key: str,
+        proration_date: int | None = None,
+        since: datetime | None = None,
+        final: bool = False,
     ) -> PlanChange: ...
+
+    async def end(self, subscription_ref: str) -> Ended:
+        """Stop the subscription charging again, now (a duplicate, or a deleted workspace's)."""
+        ...
 
     async def cancel(self, current: SubscriptionReading, *, key: str) -> SubscriptionReading: ...
 
@@ -175,7 +235,5 @@ class PaymentProvider:
     webhooks: Webhooks
     checkout: Checkout
     subscriptions: Subscriptions
-    #: The addresses the provider sends webhooks from (its published list).
-    webhook_ips: frozenset[str]
     #: The hosts its hosted checkout pages live on.
     checkout_hosts: frozenset[str]

@@ -10,21 +10,28 @@ body's hash, the type and the object to read) and answers 200 at once; this job 
 Jobs for one provider run one at a time (``run_lock``). A failure that is worth retrying (the
 provider unreachable, or an object whose workspace is not known yet because an earlier event
 has not been processed) leaves the event pending; the sweep queues it again, up to
-``MAX_ATTEMPTS``. Everything else closes it (``done``, ``ignored`` or ``failed``).
+``MAX_ATTEMPTS``. Everything else closes it (``done``, ``ignored`` or ``failed``); an event
+refused, or still not applied after its last attempt, is reported to staff. Provider calls the
+apply queued (``outbox``) are made after its commit.
+
+The sweep (every five minutes) also lapses checkouts past their expiry (a Stripe session is
+then expired at Stripe), applies Paystack plan changes whose start date has passed (whatever
+events did or did not arrive, ``changes.apply_due``), and runs the outbox.
 """
 
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import procrastinate
 from sqlalchemy import text
 
-from cloudoptics.billing import service
+from cloudoptics.billing import changes, outbox, service
 from cloudoptics.billing.providers import registry
 from cloudoptics.billing.providers.base import ProviderError, RefusedReadingError, WebhookEvent
-from cloudoptics.platform.db import get_sessionmaker
+from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
 from cloudoptics.platform.jobs import defer_once
 from cloudoptics.platform.settings import get_settings
 
@@ -33,6 +40,7 @@ log = logging.getLogger(__name__)
 blueprint = procrastinate.Blueprint()
 
 PROCESS_TASK = "billing:billing.process_event"
+RUN_TASK = "billing:billing.run_task"
 MAX_ATTEMPTS = 8
 #: How long the inbox keeps a closed event (Stripe retries for up to three days, Paystack for
 #: 72 hours: a redelivery inside this window is still recognised as a duplicate).
@@ -57,7 +65,7 @@ DUE = text(
 )
 GIVE_UP = text(
     "UPDATE billing_event SET status = 'failed', processed_at = now() "
-    "WHERE status = 'pending' AND attempts >= :max"
+    "WHERE status = 'pending' AND attempts >= :max RETURNING provider, dedup_key, event_type"
 )
 FORGET = text("DELETE FROM billing_event WHERE status <> 'pending' AND processed_at < :before")
 
@@ -72,10 +80,16 @@ DONE = frozenset(
         "checkout_expired",
         "checkout_failed",
         "scheduled",
+        "second_subscription",
+        "deleted_workspace",
+        "refused:amount_mismatch",
+        "refused:price_mismatch",
+        "refused:second_subscription",
     }
 )
-#: Outcomes worth another attempt later (an earlier event may make the workspace known).
-LATER = frozenset({"unknown"})
+#: Outcomes worth another attempt later: an earlier event may make the workspace known, and a
+#: Paystack payment waits for the subscription Paystack creates after it.
+LATER = frozenset({"unknown", "awaiting_subscription"})
 
 
 async def defer_event(app: procrastinate.App, provider: str, dedup_key: str) -> None:
@@ -87,6 +101,20 @@ async def defer_event(app: procrastinate.App, provider: str, dedup_key: str) -> 
         provider=provider,
         dedup_key=dedup_key,
     )
+
+
+async def defer_task(app: procrastinate.App, task_id: uuid.UUID) -> None:
+    await defer_once(
+        app, RUN_TASK, f"billing:task:{task_id}", "billing:tasks", task_id=str(task_id)
+    )
+
+
+@blueprint.task(name="billing.run_task", queue="billing")
+async def run_task(task_id: str) -> str:
+    """Make one outbox call (``outbox.run_task``)."""
+    if not get_settings().billing_enabled:
+        return "billing_off"
+    return await outbox.run_task(uuid.UUID(task_id), datetime.now(UTC))
 
 
 @blueprint.task(name="billing.process_event", queue="billing")
@@ -102,34 +130,60 @@ async def process_event(provider: str, dedup_key: str) -> str:
     try:
         reading = await plugin.webhooks.read(event)
     except RefusedReadingError as exc:
-        log.warning("billing: %s %s refused: %s", provider, claimed.event_type, exc)
-        await _close(provider, dedup_key, "failed", "refused")
+        log.warning("billing: %s %s refused (%s)", provider, claimed.event_type, type(exc).__name__)
+        await _close(provider, dedup_key, "failed", "refused", alert="event_refused", event=event)
         return "refused"
     except ProviderError as exc:
-        log.warning("billing: %s %s not read: %s", provider, claimed.event_type, exc)
+        log.warning(
+            "billing: %s %s not read (%s)", provider, claimed.event_type, type(exc).__name__
+        )
         if exc.retry and claimed.attempts < MAX_ATTEMPTS:
             await _leave(provider, dedup_key, "provider_error")
             return "retry"
-        await _close(provider, dedup_key, "failed", "provider_error")
+        await _close(
+            provider, dedup_key, "failed", "provider_error", alert="event_failed", event=event
+        )
         return "failed"
     if reading.checkout is None and reading.subscription is None and reading.invoice is None:
         await _close(provider, dedup_key, "ignored", "not_billing")
         return "not_billing"
     async with get_sessionmaker()() as session, session.begin():
         applied = await service.apply_reading(session, plugin.name, reading)
+        queued = outbox.take(session)
+    await outbox.kick(queued)
     outcome = applied.outcome
-    if outcome in LATER and claimed.attempts < MAX_ATTEMPTS:
-        await _leave(provider, dedup_key, outcome)
-        return "retry"
+    if outcome in LATER:
+        if claimed.attempts < MAX_ATTEMPTS:
+            await _leave(provider, dedup_key, outcome)
+            return "retry"
+        await _close(provider, dedup_key, "failed", outcome, alert="event_failed", event=event)
+        return outcome
     await _close(provider, dedup_key, "done" if outcome in DONE else "ignored", outcome)
     return outcome
 
 
-async def _close(provider: str, dedup_key: str, status: str, outcome: str) -> None:
+def _named(event_type: str, dedup_key: str) -> str:
+    """How staff find an event in the provider's dashboard: its type and id (never its body)."""
+    return f"{event_type}:{dedup_key}"
+
+
+async def _close(
+    provider: str,
+    dedup_key: str,
+    status: str,
+    outcome: str,
+    *,
+    alert: str | None = None,
+    event: WebhookEvent | None = None,
+) -> None:
     async with get_sessionmaker()() as session, session.begin():
         await session.execute(
             CLOSE, {"p": provider, "k": dedup_key, "status": status, "outcome": outcome[:64]}
         )
+        if alert is not None and event is not None:
+            await outbox.alert(session, alert, provider, _named(event.event_type, dedup_key))
+        queued = outbox.take(session)
+    await outbox.kick(queued)
 
 
 async def _leave(provider: str, dedup_key: str, outcome: str) -> None:
@@ -138,22 +192,49 @@ async def _leave(provider: str, dedup_key: str, outcome: str) -> None:
 
 
 async def sweep_once(now: datetime) -> int:
-    """Queue pending events again (in order received), close those out of attempts, and
-    forget closed ones after ``KEEP_CLOSED``; returns how many were queued."""
+    """Queue pending events again (in order received), close those out of attempts (staff are
+    told), and forget closed ones after ``KEEP_CLOSED``; then lapse checkouts past their
+    expiry, apply due plan changes and run the outbox. Returns how many events were queued."""
     async with get_sessionmaker()() as session, session.begin():
-        await session.execute(GIVE_UP, {"max": MAX_ATTEMPTS})
+        gone = (await session.execute(GIVE_UP, {"max": MAX_ATTEMPTS})).all()
+        for row in gone:
+            await outbox.alert(
+                session, "event_failed", row.provider, _named(row.event_type, row.dedup_key)
+            )
         await session.execute(FORGET, {"before": now - KEEP_CLOSED})
         due = (await session.execute(DUE, {"max": MAX_ATTEMPTS, "before": now - RETRY_AFTER})).all()
+        queued = outbox.take(session)
+    await outbox.kick(queued)
     if get_settings().jobs_mode == "inline":
         for provider, dedup_key in due:
             await process_event(provider, dedup_key)
-        return len(due)
-    from cloudoptics.platform.jobs import get_job_app
+    else:
+        from cloudoptics.platform.jobs import get_job_app
 
-    app = get_job_app()
-    for provider, dedup_key in due:
-        await defer_event(app, provider, dedup_key)
+        app = get_job_app()
+        for provider, dedup_key in due:
+            await defer_event(app, provider, dedup_key)
+    await lapse_checkouts(now)
+    await changes.apply_due(now)
+    await outbox.sweep(now)
     return len(due)
+
+
+async def lapse_checkouts(now: datetime) -> int:
+    """Expire every workspace's checkouts past their expiry (a read never does), and their
+    Stripe sessions at Stripe; returns how many workspaces had one."""
+    async with get_sessionmaker()() as session, session.begin():
+        await scheduler_scope(session)
+        tenants = [
+            r.tenant_id for r in await session.execute(service.LAPSED_WORKSPACES, {"now": now})
+        ]
+    for tenant_id in tenants:
+        async with get_sessionmaker()() as session, session.begin():
+            await scope(session, tenant_id=tenant_id)
+            await service.expire_lapsed(session, now)
+            queued = outbox.take(session)
+        await outbox.kick(queued)
+    return len(tenants)
 
 
 @blueprint.periodic(cron="*/5 * * * *")

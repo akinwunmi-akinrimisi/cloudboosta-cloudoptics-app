@@ -31,8 +31,15 @@ pytestmark = pytest.mark.usefixtures("database")
 
 @pytest.fixture(autouse=True)
 def _empty_inbox(owner_sql: Any) -> None:
-    """The webhook inbox is shared by every workspace: each test starts with it empty."""
+    """The webhook inbox and the task outbox are shared by every workspace, and the sweep reads
+    every workspace's checkouts: each test starts with both empty and no other test's checkout
+    left open or due (each test's provider fakes know only its own)."""
     owner_sql("DELETE FROM billing_event")
+    owner_sql("DELETE FROM billing_task")
+    owner_sql(
+        "UPDATE billing_checkout SET status = 'expired' WHERE status IN ('starting', 'open') "
+        "OR (kind = 'change' AND status = 'scheduled')"
+    )
 
 
 @pytest.fixture
@@ -782,9 +789,9 @@ async def test_checkout_refusals(
         f"{base(tenant)}/checkout", json={"plan": "growth", "currency": "USD"}, headers=headers
     )
     assert (r.status_code, r.json()["code"]) == (409, "checkout_open")
+    # The checkout lapses when Stripe's session expires (review S5: one expiry, Stripe's).
     owner_sql(
-        "UPDATE billing_checkout SET created_at = now() - interval '31 minutes' "
-        "WHERE tenant_id = %s",
+        "UPDATE billing_checkout SET expires_at = now() - interval '1 second' WHERE tenant_id = %s",
         tenant,
     )
     paid = await paid_stripe(client, stripe, tenant, headers)

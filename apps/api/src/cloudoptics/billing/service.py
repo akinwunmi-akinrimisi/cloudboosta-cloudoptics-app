@@ -6,7 +6,9 @@ locked (``FOR UPDATE``), so two events or requests for one workspace cannot inte
 ASVS 5.0 2.3.3 and 2.3.4). Every change of plan or status is written to the audit log.
 
 Nothing here calls a provider: the routes and the job read from the provider with no
-connection held (ADR-029 section 8), then call ``apply_reading`` in a transaction.
+connection held (ADR-029 section 8), then call ``apply_reading`` in a transaction. A provider
+call that must follow (end a duplicate subscription, expire a lapsed Stripe checkout, tell
+staff) is queued in the same transaction (``outbox``) and made after the commit.
 """
 
 from __future__ import annotations
@@ -23,10 +25,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.audit import log as audit
 from cloudoptics.audit.log import Actor
-from cloudoptics.billing import catalogue, state
+from cloudoptics.billing import catalogue, outbox, state
 from cloudoptics.billing.catalogue import RANK, Currency, Interval, Plan, ProviderName
 from cloudoptics.billing.providers.base import (
-    CheckoutReading,
     InvoiceReading,
     Reading,
     SubscriptionReading,
@@ -37,8 +38,8 @@ from cloudoptics.platform.settings import get_settings
 log = logging.getLogger(__name__)
 
 SYSTEM = Actor(type="system")
-#: A checkout older than this can no longer be paid (Stripe's minimum ``expires_at``) and no
-#: longer blocks a new one.
+#: How long a checkout stays open here when its provider gives no expiry (Paystack, and the
+#: moment before Stripe answers); a Stripe checkout lapses when its session expires at Stripe.
 CHECKOUT_TTL = timedelta(minutes=30)
 
 ENSURE_ACCOUNT = text(
@@ -67,45 +68,68 @@ OWNER = text("SELECT billing_owner(:provider, :kind, :ref)")
 CHECKOUT = text(
     "SELECT id, kind, provider, currency, billing_interval, plan, price_ref, amount_minor, "
     "partner, status, session_ref, checkout_url, customer_ref, subscription_ref, starts_at, "
-    "created_at FROM billing_checkout WHERE id = :id"
+    "expires_at, created_at FROM billing_checkout WHERE id = :id"
 )
 CHECKOUTS_OF_SUBSCRIPTION = text(
     "SELECT id, kind, provider, currency, billing_interval, plan, price_ref, amount_minor, "
     "partner, status, session_ref, checkout_url, customer_ref, subscription_ref, starts_at, "
-    "created_at FROM billing_checkout WHERE provider = :provider "
-    "AND status IN ('paid', 'complete', 'scheduled') AND (subscription_ref = :sub "
-    "OR (subscription_ref IS NULL AND customer_ref = :customer AND price_ref = :price)) "
+    "expires_at, created_at FROM billing_checkout WHERE provider = :provider "
+    "AND status IN ('paid', 'complete', 'scheduled') AND subscription_ref = :sub "
     "ORDER BY created_at DESC LIMIT 1"
 )
 OPEN_CHECKOUT = text(
     "SELECT id, kind, provider, currency, billing_interval, plan, price_ref, amount_minor, "
     "partner, status, session_ref, checkout_url, customer_ref, subscription_ref, starts_at, "
-    "created_at FROM billing_checkout WHERE status IN ('starting', 'open') "
-    "ORDER BY created_at DESC LIMIT 1"
+    "expires_at, created_at FROM billing_checkout WHERE status IN ('starting', 'open') "
+    "AND (expires_at IS NULL OR expires_at > :now) ORDER BY created_at DESC LIMIT 1"
 )
 SCHEDULED_CHANGE = text(
     "SELECT id, kind, provider, currency, billing_interval, plan, price_ref, amount_minor, "
     "partner, status, session_ref, checkout_url, customer_ref, subscription_ref, starts_at, "
-    "created_at FROM billing_checkout WHERE kind = 'change' AND status = 'scheduled' "
+    "expires_at, created_at FROM billing_checkout WHERE kind = 'change' AND status = 'scheduled' "
     "ORDER BY created_at DESC LIMIT 1"
 )
-EXPIRE_OLD_CHECKOUTS = text(
+#: The write paths and the sweep lapse checkouts past their expiry (a read never writes).
+EXPIRE_LAPSED = text(
     "UPDATE billing_checkout SET status = 'expired', updated_at = now() "
-    "WHERE status IN ('starting', 'open') AND created_at < :before"
+    "WHERE status IN ('starting', 'open') AND expires_at <= :now "
+    "RETURNING id, provider, session_ref"
+)
+LAPSED_WORKSPACES = text(
+    "SELECT DISTINCT tenant_id FROM billing_checkout "
+    "WHERE status IN ('starting', 'open') AND expires_at <= :now LIMIT 200"
 )
 INSERT_CHECKOUT = text(
     "INSERT INTO billing_checkout (id, tenant_id, kind, provider, currency, billing_interval, "
-    "plan, price_ref, amount_minor, partner, status, subscription_ref, starts_at, created_by) "
-    "VALUES (:id, :t, :kind, :provider, :currency, :interval, :plan, :price_ref, :amount, "
-    ":partner, :status, :subscription_ref, :starts_at, :by)"
+    "plan, price_ref, amount_minor, partner, status, subscription_ref, starts_at, expires_at, "
+    "created_by) VALUES (:id, :t, :kind, :provider, :currency, :interval, :plan, :price_ref, "
+    ":amount, :partner, :status, :subscription_ref, :starts_at, :expires_at, :by)"
 )
 UPDATE_CHECKOUT = text(
     "UPDATE billing_checkout SET status = :status, "
     "session_ref = COALESCE(:session_ref, session_ref), "
     "checkout_url = COALESCE(:url, checkout_url), "
     "customer_ref = COALESCE(:customer_ref, customer_ref), "
-    "subscription_ref = COALESCE(:subscription_ref, subscription_ref), updated_at = now() "
+    "subscription_ref = COALESCE(:subscription_ref, subscription_ref), "
+    "expires_at = COALESCE(:expires_at, expires_at), updated_at = now() "
     "WHERE id = :id"
+)
+CHANGE_PENDING = text(
+    "SELECT 1 FROM billing_checkout WHERE kind = 'change' AND status = 'starting' "
+    "AND (expires_at IS NULL OR expires_at > :now) LIMIT 1"
+)
+#: What a deleted workspace leaves at its providers: its checkouts' and changes' references.
+CHECKOUTS_TO_END = text(
+    "SELECT id, provider, status, kind, session_ref, subscription_ref FROM billing_checkout"
+)
+TOMBSTONE = text(
+    "INSERT INTO billing_tombstone (provider, kind, ref, deletion_id) "
+    "VALUES (:provider, :kind, :ref, :deletion) ON CONFLICT DO NOTHING"
+)
+TOMBSTONED = text(
+    "SELECT deletion_id, created_at FROM billing_tombstone WHERE provider = :provider "
+    "AND ((kind = 'subscription' AND ref = :sub) OR (kind = 'checkout' AND ref = :checkout) "
+    "OR (kind = 'session' AND ref = :session)) LIMIT 1"
 )
 CLOSE_SCHEDULED = text(
     "UPDATE billing_checkout SET status = 'complete', updated_at = now() "
@@ -173,6 +197,17 @@ class CheckoutRow:
     subscription_ref: str | None
     starts_at: datetime | None
     created_at: datetime
+    expires_at: datetime | None = None
+
+    def lapsed(self, now: datetime) -> bool:
+        """No longer payable here: expired, or open past its expiry."""
+        if self.status == "expired":
+            return True
+        return (
+            self.status in ("starting", "open")
+            and self.expires_at is not None
+            and self.expires_at <= now
+        )
 
 
 def _checkout(row: Any) -> CheckoutRow | None:
@@ -195,6 +230,7 @@ def _checkout(row: Any) -> CheckoutRow | None:
         subscription_ref=row.subscription_ref,
         starts_at=utc(row.starts_at),
         created_at=row.created_at.astimezone(UTC),
+        expires_at=utc(row.expires_at),
     )
 
 
@@ -269,13 +305,18 @@ async def save(session: AsyncSession, tenant_id: uuid.UUID, stored: Stored) -> N
     )
 
 
+def grace() -> timedelta:
+    """How long an unpaid plan is kept (founder decision D5, the setting)."""
+    return timedelta(days=get_settings().billing_past_due_grace_days)
+
+
 def _view(stored: Stored, now: datetime) -> dict[str, Any]:
     """What the audit log keeps of an account (no references beyond the subscription)."""
     a = stored.account
     return {
         "plan": a.plan,
         "status": a.status,
-        "effectivePlan": state.effective_plan(a, now),
+        "effectivePlan": state.effective_plan(a, now, grace()),
         "periodEnd": a.period_end.astimezone(UTC).isoformat() if a.period_end else None,
         "cancelAtPeriodEnd": a.cancel_at_period_end,
         "keptPlan": a.kept_plan,
@@ -300,7 +341,7 @@ def effective_plan(stored: Stored, tenant_id: uuid.UUID, now: datetime) -> Plan:
     """The plan whose features and limits apply now: a design partner has every feature."""
     if design_partner(tenant_id, now.date()):
         return "scale"
-    return state.effective_plan(stored.account, now)
+    return state.effective_plan(stored.account, now, grace())
 
 
 @dataclass(frozen=True)
@@ -381,13 +422,65 @@ async def deletion_scheduled(session: AsyncSession, tenant_id: uuid.UUID) -> boo
     return (await session.execute(DELETION_SCHEDULED, {"t": tenant_id})).first() is not None
 
 
+async def end_for_deletion(
+    session: AsyncSession, tenant_id: uuid.UUID, deletion_id: uuid.UUID
+) -> None:
+    """Before a workspace's billing rows are erased (privacy, workspace deletion): queue the end
+    of every subscription it has at a provider (its plan and any scheduled change) and the
+    expiry of its open Stripe checkouts, and keep a tombstone of those references, so a later
+    payment or renewal is recognised, ended and reported to staff (review round 1, B2). The
+    calls are made after the commit, once billing is on; references only, no personal data."""
+    stored = await load(session, tenant_id)
+    ended: set[tuple[str, str]] = set()
+    marks: set[tuple[str, str, str]] = set()
+    if stored.provider is not None and stored.account.subscription_ref is not None:
+        ended.add((stored.provider, stored.account.subscription_ref))
+    for row in await session.execute(CHECKOUTS_TO_END):
+        marks.add((row.provider, "checkout", str(row.id)))
+        if row.session_ref:
+            marks.add((row.provider, "session", row.session_ref))
+        if row.subscription_ref:
+            marks.add((row.provider, "subscription", row.subscription_ref))
+            if row.kind == "change" and row.status in ("starting", "scheduled"):
+                ended.add((row.provider, row.subscription_ref))
+        if row.status in ("starting", "open") and row.provider == "stripe" and row.session_ref:
+            await outbox.enqueue(
+                session, "expire_checkout", row.provider, row.session_ref, "workspace_deleted"
+            )
+    for provider, ref in sorted(ended):
+        marks.add((provider, "subscription", ref))
+        await outbox.enqueue(session, "end_subscription", provider, ref, "workspace_deleted")
+    for provider, kind, ref in sorted(marks):
+        await session.execute(
+            TOMBSTONE, {"provider": provider, "kind": kind, "ref": ref, "deletion": deletion_id}
+        )
+
+
 # --- Checkouts -------------------------------------------------------------------------------
 
 
 async def open_checkout(session: AsyncSession, now: datetime) -> CheckoutRow | None:
-    """The workspace's open checkout, after expiring any older than ``CHECKOUT_TTL``."""
-    await session.execute(EXPIRE_OLD_CHECKOUTS, {"before": now - CHECKOUT_TTL})
-    return _checkout((await session.execute(OPEN_CHECKOUT)).one_or_none())
+    """The workspace's open checkout: one not lapsed. Reads only (a lapsed one is marked
+    expired by ``expire_lapsed``, on a write path or the sweep)."""
+    return _checkout((await session.execute(OPEN_CHECKOUT, {"now": now})).one_or_none())
+
+
+async def change_pending(session: AsyncSession, now: datetime) -> bool:
+    """A plan change being made now (a Paystack change's task has not finished)."""
+    return (await session.execute(CHANGE_PENDING, {"now": now})).first() is not None
+
+
+async def expire_lapsed(session: AsyncSession, now: datetime) -> int:
+    """Mark the workspace's lapsed checkouts expired and queue the expiry of their Stripe
+    sessions (so one can no longer be paid there); returns how many."""
+    rows = list(await session.execute(EXPIRE_LAPSED, {"now": now}))
+    for row in rows:
+        if row.provider == "stripe" and row.session_ref:
+            await outbox.enqueue(
+                session, "expire_checkout", row.provider, row.session_ref, "lapsed",
+                checkout_id=row.id,
+            )  # fmt: skip
+    return len(rows)
 
 
 async def scheduled_change(session: AsyncSession) -> CheckoutRow | None:
@@ -408,6 +501,7 @@ async def insert_checkout(
     by: uuid.UUID | None,
     subscription_ref: str | None = None,
     starts_at: datetime | None = None,
+    expires_at: datetime | None = None,
 ) -> uuid.UUID:
     checkout_id = uuid.uuid4()
     await session.execute(
@@ -426,6 +520,7 @@ async def insert_checkout(
             "status": status,
             "subscription_ref": subscription_ref,
             "starts_at": starts_at,
+            "expires_at": expires_at,
             "by": by,
         },
     )
@@ -441,6 +536,7 @@ async def update_checkout(
     url: str | None = None,
     customer_ref: str | None = None,
     subscription_ref: str | None = None,
+    expires_at: datetime | None = None,
 ) -> None:
     await session.execute(
         UPDATE_CHECKOUT,
@@ -451,6 +547,7 @@ async def update_checkout(
             "url": url,
             "customer_ref": customer_ref,
             "subscription_ref": subscription_ref,
+            "expires_at": expires_at,
         },
     )
 
@@ -462,25 +559,34 @@ async def owner_of(
     session: AsyncSession, provider: ProviderName, reading: Reading
 ) -> uuid.UUID | None:
     """The workspace a reading belongs to: its checkout (our own reference), else the
-    subscription or customer bound to (or paid for by) one workspace. Never anything a webhook
-    body said."""
+    subscription bound to (or paid for by) one workspace, else (Stripe only) the customer. A
+    Paystack customer is never asked: one person paying for two workspaces is one customer
+    (review round 1, B1). Never anything a webhook body said."""
     keys: list[tuple[str, str | None]] = []
     if reading.checkout is not None:
         keys.append(("checkout", reading.checkout.checkout_id))
     if reading.subscription is not None:
         keys.append(("subscription", reading.subscription.subscription_ref))
-        keys.append(("customer", reading.subscription.customer_ref))
     if reading.invoice is not None:
         keys.append(("subscription", reading.invoice.subscription_ref))
-        keys.append(("customer", reading.invoice.customer_ref))
+    if provider == "stripe":
+        if reading.subscription is not None:
+            keys.append(("customer", reading.subscription.customer_ref))
+        if reading.invoice is not None:
+            keys.append(("customer", reading.invoice.customer_ref))
     for kind, ref in keys:
         if ref:
-            found = (
-                await session.execute(OWNER, {"provider": provider, "kind": kind, "ref": ref})
-            ).scalar()
+            found = await _owner(session, provider, kind, ref)
             if found is not None:
-                return uuid.UUID(str(found))
+                return found
     return None
+
+
+async def _owner(session: AsyncSession, provider: str, kind: str, ref: str) -> uuid.UUID | None:
+    found = (
+        await session.execute(OWNER, {"provider": provider, "kind": kind, "ref": ref})
+    ).scalar()
+    return uuid.UUID(str(found)) if found is not None else None
 
 
 @dataclass(frozen=True)
@@ -498,10 +604,11 @@ async def apply_reading(
     tenant_id: uuid.UUID | None = None,
 ) -> Applied:
     """Apply one reading in one transaction (the caller's). ``tenant_id``: the workspace the
-    caller already knows (a request); a reading about another workspace is then refused."""
+    caller already knows (a request); a reading about another workspace is then refused. Calls
+    to make afterwards are queued in the session (``outbox.take``)."""
     owner = await owner_of(session, provider, reading)
     if owner is None:
-        return Applied(None, "unknown")
+        return Applied(None, await _without_workspace(session, provider, reading))
     if tenant_id is not None and owner != tenant_id:
         log.warning("billing: a %s reading belongs to another workspace", provider)
         return Applied(None, "other_workspace")
@@ -509,14 +616,16 @@ async def apply_reading(
         await scope(session, tenant_id=owner)  # a job: no scope yet (a request has its own)
     stored = await lock(session, owner)
     outcome = "unchanged"
+    subscription = reading.subscription
     if reading.checkout is not None:
-        outcome = await _apply_checkout(session, owner, provider, reading.checkout, actor)
-        if outcome.startswith("refused"):
+        outcome, chosen = await _apply_checkout(session, owner, provider, stored, reading, actor)
+        if outcome.startswith("refused") or outcome == "awaiting_subscription":
+            if reading.invoice is not None:
+                await _record_invoice(session, owner, provider, reading.invoice)
             return Applied(owner, outcome)
-    if reading.subscription is not None:
-        outcome = await _apply_subscription(
-            session, owner, provider, stored, reading.subscription, actor
-        )
+        subscription = chosen or subscription
+    if subscription is not None:
+        outcome = await _apply_subscription(session, owner, provider, stored, subscription, actor)
     if reading.invoice is not None:
         await _record_invoice(session, owner, provider, reading.invoice)
         if outcome == "unchanged":
@@ -524,46 +633,180 @@ async def apply_reading(
     return Applied(owner, outcome)
 
 
+async def _without_workspace(session: AsyncSession, provider: str, reading: Reading) -> str:
+    """A reading no workspace holds: a deleted workspace's (its tombstone), else not known yet
+    ("unknown": the event is tried again, as an earlier one may make it known).
+
+    For a deleted workspace, a subscription that would charge again is ended; a payment (a
+    checkout paid, or an invoice paid since the deletion) is also reported to staff, who
+    refund it (review round 1, B2)."""
+    sub = reading.subscription
+    seen = reading.checkout
+    found = (
+        await session.execute(
+            TOMBSTONED,
+            {
+                "provider": provider,
+                "sub": sub.subscription_ref if sub is not None else "",
+                "checkout": seen.checkout_id if seen is not None else "",
+                "session": seen.session_ref if seen is not None else "",
+            },
+        )
+    ).first()
+    if found is None:
+        return "unknown"
+    to_end: list[str] = []
+    paid = False
+    if seen is not None and seen.status in ("paid", "complete"):
+        paid = True
+        if seen.subscription_ref:
+            to_end.append(seen.subscription_ref)
+        else:
+            chosen = await _candidate(session, provider, reading, None)
+            if chosen is None:
+                return "awaiting_subscription"
+            to_end.append(chosen.subscription_ref)
+    if sub is not None and sub.status in state.LIVE_STATUSES and not sub.cancel_at_period_end:
+        to_end.append(sub.subscription_ref)
+    inv = reading.invoice
+    if inv is not None and inv.status == "paid" and inv.issued_at >= found.created_at:
+        paid = True
+    for ref in dict.fromkeys(to_end):
+        log.warning("billing: a %s subscription of a deleted workspace is ended", provider)
+        await session.execute(
+            TOMBSTONE,
+            {
+                "provider": provider,
+                "kind": "subscription",
+                "ref": ref,
+                "deletion": found.deletion_id,
+            },
+        )
+        await outbox.enqueue(
+            session,
+            "end_subscription",
+            provider,
+            ref,
+            "deleted_workspace" if paid else "workspace_deleted",
+        )
+    if paid:
+        ref = to_end[0] if to_end else (inv.ref if inv is not None else "")
+        await outbox.alert(session, "deleted_workspace", provider, ref)
+    return "deleted_workspace"
+
+
+async def _candidate(
+    session: AsyncSession, provider: str, reading: Reading, price_ref: str | None
+) -> SubscriptionReading | None:
+    """Paystack: the subscription a paid checkout created: the first of the payer's candidates
+    (created at or after the payment, oldest first) on the checkout's plan that no workspace
+    holds yet. One a workspace holds, this one included, was created by another payment: a
+    payment creates a new subscription, and its checkout is complete once it binds one."""
+    for candidate in reading.candidates:
+        if price_ref is not None and candidate.price.provider_ref != price_ref:
+            continue
+        if await _owner(session, provider, "subscription", candidate.subscription_ref) is None:
+            return candidate
+    return None
+
+
 async def _apply_checkout(
     session: AsyncSession,
     tenant_id: uuid.UUID,
     provider: ProviderName,
-    seen: CheckoutReading,
+    stored: Stored,
+    reading: Reading,
     actor: Actor,
-) -> str:
+) -> tuple[str, SubscriptionReading | None]:
+    """A checkout the provider says was paid, expired or failed. Returns the outcome and, for
+    Paystack, the subscription the payment created (to apply next)."""
+    seen = reading.checkout
+    assert seen is not None
     row = await get_checkout(session, uuid.UUID(seen.checkout_id))
     if row is None or row.provider != provider or row.session_ref != seen.session_ref:
         log.warning("billing: a %s checkout that is not this workspace's", provider)
-        return "refused:checkout"
-    if row.status in ("complete", "refused", "scheduled"):
-        return "unchanged"
-    if seen.status in ("paid", "complete"):
-        if seen.currency != row.currency or seen.amount_minor != row.amount_minor:
-            # The provider charged something other than the price the server chose.
-            await update_checkout(session, row.id, "refused")
-            await audit.record(
-                session,
-                tenant_id=tenant_id,
-                actor=actor,
-                action="billing.amount_mismatch",
-                target_type="billing_checkout",
-                target_id=str(row.id),
-                before={"amount": row.amount_minor, "currency": row.currency},
-                after={"amount": seen.amount_minor, "currency": seen.currency},
-            )
-            return "refused:amount"
-        await update_checkout(
+        return "refused:checkout", None
+    if row.status in ("complete", "scheduled"):
+        return "unchanged", None
+    paid = seen.status in ("paid", "complete")
+    short = seen.currency != row.currency or seen.amount_minor != row.amount_minor
+    if row.status == "refused":
+        if paid and provider == "paystack" and row.subscription_ref is None:
+            # Refused before its subscription existed: end it now it does.
+            chosen = await _candidate(session, provider, reading, row.price_ref)
+            reason = "amount_mismatch" if short else "second_subscription"
+            ref = chosen.subscription_ref if chosen is not None else None
+            return await _stop(session, provider, row, ref, reason), None
+        return "unchanged", None
+    if not paid:
+        if seen.status in ("expired", "failed") and row.status in ("starting", "open"):
+            await update_checkout(session, row.id, seen.status)
+            return f"checkout_{seen.status}", None
+        return "unchanged", None
+    now = datetime.now(UTC)
+    chosen = None
+    if provider == "paystack":
+        chosen = await _candidate(session, provider, reading, row.price_ref)
+    sub_ref = chosen.subscription_ref if chosen is not None else seen.subscription_ref
+    if short:
+        # The provider charged something other than the price the server chose.
+        await audit.record(
             session,
-            row.id,
-            "complete" if seen.subscription_ref else "paid",
-            customer_ref=seen.customer_ref,
-            subscription_ref=seen.subscription_ref,
+            tenant_id=tenant_id,
+            actor=actor,
+            action="billing.amount_mismatch",
+            target_type="billing_checkout",
+            target_id=str(row.id),
+            before={"amount": row.amount_minor, "currency": row.currency},
+            after={"amount": seen.amount_minor, "currency": seen.currency},
         )
-        return "checkout_paid"
-    if seen.status in ("expired", "failed") and row.status in ("starting", "open"):
-        await update_checkout(session, row.id, seen.status)
-        return f"checkout_{seen.status}"
-    return "unchanged"
+        return await _stop(session, provider, row, sub_ref, "amount_mismatch"), None
+    if row.lapsed(now):
+        # Paid after it lapsed here (a Paystack transaction never expires; a Stripe session
+        # paid just before its expiry was asked for): honoured unless a plan is live already.
+        live = state.live(stored.account, now)
+        await audit.record(
+            session,
+            tenant_id=tenant_id,
+            actor=actor,
+            action="billing.late_payment",
+            target_type="billing_checkout",
+            target_id=str(row.id),
+            after={"plan": row.plan, "honoured": not live},
+        )
+        if live and stored.account.subscription_ref != sub_ref:
+            return await _stop(session, provider, row, sub_ref, "second_subscription"), None
+    if provider == "paystack" and chosen is None:
+        # Paystack creates the subscription after the charge: the event waits for it.
+        await update_checkout(session, row.id, "paid", customer_ref=seen.customer_ref)
+        return "awaiting_subscription", None
+    await update_checkout(
+        session,
+        row.id,
+        "complete" if sub_ref else "paid",
+        customer_ref=seen.customer_ref,
+        subscription_ref=sub_ref,
+    )
+    return "checkout_paid", chosen
+
+
+async def _stop(
+    session: AsyncSession,
+    provider: ProviderName,
+    row: CheckoutRow,
+    sub_ref: str | None,
+    reason: str,
+) -> str:
+    """Refuse a paid checkout: the subscription it created is ended at the provider and staff
+    are told (a refund is theirs to give). A Paystack subscription not created yet: the event
+    waits for it (``awaiting_subscription``), and is ended when it is read."""
+    await update_checkout(session, row.id, "refused", subscription_ref=sub_ref)
+    if sub_ref is None:
+        return "awaiting_subscription" if provider == "paystack" else f"refused:{reason}"
+    log.warning("billing: a %s checkout refused (%s)", provider, reason)
+    await outbox.enqueue(session, "end_subscription", provider, sub_ref, reason, checkout_id=row.id)
+    await outbox.alert(session, reason, provider, sub_ref, checkout_id=row.id)
+    return f"refused:{reason}"
 
 
 async def _apply_subscription(
@@ -577,23 +820,26 @@ async def _apply_subscription(
     checkout = _checkout(
         (
             await session.execute(
-                CHECKOUTS_OF_SUBSCRIPTION,
-                {
-                    "provider": provider,
-                    "sub": seen.subscription_ref,
-                    "customer": seen.customer_ref,
-                    "price": seen.price.provider_ref,
-                },
+                CHECKOUTS_OF_SUBSCRIPTION, {"provider": provider, "sub": seen.subscription_ref}
             )
         ).one_or_none()
     )
     # Bound only through this workspace's own checkout, and only at the price it chose (a
-    # subscription at another plan or amount than the one paid for is never taken).
+    # subscription at another plan or amount than the one paid for is never taken: it is
+    # ended and staff are told).
     from_checkout = checkout is not None and checkout.price_ref == seen.price.provider_ref
-    if checkout is not None and from_checkout and checkout.subscription_ref is None:
-        await update_checkout(
-            session, checkout.id, "complete", subscription_ref=seen.subscription_ref
+    if checkout is not None and not from_checkout and checkout.kind == "checkout":
+        await audit.record(
+            session,
+            tenant_id=tenant_id,
+            actor=actor,
+            action="billing.price_mismatch",
+            target_type="billing_checkout",
+            target_id=str(checkout.id),
+            before={"price": checkout.price_ref},
+            after={"price": seen.price.provider_ref},
         )
+        return await _stop(session, provider, checkout, seen.subscription_ref, "price_mismatch")
     fact = state.Fact(
         subscription_ref=seen.subscription_ref,
         status=seen.status,
@@ -602,6 +848,7 @@ async def _apply_subscription(
         cancel_at_period_end=seen.cancel_at_period_end,
         as_of=seen.as_of,
         from_checkout=from_checkout,
+        due_since=seen.due_since,
     )
     before = stored
     settled = state.settle(stored.account, seen.as_of)
@@ -619,6 +866,10 @@ async def _apply_subscription(
             target_id=seen.subscription_ref,
             after={"plan": seen.price.plan, "status": seen.status},
         )
+        if checkout is not None:
+            return await _stop(
+                session, provider, checkout, seen.subscription_ref, "second_subscription"
+            )
         return "second_subscription"
     if result.reason not in ("applied", "unchanged") and settled == stored.account:
         return result.reason

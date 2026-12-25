@@ -14,9 +14,13 @@ Guards, in order (each returns the account unchanged, with a reason):
 2. ``other_subscription``: the fact is about a subscription this workspace is not bound to and
    did not come from a checkout this workspace started. A workspace is bound to a subscription
    only through its own checkout, so another workspace's subscription can never move it.
-3. ``second_subscription``: a checkout's subscription while the workspace's bound one is still
-   live (trialing, active, past due, or canceled with paid time left): never two at once.
-4. ``incomplete``: a first payment not made yet (Stripe ``incomplete``) binds nothing.
+3. ``incomplete``: a first payment not made yet (Stripe ``incomplete``) binds nothing.
+4. ``other_subscription`` again: a checkout's subscription that is over (canceled, revoked,
+   ended, or set to end with its period already over) binds nothing and is no duplicate: it is
+   an earlier subscription of this workspace, such as the old one after a plan change.
+5. ``second_subscription``: a checkout's live subscription while the workspace's bound one is
+   still live (trialing, active, past due, or set to end with paid time left): never two at
+   once. The caller stops the duplicate at the provider and tells staff (review round 1, S5).
 
 Features are never cut before the end of the period already paid for (PRD section 7: "going
 over a band never cuts features mid-month"): ``past_due`` keeps the plan, ``canceled`` keeps it
@@ -39,9 +43,10 @@ __all__ = ["RANK", "PaidPlan", "Plan"]
 Status = Literal["free", "trialing", "active", "past_due", "canceled"]
 STATUSES: tuple[Status, ...] = get_args(Status)
 LIVE_STATUSES: frozenset[str] = frozenset({"trialing", "active", "past_due"})
-#: How long an unpaid plan is kept, from the first past-due fact. Stripe moves a subscription it
-#: cannot charge on to ``unpaid`` or ``canceled`` itself (its retry settings); Paystack does not
-#: retry ("Subscriptions aren't retried") and leaves it in ``attention``. Founder decision D5.
+#: How long an unpaid plan is kept, from when the provider says the payment failed. Stripe moves
+#: a subscription it cannot charge on to ``unpaid`` or ``canceled`` itself (its retry settings);
+#: Paystack does not retry ("Subscriptions aren't retried") and leaves it in ``attention``.
+#: Founder decision D5: the default of the setting ``billing_past_due_grace_days``.
 PAST_DUE_GRACE = timedelta(days=14)
 
 #: A provider subscription's status, normalised (``from_stripe``, ``from_paystack``):
@@ -79,7 +84,7 @@ class Account:
     #: A downgraded plan kept until the end of the period paid at its price.
     kept_plan: Plan | None = None
     kept_until: datetime | None = None
-    #: When the account first became past due (the grace period runs from here).
+    #: When the payment failed, as the provider reports it (the grace period runs from here).
     due_since: datetime | None = None
 
 
@@ -96,6 +101,9 @@ class Fact:
     as_of: datetime
     #: The subscription was created by a checkout this workspace started (our reference on it).
     from_checkout: bool = False
+    #: For a past-due subscription, when the provider says the payment failed (Stripe: the start
+    #: of the unpaid period; Paystack: the most recent invoice's creation). ``None`` if unknown.
+    due_since: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -148,9 +156,19 @@ def _paid_time_left(account: Account, at: datetime) -> bool:
 
 
 def live(account: Account, at: datetime) -> bool:
-    """The account has a subscription still running at ``at`` (paid time left)."""
-    return account.status in LIVE_STATUSES or (
-        account.status == "canceled" and _paid_time_left(account, at)
+    """The account has a subscription still running at ``at``: a live status (unless it was set
+    to end and its period is over), or canceled with paid time left."""
+    if account.status in LIVE_STATUSES:
+        return not (account.cancel_at_period_end and not _paid_time_left(account, at))
+    return account.status == "canceled" and _paid_time_left(account, at)
+
+
+def _fact_live(fact: Fact) -> bool:
+    """The subscription the fact reads is still running when it was read."""
+    if fact.status not in LIVE_STATUSES:
+        return False
+    return not (
+        fact.cancel_at_period_end and fact.period_end is not None and fact.as_of >= fact.period_end
     )
 
 
@@ -162,10 +180,10 @@ def apply(account: Account, fact: Fact) -> Outcome:
             return Outcome(account, "other_subscription")
         if fact.status == "incomplete":
             return Outcome(account, "incomplete")
+        if not _fact_live(fact):
+            return Outcome(account, "other_subscription")
         if account.subscription_ref is not None and live(account, fact.as_of):
             return Outcome(account, "second_subscription")
-        if fact.status in ("ended", "revoked", "canceled"):
-            return Outcome(account, "other_subscription")
         account = replace(account, subscription_ref=fact.subscription_ref, kept_plan=None,
                           kept_until=None)  # fmt: skip
     new = _next(account, fact)
@@ -198,7 +216,13 @@ def _next(account: Account, fact: Fact) -> Account:
     status: Status = fact.status  # trialing, active, past_due or canceled
     due_since = None
     if status == "past_due":
-        due_since = account.due_since if account.status == "past_due" else fact.as_of
+        if fact.due_since is not None:
+            # The provider's failure time, never later than the read that reports it.
+            due_since = min(fact.due_since, fact.as_of)
+        elif account.status == "past_due" and account.due_since is not None:
+            due_since = account.due_since
+        else:
+            due_since = fact.as_of
     return replace(
         account,
         plan=fact.plan,
@@ -215,24 +239,22 @@ def _next(account: Account, fact: Fact) -> Account:
 
 
 def settle(account: Account, now: datetime) -> Account:
-    """At ``now``: a canceled account whose paid time is over is free (keeping its binding, so
-    a later fact about the same subscription, such as a late payment, still applies); a kept
-    plan whose period is over is dropped."""
+    """At ``now``: an account whose subscription is over (canceled, or set to end, with its paid
+    time over) is free, keeping its binding so a later fact about the same subscription, such as
+    a late payment or a renewal, still applies; a kept plan whose period is over is dropped."""
     if account.kept_until is not None and now >= account.kept_until:
         account = replace(account, kept_plan=None, kept_until=None)
-    if account.status == "canceled" and not _paid_time_left(account, now):
+    if account.status != "free" and not live(account, now):
         account = replace(FREE, subscription_ref=account.subscription_ref, as_of=account.as_of)
     return account
 
 
-def effective_plan(account: Account, now: datetime) -> Plan:
+def effective_plan(account: Account, now: datetime, grace: timedelta = PAST_DUE_GRACE) -> Plan:
     """The plan whose features the workspace has at ``now`` (before any design-partner
-    override, which ``limits`` adds)."""
+    override, which ``limits`` adds). ``grace``: how long an unpaid plan is kept (the setting)."""
     plan: Plan = "free"
-    overdue = account.due_since is not None and now >= account.due_since + PAST_DUE_GRACE
-    if (account.status in LIVE_STATUSES and not overdue) or (
-        account.status == "canceled" and _paid_time_left(account, now)
-    ):
+    overdue = account.due_since is not None and now >= account.due_since + grace
+    if live(account, now) and not (account.status == "past_due" and overdue):
         plan = account.plan
     if (
         account.kept_plan is not None

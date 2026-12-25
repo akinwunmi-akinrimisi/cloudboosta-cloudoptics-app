@@ -185,8 +185,10 @@ TABLES: dict[str, TenantTable] = {
     "design_partner": TenantTable(None),
     "design_partner_answer": TenantTable(None),
     # Plans and billing (PRD v2 4a, ADR-032, migration 0085): the plan state and the hosted
-    # checkouts. A workspace with a paid plan that will charge again cannot be scheduled for
-    # deletion (privacy/routes.py), so no subscription is left without its workspace.
+    # checkouts. Before they go, the deletion ends the workspace's subscriptions at the provider
+    # (an outbox row, billing_task) and keeps a tombstone of the provider references
+    # (billing_tombstone, no personal data), so a later payment or renewal is ended and staff
+    # are told (billing.service.end_for_deletion).
     "billing_account": TenantTable(None),
     "billing_checkout": TenantTable(None),
 }
