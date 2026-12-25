@@ -34,6 +34,8 @@ const StaffReviews = lazyRouteComponent(() => import('../pages/staff/DeployRevie
 const StaffReview = lazyRouteComponent(() => import('../pages/staff/DeployReview'), 'DeployReviewDetail')
 const StaffBuildRequests = lazyRouteComponent(() => import('../pages/staff/BuildRequests'), 'BuildRequests')
 const StaffAcceptance = lazyRouteComponent(() => import('../pages/staff/Acceptance'), 'Acceptance')
+const StaffPartners = lazyRouteComponent(() => import('../pages/staff/Partners'), 'Partners')
+const StaffPartner = lazyRouteComponent(() => import('../pages/staff/Partners'), 'PartnerPage')
 const Anomalies = lazyRouteComponent(() => import('../pages/Anomalies'), 'Anomalies')
 const Budgets = lazyRouteComponent(() => import('../pages/Budgets'), 'Budgets')
 const Commitments = lazyRouteComponent(() => import('../pages/Commitments'), 'Commitments')
@@ -151,6 +153,23 @@ const staffAcceptance = createRoute({
   path: '/staff/acceptance',
   beforeLoad: staffOnly,
   component: StaffAcceptance,
+})
+// The design-partner programme (stage 3c, ADR-034).
+const staffPartners = createRoute({
+  getParentRoute: () => root,
+  path: '/staff/partners',
+  beforeLoad: staffOnly,
+  component: StaffPartners,
+})
+const staffPartner = createRoute({
+  getParentRoute: () => root,
+  path: '/staff/partners/$workspaceId',
+  beforeLoad: staffOnly,
+  loader: preload(StaffPartner),
+  component: function StaffPartnerRoute() {
+    const { workspaceId } = staffPartner.useParams()
+    return <StaffPartner workspaceId={workspaceId} />
+  },
 })
 
 const onboarding = createRoute({
@@ -387,6 +406,8 @@ const routeTree = root.addChildren([
   staffBuildRequests,
   staffBuildRequest,
   staffAcceptance,
+  staffPartners,
+  staffPartner,
   onboarding,
   doCallback,
   connectInvite,

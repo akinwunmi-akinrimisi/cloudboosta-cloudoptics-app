@@ -225,6 +225,11 @@ export function Staff() {
                 {STAFF.acceptance}
               </Link>
             </li>
+            <li>
+              <Link to="/staff/partners" className="text-link underline">
+                {STAFF.partners}
+              </Link>
+            </li>
           </ul>
         </nav>
         <RequestForm />

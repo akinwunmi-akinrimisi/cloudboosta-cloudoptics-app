@@ -74,6 +74,8 @@ UNVERSIONED = {
     "support_access_grant",  # staff break-glass grants (no cached read uses them)
     "support_access_request",  # requests made under those grants
     "funnel_event",  # first-time funnel steps for staff analytics (no cached read uses them)
+    "design_partner",  # 3c (0087): the design-partner programme, staff routes only, uncached
+    "design_partner_answer",  # 3c (0087): answers to the six questions, staff routes only
     "gcp_connection",  # a Google Cloud connection's export settings (read by its setup page only)
     "azure_connection",  # Azure connection settings (ADR-020); only uncached admin routes read them
     "connect_invite",  # "send to my cloud admin" requests (ADR-022); no cached read uses them

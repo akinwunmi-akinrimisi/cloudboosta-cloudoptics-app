@@ -165,6 +165,35 @@ def test_staff_costmap_routes_need_staff_with_mfa(app) -> None:  # type: ignore[
     assert missing == []
 
 
+def test_staff_partner_routes_need_staff_with_mfa(app) -> None:  # type: ignore[no-untyped-def]
+    """The design-partner routes (/v1/admin/partners, PRD v2 stage 3c) name a workspace as
+    {workspace_id}, not {tenant_id}: staff are not its members. Each depends on the staff check
+    (platform admin with MFA) that opens the analytics read scope."""
+    found = [
+        (method, route.path, route.dependant)
+        for route in iter_route_contexts(app.routes)
+        if (route.path or "").startswith("/v1/admin/partners")
+        for method in sorted(route.methods or ())
+        if method != "HEAD"
+    ]
+    assert {(m, p) for m, p, _ in found} == {
+        ("GET", "/v1/admin/partners"),
+        ("POST", "/v1/admin/partners"),
+        ("GET", "/v1/admin/partners/{workspace_id}"),
+        ("DELETE", "/v1/admin/partners/{workspace_id}"),
+        ("PUT", "/v1/admin/partners/{workspace_id}/answers/{question}"),
+        ("DELETE", "/v1/admin/partners/{workspace_id}/answers/{question}"),
+    }
+    missing = [
+        f"{m} {p}"
+        for m, p, dependant in found
+        if not any(
+            getattr(call, "__qualname__", "") == "analytics_staff" for call in _calls(dependant)
+        )
+    ]
+    assert missing == []
+
+
 # --- Staff routes (/v1/admin/...) -----------------------------------------------------------------
 
 #: The staff-console routes the walk below must find (a sanity floor, not the list it checks).

@@ -19,6 +19,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from cloudoptics import __version__
+from cloudoptics.analytics import partners as partner_routes
 from cloudoptics.analytics import routes as analytics_routes
 from cloudoptics.analytics import site as site_routes
 from cloudoptics.anomalies import routes as anomaly_routes
@@ -278,6 +279,7 @@ def create_app() -> FastAPI:
     app.include_router(support_routes.router)
     app.include_router(site_routes.router)
     app.include_router(analytics_routes.router)
+    app.include_router(partner_routes.router)
     if settings.auth_mode == "dev":
         app.include_router(dev_routes.router)
     return app

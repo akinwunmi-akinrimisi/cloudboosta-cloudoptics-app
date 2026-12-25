@@ -537,6 +537,17 @@ def seed_workspace(owner_sql: Sql, tenant: str) -> None:
             "ON CONFLICT DO NOTHING",
             tenant,
         ),
+        # PRD v2 stage 3c (0087): a design partner and one answer, deleted with the workspace.
+        (
+            "INSERT INTO design_partner (tenant_id, added_by_email) VALUES (%s, %s)",
+            tenant,
+            "staff@cloudoptics.example",
+        ),
+        (
+            "INSERT INTO design_partner_answer (tenant_id, question, answer, recorded_by_email) "
+            "VALUES (%s, 6, 'Seeded answer', 'staff@cloudoptics.example')",
+            tenant,
+        ),
     ]
     for sql, *params in rows:
         owner_sql(sql, *params)

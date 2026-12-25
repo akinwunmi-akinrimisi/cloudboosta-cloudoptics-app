@@ -25,6 +25,7 @@ import type {
   SplitSaved,
 } from './costmap'
 import type { DayRate, DeployApi } from './deploy'
+import type { PartnerApi } from './partners'
 
 export type Role = 'admin' | 'member' | 'viewer'
 
@@ -1667,7 +1668,7 @@ export interface ExportJob {
   downloadUrl: string | null
 }
 
-export interface Api extends DeployApi {
+export interface Api extends DeployApi, PartnerApi {
   readonly mode: 'http' | 'demo'
   authConfig(): Promise<AuthConfig>
   isSignedIn(): boolean

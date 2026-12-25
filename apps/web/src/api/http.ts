@@ -41,6 +41,7 @@ import {
   type ReviewSummary,
   type StaffBuildRequest,
 } from './deploy'
+import { partnerPath, type PartnerAnswer, type PartnerDetail, type PartnerList, type PartnerRow } from './partners'
 import type {
   AccountList,
   AlertSettings,
@@ -532,6 +533,32 @@ export class HttpApi implements Api {
 
   getAcceptance(): Promise<Acceptance> {
     return this.request('GET', deployPath.acceptance())
+  }
+
+  // The design-partner programme (stage 3c, ADR-034): staff with MFA; audited in each workspace.
+
+  listPartners(): Promise<PartnerList> {
+    return this.request('GET', partnerPath.list())
+  }
+
+  addPartner(workspaceId: string): Promise<PartnerRow> {
+    return this.request('POST', partnerPath.list(), { workspaceId })
+  }
+
+  getPartner(workspaceId: string): Promise<PartnerDetail> {
+    return this.request('GET', partnerPath.one(workspaceId))
+  }
+
+  removePartner(workspaceId: string): Promise<void> {
+    return this.request('DELETE', partnerPath.one(workspaceId))
+  }
+
+  saveAnswer(workspaceId: string, question: number, answer: string): Promise<PartnerAnswer> {
+    return this.request('PUT', partnerPath.answer(workspaceId, question), { answer })
+  }
+
+  clearAnswer(workspaceId: string, question: number): Promise<void> {
+    return this.request('DELETE', partnerPath.answer(workspaceId, question))
   }
 
   listMapCosts(tenantId: string): Promise<MapCosts[]> {

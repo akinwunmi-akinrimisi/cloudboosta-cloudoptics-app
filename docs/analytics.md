@@ -48,7 +48,7 @@ time it happens, with internal IDs only:
 | `signup_completed` | a sign-in creates the user (`identity.deps.current_user`) | user |
 | `workspace_created` | `POST /v1/tenants`, with the first-touch campaign | workspace |
 | `connect_started` | an admin opens the connect link (`POST …/connections/intents`) | workspace |
-| `connected` | a validation succeeds (healthy or degraded) | workspace |
+| `connected` | a validation of any cloud succeeds (healthy or degraded): AWS, Azure, DigitalOcean or Google Cloud | workspace |
 | `first_costs` | the first costs are stored: `provisional` (Cost Explorer) or `bills` (CUR) | workspace |
 | `first_recommendation` | an analysis run produces at least one recommendation | workspace |
 
@@ -128,6 +128,36 @@ PRD v2 stage 5a exit gate: "Partners confirm at least 80% of suggested groups wi
   (migration 0059) that needs `app.analytics_read = 'on'`, which only the staff dependency sets,
   after the admin and MFA checks, for that request. Nothing about the gate is shown to customers.
 
+## Design partners (stage 3c)
+
+`/v1/admin/partners` (staff with MFA, as the funnel; ADR-034) lists the design partners with
+their activation, the exit gate's "60% connected within 15 minutes" and their actions, and holds
+each partner's answers to the six questions (`partner_questions.QUESTIONS`, by number). The
+staff pages are `/staff/partners`. The partner kit is `docs/design-partner-kit.md` (for founder
+review before use).
+
+- **Who is a partner:** a row in `design_partner` (migration 0087), added by staff by workspace
+  id. Its `analytics_read` policy lets staff list the programme; everything else is read one
+  workspace at a time in that workspace's scope.
+- **Steps:** the funnel rows above, each with its row id.
+- **Connected AWS within 15 minutes** (`analytics/activation.py`). Start: the workspace's
+  `workspace_created` row. End: the first `sync_run` of job type `connection.validate` with status
+  `succeeded` for an AWS connection, at its `finished_at` (not the funnel's `connected`, which any
+  cloud writes). Within when the whole seconds, rounded up, are 900 or less. A missing start, a
+  connection with no such run, or an end before the start is **couldn't check**, never a time;
+  a workspace less than 15 minutes old and not connected is **too soon**. Both are shown and
+  left out of the share. `share` = within / (within + later + not connected), 4 places half
+  even, `null` with nobody to count; `met` compares the exact ratio with 0.60.
+- **Actions:** person-made audit rows only (`actor_type = 'user'`): recommendations moved to in
+  progress or done, and dismissed (one per recommendation), `budget.created`,
+  `alert_settings.updated`, `export.created`, `report.sent`, each with its audit ids. The newest
+  person-made audit row is the "last recorded action".
+- **Not measured:** active partners. The app keeps no sign-in or visit times, and adding them
+  would be new collection; the founder decides what "active" means for the gate.
+- **Audit:** each list writes `partner.listed` in every listed workspace's log; viewing, adding,
+  removing and each answer write the workspace's log and the platform's. Answer text is never in
+  an audit row or a log line.
+
 ## Owner actions
 
 1. **Search Console and Bing Webmaster Tools.** Add the property for the production domain in
@@ -147,3 +177,5 @@ PRD v2 stage 5a exit gate: "Partners confirm at least 80% of suggested groups wi
 5. **Exit gate population.** Set `CLOUDOPTICS_MAP_GATE_EXCLUDED_WORKSPACES` on staging and
    production to the ids of Cloudoptics' own and test workspaces, and record the stage 4 release
    date above as the start of the measurement.
+6. **Design partners.** Add each partner's workspace at `/staff/partners`, record the six
+   answers there, and decide what counts as an "active partner" for the stage 3c gate.

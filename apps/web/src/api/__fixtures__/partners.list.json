@@ -1,0 +1,97 @@
+{
+  "asOf": "2026-12-16T09:00:00Z",
+  "gate": {
+    "couldntCheck": 0,
+    "later": 0,
+    "medianSeconds": 720,
+    "met": true,
+    "notConnected": 0,
+    "share": "1.0000",
+    "threshold": "0.60",
+    "tooSoon": 0,
+    "windowSeconds": 900,
+    "within": 1
+  },
+  "partners": [
+    {
+      "actions": {
+        "alertSettingsChanged": {
+          "auditIds": [],
+          "count": 0
+        },
+        "budgetsCreated": {
+          "auditIds": [
+            3
+          ],
+          "count": 1
+        },
+        "exportsMade": {
+          "auditIds": [],
+          "count": 0
+        },
+        "recommendationsActedOn": {
+          "auditIds": [],
+          "count": 0
+        },
+        "recommendationsDismissed": {
+          "auditIds": [],
+          "count": 0
+        },
+        "reportsSent": {
+          "auditIds": [],
+          "count": 0
+        }
+      },
+      "addedAt": "2026-12-16T09:00:00Z",
+      "addedByEmail": "staff@cloudoptics.example",
+      "answered": 1,
+      "connect": {
+        "connectedAt": "2026-12-16T09:00:00Z",
+        "endRunId": "00000000-0000-4000-8000-000000000001",
+        "reason": null,
+        "seconds": 720,
+        "startEventId": 1,
+        "startedAt": "2026-12-16T09:00:00Z",
+        "status": "within"
+      },
+      "lastAction": {
+        "at": "2026-12-16T09:00:00Z",
+        "auditId": 3
+      },
+      "steps": {
+        "connectStarted": null,
+        "connected": {
+          "at": "2026-12-16T09:00:00Z",
+          "eventId": 2
+        },
+        "firstCosts": null,
+        "firstRecommendation": null,
+        "workspaceCreated": {
+          "at": "2026-12-16T09:00:00Z",
+          "eventId": 1
+        }
+      },
+      "workspaceId": "00000000-0000-4000-8000-000000000002",
+      "workspaceName": "Capture Ltd"
+    }
+  ],
+  "totals": {
+    "actions": {
+      "alertSettingsChanged": 0,
+      "budgetsCreated": 1,
+      "exportsMade": 0,
+      "recommendationsActedOn": 0,
+      "recommendationsDismissed": 0,
+      "reportsSent": 0
+    },
+    "allSixAnswered": 0,
+    "partners": 1,
+    "steps": {
+      "connectStarted": 0,
+      "connected": 1,
+      "firstCosts": 0,
+      "firstRecommendation": 0,
+      "workspaceCreated": 1
+    }
+  }
+}

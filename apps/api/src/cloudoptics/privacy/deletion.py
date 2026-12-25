@@ -180,6 +180,10 @@ TABLES: dict[str, TenantTable] = {
     "support_access_request": TenantTable(None),
     # First-time funnel steps and the workspace's first-touch campaign (SITE-15).
     "funnel_event": TenantTable(None),
+    # PRD v2 stage 3c (migration 0087, ADR-034): the workspace's place in the design-partner
+    # programme and its answers to the six questions (free text): workspace-wide, staff only.
+    "design_partner": TenantTable(None),
+    "design_partner_answer": TenantTable(None),
 }
 
 # Tables with a tenant_id that a deletion keeps, and why.

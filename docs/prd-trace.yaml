@@ -501,20 +501,36 @@ items:
   - id: 3c-2
     text: "Ask the six design-partner questions"
     status: owner
-    tests: []
+    tests:
+      - "apps/api/tests/test_partner_measures.py::test_3c_2_the_six_questions_are_numbered_1_to_6_and_match_the_kit_word_for_word"
+      - "apps/api/tests/test_design_partners.py::test_3c_2_staff_record_edit_and_see_the_six_answers"
+      - "apps/api/tests/test_design_partners.py::test_3c_2_answers_are_capped_and_never_logged_or_audited"
+      - "apps/api/tests/test_design_partners.py::test_3c_2_answers_go_with_the_partner_and_the_workspace"
+      - "apps/web/src/pages/staff/Partners.test.tsx::3c-2: staff record, edit and clear an answer, with who and when"
     owner_action: "Ask the six design-partner questions and record the answers."
+    note: "Staff record, edit and see each partner's answers at /staff/partners (ADR-034); the partner kit (docs/design-partner-kit.md) waits for founder review. Asking is the owner's."
   - id: 3c-3
     text: "Weekly feedback review; product analytics on activation and actions"
     status: partial
     tests:
       - "apps/api/tests/test_analytics.py::test_each_step_is_recorded_once_from_its_own_code_path"
       - "apps/api/tests/test_analytics.py::test_the_funnel_counts_by_source"
-    note: "Privacy-friendly funnel analytics exist. The weekly feedback review is an owner routine."
+      - "apps/api/tests/test_partner_measures.py::test_3c_3_actions_counted_with_the_rows_behind_them"
+      - "apps/api/tests/test_design_partners.py::test_3c_3_actions_are_counted_from_the_audit_log_with_their_rows"
+      - "apps/api/tests/test_design_partners.py::test_activation_steps_name_their_funnel_rows"
+      - "apps/web/src/pages/staff/Partners.test.tsx::3c-3: one partner's activation and actions name their rows"
+    note: "Privacy-friendly funnel analytics exist, and staff see each design partner's activation and actions from existing rows (ADR-034). The weekly feedback review is an owner routine."
   - id: 3c-gate
     text: "At least 8 active partners; 60% connected within 15 minutes; answers to the six questions recorded."
     status: owner
-    tests: []
+    tests:
+      - "apps/api/tests/test_partner_measures.py::test_3c_gate_a_missing_start_is_couldnt_check_never_fast_or_slow"
+      - "apps/api/tests/test_partner_measures.py::test_3c_gate_met_uses_the_exact_ratio_not_the_rounded_share"
+      - "apps/api/tests/test_design_partners.py::test_3c_gate_connected_within_15_minutes_per_partner_and_in_aggregate"
+      - "apps/api/tests/test_design_partners.py::test_3c_gate_end_is_the_first_successful_aws_validation"
+      - "apps/web/src/pages/staff/Partners.test.tsx::3c-gate: shows the share of partners connected within 15 minutes"
     owner_action: "Reach 8 active partners; measure 60% connected within 15 minutes; record the six answers."
+    note: "The 15-minute share and the answers recorded are measured at /staff/partners (ADR-034). \"Active partners\" is not measured: the app keeps no sign-in times; the founder decides what counts."
   - id: 3d-1
     text: "How each application runs today, from hourly and per-minute CloudWatch metrics and the bill (\"How it runs\")"
     status: gated

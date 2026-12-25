@@ -8,4 +8,5 @@ export const STAFF_NAV = {
   reviews: 'Reviews',
   builds: 'Build requests',
   acceptance: 'Acceptance',
+  partners: 'Design partners',
 }
