@@ -4,7 +4,7 @@ Creates:
   * S3 bucket ``cloudoptics-public-<account>`` (eu-west-2): public read of ``cfn/v1/*`` only,
     TLS-only, versioned; uploads the customer CloudFormation templates there.
   * IAM role ``CloudopticsBroker``: the principal in customers' trust policies. It may only
-    assume the two Cloudoptics read-only roles in customer accounts.
+    assume the Cloudoptics read-only roles in customer accounts (``CUSTOMER_ROLES``).
   * IAM user ``cloudoptics-staging-broker``: may only assume ``CloudopticsBroker``. Its access
     key is rotated on every run (new key created, older keys deleted) and handed to the
     caller; IAM Roles Anywhere replaces the user on Kubernetes (spike CC-1).
@@ -52,12 +52,17 @@ TEMPLATES = Path(__file__).resolve().parents[1] / "cloudformation"
 # not yet published (owner action O1) is never uploaded, whatever this run is for.
 PUBLISHED = TEMPLATES / "published"
 TEMPLATE_PREFIX = "cfn/v1"
+# Every customer role the app assumes (connectors/aws.py builds their ARNs). A cross-account
+# AssumeRole needs both the role's trust policy and this account's broker policy to allow it,
+# so a role missing here is refused (test_bootstrap checks the list against the code).
 CUSTOMER_ROLES = (
     "CloudopticsBillingReadOnly",
     "CloudopticsResourceReadOnly",
     # The single onboarding stack (cloudoptics-access.yaml).
     "CloudopticsBillingReader",
     "CloudopticsResourceReader",
+    # The optional application map role (template 2.1.0, ADR-023).
+    "CloudopticsMapReader",
 )
 TAGS = [{"Key": "app", "Value": "cloudoptics"}, {"Key": "env", "Value": "staging"}]
 

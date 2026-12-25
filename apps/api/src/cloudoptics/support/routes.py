@@ -18,14 +18,7 @@ from pydantic import Field, field_validator
 
 from cloudoptics.audit import log as audit
 from cloudoptics.audit.log import Actor
-from cloudoptics.identity.deps import (
-    CurrentUser,
-    Session,
-    User,
-    has_mfa,
-    is_platform_admin,
-    mfa_required_problem,
-)
+from cloudoptics.identity.deps import CurrentUser, Session, StaffUser
 from cloudoptics.platform.api import ApiModel, ApiProblem, client_ip
 from cloudoptics.platform.db import scope
 from cloudoptics.platform.ids import uuid7
@@ -40,12 +33,9 @@ class StaffSession:
     actor: Actor
 
 
-async def support_staff(user: User, request: Request, session: Session) -> StaffSession:
-    """Cloudoptics staff with a multi-factor session; opens the console's read scope."""
-    if not is_platform_admin(user):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Cloudoptics staff only")
-    if not await has_mfa(user):
-        raise mfa_required_problem()
+async def support_staff(user: StaffUser, request: Request, session: Session) -> StaffSession:
+    """Cloudoptics staff with a multi-factor session (``staff_with_mfa``); opens the console's
+    read scope."""
     await service.console_scope(session)
     actor = Actor(
         type="staff",

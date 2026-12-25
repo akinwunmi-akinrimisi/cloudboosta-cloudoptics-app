@@ -236,3 +236,19 @@ def require_role(minimum: Role):  # type: ignore[no-untyped-def]
 ViewerAccess = Annotated[TenantAccess, Depends(require_role("viewer"))]
 MemberAccess = Annotated[TenantAccess, Depends(require_role("member"))]
 AdminAccess = Annotated[TenantAccess, Depends(require_role("admin"))]
+
+
+async def staff_with_mfa(user: User) -> CurrentUser:
+    """Cloudoptics staff (``is_platform_admin``) signed in with multi-factor authentication:
+    the check every ``/v1/admin`` route depends on (OWASP ASVS 4.0.3, 4.3.1). Anyone else gets
+    403; staff without MFA get ``401 mfa_required``. Each staff router adds its own scope on top
+    (analytics, support console, rate entry); a test walks the route table for this
+    dependency."""
+    if not is_platform_admin(user):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Cloudoptics staff only")
+    if not await has_mfa(user):
+        raise mfa_required_problem()
+    return user
+
+
+StaffUser = Annotated[CurrentUser, Depends(staff_with_mfa)]

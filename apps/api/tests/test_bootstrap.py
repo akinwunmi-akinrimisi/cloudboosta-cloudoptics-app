@@ -130,3 +130,82 @@ def test_bootstrap_uploads_the_published_template_copies() -> None:
     # Templates without a published copy are uploaded from infra/cloudformation as before.
     billing = s3.objects[f"{bootstrap.TEMPLATE_PREFIX}/billing-role.yaml"]
     assert billing == (bootstrap.TEMPLATES / "billing-role.yaml").read_bytes()
+
+
+# --- The broker may assume every customer role the app assumes -------------------------------
+#
+# A cross-account AssumeRole is allowed only when both sides allow it: the customer role's trust
+# policy and the broker's own identity policy (AWS IAM, "Cross-account policy evaluation logic").
+# The broker's policy is ``broker_permissions()``; the role names come from the code that builds
+# the ARNs the app assumes (``connectors.aws``), never from a copied list.
+
+#: A customer account ID for the checks (any 12 digits).
+ACCOUNT = "111122223333"
+
+
+def _iam_resource_match(pattern: str, arn: str) -> bool:
+    """IAM's Resource match for these ARNs: ``*`` and ``?`` within each colon-separated segment
+    (IAM JSON policy elements: Resource, "Using wildcards in resource ARNs"); names are matched
+    case-sensitively."""
+    import fnmatch
+
+    want, got = pattern.split(":", 5), arn.split(":", 5)
+    return len(want) == len(got) == 6 and all(
+        fnmatch.fnmatchcase(g, w) for w, g in zip(want, got, strict=True)
+    )
+
+
+def _broker_allows_assume(arn: str) -> bool:
+    for statement in bootstrap.broker_permissions()["Statement"]:
+        actions = statement["Action"]
+        actions = [actions] if isinstance(actions, str) else actions
+        resources = statement["Resource"]
+        resources = [resources] if isinstance(resources, str) else resources
+        if (
+            statement["Effect"] == "Allow"
+            and "sts:AssumeRole" in actions
+            and any(_iam_resource_match(r, arn) for r in resources)
+        ):
+            return True
+    return False
+
+
+def _assumed_role_arns() -> set[str]:
+    """Every customer role ARN the app builds: the billing and resource roles of each stack
+    (the single stack and the older ones) and the optional map role. The cost map's discovery,
+    scaling reads and access check assume ``map_role_arn`` (costmap/discovery.py,
+    costmap/scaling.py, connectors/service.py)."""
+    from cloudoptics.connectors import aws
+
+    stacks = (None, aws.ACCESS_STACK_NAME, *aws.LEGACY_STACK_NAMES)
+    arns = {aws.map_role_arn(ACCOUNT)}
+    for build in (aws.billing_role_arn, aws.resource_role_arn):
+        arns |= {build(ACCOUNT, stack) for stack in stacks}
+    return arns
+
+
+def test_broker_policy_lists_every_customer_role_the_app_assumes() -> None:
+    from cloudoptics.connectors import aws
+
+    names = {v for k, v in vars(aws).items() if k.endswith("_ROLE_NAME") and isinstance(v, str)}
+    assert aws.MAP_ROLE_NAME in names and len(names) >= 3
+    # The ARNs the app assumes use exactly these names, and nothing else.
+    arns = _assumed_role_arns()
+    assert {arn.rsplit("/", 1)[1] for arn in arns} == names
+    assert names - set(bootstrap.CUSTOMER_ROLES) == set()
+    assert [arn for arn in sorted(arns) if not _broker_allows_assume(arn)] == []
+    # The match is real: a role the app never assumes is refused.
+    assert not _broker_allows_assume(f"arn:aws:iam::{ACCOUNT}:role/SomeOtherRole")
+
+
+def test_customer_role_arns_are_built_in_one_place() -> None:
+    """Only ``connectors/aws.py`` builds a customer role ARN, so the test above sees them all.
+    ``platform/settings.py`` names the broker role in our own account; ``perf/seed.py`` writes
+    made-up connections for load tests, which never reach AWS."""
+    src = Path(__file__).resolve().parents[1] / "src" / "cloudoptics"
+    builders = sorted(
+        path.relative_to(src).as_posix()
+        for path in src.rglob("*.py")
+        if ":role/" in path.read_text(encoding="utf-8")
+    )
+    assert builders == ["connectors/aws.py", "perf/seed.py", "platform/settings.py"]
