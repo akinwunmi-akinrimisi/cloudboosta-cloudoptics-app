@@ -1741,6 +1741,69 @@ async def test_3a_3_kms_on_a_cache_miss_runs_with_no_connection_held(
     ]
 
 
+async def test_3a_3_setup_and_map_enable_decrypt_with_the_requests_client(
+    client: AsyncClient, login, owner_sql: Sql, monkeypatch, quick_create, fake_aws
+) -> None:  # type: ignore[no-untyped-def]
+    """Should the data key be gone from the cache between ``ready_to_read`` and the
+    decryption (here: ``ready_to_read`` does nothing), the two routes still call KMS through
+    the request's bounded client (``crypto.waited``), never the jobs' one."""
+    from test_access_connect import account
+    from test_connections import workspace as connections_workspace
+
+    from cloudoptics.costmap import routes as map_routes
+
+    tenant, headers = await connections_workspace(client, login)
+    key = os.urandom(32)
+    used: list[str] = []
+
+    def kms(which: str) -> Any:
+        class Kms:
+            def generate_data_key(self, **_: Any) -> dict[str, bytes]:
+                used.append(which)
+                return {"Plaintext": key, "CiphertextBlob": b"edk-under-kms"}
+
+            def decrypt(self, **_: Any) -> dict[str, bytes]:
+                used.append(which)
+                return {"Plaintext": key}
+
+        return Kms()
+
+    async def nothing(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(crypto, "_waited_kms_client", lambda: kms("waited"))
+    monkeypatch.setattr(crypto, "_broker_kms_client", lambda: kms("jobs"))
+    monkeypatch.setattr(get_settings(), "kms_key_id", "alias/test")
+    monkeypatch.setattr(connection_routes, "ready_to_read", nothing)
+    monkeypatch.setattr(map_routes, "ready_to_read", nothing)
+    try:
+        crypto.get_encryptor.cache_clear()
+        r = await client.post(
+            f"/v1/tenants/{tenant}/connections",
+            json={"awsAccountId": account(), "accountType": "standalone"},
+            headers=headers,
+        )
+        assert r.status_code == 201, r.text
+        connection = r.json()["connection"]["id"]
+        owner_sql(
+            "UPDATE cloud_connection SET stack_name = %s WHERE id = %s", aws.STACK_NAME, connection
+        )
+        used.clear()
+        crypto.get_encryptor.cache_clear()
+        r = await client.get(
+            f"/v1/tenants/{tenant}/connections/{connection}/setup", headers=headers
+        )
+        assert r.status_code == 200, r.text
+        crypto.get_encryptor.cache_clear()
+        r = await client.post(
+            f"/v1/tenants/{tenant}/connections/{connection}/map/enable", headers=headers
+        )
+        assert r.status_code == 200, r.text
+    finally:
+        crypto.get_encryptor.cache_clear()
+    assert used == ["waited", "waited"]
+
+
 async def test_3a_3_setup_and_map_enable_read_the_external_id_with_nothing_held(
     client: AsyncClient, login, owner_sql: Sql, monkeypatch, quick_create, fake_aws
 ) -> None:  # type: ignore[no-untyped-def]

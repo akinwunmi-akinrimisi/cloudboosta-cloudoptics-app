@@ -334,7 +334,10 @@ def test_3a_3_a_refused_renewal_keeps_using_the_current_credentials(
         t.join(10)
     assert results == {"111122223333": None, "444455556666": None}
     said = [r.getMessage() for r in caplog.records if r.name == "cloudoptics.connectors.aws"]
-    assert said and all("AccessDenied" in m and "ClientError" not in m for m in said), said
+    # AWS's code only, never the exception's message.
+    assert said == [
+        "broker credentials not renewed, the current ones are used until they expire: AccessDenied"
+    ], said
 
 
 def test_3a_3_a_refused_renewal_with_nothing_usable_is_no_answer(refusing: Any) -> None:

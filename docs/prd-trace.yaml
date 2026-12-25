@@ -395,6 +395,7 @@ items:
       - "apps/api/tests/test_outside_calls.py::test_3a_3_ready_fetches_only_the_data_keys_the_caches_lack"
       - "apps/api/tests/test_outside_calls.py::test_3a_3_kms_on_a_cache_miss_runs_with_no_connection_held"
       - "apps/api/tests/test_outside_calls.py::test_3a_3_setup_and_map_enable_read_the_external_id_with_nothing_held"
+      - "apps/api/tests/test_outside_calls.py::test_3a_3_setup_and_map_enable_decrypt_with_the_requests_client"
       - "apps/api/tests/test_session_factory.py::test_3a_3_a_refused_renewal_keeps_using_the_current_credentials"
       - "apps/api/tests/test_session_factory.py::test_3a_3_a_refused_renewal_with_nothing_usable_is_no_answer"
       - "apps/api/tests/test_session_factory.py::test_3a_3_aws_refusing_our_credentials_is_no_answer"
