@@ -87,7 +87,7 @@ def test_0073_round_trip_as_a_plain_owner() -> None:
         admin.close()
 
 
-#: 0082 (3d-37b) adds the margin window to the drift rows (it revises 0081, main's head when
+#: 0082 (3d-37b) adds the margin window to the drift rows (it revises 0096, main's head when
 #: it was written; the test reads whichever revision it revises once others merge).
 WINDOW_REVISION = "0082"
 
