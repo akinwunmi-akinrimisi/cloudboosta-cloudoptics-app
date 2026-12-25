@@ -809,6 +809,63 @@ async def test_the_job_keeps_each_items_margin_window(  # type: ignore[no-untype
         clear(owner_sql, w)
 
 
+async def test_the_job_keeps_a_window_only_across_a_gap_the_workload_shared(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch, cw
+) -> None:
+    """Round 6 verify 2 (review of a7c39aa): the job hands ``drift.step`` the last step days of
+    the workload's other rows, as read before the day's steps. Lambda can't be priced for three
+    days while Fargate is read (a gap only Lambda had): its run restarts and its window starts
+    again with the day's margin. Then the workload has no data for three days while another
+    workload is read throughout (an outage of this workload): both its rows keep their windows,
+    and the other workload's rows don't count."""
+    w, group, wid, feed, _ = await _drift_app(client, login, owner_sql, monkeypatch)
+    [(other,)] = owner_sql(
+        "SELECT workload_id FROM map_workload WHERE group_id = %s AND workload_id <> %s "
+        "ORDER BY workload_id LIMIT 1",
+        group,
+        wid,
+    )
+    plan = _plan(wid)
+    plan["workloads"] += _plan(other)["workloads"]
+    owner_sql("UPDATE map_report SET plan = %s WHERE group_id = %s", json.dumps(plan), group)
+
+    def window_of(workload: str, item: str) -> list[Decimal]:
+        [(margins,)] = owner_sql(
+            "SELECT margins FROM map_drift_state WHERE connection_id = %s AND workload_id = %s "
+            "AND option_id = %s",
+            w.connection,
+            workload,
+            item,
+        )
+        return list(margins)
+
+    try:
+        both = [(FARGATE, P, True), (LAMBDA, P, True)]
+        feed.today = {wid: both, other: both}
+        for k in range(10):
+            await run_day(owner_sql, w, k)
+        assert [len(window_of(x, i)) for x in (wid, other) for i in (FARGATE, LAMBDA)] == [10] * 4
+        # Days 10-12: Lambda can't be priced, Fargate is read; day 13 both are.
+        feed.today = {wid: [(FARGATE, P, True)], other: both}
+        for k in range(10, 13):
+            await run_day(owner_sql, w, k)
+        feed.today = {wid: both, other: both}
+        await run_day(owner_sql, w, 13)
+        assert window_of(wid, LAMBDA) == [P]  # a7c39aa: [P] * 11, read across Fargate's days
+        assert window_of(wid, FARGATE) == [P] * 14
+        # Days 14-16: no data for this workload (the other is read); day 17 both rows are.
+        feed.today = {other: both}
+        for k in range(14, 17):
+            await run_day(owner_sql, w, k)
+        feed.today = {wid: both, other: both}
+        await run_day(owner_sql, w, 17)
+        assert window_of(wid, FARGATE) == [P] * 15
+        assert window_of(wid, LAMBDA) == [P] * 2
+        assert [len(window_of(other, i)) for i in (FARGATE, LAMBDA)] == [18, 18]
+    finally:
+        clear(owner_sql, w)
+
+
 async def test_job_skips_when_off(  # type: ignore[no-untyped-def]
     client: AsyncClient, login, owner_sql, monkeypatch, cw
 ) -> None:

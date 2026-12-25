@@ -33,6 +33,7 @@ from cloudoptics.costmap.deploy.drift import (
     ENTER,
     MAX_GAP_DAYS,
     WATCH_DAYS,
+    WINDOW_GAP_DAYS,
     WITHDRAW_DAYS,
     DriftState,
     boundary,
@@ -294,6 +295,35 @@ def test_a_gap_of_more_than_two_days_restarts_the_run() -> None:
     assert step(clear_, Decimal(0), False, D1 + timedelta(days=9)).since == D1
     unknown = replace(w, updated=None)
     assert step(unknown, p, True, D1 + timedelta(days=30)).state == "crossed"
+
+
+def test_a_restart_keeps_the_window_only_across_a_gap_the_workload_shared() -> None:
+    """Round 6 verify 2 (review of a7c39aa): a run restart keeps the margin window only when
+    the gap was the workload's (an outage: none of its other drift rows was stepped after this
+    one's last step). When another row was stepped since (during the gap, or earlier today),
+    this item missed readings the others have: its window starts again with today's margin,
+    so it can't be compared on weeks-old readings against a rival read throughout."""
+    p, q = Decimal("0.12"), Decimal("0.30")
+    s = None
+    for k in range(10):
+        s = step(s, p, True, D1 + timedelta(days=k))
+    assert s is not None and s.margins == (p,) * 10
+    last = D1 + timedelta(days=9)
+    back = last + timedelta(days=MAX_GAP_DAYS + 2)  # the run restarts
+    # Shared: no other row, or none stepped after this one (before it, or on its last day).
+    for others in ((), (last,), (last - timedelta(days=5), last)):
+        kept = step(s, q, True, back, others=others)
+        assert (kept.margins, kept.days_in_state) == ((*(p,) * 10, q), 0)
+    # One-sided: another row stepped the day after, the day before today, or earlier today.
+    for d in (last + timedelta(days=1), back - timedelta(days=1), back):
+        gone_ = step(s, q, True, back, others=(last, d))
+        assert (gone_.margins, gone_.days_in_state, gone_.state) == ((q,), 0, s.state)
+    # No restart (at most MAX_GAP_DAYS since the last step): the window goes on regardless.
+    near = last + timedelta(days=MAX_GAP_DAYS)
+    assert step(s, q, True, near, others=(near,)).margins == (*(p,) * 10, q)
+    # A whole window without a step empties it, shared or not.
+    far = last + timedelta(days=WINDOW_GAP_DAYS + 1)
+    assert step(s, q, True, far).margins == (q,)
 
 
 def test_boundary_reads_the_previous_report_and_the_drift_state() -> None:
@@ -1108,21 +1138,34 @@ def test_a_reversal_after_a_long_lead_swaps_within_the_long_window(
     assert flips(world.status(A)) == 1 and flips(world.status(B)) == 1
 
 
-def test_a_crossed_option_that_left_the_top_three_cant_win_on_its_frozen_window() -> None:
-    """Round 6, the frozen window. B crosses on day 7 at 0.90 (A, recommended, at 0.20), but
-    today's rank prefers A (the higher P50). From day 11 C and D save more than B: B drops out
-    of the top three, the drift check stops following it, and its row keeps its state
-    (crossed) and its window of 0.90s (days 1-10). From day 31 B saves the most, at A's margin.
-    The report ignores a window stepped more than MAX_GAP_DAYS before its day, so B can't
-    replace A on readings three weeks old (it would, on its 10 readings against A's last 10);
-    the drift check then restarts B's run (a gap over 2 days, under WINDOW_GAP_DAYS: its window
-    goes on), B waits until it has as many readings as A's 28, and at A's margin its week never
-    beats A's: B never replaces A."""
+@pytest.mark.parametrize(
+    "readings",
+    [
+        10,  # round 6: B left after 10 readings, fewer than A's 28
+        28,  # a full window (round 6 verify 2)
+        35,  # the verifier's probe on a7c39aa: B replaced A on day 57
+    ],
+)
+def test_a_crossed_option_that_left_the_top_three_cant_win_on_its_frozen_window(
+    readings: int,
+) -> None:
+    """Round 6, the frozen window. B crosses on day 7 at 0.90 (A, recommended, at 0.20), 0.70
+    ahead, but today's rank prefers A (the higher P50). After ``readings`` days C and D save
+    more than B: B drops out of the top three for 20 days, the drift check stops following it,
+    and its row keeps its state (crossed) and its window of 0.90s. Then B saves the most, at
+    A's margin: no lead. The report ignores a window stepped more than MAX_GAP_DAYS before its
+    day, so B can't replace A on readings three weeks old. Round 6 verify 2: the next day's
+    step restarts B's run, and A was read throughout B's gap, so B's window starts again with
+    the day's margin (a7c39aa kept it: with 28 readings of 0.90 three to seven weeks old and one
+    new one, B replaced A the day after it came back). B waits until it has as many readings as
+    A's 28, and at A's margin its week never beats A's: B never replaces A."""
     d = "app_runner"
+    leave, back = readings + 1, readings + 21
+    end = back + LONG_WINDOW + 2  # B has its full window again at A's margin
 
     def numbers(k: int) -> dict[str, Today]:
-        b = Today("50", "200", "0.90") if k < 31 else Today("50", "900", "0.20")
-        cd = "300" if 11 <= k < 31 else "100"
+        b = Today("50", "200", "0.90") if k < back else Today("50", "900", "0.20")
+        cd = "300" if leave <= k < back else "100"
         return {
             A: Today("50", "500", "0.20"),
             B: b,
@@ -1130,15 +1173,17 @@ def test_a_crossed_option_that_left_the_top_three_cant_win_on_its_frozen_window(
             d: Today("50", cd, "0.05"),
         }
 
-    world = simulate(45, numbers)
+    world = simulate(end, numbers)
     assert sorted(world.crossed) == [(WATCH_DAYS, A), (WATCH_DAYS, B)]
-    frozen = [b for k, b in world.boundaries if 11 < k <= 31]
+    frozen = [b for k, b in world.boundaries if leave < k <= back]
     assert {b.crossed for b in frozen} == {frozenset({key(A), key(B)})}
-    assert key(B) not in frozen[-1].crossed_margins  # day 31: frozen since day 10
-    assert {r[B] for k, r in world.reports if k >= 31} == {("listed", KEEPS_CURRENT)}
+    assert key(B) not in frozen[-1].crossed_margins  # day ``back``: frozen since it left
+    assert {r[B] for k, r in world.reports if k >= back} == {("listed", KEEPS_CURRENT)}
     assert set(world.status(A)) == {"recommended"}
-    # Its run restarted on day 31; its window kept days 1-10 and goes on from day 31.
-    assert world.states[B].margins == (Decimal("0.90"),) * 10 + (Decimal("0.20"),) * (45 - 30)
+    # Its run restarted the day it came back, and its window with it: the next day's report
+    # has B's one new reading (a7c39aa: its old 0.90s too), and only A's margin since.
+    assert dict(world.boundaries)[back + 1].crossed_margins[key(B)] == (Decimal("0.20"),)
+    assert world.states[B].margins == (Decimal("0.20"),) * LONG_WINDOW
 
 
 def with_others(
