@@ -372,11 +372,41 @@ async def test_crd_ac5_a_typo_corrected_within_the_day_never_re_arms(
     # Far for a whole day: re-armed, so the next crossing is a new email.
     assert (await client.put(url, json=typo, headers=admin)).is_success
     assert (await alerts.run(t, SEP30 + timedelta(days=2, hours=1))).sent == 0
+    # The first typo's hold ended when the date came back near: this one starts its own day.
+    assert len(rows(owner_sql, tid)) == 3
     assert (await alerts.run(t, SEP30 + timedelta(days=3, hours=1))).sent == 0
     assert rows(owner_sql, tid)[1][:3] == (90, 2, "armed")
     assert (await client.put(url, json=right, headers=admin)).is_success
     assert (await alerts.run(t, SEP30 + timedelta(days=3, hours=2))).sent == 1
     assert len(mailbox.sent) == 2
+
+
+async def test_crd_ac5_a_gap_with_no_countdown_restarts_the_day(
+    client: AsyncClient, login, owner_sql, mailbox: Mailbox
+) -> None:
+    """Review round 2: the 24 hours a far date must hold run without a gap. While the runway
+    has no countdown (here a balance out of date), nobody knows the date is still far, so the
+    hold starts again once it reads far again."""
+    tenant, admin, url = await setup(client, login, owner_sql)
+    tid, t = tenant["id"], uuid.UUID(tenant["id"])
+    far = {"amountUsd": 15000, "asOf": "2026-09-20", "expiresOn": "2027-06-30"}
+    outdated = {**far, "amountUsd": 1}  # 150 used since 20 Sep: more than it held
+    assert (await alerts.run(t, SEP30)).sent == 1  # 90 days
+    assert (await client.put(url, json=far, headers=admin)).is_success
+    assert (await alerts.run(t, SEP30 + timedelta(minutes=5))).sent == 0  # the hold starts
+    assert (await client.put(url, json=outdated, headers=admin)).is_success
+    assert (await alerts.run(t, SEP30 + timedelta(hours=1))).sent == 0  # no countdown
+    assert (await client.put(url, json=far, headers=admin)).is_success
+    # 25 hours after the hold first started, but only just far again: not re-armed.
+    assert (await alerts.run(t, SEP30 + timedelta(days=1, hours=1))).sent == 0
+    assert [r[:3] for r in rows(owner_sql, tid) if r[0] == 90] == [(90, 1, "sent")]
+    # A whole day far since it came back: re-armed.
+    assert (await alerts.run(t, SEP30 + timedelta(days=2, hours=1))).sent == 0
+    assert [r[:3] for r in rows(owner_sql, tid) if r[0] == 90] == [
+        (90, 1, "sent"),
+        (90, 2, "armed"),
+    ]
+    assert len(mailbox.sent) == 1
 
 
 async def test_crd_ac5_a_balance_without_an_expiry_never_re_arms(

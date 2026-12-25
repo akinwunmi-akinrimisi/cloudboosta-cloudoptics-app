@@ -134,6 +134,11 @@ LATEST = text(
     "ORDER BY threshold, episode DESC"
 )
 FAR = text("UPDATE credit_alert SET far_since = :since, updated_at = now() WHERE id = :id")
+#: No countdown to judge: a far date has not held without a gap, so every hold starts again.
+END_HOLDS = text(
+    "UPDATE credit_alert SET far_since = NULL, updated_at = now() "
+    "WHERE tenant_id = :t AND far_since IS NOT NULL"
+)
 INSERT = text(
     "INSERT INTO credit_alert (id, tenant_id, threshold, episode, status, days_left, run_out_on, "
     "crossed_on) VALUES (:id, :t, :threshold, :episode, :status, :days, :run_out, :crossed)"
@@ -163,6 +168,7 @@ async def evaluate(
 ) -> Decision | None:
     """Apply ``decide`` to the runway. Inside a tenant-scoped transaction."""
     if r.status not in READABLE:
+        await session.execute(END_HOLDS, {"t": tenant_id})
         return None
     today = now.date()
     days = 0 if r.status == "used_up" else r.days_left

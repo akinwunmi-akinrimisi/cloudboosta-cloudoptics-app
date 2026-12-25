@@ -169,6 +169,10 @@ def test_crd_0083_round_trip(plain_owner: tuple[Config, str, str]) -> None:
         with pytest.raises(psycopg.errors.CheckViolation):
             conn.execute(CREDITS_PREFERENCE, ("Lagos",))
         assert conn.execute("SELECT to_regclass('credit_alert')").fetchone() == (None,)
+        # FORCE was lifted only to delete the kind's rows: it is back on.
+        assert conn.execute(
+            "SELECT relforcerowsecurity FROM pg_class WHERE relname = 'notification_preference'"
+        ).fetchone() == (True,)
         parts = conn.execute(
             "SELECT count(*) FROM information_schema.columns "
             "WHERE table_name = 'credit_balance' AND column_name = 'parts'"
