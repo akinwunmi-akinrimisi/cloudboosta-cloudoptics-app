@@ -48,6 +48,11 @@ const FACTORS: Record<string, string> = {
   one_year_commitment: 'Commits to paying for a year',
   paid_in_dollars: 'Paid in US dollars, so it costs more if your currency weakens',
   usage_may_fall: 'Little room if usage falls',
+  throughput_unchecked: 'Disk throughput is not on the bill; check it first',
+  latency_less_steady: 'gp3 response times are a little less steady',
+  lower_latency_lost: 'gp3 responds more slowly than io2',
+  loses_automatic_tiering: 'Data no longer moves to a cheaper tier when reads stop',
+  rare_jobs_may_use_it: 'A job that runs less than monthly may need it',
 }
 
 const NOTES: Record<string, string> = {
@@ -85,6 +90,10 @@ const NOTES: Record<string, string> = {
     'Sized from daily bills (each day as its average hour), at the cautious end of the range, so quiet hours stay covered.',
   advisory_only: 'Advisory only: Cloudoptics never buys anything for you.',
   other_savings_netted: 'Savings from other open recommendations on servers are taken off first, so nothing is counted twice.',
+  copy_reads_each_object_once: 'Moving existing objects pays one retrieval fee on each.',
+  access_pattern_may_change: 'Based on the last 30 days: if reads stop, Intelligent-Tiering would save.',
+  copy_costs_two_months_of_fees: 'Moving existing objects costs about two months of the monitoring fee.',
+  throughput_not_on_bill: 'The bill does not show disk throughput: check it in CloudWatch first.',
 }
 
 const REVERSIBILITY: Record<Recommendation['reversibility'], string> = {
@@ -774,6 +783,18 @@ const EVIDENCE: Record<string, string> = {
   scheduledHoursPerWeek: 'Running on the schedule',
   hoursOffPerMonth: 'Off on the schedule',
   hourlyRateUsd: 'Costs per hour (USD)',
+  storageClass: 'Storage class',
+  storedGbMonth: 'Data stored (GB-months)',
+  retrievalUsd: 'Charged for reading it',
+  earlyDeleteUsd: 'Charged for deleting early',
+  standardUsdGbMonth: 'Your S3 Standard price (a GB a month)',
+  monitoringUsd: 'Intelligent-Tiering monitoring fee',
+  lowerTierGbMonth: 'Data in cheaper tiers (GB-months)',
+  provisionedIops: 'Provisioned IOPS (highest)',
+  gp3IncludedIops: 'IOPS gp3 includes',
+  iopsUsdMonth: 'IOPS charge',
+  endpointBytes: 'Data processed (GB)',
+  availabilityZones: 'Availability Zones',
   extendedSupportUsd: 'Extended Support charge',
   billedDays: 'Days billed',
   billedThrough: 'Bill read up to',
@@ -798,7 +819,8 @@ const PERCENT = new Set([
   'coveragePercent',
   'usageDeclineTolerancePercent',
 ])
-const MONEY = new Set(['stopSavesUsdMonth', 'volumesUsdMonth', 'nettedSavingsUsdMonth'])
+const MONEY = new Set(['stopSavesUsdMonth', 'volumesUsdMonth', 'nettedSavingsUsdMonth', 'iopsUsdMonth'])
+const MONEY_WINDOW = new Set(['extendedSupportUsd', 'retrievalUsd', 'earlyDeleteUsd', 'monitoringUsd'])
 const MONEY_HOUR = new Set(['eligibleOnDemandUsdHour', 'baselineP10UsdHour', 'awsHourlyCommitmentUsd'])
 const DATES = new Set(['created', 'lastSnapshot', 'started', 'billedThrough'])
 
@@ -808,14 +830,15 @@ function evidenceValue(e: Recommendation['evidence'][number], money: (usd: numbe
   const days = typeof e.days === 'number' ? ` over ${e.days} days` : ''
   if (PERCENT.has(e.kind) && typeof v === 'number') return `${v}%${days}`
   if (MONEY.has(e.kind) && typeof v === 'number') return `${money(v)}/mo`
-  if (e.kind === 'extendedSupportUsd' && typeof v === 'number') return `${money(v)}${days}`
+  if (MONEY_WINDOW.has(e.kind) && typeof v === 'number') return `${money(v)}${days}`
   if (e.kind === 'billedDays' && typeof e.days === 'number') return `${String(v)} of the last ${e.days}`
   // Hourly prices AWS sets in USD stay in USD, labelled (CUR AC4 exception), as the API sent them.
   if (MONEY_HOUR.has(e.kind) && typeof v === 'number') return `${formatAmount(String(v), 'USD', { code: true })}/h${days}`
   if (e.kind === 'busiestDayNetworkMb' && typeof v === 'number') return `${v} MB${days}`
   if (e.kind === 'scheduledHoursPerWeek' && typeof v === 'number') return `${v} hours a week`
   if (e.kind === 'hoursOffPerMonth' && typeof v === 'number') return `${Math.round(v)} hours a month`
-  if (e.kind === 'hourlyRateUsd' && typeof v === 'number') return formatAmount(String(v), 'USD', { code: true })
+  if ((e.kind === 'hourlyRateUsd' || e.kind === 'standardUsdGbMonth') && typeof v === 'number')
+    return formatAmount(String(v), 'USD', { code: true })
   if (e.kind === 'nonProduction' && typeof v === 'string')
     return v.replace(/^tag /, 'tagged ').replace(/^name /, 'named ')
   if (DATES.has(e.kind) && typeof v === 'string') return new Date(v).toLocaleDateString('en-GB')

@@ -327,12 +327,13 @@ def test_the_currency_rule_is_per_provider() -> None:
 
 def test_the_rule_registry_keeps_the_engines_order_and_metadata() -> None:
     specs = registry.rules_for("aws")
-    # The order the engine ran its plain lists in: rules, compute, schedule, billing; then R8.
+    # The order the engine ran its plain lists in: rules, compute, schedule, billing; then
+    # the 4c rules from the bill (ADR-031) and R8.
     assert [s.evaluate.__name__ if s.evaluate else s.id for s in specs] == [
         "unattached_volumes", "old_snapshots", "idle_addresses", "idle_load_balancers",
         "gp2_to_gp3", "idle_instances", "idle_databases", "rightsizing", "previous_generation",
         "schedule_instances", "schedule_databases", "extended_support", "idle_nat_gateways",
-        "R8",
+        "idle_vpc_endpoints", "rds_piops_to_gp3", "s3_storage_classes", "R8",
     ]  # fmt: skip
     assert tuple(s for s in registry.engine_rules() if s.provider == "aws") == specs[:-1]
     assert all(s.provider == "aws" and s.resource_types for s in specs)
