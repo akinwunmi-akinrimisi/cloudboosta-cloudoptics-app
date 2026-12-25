@@ -323,7 +323,13 @@ async def verify_prices_run(
         async with db.begin():
             regions = sorted({HOME_REGION, *await price_source.priced_regions(db)})
         refs = [(ref, region) for region in regions for o in options for ref in checkable_refs(o)]
-        result = await price_source.refresh_prices(db, refs, fetch=fetch, now=run_at)
+        try:
+            result = await price_source.refresh_prices(db, refs, fetch=fetch, now=run_at)
+        except Exception as exc:  # ours_session or the fetch itself: next week's run checks again
+            # The type only, as missing_refs_run and location.prices (review #227 round 2 S2):
+            # a message or traceback can carry app output (public CI logs).
+            log.error("costmap.catalogue.verify_prices.fetch_failed", error=type(exc).__name__)
+            return {"checked": 0, "failed": 0, "fetch_failed": 1}
         failed_groups = {(s, r) for s, r, _ in result.failed}
         async with db.begin():
             card = await price_source.load_rate_card(db, regions, run_at.date())

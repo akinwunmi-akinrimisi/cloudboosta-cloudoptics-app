@@ -20,11 +20,19 @@ import type {
   RegionPlanner,
   RuleText,
   ServiceStatus,
+  SourceRef,
 } from './types'
 
-const CPT: LocationPlace = { code: 'af-south-1', name: 'Africa (Cape Town)', country: 'South Africa', kind: 'region', parent: null }
-const LOS: LocationPlace = { code: 'af-south-1-los-1', name: 'Nigeria (Lagos)', country: 'Nigeria', kind: 'local_zone', parent: 'af-south-1' }
-const EU: LocationPlace = { code: 'eu-west-1', name: 'Europe (Ireland)', country: 'Ireland', kind: 'region', parent: null }
+const CPT: LocationPlace = { code: 'af-south-1', name: 'Africa (Cape Town)', country: 'South Africa', kind: 'region', parent: null, parentName: null }
+const LOS: LocationPlace = {
+  code: 'af-south-1-los-1',
+  name: 'Nigeria (Lagos)',
+  country: 'Nigeria',
+  kind: 'local_zone',
+  parent: 'af-south-1',
+  parentName: 'Africa (Cape Town)',
+}
+const EU: LocationPlace = { code: 'eu-west-1', name: 'Europe (Ireland)', country: 'Ireland', kind: 'region', parent: null, parentName: null }
 
 const READ = '2026-12-25'
 const rule = (key: string, title: string, publisher: string, url: string | null, says: string | null): RuleText => ({
@@ -150,7 +158,7 @@ const STATUS_TEXT: Record<ServiceStatus, string> = {
   no: 'Not offered',
   couldnt_check: "Couldn't check",
 }
-const NOT_CACHED = "Price not fetched yet; we've asked for it"
+const NOT_CACHED = 'Price not fetched yet'
 const SEVERAL = "AWS lists several prices for this and your bill doesn't say which"
 
 /** [service, usage type, quantity, now, Cape Town, Lagos, Europe]: a USD string, or why there is none. */
@@ -161,6 +169,10 @@ export const DEMO_LINES: DemoLine[] = [
   ['EBS disks', 'AFS1-EBS:VolumeUsage.gp2', '500', '65.45', '65.45', '98.50', NOT_CACHED],
   ['Amazon S3', 'AFS1-TimedStorage-ByteHrs', '2000', '54.80', '54.80', '54.80', '46.00'],
 ]
+/** Each demo line's unit, as the AWS Price List names it. */
+const UNIT: Record<string, string> = { 'Amazon RDS': 'Hrs', 'EC2 servers': 'Hrs', 'EBS disks': 'GB-Mo', 'Amazon S3': 'GB-Mo' }
+/** The API's sentence when it queued a fetch for the prices it didn't hold (location.jobs.ASK_TEXT). */
+export const DEMO_ASKED = "Some prices weren't fetched yet. We've asked for them: look again in a few minutes."
 /** Lagos runs these in Africa (Cape Town): its zone doesn't offer them. */
 const PARENT = new Set(['Amazon RDS', 'Amazon S3'])
 
@@ -191,7 +203,8 @@ export function demoPlanner(accountId: string, currency: string, rate: string | 
     service,
     usageType,
     regionId: 'af-south-1',
-    quantity: `${quantity}.000000`,
+    quantity,
+    unit: UNIT[service] ?? null,
     now: show(now),
     estimates: places.map((p, i): PlannerEstimate => {
       const v = at[i]!
@@ -210,6 +223,7 @@ export function demoPlanner(accountId: string, currency: string, rate: string | 
     return {
       place,
       why: WHY[place.code]!,
+      whySources: WHY_SOURCES[place.code]!,
       now,
       estimated: there,
       difference: minus(there, now),
@@ -240,14 +254,47 @@ export function demoPlanner(accountId: string, currency: string, rate: string | 
     lines,
     notCompared: none,
     noRegion: { amount: show('1.50'), lines: 2, unlistedLines: 0 },
-    pricesAsked: true,
+    prices: { status: 'asked', text: DEMO_ASKED },
   }
 }
 
+const REGIONS: SourceRef = {
+  title: 'AWS Regions',
+  url: 'https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html',
+  readOn: READ,
+}
+const ENABLE: SourceRef = {
+  title: 'Enable or disable AWS Regions in your account',
+  url: 'https://docs.aws.amazon.com/accounts/latest/reference/manage-acct-regions.html',
+  readOn: READ,
+}
+const ZONES: SourceRef = {
+  title: 'AWS Local Zones locations',
+  url: 'https://aws.amazon.com/about-aws/global-infrastructure/localzones/locations/',
+  readOn: READ,
+}
+const OPT_IN: SourceRef = {
+  title: 'Getting started with AWS Local Zones',
+  url: 'https://docs.aws.amazon.com/local-zones/latest/ug/getting-started.html',
+  readOn: READ,
+}
+const s3Offer = (region: string, name: string): SourceRef => ({
+  title: `AWS Price List: Amazon S3 in ${name}`,
+  url: `https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonS3/current/${region}/index.json`,
+  readOn: READ,
+})
+
+/** The API's words and sources (catalog.WHY): location.test.ts checks them against the capture. */
 const WHY: Record<string, string> = {
-  'af-south-1': 'The AWS Region nearest Nigeria and Kenya. An opt-in Region: an account administrator must enable it before it can be used.',
+  'af-south-1':
+    'The only AWS Region in Africa (AWS Regions list, read 25 Dec 2026). An opt-in Region: an account administrator must enable it before it can be used.',
   'af-south-1-los-1':
-    'The only AWS location in Nigeria: a Local Zone of Africa (Cape Town). An account administrator must enable Africa (Cape Town), then opt in to the Lagos zone, before it can be used.',
+    'The only AWS Region or Local Zone in Nigeria (AWS lists, read 25 Dec 2026): a Local Zone of Africa (Cape Town). An account administrator must enable Africa (Cape Town), then opt in to the Lagos zone, before it can be used.',
   'eu-west-1':
-    'The Europe Region with the lowest AWS list prices of those we compared (Ireland, London, Frankfurt), on by default in every AWS account.',
+    'Lowest S3 Standard list prices of those compared: Ireland, London and Frankfurt (AWS Price List of 14 Dec 2026, read 25 Dec 2026). On by default in every AWS account.',
+}
+const WHY_SOURCES: Record<string, SourceRef[]> = {
+  'af-south-1': [REGIONS, ENABLE],
+  'af-south-1-los-1': [REGIONS, ZONES, OPT_IN],
+  'eu-west-1': [s3Offer('eu-west-1', 'Europe (Ireland)'), s3Offer('eu-west-2', 'Europe (London)'), s3Offer('eu-central-1', 'Europe (Frankfurt)'), REGIONS],
 }

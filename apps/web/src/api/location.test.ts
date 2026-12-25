@@ -16,6 +16,7 @@ const PLACE: Shape = {
   country: 'string',
   kind: { oneOf: ['region', 'local_zone'] },
   parent: 'string|null',
+  parentName: 'string|null',
 }
 const LINES_COST: Shape = { amount: SHOWN_OR_NULL, lines: 'number', unlistedLines: 'number' }
 const DATA_MAP: Shape = {
@@ -59,6 +60,7 @@ const PLANNER: Shape = {
     {
       place: PLACE,
       why: 'string',
+      whySources: [{ title: 'string', url: 'string', readOn: 'string' }],
       now: SHOWN_OR_NULL,
       estimated: SHOWN_OR_NULL,
       difference: SHOWN_OR_NULL,
@@ -81,13 +83,14 @@ const PLANNER: Shape = {
       usageType: 'string',
       regionId: 'string',
       quantity: 'string|null',
+      unit: 'string|null',
       now: SHOWN_OR_NULL,
       estimates: [{ location: 'string', amount: SHOWN_OR_NULL, reason: 'string|null', pricedIn: 'string|null' }],
     },
   ],
   notCompared: LINES_COST,
   noRegion: LINES_COST,
-  pricesAsked: 'boolean',
+  prices: { status: { oneOf: ['none', 'asked', 'waiting', 'cooling_down', 'not_asked'] }, text: 'string|null' },
 }
 
 describe('6a-LOC captures', () => {
@@ -121,7 +124,7 @@ describe('6a-LOC captures', () => {
     const plan = demoPlanner('111122223333', 'NGN', '1500.000000', '2026-12-25')
     expect(mismatch(plan, PLANNER)).toBeNull()
     expect(plan.basis).toBe(planner.basis)
-    const words = (p: typeof planner | typeof plan) => p.locations.map((l) => [l.place, l.why])
+    const words = (p: typeof planner | typeof plan) => p.locations.map((l) => [l.place, l.why, l.whySources])
     expect(words(plan)).toEqual(words(planner))
     // The flags and group labels are the API's words.
     const flags = new Set(dataMap.groups.flatMap((g) => g.rows.map((r) => r.flag)))

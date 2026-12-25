@@ -13,6 +13,7 @@ the demo's answers against them (``apps/web/src/api/location.test.ts``).
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -58,6 +59,19 @@ def _capture(name: str, value: Any) -> None:
 @pytest.fixture
 def location_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(get_settings(), "data_location", True)
+
+
+#: The server's clock in the API tests: the planner takes no date from the reader (review #227
+#: round 2 S1), so tests pin the server's own (``routes.server_now``, a dependency).
+NOW = datetime(2026, 12, 25, 12, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def clock(app: Any) -> Iterator[list[datetime]]:
+    now = [NOW]
+    app.dependency_overrides[routes.server_now] = lambda: now[0]
+    yield now
+    app.dependency_overrides.pop(routes.server_now, None)
 
 
 # --- LOC AC1: built, off by default, nothing reachable while off ---------------------------------
@@ -324,7 +338,7 @@ async def test_loc_ac2_ac3_data_map_by_region_and_country(  # type: ignore[no-un
     rds, s3, ebs = stores["rows"]
     assert rds["place"] == {
         "code": "eu-west-1", "name": "Europe (Ireland)", "country": "Ireland",
-        "kind": "region", "parent": None,
+        "kind": "region", "parent": None, "parentName": None,
     }  # fmt: skip
     pay = "arn:aws:rds:eu-west-1:111122223333:db:pay"
     assert (rds["resources"], rds["resourceIds"]) == (1, [pay])
@@ -332,6 +346,7 @@ async def test_loc_ac2_ac3_data_map_by_region_and_country(  # type: ignore[no-un
     assert rds["usageTypes"] == ["EU-RDS:GP2-Storage"] and rds["accountId"] == ACCOUNT
     assert s3["place"] is None and s3["resources"] is None
     assert ebs["place"]["country"] == "Nigeria" and ebs["place"]["parent"] == "af-south-1"
+    assert ebs["place"]["parentName"] == "Africa (Cape Town)"
     # LOC AC3: the rule texts ride along (see the next test).
     assert [x["key"] for x in body["rules"]] == [x.key for x in catalog.RULES]
     _capture("location.datamap.json", body)
@@ -756,9 +771,189 @@ def test_6a_2_lagos_keeps_ebs_snapshots_in_cape_town() -> None:
 def test_6a_2_the_locations_say_what_must_be_enabled_first() -> None:
     # Accounts reference, "Enable or disable AWS Regions" (read 25 Dec 2026): af-south-1 is an
     # opt-in Region, eu-west-1 a default one; Local Zones user guide: opt in to the zone.
-    assert "enable" in catalog.WHY[CPT].lower()
-    assert "opt in" in catalog.WHY[LOS].lower() and "Africa (Cape Town)" in catalog.WHY[LOS]
-    assert "on by default" in catalog.WHY[EU]
+    assert "enable" in catalog.WHY[CPT].text.lower()
+    assert "opt in" in catalog.WHY[LOS].text.lower()
+    assert "Africa (Cape Town)" in catalog.WHY[LOS].text
+    assert "on by default" in catalog.WHY[EU].text.lower()
+
+
+def test_6a_2_why_each_location_says_only_what_its_sources_say() -> None:
+    # Review #227 round 2 S3: Cape Town is not the nearest Region to Lagos or Nairobi by
+    # distance, and Ireland's lowest prices were S3 Standard's only. Each claim now is one its
+    # dated sources support: AWS's Regions list (34 Regions, one in Africa), its Local Zones
+    # (Lagos the only zone in Nigeria), and the S3 offer files (Price List of 14 Dec 2026).
+    assert catalog.WHY[CPT].text.startswith("The only AWS Region in Africa")
+    assert catalog.WHY[LOS].text.startswith("The only AWS Region or Local Zone in Nigeria")
+    assert catalog.WHY[EU].text.startswith("Lowest S3 Standard list prices of those compared")
+    for why in catalog.WHY.values():
+        assert "nearest" not in why.text and why.sources
+        for source in why.sources:
+            assert source.url.startswith("https://") and source.read_on == date(2026, 12, 25)
+    # The same lists in the places this app reads: one Region in Africa, one place in Nigeria.
+    africa = [p.code for p in places.PLACES.values() if p.name.startswith("Africa")]
+    assert africa == [CPT]
+    assert [p.code for p in places.PLACES.values() if p.country == "Nigeria"] == [LOS]
+
+
+def _product(template: Any, region: str, sku: str, usd: str, os: str) -> Any:
+    return replace(template, region=region, sku=sku, usd=D(usd),
+                   attrs={**template.attrs, "operatingSystem": os})  # fmt: skip
+
+
+def _two_products(home_linux: str) -> planner.Cache:
+    """A usage type with two single-rate products at home (Lagos) and in Cape Town."""
+    [template] = [r for r in card(("AmazonEC2", LOS)).rows if r.sku == LINUX_LOS]
+    rows = [
+        _product(template, LOS, "HOME-LINUX", home_linux, "Linux"),
+        _product(template, LOS, "HOME-WIN", "3.00", "Windows"),
+        _product(template, CPT, "CPT-LINUX", "1.50", "Linux"),
+        _product(template, CPT, "CPT-WIN", "2.50", "Windows"),
+    ]
+    return cache(RateCard(rows, [], TODAY))
+
+
+def test_6a_2_the_rate_match_boundary_is_half_a_percent_inclusive() -> None:
+    # Review #227 round 2 N1: billed 2.00 a unit against a product at 2.01 is exactly 0.5% of
+    # the billed rate apart: the product. 1.9999 a unit is past it: no product.
+    at = line("LOS1-BoxUsage:t3.medium", LOS, "100", "200.00")
+    assert est(_two_products("2.01"), at, CPT) == planner.Estimate(D("150.00"), priced_in=CPT)
+    past = line("LOS1-BoxUsage:t3.medium", LOS, "100", "199.99")
+    assert est(_two_products("2.01"), past, CPT) == planner.Estimate(None, "unknown_product")
+
+
+def test_6a_2_a_lone_single_rate_product_must_still_be_the_billed_rate() -> None:
+    # Review #227 round 2 S5: only a lone *tiered* product is taken without its rate (a blended
+    # rate names no tier). Lagos holding one single-rate product (Linux, 0.0624), fetched in
+    # full, never prices a Windows line (0.0808 a unit) as Linux (5.42 in Cape Town).
+    only_linux = [r for r in card(*EC2_BOTH).rows if r.region != LOS or r.sku == LINUX_LOS]
+    lone = cache(RateCard(only_linux, [], TODAY))
+    assert est(lone, WINDOWS_LAGOS, CPT) == planner.Estimate(None, "unknown_product")
+    assert est(lone, LINUX_LAGOS, CPT).usd == D("39.024")  # its own rate: the product
+
+
+def _cur(rows: list[dict[str, Any]]) -> Any:
+    import pyarrow as pa
+
+    base = {
+        "identity_time_interval": "2026-12-20T00:00:00Z/2026-12-21T00:00:00Z",
+        "bill_payer_account_id": ACCOUNT,
+        "line_item_usage_account_id": ACCOUNT,
+        "line_item_usage_start_date": datetime(2026, 12, 20, tzinfo=UTC),
+        "line_item_usage_end_date": datetime(2026, 12, 20, 1, tzinfo=UTC),
+        "line_item_currency_code": "USD",
+        "line_item_product_code": "AmazonEC2",
+        "product_servicecode": "AmazonEC2",
+        "line_item_usage_type": "LOS1-BoxUsage:t3.medium",
+        "line_item_operation": "RunInstances",
+        "line_item_availability_zone": "af-south-1-los-1a",
+        "product_region_code": "af-south-1",
+    }
+    full = [base | r for r in rows]
+    return pa.Table.from_pylist(full).to_batches()[0]
+
+
+def _planner_lines(daily: list[Any]) -> list[planner.Line]:
+    """``planner.USAGE_LINES`` over ``cost_daily`` rows: Usage only, by account, service, Region
+    and usage type, a sum with a missing value being none."""
+    groups: dict[tuple[Any, ...], list[Any]] = {}
+    for r in daily:
+        if r.charge_category == "Usage":
+            key = (r.account_id, r.service_code, r.region_id, r.usage_type)
+            groups.setdefault(key, []).append(r)
+    return planner.lines_from([
+        SimpleNamespace(
+            account_id=k[0], service_code=k[1], region_id=k[2], usage_type=k[3],
+            quantity=sum((r.usage_quantity or D(0) for r in rs), D(0)),
+            list_usd=sum((r.list_cost or D(0) for r in rs), D(0)), n=len(rs),
+            listed=sum(r.list_cost is not None for r in rs),
+            measured=sum(r.usage_quantity is not None for r in rs),
+        )
+        for k, rs in groups.items()
+    ])  # fmt: skip
+
+
+@pytest.mark.parametrize("negation_amount", ["-1.5", "1.5"])
+def test_6a_2_savings_plan_negation_lines_are_not_usage(negation_amount: str) -> None:
+    # Review #227 round 2 N8. CUR line item types (table-dictionary-cur2-line-item.html, read
+    # 25 Dec 2026): "SavingsPlanCoveredUsage: Any On-Demand cost that is covered by your Savings
+    # Plan. Savings Plan covered usage line items are offset by the corresponding Savings Plan
+    # negation items"; "SavingsPlanNegation - Any offset cost through your Savings Plan
+    # benefit". The Savings Plans page's example (cur-sp.html, read 25 Dec 2026) bills 1 and
+    # 0.5 covered hours and a negation of UsageAmount -1.5; the cur-fixture generator repeats
+    # the covered amount (+1.5). Either way the negation is no usage and has no list cost of
+    # its own: the planner's 3.5 hours at 0.0624 are Linux, never 2 or 5 hours at another rate.
+    from cloudoptics.ingestion.aggregate import DailyAggregator
+    from cloudoptics.ingestion.focus import normalise
+
+    batch = _cur([
+        {"identity_line_item_id": "u", "line_item_line_item_type": "Usage",
+         "line_item_usage_amount": 2.0, "line_item_unblended_cost": 0.1248,
+         "pricing_public_on_demand_cost": 0.1248},
+        {"identity_line_item_id": "c1", "line_item_line_item_type": "SavingsPlanCoveredUsage",
+         "line_item_usage_amount": 1.0, "line_item_unblended_cost": 0.0624,
+         "pricing_public_on_demand_cost": 0.0624},
+        {"identity_line_item_id": "c2", "line_item_line_item_type": "SavingsPlanCoveredUsage",
+         "line_item_usage_amount": 0.5, "line_item_unblended_cost": 0.0312,
+         "pricing_public_on_demand_cost": 0.0312},
+        {"identity_line_item_id": "n", "line_item_line_item_type": "SavingsPlanNegation",
+         "line_item_usage_amount": float(negation_amount), "line_item_unblended_cost": -0.0936,
+         "pricing_public_on_demand_cost": None},
+    ])  # fmt: skip
+    agg = DailyAggregator()
+    agg.update(normalise(batch))
+    daily = agg.finish()
+    # The invoice is unchanged: the negation still offsets the covered cost it negates.
+    assert sum(r.billed_cost for r in daily) == D("0.124800")
+    [got] = _planner_lines(daily)
+    assert (got.quantity, got.list_usd) == (D("3.500000"), D("0.218400"))
+    assert est(cache(card(*EC2_BOTH)), got, CPT).usd == D("3.5") * D("0.0542")
+
+
+class _CountingPrefix:
+    """``rates._REGION_PREFIX`` counting its evaluations: one per usage type read."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner, self.n = inner, 0
+
+    def sub(self, *args: Any, **kw: Any) -> Any:
+        self.n += 1
+        return self.inner.sub(*args, **kw)
+
+
+def _big_cache(types: int) -> tuple[planner.Cache, list[planner.Line], int]:
+    """Probe P5's shape: ``types`` EC2 instance types x the fixture's products, in Lagos, Cape
+    Town and Ireland, every ref fetched in full; one Windows line per type in Lagos."""
+    base = [r for r in card(*EC2_BOTH).rows if "BoxUsage" in r.attrs["usagetype"]]
+    rows = []
+    for i in range(types):
+        for r in base:
+            for region in (r.region, EU) if r.region == CPT else (r.region,):
+                usage = r.attrs["usagetype"].replace("t3.medium", f"x{i}.large")
+                if region == EU:
+                    usage = usage.replace("AFS1", "EU")
+                rows.append(replace(r, region=region, sku=f"{r.sku}{i}{region}",
+                                    attrs={**r.attrs, "usagetype": usage}))  # fmt: skip
+    c = RateCard(rows, [], TODAY)
+    lines = [line(f"LOS1-BoxUsage:x{i}.large", LOS, "100", "8.08") for i in range(types)]
+    return cache(c), lines, len(rows)
+
+
+def test_6a_2_the_planner_reads_each_cached_row_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Review #227 round 2 S4 (probe P5: 21.6 s for 50 lines over 10,200 rows): the cache is
+    # indexed by (service, Region, usage type) once per comparison, so the usage types read are
+    # O(lines + rows), never lines x rows. Counted, not timed (defect shape 19).
+    from cloudoptics.costmap.options import rates
+
+    for types in (20, 40):
+        big, lines, n_rows = _big_cache(types)
+        counter = _CountingPrefix(rates._REGION_PREFIX)
+        monkeypatch.setattr(rates, "_REGION_PREFIX", counter)
+        got = planner.compare(lines, big)
+        monkeypatch.setattr(rates, "_REGION_PREFIX", counter.inner)
+        plans = {p.location: p for p in got.plans}
+        assert plans[CPT].priced == len(lines) == plans[EU].priced
+        assert plans[CPT].estimated_usd == len(lines) * D("7.26")
+        assert counter.n <= n_rows + 25 * len(lines), (types, counter.n, n_rows)
 
 
 # --- The planner through the API: shared cache, the reader's currency --------------------------
@@ -781,7 +976,7 @@ async def fetch_from_fixture(ref: PriceRef, region: str) -> list[str]:
 
 
 def _reset_prices(owner_sql: Any) -> None:
-    owner_sql("TRUNCATE aws_price_rate, aws_price_miss, aws_price_listed")
+    owner_sql("TRUNCATE aws_price_rate, aws_price_miss, aws_price_listed, aws_price_attempt")
 
 
 async def _fetch(refs: list[tuple[PriceRef, str]]) -> price_source.RefreshResult:
@@ -828,7 +1023,7 @@ async def test_6a_2_the_cache_remembers_which_refs_it_fetched_and_under_which_ve
 
 
 async def test_6a_2_planner_in_the_readers_currency_rounded_once(  # type: ignore[no-untyped-def]
-    client: AsyncClient, login, owner_sql, location_on
+    client: AsyncClient, login, owner_sql, location_on, clock
 ) -> None:
     _reset_prices(owner_sql)
     tenant, headers, connection = await workspace(client, login, owner_sql)
@@ -853,13 +1048,25 @@ async def test_6a_2_planner_in_the_readers_currency_rounded_once(  # type: ignor
     r = await client.patch("/v1/me", json={"currency": "NGN"}, headers=headers)
     assert r.status_code == 200, r.text
 
-    r = await client.get(f"/v1/tenants/{tenant}/location/planner?today={TODAY}", headers=headers)
+    r = await client.get(f"/v1/tenants/{tenant}/location/planner", headers=headers)
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["notice"] == routes.NOTICE
     assert [x["place"]["code"] for x in body["locations"]] == [CPT, LOS, EU]
-    assert "latency" in body["basis"] and body["pricesAsked"] is False  # inline jobs in tests
+    assert "latency" in body["basis"]
+    # Inline jobs in tests queue nothing, and the page says so (review #227 round 2 N3).
+    assert body["prices"] == {"status": "not_asked", "text": jobs.ASK_TEXT["not_asked"]}
     cpt, los, eu = body["locations"]
+    # The zone's parent Region by name; each "why" with its dated sources (round 2 S3, N7).
+    assert (los["place"]["parent"], los["place"]["parentName"]) == (CPT, "Africa (Cape Town)")
+    assert (cpt["place"]["parent"], cpt["place"]["parentName"]) == (None, None)
+    for loc in (cpt, los, eu):
+        code = loc["place"]["code"]
+        assert loc["why"] == catalog.WHY[code].text
+        assert loc["whySources"] == [
+            {"title": s.title, "url": s.url, "readOn": s.read_on.isoformat()}
+            for s in catalog.WHY[code].sources
+        ]
 
     def ngn(usd: Decimal) -> str:
         return decimal_text(round_money(usd * D(rate), "NGN"))
@@ -896,7 +1103,10 @@ async def test_6a_2_planner_in_the_readers_currency_rounded_once(  # type: ignor
     [_, lagos_est, eu_est] = by_usage["LOS1-BoxUsage:t3.medium"]["estimates"]
     assert lagos_est["pricedIn"] == LOS and lagos_est["reason"] is None
     assert eu_est["amount"] is None and eu_est["reason"] == planner.REASON_TEXT["not_cached"]
-    assert by_usage["LOS1-BoxUsage:t3.medium"]["quantity"] == "720.000000"
+    # Quantities in their Price List unit, without the database's trailing zeros (N7).
+    assert [(by_usage[u]["quantity"], by_usage[u]["unit"]) for u in sorted(by_usage)] == [
+        ("60000", "GB-Mo"), ("720", None), ("720", "Hrs"), ("100", "GB-Mo"),
+    ]  # fmt: skip
     assert (body["notCompared"], body["noRegion"]) == (
         {"amount": None, "lines": 0, "unlistedLines": 0},
         {"amount": None, "lines": 0, "unlistedLines": 0},
@@ -906,14 +1116,14 @@ async def test_6a_2_planner_in_the_readers_currency_rounded_once(  # type: ignor
     # Every line priced: "couldn't price" is no figure, never a zero.
     owner_sql("DELETE FROM cost_daily WHERE tenant_id = %s AND service_code = %s",
               tenant, "AmazonMemoryDB")  # fmt: skip
-    r = await client.get(f"/v1/tenants/{tenant}/location/planner?today={TODAY}", headers=headers)
+    r = await client.get(f"/v1/tenants/{tenant}/location/planner", headers=headers)
     cpt = r.json()["locations"][0]
     assert cpt["couldntPrice"] == {"amount": None, "lines": 0, "unlistedLines": 0}
     assert cpt["estimated"]["amount"] == ngn(est_usd)
 
 
 async def test_6a_2_api_couldnt_price_without_list_costs_is_no_figure(  # type: ignore[no-untyped-def]
-    client: AsyncClient, login, owner_sql, location_on
+    client: AsyncClient, login, owner_sql, location_on, clock
 ) -> None:
     _reset_prices(owner_sql)
     tenant, headers, connection = await workspace(client, login, owner_sql)
@@ -923,9 +1133,7 @@ async def test_6a_2_api_couldnt_price_without_list_costs_is_no_figure(  # type: 
           "AFS1-BoxUsage:t3.medium", "39.02", qty="720")  # fmt: skip
     _cost(owner_sql, tenant, connection, day, ACCOUNT, "AmazonRoute53", None, "HostedZone",
           "0.50", qty="1")  # fmt: skip
-    body = (
-        await client.get(f"/v1/tenants/{tenant}/location/planner?today={TODAY}", headers=headers)
-    ).json()
+    body = (await client.get(f"/v1/tenants/{tenant}/location/planner", headers=headers)).json()
     for loc in body["locations"]:
         assert loc["couldntPrice"] == {"amount": None, "lines": 1, "unlistedLines": 1}
         assert (loc["now"], loc["estimated"], loc["difference"]) == (None, None, None)
@@ -933,9 +1141,7 @@ async def test_6a_2_api_couldnt_price_without_list_costs_is_no_figure(  # type: 
     # Partly missing: still no figure, and the count says why.
     _cost(owner_sql, tenant, connection, day, ACCOUNT, "AmazonRoute53", None, "Queries",
           "0.40", qty="1000000", listed="0.40")  # fmt: skip
-    body = (
-        await client.get(f"/v1/tenants/{tenant}/location/planner?today={TODAY}", headers=headers)
-    ).json()
+    body = (await client.get(f"/v1/tenants/{tenant}/location/planner", headers=headers)).json()
     assert body["noRegion"] == {"amount": None, "lines": 2, "unlistedLines": 1}
 
 
@@ -988,27 +1194,207 @@ async def test_6a_2_prices_job_fetches_and_remembers_what_aws_lists_none_for(  #
     assert await jobs.prices_run([("AmazonS3", "Requests-Tier1", EU)], fetch=broken) == 0
 
 
-async def test_6a_2_prices_are_asked_for_only_in_queue_mode_while_on(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+def _queue(monkeypatch: pytest.MonkeyPatch, answer: bool | Exception = True) -> list[Any]:
+    """Queue mode with ``defer_once`` faked: it records the job and answers ``answer`` (True:
+    queued, False: one already waits), or raises it."""
     from cloudoptics.platform import jobs as platform_jobs
 
-    queued: list[tuple[str, str, dict[str, str]]] = []
+    queued: list[Any] = []
 
-    async def defer_once(app: Any, name: str, lock: str, **kwargs: str) -> None:
+    async def defer_once(app: Any, name: str, lock: str, **kwargs: str) -> bool:
+        if isinstance(answer, Exception):
+            raise answer
         queued.append((name, lock, kwargs))
+        return answer
 
     monkeypatch.setattr(platform_jobs, "defer_once", defer_once)
     monkeypatch.setattr(platform_jobs, "get_job_app", lambda: None)
+    monkeypatch.setattr(get_settings(), "jobs_mode", "queue")
+    return queued
+
+
+async def test_6a_2_prices_are_asked_for_only_in_queue_mode_while_on(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    queued = _queue(monkeypatch)
     wanted = {("AmazonEC2", "BoxUsage:t3.medium", EU)}
-    assert await jobs.defer_prices(wanted) is False  # off
+    # Off, in queue mode (review #227 round 2 N2: the setting is what stops it, not the mode).
+    assert await jobs.defer_prices(wanted) == "not_asked" and queued == []
     monkeypatch.setattr(get_settings(), "data_location", True)
     monkeypatch.setattr(get_settings(), "jobs_mode", "inline")
-    assert await jobs.defer_prices(wanted) is False
+    assert await jobs.defer_prices(wanted) == "not_asked"
     monkeypatch.setattr(get_settings(), "jobs_mode", "queue")
-    assert await jobs.defer_prices(set()) is False
-    assert await jobs.defer_prices(wanted) is True
+    assert await jobs.defer_prices(set()) == "none"
+    # Refs that fail the checks never reach the queue: nothing was asked for (N3).
+    assert await jobs.defer_prices({("AmazonEC2", "BoxUsage:t3.medium", "mars-1")}) == "not_asked"
+    assert queued == []
+    assert await jobs.defer_prices(wanted) == "asked"
     assert queued == [
         (jobs.PRICES_TASK, "location.prices", {"refs": json.dumps([list(next(iter(wanted)))])})
     ]
+
+
+async def test_6a_2_prices_says_what_the_queue_did(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    # Review #227 round 2 N3: defer_once's own outcome. A job already waiting (its queueing
+    # lock) is "waiting", never "we've asked" for a job that was dropped.
+    from cloudoptics.platform import jobs as platform_jobs
+
+    monkeypatch.setattr(get_settings(), "data_location", True)
+    _queue(monkeypatch, answer=False)
+    wanted = {("AmazonEC2", "BoxUsage:t3.medium", EU)}
+    assert await jobs.defer_prices(wanted) == "waiting"
+    assert all(jobs.ASK_TEXT[k] for k in ("asked", "waiting", "cooling_down", "not_asked"))
+    assert jobs.ASK_TEXT["none"] is None
+    assert "asked for them" not in jobs.ASK_TEXT["waiting"]
+    # The platform's defer_once says whether it queued (a job with that queueing lock waiting:
+    # False), so callers can word what happened.
+    import inspect
+
+    assert inspect.signature(platform_jobs.defer_once).return_annotation in (bool, "bool")
+
+
+async def test_6a_2_defer_once_says_whether_it_queued(app, owner_sql) -> None:  # type: ignore[no-untyped-def]
+    # The real queue: a second job with the same queueing lock while the first waits ("allows a
+    # single job in todo status", Procrastinate queueing locks) is folded in, and says so.
+    import uuid
+
+    from cloudoptics.platform import jobs as platform_jobs
+
+    job_app = platform_jobs.get_job_app()
+    lock = f"location-r2:{uuid.uuid4()}"
+    task = "platform:jobs.recover_stalled"
+    try:
+        first = await platform_jobs.defer_once(job_app, task, lock, timestamp="0")
+        again = await platform_jobs.defer_once(job_app, task, lock, timestamp="0")
+        rows = owner_sql("SELECT count(*) FROM procrastinate_jobs WHERE queueing_lock = %s", lock)
+    finally:
+        owner_sql("DELETE FROM procrastinate_jobs WHERE queueing_lock = %s", lock)
+    assert (first, again, rows) == (True, False, [(1,)])
+
+
+async def test_6a_2_a_busy_job_queue_is_never_a_503_on_the_planner(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, location_on, clock, monkeypatch
+) -> None:
+    # Review #227 round 2 N4: the job queue's pool (size 1, ADR-029 §7) busy is a 200 that says
+    # the prices weren't asked for this time.
+    from cloudoptics.platform.jobs import JobQueueBusyError
+
+    _reset_prices(owner_sql)
+    tenant, headers, connection = await workspace(client, login, owner_sql)
+    _cost(owner_sql, tenant, connection, date(2026, 12, 20), ACCOUNT, "AmazonEC2", LOS,
+          "LOS1-BoxUsage:t3.medium", "44.928", qty="720", listed="44.928")  # fmt: skip
+    _queue(monkeypatch, answer=JobQueueBusyError())
+    r = await client.get(f"/v1/tenants/{tenant}/location/planner", headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["prices"] == {"status": "not_asked", "text": jobs.ASK_TEXT["not_asked"]}
+    assert "weren't asked for this time" in jobs.ASK_TEXT["not_asked"]
+
+
+async def test_6a_2_the_reader_sets_no_date_and_only_missing_prices_are_asked_for(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, location_on, clock, monkeypatch
+) -> None:
+    # Review #227 round 2 S1, probe P6: ``?today=2030-01-01`` made fresh prices "stale" and
+    # queued them again. The planner takes no date from the reader: staleness and queueing go
+    # by the server's clock, so only the truly missing ref (Ireland's t3.medium) is asked for.
+    import inspect
+
+    assert "today" not in inspect.signature(routes.region_planner).parameters
+    _reset_prices(owner_sql)
+    tenant, headers, connection = await workspace(client, login, owner_sql)
+    _cost(owner_sql, tenant, connection, date(2026, 12, 20), ACCOUNT, "AmazonEC2", LOS,
+          "LOS1-BoxUsage:t3.medium", "44.928", qty="720", listed="44.928")  # fmt: skip
+    t3 = planner.ref_for("AmazonEC2", "BoxUsage:t3.medium")
+    await _fetch([(t3, LOS), (t3, CPT)])
+    queued = _queue(monkeypatch)
+    for query in ("", "?today=2030-01-01"):
+        queued.clear()
+        body = (await client.get(f"/v1/tenants/{tenant}/location/planner{query}",
+                                 headers=headers)).json()  # fmt: skip
+        cpt = body["lines"][0]["estimates"][0]
+        assert (cpt["amount"]["amount"], cpt["reason"]) == ("39.02", None), query
+        assert [json.loads(k["refs"]) for _, _, k in queued] == [
+            [["AmazonEC2", "BoxUsage:t3.medium", EU]]
+        ], query
+        assert body["prices"] == {"status": "asked", "text": jobs.ASK_TEXT["asked"]}
+    # The server's clock, 40 days on: the cached prices are stale, and asked for again.
+    clock[0] = NOW + timedelta(days=40)
+    queued.clear()
+    body = (await client.get(f"/v1/tenants/{tenant}/location/planner", headers=headers)).json()
+    assert body["lines"][0]["estimates"][0]["reason"] == planner.REASON_TEXT["stale"]
+    assert len(json.loads(queued[0][2]["refs"])) == 3
+
+
+async def test_6a_2_the_comparison_runs_after_the_connection_is_given_back(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, location_on, clock, monkeypatch
+) -> None:
+    # Review #227 round 2 S4: the comparison is CPU work. It runs once the request has given its
+    # database connection back (``db.release``), in a worker thread, not on the event loop.
+    import threading
+
+    from cloudoptics.platform.db import get_engine
+
+    tenant, headers, connection = await workspace(client, login, owner_sql)
+    _cost(owner_sql, tenant, connection, date(2026, 12, 20), ACCOUNT, "AmazonEC2", LOS,
+          "LOS1-BoxUsage:t3.medium", "44.928", qty="720", listed="44.928")  # fmt: skip
+    seen: list[tuple[int, bool]] = []
+    compare = planner.compare
+
+    def watched(*args: Any, **kw: Any) -> planner.Comparison:
+        seen.append((get_engine().sync_engine.pool.checkedout(),
+                     threading.current_thread() is threading.main_thread()))  # fmt: skip
+        return compare(*args, **kw)
+
+    monkeypatch.setattr(planner, "compare", watched)
+    r = await client.get(f"/v1/tenants/{tenant}/location/planner", headers=headers)
+    assert r.status_code == 200, r.text
+    assert seen == [(0, False)]
+
+
+async def test_6a_2_a_failed_fetch_is_not_asked_again_within_its_cooldown(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, location_on, clock, monkeypatch
+) -> None:
+    # Review #227 round 2 S1: a fetch that failed (throttled, refused, a partial or mixed
+    # version, the page cap, a deadlock) is remembered per ref with its time; neither the page
+    # nor the job asks for it again for ``price_source.ATTEMPT_COOLDOWN``.
+    from botocore.exceptions import ClientError
+
+    _reset_prices(owner_sql)
+    tenant, headers, connection = await workspace(client, login, owner_sql)
+    _cost(owner_sql, tenant, connection, date(2026, 12, 20), ACCOUNT, "AmazonEC2", LOS,
+          "LOS1-BoxUsage:t3.medium", "44.928", qty="720", listed="44.928")  # fmt: skip
+    t3 = planner.ref_for("AmazonEC2", "BoxUsage:t3.medium")
+    await _fetch([(t3, LOS), (t3, CPT)])
+    asked: list[str] = []
+
+    async def throttled(ref: PriceRef, region: str) -> list[str]:
+        asked.append(region)
+        error = {"Error": {"Code": "ThrottlingException", "Message": "not for the logs"}}
+        raise ClientError(error, "GetProducts")
+
+    raw = [("AmazonEC2", "BoxUsage:t3.medium", EU)]
+    assert await jobs.prices_run(raw, fetch=throttled, now=NOW) == 0 and asked == [EU]
+    key = json.dumps({"usagetype__bare": "BoxUsage:t3.medium"})
+    assert owner_sql("SELECT service, region, filters_key, outcome FROM aws_price_attempt") == [
+        ("AmazonEC2", EU, key, "ThrottlingException")
+    ]
+    # The job itself skips it inside the cooldown (a second job queued meanwhile asks nothing).
+    assert await jobs.prices_run(raw, fetch=throttled, now=NOW + timedelta(minutes=59)) == 0
+    assert asked == [EU]
+    # The page doesn't queue it either, and says why.
+    queued = _queue(monkeypatch)
+    body = (await client.get(f"/v1/tenants/{tenant}/location/planner", headers=headers)).json()
+    assert queued == [] and body["prices"]["status"] == "cooling_down"
+    # An hour on, it is asked for again.
+    clock[0] = NOW + price_source.ATTEMPT_COOLDOWN + timedelta(seconds=1)
+    body = (await client.get(f"/v1/tenants/{tenant}/location/planner", headers=headers)).json()
+    assert body["prices"]["status"] == "asked" and len(queued) == 1
+    # A failure outside the fetch (a deadlock, a lost connection) is remembered the same way,
+    # by its type only.
+    _reset_prices(owner_sql)
+
+    async def deadlocked(ref: PriceRef, region: str) -> list[str]:
+        raise RuntimeError("not for the logs")
+
+    assert await jobs.prices_run(raw, fetch=deadlocked, now=NOW) == 0
+    assert owner_sql("SELECT outcome FROM aws_price_attempt") == [("RuntimeError",)]
 
 
 def test_6a_2_prices_task_registered(app) -> None:  # type: ignore[no-untyped-def]

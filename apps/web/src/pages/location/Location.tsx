@@ -20,7 +20,6 @@ import { useWorkspace } from '../Workspace'
  */
 export const FLAG_STYLE = 'border border-border bg-surface-2 text-primary'
 export const NOT_REVIEWED = 'Rule text not yet reviewed'
-export const ASKED = "Some prices weren't fetched yet. We've asked for them: look again in a few minutes."
 
 const lines = (n: number) => (n === 1 ? '1 line' : `${n} lines`)
 const period = (first: string | null, last: string | null) => (first && last ? `${dayWords(first)} to ${dayWords(last)}` : '')
@@ -161,8 +160,22 @@ function Place({ loc, show }: { loc: PlannerLocation; show: (s: Shown | null) =>
         {p.name}
       </h3>
       <p className="text-xs text-secondary">
-        {p.kind === 'local_zone' ? `Local Zone of ${p.parent}` : 'AWS Region'} ({p.code}), {p.country}. {loc.why}
+        {p.kind === 'local_zone' ? `Local Zone of ${p.parentName ?? p.parent}` : 'AWS Region'} ({p.code}), {p.country}. {loc.why}
       </p>
+      {loc.whySources.length > 0 && (
+        <p className="text-xs text-secondary">
+          Sources:{' '}
+          {loc.whySources.map((s, i) => (
+            <span key={s.url}>
+              {i > 0 && '; '}
+              <a href={s.url} className="underline" rel="noreferrer" target="_blank">
+                {s.title}
+              </a>{' '}
+              (read {dayWords(s.readOn)})
+            </span>
+          ))}
+        </p>
+      )}
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
         {figures.map(([k, v]) => (
           <div key={k} className="contents">
@@ -206,7 +219,7 @@ function PlannerSection({ tenantId, currency }: { tenantId: string; currency: st
       <p className="text-sm text-secondary">
         {p.basis} {p.firstDay ? `Usage from ${period(p.firstDay, p.lastDay)}.` : 'No AWS usage on your bills yet.'}
       </p>
-      {p.pricesAsked && <Alert tone="info">{ASKED}</Alert>}
+      {p.prices.text && <Alert tone="info">{p.prices.text}</Alert>}
       <div className="grid gap-3 lg:grid-cols-3">
         {p.locations.map((l) => (
           <Place key={l.place.code} loc={l} show={show} />
@@ -244,7 +257,7 @@ function PlannerSection({ tenantId, currency }: { tenantId: string; currency: st
                   {ln.service}
                   <span className="block break-all text-xs font-normal text-secondary">
                     {ln.usageType} in {ln.regionId}
-                    {ln.quantity ? `, ${ln.quantity}` : ''}
+                    {ln.quantity ? `, ${ln.quantity}${ln.unit ? ` ${ln.unit}` : ''}` : ''}
                   </span>
                 </th>
                 <td className="py-2 pr-3">{show(ln.now)}</td>

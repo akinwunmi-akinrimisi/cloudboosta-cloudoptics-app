@@ -54,9 +54,13 @@ class ResourceDailyCost:
     usage_quantity: Decimal
 
 
-# finish() and resource_rows() of generate(SEPT) on main at 882939b, before split support:
-# a mapping change for exports without split columns would change this digest.
-MAIN_DIGEST = "c3143b3311f65b9ef3c674f2a51032d75c9ec0b5b041f72ea29e745b33d61182"
+# finish() and resource_rows() of generate(SEPT), before split support: a mapping change for
+# exports without split columns would change this digest. 882939b: c3143b33...61182 (mapping
+# cur2-focus-1). cur2-focus-2 (review #227 round 2 N8) sets a SavingsPlanNegation line's usage
+# amount and list cost to 0 (no usage, no list cost of its own): SEPT's 30 negation lines then
+# add no hours to their usage type and no list cost, and every billed and effective cost is
+# unchanged (the totals check below).
+MAIN_DIGEST = "77e2798078fc7ee82934dde95d0b004525ef533c67660c73cfdfc38dbc074860"
 
 
 def aggregate(table: pa.Table) -> DailyAggregator:
@@ -174,7 +178,7 @@ def test_export_without_split_columns_is_unchanged() -> None:
     then = [ResourceDailyCost(*astuple(r)[:9]) for r in agg.resource_rows()]
     digest = hashlib.sha256(repr((agg.finish(), then)).encode()).hexdigest()
     assert digest == MAIN_DIGEST
-    assert MAPPING_VERSION == "cur2-focus-1"
+    assert MAPPING_VERSION == "cur2-focus-2"
     # The totals are still the invoice: unblended cost of every row.
     billed = sum(r.billed_cost for r in agg.finish())
     assert abs(float(billed) - pc.sum(table["line_item_unblended_cost"]).as_py()) < 0.01

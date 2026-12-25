@@ -9,7 +9,7 @@ import type { RegionPlanner } from '../../api/types'
 import { ApiProvider } from '../../app/context'
 import { createAppRouter } from '../../app/router'
 import { formatAmount, type Shown } from '../../lib/money'
-import { ASKED, FLAG_STYLE, linesCost, NOT_REVIEWED } from './Location'
+import { FLAG_STYLE, linesCost, NOT_REVIEWED } from './Location'
 
 // PRD v2 LOC and stage 6a (ADR-035): the data-location page, off unless the deployment turns it on.
 
@@ -61,6 +61,10 @@ describe('Data location (LOC)', () => {
     const table = await screen.findByRole('table', { name: 'Storage and databases by location' })
     const nav = screen.getAllByRole('navigation', { name: 'Main' })[0]!
     expect(within(nav).getByRole('link', { name: 'Data location' })).toBeTruthy()
+    // Review #227 round 2 N6: its own icon, not Applications' too.
+    const icon = (name: string) => within(nav).getByRole('link', { name }).querySelector('svg')?.getAttribute('class') ?? ''
+    expect(icon('Data location')).toContain('lucide-map-pin')
+    expect(icon('Applications')).not.toBe(icon('Data location'))
     const heads = within(table).getAllByRole('columnheader').map((h) => h.textContent)
     expect(heads).toEqual(['Service', 'Location', 'Where'])
     const flagsOf = (t: HTMLElement) =>
@@ -105,7 +109,10 @@ describe('Data location (LOC)', () => {
 
   it("6a-2: the planner lays out the API's figures as sent; couldn't price is never 0", async () => {
     mount('/location', (api) => {
-      vi.spyOn(api, 'getRegionPlanner').mockResolvedValue({ ...(planner as RegionPlanner), pricesAsked: true })
+      vi.spyOn(api, 'getRegionPlanner').mockResolvedValue({
+        ...(planner as RegionPlanner),
+        prices: { status: 'asked', text: "The API's own sentence about prices." },
+      })
     })
     const cape = await screen.findByRole('region', { name: 'Africa (Cape Town)' })
     const [cpt, , eu] = planner.locations
@@ -119,7 +126,14 @@ describe('Data location (LOC)', () => {
     // Review #227 item 4: Lagos says which of its lines it priced in Cape Town.
     const lagos = screen.getByRole('region', { name: 'Nigeria (Lagos)' })
     expect(within(lagos).getByText(/^Priced:/).textContent).toBe('Priced: 3 lines, of which 1 line runs in Africa (Cape Town), South Africa.')
-    expect(screen.getByText(ASKED)).toBeTruthy()
+    // Review #227 round 2 N3: the API's sentence for what the queue did, as sent.
+    expect(screen.getByText("The API's own sentence about prices.")).toBeTruthy()
+    // N7: the zone's parent Region by name; S3: each "why" with its dated sources, linked.
+    expect(within(lagos).getByText(/^Local Zone of Africa \(Cape Town\) \(af-south-1-los-1\), Nigeria\./)).toBeTruthy()
+    expect(within(lagos).getByText(/The only AWS Region or Local Zone in Nigeria/)).toBeTruthy()
+    const source = within(cape).getByRole('link', { name: 'AWS Regions' })
+    expect(source.getAttribute('href')).toBe('https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html')
+    expect(source.parentElement?.textContent).toContain('(read 25 Dec 2026)')
     const services = screen.getByRole('table', { name: 'Which services each location offers' })
     expect(within(services).getAllByRole('columnheader').map((h) => h.textContent)).toEqual([
       'Service',
@@ -129,7 +143,17 @@ describe('Data location (LOC)', () => {
     ])
     const lines = screen.getByRole('table', { name: 'Each usage line at each location', hidden: true })
     expect(within(lines).getAllByText(/Couldn't price: Price not fetched yet/, { selector: 'span' }).length).toBe(2)
+    // N7: quantities with their Price List unit.
+    expect(within(lines).getByText('LOS1-BoxUsage:t3.medium in af-south-1-los-1, 720 Hrs')).toBeTruthy()
     expect(within(lines).queryByText(/^₦0\.00$/)).toBeNull()
+  })
+
+  it('6a-2: nothing missing, no sentence about prices', async () => {
+    mount('/location', (api) => {
+      vi.spyOn(api, 'getRegionPlanner').mockResolvedValue({ ...(planner as RegionPlanner), prices: { status: 'none', text: null } })
+    })
+    await screen.findByRole('region', { name: 'Africa (Cape Town)' })
+    expect(screen.queryByText(/prices weren't fetched/i)).toBeNull()
   })
 
   it('6a-2: a sum missing a list cost is no figure, and says why', () => {

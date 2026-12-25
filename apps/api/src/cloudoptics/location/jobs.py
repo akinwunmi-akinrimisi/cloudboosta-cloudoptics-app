@@ -1,12 +1,20 @@
 """``location.prices``: fetch the Price List refs the region planner could not answer (ADR-035 §4).
 
 The planner route never calls AWS. It queues this job with the refs it is missing (at most
-``MAX_REFS``, one queued job at a time: a second ask while one waits is dropped and comes back on
-the next visit). The job fetches them with the existing price source
+``MAX_REFS``, one queued job at a time: a second ask while one waits is folded into it, and the
+page says so). The job fetches them with the existing price source
 (``costmap.price_source.refresh_prices``: our own account, all or nothing per service and Region,
-paced under the Price List throttle) and records the ones AWS lists no product for
-(``aws_price_miss``), exactly as ``pricing.missing_refs`` does for S5b reports. Prices are public:
-no workspace data is read or written. While ``data_location`` is off it does nothing.
+paced under the Price List throttle, one writer per service and Region at a time) and records
+the ones AWS lists no product for (``aws_price_miss``), exactly as ``pricing.missing_refs`` does
+for S5b reports. Prices are public: no workspace data is read or written. While
+``data_location`` is off it does nothing.
+
+**Cooldown** (review #227 round 2 S1). Each ask is remembered per ref with its time and outcome
+(``aws_price_attempt``): a throttle, an access refusal, a partial or mixed version, the page cap,
+or a failure outside the fetch (a deadlock, a lost connection: its exception type only). A ref
+whose last ask failed is not asked for again, by the page or by the job, for
+``price_source.ATTEMPT_COOLDOWN`` (one hour), so no reader can keep our account's Price List
+budget busy.
 """
 
 from __future__ import annotations
@@ -15,6 +23,7 @@ import json
 import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import Literal
 
 import procrastinate
 import structlog
@@ -35,6 +44,21 @@ _USAGE = re.compile(r"^[A-Za-z0-9.:_/()+-]{1,200}$")
 
 Ref = tuple[str, str, str]
 
+#: What the page did about the prices it lacks (review #227 round 2 N3, N4, S1).
+Ask = Literal["none", "asked", "waiting", "cooling_down", "not_asked"]
+ASK_TEXT: dict[str, str | None] = {
+    "none": None,
+    "asked": "Some prices weren't fetched yet. We've asked for them: look again in a few minutes.",
+    "waiting": (
+        "Some prices weren't fetched yet. A fetch is already waiting to run: look again in a few"
+        " minutes."
+    ),
+    "cooling_down": "Some prices couldn't be fetched in the last hour. We'll ask again after that.",
+    "not_asked": (
+        "Some prices weren't fetched yet, and they weren't asked for this time. Look again later."
+    ),
+}
+
 
 def valid_refs(raw: Sequence[Sequence[str]]) -> list[Ref]:
     """(service, bare usage type, Region) refs, checked: a known service code shape, a usage
@@ -49,17 +73,32 @@ def valid_refs(raw: Sequence[Sequence[str]]) -> list[Ref]:
     return sorted(set(out))[:MAX_REFS]
 
 
-async def defer_prices(refs: set[Ref]) -> bool:
+def price_ref(service: str, usage: str) -> PriceRef:
+    """The Price List ref of a bare usage type (the planner's ``ref_for``)."""
+    return PriceRef(service=service, filters={"usagetype__bare": usage})
+
+
+def key_of(ref: Ref) -> tuple[str, str, str]:
+    """A planner ref's ``price_source.ref_key``, as ``aws_price_attempt`` and the misses key it."""
+    service, usage, region = ref
+    return price_source.ref_key(price_ref(service, usage), region)
+
+
+async def defer_prices(refs: set[Ref]) -> Ask:
     """Queue the fetch (queue mode only: inline jobs, as in tests and local runs, fetch
-    nothing). Returns whether a job was asked for."""
+    nothing) and say what happened: ``asked``, ``waiting`` (a fetch already queued took this
+    one in), ``not_asked`` (off, inline, or no ref passed the checks) or ``none`` (no refs)."""
+    if not refs:
+        return "none"
     settings = get_settings()
     wanted = valid_refs(sorted(refs))
     if not settings.data_location or settings.jobs_mode != "queue" or not wanted:
-        return False
+        return "not_asked"
     from cloudoptics.platform.jobs import defer_once, get_job_app
 
-    await defer_once(get_job_app(), PRICES_TASK, "location.prices", refs=json.dumps(wanted))
-    return True
+    refs_json = json.dumps(wanted)
+    queued = await defer_once(get_job_app(), PRICES_TASK, "location.prices", refs=refs_json)
+    return "asked" if queued else "waiting"
 
 
 async def prices_run(
@@ -68,29 +107,42 @@ async def prices_run(
     fetch: price_source.Fetch | None = None,
     now: datetime | None = None,
 ) -> int:
-    """Fetch ``raw``'s refs and remember those AWS lists none for. Returns the number of
-    (service, Region) groups written. A failure to reach our account or the Price List writes
-    nothing: the refs are asked for again on the next visit."""
+    """Fetch ``raw``'s refs, but those whose last ask failed within the cooldown, and remember
+    each ask's outcome and the refs AWS lists none for. Returns the number of (service, Region)
+    groups written. A failure writes no price: its refs wait out the cooldown."""
     if not get_settings().data_location:
         return 0
     at = now or datetime.now(UTC)
-    wanted = {
-        price_source.ref_key(ref, region): (ref, region)
-        for service, usage, region in valid_refs(raw)
-        for ref in [PriceRef(service=service, filters={"usagetype__bare": usage})]
-    }
-    if not wanted:
+    refs = valid_refs(raw)
+    if not refs:
         return 0
     async with get_sessionmaker()() as db:
+        async with db.begin():
+            cooling = await price_source.recent_attempts(db, sorted({r[2] for r in refs}), at)
+        wanted = {
+            key_of(ref): (price_ref(ref[0], ref[1]), ref[2])
+            for ref in refs
+            if key_of(ref) not in cooling
+        }
+        if not wanted:
+            log.info("location.prices.cooling_down", refs=len(refs))
+            return 0
         try:
-            refs = list(wanted.values())
-            result = await price_source.refresh_prices(db, refs, fetch=fetch, now=at)
-        except Exception as exc:  # ours_session or the fetch itself: asked again later
+            asks = list(wanted.values())
+            result = await price_source.refresh_prices(db, asks, fetch=fetch, now=at)
+        except Exception as exc:  # ours_session, the fetch itself, a deadlock: asked again later
             # The type only: a message can carry app output (public CI logs).
-            log.error("location.prices.fetch_failed", refs=len(wanted), error=type(exc).__name__)
+            error = type(exc).__name__
+            log.error("location.prices.fetch_failed", refs=len(wanted), error=error)
+            try:
+                async with db.begin():
+                    await price_source.record_attempts(db, dict.fromkeys(wanted, error), at)
+            except Exception as again:  # the connection itself gone: the next ask retries
+                log.error("location.prices.attempt_not_recorded", error=type(again).__name__)
             return 0
         async with db.begin():
             await price_source.record_misses(db, price_source.misses_of(result, wanted), at)
+            await price_source.record_attempts(db, price_source.outcomes_of(result, wanted), at)
     log.info("location.prices", refs=len(wanted), ok=len(result.ok), failed=len(result.failed))
     return len(result.ok)
 

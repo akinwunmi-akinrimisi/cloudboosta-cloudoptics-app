@@ -8,7 +8,7 @@ Caveat: the number after each item is how many tests the manifest cites, not a m
 
 ## All items
 
-done 53, gated 16, partial 36, todo 34, owner 11, phase7 12
+done 56, gated 16, partial 35, todo 32, owner 11, phase7 12
 
 Stages 3a to 6c: done 7, gated 8, partial 17, todo 23, owner 8, phase7 0
 
@@ -94,7 +94,7 @@ done 2, gated 1, partial 2, todo 1, owner 0, phase7 0
 - `3b-1` done (6 tests): Currency switch: USD, NGN, GBP, default USD (CUR)
 - `3b-2` done (10 tests): Exchange-rate truth (FXT)
 - `3b-3` gated (6 tests): Guardrail check (GRD)
-- `3b-4` partial (2 tests): Credits countdown, sharper (CRD)
+- `3b-4` partial (5 tests): Credits countdown, sharper (CRD)
 - `3b-5` partial (3 tests): Founder weekly review (REV)
 - `3b-gate` todo (0 tests): All ACs for CUR, FXT, GRD, CRD and REV pass.
 
@@ -184,7 +184,7 @@ done 1, gated 0, partial 1, todo 2, owner 0, phase7 0
 done 0, gated 3, partial 0, todo 0, owner 0, phase7 0
 
 - `6a-1` gated (4 tests): Data-location map against CBN and Kenya rules (LOC)
-- `6a-2` gated (10 tests): Region planner on AWS: Cape Town, Lagos Local Zone, Europe (naira-priced local clouds join in 7c)
+- `6a-2` gated (22 tests): Region planner on AWS: Cape Town, Lagos Local Zone, Europe (naira-priced local clouds join in 7c)
 - `6a-gate` gated (3 tests): Built now behind a setting that stays off; turned on only if design partners confirm the need (24 Dec 2026).
 
 ## Stage 6b · Action
@@ -269,13 +269,13 @@ done 0, gated 6, partial 0, todo 0, owner 0, phase7 0
 
 ## Spec CRD — Credits countdown (sharper) (stage 3b)
 
-done 1, gated 0, partial 2, todo 2, owner 0, phase7 0
+done 4, gated 0, partial 1, todo 0, owner 0, phase7 0
 
-- `CRD-AC1` done (1 test): Builds on the existing credits runway (PRD v1 US-2.4).
-- `CRD-AC2` partial (2 tests): Works for AWS credits where the bill shows them. Google Cloud and Azure credits (where the bill shows them) and DigitalOcean credits (where the API exposes them) follow in 7a.
-- `CRD-AC3` partial (1 test): Shows days left, the run-out date and the first full month's bill after credits, in the viewer's currency.
-- `CRD-AC4` todo (0 tests): From 90 days out, the weekly review includes a "cut before the cliff" list: the top savings that bring the first real bill down.
-- `CRD-AC5` todo (0 tests): Alerts at 90, 30 and 7 days to workspace admins.
+- `CRD-AC1` done (3 tests): Builds on the existing credits runway (PRD v1 US-2.4).
+- `CRD-AC2` done (5 tests): Works for AWS credits where the bill shows them. Google Cloud and Azure credits (where the bill shows them) and DigitalOcean credits (where the API exposes them) follow in 7a.
+- `CRD-AC3` done (21 tests): Shows days left, the run-out date and the first full month's bill after credits, in the viewer's currency.
+- `CRD-AC4` partial (4 tests): From 90 days out, the weekly review includes a "cut before the cliff" list: the top savings that bring the first real bill down.
+- `CRD-AC5` done (24 tests): Alerts at 90, 30 and 7 days to workspace admins.
 
 ## Spec REV — Founder weekly review (stage 3b)
 

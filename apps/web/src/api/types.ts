@@ -1270,8 +1270,9 @@ export interface LocationPlace {
   name: string
   country: string
   kind: 'region' | 'local_zone'
-  /** A Local Zone's parent Region. */
+  /** A Local Zone's parent Region: its code, and its name as AWS lists it. */
   parent: string | null
+  parentName: string | null
 }
 
 /** In Nigeria or Kenya, outside both, or no country (no Region on the bill, or one AWS doesn't list). */
@@ -1345,9 +1346,18 @@ export interface LinesCost {
  * One location's month at list price over the lines it could price. All amounts null when it priced
  * none. `elsewhere`: priced lines priced at another location (Lagos: Africa (Cape Town)).
  */
+/** A source a sentence of fact rests on, with the day it was read. */
+export interface SourceRef {
+  title: string
+  url: string
+  readOn: string
+}
+
 export interface PlannerLocation {
   place: LocationPlace
+  /** Why it is compared: only what its sources say. */
   why: string
+  whySources: SourceRef[]
   now: Shown | null
   estimated: Shown | null
   /** Estimated minus now, from the two shown figures: negative is cheaper. */
@@ -1378,9 +1388,17 @@ export interface PlannerLine {
   usageType: string
   regionId: string
   quantity: string | null
+  /** The quantity's unit as the AWS Price List names it ("Hrs", "GB-Mo"), when the cache knows it. */
+  unit: string | null
   now: Shown | null
   estimates: PlannerEstimate[]
 }
+
+/**
+ * What the planner did about prices the cache didn't hold: nothing was missing, it asked for them,
+ * a fetch was already waiting, they failed within the last hour, or they weren't asked for this time.
+ */
+export type PricesStatus = 'none' | 'asked' | 'waiting' | 'cooling_down' | 'not_asked'
 
 /** PRD v2 6a: the workspace's usage at list price in Cape Town, the Lagos Local Zone and Europe. */
 export interface RegionPlanner {
@@ -1395,8 +1413,8 @@ export interface RegionPlanner {
   notCompared: LinesCost
   /** Lines with no Region (global services). */
   noRegion: LinesCost
-  /** Prices not cached yet were asked for: look again later. */
-  pricesAsked: boolean
+  /** The API's sentence for the reader (null when nothing was missing). */
+  prices: { status: PricesStatus; text: string | null }
 }
 
 /**

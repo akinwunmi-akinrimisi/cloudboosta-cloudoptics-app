@@ -18,7 +18,8 @@
             "country": "Ireland",
             "kind": "region",
             "name": "Europe (Ireland)",
-            "parent": null
+            "parent": null,
+            "parentName": null
           },
           "regionId": "eu-west-1",
           "resourceIds": [
@@ -60,7 +61,8 @@
             "country": "Nigeria",
             "kind": "local_zone",
             "name": "Nigeria (Lagos)",
-            "parent": "af-south-1"
+            "parent": "af-south-1",
+            "parentName": "Africa (Cape Town)"
           },
           "regionId": "af-south-1-los-1",
           "resourceIds": [],
@@ -89,7 +91,8 @@
             "country": "South Africa",
             "kind": "region",
             "name": "Africa (Cape Town)",
-            "parent": null
+            "parent": null,
+            "parentName": null
           },
           "regionId": "af-south-1",
           "resourceIds": [],

@@ -114,27 +114,90 @@ def store_of(service_code: str, usage_type: str | None) -> Store | None:
 CAPE_TOWN = "af-south-1"
 LAGOS = "af-south-1-los-1"
 #: The Europe Region (ADR-035 §4): among the Europe Regions compared, Ireland lists the lowest
-#: S3 Standard storage and request prices (Price List of 14 Dec 2026: 0.023 / 0.0000050 USD
-#: against London 0.024 / 0.0000053 and Frankfurt 0.0245 / 0.0000054), needs no opt-in, and
-#: lists a price for every service checked (COST07-BP02, SUS01-BP01).
+#: S3 Standard storage and request prices in every tier (Price List of 14 Dec 2026, version
+#: 20261214230727: first 50 TB 0.023 USD/GB-Mo and Tier1 requests 0.0000050 USD against London
+#: 0.024 / 0.0000053 and Frankfurt 0.0245 / 0.0000054), needs no opt-in, and lists a price for
+#: every service checked (COST07-BP02, SUS01-BP01). Only S3 Standard was compared: the "why"
+#: says so (review #227 round 2 S3).
 EUROPE = "eu-west-1"
 LOCATIONS: tuple[str, ...] = (CAPE_TOWN, LAGOS, EUROPE)
-#: Accounts reference, "Enable or disable AWS Regions" (read 25 Dec 2026): af-south-1 is a Region
-#: that "must be enabled before you can use" it, eu-west-1 one enabled by default. Local Zones
-#: user guide, "Getting started" (read 25 Dec 2026): "you must first opt-in to a Local Zone".
-WHY: dict[str, str] = {
-    CAPE_TOWN: (
-        "The AWS Region nearest Nigeria and Kenya. An opt-in Region: an account administrator "
-        "must enable it before it can be used."
+
+
+@dataclass(frozen=True)
+class Source:
+    """An official page a "why" rests on, and the day we read it."""
+
+    title: str
+    url: str
+    read_on: date
+
+
+@dataclass(frozen=True)
+class Why:
+    """Why a location is compared: only what its dated sources say (review #227 round 2 S3:
+    Cape Town is not the nearest Region to Lagos or Nairobi by distance, and Ireland's lowest
+    prices were S3 Standard's only)."""
+
+    text: str
+    sources: tuple[Source, ...]
+
+
+READ_WHY = date(2026, 12, 25)
+#: 34 Regions, af-south-1 the only one in Africa, and an opt-in one.
+REGIONS_LIST = Source(
+    "AWS Regions",
+    "https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html",
+    READ_WHY,
+)
+#: af-south-1 "must be enabled before you can use" it; eu-west-1 is enabled by default.
+ENABLE_REGIONS = Source(
+    "Enable or disable AWS Regions in your account",
+    "https://docs.aws.amazon.com/accounts/latest/reference/manage-acct-regions.html",
+    READ_WHY,
+)
+#: Lagos (af-south-1-los-1a) the only location in Nigeria; Johannesburg and Nairobi announced.
+LOCAL_ZONES = Source(
+    "AWS Local Zones locations",
+    "https://aws.amazon.com/about-aws/global-infrastructure/localzones/locations/",
+    READ_WHY,
+)
+#: "you must first opt-in to a Local Zone".
+ZONE_OPT_IN = Source(
+    "Getting started with AWS Local Zones",
+    "https://docs.aws.amazon.com/local-zones/latest/ug/getting-started.html",
+    READ_WHY,
+)
+
+
+def _s3_offer(region: str, name: str) -> Source:
+    return Source(
+        f"AWS Price List: Amazon S3 in {name}",
+        f"https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonS3/current/{region}/index.json",
+        READ_WHY,
+    )
+
+
+WHY: dict[str, Why] = {
+    CAPE_TOWN: Why(
+        "The only AWS Region in Africa (AWS Regions list, read 25 Dec 2026). An opt-in Region: an "
+        "account administrator must enable it before it can be used.",
+        (REGIONS_LIST, ENABLE_REGIONS),
     ),
-    LAGOS: (
-        "The only AWS location in Nigeria: a Local Zone of Africa (Cape Town). An account "
-        "administrator must enable Africa (Cape Town), then opt in to the Lagos zone, before "
-        "it can be used."
+    LAGOS: Why(
+        "The only AWS Region or Local Zone in Nigeria (AWS lists, read 25 Dec 2026): a Local Zone "
+        "of Africa (Cape Town). An account administrator must enable Africa (Cape Town), then opt "
+        "in to the Lagos zone, before it can be used.",
+        (REGIONS_LIST, LOCAL_ZONES, ZONE_OPT_IN),
     ),
-    EUROPE: (
-        "The Europe Region with the lowest AWS list prices of those we compared "
-        "(Ireland, London, Frankfurt), on by default in every AWS account."
+    EUROPE: Why(
+        "Lowest S3 Standard list prices of those compared: Ireland, London and Frankfurt (AWS "
+        "Price List of 14 Dec 2026, read 25 Dec 2026). On by default in every AWS account.",
+        (
+            _s3_offer("eu-west-1", "Europe (Ireland)"),
+            _s3_offer("eu-west-2", "Europe (London)"),
+            _s3_offer("eu-central-1", "Europe (Frankfurt)"),
+            REGIONS_LIST,
+        ),
     ),
 }
 

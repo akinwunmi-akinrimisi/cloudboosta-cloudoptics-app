@@ -27,6 +27,15 @@ of some refs never switches the version the card reads and drops the others. A f
 a fetch that mixes Price List versions, writes nothing: the last good version stays and keeps its
 own dates, so the rate card never mixes versions (§3.2). A row seen again only moves ``fetched_at``.
 
+**Two writers of one group** (review #227 round 2 S2: two writers of one (service, Region) with
+overlapping SKUs deadlocked in 7 of 8 rounds). Each group's transaction first takes a
+transaction-level advisory lock on (service, Region) (``LOCK_GROUP``: "automatically released at
+the end of the transaction", PostgreSQL 16 §13.3.5), so S5b's writers and the region planner's
+take turns per group, and inserts in (sku, term, version) order, as ``RECORD_LISTED`` does ("The
+best defense against deadlocks is generally to avoid them by being certain that all applications
+using a database acquire locks on multiple objects in a consistent order", §13.3.4;
+explicit-locking.html, read 25 Dec 2026).
+
 **Fetched in full** (``aws_price_listed``, migration 0088; review #227 item 2). Each written ref
 that returned products is recorded with the version it was written under: the rows of a ref are
 all its products only under that version (``load_listed``). Callers fetch different refs into
@@ -53,6 +62,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -233,6 +243,14 @@ INSERT_RATE = text(
 ).bindparams(bindparam("attrs", type_=JSONB))
 
 
+#: One (service, Region) group's writers take turns (S2): ``group_lock_key``.
+LOCK_GROUP = text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))")
+
+
+def group_lock_key(service: str, region: str) -> str:
+    return f"aws_price:{service}:{region}"
+
+
 RECORD_LISTED = text(
     "INSERT INTO aws_price_listed (service, region, filters_key, version, fetched_at)"
     " VALUES (:service, :region, :filters_key, :version, :fetched_at)"
@@ -307,6 +325,8 @@ async def refresh_prices(
             continue
         new_version = next(iter({r.version for r in rows.values()}), None)
         async with db.begin():
+            # First: another writer of this group finishes (or starts) before this one reads.
+            await db.execute(LOCK_GROUP, {"k": group_lock_key(service, region)})
             current = (await db.execute(CURRENT_SKUS, {"service": service, "region": region})).all()
             # The card reads one version per (service, Region): a new version becomes current
             # only if this fetch covered every SKU of the current one that these refs match
@@ -319,7 +339,8 @@ async def refresh_prices(
                 if asked - fetched_skus:
                     result.failed.append((service, region, "partial_version"))
                     continue
-            for row in rows.values():
+            # In key order (sku, term, version), whatever order the fetch returned them in.
+            for _, row in sorted(rows.items()):
                 await db.execute(
                     INSERT_RATE,
                     {
@@ -522,6 +543,70 @@ async def record_misses(
                 "filters_key": filters_key,
                 "reason": reason,
                 "looked_at": looked_at,
+            },
+        )
+
+
+# --- The region planner's asks, and their cooldown (review #227 round 2 S1) -------------------
+
+#: The region planner asks the Price List for a ref at most once in this window, whatever came of
+#: it. The Price List quotas are per second (GetProducts: a bucket of 10, refilled at 5 a second,
+#: per account and Region; billing-limits.html, read 25 Dec 2026) and name no retry interval: an
+#: hour is ours. A reader then can never keep our account's Price List budget, which S5b shares,
+#: busy, and a throttle or a failed deploy clears within the hour.
+ATTEMPT_COOLDOWN = timedelta(hours=1)
+#: ``aws_price_attempt.outcome``'s CHECK: an AWS error code or an exception's type name.
+_NOT_OUTCOME = re.compile(r"[^A-Za-z0-9_.]")
+RECORD_ATTEMPT = text(
+    "INSERT INTO aws_price_attempt (service, region, filters_key, attempted_at, outcome)"
+    " VALUES (:service, :region, :filters_key, :attempted_at, :outcome)"
+    " ON CONFLICT (service, region, filters_key)"
+    " DO UPDATE SET attempted_at = EXCLUDED.attempted_at, outcome = EXCLUDED.outcome"
+)
+RECENT_ATTEMPTS = text(
+    "SELECT service, region, filters_key FROM aws_price_attempt"
+    " WHERE region = ANY(:regions) AND attempted_at > :since AND outcome <> 'ok'"
+)
+
+
+async def recent_attempts(
+    db: AsyncSession, regions: Sequence[str], now: datetime
+) -> set[tuple[str, str, str]]:
+    """The refs in ``regions`` whose last ask, within ``ATTEMPT_COOLDOWN`` of ``now``, failed
+    (``ref_key``; an ask that went through is cached, or a miss, and never asked again anyway).
+    In the caller's transaction."""
+    params = {"regions": list(regions), "since": now - ATTEMPT_COOLDOWN}
+    return {(r.service, r.region, r.filters_key) for r in await db.execute(RECENT_ATTEMPTS, params)}
+
+
+def outcomes_of(
+    result: RefreshResult, asked: Iterable[tuple[str, str, str]]
+) -> dict[tuple[str, str, str], str]:
+    """How each asked ref's fetch went: its (service, Region)'s failure (an AWS error code such
+    as ``ThrottlingException``, ``partial_version``, ``mixed_versions``, ``PageCapError``),
+    ``no_product``, or ``ok``."""
+    failed = {(s, r): code for s, r, code in result.failed}
+    out = {}
+    for key in asked:
+        done = "no_product" if key in result.empty else "ok"
+        out[key] = failed.get((key[0], key[1]), done)
+    return out
+
+
+async def record_attempts(
+    db: AsyncSession, outcomes: Mapping[tuple[str, str, str], str], at: datetime
+) -> None:
+    """Remember each ref's last ask, with its outcome, in key order. In the caller's
+    transaction."""
+    for (service, region, filters_key), outcome in sorted(outcomes.items()):
+        await db.execute(
+            RECORD_ATTEMPT,
+            {
+                "service": service,
+                "region": region,
+                "filters_key": filters_key,
+                "attempted_at": at,
+                "outcome": _NOT_OUTCOME.sub("_", outcome)[:64] or "error",
             },
         )
 

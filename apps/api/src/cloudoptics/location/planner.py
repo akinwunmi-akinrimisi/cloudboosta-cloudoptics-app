@@ -13,7 +13,7 @@ highest list cost are compared. For each one and each location:
   product of its usage type in its own Region (EC2 hours are Linux, Windows, SQL Server, ... at
   different rates), then looked up at the location by the attributes that tell those products
   apart (operating system, licence, operation; ``estimate``). Its quantity is priced through
-  every tier from the start of the month (``RateCard.tiered``), so a free first tier is never
+  every tier from the start of the month (``rates.tier_cost``), so a free first tier is never
   the rate. A rate no product has, or products that cost differently there, is "couldn't
   price", never a guess;
 - prices come from the shared Price List cache (``costmap.price_source``: fetched from our own
@@ -35,6 +35,12 @@ routes (ADR-035 §4).
 A ref AWS lists no product for is remembered there (``aws_price_miss``) and read here as "AWS
 lists no price for this here", asked again after ``price_source.MISS_RETRY_DAYS``.
 
+**Cost** (review #227 round 2 S4: 50 lines over 10,200 cached rows took 21.6 s, matching every
+row against every line). ``Cache.index`` reads each (service, Region)'s cached rows once per
+request, by bare usage type and SKU; a line then looks its products up, so the work is
+O(lines + rows). The route runs ``compare`` in a worker thread after it has given its database
+connection back (``db.release``).
+
 Pure (no I/O) apart from ``usage_lines``.
 """
 
@@ -44,6 +50,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from functools import cached_property
 from typing import Any, Literal
 
 from sqlalchemy import text
@@ -55,7 +62,9 @@ from cloudoptics.costmap.options.rates import (
     RateCard,
     RateRow,
     bare_usage_type,
+    matches,
     strip_region_prefix,
+    tier_cost,
 )
 from cloudoptics.costmap.options.schema import PLACEHOLDERS, PriceRef
 from cloudoptics.location import catalog
@@ -109,11 +118,11 @@ REASON_TEXT: dict[Reason, str] = {
     "no_list_cost": "Your older bills don't include list prices for this",
     "no_quantity": "Your bill doesn't give a usage quantity for this",
     "not_offered": "Not offered here",
-    "not_cached": "Price not fetched yet; we've asked for it",
+    "not_cached": "Price not fetched yet",
     "aws_lists_none": "AWS lists no price for this here",
     "unknown_product": "We can't tell from your bill's price which AWS product this is",
     "several_prices": "AWS lists several prices for this and your bill doesn't say which",
-    "stale": "Prices are out of date; we've asked again",
+    "stale": "Prices are out of date",
 }
 
 
@@ -130,7 +139,23 @@ class Line:
     #: ``None`` unless every summed row carries a list cost (A1b).
     list_usd: Decimal | None
 
-    @property
+    # Each read once per line (review #227 round 2 S4: the usage type's Region prefix is a
+    # regular expression).
+    @cached_property
+    def stripped(self) -> str:
+        """The usage type without its Region prefix, in its listed case."""
+        return strip_region_prefix(self.usage_type)
+
+    @cached_property
+    def bare(self) -> str:
+        return self.stripped.lower()
+
+    @cached_property
+    def ref(self) -> PriceRef:
+        """Its Price List ref at any location (``ref_for``)."""
+        return PriceRef(service=self.service_code, filters={"usagetype__bare": self.stripped})
+
+    @cached_property
     def family(self) -> str:
         return catalog.family_of(self.service_code, self.usage_type)
 
@@ -194,6 +219,20 @@ class Comparison:
     no_region: Tally = field(default_factory=Tally)
     #: (service, bare usage type, Region): refs the cache couldn't answer.
     wanted: set[tuple[str, str, str]] = field(default_factory=set)
+    #: Each compared line's Price List unit where it runs (``Cache.unit``), in ``lines`` order.
+    units: list[str | None] = field(default_factory=list)
+
+
+Products = dict[str, list[RateRow]]
+
+
+@dataclass(frozen=True)
+class Indexed:
+    """One (service, Region)'s current cached rows, read once: the version the card reads, and
+    bare usage type (lower case) -> SKU -> its rows (one, or its tiers)."""
+
+    version: str
+    by_type: Mapping[str, Products]
 
 
 @dataclass
@@ -209,6 +248,37 @@ class Cache:
     card: RateCard
     misses: Mapping[tuple[str, str, str], price_source.Miss]
     listed: Mapping[tuple[str, str, str], str]
+    _index: dict[tuple[str, str], Indexed | CouldntPrice] = field(
+        default_factory=dict, init=False, repr=False
+    )
+
+    def index(self, service: str, region: str) -> Indexed | CouldntPrice:
+        """``service``'s cached rows in ``region`` by usage type and SKU (each row's usage type
+        read once, the first time it is asked for), or why there are none to read."""
+        got = self._index.get((service, region))
+        if got is None:
+            rows = self.card.service_rows(service, region)
+            if isinstance(rows, CouldntPrice):
+                got = rows
+            else:
+                by_type: dict[str, Products] = {}
+                for row in rows:
+                    usage = bare_usage_type(row.attrs.get("usagetype", ""))
+                    by_type.setdefault(usage, {}).setdefault(row.sku, []).append(row)
+                got = Indexed(rows[0].version, by_type)
+            self._index[(service, region)] = got
+        return got
+
+    def unit(self, line: Line) -> str | None:
+        """The Price List unit of ``line``'s usage type where it runs ("Hrs", "GB-Mo"), when its
+        cached products there name one."""
+        if line.region_id is None:
+            return None
+        got = self.index(line.service_code, line.region_id)
+        if isinstance(got, CouldntPrice):
+            return None
+        units = {r.unit for rows in got.by_type.get(line.bare, {}).values() for r in rows}
+        return units.pop() if len(units) == 1 else None
 
 
 def _region(value: str | None) -> str | None:
@@ -226,55 +296,48 @@ def ref_for(service: str, usage_type: str, extra: Mapping[str, str] | None = Non
     return PriceRef(service=service, filters=filters)
 
 
-def _key(service: str, usage_type: str, region: str) -> tuple[str, str, str]:
-    return (service, strip_region_prefix(usage_type), region)
-
-
-Products = dict[str, list[RateRow]]
-
-
 def _products(
     cache: Cache,
-    service: str,
-    usage_type: str,
+    line: Line,
     region: str,
     wanted: set[tuple[str, str, str]],
     retry_before: datetime | None,
 ) -> Products | Reason:
-    """Every product (SKU -> its rows) of one usage type in ``region``, or why the cache can't
-    say. Refs to fetch are added to ``wanted``: a stale or partial answer, and a "none" looked
-    for before ``retry_before``."""
-    ref = ref_for(service, usage_type)
-    key = price_source.ref_key(ref, region)
-    rows = cache.card.service_rows(service, region)
-    if isinstance(rows, CouldntPrice) and rows.reason == "stale":
-        wanted.add(_key(service, usage_type, region))
+    """Every product (SKU -> its rows) of ``line``'s usage type in ``region``, or why the cache
+    can't say. Refs to fetch are added to ``wanted``: a stale or partial answer, and a "none"
+    looked for before ``retry_before``."""
+    want = (line.service_code, line.stripped, region)
+    key = price_source.ref_key(line.ref, region)
+    got = cache.index(line.service_code, region)
+    if isinstance(got, CouldntPrice) and got.reason == "stale":
+        wanted.add(want)
         return "stale"
-    if not isinstance(rows, CouldntPrice) and cache.listed.get(key) == rows[0].version:
-        bare = bare_usage_type(usage_type)
-        out: Products = {}
-        for row in rows:
-            if bare_usage_type(row.attrs.get("usagetype", "")) == bare:
-                out.setdefault(row.sku, []).append(row)
-        return out or "aws_lists_none"
+    if not isinstance(got, CouldntPrice) and cache.listed.get(key) == got.version:
+        return got.by_type.get(line.bare) or "aws_lists_none"
     miss = cache.misses.get(key)
     if miss is None:
-        wanted.add(_key(service, usage_type, region))
+        wanted.add(want)
         return "not_cached"
     if retry_before is not None and miss.looked_at < retry_before:
-        wanted.add(_key(service, usage_type, region))
+        wanted.add(want)
     return "aws_lists_none" if miss.reason == "no_product" else "not_cached"
 
 
 def _varying(by_sku: Mapping[str, list[RateRow]]) -> set[str]:
     """The attributes that tell one product of a usage type from another in one Region."""
-    values: dict[str, set[str]] = {}
-    for rows in by_sku.values():
-        attrs = rows[0].attrs
-        for key in {k for r in by_sku.values() for k in r[0].attrs}:
-            if key.lower() not in LOCATION_KEYS:
-                values.setdefault(key, set()).add(attrs.get(key, ""))
-    return {key for key, seen in values.items() if len(seen) > 1}
+    firsts = [rows[0].attrs for rows in by_sku.values()]
+    keys = {k for attrs in firsts for k in attrs if k.lower() not in LOCATION_KEYS}
+    return {k for k in keys if len({attrs.get(k, "") for attrs in firsts}) > 1}
+
+
+def _telling(attrs: Mapping[str, str], keys: set[str]) -> dict[str, str]:
+    """The attributes among ``keys`` that pick one product, as ``ref_for`` takes them."""
+    out = {}
+    for key in sorted(keys):
+        value = attrs.get(key, "")
+        if "__" not in key and value and not value.startswith("$") and value not in PLACEHOLDERS:
+            out[key] = value
+    return out
 
 
 def _identify(home: Products, quantity: Decimal, list_usd: Decimal) -> list[RateRow]:
@@ -325,11 +388,10 @@ def estimate(
         return Estimate(None, "no_quantity")
     if line.region_id is None:
         return Estimate(None, "unknown_product")
-    service, usage = line.service_code, line.usage_type
-    there = _products(cache, service, usage, where, wanted, retry_before)
+    there = _products(cache, line, where, wanted, retry_before)
     if there == "aws_lists_none":
         return Estimate(None, "aws_lists_none")
-    home = _products(cache, service, usage, line.region_id, wanted, retry_before)
+    home = _products(cache, line, line.region_id, wanted, retry_before)
     if isinstance(there, str):
         return Estimate(None, there)
     if isinstance(home, str):
@@ -340,13 +402,15 @@ def estimate(
     keys = _varying(home) | _varying(there)
     costs: set[Decimal] = set()
     for hit in hits:
-        ref = ref_for(service, usage, {k: hit.attrs[k] for k in keys if k in hit.attrs})
-        got = cache.card.tiered(ref, where, line.quantity, Decimal(0))
-        if isinstance(got, CouldntPrice):
-            if got.reason == "no_sku":
-                continue
+        # Its products there: the one product the attributes name (each SKU's rows share them;
+        # only the tiers' ranges differ), priced through its tiers.
+        telling = _telling(hit.attrs, keys)
+        found = [rows for rows in there.values() if matches(rows[0].attrs, telling)]
+        if not found:
+            continue
+        if len(found) > 1:
             return Estimate(None, "several_prices")
-        costs.add(got)
+        costs.add(tier_cost(found[0], line.quantity, Decimal(0)))
     if not costs:
         return Estimate(None, "aws_lists_none")
     if len(costs) > 1:
@@ -398,6 +462,7 @@ def compare(
                 plan.elsewhere[est.priced_in] = plan.elsewhere.get(est.priced_in, 0) + 1
         out.estimates[location] = got
         out.plans.append(plan)
+    out.units = [cache.unit(ln) for ln in out.lines]
     return out
 
 

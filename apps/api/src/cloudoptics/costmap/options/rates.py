@@ -276,6 +276,22 @@ def _range(value: str) -> Decimal | None:
         return None
 
 
+def tier_cost(
+    rows: Sequence[RateRow], quantity: Decimal, position: Decimal, unit_convert: str = ""
+) -> Decimal:
+    """The cost of ``quantity`` units added at monthly ``position`` across one SKU's price
+    dimensions (its tiers by ``beginRange`` / ``endRange``; one row is one tier from 0)."""
+    start, end = position, position + quantity
+    cost = Decimal(0)
+    for row in rows:
+        lo = _range(row.attrs.get("begin_range", "0")) or Decimal(0)
+        hi = _range(row.attrs.get("end_range", "Inf"))
+        overlap = (end if hi is None else min(end, hi)) - max(start, lo)
+        if overlap > 0:
+            cost += overlap * _convert(row.usd, unit_convert)
+    return cost
+
+
 def _median_weighted(segments: list[tuple[Decimal, float]]) -> Decimal:
     ordered = sorted(segments, key=lambda s: s[0])
     total = sum(w for _, w in ordered)
@@ -417,15 +433,7 @@ class RateCard:
         hits = self._one_sku(ref, region, variant, context)
         if isinstance(hits, CouldntPrice):
             return hits
-        start, end = position, position + quantity
-        cost = Decimal(0)
-        for row in hits:
-            lo = _range(row.attrs.get("begin_range", "0")) or Decimal(0)
-            hi = _range(row.attrs.get("end_range", "Inf"))
-            overlap = (end if hi is None else min(end, hi)) - max(start, lo)
-            if overlap > 0:
-                cost += overlap * _convert(row.usd, ref.unit_convert)
-        return cost
+        return tier_cost(hits, quantity, position, ref.unit_convert)
 
     def spot_p50(
         self,

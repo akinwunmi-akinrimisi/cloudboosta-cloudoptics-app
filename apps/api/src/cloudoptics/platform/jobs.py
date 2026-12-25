@@ -22,7 +22,6 @@ again after a stall re-reads what it needs from the database, as it does on its 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import weakref
 from collections.abc import Awaitable, Callable
@@ -361,9 +360,15 @@ async def defer_once(
     schedule_at: datetime | None = None,
     lock_mode: Literal["ordered", "mutex"] | None = None,
     **kwargs: str,
-) -> None:
+) -> bool:
     """Queue a task once; a second request while one is queued is a no-op. Jobs with the
     same ``run_lock`` (default ``lock``) run one at a time.
+
+    True if this call queued the job; False if one with the same queueing lock was already
+    waiting, so this request is folded into it (Procrastinate, "Ensure tasks don't accumulate
+    in the queue", read 25 Dec 2026: "``queueing_lock`` allows a single job in ``todo``
+    status"; "Trying to defer a task when the ``queueing_lock`` is active will result in an
+    ``AlreadyEnqueued`` exception").
 
     ``schedule_at`` (timezone-aware) runs it at the first opportunity after that time.
     ``lock_mode`` "mutex" makes a job scheduled for later step aside until it is due, instead
@@ -377,5 +382,8 @@ async def defer_once(
     if lock_mode is not None:
         options["lock_mode"] = lock_mode
     task = app.configure_task(name, **options)
-    with contextlib.suppress(AlreadyEnqueued):
+    try:
         await defer_task(app, task, **kwargs)
+    except AlreadyEnqueued:
+        return False
+    return True

@@ -62,9 +62,10 @@
         "rate": "1537.125000",
         "rateDate": "2026-12-25"
       },
-      "quantity": "60000.000000",
+      "quantity": "60000",
       "regionId": "af-south-1",
       "service": "Amazon S3",
+      "unit": "GB-Mo",
       "usageType": "AFS1-TimedStorage-ByteHrs"
     },
     {
@@ -108,9 +109,10 @@
         "rate": "1537.125000",
         "rateDate": "2026-12-25"
       },
-      "quantity": "720.000000",
+      "quantity": "720",
       "regionId": "eu-west-1",
       "service": "Amazon MemoryDB",
+      "unit": null,
       "usageType": "EU-NodeUsage:db.r6g.large"
     },
     {
@@ -150,7 +152,7 @@
           "amount": null,
           "location": "eu-west-1",
           "pricedIn": null,
-          "reason": "Price not fetched yet; we've asked for it"
+          "reason": "Price not fetched yet"
         }
       ],
       "now": {
@@ -163,9 +165,10 @@
         "rate": "1537.125000",
         "rateDate": "2026-12-25"
       },
-      "quantity": "720.000000",
+      "quantity": "720",
       "regionId": "af-south-1-los-1",
       "service": "EC2 servers",
+      "unit": "Hrs",
       "usageType": "LOS1-BoxUsage:t3.medium"
     },
     {
@@ -205,7 +208,7 @@
           "amount": null,
           "location": "eu-west-1",
           "pricedIn": null,
-          "reason": "Price not fetched yet; we've asked for it"
+          "reason": "Price not fetched yet"
         }
       ],
       "now": {
@@ -218,9 +221,10 @@
         "rate": "1537.125000",
         "rateDate": "2026-12-25"
       },
-      "quantity": "100.000000",
+      "quantity": "100",
       "regionId": "af-south-1-los-1",
       "service": "EBS disks",
+      "unit": "GB-Mo",
       "usageType": "LOS1-EBS:VolumeUsage.gp2"
     }
   ],
@@ -276,10 +280,23 @@
         "country": "South Africa",
         "kind": "region",
         "name": "Africa (Cape Town)",
-        "parent": null
+        "parent": null,
+        "parentName": null
       },
       "pricedLines": 3,
-      "why": "The AWS Region nearest Nigeria and Kenya. An opt-in Region: an account administrator must enable it before it can be used."
+      "why": "The only AWS Region in Africa (AWS Regions list, read 25 Dec 2026). An opt-in Region: an account administrator must enable it before it can be used.",
+      "whySources": [
+        {
+          "readOn": "2026-12-25",
+          "title": "AWS Regions",
+          "url": "https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html"
+        },
+        {
+          "readOn": "2026-12-25",
+          "title": "Enable or disable AWS Regions in your account",
+          "url": "https://docs.aws.amazon.com/accounts/latest/reference/manage-acct-regions.html"
+        }
+      ]
     },
     {
       "couldntPrice": {
@@ -314,7 +331,8 @@
             "country": "South Africa",
             "kind": "region",
             "name": "Africa (Cape Town)",
-            "parent": null
+            "parent": null,
+            "parentName": null
           }
         }
       ],
@@ -343,10 +361,28 @@
         "country": "Nigeria",
         "kind": "local_zone",
         "name": "Nigeria (Lagos)",
-        "parent": "af-south-1"
+        "parent": "af-south-1",
+        "parentName": "Africa (Cape Town)"
       },
       "pricedLines": 3,
-      "why": "The only AWS location in Nigeria: a Local Zone of Africa (Cape Town). An account administrator must enable Africa (Cape Town), then opt in to the Lagos zone, before it can be used."
+      "why": "The only AWS Region or Local Zone in Nigeria (AWS lists, read 25 Dec 2026): a Local Zone of Africa (Cape Town). An account administrator must enable Africa (Cape Town), then opt in to the Lagos zone, before it can be used.",
+      "whySources": [
+        {
+          "readOn": "2026-12-25",
+          "title": "AWS Regions",
+          "url": "https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html"
+        },
+        {
+          "readOn": "2026-12-25",
+          "title": "AWS Local Zones locations",
+          "url": "https://aws.amazon.com/about-aws/global-infrastructure/localzones/locations/"
+        },
+        {
+          "readOn": "2026-12-25",
+          "title": "Getting started with AWS Local Zones",
+          "url": "https://docs.aws.amazon.com/local-zones/latest/ug/getting-started.html"
+        }
+      ]
     },
     {
       "couldntPrice": {
@@ -399,10 +435,33 @@
         "country": "Ireland",
         "kind": "region",
         "name": "Europe (Ireland)",
-        "parent": null
+        "parent": null,
+        "parentName": null
       },
       "pricedLines": 2,
-      "why": "The Europe Region with the lowest AWS list prices of those we compared (Ireland, London, Frankfurt), on by default in every AWS account."
+      "why": "Lowest S3 Standard list prices of those compared: Ireland, London and Frankfurt (AWS Price List of 14 Dec 2026, read 25 Dec 2026). On by default in every AWS account.",
+      "whySources": [
+        {
+          "readOn": "2026-12-25",
+          "title": "AWS Price List: Amazon S3 in Europe (Ireland)",
+          "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonS3/current/eu-west-1/index.json"
+        },
+        {
+          "readOn": "2026-12-25",
+          "title": "AWS Price List: Amazon S3 in Europe (London)",
+          "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonS3/current/eu-west-2/index.json"
+        },
+        {
+          "readOn": "2026-12-25",
+          "title": "AWS Price List: Amazon S3 in Europe (Frankfurt)",
+          "url": "https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonS3/current/eu-central-1/index.json"
+        },
+        {
+          "readOn": "2026-12-25",
+          "title": "AWS Regions",
+          "url": "https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html"
+        }
+      ]
     }
   ],
   "noRegion": {
@@ -416,7 +475,10 @@
     "unlistedLines": 0
   },
   "notice": "Information only, not legal advice. This shows where your AWS bills say your storage, databases, logs and backups are, and extracts from rule texts we have read. It does not say whether a rule applies to you or whether you comply. Ask a lawyer.",
-  "pricesAsked": false,
+  "prices": {
+    "status": "not_asked",
+    "text": "Some prices weren't fetched yet, and they weren't asked for this time. Look again later."
+  },
   "services": [
     {
       "cells": [
