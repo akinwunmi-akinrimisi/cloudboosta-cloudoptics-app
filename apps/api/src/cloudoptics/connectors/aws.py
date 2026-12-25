@@ -461,7 +461,10 @@ class SessionFactory:
         return self._renewed(self._broker, renew)
 
     def broker_session(self) -> Any:
-        """The broker's own session (KMS in Cloudoptics' account uses it)."""
+        """The broker's own session. Its callers build their clients from it themselves,
+        outside the factory's lock: the price source (``costmap/price_source.py``) and Google
+        Cloud's federation (``providers/gcp/client.py``), both in the worker only. A client
+        that several threads share should come from ``broker_client`` instead."""
         return self._source()
 
     def broker_client(
@@ -471,7 +474,9 @@ class SessionFactory:
         ``config`` (a request's KMS calls use ``CHECK_CONFIG``, ADR-029 §8). Every thread
         shares it: boto3's clients are thread-safe, its sessions are not ("Session objects
         are not thread safe and should not be shared across threads and processes", boto3
-        Session guide), so the shared session makes clients only here, under the lock."""
+        Session guide), so the clients made here are made under the lock. ``broker_session``
+        hands the same session to callers that make their own clients without it (the
+        worker's price source and Google Cloud federation; ADR-029 §8)."""
         session = self._source()
         key = (service, region, config)  # a Config hashes by identity
         with self._lock:
