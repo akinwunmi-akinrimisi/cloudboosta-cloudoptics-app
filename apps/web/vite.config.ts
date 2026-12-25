@@ -46,15 +46,26 @@ const collectSharedModules = (): Plugin => ({
   name: 'cloudoptics-collect-shared-lazy-modules',
   buildEnd() {
     sharedByLazyOwners.clear()
-    // A lazy chunk loaded from inside an area (the diagram's exports) is loaded with that area.
-    const entries = new Map<string, string>()
+    // A lazy module the area's own folders do not hold (the diagram's exports) belongs to an area only
+    // if every module that imports it with `import()` is in that area; loaded from anywhere else it is
+    // its own owner, so what it shares with the area goes to lazy-common (the safe default).
+    const importers = new Map<string, Set<string | null>>()
     for (const id of this.getModuleIds()) {
       for (const lazy of this.getModuleInfo(id)?.dynamicallyImportedIds ?? []) {
-        entries.set(lazy, lazyArea(lazy) ?? lazyArea(id) ?? lazy)
+        importers.set(lazy, (importers.get(lazy) ?? new Set()).add(lazyArea(id)))
       }
+    }
+    const entries = new Map<string, string>()
+    for (const [lazy, from] of importers) {
+      const only = from.size === 1 ? [...from][0] : null
+      entries.set(lazy, lazyArea(lazy) ?? only ?? lazy)
     }
     const owners = new Map<string, Set<string>>()
     for (const [entry, owner] of entries) {
+      // The walk goes through modules the first load already holds, not only lazy ones: a barrel file
+      // (lucide-react's index, react-query's index) is first-load code, but the module behind it that
+      // two areas both use (an icon) is not. Stopping at first-load modules under-captures arrow-left
+      // and chevron-right, and the size check then fails with three area-to-area imports.
       const seen = new Set<string>()
       const walk = (id: string) => {
         if (seen.has(id)) return

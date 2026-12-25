@@ -5,6 +5,9 @@
 // parsed: the module is always parsed, and a removed one renders 0 bytes.
 export const DEMO_MODULE = /[\\/]src[\\/]api[\\/]demo[^\\/]*\.ts$/
 
+// `isDemo` reads process.env only. A VITE_API_MODE=demo set in a .env file does not count here, so
+// that demo build fails loudly (its demo modules are "found in the app build"): the safe direction,
+// since a real build can never skip the check by accident. Set it in the environment, as CI does.
 export function forbidDemoApi(isDemo = process.env.VITE_API_MODE === 'demo') {
   return {
     name: 'cloudoptics-forbid-demo-api',
