@@ -36,6 +36,7 @@ from cloudoptics.connectors.aws import (
     CHECK_CONFIG,
     STACK_REGION,
     about_us,
+    not_now,
     resource_role_arn,
     session_name,
 )
@@ -116,35 +117,6 @@ def _code(exc: Exception) -> str:
     if isinstance(exc, ClientError):
         return str(exc.response.get("Error", {}).get("Code", "ClientError"))
     return type(exc).__name__
-
-
-#: AWS's "not now" answers: throttling (the boto3 retries guide's standard-mode throttling
-#: codes; STS documents ``ThrottlingException``) and server errors (HTTP 500 and above; STS
-#: documents ``InternalFailure`` 500 and ``ServiceUnavailable`` 503). They say nothing about
-#: whether the role can be assumed, so the scan check treats them as no answer (ADR-029 §8).
-THROTTLED = frozenset(
-    {
-        "Throttling",
-        "ThrottlingException",
-        "ThrottledException",
-        "RequestThrottledException",
-        "TooManyRequestsException",
-        "ProvisionedThroughputExceededException",
-        "TransactionInProgressException",
-        "RequestLimitExceeded",
-        "BandwidthLimitExceeded",
-        "LimitExceededException",
-        "RequestThrottled",
-        "SlowDown",
-        "EC2ThrottledException",
-    }
-)
-
-
-def not_now(exc: ClientError) -> bool:
-    """Whether AWS answered "not now" (throttled, or a server error) rather than yes or no."""
-    status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") or 0
-    return _code(exc) in THROTTLED or int(status) >= 500
 
 
 def check_access(

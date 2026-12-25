@@ -39,10 +39,11 @@ from cloudoptics.connectors.service import (
     secret_tag,
     store_external_id,
 )
+from cloudoptics.connectors.validation import CouldNotCheck
 from cloudoptics.identity.deps import AdminAccess, Session, TenantAccess, ViewerAccess
 from cloudoptics.notifications.alerts import send_connection_alert
 from cloudoptics.platform import db
-from cloudoptics.platform.api import ApiModel, user_actor
+from cloudoptics.platform.api import ApiModel, ApiProblem, user_actor
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.providers.base import ProviderName
@@ -423,6 +424,16 @@ async def get_setup(
     return _setup(row, await read_external_id(session, row, access.tenant_id, waited=True))
 
 
+#: "Check again" when AWS gave no answer about the role (ADR-029 §8): the problem shape of the
+#: busy answer, so the page shows the title and does not try again on its own (the wait is
+#: longer than the web's 30 s).
+CHECK_UNAVAILABLE = (
+    "We couldn't check this connection just now. Nothing about it has changed; "
+    "try again in a few minutes."
+)
+CHECK_UNAVAILABLE_RETRY_S = 60
+
+
 @router.post(
     "/{connection_id}/validate",
     response_model=Connection | ValidationAccepted,
@@ -442,9 +453,18 @@ async def validate(
             status.HTTP_409_CONFLICT,
             "This connection is disconnected. Use Reconnect to connect the account again.",
         )
-    if not await start_validation(
-        session, access.tenant_id, connection_id, user_actor(request, access.user.id)
-    ):
+    try:
+        queued = await start_validation(
+            session, access.tenant_id, connection_id, user_actor(request, access.user.id)
+        )
+    except CouldNotCheck:
+        raise ApiProblem(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "check_unavailable",
+            CHECK_UNAVAILABLE,
+            headers={"Retry-After": str(CHECK_UNAVAILABLE_RETRY_S)},
+        ) from None
+    if not queued:
         return _to_model(await _load(session, connection_id))
     response.status_code = status.HTTP_202_ACCEPTED
     return ValidationAccepted(connection_id=connection_id)
