@@ -34,11 +34,12 @@ BUSY_TITLE = "The service is busy. Try again in a few seconds."
 #: Reads the cases from stdin and prints what server-timing.js makes of each.
 DRIVER = """
 import { readFileSync } from 'node:fs'
-import { dbWaitMs, header, isBusy } from %s
+import { dbWaitMs, header, isBusy, lacksDbWait } from %s
 const cases = JSON.parse(readFileSync(0, 'utf8'))
 const answer = (c) => {
   if (c.kind === 'wait') return dbWaitMs(c.value)
   if (c.kind === 'header') return header(c.headers, c.name)
+  if (c.kind === 'lacks') return lacksDbWait(c.status, c.value)
   return isBusy(c.status, c.body)
 }
 process.stdout.write(JSON.stringify(cases.map(answer)))
@@ -132,6 +133,31 @@ def test_3a_2d_a_busy_answer_is_a_503_problem_with_code_busy() -> None:
     assert run_parser([c for c, _ in cases]) == [want for _, want in cases]
 
 
+def lacks(status: int, value: str | None) -> dict[str, Any]:
+    return {"kind": "lacks", "status": status, "value": value}
+
+
+def test_3a_2d_a_successful_answer_without_its_db_wait_is_counted() -> None:
+    """The #217 review: an empty ``db_wait_ms`` Trend passes its p95 threshold on no data, so
+    k6 also counts the successful answers that came without a readable ``db-wait`` (a proxy, a
+    CDN or a middleware change dropped it). A busy answer, or any other failure, may never have
+    had a connection, so only 2xx answers count."""
+    cases = [
+        (lacks(200, "db-wait;dur=1.2"), False),
+        (lacks(204, 'cfL4;desc="x", db-wait;dur=0.0'), False),
+        (lacks(200, None), True),
+        (lacks(200, ""), True),
+        (lacks(200, "cfL4;desc=x"), True),
+        (lacks(200, "db-wait;dur=abc"), True),
+        (lacks(299, "total;dur=3.0"), True),
+        (lacks(503, None), False),
+        (lacks(304, None), False),
+        (lacks(401, None), False),
+        (lacks(199, None), False),
+    ]
+    assert run_parser([c for c, _ in cases]) == [want for _, want in cases]
+
+
 def test_3a_2d_k6_finds_the_header_whatever_its_letter_case() -> None:
     """HTTP field names are case-insensitive; k6 canonicalises them (``Server-Timing``)."""
     cases = [
@@ -141,6 +167,36 @@ def test_3a_2d_k6_finds_the_header_whatever_its_letter_case() -> None:
         ({"kind": "header", "headers": None, "name": "Server-Timing"}, ""),
     ]
     assert run_parser([c for c, _ in cases]) == [want for _, want in cases]
+
+
+def test_3a_2d_every_answer_k6_checks_for_db_wait_takes_a_connection(app) -> None:  # type: ignore[no-untyped-def]
+    """``db_wait_missing`` counts the 2xx answers k6 observes, except ``/v1/dev/token``'s: the
+    page views and setup()'s ``/v1/me``. Each is served by a route that takes its connection
+    through ``session_dependency``, so it always carries ``db-wait`` (main.py ServerTiming),
+    and a missing one means the header was lost on the way. ``/v1/dev/token`` takes none."""
+    from fastapi.routing import iter_route_contexts
+    from test_route_membership import _calls
+
+    tenant = "/v1/tenants/00000000-0000-0000-0000-000000000001"
+    paths = {"/v1/me"} | {
+        (path if path.startswith("/v1/") else tenant + path).split("?", 1)[0]
+        for waves in w.PAGES.values()
+        for wave in waves
+        for _, path, _ in wave
+    }
+    routes = [r for r in iter_route_contexts(app.routes) if getattr(r, "dependant", None)]
+
+    def served_by(method: str, path: str) -> Any:
+        for route in routes:
+            pattern = re.sub(r"\{[^/}]+\}", "[^/]+", route.path)
+            if method in (route.methods or ()) and re.fullmatch(pattern, path):
+                return route
+        raise AssertionError(f"no {method} route serves {path}")
+
+    assert len(paths) == 13, sorted(paths)
+    for path in sorted(paths):
+        assert db.session_dependency in _calls(served_by("GET", path).dependant), path
+    assert db.session_dependency not in _calls(served_by("POST", "/v1/dev/token").dependant)
 
 
 async def _hold(count: int) -> list[AsyncConnection]:
@@ -186,6 +242,9 @@ async def test_3a_2d_k6_reads_what_the_api_really_sends(app, login, monkeypatch)
         busy(full.status_code, full.text),
         busy(ok.status_code, ok.text),
         busy(healthz.status_code, healthz.text),
+        lacks(ok.status_code, sent),
+        lacks(full.status_code, full_timing),
+        lacks(healthz.status_code, healthz.headers.get("server-timing")),
     ]
     assert run_parser(cases) == [
         float(match.group(1)),
@@ -194,6 +253,9 @@ async def test_3a_2d_k6_reads_what_the_api_really_sends(app, login, monkeypatch)
         True,
         False,
         False,
+        False,
+        False,
+        True,  # a 200 with no connection: what a dropped header looks like
     ]
     assert full.json()["code"] == "busy" and full.json()["title"] == BUSY_TITLE
 
@@ -206,28 +268,35 @@ def test_3a_2d_k6_records_the_wait_and_busy_answers_and_load_3x_fails_on_them() 
     assert w.DB_WAIT_P95_MS == db.DB_WAIT_WARN_MS == 250
     assert w.k6_workload()["dbWaitP95Ms"] == w.DB_WAIT_P95_MS
     script = (LOAD / "scenarios.js").read_text(encoding="utf-8")
-    assert "import { dbWaitMs, header, isBusy } from './server-timing.js'" in script
+    assert "import { dbWaitMs, header, isBusy, lacksDbWait } from './server-timing.js'" in script
     assert "import { Counter, Rate, Trend } from 'k6/metrics'" in script
     assert "const dbWait = new Trend('db_wait_ms', true)" in script
     assert "const busyAnswers = new Counter('busy_answers')" in script
+    assert "const dbWaitMissing = new Rate('db_wait_missing')" in script
     assert "if (!MODEL.dbWaitP95Ms) throw new Error" in script
-    observe = script.split("function observe(res, tags) {", 1)[1].split("\n}\n", 1)[0]
+    observe = script.split("function observe(res, tags, connects = true) {", 1)[1]
+    observe = observe.split("\n}\n", 1)[0]
     assert "dbWait.add(waited, tags)" in observe
     assert "busyAnswers.add(isBusy(res.status, res.body) ? 1 : 0, tags)" in observe
     assert "header(res.headers, 'Server-Timing')" in observe
+    assert "if (connects) dbWaitMissing.add(lacksDbWait(res.status, timing), tags)" in observe
     load_page = script.split("function loadPage(headers, page, ws) {", 1)[1].split("\n}\n", 1)[0]
     assert "observe(res, " in load_page
     setup = script.split("export function setup() {", 1)[1].split("\n}\n", 1)[0]
     assert "observe(me, " in setup
     sign_in = script.split("function signIn(email) {", 1)[1].split("\n}\n", 1)[0]
     dev = sign_in.split("/v1/dev/token", 1)[1]
-    assert "observe(res, " in dev
+    # /v1/dev/token takes no database connection (identity/dev.py): not counted as missing.
+    assert "observe(res, { kind: 'auth', name: 'dev-token' }, false)" in dev
+    assert ", false)" not in load_page and ", false)" not in setup.split("observe(me, ", 1)[1][:40]
     assert "observe(" not in sign_in.split("/v1/dev/token", 1)[0]  # not WorkOS's answers
     load3x = script.split("if (SCENARIO === 'load-3x') {", 1)[1].split("\n}\n", 1)[0]
     assert "thresholds.busy_answers = ['count<1']" in load3x
     assert "thresholds.db_wait_ms = [`p(95)<${MODEL.dbWaitP95Ms}`]" in load3x
+    assert "thresholds.db_wait_missing = ['rate<0.01']" in load3x
     assert script.count("thresholds.busy_answers") == 1
     assert script.count("thresholds.db_wait_ms") == 1
+    assert script.count("thresholds.db_wait_missing") == 1
     stats = next(ln for ln in script.splitlines() if "summaryTrendStats" in ln)
     assert "'p(95)'" in stats
     parser = PARSER.read_text(encoding="utf-8")
@@ -242,6 +311,10 @@ def test_3a_2d_the_docs_say_what_a_busy_answer_means_and_rb_24_reports_it() -> N
     s5 = adr.split("### 5. k6 scenarios and the staging runs", 1)[1].split("\n### 6.", 1)[0]
     for needle in ("`busy_answers`", "`db_wait_ms`", "ADR-029 §4", "ADR-029 §9", "RB-24"):
         assert needle in s5, needle
+    # The guard against an empty Trend, and what it does not see (PR #218's review): a wait that
+    # timed out answers busy without db-wait, so db_wait_ms leaves out the longest waits.
+    for needle in ("`db_wait_missing`", "**Known limitation**", "3a-HOLD-2"):
+        assert needle in s5, needle
     assert "checks a connection out of the API's pool" not in s5
     runbook = (ROOT / "docs/11g_runbooks_and_operational_readiness.md").read_text(encoding="utf-8")
     rb24 = runbook.split("### RB-24:", 1)[1].split("\n### RB-", 1)[0]
@@ -254,3 +327,6 @@ def test_3a_2d_the_docs_say_what_a_busy_answer_means_and_rb_24_reports_it() -> N
     record = rb24.split("\n    4. Record", 1)[1].split("\n", 1)[0]
     for part in (step9, step10, record):
         assert "`busy_answers`" in part and "`db_wait_ms`" in part
+    assert "`db_wait_missing`" in step9 and "Known limitation" in step9 and "3a-HOLD-2" in step9
+    fails = rb24.split("**If a threshold fails.**", 1)[1].split("\n", 1)[0]
+    assert "`db_wait_missing` at 1% or more" in fails

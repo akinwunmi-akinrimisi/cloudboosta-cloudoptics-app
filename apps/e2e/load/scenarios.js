@@ -29,7 +29,7 @@ import encoding from 'k6/encoding'
 import exec from 'k6/execution'
 import http from 'k6/http'
 import { Counter, Rate, Trend } from 'k6/metrics'
-import { dbWaitMs, header, isBusy } from './server-timing.js'
+import { dbWaitMs, header, isBusy, lacksDbWait } from './server-timing.js'
 
 const BASE = (__ENV.BASE_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')
 const SCENARIO = __ENV.SCENARIO || 'smoke'
@@ -54,13 +54,20 @@ const authFailed = new Rate('auth_failed')
 // 503 "busy" problem (ADR-029 §4). Both are read from every response the API sends.
 const dbWait = new Trend('db_wait_ms', true)
 const busyAnswers = new Counter('busy_answers')
+// The 2xx answers that came without their db-wait (the #217 review): an empty db_wait_ms would
+// pass its p95 threshold on no data. A busy 503 is not counted: it never got a connection, so it
+// carries no db-wait (busy_answers counts it; the wait itself is a known gap, ADR-028 §5).
+const dbWaitMissing = new Rate('db_wait_missing')
 
-/** Records one API response's wait for its connection, and whether it was a busy answer (0 or
- * 1, so the counter is in every summary, at 0 when there was none). */
-function observe(res, tags) {
-  const waited = dbWaitMs(header(res.headers, 'Server-Timing'))
+/** Records one API response's wait for its connection, whether it was a busy answer (0 or 1, so
+ * the counter is in every summary, at 0 when there was none) and, for a request that takes a
+ * database connection (`connects`), whether a 2xx answer lacked its db-wait. */
+function observe(res, tags, connects = true) {
+  const timing = header(res.headers, 'Server-Timing')
+  const waited = dbWaitMs(timing)
   if (waited !== null) dbWait.add(waited, tags)
   busyAnswers.add(isBusy(res.status, res.body) ? 1 : 0, tags)
+  if (connects) dbWaitMissing.add(lacksDbWait(res.status, timing), tags)
 }
 
 // --- the plan ---------------------------------------------------------------------------------
@@ -224,6 +231,8 @@ if (SCENARIO === 'load-3x') {
   // record both (the soak verdict lists them) without failing on them.
   thresholds.busy_answers = ['count<1']
   thresholds.db_wait_ms = [`p(95)<${MODEL.dbWaitP95Ms}`]
+  // The wait's p95 is judged on data: under 1% of 2xx answers may come without their db-wait.
+  thresholds.db_wait_missing = ['rate<0.01']
 }
 if (SCENARIO === 'soak-24h') {
   // Sub-metrics only appear in the summary when a threshold names them; the soak verdict
@@ -282,7 +291,8 @@ function signIn(email) {
     headers: { 'content-type': 'application/json' },
     tags: { kind: 'auth', name: 'dev-token' },
   })
-  observe(res, { kind: 'auth', name: 'dev-token' })
+  // /v1/dev/token takes no database connection (identity/dev.py), so it has no db-wait to miss.
+  observe(res, { kind: 'auth', name: 'dev-token' }, false)
   const token = json(res)?.accessToken
   authFailed.add(!token)
   return token ? { token, exp: expiry(token) } : null

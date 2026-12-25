@@ -623,6 +623,35 @@ def test_the_cold_summary_shows_the_first_run_not_the_median() -> None:
     assert "Warm (median)" in warm and "| 55.0 |" in warm and "summary (50.0 ms)" in warm
 
 
+def test_3a_2_the_cold_summary_shows_the_xl_blocks_drift_from_the_measured_figure() -> None:
+    """The #217 review: every PR's cold summary shows what its SQL costs in blocks against the
+    figure the ceiling is derived from (#200 adds about +52). A move of more than 1,000 either
+    way calls for re-baselining, in its own PR (ADR-028 §4.2): upwards the headroom would
+    shrink to under 2,700 blocks, and a fall of about 1,600 would let one more full XL month
+    (about 5,200 blocks) pass under the ceiling. Within the rule, that month still fails."""
+    m = g.XL_COLD_BLOCKS_MEASURED
+    assert g.REBASELINE_BLOCKS == 1_000
+    assert m - g.REBASELINE_BLOCKS + 5_200 > g.COLD_BLOCK_CEILING["xl"]
+
+    def cold(*results: g.WorkspaceResult) -> str:
+        return g.summary_markdown(list(results), g.Verdict(True, []), cold=True)
+
+    assert f"| {m + 52} (+52 on {m}) |" in cold(blocks_result(m + 52))
+    assert f"| {m} (+0 on {m}) |" in cold(blocks_result(m))
+    assert f"| {m + 1_000} (+1000 on {m}) |" in cold(blocks_result(m + 1_000))
+    assert f"| {m + 1_001} (+1001 on {m}: re-baseline) |" in cold(blocks_result(m + 1_001))
+    assert f"| {m - 1_001} (-1001 on {m}: re-baseline) |" in cold(blocks_result(m - 1_001))
+    text = cold(blocks_result(m + 52), blocks_result(100_000, tier="t5"))
+    assert "| 100000 |" in text  # no measured figure for t5
+    assert (
+        f"XL blocks against XL_COLD_BLOCKS_MEASURED ({m}): a move of more than 1000 either way "
+        "calls for re-baselining (3 CI runs, in its own PR; ADR-028 §4.2)." in text
+    )
+    # A warm run reads a different figure (no catalog reads after a restart): no drift there.
+    warm = g.summary_markdown([blocks_result(m)], g.Verdict(True, []), cold=False)
+    assert f"on {m}" not in warm and "XL_COLD_BLOCKS_MEASURED" not in warm
+
+
 def test_a_request_without_sql_fails_so_an_empty_capture_cannot_pass() -> None:
     v = g.verdict([g.WorkspaceResult("t", "xl", [])])
     assert not v.ok
@@ -926,10 +955,32 @@ def test_3a_2_a_re_measured_warm_overview_fails_only_when_both_are_over() -> Non
     assert not hard.ok and hard.problems == [
         "xl: daily statement 3: cost_daily Seq Scan: reads the whole table"
     ]
-    # Only a tier over both times fails: one over only on the re-measure passes.
-    two = g.verdict([over_budget("xl"), warm("t5")])
-    mixed = g.remeasured(two, g.verdict([warm("xl"), over_budget("t5", 705.0)]))
-    assert mixed.ok, mixed.problems
+
+
+def test_3a_2_a_tier_that_slows_on_the_re_measure_fails() -> None:
+    """The #217 review's case: XL 718 ms, then 380 ms, while t5 went from 160 ms to 720 ms. The
+    runner recovered and t5 got slower: the opposite of runner noise, so t5 fails, and the
+    summary says why."""
+    first = g.verdict([over_budget("xl"), over_budget("t5", 160.0)])
+    assert g.time_only(first) and first.slow == ["xl"]
+    second = g.verdict([over_budget("xl", 380.0), over_budget("t5", 720.0)])
+    v = g.remeasured(first, second)
+    assert not v.ok and g.exit_code(v) == 1
+    assert v.problems == ["t5: Overview SQL 160 ms, then 720 ms re-measured > 700 ms"]
+    assert v.slow == ["t5"]
+    assert v.remeasure == [
+        "xl: 718 ms, then 380 ms on the re-measure: time-only failure re-measured; the runner "
+        "was slow (budget 700 ms)",
+        "t5: 160 ms, then 720 ms on the re-measure: within the budget first, over it once the "
+        "runner had recovered, so not runner noise (budget 700 ms)",
+    ]
+    text = g.summary_markdown([over_budget("xl", 380.0), over_budget("t5", 720.0)], v, False)
+    assert "## Performance gate (Overview, 13 months): FAILED" in text
+    assert "- t5: Overview SQL 160 ms, then 720 ms re-measured > 700 ms" in text
+    assert "so not runner noise" in text
+    # Both over again fails both, in the order they were measured.
+    both = g.remeasured(first, g.verdict([over_budget("xl", 735.0), over_budget("t5", 720.0)]))
+    assert both.slow == ["xl", "t5"] and len(both.problems) == 2
 
 
 def test_3a_2_main_re_measures_a_time_only_warm_failure_once(

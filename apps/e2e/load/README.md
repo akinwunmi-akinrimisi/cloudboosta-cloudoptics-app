@@ -41,8 +41,12 @@ runs in the API's tests, ADR-028 §5): `db_wait_ms`, a Trend of the wait for a d
 that the API reports as `Server-Timing: db-wait;dur=<ms>` (W3C Server Timing; ADR-029 §9), and
 `busy_answers`, a Counter of 503 problems with `code: "busy"` (a request found no connection for
 5 s, ADR-029 §4). `load-3x` fails on any busy answer and on a `db_wait_ms` p95 of 250 ms or more
-(`dbWaitP95Ms` in `workload.json`, the API's own `DB_WAIT_WARN_MS`); the other scenarios record
-both, and the soak verdict lists them under "recorded".
+(`dbWaitP95Ms` in `workload.json`, the API's own `DB_WAIT_WARN_MS`), and when 1% or more of the
+2xx answers of requests that take a connection came without their `db-wait` (`db_wait_missing`,
+so the p95 is never judged on no data; a busy 503 never got a connection and is not counted).
+The other scenarios record them, and the soak verdict lists them under "recorded". Known
+limitation (PR #218's review): a wait that timed out answers busy without `db-wait`, so
+`db_wait_ms` leaves out the longest waits; read it with `busy_answers` until 3a-HOLD-2.
 
 Local run against a seeded database (no staging):
 

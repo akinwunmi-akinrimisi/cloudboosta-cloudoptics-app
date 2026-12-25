@@ -98,9 +98,16 @@ COLD_CEILING_MS: dict[str, float] = {"xl": 3_000.0}
 #: (48,730 warm) every time (51690832236, 51693098141, 51693733643, 51694363921, 51705422900).
 #: Main's four-writer seed read 52,219 to 55,572 warm. The runner's disk does not change them;
 #: the row order does, which the one writer fixes (ADR-028 §3, §4.2). If a PostgreSQL minor
-#: update, a planner change or new SQL moves them, re-measure on 3 CI runs and change this, with
-#: the evidence, in its own PR (ADR-028 §4.2).
+#: update, a planner change or new SQL moves them by more than REBASELINE_BLOCKS, re-measure on
+#: 3 CI runs and change this, with the evidence, in its own PR (ADR-028 §4.2).
 XL_COLD_BLOCKS_MEASURED = 49_364
+#: How far the XL cold blocks may move from XL_COLD_BLOCKS_MEASURED, either way, before it is
+#: re-measured (the #217 review; #200 adds about +52). The cold summary shows each run's move.
+#: Upwards the headroom would shrink under 2,700 blocks; a fall of about 1,600 would let one
+#: more full XL month read (about 5,200 blocks) pass under the ceiling, so 1,000 keeps it failing.
+REBASELINE_BLOCKS = 1_000
+#: The measured cold blocks the summary shows each tier's move against.
+COLD_BLOCKS_MEASURED: dict[str, int] = {"xl": XL_COLD_BLOCKS_MEASURED}
 #: The ceiling's headroom over the measured figure, as a fraction: 52,000 over 48,985 (about
 #: +6.2%), first set on 25 Dec 2026 (controller's decision). It leaves room for ANALYZE's sample
 #: and the catalog after a restart, and stays under one more full XL month read (about 5,200
@@ -426,32 +433,38 @@ def time_only(v: Verdict) -> bool:
 def remeasured(
     first: Verdict, second: Verdict, *, warm_budget_ms: float = WARM_BUDGET_MS
 ) -> Verdict:
-    """The verdict after a time-only failure (``first``) was measured once more (``second``):
-    a tier fails on time only when it was over budget both times; every other problem of the
-    second measurement fails as usual. ``remeasure`` says what happened to each slow tier."""
+    """The verdict after a time-only failure (``first``) was measured once more (``second``).
+    A tier slow the first time fails only when it is over budget again. A tier over budget
+    only on the re-measure fails too: it got slower while the runner recovered, the opposite of
+    runner noise (the #217 review). Every other problem of the second measurement fails as
+    usual. ``remeasure`` says what happened to each tier that was over budget either time."""
     budget = f"budget {warm_budget_ms:.0f} ms"
     over_again = {f"{t}: Overview SQL {second.warm[t]:.0f} ms > {warm_budget_ms:.0f} ms"
                   for t in second.slow}  # fmt: skip
     problems = [p for p in second.problems if p not in over_again]
     slow: list[str] = []
     lines: list[str] = []
-    for tier in first.slow:
-        before, after = first.warm[tier], second.warm.get(tier, float("nan"))
-        if tier in second.slow:
-            slow.append(tier)
-            problems.append(
-                f"{tier}: Overview SQL {before:.0f} ms, then {after:.0f} ms re-measured > "
-                f"{warm_budget_ms:.0f} ms"
-            )
-            lines.append(
-                f"{tier}: {before:.0f} ms, then {after:.0f} ms on the re-measure: over the "
-                f"budget both times ({budget})"
-            )
-        else:
+    nan = float("nan")
+    for tier in [*first.slow, *(t for t in second.slow if t not in first.slow)]:
+        before, after = first.warm.get(tier, nan), second.warm.get(tier, nan)
+        if tier not in second.slow:
             lines.append(
                 f"{tier}: {before:.0f} ms, then {after:.0f} ms on the re-measure: time-only "
                 f"failure re-measured; the runner was slow ({budget})"
             )
+            continue
+        slow.append(tier)
+        problems.append(
+            f"{tier}: Overview SQL {before:.0f} ms, then {after:.0f} ms re-measured > "
+            f"{warm_budget_ms:.0f} ms"
+        )
+        lines.append(
+            f"{tier}: {before:.0f} ms, then {after:.0f} ms on the re-measure: over the budget "
+            f"both times ({budget})"
+            if tier in first.slow
+            else f"{tier}: {before:.0f} ms, then {after:.0f} ms on the re-measure: within the "
+            f"budget first, over it once the runner had recovered, so not runner noise ({budget})"
+        )
     return Verdict(
         ok=not problems,
         problems=problems,
@@ -504,9 +517,20 @@ def _table(results: list[WorkspaceResult], cold: bool) -> list[str]:
         total = r.total_ms(0) if cold and r.statements else r.total_ms()
         lines.append(
             f"| {r.tier} | {len(r.statements)} | {total:.1f} | "
-            f"{r.blocks()} | {slow[0]} ({slow[1]:.1f} ms) |"
+            f"{_blocks(r, cold)} | {slow[0]} ({slow[1]:.1f} ms) |"
         )
     return lines
+
+
+def _blocks(r: WorkspaceResult, cold: bool) -> str:
+    """The blocks cell: a cold run's move from the measured figure, where there is one, so every
+    PR shows what its SQL reads (ADR-028 §4.2). A warm run reads a different figure."""
+    measured = COLD_BLOCKS_MEASURED.get(r.tier) if cold else None
+    if measured is None:
+        return str(r.blocks())
+    moved = r.blocks() - measured
+    flag = ": re-baseline" if abs(moved) > REBASELINE_BLOCKS else ""
+    return f"{r.blocks()} ({moved:+d} on {measured}{flag})"
 
 
 def summary_markdown(
@@ -556,6 +580,13 @@ def summary_markdown(
         lines += ["First measurement:", "", *_table(first, cold), "", "Re-measured (fresh runs, "
                   "same database):", ""]  # fmt: skip
     lines += _table(results, cold)
+    if cold and any(r.tier in COLD_BLOCKS_MEASURED for r in results):
+        lines += [
+            "",
+            f"XL blocks against XL_COLD_BLOCKS_MEASURED ({XL_COLD_BLOCKS_MEASURED}): a move of "
+            f"more than {REBASELINE_BLOCKS} either way calls for re-baselining (3 CI runs, in its "
+            "own PR; ADR-028 §4.2).",
+        ]
     generic = [r for r in results if r.generic]
     if generic:
         each = ", ".join(f"{r.tier} {sum(s.runs_ms[0] for s in r.generic):.1f} ms" for r in generic)
