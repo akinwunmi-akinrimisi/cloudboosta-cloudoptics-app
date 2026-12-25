@@ -18,13 +18,13 @@ constant default adds the column without rewriting the table (PostgreSQL 11 and 
 app role already has UPDATE on the whole table (0073).
 
 Revision ID: 0082
-Revises: 0078 (main's head at 538e902, #194: 0077 -> 0080 -> 0078)
+Revises: 0081 (main's head at 1248505, #203: 0077 -> 0080 -> 0078 -> 0081)
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0082"
-down_revision = "0078"
+down_revision = "0081"
 branch_labels = None
 depends_on = None
 
