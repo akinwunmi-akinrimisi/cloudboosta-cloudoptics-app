@@ -411,11 +411,12 @@ async def test_3a_3_the_scan_checks_aws_with_no_connection_held(
 
 
 async def test_3a_3_aws_that_never_answers_ends_the_check_with_timeout_not_500(
-    client: AsyncClient, login, owner_sql: Sql, aws_world, queued, monkeypatch
+    client: AsyncClient, login, owner_sql: Sql, aws_world, queued, monkeypatch, caplog
 ) -> None:  # type: ignore[no-untyped-def]
     """Past the check's deadline an account is answered ``access: false, error: Timeout`` and
     its stored access is left as it was (it was not checked); the accounts AWS answered are
-    stored and the scan is queued as before."""
+    stored and the scan is queued as before. The log names the account and the type only."""
+    caplog.set_level(logging.WARNING, logger="cloudoptics.connectors.routes")
     tenant, connection, account, headers = await setup(client, login, owner_sql)
     aws_world.no_access = set()
     first, last = sorted([account, "555555555555"])  # the order the accounts are checked in
@@ -455,6 +456,11 @@ async def test_3a_3_aws_that_never_answers_ends_the_check_with_timeout_not_500(
     )
     assert dict(access) == {first: True, last: True}  # the unanswered one kept its value
     assert queued == [connection]
+    said = [r for r in caplog.records if r.name == "cloudoptics.connectors.routes"]
+    assert [r.getMessage() for r in said] == [
+        f"scan check of account {last} for tenant {tenant} did not finish: Timeout"
+    ]
+    assert not any(r.exc_info for r in said)
 
 
 async def test_3a_3_a_connection_disconnected_during_the_check_is_not_scanned(

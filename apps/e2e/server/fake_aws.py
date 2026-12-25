@@ -292,7 +292,7 @@ class FakeSession:
         self._account = account
         self._totals = totals
 
-    def client(self, service: str, region: str = "us-east-1") -> FakeClient:
+    def client(self, service: str, region: str = "us-east-1", config: Any = None) -> FakeClient:
         billing = _billing(self._account, self._totals)
         if service in billing:
             return billing[service]
@@ -306,5 +306,7 @@ class FakeSessionFactory:
     def __init__(self, totals: BillTotals | None = None) -> None:
         self.totals = totals or {}
 
-    def assume(self, role_arn: str, external_id: str, name: str) -> FakeSession:
+    def assume(
+        self, role_arn: str, external_id: str, name: str, *, config: Any = None
+    ) -> FakeSession:
         return FakeSession(role_arn.split(":")[4], self.totals)

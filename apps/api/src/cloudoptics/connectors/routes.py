@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -46,6 +47,7 @@ from cloudoptics.providers.base import ProviderName
 from cloudoptics.providers.registry import CONNECTION_PROVIDER
 
 router = APIRouter(prefix="/v1/tenants/{tenant_id}/connections", tags=["connections"])
+log = logging.getLogger(__name__)
 accounts_router = APIRouter(prefix="/v1/tenants/{tenant_id}/accounts", tags=["connections"])
 
 AccountType = Literal["management", "standalone"]
@@ -554,8 +556,11 @@ async def _until(deadline: float, fn: Callable[..., Any], *args: Any) -> Any:
         return await anyio.to_thread.run_sync(partial(fn, *args), abandon_on_cancel=True)
 
 
-def _failure(exc: Exception) -> str:
-    return TIMED_OUT if isinstance(exc, TimeoutError) else type(exc).__name__
+def _failure(exc: Exception, what: str, tenant_id: uuid.UUID) -> str:
+    """The error recorded for a check that did not finish, logged by type and ids only."""
+    failed = TIMED_OUT if isinstance(exc, TimeoutError) else type(exc).__name__
+    log.warning("scan check %s for tenant %s did not finish: %s", what, tenant_id, failed)
+    return failed
 
 
 async def _check_outside(row: Any, account_ids: list[str], tenant_id: uuid.UUID) -> _Checked:
@@ -569,7 +574,7 @@ async def _check_outside(row: Any, account_ids: list[str], tenant_id: uuid.UUID)
     try:
         external_id, upgraded = await _until(deadline, open_external_id, row, tenant_id)
     except Exception as exc:  # KMS unreachable or too slow: no account can be checked
-        failed = _failure(exc)
+        failed = _failure(exc, "of the External ID", tenant_id)
         return _Checked(
             accounts=[
                 AccountAccess(aws_account_id=a, access=False, error=failed) for a in account_ids
@@ -586,7 +591,7 @@ async def _check_outside(row: Any, account_ids: list[str], tenant_id: uuid.UUID)
                 deadline, check_access, factory, account_id, external_id, tenant_id, row.stack_name
             )
         except Exception as exc:
-            error = _failure(exc)
+            error = _failure(exc, f"of account {account_id}", tenant_id)
             checked.unchecked.add(account_id)
         checked.accounts.append(
             AccountAccess(aws_account_id=account_id, access=error is None, error=error)
@@ -601,7 +606,7 @@ async def _check_outside(row: Any, account_ids: list[str], tenant_id: uuid.UUID)
                 deadline, _member_rollout, factory, row.role_arn, external_id, tenant_id
             )
         except Exception as exc:
-            checked.rollout = _failure(exc)
+            checked.rollout = _failure(exc, "of the member rollout", tenant_id)
     return checked
 
 
