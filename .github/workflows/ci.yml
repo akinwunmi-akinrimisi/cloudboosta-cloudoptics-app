@@ -83,6 +83,17 @@ jobs:
         with:
           node-version: 22
       - run: uv sync --all-packages --locked
+      # TEMPORARY (CI-SPEED review S2): the timing shard fails on a run's first attempt only, so
+      # "Re-run failed jobs" shows what the re-run Backend job can download. Reverted next.
+      - name: TEMPORARY the timing shard fails on attempt 1
+        env:
+          SHARD: ${{ matrix.shard }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          if [ "$SHARD" = timing ] && [ "$ATTEMPT" = 1 ]; then
+            echo "::error::TEMPORARY probe: the timing shard fails on attempt 1"
+            exit 1
+          fi
       - name: Tests in this shard (coverage data only; the backend job reports and gates)
         env:
           SHARD: ${{ matrix.shard }}
