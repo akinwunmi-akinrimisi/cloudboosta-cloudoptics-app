@@ -68,17 +68,23 @@ export const STAFF = {
   statusSaved: (status: string) => `Saved: ${status}.`,
   /** #199 leaves closed requests out of the working list, so the row goes. */
   closedGone: (item: string, workspace: string) => `Closed the request for ${item} from ${workspace}. Closed requests leave this list.`,
+  /** The API's 409 (BUILD_MOVES) for a request closed in the meantime, which the list read again leaves out. */
+  closedMeanwhile: (said: string, item: string, workspace: string) =>
+    `${said} The request for ${item} from ${workspace} was closed in the meantime, so it has left this list.`,
   // The email's link to a request not in the list (3d-10c): closed since, or gone.
   emailNotListed: (item: string, workspace: string, status: string) =>
     `The request from the email, for ${item} from ${workspace}, is not in this list. Its status: ${status}.`,
   emailGone: 'The request from the email no longer exists.',
   emailBadLink: 'The link from the email does not name a request. Check that the whole link was copied.',
-  // When staff contacted it and closed it, and who closed it (0096; 3d-10d). A time the API sends
-  // as null is left out, not shown as "not yet": null also means a request closed straight from
-  // open (no contact time) and one contacted or closed before 0096 (not recorded).
+  // When staff contacted it and closed it, and who closed it (0096; 3d-10d). A null time is told
+  // apart by the status: a contacted request with none was contacted before 0096, a closed one with
+  // no close time was closed before it ("not recorded"; the workspace's audit log has each status
+  // change, when and by whom, since 0041). Otherwise a null time is left out, never "not yet": a
+  // closed request with no contact time may have been closed straight from open.
   contactedOn: 'Contacted on',
   closedOn: 'Closed on',
   closedBy: 'Closed by',
+  notRecorded: "Not recorded here. The workspace's audit log shows when, and by whom.",
   // Acceptance
   acceptanceTitle: 'Acceptance',
   acceptanceIntro: 'Counts only: no workspace, application or resource is named here.',

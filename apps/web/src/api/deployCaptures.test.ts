@@ -141,6 +141,16 @@ describe('3d-10c: the withdrawn reason, tied to the API', () => {
 describe("3d-10c: the email link's request, read by id", () => {
   afterEach(() => vi.unstubAllGlobals())
 
+  /** What a demo call refuses with: [status, the API's title], as the screens get it. */
+  const refusal = (run: () => unknown) => {
+    try {
+      run()
+    } catch (e) {
+      return e instanceof ApiError ? [e.status, e.message] : e
+    }
+    return null
+  }
+
   it('a closed request parses as StaffBuildRequest, the same shape as the list rows', () => {
     expect(mismatch(staffClosed.closed, STAFF_BUILD_REQUEST)).toBeNull()
     expect(staffClosed.closed.status).toBe('closed')
@@ -180,16 +190,31 @@ describe("3d-10c: the email link's request, read by id", () => {
     expect(staffClosed.notFound.body.title).toBe(BUILD_REQUEST_NOT_FOUND)
     // The demo's 404 for an unknown id, on the read (GET) and on the status change (PATCH), is the
     // API's (review_routes raises BUILD_REQUEST_NOT_FOUND on both), not words of the web's own.
-    const refusal = (run: () => unknown) => {
-      try {
-        run()
-      } catch (e) {
-        return e instanceof ApiError ? [e.status, e.message] : e
-      }
-      return null
-    }
     const api = [staffClosed.notFound.status, staffClosed.notFound.body.title]
     expect(refusal(() => demoStaffBuild('br-9999', emptyStaffState()))).toEqual(api)
     expect(refusal(() => demoSetBuildStatus('br-9999', 'closed', emptyStaffState()))).toEqual(api)
+  })
+
+  it("3d-10d: a status change the API refuses (BUILD_MOVES) is its 409, in its own words; the demo refuses the same moves with the same answer", async () => {
+    // The two refusals the API test makes: contacted again, and a closed request reopened.
+    const contacted = staffClosed.alreadyContacted
+    const closed = staffClosed.alreadyClosed
+    expect([contacted.status, contacted.body.title]).toEqual([409, 'This request is already contacted.'])
+    expect([closed.status, closed.body.title]).toEqual([409, 'This request is already closed.'])
+    for (const answer of [contacted, closed]) {
+      const e = await httpError([answer.status, answer.body])
+      expect(e instanceof ApiError ? [e.status, e.message] : e).toEqual([answer.status, answer.body.title])
+    }
+    // The demo's br-0002 is contacted and br-0003 closed in the sample.
+    const staff = emptyStaffState()
+    expect(refusal(() => demoSetBuildStatus('br-0002', 'contacted', staff))).toEqual([contacted.status, contacted.body.title])
+    expect(refusal(() => demoSetBuildStatus('br-0003', 'contacted', staff))).toEqual([closed.status, closed.body.title])
+    expect(refusal(() => demoSetBuildStatus('br-0003', 'closed', staff))).toEqual([closed.status, closed.body.title])
+    // Refused: nothing changed.
+    expect(staff).toEqual(emptyStaffState())
+    // The moves it allows still go through: open to contacted, contacted to closed.
+    expect(refusal(() => demoSetBuildStatus('br-0001', 'contacted', staff))).toBeNull()
+    expect(refusal(() => demoSetBuildStatus('br-0001', 'closed', staff))).toBeNull()
+    expect(demoStaffBuild('br-0001', staff).status).toBe('closed')
   })
 })

@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import staffBuilds from '../../api/__fixtures__/deploy.buildrequests.staff.json'
 import staffClosed from '../../api/__fixtures__/deploy.buildrequest.staff.closed.json'
+import type { DemoApi } from '../../api/demo'
 import type { StaffBuildRequest } from '../../api/deploy'
 import { ApiError } from '../../api/types'
-import { dayAndTime } from '../../lib/time'
 import { BUILD_STATUS, STAFF } from './words'
 import { staffAt } from './testing'
 
@@ -149,51 +149,73 @@ describe('Staff: the link in the email, to a request not in the list', () => {
 // The captures (deploy.buildrequests.staff.json, deploy.buildrequest.staff.closed.json) carry all
 // three null on the open row and all three set on the closed one. Their times are equal only
 // because every capture is taken at one instant, so which time goes where is checked on the demo's
-// br-0003 (contacted 3 Dec, closed 5 Dec).
-describe('Staff: when a build request was contacted and closed, and who closed it', () => {
+// br-0003 (contacted 3 Dec, closed 5 Dec). Times are read in one fixed zone so every expectation
+// is a literal: Africa/Lagos (UTC+1, no summer time), as in the demo E2E.
+describe('Staff: when a build request was asked for, contacted and closed, and who closed it', () => {
+  beforeEach(() => vi.stubEnv('TZ', 'Africa/Lagos'))
+  afterEach(() => vi.unstubAllEnvs())
+
   const rowOf = async (text: string) => within(await list()).getAllByRole('row').find((r) => r.textContent!.includes(text))!
   const fromEmail = () => screen.findByRole('region', { name: STAFF.fromEmail })
   /** The term → definition pairs of the lists inside `el`, as a screen reader reads them. */
   const facts = (el: HTMLElement) => new Map(within(el).queryAllByRole('term').map((dt) => [dt.textContent!.trim(), dt.nextElementSibling as HTMLElement]))
-  /** The definition's machine time and what the reader sees. */
-  const timeIn = (dd: HTMLElement | undefined) => {
-    const t = dd?.querySelector('time')
+  /** A time element's machine time and what the reader sees. */
+  const timeOf = (el: Element | null | undefined) => {
+    const t = el?.querySelector('time')
     return t ? [t.getAttribute('datetime'), t.textContent] : null
   }
-  const shown = (iso: string) => [iso, dayAndTime(iso)]
   const TIME_TERMS = [STAFF.contactedOn, STAFF.closedOn, STAFF.closedBy]
+  const timeTerms = (el: HTMLElement) => [...facts(el).keys()].filter((t) => TIME_TERMS.includes(t))
+  const listing = (rows: StaffBuildRequest[]) => (api: DemoApi) => {
+    vi.spyOn(api, 'listStaffBuildRequests').mockResolvedValue(rows)
+  }
+  const byId = (row: StaffBuildRequest) => (api: DemoApi) => {
+    vi.spyOn(api, 'getStaffBuildRequest').mockResolvedValue(row)
+  }
+  const capturedOpen = () => structuredClone(staffBuilds)[0] as StaffBuildRequest
+  const capturedClosed = () => structuredClone(staffClosed.closed) as StaffBuildRequest
 
-  it("the capture's open row (all three null) shows no times, and no \"not yet\"", async () => {
-    await staffAt('/staff/build-requests', true, (api) => {
-      vi.spyOn(api, 'listStaffBuildRequests').mockResolvedValue(structuredClone(staffBuilds) as StaffBuildRequest[])
-    })
-    const row = await rowOf('Amazon ECS on AWS Fargate')
-    expect(within(row).getByText(BUILD_STATUS.open)).toBeTruthy()
-    expect([...facts(row).keys()].filter((t) => TIME_TERMS.includes(t))).toEqual([])
-    expect(row.querySelector('time')).toBeNull()
-    expect(row.textContent).not.toMatch(/not yet/i)
+  it('the zone is pinned for these tests', () => {
+    expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe('Africa/Lagos')
   })
 
-  it('a contacted row says when it was contacted, as a time element; nothing about closing', async () => {
+  it("the capture's open row (all three null) shows no times, and no \"not recorded\"", async () => {
+    await staffAt('/staff/build-requests', true, listing([capturedOpen()]))
+    const row = await rowOf('Amazon ECS on AWS Fargate')
+    expect(within(row).getByText(BUILD_STATUS.open)).toBeTruthy()
+    expect(timeTerms(row)).toEqual([])
+    expect(row.textContent).not.toMatch(/not yet|not recorded/i)
+  })
+
+  it('a contacted row says when it was contacted, after its status; nothing about closing', async () => {
     await staffAt('/staff/build-requests')
     const row = await rowOf('Lagos Grocers')
     const f = facts(row)
-    expect(timeIn(f.get(STAFF.contactedOn))).toEqual(shown('2026-12-15T11:00:00Z'))
-    expect(f.has(STAFF.closedOn)).toBe(false)
-    expect(f.has(STAFF.closedBy)).toBe(false)
-    // Read after the status it qualifies.
+    expect(timeOf(f.get(STAFF.contactedOn))).toEqual(['2026-12-15T11:00:00.000Z', '15 Dec 2026, 12:00 GMT+1'])
+    expect(timeTerms(row)).toEqual([STAFF.contactedOn])
+    // The status is the cell's first thing, then the list of times.
     const cell = f.get(STAFF.contactedOn)!.closest('td')!
-    expect(cell.textContent!.startsWith(BUILD_STATUS.contacted)).toBe(true)
+    expect(cell.firstChild!.textContent).toBe(BUILD_STATUS.contacted)
+    expect(cell.lastElementChild!.tagName).toBe('DL')
   })
 
-  it("the capture's closed request, from the email: when it was contacted and closed, and grace@example.com closed it", async () => {
-    const closed = staffClosed.closed as StaffBuildRequest
-    await staffAt(`/staff/build-requests/${closed.id}`, true, (api) => {
-      vi.spyOn(api, 'getStaffBuildRequest').mockResolvedValue(structuredClone(closed))
-    })
+  it('when it was asked for reads in the same zone and to the minute, so a 15-minute gap never reads as a day', async () => {
+    // Asked 23:50 UTC on 15 Dec, contacted 15 minutes later: both 16 Dec in Lagos.
+    const row = { ...capturedOpen(), status: 'contacted' as const, requestedAt: '2026-12-15T23:50:00Z', contactedAt: '2026-12-16T00:05:00Z' }
+    await staffAt('/staff/build-requests', true, listing([row]))
+    const cells = within(await rowOf('Amazon ECS on AWS Fargate')).getAllByRole('cell')
+    const asked = cells.find((c) => c.querySelector('time') && !c.querySelector('dl'))!
+    expect(timeOf(asked)).toEqual(['2026-12-15T23:50:00.000Z', '16 Dec 2026, 00:50 GMT+1'])
+    expect(timeOf(facts(asked.parentElement!).get(STAFF.contactedOn))).toEqual(['2026-12-16T00:05:00.000Z', '16 Dec 2026, 01:05 GMT+1'])
+  })
+
+  it("the capture's closed request, from the email: asked, contacted and closed times, and grace@example.com closed it", async () => {
+    const closed = capturedClosed()
+    await staffAt(`/staff/build-requests/${closed.id}`, true, byId(closed))
     const f = facts(await fromEmail())
-    expect(timeIn(f.get(STAFF.contactedOn))).toEqual(shown(closed.contactedAt!))
-    expect(timeIn(f.get(STAFF.closedOn))).toEqual(shown(closed.closedAt!))
+    expect(timeOf(f.get(STAFF.colAsked))).toEqual(['2026-12-16T09:00:00.000Z', '16 Dec 2026, 10:00 GMT+1'])
+    expect(timeOf(f.get(STAFF.contactedOn))).toEqual(['2026-12-16T09:00:00.000Z', '16 Dec 2026, 10:00 GMT+1'])
+    expect(timeOf(f.get(STAFF.closedOn))).toEqual(['2026-12-16T09:00:00.000Z', '16 Dec 2026, 10:00 GMT+1'])
     expect(f.get(STAFF.closedBy)?.textContent).toBe('grace@example.com')
     // Read after the status, in this order.
     expect([...f.keys()].slice(-4)).toEqual([STAFF.colStatus, STAFF.contactedOn, STAFF.closedOn, STAFF.closedBy])
@@ -202,25 +224,53 @@ describe('Staff: when a build request was contacted and closed, and who closed i
   it('each time in its own place, and the one who closed it (not the one who asked)', async () => {
     await staffAt('/staff/build-requests/br-0003')
     const f = facts(await fromEmail())
-    expect(timeIn(f.get(STAFF.contactedOn))).toEqual(shown('2026-12-03T10:00:00Z'))
-    expect(timeIn(f.get(STAFF.closedOn))).toEqual(shown('2026-12-05T16:20:00Z'))
+    expect(timeOf(f.get(STAFF.contactedOn))).toEqual(['2026-12-03T10:00:00.000Z', '3 Dec 2026, 11:00 GMT+1'])
+    expect(timeOf(f.get(STAFF.closedOn))).toEqual(['2026-12-05T16:20:00.000Z', '5 Dec 2026, 17:20 GMT+1'])
     // br-0003 was asked for by tolu@kolapay.example and closed by reviewer@example.com.
     expect(f.get(STAFF.closedBy)?.textContent).toBe('reviewer@example.com')
   })
 
+  it("the API's real time shape (microseconds, 6 digits): a valid datetime, cut to milliseconds", async () => {
+    // As the API sends it before the capture's `stable` fixes it (test_deploy_build_requests.py
+    // asserts this shape): HTML's datetime takes at most 3 fraction digits (WHATWG §2.3.5).
+    const closed = { ...capturedClosed(), contactedAt: '2026-12-16T09:00:33.481207Z', closedAt: '2026-12-16T09:05:01.000042Z' }
+    await staffAt(`/staff/build-requests/${closed.id}`, true, byId(closed))
+    const f = facts(await fromEmail())
+    expect(timeOf(f.get(STAFF.contactedOn))).toEqual(['2026-12-16T09:00:33.481Z', '16 Dec 2026, 10:00 GMT+1'])
+    expect(timeOf(f.get(STAFF.closedOn))).toEqual(['2026-12-16T09:05:01.000Z', '16 Dec 2026, 10:05 GMT+1'])
+  })
+
+  // Null is told apart by the status (0096 docstring; review_routes SET_BUILD_*): a contacted
+  // request with no contact time was contacted before 0096, and a closed one with no close time
+  // was closed before it (so who closed it is unknown too). The workspace's audit log has both
+  // (each status change, its time and the staff member, since 0041). A closed request with a close
+  // time and no contact time may have been closed straight from open, or contacted before 0096,
+  // so nothing is said about contact.
+  it('contacted before 0096: "Contacted on" says it was not recorded, and where to look', async () => {
+    await staffAt('/staff/build-requests', true, listing([{ ...capturedOpen(), status: 'contacted' }]))
+    const f = facts(await rowOf('Amazon ECS on AWS Fargate'))
+    expect([...f.keys()]).toEqual([STAFF.contactedOn])
+    expect(f.get(STAFF.contactedOn)!.textContent).toBe(STAFF.notRecorded)
+    expect(STAFF.notRecorded).toMatch(/audit log/)
+  })
+
   it.each([
-    ['a close with no email: no "Closed by"', { closedByEmail: null }, [STAFF.contactedOn, STAFF.closedOn]],
-    ['closed straight from open: no contact time', { contactedAt: null }, [STAFF.closedOn, STAFF.closedBy]],
-    ['closed before 0096 (nothing recorded): the status only', { contactedAt: null, closedAt: null, closedByEmail: null }, []],
-  ] as const)('%s', async (_name, nulls, terms) => {
-    const closed = { ...(staffClosed.closed as StaffBuildRequest), ...nulls }
-    await staffAt(`/staff/build-requests/${closed.id}`, true, (api) => {
-      vi.spyOn(api, 'getStaffBuildRequest').mockResolvedValue(closed)
-    })
+    ['closed straight from open, or contacted before 0096: nothing about contact', { contactedAt: null }, [STAFF.closedOn, STAFF.closedBy], null],
+    ['closed before 0096: "Closed on" says it was not recorded', { contactedAt: null, closedAt: null, closedByEmail: null }, [STAFF.closedOn], STAFF.notRecorded],
+  ] as const)('the email card, %s', async (_name, nulls, terms, closedOn) => {
+    const closed = { ...capturedClosed(), ...nulls }
+    await staffAt(`/staff/build-requests/${closed.id}`, true, byId(closed))
     const card = await fromEmail()
-    expect([...facts(card).keys()].filter((t) => TIME_TERMS.includes(t))).toEqual(terms)
+    expect(timeTerms(card)).toEqual(terms)
+    if (closedOn !== null) expect(facts(card).get(STAFF.closedOn)!.textContent).toBe(closedOn)
     expect(within(card).getByText(BUILD_STATUS.closed)).toBeTruthy()
     expect(card.textContent).not.toMatch(/not yet|null|invalid date/i)
+  })
+
+  it('the status control offers only the changes the API allows (BUILD_MOVES): a contacted request can only be closed', async () => {
+    await staffAt('/staff/build-requests')
+    const select = within(await rowOf('Lagos Grocers')).getByRole('combobox') as HTMLSelectElement
+    expect([...select.options].map((o) => o.value)).toEqual(['closed'])
   })
 
   it('the demo: contacting a request records the time in its row', async () => {
@@ -231,9 +281,8 @@ describe('Staff: when a build request was contacted and closed, and who closed i
     await user.selectOptions(within(row).getByRole('combobox'), 'contacted')
     await user.click(within(row).getByRole('button', { name: STAFF.save }))
     await waitFor(() => expect(facts(row).has(STAFF.contactedOn)).toBe(true))
-    const [iso, text] = timeIn(facts(row).get(STAFF.contactedOn))!
-    expect(Date.parse(iso!)).toBeGreaterThanOrEqual(before)
-    expect(text).toBe(dayAndTime(iso!))
+    const [iso] = timeOf(facts(row).get(STAFF.contactedOn))!
+    expect(Date.parse(iso!)).toBeGreaterThanOrEqual(before - 1)
   })
 
   it('the demo: a request closed straight from open is closed by you, with no contact time', async () => {
@@ -244,17 +293,37 @@ describe('Staff: when a build request was contacted and closed, and who closed i
     await user.click(within(row).getByRole('button', { name: STAFF.save }))
     const f = facts(await fromEmail())
     expect(f.has(STAFF.contactedOn)).toBe(false)
-    expect(Date.parse(timeIn(f.get(STAFF.closedOn))![0]!)).toBeGreaterThanOrEqual(before)
+    expect(Date.parse(timeOf(f.get(STAFF.closedOn))![0]!)).toBeGreaterThanOrEqual(before - 1)
     expect(f.get(STAFF.closedBy)?.textContent).toBe('you@example.com')
   })
 
-  it('the demo, as the API: saving "Contacted" again does not move the time it was contacted', async () => {
-    const { user } = await staffAt('/staff/build-requests')
-    const row = await rowOf('Lagos Grocers')
+  it("someone else contacted it first: the API's 409 in an alert, the list read again, and their time kept", async () => {
+    const { user, api } = await staffAt('/staff/build-requests')
+    const row = await rowOf('ECS on Fargate')
+    // Another member of staff, on another screen, marks it contacted first.
+    await api.setBuildRequestStatus('br-0001', 'contacted')
+    const theirs = (await api.getStaffBuildRequest('br-0001')).contactedAt!
     await user.selectOptions(within(row).getByRole('combobox'), 'contacted')
     await user.click(within(row).getByRole('button', { name: STAFF.save }))
-    await waitFor(() => expect(document.activeElement?.textContent).toBe(STAFF.statusSaved(BUILD_STATUS.contacted)))
-    await waitFor(() => expect(timeIn(facts(row).get(STAFF.contactedOn))).toEqual(shown('2026-12-15T11:00:00Z')))
+    // The API's own words (the capture's 409 body).
+    expect((await within(row).findByRole('alert')).textContent).toBe(staffClosed.alreadyContacted.body.title)
+    // Read again: contacted, at their time, and now only closing is offered.
+    await waitFor(() => expect(timeOf(facts(row).get(STAFF.contactedOn))?.[0]).toBe(new Date(theirs).toISOString()))
+    expect([...(within(row).getByRole('combobox') as HTMLSelectElement).options].map((o) => o.value)).toEqual(['closed'])
+  })
+
+  it("closed in the meantime: the row leaves the list, focus goes to the heading and the status line says why, in the API's words first", async () => {
+    const { user, api } = await staffAt('/staff/build-requests')
+    const row = await rowOf('Lagos Grocers')
+    await api.setBuildRequestStatus('br-0002', 'closed')
+    // A contacted request can only be closed: the control already says so.
+    await user.click(within(row).getByRole('button', { name: STAFF.save }))
+    const line = () => screen.getAllByRole('status').find((s) => s.textContent !== STAFF.audit)!
+    await waitFor(() =>
+      expect(line().textContent).toBe(STAFF.closedMeanwhile(staffClosed.alreadyClosed.body.title, 'Lambda behind the load balancer', 'Lagos Grocers')),
+    )
+    expect(within(await list()).queryByText('Lagos Grocers')).toBeNull()
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { level: 1, name: STAFF.buildsTitle })))
   })
 })
 

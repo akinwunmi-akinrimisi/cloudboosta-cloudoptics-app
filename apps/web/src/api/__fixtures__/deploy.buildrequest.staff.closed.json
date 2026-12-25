@@ -1,4 +1,22 @@
 {
+  "alreadyClosed": {
+    "body": {
+      "instance": "/v1/admin/costmap/build-requests/00000000-0000-4000-8000-000000000b01",
+      "status": 409,
+      "title": "This request is already closed.",
+      "type": "about:blank"
+    },
+    "status": 409
+  },
+  "alreadyContacted": {
+    "body": {
+      "instance": "/v1/admin/costmap/build-requests/00000000-0000-4000-8000-000000000b01",
+      "status": 409,
+      "title": "This request is already contacted.",
+      "type": "about:blank"
+    },
+    "status": 409
+  },
   "badId": {
     "body": {
       "errors": [

@@ -21,13 +21,15 @@ The captures ``apps/web/src/api/__fixtures__/deploy.buildrequest.json`` (the cus
 ``deploy.options.withdrawn.json`` (the options answer with an option the drift check withdrew) and
 ``deploy.buildrequest.staff.closed.json`` (the staff answer for one closed request, and the 404
 and 422 of that route; 0096: the request went open, contacted, closed, so when it was contacted
-and closed and who closed it are all set).
+and closed and who closed it are all set; 3d-10d: the two 409s of a status change ``BUILD_MOVES``
+refuses, contacted again and a closed request reopened).
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import re
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -66,6 +68,7 @@ from cloudoptics.costmap.options.catalogue import load_catalogue
 from cloudoptics.costmap.report.copy import (
     BUILD_REJECTED,
     BUILD_REQUEST_RACE,
+    BUILD_REQUEST_STATUS,
     BUILD_WITHDRAWN,
     REASON_TEXT,
 )
@@ -1193,12 +1196,18 @@ async def test_staff_list_view_and_update_are_audited(  # type: ignore[no-untype
         # Contacted, then closed; each change audited with before and after.
         r = await client.patch(f"{STAFF}/{rid}", headers=staff, json={"status": "contacted"})
         assert r.status_code == 200 and r.json()["status"] == "contacted"
-        r = await client.patch(f"{STAFF}/{rid}", headers=staff, json={"status": "contacted"})
-        assert r.status_code == 409
+        again = await client.patch(f"{STAFF}/{rid}", headers=staff, json={"status": "contacted"})
+        assert (again.status_code, again.json()["title"]) == (
+            409,
+            BUILD_REQUEST_STATUS.format(status="contacted"),
+        )
         r = await client.patch(f"{STAFF}/{rid}", headers=staff, json={"status": "closed"})
         assert r.status_code == 200 and r.json()["status"] == "closed"
-        r = await client.patch(f"{STAFF}/{rid}", headers=staff, json={"status": "contacted"})
-        assert r.status_code == 409
+        reopen = await client.patch(f"{STAFF}/{rid}", headers=staff, json={"status": "contacted"})
+        assert (reopen.status_code, reopen.json()["title"]) == (
+            409,
+            BUILD_REQUEST_STATUS.format(status="closed"),
+        )
         r = await client.patch(f"{STAFF}/{rid}", headers=staff, json={"status": "open"})
         assert r.status_code == 422
         changes = audits(owner_sql, w.tenant, "costmap.build_request_updated")
@@ -1219,6 +1228,11 @@ async def test_staff_list_view_and_update_are_audited(  # type: ignore[no-untype
         closed = await client.get(f"{STAFF}/{rid}", headers=staff)
         stamped = closed.json()
         assert stamped["contactedAt"] is not None and stamped["closedAt"] is not None
+        # The times as sent, before ``stable`` fixes them for the capture: seconds with six
+        # fraction digits (microseconds), or none when the microsecond is 0 (3d-10d: the web reads
+        # them through ``lib/time.ts``, whose tests use this shape).
+        for at in (stamped["contactedAt"], stamped["closedAt"]):
+            assert SENT_STAMP.fullmatch(at), at
         assert closed.status_code == 200 and stamped == {
             **row,
             "status": "closed",
@@ -1241,6 +1255,8 @@ async def test_staff_list_view_and_update_are_audited(  # type: ignore[no-untype
                 },
                 "notFound": {"status": gone.status_code, "body": gone.json()},
                 "badId": {"status": cut.status_code, "body": cut.json()},
+                "alreadyContacted": {"status": again.status_code, "body": again.json()},
+                "alreadyClosed": {"status": reopen.status_code, "body": reopen.json()},
             },
             {rid: "00000000-0000-4000-8000-000000000b01"},
         )
@@ -1253,6 +1269,9 @@ async def test_staff_list_view_and_update_are_audited(  # type: ignore[no-untype
         clear(owner_sql, w)
 
 
+#: A time as the API sends it: seconds, then six fraction digits (microseconds) unless the
+#: microsecond is 0.
+SENT_STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{6})?(Z|[+-]\d\d:\d\d)")
 #: The staff row's fields that say when a request was contacted and closed and who closed it
 #: (0096): staff only.
 STAFF_TIMES = ("contactedAt", "closedAt", "closedByEmail")

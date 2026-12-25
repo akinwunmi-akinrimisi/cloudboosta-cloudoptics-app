@@ -278,8 +278,9 @@ test.describe('deployment advice (demo build)', () => {
       await page.goto('./#/staff/build-requests/br-0002')
       const builds = page.getByRole('table', { name: 'Build requests' })
       await expect(builds).toBeVisible()
-      // 3d-10d: when it was contacted, in the viewer's time zone (Africa/Lagos, UTC+1: 11:00Z reads 12:00).
-      await expect(builds.getByRole('row', { name: /Lagos Grocers/ }).locator('time[datetime="2026-12-15T11:00:00Z"]')).toHaveText('15 Dec 2026, 12:00')
+      // 3d-10d: when it was contacted, in the viewer's time zone with the zone named (Africa/Lagos,
+      // UTC+1: 11:00Z reads 12:00; the zone's short name is the browser's ICU's, so not pinned here).
+      await expect(builds.getByRole('row', { name: /Lagos Grocers/ }).locator('time[datetime="2026-12-15T11:00:00.000Z"]')).toHaveText(/^15 Dec 2026, 12:00 \S+$/)
       // #215's nit: the empty status line stays in the accessibility tree (sr-only, not display: none).
       const line = page.getByRole('main').locator('p[role="status"]')
       await expect(line).toHaveText('')
@@ -290,8 +291,8 @@ test.describe('deployment advice (demo build)', () => {
       const card = page.getByRole('region', { name: 'The request from the email' })
       await expect(card).toBeVisible()
       // 3d-10d: when it was contacted and closed (Lagos time), and who closed it.
-      await expect(card.locator('time[datetime="2026-12-03T10:00:00Z"]')).toHaveText('3 Dec 2026, 11:00')
-      await expect(card.locator('time[datetime="2026-12-05T16:20:00Z"]')).toHaveText('5 Dec 2026, 17:20')
+      await expect(card.locator('time[datetime="2026-12-03T10:00:00.000Z"]')).toHaveText(/^3 Dec 2026, 11:00 \S+$/)
+      await expect(card.locator('time[datetime="2026-12-05T16:20:00.000Z"]')).toHaveText(/^5 Dec 2026, 17:20 \S+$/)
       await expect(card.getByRole('definition').filter({ hasText: 'reviewer@example.com' })).toBeVisible()
       results.push(await audit(page, `build requests, closed request from the email, ${label}`))
       await noPageScroll(page)

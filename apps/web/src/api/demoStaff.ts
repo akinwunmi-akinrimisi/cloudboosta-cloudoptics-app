@@ -32,6 +32,10 @@ export const emptyStaffState = (): DemoStaffState => ({ reviews: {}, builds: {} 
 // The API's words (apps/api costmap/report/copy.py, PR #192): a decided review, a missing note.
 const REVIEW_DECIDED = 'This review has already been decided or replaced.'
 const REVIEW_NOTE_NEEDED = 'A rejection needs a note.'
+// A status change BUILD_MOVES refuses (copy.py BUILD_REQUEST_STATUS; the capture's 409 bodies).
+const BUILD_REQUEST_STATUS = (status: string) => `This request is already ${status}.`
+/** The status changes the API allows (review_routes BUILD_MOVES). */
+const BUILD_MOVES = new Set(['open>contacted', 'open>closed', 'contacted>closed'])
 
 interface DemoReview {
   row: ReviewSummary
@@ -291,15 +295,14 @@ export function demoSetBuildStatus(id: string, status: 'contacted' | 'closed', s
   // The API's own 404 for the status change too (review_routes raises it on GET and PATCH).
   const b = STAFF_BUILDS.find((x) => x.id === id)
   if (!b) throw new ApiError(404, BUILD_REQUEST_NOT_FOUND)
-  // As the API (0096): the change records when; a time once set, the sample's own included
-  // (br-0002 was contacted on 15 Dec), is never overwritten.
   const was = withStatus(b, staff)
+  // As the API: a closed request stays closed and a contacted one can only be closed (409).
+  if (!BUILD_MOVES.has(`${was.status}>${status}`)) throw new ApiError(409, BUILD_REQUEST_STATUS(was.status))
+  // As the API (0096): the change records when. The moves allowed only ever set a time still
+  // empty, so a time once set, the sample's own included, is never overwritten.
   staff.builds[id] = status
   const times = ((staff.buildTimes ??= {})[id] ??= {})
-  const at = new Date().toISOString()
-  if (status === 'contacted') {
-    if (!was.contactedAt) times.contactedAt = at
-  } else if (!was.closedAt) times.closedAt = at
+  times[status === 'contacted' ? 'contactedAt' : 'closedAt'] = new Date().toISOString()
 }
 
 export function demoAcceptance(): Acceptance {
