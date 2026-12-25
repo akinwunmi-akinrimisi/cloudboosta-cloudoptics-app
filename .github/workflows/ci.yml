@@ -37,6 +37,11 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
+      # Node runs apps/e2e/load/server-timing.js, the parser k6 imports, in the API's tests
+      # (test_perf_k6_server_timing.py, 3a-2d); no packages are installed.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
       - run: uv sync --all-packages --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
@@ -82,9 +87,8 @@ jobs:
     env:
       OWNER_URL: postgresql+psycopg://postgres@localhost:5432/perf
       # One fixed calendar for the seed and the Overview's cost requests, so every run reads the
-      # same windows and the XL blocks vary only by ~8% (row order, ANALYZE's sample; the ceiling
-      # is ~9% over the most measured): the day the founder's decision (a) and the ceiling were
-      # measured (ADR-028 §4.2).
+      # same windows (and the seed step lays cost_daily out the same way, 3a-2c): the day the
+      # founder's decision (a) and the block ceiling were measured (ADR-028 §4.2).
       PERF_TODAY: "2026-12-24"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -103,21 +107,33 @@ jobs:
           docker exec "$PG" psql -q -U postgres -c "ALTER ROLE cloudoptics_app LOGIN PASSWORD '$pw'"
           echo "APP_URL=postgresql://cloudoptics_app:$pw@localhost:5432/perf" >> "$GITHUB_ENV"
       - name: Seed 13 months (scaled; ADR-028 §3)
+        # One connection writes cost_daily in a fixed order (the jobs only make the months), so
+        # every run lays the table out the same way (3a-2c). Autovacuum leaves cost_daily alone
+        # until the seed is done: a vacuum part-way through records free space on pages already
+        # written, which the writer may then fill, at a moment that differs from run to run.
         run: |
+          docker exec "$PG" psql -q -U postgres -d perf \
+            -c "ALTER TABLE cost_daily SET (autovacuum_enabled = false)"
           uv run python -m cloudoptics.perf.seed --database-url "$APP_URL" --scale 0.02 \
             --jobs 4 --today "$PERF_TODAY" --manifest perf-seed.json
           docker exec "$PG" psql -q -U postgres -d perf -c "VACUUM ANALYZE"
+          docker exec "$PG" psql -q -U postgres -d perf \
+            -c "ALTER TABLE cost_daily RESET (autovacuum_enabled)"
       - name: Gate, warm (median of 3 runs)
+        # Fails on the plan rules, spills, an empty capture and an Overview over 700 ms. A failure on
+        # time alone is measured once more in this step (fresh runs, same database) and fails only
+        # if over both times; the summary shows both and the runner's calibration (ADR-028 §4.2).
         run: |
           uv run python -m cloudoptics.perf.gate --database-url "$APP_URL" --manifest perf-seed.json \
             --no-seqscan --today "$PERF_TODAY" --capture-only perf-sql.json
           uv run python -m cloudoptics.perf.gate --database-url "$APP_URL" --manifest perf-seed.json \
             --no-seqscan --captured perf-sql.json --report perf-gate-warm.json --summary "$GITHUB_STEP_SUMMARY"
       - name: Gate, cold (PostgreSQL restarted, the runner's page cache dropped)
-        # Fails on the plan rules, spills, an empty capture and the XL workspace's 62,000 blocks
-        # read, which no runner changes. Cold time is reported in the summary and as a warning
-        # annotation above 1,400 ms (3,000 ms for XL: founder decision 24 Dec 2026, ~2.4 s accepted,
-        # plus about 25%), never failed: the same SQL took 1,019 to 4,700 ms on different runners
+        # Fails on the plan rules, spills, an empty capture and the XL workspace's 53,000 blocks
+        # read, which no runner changes (49,364 measured with CUR, perf/gate.py ceiling_for).
+        # Cold time is reported in the summary and as a warning annotation above 1,400 ms
+        # (3,000 ms for XL: founder decision 24 Dec 2026, ~2.4 s accepted, plus about 25%), never
+        # failed: the same SQL took 1,019 to 4,700 ms on different runners
         # and 3,324 ms on one runner's retry. The staging run decides cold time (ADR-028 §4.2).
         run: |
           docker restart "$PG" > /dev/null

@@ -34,14 +34,24 @@ ignores it; the staging run on real hardware decides cold time (RB-24). A slower
 as something that still fails on the first run: a plan finding, a spill, more blocks read or
 a slower warm run.
 
+Warm time over its budget with nothing else wrong is measured once more, in the same job on the
+same database with fresh runs, and fails only if it is over both times; the summary shows both
+(PR #219: one attempt's runner was about 1.9 times slower on every figure while the blocks held,
+ADR-028 §4.2). Plans, spills, an empty capture and the cold block ceiling are never measured
+again. Before each warm measurement a fixed CPU-only statement is timed (the runner's
+calibration) and reported, never used to scale the budget.
+
 The XL workspace (three times the largest customer): founder decision 24 Dec 2026, its first
 Overview after a restart may take up to about 2.4 s, so its cold time is reported only above
-3,000 ms (2.4 s plus about 25%), and its cold Overview is held to 62,000 blocks read (shared hit
-plus read, every statement), about 9% over the most measured (52,642 to 56,943 in twelve cold
-CI runs on 24 Dec 2026). With the calendar pinned (``--today``: the seed and the Overview's cost
-requests use one fixed day) blocks follow the plans and the data, not the runner's disk; their
-spread of about 8% most likely comes from the order the seed jobs write rows in and ANALYZE's
-random sample. The block ceiling fails at once.
+3,000 ms (2.4 s plus about 25%), and its cold Overview is held to a ceiling on blocks read
+(shared hit plus read, every statement). With the calendar pinned (``--today``: the seed and the
+Overview's cost requests use one fixed day) blocks follow the plans and the data, not the
+runner's disk. They spread by about 8% (52,642 to 57,367 cold in CI) while the seed's four jobs
+wrote ``cost_daily`` at once; since 3a-2c one connection writes it in a fixed order and CI reads
+the same figure every run. The ceiling is that measured figure (``XL_COLD_BLOCKS_MEASURED``) plus
+the headroom first set on 25 Dec 2026, 52,000 over 48,985 (about +6.2%), rounded up to the next
+1,000: one more full XL month read (about 5,200 blocks) fails (ADR-028 §4.2). The block ceiling
+fails at once.
 
 A warm run also replays each statement once as a generic plan (``plan_cache_mode`` =
 ``force_generic_plan``, through PREPARE and EXPLAIN EXECUTE): psycopg prepares a statement on a
@@ -70,24 +80,51 @@ from typing import Any
 from cloudoptics.perf import workload
 
 NETWORK_RTT_MS = workload.LAGOS_RTT_MS  # A9: one round trip, Lagos to the London region
-APP_MS_PER_WAVE = 50
+APP_MS_PER_WAVE = workload.APP_MS_PER_WAVE
 WAVES = len(workload.PAGES["overview"])
 DB_BUDGET_MS = workload.OVERVIEW_BAR_MS - WAVES * (NETWORK_RTT_MS + APP_MS_PER_WAVE)
 CI_SPEEDUP = 2
 WARM_BUDGET_MS = DB_BUDGET_MS / CI_SPEEDUP
 COLD_BUDGET_MS = DB_BUDGET_MS
-#: Founder decision 24 Dec 2026 (ADR-028 §7.3): the XL workspace's cold first Overview may take up
-#: to about 2.4 s of database time.
-XL_COLD_ACCEPTED_MS = 2_400
+XL_COLD_ACCEPTED_MS = workload.XL_COLD_ACCEPTED_MS  # founder decision 24 Dec 2026, ADR-028 §7.3
 #: The cold time per tier above which it is reported, where that is not COLD_BUDGET_MS: the
 #: accepted 2.4 s plus about 25%. Cold time never fails the gate: it measures the runner's disk
 #: (ADR-028 §4.2, §6.3).
 COLD_CEILING_MS: dict[str, float] = {"xl": 3_000.0}
-#: Blocks one cold Overview may read (shared hit plus read, every statement), per tier: about 9%
-#: over the most measured with the calendar pinned (52,642 to 56,943 in twelve cold CI runs on
-#: 24 Dec 2026). The runner's disk does not change them; the spread of about 8% most likely
-#: comes from the seed's row order and ANALYZE's random sample (ADR-028 §4.2).
-COLD_BLOCK_CEILING: dict[str, int] = {"xl": 62_000}
+#: The XL workspace's cold Overview blocks (shared hit plus read, every statement) in CI with one
+#: seed writer (3a-2c): 49,364 cold (49,105 warm) on main f84f875, which added CUR's per-day
+#: currency join (#195), in each of four runs, every statement the same (51709489055,
+#: 51711051261, 51711680856, 51714180807; 25 Dec 2026). Before CUR five runs read 48,985 cold
+#: (48,730 warm) every time (51690832236, 51693098141, 51693733643, 51694363921, 51705422900).
+#: Main's four-writer seed read 52,219 to 55,572 warm. The runner's disk does not change them;
+#: the row order does, which the one writer fixes (ADR-028 §3, §4.2). If a PostgreSQL minor
+#: update, a planner change or new SQL moves them by more than REBASELINE_BLOCKS, re-measure on
+#: 3 CI runs and change this, with the evidence, in its own PR (ADR-028 §4.2).
+XL_COLD_BLOCKS_MEASURED = 49_364
+#: How far the XL cold blocks may move from XL_COLD_BLOCKS_MEASURED, either way, before it is
+#: re-measured (the #217 review; #200 adds about +52). The cold summary shows each run's move.
+#: Upwards the headroom would shrink under 2,700 blocks; a fall of about 1,600 would let one
+#: more full XL month read (about 5,200 blocks) pass under the ceiling, so 1,000 keeps it failing.
+REBASELINE_BLOCKS = 1_000
+#: The measured cold blocks the summary shows each tier's move against.
+COLD_BLOCKS_MEASURED: dict[str, int] = {"xl": XL_COLD_BLOCKS_MEASURED}
+#: The ceiling's headroom over the measured figure, as a fraction: 52,000 over 48,985 (about
+#: +6.2%), first set on 25 Dec 2026 (controller's decision). It leaves room for ANALYZE's sample
+#: and the catalog after a restart, and stays under one more full XL month read (about 5,200
+#: blocks), which fails.
+BLOCK_HEADROOM = (52_000, 48_985)
+
+
+def ceiling_for(measured: int) -> int:
+    """``measured`` times ``BLOCK_HEADROOM``, rounded up to the next 1,000 (integer arithmetic,
+    so 48,985 gives exactly 52,000)."""
+    over, base = BLOCK_HEADROOM
+    return -(-measured * over // (base * 1_000)) * 1_000
+
+
+#: Blocks one cold Overview may read, per tier (ADR-028 §4.2). XL: 49,364 x 52,000 / 48,985 =
+#: 52,402, rounded up to 53,000; 3,636 over the measured figure, under one more XL month read.
+COLD_BLOCK_CEILING: dict[str, int] = {"xl": ceiling_for(XL_COLD_BLOCKS_MEASURED)}
 OVERVIEW_REQUESTS: tuple[str, ...] = tuple(name for name, _, _ in workload.OVERVIEW)
 
 #: Tables whose scans must use the workspace's index (they grow with volume).
@@ -315,6 +352,9 @@ class Verdict:
     problems: list[str]
     notes: list[str] = field(default_factory=list)  # cold over budget, within its ceiling
     timing: list[str] = field(default_factory=list)  # cold over budget or ceiling: reported only
+    warm: dict[str, float] = field(default_factory=dict)  # each tier's warm database time
+    slow: list[str] = field(default_factory=list)  # tiers whose warm time is over budget
+    remeasure: list[str] = field(default_factory=list)  # a time-only failure measured again
 
 
 def verdict(
@@ -338,6 +378,8 @@ def verdict(
     problems: list[str] = []
     notes: list[str] = []
     timing: list[str] = []
+    warm_ms: dict[str, float] = {}
+    slow: list[str] = []
     for r in results:
         for f in r.findings:
             problems.append(
@@ -348,9 +390,10 @@ def verdict(
             if name not in seen:
                 problems.append(f"{r.tier}: no SQL captured for {name}")
         if not cold:
-            warm = r.total_ms()
+            warm = warm_ms[r.tier] = r.total_ms()
             if warm > warm_budget_ms:
                 problems.append(f"{r.tier}: Overview SQL {warm:.0f} ms > {warm_budget_ms:.0f} ms")
+                slow.append(r.tier)
         elif r.statements:
             first = r.total_ms(0)
             ceiling = ceilings.get(r.tier)
@@ -375,7 +418,62 @@ def verdict(
                 timing.append(
                     f"{r.tier}: cold Overview SQL {first:.0f} ms > {cold_budget_ms:.0f} ms"
                 )
-    return Verdict(ok=not problems, problems=problems, notes=notes, timing=timing)
+    return Verdict(
+        ok=not problems, problems=problems, notes=notes, timing=timing, warm=warm_ms, slow=slow
+    )
+
+
+def time_only(v: Verdict) -> bool:
+    """A warm verdict that failed on time alone: every problem is a warm Overview over budget.
+    Plan findings (spills included), an empty capture and the cold block ceiling are never
+    re-measured (ADR-028 §4.2)."""
+    return not v.ok and bool(v.slow) and len(v.problems) == len(v.slow)
+
+
+def remeasured(
+    first: Verdict, second: Verdict, *, warm_budget_ms: float = WARM_BUDGET_MS
+) -> Verdict:
+    """The verdict after a time-only failure (``first``) was measured once more (``second``).
+    A tier slow the first time fails only when it is over budget again. A tier over budget
+    only on the re-measure fails too: it got slower while the runner recovered, the opposite of
+    runner noise (the #217 review). Every other problem of the second measurement fails as
+    usual. ``remeasure`` says what happened to each tier that was over budget either time."""
+    budget = f"budget {warm_budget_ms:.0f} ms"
+    over_again = {f"{t}: Overview SQL {second.warm[t]:.0f} ms > {warm_budget_ms:.0f} ms"
+                  for t in second.slow}  # fmt: skip
+    problems = [p for p in second.problems if p not in over_again]
+    slow: list[str] = []
+    lines: list[str] = []
+    nan = float("nan")
+    for tier in [*first.slow, *(t for t in second.slow if t not in first.slow)]:
+        before, after = first.warm.get(tier, nan), second.warm.get(tier, nan)
+        if tier not in second.slow:
+            lines.append(
+                f"{tier}: {before:.0f} ms, then {after:.0f} ms on the re-measure: time-only "
+                f"failure re-measured; the runner was slow ({budget})"
+            )
+            continue
+        slow.append(tier)
+        problems.append(
+            f"{tier}: Overview SQL {before:.0f} ms, then {after:.0f} ms re-measured > "
+            f"{warm_budget_ms:.0f} ms"
+        )
+        lines.append(
+            f"{tier}: {before:.0f} ms, then {after:.0f} ms on the re-measure: over the budget "
+            f"both times ({budget})"
+            if tier in first.slow
+            else f"{tier}: {before:.0f} ms, then {after:.0f} ms on the re-measure: within the "
+            f"budget first, over it once the runner had recovered, so not runner noise ({budget})"
+        )
+    return Verdict(
+        ok=not problems,
+        problems=problems,
+        notes=second.notes,
+        timing=second.timing,
+        warm=second.warm,
+        slow=slow,
+        remeasure=lines,
+    )
 
 
 def exit_code(v: Verdict) -> int:
@@ -390,11 +488,49 @@ ADVISORY = (
 )
 
 
+def escape_data(text: str) -> str:
+    """A workflow command's message escaped as actions/toolkit's ``escapeData`` does: ``%``
+    first, then carriage return and line feed, so the runner reads one line and decodes it."""
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
 def warning_commands(v: Verdict) -> list[str]:
     """One GitHub ``::warning::`` workflow command per cold time over its budget or ceiling
     (GitHub docs, "Workflow commands for GitHub Actions": "Creates a warning message and prints
-    the message to the log"). The messages are the gate's own, one line each."""
-    return [f"::warning title=Performance gate (advisory)::{t}. {ADVISORY}" for t in v.timing]
+    the message to the log"), its message escaped (``escape_data``)."""
+    return [
+        f"::warning title=Performance gate (advisory)::{escape_data(f'{t}. {ADVISORY}')}"
+        for t in v.timing
+    ]
+
+
+def _table(results: list[WorkspaceResult], cold: bool) -> list[str]:
+    lines = [
+        "| Workspace | Statements | "
+        + ("Cold (first run)" if cold else "Warm (median)")
+        + " ms | Blocks | Slowest request |",
+        "|---|---|---|---|---|",
+    ]
+    for r in results:
+        by_request = r.by_request(0) if cold else r.by_request()
+        slow = max(by_request.items(), key=lambda kv: kv[1], default=("-", 0.0))
+        total = r.total_ms(0) if cold and r.statements else r.total_ms()
+        lines.append(
+            f"| {r.tier} | {len(r.statements)} | {total:.1f} | "
+            f"{_blocks(r, cold)} | {slow[0]} ({slow[1]:.1f} ms) |"
+        )
+    return lines
+
+
+def _blocks(r: WorkspaceResult, cold: bool) -> str:
+    """The blocks cell: a cold run's move from the measured figure, where there is one, so every
+    PR shows what its SQL reads (ADR-028 §4.2). A warm run reads a different figure."""
+    measured = COLD_BLOCKS_MEASURED.get(r.tier) if cold else None
+    if measured is None:
+        return str(r.blocks())
+    moved = r.blocks() - measured
+    flag = ": re-baseline" if abs(moved) > REBASELINE_BLOCKS else ""
+    return f"{r.blocks()} ({moved:+d} on {measured}{flag})"
 
 
 def summary_markdown(
@@ -403,9 +539,16 @@ def summary_markdown(
     cold: bool,
     *,
     no_seqscan: bool = False,
+    first: list[WorkspaceResult] | None = None,
+    calibration: list[float] | None = None,
 ) -> str:
+    """The job summary. ``first``: the measurement a time-only failure was re-measured from
+    (``results`` is then the re-measure). ``calibration``: the runner's calibration before each
+    measurement."""
     if exit_code(v):
         state = "FAILED"
+    elif v.remeasure:
+        state = "passed (time-only failure re-measured; the runner was slow)"
     elif v.timing:
         state = "passed, cold time over (advisory)"
     else:
@@ -419,23 +562,41 @@ def summary_markdown(
         " bar)."
         + (" Planned with sequential scans off (scaled dataset, §4.3)." if no_seqscan else ""),
         "",
-        "| Workspace | Statements | "
-        + ("Cold (first run)" if cold else "Warm (median)")
-        + " ms | Blocks | Slowest request |",
-        "|---|---|---|---|---|",
     ]
-    for r in results:
-        by_request = r.by_request(0) if cold else r.by_request()
-        slow = max(by_request.items(), key=lambda kv: kv[1], default=("-", 0.0))
-        total = r.total_ms(0) if cold and r.statements else r.total_ms()
-        lines.append(
-            f"| {r.tier} | {len(r.statements)} | {total:.1f} | "
-            f"{r.blocks()} | {slow[0]} ({slow[1]:.1f} ms) |"
+    if calibration:
+        each = (
+            f"{calibration[0]:.1f} ms"
+            if len(calibration) == 1
+            else f"{calibration[0]:.1f} ms before the first measurement, {calibration[1]:.1f} ms "
+            "before the re-measure"
         )
+        lines += [
+            f"Runner calibration (CPU only, reads no table: a fixed generate_series aggregate, "
+            f"median of {CALIBRATION_RUNS}): {each}. Reported to show a slow runner, not used to "
+            "scale the budget.",
+            "",
+        ]
+    if first is not None:
+        lines += ["First measurement:", "", *_table(first, cold), "", "Re-measured (fresh runs, "
+                  "same database):", ""]  # fmt: skip
+    lines += _table(results, cold)
+    if cold and any(r.tier in COLD_BLOCKS_MEASURED for r in results):
+        lines += [
+            "",
+            f"XL blocks against XL_COLD_BLOCKS_MEASURED ({XL_COLD_BLOCKS_MEASURED}): a move of "
+            f"more than {REBASELINE_BLOCKS} either way calls for re-baselining (3 CI runs, in its "
+            "own PR; ADR-028 §4.2).",
+        ]
     generic = [r for r in results if r.generic]
     if generic:
         each = ", ".join(f"{r.tier} {sum(s.runs_ms[0] for s in r.generic):.1f} ms" for r in generic)
         lines += ["", f"Generic plans (plan_cache_mode force_generic_plan, one run each): {each}."]
+    if v.remeasure:
+        lines += [
+            "",
+            "Warm time over budget with nothing else wrong, measured once more (ADR-028 §4.2):",
+            "",
+        ] + [f"- {line}" for line in v.remeasure]
     if v.problems:
         lines += ["", "Problems:", ""] + [f"- {p}" for p in v.problems]
     if v.timing:
@@ -731,6 +892,47 @@ def explain_generic(
     return out
 
 
+#: A fixed, CPU-bound statement that reads no table, timed before each warm measurement so a
+#: slow runner shows in the summary (median of CALIBRATION_RUNS). The set-returning function is
+#: in the SELECT list, where PostgreSQL streams it (ProjectSet); in FROM it would be gathered
+#: into a tuplestore first, which spills to disk past work_mem. Reported, never used to scale
+#: the budget.
+CALIBRATE = (
+    "EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) SELECT sum(sqrt(i)) "
+    "FROM (SELECT generate_series(1, 1000000) AS i) AS s"
+)
+CALIBRATION_RUNS = 5
+
+
+def calibration_runs(
+    conn: Any, *, settings: list[str], runs: int = CALIBRATION_RUNS
+) -> list[float]:
+    """``CALIBRATE`` ``runs`` times under ``settings`` (the replay's JIT setting), each rolled
+    back: planning plus execution time, as the gate times the Overview."""
+    out: list[float] = []
+    for _ in range(runs):
+        with conn.transaction(force_rollback=True), conn.cursor() as cur:
+            for setting in settings:
+                cur.execute(setting)
+            cur.execute(CALIBRATE)
+            row = cur.fetchone()
+            plan = row[0] if isinstance(row[0], list) else json.loads(row[0])
+            out.append(timing_ms(plan))
+    return out
+
+
+def calibration_ms(database_url: str) -> float:
+    """The median of ``calibration_runs`` on the gate's database."""
+    import psycopg
+
+    from cloudoptics.platform.settings import get_settings
+
+    settings = replay_settings(jit=get_settings().db_jit, no_seqscan=False)
+    url = database_url.replace("postgresql+psycopg://", "postgresql://", 1)
+    with psycopg.connect(url, prepare_threshold=None) as conn:
+        return float(statistics.median(calibration_runs(conn, settings=settings)))
+
+
 def capture_workspace(email: str, tenant_id: str, today: date | None = None) -> list[Captured]:
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
     return asyncio.run(capture(email, tenant_id, today), loop_factory=loop_factory)
@@ -841,20 +1043,37 @@ def main(argv: list[str] | None = None) -> int:
         save_capture(args.capture_only, captured)
         print(f"saved the SQL of {len(captured)} Overviews")
         return 0
-    results = [
-        check_workspace(
-            args.database_url,
-            t,
-            tier,
-            captured.get(tier, []),
-            args.runs,
-            no_seqscan=args.no_seqscan,
-            generic=not args.cold,
-        )
-        for tier, t in chosen.items()
-    ]
+    calibration: list[float] = []
+
+    def measure() -> list[WorkspaceResult]:
+        # Not before a cold run: it would bring the catalog into memory before the cold read.
+        if not args.cold:
+            calibration.append(calibration_ms(args.database_url))
+        return [
+            check_workspace(
+                args.database_url,
+                t,
+                tier,
+                captured.get(tier, []),
+                args.runs,
+                no_seqscan=args.no_seqscan,
+                generic=not args.cold,
+            )
+            for tier, t in chosen.items()
+        ]
+
+    results = measure()
     v = verdict(results, cold=args.cold)
-    text = summary_markdown(results, v, args.cold, no_seqscan=args.no_seqscan)
+    first: list[WorkspaceResult] | None = None
+    first_v: Verdict | None = None
+    if not args.cold and time_only(v):
+        # The runner, not the SQL, is the likely cause (ADR-028 §4.2): once more, fresh runs.
+        first, first_v = results, v
+        results = measure()
+        v = remeasured(first_v, verdict(results))
+    text = summary_markdown(
+        results, v, args.cold, no_seqscan=args.no_seqscan, first=first, calibration=calibration
+    )
     print(text)
     for line in warning_commands(v):
         print(line)
@@ -870,6 +1089,13 @@ def main(argv: list[str] | None = None) -> int:
                     "notes": v.notes,
                     "coldTime": v.timing,
                     "budgetMs": {"warm": WARM_BUDGET_MS, "cold": COLD_BUDGET_MS},
+                    "calibrationMs": calibration,
+                    "remeasured": v.remeasure,
+                    "firstMeasurement": None if first is None or first_v is None else {
+                        "problems": first_v.problems,
+                        "workspaces": [{"tier": r.tier, "totalMs": r.total_ms(),
+                                        "blocks": r.blocks()} for r in first],
+                    },
                     "workspaces": [
                         {
                             "tier": r.tier,

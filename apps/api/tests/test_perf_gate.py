@@ -310,23 +310,46 @@ def blocks_result(total: int, tier: str = "xl", ms: float = 1.0) -> g.WorkspaceR
     return r
 
 
+def test_3a_2_xl_cold_blocks_ceiling_is_derived_from_the_measured_figure() -> None:
+    """The ceiling is not a number typed in: it is CI's measured XL cold blocks with the fixed
+    seed (3a-2c) times the headroom first set on 25 Dec 2026, 52,000 over 48,985 (about +6.2%),
+    rounded up to the next 1,000 (controller's decision, ADR-028 §4.2). Re-baselining changes
+    the measured figure and its evidence, in its own PR."""
+    assert g.BLOCK_HEADROOM == (52_000, 48_985)
+    assert g.ceiling_for(48_985) == 52_000
+    assert g.ceiling_for(48_986) == 53_000
+    assert g.ceiling_for(50_000) == 54_000  # 53,077 rounded up
+    assert g.ceiling_for(1) == 1_000
+    # On main with CUR (#195, f84f875): 49,364 cold in run 51709489055, so 52,402 -> 53,000.
+    assert g.XL_COLD_BLOCKS_MEASURED == 49_364
+    assert g.ceiling_for(49_364) == 53_000
+    assert {"xl": g.ceiling_for(g.XL_COLD_BLOCKS_MEASURED)} == g.COLD_BLOCK_CEILING
+    # The headroom stays under one more full XL month read (about 5,200 blocks).
+    most = g.COLD_BLOCK_CEILING["xl"]
+    assert most - g.XL_COLD_BLOCKS_MEASURED < 5_200
+    # Above 58,000 measured the controller decides first (coordinator, 25 Dec 2026).
+    assert g.XL_COLD_BLOCKS_MEASURED <= 58_000
+
+
 def test_3a_2_xl_cold_blocks_are_held_to_a_ceiling() -> None:
     """Blocks read do not change with the runner the way time does: on 24 Dec 2026 the same SQL
     read 52,642 to 56,943 blocks cold in twelve CI runs while its time went from 1,019 to
-    4,700 ms. With the calendar pinned (``--today``), the XL Overview's blocks spread by about
-    8% (most likely the seed's row order and ANALYZE's random sample), and 62,000 is about 9%
-    over the most measured. A plan that reads more fails on any runner, on the first run
+    4,700 ms. The seed's four jobs writing cost_daily at once spread them by about 8%; with one
+    writer (3a-2c) CI reads the same figure every run. A plan that reads more than the ceiling,
+    or one more full XL month (about 5,200 blocks), fails on any runner, on the first run
     (ADR-028 §4.2)."""
-    assert g.COLD_BLOCK_CEILING == {"xl": 62_000}
-    assert g.verdict([blocks_result(62_000)], cold=True).ok
-    over = g.verdict([blocks_result(62_001)], cold=True)
+    most = g.COLD_BLOCK_CEILING["xl"]
+    assert g.verdict([blocks_result(most - 1)], cold=True).ok
+    assert g.verdict([blocks_result(most)], cold=True).ok
+    over = g.verdict([blocks_result(most + 1)], cold=True)
     assert not over.ok and over.timing == []
     assert over.problems == [
-        "xl: cold Overview read 62001 blocks > its 62000 block ceiling (ADR-028 §4.2)"
+        f"xl: cold Overview read {most + 1} blocks > its {most} block ceiling (ADR-028 §4.2)"
     ]
+    assert not g.verdict([blocks_result(g.XL_COLD_BLOCKS_MEASURED + 5_200)], cold=True).ok
     # Every statement's blocks count.
-    split = blocks_result(31_001)
-    split.statements[1].blocks = 31_000
+    split = blocks_result(most // 2 + 1)
+    split.statements[1].blocks = most - most // 2
     assert not g.verdict([split], cold=True).ok
     # The other tiers have no block ceiling, and a warm run is judged on its time.
     assert g.verdict([blocks_result(100_000, tier="t5")], cold=True).ok
@@ -355,9 +378,10 @@ def test_3a_2_cold_time_is_advisory_and_everything_else_fails_ci() -> None:
     found = g.verdict([shape], cold=True)
     assert not found.ok and len(found.problems) == 1 and len(found.timing) == 1
     assert g.exit_code(found) == 1
-    heavy = g.verdict([blocks_result(62_001, ms=3000.0 / n + 0.01)], cold=True)
+    most = g.COLD_BLOCK_CEILING["xl"]
+    heavy = g.verdict([blocks_result(most + 1, ms=3000.0 / n + 0.01)], cold=True)
     assert heavy.problems == [
-        "xl: cold Overview read 62001 blocks > its 62000 block ceiling (ADR-028 §4.2)"
+        f"xl: cold Overview read {most + 1} blocks > its {most} block ceiling (ADR-028 §4.2)"
     ]
     assert len(heavy.timing) == 1 and g.exit_code(heavy) == 1
     empty = g.verdict([slow_xl, g.WorkspaceResult("t", "t5", [])], cold=True)
@@ -388,6 +412,22 @@ def test_3a_2_cold_time_becomes_a_warning_annotation() -> None:
     assert g.warning_commands(fine) == []
     warm = g.verdict([result(ten(g.WARM_BUDGET_MS / n + 0.01))])
     assert g.warning_commands(warm) == []
+
+
+def test_3a_2_a_warning_message_is_escaped_as_the_actions_toolkit_does() -> None:
+    """The runner reads a workflow command up to the end of its line, so a message must not
+    carry a raw newline: the message is escaped as actions/toolkit's ``escapeData`` does
+    (``%`` to ``%25``, carriage return to ``%0D``, line feed to ``%0A``, in that order, so an
+    escape already in the text is not read back as a newline). The title is a fixed property
+    with none of those and no ``:`` or ``,`` (``escapeProperty`` would escape those too)."""
+    assert g.escape_data("a%0Ab\r\nc%") == "a%250Ab%0D%0Ac%25"
+    v = g.Verdict(True, [], timing=["xl: 100% slower\nsecond line\r"])
+    (line,) = g.warning_commands(v)
+    assert "\n" not in line and "\r" not in line
+    assert line.split("::", 2)[2].startswith("xl: 100%25 slower%0Asecond line%0D. Cold time")
+    title = "Performance gate (advisory)"
+    assert f"::warning title={title}::" in line
+    assert not any(c in title for c in "%\r\n:,")
 
 
 def test_3a_2_the_gate_pins_the_calendar_of_the_cost_requests() -> None:
@@ -556,12 +596,60 @@ def test_3a_2_ci_pins_the_perf_gates_calendar() -> None:
     ]
 
 
+def test_3a_2c_ci_seeds_with_autovacuum_off_for_cost_daily() -> None:
+    """Autovacuum leaves cost_daily alone from before the seed until VACUUM ANALYZE has run, and
+    gets its default back after: a vacuum part-way through the seed records free space that
+    the writer may then fill, at a moment that differs from run to run (3a-2c)."""
+    flow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    steps = flow["jobs"]["perf-gate"]["steps"]
+    seed = next(s for s in steps if s.get("name", "").startswith("Seed 13 months"))
+    lines = seed["run"].replace("\\\n", " ").splitlines()
+
+    def at(text: str) -> int:
+        [i] = [k for k, line in enumerate(lines) if text in line]
+        return i
+
+    off = at('ALTER TABLE cost_daily SET (autovacuum_enabled = false)"')
+    assert off < at("cloudoptics.perf.seed") < at('-c "VACUUM ANALYZE"')
+    assert at('-c "VACUUM ANALYZE"') < at('ALTER TABLE cost_daily RESET (autovacuum_enabled)"')
+    assert all(line.strip().startswith(("docker exec", "uv run")) for line in lines if line)
+
+
 def test_the_cold_summary_shows_the_first_run_not_the_median() -> None:
     r = result([[30.0, 5.0, 5.0], [80.0, 50.0, 50.0]], requests=["me", "summary"])
     cold = g.summary_markdown([r], g.Verdict(True, []), cold=True)
     assert "Cold (first run)" in cold and "| 110.0 |" in cold and "summary (80.0 ms)" in cold
     warm = g.summary_markdown([r], g.Verdict(True, []), cold=False)
     assert "Warm (median)" in warm and "| 55.0 |" in warm and "summary (50.0 ms)" in warm
+
+
+def test_3a_2_the_cold_summary_shows_the_xl_blocks_drift_from_the_measured_figure() -> None:
+    """The #217 review: every PR's cold summary shows what its SQL costs in blocks against the
+    figure the ceiling is derived from (#200 adds about +52). A move of more than 1,000 either
+    way calls for re-baselining, in its own PR (ADR-028 §4.2): upwards the headroom would
+    shrink to under 2,700 blocks, and a fall of about 1,600 would let one more full XL month
+    (about 5,200 blocks) pass under the ceiling. Within the rule, that month still fails."""
+    m = g.XL_COLD_BLOCKS_MEASURED
+    assert g.REBASELINE_BLOCKS == 1_000
+    assert m - g.REBASELINE_BLOCKS + 5_200 > g.COLD_BLOCK_CEILING["xl"]
+
+    def cold(*results: g.WorkspaceResult) -> str:
+        return g.summary_markdown(list(results), g.Verdict(True, []), cold=True)
+
+    assert f"| {m + 52} (+52 on {m}) |" in cold(blocks_result(m + 52))
+    assert f"| {m} (+0 on {m}) |" in cold(blocks_result(m))
+    assert f"| {m + 1_000} (+1000 on {m}) |" in cold(blocks_result(m + 1_000))
+    assert f"| {m + 1_001} (+1001 on {m}: re-baseline) |" in cold(blocks_result(m + 1_001))
+    assert f"| {m - 1_001} (-1001 on {m}: re-baseline) |" in cold(blocks_result(m - 1_001))
+    text = cold(blocks_result(m + 52), blocks_result(100_000, tier="t5"))
+    assert "| 100000 |" in text  # no measured figure for t5
+    assert (
+        f"XL blocks against XL_COLD_BLOCKS_MEASURED ({m}): a move of more than 1000 either way "
+        "calls for re-baselining (3 CI runs, in its own PR; ADR-028 §4.2)." in text
+    )
+    # A warm run reads a different figure (no catalog reads after a restart): no drift there.
+    warm = g.summary_markdown([blocks_result(m)], g.Verdict(True, []), cold=False)
+    assert f"on {m}" not in warm and "XL_COLD_BLOCKS_MEASURED" not in warm
 
 
 def test_a_request_without_sql_fails_so_an_empty_capture_cannot_pass() -> None:
@@ -810,3 +898,214 @@ def test_3a_2_the_gate_reads_the_overviews_own_sql_and_its_indexes(
         cur.execute(s.SCOPE, {"t": str(w.tenant_id)})
         cur.execute("SELECT count(*) FROM ingest_batch")
         assert cur.fetchone() == (13,)
+
+
+# --- a warm time-only failure is re-measured once; the runner's speed is reported -------------
+
+
+def warm(tier: str = "xl", per_statement: float | None = None) -> g.WorkspaceResult:
+    """A warm Overview, every statement at ``per_statement`` ms (default: 1 ms)."""
+    return result(ten(1.0 if per_statement is None else per_statement), tier=tier)
+
+
+def over_budget(tier: str = "xl", ms: float = 718.0) -> g.WorkspaceResult:
+    return warm(tier, ms / len(workload.OVERVIEW))
+
+
+def test_3a_2_only_a_warm_failure_on_time_alone_is_re_measured() -> None:
+    """PR #219 ran the same code twice (run 51709374517): XL warm 718.0 ms on the first
+    attempt and 378.6 ms on the second, every figure about 1.9 times slower on the first, while
+    blocks held (53,860 against 53,152): the runner was slow, the queries were the same. So a
+    warm Overview over 700 ms with nothing else wrong is measured once more; plans, spills,
+    an empty capture and the cold block ceiling stay hard and are never re-measured (ADR-028
+    §4.2; Software Engineering at Google, ch. 11: rerunning limits a flaky test's cost but
+    "is only delaying the need to address the root cause")."""
+    slow = g.verdict([over_budget()])
+    assert not slow.ok and g.time_only(slow)
+    assert g.time_only(g.verdict([over_budget("xl"), over_budget("t5")]))
+    assert not g.time_only(g.verdict([warm()]))  # nothing to re-measure
+    found = over_budget()
+    found.findings.append(g.Finding("daily", 3, "cost_daily", "Seq Scan", "reads the whole table"))
+    assert not g.time_only(g.verdict([found]))
+    assert not g.time_only(g.verdict([over_budget(), g.WorkspaceResult("t", "t5", [])]))
+    most = g.COLD_BLOCK_CEILING["xl"]
+    assert not g.time_only(g.verdict([blocks_result(most + 1)], cold=True))
+    # A cold run's time never fails, so there is nothing of it to re-measure either.
+    assert not g.time_only(g.verdict([blocks_result(1, ms=3000.0)], cold=True))
+
+
+def test_3a_2_a_re_measured_warm_overview_fails_only_when_both_are_over() -> None:
+    slow = g.verdict([over_budget()])
+    passed = g.remeasured(slow, g.verdict([warm("xl", 378.6 / len(workload.OVERVIEW))]))
+    assert passed.ok and passed.problems == [] and g.exit_code(passed) == 0
+    assert passed.remeasure == [
+        "xl: 718 ms, then 379 ms on the re-measure: time-only failure re-measured; the runner "
+        "was slow (budget 700 ms)"
+    ]
+    both = g.remeasured(slow, g.verdict([over_budget(ms=734.8)]))
+    assert not both.ok and g.exit_code(both) == 1
+    assert both.problems == ["xl: Overview SQL 718 ms, then 735 ms re-measured > 700 ms"]
+    assert both.remeasure == [
+        "xl: 718 ms, then 735 ms on the re-measure: over the budget both times (budget 700 ms)"
+    ]
+    # Plans stay hard: a finding on the re-measure fails even when its time is fine.
+    found = warm()
+    found.findings.append(g.Finding("daily", 3, "cost_daily", "Seq Scan", "reads the whole table"))
+    hard = g.remeasured(slow, g.verdict([found]))
+    assert not hard.ok and hard.problems == [
+        "xl: daily statement 3: cost_daily Seq Scan: reads the whole table"
+    ]
+
+
+def test_3a_2_a_tier_that_slows_on_the_re_measure_fails() -> None:
+    """The #217 review's case: XL 718 ms, then 380 ms, while t5 went from 160 ms to 720 ms. The
+    runner recovered and t5 got slower: the opposite of runner noise, so t5 fails, and the
+    summary says why."""
+    first = g.verdict([over_budget("xl"), over_budget("t5", 160.0)])
+    assert g.time_only(first) and first.slow == ["xl"]
+    second = g.verdict([over_budget("xl", 380.0), over_budget("t5", 720.0)])
+    v = g.remeasured(first, second)
+    assert not v.ok and g.exit_code(v) == 1
+    assert v.problems == ["t5: Overview SQL 160 ms, then 720 ms re-measured > 700 ms"]
+    assert v.slow == ["t5"]
+    assert v.remeasure == [
+        "xl: 718 ms, then 380 ms on the re-measure: time-only failure re-measured; the runner "
+        "was slow (budget 700 ms)",
+        "t5: 160 ms, then 720 ms on the re-measure: within the budget first, over it once the "
+        "runner had recovered, so not runner noise (budget 700 ms)",
+    ]
+    text = g.summary_markdown([over_budget("xl", 380.0), over_budget("t5", 720.0)], v, False)
+    assert "## Performance gate (Overview, 13 months): FAILED" in text
+    assert "- t5: Overview SQL 160 ms, then 720 ms re-measured > 700 ms" in text
+    assert "so not runner noise" in text
+    # Both over again fails both, in the order they were measured.
+    both = g.remeasured(first, g.verdict([over_budget("xl", 735.0), over_budget("t5", 720.0)]))
+    assert both.slow == ["xl", "t5"] and len(both.problems) == 2
+
+
+def test_3a_2_main_re_measures_a_time_only_warm_failure_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """main: a warm time-only failure is measured again in the same job, on the same database,
+    with fresh runs; the summary and the report show both measurements and the runner's
+    calibration before each. A plan finding, or a cold run, is measured once."""
+    tenant = "00000000-0000-0000-0000-000000000001"
+    manifest = tmp_path / "seed.json"
+    manifest.write_text(
+        json.dumps([{"tier": "xl", "tenantId": tenant, "emails": ["a@example.com"]}]),
+        encoding="utf-8",
+    )
+    sql = tmp_path / "sql.json"
+    g.save_capture(sql, {"xl": []})
+    monkeypatch.setattr(g, "_configure", lambda url: None)
+    measured: list[g.WorkspaceResult] = []
+    calibrated: list[float] = []
+
+    def run(answers: list[g.WorkspaceResult], cal: list[float], *extra: str) -> tuple[int, str]:
+        it, cals = iter(answers), iter(cal)
+        monkeypatch.setattr(
+            g, "check_workspace", lambda *a, **k: measured.append(r := next(it)) or r
+        )
+        monkeypatch.setattr(
+            g, "calibration_ms", lambda url: calibrated.append(c := next(cals)) or c
+        )
+        summary, report = tmp_path / "summary.md", tmp_path / "report.json"
+        summary.unlink(missing_ok=True)
+        args = ["--database-url", "postgresql://x", "--manifest", str(manifest), "--tiers", "xl",
+                "--captured", str(sql), "--summary", str(summary), "--report", str(report),
+                *extra]  # fmt: skip
+        code = g.main(args)
+        return code, summary.read_text(encoding="utf-8")
+
+    code, text = run([over_budget(), warm("xl", 378.6 / len(workload.OVERVIEW))], [61.0, 32.0])
+    assert code == 0 and len(measured) == 2 and calibrated == [61.0, 32.0]
+    assert "passed (time-only failure re-measured; the runner was slow)" in text
+    assert "First measurement" in text and "Re-measured" in text
+    n = len(workload.OVERVIEW)
+    assert f"| xl | {n} | 718.0 |" in text and f"| xl | {n} | 378.6 |" in text
+    assert text.index("First measurement") < text.index("718.0") < text.index("Re-measured")
+    assert "61.0 ms before the first measurement, 32.0 ms before the re-measure" in text
+    report = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert report["ok"] is True and report["calibrationMs"] == [61.0, 32.0]
+    assert report["firstMeasurement"]["problems"] == ["xl: Overview SQL 718 ms > 700 ms"]
+    assert len(report["remeasured"]) == 1
+
+    measured.clear(), calibrated.clear()
+    code, text = run([over_budget(), over_budget(ms=734.8)], [61.0, 62.0])
+    assert code == 1 and len(measured) == 2 and "FAILED" in text
+    assert "over the budget both times" in text
+
+    # A plan finding is never re-measured.
+    measured.clear(), calibrated.clear()
+    found = over_budget()
+    found.findings.append(g.Finding("daily", 3, "cost_daily", "Seq Scan", "reads the whole table"))
+    code, text = run([found], [61.0])
+    assert code == 1 and len(measured) == 1 and "re-measure" not in text
+
+    # Within budget: one measurement, one calibration line.
+    measured.clear(), calibrated.clear()
+    code, text = run([warm()], [40.0])
+    assert code == 0 and len(measured) == 1
+    assert "Runner calibration" in text and "40.0 ms" in text and "re-measure" not in text
+
+    # Cold: the block ceiling is hard, there is no re-measure and no calibration (it would warm
+    # the catalog before the cold read).
+    measured.clear(), calibrated.clear()
+    most = g.COLD_BLOCK_CEILING["xl"]
+    code, text = run([blocks_result(most + 1)], [], "--cold", "--runs", "1")
+    assert code == 1 and len(measured) == 1 and calibrated == []
+    assert "Runner calibration" not in text
+
+
+def test_3a_2_the_calibration_is_cpu_only_and_never_scales_the_budget() -> None:
+    """A fixed statement that reads no table, timed as the gate times the Overview (planning
+    plus execution, JIT as the app has it), median of 5: it shows a slow runner in the summary.
+    The budget stays 700 ms whatever it says."""
+    assert g.CALIBRATION_RUNS == 5
+    assert "generate_series(1, 1000000)" in g.CALIBRATE and "FROM cost" not in g.CALIBRATE
+    assert g.CALIBRATE.startswith("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) SELECT")
+    # The set-returning function stays in the SELECT list (ProjectSet streams it; in FROM it
+    # would be gathered into a tuplestore, which spills to disk past work_mem).
+    assert "FROM (SELECT generate_series" in g.CALIBRATE
+    assert g.WARM_BUDGET_MS == 700
+    text = g.summary_markdown([warm()], g.verdict([warm()]), False, calibration=[250.0])
+    assert "Runner calibration" in text and "250.0 ms" in text
+    assert "not used to scale the budget" in text and "Budget: 700 ms warm" in text
+
+
+def test_3a_2_the_calibration_runs_on_the_database_and_reads_no_table(
+    database: dict[str, str], gate_settings: Any
+) -> None:
+    import psycopg
+
+    url = database["app"].replace("postgresql+psycopg://", "postgresql://")
+    with psycopg.connect(url, prepare_threshold=None) as conn:
+        runs = g.calibration_runs(conn, settings=g.replay_settings(jit=False, no_seqscan=False))
+        plan = conn.execute(g.CALIBRATE).fetchone()[0]  # type: ignore[index]
+    assert len(runs) == g.CALIBRATION_RUNS and all(ms > 0 for ms in runs)
+    assert "Relation Name" not in json.dumps(plan)
+    assert g.calibration_ms(database["app"]) > 0
+
+
+def test_3a_2_the_calibration_is_the_median_of_its_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One slow or fast run does not move the reported figure."""
+    import psycopg
+
+    class Conn:
+        def __enter__(self) -> Conn:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+    seen: dict[str, Any] = {}
+
+    def runs(conn: Any, *, settings: list[str]) -> list[float]:
+        seen["settings"] = settings
+        return [50.0, 1.0, 30.0, 900.0, 40.0]
+
+    monkeypatch.setattr(psycopg, "connect", lambda url, **kw: seen.update(url=url) or Conn())
+    monkeypatch.setattr(g, "calibration_runs", runs)
+    assert g.calibration_ms("postgresql+psycopg://x/perf") == 40.0
+    assert seen["url"] == "postgresql://x/perf"
+    assert g.NO_JIT in seen["settings"] and g.NO_SEQSCAN not in seen["settings"]

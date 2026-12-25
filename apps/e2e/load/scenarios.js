@@ -1,7 +1,8 @@
 // k6 scenarios for PRD v2 3a-2 and the §8 performance bar (ADR-028, docs/11g RB-24):
 // "Overview loads in under 2 seconds for 13 months of data at 3 times expected volume".
 //
-//   SCENARIO=load-3x   the model's 3x peak minute (workload.json), ramped up, held, ramped down
+//   SCENARIO=load-3x   the model's 3x peak minute (workload.json), ramped up, held, ramped down;
+//                      no busy answer and the wait for a database connection p95 < 250 ms
 //   SCENARIO=soak-24h  the expected peak-hour rate for 24 hours, with drift and pool probes
 //   SCENARIO=spike     twice the 3x peak minute, all Overview, from nothing in 10 seconds
 //   SCENARIO=smoke     one minute at the 3x rate: checks the script and the stack (CI, local)
@@ -27,7 +28,8 @@ import { check, fail } from 'k6'
 import encoding from 'k6/encoding'
 import exec from 'k6/execution'
 import http from 'k6/http'
-import { Rate, Trend } from 'k6/metrics'
+import { Counter, Rate, Trend } from 'k6/metrics'
+import { dbWaitMs, header, isBusy, lacksDbWait } from './server-timing.js'
 
 const BASE = (__ENV.BASE_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')
 const SCENARIO = __ENV.SCENARIO || 'smoke'
@@ -41,10 +43,32 @@ const XL = WORKSPACES.filter((w) => w.tier === 'xl')
 const EMAILS = [...new Set(WORKSPACES.flatMap((w) => w.emails))]
 
 const overviewMs = new Trend('overview_ms', true)
+// The XL workspace's Overview loaded twice in setup(), before any load (RB-24 step 9).
+const xlSetupMs = new Trend('xl_setup_overview_ms', true)
 const pageMs = new Trend('page_ms', true)
 const probeMs = new Trend('probe_ms', true)
 const probeFailed = new Rate('probe_failed')
 const authFailed = new Rate('auth_failed')
+// PR #203 (ADR-029 §9): every response of a request that took a database connection says how
+// long it waited for one (Server-Timing: db-wait;dur=<ms>), and a request that waited 5 s gets a
+// 503 "busy" problem (ADR-029 §4). Both are read from every response the API sends.
+const dbWait = new Trend('db_wait_ms', true)
+const busyAnswers = new Counter('busy_answers')
+// The 2xx answers that came without their db-wait (the #217 review): an empty db_wait_ms would
+// pass its p95 threshold on no data. A busy 503 is not counted: it never got a connection, so it
+// carries no db-wait (busy_answers counts it; the wait itself is a known gap, ADR-028 §5).
+const dbWaitMissing = new Rate('db_wait_missing')
+
+/** Records one API response's wait for its connection, whether it was a busy answer (0 or 1, so
+ * the counter is in every summary, at 0 when there was none) and, for a request that takes a
+ * database connection (`connects`), whether a 2xx answer lacked its db-wait. */
+function observe(res, tags, connects = true) {
+  const timing = header(res.headers, 'Server-Timing')
+  const waited = dbWaitMs(timing)
+  if (waited !== null) dbWait.add(waited, tags)
+  busyAnswers.add(isBusy(res.status, res.body) ? 1 : 0, tags)
+  if (connects) dbWaitMissing.add(lacksDbWait(res.status, timing), tags)
+}
 
 // --- the plan ---------------------------------------------------------------------------------
 
@@ -161,6 +185,8 @@ function planned() {
 // runnerBarMs; ADR-028 §5, A9 and A12).
 const RUNNER_BAR = MODEL.runnerBarMs
 if (!RUNNER_BAR) throw new Error('workload.json has no runnerBarMs: regenerate it')
+if (!MODEL.xlFirstBarMs) throw new Error('workload.json has no xlFirstBarMs: regenerate it')
+if (!MODEL.dbWaitP95Ms) throw new Error('workload.json has no dbWaitP95Ms: regenerate it')
 
 const thresholds = {
   overview_ms: [`p(95)<${RUNNER_BAR}`],
@@ -188,6 +214,26 @@ if (SCENARIO !== 'signin') {
   thresholds.probe_failed = ['rate<0.001']
 }
 if (XL.length && SCENARIO !== 'spike' && SCENARIO !== 'signin') thresholds['overview_ms{tier:xl}'] = [`p(95)<${RUNNER_BAR}`]
+if (XL.length && SCENARIO !== 'signin') {
+  // The XL workspace's cold first load (founder decision 24 Dec 2026: up to about 2.4 s of
+  // database time; ADR-028 §7.3, RB-24 step 9). setup() loads its Overview before any load:
+  // the first view is the first read of its data in this run, the second the same data warm.
+  // Each is end to end from the runner, so the first is held to the accepted 2.4 s plus the
+  // Overview's three waves of round trip and app time (workload.json xlFirstBarMs). Only
+  // load-3x judges it; elsewhere 60 s only puts the line in the summary.
+  thresholds['xl_setup_overview_ms{view:first}'] = [SCENARIO === 'load-3x' ? `max<${MODEL.xlFirstBarMs}` : 'max<60000']
+  thresholds['xl_setup_overview_ms{view:second}'] = ['max<60000']
+}
+if (SCENARIO === 'load-3x') {
+  // ADR-029 §9 and ADR-028 §5: at three times the expected volume no request gives up waiting
+  // for a database connection, and the wait's p95 stays under the API's own warning (250 ms,
+  // DB_WAIT_WARN_MS in platform/db.py; workload.json dbWaitP95Ms). The soak and the spike
+  // record both (the soak verdict lists them) without failing on them.
+  thresholds.busy_answers = ['count<1']
+  thresholds.db_wait_ms = [`p(95)<${MODEL.dbWaitP95Ms}`]
+  // The wait's p95 is judged on data: under 1% of 2xx answers may come without their db-wait.
+  thresholds.db_wait_missing = ['rate<0.01']
+}
 if (SCENARIO === 'soak-24h') {
   // Sub-metrics only appear in the summary when a threshold names them; the soak verdict
   // (python -m cloudoptics.perf.soak) compares the two windows.
@@ -245,6 +291,8 @@ function signIn(email) {
     headers: { 'content-type': 'application/json' },
     tags: { kind: 'auth', name: 'dev-token' },
   })
+  // /v1/dev/token takes no database connection (identity/dev.py), so it has no db-wait to miss.
+  observe(res, { kind: 'auth', name: 'dev-token' }, false)
   const token = json(res)?.accessToken
   authFailed.add(!token)
   return token ? { token, exp: expiry(token) } : null
@@ -277,8 +325,16 @@ export function setup() {
     if (!session) fail('a test user could not sign in (see auth_failed)')
     // The first request creates the user's row (just-in-time sign-in).
     const me = http.get(`${BASE}/v1/me`, { headers: { authorization: `Bearer ${session.token}` }, tags: { kind: 'setup', name: 'me' } })
+    observe(me, { name: 'me' })
     if (me.status !== 200) fail(`GET /v1/me answered ${me.status} for a test user`)
     sessions[email] = session
+  }
+  // The XL workspace's Overview, twice, before any load starts and before anything else in this
+  // run reads its data: the first view is as cold as the database has it, the second is warm.
+  if (XL.length && SCENARIO !== 'signin') {
+    const headers = { authorization: `Bearer ${sessions[XL[0].emails[0]].token}` }
+    xlSetupMs.add(loadPage(headers, 'overview', XL[0]), { view: 'first' })
+    xlSetupMs.add(loadPage(headers, 'overview', XL[0]), { view: 'second' })
   }
   return { sessions }
 }
@@ -316,18 +372,26 @@ function windowNow() {
   return 'mid'
 }
 
-function view(data, page, ws) {
-  const email = pick(ws.emails)
-  const headers = { authorization: `Bearer ${tokenFor(data, email)}` }
+/** One page of one workspace, its requests in the waves the web app sends them; the time from
+ * the first request to the last answer. */
+function loadPage(headers, page, ws) {
   const tenant = `${BASE}/v1/tenants/${ws.tenantId}`
   const started = Date.now()
   for (const wave of MODEL.pages[page]) {
     const responses = http.batch(
       wave.map((r) => ['GET', r.path.startsWith('/v1/') ? `${BASE}${r.path}` : `${tenant}${r.path}`, null, { headers, tags: { kind: r.kind, name: r.name, page } }]),
     )
-    responses.forEach((res, i) => check(res, { [`${page} ${wave[i].name} 200`]: (x) => x.status === 200 }))
+    responses.forEach((res, i) => {
+      observe(res, { kind: wave[i].kind, name: wave[i].name, page })
+      check(res, { [`${page} ${wave[i].name} 200`]: (x) => x.status === 200 })
+    })
   }
-  const ms = Date.now() - started
+  return Date.now() - started
+}
+
+function view(data, page, ws) {
+  const email = pick(ws.emails)
+  const ms = loadPage({ authorization: `Bearer ${tokenFor(data, email)}` }, page, ws)
   pageMs.add(ms, { page, tier: ws.tier })
   if (page === 'overview') overviewMs.add(ms, { tier: ws.tier, window: windowNow() })
 }

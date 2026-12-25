@@ -17,7 +17,8 @@ of bills; its `--manifest` file is the `WORKSPACES_FILE`).
 
 Beside the page views, every scenario but `spike` opens the XL workspace's Overview twice a
 minute (`overview_ms{tier:xl}`), and probes `/readyz` every 10 s (`probe_ms`, `probe_failed`:
-the API's connection pool). Thresholds: the whole Overview (three waves) p95 < 1,750 ms
+the API answers and the database takes a connection; since PR #203 `/readyz` has its own
+connection, ADR-029 §5). Thresholds: the whole Overview (three waves) p95 < 1,750 ms
 (`overview_ms`; PRD v2 §8's 2 s for a user in Lagos, less three waves' shorter round trip from
 the GitHub-hosted runner: `runnerBarMs` in `workload.json`, ADR-028 §5), cost requests p95 < 2 s
 and p99 < 4 s, other requests p95 < 500 ms, errors < 1%, checks > 99%, dropped iterations < 1%,
@@ -26,6 +27,26 @@ to put that line in the summary: staging sits behind App Platform's built-in Clo
 TCP connect only reaches the nearest edge, while the time to first byte of setup's unloaded
 requests goes on to the app in London. Its min is the runner's round trip plus a little of the
 app's own time (A12, RB-24 step 9).
+
+Before any load starts, `setup()` loads the XL workspace's Overview twice
+(`xl_setup_overview_ms{view:first}` and `{view:second}`): the first read of its data in the run,
+then the same data warm. In `load-3x` the first view must stay under `xlFirstBarMs` (2,760 ms in
+`workload.json`: the founder's accepted ~2.4 s of database time plus three waves of round trip
+and app time; ADR-028 §7.3); elsewhere 60 s only puts both lines in the summary. RB-24 step 9
+runs `load-3x` first after the seed, so that first view is as cold as staging allows, and reads
+the cold first load from it, not from `overview_ms{tier:xl}`'s max under load.
+
+Every response the API sends is read for two more things (`server-timing.js`, which node also
+runs in the API's tests, ADR-028 §5): `db_wait_ms`, a Trend of the wait for a database connection
+that the API reports as `Server-Timing: db-wait;dur=<ms>` (W3C Server Timing; ADR-029 §9), and
+`busy_answers`, a Counter of 503 problems with `code: "busy"` (a request found no connection for
+5 s, ADR-029 §4). `load-3x` fails on any busy answer and on a `db_wait_ms` p95 of 250 ms or more
+(`dbWaitP95Ms` in `workload.json`, the API's own `DB_WAIT_WARN_MS`), and when 1% or more of the
+2xx answers of requests that take a connection came without their `db-wait` (`db_wait_missing`,
+so the p95 is never judged on no data; a busy 503 never got a connection and is not counted).
+The other scenarios record them, and the soak verdict lists them under "recorded". Known
+limitation (PR #218's review): a wait that timed out answers busy without `db-wait`, so
+`db_wait_ms` leaves out the longest waits; read it with `busy_answers` until 3a-HOLD-2.
 
 Local run against a seeded database (no staging):
 
