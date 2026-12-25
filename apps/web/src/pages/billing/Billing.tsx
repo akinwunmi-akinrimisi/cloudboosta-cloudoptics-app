@@ -1,8 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { useApi } from '../../app/context'
-import type { Billing as BillingView, BillingCurrency, BillingInterval, Invoice, PaidPlan, Plan, PlanOffer } from '../../api/types'
+import type {
+  Billing as BillingView,
+  BillingCurrency,
+  BillingInterval,
+  Invoice,
+  PaidPlan,
+  Plan,
+  PlanOffer,
+  PlanPreview,
+  PlanUnavailable,
+} from '../../api/types'
 import { ApiError } from '../../api/types'
 import { Alert, Button, Card } from '../../components/ui'
 import { formatAmount } from '../../lib/money'
@@ -37,7 +47,17 @@ export const FEATURE_NAMES: Record<string, string> = {
 }
 
 const CURRENCIES: BillingCurrency[] = ['USD', 'GBP', 'NGN']
-const UNAVAILABLE = { current: 'Your plan', below_band: 'Below your spend band', no_price: 'Not sold in this currency yet' }
+// Why the API would refuse a plan, said instead of a button it would refuse (review round 1).
+export const UNAVAILABLE: Record<PlanUnavailable, string> = {
+  current: 'Your plan',
+  deleting: 'Not while the workspace is being deleted',
+  past_due: 'Pay the open invoice first',
+  ending: 'Not while your plan is set to end',
+  change_scheduled: 'A change is already waiting to start',
+  change_pending: 'A change is being made',
+  below_band: 'Below your spend band',
+  no_price: 'Not sold in this currency yet',
+}
 const INVOICE_STATUS: Record<Invoice['status'], string> = {
   draft: 'Draft',
   open: 'Not paid yet',
@@ -74,6 +94,7 @@ export function planLines(b: BillingView): string[] {
     lines.push(b.periodEnd ? `${name} ends on ${day(b.periodEnd)}. Nothing more is charged.` : `${name} has ended.`)
   } else lines.push(b.periodEnd ? `You are on ${name}. It renews on ${day(b.periodEnd)}.` : `You are on ${name}.`)
   if (b.keptPlan && b.keptUntil) lines.push(`You keep ${PLAN_NAMES[b.keptPlan]} until ${day(b.keptUntil)}, the end of the period you paid for.`)
+  if (b.changePending) lines.push('A plan change is being made. This page shows it once the payment provider confirms it.')
   if (b.scheduledChange) {
     const when = b.scheduledChange.startsAt ? ` on ${day(b.scheduledChange.startsAt)}` : ' at your next payment'
     lines.push(`${PLAN_NAMES[b.scheduledChange.plan]} starts${when}.`)
@@ -89,6 +110,59 @@ export function bandNotice(b: BillingView): string | null {
   const band = PLAN_NAMES[b.band.plan]
   const from = b.band.appliesFrom ? `From ${day(b.band.appliesFrom)}` : 'From your next payment'
   return `Your AWS spend over the last ${b.band.months} months averages ${formatAmount(b.band.averageUsd, 'USD')} a month, which is in the ${band} band. Nothing changes now. ${from}, plans below ${band} cannot be chosen.`
+}
+
+/** What a plan change will do, in plain words, from the server's preview (WCAG 2.2 SC 3.3.4). */
+export function changeLines(b: BillingView, p: PlanPreview): string[] {
+  const interval = b.interval ?? 'month'
+  const price = `${formatAmount(p.newAmount, p.currency)} a ${interval}`
+  if (p.when === 'now') {
+    const then = b.periodEnd ? `, then ${price} from ${day(b.periodEnd)}` : `, then ${price}`
+    return [
+      `You pay ${formatAmount(p.amountDue, p.currency)} now for the rest of this period${then}.`,
+      `${PLAN_NAMES[p.plan]} starts as soon as this payment goes through.`,
+    ]
+  }
+  const when = p.startsAt ? `on ${day(p.startsAt)}` : 'at your next payment'
+  return [`Nothing is charged now. ${PLAN_NAMES[p.plan]} starts ${when}, at ${price}.`, `You keep ${PLAN_NAMES[b.plan]} until then.`]
+}
+
+function ConfirmChange({
+  billing,
+  preview,
+  busy,
+  onConfirm,
+  onBack,
+}: {
+  billing: BillingView
+  preview: PlanPreview
+  busy: boolean
+  onConfirm: () => void
+  onBack: () => void
+}) {
+  const heading = useRef<HTMLHeadingElement>(null)
+  // The confirm step takes the focus, so a keyboard or screen reader user lands on it.
+  useEffect(() => heading.current?.focus(), [])
+  return (
+    <Card className="flex flex-col gap-2 p-4">
+      <h2 ref={heading} tabIndex={-1} className="font-semibold">
+        Change to {PLAN_NAMES[preview.plan]}?
+      </h2>
+      {changeLines(billing, preview).map((line) => (
+        <p key={line} className="text-sm">
+          {line}
+        </p>
+      ))}
+      <div className="mt-2 flex gap-2">
+        <Button disabled={busy} onClick={onConfirm}>
+          Confirm the change
+        </Button>
+        <Button variant="secondary" disabled={busy} onClick={onBack}>
+          Go back
+        </Button>
+      </div>
+    </Card>
+  )
 }
 
 function PlanCard({
@@ -191,15 +265,24 @@ export function Billing({ checkout }: { checkout?: string }) {
     },
     onSuccess: (started) => window.location.assign(started.url),
   })
-  const change = useMutation({ mutationFn: (plan: PaidPlan) => api.changePlan(tenantId as string, plan), onSuccess: settle })
+  // A change is shown first (the server's preview) and made only once confirmed (WCAG 2.2 SC 3.3.4).
+  const [review, setReview] = useState<PlanPreview | null>(null)
+  const preview = useMutation({ mutationFn: (plan: PaidPlan) => api.previewChange(tenantId as string, plan), onSuccess: setReview })
+  const change = useMutation({
+    mutationFn: (p: PlanPreview) => api.changePlan(tenantId as string, p.plan, p.prorationDate),
+    onSuccess: (b: BillingView) => {
+      setReview(null)
+      settle(b)
+    },
+  })
   const end = useMutation({
     mutationFn: (keep: boolean) => (keep ? api.resumePlan(tenantId as string) : api.cancelPlan(tenantId as string)),
     onSuccess: settle,
   })
   const b = billing.data
   const subscribed = b !== undefined && b.status !== 'free' && b.status !== 'canceled'
-  const failed = [pay, change, end, back].find((m) => m.isError)
-  const busy = pay.isPending || change.isPending || end.isPending
+  const failed = [pay, preview, change, end, back].find((m) => m.isError)
+  const busy = pay.isPending || preview.isPending || change.isPending || end.isPending
   return (
     <div className="flex flex-col gap-6">
       <div>
@@ -232,6 +315,18 @@ export function Billing({ checkout }: { checkout?: string }) {
                 </div>
               )}
             </Card>
+            {review && (
+              <ConfirmChange
+                billing={b}
+                preview={review}
+                busy={busy}
+                onConfirm={() => change.mutate(review)}
+                onBack={() => {
+                  setReview(null)
+                  change.reset()
+                }}
+              />
+            )}
             {bandNotice(b) && <Alert tone="info">{bandNotice(b)}</Alert>}
             <div className="flex flex-wrap items-center gap-3 text-sm">
               {!subscribed && (
@@ -248,13 +343,18 @@ export function Billing({ checkout }: { checkout?: string }) {
                   </select>
                 </label>
               )}
-              {!subscribed &&
-                (['month', 'year'] as const).map((i) => (
-                  <label key={i} className="flex items-center gap-1">
-                    <input type="radio" name="interval" checked={period === i} onChange={() => setPeriod(i)} />
-                    {i === 'month' ? 'Monthly' : 'Yearly'}
-                  </label>
-                ))}
+              {!subscribed && (
+                // One labelled group (WCAG technique H71: fieldset and legend for radio buttons).
+                <fieldset className="flex flex-wrap items-center gap-3">
+                  <legend className="float-left mr-1">Billing period</legend>
+                  {(['month', 'year'] as const).map((i) => (
+                    <label key={i} className="flex items-center gap-1">
+                      <input type="radio" name="interval" checked={period === i} onChange={() => setPeriod(i)} />
+                      {i === 'month' ? 'Monthly' : 'Yearly'}
+                    </label>
+                  ))}
+                </fieldset>
+              )}
             </div>
             <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
               {b.plans.map((offer, n) => (
@@ -266,7 +366,7 @@ export function Billing({ checkout }: { checkout?: string }) {
                   interval={subscribed ? (b.interval ?? 'month') : period}
                   subscribed={subscribed}
                   busy={busy}
-                  onChoose={(plan) => (subscribed ? change.mutate(plan) : pay.mutate(plan))}
+                  onChoose={(plan) => (subscribed ? preview.mutate(plan) : pay.mutate(plan))}
                 />
               ))}
             </div>

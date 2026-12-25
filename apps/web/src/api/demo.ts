@@ -103,6 +103,7 @@ import type {
   AzureConnection,
   Billing,
   CheckoutStart,
+  PlanPreview,
   Invoice,
   AzureConnectionCreate,
   AzureConnectionSetup,
@@ -4573,6 +4574,10 @@ export class DemoApi implements Api {
   }
 
   refreshCheckout(_tenantId: string, _checkoutId: string): Promise<Billing> {
+    return this.billingOff()
+  }
+
+  previewChange(_tenantId: string): Promise<PlanPreview> {
     return this.billingOff()
   }
 

@@ -5,11 +5,14 @@
 //   - billing.summary.json: the same workspace on Starter, paid through Stripe (test mode)
 //   - billing.invoices.json: the paid invoice
 //   - billing.checkout.json: a started checkout
+// and by apps/api/tests/test_billing_lifecycle.py::test_a_stripe_upgrade_preview_is_what_is_charged:
+//   - billing.preview.json: what a Stripe upgrade will charge now, shown before it is confirmed
 import { describe, expect, it } from 'vitest'
 
 import checkout from './__fixtures__/billing.checkout.json'
 import free from './__fixtures__/billing.free.json'
 import invoices from './__fixtures__/billing.invoices.json'
+import preview from './__fixtures__/billing.preview.json'
 import summary from './__fixtures__/billing.summary.json'
 import { type Shape, mismatch } from './captureShape'
 
@@ -31,6 +34,7 @@ export const BILLING: Shape = {
   keptUntil: 'string|null',
   pastDueUntil: 'string|null',
   scheduledChange: { either: ['null', { plan: PAID, startsAt: 'string|null' }] },
+  changePending: 'boolean',
   designPartner: 'boolean',
   designPartnerUntil: 'string|null',
   nairaPriceLockedUntil: 'string|null',
@@ -42,10 +46,23 @@ export const BILLING: Shape = {
       plan: PLAN,
       features: ['string'],
       prices: [{ amount: 'string', currency: CURRENCY, interval: INTERVAL, partner: 'boolean' }],
-      unavailable: { oneOf: ['current', 'below_band', 'no_price', null] },
+      unavailable: {
+        oneOf: ['current', 'deleting', 'past_due', 'ending', 'change_scheduled', 'change_pending', 'below_band', 'no_price', null],
+      },
     },
   ],
   placeholderPrices: 'boolean',
+}
+
+export const PREVIEW: Shape = {
+  plan: PAID,
+  upgrade: 'boolean',
+  when: { oneOf: ['now', 'period_end'] },
+  amountDue: 'string',
+  newAmount: 'string',
+  currency: CURRENCY,
+  prorationDate: 'number|null',
+  startsAt: 'string|null',
 }
 
 export const INVOICES: Shape = [
@@ -69,6 +86,13 @@ describe('4a-BILL captures', () => {
     expect(mismatch(free, BILLING)).toBeNull()
     expect(mismatch(invoices, INVOICES)).toBeNull()
     expect(mismatch(checkout, { checkoutId: 'string', url: 'string' })).toBeNull()
+    expect(mismatch(preview, PREVIEW)).toBeNull()
+  })
+
+  it('a Stripe upgrade preview says what is charged now, and the date the change must use', () => {
+    expect([preview.plan, preview.upgrade, preview.when, preview.currency]).toEqual(['growth', true, 'now', 'USD'])
+    expect(typeof preview.prorationDate).toBe('number')
+    expect(mismatch({ ...preview, amountDue: 67 }, PREVIEW)).toMatch(/amountDue/)
   })
 
   it('amounts are decimal strings, never numbers, and the checkout page is the provider’s', () => {
