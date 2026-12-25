@@ -1,8 +1,13 @@
 """Role chaining: process credentials -> Cloudoptics broker role -> customer role."""
 
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
 
+import pytest
+
+from cloudoptics.connectors import aws
 from cloudoptics.connectors.aws import CHECK_CONFIG, SessionFactory
 
 NOW = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
@@ -178,3 +183,80 @@ def test_roles_anywhere_is_built_from_settings(monkeypatch: Any) -> None:
     assert made["private_key"] == "KEY" and made["role_arn"] == BROKER
     assert factory._broker_role_arn is None  # no chaining into the same role
     monkeypatch.setattr(service, "_session_factory", None)
+
+
+class StallingSession(FakeSession):
+    """The process identity's STS stops in the broker's renewal while ``stall`` is set, until
+    ``go``; the configs its STS clients were built with are recorded."""
+
+    stall = threading.Event()
+    go = threading.Event()
+    stalled = threading.Event()
+
+    def client(self, service: str, region_name: str | None = None, config: Any = None) -> Any:
+        sts = super().client(service, region_name, config)
+        if self.key != "process" or not self.stall.is_set():
+            return sts
+        cls = type(self)
+
+        class Stalls:
+            def assume_role(self, **kw: Any) -> dict[str, Any]:
+                cls.stalled.set()
+                assert cls.go.wait(10), "the test never let the renewal go"
+                return sts.assume_role(**kw)
+
+        return Stalls()
+
+
+@pytest.fixture
+def stalling() -> Any:
+    FakeSession.log, FakeSession.configs = [], []
+    for flag in (StallingSession.stall, StallingSession.go, StallingSession.stalled):
+        flag.clear()
+    yield StallingSession
+    StallingSession.go.set()
+
+
+def test_3a_3_a_stalled_broker_renewal_holds_no_other_caller_up(stalling: Any) -> None:
+    """The broker's renewal is a network call made without the factory's lock: while one
+    caller renews (here stalled), the others keep using the current broker credentials, which
+    are still valid for five minutes. The renewal's STS client is bounded (``CHECK_CONFIG``)."""
+    now = [NOW]
+    factory = SessionFactory(broker_role_arn=BROKER, make_session=stalling, clock=lambda: now[0])
+    factory.assume(CUSTOMER, "ext-1", "a")
+    now[0] = NOW + timedelta(minutes=56)  # renewal due, the current credentials still valid
+    stalling.stall.set()
+    renewer = threading.Thread(target=factory.assume, args=(CUSTOMER, "ext-2", "b"))
+    renewer.start()
+    assert stalling.stalled.wait(5), "no renewal was started"
+    started = time.monotonic()
+    other = factory.assume(CUSTOMER, "ext-3", "c")
+    assert time.monotonic() - started < 1
+    assert other.session.key == "key-CloudopticsBillingReadOnly"
+    assert FakeSession.log[-1] == ("key-CloudopticsBroker", CUSTOMER, "ext-3")
+    stalling.go.set()
+    renewer.join(5)
+    assert not renewer.is_alive()
+    broker_sts = [c for who, c in FakeSession.configs if who == "process"]
+    assert broker_sts == [CHECK_CONFIG, CHECK_CONFIG]
+
+
+def test_3a_3_with_no_usable_broker_credentials_a_caller_waits_a_bounded_time(
+    stalling: Any, monkeypatch: Any
+) -> None:
+    """With no broker credentials to use meanwhile (the first renewal, or expired ones), a
+    caller waits for the renewal in progress at most ``RENEW_WAIT_S``, then fails with a
+    timeout, which the scan check answers as no answer: it is never held until AWS answers."""
+    monkeypatch.setattr(aws, "RENEW_WAIT_S", 0.3)
+    factory = SessionFactory(broker_role_arn=BROKER, make_session=stalling, clock=lambda: NOW)
+    stalling.stall.set()
+    renewer = threading.Thread(target=factory.assume, args=(CUSTOMER, "ext-1", "a"))
+    renewer.start()
+    assert stalling.stalled.wait(5), "no renewal was started"
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        factory.assume(CUSTOMER, "ext-2", "b")
+    assert time.monotonic() - started < 2
+    stalling.go.set()
+    renewer.join(5)
+    assert factory.assume(CUSTOMER, "ext-3", "c").session.key == "key-CloudopticsBillingReadOnly"

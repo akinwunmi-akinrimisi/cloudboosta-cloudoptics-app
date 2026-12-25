@@ -13,7 +13,7 @@ from functools import partial
 from typing import Any, Literal
 
 import anyio.to_thread
-from botocore.exceptions import ConnectTimeoutError, ReadTimeoutError
+from botocore.exceptions import ClientError, ConnectTimeoutError, ReadTimeoutError
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from procrastinate.exceptions import AlreadyEnqueued
 from pydantic import Field
@@ -559,8 +559,12 @@ async def _until(deadline: float, fn: Callable[..., Any], *args: Any) -> Any:
 
 def _failure(exc: Exception, what: str, tenant_id: uuid.UUID) -> str:
     """The error recorded for a check that did not finish, logged by type and ids only."""
-    timed_out = isinstance(exc, TimeoutError | ConnectTimeoutError | ReadTimeoutError)
-    failed = TIMED_OUT if timed_out else type(exc).__name__
+    if isinstance(exc, TimeoutError | ConnectTimeoutError | ReadTimeoutError):
+        failed = TIMED_OUT
+    elif isinstance(exc, ClientError):  # AWS's "not now": its own code, as AWS gave it
+        failed = str(exc.response.get("Error", {}).get("Code", "ClientError"))
+    else:
+        failed = type(exc).__name__
     log.warning("scan check %s for tenant %s did not finish: %s", what, tenant_id, failed)
     return failed
 

@@ -585,12 +585,30 @@ async def test_3a_3_aws_that_never_answers_ends_the_check_with_timeout_not_500(
 STS_URL = "https://sts.eu-west-2.amazonaws.com"
 
 
+def sts_error(code: str, status: int) -> Any:
+    """A ClientError as botocore raises it for STS's answer (STS API reference, Common
+    Errors: ThrottlingException 400, InternalFailure 500, ServiceUnavailable 503)."""
+    from botocore.exceptions import ClientError
+
+    return ClientError(
+        {"Error": {"Code": code, "Message": code}, "ResponseMetadata": {"HTTPStatusCode": status}},
+        "AssumeRole",
+    )
+
+
 @pytest.mark.parametrize(
     ("raised", "error"),
     [
         (EndpointConnectionError(endpoint_url=STS_URL), "EndpointConnectionError"),
         (ConnectTimeoutError(endpoint_url=STS_URL), "Timeout"),
         (ReadTimeoutError(endpoint_url=STS_URL), "Timeout"),
+        # 3a-HOLD-2: AWS answering "not now" is no answer either.
+        (sts_error("Throttling", 400), "Throttling"),
+        (sts_error("ThrottlingException", 400), "ThrottlingException"),
+        (sts_error("RequestLimitExceeded", 400), "RequestLimitExceeded"),
+        (sts_error("InternalFailure", 500), "InternalFailure"),
+        (sts_error("ServiceUnavailable", 503), "ServiceUnavailable"),
+        (sts_error("SomethingNew", 502), "SomethingNew"),
     ],
 )
 async def test_3a_3_aws_unreachable_is_no_answer_not_no_access(
@@ -598,7 +616,8 @@ async def test_3a_3_aws_unreachable_is_no_answer_not_no_access(
 ) -> None:  # type: ignore[no-untyped-def]
     """botocore not reaching STS or not hearing back (a ``BotoCoreError``) is no answer, like
     the deadline: the account shows ``access: false`` with the error, and its stored access is
-    kept. Only an answer from AWS (a ``ClientError`` such as AccessDenied) is "no access"."""
+    kept. So is AWS answering "not now" (throttled, or HTTP 500 and above). Only a real answer
+    from AWS (a ``ClientError`` such as AccessDenied) is "no access"."""
     tenant, connection, account, headers = await setup(client, login, owner_sql)
     aws_world.no_access = set()
     first, last = sorted([account, "555555555555"])

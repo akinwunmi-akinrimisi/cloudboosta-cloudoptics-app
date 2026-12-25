@@ -117,6 +117,35 @@ def _code(exc: Exception) -> str:
     return type(exc).__name__
 
 
+#: AWS's "not now" answers: throttling (the boto3 retries guide's standard-mode throttling
+#: codes; STS documents ``ThrottlingException``) and server errors (HTTP 500 and above; STS
+#: documents ``InternalFailure`` 500 and ``ServiceUnavailable`` 503). They say nothing about
+#: whether the role can be assumed, so the scan check treats them as no answer (ADR-029 §8).
+THROTTLED = frozenset(
+    {
+        "Throttling",
+        "ThrottlingException",
+        "ThrottledException",
+        "RequestThrottledException",
+        "TooManyRequestsException",
+        "ProvisionedThroughputExceededException",
+        "TransactionInProgressException",
+        "RequestLimitExceeded",
+        "BandwidthLimitExceeded",
+        "LimitExceededException",
+        "RequestThrottled",
+        "SlowDown",
+        "EC2ThrottledException",
+    }
+)
+
+
+def not_now(exc: ClientError) -> bool:
+    """Whether AWS answered "not now" (throttled, or a server error) rather than yes or no."""
+    status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode") or 0
+    return _code(exc) in THROTTLED or int(status) >= 500
+
+
 def check_access(
     factory: Any,
     account_id: str,
@@ -127,8 +156,9 @@ def check_access(
     """Assume the resource role once: None when it works, else the error code AWS answered.
 
     Made while a person waits (the scan route), so the STS call is bounded (``CHECK_CONFIG``).
-    AWS giving no answer (botocore's ``BotoCoreError``: unreachable, timed out) is not a "no":
-    it is raised, and the caller keeps the account's stored access (ADR-029 §8)."""
+    AWS giving no answer (botocore's ``BotoCoreError``: unreachable, timed out) or answering
+    "not now" (``not_now``: throttled, a server error) is not a "no": it is raised, and the
+    caller keeps the account's stored access (ADR-029 §8)."""
     try:
         factory.assume(
             resource_role_arn(account_id, stack_name),
@@ -137,6 +167,8 @@ def check_access(
             config=CHECK_CONFIG,
         )
     except ClientError as exc:
+        if not_now(exc):
+            raise
         return _code(exc)
     return None
 

@@ -306,6 +306,24 @@ class CredentialSource(Protocol):
 
 # Broker credentials are renewed this long before they expire.
 REFRESH_BEFORE = timedelta(minutes=5)
+#: How long a caller with no usable broker credentials waits for another caller's renewal
+#: (ADR-029 §8): past one bounded renewal (``CHECK_CONFIG``: two attempts of at most 2 s to
+#: connect and 4 s to read), so a stalled renewal never holds a thread for good.
+RENEW_WAIT_S = 15.0
+
+
+@dataclass
+class _Renewable:
+    """Credentials renewed before they expire, by one caller at a time (``_renewed``)."""
+
+    session: Any = None
+    expires: datetime | None = None
+    renewing: threading.Event | None = None
+
+    def usable(self, now: datetime, margin: timedelta = timedelta(0)) -> Any:
+        if self.session is None or self.expires is None or self.expires - now <= margin:
+            return None
+        return self.session
 
 
 class SessionFactory:
@@ -335,8 +353,8 @@ class SessionFactory:
         self._broker_role_arn = broker_role_arn
         self._make_session = make_session
         self._clock = clock
-        self._process: tuple[Any, datetime] | None = None
-        self._broker: tuple[Any, datetime] | None = None
+        self._process = _Renewable()
+        self._broker = _Renewable()
         self._clients: dict[tuple[str, str, Config], tuple[Any, Any]] = {}
         self._lock = threading.RLock()
 
@@ -347,36 +365,65 @@ class SessionFactory:
             aws_session_token=creds["SessionToken"],
         )
 
-    def _fresh(self, held: tuple[Any, datetime] | None) -> bool:
-        return held is not None and held[1] - self._clock() > REFRESH_BEFORE
+    def _renewed(self, held: _Renewable, renew: Callable[[], dict[str, Any]]) -> Any:
+        """``held``'s session, renewed first when it is due (``REFRESH_BEFORE``).
+
+        The renewal is a network call (STS, Roles Anywhere) and is made without the factory's
+        lock: one caller renews while the others keep using the current credentials until
+        they expire, so a slow or stalled renewal holds no one else up. A caller with nothing
+        usable waits for that renewal at most ``RENEW_WAIT_S``, then fails (``TimeoutError``)."""
+        with self._lock:
+            now = self._clock()
+            fresh = held.usable(now, REFRESH_BEFORE)
+            if fresh is not None:
+                return fresh
+            current = held.usable(now)
+            event = held.renewing
+            mine = event is None
+            if event is None:
+                held.renewing = event = threading.Event()
+        if not mine:
+            if current is not None:
+                return current
+            if event.wait(RENEW_WAIT_S):
+                with self._lock:
+                    renewed = held.usable(self._clock())
+                if renewed is not None:
+                    return renewed
+            raise TimeoutError("the broker's credentials are being renewed or could not be")
+        try:
+            creds = renew()
+            session = self._from_credentials(creds)
+            with self._lock:
+                held.session, held.expires = session, creds["Expiration"]
+            return session
+        finally:
+            with self._lock:
+                held.renewing = None
+            event.set()
 
     def _process_session(self) -> Any:
         if self._credentials is None:
             return self._base
-        if not self._fresh(self._process):
-            creds = self._credentials.fetch()
-            self._process = (self._from_credentials(creds), creds["Expiration"])
-        assert self._process is not None
-        return self._process[0]
+        return self._renewed(self._process, self._credentials.fetch)
 
     def _source(self) -> Any:
-        with self._lock:
-            if not self._broker_role_arn:
-                return self._process_session()
-            if self._fresh(self._broker):
-                assert self._broker is not None
-                return self._broker[0]
-            creds = (
-                self._process_session()
-                .client("sts", region_name=STACK_REGION)
-                .assume_role(
-                    RoleArn=self._broker_role_arn,
-                    RoleSessionName="cloudoptics-broker",
-                    DurationSeconds=3600,
-                )["Credentials"]
+        if not self._broker_role_arn:
+            return self._process_session()
+        role_arn = self._broker_role_arn
+
+        def renew() -> dict[str, Any]:
+            # Bounded like a request's AWS calls (ADR-029 §8): botocore's defaults would let
+            # a stalled STS take minutes, and every caller due a renewal would wait on it.
+            sts = self._process_session().client(
+                "sts", region_name=STACK_REGION, config=CHECK_CONFIG
             )
-            self._broker = (self._from_credentials(creds), creds["Expiration"])
-            return self._broker[0]
+            creds: dict[str, Any] = sts.assume_role(
+                RoleArn=role_arn, RoleSessionName="cloudoptics-broker", DurationSeconds=3600
+            )["Credentials"]
+            return creds
+
+        return self._renewed(self._broker, renew)
 
     def broker_session(self) -> Any:
         """The broker's own session (KMS in Cloudoptics' account uses it)."""
