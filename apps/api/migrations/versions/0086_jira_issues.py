@@ -20,13 +20,13 @@ Both tables: RLS ENABLE + FORCE with the tenant policy, like every tenant table.
 deletes the Jira states with FORCE lifted for the owner inside its transaction (0072, 0075).
 
 Revision ID: 0086
-Revises: 0089 (main's head at a31adb28: ... 0082 -> 0076 -> 0089)
+Revises: 0083 (main's head at 0258d3be: ... 0076 -> 0089 -> 0083)
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0086"
-down_revision = "0089"
+down_revision = "0083"
 branch_labels = None
 depends_on = None
 
