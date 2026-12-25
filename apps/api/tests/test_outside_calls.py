@@ -171,7 +171,7 @@ async def test_3a_3_the_invite_email_goes_out_with_no_connection_or_lock_held(
             "invite": owner_sql("SELECT count(*) FROM invite WHERE email = %s", to)[0][0],
             "audit": owner_sql(
                 "SELECT count(*) FROM audit_log WHERE tenant_id = %s AND action = "
-                "'invite.created' AND after->>'email' = %s",
+                "'invite.created' AND target_id IN (SELECT id::text FROM invite WHERE email = %s)",
                 tenant,
                 to,
             )[0][0],

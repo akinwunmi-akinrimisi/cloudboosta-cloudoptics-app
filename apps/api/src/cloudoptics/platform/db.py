@@ -59,6 +59,9 @@ CONTEXT_SETTINGS = (
     "app.analytics_read",
     "app.deploy_review",
     "app.support_console",
+    # Set only inside migration 0079's retention functions, for their own work, and put back
+    # before they return; one left on would let a request purge.
+    "app.retention",
 )
 #: ``session.info`` keys: the request a session serves, the context ``scope`` last set, and
 #: the support read-only mark (``support.make_read_only``), so ``resume`` restores them.
