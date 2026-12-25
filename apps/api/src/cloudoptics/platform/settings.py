@@ -2,6 +2,7 @@
 
 import re
 import uuid
+from datetime import date
 from functools import lru_cache
 from typing import Literal, Self
 from urllib.parse import urlsplit
@@ -28,7 +29,10 @@ def _workspace_ids(value: str) -> tuple[uuid.UUID, ...]:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="CLOUDOPTICS_", extra="ignore")
+    # A refused value is never quoted in the error (it may be a secret: ADR-032 section 7).
+    model_config = SettingsConfigDict(
+        env_prefix="CLOUDOPTICS_", extra="ignore", hide_input_in_errors=True
+    )
 
     environment: Literal["local", "test", "demo", "staging", "production"] = "local"
     log_level: str = "INFO"
@@ -325,6 +329,30 @@ class Settings(BaseSettings):
     query_cache_entries: int = 512
     query_cache_ttl_seconds: int = 600
 
+    # Plans and billing (PRD v2 4a, ADR-032). Off until the owner turns it on; built against
+    # Stripe's and Paystack's test modes only (founder rule, 24 Dec 2026): live keys are refused.
+    # Off, every billing route answers 404 and nothing calls either provider. Prices and spend
+    # bands come from CLOUDOPTICS_BILLING_CATALOGUE_JSON (else the marked placeholder file,
+    # which staging and production refuse with billing on). The API keys and the webhook
+    # secrets are separate settings, never logged and never returned:
+    # CLOUDOPTICS_BILLING_STRIPE_SECRET_KEY (sk_test_/rk_test_),
+    # CLOUDOPTICS_BILLING_STRIPE_WEBHOOK_SECRET (whsec_),
+    # CLOUDOPTICS_BILLING_PAYSTACK_SECRET_KEY (sk_test_),
+    # CLOUDOPTICS_BILLING_PAYSTACK_WEBHOOK_SECRET (whsec_, the webhook signing secret).
+    billing_enabled: bool = False
+    billing_catalogue_json: str = ""
+    billing_stripe_secret_key: SecretStr = SecretStr("")
+    billing_stripe_webhook_secret: SecretStr = SecretStr("")
+    billing_paystack_secret_key: SecretStr = SecretStr("")
+    billing_paystack_webhook_secret: SecretStr = SecretStr("")
+    # Accept webhooks only from the addresses each provider publishes (read through
+    # ``trusted_ip_header``). Turn off for a local tunnel such as ``stripe listen``.
+    billing_webhook_check_ip: bool = True
+    # Design partners (PRD section 7: free during beta, then a launch price): comma-separated
+    # workspace ids, and the date their free use ends (empty: no end date, founder decision D3).
+    billing_design_partners: str = ""
+    billing_design_partner_until: str = ""
+
     @property
     def trusted_ip_header(self) -> str:
         if self.client_ip_header is not None:
@@ -397,6 +425,83 @@ class Settings(BaseSettings):
         """The architecture moves are on for this workspace: the flag is on and it is listed."""
         return self.costmap_moves and tenant_id in _workspace_ids(self.costmap_moves_workspaces)
 
+    @field_validator(
+        "billing_stripe_secret_key",
+        "billing_stripe_webhook_secret",
+        "billing_paystack_secret_key",
+        "billing_paystack_webhook_secret",
+    )
+    @classmethod
+    def _billing_secret(cls, value: SecretStr, info: ValidationInfo) -> SecretStr:
+        """Test-mode API keys only (Stripe ``sk_test_``/``rk_test_``, Paystack ``sk_test_``),
+        and ``whsec_`` webhook secrets; the refusal never quotes the value."""
+        secret = value.get_secret_value()
+        name = info.field_name or ""
+        if not secret:
+            return value
+        if name.endswith("webhook_secret"):
+            allowed: tuple[str, ...] = ("whsec_",)
+        elif name.startswith("billing_stripe"):
+            allowed = ("sk_test_", "rk_test_")
+        else:
+            allowed = ("sk_test_",)
+        if not secret.startswith(allowed) or not re.fullmatch(r"[A-Za-z0-9_]{8,255}", secret):
+            raise ValueError(
+                f"{name} must start with {' or '.join(allowed)} (test mode only, ADR-032)"
+            )
+        return value
+
+    @field_validator("billing_design_partners")
+    @classmethod
+    def _partner_ids(cls, value: str) -> str:
+        try:
+            _workspace_ids(value)
+        except ValueError as exc:
+            raise ValueError(
+                "billing_design_partners must be comma-separated workspace ids"
+            ) from exc
+        return value
+
+    @field_validator("billing_design_partner_until")
+    @classmethod
+    def _partner_until(cls, value: str) -> str:
+        if value.strip():
+            try:
+                date.fromisoformat(value.strip())
+            except ValueError as exc:
+                raise ValueError(
+                    "billing_design_partner_until must be a date (YYYY-MM-DD)"
+                ) from exc
+        return value.strip()
+
+    @property
+    def design_partner_ids(self) -> tuple[uuid.UUID, ...]:
+        return _workspace_ids(self.billing_design_partners)
+
+    def billing_problems(self) -> list[str]:
+        """Why billing cannot run in staging or production as configured (empty: it can)."""
+        from cloudoptics.billing.catalogue import CatalogueError, parse
+
+        problems = [
+            f"CLOUDOPTICS_{name.upper()} is not set"
+            for name in (
+                "billing_stripe_secret_key",
+                "billing_stripe_webhook_secret",
+                "billing_paystack_secret_key",
+                "billing_paystack_webhook_secret",
+            )
+            if not getattr(self, name).get_secret_value()
+        ]
+        if not self.billing_catalogue_json:
+            problems.append("the billing catalogue is the placeholder file (set the prices)")
+        else:
+            try:
+                if parse(self.billing_catalogue_json).placeholder:
+                    problems.append("the billing catalogue is marked placeholder")
+            except CatalogueError as exc:
+                problems.append(f"the billing catalogue is not usable: {exc}")
+        return problems
+
     @field_validator("costmap_roundtrip_workspace")
     @classmethod
     def _roundtrip_id(cls, value: str) -> str:
@@ -435,6 +540,8 @@ class Settings(BaseSettings):
                 raise ValueError(f"jobs_mode must be 'queue' in {self.environment}")
             if self.local_data_key == DEV_DATA_KEY and not self.kms_required:
                 raise ValueError(f"the development data key is not allowed in {self.environment}")
+            if self.billing_enabled and (problems := self.billing_problems()):
+                raise ValueError(f"billing is on in {self.environment} but " + "; ".join(problems))
         if self.kms_required and not self.kms_key_id:
             raise ValueError("kms_required is set but CLOUDOPTICS_KMS_KEY_ID is not")
         return self

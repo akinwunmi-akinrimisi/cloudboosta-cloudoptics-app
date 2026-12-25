@@ -1,0 +1,399 @@
+"""Stripe (US dollars and pounds), in test mode only (ADR-032; docs read 25 Dec 2026).
+
+- Checkout: a hosted Checkout Session in ``subscription`` mode for one catalogue Price
+  (docs.stripe.com/api/checkout/sessions/create). Card details never reach us (PCI DSS SAQ A).
+- Webhooks: ``Stripe-Signature`` checked on the raw body (``signatures.verify_stripe``); the
+  body is then used for the event id only. The event is retrieved from the API
+  (``GET /v1/events/{id}``) and the objects it names are retrieved too ("Retrieve objects via
+  the API", docs.stripe.com/webhooks), so an amount, a price or a status in a body is never
+  trusted.
+- Plan changes: ``POST /v1/subscriptions/{id}`` on the one item. An upgrade is invoiced now
+  (``proration_behavior=always_invoice``) and applies only if paid
+  (``payment_behavior=pending_if_incomplete``); a downgrade is not prorated
+  (``proration_behavior=none``) and the higher plan is kept to the end of the paid period by
+  the state machine.
+- Cancel: ``cancel_at_period_end=true`` (resume: ``false``), so a cancel never cuts a paid
+  period.
+- Every POST carries an ``Idempotency-Key`` (docs.stripe.com/api/idempotent_requests).
+- ``Stripe-Version`` is pinned, so the shapes read here are the ones documented for it.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from typing import Any
+from urllib.parse import quote, urlsplit
+
+from cloudoptics.billing import catalogue, signatures, state
+from cloudoptics.billing.providers import http
+from cloudoptics.billing.providers.base import (
+    CheckoutReading,
+    CheckoutRequest,
+    CheckoutStarted,
+    InvoiceReading,
+    InvoiceStatus,
+    PaymentProvider,
+    PlanChange,
+    ProviderError,
+    Reading,
+    RefusedReadingError,
+    SubscriptionReading,
+    WebhookEvent,
+)
+from cloudoptics.platform.settings import get_settings
+
+API = "https://api.stripe.com"
+#: docs.stripe.com/api/versioning, read 25 Dec 2026: "The current version is 2026-12-16.endive".
+VERSION = "2026-12-16.endive"
+#: docs.stripe.com/ips, "Webhook notifications", read 25 Dec 2026.
+WEBHOOK_IPS = frozenset(
+    {
+        "3.18.12.63",
+        "3.130.192.231",
+        "13.235.14.237",
+        "13.235.122.149",
+        "18.211.135.69",
+        "35.154.171.200",
+        "52.15.183.38",
+        "54.88.130.119",
+        "54.88.130.237",
+        "54.187.174.169",
+        "54.187.205.235",
+        "54.187.216.72",
+        "35.157.207.129",
+        "3.69.109.8",
+        "3.120.168.93",
+    }
+)
+CHECKOUT_HOSTS = frozenset({"checkout.stripe.com"})
+#: Stripe's minimum ``expires_at`` (30 minutes); a checkout older than this cannot be paid.
+CHECKOUT_MINUTES = 30
+
+_ID = re.compile(r"(evt|cs|sub|in|si|cus|price)_[A-Za-z0-9_]{1,250}")
+
+
+def _ref(value: object, prefix: str) -> str:
+    if not isinstance(value, str) or not _ID.fullmatch(value) or not value.startswith(prefix):
+        raise RefusedReadingError(f"Stripe answered an unexpected {prefix} id")
+    return value
+
+
+def _time(value: object) -> datetime | None:
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise RefusedReadingError("Stripe answered an unexpected timestamp")
+    return datetime.fromtimestamp(value, UTC)
+
+
+def _test_mode(obj: Mapping[str, Any]) -> None:
+    if obj.get("livemode") is not False:
+        raise RefusedReadingError("a live-mode Stripe object (only test mode is allowed)")
+
+
+def _secret() -> str:
+    return get_settings().billing_stripe_secret_key.get_secret_value()
+
+
+async def _get(path: str) -> dict[str, Any]:
+    return await http.call(
+        "stripe", "GET", API + path, secret=_secret(), headers={"Stripe-Version": VERSION}
+    )
+
+
+async def _post(path: str, form: dict[str, str], key: str) -> dict[str, Any]:
+    return await http.call(
+        "stripe",
+        "POST",
+        API + path,
+        secret=_secret(),
+        headers={"Stripe-Version": VERSION, "Idempotency-Key": key},
+        form=form,
+    )
+
+
+def _price(obj: Mapping[str, Any]) -> catalogue.Price:
+    """The catalogue price a Stripe price is, refused unless its amount, currency and interval
+    are the catalogue's (a price edited in the dashboard is not silently accepted)."""
+    price_id = _ref(obj.get("id"), "price_")
+    found = catalogue.load(get_settings().billing_catalogue_json).by_ref("stripe", price_id)
+    if found is None:
+        raise RefusedReadingError("a Stripe price that is not in the catalogue")
+    _test_mode(obj)
+    recurring = obj.get("recurring")
+    if (
+        obj.get("unit_amount") != found.amount_minor
+        or str(obj.get("currency", "")).upper() != found.currency
+        or not isinstance(recurring, dict)
+        or recurring.get("interval") != found.interval
+        or recurring.get("interval_count") != 1
+    ):
+        raise RefusedReadingError("a Stripe price whose amount or interval is not the catalogue's")
+    return found
+
+
+def subscription_reading(sub: Mapping[str, Any], as_of: datetime) -> SubscriptionReading:
+    if sub.get("object") != "subscription":
+        raise RefusedReadingError("Stripe answered something other than a subscription")
+    _test_mode(sub)
+    items = sub.get("items")
+    data = items.get("data") if isinstance(items, dict) else None
+    if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
+        raise RefusedReadingError("a Stripe subscription without exactly one item")
+    item = data[0]
+    if item.get("quantity") != 1:
+        raise RefusedReadingError("a Stripe subscription item with a quantity other than 1")
+    price = item.get("price")
+    if not isinstance(price, dict):
+        raise RefusedReadingError("a Stripe subscription item without a price")
+    status = state.from_stripe(str(sub.get("status")))
+    period_end = _time(item.get("current_period_end"))
+    if status == "canceled":
+        # Canceled now (non-payment, or by Stripe's settings) ends the paid time when it ended;
+        # a cancel at the period end ends it there.
+        period_end = _time(sub.get("ended_at")) or period_end
+    return SubscriptionReading(
+        subscription_ref=_ref(sub.get("id"), "sub_"),
+        customer_ref=_ref(sub.get("customer"), "cus_"),
+        status=status,
+        cancel_at_period_end=sub.get("cancel_at_period_end") is True,
+        period_end=period_end,
+        price=_price(price),
+        item_ref=_ref(item.get("id"), "si_"),
+        as_of=as_of,
+    )
+
+
+_INVOICE_STATUS: dict[str, InvoiceStatus] = {
+    "draft": "draft",
+    "open": "open",
+    "paid": "paid",
+    "uncollectible": "uncollectible",
+    "void": "void",
+}
+
+
+def invoice_reading(inv: Mapping[str, Any]) -> InvoiceReading:
+    if inv.get("object") != "invoice":
+        raise RefusedReadingError("Stripe answered something other than an invoice")
+    _test_mode(inv)
+    currency = str(inv.get("currency", "")).upper()
+    if currency not in ("USD", "GBP"):
+        raise RefusedReadingError("a Stripe invoice in a currency Stripe does not take here")
+    status = _INVOICE_STATUS.get(str(inv.get("status")))
+    due, paid = inv.get("amount_due"), inv.get("amount_paid")
+    issued = _time(inv.get("created"))
+    if status is None or not isinstance(due, int) or not isinstance(paid, int) or issued is None:
+        raise RefusedReadingError("a Stripe invoice without a known status or amounts")
+    parent = inv.get("parent")
+    details = parent.get("subscription_details") if isinstance(parent, dict) else None
+    sub = details.get("subscription") if isinstance(details, dict) else None
+    number = inv.get("number")
+    return InvoiceReading(
+        ref=_ref(inv.get("id"), "in_"),
+        number=number[:64] if isinstance(number, str) else None,
+        status=status,
+        currency=currency,  # type: ignore[arg-type]
+        amount_due_minor=due,
+        amount_paid_minor=paid,
+        period_start=_time(inv.get("period_start")),
+        period_end=_time(inv.get("period_end")),
+        issued_at=issued,
+        subscription_ref=_ref(sub, "sub_") if sub is not None else None,
+        customer_ref=_ref(inv.get("customer"), "cus_") if inv.get("customer") else None,
+    )
+
+
+def checkout_reading(session: Mapping[str, Any]) -> CheckoutReading | None:
+    """None for a session that is not one of ours (not subscription mode, no reference)."""
+    if session.get("object") != "checkout.session":
+        raise RefusedReadingError("Stripe answered something other than a checkout session")
+    _test_mode(session)
+    reference = session.get("client_reference_id")
+    if session.get("mode") != "subscription" or not isinstance(reference, str):
+        return None
+    currency = str(session.get("currency", "")).upper()
+    if currency not in ("USD", "GBP"):
+        raise RefusedReadingError("a Stripe checkout in a currency Stripe does not take here")
+    status = session.get("status")
+    paid = session.get("payment_status") in ("paid", "no_payment_required")
+    sub = session.get("subscription")
+    customer = session.get("customer")
+    amount = session.get("amount_total")
+    return CheckoutReading(
+        checkout_id=reference,
+        session_ref=_ref(session.get("id"), "cs_"),
+        status="complete"
+        if status == "complete" and paid
+        else "expired"
+        if status == "expired"
+        else "open",
+        currency=currency,  # type: ignore[arg-type]
+        amount_minor=amount if isinstance(amount, int) else None,
+        customer_ref=_ref(customer, "cus_") if customer else None,
+        subscription_ref=_ref(sub, "sub_") if sub else None,
+    )
+
+
+class Stripe:
+    """Every capability of the Stripe plug-in."""
+
+    # --- Webhooks ---------------------------------------------------------------------------
+
+    def verify(self, headers: Mapping[str, str], body: bytes, now: int) -> WebhookEvent:
+        secret = get_settings().billing_stripe_webhook_secret.get_secret_value()
+        signatures.verify_stripe(headers.get("stripe-signature"), body, secret, now=now)
+        try:
+            event = json.loads(body)
+        except ValueError:
+            raise signatures.SignatureError("the body is not JSON") from None
+        if not isinstance(event, dict) or event.get("object") != "event":
+            raise signatures.SignatureError("the body is not a Stripe event")
+        event_id = event.get("id")
+        event_type = event.get("type")
+        if not isinstance(event_id, str) or not _ID.fullmatch(event_id):
+            raise signatures.SignatureError("the event has no id")
+        if not event_id.startswith("evt_"):
+            raise signatures.SignatureError("the event has no id")
+        if not isinstance(event_type, str) or not re.fullmatch(r"[a-z_.]{1,100}", event_type):
+            raise signatures.SignatureError("the event has no type")
+        return WebhookEvent("stripe", event_id, event_type, event_id)
+
+    async def read(self, event: WebhookEvent) -> Reading:
+        """The event as Stripe has it, and the objects it names, read from the API."""
+        found = await _get(f"/v1/events/{quote(event.object_ref, safe='')}")
+        if found.get("id") != event.object_ref or found.get("object") != "event":
+            raise RefusedReadingError("Stripe answered another event")
+        _test_mode(found)
+        event_type = str(found.get("type", ""))
+        data = found.get("data")
+        obj = data.get("object") if isinstance(data, dict) else None
+        if not isinstance(obj, dict):
+            return Reading()
+        if event_type.startswith("checkout.session."):
+            return await self._read_session(_ref(obj.get("id"), "cs_"))
+        if event_type.startswith("customer.subscription."):
+            return Reading(subscription=await self.fetch(_ref(obj.get("id"), "sub_")))
+        if event_type.startswith("invoice."):
+            invoice = invoice_reading(await _get(f"/v1/invoices/{_ref(obj.get('id'), 'in_')}"))
+            sub = await self.fetch(invoice.subscription_ref) if invoice.subscription_ref else None
+            return Reading(subscription=sub, invoice=invoice)
+        return Reading()
+
+    async def _read_session(self, session_id: str) -> Reading:
+        session = await _get(f"/v1/checkout/sessions/{session_id}")
+        checkout = checkout_reading(session)
+        if checkout is None:
+            return Reading()
+        sub = invoice = None
+        if checkout.subscription_ref and checkout.status == "complete":
+            sub = await self.fetch(checkout.subscription_ref)
+            # The first invoice: its own event may come before the workspace is known.
+            if session.get("invoice"):
+                invoice = invoice_reading(
+                    await _get(f"/v1/invoices/{_ref(session.get('invoice'), 'in_')}")
+                )
+        return Reading(subscription=sub, invoice=invoice, checkout=checkout)
+
+    # --- Checkout ---------------------------------------------------------------------------
+
+    async def start(self, request: CheckoutRequest) -> CheckoutStarted:
+        expires = int(datetime.now(UTC).timestamp()) + CHECKOUT_MINUTES * 60 + 60
+        form = {
+            "mode": "subscription",
+            "line_items[0][price]": request.price.provider_ref,
+            "line_items[0][quantity]": "1",
+            "client_reference_id": request.checkout_id,
+            "success_url": request.success_url,
+            "cancel_url": request.cancel_url,
+            "expires_at": str(expires),
+            "metadata[checkout]": request.checkout_id,
+            "metadata[workspace]": request.tenant_id,
+            "subscription_data[metadata][checkout]": request.checkout_id,
+            "subscription_data[metadata][workspace]": request.tenant_id,
+        }
+        if request.customer_ref:
+            form["customer"] = request.customer_ref
+        session = await _post("/v1/checkout/sessions", form, key=f"checkout-{request.checkout_id}")
+        if session.get("object") != "checkout.session":
+            raise RefusedReadingError("Stripe answered something other than a checkout session")
+        _test_mode(session)
+        url = session.get("url")
+        if not isinstance(url, str) or not _hosted(url, CHECKOUT_HOSTS):
+            raise RefusedReadingError("Stripe answered a checkout page that is not Stripe's")
+        if session.get("client_reference_id") != request.checkout_id:
+            raise RefusedReadingError("Stripe answered another checkout")
+        return CheckoutStarted(session_ref=_ref(session.get("id"), "cs_"), url=url)
+
+    async def read_checkout(self, session_ref: str, checkout_id: str) -> Reading:
+        reading = await self._read_session(_ref(session_ref, "cs_"))
+        if reading.checkout is not None and reading.checkout.checkout_id != checkout_id:
+            raise RefusedReadingError("Stripe answered another checkout")
+        return reading
+
+    # --- Subscriptions ----------------------------------------------------------------------
+
+    async def fetch(self, subscription_ref: str) -> SubscriptionReading:
+        sub = await _get(f"/v1/subscriptions/{_ref(subscription_ref, 'sub_')}")
+        return subscription_reading(sub, datetime.now(UTC))
+
+    async def change(
+        self, current: SubscriptionReading, price: catalogue.Price, *, upgrade: bool, key: str
+    ) -> PlanChange:
+        if current.item_ref is None:
+            raise ProviderError("the Stripe subscription has no item", retry=False)
+        form = {
+            "items[0][id]": current.item_ref,
+            "items[0][price]": price.provider_ref,
+            "proration_behavior": "always_invoice" if upgrade else "none",
+        }
+        if upgrade:
+            form["payment_behavior"] = "pending_if_incomplete"
+        sub = await _post(f"/v1/subscriptions/{current.subscription_ref}", form, key=key)
+        return PlanChange(reading=subscription_reading(sub, datetime.now(UTC)))
+
+    async def _set_cancel(
+        self, current: SubscriptionReading, cancel: bool, key: str
+    ) -> SubscriptionReading:
+        form = {"cancel_at_period_end": "true" if cancel else "false"}
+        sub = await _post(f"/v1/subscriptions/{current.subscription_ref}", form, key=key)
+        return subscription_reading(sub, datetime.now(UTC))
+
+    async def cancel(self, current: SubscriptionReading, *, key: str) -> SubscriptionReading:
+        return await self._set_cancel(current, True, key)
+
+    async def resume(self, current: SubscriptionReading, *, key: str) -> SubscriptionReading:
+        return await self._set_cancel(current, False, key)
+
+
+def _hosted(url: str, hosts: frozenset[str]) -> bool:
+    parts = urlsplit(url)
+    return parts.scheme == "https" and parts.hostname in hosts and parts.port is None
+
+
+class _CheckoutCapability:
+    def __init__(self, impl: Stripe) -> None:
+        self._impl = impl
+
+    async def start(self, request: CheckoutRequest) -> CheckoutStarted:
+        return await self._impl.start(request)
+
+    async def read(self, session_ref: str, checkout_id: str) -> Reading:
+        return await self._impl.read_checkout(session_ref, checkout_id)
+
+
+def build() -> PaymentProvider:
+    impl = Stripe()
+    return PaymentProvider(
+        name="stripe",
+        currencies=("USD", "GBP"),
+        intervals=("month", "year"),
+        webhooks=impl,
+        checkout=_CheckoutCapability(impl),
+        subscriptions=impl,
+        webhook_ips=WEBHOOK_IPS,
+        checkout_hosts=CHECKOUT_HOSTS,
+    )
