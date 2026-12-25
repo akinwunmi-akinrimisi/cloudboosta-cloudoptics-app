@@ -231,7 +231,6 @@ def describe(
     if r.status == "no_credits":
         return None
     after = f"the bill is then about {money(r.spend_before_credits_usd_month)} a month"
-    left = money(r.remaining_exact if r.remaining_exact is not None else Decimal(0))
     if r.status == "no_balance":
         return (
             f"{money(r.applied_month_usd)} of credits applied this month. Enter the remaining "
@@ -250,6 +249,7 @@ def describe(
         if r.expiry_unknown
         else ""
     )
+    left = money(r.remaining_exact if r.remaining_exact is not None else Decimal(0))
     if r.days_left is None or r.depletion_date is None:
         return f"{left} of credits left; none applied in the last 30 days.{unknown}"
     end = "expire" if r.expires_first else "run out"

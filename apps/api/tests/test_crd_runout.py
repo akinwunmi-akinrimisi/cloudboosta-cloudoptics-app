@@ -20,6 +20,7 @@ from decimal import Decimal
 
 from cloudoptics.credits import runout
 from cloudoptics.credits.runout import Credit
+from cloudoptics.trends import forecast
 
 D = Decimal
 SEP20, SEP30 = date(2026, 9, 20), date(2026, 9, 30)
@@ -198,3 +199,15 @@ def test_crd_ac3_the_first_full_month_follows_the_run_out_month() -> None:
     assert runout.first_full_month(date(2026, 12, 2), date(2026, 11, 1)) == date(2027, 1, 1)
     # Ran out before the latest bills: the month after the latest bills.
     assert runout.first_full_month(date(2027, 1, 10), date(2027, 3, 20)) == date(2027, 4, 1)
+
+
+def test_crd_ac3_the_first_months_bill_keeps_its_amount_before_rounding() -> None:
+    """Review 4: the first full month's bill carries its amount before rounding to the cent,
+    so a conversion rounds once: USD 620.093 at NGN 1,550.25 is NGN 961,299.17, not the
+    961,294.52 of the USD rounded to 620.09 first."""
+    line = forecast.Fit(20.003, 0.0, 0.0, 20.003, "run_rate")
+    bill = forecast.project(line, date(2026, 9, 1), date(2027, 1, 1), 0.0, 0.0, 3)
+    assert bill.amount == 620.09  # the USD figure shown, to the cent
+    amount, low, high = bill.exact_amounts()
+    assert amount == Decimal("620.093") and low < amount < high
+    assert (amount * Decimal("1550.25")).quantize(Decimal("0.01")) == Decimal("961299.17")

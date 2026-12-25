@@ -1300,6 +1300,7 @@ items:
       - "apps/api/tests/test_crd_runout.py::test_crd_ac3_a_day_of_credits_given_back_returns_to_the_credit_in_use"
       - "apps/api/tests/test_crd_runout.py::test_crd_ac3_days_left_count_from_today"
       - "apps/api/tests/test_crd_runout.py::test_crd_ac3_the_first_full_month_follows_the_run_out_month"
+      - "apps/api/tests/test_crd_runout.py::test_crd_ac3_the_first_months_bill_keeps_its_amount_before_rounding"
       - "apps/api/tests/test_crd.py::test_crd_ac2_ac3_several_credits_in_the_readers_currency"
       - "apps/api/tests/test_crd.py::test_crd_ac3_the_balance_takes_one_total_or_each_credit"
       - "apps/api/tests/test_crd.py::test_crd_ac3_used_up_zero_burn_and_an_outdated_balance"

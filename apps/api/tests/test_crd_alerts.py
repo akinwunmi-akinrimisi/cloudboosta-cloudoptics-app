@@ -357,10 +357,12 @@ async def test_crd_ac5_a_typo_corrected_within_the_day_never_re_arms(
     typo = {**right, "amountUsd": 15000}
     assert (await alerts.run(t, SEP30)).sent == 1  # 90 days
     assert (await client.put(url, json=typo, headers=admin)).is_success
-    assert (await alerts.run(t, SEP30 + timedelta(minutes=5))).sent == 0
+    # The hourly poll can look twice while the typo stands: still not a day.
+    for later in (timedelta(minutes=5), timedelta(minutes=55)):
+        assert (await alerts.run(t, SEP30 + later)).sent == 0
     assert rows(owner_sql, tid)[0][:3] == (90, 1, "sent")
     assert (await client.put(url, json=right, headers=admin)).is_success
-    for later in (timedelta(minutes=50), timedelta(days=2)):
+    for later in (timedelta(minutes=65), timedelta(days=2)):
         assert (await alerts.run(t, SEP30 + later)).sent == 0
     assert [r[:3] for r in rows(owner_sql, tid)] == [
         (90, 1, "sent"),
@@ -382,17 +384,30 @@ async def test_crd_ac5_a_balance_without_an_expiry_never_re_arms(
 ) -> None:
     """Review 2: a v1 balance with no expiry date may run out sooner than its burn says, so a
     far date read from it is never far enough to re-arm (and is never ``ok``)."""
-    tenant, _, _ = await setup(client, login, owner_sql)
+    tenant, admin, url = await setup(client, login, owner_sql)
     tid, t = tenant["id"], uuid.UUID(tenant["id"])
-    assert (await alerts.run(t, SEP30)).sent == 1
-    owner_sql(LEGACY_BALANCE, tid, 15000, "2026-09-20")
+    assert (await alerts.run(t, SEP30)).sent == 1  # 90 days
+    body = {"amountUsd": 300, "asOf": "2026-09-20", "expiresOn": "2027-06-30"}
+    assert (await client.put(url, json=body, headers=admin)).is_success  # 20 days
+    assert (await alerts.run(t, SEP30 + timedelta(hours=1))).sent == 1
+    fired = [(90, 1, "sent"), (30, 1, "sent"), (7, 1, "armed")]
+    assert [r[:3] for r in rows(owner_sql, tid)] == fired
+    # About 60 days, past 45 (1.5 times 30), but without an expiry date: the date is only the
+    # latest it could be, so the 30 never re-arms, however long it holds.
+    owner_sql(LEGACY_BALANCE, tid, 900, "2026-09-20")
+    runway = (
+        await client.get(f"{url.removesuffix('/balance')}?today=2026-10-01", headers=admin)
+    ).json()
+    assert (runway["status"], runway["expiryUnknown"]) == ("ending_soon", True)
+    assert runway["daysLeft"] > 45
     for later in (timedelta(days=1), timedelta(days=3)):
         assert (await alerts.run(t, SEP30 + later)).sent == 0
-    assert [r[:3] for r in rows(owner_sql, tid)] == [
-        (90, 1, "sent"),
-        (30, 1, "armed"),
-        (7, 1, "armed"),
-    ]
+    assert [r[:3] for r in rows(owner_sql, tid)] == fired
+    # Far out without an expiry date is not a countdown at all (expiry_unknown): nothing moves.
+    owner_sql(LEGACY_BALANCE, tid, 15000, "2026-09-20")
+    for later in (timedelta(days=4), timedelta(days=6)):
+        assert (await alerts.run(t, SEP30 + later)).sent == 0
+    assert [r[:3] for r in rows(owner_sql, tid)] == fired
 
 
 async def test_crd_ac5_the_email_shows_the_figures_the_app_shows(
@@ -400,7 +415,8 @@ async def test_crd_ac5_the_email_shows_the_figures_the_app_shows(
 ) -> None:
     """Review 4: the email converts the same exact amounts as the app, rounding once. A burn of
     USD 15.004 a day at NGN 1,550.25 is NGN 23,259.95 in both (23,259.951), not NGN 23,253.75
-    (the USD rounded to 15.00 first)."""
+    (the USD rounded to 15.00 first); USD 1,320.392 left is NGN 2,046,937.70, not the
+    2,046,934.60 of 1,320.39."""
     tenant, admin, connection = await workspace(client, login, owner_sql)
     tid, t = tenant["id"], uuid.UUID(tenant["id"])
     day = date(2026, 9, 1)
@@ -416,18 +432,19 @@ async def test_crd_ac5_the_email_shows_the_figures_the_app_shows(
         "FROM generate_series('2026-09-01'::date, '2026-09-30'::date, interval '1 day') AS d",
         me["id"],
     )
-    # 1,350.40 left at 15.004 a day: 90 days.
-    body = {"amountUsd": 1350.4, "asOf": "2026-09-30", "expiresOn": "2027-06-30"}
+    # 1,350.40 on 28 Sep, less two days at 15.004: 1,320.392 left, 88 days.
+    body = {"amountUsd": 1350.4, "asOf": "2026-09-28", "expiresOn": "2027-06-30"}
     url = f"/v1/tenants/{tid}/costs/credits"
     assert (await client.put(f"{url}/balance", json=body, headers=admin)).is_success
     app = (await client.get(f"{url}?today=2026-09-30", headers=admin)).json()
     assert (app["burnShown"]["amount"], app["burnShown"]["currency"]) == ("23259.95", "NGN")
     assert app["burnUsdDay"] == 15.0  # the USD figure beside it, to the cent
-    assert app["remainingShown"]["amount"] == "2093457.60"
+    assert app["remainingShown"]["amount"] == "2046937.70"
+    assert app["remainingUsd"] == 1320.39
     cliff = (await client.get(f"{url}/cliff?today=2026-09-30", headers=admin)).json()
     assert (await alerts.run(t, SEP30)).sent == 1
     (mail,) = mailbox.to(me["email"])
-    assert "(NGN 23,259.95 a day)" in mail.text and "(NGN 2,093,457.60 left)" in mail.text
+    assert "(NGN 23,259.95 a day)" in mail.text and "(NGN 2,046,937.70 left)" in mail.text
     assert f"about NGN {Decimal(cliff['billShown']['amount']):,.2f}" in mail.text
 
 
