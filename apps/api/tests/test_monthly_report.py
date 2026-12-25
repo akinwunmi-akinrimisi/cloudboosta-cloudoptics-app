@@ -11,7 +11,6 @@ from test_budgets import workspace
 from test_digest import gbp_rates, member, recommendation
 from test_invites import Outbox, outbox  # noqa: F401 (fixture)
 
-from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.reporting import monthly
 
 AUG, SEP = date(2026, 8, 1), date(2026, 9, 1)
@@ -29,10 +28,7 @@ def test_the_report_is_due_on_the_third_working_day_from_six_local() -> None:
 
 
 async def run(tenant_id: str, now: datetime) -> int:
-    tid = uuid.UUID(tenant_id)
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=tid)
-        return await monthly.send_due(session, tid, now)
+    return await monthly.send_due(uuid.UUID(tenant_id), now)
 
 
 async def test_cur_ac4_ac5_the_report_is_made_once_emailed_and_kept(

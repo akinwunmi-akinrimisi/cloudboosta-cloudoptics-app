@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -14,10 +15,13 @@ from sqlalchemy import text
 from cloudoptics.audit import log as audit
 from cloudoptics.fx import view as fx_view
 from cloudoptics.identity.deps import AdminAccess, Session, ViewerAccess
+from cloudoptics.platform import db
 from cloudoptics.platform.api import ApiModel, user_actor
 from cloudoptics.platform.conditional import ConditionalGet
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.reporting import digest, monthly
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1/tenants/{tenant_id}/digest", tags=["reporting"])
 
@@ -204,14 +208,36 @@ async def send_report(
     if built is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No bills for this month")
     await monthly.store(session, access.tenant_id, built, access.user.id)
-    sent = await monthly.email(session, access.tenant_id, built, again=True)
-    await audit.record(
-        session,
-        tenant_id=access.tenant_id,
-        actor=user_actor(request, access.user.id),
-        action="report.sent",
-        target_type="report",
-        target_id=month,
-        after={"sentTo": sent},
-    )
+    emails = await monthly.outgoing(session, access.tenant_id, built, again=True)
+    # The stored report commits, which releases its row (the upsert's lock) and gives the
+    # connection back before Postmark is called (ADR-029 §8); the email log and the audit
+    # row, which says how many went out, are written after the send.
+    await db.release(session)
+    results = await monthly.deliver_all(emails, access.tenant_id)
+    sent = sum(status == "sent" for status, _ in results)
+    try:
+        await db.resume(session)
+        await monthly.record(session, access.tenant_id, built.month, emails, results)
+        await audit.record(
+            session,
+            tenant_id=access.tenant_id,
+            actor=user_actor(request, access.user.id),
+            action="report.sent",
+            target_type="report",
+            target_id=month,
+            after={"sentTo": sent},
+        )
+    except Exception as exc:
+        if not db.is_busy(exc):
+            raise
+        # The report is stored and the emails went out: a "busy, try again" would send them
+        # all again. The answer stands; the email log and audit lines are missing, as after a
+        # crash here.
+        log.warning(
+            "monthly report %s for tenant %s sent, not recorded: %s",
+            month,
+            access.tenant_id,
+            type(exc).__name__,
+        )
+        await session.rollback()
     return SendResult(sent_to=sent, report=built)

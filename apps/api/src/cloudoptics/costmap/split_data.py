@@ -11,25 +11,36 @@ Response shape: Data Exports API reference, GetExport, read 16 Dec 2026:
 is ``"TRUE"`` or ``"FALSE"``. Data Exports runs in us-east-1.
 
 Checks run once a day from the cost job (``daily_check``, only while the offer is on) and on
-demand from the split-data route (Task 8, rate-limited).
+demand from the split-data route (Task 8, rate-limited; ``check_now``, which makes its AWS calls
+with no database connection held, ADR-029 §8).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
+from functools import partial
 from typing import Any, Literal
 
+import anyio
 from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
-from cloudoptics.connectors.aws import STACK_REGION, session_name
-from cloudoptics.connectors.service import get_connection, get_session_factory, read_external_id
+from cloudoptics.connectors.aws import CHECK_CONFIG, STACK_REGION, session_name
+from cloudoptics.connectors.service import (
+    get_connection,
+    get_session_factory,
+    open_external_id,
+    read_external_id,
+    store_external_id,
+)
+from cloudoptics.platform import db
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.settings import get_settings
 
@@ -40,6 +51,9 @@ State = Literal["off", "waiting", "on", "unknown"]
 SESSION_JOB = "map-split"
 SERVICE = "bcm-data-exports"
 CHECK_EVERY = "24 hours"
+#: The route's outside calls (the External ID's decryption, AssumeRole, GetExport) end within
+#: this many seconds, the scan check's budget (connectors/routes.py CHECK_DEADLINE_S, ADR-029 §8).
+CHECK_DEADLINE_S = 8.0
 
 STATE_SQL = (
     "SELECT c.split_export, c.split_checked_at, "
@@ -115,6 +129,40 @@ async def _start_cost(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> None:
     await jobs.start_cost(tenant_id, connection_id)
 
 
+def _read_export(
+    factory: Any, conn: Any, external_id: str, tenant_id: uuid.UUID, *, bounded: bool = False
+) -> SplitExport:
+    """The export definition read with the billing role (blocking: run it in a thread). Any
+    AWS error (AccessDenied, ResourceNotFound, unreachable, ...) is ``unknown``. ``bounded``:
+    a person waits, so both calls use ``CHECK_CONFIG`` (the job keeps its defaults)."""
+    bound: dict[str, Any] = {"config": CHECK_CONFIG} if bounded else {}
+    try:
+        aws = factory.assume(
+            conn.role_arn, external_id, session_name(tenant_id, SESSION_JOB), **bound
+        )
+        client = aws.client(SERVICE, STACK_REGION, **bound)
+        return export_includes_split(client.get_export(ExportArn=conn.cur_export_arn))
+    except (ClientError, BotoCoreError) as exc:
+        code = (
+            exc.response.get("Error", {}).get("Code", "ClientError")
+            if isinstance(exc, ClientError)
+            else type(exc).__name__
+        )
+        log.warning("costmap split data: connection %s export check (%s)", conn.id, code)
+        return "unknown"
+
+
+def _readable(conn: Any) -> bool:
+    return bool(conn.cur_export_arn and conn.role_arn and conn.external_id_enc)
+
+
+async def _store(session: AsyncSession, connection_id: uuid.UUID, found: SplitExport) -> bool:
+    """Store what was found; True when it changed."""
+    before = (await session.execute(text(BEFORE_SQL), {"c": connection_id})).scalar_one_or_none()
+    await session.execute(text(STORE_SQL), {"c": connection_id, "export": found})
+    return before != found
+
+
 async def check_export(
     tenant_id: uuid.UUID, connection_id: uuid.UUID, *, recost: bool = True
 ) -> SplitExport:
@@ -128,41 +176,57 @@ async def check_export(
     async with maker() as session, session.begin():
         await scope(session, tenant_id=tenant_id)
         conn = await get_connection(session, connection_id)
-        external_id = (
-            await read_external_id(session, conn, tenant_id)
-            if conn.cur_export_arn and conn.role_arn and conn.external_id_enc
-            else None
-        )
+        external_id = await read_external_id(session, conn, tenant_id) if _readable(conn) else None
     found: SplitExport = "unknown"
     if external_id is not None:
-        factory = get_session_factory()
-
-        def _read() -> SplitExport:
-            try:
-                aws = factory.assume(
-                    conn.role_arn, external_id, session_name(tenant_id, SESSION_JOB)
-                )
-                client = aws.client(SERVICE, STACK_REGION)
-                return export_includes_split(client.get_export(ExportArn=conn.cur_export_arn))
-            except (ClientError, BotoCoreError) as exc:
-                code = (
-                    exc.response.get("Error", {}).get("Code", "ClientError")
-                    if isinstance(exc, ClientError)
-                    else type(exc).__name__
-                )
-                log.warning(
-                    "costmap split data: connection %s export check (%s)", connection_id, code
-                )
-                return "unknown"
-
-        found = await run_in_threadpool(_read)
+        found = await run_in_threadpool(
+            _read_export, get_session_factory(), conn, external_id, tenant_id
+        )
     async with maker() as session, session.begin():
         await scope(session, tenant_id=tenant_id)
-        before = (
-            await session.execute(text(BEFORE_SQL), {"c": connection_id})
-        ).scalar_one_or_none()
-        await session.execute(text(STORE_SQL), {"c": connection_id, "export": found})
-    if recost and before != found:
+        changed = await _store(session, connection_id, found)
+    if recost and changed:
+        await _start_cost(tenant_id, connection_id)
+    return found
+
+
+def _read_now(factory: Any, conn: Any, tenant_id: uuid.UUID) -> tuple[SplitExport, bytes | None]:
+    """``check_now``'s outside calls, every one bounded (``CHECK_CONFIG``): the External ID
+    (KMS with the request's client), AssumeRole, GetExport. Also the External ID's new
+    ciphertext when the stored one predates KMS."""
+    external_id, upgraded = open_external_id(conn, tenant_id, waited=True)
+    found = _read_export(factory, conn, external_id, tenant_id, bounded=True)
+    return found, upgraded
+
+
+async def check_now(
+    session: AsyncSession, tenant_id: uuid.UUID, connection_id: uuid.UUID
+) -> SplitExport:
+    """The split-data route's check, while a person waits (ADR-029 §8). The connection is
+    read in the request's transaction, which then commits and gives its connection back
+    (``db.release``; it has only read, so a "busy" 503 at ``resume`` leaves nothing half
+    done); the outside calls run in a thread within ``CHECK_DEADLINE_S`` with no connection
+    held (past it the export is ``unknown``, as botocore's own timeouts were); the result is
+    stored in the request's second transaction with the same context (``db.resume``), and
+    the map costed again when it changed. KMS refusing the External ID still fails the
+    request, as it did."""
+    conn = await get_connection(session, connection_id)
+    await db.release(session)
+    found: SplitExport = "unknown"
+    upgraded: bytes | None = None
+    if _readable(conn):
+        try:
+            async with asyncio.timeout(CHECK_DEADLINE_S):
+                found, upgraded = await anyio.to_thread.run_sync(
+                    partial(_read_now, get_session_factory(), conn, tenant_id),
+                    abandon_on_cancel=True,
+                )
+        except TimeoutError:
+            log.warning("costmap split data: connection %s export check (Timeout)", conn.id)
+    await db.resume(session)
+    # Rewritten only while the row still holds the ciphertext that was decrypted.
+    await store_external_id(session, conn, upgraded)
+    if await _store(session, connection_id, found):
         await _start_cost(tenant_id, connection_id)
     return found
 

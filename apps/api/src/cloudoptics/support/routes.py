@@ -141,7 +141,8 @@ async def create_grant(body: GrantCreate, staff: Staff, session: Session) -> Gra
         body.ticket_ref,
         grant.expires_at,
     )
-    await service.notify_admins(session, body.tenant_id, email)
+    # Sent once this request has committed, with no connection or lock held (ADR-029 §8).
+    service.notify_admins(session, body.tenant_id, email)
     # Audit last: the chain's advisory lock is then held only until commit.
     after: dict[str, object] = {
         "justification": body.justification,

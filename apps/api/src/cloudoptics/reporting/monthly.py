@@ -17,6 +17,7 @@ The Reports page shows it with a print layout, so the browser saves it as PDF.
 
 from __future__ import annotations
 
+import asyncio
 import calendar
 import html
 import json
@@ -40,8 +41,9 @@ from cloudoptics.fx import view as fx_view
 from cloudoptics.fx.shown import ShownMoney
 from cloudoptics.ingestion import queries as costs
 from cloudoptics.notifications import preferences
-from cloudoptics.notifications.email import Email, EmailError, get_mailer
+from cloudoptics.notifications.email import Email, deliver
 from cloudoptics.platform.api import ApiModel
+from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.platform.ids import uuid7
 from cloudoptics.platform.settings import get_settings
 from cloudoptics.providers import naming
@@ -739,11 +741,17 @@ def dedupe_key(month: str, email: str) -> str:
     return f"report:{month}:{email}"
 
 
-async def email(
+#: The report's emails go out this many at once, each within ``SEND_TIMEOUT_S``. Postmark's
+#: Email API documents no rate or concurrency limit (read 25 Dec 2026), so this only keeps a
+#: workspace with many recipients from opening that many connections at the same moment.
+SEND_PARALLEL = 25
+
+
+async def outgoing(
     session: AsyncSession, tenant_id: uuid.UUID, report: MonthlyReport, *, again: bool = False
-) -> int:
-    """Email the report to its recipients who have not had it (everyone with ``again``).
-    One email per recipient. Returns emails sent."""
+) -> list[Email]:
+    """The report's emails, one per recipient who has not had it (everyone with ``again``),
+    each in the recipient's own currency. Made inside the transaction, sent after it."""
     currency_of = await recipient_currencies(session, tenant_id)
     to = sorted(currency_of)
     if not again:
@@ -758,20 +766,36 @@ async def email(
             )
         }
         to = [e for e in to if dedupe_key(report.month, e) not in done]
-    if not to:
-        return 0
-    sent = 0
+    emails = []
     for address in to:
         subject, body_text, body_html = render(report, get_settings().app_url, currency_of[address])
-        status, error = "sent", None
-        try:
-            await get_mailer().send(
-                Email([address], subject, body_text, body_html, tag="monthly-report")
-            )
-            sent += 1
-        except EmailError as exc:
-            status, error = "failed", str(exc)
-            log.warning("monthly report for %s not sent: %s", tenant_id, exc)
+        emails.append(Email([address], subject, body_text, body_html, tag="monthly-report"))
+    return emails
+
+
+async def deliver_all(emails: list[Email], tenant_id: uuid.UUID) -> list[tuple[str, str | None]]:
+    """Send the report's emails with no connection or lock held (ADR-029 §8), up to
+    ``SEND_PARALLEL`` at once, each within ``SEND_TIMEOUT_S``: so for up to that many
+    recipients the whole send takes one email's time. Each email's ``(status, error)``, in
+    order; never raises (``deliver``)."""
+    gate = asyncio.Semaphore(SEND_PARALLEL)
+
+    async def one(email: Email) -> tuple[str, str | None]:
+        async with gate:
+            return await deliver(email, what="monthly report", ref=f"for tenant {tenant_id}")
+
+    return list(await asyncio.gather(*(one(e) for e in emails)))
+
+
+async def record(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    month: str,
+    emails: list[Email],
+    results: list[tuple[str, str | None]],
+) -> int:
+    """Each email's line in the email log, after the send. Returns emails sent."""
+    for email, (status, error) in zip(emails, results, strict=True):
         await session.execute(
             text(
                 "INSERT INTO notification (id, tenant_id, kind, dedupe_key, recipients, "
@@ -783,29 +807,45 @@ async def email(
             {
                 "id": uuid7(),
                 "t": tenant_id,
-                "k": dedupe_key(report.month, address),
-                "to": [address],
-                "subject": subject,
+                "k": dedupe_key(month, email.to[0]),
+                "to": email.to,
+                "subject": email.subject,
                 "status": status,
                 "error": error,
             },
         )
-    return sent
+    return sum(status == "sent" for status, _ in results)
 
 
-async def send_due(session: AsyncSession, tenant_id: uuid.UUID, now: datetime) -> int:
-    """Make and email last month's report when it is due. Inside a tenant-scoped
-    transaction. Returns emails sent."""
-    tz_name = (
-        await session.execute(text("SELECT time_zone FROM tenant WHERE id = :t"), {"t": tenant_id})
-    ).scalar_one()
-    month = due(now, tz_name)
-    if month is None:
-        return 0
-    report = await stored(session, month)
-    if report is None:
-        report = await build(session, tenant_id, month)
-        if report is None:
+async def send_due(tenant_id: uuid.UUID, now: datetime) -> int:
+    """Make and email last month's report when it is due (the job). Returns emails sent.
+
+    The report is made, stored and its emails prepared in one transaction, which commits:
+    that releases the report row its upsert locked and gives the connection back. The emails
+    then go out with nothing held, and their lines in the email log are written in a second
+    transaction with the same tenant scope (ADR-029 §8). Failed sends retry with the job's
+    next run that day, as before (the email log's ``failed`` lines are not "done")."""
+    maker = get_sessionmaker()
+    async with maker() as session, session.begin():
+        await scope(session, tenant_id=tenant_id)
+        tz_name = (
+            await session.execute(
+                text("SELECT time_zone FROM tenant WHERE id = :t"), {"t": tenant_id}
+            )
+        ).scalar_one()
+        month = due(now, tz_name)
+        if month is None:
             return 0
-        await store(session, tenant_id, report, None)
-    return await email(session, tenant_id, report)
+        report = await stored(session, month)
+        if report is None:
+            report = await build(session, tenant_id, month)
+            if report is None:
+                return 0
+            await store(session, tenant_id, report, None)
+        emails = await outgoing(session, tenant_id, report)
+    if not emails:
+        return 0
+    results = await deliver_all(emails, tenant_id)
+    async with maker() as session, session.begin():
+        await scope(session, tenant_id=tenant_id)
+        return await record(session, tenant_id, report.month, emails, results)

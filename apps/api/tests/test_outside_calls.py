@@ -1165,3 +1165,361 @@ async def test_3a_3_a_support_sessions_second_transaction_stays_read_only(
         await db.resume(session)
         mode = await session.execute(text("SHOW transaction_read_only"))
         assert mode.scalar_one() == "on"
+
+
+# --- 3a-HOLD-2: the split cost data check (costmap/split_data.py check_now) ----------------
+
+
+async def split_workspace(client: AsyncClient, login, owner_sql: Sql, monkeypatch) -> Any:  # type: ignore[no-untyped-def]
+    from test_costmap_cost_routes import workspace as map_workspace
+    from test_costmap_split_data import EXPORT_ARN
+
+    from cloudoptics.costmap import split_data
+
+    w = await map_workspace(client, login, owner_sql, "three_tier", None)
+    owner_sql(
+        "UPDATE cloud_connection SET cur_export_arn = %s, role_arn = %s WHERE id = %s",
+        EXPORT_ARN,
+        "arn:aws:iam::111122223333:role/CloudopticsBillingReader",
+        w.connection,
+    )
+    monkeypatch.setattr(get_settings(), "costmap_split_offer", True)
+    recosted: list[str] = []
+
+    async def recost(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> None:
+        recosted.append(str(connection_id))
+
+    monkeypatch.setattr(split_data, "_start_cost", recost)
+    return w, recosted
+
+
+def split_stored(owner_sql: Sql, connection: Any) -> tuple[Any, ...]:
+    [row] = owner_sql(
+        "SELECT split_export, split_checked_at IS NOT NULL FROM cloud_connection WHERE id = %s",
+        str(connection),
+    )
+    return tuple(row)
+
+
+async def test_3a_3_the_split_data_check_reads_aws_with_no_connection_held(
+    client: AsyncClient, login, owner_sql: Sql, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """``POST …/map/split-data/{id}/check``: the request reads the connection, commits and
+    gives its connection back; the External ID, AssumeRole and GetExport run with nothing
+    held, each AWS call bounded (``CHECK_CONFIG``); the result is stored in the request's
+    second transaction and the answer is as before."""
+    from test_costmap_split_data import Billing, Factory
+
+    w, recosted = await split_workspace(client, login, owner_sql, monkeypatch)
+    gate = Gate()
+    billing = Billing()
+
+    class Gated(Factory):
+        def assume(self, role_arn: str, external_id: str, name: str, **kwargs: Any) -> Any:
+            gate.stop()
+            return super().assume(role_arn, external_id, name, **kwargs)
+
+    service.set_session_factory(Gated(billing))
+    try:
+        before = split_stored(owner_sql, w.connection)
+        task = asyncio.create_task(
+            client.post(f"{w.base}/split-data/{w.connection}/check", headers=w.headers)
+        )
+        seen = await while_outside(
+            gate, owner_sql, lambda: {"stored": split_stored(owner_sql, w.connection)}
+        )
+        r = await task
+    finally:
+        service.set_session_factory(None)
+    assert seen == {**NOTHING_HELD, "stored": before}
+    assert r.status_code == 200, r.text
+    assert (r.json()["export"], r.json()["state"]) == ("on", "waiting")
+    assert split_stored(owner_sql, w.connection) == ("on", True)
+    assert billing.configs == [("sts", aws.CHECK_CONFIG), ("exports", aws.CHECK_CONFIG)]
+    assert recosted == [str(w.connection)]
+
+
+async def test_3a_3_aws_that_never_answers_the_split_data_check_is_unknown_not_held(
+    client: AsyncClient, login, owner_sql: Sql, monkeypatch, caplog
+) -> None:  # type: ignore[no-untyped-def]
+    """Past ``CHECK_DEADLINE_S`` the export is ``unknown`` (as botocore's own timeouts were),
+    stored, and logged with the connection and ``Timeout`` only."""
+    from test_costmap_split_data import Billing, Factory
+
+    from cloudoptics.costmap import split_data
+
+    caplog.set_level(logging.WARNING, logger="cloudoptics.costmap.split_data")
+    w, _ = await split_workspace(client, login, owner_sql, monkeypatch)
+    hung = Gate()
+
+    class Hangs(Factory):
+        def assume(self, role_arn: str, external_id: str, name: str, **kwargs: Any) -> Any:
+            hung.stop()
+            return super().assume(role_arn, external_id, name, **kwargs)
+
+    service.set_session_factory(Hangs(Billing()))
+    monkeypatch.setattr(split_data, "CHECK_DEADLINE_S", 0.5)
+    started = time.monotonic()
+    try:
+        r = await client.post(f"{w.base}/split-data/{w.connection}/check", headers=w.headers)
+    finally:
+        hung.go.set()
+        service.set_session_factory(None)
+    assert time.monotonic() - started < 5
+    assert r.status_code == 200, r.text
+    assert r.json()["export"] == "unknown"
+    assert split_stored(owner_sql, w.connection) == ("unknown", True)
+    said = [r.getMessage() for r in caplog.records if r.name == "cloudoptics.costmap.split_data"]
+    assert said == [f"costmap split data: connection {w.connection} export check (Timeout)"]
+
+
+# --- 3a-HOLD-2: emails that followed a lock (db.after_commit) -------------------------------
+
+
+class Kept:
+    """A mailer that keeps what it was given (the emails before the gated one)."""
+
+    def __init__(self) -> None:
+        self.sent: list[Email] = []
+
+    async def send(self, email: Email) -> None:
+        self.sent.append(email)
+
+
+async def expired_invite(
+    client: AsyncClient, tenant: str, headers: dict[str, str], owner_sql: Sql
+) -> str:
+    set_mailer(Kept())
+    r = await send_connect_invite(client, tenant, headers)
+    assert r.status_code == 201, r.text
+    owner_sql(
+        "UPDATE connect_invite SET expires_at = now() - interval '1 minute' WHERE id = %s",
+        r.json()["id"],
+    )
+    return str(r.json()["id"])
+
+
+def invite_outcome(owner_sql: Sql, invite: str) -> dict[str, Any]:
+    return {
+        "told": owner_sql(
+            "SELECT expiry_notified_at IS NOT NULL FROM connect_invite WHERE id = %s", invite
+        )[0][0],
+        "audited": owner_sql(
+            "SELECT count(*) FROM audit_log WHERE target_id = %s "
+            "AND action = 'connect_invite.expired'",
+            invite,
+        )[0][0],
+        "logged": owner_sql(
+            "SELECT count(*) FROM notification WHERE dedupe_key = %s",
+            f"connect_invite:{invite}:expired",
+        )[0][0],
+    }
+
+
+async def test_3a_3_a_connect_invites_outcome_email_goes_out_after_the_commit(
+    client: AsyncClient, login, owner_sql: Sql, no_mailer
+) -> None:  # type: ignore[no-untyped-def]
+    """``handoff.settle`` (listing invites settles each open one; the 15-minute sweep too):
+    the expiry, its audit row and the invite row's update commit first, which releases the
+    row and the audit chain's lock and gives the connection back; then the email to the
+    sender; then its email-log line, in a second transaction. The answer is unchanged."""
+    tenant, headers = await workspace(client, login, "Lapsed Ltd")
+    from cloudoptics.connectors import handoff
+
+    for settle in ("list", "sweep"):
+        invite = await expired_invite(client, tenant, headers, owner_sql)
+        gate = Gate()
+        outbox = GatedOutbox(gate)
+        set_mailer(outbox)
+        call = (
+            client.get(f"/v1/tenants/{tenant}/connect-invites", headers=headers)
+            if settle == "list"
+            else handoff.sweep()
+        )
+        task = asyncio.create_task(call)
+        seen = await while_outside(
+            gate, owner_sql, lambda invite=invite: invite_outcome(owner_sql, invite)
+        )
+        done = await task
+        assert seen == {**NOTHING_HELD, "told": True, "audited": 1, "logged": 0}, settle
+        assert invite_outcome(owner_sql, invite) == {"told": True, "audited": 1, "logged": 1}
+        [email] = outbox.sent
+        assert email.tag == "connect-invite-expired"
+        if settle == "list":
+            assert done.status_code == 200, done.text
+            assert {i["id"]: i["status"] for i in done.json()}[invite] == "expired"
+        else:
+            assert done >= 1
+    statuses = owner_sql(
+        "SELECT DISTINCT status FROM notification WHERE tenant_id = %s "
+        "AND kind = 'connect_invite_expired'",
+        tenant,
+    )
+    assert statuses == [("sent",)]
+
+
+async def test_3a_3_an_outcome_that_rolls_back_sends_nothing(
+    client: AsyncClient, login, owner_sql: Sql, no_mailer, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """The email is queued with the outcome and runs only after the commit: a request that
+    fails after settling (here the list's final read) rolls the outcome back and sends no
+    email, where before the email had already gone."""
+    from cloudoptics.connectors import handoff
+
+    tenant, headers = await workspace(client, login, "Rolled Back Ltd")
+    invite = await expired_invite(client, tenant, headers, owner_sql)
+    kept = Kept()
+    set_mailer(kept)
+
+    def broken(row: Any) -> Any:
+        raise RuntimeError("the answer could not be made")
+
+    monkeypatch.setattr(handoff, "_model", broken)
+    try:
+        r = await client.get(f"/v1/tenants/{tenant}/connect-invites", headers=headers)
+        assert r.status_code == 500
+    except RuntimeError:
+        pass  # the test client re-raises the app's error
+    assert kept.sent == []
+    assert invite_outcome(owner_sql, invite) == {"told": False, "audited": 0, "logged": 0}
+
+
+async def test_3a_3_the_support_grant_email_goes_out_after_the_commit(
+    client: AsyncClient, login, owner_sql: Sql, no_mailer
+) -> None:  # type: ignore[no-untyped-def]
+    """``POST /v1/support/access``: the grant and its audit row commit (the chain's lock
+    released, the connection given back), then the email to the workspace's admins, then its
+    email-log line in a second transaction with the request's tenant scope."""
+    from test_support_access import BASE, JUSTIFICATION
+    from test_support_access import workspace as support_workspace
+
+    settings = get_settings()
+    staff_email = f"support-{uuid.uuid4().hex[:6]}@cloudoptics.example"
+    old = settings.platform_admin_emails
+    settings.platform_admin_emails = staff_email
+    try:
+        tenant, _, admin = await support_workspace(client, login)
+        staff = await login(staff_email, mfa=True)
+        gate = Gate()
+        outbox = GatedOutbox(gate)
+        set_mailer(outbox)
+
+        def committed() -> dict[str, Any]:
+            return {
+                "granted": owner_sql(
+                    "SELECT count(*) FROM support_access_grant WHERE tenant_id = %s", tenant
+                )[0][0],
+                "audited": owner_sql(
+                    "SELECT count(*) FROM audit_log WHERE tenant_id = %s "
+                    "AND action = 'support_access.granted'",
+                    tenant,
+                )[0][0],
+                "logged": owner_sql(
+                    "SELECT count(*) FROM notification WHERE tenant_id = %s "
+                    "AND kind = 'support_access'",
+                    tenant,
+                )[0][0],
+            }
+
+        body = {"tenantId": tenant, "justification": JUSTIFICATION, "ticketRef": "SUP-9"}
+        task = asyncio.create_task(client.post(BASE, json=body, headers=staff))
+        seen = await while_outside(gate, owner_sql, committed)
+        r = await task
+    finally:
+        settings.platform_admin_emails = old
+    assert seen == {**NOTHING_HELD, "granted": 1, "audited": 1, "logged": 0}
+    assert r.status_code == 201, r.text
+    assert committed() == {"granted": 1, "audited": 1, "logged": 1}
+    [email] = outbox.sent
+    assert email.to == [admin]
+    logged = owner_sql(
+        "SELECT status FROM notification WHERE tenant_id = %s AND kind = 'support_access'", tenant
+    )
+    assert logged == [("sent",)]
+
+
+async def report_workspace(client: AsyncClient, login, owner_sql: Sql) -> Any:  # type: ignore[no-untyped-def]
+    """A workspace with September's bills and two recipients (its admin, an extra address)."""
+    from datetime import date, timedelta
+
+    from test_anomalies import cost
+    from test_budgets import workspace as budget_workspace
+
+    tenant, admin, connection = await budget_workspace(client, login, owner_sql)
+    owner_sql("UPDATE tenant SET time_zone = 'Africa/Lagos' WHERE id = %s", tenant["id"])
+    for i in range(30):
+        cost(owner_sql, tenant, connection, date(2026, 9, 1) + timedelta(days=i), 10)
+    r = await client.put(
+        f"/v1/tenants/{tenant['id']}/reports/settings",
+        json={"emails": ["board@example.com"]},
+        headers=admin,
+    )
+    assert r.status_code == 200, r.text
+    return tenant["id"], admin
+
+
+def report_state(owner_sql: Sql, tenant: str) -> dict[str, Any]:
+    return {
+        "stored": owner_sql("SELECT count(*) FROM monthly_report WHERE tenant_id = %s", tenant)[0][
+            0
+        ],
+        "logged": owner_sql(
+            "SELECT count(*) FROM notification WHERE tenant_id = %s AND kind = 'monthly_report'",
+            tenant,
+        )[0][0],
+        "audited": owner_sql(
+            "SELECT count(*) FROM audit_log WHERE tenant_id = %s AND action = 'report.sent'",
+            tenant,
+        )[0][0],
+    }
+
+
+async def test_3a_3_the_monthly_reports_emails_go_out_after_the_report_row_is_released(
+    client: AsyncClient, login, owner_sql: Sql, no_mailer
+) -> None:  # type: ignore[no-untyped-def]
+    """``POST …/reports/{month}/send`` and the monthly job: the report is stored (its row
+    locked by the upsert) and commits; then its emails go out at once, both recipients'
+    sends in flight together (the gate opens only when both arrived); then the email log
+    and, for the route, the audit row saying how many went out."""
+    from datetime import UTC, datetime
+
+    from cloudoptics.reporting import monthly
+
+    tenant, admin = await report_workspace(client, login, owner_sql)
+    gate = Gate(calls=2)
+    outbox = GatedOutbox(gate)
+    set_mailer(outbox)
+    task = asyncio.create_task(
+        client.post(f"/v1/tenants/{tenant}/reports/2026-09/send", headers=admin)
+    )
+    seen = await while_outside(gate, owner_sql, lambda: report_state(owner_sql, tenant))
+    r = await task
+    assert seen == {**NOTHING_HELD, "stored": 1, "logged": 0, "audited": 0}
+    assert r.status_code == 200, r.text
+    assert r.json()["sentTo"] == 2
+    assert report_state(owner_sql, tenant) == {"stored": 1, "logged": 2, "audited": 1}
+    [after] = owner_sql(
+        "SELECT after FROM audit_log WHERE tenant_id = %s AND action = 'report.sent'", tenant
+    )[0]
+    assert after == {"sentTo": 2}
+    # The job: the report is stored already; this month's emails are "done", so they are
+    # logged as not yet sent first, to be sent again.
+    owner_sql(
+        "UPDATE notification SET status = 'failed' WHERE tenant_id = %s "
+        "AND kind = 'monthly_report'",
+        tenant,
+    )
+    owner_sql("DELETE FROM monthly_report WHERE tenant_id = %s", tenant)
+    gate = Gate(calls=2)
+    outbox = GatedOutbox(gate)
+    set_mailer(outbox)
+    due = datetime(2026, 10, 5, 5, 30, tzinfo=UTC)  # 06:30 in Lagos, the third working day
+    job = asyncio.create_task(monthly.send_due(uuid.UUID(tenant), due))
+    seen = await while_outside(gate, owner_sql, lambda: report_state(owner_sql, tenant))
+    assert await job == 2
+    assert seen == {**NOTHING_HELD, "stored": 1, "logged": 2, "audited": 1}
+    statuses = owner_sql(
+        "SELECT status FROM notification WHERE tenant_id = %s AND kind = 'monthly_report'",
+        tenant,
+    )
+    assert statuses == [("sent",), ("sent",)]

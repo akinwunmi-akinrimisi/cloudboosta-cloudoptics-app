@@ -53,7 +53,7 @@ from cloudoptics.connectors import routes as connections
 from cloudoptics.connectors.routes import Connection, ValidationAccepted
 from cloudoptics.connectors.service import ConnectionNotFoundError, get_connection
 from cloudoptics.identity.deps import AdminAccess, CurrentUser, Session, TenantAccess
-from cloudoptics.notifications.email import Email, EmailError, get_mailer, send_now
+from cloudoptics.notifications.email import Email, deliver, send_now
 from cloudoptics.platform import db, ratelimit
 from cloudoptics.platform.api import ApiModel, ApiProblem, user_actor
 from cloudoptics.platform.db import get_sessionmaker, scheduler_scope, scope
@@ -356,7 +356,12 @@ def outcome_email(row: Any, outcome: Literal["connected", "expired"]) -> Email:
 async def _notify(
     session: AsyncSession, row: Any, outcome: Literal["connected", "expired"]
 ) -> None:
-    """Email the sender once per outcome (``notification`` de-duplicates)."""
+    """Email the sender once per outcome (``notification`` de-duplicates), after the commit:
+    the outcome and its audit row commit first, which releases the invite row and the audit
+    chain's lock and gives the connection back; then the email; then its line in the email
+    log in a second transaction with the same context (``db.after_commit``, ADR-029 §8). The
+    outcome's update is conditional (``MARK_CONNECTED``, ``MARK_EXPIRY_NOTIFIED``), so only
+    the transaction that made it queues the email."""
     if not row.sender_email:
         return
     key = f"connect_invite:{row.id}:{outcome}"
@@ -365,27 +370,26 @@ async def _notify(
     ).first():
         return
     email = outcome_email(row, outcome)
-    state, error = "sent", None
-    try:
-        await get_mailer().send(email)
-    except EmailError as exc:
-        state, error = "failed", str(exc)
-        log.warning(
-            "connect invite %s email to its sender not sent: %s", row.id, type(exc).__name__
+
+    async def send(after: AsyncSession) -> None:
+        state, error = await deliver(email, what="connect invite outcome", ref=row.id)
+        await db.resume(after)
+        await after.execute(
+            NOTIFIED,
+            {
+                "id": uuid7(),
+                "t": row.tenant_id,
+                "kind": f"connect_invite_{outcome}",
+                "k": key,
+                "to": email.to,
+                "subject": email.subject,
+                "status": state,
+                "error": error,
+            },
         )
-    await session.execute(
-        NOTIFIED,
-        {
-            "id": uuid7(),
-            "t": row.tenant_id,
-            "kind": f"connect_invite_{outcome}",
-            "k": key,
-            "to": email.to,
-            "subject": email.subject,
-            "status": state,
-            "error": error,
-        },
-    )
+        await after.commit()
+
+    db.after_commit(session, send)
 
 
 # --- the state machine ----------------------------------------------------------------------
@@ -394,7 +398,8 @@ async def _notify(
 async def settle(session: AsyncSession, invite_id: uuid.UUID) -> Any:
     """Inside the invite's tenant scope: pick up the connection an AWS stack reported, mark
     the invite connected once that connection works, or note that it expired unused. Each
-    outcome is audited and emailed to the sender once. Returns the invite as it now is."""
+    outcome is audited and emailed to the sender once, the email after the commit
+    (``_notify``). Returns the invite as it now is."""
     row = await _load(session, invite_id)
     if row.connected_at is not None or row.revoked_at is not None:
         return row
@@ -873,10 +878,13 @@ async def sweep() -> int:
         due = (await session.execute(DUE)).all()
     changed = 0
     for tenant_id, invite_id, sender in due:
-        async with get_sessionmaker()() as session, session.begin():
-            await scope(session, tenant_id=tenant_id, user_id=sender)
-            before = await _load(session, invite_id)
-            after = await settle(session, invite_id)
+        async with get_sessionmaker()() as session:
+            async with session.begin():
+                await scope(session, tenant_id=tenant_id, user_id=sender)
+                before = await _load(session, invite_id)
+                after = await settle(session, invite_id)
+            # The outcome is committed: its email now, with no connection or lock held.
+            await db.run_after_commit(session)
             changed += int(
                 (before.connected_at, before.expiry_notified_at)
                 != (after.connected_at, after.expiry_notified_at)

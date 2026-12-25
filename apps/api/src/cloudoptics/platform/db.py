@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from functools import lru_cache
 from typing import Any, Literal, NoReturn, cast
 
@@ -228,6 +228,35 @@ async def _take_connection(session: AsyncSession) -> None:
                 log.warning("db wait %.0f ms on %s %s", waited_ms, request.method, route)
 
 
+AFTER_COMMIT_KEY = "cloudoptics.after_commit"
+AfterCommit = Callable[[AsyncSession], Awaitable[None]]
+
+
+def after_commit(session: AsyncSession, work: AfterCommit) -> None:
+    """Queue ``work`` (an outside call, such as an email, and its record) for once the
+    session's transaction has committed and given its connection back (ADR-029 §8):
+    ``session_dependency`` runs it for a request, a job calls ``run_after_commit`` after its
+    own commit. A transaction that rolls back drops it: what it follows never happened."""
+    session.info.setdefault(AFTER_COMMIT_KEY, []).append(work)
+
+
+async def run_after_commit(session: AsyncSession) -> None:
+    """The work ``after_commit`` queued, in order, each given the session with no
+    transaction open: it makes its outside call with no connection held, then ``resume``s
+    for a second transaction with the same context and commits it. A failure (a busy
+    database included) is logged with its type and never raised: the change the work
+    follows is committed, and an error now would only have the person repeat it."""
+    for work in session.info.pop(AFTER_COMMIT_KEY, []):
+        try:
+            await work(session)
+        except Exception as exc:
+            name = getattr(work, "__qualname__", None) or getattr(
+                getattr(work, "func", None), "__qualname__", "work"
+            )
+            log.warning("after-commit %s not finished: %s", name, type(exc).__name__)
+            await session.rollback()
+
+
 async def session_dependency(request: Request) -> AsyncIterator[AsyncSession]:
     """FastAPI dependency: one transaction per request, rolled back on error.
 
@@ -237,7 +266,7 @@ async def session_dependency(request: Request) -> AsyncIterator[AsyncSession]:
 
     A handler that gave the connection back for an outside call (``release``) and took one
     again after it (``resume``) ends in that second transaction, committed here like the
-    first."""
+    first. Then the work the request queued for after its commit (``after_commit``) runs."""
     async with get_sessionmaker()() as session:
         session.info[REQUEST_KEY] = request
         await _take_connection(session)
@@ -248,6 +277,7 @@ async def session_dependency(request: Request) -> AsyncIterator[AsyncSession]:
             raise
         if session.in_transaction():
             await session.commit()
+        await run_after_commit(session)
 
 
 def _released(session: AsyncSession) -> bool:

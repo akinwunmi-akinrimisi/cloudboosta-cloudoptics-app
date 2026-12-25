@@ -244,6 +244,7 @@ class Billing:
         self.assumed: list[tuple[str, str]] = []
         self.calls: list[dict[str, Any]] = []
         self.regions: list[str] = []
+        self.configs: list[tuple[str, Any]] = []  # (which call, its botocore Config)
         self.lock = threading.Lock()
 
     def client(self, service: str, region: str) -> Any:
@@ -267,7 +268,8 @@ class Session:
     def __init__(self, billing: Billing) -> None:
         self.billing = billing
 
-    def client(self, service: str, region: str = "us-east-1") -> Any:
+    def client(self, service: str, region: str = "us-east-1", **kwargs: Any) -> Any:
+        self.billing.configs.append(("exports", kwargs.get("config")))
         return self.billing.client(service, region)
 
 
@@ -276,7 +278,8 @@ class Factory:
         self.billing = billing
         self.assume_error: Exception | None = None
 
-    def assume(self, role_arn: str, external_id: str, name: str) -> Session:
+    def assume(self, role_arn: str, external_id: str, name: str, **kwargs: Any) -> Session:
+        self.billing.configs.append(("sts", kwargs.get("config")))
         self.billing.assumed.append((role_arn, name))
         if self.assume_error:
             raise self.assume_error

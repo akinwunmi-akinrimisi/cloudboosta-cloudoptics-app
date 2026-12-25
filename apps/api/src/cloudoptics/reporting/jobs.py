@@ -56,7 +56,4 @@ async def poll(timestamp: int) -> int:
 @blueprint.task(name="report.monthly", queue="notifications", retry=2)
 async def report(tenant_id: str) -> int:
     """Make and email last month's report when it is due (3rd working day from 06:00)."""
-    tid = uuid.UUID(tenant_id)
-    async with get_sessionmaker()() as session, session.begin():
-        await scope(session, tenant_id=tid)
-        return await monthly.send_due(session, tid, datetime.now(UTC))
+    return await monthly.send_due(uuid.UUID(tenant_id), datetime.now(UTC))
