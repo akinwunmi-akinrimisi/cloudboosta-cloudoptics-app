@@ -108,6 +108,11 @@
       "readOn": "2026-12-25",
       "title": "you are charged for each hour that your NAT gateway is available and each gigabyte of data that it processes",
       "url": "https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-pricing.html"
+    },
+    {
+      "readOn": "2026-12-25",
+      "title": "if you route traffic from the private NAT gateway to the internet gateway, the internet gateway drops the traffic",
+      "url": "https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html"
     }
   ],
   "status": "recommended",

@@ -1007,6 +1007,12 @@ choices the ADR left open. M9 needs CloudWatch (`ConsumedLCUs`) and comes in PR 
     zone and has no available one of its own: added that count × NAT hourly × 730. Where each
     such zone already has one, only the routes change: the card says so and carries no money.
     A NAT gateway whose zone isn't read (its own or its subnet's) says "couldn't check".
+  - M7 and M11 count public NAT gateways only (`ConnectivityType`, public by default). A
+    private one reaches other VPCs and on-premises networks, not the internet ("the internet
+    gateway drops the traffic"), so it is neither folded into one by M7 nor a zone's own
+    gateway for M11 (#233 verify P10).
+  - M4 with no price for the x86 class in the Region says "couldn't check" with M12's
+    reason ("AWS lists no price for this in the Region"), not nothing.
   - M12: added Multi-AZ − Single-AZ instance price × 730, plus the storage bill × (Multi-AZ
     storage price / Single-AZ − 1); storage other than gp2 or gp3 says "couldn't check".
   - The application's subnets include an ECS service's and an EKS managed node group's
@@ -1212,6 +1218,7 @@ All accessed 15 Dec 2026.
 - CUR data transfer charges (inter-AZ charged in and out): https://docs.aws.amazon.com/cur/latest/userguide/cur-data-transfers-charges.html
 - ElastiCache supported node types: https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/CacheNodes.SupportedTypes.html
 - Gateway endpoints; NAT gateway pricing and basics: https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html , https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-pricing.html , https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-basics.html
+- NAT gateways, public and private connectivity (public is the default; a private NAT gateway's traffic routed to an internet gateway is dropped), read 25 Dec 2026: https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html
 - RDS Multi-AZ; stopping an RDS instance: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html , https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_StopInstance.html
 - Well-Architected REL10-BP01: https://docs.aws.amazon.com/wellarchitected/latest/framework/rel10-bp01.html
 - ALB target group health checks (requests go "only to the healthy targets"; with only unhealthy targets the load balancer fails open): https://docs.aws.amazon.com/elasticloadbalancing/latest/application/target-group-health-checks.html

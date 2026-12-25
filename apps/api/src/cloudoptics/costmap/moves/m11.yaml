@@ -49,6 +49,11 @@ sources:
   url: https://docs.aws.amazon.com/wellarchitected/latest/framework/rel10-bp01.html
   retrieved: 2026-12-25
   quote: Your production workloads run in at least two isolated locations
+- key: private_nat_no_internet
+  url: https://docs.aws.amazon.com/vpc/latest/userguide/vpc-nat-gateway.html
+  retrieved: 2026-12-25
+  quote: if you route traffic from the private NAT gateway to the internet gateway, the internet gateway
+    drops the traffic
 confidence_rules: []
 steps:
 - Create a NAT gateway in a public subnet of each zone that has the application's private subnets.

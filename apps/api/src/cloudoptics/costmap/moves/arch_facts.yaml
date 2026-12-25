@@ -10,7 +10,7 @@ facts:
     graviton_class: {type: bool, source: "M4: an x86 class in the m, r or t family, which has Graviton classes of the same size"}
     graviton_cheaper: {type: bool, source: "M4: one of those Graviton classes has a lower on-demand price in the Region (Price List)"}
     x86_gb_seconds: {type: number, source: "M5: x86 GB-seconds of the function on the bill over the cost period (usage type Lambda-GB-Second)"}
-    nat_count: {type: number, source: "M7: NAT gateways in the VPC, after the moves kept before (ec2:DescribeNatGateways)"}
+    nat_count: {type: number, source: "M7: public NAT gateways in the VPC (ConnectivityType, public by default), after the moves kept before (ec2:DescribeNatGateways)"}
     all_users_tolerant: {type: bool, source: "M7: every application using those NAT gateways (the system Shared group is not one) answered not live, or down time of a day or longer"}
     azs_on_one_nat: {type: number, source: "M11: Availability Zones of the application's subnets routed to one NAT gateway"}
     multi_az: {type: bool, source: "M12: rds_instance MultiAZ (rds:DescribeDBInstances), or set by a move kept before"}

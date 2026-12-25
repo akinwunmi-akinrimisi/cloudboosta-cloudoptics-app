@@ -110,6 +110,12 @@ def nat(nid: str, sid: str = "subnet-pub-a") -> MapNodeRecord:
     )
 
 
+def private_nat(nid: str, sid: str) -> MapNodeRecord:
+    """A NAT gateway with ``ConnectivityType`` private (collectors/network.py keeps it)."""
+    x = nat(nid, sid)
+    return replace(x, attrs={**x.attrs, "ConnectivityType": "private"})
+
+
 def ec2(iid: str, sid: str) -> MapNodeRecord:
     return n(
         f"ec2-{iid}",
@@ -505,6 +511,7 @@ def test_m7_waits_for_the_other_applications_answers() -> None:
     card = one(make_plan(inp(three_nats(), QUIET, cost=m7_cost(), users=users), CARD), "M7")
     assert (card.status, card.money) == ("couldnt_check", None)
     assert card.reason == detect.OTHERS_UNANSWERED
+    assert "these NAT gateways" in card.reason  # the card covers several (#233 verify nit)
 
 
 # --- M1: gateway endpoint ---------------------------------------------------------------------
@@ -634,6 +641,17 @@ def test_m4_a_price_aws_does_not_list_is_no_twin_not_a_question() -> None:
     assert not cards(p, "M4") and not p.missing
 
 
+def test_m4_says_so_when_aws_lists_no_price_for_the_current_class() -> None:
+    """#233 verify nit: with no price for the x86 class in the Region there is nothing to
+    compare, so the card says so (M12's reason), rather than going quiet."""
+    card = _card_without("db.r5.large")
+    miss = prices.key(prices.rds_instance("postgres", "db.r5.large", multi_az=False), REGION)
+    p = make_plan(inp([rds("db1")], QUIET), card, misses=frozenset({miss}))
+    m4 = one(p, "M4")
+    assert (m4.status, m4.money, m4.reason) == ("couldnt_check", None, detect.NOT_LISTED)
+    assert not p.missing
+
+
 # --- M5: Lambda on arm64 ----------------------------------------------------------------------
 
 
@@ -693,6 +711,18 @@ def test_m7_saving_is_hours_of_removed_nats_minus_the_inter_az_transfer() -> Non
     assert cash(card).high == usd("43.80") and card.status == "recommended"
     assert card.confidence == "medium"
     assert card.subject == ("nat-node-nat-2", "nat-node-nat-3")  # the busiest one stays
+
+
+def test_m7_leaves_private_nat_gateways_out() -> None:
+    """#233 verify: a private NAT gateway reaches other VPCs and on-premises networks, not the
+    internet; it is not one of the public gateways M7 folds into one, so the card is the same
+    as without it."""
+    users = {f"nat-node-nat-{i}": (QUIET,) for i in (1, 2, 3, 4)}
+    nodes = [*three_nats(), private_nat("nat-4", "subnet-pub-c")]
+    cost = {**m7_cost(), "nat-node-nat-4": {"data_processing": Decimal("1.00")}}
+    card = one(make_plan(inp(nodes, QUIET, cost=cost, users=users), CARD), "M7")
+    assert card.subject == ("nat-node-nat-2", "nat-node-nat-3")
+    assert cash(card).high == usd("43.80") and card.status == "recommended"
 
 
 def test_m7_never_for_a_live_application_with_low_tolerance() -> None:
@@ -761,6 +791,21 @@ def test_m11_is_a_route_change_where_the_zone_has_a_nat_gateway() -> None:
     assert (card.status, card.money, card.counted) == ("recommended", None, False)
     assert any("no NAT gateway is added" in a for a in card.assumptions), card.assumptions
     assert p.costs_more == 0
+
+
+def test_m11_a_private_nat_gateway_is_not_the_zones_own() -> None:
+    """#233 verify P10: a private NAT gateway in zone b can't take zone b's internet traffic
+    (AWS: the internet gateway drops it), so zone b still needs a public one: 0.05 x 730."""
+    nodes = [
+        *two_zones_one_nat(),
+        subnet("subnet-pub-b", "eu-west-2b"),
+        private_nat("nat-2", "subnet-pub-b"),
+    ]
+    p = make_plan(inp(nodes, LIVE), CARD)
+    card = one(p, "M11")
+    assert cash(card).high == usd("36.50") and card.counted
+    assert not any("no NAT gateway is added" in a for a in card.assumptions)
+    assert p.costs_more == usd("36.50")
 
 
 def test_m11_couldnt_check_when_the_nat_gateways_zone_is_unknown() -> None:

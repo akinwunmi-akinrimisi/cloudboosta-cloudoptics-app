@@ -53,8 +53,8 @@ NO_BILL = "The bill lines this figure needs weren't read for this resource."
 FETCHING = "{}'s price is still being fetched; it may be cheaper still."
 #: Why a detection is UNKNOWN, naming what wasn't read (#233 review minor 3).
 OTHERS_UNANSWERED = (
-    "Other applications on this NAT gateway haven't answered whether they're live and how long "
-    "they can be down."
+    "Other applications on these NAT gateways haven't answered whether they're live and how "
+    "long they can be down."
 )
 MULTI_AZ_UNREAD = "Whether this database is Multi-AZ wasn't read."
 NAT_ZONE_UNREAD = "The Availability Zone of this NAT gateway wasn't read."
@@ -388,6 +388,9 @@ def _graviton(
         return cand
     p = ctx.pricer
     x86 = p.rate(ref_of(klass), region)
+    if p.known_absent(x86):  # nothing to compare a twin with: say so, as M12 does
+        cand.reason = NOT_LISTED
+        return cand
     rates = [(t, p.rate(ref_of(t), region)) for t in twins]
     unknown = any(
         isinstance(r, CouldntPrice) and not p.known_absent(r) for r in (x86, *(r for _, r in rates))
@@ -523,18 +526,26 @@ def _routed(ctx: Ctx) -> dict[str, list[MapNodeRecord]]:
     return out
 
 
+def _public_nats(ctx: Ctx, vpc: str) -> list[MapNodeRecord]:
+    """The VPC's available public NAT gateways the kept moves leave. A private one (AWS's
+    ``ConnectivityType``, public by default) reaches other VPCs and on-premises networks, not the
+    internet: "the internet gateway drops the traffic" (#233 verify P10)."""
+    return [
+        x
+        for x in ctx.nodes
+        if x.kind == "nat_gateway"
+        and _vpc(x) == vpc
+        and x.node_id not in ctx.world.removed
+        and x.attrs.get("State") in (None, "available")
+        and x.attrs.get("ConnectivityType", "public") == "public"
+    ]
+
+
 def m7(ctx: Ctx) -> list[Candidate]:
     out: list[Candidate] = []
     p = ctx.pricer
     for vpc in sorted({_vpc(ctx.by_id[i]) for i in _routed(ctx)}):
-        nats = [
-            x
-            for x in ctx.nodes
-            if x.kind == "nat_gateway"
-            and _vpc(x) == vpc
-            and x.node_id not in ctx.world.removed
-            and x.attrs.get("State") in (None, "available")
-        ]
+        nats = _public_nats(ctx, vpc)
         users = [ctx.inp.answers, *(a for x in nats for a in ctx.inp.users.get(x.node_id, ()))]
         facts: dict[str, object] = {
             "arch.nat_count": len(nats),
@@ -615,14 +626,7 @@ def m11(ctx: Ctx) -> list[Candidate]:
         if here is None:
             cand.reason = NAT_ZONE_UNREAD
             continue
-        others = {
-            _nat_az(ctx, x)
-            for x in ctx.nodes
-            if x.kind == "nat_gateway"
-            and _vpc(x) == _vpc(nat)
-            and x.node_id not in ctx.world.removed
-            and x.attrs.get("State") in (None, "available")
-        }
+        others = {_nat_az(ctx, x) for x in _public_nats(ctx, _vpc(nat))}
         lacking = [z for z in azs if z != here and z not in others]
         if not lacking:
             cand.free = True
