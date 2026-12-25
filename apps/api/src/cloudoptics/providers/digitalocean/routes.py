@@ -23,6 +23,7 @@ from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
 
 from cloudoptics.audit import log as audit
+from cloudoptics.billing import service as billing_service
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.routes import Connection, _to_model
 from cloudoptics.connectors.service import (
@@ -171,6 +172,8 @@ async def _save(
             old = await get_connection(s, existing.id)
             if old.credential_type == "oauth" and old.external_id_enc is not None:
                 old_secret = await read_external_id(s, old, access.tenant_id)
+        if existing is None or existing.status == "disconnected":
+            await billing_service.ensure_cloud_account_room(s, access.tenant_id)
         enc = get_encryptor().encrypt(secret, access.tenant_id)
         del secret
         if existing is None:

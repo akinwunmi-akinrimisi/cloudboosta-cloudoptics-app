@@ -1,0 +1,14 @@
+[
+  {
+    "amountDue": "1.00",
+    "amountPaid": "1.00",
+    "currency": "USD",
+    "issuedAt": "2026-12-16T09:00:00Z",
+    "number": "ABCD-0001",
+    "periodEnd": "2026-12-16T09:00:00Z",
+    "periodStart": "2026-12-16T09:00:00Z",
+    "provider": "stripe",
+    "ref": "in_example",
+    "status": "paid"
+  }
+]

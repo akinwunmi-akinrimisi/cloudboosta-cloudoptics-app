@@ -1,0 +1,146 @@
+{
+  "band": {
+    "appliesFrom": null,
+    "averageUsd": "0.00",
+    "months": 0,
+    "over": false,
+    "plan": "free"
+  },
+  "cancelAtPeriodEnd": false,
+  "checkoutOpen": false,
+  "currency": "USD",
+  "designPartner": false,
+  "designPartnerUntil": null,
+  "effectivePlan": "starter",
+  "interval": "month",
+  "keptPlan": null,
+  "keptUntil": null,
+  "limits": {
+    "cloudAccounts": null,
+    "cloudAccountsUsed": 0
+  },
+  "nairaPriceLockedUntil": null,
+  "pastDueUntil": null,
+  "periodEnd": "2026-12-16T09:00:00Z",
+  "placeholderPrices": true,
+  "plan": "starter",
+  "plans": [
+    {
+      "features": [
+        "cost_views",
+        "credits_countdown",
+        "email_alerts",
+        "guardrail_check",
+        "weekly_review"
+      ],
+      "plan": "free",
+      "prices": [],
+      "unavailable": null
+    },
+    {
+      "features": [
+        "all_recommendations",
+        "cost_map",
+        "cost_views",
+        "credits_countdown",
+        "deployment_advice",
+        "email_alerts",
+        "exchange_rate_truth",
+        "guardrail_check",
+        "slack_teams",
+        "unlimited_cloud_accounts",
+        "weekly_review"
+      ],
+      "plan": "starter",
+      "prices": [
+        {
+          "amount": "1.00",
+          "currency": "USD",
+          "interval": "month",
+          "partner": false
+        },
+        {
+          "amount": "10.00",
+          "currency": "USD",
+          "interval": "year",
+          "partner": false
+        }
+      ],
+      "unavailable": "current"
+    },
+    {
+      "features": [
+        "all_recommendations",
+        "cost_map",
+        "cost_views",
+        "credits_countdown",
+        "deployment_advice",
+        "email_alerts",
+        "exchange_rate_truth",
+        "guardrail_check",
+        "jira",
+        "slack_teams",
+        "spike_warning",
+        "unlimited_cloud_accounts",
+        "weekly_review",
+        "whatsapp"
+      ],
+      "plan": "growth",
+      "prices": [
+        {
+          "amount": "2.00",
+          "currency": "USD",
+          "interval": "month",
+          "partner": false
+        },
+        {
+          "amount": "20.00",
+          "currency": "USD",
+          "interval": "year",
+          "partner": false
+        }
+      ],
+      "unavailable": null
+    },
+    {
+      "features": [
+        "all_recommendations",
+        "cost_map",
+        "cost_views",
+        "credits_countdown",
+        "deployment_advice",
+        "email_alerts",
+        "exchange_rate_truth",
+        "guardrail_check",
+        "jira",
+        "naira_price_lock",
+        "priority_support",
+        "single_sign_on",
+        "slack_teams",
+        "spike_warning",
+        "unlimited_cloud_accounts",
+        "weekly_review",
+        "whatsapp"
+      ],
+      "plan": "scale",
+      "prices": [
+        {
+          "amount": "3.00",
+          "currency": "USD",
+          "interval": "month",
+          "partner": false
+        },
+        {
+          "amount": "30.00",
+          "currency": "USD",
+          "interval": "year",
+          "partner": false
+        }
+      ],
+      "unavailable": null
+    }
+  ],
+  "provider": "stripe",
+  "scheduledChange": null,
+  "status": "active"
+}

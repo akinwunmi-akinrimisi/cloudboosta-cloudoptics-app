@@ -209,6 +209,7 @@ def worker_connector() -> procrastinate.PsycopgConnector:
 def get_job_app() -> procrastinate.App:
     from cloudoptics.analysis.jobs import blueprint as analysis_jobs
     from cloudoptics.anomalies.jobs import blueprint as anomaly_jobs
+    from cloudoptics.billing.jobs import blueprint as billing_jobs
     from cloudoptics.budgets.jobs import blueprint as budget_jobs
     from cloudoptics.commitments.jobs import blueprint as commitment_jobs
     from cloudoptics.connectors.jobs import blueprint as connector_jobs
@@ -248,6 +249,7 @@ def get_job_app() -> procrastinate.App:
     app.add_tasks_from(commitment_jobs, namespace="commitments")
     app.add_tasks_from(credit_jobs, namespace="credits")
     app.add_tasks_from(guardrail_jobs, namespace="guardrails")
+    app.add_tasks_from(billing_jobs, namespace="billing")
     app.add_tasks_from(privacy_jobs, namespace="privacy")
     app.add_tasks_from(export_jobs, namespace="exports")
     app.add_tasks_from(costmap_jobs, namespace="costmap")

@@ -49,6 +49,10 @@ SHARED_TABLES: dict[str, str] = {
     "aws_price_attempt": (
         "public AWS Price List data, no workspace data (0088, the planner's last ask per ref)"
     ),
+    "billing_event": (
+        "payment webhook inbox (0085): a provider event id or body hash, the event type and the "
+        "provider object to read; no workspace id, body or personal data"
+    ),
     "procrastinate_jobs": (
         "job queue: arguments carry IDs, and location.prices carries public Price List names "
         "(service code, usage type, Region; no workspace id); each job sets its tenant scope"
