@@ -577,7 +577,7 @@ describe('Cloudoptics web app', () => {
     // Review 3: no Paused credits; a credit for some services only can end sooner.
     expect(screen.getByText(/Leave out Paused credits/)).toBeTruthy()
     expect(screen.getByText(/limited to some services \(see Applicable products\) can make the date earlier/)).toBeTruthy()
-    await user.type(screen.getByLabelText('Credit 1: Amount remaining (USD)'), '1000')
+    fireEvent.change(screen.getByLabelText('Credit 1: Amount remaining (USD)'), { target: { value: '1000' } })
     // Review 2: every AWS credit has an expiry date, so it is required.
     expect(screen.getByLabelText('Credit 1: expires on')).toHaveProperty('required', true)
     fireEvent.change(screen.getByLabelText('Credit 1: expires on'), { target: { value: '2099-06-30' } })
@@ -601,10 +601,9 @@ describe('Cloudoptics web app', () => {
     // Each credit with its own expiry date.
     await user.click(screen.getByRole('button', { name: 'Update the balance' }))
     await user.click(screen.getByRole('button', { name: 'Add another credit' }))
-    await user.clear(screen.getByLabelText('Credit 1: Amount remaining (USD)'))
-    await user.type(screen.getByLabelText('Credit 1: Amount remaining (USD)'), '400')
+    fireEvent.change(screen.getByLabelText('Credit 1: Amount remaining (USD)'), { target: { value: '400' } })
     expect(screen.getByLabelText('Credit 1: expires on')).toHaveProperty('value', '2099-06-30') // kept
-    await user.type(screen.getByLabelText('Credit 2: Amount remaining (USD)'), '5000')
+    fireEvent.change(screen.getByLabelText('Credit 2: Amount remaining (USD)'), { target: { value: '5000' } })
     fireEvent.change(screen.getByLabelText('Credit 2: expires on'), { target: { value: '2099-12-31' } })
     await user.click(screen.getByRole('button', { name: 'Save balance' }))
     expect(await screen.findByText(/in 2 credits/)).toBeTruthy()
