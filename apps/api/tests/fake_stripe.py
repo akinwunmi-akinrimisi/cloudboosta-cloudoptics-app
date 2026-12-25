@@ -1,0 +1,460 @@
+"""A fake Stripe API in test mode (an ``httpx`` transport) for the billing tests.
+
+Install it with ``billing.providers.http.set_transport(fake.transport())``; nothing reaches
+Stripe. Every object copies the shape documented at docs.stripe.com/api (read 25 Dec 2026):
+the Checkout Session, Subscription (period fields on the item), Price, Invoice (the
+subscription under ``parent.subscription_details``) and Event objects. Only the documented
+endpoints the plug-in calls exist:
+
+- ``POST /v1/checkout/sessions`` (form encoded, ``Idempotency-Key`` honoured: the same key
+  answers the same session), ``GET /v1/checkout/sessions/{id}``;
+- ``GET /v1/subscriptions/{id}``, ``POST /v1/subscriptions/{id}`` (``items[0][id|price]``,
+  ``proration_behavior``, ``payment_behavior``, ``cancel_at_period_end``);
+- ``GET /v1/invoices/{id}``, ``GET /v1/events/{id}``.
+
+``pay(session_id)`` stands in for the customer paying on the hosted page: it completes the
+session, creates the customer, the subscription and its paid invoice, and returns the events
+Stripe would send, which ``signed`` turns into a webhook (body and ``Stripe-Signature``).
+Errors are ``{"error": {"type": ..., "code": ..., "message": ...}}`` as documented.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import secrets
+import time
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import parse_qs
+
+import httpx
+
+from cloudoptics.billing import catalogue
+
+SECRET_KEY = "sk_test_" + "f" * 24
+WEBHOOK_SECRET = "whsec_" + "e" * 32
+PERIOD = 30 * 24 * 3600
+
+
+def _id(prefix: str) -> str:
+    return f"{prefix}_{secrets.token_hex(12)}"
+
+
+def price_object(price: catalogue.Price) -> dict[str, Any]:
+    return {
+        "id": price.provider_ref,
+        "object": "price",
+        "active": True,
+        "billing_scheme": "per_unit",
+        "created": 1679609766,
+        "currency": price.currency.lower(),
+        "custom_unit_amount": None,
+        "livemode": False,
+        "lookup_key": None,
+        "metadata": {},
+        "nickname": None,
+        "product": "prod_Na6dGcTsmU0I4R",
+        "recurring": {
+            "interval": price.interval,
+            "interval_count": 1,
+            "trial_period_days": None,
+            "usage_type": "licensed",
+        },
+        "tax_behavior": "unspecified",
+        "tiers_mode": None,
+        "transform_quantity": None,
+        "type": "recurring",
+        "unit_amount": price.amount_minor,
+        "unit_amount_decimal": str(price.amount_minor),
+    }
+
+
+@dataclass
+class FakeStripe:
+    sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
+    subscriptions: dict[str, dict[str, Any]] = field(default_factory=dict)
+    invoices: dict[str, dict[str, Any]] = field(default_factory=dict)
+    events: dict[str, dict[str, Any]] = field(default_factory=dict)
+    prices: dict[str, dict[str, Any]] = field(default_factory=dict)
+    idempotency: dict[str, dict[str, Any]] = field(default_factory=dict)
+    requests: list[httpx.Request] = field(default_factory=list)
+    #: Answer every call with this status (outage tests).
+    fail_with: int | None = None
+    now: int = field(default_factory=lambda: int(time.time()))
+
+    def __post_init__(self) -> None:
+        for price in catalogue.load().prices:
+            if price.provider == "stripe":
+                self.prices[price.provider_ref] = price_object(price)
+
+    # --- Transport --------------------------------------------------------------------------
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handle)
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.url.host != "api.stripe.com":
+            return httpx.Response(404)
+        if request.headers.get("authorization") != f"Bearer {SECRET_KEY}":
+            return self._error(401, "invalid_request_error", None, "Invalid API Key provided")
+        if self.fail_with is not None:
+            return self._error(self.fail_with, "api_error", None, "Something went wrong")
+        path = request.url.path
+        form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+        if request.method == "POST":
+            key = request.headers.get("idempotency-key")
+            if not key:
+                return self._error(400, "invalid_request_error", "missing_key", "no key")
+            if key in self.idempotency:
+                return httpx.Response(200, json=self.idempotency[key])
+            answer = self._post(path, form)
+            if answer.status_code == 200:
+                self.idempotency[key] = answer.json()
+            return answer
+        parts = path.strip("/").split("/")
+        stores = {
+            ("v1", "checkout", "sessions"): self.sessions,
+            ("v1", "subscriptions"): self.subscriptions,
+            ("v1", "invoices"): self.invoices,
+            ("v1", "events"): self.events,
+        }
+        store = stores.get(tuple(parts[:-1]))
+        if store is None or parts[-1] not in store:
+            return self._error(404, "invalid_request_error", "resource_missing", "No such object")
+        return httpx.Response(200, json=store[parts[-1]])
+
+    def _error(self, status: int, kind: str, code: str | None, message: str) -> httpx.Response:
+        return httpx.Response(
+            status, json={"error": {"type": kind, "code": code, "message": message}}
+        )
+
+    def _post(self, path: str, form: dict[str, str]) -> httpx.Response:
+        if path == "/v1/checkout/sessions":
+            return self._create_session(form)
+        if path.startswith("/v1/subscriptions/"):
+            return self._update_subscription(path.rsplit("/", 1)[-1], form)
+        return self._error(404, "invalid_request_error", "resource_missing", "Unrecognized URL")
+
+    # --- Checkout Sessions ------------------------------------------------------------------
+
+    def _create_session(self, form: dict[str, str]) -> httpx.Response:
+        price = self.prices.get(form.get("line_items[0][price]", ""))
+        if form.get("mode") != "subscription" or price is None:
+            return self._error(400, "invalid_request_error", "resource_missing", "No such price")
+        sid = "cs_test_" + secrets.token_hex(24)
+        metadata = {k[9:-1]: v for k, v in form.items() if k.startswith("metadata[")}
+        sub_metadata = {
+            k[len("subscription_data[metadata][") : -1]: v
+            for k, v in form.items()
+            if k.startswith("subscription_data[metadata][")
+        }
+        session = {
+            "id": sid,
+            "object": "checkout.session",
+            "after_expiration": None,
+            "allow_promotion_codes": None,
+            "amount_subtotal": price["unit_amount"],
+            "amount_total": price["unit_amount"],
+            "automatic_tax": {"enabled": False, "liability": None, "status": None},
+            "billing_address_collection": None,
+            "cancel_url": form.get("cancel_url"),
+            "client_reference_id": form.get("client_reference_id"),
+            "collected_information": None,
+            "consent": None,
+            "consent_collection": None,
+            "created": self.now,
+            "currency": price["currency"],
+            "custom_fields": [],
+            "custom_text": {"shipping_address": None, "submit": None},
+            "customer": form.get("customer"),
+            "customer_creation": "if_required",
+            "customer_details": None,
+            "customer_email": None,
+            "expires_at": int(form.get("expires_at", self.now + 86400)),
+            "invoice": None,
+            "livemode": False,
+            "locale": None,
+            "metadata": metadata,
+            "mode": "subscription",
+            "payment_intent": None,
+            "payment_link": None,
+            "payment_method_collection": "always",
+            "payment_method_options": {},
+            "payment_method_types": ["card"],
+            "payment_status": "unpaid",
+            "phone_number_collection": {"enabled": False},
+            "recovered_from": None,
+            "setup_intent": None,
+            "shipping_address_collection": None,
+            "shipping_cost": None,
+            "shipping_options": [],
+            "status": "open",
+            "submit_type": None,
+            "subscription": None,
+            "success_url": form.get("success_url"),
+            "total_details": {"amount_discount": 0, "amount_shipping": 0, "amount_tax": 0},
+            "return_url": None,
+            "ui_mode": "hosted_page",
+            "url": f"https://checkout.stripe.com/c/pay/{sid}#fidkdWxOYHwnPyd1blpxYHZxWjA0",
+            "_subscription_metadata": sub_metadata,
+            "_price": price["id"],
+        }
+        self.sessions[sid] = session
+        return httpx.Response(200, json=self._public(session))
+
+    @staticmethod
+    def _public(obj: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in obj.items() if not k.startswith("_")}
+
+    def pay(self, session_id: str, *, status: str = "active") -> list[dict[str, Any]]:
+        """The customer pays on the hosted page: the session completes, and the customer,
+        subscription and paid invoice exist. Returns the events, in the order generated."""
+        session = self.sessions[session_id]
+        price = self.prices[session["_price"]]
+        customer = session["customer"] or _id("cus")
+        sub = self.subscription(customer, price, status=status)
+        sub["metadata"] = dict(session["_subscription_metadata"])
+        invoice = self.invoice(sub, paid=status == "active")
+        session.update(
+            status="complete",
+            payment_status="paid" if status == "active" else "unpaid",
+            customer=customer,
+            subscription=sub["id"],
+            invoice=invoice["id"],
+        )
+        return [
+            self.event("customer.subscription.created", sub),
+            self.event("invoice.paid" if status == "active" else "invoice.payment_failed", invoice),
+            self.event("checkout.session.completed", self._public(session)),
+        ]
+
+    # --- Subscriptions ----------------------------------------------------------------------
+
+    def subscription(
+        self, customer: str, price: dict[str, Any], *, status: str = "active"
+    ) -> dict[str, Any]:
+        sid = _id("sub")
+        sub = {
+            "id": sid,
+            "object": "subscription",
+            "application": None,
+            "application_fee_percent": None,
+            "automatic_tax": {"enabled": False, "liability": None},
+            "billing_cycle_anchor": self.now,
+            "cancel_at": None,
+            "cancel_at_period_end": False,
+            "canceled_at": None,
+            "cancellation_details": {"comment": None, "feedback": None, "reason": None},
+            "collection_method": "charge_automatically",
+            "created": self.now,
+            "currency": price["currency"],
+            "customer": customer,
+            "days_until_due": None,
+            "default_payment_method": None,
+            "default_source": None,
+            "default_tax_rates": [],
+            "description": None,
+            "discounts": None,
+            "ended_at": None,
+            "invoice_settings": {"issuer": {"type": "self"}},
+            "items": {
+                "object": "list",
+                "data": [self._item(sid, price)],
+                "has_more": False,
+                "total_count": 1,
+                "url": f"/v1/subscription_items?subscription={sid}",
+            },
+            "latest_invoice": None,
+            "livemode": False,
+            "metadata": {},
+            "next_pending_invoice_item_invoice": None,
+            "on_behalf_of": None,
+            "pause_collection": None,
+            "payment_settings": {
+                "payment_method_options": None,
+                "payment_method_types": None,
+                "save_default_payment_method": "off",
+            },
+            "pending_invoice_item_interval": None,
+            "pending_setup_intent": None,
+            "pending_update": None,
+            "schedule": None,
+            "start_date": self.now,
+            "status": status,
+            "test_clock": None,
+            "transfer_data": None,
+            "trial_end": None,
+            "trial_settings": {
+                "end_behavior": {
+                    "missing_payment_method": "create_invoice",
+                    "billing_cycle_anchor": "now",
+                }
+            },
+            "trial_start": None,
+        }
+        self.subscriptions[sid] = sub
+        return sub
+
+    def _item(self, sid: str, price: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": _id("si"),
+            "object": "subscription_item",
+            "created": self.now,
+            "current_period_end": self.now + PERIOD,
+            "current_period_start": self.now,
+            "current_trial": None,
+            "metadata": {},
+            "price": dict(price),
+            "quantity": 1,
+            "subscription": sid,
+            "tax_rates": [],
+        }
+
+    def _update_subscription(self, sid: str, form: dict[str, str]) -> httpx.Response:
+        sub = self.subscriptions.get(sid)
+        if sub is None:
+            return self._error(404, "invalid_request_error", "resource_missing", "No such sub")
+        if "cancel_at_period_end" in form:
+            sub["cancel_at_period_end"] = form["cancel_at_period_end"] == "true"
+        if "items[0][price]" in form:
+            item = sub["items"]["data"][0]
+            price = self.prices.get(form["items[0][price]"])
+            if form.get("items[0][id]") != item["id"] or price is None:
+                return self._error(400, "invalid_request_error", "resource_missing", "No such")
+            item["price"] = dict(price)
+            if form.get("proration_behavior") == "always_invoice":
+                self.invoice(sub, paid=True)
+        return httpx.Response(200, json=sub)
+
+    def set_status(self, sid: str, status: str, **changes: Any) -> dict[str, Any]:
+        sub = self.subscriptions[sid]
+        sub["status"] = status
+        sub.update(changes)
+        return sub
+
+    # --- Invoices and events ----------------------------------------------------------------
+
+    def invoice(self, sub: dict[str, Any], *, paid: bool) -> dict[str, Any]:
+        item = sub["items"]["data"][0]
+        amount = item["price"]["unit_amount"]
+        iid = _id("in")
+        invoice = {
+            "id": iid,
+            "object": "invoice",
+            "account_country": "US",
+            "account_name": "Stripe Docs",
+            "account_tax_ids": None,
+            "amount_due": amount,
+            "amount_paid": amount if paid else 0,
+            "amount_overpaid": 0,
+            "amount_remaining": 0 if paid else amount,
+            "amount_shipping": 0,
+            "application": None,
+            "attempt_count": 1,
+            "attempted": True,
+            "auto_advance": False,
+            "automatic_tax": {"enabled": False, "liability": None, "status": None},
+            "billing_reason": "subscription_create",
+            "collection_method": "charge_automatically",
+            "created": self.now,
+            "currency": sub["currency"],
+            "custom_fields": None,
+            "customer": sub["customer"],
+            "customer_address": None,
+            "customer_email": "jennyrosen@example.com",
+            "customer_name": "Jenny Rosen",
+            "customer_phone": None,
+            "customer_shipping": None,
+            "customer_tax_exempt": "none",
+            "customer_tax_ids": [],
+            "default_payment_method": None,
+            "default_source": None,
+            "default_tax_rates": [],
+            "description": None,
+            "discounts": [],
+            "due_date": None,
+            "ending_balance": 0,
+            "footer": None,
+            "from_invoice": None,
+            "hosted_invoice_url": f"https://invoice.stripe.com/i/{iid}",
+            "invoice_pdf": f"https://pay.stripe.com/invoice/{iid}/pdf",
+            "issuer": {"type": "self"},
+            "last_finalization_error": None,
+            "latest_revision": None,
+            "lines": {
+                "object": "list",
+                "data": [],
+                "has_more": False,
+                "total_count": 0,
+                "url": f"/v1/invoices/{iid}/lines",
+            },
+            "livemode": False,
+            "metadata": {},
+            "next_payment_attempt": None,
+            "number": f"ABCD-{len(self.invoices) + 1:04d}",
+            "on_behalf_of": None,
+            "parent": {
+                "quote_details": None,
+                "subscription_details": {
+                    "metadata": dict(sub["metadata"]),
+                    "subscription": sub["id"],
+                },
+                "type": "subscription_details",
+            },
+            "period_end": item["current_period_end"],
+            "period_start": item["current_period_start"],
+            "receipt_number": None,
+            "starting_balance": 0,
+            "statement_descriptor": None,
+            "status": "paid" if paid else "open",
+            "status_transitions": {
+                "finalized_at": self.now,
+                "marked_uncollectible_at": None,
+                "paid_at": self.now if paid else None,
+                "voided_at": None,
+            },
+            "subtotal": amount,
+            "subtotal_excluding_tax": amount,
+            "test_clock": None,
+            "total": amount,
+            "total_discount_amounts": [],
+            "total_excluding_tax": amount,
+            "total_taxes": [],
+            "webhooks_delivered_at": self.now,
+        }
+        self.invoices[iid] = invoice
+        sub["latest_invoice"] = iid
+        return invoice
+
+    def event(self, event_type: str, obj: dict[str, Any]) -> dict[str, Any]:
+        eid = _id("evt")
+        event = {
+            "id": eid,
+            "object": "event",
+            "api_version": "2026-12-16.endive",
+            "created": self.now,
+            "data": {"object": json.loads(json.dumps(self._public(obj)))},
+            "livemode": False,
+            "pending_webhooks": 1,
+            "request": {"id": None, "idempotency_key": None},
+            "type": event_type,
+        }
+        self.events[eid] = event
+        return event
+
+
+def signed(
+    event: dict[str, Any],
+    *,
+    secret: str = WEBHOOK_SECRET,
+    t: int | None = None,
+    body: bytes | None = None,
+) -> tuple[bytes, dict[str, str]]:
+    """The webhook Stripe would send for ``event``: the raw body and its headers."""
+    raw = body if body is not None else json.dumps(event, indent=2).encode()
+    stamp = int(time.time()) if t is None else t
+    v1 = hmac.new(secret.encode(), f"{stamp}.".encode() + raw, hashlib.sha256).hexdigest()
+    return raw, {"Stripe-Signature": f"t={stamp},v1={v1}", "Content-Type": "application/json"}
