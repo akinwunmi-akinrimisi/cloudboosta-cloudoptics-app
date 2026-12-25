@@ -9,9 +9,11 @@ other workspaces queued behind them (review of PR #203, reproduced here).
 from __future__ import annotations
 
 import asyncio
+import gc
 import secrets
 import time
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
 import psycopg
@@ -101,32 +103,93 @@ def test_3a_3_the_unchanged_path_keeps_the_email_collision_policy(database: dict
 # --- Through the API: one person's wave no longer queues everyone ---------------------------
 
 
+class Overlap:
+    """Counts the handlers inside ``slow`` at once: the structure of a wave, not its wall time.
+
+    ``most``: the most of the wave's handlers running together. ``while_b_waited``: the most of
+    them running together between the moment the other user's request was sent and the moment
+    its handler began, so how much of the pool did the wave's work while it waited."""
+
+    def __init__(self, b_id: str) -> None:
+        self.b_id = b_id
+        self.live = self.most = self.while_b_waited = 0
+        self.b_waiting = False
+        self.wave_running = asyncio.Event()
+
+    def entered(self) -> None:
+        self.live += 1
+        self.most = max(self.most, self.live)
+        if self.b_waiting:
+            self.while_b_waited = max(self.while_b_waited, self.live)
+        self.wave_running.set()
+
+    def b_sent(self) -> None:
+        self.b_waiting = True
+        self.while_b_waited = self.live
+
+
+@pytest.fixture
+def no_gc_pause() -> Iterator[None]:
+    """No cyclic garbage collection during the test, as ``timeit`` times code (Python docs). A
+    collection stops the event loop, so every handler under way ends that much later; in CI's
+    whole-suite session one full collection took 816 ms (PR #225). Collected first, so nothing
+    is due, and switched back on afterwards."""
+    gc.collect()
+    was_on = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was_on:
+            gc.enable()
+
+
+@pytest.mark.usefixtures("no_gc_pause")
 async def test_3a_3_one_users_parallel_requests_no_longer_wait_on_each_other_or_others(
     client: Any, login: Any, database: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The reviewer's experiment: six requests from one user at once, and another user's
-    request 50 ms later, on the API's pool of 3. Before 0081 the six ran one after another
-    (each waiting on the row lock while holding a connection), so the wave took six handler
-    times and the other user waited behind it."""
+    request once they are under way, on the API's pool of 3. Before 0081 the six ran one after
+    another (each waiting on the row lock while holding a connection), so at most one of them
+    was ever in its handler, and the other user waited behind that queue.
+
+    Judged by structure: the handlers that ran at once, the row-lock waits in pg_stat_activity,
+    and one coarse bound that a serialised wave (six handler times, 2.4 s) cannot meet. It used
+    to compare the two waves' wall times, which failed on main's CI (71bdde0: 2.01 s against
+    2 x 0.84 s) with no lock wait and three handlers at once in both waves: a full garbage
+    collection of the whole suite's heap (816 ms over 1.28 M objects, PR #225's probe) stopped
+    the event loop inside the one-user wave. ``no_gc_pause`` keeps collections out of it."""
     assert db.pool_settings("main")["pool_size"] == 3
     a = await login()
     b = await login()
     others = [await login() for _ in range(6)]
-    for headers in (a, b, *others):  # users exist, the pool is open
+    for headers in (a, *others):  # users exist, the pool is open
         assert (await client.get("/v1/me", headers=headers)).status_code == 200
+    me_b = await client.get("/v1/me", headers=b)
+    assert me_b.status_code == 200
 
     real = identity_routes._me
+    seen = Overlap(b_id=me_b.json()["id"])
 
     async def slow(user: Any, session: Any) -> Any:
-        await asyncio.sleep(HANDLER_S)
+        if str(user.id) == seen.b_id:
+            seen.b_waiting = False
+            await asyncio.sleep(HANDLER_S)
+            return await real(user, session)
+        seen.entered()
+        try:
+            await asyncio.sleep(HANDLER_S)
+        finally:
+            seen.live -= 1
         return await real(user, session)
 
     monkeypatch.setattr(identity_routes, "_me", slow)
 
-    started = time.monotonic()
+    # The control: six people's requests at once overlap on the pool of 3.
     rs = await asyncio.gather(*(client.get("/v1/me", headers=h) for h in others))
-    six_users = time.monotonic() - started
     assert {r.status_code for r in rs} == {200}
+    assert seen.most >= 2, f"six people's requests never overlapped (most {seen.most})"
+    seen = Overlap(b_id=seen.b_id)
 
     peak = 0
     stop = asyncio.Event()
@@ -141,15 +204,15 @@ async def test_3a_3_one_users_parallel_requests_no_longer_wait_on_each_other_or_
                 peak = max(peak, int(row[0]) if row else 0)
                 await asyncio.sleep(0.02)
 
-    async def other_user() -> float:
-        await asyncio.sleep(0.05)
-        begun = time.monotonic()
+    async def other_user() -> None:
+        # Sent once the wave is in its handlers, so it queues behind the wave on the pool.
+        await asyncio.wait_for(seen.wave_running.wait(), timeout=30)
+        seen.b_sent()
         assert (await client.get("/v1/me", headers=b)).status_code == 200
-        return time.monotonic() - begun
 
     watcher = asyncio.create_task(watch())
     started = time.monotonic()
-    b_latency, wave = await asyncio.gather(
+    _, wave = await asyncio.gather(
         other_user(), asyncio.gather(*(client.get("/v1/me", headers=a) for _ in range(6)))
     )
     one_user = time.monotonic() - started
@@ -158,12 +221,13 @@ async def test_3a_3_one_users_parallel_requests_no_longer_wait_on_each_other_or_
     assert {r.status_code for r in wave} == {200}
 
     assert peak == 0, f"{peak} requests waited on a row lock"
-    # Six requests from one person now take what six people's take (two rounds of the pool),
-    # not six handler times one after another.
-    assert one_user < 6 * HANDLER_S, (one_user, six_users)
-    assert one_user < 2 * six_users, (one_user, six_users)
-    # The other user waits for a free connection only (at most the wave's two rounds).
-    assert b_latency < 2 * six_users, (b_latency, six_users)
+    # One person's six requests ran together, as six people's do, not one at a time.
+    assert seen.most >= 2, f"one user's requests never overlapped (most {seen.most})"
+    # While the other user's request waited, the pool it waited for did the wave's work in
+    # parallel: it queued for a free connection, not behind one person's lock queue.
+    assert seen.while_b_waited >= 2, f"at most {seen.while_b_waited} handlers ran while it waited"
+    # A coarse bound only: one at a time takes six handler times (2.4 s); this takes about 1.2.
+    assert one_user < 6 * HANDLER_S, one_user
 
 
 # --- 0081 round trip as the managed cluster's owner -----------------------------------------
