@@ -334,14 +334,15 @@ export function Overview() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold">Overview</h1>
-          <p className="text-sm text-secondary">
-            {tenant.data ? `${tenant.data.name} · bills paid in ${tenant.data.paidInCurrency} · ${tenant.data.timeZone}` : 'Loading…'}
-          </p>
+      {/* One block for the heading, its line and the basis picker: the guardrail notice comes straight after it (GRD AC3). */}
+      <div className="grid gap-x-3 sm:grid-cols-[1fr_auto] sm:items-end">
+        <h1 className="text-2xl font-semibold">Overview</h1>
+        <p className="text-sm text-secondary sm:col-start-1">
+          {tenant.data ? `${tenant.data.name} · bills paid in ${tenant.data.paidInCurrency} · ${tenant.data.timeZone}` : 'Loading…'}
+        </p>
+        <div className="empty:hidden max-sm:mt-2 sm:col-start-2 sm:row-span-2 sm:row-start-1">
+          <BasisPicker />
         </div>
-        <BasisPicker />
       </div>
       {/* PRD v2 GRD AC3: a missing guardrail is the first item. */}
       {tenantId !== null && <GuardrailNotice tenantId={tenantId} on={tenant.data?.guardrailCheck === true} />}
