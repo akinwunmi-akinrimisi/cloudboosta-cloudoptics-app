@@ -431,6 +431,22 @@ def test_intelligent_tiering_that_is_working_or_too_new_is_left_alone() -> None:
     assert storage.INT_GROWTH_LIMIT == 2.0
 
 
+def test_intelligent_tiering_across_accounts_and_regions() -> None:
+    # One bucket name in two accounts and Regions is two buckets, each with its own fee.
+    # Lower-tier data under that name in a third place hides neither of them.
+    lines = bill(
+        int_bucket(),
+        int_bucket(4_000_000, account=DEV, region="af-south-1"),
+        s3("int-ia-use1", "TimedStorage-INT-IA-ByteHrs", "GB-Mo", 0.0125, 1 * GB_MONTH,
+           "app-uploads", region="us-east-1"),
+    )  # fmt: skip
+    by_place = {(c.resource.account_id, c.resource.region_id): c for c in found(run(lines), INT)}
+    assert set(by_place) == {(PROD[0], "eu-west-1"), (DEV[0], "af-south-1")}
+    assert by_place[(PROD[0], "eu-west-1")].savings == pytest.approx(20.0, abs=0.01)
+    assert by_place[(DEV[0], "af-south-1")].savings == pytest.approx(10.0, abs=0.01)
+    assert len({c.resource.id for c in by_place.values()}) == 2
+
+
 def test_two_s3_rules_on_one_bucket_count_once() -> None:
     """Both S3 rules can fire on one bucket (different objects, disjoint usage types). They
     share the bucket's resource, so the store keeps the better one as primary and the other
@@ -645,6 +661,32 @@ def test_vpc_endpoint_billed_by_arn_and_by_id_is_one_endpoint() -> None:
     short = since(bill(endpoints(VPCE, azs=3)), date(2026, 9, 21))
     c = one(run(short), VPCE_RULE)
     assert c.confidence == "low" and c.savings == pytest.approx(3 * 0.01 * HOURS_PER_MONTH)
+
+
+def test_idle_endpoints_across_accounts_and_regions() -> None:
+    # The same endpoint ID in another account and Region is another endpoint: its traffic
+    # does not make this one used. Each is priced at its own hourly rate.
+    same_id = f"arn:aws:ec2:eu-west-2:{DEV[0]}:vpc-endpoint/{VPCE}"
+    dev_idle = "vpce-0dev0000000000001"
+    dev = [
+        Line("dev-h", DEV, "eu-west-2", "", "AmazonVPC", "EUW2-VpcEndpoint-Hours", "VpcEndpoint",
+             same_id, "Hrs", 0.011, 24),
+        Line("dev-b", DEV, "eu-west-2", "", "AmazonVPC", "EUW2-VpcEndpoint-Bytes", "VpcEndpoint",
+             same_id, "GB", 0.01, 3.0),
+        Line("dev-idle-h", DEV, "eu-west-2", "", "AmazonVPC", "EUW2-VpcEndpoint-Hours",
+             "VpcEndpoint", dev_idle, "Hrs", 0.011, 72),
+    ]  # fmt: skip
+    by_place = {
+        (c.resource.account_id, c.resource.region_id, c.resource.resource_id): c
+        for c in found(run(bill(endpoints(), dev)), VPCE_RULE)
+    }
+    assert set(by_place) == {(PROD[0], "us-east-1", VPCE), (DEV[0], "eu-west-2", dev_idle)}
+    assert by_place[(PROD[0], "us-east-1", VPCE)].savings == pytest.approx(
+        2 * 0.01 * HOURS_PER_MONTH, abs=0.01
+    )
+    assert by_place[(DEV[0], "eu-west-2", dev_idle)].savings == pytest.approx(
+        3 * 0.011 * HOURS_PER_MONTH, abs=0.01
+    )
 
 
 def test_idle_endpoint_and_idle_nat_gateway_are_counted_apart() -> None:
