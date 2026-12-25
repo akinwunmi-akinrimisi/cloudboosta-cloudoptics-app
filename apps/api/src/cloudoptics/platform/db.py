@@ -17,10 +17,12 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from functools import lru_cache
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn, cast
 
 from fastapi import Request
-from sqlalchemy import event, text
+from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -63,6 +65,8 @@ CONTEXT_SETTINGS = (
 REQUEST_KEY = "cloudoptics.request"
 SCOPE_KEY = "cloudoptics.scope"
 READ_ONLY_KEY = "cloudoptics.read_only"
+#: ``session.info`` key: the engine a released session gives back to at ``resume``.
+_BIND_KEY = "cloudoptics.bind"
 #: The context settings still set on a connection (their names), at most all of them.
 _CONTEXT_LEFT = text(
     "SELECT n FROM unnest(CAST(:names AS text[])) AS n "
@@ -75,6 +79,19 @@ log = logging.getLogger(__name__)
 class ConnectionReleasedError(RuntimeError):
     """The session was used after ``release`` and before ``resume``: it has no tenant context
     then, so the work would see nothing (or write nothing); refused instead."""
+
+
+class _Released:
+    """A released session's bind until ``resume``. SQLAlchemy takes every connection for a
+    session from its bind (``Session.get_bind``, then ``connect()``), so each attempt is
+    refused before a connection is taken; a refusal caught and ignored leaves nothing open,
+    and the next attempt is refused again."""
+
+    def connect(self) -> NoReturn:
+        raise ConnectionReleasedError("the session was used between release() and resume()")
+
+
+_RELEASED = _Released()
 
 
 class ContextLeftOverError(RuntimeError):
@@ -127,6 +144,14 @@ async def dispose_engines() -> None:
     for factory in (get_engine, get_side_engine, get_probe_engine):
         if factory.cache_info().currsize:
             await factory().dispose()
+
+
+def is_busy(exc: BaseException) -> bool:
+    """main.py's 503 "busy": a pool that stayed full for its whole timeout, or PostgreSQL out
+    of connection slots (ADR-029 §4)."""
+    return isinstance(exc, PoolTimeoutError) or (
+        isinstance(exc, OperationalError) and too_many_connections(exc)
+    )
 
 
 def too_many_connections(exc: BaseException) -> bool:
@@ -205,8 +230,8 @@ async def session_dependency(request: Request) -> AsyncIterator[AsyncSession]:
             await session.commit()
 
 
-def _refuse_while_released(*_: object) -> None:
-    raise ConnectionReleasedError("the session was used between release() and resume()")
+def _released(session: AsyncSession) -> bool:
+    return cast(Any, session.sync_session.bind) is _RELEASED
 
 
 async def release(session: AsyncSession) -> None:
@@ -218,11 +243,13 @@ async def release(session: AsyncSession) -> None:
     (``set_config(..., true)``). SQLAlchemy closes the transaction's connection at commit,
     which returns it to the pool ("After the commit, the Connection object associated with
     that transaction is closed, causing its underlying DBAPI connection to be released back
-    to the connection pool", Session Basics). Until ``resume`` the session refuses work:
-    without its context a query would see no rows."""
+    to the connection pool", Session Basics). Until ``resume`` the session refuses every
+    query, every time (its bind is ``_RELEASED``): without its context a query would see no
+    rows, and it would hold a connection during the outside call."""
     await session.commit()
-    if not event.contains(session.sync_session, "after_begin", _refuse_while_released):
-        event.listen(session.sync_session, "after_begin", _refuse_while_released)
+    if not _released(session):
+        session.info[_BIND_KEY] = session.sync_session.bind
+        session.sync_session.bind = cast(Any, _RELEASED)
 
 
 async def resume(session: AsyncSession) -> None:
@@ -232,8 +259,8 @@ async def resume(session: AsyncSession) -> None:
     read-only mark if the request had it. A connection still carrying a setting is dropped
     and the request fails. Without a recorded scope the context stays empty, which RLS reads
     as no tenant: no rows (fail closed)."""
-    if event.contains(session.sync_session, "after_begin", _refuse_while_released):
-        event.remove(session.sync_session, "after_begin", _refuse_while_released)
+    if _released(session):
+        session.sync_session.bind = session.info.pop(_BIND_KEY)
     await _take_connection(session)
     if (await session.execute(_CONTEXT_LEFT, {"names": list(CONTEXT_SETTINGS)})).first():
         # Never run under it, and never hand it out again: the pool drops it.

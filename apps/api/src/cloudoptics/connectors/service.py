@@ -18,6 +18,7 @@ from starlette.concurrency import run_in_threadpool
 from cloudoptics.analytics import funnel
 from cloudoptics.audit import log as audit
 from cloudoptics.audit.log import Actor
+from cloudoptics.connectors import crypto
 from cloudoptics.connectors.aws import SessionFactory, map_role_arn, session_name
 from cloudoptics.connectors.crypto import get_encryptor
 from cloudoptics.connectors.validation import Check, ValidationResult, validate_billing_access
@@ -391,12 +392,15 @@ async def read_external_id(session: AsyncSession, conn: Any, tenant_id: uuid.UUI
     return external_id
 
 
-def open_external_id(conn: Any, tenant_id: uuid.UUID) -> tuple[str, bytes | None]:
+def open_external_id(
+    conn: Any, tenant_id: uuid.UUID, *, waited: bool = False
+) -> tuple[str, bytes | None]:
     """``read_external_id`` without the database, for a caller that decrypts with no
     connection held (KMS is an outside call, ADR-029 §8; blocking, so run it in a thread):
-    the External ID, and its new ciphertext when the stored one predates KMS, else None."""
+    the External ID, and its new ciphertext when the stored one predates KMS, else None.
+    ``waited``: a person waits for it, so KMS is called with the bounded client."""
     enc = bytes(conn.external_id_enc)
-    encryptor = get_encryptor()
+    encryptor = crypto.waited(get_encryptor()) if waited else get_encryptor()
     external_id = encryptor.decrypt(enc, tenant_id)
     if not encryptor.needs_upgrade(enc):
         return external_id, None

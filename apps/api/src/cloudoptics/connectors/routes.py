@@ -13,6 +13,7 @@ from functools import partial
 from typing import Any, Literal
 
 import anyio.to_thread
+from botocore.exceptions import ConnectTimeoutError, ReadTimeoutError
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from procrastinate.exceptions import AlreadyEnqueued
 from pydantic import Field
@@ -528,10 +529,10 @@ async def start_removal_check(
 
 #: The scan check's outside calls (the External ID's decryption, each account's AssumeRole,
 #: the member rollout's read) all end within this many seconds, made while the request holds
-#: no connection (ADR-029 §8). With a full pool's 5 s wait before and after, the request stays
-#: well inside App Platform's 30 s request window.
-CHECK_DEADLINE_S = 12.0
-#: The error of an account the check did not finish by the deadline.
+#: no connection (ADR-029 §8). With every pool's full wait the request's worst case is 29 s,
+#: under App Platform's 30 s request time (ADR-029 §8 has the sum).
+CHECK_DEADLINE_S = 8.0
+#: The error of an account AWS did not answer in time (the deadline, or botocore's own).
 TIMED_OUT = "Timeout"
 
 
@@ -540,8 +541,8 @@ class _Checked:
     """The scan check's outside calls' results, recorded in the request's second transaction."""
 
     accounts: list[AccountAccess]
-    # Accounts AWS gave no answer for (the deadline, or a failure before AWS answered): their
-    # stored access is left as it was.
+    # Accounts AWS gave no answer for (the deadline, AWS unreachable or timed out, or a failure
+    # before AWS answered): their stored access is left as it was.
     unchecked: set[str] = field(default_factory=set)
     rollout: dict[str, str] | str | None = None
     # The External ID's ciphertext rewritten under KMS, when the stored one predates KMS.
@@ -558,7 +559,8 @@ async def _until(deadline: float, fn: Callable[..., Any], *args: Any) -> Any:
 
 def _failure(exc: Exception, what: str, tenant_id: uuid.UUID) -> str:
     """The error recorded for a check that did not finish, logged by type and ids only."""
-    failed = TIMED_OUT if isinstance(exc, TimeoutError) else type(exc).__name__
+    timed_out = isinstance(exc, TimeoutError | ConnectTimeoutError | ReadTimeoutError)
+    failed = TIMED_OUT if timed_out else type(exc).__name__
     log.warning("scan check %s for tenant %s did not finish: %s", what, tenant_id, failed)
     return failed
 
@@ -572,7 +574,9 @@ async def _check_outside(row: Any, account_ids: list[str], tenant_id: uuid.UUID)
     deadline = loop.time() + CHECK_DEADLINE_S
     factory = get_session_factory()
     try:
-        external_id, upgraded = await _until(deadline, open_external_id, row, tenant_id)
+        external_id, upgraded = await _until(
+            deadline, partial(open_external_id, waited=True), row, tenant_id
+        )
     except Exception as exc:  # KMS unreachable or too slow: no account can be checked
         failed = _failure(exc, "of the External ID", tenant_id)
         return _Checked(
@@ -624,16 +628,19 @@ async def scan_resources(
     back first, and records what it found in a second transaction (ADR-029 §8)."""
     from cloudoptics.inventory.scanner import scan_connection
 
-    row = await _usable(session, connection_id)
+    first = row = await _usable(session, connection_id)
     if row.provider != "aws":
         return await _scan_provider(row, response, access, session)
     account_ids = await accounts.scan_account_ids(session, connection_id)
+    # The first transaction only reads, so a "busy" 503 at resume leaves nothing half done.
     await db.release(session)
     found = await _check_outside(row, account_ids, access.tenant_id)
     await db.resume(session)
     # The connection may have been disconnected or deleted while AWS answered.
     row = await _usable(session, connection_id)
-    await store_external_id(session, row, found.upgraded)
+    # Rewritten only while the row still holds the ciphertext that was decrypted (the first
+    # transaction's): a secret changed meanwhile (a reconnect) is kept.
+    await store_external_id(session, first, found.upgraded)
     checked = found.accounts
     if found.rollout is not None:
         for a in checked:

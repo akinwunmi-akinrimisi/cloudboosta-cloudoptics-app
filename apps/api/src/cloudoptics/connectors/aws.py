@@ -337,7 +337,7 @@ class SessionFactory:
         self._clock = clock
         self._process: tuple[Any, datetime] | None = None
         self._broker: tuple[Any, datetime] | None = None
-        self._clients: dict[tuple[str, str], tuple[Any, Any]] = {}
+        self._clients: dict[tuple[str, str, Config], tuple[Any, Any]] = {}
         self._lock = threading.RLock()
 
     def _from_credentials(self, creds: dict[str, Any]) -> Any:
@@ -382,14 +382,16 @@ class SessionFactory:
         """The broker's own session (KMS in Cloudoptics' account uses it)."""
         return self._source()
 
-    def broker_client(self, service: str, region: str) -> Any:
-        """A client on the broker session, rebuilt only when the session was renewed."""
+    def broker_client(self, service: str, region: str, config: Config = CLIENT_CONFIG) -> Any:
+        """A client on the broker session, rebuilt only when the session was renewed; one per
+        ``config`` (a request's KMS calls use ``CHECK_CONFIG``, ADR-029 §8)."""
         session = self._source()
+        key = (service, region, config)  # a Config hashes by identity
         with self._lock:
-            held = self._clients.get((service, region))
+            held = self._clients.get(key)
             if held is None or held[0] is not session:
-                held = (session, session.client(service, region_name=region, config=CLIENT_CONFIG))
-                self._clients[(service, region)] = held
+                held = (session, session.client(service, region_name=region, config=config))
+                self._clients[key] = held
             return held[1]
 
     def assume(

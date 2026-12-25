@@ -512,9 +512,25 @@ async def send_invite(
         ref=f"{invite_id} for tenant {access.tenant_id}",
     )
     del token
-    await db.resume(session)
-    await session.execute(MARK_SENT, {"sent": ok, "id": invite_id})
-    return _model(await _load(session, invite_id))
+    try:
+        await db.resume(session)
+        await session.execute(MARK_SENT, {"sent": ok, "id": invite_id})
+        return _model(await _load(session, invite_id))
+    except Exception as exc:
+        if not db.is_busy(exc):
+            raise
+        # The invite is committed and the email went out (or not): a "busy, try again" now
+        # would have the retry replace this invite, killing the link just sent, and send
+        # again. Answer with what happened; the row keeps email_sent false, as after a crash
+        # here (ADR-029 §8).
+        log.warning(
+            "connect invite %s for tenant %s: email outcome not recorded: %s",
+            invite_id,
+            access.tenant_id,
+            type(exc).__name__,
+        )
+        await session.rollback()
+        return _model(row).model_copy(update={"email_sent": ok})
 
 
 @router.get("", response_model=list[ConnectInvite])
