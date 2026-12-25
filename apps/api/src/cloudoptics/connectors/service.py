@@ -399,13 +399,28 @@ async def read_external_id(
     return external_id
 
 
-async def ready_to_read(session: AsyncSession, conn: Any, tenant_id: uuid.UUID) -> None:
+#: How many times ``ready_to_read`` waits for KMS for one request at most.
+READY_ROUNDS = 2
+
+
+async def ready_to_read(session: AsyncSession, conn: Any, tenant_id: uuid.UUID) -> Any:
     """Before a request reads ``conn``'s External ID (ADR-029 §8): the data key that decrypts
     it, and for a secret from before KMS the one that rewrites it, fetched with no connection
     held when the caches lack them (``crypto.ready``, which commits the request's transaction
-    first: call it before writing or locking anything)."""
-    enc = bytes(conn.external_id_enc)
-    await crypto.ready(session, tenant_id, enc, encrypting=get_encryptor().needs_upgrade(enc))
+    first: call it before writing or locking anything).
+
+    The row to read it from: ``conn`` itself, or when the connection was given back the row
+    read again, since another admin may have reconnected meanwhile (a new External ID, #221
+    review). A changed secret may need another data key, so that is fetched the same way, at
+    most ``READY_ROUNDS`` waits in all; after that ``read_external_id``'s fallback answers.
+    Raises ``ConnectionNotFoundError`` when the row is gone."""
+    for _ in range(READY_ROUNDS):
+        enc = bytes(conn.external_id_enc)
+        encrypting = get_encryptor().needs_upgrade(enc)
+        if not await crypto.ready(session, tenant_id, enc, encrypting=encrypting):
+            return conn
+        conn = await get_connection(session, conn.id)
+    return conn
 
 
 def open_external_id(

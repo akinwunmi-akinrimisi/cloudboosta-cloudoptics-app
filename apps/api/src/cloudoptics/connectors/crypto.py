@@ -322,7 +322,7 @@ def waited(encryptor: Encryptor) -> Encryptor:
 
 async def ready(
     session: AsyncSession, tenant_id: uuid.UUID, *ciphertexts: bytes, encrypting: bool = False
-) -> None:
+) -> bool:
     """Before a request decrypts ``ciphertexts`` or encrypts for ``tenant_id`` (ADR-029 §8):
     when that needs KMS (a data-key cache miss), the request's transaction commits and gives
     its connection back (``db.release``), KMS answers in a thread with the request's bounded
@@ -330,12 +330,14 @@ async def ready(
     context follows (``db.resume``); the encryption or decryption then uses the cache. With
     the local key, or the data keys cached, nothing happens. Call it before the request
     writes or locks anything: the release commits what it did so far. A KMS failure or the
-    deadline is raised after the second transaction began."""
+    deadline is raised after the second transaction began.
+
+    Whether the connection was given back: rows read before may have changed meanwhile."""
     encryptor = get_encryptor()
     if not isinstance(encryptor, KmsEnvelopeEncryptor):
-        return
+        return False
     if not encryptor.missing(tenant_id, ciphertexts, encrypting=encrypting):
-        return
+        return False
     from cloudoptics.platform import db
 
     bounded = encryptor.using(_waited_kms_client)
@@ -348,6 +350,7 @@ async def ready(
             )
     finally:
         await db.resume(session)
+    return True
 
 
 @lru_cache

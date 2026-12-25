@@ -416,7 +416,10 @@ async def get_setup(
         raise HTTPException(
             status.HTTP_409_CONFLICT, "Only AWS connections are set up with a stack."
         )
-    await ready_to_read(session, row, access.tenant_id)  # KMS with nothing held (ADR-029 §8)
+    try:  # KMS with nothing held (ADR-029 §8), then the row as it is now
+        row = await ready_to_read(session, row, access.tenant_id)
+    except ConnectionNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Connection not found") from exc
     return _setup(row, await read_external_id(session, row, access.tenant_id, waited=True))
 
 

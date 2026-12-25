@@ -1768,8 +1768,8 @@ async def test_3a_3_setup_and_map_enable_decrypt_with_the_requests_client(
 
         return Kms()
 
-    async def nothing(*_: Any) -> None:
-        return None
+    async def nothing(_: Any, conn: Any, __: Any) -> Any:
+        return conn
 
     monkeypatch.setattr(crypto, "_waited_kms_client", lambda: kms("waited"))
     monkeypatch.setattr(crypto, "_broker_kms_client", lambda: kms("jobs"))
@@ -1802,6 +1802,82 @@ async def test_3a_3_setup_and_map_enable_decrypt_with_the_requests_client(
     finally:
         crypto.get_encryptor.cache_clear()
     assert used == ["waited", "waited"]
+
+
+async def test_3a_3_setup_and_map_enable_read_the_row_again_after_the_kms_wait(
+    client: AsyncClient, login, owner_sql: Sql, monkeypatch, quick_create, fake_aws
+) -> None:  # type: ignore[no-untyped-def]
+    """While the request waits for KMS with its connection given back (``crypto.ready``),
+    another admin reconnects and a new External ID is stored. The setup page and the map's
+    move link show the External ID stored now, never the one read before the wait (#221
+    review)."""
+    from urllib.parse import unquote
+
+    from test_access_connect import account
+    from test_connections import workspace as connections_workspace
+
+    tenant, headers = await connections_workspace(client, login)
+    crypto.get_encryptor.cache_clear()
+    local = crypto.get_encryptor()  # no KMS key yet: version 1 secrets, the local key
+    r = await client.post(
+        f"/v1/tenants/{tenant}/connections",
+        json={"awsAccountId": account(), "accountType": "standalone"},
+        headers=headers,
+    )
+    assert r.status_code == 201, r.text
+    connection = r.json()["connection"]["id"]
+    old = r.json()["externalId"]
+    owner_sql(
+        "UPDATE cloud_connection SET stack_name = %s WHERE id = %s", aws.STACK_NAME, connection
+    )
+    key = os.urandom(32)
+    stored: list[str] = []
+
+    def reconnect() -> None:
+        """Another admin's reconnect, once per request, while this one waits for KMS."""
+        if len(stored) < wanted[0]:
+            new = uuid.uuid4().hex
+            owner_sql(
+                "UPDATE cloud_connection SET external_id_enc = %s WHERE id = %s",
+                local.encrypt(new, uuid.UUID(tenant)),
+                connection,
+            )
+            stored.append(new)
+
+    class Kms:
+        def generate_data_key(self, **_: Any) -> dict[str, bytes]:
+            reconnect()
+            return {"Plaintext": key, "CiphertextBlob": b"edk-under-kms"}
+
+        def decrypt(self, **_: Any) -> dict[str, bytes]:
+            reconnect()
+            return {"Plaintext": key}
+
+    wanted = [1]
+    monkeypatch.setattr(crypto, "_waited_kms_client", Kms)
+    monkeypatch.setattr(crypto, "_broker_kms_client", Kms)
+    monkeypatch.setattr(get_settings(), "kms_key_id", "alias/test")
+    try:
+        crypto.get_encryptor.cache_clear()  # nothing cached: the request waits for KMS
+        r = await client.get(
+            f"/v1/tenants/{tenant}/connections/{connection}/setup", headers=headers
+        )
+        assert r.status_code == 200, r.text
+        [first] = stored
+        assert r.json()["externalId"] == first != old
+
+        wanted[0] = 2
+        crypto.get_encryptor.cache_clear()
+        r = await client.post(
+            f"/v1/tenants/{tenant}/connections/{connection}/map/enable", headers=headers
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["link"] == "move"
+        second = stored[1]
+        url = unquote(r.json()["updateUrl"])
+        assert f"param_ExternalId={second}" in url and first not in url
+    finally:
+        crypto.get_encryptor.cache_clear()
 
 
 async def test_3a_3_setup_and_map_enable_read_the_external_id_with_nothing_held(

@@ -351,10 +351,14 @@ async def enable_map(
     access stack, created with the map on), or 409 when quick-create links are off."""
     try:
         row = await get_connection(session, connection_id)
+        if row.provider != "aws" or row.tenant_id != access.tenant_id:
+            raise ConnectionNotFoundError(connection_id)
+        if row.stack_name != aws.ACCESS_STACK_NAME:
+            # The move link below carries the External ID: KMS with nothing held (ADR-029 §8),
+            # nothing written before, and then the row as it is now (#221 review).
+            row = await ready_to_read(session, row, access.tenant_id)
     except ConnectionNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Connection not found") from exc
-    if row.provider != "aws" or row.tenant_id != access.tenant_id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Connection not found")
     settings = get_settings()
     link: Literal["stack_update", "move"]
     if row.stack_name == aws.ACCESS_STACK_NAME:
@@ -363,8 +367,6 @@ async def enable_map(
     else:
         # An older stack (the billing-only template) cannot take the map parameter: the move
         # link creates the combined access stack, with the map on, for this same connection.
-        # Its External ID: KMS with nothing held (ADR-029 §8); nothing is written before.
-        await ready_to_read(session, row, access.tenant_id)
         moved = access_link(
             settings,
             external_id=await read_external_id(session, row, access.tenant_id, waited=True),
