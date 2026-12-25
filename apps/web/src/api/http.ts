@@ -45,6 +45,12 @@ import { partnerPath, type PartnerAnswer, type PartnerDetail, type PartnerList, 
 import type {
   AccountList,
   AlertSettings,
+  Billing,
+  BillingCurrency,
+  BillingInterval,
+  CheckoutStart,
+  Invoice,
+  PaidPlan,
   AlertSettingsView,
   Anomaly,
   AnomalyDetail,
@@ -832,6 +838,34 @@ export class HttpApi implements Api {
 
   endSupportGrant(grantId: string): Promise<SupportGrant> {
     return this.request('POST', `/v1/admin/support-access/${grantId}/end`)
+  }
+
+  getBilling(tenantId: string, currency?: BillingCurrency): Promise<Billing> {
+    return this.request('GET', `/v1/tenants/${tenantId}/billing${currency ? `?currency=${currency}` : ''}`)
+  }
+
+  startCheckout(tenantId: string, choice: { plan: PaidPlan; currency: BillingCurrency; interval: BillingInterval }): Promise<CheckoutStart> {
+    return this.request('POST', `/v1/tenants/${tenantId}/billing/checkout`, choice)
+  }
+
+  refreshCheckout(tenantId: string, checkoutId: string): Promise<Billing> {
+    return this.request('POST', `/v1/tenants/${tenantId}/billing/checkout/${encodeURIComponent(checkoutId)}/refresh`)
+  }
+
+  changePlan(tenantId: string, plan: PaidPlan): Promise<Billing> {
+    return this.request('POST', `/v1/tenants/${tenantId}/billing/change`, { plan })
+  }
+
+  cancelPlan(tenantId: string): Promise<Billing> {
+    return this.request('POST', `/v1/tenants/${tenantId}/billing/cancel`)
+  }
+
+  resumePlan(tenantId: string): Promise<Billing> {
+    return this.request('POST', `/v1/tenants/${tenantId}/billing/resume`)
+  }
+
+  listInvoices(tenantId: string): Promise<Invoice[]> {
+    return this.request('GET', `/v1/tenants/${tenantId}/billing/invoices`)
   }
 
   scanResources(tenantId: string, connectionId: string): Promise<ResourceScan> {

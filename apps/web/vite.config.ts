@@ -37,6 +37,8 @@ const LAZY_AREAS: Record<string, RegExp> = {
   staff: /[\\/]src[\\/]pages[\\/]staff[\\/]/,
   // The data-location map and region planner (PRD v2 LOC, ADR-035): off unless the deployment turns it on.
   location: /[\\/]src[\\/]pages[\\/]location[\\/]/,
+  // Plans and billing (ADR-032): admins only, behind its setting.
+  billing: /[\\/]src[\\/]pages[\\/]billing[\\/]/,
 }
 
 // Modules that two or more lazy owners need (an owner is one area, or one lazy route or chunk that is

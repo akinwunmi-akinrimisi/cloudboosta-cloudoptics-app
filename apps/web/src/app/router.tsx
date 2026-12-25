@@ -48,6 +48,7 @@ const OptionDetail = lazyRouteComponent(() => import('../pages/applications/Opti
 const DeployReport = lazyRouteComponent(() => import('../pages/applications/Report'), 'Report')
 // PRD v2 LOC (ADR-035): off unless the deployment turns it on; the page sends anyone else to the Overview.
 const DataLocation = lazyRouteComponent(() => import('../pages/location/Location'), 'DataLocation')
+const Billing = lazyRouteComponent(() => import('../pages/billing/Billing'), 'Billing')
 
 /** For routes whose component wraps a lazy page: load the page's chunk with the route. */
 const preload = (page: { preload?: () => Promise<void> | undefined }) => async () => {
@@ -400,6 +401,19 @@ const settings = createRoute({
   },
 })
 
+/** Plans and billing (ADR-032). `checkout`: back from the payment provider's page. */
+const billing = createRoute({
+  getParentRoute: () => app,
+  path: '/settings/billing',
+  validateSearch: (search: Record<string, unknown>): { checkout?: string } =>
+    typeof search.checkout === 'string' && /^[0-9a-f-]{36}$/i.test(search.checkout) ? { checkout: search.checkout } : {},
+  loader: preload(Billing),
+  component: function BillingRoute() {
+    const { checkout } = billing.useSearch()
+    return <Billing checkout={checkout} />
+  },
+})
+
 const routeTree = root.addChildren([
   signIn,
   index,
@@ -433,6 +447,7 @@ const routeTree = root.addChildren([
     reports,
     dataLocation,
     settings,
+    billing,
   ]),
 ])
 

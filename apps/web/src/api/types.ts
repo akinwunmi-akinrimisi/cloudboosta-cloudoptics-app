@@ -141,6 +141,79 @@ export interface Tenant {
   guardrailCheck?: boolean
   /** The data-location map and region planner are on for this deployment (PRD v2 LOC, ADR-035). */
   dataLocation?: boolean
+  /** Plans and billing are on for this deployment (PRD v2 4a, ADR-032); Settings shows the page only then. */
+  billing?: boolean
+}
+
+// --- Plans and billing (PRD v2 4a, ADR-032; apps/api/src/cloudoptics/billing/routes.py) ---
+
+export type Plan = 'free' | 'starter' | 'growth' | 'scale'
+export type PaidPlan = Exclude<Plan, 'free'>
+export type BillingCurrency = 'USD' | 'GBP' | 'NGN'
+export type BillingInterval = 'month' | 'year'
+
+/** A flat price: a decimal string in the currency's minor unit, formatted only. */
+export interface PlanPrice {
+  amount: string
+  currency: BillingCurrency
+  interval: BillingInterval
+  /** The design partners' launch price. */
+  partner: boolean
+}
+
+export interface PlanOffer {
+  plan: Plan
+  /** Feature keys (billing/catalogue.py FEATURES). */
+  features: string[]
+  prices: PlanPrice[]
+  /** Why it cannot be chosen now: the plan you have, below your spend band, or no price in this currency. */
+  unavailable: 'current' | 'below_band' | 'no_price' | null
+}
+
+export interface Billing {
+  plan: Plan
+  /** The plan whose features apply now (a downgraded or canceled plan is kept to the end of the paid period). */
+  effectivePlan: Plan
+  status: 'free' | 'trialing' | 'active' | 'past_due' | 'canceled'
+  provider: 'stripe' | 'paystack' | null
+  currency: BillingCurrency
+  interval: BillingInterval | null
+  periodEnd: string | null
+  cancelAtPeriodEnd: boolean
+  keptPlan: Plan | null
+  keptUntil: string | null
+  pastDueUntil: string | null
+  scheduledChange: { plan: PaidPlan; startsAt: string | null } | null
+  designPartner: boolean
+  designPartnerUntil: string | null
+  nairaPriceLockedUntil: string | null
+  checkoutOpen: boolean
+  /** The average of the last three full months of AWS spend, in US dollars (a decimal string). */
+  band: { averageUsd: string; months: number; plan: Plan; over: boolean; appliesFrom: string | null }
+  /** `cloudAccounts` null: no limit. */
+  limits: { cloudAccounts: number | null; cloudAccountsUsed: number }
+  plans: PlanOffer[]
+  /** The prices are examples (test mode): the real ones are not set yet. */
+  placeholderPrices: boolean
+}
+
+export interface Invoice {
+  provider: 'stripe' | 'paystack'
+  ref: string
+  number: string | null
+  status: 'draft' | 'open' | 'paid' | 'uncollectible' | 'void' | 'failed'
+  currency: BillingCurrency
+  amountDue: string
+  amountPaid: string
+  periodStart: string | null
+  periodEnd: string | null
+  issuedAt: string
+}
+
+/** The provider's hosted checkout page: the browser goes there to pay. */
+export interface CheckoutStart {
+  checkoutId: string
+  url: string
 }
 
 export type CheckStatus = 'ok' | 'warning' | 'error' | 'skipped'
@@ -2041,6 +2114,18 @@ export interface Api extends DeployApi, PartnerApi {
   requestSupportGrant(body: SupportGrantRequest): Promise<SupportGrant>
   /** Staff only: end an active grant now. */
   endSupportGrant(grantId: string): Promise<SupportGrant>
+  /** Admins only, while billing is on (404 otherwise): the plan, prices in `currency`, band and limits. */
+  getBilling(tenantId: string, currency?: BillingCurrency): Promise<Billing>
+  /** Admins only: the server picks the price; the browser then goes to `url` to pay. */
+  startCheckout(tenantId: string, choice: { plan: PaidPlan; currency: BillingCurrency; interval: BillingInterval }): Promise<CheckoutStart>
+  /** Back from the hosted page: read the checkout now rather than wait for its webhook. */
+  refreshCheckout(tenantId: string, checkoutId: string): Promise<Billing>
+  changePlan(tenantId: string, plan: PaidPlan): Promise<Billing>
+  /** Ends the plan at the end of the period paid for. */
+  cancelPlan(tenantId: string): Promise<Billing>
+  /** Keeps a plan that was set to end. */
+  resumePlan(tenantId: string): Promise<Billing>
+  listInvoices(tenantId: string): Promise<Invoice[]>
 }
 
 export class ApiError extends Error {

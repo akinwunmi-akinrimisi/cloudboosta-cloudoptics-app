@@ -556,7 +556,7 @@ export function rateTile(currency: string, current: CurrentRate | undefined): { 
 }
 
 export function Connections() {
-  const { me, tenantId, connections } = useWorkspace()
+  const { me, tenantId, tenant, connections } = useWorkspace()
   const role = me?.memberships.find((m) => m.tenantId === tenantId)?.role
   const isAdmin = role === 'admin'
   // The connection's label is kept with the result: its card may be gone once the data is.
@@ -564,7 +564,7 @@ export function Connections() {
   const providers = workspaceProviders(connections.data ?? [])
   const multiProvider = providers.length > 1
   return (
-    <SettingsLayout current="connections" role={role}>
+    <SettingsLayout current="connections" role={role} billing={tenant.data?.billing === true}>
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>

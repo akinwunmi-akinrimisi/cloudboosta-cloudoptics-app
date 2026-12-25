@@ -26,10 +26,13 @@ const activeClass = 'bg-surface-2 font-medium !text-primary'
 export function SettingsLayout({
   current,
   role,
+  billing = false,
   children,
 }: {
-  current: SettingsSection | 'connections' | null
+  current: SettingsSection | 'connections' | 'billing' | null
   role: Role | undefined
+  /** Plans and billing are on for this deployment (ADR-032): admins get the page's link. */
+  billing?: boolean
   children: ReactNode
 }) {
   return (
@@ -48,6 +51,11 @@ export function SettingsLayout({
             {s.label}
           </Link>
         ))}
+        {billing && role === 'admin' && (
+          <Link to="/settings/billing" className={`${itemClass} ${current === 'billing' ? activeClass : ''}`}>
+            Plan and billing
+          </Link>
+        )}
       </nav>
       <div className="flex min-w-0 flex-col gap-6">{children}</div>
     </div>

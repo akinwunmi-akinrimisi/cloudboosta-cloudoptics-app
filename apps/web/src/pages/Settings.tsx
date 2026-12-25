@@ -1029,7 +1029,7 @@ export function Settings({ section }: { section?: SettingsSection } = {}) {
         <h1 className="text-2xl font-semibold">Settings</h1>
         <p className="text-sm text-secondary">Your workspace, what Cloudoptics looks for, and who changed what.</p>
       </div>
-      <SettingsLayout current={section ?? null} role={role}>
+      <SettingsLayout current={section ?? null} role={role} billing={tenant.data?.billing === true}>
         {tenantId !== null && me && role !== undefined && (
           <>
             <SectionHeading id="users">{LABEL.users}</SectionHeading>
