@@ -337,7 +337,7 @@ def test_the_rule_registry_keeps_the_engines_order_and_metadata() -> None:
     ]  # fmt: skip
     assert tuple(s for s in registry.engine_rules() if s.provider == "aws") == specs[:-1]
     assert all(s.provider == "aws" and s.resource_types for s in specs)
-    assert registry.spec_for("R10_idle_nat").version == 2  # type: ignore[union-attr]
+    assert registry.spec_for("R10_idle_nat").version == 3  # type: ignore[union-attr]
     assert registry.spec_for("R6_graviton") is registry.spec_for("R6_newer_generation")
     assert registry.spec_for(R8_RULE) is not None and registry.spec_for("R9_gone") is None
     # Every rule a workspace can switch off is in the registry.

@@ -72,10 +72,19 @@ S3_USAGE_TYPES = (
     r"|INT-(FA|IA|AIA|AA|DAA)-ByteHrs)|Retrieval-(SIA|ZIA|GIR)"
     r"|EarlyDelete-(SIA|ZIA|GIR)(-SmObjects)?|Monitoring-Automation-INT)$"
 )
+# The Intelligent-Tiering lines R14_s3_int_frequent reads over a longer history: AWS moves an
+# object to Infrequent Access after 30 days without access, so the rule must see data that
+# was already in the bucket 30 days (plus STILL_BILLED_DAYS) before the bill's last day.
+S3_INT_USAGE_TYPES = (
+    r"^((EU|[A-Z]{3}[0-9])-)?(TimedStorage-INT-(FA|IA|AIA|AA|DAA)-ByteHrs"
+    r"|Monitoring-Automation-INT)$"
+)
 _REGION_PREFIX = re.compile(REGION_PREFIX)
 # A charge that stopped this many days before the bill's last day is gone (upgraded or
 # deleted): no recommendation.
 STILL_BILLED_DAYS = 2
+# Days of Intelligent-Tiering lines loaded: two windows and the still-billed margin.
+HISTORY_DAYS = 2 * WINDOW_DAYS + STILL_BILLED_DAYS
 HIGH_CONFIDENCE_DAYS = 28
 MEDIUM_CONFIDENCE_DAYS = 14
 _NAMESPACE = uuid.UUID("6f1c3c2e-8f0a-4b7e-9d55-0c0c0c0c0c10")
@@ -92,7 +101,8 @@ _RDS_ENGINES = {
 
 
 async def load_billing(session: AsyncSession) -> list[BilledUsage]:
-    """The last 30 days of per-resource lines, inside a tenant-scoped transaction.
+    """The last 30 days of per-resource lines (HISTORY_DAYS for S3 Intelligent-Tiering),
+    inside a tenant-scoped transaction, in a fixed order.
 
     Lines from disconnected connections are left out: their recommendations expired.
     """
@@ -106,12 +116,21 @@ async def load_billing(session: AsyncSession) -> list[BilledUsage]:
             "FROM cost_resource_daily c CROSS JOIN last "
             "JOIN cloud_connection k ON k.id = c.connection_id "
             "LEFT JOIN tag_set t ON t.hash = c.tag_set_hash "
-            "WHERE c.provider = 'aws' AND c.usage_date > last.d - :days "
-            "AND k.status <> 'disconnected' "
-            "AND (c.usage_type ~* :usage_types OR (c.service_code = 'AmazonS3' "
-            "AND c.usage_type ~* :s3_usage_types))"
+            "WHERE c.provider = 'aws' AND k.status <> 'disconnected' "
+            "AND ((c.usage_date > last.d - :days AND (c.usage_type ~* :usage_types "
+            "OR (c.service_code = 'AmazonS3' AND c.usage_type ~* :s3_usage_types))) "
+            "OR (c.usage_date > last.d - :history_days AND c.service_code = 'AmazonS3' "
+            "AND c.usage_type ~* :s3_int_usage_types)) "
+            "ORDER BY c.usage_date, c.provider_account_id, c.region_id, c.resource_id, "
+            "c.usage_type"
         ),
-        {"days": WINDOW_DAYS, "usage_types": BILLED_USAGE_TYPES, "s3_usage_types": S3_USAGE_TYPES},
+        {
+            "days": WINDOW_DAYS,
+            "history_days": HISTORY_DAYS,
+            "usage_types": BILLED_USAGE_TYPES,
+            "s3_usage_types": S3_USAGE_TYPES,
+            "s3_int_usage_types": S3_INT_USAGE_TYPES,
+        },
     )
     return [
         BilledUsage(
@@ -160,11 +179,17 @@ class _Billed:
 
 
 def _window(ctx: Context) -> tuple[date, list[BilledUsage]] | None:
+    """The newest bill day and the lines of the 30 days up to it."""
     if not ctx.billing:
         return None
     end = max(line.day for line in ctx.billing)
     start = end - timedelta(days=WINDOW_DAYS - 1)
     return end, [line for line in ctx.billing if line.day >= start]
+
+
+def _whole_window(b: _Billed, end: date) -> bool:
+    """Billed since the first day of the window: "no use in 30 days" needs all 30 days."""
+    return bool(b.days) and min(b.days) <= end - timedelta(days=WINDOW_DAYS - 1)
 
 
 def _confidence(days: int, notes: list[str]) -> Confidence:
@@ -530,6 +555,8 @@ def idle_nat_gateways(ctx: Context, resources: list[Resource]) -> Iterator[Candi
             continue
         if max(b.days) < end - timedelta(STILL_BILLED_DAYS):
             continue  # deleted already
+        if not _whole_window(b, end):
+            continue  # newer than the window: no traffic in 30 days is not shown
         gateway = key[2]
         r = _billed_resource(ctx, b, "nat_gateway", gateway, None)
         if ctx.settings.ignores(r.tags):
@@ -652,7 +679,7 @@ def idle_nat_gateways(ctx: Context, resources: list[Resource]) -> Iterator[Candi
                 )
         yield Candidate(
             rule_id="R10_idle_nat",
-            rule_version=2,
+            rule_version=3,
             type="delete_idle_nat_gateway",
             resource=r,
             title=f"Delete idle NAT gateway {gateway} (no traffic in {WINDOW_DAYS} days)",
@@ -692,6 +719,10 @@ def idle_vpc_endpoints(ctx: Context, resources: list[Resource]) -> Iterator[Cand
     (``VpcEndpoint-Bytes``). With no bytes, deleting it saves the hourly charge:
     monthly saving = (cost billed / hours billed) x hours in a month, where hours billed =
     days billed x 24, so a partly billed first day lowers the rate (conservative), as R10.
+    The endpoint must be billed since the first day of the window (as R10): one created
+    a few days ago has not shown 30 days without traffic. Endpoints an AWS service manages
+    (``RequesterManaged``) are not the customer's to delete: the bill does not say, so the
+    fix checks the saved description first.
     """
     found = _window(ctx)
     if found is None:
@@ -715,6 +746,8 @@ def idle_vpc_endpoints(ctx: Context, resources: list[Resource]) -> Iterator[Cand
             continue
         if max(b.days) < end - timedelta(STILL_BILLED_DAYS):
             continue  # deleted already
+        if not _whole_window(b, end):
+            continue  # newer than the window
         endpoint = key[2]
         r = _billed_resource(ctx, b, "vpc_endpoint", endpoint, None)
         if ctx.settings.ignores(r.tags):
@@ -751,7 +784,8 @@ def idle_vpc_endpoints(ctx: Context, resources: list[Resource]) -> Iterator[Cand
             rule_config={"windowDays": WINDOW_DAYS, "stillBilledDays": STILL_BILLED_DAYS},
             console_steps=[
                 "Open the endpoint in the VPC console and note its VPC, service name, subnets, "
-                "security groups and whether private DNS names are on.",
+                "security groups and whether private DNS names are on. If another AWS service "
+                "created and manages it (requester-managed), stop: remove it from that service.",
                 "Check that nothing that runs less than once a month (a yearly report, a "
                 "disaster-recovery test) needs it.",
                 "Choose Actions, then Delete VPC endpoints, and confirm.",
@@ -770,7 +804,9 @@ def idle_vpc_endpoints(ctx: Context, resources: list[Resource]) -> Iterator[Cand
                          "<security-group-ids>", "--private-dns-enabled", *region),
                 ],
                 "notes": f"The first command saves the endpoint's configuration to {export}; "
-                "take the VPC, service name, subnets and security groups from it to create it "
+                "if it shows \"RequesterManaged\": true, stop: an AWS service manages the "
+                "endpoint and it is removed from that service. Take the VPC, service name, "
+                "subnets and security groups from the file to create it "
                 "again. With private DNS names on, calls to that AWS service from the VPC go "
                 "back to its public address once the endpoint is gone (through a NAT gateway "
                 "or internet gateway, if the subnet has one).",
@@ -793,7 +829,7 @@ RULE_SPECS: tuple[RuleSpec, ...] = (
         provider="aws",
         rule_ids=("R10_idle_nat",),
         resource_types=frozenset({"nat_gateway"}),
-        version=2,
+        version=3,
         evaluate=idle_nat_gateways,
     ),
     RuleSpec(

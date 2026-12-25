@@ -1,7 +1,8 @@
 # ADR-031: More savings rules from the bill (PRD v2 4c-RULES)
 
 - Status: Proposed (25 Dec 2026). A planning draft of this ADR was pushed first so the cost
-  map moves work (branch `costmap-moves-m1-m12`) could check it for overlap.
+  map moves work (branch `costmap-moves-m1-m12`) could check it for overlap. Revised the same
+  day after the PR #224 review (see "Review of PR #224").
 - PRD: docs/15_prd_v2.md §4c "8 to 10 more savings rules (S3, NAT and data transfer, Lambda,
   deeper RDS)". Exit gate: "New rules each tested against real or recorded bills".
 - Code: `apps/api/src/cloudoptics/analysis/storage.py` (R14, R3b),
@@ -44,6 +45,10 @@ month" is the 30 days up to the newest bill day (`billing.WINDOW_DAYS`, as R6b a
 Usage types are compared without their Region code (`EU-`, `USE1-`, `AFS1-`; none for some
 us-east-1 types), per the AWS Region billing codes page.
 
+Money is never rounded in a rule: savings, costs and dollar evidence leave the rule
+unrounded (Python floats from the bill's own amounts); the store rounds `cost_now` and
+`cost_after` once, and the page formats every amount (unit prices to 6 decimal places).
+
 ### R14_s3_ia_reads: S3 data read or deleted too often for its infrequent-access class
 
 - Detects: a bucket in S3 Standard-IA, One Zone-IA or Glacier Instant Retrieval whose
@@ -52,9 +57,12 @@ us-east-1 types), per the AWS Region billing codes page.
   `TimedStorage-{SIA,ZIA,GIR}-ByteHrs`, `TimedStorage-{SIA,ZIA,GIR}-SmObjects`,
   `Retrieval-{SIA,ZIA,GIR}`, `EarlyDelete-{SIA,ZIA,GIR}[-SmObjects]`, and every bucket's
   `TimedStorage-ByteHrs` for the account and Region's own S3 Standard rate.
-- Formula: now = class storage + retrieval + early-delete fees; after = the class's GB-months
-  × the account and Region's S3 Standard rate (Σ cost / Σ GB-months of Standard storage).
-  Saving = now − after, recommended when ≥ USD 1.00.
+- Formula, per class of the bucket: now = class storage + its retrieval + its early-delete
+  fees; after = the class's GB-months × the account and Region's S3 Standard rate (Σ cost /
+  Σ GB-months of Standard storage). A class is flagged only on its own figures; the
+  recommendation covers the flagged classes only (saving = Σ now − after over them), and only
+  their objects are copied. A bucket with read-heavy Standard-IA and rarely read Glacier
+  Instant Retrieval data moves the Standard-IA objects and leaves the Glacier ones (tested).
 - Why it holds (S3 storage classes page): Standard has no minimum storage duration, no
   minimum billable object size and no retrieval fee; the infrequent-access classes have a
   30-day (90 for Glacier IR) minimum, a 128 KB minimum and per-GB retrieval fees.
@@ -62,19 +70,48 @@ us-east-1 types), per the AWS Region billing codes page.
   128 KB) are priced in Standard, though Standard bills their real size; the classes' higher
   request prices are not counted; the Standard rate is the average over tiers, never below
   the marginal tier rate.
+- Reads must be a habit, not one export: a class is flagged only with retrieval or
+  early-delete fees on at least `MIN_FEE_DAYS` (4) distinct days, and only if its saving is
+  still ≥ USD 1.00 without its costliest fee day. A yearly export that reads 12,000 GB on
+  one day is not a monthly cost (tested: reviewer scenario S2).
+- One-off cost of moving the objects already there, an upper bound per flagged class, from
+  the newest day's GB: each GB read once (`RETRIEVAL_USD_GB`: 0.01 for Standard-IA and One
+  Zone-IA, 0.03 for Glacier IR, the highest in any Region); the whole minimum storage
+  duration at the class's own rate (`MIN_DURATION_MONTHS`: 1, 1 and 3; overwriting an object
+  sooner "will incur ... a pro-rated charge for the remainder", storage classes page); per
+  object a COPY request (`COPY_REQUEST_USD` 0.000007, sa-east-1, the highest Tier 1 price) and
+  a Batch Operations object (0.000001), with at most GB × 8,192 objects (these classes bill
+  an object under 128 KB as 128 KB, and 1 GiB / 128 KiB = 8,192); plus one Batch Operations
+  job (0.25). Every one of these prices is checked against the Price List fixture of all 37
+  Regions (`test_the_price_list_backs_each_formula`). The Batch Operations manifest fee
+  (0.000000015 per object listed in the bucket, all classes) is not counted: the bill does not
+  give the bucket's object count; it is USD 0.015 a million objects.
+- Payback: recommended only when one-off ÷ monthly saving ≤ `MAX_PAYBACK_MONTHS` (6, the
+  threshold the review suggested): the move must pay for itself well inside a year, even with
+  every one-off price at its upper bound. A bucket read every day pays back in under three
+  months (tested at 2.6); one whose reads only just cover its storage does not. Evidence shows `oneOffUsd` and
+  `paybackMonths`; note `one_off_copy_cost`.
 - Fails closed: no Standard storage in that account and Region (the move cannot be priced);
   class storage no longer billed in the last `STILL_BILLED_DAYS` days. Intelligent-Tiering is
   never read here: it already moves read objects back to Frequent Access with no retrieval
   fee (AWS already applies it).
-- Confidence: from the days billed (high ≥ 28, medium ≥ 14). Note: copying the objects
-  already there reads each one once (a one-off retrieval fee, not in the monthly figure).
+- Confidence: from the fewest fee days of a flagged class (high ≥ 28, medium ≥ 14, else
+  low), not from the days the storage was billed.
 - Partial month: a bucket billed on fewer days than the window is not scaled up; the saving
-  is what those days cost (it under-states a month), at the lower confidence.
+  is what those days cost (it under-states a month), at the lower confidence, and the
+  payback test uses that lower saving.
 - Risk: the environment factor only (no data is lost; the class can be changed back).
 - How to do it: save the lifecycle configuration, remove the transition to the class, change
-  any upload that asks for the class, then copy the objects in place with
-  `--storage-class STANDARD` (console: Management tab, Lifecycle rules; Objects, Actions,
-  Edit storage class). Rollback: put the saved lifecycle configuration back.
+  any upload that asks for the class, then copy only the flagged class's objects in place
+  with an S3 Batch Operations job (`aws s3control create-job`, operation `S3PutObjectCopy`
+  with `StorageClass` STANDARD and the same bucket as target, and a generated object list,
+  `S3JobManifestGenerator`, filtered with `MatchAnyStorageClass` on the flagged classes).
+  Console: Management tab, Lifecycle rules; Batch Operations, Create job, generate the
+  object list with the storage-class filter, Copy. Rollback: put the saved lifecycle
+  configuration back. Notes: the job needs an IAM role Batch Operations can assume (read,
+  write and inventory on the bucket); objects over 5 GB fail and are listed in the job
+  report, to copy one by one; in a versioned bucket the old copies stay as noncurrent
+  versions until a lifecycle rule expires them.
 
 ### R14_s3_int_frequent: S3 Intelligent-Tiering with nothing to tier
 
@@ -84,16 +121,33 @@ us-east-1 types), per the AWS Region billing codes page.
   `Monitoring-Automation-INT`.
 - Formula: saving = the monitoring fee over the 30 days. Frequent Access storage and
   requests cost the same as S3 Standard in every Region (Price List, tested), so the fee is
-  the whole difference.
-- Conditions (fail closed): Frequent Access billed from the first day of the window to within
-  `STILL_BILLED_DAYS` of its end, on ≥ 28 days (objects not accessed for 30 consecutive days
-  move to Infrequent Access, so none moving means the data older than 30 days is read); no
-  bytes in any lower tier; the newest day's data at most `INT_GROWTH_LIMIT` (2) times the
-  first day's (new data may still cool).
-- Confidence: medium (the access pattern may change). Notes: copying objects back is one COPY
-  request per object, about two months of the fee.
+  the whole difference. Intelligent-Tiering has no minimum storage duration and no retrieval
+  fee (storage classes page), so the move pays no early-delete or read charge.
+- Data age: AWS moves an object to Infrequent Access after 30 consecutive days without
+  access, so "nothing moved" means something only for data older than 30 days. The loader
+  reads the Intelligent-Tiering usage types over `HISTORY_DAYS` (62: two windows and the
+  still-billed margin; every other line over 30). Age and growth are one test: the newest
+  day's Frequent Access data must be at most `INT_GROWTH_LIMIT` (2) times the anchor day's,
+  `WINDOW_DAYS + STILL_BILLED_DAYS` (32) days before the newest bill day. Nothing billed on
+  the anchor day counts as 0 GB, so it fails. A bucket filled on 1 Sep and read on a 30 Sep
+  bill has nothing old enough: nothing (tested: reviewer scenario S1, and the 29 Aug /
+  30 Aug boundary). A separate "anchor day billed" check would be the same test twice; the
+  first mutation run showed it (mutant W1 survived), so it was folded in.
+- Conditions (fail closed): as above, plus Frequent Access billed on ≥ 28 days of the window
+  (gaps mean the data billed now may be newer than it looks; tested with 20, 27 and 28 days)
+  and within `STILL_BILLED_DAYS` of its end; no bytes in any lower tier over the whole 62 days
+  (data that moved in August and was read back shows the tiering works); the age and growth
+  test above (new data may still cool).
+- One-off cost: per monitored object (the `Monitoring-Automation-INT` quantity of the last
+  fee day; objects under 128 KB are not monitored and are not copied) a COPY request and a
+  Batch Operations object (0.000008), plus the job (0.25). At list prices that is 3.2 months
+  of the fee; recommended only within `MAX_PAYBACK_MONTHS` (6), so a tenant with a private
+  discount on the fee may get nothing (tested at 6.7 and 5.7 months).
+- Confidence: medium (the access pattern may change). Notes: `access_pattern_may_change`,
+  `one_off_copy_cost`.
 - Risk: environment + `loses_automatic_tiering` (10).
-- How to do it: as above, from Intelligent-Tiering to Standard.
+- How to do it: as above, with the Batch Operations object list filtered to
+  `INTELLIGENT_TIERING` and `ObjectSizeGreaterThanBytes` 131,071 (the monitored objects).
 
 ### R3b_rds_piops_gp3: RDS io1/io2 storage whose IOPS gp3 includes
 
@@ -105,7 +159,10 @@ us-east-1 types), per the AWS Region billing codes page.
   clusters (`RDS:Multi-AZCluster-*`, or `:cluster:` in the ARN) and SQL Server mirroring
   (`RDS:Mirror-*`).
 - Provisioned IOPS and GB per day = the day's IOPS-Mo or GB-Mo quantity × days in that month
-  (the charges are prorated); the threshold uses the highest day of the window.
+  (the charges are prorated); the threshold uses the highest day of the window, not today's
+  (a database lowered from 5,000 to 3,000 IOPS mid-window is left alone, tested). The volume
+  type (io1 or io2) and Multi-AZ come from the newest day's IOPS line, whatever order the
+  lines arrive in (tested: reviewer scenario S4).
 - gp3 includes 3,000 IOPS and 125 MiB/s at every size and engine; 12,000 IOPS and 500 MiB/s
   from 400 GiB (200 GiB for Oracle), not for SQL Server (RDS DB instance storage page). From
   the bill alone the engine is unknown, so the baseline is 3,000; with the scanned database
@@ -133,8 +190,15 @@ us-east-1 types), per the AWS Region billing codes page.
 - Fails closed: no `VpcEndpoint-Bytes` line on the whole bill carries a resource ID (the CUR
   line item page says the resource ID "is blank for usage types that aren't associated with
   an instantiated host, such as data transfers": then traffic cannot be told apart from no
-  traffic); any bytes; deleted in the last 2 days. Gateway Load Balancer endpoints
-  (`VpcEndpoint-GWLBE-*`) and resource endpoints are not read.
+  traffic); any bytes; deleted in the last 2 days; not billed since the first day of the
+  window (an endpoint created on 28 Sep has not shown 30 days without traffic; tested:
+  reviewer scenario S7). Gateway Load Balancer endpoints (`VpcEndpoint-GWLBE-*`) and
+  resource endpoints are not read.
+- Endpoints an AWS service creates and manages (`RequesterManaged` true in the
+  `describe-vpc-endpoints` output: "Indicates whether the endpoint is being managed by its
+  service") are removed from that service, not deleted. The bill does not say which these
+  are, so the first fix step saves the description and the notes and the first console step
+  say to stop if it shows requester-managed.
 - Risk: environment + `rare_jobs_may_use_it` (10).
 - How to do it: save `describe-vpc-endpoints` output, then `delete-vpc-endpoints`. Rollback:
   `create-vpc-endpoint` from the saved configuration.
@@ -147,13 +211,56 @@ us-east-1 types), per the AWS Region billing codes page.
   and marks the others `primary_of`; totals, lists and exports leave those out. So R14's two
   rules on one bucket, and R3b with R4 (idle database), R6b or R7 on one database, count once
   (tested, including through the API summary).
-- Different usage types: the two S3 rules read disjoint usage types (tested); R15 reads only
-  `VpcEndpoint-*` and R10 only `NatGateway-*` (tested on one bill).
+- Different usage types: the two S3 rules read disjoint usage types and their copy jobs
+  filter disjoint storage classes (tested); R15 reads only `VpcEndpoint-*` and R10 only
+  `NatGateway-*` (tested on one bill).
 - R8 (Savings Plan): S3 storage, RDS storage and VPC endpoints are not Savings Plan eligible,
   so R8's netting of R4 to R7 needs nothing new.
 - Credits, refunds and discounts: not usage (ChargeCategory Credit or Adjustment), never in
   `cost_resource_daily`; a saving is the usage cost before them (tested with Credit, Refund,
   EdpDiscount and BundledDiscount lines on the same resources).
+
+## Review of PR #224 (25 Dec 2026)
+
+The independent review asked for changes; each is fixed with a test that failed on the
+reviewed code (RED) and passes now:
+
+| Finding | Fix | Tests |
+|---|---|---|
+| R14_s3_int_frequent cannot see data age | 62 days of Intelligent-Tiering lines; growth measured from the day 32 days before the bill's end, where nothing billed counts as 0 GB | `test_intelligent_tiering_needs_data_older_than_30_days`, `test_the_intelligent_tiering_lines_read_over_two_windows`, `test_from_the_stored_bill_to_the_api` |
+| R14_s3_ia_reads: one month of reads as a monthly saving at high confidence | Fee days counted; ≥ 4 needed; saving must hold without the costliest day; confidence from fee days | `test_s3_reads_on_one_day_are_not_a_monthly_saving`, `test_s3_reads_must_be_a_habit_and_set_the_confidence`, `test_s3_ia_saving_must_hold_without_the_costliest_day` |
+| The fix copied every class in the bucket | S3 Batch Operations job over a generated object list filtered on the flagged classes (below) | `test_only_the_class_that_costs_more_is_priced_and_moved`, `test_two_classes_that_both_cost_more_are_moved_together`, `test_intelligent_tiering_with_nothing_leaving_frequent_access` |
+| One-off costs not shown | One-off upper bound and payback in the evidence; nothing past 6 months | `test_s3_ia_move_must_pay_back_within_six_months`, `test_intelligent_tiering_move_must_pay_back_within_six_months`, `test_glacier_instant_retrieval_read_a_lot_counts_its_90_day_minimum` |
+| R15 on a partial window (and R10, pre-existing) | Billed since the window's first day | `test_vpc_endpoint_newer_than_the_window_is_left_alone`, `test_billing_rules.py::test_nat_gateways_with_traffic_short_history_arns_and_deleted_ones` |
+| Mutants B1 (today's IOPS) and W2 (28 → 14 days) survived | Tests that kill them | `test_rds_iops_lowered_in_the_window_is_judged_by_its_highest`, `test_intelligent_tiering_with_gaps_in_its_window_is_left_alone` |
+| R3b volume type from an arbitrary line | Newest day's line | `test_rds_volume_type_is_the_newest_days` |
+| R15 RequesterManaged | Checked in the saved description | `test_idle_vpc_interface_endpoint` |
+| Evidence dollars rounded in the rule | Unrounded; rounded once at display | `test_rds_io1_whose_iops_gp3_includes` |
+| Wording | "Average data stored (GB)", "provisioned IOPS" | `test_s3_data_read_too_often_for_standard_ia`, `test_rds_io1_whose_iops_gp3_includes` |
+
+R10 (`R10_idle_nat`) had the same partial-window gap before this PR: a gateway created ten
+days before the bill's end was recommended for deletion at low confidence. It now needs the
+whole window too (rule version 3).
+
+### Copy only the flagged class, or fail closed on mixed buckets
+
+Two honest options were weighed. Failing closed when the bill shows another non-Standard
+class in the bucket would still leave the fix as `aws s3 cp --recursive`, which also
+rewrites the bucket's S3 Standard objects (a COPY request each) and any class added after
+the bill was read; and it would drop every bucket that mixes classes, which is the common
+lifecycle layout. An S3 Batch Operations job with a generated object list filtered on
+`MatchAnyStorageClass` copies exactly the objects whose cost the rule priced, and nothing
+else, in one job that reports its failures. The one-off cost of that job is in the payback
+test above. So the rule copies only the flagged class, and the console steps follow the same
+path (Batch Operations, generate the object list with the storage-class filter).
+
+### What the test bills are
+
+The bills in `test_bill_rules_4c.py` are CUR 2.0 tables made by `tools/cur-fixture` with the
+usage types, units, resource ID shapes and prices AWS documents (Sources), read through the
+real ingestion path. They are not exports recorded from an AWS account. The PRD exit gate
+"New rules each tested against real or recorded bills" is therefore only partly met: a run
+on a recorded export from the pilot tenant is still owed (founder decision 4).
 
 ## Check with moves (not built)
 
@@ -188,7 +295,10 @@ us-east-1 types), per the AWS Region billing codes page.
 - Four new rule ids, switchable in Settings (`RULE_IDS`), with plain labels and evidence copy
   in the web app.
 - The bill loader reads more usage types: the S3 pattern only for lines whose service is
-  AmazonS3 (CloudWatch Logs and EFS also bill `TimedStorage-ByteHrs`).
+  AmazonS3 (CloudWatch Logs and EFS also bill `TimedStorage-ByteHrs`), and the
+  Intelligent-Tiering lines over 62 days instead of 30. Lines come in a fixed order (day,
+  account, Region, resource, usage type).
+- R10 changes behaviour (whole window), so its rule version goes from 2 to 3.
 - The PRD's "8 to 10" is not reached: after the split with the moves, four rules have a
   saving the bill alone supports. This is a founder decision (below).
 - No migration, no new table.
@@ -197,8 +307,11 @@ us-east-1 types), per the AWS Region billing codes page.
 
 1. Accept four rules for 4c-1 (partial), or ask for the "check with moves" ones too.
 2. Lambda idle provisioned concurrency: as a rule (bill-only, overlapping M21 and needing R8
-   netting) or only as M21.
+   netting) or only as M21. Decided 25 Dec 2026: a rule, `R16_lambda_provisioned_idle`,
+   built in the stacked 4c-2 change with R8 netting; M21 defers to it.
 3. RDS Multi-AZ on non-production databases: as a rule, or only through the moves.
+4. A recorded CUR export from the pilot tenant to run the rules on (the PRD's "real or
+   recorded bills"); the current bills are generated by `tools/cur-fixture`.
 
 ## Sources
 
@@ -207,10 +320,25 @@ All read 25 Dec 2026.
 - Understanding your AWS billing and usage reports for Amazon S3 (usage-type table):
   https://docs.aws.amazon.com/AmazonS3/latest/userguide/aws-usage-report-understand.html
 - Understanding and managing Amazon S3 storage classes (minimum durations, 128 KB minimum,
-  retrieval fees, Intelligent-Tiering has no retrieval fee):
+  retrieval fees, "Objects that are deleted, overwritten, or transitioned to a different
+  storage class before 30 days will incur ... a pro-rated charge for the remainder";
+  Intelligent-Tiering has no minimum duration, no minimum object size and no retrieval fee):
   https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html
 - How S3 Intelligent-Tiering works (30 and 90 days without access; objects under 128 KB not
   monitored): https://docs.aws.amazon.com/AmazonS3/latest/userguide/intelligent-tiering-overview.html
+- S3 Batch Operations, Copy objects (`S3PutObjectCopy`, objects up to 5 GB, the job runs in
+  the destination Region): https://docs.aws.amazon.com/AmazonS3/latest/userguide/batch-ops-copy-object.html
+- S3 Batch Operations, Creating a job (generated object list, its permissions, the report):
+  https://docs.aws.amazon.com/AmazonS3/latest/userguide/batch-ops-create-job.html
+- S3JobManifestGenerator (`SourceBucket`, `ExpectedBucketOwner`, `EnableManifestOutput`,
+  `Filter`): https://docs.aws.amazon.com/AmazonS3/latest/API/API_control_S3JobManifestGenerator.html
+- JobManifestGeneratorFilter (`MatchAnyStorageClass` with STANDARD_IA, ONEZONE_IA,
+  GLACIER_IR, INTELLIGENT_TIERING; `ObjectSizeGreaterThanBytes`):
+  https://docs.aws.amazon.com/AmazonS3/latest/API/API_control_JobManifestGeneratorFilter.html
+- Amazon S3 pricing (Batch Operations per job, per object, per object listed):
+  https://aws.amazon.com/s3/pricing/
+- VpcEndpoint (EC2 API; `requesterManaged`: "Indicates whether the endpoint is being managed
+  by its service"): https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_VpcEndpoint.html
 - Amazon RDS DB instance storage (gp3 baselines by engine and size, io1/io2/gp3 latency,
   storage changes): https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Storage.html
 - ValidDBInstanceModificationsMessage (RDS API):
@@ -224,6 +352,7 @@ All read 25 Dec 2026.
 - CUR 2.0 line item columns (`line_item_resource_id`, `line_item_line_item_type`,
   `line_item_usage_amount`): https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-cur2-line-item.html
 - AWS Price List bulk API offers (`offers/v1.0/aws/<offer>/current/<region>/index.csv`), every
-  Region: AmazonS3 version 20261214230727 (published 2026-12-14T23:07:27Z), AmazonRDS version
+  Region: AmazonS3 version 20261214230727 (published 2026-12-14T23:07:27Z; storage,
+  retrieval, requests and Batch Operations), AmazonRDS version
   20261218175724 (2026-12-18T17:57:24Z), AmazonVPC us-east-1 version 20261214171413
   (2026-12-14T17:14:13Z).

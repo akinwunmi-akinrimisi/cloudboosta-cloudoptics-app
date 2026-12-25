@@ -136,8 +136,12 @@ def test_nat_gateways_with_traffic_short_history_arns_and_deleted_ones() -> None
     bill = [
         *(line(d, "EU-NatGateway-Hours", "nat-busy", 1.08, 24) for d in days(30)),
         line(date(2026, 9, 3), "EU-NatGateway-Bytes", "nat-busy", 0.01, 0.2),
-        # Billed by ARN, and only for the last ten days: low confidence.
-        *(line(d, "EU-NatGateway-Hours", arn, 1.08, 24) for d in days(10)),
+        # Billed by ARN, on the window's first day and the last ten only: low confidence.
+        *(line(d, "EU-NatGateway-Hours", arn, 1.08, 24) for d in [*days(10), date(2026, 9, 1)]),
+        # Created 2 Sep and 21 Sep: 30 days without traffic are not shown yet (PR #224
+        # review: "no traffic in 30 days" needs all 30 days billed).
+        *(line(d, "EU-NatGateway-Hours", "nat-new", 1.08, 24) for d in days(29)),
+        *(line(d, "EU-NatGateway-Hours", "nat-newer", 1.08, 24) for d in days(10)),
         # Deleted a week before the bill's last day.
         *(
             line(d, "EU-NatGateway-Hours", "nat-gone", 1.08, 24)
