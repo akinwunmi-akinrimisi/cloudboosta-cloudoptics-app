@@ -1,0 +1,147 @@
+{
+  "billAfterCutsShown": {
+    "amount": "328.00",
+    "basis": "official",
+    "currency": "GBP",
+    "estimated": false,
+    "kind": "latest",
+    "noRate": false,
+    "rate": "0.800000",
+    "rateDate": "2026-09-30"
+  },
+  "billHighShown": {
+    "amount": "595.20",
+    "basis": "official",
+    "currency": "GBP",
+    "estimated": false,
+    "kind": "latest",
+    "noRate": false,
+    "rate": "0.800000",
+    "rateDate": "2026-09-30"
+  },
+  "billLowShown": {
+    "amount": "396.80",
+    "basis": "official",
+    "currency": "GBP",
+    "estimated": false,
+    "kind": "latest",
+    "noRate": false,
+    "rate": "0.800000",
+    "rateDate": "2026-09-30"
+  },
+  "billShown": {
+    "amount": "496.00",
+    "basis": "official",
+    "currency": "GBP",
+    "estimated": false,
+    "kind": "latest",
+    "noRate": false,
+    "rate": "0.800000",
+    "rateDate": "2026-09-30"
+  },
+  "billUsd": 620.0,
+  "cuts": [
+    {
+      "effort": "S",
+      "id": "00000000-0000-4000-8000-000000000001",
+      "riskLevel": "low",
+      "savingShown": {
+        "amount": "56.00",
+        "basis": "official",
+        "currency": "GBP",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": "0.800000",
+        "rateDate": "2026-09-30"
+      },
+      "savingUsdMonth": 70.0,
+      "title": "Delete volume Seventy"
+    },
+    {
+      "effort": "S",
+      "id": "00000000-0000-4000-8000-000000000002",
+      "riskLevel": "low",
+      "savingShown": {
+        "amount": "40.00",
+        "basis": "official",
+        "currency": "GBP",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": "0.800000",
+        "rateDate": "2026-09-30"
+      },
+      "savingUsdMonth": 50.0,
+      "title": "Delete volume Fifty"
+    },
+    {
+      "effort": "S",
+      "id": "00000000-0000-4000-8000-000000000003",
+      "riskLevel": "low",
+      "savingShown": {
+        "amount": "32.00",
+        "basis": "official",
+        "currency": "GBP",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": "0.800000",
+        "rateDate": "2026-09-30"
+      },
+      "savingUsdMonth": 40.0,
+      "title": "Delete volume Forty"
+    },
+    {
+      "effort": "S",
+      "id": "00000000-0000-4000-8000-000000000004",
+      "riskLevel": "low",
+      "savingShown": {
+        "amount": "24.00",
+        "basis": "official",
+        "currency": "GBP",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": "0.800000",
+        "rateDate": "2026-09-30"
+      },
+      "savingUsdMonth": 30.0,
+      "title": "Delete volume Thirty"
+    },
+    {
+      "effort": "S",
+      "id": "00000000-0000-4000-8000-000000000005",
+      "riskLevel": "low",
+      "savingShown": {
+        "amount": "16.00",
+        "basis": "official",
+        "currency": "GBP",
+        "estimated": false,
+        "kind": "latest",
+        "noRate": false,
+        "rate": "0.800000",
+        "rateDate": "2026-09-30"
+      },
+      "savingUsdMonth": 20.0,
+      "title": "Delete volume Twenty"
+    }
+  ],
+  "cutsTotalShown": {
+    "amount": "168.00",
+    "basis": "official",
+    "currency": "GBP",
+    "estimated": false,
+    "kind": "latest",
+    "noRate": false,
+    "rate": "0.800000",
+    "rateDate": "2026-09-30"
+  },
+  "daysLeft": 71,
+  "depletionDate": "2026-12-10",
+  "expiresFirst": false,
+  "expiryUnknown": false,
+  "method": "trend",
+  "month": "2027-01-01",
+  "status": "ending_soon"
+}

@@ -44,20 +44,31 @@ async def test_runway_from_the_bills_and_the_entered_balance(
     assert (await client.put(balance, json=body, headers=viewer)).status_code == 403
     r = await client.put(balance, json={**body, "note": " Activate "}, headers=admin)
     c = r.json()
-    # 1,500 less 10 days at 15 since 20 Sep = 1,350, 90 days at 15 a day.
-    assert (c["usedSinceBalanceUsd"], c["remainingUsd"], c["daysLeft"]) == (150, 1350, 90)
-    assert (c["depletionDate"], c["status"], c["expiresFirst"]) == ("2026-12-29", "ok", False)
+    # 1,500 less 10 days at 15 since 20 Sep = 1,350: 90 days at 15 a day from 30 Sep.
+    assert (c["usedSinceBalanceUsd"], c["remainingUsd"]) == (150, 1350)
+    assert (c["depletionDate"], c["expiresFirst"]) == ("2026-12-29", False)
     assert c["balance"]["note"] == "Activate" and c["balance"]["enteredBy"]
+    assert c["balance"]["credits"] == [{"amountUsd": 1500, "expiresOn": "2027-06-30"}]
+    # Days left count from today (CRD AC3); 90 days or fewer is ending soon (CRD AC4).
+    on_sep30 = f"{url}?today=2026-09-30"
+    c = (await client.get(on_sep30, headers=admin)).json()
+    assert (c["daysLeft"], c["status"]) == (90, "ending_soon")
+    assert (await client.get(f"{url}?today=2026-09-29", headers=admin)).json()["status"] == "ok"
 
     c = (await client.put(balance, json={**body, "amountUsd": 1000}, headers=admin)).json()
-    assert (c["remainingUsd"], c["daysLeft"], c["status"]) == (850, 56, "ending_soon")
-    assert c["depletionDate"] == "2026-11-25"
-    # Expiring at the end of October, before they would run out.
+    assert (c["remainingUsd"], c["depletionDate"]) == (850, "2026-11-25")
+    c = (await client.get(on_sep30, headers=admin)).json()
+    assert (c["daysLeft"], c["status"]) == (56, "ending_soon")
+    # Expiring in October, before they would run out: AWS applies a credit through the end of
+    # the month it expires in (Promotional Credit Terms §9).
     c = (
-        await client.put(balance, json={**body, "amountUsd": 1000, "expiresOn": "2026-10-31"},
+        await client.put(balance, json={**body, "amountUsd": 1000, "expiresOn": "2026-10-15"},
                          headers=admin)
     ).json()  # fmt: skip
-    assert (c["depletionDate"], c["daysLeft"], c["expiresFirst"]) == ("2026-10-31", 31, True)
+    assert (c["depletionDate"], c["expiresFirst"]) == ("2026-10-31", True)
+    # 850 less 31 days at 15 = 385 expires unused.
+    assert c["expiringUnusedUsd"] == 385
+    assert (await client.get(on_sep30, headers=admin)).json()["daysLeft"] == 31
 
     # The weekly digest and the monthly report say so.
     async with get_sessionmaker()() as session, session.begin():
@@ -69,14 +80,18 @@ async def test_runway_from_the_bills_and_the_entered_balance(
     # 27 Sep is (3 x 5 + 27 x 15) / 30 = 14 a day.
     assert (
         "Ending soon. USD 895.00 of credits left at USD 14.00 a day: they expire around "
-        "31 Oct 2026 (about 34 days); the bill is then about USD 600.00 a month." in text_
+        "31 Oct 2026 (about 34 days)." in text_
     )
+    # One figure for the bill without credits (review 7): the first full month's forecast, not
+    # also 30 days of the spend before credits.
+    assert "The first full month without credits, November 2026" in text_
+    assert "the bill is then about" not in text_
     report = (await client.get(f"/v1/tenants/{tid}/reports/2026-09", headers=viewer)).json()
     assert report["report"]["credits"].startswith("Ending soon. USD 850.00 of credits left")
 
-    c = (await client.put(balance, json={"amountUsd": 100, "asOf": "2026-09-20"},
-                          headers=admin)).json()  # fmt: skip
-    assert (c["status"], c["remainingUsd"]) == ("used_up", 0)
+    # 150 applied since a balance of 100: more credits arrived since it was read.
+    c = (await client.put(balance, json={**body, "amountUsd": 100}, headers=admin)).json()
+    assert (c["status"], c["remainingUsd"], c["daysLeft"]) == ("balance_outdated", 0, None)
 
     for bad in (
         {"amountUsd": -1},
@@ -89,7 +104,7 @@ async def test_runway_from_the_bills_and_the_entered_balance(
         tid,
     ) == [(4,)]
     assert viewer_email  # the viewer reads the runway too
-    assert (await client.get(url, headers=viewer)).json()["status"] == "used_up"
+    assert (await client.get(url, headers=viewer)).json()["status"] == "balance_outdated"
 
 
 async def test_3a_2_today_pins_the_runway_as_on_the_other_cost_routes(

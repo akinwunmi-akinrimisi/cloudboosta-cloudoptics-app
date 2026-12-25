@@ -356,7 +356,10 @@ export function CreditsCard({ tenantId }: { tenantId: string }) {
   useEscapeToClose(editing, () => setEditing(false), editButton, editPanel)
   const credits = useQuery({ queryKey: ['credits', tenantId], queryFn: () => api.getCredits(tenantId) })
   const c = credits.data
+  // PRD v2 CRD AC3, AC4: the first full month without credits, and what to cut before it.
+  const cliff = useQuery({ queryKey: ['credits-cliff', tenantId], queryFn: () => api.getCreditsCliff(tenantId), enabled: !!c?.depletionDate }).data
   if (!c || (c.status === 'no_credits' && !isAdmin)) return null
+  const month = cliff?.month && monthLabel(cliff.month.slice(0, 7))
   return (
     <Card className="p-5">
       <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
@@ -386,22 +389,60 @@ export function CreditsCard({ tenantId }: { tenantId: string }) {
       )}
       {c.status === 'ending_soon' && c.depletionDate && (
         <Alert tone="warning">
-          Credits {c.expiresFirst ? 'expire' : 'run out'} around {dateLabel(c.depletionDate)}, in about {c.daysLeft} days. After that
-          the bill is about {money(c.spendBeforeCreditsUsdMonth)} a month.
+          Credits {c.expiresFirst ? 'expire' : 'run out'} around {dateLabel(c.depletionDate)}
+          {c.expiryUnknown && ' or earlier'}, in about {c.daysLeft} days.
+          {month && ` The first full month without them, ${month}, is likely to cost about ${show(cliff?.billShown)}.`}
+        </Alert>
+      )}
+      {c.expiryUnknown && c.status !== 'balance_outdated' && c.status !== 'used_up' && (
+        <Alert tone="warning">
+          Couldn&rsquo;t check when the credits expire: one was entered without its expiry date, so the date may be earlier.{' '}
+          {isAdmin ? 'Update the balance' : 'An admin can update the balance'} with each credit&rsquo;s expiry date.
         </Alert>
       )}
       {c.status === 'used_up' && (
+        <Alert tone="warning">The entered balance is used up. Update the balance if you have more credits.</Alert>
+      )}
+      {c.status === 'balance_outdated' && (
         <Alert tone="warning">
-          The entered balance is used up: the bill is now about {money(c.spendBeforeCreditsUsdMonth)} a month. Update the balance
-          if you have more credits.
+          More credits were applied than the balance entered had left: new credits probably arrived. Enter the balance again.
         </Alert>
       )}
-      {c.status !== 'no_credits' && <RunwayFigures c={c} money={money} show={show} />}
+      {c.status !== 'no_credits' && <RunwayFigures c={c} show={show} />}
+      {c.expiringUnusedUsd > 0.005 && (
+        <p className="mt-3 text-sm text-secondary">At this rate {show(c.expiringUnusedShown)} expires unused: AWS does not refund expired credits.</p>
+      )}
+      {month && (
+        <p className="mt-3 text-sm text-secondary">
+          First full month without credits, {month}: about {show(cliff?.billShown)} (between {show(cliff?.billLowShown)} and{' '}
+          {show(cliff?.billHighShown)}).
+        </p>
+      )}
+      {!!cliff?.cuts?.length && (
+        <div className="mt-4 rounded-sm border border-border p-3 text-sm">
+          <h3 className="font-semibold">Cut before the cliff</h3>
+          <p className="text-secondary">
+            The biggest savings we found, about {show(cliff.cutsTotalShown)} a month. Done before the credits run out, the first full month
+            comes down to about {show(cliff.billAfterCutsShown)}.
+          </p>
+          <ul className="mt-2 list-disc pl-5">
+            {cliff.cuts.map((x) => (
+              <li key={x.id}>
+                {x.title}: {show(x.savingShown)} a month, {x.riskLevel} risk, effort {x.effort}
+              </li>
+            ))}
+          </ul>
+          <Link to="/recommendations" className="font-medium text-link underline">
+            See them in Recommendations
+          </Link>
+        </div>
+      )}
       {c.daily.some((d) => d.amount > 0) && <CreditsChart daily={c.daily} />}
       {c.balance && (
         <p className="mt-3 text-xs text-muted">
           Balance {money(c.balance.amountUsd)} on {dateLabel(c.balance.asOf)}
-          {c.balance.expiresOn && `, expiring ${dateLabel(c.balance.expiresOn)}`}
+          {c.balance.credits.length > 1 && ` in ${c.balance.credits.length} credits`}
+          {c.balance.expiresOn && `, the first expiring ${dateLabel(c.balance.expiresOn)}`}
           {c.balance.enteredBy && `, entered by ${c.balance.enteredBy}`}
           {c.balance.note && ` (${c.balance.note})`}. Credits applied since: {show(c.usedSinceBalanceShown)}.
         </p>
@@ -426,31 +467,31 @@ function CreditsChart({ daily }: { daily: { date: string; amount: number }[] }) 
   )
 }
 
+/** The last day of the month before `iso` (YYYY-MM-DD, UTC): what AWS's "Amount remaining" is as of. */
+const lastMonthEnd = (iso: string): string =>
+  new Date(Date.parse(`${iso.slice(0, 8)}01T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10)
+
 /**
- * The runway's figures: what was applied, day by day at each day's rate (CUR AC7); the average,
- * what is left and the bill without credits look ahead, so today's rate.
+ * The runway's figures: what was applied, day by day at each day's rate (CUR AC7); the average and
+ * what is left look ahead, so today's rate. The bill without credits is the first full month's
+ * forecast below, one figure (review 7). Without an expiry date the date is the latest it could be.
  */
-function RunwayFigures({
-  c,
-  money,
-  show,
-}: {
-  c: CreditsRunway
-  money: (usd: number) => string
-  show: (shown: Shown | null | undefined) => string
-}) {
+function RunwayFigures({ c, show }: { c: CreditsRunway; show: (shown: Shown | null | undefined) => string }) {
+  const runOut = c.depletionDate
+    ? `${dateLabel(c.depletionDate)}${c.expiryUnknown ? ' or earlier' : ''}`
+    : c.expiryUnknown
+      ? 'Couldn’t check'
+      : c.remainingUsd && c.status !== 'balance_outdated'
+        ? 'Not at this rate'
+        : '—'
   const figures: [string, string][] = [
     ['Applied this month', show(c.appliedMonthShown)],
-    ['Average a day', money(c.burnUsdDay)],
-    ['Left', c.remainingUsd === null ? '—' : money(c.remainingUsd)],
-    [
-      c.expiresFirst ? 'Expire on' : 'Run out around',
-      c.depletionDate ? dateLabel(c.depletionDate) : c.remainingUsd ? 'Not at this rate' : '—',
-    ],
-    ['Bill without credits', `${money(c.spendBeforeCreditsUsdMonth)} a month`],
+    ['Average a day', show(c.burnShown)],
+    ['Left', show(c.remainingShown)],
+    [c.expiresFirst ? 'Expire on' : 'Run out around', runOut],
   ]
   return (
-    <dl className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+    <dl className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
       {figures.map(([label, value]) => (
         <div key={label} className="rounded-sm border border-border p-3">
           <dt className="text-xs text-muted">{label}</dt>
@@ -465,15 +506,18 @@ function BalanceForm({ tenantId, current, onDone }: { tenantId: string; current:
   const api = useApi()
   const qc = useQueryClient()
   const [today] = useState(() => new Date().toISOString().slice(0, 10))
-  const [amount, setAmount] = useState(current.balance ? String(current.remainingUsd ?? '') : '')
-  const [asOf, setAsOf] = useState(today)
-  const [expiresOn, setExpiresOn] = useState(current.balance?.expiresOn ?? '')
+  // PRD v2 CRD AC2: each credit with its own expiry date, or one total. A new reading: the dates kept, the amounts typed again.
+  const [rows, setRows] = useState(() => current.balance?.credits.map((p) => ({ amount: '', expiresOn: p.expiresOn ?? '' })) ?? [{ amount: '', expiresOn: '' }])
+  // AWS updates "Amount remaining" at the end of each billing cycle: as of the last day of last month (review 1).
+  const [asOf, setAsOf] = useState(() => lastMonthEnd(today))
   const [note, setNote] = useState('')
+  const set = (i: number, change: Partial<(typeof rows)[number]>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...change } : r)))
   const save = useMutation({
     mutationFn: () =>
-      api.setCreditBalance(tenantId, { amountUsd: Number(amount), asOf, expiresOn: expiresOn || null, note: note || null }),
+      api.setCreditBalance(tenantId, { credits: rows.map((r) => ({ amountUsd: Number(r.amount), expiresOn: r.expiresOn })), asOf, note: note || null }),
     onSuccess: (updated) => {
       qc.setQueryData(['credits', tenantId], updated)
+      void qc.invalidateQueries({ queryKey: ['credits-cliff', tenantId] })
       onDone()
     },
   })
@@ -484,17 +528,39 @@ function BalanceForm({ tenantId, current, onDone }: { tenantId: string; current:
   return (
     <form onSubmit={submit} className="mt-4 flex flex-col gap-3 border-t border-border pt-4">
       <p className="text-sm text-secondary">
-        In the AWS Billing console, open Credits and copy the remaining amount (all credits together, in USD).
+        From the AWS Billing console&apos;s Credits page: each credit&apos;s &ldquo;Amount remaining&rdquo; (USD) and the date it expires.
+        AWS updates &ldquo;Amount remaining&rdquo; when a month ends, so it is as of the last day of last month. If you copy &ldquo;Estimated
+        amount remaining&rdquo; instead, it is today&rsquo;s figure: set the date to today.
       </p>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-        <Field label="Remaining balance (USD)" type="number" min={0} step="0.01" required value={amount} onChange={(e) => setAmount(e.target.value)} />
-        <Field label="As shown on" type="date" max={today} required value={asOf} onChange={(e) => setAsOf(e.target.value)} />
-        <Field label="Expires on (optional)" type="date" value={expiresOn} onChange={(e) => setExpiresOn(e.target.value)} />
+      <p className="text-sm text-secondary">
+        Leave out Paused credits: AWS applies them only once resumed. A credit limited to some services (see Applicable products) can
+        make the date earlier.
+      </p>
+      {rows.map((r, i) => (
+        <div key={i} className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <Field label={`Credit ${i + 1}: Amount remaining (USD)`} type="number" min={0} step="0.01" required value={r.amount} onChange={(e) => set(i, { amount: e.target.value })} />
+          <Field label={`Credit ${i + 1}: expires on`} type="date" min={asOf} required value={r.expiresOn} onChange={(e) => set(i, { expiresOn: e.target.value })} />
+        </div>
+      ))}
+      <div className="flex gap-2">
+        {rows.length < 20 && (
+          <Button variant="secondary" onClick={() => setRows([...rows, { amount: '', expiresOn: '' }])}>
+            Add another credit
+          </Button>
+        )}
+        {rows.length > 1 && (
+          <Button variant="ghost" onClick={() => setRows(rows.slice(0, -1))}>
+            Remove the last credit
+          </Button>
+        )}
+      </div>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <Field label="Amounts as of" type="date" max={today} required value={asOf} onChange={(e) => setAsOf(e.target.value)} />
         <Field label="Note (optional)" maxLength={200} value={note} placeholder="AWS Activate" onChange={(e) => setNote(e.target.value)} />
       </div>
       {save.error && <Alert tone="error">{save.error.message}</Alert>}
       <div className="flex gap-2">
-        <Button type="submit" disabled={save.isPending || amount === ''}>
+        <Button type="submit" disabled={save.isPending || rows.some((r) => r.amount === '' || r.expiresOn === '')}>
           {save.isPending ? 'Saving…' : 'Save balance'}
         </Button>
         <Button variant="ghost" onClick={onDone}>

@@ -909,15 +909,18 @@ class CreditDay:
 
 
 async def credit_days(session: AsyncSession, first: date, last: date) -> list[CreditDay]:
-    """Per day with bills from ``first`` to ``last``: credits applied (``Credit`` lines,
-    which include refunds) and spend before them."""
+    """Per day with bills from ``first`` to ``last``: AWS credits applied (AWS ``Credit``
+    lines, which include refunds) and the spend before them. Another cloud's credits are not
+    counted down (PRD v2 CRD AC2; Phase 7, 7a-4): they stay in the spend, applied."""
     rows = await session.execute(
         text(
             "SELECT usage_date, "
-            "coalesce(-sum(effective_cost_usd) FILTER (WHERE charge_category = 'Credit'), 0) "
-            "AS credits, coalesce(sum(effective_cost_usd) FILTER "
-            "(WHERE charge_category <> 'Credit'), 0) AS spend FROM cost_daily "
-            "WHERE usage_date BETWEEN :first AND :last GROUP BY usage_date ORDER BY usage_date"
+            "coalesce(-sum(effective_cost_usd) FILTER "
+            "(WHERE charge_category = 'Credit' AND provider = 'aws'), 0) AS credits, "
+            "coalesce(sum(effective_cost_usd) FILTER "
+            "(WHERE charge_category <> 'Credit' OR provider <> 'aws'), 0) AS spend "
+            "FROM cost_daily WHERE usage_date BETWEEN :first AND :last "
+            "GROUP BY usage_date ORDER BY usage_date"
         ),
         {"first": first, "last": last},
     )
@@ -927,18 +930,22 @@ async def credit_days(session: AsyncSession, first: date, last: date) -> list[Cr
 @dataclass(frozen=True)
 class TrendDay:
     """One day of bills split for forecasting: ``spend`` (amortised, after credits),
-    ``monthly`` (once-a-month charges billed on the 1st) and ``tax``."""
+    ``monthly`` (once-a-month charges billed on the 1st), ``tax`` and ``credits`` (AWS credits
+    applied, positive: ``spend + credits`` is the spend before AWS's credits, PRD v2 CRD AC3;
+    another cloud's stay applied, Phase 7)."""
 
     usage_date: date
     spend: float
     monthly: float
     tax: float
+    credits: float = 0.0
 
 
 _TREND_DAYS = """
 WITH s AS (
     SELECT usage_date, provider_account_id, service_code, coalesce(usage_type, '') AS usage_type,
-           charge_category, sum(effective_cost_usd) AS amount
+           charge_category, sum(effective_cost_usd) AS amount,
+           coalesce(sum(effective_cost_usd) FILTER (WHERE provider = 'aws'), 0) AS aws_amount
     FROM cost_daily WHERE usage_date BETWEEN :first AND :last
     GROUP BY usage_date, provider_account_id, service_code, coalesce(usage_type, ''),
              charge_category
@@ -949,6 +956,7 @@ WITH s AS (
 )
 SELECT usage_date,
        coalesce(sum(amount) FILTER (WHERE charge_category = 'Tax'), 0) AS tax,
+       coalesce(-sum(aws_amount) FILTER (WHERE charge_category = 'Credit'), 0) AS credits,
        coalesce(sum(amount) FILTER (
            WHERE charge_category NOT IN ('Tax', 'Credit') AND n = 1
              AND extract(day FROM usage_date) = 1 AND abs(amount) >= :min
@@ -974,6 +982,7 @@ async def trend_days(session: AsyncSession, first: date, last: date) -> list[Tre
             float(r.total) - float(r.tax) - float(r.monthly),
             float(r.monthly),
             float(r.tax),
+            float(r.credits),
         )
         for r in rows
     ]

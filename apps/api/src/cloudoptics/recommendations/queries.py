@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -102,3 +103,31 @@ async def period(
         verified_count=verified.n,
         realised_usd_month=round(float(verified.savings), 2),
     )
+
+
+@dataclass(frozen=True)
+class Saving:
+    """An open recommendation and its monthly saving (USD, exact)."""
+
+    id: uuid.UUID
+    title: str
+    savings_usd_month: Decimal
+    risk_level: str
+    effort: str
+
+
+BIGGEST_SAVINGS = text(
+    "SELECT id, title, savings_usd_month, risk_level, effort FROM recommendation "
+    "WHERE status = ANY(:open) AND primary_of IS NULL AND savings_usd_month > 0 "
+    "ORDER BY savings_usd_month DESC, priority_score DESC, id LIMIT :limit"
+)
+
+
+async def biggest_savings(session: AsyncSession, limit: int = 5) -> list[Saving]:
+    """The open recommendations that cut the bill most, biggest monthly saving first (PRD v2
+    CRD AC4). Overlapping ones are grouped under one (``primary_of``), so the savings add up.
+    Inside a tenant-scoped transaction."""
+    rows = await session.execute(BIGGEST_SAVINGS, {"open": OPEN, "limit": limit})
+    return [
+        Saving(r.id, r.title, Decimal(r.savings_usd_month), r.risk_level, r.effort) for r in rows
+    ]

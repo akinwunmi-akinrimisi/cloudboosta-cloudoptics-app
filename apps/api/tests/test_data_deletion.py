@@ -468,6 +468,14 @@ def seed_workspace(owner_sql: Sql, tenant: str) -> None:
             uuid.uuid4(),
             tenant,
         ),
+        # PRD v2 CRD (0083): a credits alert sent at 30 days, kept with the workspace.
+        (
+            "INSERT INTO credit_alert (id, tenant_id, threshold, episode, status, days_left, "
+            "run_out_on, crossed_on, sent_at) VALUES (%s, %s, 30, 1, 'sent', 29, '2026-11-01', "
+            "'2026-10-03', now())",
+            uuid.uuid4(),
+            tenant,
+        ),
         ("INSERT INTO alert_setting (tenant_id) VALUES (%s)", tenant),
         # A month's rate paid (0076, PRD v2 FXT AC2).
         (

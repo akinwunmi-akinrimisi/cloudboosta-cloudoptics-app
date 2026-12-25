@@ -119,6 +119,75 @@ class MonthForecast:
     low: float
     high: float
     method: Method
+    #: ``amount``, ``low`` and ``high`` before rounding (``project``), so a conversion to
+    #: another currency rounds once (CUR AC7; PRD v2 CRD AC3).
+    exact: tuple[Decimal, Decimal, Decimal] | None = None
+
+    def exact_amounts(self) -> tuple[Decimal, Decimal, Decimal]:
+        if self.exact is not None:
+            return self.exact
+        return (Decimal(str(self.amount)), Decimal(str(self.low)), Decimal(str(self.high)))
+
+
+def project(
+    line: Fit, window_first: date, month: date, monthly: float, tax_share: float, ahead: int
+) -> MonthForecast:
+    """One month ahead: the fitted days of ``month``, plus the monthly charges, plus tax at the
+    window's share; its range widens with each month ``ahead``."""
+    n = month_days(month)
+    offset = (month - window_first).days
+    usd = (sum(line.daily(offset + i) for i in range(n)) + monthly) * (1 + tax_share)
+    width = spread(usd, line.sigma, n, ahead)
+    exact, half = Decimal(repr(usd)), Decimal(repr(width))
+    return MonthForecast(
+        month,
+        round(usd, 2),
+        round(max(usd - width, 0.0), 2),
+        round(usd + width, 2),
+        line.method,
+        (exact, max(exact - half, Decimal(0)), exact + half),
+    )
+
+
+def months_between(start: date, month: date) -> int:
+    return (month.year - start.year) * 12 + month.month - start.month
+
+
+async def month_without_credits(
+    session: AsyncSession, month: date, today: date
+) -> MonthForecast | None:
+    """The bill for ``month`` with no credits at all (PRD v2 CRD AC3): the months-ahead method
+    of ``outlook`` run on the spend before credits. The same last 90 days of bills, with credits
+    added back to each day (``TrendDay.credits``); the same bounded straight line (or the last
+    7 days' run rate under 28 days of bills); last month's once-a-month charges; and tax at its
+    share of the spend before credits (AWS promotional credits never pay tax, AWS Promotional
+    Credit Terms §7, so the bills show tax on the whole spend). ``None`` without bills, or for a
+    month before the next one."""
+    span = await queries.data_range(session, today)
+    if span is None:
+        return None
+    first, last = span
+    start = month_start(last)
+    ahead = months_between(start, month)
+    if ahead < 1:
+        return None
+    window_first = max(first, last - timedelta(days=TREND_DAYS - 1))
+    days = await queries.trend_days(session, window_first, last)
+    by_day = {d.usage_date: d for d in days}
+    span_days = (last - window_first).days + 1
+    series = [
+        by_day[d].spend + by_day[d].credits if d in by_day else 0.0
+        for d in (window_first + timedelta(days=i) for i in range(span_days))
+    ]
+    recent = series[-queries.RUN_RATE_DAYS :]
+    line = fit(series, sum(recent) / len(recent))
+    charges = await queries.monthly_charges(session, start, last, last)
+    monthly = sum(c.expected for c in charges)
+    if not charges:
+        monthly = sum(d.monthly for d in days if d.usage_date >= start)
+    before_tax = sum(d.spend + d.credits + d.monthly for d in days)
+    tax_share = sum(d.tax for d in days) / before_tax if before_tax > 0.005 else 0.0
+    return project(line, window_first, month, monthly, tax_share, ahead)
 
 
 @dataclass(frozen=True)
@@ -195,19 +264,7 @@ async def outlook(session: AsyncSession, tenant_id: uuid.UUID, today: date) -> O
     month = start
     for ahead in range(1, MONTHS_AHEAD + 1):
         month = next_month(month)
-        n = month_days(month)
-        offset = (month - window_first).days
-        usd = (sum(line.daily(offset + i) for i in range(n)) + monthly) * (1 + tax_share)
-        width = spread(usd, line.sigma, n, ahead)
-        months.append(
-            MonthForecast(
-                month,
-                round(usd, 2),
-                round(max(usd - width, 0.0), 2),
-                round(usd + width, 2),
-                line.method,
-            )
-        )
+        months.append(project(line, window_first, month, monthly, tax_share, ahead))
     return Outlook(
         status="ready",
         currency="USD",

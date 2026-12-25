@@ -16,12 +16,14 @@ router = APIRouter(
 
 
 class Choices(ApiModel):
-    """Emails a member can turn off. Anomaly alerts go to admins and members only."""
+    """Emails a member can turn off. Anomaly alerts go to admins and members only; credits
+    alerts (90, 30 and 7 days before the credits run out) to admins."""
 
     weekly_digest: bool | None = None
     anomaly_alert: bool | None = None
     monthly_report: bool | None = None
     commitment_expiry: bool | None = None
+    credits_alert: bool | None = None
 
     def changes(self) -> dict[preferences.Kind, bool]:
         return {k: v for k, v in self.model_dump().items() if v is not None}  # type: ignore[misc]

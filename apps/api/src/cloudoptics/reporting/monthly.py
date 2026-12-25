@@ -543,7 +543,7 @@ async def stored(session: AsyncSession, month: date) -> MonthlyReport | None:
     return None if content is None else MonthlyReport.model_validate(content)
 
 
-def _money(usd: float, local: float | None, currency: str) -> str:
+def _money(usd: float | Decimal, local: float | None, currency: str) -> str:
     out = fx_shown.usd(usd).words()
     if local is not None and currency != "USD":
         out += f" ({currency} {local:,.0f})"

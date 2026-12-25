@@ -23,6 +23,7 @@ HEAVY = (
     "/costs/breakdown",
     "/costs/months",
     "/costs/credits",
+    "/costs/credits/cliff",
     "/costs/forecast",
     "/costs/changes",
     "/recommendations",
@@ -61,6 +62,7 @@ UNVERSIONED = {
     "map_build_request",  # S5b (0071): "help me build this" requests, not ETagged
     "map_drift_state",  # S5b.9 (0073): the daily drift check's state; its route is not ETagged
     "guardrail_check",  # PRD v2 GRD (0078): the latest guardrail check, read uncached
+    "credit_alert",  # PRD v2 CRD (0083): the credits alerts' state, read only by their job
     "notification",
     "notification_preference",
     "resource_metric",

@@ -1033,6 +1033,8 @@ export interface NotificationChoices {
   monthlyReport: boolean
   /** Savings Plans and Reserved Instances ending in 60, 30 and 15 days. */
   commitmentExpiry: boolean
+  /** Admins: the credits running out in 90, 30 and 7 days. */
+  creditsAlert: boolean
 }
 
 /** A month's executive report: stored figures do not change once made. Money in USD, local where a rate exists. */
@@ -1090,7 +1092,17 @@ export interface MonthlyReport {
   }
 }
 
-export type CreditsStatus = 'no_credits' | 'no_balance' | 'ok' | 'ending_soon' | 'used_up'
+/**
+ * `balance_outdated`: the bills show more credits applied since the balance than it held (enter it again).
+ * `expiry_unknown`, in place of `ok`: a credit was entered without its expiry date, so the date may be earlier.
+ */
+export type CreditsStatus = 'no_credits' | 'no_balance' | 'ok' | 'ending_soon' | 'used_up' | 'balance_outdated' | 'expiry_unknown'
+
+/** One credit as the AWS Billing console's Credits page lists it (no expiry date only in a balance entered before it was required). */
+export interface CreditPart {
+  amountUsd: number
+  expiresOn: string | null
+}
 
 /** AWS credits runway in USD: burn is the 30-day average; remaining counts down from the entered balance. */
 export interface CreditsRunway {
@@ -1101,17 +1113,68 @@ export interface CreditsRunway {
   burnDays: number
   /** What the bill becomes once credits run out (30-day month). */
   spendBeforeCreditsUsdMonth: number
-  balance: { amountUsd: number; asOf: string; expiresOn: string | null; note: string | null; enteredBy: string | null; enteredAt: string } | null
+  balance: {
+    amountUsd: number
+    asOf: string
+    expiresOn: string | null
+    note: string | null
+    enteredBy: string | null
+    enteredAt: string
+    /** Each credit entered (one when entered as a total), soonest expiry first. */
+    credits: CreditPart[]
+  } | null
   usedSinceBalanceUsd: number | null
   remainingUsd: number | null
+  /** Counted from today; 0 once used up. */
   daysLeft: number | null
+  /** The last day the credits fully cover. */
   depletionDate: string | null
   /** The credits expire before they would run out. */
   expiresFirst: boolean
   daily: { date: string; amount: number }[]
+  /** What expires unused at this rate (AWS does not refund expired credits). */
+  expiringUnusedUsd: number
   /** This month's credits and those since the balance, each day at its own rate (CUR AC7). */
   appliedMonthShown?: Shown | null
   usedSinceBalanceShown?: Shown | null
+  /** What is left, the burn and what expires unused look ahead: today's rate (CUR AC7). */
+  remainingShown?: Shown | null
+  burnShown?: Shown | null
+  expiringUnusedShown?: Shown | null
+  /** A credit has no expiry date: the run-out date may be earlier than `depletionDate`. */
+  expiryUnknown: boolean
+}
+
+/** An open recommendation on the "cut before the cliff" list (PRD v2 CRD AC4). */
+export interface CreditsCut {
+  id: string
+  title: string
+  savingUsdMonth: number
+  savingShown: Shown
+  riskLevel: string
+  effort: string
+}
+
+/**
+ * The cliff (PRD v2 CRD AC3, AC4): the first full month without credits and its forecast bill
+ * (no credits applied), at today's rate; from 90 days out, the biggest open savings (at most
+ * five), else `cuts` is null.
+ */
+export interface CreditsCliff {
+  status: CreditsStatus
+  depletionDate: string | null
+  daysLeft: number | null
+  expiresFirst: boolean
+  expiryUnknown: boolean
+  month: string | null
+  method: 'trend' | 'run_rate' | null
+  billUsd: number | null
+  billShown: Shown | null
+  billLowShown: Shown | null
+  billHighShown: Shown | null
+  cuts: CreditsCut[] | null
+  cutsTotalShown: Shown | null
+  billAfterCutsShown: Shown | null
 }
 
 /** PRD v2 GRD (ADR-026): the budget guardrail check's states. `couldnt_check` is never shown as missing. */
@@ -1198,10 +1261,16 @@ export interface Guardrails {
   checks: GuardrailCheck[]
 }
 
+/**
+ * One total (`amountUsd`, `expiresOn`) or each credit with its own expiry (`credits`, 1 to 20). Every
+ * expiry date is required. `asOf` defaults to the last day of last month: AWS's "Amount remaining" is
+ * as of the last billing cycle.
+ */
 export interface CreditBalanceInput {
-  amountUsd: number
+  amountUsd?: number
   asOf?: string
-  expiresOn?: string | null
+  expiresOn?: string
+  credits?: { amountUsd: number; expiresOn: string }[]
   note?: string | null
 }
 
@@ -1629,6 +1698,8 @@ export interface Api extends DeployApi {
   /** Last full week's digest as emailed; 404 when there are no bills for it. */
   digestPreview(tenantId: string): Promise<DigestPreview>
   getCredits(tenantId: string): Promise<CreditsRunway>
+  /** PRD v2 CRD: the first full month without credits and what to cut before it. Not on the Overview. */
+  getCreditsCliff(tenantId: string): Promise<CreditsCliff>
   /** PRD v2 GRD: whether each AWS connection has a budget alert or budget action. Viewers and up. */
   getGuardrails(tenantId: string): Promise<Guardrails>
   /** Admins only: the balance from the AWS Billing console (Credits page). */

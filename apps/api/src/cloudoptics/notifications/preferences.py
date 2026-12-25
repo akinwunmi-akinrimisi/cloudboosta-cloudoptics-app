@@ -13,8 +13,12 @@ from typing import Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-Kind = Literal["weekly_digest", "anomaly_alert", "monthly_report", "commitment_expiry"]
-KINDS: tuple[Kind, ...] = ("weekly_digest", "anomaly_alert", "monthly_report", "commitment_expiry")
+Kind = Literal[
+    "weekly_digest", "anomaly_alert", "monthly_report", "commitment_expiry", "credits_alert"
+]
+KINDS: tuple[Kind, ...] = (
+    "weekly_digest", "anomaly_alert", "monthly_report", "commitment_expiry", "credits_alert"
+)  # fmt: skip
 
 SELECT_PREFERENCES = text(
     "SELECT user_id, kind, email FROM notification_preference WHERE user_id IS NULL OR user_id = :u"
@@ -73,9 +77,10 @@ class Recipient:
 
 
 async def recipients(
-    session: AsyncSession, tenant_id: uuid.UUID, kind: Kind, roles: Iterable[str]
+    session: AsyncSession, tenant_id: uuid.UUID, kind: Kind | None, roles: Iterable[str]
 ) -> list[Recipient]:
-    """Members with one of ``roles`` who get ``kind`` by email."""
+    """Members with one of ``roles`` who get ``kind`` by email; every one of them for ``None``
+    (an email nobody can turn off: no preference row has a NULL kind, so none applies)."""
     rows = await session.execute(
         text(
             "SELECT u.id, u.email, u.display_name, u.currency FROM membership m "

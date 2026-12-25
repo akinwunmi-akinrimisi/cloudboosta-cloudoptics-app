@@ -36,6 +36,7 @@ from cloudoptics.anomalies import service as anomalies
 from cloudoptics.budgets import service as budgets
 from cloudoptics.costmap import drift_digest
 from cloudoptics.costmap.report.copy import DRIFT_CHECKING, DRIFT_SAVING, DRIFT_TITLE
+from cloudoptics.credits import cliff as cliffs
 from cloudoptics.credits import service as credits
 from cloudoptics.fx import shown as fx_shown
 from cloudoptics.fx import view as fx_view
@@ -117,6 +118,9 @@ class Digest:
     #: ``spend`` and ``previous`` by day (CUR AC7: each day converts at its own rate).
     spend_days: ByDay = field(default_factory=dict)
     previous_days: ByDay = field(default_factory=dict)
+    #: The first full month without credits and, from 90 days out, what to cut before it
+    #: (PRD v2 CRD AC3, AC4; the weekly review, REV, takes this over).
+    cliff: cliffs.Cliff | None = None
 
     @property
     def change_percent(self) -> float | None:
@@ -195,6 +199,7 @@ async def build(session: AsyncSession, tenant_id: uuid.UUID, week_start: date) -
     changes.sort(key=lambda c: -abs(c.delta))
     start = datetime.combine(week_start, time(), UTC)
     settings = get_settings()
+    runway = await credits.runway(session, week_end)
     drift = (
         await drift_digest.lines(
             session, week_start, week_end, review_on=settings.costmap_deploy_review
@@ -213,12 +218,13 @@ async def build(session: AsyncSession, tenant_id: uuid.UUID, week_start: date) -
         recommendations=await recommendations.period(session, start, start + timedelta(days=7)),
         budgets=await budgets.active_budgets(session, week_end + timedelta(days=1)),
         anomalies=await anomalies.period(session, week_start, week_end),
-        credits=await credits.runway(session, week_end),
+        credits=runway,
         month_changes=await what_changed.what_changed(session, week_end),
         providers=tuple(await naming.workspace_providers(session)),
         drift=tuple(drift),
         spend_days=add_days(this_days.values()) or {},
         previous_days=add_days(last_days.values()) or {},
+        cliff=await cliffs.cliff(session, week_end, runway),
     )
 
 
@@ -304,9 +310,24 @@ def render(d: Digest, app_url: str, words: fx_view.Wording | None = None) -> tup
         ]
         sections.append((DRIFT_TITLE, lines, f"{app}/applications"))
 
-    runway = credits.describe(d.credits, m.latest)
+    c = d.cliff
+    month_bill = c is not None and c.bill is not None and c.month is not None
+    # One figure for the bill without credits (review 7): the first full month's forecast when
+    # there is one, not also 30 days of the spend before credits.
+    runway = credits.describe(d.credits, m.latest, with_bill=not month_bill)
     if runway:
-        sections.append((naming.credits_title(d.providers), [runway], f"{app}/costs"))
+        lines = [runway]
+        if c is not None and c.bill is not None and c.month is not None:
+            lines.append(
+                f"The first full month without credits, {c.month:%B %Y}, is likely to cost about "
+                f"{m.latest(c.bill.exact_amounts()[0])}."
+            )
+        sections.append((naming.credits_title(d.providers), lines, f"{app}/costs"))
+    summary = None if d.cliff is None else cliffs.cut_summary(d.cliff, m.latest)
+    if d.cliff is not None and summary is not None:
+        # PRD v2 CRD AC4: until the weekly review (REV) is built, the digest carries the list.
+        cut_list = cliffs.cut_items(d.cliff, m.latest)
+        sections.append((cliffs.CUT_TITLE, [summary, *cut_list], f"{app}/recommendations"))
 
     settings_link = f"{app}/settings"
     basis = fx_view.footer(words)
