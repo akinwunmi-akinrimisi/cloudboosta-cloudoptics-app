@@ -51,6 +51,7 @@ import type {
   CheckoutStart,
   Invoice,
   PaidPlan,
+  PlanPreview,
   AlertSettingsView,
   Anomaly,
   AnomalyDetail,
@@ -852,8 +853,12 @@ export class HttpApi implements Api {
     return this.request('POST', `/v1/tenants/${tenantId}/billing/checkout/${encodeURIComponent(checkoutId)}/refresh`)
   }
 
-  changePlan(tenantId: string, plan: PaidPlan): Promise<Billing> {
-    return this.request('POST', `/v1/tenants/${tenantId}/billing/change`, { plan })
+  previewChange(tenantId: string, plan: PaidPlan): Promise<PlanPreview> {
+    return this.request('POST', `/v1/tenants/${tenantId}/billing/change/preview`, { plan })
+  }
+
+  changePlan(tenantId: string, plan: PaidPlan, prorationDate?: number | null): Promise<Billing> {
+    return this.request('POST', `/v1/tenants/${tenantId}/billing/change`, prorationDate == null ? { plan } : { plan, prorationDate })
   }
 
   cancelPlan(tenantId: string): Promise<Billing> {

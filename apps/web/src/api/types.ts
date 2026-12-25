@@ -161,13 +161,28 @@ export interface PlanPrice {
   partner: boolean
 }
 
+/**
+ * Why a plan cannot be chosen now: the plan you have (or the one running to the end of its paid
+ * period), the workspace is being deleted, an invoice is unpaid, the plan is set to end, a change
+ * is waiting to start or being made, below your spend band, or no price in this currency.
+ */
+export type PlanUnavailable =
+  | 'current'
+  | 'deleting'
+  | 'past_due'
+  | 'ending'
+  | 'change_scheduled'
+  | 'change_pending'
+  | 'below_band'
+  | 'no_price'
+
 export interface PlanOffer {
   plan: Plan
   /** Feature keys (billing/catalogue.py FEATURES). */
   features: string[]
   prices: PlanPrice[]
-  /** Why it cannot be chosen now: the plan you have, below your spend band, or no price in this currency. */
-  unavailable: 'current' | 'below_band' | 'no_price' | null
+  /** Why it cannot be chosen now (the API refuses it): see `PlanUnavailable`. */
+  unavailable: PlanUnavailable | null
 }
 
 export interface Billing {
@@ -187,6 +202,8 @@ export interface Billing {
   designPartner: boolean
   designPartnerUntil: string | null
   nairaPriceLockedUntil: string | null
+  /** A Paystack plan change is being made (its calls to Paystack have not finished). */
+  changePending: boolean
   checkoutOpen: boolean
   /** The average of the last three full months of AWS spend, in US dollars (a decimal string). */
   band: { averageUsd: string; months: number; plan: Plan; over: boolean; appliesFrom: string | null }
@@ -211,6 +228,22 @@ export interface Invoice {
 }
 
 /** The provider's hosted checkout page: the browser goes there to pay. */
+/** What a plan change will do, shown for the admin to confirm before it is made (WCAG 2.2 SC 3.3.4). */
+export interface PlanPreview {
+  plan: PaidPlan
+  upgrade: boolean
+  /** `now`: charged now and applied once paid (a Stripe upgrade); `period_end`: nothing now, the new plan from `startsAt`. */
+  when: 'now' | 'period_end'
+  /** Charged now: Stripe's own invoice preview (a decimal string). */
+  amountDue: string
+  /** The new plan's price per interval (a decimal string). */
+  newAmount: string
+  currency: BillingCurrency
+  /** Sent back with the change, so the charge is the amount shown. */
+  prorationDate: number | null
+  startsAt: string | null
+}
+
 export interface CheckoutStart {
   checkoutId: string
   url: string
@@ -2120,7 +2153,10 @@ export interface Api extends DeployApi, PartnerApi {
   startCheckout(tenantId: string, choice: { plan: PaidPlan; currency: BillingCurrency; interval: BillingInterval }): Promise<CheckoutStart>
   /** Back from the hosted page: read the checkout now rather than wait for its webhook. */
   refreshCheckout(tenantId: string, checkoutId: string): Promise<Billing>
-  changePlan(tenantId: string, plan: PaidPlan): Promise<Billing>
+  /** Admins only: what a change will do, before it is made. Writes nothing. */
+  previewChange(tenantId: string, plan: PaidPlan): Promise<PlanPreview>
+  /** `prorationDate`: the preview's, so a Stripe upgrade charges what was shown. */
+  changePlan(tenantId: string, plan: PaidPlan, prorationDate?: number | null): Promise<Billing>
   /** Ends the plan at the end of the period paid for. */
   cancelPlan(tenantId: string): Promise<Billing>
   /** Keeps a plan that was set to end. */
