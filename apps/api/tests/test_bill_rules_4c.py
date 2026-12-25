@@ -1329,7 +1329,10 @@ async def test_a_rule_that_stops_finding_it_is_not_a_fix(
     find seven resources. To 3 Oct: three were not fixed, they just stopped being found (the
     NAT gateway carried traffic, the database's IOPS went up to 5,000, the endpoint carried
     1 GB): they expire, none is verified. Four were fixed (gateway and endpoint deleted,
-    database on gp3, bucket in S3 Standard): the bill shows it, and they are verified."""
+    database on gp3, bucket in S3 Standard): the bill shows it, and they are verified.
+    The bill is read on the newest complete day (2 Oct), in the row's own Region: the busy
+    gateway's hours are not in the still-filling 3 Oct yet, and another database named
+    ``ledger``, in us-east-1 and still on io1, says nothing about the eu-west-1 one."""
     tenant, connection, headers = await connected(client, login, owner_sql)
     r = await client.put(f"/v1/tenants/{tenant}/rule-settings",
                          json={"disabledRules": ["R8_savings_plan"]}, headers=headers)  # fmt: skip
@@ -1366,12 +1369,14 @@ async def test_a_rule_that_stops_finding_it_is_not_a_fix(
 
     october = (1, 2, 3)
     traffic = bill(nat("nat-0busy00000000008", "USE1-NatGateway-Bytes", 0.5))
-    more = later(busy_nat, october) + later(traffic, (1,))
+    more = later(busy_nat, (1, 2)) + later(traffic, (1,))  # 3 Oct still filling
     more += later(busy_vpce, october) + later(
         bill(vpce("b", "VpcEndpoint-Bytes", "GB", 0.01, 1.0, VPCE)), (1,))  # fmt: skip
     more += later(bill(io1(5000)), october)  # IOPS raised: no longer within gp3's 3,000
     gp3 = [x for x in ledger_io1 if "PIOPS-Storage" in x.usage_type]
     more += later(gp3, october, usage_type="EU-RDS:GP3-Storage")
+    other_ledger = f"arn:aws:rds:us-east-1:{PROD[0]}:db:ledger"  # same name, another Region
+    more += later(bill(io1(5000, arn=other_ledger, region="us-east-1")), (2,))
     stored = [x for x in bucket if x.usage_type.endswith("SIA-ByteHrs")]
     more += later(stored, october, usage_type="EU-TimedStorage-ByteHrs") + later(std, october)
     insert(more)
