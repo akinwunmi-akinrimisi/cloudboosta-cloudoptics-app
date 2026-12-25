@@ -347,11 +347,13 @@ def test_linked_moves_have_no_formula_of_their_own() -> None:
 
 def test_a_move_never_adds_a_recommendation_twice() -> None:
     """Money twice (controller, 25 Dec 2026): a recommendation adds to the application total
-    once, even when it matches two of the application's nodes (an id that is also a name)."""
+    once, even when it matches two of the application's nodes. Since #233 review I1 a name no
+    longer matches, so two nodes carrying the same id stand in for any such case; the move
+    itself must not take the recommendation twice (mutant 17, round 1)."""
     nodes = [
         *two_zones_one_nat(),
         n("vol-node", "ebs_volume", "vol-1"),
-        n("vol-node-2", "ebs_volume", "vol-2", name="vol-1"),
+        n("vol-node-2", "ebs_volume", "vol-1"),
     ]
     recs = (rec("r-gp3", "R3_gp2_gp3", "vol-1", "4.20"),)
     p = make_plan(inp(nodes, QUIET, recs=recs), CARD)
@@ -453,6 +455,10 @@ def test_a_classic_load_balancer_is_never_matched_to_an_alb_of_the_same_name() -
     alb = n("alb-node", "alb", ALB_ARN, arn=ALB_ARN, name="web")
     classic = rec("r-clb", "R2_idle_lb", "web", "18.25")
     assert not make_plan(inp([alb], QUIET, recs=(classic,)), CARD).cards
+    # ARN only, even when the id is the ALB's ARN (the scanner's fallback for a load balancer
+    # without a name) but the recommendation's resource row, and so its ARN, is gone.
+    orphan = rec("r-gone", "R2_idle_lb", ALB_ARN, "18.25")
+    assert not make_plan(inp([alb], QUIET, recs=(orphan,)), CARD).cards
     own = rec("r-alb", "R2_idle_lb", "web", "18.25", arn=ALB_ARN)
     p = make_plan(inp([alb], QUIET, recs=(own,)), CARD)
     assert [c.recommendation_id for c in p.cards] == ["r-alb"]
