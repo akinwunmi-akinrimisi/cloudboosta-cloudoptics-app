@@ -26,9 +26,11 @@ from cloudoptics.identity import routes as identity_routes
 from cloudoptics.platform import db
 
 HANDLER_S = 0.4  # stands in for a request's own SQL time, inside its transaction
+# 0079 (ADR-027 §4) adds the subject's keyed hash and the token's iat and auth_time, which only
+# an erased account's tombstone is checked against: no hash here, so nothing is refused.
 SIGN_IN = (
     "SELECT id, email, display_name, outcome, released, created "
-    "FROM app_user_sign_in(%s, %s, %s, %s, %s)"
+    "FROM app_user_sign_in(%s, %s, %s, %s, %s, NULL, NULL, NULL)"
 )
 LOCK_WAITERS = (
     "SELECT count(*) FROM pg_stat_activity WHERE usename = 'cloudoptics_app' "

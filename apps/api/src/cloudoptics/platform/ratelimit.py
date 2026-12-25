@@ -38,7 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cloudoptics.platform import keys
 from cloudoptics.platform.api import ApiProblem, client_ip
-from cloudoptics.platform.db import get_side_engine
+from cloudoptics.platform.db import get_engine, get_side_engine
 from cloudoptics.platform.settings import get_settings
 
 log = logging.getLogger(__name__)
@@ -84,8 +84,9 @@ async def purge_counters(conn: AsyncConnection) -> int:
 
 
 async def purge_expired() -> int:
-    """The scheduled purge (``platform:ratelimit.purge``), in its own transaction."""
-    async with get_side_engine().begin() as conn:
+    """The scheduled purge (``platform:ratelimit.purge``), in its own transaction. The worker
+    runs it, so it uses the main pool: the side pool is the API's (ADR-029 §2)."""
+    async with get_engine().begin() as conn:
         return await purge_counters(conn)
 
 

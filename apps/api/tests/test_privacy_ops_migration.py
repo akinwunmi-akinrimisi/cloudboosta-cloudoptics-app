@@ -76,6 +76,12 @@ def state(conn: psycopg.Connection) -> dict[str, object]:
         "sign_in_records_last_seen": one(
             "SELECT prosrc LIKE '%last_seen_at%' FROM pg_proc WHERE proname = 'app_user_sign_in'"
         ),
+        # 0081's path that reads an unchanged user without writing (no row lock), kept by 0079
+        # and put back by its downgrade.
+        "sign_in_reads_unchanged_users": one(
+            "SELECT prosrc LIKE '%u.email::text = p_email%' FROM pg_proc "
+            "WHERE proname = 'app_user_sign_in'"
+        ),
     }
 
 
@@ -101,10 +107,19 @@ def fresh() -> Iterator[tuple[Config, str, psycopg.Connection]]:
         admin.close()
 
 
+SIGN_IN_SOURCE = (
+    "SELECT prosrc FROM pg_proc WHERE oid = "
+    "to_regprocedure('app_user_sign_in(uuid, text, text, text, boolean)')"
+)
+
+
 def test_3a_4_0079_round_trip(fresh: tuple[Config, str, psycopg.Connection]) -> None:
     cfg, name, _ = fresh
-    command.upgrade(cfg, "head")
+    command.upgrade(cfg, BEFORE)
     with psycopg.connect(_with_db(ADMIN_URL, name), autocommit=True) as conn:
+        [before] = conn.execute(SIGN_IN_SOURCE).fetchall()
+        assert "u.email::text = p_email" in before[0]  # 0081's read-only path
+        command.upgrade(cfg, "head")
         up = state(conn)
         assert up == {
             "columns": (
@@ -116,6 +131,7 @@ def test_3a_4_0079_round_trip(fresh: tuple[Config, str, psycopg.Connection]) -> 
             "policies": len(MIGRATION.RETENTION_TABLES) + len(NEW_POLICIES),
             "old_sign_in": None,
             "sign_in_records_last_seen": True,
+            "sign_in_reads_unchanged_users": True,
         }
         command.downgrade(cfg, BEFORE)
         assert state(conn) == {
@@ -125,7 +141,10 @@ def test_3a_4_0079_round_trip(fresh: tuple[Config, str, psycopg.Connection]) -> 
             "policies": 0,
             "old_sign_in": "app_user_sign_in(uuid,text,text,text,boolean)",
             "sign_in_records_last_seen": False,
+            "sign_in_reads_unchanged_users": True,
         }
+        # The downgrade puts back 0081's function, word for word (not 0041's).
+        assert conn.execute(SIGN_IN_SOURCE).fetchall() == [before]
         command.upgrade(cfg, "head")
         assert state(conn) == up
 

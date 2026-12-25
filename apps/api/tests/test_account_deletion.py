@@ -142,7 +142,7 @@ async def test_3a_4_a_member_deletes_their_account(  # type: ignore[no-untyped-d
     [(outbox_id, _, _)] = owner_sql(OUTBOX, me["id"])
     assert await account.delete_sign_in(outbox_id) == "not_applicable"  # type: ignore[arg-type]
     owner_sql(
-        "UPDATE app_user SET sign_in_deleted_at = sign_in_deleted_at - interval '2 seconds' "
+        "UPDATE app_user SET sign_in_deleted_at = sign_in_deleted_at - interval '6 minutes' "
         "WHERE id = %s",
         me["id"],
     )
@@ -420,6 +420,7 @@ SIGN_IN = text(
     "SELECT outcome FROM app_user_sign_in(:id, :sub, :email, NULL, true, :h, :iat, :auth)"
 )
 SECOND = timedelta(seconds=1)
+MINUTE = timedelta(minutes=1)
 
 
 async def _sign_in_outcome(h: bytes, iat: object, auth: object) -> str:
@@ -489,14 +490,45 @@ async def test_3a_4_after_the_provider_confirms_only_older_sessions_are_refused(
     assert owner_sql(OUTBOX, me["id"]) == []
     [(confirmed,)] = owner_sql("SELECT sign_in_deleted_at FROM app_user WHERE id = %s", me["id"])
     assert confirmed is not None
+    later = confirmed + 6 * MINUTE  # past the 5-minute clock-skew margin (next test)
     cases = [
         (None, None, "account_deleted"),
         (confirmed - SECOND, None, "account_deleted"),
-        (confirmed + SECOND, confirmed - SECOND, "account_deleted"),  # refreshed old session
-        (confirmed - SECOND, confirmed + SECOND, "ok"),  # auth_time wins over iat
-        (None, confirmed + SECOND, "ok"),
-        (confirmed + SECOND, None, "ok"),
-        (confirmed + 2 * SECOND, confirmed + SECOND, "ok"),
+        (later, confirmed - SECOND, "account_deleted"),  # refreshed old session
+        (confirmed - SECOND, later, "ok"),  # auth_time wins over iat
+        (None, later, "ok"),
+        (later, None, "ok"),
+        (later + SECOND, later, "ok"),
+    ]
+    for iat, auth, expected in cases:
+        assert await _sign_in_outcome(digest, iat, auth) == expected, (iat, auth)
+
+
+async def test_3a_4_a_session_begun_just_after_the_confirmation_is_refused_for_clock_skew(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql: Sql
+) -> None:
+    """Re-verify of b483961, nit 1: the provider's clock and ours may differ, so a token whose
+    ``iat`` (or ``auth_time``) is just after the confirmation may come from a session begun
+    before it. Within 5 minutes after ``sign_in_deleted_at`` (``clock_skew`` in
+    ``app_user_sign_in``, ADR-027 §4) the token is refused; after that it may start a new
+    account."""
+    _, me = await _person(client, login)
+    digest = secrets.token_bytes(32)
+    async with get_sessionmaker()() as s, s.begin():
+        await scope(s, user_id=uuid.UUID(me["id"]))
+        outbox = (
+            await s.execute(text("SELECT app_user_erase_self(:h)"), {"h": digest})
+        ).scalar_one()
+    owner_sql("SELECT account_provider_settle(%s, true, NULL)", outbox)
+    [(confirmed,)] = owner_sql("SELECT sign_in_deleted_at FROM app_user WHERE id = %s", me["id"])
+    cases = [
+        (confirmed + MINUTE, None, "account_deleted"),  # the reviewer's probe
+        (None, confirmed + MINUTE, "account_deleted"),
+        (confirmed + 6 * MINUTE, confirmed + MINUTE, "account_deleted"),  # auth_time decides
+        (confirmed + 5 * MINUTE - SECOND, None, "account_deleted"),
+        (confirmed + 5 * MINUTE, None, "ok"),
+        (confirmed + 6 * MINUTE, None, "ok"),
+        (None, confirmed + 6 * MINUTE, "ok"),
     ]
     for iat, auth, expected in cases:
         assert await _sign_in_outcome(digest, iat, auth) == expected, (iat, auth)
@@ -526,7 +558,7 @@ async def test_3a_4_a_refreshed_token_does_not_recreate_the_account(  # type: ig
     verifier = workos_tokens.verifier(profile)
     settings = get_settings()
     saved = settings.model_dump()
-    signed_in = int(time.time()) - 5
+    signed_in = int(time.time()) - 600  # a session begun 10 minutes ago
     try:
         settings.auth_mode = "oidc"
         settings.workos_client_id = workos_tokens.CLIENT_ID
@@ -553,6 +585,12 @@ async def test_3a_4_a_refreshed_token_does_not_recreate_the_account(  # type: ig
         # through its auth_time; a session begun after the confirmation is a new account.
         [(outbox_id, _, _)] = owner_sql(OUTBOX, me["id"])
         owner_sql("SELECT account_provider_settle(%s, true, NULL)", outbox_id)
+        # Confirmed 6 minutes ago, so a session begun now is past the clock-skew margin.
+        owner_sql(
+            "UPDATE app_user SET sign_in_deleted_at = sign_in_deleted_at - interval '6 minutes' "
+            "WHERE id = %s",
+            me["id"],
+        )
         await asyncio.sleep(1.1)
         now = int(time.time())
         refreshed = workos_tokens.token(sub=sub, iat=now, auth_time=signed_in)

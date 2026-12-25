@@ -525,7 +525,7 @@ def test_3a_4_the_database_refuses_unknown_classes_and_takes_no_period(
 BOUNDS = {
     "audit": (365, None),
     "accounts": (30, None),
-    "sign_in_hashes": (1, None),
+    "sign_in_hashes": (7, None),  # re-verify of b483961, nit 2
     "email_log": (30, None),
     "invites": (7, None),
     "connect_invites": (7, None),

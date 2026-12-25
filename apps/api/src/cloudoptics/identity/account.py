@@ -14,9 +14,10 @@ accounts (``cloudoptics.privacy.retention``) both end in the same erasure:
    audit entries (hash-chained, ADR-015) and other records name it; they now lead to no one.
    An HMAC of the old sign-in ID stays too, so the account's tokens are refused
    (``app_user_sign_in``): all of them while the sign-in's deletion at the provider is pending,
-   then those whose session began before the provider confirmed it. ``account.deleted`` is
-   written to the platform audit log. The deletion's own entries (``member.left`` and
-   ``account.deleted``) record no IP address or browser.
+   then those whose session began before the provider confirmed it, or less than 5 minutes
+   after (clock skew; a refresh does not move a session's ``auth_time``, WorkOS AuthKit
+   sessions). ``account.deleted`` is written to the platform audit log. The deletion's own
+   entries (``member.left`` and ``account.deleted``) record no IP address or browser.
 3. In the same transaction, an outbox row (``account_provider_outbox``) queues the deletion of
    their sign-in at WorkOS (``DELETE /user_management/users/{id}``, documented as permanent).
    After the commit a job (``privacy:account.sign_in_delete``) makes that call with no

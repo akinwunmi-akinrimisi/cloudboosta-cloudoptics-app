@@ -85,8 +85,9 @@ class Claims:
     # verifier's ``mfa_enrolled`` must be asked (WorkOS).
     mfa: bool | None = False
     # The token's ``iat`` (RFC 7519 §4.1.6) and ``auth_time`` (OIDC Core 1.0 §2: when the
-    # person signed in; a refreshed token keeps it, §12.2), None when absent. They decide
-    # whether a token's session began before its account's sign-in was deleted (ADR-027 §4).
+    # person signed in; a refreshed token keeps it, §12.2; WorkOS AuthKit sessions: "token
+    # refresh does not advance it", read 25 Dec 2026), None when absent. They decide whether
+    # a token's session began before its account's sign-in was deleted (ADR-027 §4).
     issued_at: datetime | None = None
     auth_time: datetime | None = None
 

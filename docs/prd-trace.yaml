@@ -433,6 +433,7 @@ items:
       - "apps/api/tests/test_rate_limit_pseudonyms.py::test_3a_4_production_never_uses_the_data_key_as_a_kdf_root"
       - "apps/api/tests/test_account_deletion.py::test_3a_4_tokens_are_refused_while_the_sign_in_deletion_is_pending"
       - "apps/api/tests/test_account_deletion.py::test_3a_4_after_the_provider_confirms_only_older_sessions_are_refused"
+      - "apps/api/tests/test_account_deletion.py::test_3a_4_a_session_begun_just_after_the_confirmation_is_refused_for_clock_skew"
       - "apps/api/tests/test_account_deletion.py::test_3a_4_a_refreshed_token_does_not_recreate_the_account"
       - "apps/api/tests/test_account_deletion.py::test_3a_4_an_owner_step_waits_for_an_owner_and_is_not_settled"
       - "apps/api/tests/test_account_deletion.py::test_3a_4_staff_erase_an_account_at_a_verified_request"

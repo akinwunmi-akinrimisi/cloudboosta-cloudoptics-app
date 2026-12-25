@@ -20,6 +20,7 @@ from cloudoptics.analytics import funnel
 from cloudoptics.audit import log as audit
 from cloudoptics.identity import account
 from cloudoptics.identity.deps import (
+    TERMS_VERSION_SQL,
     AdminAccess,
     Role,
     Session,
@@ -262,9 +263,12 @@ async def auth_config() -> AuthConfig:
 
 @router.get("/me", response_model=Me, response_model_by_alias=True)
 async def get_me(request: Request, user: User, session: Session) -> Me:
-    me = await _me(user, session)
-    if me.terms_to_accept is not None:
-        return me  # invitations are accepted once the person has accepted the terms
+    # Invitations are accepted once the person has accepted the terms. Read once: _me runs
+    # once per request (each signed-in request holds a pooled connection while it runs).
+    if get_settings().terms_acceptance_required:
+        accepted = (await session.execute(TERMS_VERSION_SQL, {"u": user.id})).scalar_one()
+        if _terms_to_accept(accepted) is not None:
+            return await _me(user, session)
     await accept_invites(request, user, session)
     return await _me(user, session)
 
@@ -273,14 +277,17 @@ SELECT_OWN = text("SELECT currency, terms_version FROM app_user WHERE id = :u")
 SET_CURRENCY = text("UPDATE app_user SET currency = :c WHERE id = :u")
 
 
+def _terms_to_accept(accepted: str | None) -> str | None:
+    """The terms version this person must accept before using the app, or None."""
+    settings = get_settings()
+    if settings.terms_acceptance_required and accepted != settings.terms_version:
+        return settings.terms_version
+    return None
+
+
 async def _me(user: User, session: Session) -> Me:
     own = (await session.execute(SELECT_OWN, {"u": user.id})).one()
-    settings = get_settings()
-    to_accept = (
-        settings.terms_version
-        if settings.terms_acceptance_required and own.terms_version != settings.terms_version
-        else None
-    )
+    to_accept = _terms_to_accept(own.terms_version)
     rows = await session.execute(
         text(
             "SELECT m.tenant_id, t.name AS tenant_name, m.role FROM membership m "

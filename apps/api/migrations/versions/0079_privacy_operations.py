@@ -17,14 +17,17 @@ functions read the period and the switch from this table and take no period from
   (ADR-015). ``deleted_subject_hash`` is an HMAC of the old sign-in ID under a key only the
   application holds (``cloudoptics.platform.keys``), and the ID itself is not kept.
   ``app_user_sign_in`` refuses a token for that ID while the sign-in's deletion at the provider
-  is pending, and after that any token whose session began before the deletion was confirmed.
+  is pending, and after that any token whose session began before the deletion was confirmed,
+  or less than ``clock_skew`` (5 minutes) after it.
 - ``sign_in_deleted_at``: when the provider confirmed that deletion (``account_provider_settle``).
   Once the ``sign_in_hashes`` period has passed since then (longer than any session at the
   provider could still be refreshed), the retention purge removes ``deleted_subject_hash`` too
   (UK GDPR Recital 26: the hash is a pseudonym, so personal data).
-- ``last_seen_at``: the last sign-in, written by ``app_user_sign_in()`` (which already writes
-  the row on every request). Existing rows start at now(), so nobody's account counts as idle
-  until the retention period has passed after this migration.
+- ``last_seen_at``: the last sign-in, to the day: ``app_user_sign_in()`` writes it when the
+  stored value is a day old or more, so 0081's path that reads an unchanged user without
+  writing (no row lock) stays the path for every other request. Existing rows start at now(),
+  so nobody's account counts as idle until the retention period has passed after this
+  migration.
 - ``terms_version`` and ``terms_accepted_at``: the terms a person accepted, and when. The app
   role may update these two columns of its own row only (``app_user_update_self``, 0041).
 
@@ -54,13 +57,13 @@ require that setting, so an ad-hoc statement run as the owner sees nothing (ADR-
   role from writing an ``audit.purged`` entry itself, in any spelling that reads as one.
 
 Revision ID: 0079
-Revises: 0078
+Revises: 0081
 """
 
 from cloudoptics.platform.migration_sql import run_sql
 
 revision = "0079"
-down_revision = "0078"
+down_revision = "0081"
 branch_labels = None
 depends_on = None
 
@@ -89,9 +92,9 @@ POLICIES = (
     ("accounts", "R5", 30, 30, None),
     # The hash of an erased person's sign-in ID, counted from the provider's confirmation that
     # the sign-in is deleted. The period must be at least the longest session the provider
-    # allows (WorkOS: the maximum session length set in its dashboard); the floor covers the
-    # access tokens already issued (ADR-027 §4).
-    ("sign_in_hashes", "R5", 30, 1, None),
+    # allows (WorkOS: the maximum session length set in its dashboard, RB-14); the floor of 7
+    # days keeps a later change from setting it below a plausible session length (ADR-027 §2).
+    ("sign_in_hashes", "R5", 30, 7, None),
     ("email_log", "R8", 90, 30, None),
     ("invites", "R11", 30, 7, None),
     ("connect_invites", "R11", 30, 7, None),
@@ -189,18 +192,26 @@ CREATE INDEX account_provider_outbox_due ON account_provider_outbox (next_attemp
 """
 
 SIGN_IN = """
--- 0041's sign-in, now also recording the last sign-in, and refusing the tokens of an erased
--- account. p_subject_hash is the HMAC of p_sub that the erasure stored on the tombstone
--- (cloudoptics.platform.keys: the tombstone no longer holds p_sub itself). p_issued_at is the
--- token's iat (RFC 7519 §4.1.6), p_auth_time its auth_time (OIDC Core 1.0 §2), each NULL when
--- the token has none. A matching tombstone refuses the token:
+-- 0081's sign-in (0041's, with a path that reads an unchanged user without writing), now also
+-- recording the last sign-in and refusing the tokens of an erased account. p_subject_hash is
+-- the HMAC of p_sub that the erasure stored on the tombstone (cloudoptics.platform.keys: the
+-- tombstone no longer holds p_sub itself). p_issued_at is the token's iat (RFC 7519 §4.1.6),
+-- p_auth_time its auth_time, each NULL when the token has none. WorkOS: auth_time is the time
+-- "of the user's most recent active authentication", and "token refresh does not advance it"
+-- (AuthKit sessions, read 25 Dec 2026), as OIDC Core 1.0 §12.2 has it; a refreshed token's
+-- iat is new.
+-- A matching tombstone refuses the token:
 -- - while the deletion of the sign-in at the provider is pending (sign_in_deleted_at NULL: the
 --   tombstone and its outbox row are written together, and account_provider_settle removes the
 --   row and sets sign_in_deleted_at together), because until then the provider may still
---   refresh the person's sessions, and a refreshed token's iat is new (OIDC Core §12.2);
--- - after that, when the token's session began before the confirmation: auth_time when the
---   token has it (a refresh keeps it at the original sign-in, OIDC Core §12.2), else iat; a
---   token with neither counts as before.
+--   refresh the person's sessions;
+-- - after that, when the token's session began before the confirmation or less than
+--   clock_skew after it: auth_time when the token has it, else iat; a token with neither
+--   counts as before. clock_skew: iat and auth_time come from the provider's clock and
+--   sign_in_deleted_at from ours, so a session begun just before the confirmation can carry a
+--   time just after it (ADR-027 §4).
+-- last_seen_at is written when it is a day old or more (seen_every), so an unchanged user who
+-- signed in today keeps 0081's read-only path: no write, no row lock.
 DROP FUNCTION app_user_sign_in(uuid, text, text, text, boolean);
 CREATE FUNCTION app_user_sign_in(p_id uuid, p_sub text, p_email text, p_name text,
                                  p_verified boolean, p_subject_hash bytea,
@@ -210,17 +221,31 @@ RETURNS TABLE (id uuid, email text, display_name text, outcome text, released uu
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 #variable_conflict use_column
 DECLARE
+  clock_skew CONSTANT interval := interval '5 minutes';
+  seen_every CONSTANT interval := interval '1 day';
   holder record;
   freed uuid;
+  mine record;
   began timestamptz := coalesce(p_auth_time, p_issued_at);
 BEGIN
   IF EXISTS (SELECT 1 FROM public.app_user u
              WHERE u.deleted_subject_hash = p_subject_hash
                AND (u.sign_in_deleted_at IS NULL
                     OR began IS NULL
-                    OR began < u.sign_in_deleted_at)) THEN
+                    OR began < u.sign_in_deleted_at + clock_skew)) THEN
     RETURN QUERY SELECT NULL::uuid, NULL::text, NULL::text, 'account_deleted'::text,
       NULL::uuid, false;
+    RETURN;
+  END IF;
+  -- 0081: a returning user whose details are unchanged is read, not written.
+  SELECT u.id, u.email::text AS email, u.display_name INTO mine FROM public.app_user u
+    WHERE u.auth_subject = p_sub
+      AND u.email::text = p_email
+      AND u.email_verified = p_verified
+      AND (p_name IS NULL OR u.display_name IS NOT DISTINCT FROM p_name)
+      AND u.last_seen_at > now() - seen_every;
+  IF FOUND THEN
+    RETURN QUERY SELECT mine.id, mine.email, mine.display_name, 'ok'::text, NULL::uuid, false;
     RETURN;
   END IF;
   SELECT u.id, u.email_verified INTO holder FROM public.app_user u
@@ -689,6 +714,7 @@ DROP POLICY IF EXISTS audit_no_forged_anchor ON audit_log;
 {_DROP_POLICIES}
 {_DROP_FUNCTIONS}
 
+-- 0081's function again: 0041's, with the read-only path for an unchanged user.
 CREATE FUNCTION app_user_sign_in(p_id uuid, p_sub text, p_email text, p_name text,
                                  p_verified boolean)
 RETURNS TABLE (id uuid, email text, display_name text, outcome text, released uuid,
@@ -698,7 +724,18 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public,
 DECLARE
   holder record;
   freed uuid;
+  mine record;
 BEGIN
+  SELECT u.id, u.email::text AS email, u.display_name INTO mine FROM public.app_user u
+    WHERE u.auth_subject = p_sub
+      AND u.email::text = p_email
+      AND u.email_verified = p_verified
+      AND (p_name IS NULL OR u.display_name IS NOT DISTINCT FROM p_name);
+  IF FOUND THEN
+    RETURN QUERY SELECT mine.id, mine.email, mine.display_name, 'ok'::text, NULL::uuid, false;
+    RETURN;
+  END IF;
+
   SELECT u.id, u.email_verified INTO holder FROM public.app_user u
     WHERE u.email = p_email::citext AND u.auth_subject <> p_sub FOR UPDATE;
   IF FOUND THEN
@@ -722,6 +759,7 @@ BEGIN
         display_name = COALESCE(EXCLUDED.display_name, u.display_name)
       RETURNING u.id, u.email::text, u.display_name, 'ok'::text, freed, (u.xmax = 0);
   EXCEPTION WHEN unique_violation THEN
+    -- Another sign-in took the email between the check and the insert.
     RETURN QUERY SELECT NULL::uuid, NULL::text, NULL::text, 'email_in_use'::text, freed, false;
   END;
 END $$;
