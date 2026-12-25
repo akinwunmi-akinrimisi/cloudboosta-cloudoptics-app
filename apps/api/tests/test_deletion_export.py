@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 
+import pytest
 from httpx import AsyncClient
 from test_anomalies import cost
 from test_budgets import workspace
@@ -12,6 +13,7 @@ from test_digest import member
 
 from cloudoptics.exports import routes as export_routes
 from cloudoptics.exports import service
+from cloudoptics.platform.settings import get_settings
 
 
 async def test_3a_4_an_admin_exports_everything_before_the_deletion(  # type: ignore[no-untyped-def]
@@ -82,3 +84,52 @@ async def test_3a_4_the_full_export_counts_against_the_hourly_limit(  # type: ig
 
     assert r.status_code == 429 and r.json()["code"] == "rate_limited"
     assert owner_sql("SELECT count(*) FROM export_job WHERE tenant_id = %s", tid) == before
+
+
+async def test_3a_4_with_a_worker_the_full_export_is_queued_not_built_in_the_request(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR-029 §8: the full export would build up to six files of up to SYNC_ROWS rows each
+    inside one request, holding one of the API's 3 connections throughout. With a worker
+    (queue mode) every file is queued: same answer, each export ``queued``, nothing built in
+    the request. A single export of a few rows is still made at once (POST /exports)."""
+    from cloudoptics.exports import jobs as export_jobs
+
+    tenant, admin, connection = await workspace(client, login, owner_sql)
+    tid = tenant["id"]
+    cost(owner_sql, tenant, connection, date(2026, 9, 1), 10)
+    scheduled = await client.post(
+        f"/v1/tenants/{tid}/deletion", json={"confirmName": tenant["name"]}, headers=admin
+    )
+    assert scheduled.status_code == 202
+    deferred: list[tuple[str, str]] = []
+
+    async def defer(tenant_id: str, export_id: str) -> None:
+        deferred.append((tenant_id, export_id))
+
+    real_build = service.build
+    built: list[str] = []
+
+    async def build(session, tenant_id, spec, **kwargs):  # type: ignore[no-untyped-def]
+        built.append(spec.kind)
+        return await real_build(session, tenant_id, spec, **kwargs)
+
+    monkeypatch.setattr(export_jobs, "defer_generate", defer)
+    monkeypatch.setattr(service, "build", build)
+    monkeypatch.setattr(get_settings(), "jobs_mode", "queue")
+
+    r = await client.post(f"/v1/tenants/{tid}/deletion/export", headers=admin)
+
+    assert r.status_code == 202, r.text
+    body = r.json()
+    assert set(body) == {"deleteAt", "exports"}
+    kinds = [e["kind"] for e in body["exports"]]
+    assert kinds == ["costs", "recommendations", "anomalies", "budgets"]
+    assert {e["status"] for e in body["exports"]} == {"queued"}
+    assert all(e["expiresAt"] for e in body["exports"])  # the page's "download by" date
+    assert deferred == [(tid, e["id"]) for e in body["exports"]]
+    assert built == []
+
+    one = await client.post(f"/v1/tenants/{tid}/exports", json={"kind": "budgets"}, headers=admin)
+    assert one.status_code == 201 and one.json()["status"] == "succeeded"
+    assert built == ["budgets"]

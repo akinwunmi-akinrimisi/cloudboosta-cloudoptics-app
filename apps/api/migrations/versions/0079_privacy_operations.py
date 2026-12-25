@@ -24,8 +24,10 @@ functions read the period and the switch from this table and take no period from
   provider could still be refreshed), the retention purge removes ``deleted_subject_hash`` too
   (UK GDPR Recital 26: the hash is a pseudonym, so personal data).
 - ``last_seen_at``: the last sign-in, to the day: ``app_user_sign_in()`` writes it when the
-  stored value is a day old or more, so 0081's path that reads an unchanged user without
-  writing (no row lock) stays the path for every other request. Existing rows start at now(),
+  stored value is a day old or more, once, by the first request of the day's wave; the others
+  skip the row rather than wait for its lock (``FOR NO KEY UPDATE SKIP LOCKED``), so 0081's
+  path that reads an unchanged user without waiting stays the path for every request (review
+  of PR #200). A changed sign-in still writes and waits as in 0081. Existing rows start at now(),
   so nobody's account counts as idle until the retention period has passed after this
   migration.
 - ``terms_version`` and ``terms_accepted_at``: the terms a person accepted, and when. The app
@@ -210,8 +212,18 @@ SIGN_IN = """
 --   counts as before. clock_skew: iat and auth_time come from the provider's clock and
 --   sign_in_deleted_at from ours, so a session begun just before the confirmation can carry a
 --   time just after it (ADR-027 §4).
--- last_seen_at is written when it is a day old or more (seen_every), so an unchanged user who
--- signed in today keeps 0081's read-only path: no write, no row lock.
+-- last_seen_at: an unchanged user still takes 0081's read-only path, which writes
+-- last_seen_at only when it is a day old or more (seen_every), and then without waiting: the
+-- first request of the day's page-load wave locks and writes the row, and the others, reading
+-- the same day-old value, skip it rather than queue behind that lock (SKIP LOCKED: "any
+-- selected rows that cannot be immediately locked are skipped"). FOR NO KEY UPDATE, the lock
+-- any UPDATE of a non-key column takes, does not block a foreign key check (FOR KEY SHARE);
+-- FOR UPDATE would. Under READ COMMITTED a row written meanwhile is re-checked against the
+-- WHERE clause ("the updated version of the row"), so it is not written twice. PostgreSQL 16:
+-- SELECT, The Locking Clause; explicit locking 13.3.2; transaction isolation 13.2.1 (read 25
+-- Dec 2026). A request that skips writes nothing. The function runs as the table's owner
+-- (SECURITY DEFINER) and app_user is not FORCE RLS (0041), so no policy applies to the lock or
+-- the write, as for the upsert below.
 DROP FUNCTION app_user_sign_in(uuid, text, text, text, boolean);
 CREATE FUNCTION app_user_sign_in(p_id uuid, p_sub text, p_email text, p_name text,
                                  p_verified boolean, p_subject_hash bytea,
@@ -237,15 +249,34 @@ BEGIN
       NULL::uuid, false;
     RETURN;
   END IF;
-  -- 0081: a returning user whose details are unchanged is read, not written.
+  -- 0081: a returning user whose details are unchanged is read, not written (last_seen_at
+  -- apart: once a day, by one request, and never waited for).
   SELECT u.id, u.email::text AS email, u.display_name INTO mine FROM public.app_user u
     WHERE u.auth_subject = p_sub
       AND u.email::text = p_email
       AND u.email_verified = p_verified
-      AND (p_name IS NULL OR u.display_name IS NOT DISTINCT FROM p_name)
-      AND u.last_seen_at > now() - seen_every;
+      AND (p_name IS NULL OR u.display_name IS NOT DISTINCT FROM p_name);
   IF FOUND THEN
+    UPDATE public.app_user u SET last_seen_at = now()
+      WHERE u.id = (SELECT v.id FROM public.app_user v
+                    WHERE v.id = mine.id AND v.last_seen_at <= now() - seen_every
+                    FOR NO KEY UPDATE SKIP LOCKED);
     RETURN QUERY SELECT mine.id, mine.email, mine.display_name, 'ok'::text, NULL::uuid, false;
+    RETURN;
+  END IF;
+  -- Anything else writes the subject's row: wait for it first (an erasure in progress holds
+  -- it, app_user_tombstone), then check the tombstone again against what has committed since.
+  -- Otherwise a sign-in that passed the check above just before an erasure committed waits at
+  -- the upsert below and then, the sign-in ID gone from the row, inserts a new account with
+  -- the erased person's email and name (found checking the review of PR #200).
+  PERFORM 1 FROM public.app_user u WHERE u.auth_subject = p_sub FOR NO KEY UPDATE;
+  IF EXISTS (SELECT 1 FROM public.app_user u
+             WHERE u.deleted_subject_hash = p_subject_hash
+               AND (u.sign_in_deleted_at IS NULL
+                    OR began IS NULL
+                    OR began < u.sign_in_deleted_at + clock_skew)) THEN
+    RETURN QUERY SELECT NULL::uuid, NULL::text, NULL::text, 'account_deleted'::text,
+      NULL::uuid, false;
     RETURN;
   END IF;
   SELECT u.id, u.email_verified INTO holder FROM public.app_user u

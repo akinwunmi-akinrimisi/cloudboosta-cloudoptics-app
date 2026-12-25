@@ -129,10 +129,16 @@ async def check_rate(session: AsyncSession, user_id: uuid.UUID, needed: int = 1)
 
 
 async def start_export(
-    spec: service.ExportSpec, request: Request, access: TenantAccess, session: AsyncSession
+    spec: service.ExportSpec,
+    request: Request,
+    access: TenantAccess,
+    session: AsyncSession,
+    *,
+    queue_all: bool = False,
 ) -> tuple[Export, bool]:
     """Make one export (rate already checked): the file now, or queued for the worker over
-    ``SYNC_ROWS`` rows. Returns the export and whether it was queued."""
+    ``SYNC_ROWS`` rows, or at any size with ``queue_all`` (queue mode only: inline mode has no
+    worker). Returns the export and whether it was queued."""
     rows = await service.count(session, spec)
     if rows is not None and rows > service.MAX_ROWS:
         raise ApiProblem(
@@ -161,7 +167,9 @@ async def start_export(
             "keep": service.KEEP_DAYS,
         },
     )
-    queued = rows is not None and rows > service.SYNC_ROWS and get_settings().jobs_mode == "queue"
+    queued = get_settings().jobs_mode == "queue" and (
+        queue_all or (rows is not None and rows > service.SYNC_ROWS)
+    )
     if not queued:
         try:
             built = await service.build(session, access.tenant_id, spec, view=view, today=today)

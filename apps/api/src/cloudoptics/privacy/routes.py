@@ -334,5 +334,11 @@ async def export_before_deletion(
         )
     specs = await export_service.full_export_specs(session, datetime.now(UTC).date())
     await exports.check_rate(session, access.user.id, needed=len(specs))
-    made = [(await exports.start_export(spec, request, access, session))[0] for spec in specs]
+    # Every file goes to the worker when there is one: built here, up to six files of up to
+    # SYNC_ROWS rows each would hold one of the API's 3 connections for the whole build
+    # (ADR-029 §8). The answer is the same; each export is "queued" until the worker is done.
+    made = [
+        (await exports.start_export(spec, request, access, session, queue_all=True))[0]
+        for spec in specs
+    ]
     return DeletionExport(delete_at=rows[0].scheduled_for, exports=made)

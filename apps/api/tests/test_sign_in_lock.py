@@ -100,6 +100,112 @@ def test_3a_3_the_unchanged_path_keeps_the_email_collision_policy(database: dict
         assert refused is not None and refused[3] == "email_in_use"
 
 
+# 0079 writes last_seen_at once a day (ADR-027 §3). Every request of a page-load wave reads the
+# same day-old value; review of PR #200 (0f555be): when each of them wrote it, the first one's
+# row lock queued the rest, the pre-0081 queue again, at each person's first page load of the day.
+WROTE = "SELECT count(*) FROM pg_locks WHERE pid = %s AND locktype = 'transactionid'"
+# What a foreign key check runs on the referenced row (PostgreSQL 16 ri_triggers.c,
+# RI_FKey_check: "SELECT 1 FROM [ONLY] <pktable> x WHERE pkatt1 = $1 [AND ...] FOR KEY SHARE OF
+# x"): it conflicts with FOR UPDATE only (PostgreSQL 16, explicit locking, Table 13.3).
+FK_CHECK = "SELECT 1 FROM ONLY public.app_user x WHERE x.id = %s FOR KEY SHARE OF x"
+
+
+def _day_old_user(app_url: str, owner_url: str) -> tuple[uuid.UUID, str, str]:
+    sub = f"dev|{secrets.token_hex(6)}"
+    email = f"day-{secrets.token_hex(4)}@example.com"
+    with psycopg.connect(app_url, autocommit=True) as conn:
+        created = conn.execute(SIGN_IN, (uuid.uuid4(), sub, email, "Ada", True)).fetchone()
+    assert created is not None and created[5] is True
+    with psycopg.connect(owner_url, autocommit=True) as owner:
+        owner.execute(
+            "UPDATE app_user SET last_seen_at = now() - interval '2 days' WHERE id = %s",
+            (created[0],),
+        )
+    return created[0], sub, email
+
+
+def _last_seen(owner: psycopg.Connection, user_id: uuid.UUID) -> tuple[bool, int]:
+    """(seen in the last minute, the 32-bit ID of the transaction that last wrote the row)."""
+    row = owner.execute(
+        "SELECT last_seen_at > now() - interval '1 minute', xmin::text::bigint "
+        "FROM app_user WHERE id = %s",
+        (user_id,),
+    ).fetchone()
+    assert row is not None
+    return bool(row[0]), int(row[1])
+
+
+def test_3a_3_the_first_wave_of_the_day_writes_last_seen_at_once_and_waits_on_nothing(
+    database: dict[str, str],
+) -> None:
+    """The reviewer's probe: a user last seen two days ago; request 1 signs in and its
+    transaction stays open (the handler runs); request 2 of the same wave, with a 1 s lock
+    timeout, must not wait. Only request 1 writes, and nothing it holds blocks a foreign key
+    check on the user (another request inserting a row that refers to them)."""
+    app_url, owner_url = _plain(database["app"]), _plain(database["owner"])
+    user_id, sub, email = _day_old_user(app_url, owner_url)
+    expected = (user_id, email, "Ada", "ok", None, False)
+    with (
+        psycopg.connect(app_url) as first,
+        psycopg.connect(app_url) as second,
+        psycopg.connect(owner_url) as other,
+        psycopg.connect(owner_url, autocommit=True) as owner,
+    ):
+        assert first.execute(SIGN_IN, (uuid.uuid4(), sub, email, "Ada", True)).fetchone() == (
+            expected
+        )
+        row = first.execute("SELECT pg_current_xact_id_if_assigned()::text::bigint").fetchone()
+        assert row is not None and row[0] is not None  # request 1 wrote last_seen_at
+        writer = int(row[0]) % 2**32
+
+        second.execute("SET lock_timeout = '1s'")
+        assert second.execute(SIGN_IN, (uuid.uuid4(), sub, email, None, True)).fetchone() == (
+            expected
+        )
+        assert owner.execute(WROTE, (second.info.backend_pid,)).fetchone() == (0,)
+
+        other.execute("SET lock_timeout = '1s'")
+        assert other.execute(FK_CHECK, (user_id,)).fetchone() == (1,)
+        other.rollback()
+
+        first.commit()
+        second.rollback()
+        assert _last_seen(owner, user_id) == (True, writer)
+
+        # The rest of the day: read only, no write, no lock.
+        third = second.execute(SIGN_IN, (uuid.uuid4(), sub, email, "Ada", True)).fetchone()
+        assert third == expected
+        assert owner.execute(WROTE, (second.info.backend_pid,)).fetchone() == (0,)
+        second.rollback()
+        assert _last_seen(owner, user_id) == (True, writer)
+
+
+def test_3a_3_a_changed_sign_in_on_a_day_old_user_still_updates_and_waits(
+    database: dict[str, str],
+) -> None:
+    """A sign-in whose details changed is not skipped: it takes 0041's path, waits for the
+    row like 0081, and writes the change and last_seen_at."""
+    app_url, owner_url = _plain(database["app"]), _plain(database["owner"])
+    user_id, sub, email = _day_old_user(app_url, owner_url)
+    with (
+        psycopg.connect(app_url) as first,
+        psycopg.connect(app_url) as second,
+        psycopg.connect(owner_url, autocommit=True) as owner,
+    ):
+        assert first.execute(SIGN_IN, (uuid.uuid4(), sub, email, "Ada", True)).fetchone()
+        second.execute("SET lock_timeout = '1s'")
+        with pytest.raises(errors.LockNotAvailable):
+            second.execute(SIGN_IN, (uuid.uuid4(), sub, email, "Ada Lovelace", True))
+        second.rollback()
+        first.rollback()  # request 1 ends without its write: last_seen_at is still day-old
+        assert _last_seen(owner, user_id)[0] is False
+
+        changed = second.execute(SIGN_IN, (uuid.uuid4(), sub, email, "Ada Lovelace", True))
+        assert changed.fetchone() == (user_id, email, "Ada Lovelace", "ok", None, False)
+        second.commit()
+        assert _last_seen(owner, user_id)[0] is True
+
+
 # --- Through the API: one person's wave no longer queues everyone ---------------------------
 
 
@@ -116,6 +222,13 @@ async def test_3a_3_one_users_parallel_requests_no_longer_wait_on_each_other_or_
     others = [await login() for _ in range(6)]
     for headers in (a, b, *others):  # users exist, the pool is open
         assert (await client.get("/v1/me", headers=headers)).status_code == 200
+    # The wave is the person's first of the day (0079 writes last_seen_at once a day; review
+    # of PR #200): every request reads the day-old value, one writes it, none waits.
+    a_id = (await client.get("/v1/me", headers=a)).json()["id"]
+    with psycopg.connect(_plain(database["owner"]), autocommit=True) as owner:
+        owner.execute(
+            "UPDATE app_user SET last_seen_at = now() - interval '2 days' WHERE id = %s", (a_id,)
+        )
 
     real = identity_routes._me
 
@@ -160,6 +273,12 @@ async def test_3a_3_one_users_parallel_requests_no_longer_wait_on_each_other_or_
     assert {r.status_code for r in wave} == {200}
 
     assert peak == 0, f"{peak} requests waited on a row lock"
+    with psycopg.connect(_plain(database["owner"]), autocommit=True) as owner:
+        seen = owner.execute(
+            "SELECT last_seen_at > now() - interval '1 minute' FROM app_user WHERE id = %s",
+            (a_id,),
+        ).fetchone()
+    assert seen == (True,)
     # Six requests from one person now take what six people's take (two rounds of the pool),
     # not six handler times one after another.
     assert one_user < 6 * HANDLER_S, (one_user, six_users)

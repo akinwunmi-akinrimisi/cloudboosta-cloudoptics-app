@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterator
 from datetime import timedelta
 
 import httpx
+import procrastinate
 import psycopg
 import pytest
 from conftest import ADMIN_URL, _with_db
@@ -604,6 +605,63 @@ async def test_3a_4_a_refreshed_token_does_not_recreate_the_account(  # type: ig
             setattr(settings, k, v)
 
 
+def test_3a_4_a_sign_in_racing_the_erasure_does_not_recreate_the_account(
+    database: dict[str, str],
+) -> None:
+    """Found while checking the review of PR #200 (0f555be): a sign-in that passed the
+    tombstone check just before the erasure committed waited for the erasure's row lock and
+    then, the sign-in ID gone from the row, inserted a new account with the person's email and
+    name that no token could use again. A changed sign-in now waits for the row first and checks
+    the tombstone again; an unchanged one (even a day-old one) neither waits nor writes."""
+    import hashlib
+    import threading
+
+    app_url = database["app"].replace("postgresql+psycopg://", "postgresql://", 1)
+    owner_url = database["owner"].replace("postgresql+psycopg://", "postgresql://", 1)
+    call = (
+        "SELECT id, outcome, created FROM app_user_sign_in(%s, %s, %s, %s, true, %s, now(), now())"
+    )
+
+    def sign_in(args: tuple[object, ...], seen: dict[str, object]) -> None:
+        with psycopg.connect(app_url, autocommit=True) as conn:
+            seen["row"] = conn.execute(call, args).fetchone()
+
+    for name, day_old in (("Ada Lovelace", False), ("Ada", True)):
+        sub = f"dev|race-{uuid.uuid4().hex[:8]}"
+        email = f"race-{uuid.uuid4().hex[:8]}@example.com"
+        h = hashlib.sha256(sub.encode()).digest()
+        with psycopg.connect(app_url, autocommit=True) as conn:
+            created = conn.execute(call, (uuid.uuid4(), sub, email, "Ada", h)).fetchone()
+        assert created is not None
+        user_id = created[0]
+        with psycopg.connect(owner_url) as erase:
+            if day_old:
+                erase.execute(
+                    "UPDATE app_user SET last_seen_at = now() - interval '2 days' WHERE id = %s",
+                    (user_id,),
+                )
+                erase.commit()
+            erase.execute("SELECT app_user_tombstone(%s, %s)", (user_id, h))
+            seen: dict[str, object] = {}
+            racer = threading.Thread(
+                target=sign_in, args=((uuid.uuid4(), sub, email, name, h), seen)
+            )
+            racer.start()
+            racer.join(1.0)
+            seen["waited"] = racer.is_alive()
+            erase.commit()
+            racer.join(10)
+        with psycopg.connect(owner_url, autocommit=True) as owner:
+            again = owner.execute(
+                "SELECT count(*) FROM app_user WHERE auth_subject = %s OR email = %s", (sub, email)
+            ).fetchone()
+        assert again == (0,), name  # nothing recreated: no row holds the sign-in ID or email
+        if day_old:  # 0081's read path: answers from the row as it was, writes nothing
+            assert seen == {"row": (user_id, "ok", False), "waited": False}
+        else:
+            assert seen == {"row": (None, "account_deleted", False), "waited": True}
+
+
 # --- The sign-in at WorkOS, after the commit (transactional outbox, S1) ---------------------
 
 WORKOS_SUBJECT = "workos|user_01E4ZCR3C56J083X43JQXF3JK5"
@@ -756,6 +814,53 @@ async def test_3a_4_a_crash_between_commit_and_job_is_recovered_by_the_sweep(  #
     # One try per job: the claim respects the outbox's backoff, so a Procrastinate retry
     # seconds later would find nothing; the sweep queues the next try once the row is due.
     assert privacy_jobs.sign_in_delete.retry_strategy is None
+
+
+async def test_3a_4_queueing_a_sign_in_deletion_goes_through_defer_task(app) -> None:  # type: ignore[no-untyped-def]
+    """ADR-029 §7: every job is queued through ``jobs.defer_task``, so a job pool that stays
+    full is ``JobQueueBusyError`` (503), not procrastinate's wrapped pool error (500)."""
+    from cloudoptics.platform import jobs
+
+    connector = procrastinate.PsycopgConnector(
+        conninfo=jobs._conninfo(get_settings().app_database_url),
+        min_size=0,
+        max_size=1,
+        timeout=0.2,
+    )
+    bare = procrastinate.App(connector=connector)
+    async with bare.open_async(), connector.pool.connection(timeout=30):
+        with pytest.raises(jobs.JobQueueBusyError):
+            await account.defer_sign_in_deletion(bare, uuid.uuid4())
+
+
+async def test_3a_4_the_deletion_stands_when_its_job_cannot_be_queued(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql: Sql,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The erasure has committed when the job is queued: a full queue must not turn it into an
+    error. The outbox row stays due, and the sweep queues it within 10 minutes."""
+    from cloudoptics.platform import jobs
+
+    tried: list[uuid.UUID] = []
+
+    async def busy(app: object, oid: uuid.UUID, delay: int = 0) -> None:
+        tried.append(oid)
+        raise jobs.JobQueueBusyError
+
+    monkeypatch.setattr(get_settings(), "jobs_mode", "queue")
+    monkeypatch.setattr(account, "defer_sign_in_deletion", busy)
+    _, me = await _person(client, login)
+    headers = await login(me["email"])
+    with caplog.at_level("WARNING", logger=account.__name__):
+        assert (await _delete(client, headers, me["email"])).status_code == 204
+    [(outbox_id, _, attempts)] = owner_sql(OUTBOX, me["id"])
+    assert tried == [outbox_id] and attempts == 0
+    assert outbox_id in await account.due_sign_in_deletions()  # what the sweep queues
+    [message] = [r.getMessage() for r in caplog.records if r.name == account.__name__]
+    assert message == f"sign-in deletion {outbox_id} not queued (JobQueueBusyError); the sweep will"
 
 
 async def test_3a_4_no_lock_is_held_while_workos_is_called(  # type: ignore[no-untyped-def]

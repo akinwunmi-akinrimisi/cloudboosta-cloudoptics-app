@@ -50,7 +50,7 @@ from typing import Literal
 import httpx
 import procrastinate
 from fastapi import Request, status
-from procrastinate.exceptions import AlreadyEnqueued, AppNotOpen
+from procrastinate.exceptions import AlreadyEnqueued
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -222,29 +222,36 @@ async def erase_idle(user_id: uuid.UUID, subject: str, keep: list[str]) -> bool:
 
 async def queue_sign_in_deletion(outbox_id: uuid.UUID) -> None:
     """Queue the provider call for after the commit (queue mode; inline mode has no worker,
-    and the sweep or a direct ``delete_sign_in`` call does it)."""
+    and the sweep or a direct ``delete_sign_in`` call does it). The erasure has committed, so
+    a job that cannot be queued (a full job pool: ``JobQueueBusyError``) does not fail it: the
+    outbox row is due, and ``account.sign_in_sweep`` queues it within 10 minutes."""
     if get_settings().jobs_mode != "queue":
         return
     from cloudoptics.platform.jobs import get_job_app
 
-    await defer_sign_in_deletion(get_job_app(), outbox_id, delay=FIRST_TRY_SECONDS)
+    try:
+        await defer_sign_in_deletion(get_job_app(), outbox_id, delay=FIRST_TRY_SECONDS)
+    except Exception as exc:  # the type and the row's id only (no message: S13)
+        log.warning(
+            "sign-in deletion %s not queued (%s); the sweep will", outbox_id, type(exc).__name__
+        )
 
 
 async def defer_sign_in_deletion(
     app: procrastinate.App, outbox_id: uuid.UUID, delay: int = 0
 ) -> None:
     """Queue one try; a second while one waits is a no-op, and tries for a row run one at a
-    time (Procrastinate queueing lock and lock)."""
+    time (Procrastinate queueing lock and lock). Through ``jobs.defer_task`` like every job
+    (ADR-029 §7): the process's open pool, or one shared pool where none is open, and a full
+    pool is ``JobQueueBusyError``."""
+    from cloudoptics.platform.jobs import defer_task
+
     lock = f"sign-in:{outbox_id}"
     task = app.configure_task(
         SIGN_IN_TASK, queueing_lock=lock, lock=lock, schedule_in={"seconds": delay}
     )
     with contextlib.suppress(AlreadyEnqueued):
-        try:
-            await task.defer_async(outbox_id=str(outbox_id))
-        except AppNotOpen:
-            async with app.open_async():
-                await task.defer_async(outbox_id=str(outbox_id))
+        await defer_task(app, task, outbox_id=str(outbox_id))
 
 
 async def due_sign_in_deletions(limit: int = 100) -> list[uuid.UUID]:
