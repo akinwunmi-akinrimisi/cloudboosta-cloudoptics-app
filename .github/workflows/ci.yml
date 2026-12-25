@@ -17,8 +17,10 @@ jobs:
   backend:
     name: Backend (lint, types, tests)
     runs-on: ubuntu-24.04
-    # About 10 minutes all told; judge (d) has its own 15-minute limit below.
-    timeout-minutes: 25
+    # STOPGAP until the sharding PR (CI-SPEED, #230) lands: pytest now takes 21-22 minutes and
+    # judge (d) about 3 more, so 25 cancelled green runs (run 51766346575). Sharding sets a
+    # tight per-shard limit again. Judge (d) has its own 15-minute limit below.
+    timeout-minutes: 40
     services:
       postgres:
         image: postgres:16
