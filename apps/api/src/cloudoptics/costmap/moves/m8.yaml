@@ -1,0 +1,70 @@
+# Move M8 (ADR-023 §6). Written from the ADR and live reads of 25 Dec 2026.
+# Linked to the analysis rules R7_schedule_ec2 and R7_schedule_rds (controller decision,
+# 25 Dec 2026): their open recommendation is the detection and its saving the move's saving.
+id: M8
+title: Run development and test resources on a schedule
+kind: architecture
+detect: arch.rule_open
+requires: []
+conflicts_with:
+- M3
+target_options: []
+saving: The saving of the open schedule recommendation on the instance, as that rule works it out.
+pillars:
+- pillar: operational_excellence
+  score: -1
+  reason: Someone must own the schedule and the exceptions to it.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 0
+  reason: No change for this pillar.
+- pillar: performance_efficiency
+  score: 0
+  reason: No change for this pillar.
+- pillar: cost_optimisation
+  score: 2
+  reason: Instance hours stop outside working hours.
+- pillar: sustainability
+  score: 2
+  reason: Nothing runs when nobody uses it.
+wa_bp:
+- COST08-BP03
+- SUS02-BP02
+sources:
+- key: scheduler
+  url: https://docs.aws.amazon.com/solutions/latest/instance-scheduler-on-aws/solution-overview.html
+  retrieved: 2026-12-25
+  quote: this solution can result in up to 70% cost savings for those instances that are only necessary
+    during regular business hours
+- key: rds_restart
+  url: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_StopInstance.html
+  retrieved: 2026-12-25
+  quote: If you don't manually start your DB instance after it is stopped for seven consecutive days, RDS
+    automatically starts your DB instance for you.
+- key: rds_storage
+  url: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_StopInstance.html
+  retrieved: 2026-12-25
+  quote: While your DB instance is stopped, you are charged for provisioned storage (including Provisioned
+    IOPS).
+confidence_rules: []
+steps:
+- Agree the working hours with the people who use the environment.
+- Deploy Instance Scheduler on AWS and tag the instance with the schedule.
+- For a database, keep the schedule restarting it within seven days, or it starts on its own.
+iac:
+- format: cloudformation
+  template: |
+    Tags:
+      - Key: Schedule
+        Value: office-hours
+rollback: Remove the schedule tag; the instance then runs all hours again.
+safe_without_answers: 'yes'
+linked_rules:
+- R7_schedule_ec2
+- R7_schedule_rds
+claims:
+- text: Instance Scheduler on AWS can result in up to 70% cost savings for business-hours instances.
+  source: scheduler
+verified_at: 2026-12-25

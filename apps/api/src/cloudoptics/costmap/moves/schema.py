@@ -1,8 +1,9 @@
 """Move schema (ADR-024 §5, §6.1; plan Task 12).
 
-A move is a change we may recommend: a *tune* inside the present deployment model (M13-M23) or a
-*re-platform* to another model (M24-M29, M31, M32, M35, M36). The catalogue holds what AWS says
-and what we estimate; it never holds a number of dollars. ``saving`` is prose naming the §4/§5
+A move is a change we may recommend: an *architecture* move on the application's resources
+(M1-M12, ADR-023 §6), a *tune* inside the present deployment model (M13-M23) or a *re-platform*
+to another model (M24-M29, M31, M32, M35, M36). The catalogue holds what AWS says and what we
+estimate; it never holds a number of dollars. ``saving`` is prose naming the §4/§5
 formula (display only); money comes from the simulator and the rate card at run time.
 
 Pillars are in the ADR-023 order: operational excellence, security, reliability, performance
@@ -33,10 +34,12 @@ PILLARS = (
     "cost_optimisation",
     "sustainability",
 )
-Kind = Literal["tune", "replatform"]
+Kind = Literal["architecture", "tune", "replatform"]
 Safe = Literal["yes", "no", "forecast_only", "target_tracking_only"]
 #: The only move and pillar where "±" is allowed (§6.1).
 SPLIT_SCORE = ("M31", "cost_optimisation")
+#: ADR-023 §6: the architecture moves are M1-M12.
+ARCHITECTURE_IDS = range(1, 13)
 
 
 class Pillar(_Model):
@@ -64,7 +67,7 @@ class IacSnippet(_Model):
 
 
 class Move(_Model):
-    id: str = Field(pattern=r"^M\d{2}$")
+    id: str = Field(pattern=r"^M\d{1,2}$")
     title: str
     kind: Kind
     detect: str
@@ -86,6 +89,12 @@ class Move(_Model):
     effort_days: tuple[LaxDecimal, LaxDecimal, LaxDecimal] | None = Field(None, strict=False)
     dual_run_days: tuple[LaxDecimal, LaxDecimal] | None = Field(None, strict=False)
     claims: list[SourcedText] = Field(default_factory=list)
+    #: Architecture moves only (ADR-023 §6 "Not repeated here"): the ``analysis/`` rules whose
+    #: open recommendation *is* this move's detection and saving (no second formula).
+    linked_rules: list[str] = Field(default_factory=list)
+    #: Architecture moves only: the move changes how traffic leaves or crosses the network, so
+    #: "personal" or "payment or health" data adds a Security note (ADR-023 §6 answer gates).
+    changes_network: bool = False
     verified_at: date
 
     @model_validator(mode="after")
@@ -96,6 +105,14 @@ class Move(_Model):
         for p in self.pillars:
             if p.score == "±" and (self.id, p.pillar) != SPLIT_SCORE:
                 raise ValueError(f"{self.id}: '±' is only allowed for M31 cost_optimisation")
+        number = int(self.id[1:])
+        if (self.kind == "architecture") != (number in ARCHITECTURE_IDS):
+            raise ValueError(f"{self.id}: M1-M12 and only they are architecture moves")
+        if self.kind != "architecture" and (self.linked_rules or self.changes_network):
+            raise ValueError(f"{self.id}: linked_rules and changes_network are architecture only")
+        if self.kind == "architecture" and self.safe_without_answers == "no":
+            if not any(r.startswith("answers.") for r in self.requires):
+                raise ValueError(f"{self.id}: a move not safe without answers names them")
         if self.kind == "replatform":
             if self.safe_without_answers != "no":
                 raise ValueError(f"{self.id}: a re-platform move is never safe without answers")

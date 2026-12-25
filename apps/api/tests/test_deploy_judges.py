@@ -446,8 +446,9 @@ def test_co_targets_keep_every_recommended_item() -> None:
 
 
 def test_every_move_has_a_capacity_direction() -> None:
-    """#180 re-review 4: each move of the catalogue says which way it moves capacity."""
-    moves = set(load_moves().moves)
+    """#180 re-review 4: each move of the catalogue says which way it moves capacity. The
+    ADR-023 architecture moves (M1-M12) are not in S5b reports, so the judges never see them."""
+    moves = {i for i, m in load_moves().moves.items() if m.kind != "architecture"}
     assert set(MOVE_CAPACITY) == moves
     assert set(MOVE_CAPACITY.values()) <= {"down", "up", "none"}
     # Round 4 N5: every scaling move that lowers the capacity held is down, M15 too (its

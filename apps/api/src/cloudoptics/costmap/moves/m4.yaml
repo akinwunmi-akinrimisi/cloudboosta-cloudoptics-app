@@ -1,0 +1,67 @@
+# Move M4 (ADR-023 §6). Written from the ADR and live reads of 25 Dec 2026.
+# No money here: `saving` names the formula; prices come from the Price List at run time (S42).
+id: M4
+title: Graviton for RDS and ElastiCache
+kind: architecture
+detect: arch.graviton_class and arch.graviton_cheaper
+requires:
+- answers.live
+- answers.downtime
+conflicts_with: []
+target_options: []
+saving: Hours in a month times (the x86 class's on-demand price minus the cheapest Graviton class of
+  the same size), from the Price List, for each node; hours follow a schedule kept before.
+pillars:
+- pillar: operational_excellence
+  score: -1
+  reason: A class change restarts the database or cache, so it needs a window and a test.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 0
+  reason: No change for this pillar.
+- pillar: performance_efficiency
+  score: 0
+  reason: No change for this pillar.
+- pillar: cost_optimisation
+  score: 1
+  reason: The Graviton class is chosen only where its price is lower in the Region.
+- pillar: sustainability
+  score: 2
+  reason: Graviton uses less energy for the same work.
+wa_bp:
+- COST06-BP02
+- SUS03-BP04
+sources:
+- key: graviton_managed
+  url: https://aws.amazon.com/ec2/graviton/
+  retrieved: 2026-12-25
+  quote: available in popular managed AWS services, such as Amazon Aurora, Amazon RDS, and Amazon EKS.
+- key: elasticache_graviton
+  url: https://aws.amazon.com/elasticache/features/
+  retrieved: 2026-12-25
+  quote: on AWS Graviton2-based R6gd nodes.
+confidence_rules: []
+steps:
+- Check that the engine version supports the Graviton class (the console lists only classes it can
+  use).
+- Modify the DB instance or the cache cluster to the Graviton class in the next maintenance window.
+- Watch CPU, memory and latency for a week.
+iac:
+- format: cloudformation
+  template: |
+    Database:
+      Type: AWS::RDS::DBInstance
+      Properties:
+        DBInstanceClass: !Ref GravitonDBInstanceClass
+- format: cloudformation
+  template: |
+    ReplicationGroup:
+      Type: AWS::ElastiCache::ReplicationGroup
+      Properties:
+        CacheNodeType: !Ref GravitonCacheNodeType
+rollback: Modify the class back to the x86 class in the next window.
+safe_without_answers: 'no'
+claims: []
+verified_at: 2026-12-25

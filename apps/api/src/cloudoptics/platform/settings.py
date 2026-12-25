@@ -257,6 +257,12 @@ class Settings(BaseSettings):
     # CLOUDOPTICS_COSTMAP_DEPLOY_WORKSPACES.
     costmap_deploy: bool = False
     costmap_deploy_workspaces: str = ""
+    # Cost map stage 5b, the architecture moves M1-M12 (ADR-023 §6; 5b-MOVES): advice only, no
+    # AWS call. Off everywhere until the owner turns it on for the listed workspaces only
+    # (comma-separated workspace ids; empty means none); elsewhere its route answers 404 and its
+    # price job does nothing. Env CLOUDOPTICS_COSTMAP_MOVES and CLOUDOPTICS_COSTMAP_MOVES_WORKSPACES.
+    costmap_moves: bool = False
+    costmap_moves_workspaces: str = ""
     # The monthly acceptance judges (a), (b) and (c) (ADR-024 §8, plan Task 38): on for staging
     # and design partners only. Off, ``costmap.judge`` writes nothing and calls nothing; it also
     # needs deployment advice on for the workspace. Env CLOUDOPTICS_COSTMAP_DEPLOY_JUDGES.
@@ -371,7 +377,9 @@ class Settings(BaseSettings):
             raise ValueError("access_template_published must be a version such as 2.2.0")
         return value.strip()
 
-    @field_validator("map_gate_excluded_workspaces", "costmap_deploy_workspaces")
+    @field_validator(
+        "map_gate_excluded_workspaces", "costmap_deploy_workspaces", "costmap_moves_workspaces"
+    )
     @classmethod
     def _gate_ids(cls, value: str, info: ValidationInfo) -> str:
         try:
@@ -383,6 +391,10 @@ class Settings(BaseSettings):
     def deploy_enabled(self, tenant_id: uuid.UUID) -> bool:
         """S5b deployment advice is on for this workspace: the flag is on and it is listed."""
         return self.costmap_deploy and tenant_id in _workspace_ids(self.costmap_deploy_workspaces)
+
+    def moves_enabled(self, tenant_id: uuid.UUID) -> bool:
+        """The architecture moves are on for this workspace: the flag is on and it is listed."""
+        return self.costmap_moves and tenant_id in _workspace_ids(self.costmap_moves_workspaces)
 
     @field_validator("costmap_roundtrip_workspace")
     @classmethod

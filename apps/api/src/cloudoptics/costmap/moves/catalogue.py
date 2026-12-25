@@ -1,6 +1,6 @@
 """Load and check the move catalogue (ADR-024 §5, §6.1; plan Task 12; S42, S45, AC8).
 
-One YAML file per move (``m13.yaml`` …) plus ``wa_ids.yaml``, the Well-Architected best-practice
+One YAML file per move (``m1.yaml`` … ``m36.yaml``) plus ``wa_ids.yaml``, the Well-Architected best-practice
 ids the moves may cite (consolidated framework, release of 16 Nov 2026). Load-time rules, each
 raising ``CatalogueError`` naming the file:
 
@@ -142,7 +142,7 @@ def load_moves(root: Path = MOVES_DIR, options_root: Path = OPTIONS_DIR) -> Move
             if move.id not in moves[other].conflicts_with:
                 raise CatalogueError(f"{move.id} conflicts with {other} but not the reverse")
     return MoveCatalogue(
-        moves=dict(sorted(moves.items())),
+        moves=dict(sorted(moves.items(), key=lambda item: int(item[0][1:]))),
         moves_version=version_of("m", blobs),
         wa_ids=wa_ids,
         retired_wa_ids=retired,

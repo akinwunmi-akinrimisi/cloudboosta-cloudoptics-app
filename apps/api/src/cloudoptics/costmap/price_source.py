@@ -11,7 +11,9 @@ read 20 Dec 2026): ``MaxResults`` 1-100, ``FormatVersion`` ``aws_v1``, paged wit
 the endpoint is in us-east-1. Filters are ``TERM_MATCH`` for ``attr: value`` and ``CONTAINS`` for
 ``attr__contains: value`` (Filter types ``TERM_MATCH | EQUALS | CONTAINS | ANY_OF | NONE_OF``,
 https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_Filter.html,
-read 20 Dec 2026), plus ``regionCode``. Placeholder filters (``$variant`` …) are left out of the
+read 20 Dec 2026), plus the Region: ``regionCode``, or ``fromRegionCode`` for AWSDataTransfer,
+whose rows carry no ``regionCode`` (they name the Region the data leaves and the one it reaches;
+public bulk file for eu-west-2, version 20261216201215, read 25 Dec 2026). Placeholder filters (``$variant`` …) are left out of the
 call, so one fetch caches every variant and the rate card picks one. ``usagetype__bare`` is
 sent as ``CONTAINS`` and checked exactly by the rate card.
 
@@ -160,6 +162,10 @@ def ours_session() -> Any:
     return get_session_factory().broker_session()
 
 
+#: The attribute that names a product's Region, where it is not ``regionCode`` (module doc).
+REGION_FIELD = {"AWSDataTransfer": "fromRegionCode"}
+
+
 def api_filters(ref: PriceRef, region: str) -> list[dict[str, str]]:
     """The ``GetProducts`` filters of a ref in a Region; placeholder filters are left out.
 
@@ -178,7 +184,9 @@ def api_filters(ref: PriceRef, region: str) -> list[dict[str, str]]:
             filters.append({"Type": "CONTAINS", "Field": field, "Value": value})
         else:
             filters.append({"Type": "TERM_MATCH", "Field": key, "Value": value})
-    filters.append({"Type": "TERM_MATCH", "Field": "regionCode", "Value": region})
+    field = REGION_FIELD.get(ref.service, "regionCode")
+    if field not in ref.filters:
+        filters.append({"Type": "TERM_MATCH", "Field": field, "Value": region})
     return filters
 
 

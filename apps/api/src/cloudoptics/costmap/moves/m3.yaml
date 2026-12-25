@@ -1,0 +1,68 @@
+# Move M3 (ADR-023 §6). Written from the ADR and live reads of 25 Dec 2026.
+# Linked to the analysis rule R6_graviton (controller decision, 25 Dec 2026): its open
+# recommendation is the detection and its saving is the move's saving, never worked out again.
+id: M3
+title: Graviton for EC2 instances
+kind: architecture
+detect: arch.rule_open
+requires:
+- answers.live
+- answers.downtime
+conflicts_with:
+- M8
+target_options: []
+saving: The saving of the open Graviton recommendation on the instance, as that rule works it out.
+pillars:
+- pillar: operational_excellence
+  score: -1
+  reason: The image and its dependencies must be rebuilt and tested for Arm.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 0
+  reason: No change for this pillar.
+- pillar: performance_efficiency
+  score: 0
+  reason: 0, or +1 where the workload runs faster on Arm (the ADR's '0/+1').
+- pillar: cost_optimisation
+  score: 2
+  reason: The Graviton type of the same size has a lower on-demand rate.
+- pillar: sustainability
+  score: 2
+  reason: Graviton uses less energy for the same work.
+wa_bp:
+- COST06-BP02
+- SUS03-BP04
+- PERF02-BP03
+sources:
+- key: graviton_cost
+  url: https://aws.amazon.com/ec2/graviton/
+  retrieved: 2026-12-25
+  quote: AWS Graviton-based instances cost up to 20% less than comparable x86-based Amazon EC2 instances.
+- key: graviton_energy
+  url: https://aws.amazon.com/ec2/graviton/
+  retrieved: 2026-12-25
+  quote: AWS Graviton-based instances use up to 60% less energy than comparable EC2 instances.
+confidence_rules: []
+steps:
+- Build the application and its dependencies for arm64 and run its tests on a Graviton instance.
+- Launch the Graviton type the recommendation names beside the present instance.
+- Move traffic over, watch errors and latency for a day, then stop the x86 instance.
+iac:
+- format: cloudformation
+  template: |
+    Instance:
+      Type: AWS::EC2::Instance
+      Properties:
+        InstanceType: !Ref GravitonInstanceType
+        ImageId: !Ref Arm64ImageId
+rollback: Move traffic back to the x86 instance, which stays stopped, not terminated, until the
+  Graviton one has run for a week.
+safe_without_answers: 'no'
+linked_rules:
+- R6_graviton
+claims:
+- text: AWS Graviton-based instances cost up to 20% less than comparable x86-based Amazon EC2 instances.
+  source: graviton_cost
+verified_at: 2026-12-25

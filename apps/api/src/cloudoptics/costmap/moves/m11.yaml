@@ -1,0 +1,74 @@
+# Move M11 (ADR-023 §6). Written from the ADR and live reads of 25 Dec 2026.
+# Costs more: the card shows the added monthly cost. No money here (S42).
+id: M11
+title: A NAT gateway in each Availability Zone for a live application
+kind: architecture
+detect: answers.live == 'live' and answers.downtime in ('minutes', 'hours') and arch.azs_on_one_nat
+  >= 2
+requires:
+- answers.live
+- answers.downtime
+conflicts_with:
+- M7
+target_options: []
+saving: Added cost, not a saving - the extra NAT gateways (zones minus one) times the NAT gateway hourly
+  price times the hours in a month.
+pillars:
+- pillar: operational_excellence
+  score: 0
+  reason: A few more gateways and routes to keep.
+- pillar: security
+  score: 0
+  reason: No change for this pillar.
+- pillar: reliability
+  score: 2
+  reason: A zone failure no longer cuts the other zones off the internet.
+- pillar: performance_efficiency
+  score: 0
+  reason: No change for this pillar.
+- pillar: cost_optimisation
+  score: -1
+  reason: Each extra NAT gateway adds its hourly charge.
+- pillar: sustainability
+  score: 0
+  reason: No change for this pillar.
+wa_bp:
+- REL10-BP01
+sources:
+- key: nat_zone_down
+  url: https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-basics.html
+  retrieved: 2026-12-25
+  quote: if the NAT gateway's Availability Zone is down, resources in the other Availability Zones lose
+    internet access.
+- key: nat_each_zone
+  url: https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-basics.html
+  retrieved: 2026-12-25
+  quote: To improve resiliency, create a NAT gateway in each Availability Zone
+- key: two_locations
+  url: https://docs.aws.amazon.com/wellarchitected/latest/framework/rel10-bp01.html
+  retrieved: 2026-12-25
+  quote: Your production workloads run in at least two isolated locations
+confidence_rules: []
+steps:
+- Create a NAT gateway in a public subnet of each zone that has the application's private subnets.
+- Point each zone's private route table default route at the NAT gateway in the same zone.
+- Check outbound access from each zone.
+iac:
+- format: cloudformation
+  template: |
+    NatGatewayZoneB:
+      Type: AWS::EC2::NatGateway
+      Properties:
+        SubnetId: !Ref PublicSubnetZoneB
+        AllocationId: !GetAtt ElasticIpZoneB.AllocationId
+    PrivateRouteZoneB:
+      Type: AWS::EC2::Route
+      Properties:
+        RouteTableId: !Ref PrivateRouteTableZoneB
+        DestinationCidrBlock: 0.0.0.0/0
+        NatGatewayId: !Ref NatGatewayZoneB
+rollback: Point the routes back at the first NAT gateway and delete the added ones.
+safe_without_answers: 'no'
+changes_network: true
+claims: []
+verified_at: 2026-12-25

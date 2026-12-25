@@ -1,0 +1,69 @@
+# Move M1 (ADR-023 §6). Written from the ADR and live reads of 25 Dec 2026.
+# No money here: `saving` names the formula; amounts come from the bill at run time (S42).
+id: M1
+title: Gateway endpoint for S3 or DynamoDB instead of the NAT gateway
+kind: architecture
+detect: arch.nat_default_route and arch.endpoint_missing
+requires: []
+conflicts_with: []
+target_options: []
+saving: Up to the NAT gateway data processing cost on the bill that this application carries; the
+  S3 and DynamoDB part of it is unknown without flow logs, so the saving is a range from zero.
+pillars:
+- pillar: operational_excellence
+  score: 0
+  reason: One route per route table; nothing new to run.
+- pillar: security
+  score: 1
+  reason: S3 and DynamoDB traffic stays on the AWS network and an endpoint policy can limit it.
+- pillar: reliability
+  score: 0
+  reason: No change for this pillar.
+- pillar: performance_efficiency
+  score: 0
+  reason: No change for this pillar.
+- pillar: cost_optimisation
+  score: 2
+  reason: Gateway endpoints are free, so that traffic stops paying NAT data processing.
+- pillar: sustainability
+  score: 1
+  reason: Fewer bytes go through the NAT gateway.
+wa_bp:
+- COST04-BP03
+- SEC05-BP02
+sources:
+- key: gateway_free
+  url: https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html
+  retrieved: 2026-12-25
+  quote: There is no additional charge for using gateway endpoints.
+- key: nat_charges
+  url: https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-pricing.html
+  retrieved: 2026-12-25
+  quote: you are charged for each hour that your NAT gateway is available and each gigabyte of data that
+    it processes
+confidence_rules:
+- cap: low
+  when: 'True'
+steps:
+- In the VPC console, create a gateway endpoint for S3 (and one for DynamoDB if the application uses it)
+  in the VPC.
+- Associate it with every route table of the application's private subnets; AWS adds the prefix list
+  route.
+- Check bucket policies that allow only the NAT gateway's public address; traffic now arrives from the
+  VPC endpoint instead.
+- Watch the NAT gateway's processed bytes fall over the next week.
+iac:
+- format: cloudformation
+  template: |
+    S3GatewayEndpoint:
+      Type: AWS::EC2::VPCEndpoint
+      Properties:
+        VpcEndpointType: Gateway
+        VpcId: !Ref VpcId
+        ServiceName: !Join ['', [com.amazonaws., !Ref 'AWS::Region', .s3]]
+        RouteTableIds: !Ref PrivateRouteTableIds
+rollback: Delete the gateway endpoint; its routes go with it and traffic returns to the NAT gateway.
+safe_without_answers: 'yes'
+changes_network: true
+claims: []
+verified_at: 2026-12-25

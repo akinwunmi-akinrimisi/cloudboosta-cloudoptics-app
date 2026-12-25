@@ -1,0 +1,53 @@
+# Move M10 (ADR-023 §6). Written from the ADR and live reads of 25 Dec 2026.
+# Linked to the analysis rule R2_idle_lb (controller decision, 25 Dec 2026): its open
+# recommendation is the detection and its saving is the move's saving, never worked out again.
+id: M10
+title: Remove an idle load balancer
+kind: architecture
+detect: arch.rule_open
+requires: []
+conflicts_with: []
+target_options: []
+saving: The saving of the open idle load balancer recommendation, as that rule works it out.
+pillars:
+- pillar: operational_excellence
+  score: 0
+  reason: One resource fewer; nothing new to run.
+- pillar: security
+  score: 1
+  reason: An unused public entry point is closed.
+- pillar: reliability
+  score: 0
+  reason: No change for this pillar.
+- pillar: performance_efficiency
+  score: 0
+  reason: No change for this pillar.
+- pillar: cost_optimisation
+  score: 2
+  reason: The load balancer's hourly and capacity unit charges stop.
+- pillar: sustainability
+  score: 1
+  reason: Idle capacity is released.
+wa_bp:
+- COST03-BP02
+sources:
+- key: ta_idle_lb
+  url: https://docs.aws.amazon.com/awssupport/latest/user/cost-optimization-checks.html
+  retrieved: 2026-12-25
+  quote: A load balancer has had less than 100 requests per day for the last 7 days.
+confidence_rules: []
+steps:
+- Check that no DNS record or client still points at the load balancer.
+- Delete the load balancer, then its unused target groups.
+iac:
+- format: cloudformation
+  template: |
+    # Remove the AWS::ElasticLoadBalancingV2::LoadBalancer resource, its listeners and
+    # its target groups, then update the stack.
+rollback: Create the load balancer again from its listener and target group settings on the card.
+safe_without_answers: 'yes'
+linked_rules:
+- R2_idle_lb
+changes_network: true
+claims: []
+verified_at: 2026-12-25

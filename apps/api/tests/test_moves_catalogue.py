@@ -1,7 +1,8 @@
-"""The move catalogue M13-M36 (ADR-024 §5, §6.1; plan Task 12; S42, S45, AC8).
+"""The move catalogue M1-M12 (ADR-023 §6) and M13-M36 (ADR-024 §5, §6.1; plan Task 12; S42,
+S45, AC8).
 
-Several tests read the ADR itself (pillars, WA ids, effort table), so the catalogue and the ADR
-cannot drift apart silently.
+Several tests read the ADRs themselves (pillars, WA ids, effort table, sources), so the
+catalogue and the ADRs cannot drift apart silently.
 """
 
 from __future__ import annotations
@@ -35,11 +36,27 @@ ADR = (
     / "adr"
     / "024-aws-deployment-model-recommendations.md"
 )
-EXPECTED = [f"M{n}" for n in (*range(13, 30), 31, 32, 35, 36)]
+ADR_023 = ADR.with_name("023-aws-application-cost-map.md")
+#: M9 (consolidate ALBs) needs CloudWatch and comes in the follow-up PR (5b-MOVES A2).
+ARCHITECTURE = [f"M{n}" for n in (*range(1, 9), 10, 11, 12)]
+EXPECTED = [*ARCHITECTURE, *(f"M{n}" for n in (*range(13, 30), 31, 32, 35, 36))]
 #: DC13 (read 20 Dec 2026): the question-level ids the ADR cites until DC13, and the best
 #: practice chosen for each (wa_ids.yaml records the pages).
 DC13 = {"REL07": "REL07-BP01", "COST05": "COST05-BP03", "COST04": "COST04-BP03"}
 SAFE = {
+    # ADR-023 §6 answer gates: M3, M4 and M5 need a rebuild, so never safe without answers;
+    # M7 lowers reliability and M11/M12 apply to live applications only, so they need answers too.
+    "M1": "yes",
+    "M2": "yes",
+    "M3": "no",
+    "M4": "no",
+    "M5": "no",
+    "M6": "yes",
+    "M7": "no",
+    "M8": "yes",
+    "M10": "yes",
+    "M11": "no",
+    "M12": "no",
     "M13": "yes",
     "M14": "no",
     "M15": "forecast_only",
@@ -59,13 +76,22 @@ def adr() -> str:
     return ADR.read_text(encoding="utf-8")
 
 
+def adr_023() -> str:
+    return ADR_023.read_text(encoding="utf-8")
+
+
 def _score(text: str) -> int | str:
     text = text.strip().replace(MINUS, "-")
     if text == "±":
         return text
-    if text == "0/+1":  # M19 performance: "0/+1" in the ADR, stored as 0 with the reason
+    if text == "0/+1":  # M3, M5, M19 performance: "0/+1" in the ADR, stored as 0 with the reason
         return 0
     return int(text)
+
+
+def _plain(cell: str) -> str:
+    """An ADR-023 table cell without its asides: "−1 (rebuild and test)" is "−1"."""
+    return re.sub(r"\s*\([^)]*\)", "", cell)
 
 
 def adr_pillars_and_wa() -> dict[str, tuple[list[int | str], list[str]]]:
@@ -88,6 +114,15 @@ def adr_pillars_and_wa() -> dict[str, tuple[list[int | str], list[str]]]:
             out[cells[1]] = (
                 [_score(p) for p in cells[6].split(",")],
                 [w.strip() for w in cells[7].split(",")],
+            )
+    arch = adr_023()
+    moves = arch[arch.index("## 6. Move catalogue v1") : arch.index("**Not repeated here.**")]
+    for line in moves.splitlines():
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) > 7 and re.fullmatch(r"M\d{1,2}", cells[1]):
+            out[cells[1]] = (
+                [_score(p) for p in _plain(cells[5]).split(",")],
+                [w.strip() for w in _plain(cells[6]).split(",")],
             )
     return out
 
@@ -133,7 +168,10 @@ def test_all_moves_load() -> None:
     assert not {"M30", "M33", "M34"} & set(cat.moves)
     assert re.fullmatch(r"m[0-9a-f]{12}", cat.moves_version)
     for move_id, move in cat.moves.items():
-        expected_kind = "tune" if int(move_id[1:]) <= 23 else "replatform"
+        number = int(move_id[1:])
+        expected_kind = (
+            "architecture" if number <= 12 else "tune" if number <= 23 else "replatform"
+        )
         assert move.kind == expected_kind, move_id
 
 
@@ -212,8 +250,12 @@ def test_conflicts_symmetric(tmp_path: Path) -> None:
 def test_effort_matches_adr_table() -> None:
     table = adr_effort()
     cat = load_moves()
-    assert set(cat.moves) <= set(table)  # every move has a row
+    deploy = {i: m for i, m in cat.moves.items() if m.kind != "architecture"}
+    assert set(deploy) <= set(table)  # every ADR-024 move has a row
     for move in cat.moves.values():
+        if move.kind == "architecture":  # ADR-023 §6 gives no effort; none is invented
+            assert move.effort_days is None and move.dual_run_days is None, move.id
+            continue
         effort, dual = table[move.id]
         assert move.effort_days == effort, move.id
         assert move.dual_run_days == dual, move.id
@@ -325,13 +367,18 @@ def test_no_numeric_saving(tmp_path: Path) -> None:
         _load_modified("m18.yaml", lambda d: d.__setitem__("saving_usd", 120), tmp_path)
 
 
-def test_sources_short_dated_and_in_adr() -> None:
-    doc = adr()
-    urls = {
+def _source_urls(doc: str) -> set[str]:
+    return {
         u.rstrip(".,;)")
         for u in re.findall(r"https://[^\s<>`\"]+", doc[doc.index("\n## Sources") :])
     }
+
+
+def test_sources_short_dated_and_in_adr() -> None:
+    """Each move cites only pages its own ADR lists under Sources (ADR-023 for M1-M12)."""
+    deploy, arch = _source_urls(adr()), _source_urls(adr_023())
     for move in load_moves().moves.values():
+        urls = arch if move.kind == "architecture" else deploy
         assert move.verified_at >= date(2026, 12, 20), move.id
         for s in move.sources:
             assert 0 < len(s.quote.split()) <= 25, (move.id, s.key)
@@ -371,3 +418,61 @@ def test_targets_and_tune_moves() -> None:
     assert cat.moves["M31"].target_options == ["ecs_express_mode"]
     assert cat.moves["M25"].target_options == ["lambda_event"]
     assert set(cat.moves["M24"].target_options) == {"ecs_fargate", "ecs_express_mode"}
+
+
+# --- the architecture moves M1-M12 (ADR-023 §6; 5b-MOVES) -------------------------------------
+
+
+def test_architecture_moves_gates_in_catalogue() -> None:
+    """ADR-023 §6 answer gates as the catalogue states them: M3/M4/M5 are never safe without
+    answers, M11/M12 cost more (a negative cost pillar) and need the live and down-time
+    answers, and every move that changes network paths says so."""
+    cat = load_moves()
+    arch = {i: m for i, m in cat.moves.items() if m.kind == "architecture"}
+    assert list(arch) == ARCHITECTURE
+    for move_id in ("M3", "M4", "M5"):
+        assert arch[move_id].safe_without_answers == "no", move_id
+    costs_more = {i for i, m in arch.items() if int(m.pillars[4].score) < 0}  # type: ignore[arg-type]
+    assert costs_more == {"M11", "M12"}
+    lowers_reliability = {i for i, m in arch.items() if int(m.pillars[2].score) < 0}  # type: ignore[arg-type]
+    assert lowers_reliability == {"M7"}  # M9 joins it in A2
+    for move_id in costs_more | lowers_reliability:
+        assert {"answers.live", "answers.downtime"} <= set(arch[move_id].requires), move_id
+    assert {i for i, m in arch.items() if m.changes_network} == {"M1", "M6", "M7", "M10", "M11"}
+    assert cat.moves["M3"].conflicts_with == ["M8"] and cat.moves["M7"].conflicts_with == ["M11"]
+
+
+def test_linked_moves_name_real_analysis_rules() -> None:
+    """Controller decision (25 Dec 2026): M2, M3, M6, M8 and M10 take their detection and
+    saving from an analysis rule. Each names rules the registry has; no other move does."""
+    from cloudoptics.analysis.registry import all_rules
+
+    known = {rule_id for spec in all_rules() for rule_id in spec.rule_ids}
+    linked = {i: m.linked_rules for i, m in load_moves().moves.items() if m.linked_rules}
+    assert linked == {
+        "M2": ["R3_gp2_gp3"],
+        "M3": ["R6_graviton"],
+        "M6": ["R10_idle_nat"],
+        "M8": ["R7_schedule_ec2", "R7_schedule_rds"],
+        "M10": ["R2_idle_lb"],
+    }
+    assert {r for rules in linked.values() for r in rules} <= known
+    for move_id in linked:
+        assert load_moves().moves[move_id].detect == "arch.rule_open", move_id
+
+
+@pytest.mark.parametrize(
+    "name,change,message",
+    [
+        ("m13.yaml", lambda d: d.__setitem__("kind", "architecture"), "M1-M12"),
+        ("m1.yaml", lambda d: d.__setitem__("kind", "tune"), "M1-M12"),
+        ("m13.yaml", lambda d: d.__setitem__("linked_rules", ["R3_gp2_gp3"]), "architecture only"),
+        ("m13.yaml", lambda d: d.__setitem__("changes_network", True), "architecture only"),
+        ("m12.yaml", lambda d: d.__setitem__("requires", []), "names them"),
+    ],
+)
+def test_architecture_schema_rules(
+    name: str, change: Callable[[Any], None], message: str, tmp_path: Path
+) -> None:
+    with pytest.raises(CatalogueError, match=message):
+        _load_modified(name, change, tmp_path)
