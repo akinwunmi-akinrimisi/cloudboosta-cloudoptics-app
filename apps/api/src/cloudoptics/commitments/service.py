@@ -473,9 +473,12 @@ async def netted_savings(session: AsyncSession, accounts: list[str]) -> float:
     """Monthly savings of open R4-R7 recommendations on EC2 servers and R16 ones on Lambda
     provisioned concurrency in ``accounts`` (primaries only, so alternatives for one resource
     are not counted twice). Both lower the Savings-Plan-eligible spend ``eligible_daily``
-    sums. R16's saving is the effective cost, discounted where a plan covered it, so netting
-    it may take off a little more than the plan would have paid for: R8 then commits less,
-    never more."""
+    sums. R16's saving is the effective cost, discounted where a plan covered it. When a plan
+    covered the provisioned concurrency, removing it frees that commitment E for other usage
+    now billed on demand, which then leaves the baseline: by E / (1 - d), d being the discount
+    on the usage that takes it. Netting takes off only E, so R8 can commit a little more than
+    it should (review of #235: S2; about USD 35 a month on USD 83 freed at a 30% discount).
+    Not corrected: the usage that would take the commitment is not known."""
     value = (
         await session.execute(
             text(

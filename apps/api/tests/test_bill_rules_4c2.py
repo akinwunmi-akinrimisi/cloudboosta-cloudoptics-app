@@ -30,16 +30,20 @@ import pytest
 from httpx import AsyncClient
 from test_anomalies import cost
 from test_bill_rules_4c import (
+    EXPIRED,
     GB_MONTH,
     NOW,
     OPTIONAL,
+    billed_item,
     evidence,
     found,
     one,
+    outcome,
+    partial_newest,
     since,
-    table,
     until,
 )
+from test_bill_rules_4c import table as export
 from test_billing_rules import resource_rows
 from test_budgets import workspace
 from test_commitments import ACCOUNT, open_rec
@@ -52,6 +56,7 @@ from cloudoptics.analysis.settings import RULE_IDS, RuleSettings
 from cloudoptics.commitments import service as commitments
 from cloudoptics.ingestion.aggregate import ResourceDailyCost
 from cloudoptics.platform.db import get_sessionmaker, scope
+from cloudoptics.recommendations import verification
 from cur_fixture import Resource as Line
 from cur_fixture.generator import DEV, PROD
 
@@ -79,6 +84,7 @@ CR = "cr-0a1b2c3d4e5f60718"
 CR_ARN = f"arn:aws:ec2:us-east-1:{PROD[0]}:capacity-reservation/{CR}"
 FN = "checkout-api"
 FN_ARN = f"arn:aws:lambda:us-east-1:{PROD[0]}:function:{FN}"
+BUSY_FN_ARN = f"arn:aws:lambda:us-east-1:{PROD[0]}:function:orders-api"
 PREFIX = {"us-east-1": "", "eu-west-1": "EU-", "af-south-1": "AFS1-"}
 
 
@@ -97,9 +103,17 @@ def billed(
             cost=float(r.effective_cost), quantity=float(r.usage_quantity),
             tags={"env": "dev"} if tags is None else tags,
             covered_cost=float(r.sp_effective + r.ri_effective),
+            capacity_reservation_status=r.capacity_reservation_status,
+            capacity_reservation_type=r.capacity_reservation_type,
         )
         for r in rows
     ]  # fmt: skip
+
+
+def table(*lines: Line | Iterable[Line], **kw: Any) -> pa.Table:
+    """The CUR 2.0 export, with capacity reservation data (INCLUDE_CAPACITY_RESERVATION_DATA:
+    R22 reads each line's status and type)."""
+    return export(*lines, capacity_reservation=True, **kw)
 
 
 def bill(
@@ -149,6 +163,7 @@ def volume(
     region: str = "us-east-1",
     state: str = "in-use",
     iops: int = 10_000,
+    tags: dict[str, str] | None = None,
 ) -> rules.Resource:
     """The volume as the inventory scan records it (``multiAttachEnabled`` from 2026-12)."""
     old = NOW - timedelta(days=90)
@@ -162,8 +177,8 @@ def volume(
         config["multiAttachEnabled"] = multi_attach
     return rules.Resource(
         id=uuid.uuid4(), account_id=account, region_id=region, resource_type="ebs_volume",
-        resource_id=vol, name=None, state=state, config=config, tags={"env": "dev"},
-        state_since=old, first_seen_at=old,
+        resource_id=vol, name=None, state=state, config=config,
+        tags={"env": "dev"} if tags is None else tags, state_since=old, first_seen_at=old,
     )  # fmt: skip
 
 
@@ -205,6 +220,15 @@ def streams(shards: int = 4, rate: float = 0.015) -> list[Line]:
     ]
 
 
+def busy_on_demand(account: tuple[str, str] = PROD, region: str = "us-east-1") -> list[Line]:
+    """A busy on-demand stream (us-east-1: 0.04 a stream-hour, 0.08 a GB written): the bill
+    names streams for the data written to them in this account and Region."""
+    od = f"arn:aws:kinesis:{region}:{account[0]}:stream/od-busy"
+    return [kinesis("od-busy", "OnDemand-StreamHour", "StreamHr", 0.04, 24, od, account, region),
+            kinesis("od-busy-in", "OnDemand-BilledIncomingBytes", "GB", 0.08, 0.5, od, account,
+                    region)]  # fmt: skip
+
+
 def vpn(scenario: str, usage_type: str, rate: float, daily: float, rid: str,
         account: tuple[str, str] = PROD, region: str = "us-east-1") -> Line:  # fmt: skip
     prefix = {"us-east-1": "USE1-", "eu-west-2": "EUW2-"}[region]
@@ -225,19 +249,23 @@ def vpn_endpoints(associations: int = 2, rate: float = 0.10) -> list[Line]:
 
 def odcr(count: int = 2, rate: float = 0.096, instance: str = "m5.large", arn: str = CR_ARN,
          account: tuple[str, str] = PROD, region: str = "us-east-1", dedicated: bool = False,
-         tag: str = "cr", **kw: Any) -> list[Line]:  # fmt: skip
+         tag: str = "cr", status: str = "", kind: str = "ODCR",
+         **kw: Any) -> list[Line]:  # fmt: skip
     """An On-Demand Capacity Reservation nothing ran in: every reserved hour is billed as
     unused at the On-Demand rate (us-east-1 m5.large: 0.096 an hour); the reserved hours
-    themselves are billed at zero."""
+    themselves are billed at zero. The capacity reservation columns: Reserved and Unused, type
+    ODCR (``status`` and ``kind`` set both lines' instead)."""
     reserved, unused = ("DedicatedRes", "UnusedDed") if dedicated else ("Reservation", "UnusedBox")
     p = PREFIX[region]
     return [
         Line(f"{tag}-res", account, region, f"{region}a", "AmazonEC2",
              f"{p}{reserved}:{instance}", "RunInstances", arn, "Hrs", 0.0, 24 * count,
-             instance_type=instance),
+             instance_type=instance, capacity_reservation_status=status or "Reserved",
+             capacity_reservation_type=kind),
         Line(f"{tag}-unused", account, region, f"{region}a", "AmazonEC2",
              f"{p}{unused}:{instance}", "RunInstances", arn, "Hrs", rate, 24 * count,
-             instance_type=instance, **kw),
+             instance_type=instance, capacity_reservation_status=status or "Unused",
+             capacity_reservation_type=kind, **kw),
     ]  # fmt: skip
 
 
@@ -263,6 +291,12 @@ def served(gb_seconds: float, rid: str = FN_ARN, arm: bool = False, **kw: Any) -
     return lam(f"pd-{rid}", kind, 0.0000097222, gb_seconds, rid, **kw)
 
 
+def busy_function(rid: str = BUSY_FN_ARN, **kw: Any) -> Line:
+    """Another function's on-demand duration (us-east-1 x86: 0.0000166667 a GB-second): the
+    bill names functions for their duration in this account and Region."""
+    return lam(f"od-{rid}", "Lambda-GB-Second", 0.0000166667, 20_000.0, rid, **kw)
+
+
 def on_day(
     lines: list[rules.BilledUsage], day: date, usage: str, **change: Any
 ) -> list[rules.BilledUsage]:
@@ -276,12 +310,15 @@ def on_day(
 # --- what the rules read ----------------------------------------------------------------
 
 
-def loaded(service: str, usage_type: str) -> bool:
+def loaded(service: str, usage_type: str, resource_id: str = "") -> bool:
     """``load_billing`` keeps a line when its usage type matches BILLED_USAGE_TYPES, or the
-    pattern for its service (PostgreSQL ``~*``; the same syntax in Python here)."""
+    pattern for its service (PostgreSQL ``~*``; the same syntax in Python here), and every
+    DynamoDB line billed to a table (``~``, case-sensitive)."""
     patterns = [billing.BILLED_USAGE_TYPES]
     if service in billing.SERVICE_USAGE_TYPES:
         patterns.append(billing.SERVICE_USAGE_TYPES[service])
+    if service == "AmazonDynamoDB" and re.search(billing.DYNAMODB_TABLE, resource_id):
+        return True
     return any(re.search(p, usage_type, re.IGNORECASE) for p in patterns)
 
 
@@ -305,7 +342,7 @@ def loaded(service: str, usage_type: str) -> bool:
         ("USE2-WriteCapacityUnit-Hrs", "AmazonDynamoDB", True),
         ("APS1-ReplWriteRequestUnits", "AmazonDynamoDB", True),
         ("IA-ReadRequestUnits", "AmazonDynamoDB", True),
-        ("TimedBackupStorage-ByteHrs", "AmazonDynamoDB", False),
+        ("TimedBackupStorage-ByteHrs", "AmazonDynamoDB", False),  # not billed to a table
         ("TimedStorage-ByteHrs", "AmazonCloudWatch", False),
         ("Storage-ShardHour", "AmazonKinesis", True),
         ("EU-Extended-ShardHour", "AmazonKinesis", True),
@@ -324,7 +361,9 @@ def loaded(service: str, usage_type: str) -> bool:
         ("EUW2-Lambda-Provisioned-Concurrency-ARM", "AWSLambda", True),
         ("Lambda-Provisioned-GB-Second", "AWSLambda", True),
         ("APS1-Lambda-Provisioned-GB-Second-ARM", "AWSLambda", True),
-        ("Lambda-GB-Second", "AWSLambda", False),  # on-demand duration: not R16's
+        ("Lambda-GB-Second", "AWSLambda", True),  # R16: the bill names functions' duration
+        ("EUW2-Lambda-GB-Second-ARM", "AWSLambda", True),
+        ("Lambda-Storage-GB-Second", "AWSLambda", False),
         ("Request", "AWSLambda", False),
         ("Lambda-Provisioned-Concurrency", "AmazonEC2", False),
         # Unchanged from the first set (#224).
@@ -334,6 +373,19 @@ def loaded(service: str, usage_type: str) -> bool:
 )
 def test_the_bill_lines_the_new_rules_load(usage_type: str, service: str, loads: bool) -> None:
     assert loaded(service, usage_type) is loads
+
+
+def test_every_line_billed_to_a_dynamodb_table_is_loaded() -> None:
+    """Review of #235, B1: R17 must see every charge on the table, so the loader keeps every
+    DynamoDB line whose resource is a table or its index, whatever its usage type."""
+    for usage_type in ("VectorSearch", "USE1-StandardBulkPut-Bytes", "TimedBackupStorage-ByteHrs",
+                       "EU-IA-VectorWriteRequest", "USE1-DataTransfer-Out-Bytes"):  # fmt: skip
+        assert loaded("AmazonDynamoDB", usage_type, TABLE_ARN)
+        assert loaded("AmazonDynamoDB", usage_type, f"{TABLE_ARN}/index/by-customer")
+        assert not loaded("AmazonDynamoDB", usage_type, "")
+        assert not loaded("AmazonS3", usage_type, TABLE_ARN)
+    backup = f"arn:aws:dynamodb:us-east-1:{PROD[0]}:table/{TABLE}/backup/0170000000000-abc"
+    assert loaded("AmazonDynamoDB", "TimedBackupStorage-ByteHrs", backup)  # the table's
 
 
 def test_the_price_list_backs_each_formula() -> None:
@@ -425,11 +477,28 @@ def test_ebs_io1_needs_a_scan_that_shows_multi_attach_off() -> None:
     assert found(run(lines, [volume(multi_attach=None)]), IO1) == []  # scanned before 2026-12
     assert found(run(lines), IO1) == []  # known only from the bill
     assert found(run(lines, [volume(volume_type="gp3")]), IO1) == []  # changed since the bill
-    # The scan shows other IOPS than the bill's newest day: changed since, so the bill's
-    # IOPS (and the rollback built from them) may be wrong.
+    # The scan shows other IOPS than the bill's newest complete day: changed since, so the
+    # bill's IOPS (and the rollback built from them) may be wrong. Raised since (12,000): gp3
+    # would be set below what the volume has (review of #235: S4, mutant R3c-3).
     assert found(run(lines, [volume(iops=8_000)]), IO1) == []
+    assert found(run(lines, [volume(iops=12_000)]), IO1) == []
+    # The scanned volume carries the ignore tag (the bill's lines do not): the rule's own
+    # check is the only one that sees it (S4, mutant R3c-1).
+    assert found(run(lines, [volume(tags={"cloudoptics:ignore": "1"})]), IO1) == []
     other = volume(account=DEV[0])  # the same ID in another account is another volume
     assert found(run(lines, [other]), IO1) == []
+
+
+def test_ebs_io1_reads_the_newest_complete_bill_day() -> None:
+    """Review of #235, N1 (probe P6): CUR's newest day is still filling. Half a day of IOPS-
+    months on 30 Sep read as 5,000 IOPS against the scan's 10,000 and silenced the rule; the
+    volume's GB and IOPS come from 29 Sep, the newest complete day."""
+    c = one(run(partial_newest(bill(io1()), 0.5), [volume()]), IO1)
+    assert c.current_config["iops"] == 10_000 and c.current_config["sizeGiB"] == 500
+    assert c.cost_now == pytest.approx(712.5, abs=0.01)
+    # Nothing billed for the volume on 29 Sep: what it has now is not known.
+    skipped = [x for x in bill(io1()) if x.day != date(2026, 9, 29)]
+    assert found(run(skipped, [volume()]), IO1) == []
 
 
 def test_ebs_io2_gp3_and_changed_volumes_are_left_alone() -> None:
@@ -603,6 +672,64 @@ def test_dynamodb_already_standard_ia_reserved_or_unattributed_is_left_alone() -
     # Created on 2 Sep: 29 days billed, but a month's reads and writes are not shown yet.
     assert found(run(since(bill(dynamodb()), date(2026, 9, 2))), DDB) == []
     assert one(run(since(bill(dynamodb()), date(2026, 9, 1))), DDB).confidence == "high"
+    # Billed on 1 Sep and every day from 4 Sep (28 days): the last unbroken run starts after
+    # the window's first day, so a month of use is not shown (review of #235: N5, R17-2).
+    gap = [x for x in bill(dynamodb()) if x.day.day == 1 or x.day.day > 3]
+    assert len({x.day for x in gap}) == 28
+    assert found(run(gap), DDB) == []
+    # Changed to Standard-IA on 30 Sep: its Standard lines still cover the window, but an
+    # IA- line shows it is in Standard-IA already (N5, R17-1).
+    switched = bill(dynamodb()) + [
+        x for x in bill(ddb("ia-gb", "IA-TimedStorage-ByteHrs", "GB-Mo", 0.10, 2000 * GB_MONTH))
+        if x.day == date(2026, 9, 30)
+    ]  # fmt: skip
+    assert found(run(switched), DDB) == []
+
+
+def test_dynamodb_charges_that_cost_more_in_standard_ia_leave_the_table_alone() -> None:
+    """Review of #235, B1 (probe P3). AmazonDynamoDB Price List 20261210175451 (us-east-1):
+    vector search 0.002 a GB, 0.0025 in Standard-IA (up to 1.27 times in ap-east-1); vector
+    writes 0.52 and 0.65; bulk puts 1.25 times. A table with USD 500 of storage, 375 of reads
+    and writes and 1,000 of vector search would save 202 a month on paper and lose 48: the
+    rule prices none of these, so any of them leaves the table alone."""
+    vectors = ddb("vs", "VectorSearch", "GB", 0.002, 500_000 / 30)
+    assert found(run(bill(dynamodb(), vectors)), DDB) == []
+    others = [
+        ("VectorWriteRequest", "Requests", 5.2e-7),
+        ("StandardBulkPut-Bytes", "GB", 0.10),
+        ("AcceleratedBulkPut-Bytes", "GB", 0.15),
+        ("VectorStandardBulkPut-Bytes", "GB", 0.10),
+        ("DataTransfer-Out-Bytes", "GB", 0.09),  # not in the DynamoDB Price List
+        ("NewFeature-Units", "Units", 0.01),  # a usage type AWS adds later
+    ]
+    for kind, unit, rate in others:
+        one_day = [x for x in bill(ddb("x", kind, unit, rate, 100.0))
+                   if x.day == date(2026, 9, 14)]  # fmt: skip
+        assert found(run(bill(dynamodb()) + one_day), DDB) == [], kind
+    # Charges with no Standard-IA price of their own (no IA- twin in the Price List) cost the
+    # same in both classes: the saving is unchanged.
+    same = [
+        ddb("pitr", "TimedPITRStorage-ByteHrs", "GB-Mo", 0.20, 2000 * GB_MONTH),
+        ddb("backup", "TimedBackupStorage-ByteHrs", "GB-Mo", 0.10, 500 * GB_MONTH),
+        ddb("streams", "Streams-Requests", "Requests", 2e-7, 1e6),
+        ddb("cdc", "ChangeDataCaptureUnits-Kinesis", "Units", 1e-7, 1e6),
+        ddb("export", "ExportDataSize-Bytes", "GB", 0.10, 1.0),
+    ]
+    c = one(run(bill(dynamodb(), same)), DDB)
+    assert c.savings == pytest.approx(202.0, abs=0.01)
+    assert c.cost_now == pytest.approx(875.0, abs=0.01)  # storage, reads and writes only
+    # The recorded offer: the same-price types have no IA- twin; every type that has one and
+    # is in the known list is one the rule prices (storage, reads and writes).
+    kinds = set(PRICES["dynamodb_usage_types"])
+    assert kinds >= services.DYNAMODB_SAME_IN_BOTH
+    assert not {f"IA-{k}" for k in services.DYNAMODB_SAME_IN_BOTH} & kinds
+    twins = {k for k in kinds if f"IA-{k}" in kinds}
+    assert twins & services.DYNAMODB_KNOWN == {
+        "TimedStorage-ByteHrs",
+        *services.DYNAMODB_THROUGHPUT,
+    }
+    assert {"VectorSearch", "VectorWriteRequest", "StandardBulkPut-Bytes"} <= twins
+    assert not any(k.startswith(("IA-", "Vector", "Global-")) for k in services.DYNAMODB_KNOWN)
 
 
 def test_dynamodb_across_accounts_and_regions() -> None:
@@ -653,7 +780,8 @@ def test_idle_kinesis_stream_extended_retention_and_on_demand() -> None:
     extended = [*streams(), kinesis("idle-ext", "Extended-ShardHour", "ShardHour", 0.02, 96)]
     c = one(run(bill(extended)), KDS)
     assert c.savings == pytest.approx(4 * (0.015 + 0.02) * HOURS_PER_MONTH, abs=0.01)
-    on_demand = [*streams()[1:], kinesis("od", "OnDemand-StreamHour", "StreamHr", 0.04, 24)]
+    on_demand = [*streams()[1:], kinesis("od", "OnDemand-StreamHour", "StreamHr", 0.04, 24),
+                 *busy_on_demand()]  # fmt: skip
     c = one(run(bill(on_demand)), KDS)
     assert c.savings == pytest.approx(0.04 * HOURS_PER_MONTH, abs=0.01)
     assert evidence(c)["streamMode"] == "ON_DEMAND"
@@ -679,6 +807,35 @@ def test_kinesis_stream_written_to_or_unattributed_is_left_alone() -> None:
     )
 
 
+def test_kinesis_writes_must_be_named_for_the_streams_own_mode() -> None:
+    """Review of #235, B3 (probe P1). Ingestion drops lines without a resource ID, and CUR
+    leaves it blank for usage "such as data transfers and API requests": a stream's PUTs may
+    be billed unnamed. An on-demand stream's named data-in lines say nothing about PUT units,
+    so a shard-hour stream needs a PUT line naming a stream in its account and Region, and a
+    stream-hour stream a data-in line."""
+    lines = bill(
+        kinesis("idle-shards", "Storage-ShardHour", "ShardHour", 0.015, 96),
+        kinesis("puts-blank", "PutRequestPayloadUnits", "PutRequest", 1.4e-8, 5e6, ""),
+        busy_on_demand(),
+    )
+    assert not any(x.usage_type.endswith("PutRequestPayloadUnits") for x in lines)  # dropped
+    assert found(run(lines), KDS) == []
+    # PUTs named in another account, or another Region: still unknown here.
+    for account, region in ((DEV, "us-east-1"), (PROD, "eu-west-1")):
+        arn = f"arn:aws:kinesis:{region}:{account[0]}:stream/other"
+        elsewhere = bill(kinesis("o-sh", "Storage-ShardHour", "ShardHour", 0.015, 24, arn,
+                                 account, region),
+                         kinesis("o-put", "PutRequestPayloadUnits", "PutRequest", 1.4e-8, 1e6,
+                                 arn, account, region))  # fmt: skip
+        assert found(run(lines + elsewhere), KDS) == []
+    # Named in its own account and Region (the busy provisioned stream): idle is known.
+    assert [c.resource.resource_id for c in found(run(bill(streams())), KDS)] == [STREAM]
+    # An idle on-demand stream next to busy provisioned ones only: data in is never named.
+    od_idle = [*streams()[1:], kinesis("od", "OnDemand-StreamHour", "StreamHr", 0.04, 24)]
+    assert found(run(bill(od_idle)), KDS) == []
+    assert one(run(bill(od_idle, busy_on_demand())), KDS).resource.resource_id == STREAM
+
+
 def test_kinesis_long_term_retention_or_advantage_mode_is_left_alone() -> None:
     kept = [*streams(), kinesis("ltr", "LongTermRetention-ByteHrs", "GB-Mo", 0.023, 1.0)]
     assert found(run(bill(kept)), KDS) == []
@@ -697,10 +854,10 @@ def test_kinesis_threshold_partial_month_and_accounts() -> None:
     # Created on 2 Sep or 21 Sep: 30 days without a write are not shown yet.
     for first in (date(2026, 9, 2), date(2026, 9, 21)):
         assert found(run(since(bill(streams()), first)), KDS) == []
-    # Billed on the window's first day and the last ten (gaps): low confidence.
+    # Billed on the window's first day and the last ten (deleted and made again under the
+    # same name, or bills missing): ten days old, not idle for 30 (review of #235: S3, P5).
     gaps = [x for x in bill(streams()) if x.day.day == 1 or x.day.day > 20]
-    c = one(run(gaps), KDS)
-    assert c.confidence == "low" and c.savings == pytest.approx(43.8, abs=0.01)
+    assert found(run(gaps), KDS) == []
     # The same stream name written to in another account does not make this one used.
     dev = kinesis(
         "dev-puts",
@@ -757,9 +914,10 @@ def test_client_vpn_threshold_partial_month_and_accounts() -> None:
     # Created on 2 Sep or 21 Sep: 30 days without a connection are not shown yet.
     for first in (date(2026, 9, 2), date(2026, 9, 21)):
         assert found(run(since(bill(vpn_endpoints(3)), first)), CVPN_RULE) == []
+    # Billed on the window's first day and the last ten: no connection was possible in the
+    # gap, so 30 days without one are not shown (the last unbroken run, as R10 and R15).
     gaps = [x for x in bill(vpn_endpoints(3)) if x.day.day == 1 or x.day.day > 20]
-    c = one(run(gaps), CVPN_RULE)
-    assert c.confidence == "low" and c.savings == pytest.approx(3 * 0.10 * HOURS_PER_MONTH)
+    assert found(run(gaps), CVPN_RULE) == []
     # The same endpoint ID in another account and Region is another endpoint.
     same_id = f"arn:aws:ec2:eu-west-2:{DEV[0]}:client-vpn-endpoint/{CVPN}"
     dev = [
@@ -783,11 +941,21 @@ def test_unused_capacity_reservation() -> None:
     assert c.confidence == "high" and "end_date_not_on_bill" in c.confidence_notes
     e = evidence(c)
     assert (e["instanceType"], e["reservedInstances"], e["usedHours"]) == ("m5.large", 2, 0)
+    # The bill does not show a commitment: the fix checks it first and stops while one runs.
+    # AWS: "Cancellation is irreversible."
+    assert e["capacityCommitment"] == "unknown"
+    assert c.reversibility == "irreversible"
     assert c.fix["steps"] == [
         f"aws ec2 describe-capacity-reservations --capacity-reservation-ids {CR} "
         f"--region us-east-1 > {CR}.json",
+        f"aws ec2 describe-capacity-reservations --capacity-reservation-ids {CR} --query "
+        "'CapacityReservations[0].[State,ReservationType,CommitmentInfo.CommitmentEndDate]' "
+        "--region us-east-1",
         f"aws ec2 cancel-capacity-reservation --capacity-reservation-id {CR} --region us-east-1",
     ]
+    assert "50% of the remaining commitment" in c.fix["notes"]
+    assert "cannot be undone" in c.fix["notes"]
+    assert any("commitment" in step for step in c.console_steps)
     assert c.fix["rollback"][0].startswith(
         "aws ec2 create-capacity-reservation --instance-type m5.large --instance-count 2 "
     )
@@ -804,10 +972,58 @@ def test_capacity_reservation_used_once_or_not_proven_unused_is_left_alone() -> 
     assert found(run(used), ODCR) == []
     # Only the unused hours on the bill: the reserved hours are what proves "all unused".
     assert found(run([x for x in lines if "Reservation:" not in x.usage_type]), ODCR) == []
+    # Fully used on 30 Sep: reserved hours and no unused line that day (S4, mutant R22-2).
+    used_up = [x for x in lines if not (x.day == date(2026, 9, 30) and "Unused" in x.usage_type)]
+    assert found(run(used_up), ODCR) == []
     # Cancelled on 25 Sep, while the bill runs to 30 Sep.
     gone = until(lines, date(2026, 9, 25)) + bill(streams())
     assert max(x.day for x in gone) == date(2026, 9, 30)
     assert found(run(gone), ODCR) == []
+
+
+def test_capacity_reservation_cancelling_a_block_or_no_status_is_left_alone() -> None:
+    """Review of #235, B2 (probe P4). CUR 2.0 capacity reservation columns: status Reserved,
+    Cancelling, Used or Unused, type ODCR or "EC2 CapacityBlocks for ML". A future-dated
+    reservation cancelled during its commitment bills the same lines as Cancelling until the
+    commitment ends; a Capacity Block cannot be cancelled; without the columns (an export
+    without capacity reservation data, or rows loaded before migration 0090) nothing shows
+    which it is."""
+    assert found(run(bill(odcr(status="Cancelling"))), ODCR) == []
+    cancelled = [dataclasses.replace(x, capacity_reservation_status="Cancelling")
+                 if x.day >= date(2026, 9, 20) else x for x in bill(odcr())]  # fmt: skip
+    assert found(run(cancelled), ODCR) == []
+    assert found(run(bill(odcr(kind="EC2 CapacityBlocks for ML"))), ODCR) == []
+    assert found(run(bill(odcr(status="Used"))), ODCR) == []
+    plain = billed(resource_rows(export(odcr())))  # no capacity reservation columns
+    assert {(x.capacity_reservation_status, x.capacity_reservation_type) for x in plain} == {
+        (None, None)}  # fmt: skip
+    assert found(run(plain), ODCR) == []
+    one_day = on_day(bill(odcr()), date(2026, 9, 14), "UnusedBox:m5.large",
+                     capacity_reservation_type=None)  # fmt: skip
+    assert found(run(one_day), ODCR) == []
+    assert one(run(bill(odcr())), ODCR).resource.resource_id == CR
+
+
+def test_capacity_reservation_columns_through_ingestion() -> None:
+    """The aggregator keeps each row's statuses and types: sorted and comma-separated, or
+    None when a line of the row has none."""
+    rows = resource_rows(table(odcr()))
+    assert {(r.usage_type, r.capacity_reservation_status, r.capacity_reservation_type)
+            for r in rows} == {("Reservation:m5.large", "Reserved", "ODCR"),
+                               ("UnusedBox:m5.large", "Unused", "ODCR")}  # fmt: skip
+    # Two lines on one row (the reservation cancelled that day): both statuses.
+    both = [*odcr(), *odcr(tag="cancel", status="Cancelling")]
+    statuses = {r.capacity_reservation_status for r in resource_rows(table(both))}
+    assert statuses == {"Cancelling,Reserved", "Cancelling,Unused"}
+    # A row one of whose lines has no status: None (unknown), never the other line's.
+    half = [*odcr(), *odcr(tag="blank", status="", kind="")]
+    blank = [dataclasses.replace(x, capacity_reservation_status="") for x in half[2:]]
+    mixed = resource_rows(table([*half[:2], *blank]))
+    assert {r.capacity_reservation_status for r in mixed} == {None}
+    # Every other line: None.
+    other = resource_rows(table(streams()))
+    assert {(r.capacity_reservation_status, r.capacity_reservation_type) for r in other} == {
+        (None, None)}  # fmt: skip
 
 
 def test_capacity_reservation_aws_already_discounts_is_left_alone() -> None:
@@ -818,6 +1034,9 @@ def test_capacity_reservation_aws_already_discounts_is_left_alone() -> None:
     assert found(run(covered), ODCR) == []
     # A Capacity Block is paid up front: its unused hours bill nothing.
     assert found(run(bill(odcr(rate=0.0))), ODCR) == []
+    # Covered on one day only: still a commitment the bill cannot price (N5, mutant R22-1).
+    some = on_day(bill(odcr()), date(2026, 9, 14), "UnusedBox:m5.large", covered_cost=1.0)
+    assert found(run(some), ODCR) == []
 
 
 def test_capacity_reservation_dedicated_threshold_partial_and_accounts() -> None:
@@ -830,9 +1049,10 @@ def test_capacity_reservation_dedicated_threshold_partial_and_accounts() -> None
     # Made on 2 Sep or 21 Sep: not unused for every hour of the 30 days yet.
     for first in (date(2026, 9, 2), date(2026, 9, 21)):
         assert found(run(since(bill(odcr()), first)), ODCR) == []
+    # Billed on the window's first day and the last ten: for a reservation a gap can only be
+    # missing bills, so 30 unused days are not shown (review of #235: S3).
     gaps = [x for x in bill(odcr()) if x.day.day == 1 or x.day.day > 20]
-    c = one(run(gaps), ODCR)
-    assert c.confidence == "low" and c.savings == pytest.approx(2 * 0.096 * HOURS_PER_MONTH)
+    assert found(run(gaps), ODCR) == []
     dev_arn = f"arn:aws:ec2:eu-west-1:{DEV[0]}:capacity-reservation/{CR}"
     lines = bill(odcr(), odcr(4, 0.107, arn=dev_arn, account=DEV, region="eu-west-1", tag="dev"))
     by_place = {(c.resource.account_id, c.resource.region_id): c.savings
@@ -868,15 +1088,16 @@ async def test_savings_plan_sizing_never_counts_unused_reservations(
 
 
 def test_lambda_provisioned_concurrency_never_used() -> None:
-    c = one(run(bill(provisioned(), tags={"env": "prod"})), PC)
+    c = one(run(bill(provisioned(), busy_function(), tags={"env": "prod"})), PC)
     # The resource is the bill's resource ID exactly: the fingerprint carries the ARN.
     assert (c.resource.resource_type, c.resource.resource_id) == ("lambda_function", FN_ARN)
     assert c.resource.arn == FN_ARN and not c.resource.in_inventory
-    # 10 x 1 GB x 86,400 s = 864,000 GB-seconds a day x 0.0000041667 = 3.60 a day, 30 days.
-    assert c.savings == pytest.approx(864_000 * 0.0000041667 * 30, abs=0.01)
+    # 10 x 1 GB x 86,400 s = 864,000 GB-seconds a day x 0.0000041667 = 3.60 a day; a month
+    # of 730 hours, as the other rules (review of #235: N3; 30 days would be 1.4% less).
+    assert c.savings == pytest.approx(864_000 * 0.0000041667 * HOURS_PER_MONTH / 24, abs=0.01)
     assert c.cost_after == 0.0 and c.confidence == "high" and c.basis == "effective_rate"
     e = evidence(c)
-    assert e["provisionedConcurrencyUsd"] == pytest.approx(c.savings, abs=1e-9)
+    assert e["provisionedConcurrencyUsd"] == pytest.approx(864_000 * 0.0000041667 * 30, abs=1e-4)
     assert e["provisionedGbSeconds"] == pytest.approx(864_000 * 30)
     assert e["provisionedRequestGbSeconds"] == 0
     assert c.fix["steps"] == [
@@ -892,8 +1113,28 @@ def test_lambda_provisioned_concurrency_never_used() -> None:
     assert {f["factor"]: f["points"] for f in c.risk_factors} == {
         "production": 25, "cold_starts_return": 10}  # fmt: skip
     # Arm (Graviton) functions bill their own usage types, at their own rate.
-    arm = one(run(bill(provisioned(arm=True, rate=0.0000033334))), PC)
-    assert arm.savings == pytest.approx(864_000 * 0.0000033334 * 30, abs=0.01)
+    arm = one(run(bill(provisioned(arm=True, rate=0.0000033334), busy_function())), PC)
+    assert arm.savings == pytest.approx(864_000 * 0.0000033334 * HOURS_PER_MONTH / 24, abs=0.01)
+
+
+def test_lambda_no_request_is_believed_only_where_the_bill_names_functions() -> None:
+    """Review of #235, B3 (probe P2). Provisioned concurrency billed under an alias and the
+    requests it served billed with no resource ID (dropped at ingestion): without a duration
+    line that names a function in the account and Region, "served no request" cannot be
+    told from "served requests the bill did not name"."""
+    alias = f"{FN_ARN}:live"
+    lines = bill(provisioned(rid=alias), served(5000.0, rid=""))
+    assert not any("GB-Second" in x.usage_type for x in lines)
+    assert found(run(lines), PC) == []
+    # Duration named in another account, or another Region: still unknown here.
+    for account, region in ((DEV, "us-east-1"), (PROD, "eu-west-1")):
+        arn = f"arn:aws:lambda:{region}:{account[0]}:function:orders-api"
+        assert found(run(lines + bill(busy_function(arn, account=account, region=region))),
+                     PC) == []  # fmt: skip
+    # Named in its own account and Region, on-demand or provisioned duration: believed.
+    assert one(run(lines + bill(busy_function())), PC).resource.resource_id == alias
+    other = served(10.0, rid=f"arn:aws:lambda:us-east-1:{PROD[0]}:function:billing:live")
+    assert one(run(lines + bill(other)), PC).resource.resource_id == alias
 
 
 def test_lambda_provisioned_concurrency_that_served_requests_is_m21s() -> None:
@@ -910,22 +1151,23 @@ def test_lambda_provisioned_concurrency_that_served_requests_is_m21s() -> None:
     # The same function name in another account or Region is another function.
     other_arn = f"arn:aws:lambda:eu-west-1:{DEV[0]}:function:{FN}"
     other = served(100.0, other_arn, account=DEV, region="eu-west-1")
-    assert [c.resource.account_id for c in found(run(bill(provisioned(), other)), PC)] == [PROD[0]]
+    lines = bill(provisioned(), other, busy_function())
+    assert [c.resource.account_id for c in found(run(lines), PC)] == [PROD[0]]
 
 
 def test_lambda_provisioned_concurrency_needs_the_whole_window() -> None:
     # Enabled on 2 Sep or 28 Sep: 30 days without a request are not shown yet.
     for first in (date(2026, 9, 2), date(2026, 9, 28)):
-        assert found(run(since(bill(provisioned()), first)), PC) == []
-    assert one(run(since(bill(provisioned()), date(2026, 9, 1))), PC).confidence == "high"
-    # Billed on the window's first day and the last ten (gaps): low confidence, the charge
-    # billed in the window.
-    gaps = [x for x in bill(provisioned()) if x.day.day == 1 or x.day.day > 20]
-    c = one(run(gaps), PC)
-    assert c.confidence == "low"
-    assert c.savings == pytest.approx(11 * 864_000 * 0.0000041667, abs=0.01)
+        assert found(run(since(bill(provisioned(), busy_function()), first)), PC) == []
+    whole = since(bill(provisioned(), busy_function()), date(2026, 9, 1))
+    assert one(run(whole), PC).confidence == "high"
+    # Billed on the window's first day and the last ten: enabled again on 21 Sep, so 30 days
+    # without a request are not shown (the last unbroken run).
+    gaps = [x for x in bill(provisioned(), busy_function()) if x.day.day == 1 or x.day.day > 20]
+    assert found(run(gaps), PC) == []
     # Removed on 25 Sep while the bill runs to 30 Sep: nothing to do.
-    assert found(run(until(bill(provisioned()), date(2026, 9, 25)) + bill(streams())), PC) == []
+    removed = until(bill(provisioned()), date(2026, 9, 25)) + bill(streams(), busy_function())
+    assert found(run(removed), PC) == []
 
 
 def test_lambda_two_idle_aliases_are_two_recommendations() -> None:
@@ -934,7 +1176,7 @@ def test_lambda_two_idle_aliases_are_two_recommendations() -> None:
     charge and its own --qualifier. If either alias served a request, the function is left
     alone: provisioned duration under any ID of the function counts for all of them."""
     live, beta = f"{FN_ARN}:live", f"{FN_ARN}:beta"
-    lines = bill(provisioned(10, rid=live), provisioned(2, rid=beta))
+    lines = bill(provisioned(10, rid=live), provisioned(2, rid=beta), busy_function())
     by_id = {c.resource.resource_id: c for c in found(run(lines), PC)}
     assert set(by_id) == {live, beta}
     assert by_id[live].savings == pytest.approx(5 * by_id[beta].savings, rel=1e-6)
@@ -952,24 +1194,27 @@ def test_lambda_two_idle_aliases_are_two_recommendations() -> None:
 
 
 def test_lambda_threshold_and_bill_shapes_it_cannot_read() -> None:
-    # 0.0000041667 x 8,064 GB-seconds a day x 30 = 1.008; 7,992 a day = 0.999.
-    small = one(run(bill(provisioned(1, 8_064 / 86_400))), PC)
-    assert small.savings == pytest.approx(1.008, abs=0.001)
-    assert found(run(bill(provisioned(1, 7_992 / 86_400))), PC) == []
-    # A line whose resource ID is not a Lambda function (fail closed: unattributed).
-    assert found(run(bill(provisioned(rid=""))), PC) == []
-    assert found(run(bill(provisioned(rid="arn:aws:lambda:us-east-1:111:layer:x:1"))), PC) == []
+    # 0.0000041667 x 7,945 GB-seconds a day x 730 / 24 = 1.007; 7,880 a day = 0.999.
+    busy = busy_function()
+    small = one(run(bill(provisioned(1, 7_945 / 86_400), busy)), PC)
+    assert small.savings == pytest.approx(1.007, abs=0.001)
+    assert found(run(bill(provisioned(1, 7_880 / 86_400), busy)), PC) == []
+    # A line whose resource ID is not a Lambda function (fail closed: unattributed). The
+    # layer ARN has a 12-digit account, so only its "layer" part keeps it out (N5, R16-1).
+    assert found(run(bill(provisioned(rid=""), busy)), PC) == []
+    layer = f"arn:aws:lambda:us-east-1:{PROD[0]}:layer:x:1"
+    assert found(run(bill(provisioned(rid=layer), busy)), PC) == []
     # Billed by the function's name, as the CUR column page describes: kept as it is.
-    named = one(run(bill(provisioned(rid=FN))), PC)
+    named = one(run(bill(provisioned(rid=FN), busy)), PC)
     assert named.resource.resource_id == FN and named.resource.arn is None
 
 
 def test_lambda_provisioned_concurrency_a_savings_plan_covers() -> None:
     """Compute Savings Plans apply to Lambda: covered provisioned concurrency bills its
     effective (discounted) cost, which is the saving, with a note; R8 nets it."""
-    c = one(run(bill(provisioned(sp_covered=True))), PC)
+    c = one(run(bill(provisioned(sp_covered=True), busy_function())), PC)
     assert "covered_by_savings_plan" in c.confidence_notes
-    full = one(run(bill(provisioned())), PC).savings
+    full = one(run(bill(provisioned(), busy_function())), PC).savings
     assert c.savings < full
 
 
@@ -996,7 +1241,15 @@ async def test_savings_plan_sizing_nets_idle_provisioned_concurrency(
 
 
 def everything() -> list[Line]:
-    return [*io1(), *dynamodb(), *streams(), *vpn_endpoints(), *odcr(), provisioned()]
+    return [
+        *io1(),
+        *dynamodb(),
+        *streams(),
+        *vpn_endpoints(),
+        *odcr(),
+        provisioned(),
+        busy_function(),
+    ]
 
 
 def savings(lines: list[rules.BilledUsage]) -> dict[tuple[str, str], float]:
@@ -1047,13 +1300,59 @@ def test_the_new_rules_respect_the_ignore_tag_and_switches() -> None:
             if s.candidate.rule_id in NEW_RULES] == []  # fmt: skip
 
 
+# --- verification: done only when the charge stopped ---------------------------------------
+
+
+def test_the_bill_shows_whether_each_fix_was_made() -> None:
+    """Review of #235: as for the first set, a rule that stops finding a resource is not
+    proof of a fix (busier, newer than the window, a status the rule cannot read). Done only
+    when the bill of the newest complete day no longer shows the charge the rule found; while
+    it shows it, the row expires (and opens again if the rule finds it again)."""
+    assert {
+        "R10_idle_nat", "R15_idle_vpc_endpoint", "R3b_rds_piops_gp3", "R14_s3_ia_reads",
+        "R14_s3_int_frequent", *NEW_RULES} == verification.BILLED_RULES  # fmt: skip
+    cases: dict[str, tuple[str, list[dict[str, float]], list[dict[str, float]]]] = {
+        IO1: ("ebs_gp3_billed",
+              [{"EBS:VolumeUsage.gp3": 16.0}],
+              [{"EBS:VolumeP-IOPS.piops": 333.0, "EBS:VolumeUsage.piops": 16.0}, {},
+               {"EBS:VolumeUsage.gp3": 16.0, "EBS:VolumeP-IOPS.piops": 1.0}]),
+        DDB: ("dynamodb_ia_billed",
+              [{"IA-TimedStorage-ByteHrs": 66.0, "IA-ReadRequestUnits": 1e6}],
+              [{"TimedStorage-ByteHrs": 66.0}, {},
+               {"TimedStorage-ByteHrs": 1.0, "IA-TimedStorage-ByteHrs": 66.0}]),
+        KDS: ("kinesis_stream_not_billed",
+              [{}],
+              [{"Storage-ShardHour": 96.0}, {"Extended-ShardHour": 96.0},
+               {"OnDemand-StreamHour": 24.0}]),
+        CVPN_RULE: ("client_vpn_not_billed",
+                    [{}],
+                    [{"ClientVPN-EndpointHours": 48.0}]),
+        ODCR: ("capacity_reservation_not_billed",
+               [{}],
+               [{"UnusedBox:m5.large": 48.0, "Reservation:m5.large": 48.0},
+                {"Reservation:m5.large": 48.0}, {"UnusedDed:c5.large": 24.0}]),
+        PC: ("provisioned_concurrency_not_billed",
+             [{}, {"Lambda-GB-Second": 100.0}],
+             [{"Lambda-Provisioned-Concurrency": 864_000.0},
+              {"Lambda-Provisioned-Concurrency-ARM": 1.0}]),
+    }  # fmt: skip
+    for rule_id, (code, done, billed_still) in cases.items():
+        for bill_now in done:
+            assert outcome(billed_item(rule_id, bill_now)) == ("implemented", code, "verified")
+        for bill_now in billed_still:
+            assert outcome(billed_item(rule_id, bill_now)) == EXPIRED, (rule_id, bill_now)
+        assert outcome(billed_item(rule_id, None)) == EXPIRED  # no bill: unknown
+        assert code in verification.SAID
+
+
 # --- from the database to the API ---------------------------------------------------------
 
 INSERT = (
     "INSERT INTO cost_resource_daily (tenant_id, connection_id, provider, usage_date, "
     "billing_period, provider_account_id, service_code, region_id, usage_type, resource_id, "
-    "effective_cost_usd, usage_quantity, sp_effective_usd, ri_effective_usd) VALUES (%s, %s, "
-    "'aws', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+    "effective_cost_usd, usage_quantity, sp_effective_usd, ri_effective_usd, "
+    "capacity_reservation_status, capacity_reservation_type) VALUES (%s, %s, "
+    "'aws', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
 )
 
 
@@ -1079,34 +1378,48 @@ async def test_from_the_stored_bill_to_the_api(
             eu_table, region="eu-west-1"),
     ]  # fmt: skip
     covered_cr = f"arn:aws:ec2:us-east-1:{PROD[0]}:capacity-reservation/cr-0covered000000001"
-    t = reserved(table(everything(), eu, odcr(arn=covered_cr, tag="sp", sp_covered=True)),
+    # A table with vector search (25% more in Standard-IA): the loader must read the line,
+    # which is billed to the table, for R17 to leave the table alone (review of #235: B1).
+    ledger = f"arn:aws:dynamodb:us-east-1:{PROD[0]}:table/ledger"
+    vectors = [*dynamodb(arn=ledger, tag="ledger"),
+               ddb("ledger-vs", "VectorSearch", "GB", 0.002, 1000.0, ledger)]  # fmt: skip
+    t = reserved(table(everything(), eu, vectors,
+                       odcr(arn=covered_cr, tag="sp", sp_covered=True)),
                  "EU-WriteCapacityUnit-Hrs", eu_table)  # fmt: skip
     rows = resource_rows(t)
     assert any(x.ri_effective > 0 for x in rows) and any(x.sp_effective > 0 for x in rows)
+    assert {x.capacity_reservation_status for x in rows if x.resource_id == CR_ARN} == {
+        "Reserved", "Unused"}  # fmt: skip
     decoys = [
-        ("AmazonDynamoDB", "TimedBackupStorage-ByteHrs", TABLE_ARN),
+        ("AmazonDynamoDB", "TimedBackupStorage-ByteHrs", "orders-backup"),  # not a table
         ("AmazonCloudWatch", "TimedStorage-ByteHrs", "/aws/lambda/x"),
         ("AmazonKinesis", "EnhancedFanoutHour", f"{STREAM_ARN}/consumer/app:1"),
         ("AmazonEC2", "BoxUsage:m5.large", "i-0123456789abcdef0"),
         ("AmazonEC2", "EBS:VolumeUsage.gp3", "vol-0gp3000000000001"),
-        ("AWSLambda", "Lambda-GB-Second", FN_ARN),
+        ("AWSLambda", "Request", FN_ARN),
+        ("AWSLambda", "Lambda-Storage-GB-Second", FN_ARN),
     ]
     for x in rows:
         owner_sql(INSERT, tenant, connection, x.usage_date, x.usage_date.replace(day=1),
                   x.account_id, x.service_code, x.region_id, x.usage_type, x.resource_id,
-                  x.effective_cost, x.usage_quantity, x.sp_effective, x.ri_effective)  # fmt: skip
+                  x.effective_cost, x.usage_quantity, x.sp_effective, x.ri_effective,
+                  x.capacity_reservation_status, x.capacity_reservation_type)  # fmt: skip
     for service, usage_type, rid in decoys:
         owner_sql(INSERT, tenant, connection, date(2026, 9, 30), date(2026, 9, 1), PROD[0],
-                  service, "us-east-1", usage_type, rid, 5, 100, 0, 0)  # fmt: skip
+                  service, "us-east-1", usage_type, rid, 5, 100, 0, 0, None, None)  # fmt: skip
 
     async with get_sessionmaker()() as session, session.begin():
         await scope(session, tenant_id=uuid.UUID(tenant))
         loaded_lines = await billing.load_billing(session)
     assert len(loaded_lines) == len(rows)  # every line of the bill, none of the decoys
-    assert sorted((x.day, x.usage_type, x.resource_id, x.covered_cost) for x in loaded_lines) == (
-        sorted((x.usage_date, x.usage_type, x.resource_id, float(x.sp_effective + x.ri_effective))
+    assert sorted((x.day, x.usage_type, x.resource_id, x.covered_cost,
+                   x.capacity_reservation_status or "", x.capacity_reservation_type or "")
+                  for x in loaded_lines) == (
+        sorted((x.usage_date, x.usage_type, x.resource_id, float(x.sp_effective + x.ri_effective),
+                x.capacity_reservation_status or "", x.capacity_reservation_type or "")
                for x in rows)
     )  # fmt: skip
+    assert any(x.usage_type == "VectorSearch" for x in loaded_lines)
 
     await engine.run_analysis(uuid.UUID(tenant), now=NOW)
     base = f"/v1/tenants/{tenant}/recommendations"
@@ -1121,3 +1434,24 @@ async def test_from_the_stored_bill_to_the_api(
     assert summary["savingsUsdMonth"] == pytest.approx(
         sum(r["savingsUsdMonth"] for r in every), abs=0.02
     )
+    # The bill checks find each rule's resource on the stored bill, by its ID, name or ARN,
+    # on the newest complete day (29 Sep: the decoys make 30 Sep the newest).
+    checks = (
+        (IO1, VOL, "EBS:VolumeP-IOPS.piops"),
+        (DDB, TABLE, "TimedStorage-ByteHrs"),
+        (KDS, STREAM, "Storage-ShardHour"),
+        (CVPN_RULE, CVPN, "ClientVPN-EndpointHours"),
+        (ODCR, CR, "UnusedBox:m5.large"),
+        (PC, FN_ARN, "Lambda-Provisioned-Concurrency"),
+    )
+    async with get_sessionmaker()() as session, session.begin():
+        await scope(session, tenant_id=uuid.UUID(tenant))
+        newest: dict[tuple[str, str], date | None] = {}
+        for rule_id, rid, kind in checks:
+            item = dataclasses.replace(
+                billed_item(rule_id, None), resource_id=rid, region_id="us-east-1"
+            )
+            got = await verification._with_bill(session, item, newest)
+            assert got.billed_day == date(2026, 9, 29), rule_id
+            assert got.billed is not None and got.billed.get(kind, 0.0) > 0, rule_id
+            assert outcome(dataclasses.replace(got, stale=True)) == EXPIRED, rule_id  # fmt: skip

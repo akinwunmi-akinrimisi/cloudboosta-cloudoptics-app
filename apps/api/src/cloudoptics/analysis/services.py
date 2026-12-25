@@ -38,7 +38,6 @@ from datetime import date
 from typing import Any
 
 from cloudoptics.analysis.billing import (
-    HIGH_CONFIDENCE_DAYS,
     STILL_BILLED_DAYS,
     WINDOW_DAYS,
     _Billed,
@@ -48,6 +47,7 @@ from cloudoptics.analysis.billing import (
     _whole_window,
     _window,
     bare_usage_type,
+    complete_day,
     short_id,
 )
 from cloudoptics.analysis.pricing import HOURS_PER_MONTH
@@ -112,13 +112,14 @@ def ebs_io1_to_gp3(ctx: Context, resources: list[Resource]) -> Iterator[Candidat
     does 99.9% (risk factor).
     now   = GB x the volume's own io1 GB rate + IOPS x its own IOPS rate (a month)
     after = GB x gp3 GB + (gp3 IOPS - 3,000) x gp3 IOPS + (gp3 MiB/s - 125) x gp3 MiB/s
-    with GB and IOPS from the newest bill day, and gp3 at the Region's list price (none for
-    the Region: nothing). Fails closed unless the inventory scan shows the volume is io1 with
-    Multi-Attach off (Multi-Attach volumes can only change between io1, io2 and io2a) and the
-    same IOPS as the bill's newest day (otherwise it changed since, and the gp3 settings and
-    the rollback built from the bill would be wrong). A volume billed for fewer days gets a
-    lower confidence, not a different saving: the change is priced from rates, not from a
-    month of use, and modifying a volume has no charge of its own.
+    with GB and IOPS from the newest complete bill day (``complete_day``: the newest is still
+    filling), and gp3 at the Region's list price (none for the Region: nothing). Fails closed
+    unless the inventory scan shows the volume is io1 with Multi-Attach off (Multi-Attach
+    volumes can only change between io1, io2 and io2a) and the same IOPS as the bill's newest
+    complete day (otherwise it changed since, and the gp3 settings and the rollback built from
+    the bill would be wrong), and when that day has no line for the volume. A volume billed
+    for fewer days gets a lower confidence, not a different saving: the change is priced
+    from rates, not from a month of use, and modifying a volume has no charge of its own.
     """
     found = _window(ctx)
     if found is None:
@@ -148,10 +149,13 @@ def ebs_io1_to_gp3(ctx: Context, resources: list[Resource]) -> Iterator[Candidat
             continue  # no gp3 list price for the Region
         gb_price, iops_price, mibps_price = (float(p or 0) for p in prices)
         gbs, iops_by_day = _per_day(gb_lines), _per_day(iops_lines)
-        gib, iops = gbs[max(gbs)], round(iops_by_day[max(iops_by_day)])
+        complete = complete_day(end)
+        if complete not in gbs or complete not in iops_by_day:
+            continue  # what the volume has now is not known
+        gib, iops = gbs[complete], round(iops_by_day[complete])
         scanned = r.config.get("iops")
         if scanned is None or round(float(scanned)) != iops:
-            continue  # the scan shows other IOPS: changed since the bill's newest day
+            continue  # the scan shows other IOPS: changed since the newest complete bill day
         gp3_iops = max(GP3_BASELINE_IOPS, iops)
         gp3_mibps = max(GP3_BASELINE_MIBPS, math.ceil(io1_throughput(iops)))
         iops_month = iops * _rate(iops_lines)
@@ -244,6 +248,29 @@ DYNAMODB_THROUGHPUT = (
 # after-cost is never under-stated.
 IA_STORAGE_RATIO = 0.401
 IA_THROUGHPUT_RATIO = 1.26
+# Usage types billed to a table whose price does not depend on its class: the AmazonDynamoDB
+# Price List (version 20261210175451, every Region) has no ``IA-`` twin for them, so a
+# Standard-IA table bills them as a Standard one does (backups, point-in-time recovery,
+# restores, exports, imports, Streams reads, change data capture to Kinesis and Elastic Views).
+DYNAMODB_SAME_IN_BOTH = frozenset(
+    {
+        "TimedBackupStorage-ByteHrs",
+        "TimedPITRStorage-ByteHrs",
+        "RestoreDataSize-Bytes",
+        "ExportDataSize-Bytes",
+        "IncrementalExportDataSize-Bytes",
+        "ImportDataSize-Bytes",
+        "Streams-Requests",
+        "ChangeDataCaptureUnits-Kinesis",
+        "ChangeDataCaptureUnits-ElasticViews",
+    }
+)
+# Every usage type R17 knows on a table: the ones it prices in both classes and the ones above.
+# Any other on the table and it is left alone (review of #235: B1): an ``IA-`` type (already
+# Standard-IA, or for part of the window), vector search and vector writes and bulk puts (25%
+# more in Standard-IA, up to 27% for vector search: not priced here), data transfer, or a type
+# AWS adds later.
+DYNAMODB_KNOWN = frozenset({_DDB_STORAGE, *DYNAMODB_THROUGHPUT, *DYNAMODB_SAME_IN_BOTH})
 # A table's lines and its indexes' (``.../table/<name>/index/<index>``) are the table's.
 _TABLE_ARN = re.compile(r"^(?P<arn>arn:[^:]+:dynamodb:[^:]*:[^:]*:table/(?P<name>[^/]+))")
 
@@ -262,12 +289,15 @@ def dynamodb_standard_ia(ctx: Context, resources: list[Resource]) -> Iterator[Ca
               x IA_THROUGHPUT_RATIO
     The highest daily rate is the full price past the free tier (25 GB-months, 25 WCU and
     25 RCU for Standard only), and Standard-IA has no free tier: free usage lowers the
-    saving, never raises it. Fails closed when: any ``IA-`` usage type (already Standard-IA);
-    reserved capacity anywhere in the account and Region (it applies to Standard tables
-    only); no read or write line names the table (their cost is unknown); a usage type
-    billed only at zero; storage not billed since the window's first day, or on fewer than
-    HIGH_CONFIDENCE_DAYS days (a newer table has not shown a month of reads and writes).
-    Changing the table class has no charge of its own.
+    saving, never raises it. The loader reads every line billed to the table. Fails closed
+    when: a usage type on the table is not in DYNAMODB_KNOWN (an ``IA-`` type: already
+    Standard-IA; vector search, vector writes, bulk puts: they cost more in Standard-IA and
+    are not priced here; anything else); reserved capacity anywhere in the account and Region
+    (it applies to Standard tables only); no read or write line names the table (their cost
+    is unknown); a usage type billed only at zero; storage not billed every day since the
+    window's first day (the last unbroken run: a newer table has not shown a month of reads
+    and writes; it also means at least HIGH_CONFIDENCE_DAYS days). Changing the table class
+    has no charge of its own.
     """
     found = _window(ctx)
     if found is None:
@@ -288,8 +318,8 @@ def dynamodb_standard_ia(ctx: Context, resources: list[Resource]) -> Iterator[Ca
         arns[key] = m["arn"]
         tables[key].append((bare_usage_type(line.usage_type), line))
     for key, items in sorted(tables.items()):
-        if key[:2] in reserved or any(kind.startswith("IA-") for kind, _ in items):
-            continue
+        if key[:2] in reserved or {kind for kind, _ in items} - DYNAMODB_KNOWN:
+            continue  # reserved capacity, or a charge the rule cannot price in Standard-IA
         storage = [line for kind, line in items if kind == _DDB_STORAGE]
         by_kind: dict[str, list[BilledUsage]] = defaultdict(list)
         for kind, line in items:
@@ -298,7 +328,7 @@ def dynamodb_standard_ia(ctx: Context, resources: list[Resource]) -> Iterator[Ca
         if not storage or not by_kind:
             continue
         b = _billed(storage, key)
-        if len(b.days) < HIGH_CONFIDENCE_DAYS or not _whole_window(b, end):
+        if not _whole_window(b, end):
             continue  # newer than the window, or gaps: a month of use is not shown
         if not _still_billed(b, end):
             continue
@@ -385,7 +415,9 @@ _STREAM_ARN = re.compile(r":stream/(?P<name>[^/]+)$")
 _SHARD_HOURS = "Storage-ShardHour"
 _EXTENDED_HOURS = "Extended-ShardHour"
 _STREAM_HOURS = "OnDemand-StreamHour"
-_WRITES = {"PutRequestPayloadUnits", "OnDemand-BilledIncomingBytes"}
+_PUTS = "PutRequestPayloadUnits"
+_DATA_IN = "OnDemand-BilledIncomingBytes"
+_WRITES = {_PUTS, _DATA_IN}
 _LONG_TERM = {"LongTermRetention-ByteHrs", "OnDemand-LongTermRetention-ByteHrs"}
 _ADVANTAGE = ("Advantage-", "OnDemandAdvantage-")
 
@@ -404,11 +436,14 @@ def idle_kinesis_streams(ctx: Context, resources: list[Resource]) -> Iterator[Ca
     stream-hour (``OnDemand-StreamHour``) and each GB written
     (``OnDemand-BilledIncomingBytes``). With nothing written for 30 days the stream holds no
     data; deleting it saves the hourly charges: monthly = cost billed / hours billed x 730.
-    Fails closed when: the stream is not billed since the window's first day (30 days
-    without a write are not shown yet); anything was written; no write line on the bill
-    names any stream (writes cannot be told from no writes); long-term retention is billed
-    (old data is kept and may be read); any On-demand Advantage line in the account and
-    Region (it bills an account minimum, not stream-hours).
+    Fails closed when: the stream is not billed every day since the window's first day (30
+    days without a write are not shown yet); anything was written; the bill names no stream,
+    in the stream's account and Region, for the writes of the stream's own mode (PUT payload
+    units for a shard-hour stream, data in for a stream-hour stream; ingestion drops lines
+    without a resource ID, so otherwise writes cannot be told from no writes: review of #235,
+    B3); long-term retention is billed (old data is kept and may be read); any On-demand
+    Advantage line in the account and Region (it bills an account minimum, not
+    stream-hours).
     """
     found = _window(ctx)
     if found is None:
@@ -417,10 +452,11 @@ def idle_kinesis_streams(ctx: Context, resources: list[Resource]) -> Iterator[Ca
     hours: dict[Key, _Billed] = {}
     shard_hours: dict[Key, float] = defaultdict(float)
     on_demand: set[Key] = set()
+    provisioned: set[Key] = set()
     written: dict[Key, float] = defaultdict(float)
     long_term: set[Key] = set()
     advantage: set[tuple[str, str]] = set()
-    attributed = False
+    attributed: set[tuple[str, str, str]] = set()  # (account, Region, write usage type)
     arns: dict[Key, str] = {}
     for line in lines:
         if line.service_code != KINESIS:
@@ -431,7 +467,7 @@ def idle_kinesis_streams(ctx: Context, resources: list[Resource]) -> Iterator[Ca
             advantage.add(key[:2])
         elif kind in _WRITES:
             written[key] += line.quantity
-            attributed = True
+            attributed.add((key[0], key[1], kind))
         elif kind in _LONG_TERM:
             long_term.add(key)
         elif kind in (_SHARD_HOURS, _EXTENDED_HOURS, _STREAM_HOURS):
@@ -440,13 +476,17 @@ def idle_kinesis_streams(ctx: Context, resources: list[Resource]) -> Iterator[Ca
                 arns[key] = line.resource_id
             if kind == _SHARD_HOURS:
                 shard_hours[key] += line.quantity
-            elif kind == _STREAM_HOURS:
+            if kind == _STREAM_HOURS:
                 on_demand.add(key)
-    if not attributed:
-        return  # the bill never names a stream for its writes: idle cannot be told
+            else:
+                provisioned.add(key)
     for key, b in sorted(hours.items()):
         if written.get(key, 0.0) > 0 or key in long_term or key[:2] in advantage:
             continue
+        own = {_DATA_IN} if key in on_demand else set()
+        own |= {_PUTS} if key in provisioned else set()
+        if any((key[0], key[1], kind) not in attributed for kind in own):
+            continue  # its writes are never named here: no write cannot be told from unnamed
         if b.cost <= 0 or not _whole_window(b, end) or not _still_billed(b, end):
             continue  # newer than the window, or deleted already
         monthly = _hourly(b) * HOURS_PER_MONTH
@@ -636,6 +676,17 @@ _UNUSED = {"UnusedBox", "UnusedDed"}
 # An hour used for under 3.6 seconds is lost in the bill's rounding: a reservation counts
 # as unused only when its unused hours reach its reserved hours, less this, every day.
 USED_HOURS_TOLERANCE = 0.001
+# The capacity reservation statuses of an active reservation's reserved and unused hours, and
+# the one type R22 reads (CUR 2.0 capacity reservation columns, read 25 Dec 2026): a
+# Cancelling one is already cancelled and billed to the end of its commitment, and a
+# Capacity Block cannot be cancelled ("Cancel a Capacity Reservation", same date).
+_ACTIVE_STATUSES = frozenset({"Reserved", "Unused"})
+_ODCR = "ODCR"
+
+
+def _values(column: str | None) -> set[str | None]:
+    """A capacity reservation column's values on a bill row (None: a line had none)."""
+    return {None} if column is None else set(column.split(","))
 
 
 def unused_capacity_reservations(ctx: Context, resources: list[Resource]) -> Iterator[Candidate]:
@@ -647,11 +698,20 @@ def unused_capacity_reservations(ctx: Context, resources: list[Resource]) -> Ite
     (the reserved instance-hours, at zero) and ``UnusedBox`` / ``UnusedDed`` (the reserved
     hours nothing ran in, at the On-Demand rate). Unused for every reserved hour of every
     day: cancelling saves the unused charge, monthly = cost billed / hours billed x 730.
-    Fails closed when: any hour was used; no reserved-hours line (unused cannot be proved);
+    The CUR 2.0 capacity reservation columns (INCLUDE_CAPACITY_RESERVATION_DATA) give each
+    line's status and type. Fails closed when (review of #235: B2): any line has no status
+    or type (an export without the data, or rows loaded before migration 0090); a status
+    other than Reserved or Unused (Cancelling: a future-dated reservation already cancelled
+    and billed until its commitment ends; Used: something ran in it); a type other than ODCR
+    (a Capacity Block cannot be cancelled). The bill does not show a commitment: the fix
+    checks it first and stops while one runs (cancelling then costs 50% of the remaining
+    commitment), and cancelling cannot be undone. Also fails closed when: any hour was used;
+    no reserved-hours line (unused cannot be proved);
     a Savings Plan or Regional RI discounted the unused hours (cancelling frees a
     commitment, which is not a saving the bill can prove; R8's baseline never includes
     ``UnusedBox``, so it never counts this saving); nothing billed (a Capacity Block is paid
-    up front); not billed since the window's first day (not unused for 30 days yet).
+    up front); not billed every day since the window's first day (not unused for 30 days
+    yet, or bills missing).
     """
     found = _window(ctx)
     if found is None:
@@ -660,6 +720,8 @@ def unused_capacity_reservations(ctx: Context, resources: list[Resource]) -> Ite
     reserved: dict[Key, dict[date, float]] = defaultdict(lambda: defaultdict(float))
     unused: dict[Key, list[BilledUsage]] = defaultdict(list)
     types: dict[Key, set[str]] = defaultdict(set)
+    statuses: dict[Key, set[str | None]] = defaultdict(set)
+    kinds: dict[Key, set[str | None]] = defaultdict(set)
     arns: dict[Key, str] = {}
     for line in lines:
         if line.service_code != "AmazonEC2":
@@ -671,6 +733,8 @@ def unused_capacity_reservations(ctx: Context, resources: list[Resource]) -> Ite
         if line.resource_id.startswith("arn:"):
             arns[key] = line.resource_id
         types[key].add(instance_type)
+        statuses[key] |= _values(line.capacity_reservation_status)
+        kinds[key] |= _values(line.capacity_reservation_type)
         if kind in _RESERVED:
             reserved[key][line.day] += line.quantity
         else:
@@ -679,6 +743,8 @@ def unused_capacity_reservations(ctx: Context, resources: list[Resource]) -> Ite
         held = reserved.get(key)
         if not held or any(line.covered_cost > 0 for line in idle):
             continue
+        if not statuses[key] <= _ACTIVE_STATUSES or kinds[key] != {_ODCR}:
+            continue  # cancelling, a Capacity Block, used, or not known
         idle_by_day: dict[date, float] = defaultdict(float)
         for line in idle:
             idle_by_day[line.day] += line.quantity
@@ -714,7 +780,7 @@ def unused_capacity_reservations(ctx: Context, resources: list[Resource]) -> Ite
             cost_after=0.0,
             basis="effective_rate",
             effort="S",
-            reversibility="reversible",
+            reversibility="irreversible",
             confidence=confidence,
             confidence_notes=notes,
             risk_factors=[*env_factor(r.tags),
@@ -723,6 +789,7 @@ def unused_capacity_reservations(ctx: Context, resources: list[Resource]) -> Ite
                 {"kind": "instanceType", "value": instance_type},
                 {"kind": "reservedInstances", "value": count},
                 {"kind": "usedHours", "value": 0, "days": WINDOW_DAYS},
+                {"kind": "capacityCommitment", "value": "unknown"},
                 *_evidence(b, end),
             ],
             rule_config={"windowDays": WINDOW_DAYS, "stillBilledDays": STILL_BILLED_DAYS,
@@ -730,14 +797,21 @@ def unused_capacity_reservations(ctx: Context, resources: list[Resource]) -> Ite
             console_steps=[
                 "Open Capacity Reservations in the EC2 console, select the reservation and "
                 "note its instance type, platform, Availability Zone, tenancy and count.",
+                "Check its commitment: if it shows a commitment end date that has not passed, "
+                "stop. Cancelling during a commitment costs 50% of the remaining commitment "
+                "and the reservation stays billed until the commitment ends.",
                 "Check that no launch template, Auto Scaling group or failover plan counts on "
                 "it, and when it is set to end.",
-                "Choose Actions, then Cancel reservation, and confirm.",
+                "Choose Actions, then Cancel reservation, and confirm. This cannot be undone.",
             ],
             fix={
                 "steps": [
                     _cli("aws", "ec2", "describe-capacity-reservations",
                          "--capacity-reservation-ids", cr, *region) + f" > {export}",
+                    _cli("aws", "ec2", "describe-capacity-reservations",
+                         "--capacity-reservation-ids", cr, "--query",
+                         "CapacityReservations[0].[State,ReservationType,"
+                         "CommitmentInfo.CommitmentEndDate]", *region),
                     _cli("aws", "ec2", "cancel-capacity-reservation",
                          "--capacity-reservation-id", cr, *region),
                 ],
@@ -747,8 +821,13 @@ def unused_capacity_reservations(ctx: Context, resources: list[Resource]) -> Ite
                          "<platform>", "--availability-zone", "<availability-zone>", *region),
                 ],
                 "notes": f"The first command saves the reservation's settings to {export}; take "
-                "the platform, Availability Zone and tenancy from it to reserve again. The "
-                "charge stops when the reservation is cancelled. AWS may not have the "
+                "the platform, Availability Zone and tenancy from it to reserve again. Go on "
+                "only if the second shows active, default and no commitment end date (None) "
+                "or one that has passed: while a commitment runs, cancelling costs 50% of the "
+                "remaining commitment and the reservation is billed until the commitment ends, "
+                "and a Capacity Block (capacity-block) cannot be cancelled. Cancelling cannot "
+                "be undone; reserving again makes a new reservation. The charge stops when the "
+                "reservation is cancelled. AWS may not have the "
                 "capacity if you need it again later. A reservation shared with other "
                 "accounts, or part of a Capacity Reservation Fleet, is cancelled from the "
                 "owner account or the fleet.",
@@ -764,6 +843,9 @@ LAMBDA = "AWSLambda"
 # .json, version 20261210235912).
 _PROVISIONED = {"Lambda-Provisioned-Concurrency", "Lambda-Provisioned-Concurrency-ARM"}
 _PROVISIONED_DURATION = {"Lambda-Provisioned-GB-Second", "Lambda-Provisioned-GB-Second-ARM"}
+# On-demand duration (group AWS-Lambda-Duration[-ARM]): read only to see that the bill names
+# functions for their duration in an account and Region.
+_DURATION = {"Lambda-GB-Second", "Lambda-GB-Second-ARM"}
 # A function ARN, with or without its version or alias, or a bare function name (the CUR
 # line-item page names "Lambda function name" as Lambda's resource identifier).
 _FUNCTION_ARN = re.compile(
@@ -792,19 +874,25 @@ def idle_lambda_provisioned_concurrency(
     Lambda bills provisioned concurrency (``Lambda-Provisioned-Concurrency[-ARM]``, GB-seconds)
     from the time it is enabled on a version or alias until it is disabled, and the requests
     it serves as provisioned duration (``Lambda-Provisioned-GB-Second[-ARM]``; Lambda pricing,
-    read 25 Dec 2026). Billed since the window's first day and still billed, with no
-    provisioned duration at all: nothing used it, and removing it saves its charge, the
-    provisioned-concurrency cost billed over the 30 days (effective cost, so a Savings Plan's
-    discount is already in it; R8 nets this saving). Removing it has no charge of its own.
+    read 25 Dec 2026). Billed every day since the window's first day and still billed, with
+    no provisioned duration at all: nothing used it, and removing it saves its charge,
+    monthly = provisioned-concurrency cost billed / hours billed x 730 (effective cost, so a
+    Savings Plan's discount is already in it; R8 nets this saving, see
+    ``commitments/service.py`` ``netted_savings``). Removing it has no charge of its own.
+    Ingestion drops lines without a resource ID, so "no provisioned duration" is only
+    believed where the bill names functions for their duration: the rule fails closed unless
+    a provisioned or on-demand duration line names a function in the same account and Region
+    (review of #235: B3).
     The key is the bill line's resource ID exactly as the bill gives it (a function name, its
     ARN, or the ARN of a version or alias). Provisioned duration billed under any ID of the
     same function (any version or alias, or none) counts as use for all of them, so a
     function whose bill does not say which alias served the requests is left alone (fail
     closed); two idle aliases billed apart get one recommendation each. Any provisioned
-    duration is move M21's ground (right-size or schedule from metrics): M21 defers to this
-    rule only for functions this rule recommends on. If Lambda bills the initialization of an
-    environment that never served a request as provisioned duration, such a function is left
-    alone too (fail closed).
+    duration is move M21's ground (right-size or schedule from metrics); M21 says nothing
+    for a function whose bill shows provisioned concurrency and no provisioned duration
+    (``costmap/deploy/tune.py`` ``_m21``), which is this rule's. If Lambda bills the
+    initialization of an environment that never served a request as provisioned duration,
+    such a function is left alone too (fail closed).
     """
     found = _window(ctx)
     if found is None:
@@ -812,30 +900,34 @@ def idle_lambda_provisioned_concurrency(
     end, lines = found
     provisioned: dict[Key, list[BilledUsage]] = defaultdict(list)
     served: set[Key] = set()
+    named: set[tuple[str, str]] = set()  # (account, Region): a duration line names a function
     for line in lines:
         if line.service_code != LAMBDA:
             continue
         kind = bare_usage_type(line.usage_type)
-        if kind not in _PROVISIONED and kind not in _PROVISIONED_DURATION:
+        if kind not in _PROVISIONED | _PROVISIONED_DURATION | _DURATION:
             continue
         function = lambda_function(line.resource_id)
         if function is None:
             continue  # not attributed to a function: nothing can be said
-        if kind in _PROVISIONED_DURATION:
-            if line.quantity > 0 or line.cost > 0:
-                served.add((line.account_id, line.region_id, function[0]))
-        else:
+        if kind in _PROVISIONED:
             provisioned[(line.account_id, line.region_id, line.resource_id)].append(line)
+            continue
+        named.add((line.account_id, line.region_id))
+        if kind in _PROVISIONED_DURATION and (line.quantity > 0 or line.cost > 0):
+            served.add((line.account_id, line.region_id, function[0]))
     for key, pc in sorted(provisioned.items()):
         name, qualifier = lambda_function(key[2]) or (key[2], None)
         if (key[0], key[1], name) in served:
             continue  # it served requests: M21 right-sizes or schedules it
+        if key[:2] not in named:
+            continue  # the bill never names a function's duration here: unnamed is not unused
         b = _billed(pc, key)
         if b.quantity <= 0 or b.cost <= 0:
             continue
         if not _whole_window(b, end) or not _still_billed(b, end):
             continue  # newer than the window, or removed already
-        saving = b.cost
+        saving = _hourly(b) * HOURS_PER_MONTH
         if saving < MIN_SAVING_USD:
             continue
         arn = key[2] if key[2].startswith("arn:") else None
@@ -869,7 +961,7 @@ def idle_lambda_provisioned_concurrency(
             confidence_notes=notes,
             risk_factors=[*env_factor(r.tags), {"factor": "cold_starts_return", "points": 10}],
             evidence=[
-                {"kind": "provisionedConcurrencyUsd", "value": saving, "days": WINDOW_DAYS},
+                {"kind": "provisionedConcurrencyUsd", "value": b.cost, "days": WINDOW_DAYS},
                 {"kind": "provisionedGbSeconds", "value": b.quantity, "days": WINDOW_DAYS},
                 {"kind": "provisionedRequestGbSeconds", "value": 0, "days": WINDOW_DAYS},
                 *_evidence(b, end),

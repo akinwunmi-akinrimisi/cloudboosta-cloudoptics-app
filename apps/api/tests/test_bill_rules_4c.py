@@ -1253,7 +1253,7 @@ def test_the_bill_shows_whether_the_charge_stopped() -> None:
     got busier, become newer than the window, or had its IOPS raised. Done only when the
     bill of the newest complete day no longer shows the charge; otherwise the row expires
     (the next run reopens it if the rule finds it again)."""
-    assert sorted(verification.BILLED_RULES) == sorted({"R10_idle_nat", VPCE_RULE, PIOPS, IA, INT})
+    assert {"R10_idle_nat", VPCE_RULE, PIOPS, IA, INT} <= verification.BILLED_RULES
     nat = "R10_idle_nat"
     assert outcome(billed_item(nat, {"NatGateway-Hours": 24, "NatGateway-Bytes": 1})) == EXPIRED
     assert outcome(billed_item(nat, {})) == ("implemented", "nat_gateway_not_billed", "verified")

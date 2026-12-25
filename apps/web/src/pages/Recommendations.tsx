@@ -102,9 +102,10 @@ const NOTES: Record<string, string> = {
   requests_cost_more_in_ia: 'Reads and writes cost more in Standard-IA; the saving already counts that.',
   routes_removed_with_subnet:
     'Removing a subnet also removes the routes made for it; add them back if you associate it again.',
-  end_date_not_on_bill: 'The bill does not show when the reservation ends; check that first.',
+  end_date_not_on_bill:
+    'The bill does not show when the reservation ends or whether it has a commitment: the first steps check both. Cancelling cannot be undone.',
   covered_by_savings_plan:
-    'A Savings Plan covered part of this charge: the saving is the discounted amount, and the plan then covers other usage.',
+    'A Savings Plan covered part of this charge: the saving is the discounted amount. The plan then covers other usage, so the Savings Plan suggestion can be a little high until the bill shows the change.',
 }
 
 const REVERSIBILITY: Record<Recommendation['reversibility'], string> = {
@@ -823,6 +824,7 @@ const EVIDENCE: Record<string, string> = {
   instanceType: 'Instance type',
   reservedInstances: 'Instances reserved',
   usedHours: 'Hours an instance ran in it',
+  capacityCommitment: 'Commitment',
   provisionedConcurrencyUsd: 'Provisioned concurrency charge',
   provisionedGbSeconds: 'Provisioned concurrency billed (GB-seconds)',
   provisionedRequestGbSeconds: 'Requests it served (GB-seconds)',
@@ -878,7 +880,8 @@ function evidenceValue(e: Recommendation['evidence'][number], money: (usd: numbe
     return `${String(v)} of the last ${e.days}`
   if (e.kind === 'paybackMonths' && typeof v === 'number') return `${v} months`
   if (e.kind === 'monitoredObjects' && typeof v === 'number') return v.toLocaleString('en-GB')
-  if (e.kind === 'bucketVersioning' && v === 'unknown') return 'Not on the bill: the first step checks it'
+  if ((e.kind === 'bucketVersioning' || e.kind === 'capacityCommitment') && v === 'unknown')
+    return 'Not on the bill: the first steps check it'
   if ((e.kind === 'provisionedGbSeconds' || e.kind === 'provisionedRequestGbSeconds') && typeof v === 'number')
     return `${v.toLocaleString('en-GB', { maximumFractionDigits: 0 })}${days}`
   // Hourly prices AWS sets in USD stay in USD, labelled (CUR AC4 exception), as the API sent them.

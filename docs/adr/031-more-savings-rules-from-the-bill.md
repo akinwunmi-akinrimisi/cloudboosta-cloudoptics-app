@@ -362,7 +362,7 @@ on a recorded export from the pilot tenant is still owed (founder decision 4).
 
 | Rule id | Plain title | Why not built |
 |---|---|---|
-| `R16_lambda_provisioned_idle` (mostly unused) | Lambda provisioned concurrency paid for but mostly unused | Overlaps M21 (built), which uses metrics and answers. Only the never-used case is built as R16 (C7, "Second set" above), with R8 netting |
+| `R16_lambda_provisioned_idle` (mostly unused) | Lambda provisioned concurrency paid for but mostly unused | Overlaps M21 (built), which uses metrics and answers. Only the never-used case is built as R16 (C7, "Second set" above). R8 nets it, which can leave R8 a little high (see "R16" below) |
 | `R18_rds_multi_az_nonprod` | Multi-AZ on a database tagged non-production | Sits next to M12 (the opposite direction) and M8 (schedules); needs the answers. Default: stays with the moves, because a tag does not prove the down-time answer |
 
 ## Left out, with the reason
@@ -396,9 +396,11 @@ tenant's own rates, the ignore tag, confidence from the days billed) and the gua
 #224 review asked for:
 
 - **Whole window.** A rule that says something went unused for 30 days (R16, R19, R20, R22)
-  or weighs a month of use (R17) needs the resource billed since the window's first day; a
-  newer one gets nothing, not a low-confidence guess. Gaps inside the window lower the
-  confidence. R3c prices a change from rates, not from a month of use, so a newer volume
+  or weighs a month of use (R17) needs the resource billed every day since the window's
+  first day: the last unbroken run of billed days must start there (`_whole_window`, as
+  fixed in the #224 review, round 2). A newer one, or one with a gap (a stream deleted and
+  made again under the same name, or bills missing), gets nothing, not a low-confidence
+  guess. R3c prices a change from rates, not from a month of use, so a newer volume
   gets a lower confidence and the same saving (as R3b).
 - **Distinct fee days.** None of these savings comes from occasional fees (as R14's reads
   did): R17's reads and writes are a cost of the change, summed over the whole window and
@@ -414,17 +416,18 @@ tenant's own rates, the ignore tag, confidence from the days billed) and the gua
 
 | Rule id | Saving | Fails closed when |
 |---|---|---|
-| `R3c_ebs_io1_gp3` | now = GB × own io1 GB rate + IOPS × own IOPS rate; after = gp3 at the Region's list price with the same IOPS (at least 3,000) and io1's throughput at that IOPS (at least 125 MiB/s) | the volume is not in the scan, the scan does not say io1 with `multiAttachEnabled` false, the scan's IOPS differ from the bill's newest day, no gp3 list price for the Region, io2/io2a |
-| `R17_dynamodb_standard_ia` | now = storage + reads and writes billed; after = storage × 0.401 + each read and write type × 1.26, at the table's highest daily rates | any `IA-` line, reserved capacity in the account and Region, no read or write line names the table, a type billed only at zero, storage not billed since the window's start or on fewer than 28 days |
-| `R19_idle_kinesis_stream` | hourly charges ÷ hours billed × 730 | not billed since the window's start, anything written, no write line names any stream, long-term retention, any On-demand Advantage line |
-| `R20_idle_client_vpn` | association-hour cost ÷ hours billed × 730 | not billed since the window's start, any connection hour, no connection line names an endpoint |
-| `R22_unused_capacity_reservation` | UnusedBox/UnusedDed cost ÷ hours billed × 730 | not billed since the window's start, any hour used on any day, no reserved-hours line, a Savings Plan or RI discounted it, nothing billed (Capacity Block) |
-| `R16_lambda_provisioned_idle` | the provisioned-concurrency cost billed over the window (effective cost) | not billed since the window's start, any provisioned duration under any ID of the function, the line not attributed to a function |
+| `R3c_ebs_io1_gp3` | now = GB × own io1 GB rate + IOPS × own IOPS rate; after = gp3 at the Region's list price with the same IOPS (at least 3,000) and io1's throughput at that IOPS (at least 125 MiB/s) | the volume is not in the scan, the scan does not say io1 with `multiAttachEnabled` false (unknown counts as not false), the scan's IOPS differ from the bill's newest complete day, that day not billed, no gp3 list price for the Region, io2/io2a |
+| `R17_dynamodb_standard_ia` | now = storage + reads and writes billed; after = storage × 0.401 + each read and write type × 1.26, at the table's highest daily rates | any usage type on the table outside the known list (an `IA-` type, vector search, vector writes, bulk puts, anything new), reserved capacity in the account and Region, no read or write line names the table, a type billed only at zero, storage not billed every day since the window's start |
+| `R19_idle_kinesis_stream` | hourly charges ÷ hours billed × 730 | not billed every day since the window's start, anything written, the bill names no stream in the account and Region for the writes of the stream's own mode (PUT payload units for shard-hour streams, data in for stream-hour streams), long-term retention, any On-demand Advantage line |
+| `R20_idle_client_vpn` | association-hour cost ÷ hours billed × 730 | not billed every day since the window's start, any connection hour, no connection line names an endpoint |
+| `R22_unused_capacity_reservation` | UnusedBox/UnusedDed cost ÷ hours billed × 730 | not billed every day since the window's start, any hour used on any day, no reserved-hours line, a Savings Plan or RI discounted it, nothing billed, any line without a status or type, a status other than Reserved or Unused (Cancelling, Used), a type other than ODCR (Capacity Block) |
+| `R16_lambda_provisioned_idle` | provisioned-concurrency cost ÷ hours billed × 730 (effective cost) | not billed every day since the window's start, any provisioned duration under any ID of the function, the line not attributed to a function, no duration line (provisioned or on-demand) names a function in the account and Region |
 
-C6 needed no migration: the reserved hours (`Reservation:` / `DedicatedRes:` lines, billed at
-zero) prove "unused for every reserved hour" against the `UnusedBox:` / `UnusedDed:` hours,
-without the status column. R8 sizes from `BoxUsage`, so it never counts unused reservation
-hours (tested). C1's Multi-Attach check needed the scan to record it: the inventory scan now
+C6 needs migration 0090: the reserved hours (`Reservation:` / `DedicatedRes:` lines, billed
+at zero) prove "unused for every reserved hour" against the `UnusedBox:` / `UnusedDed:`
+hours, but they look the same for a reservation that is cancelling, so R22 reads the CUR 2.0
+capacity reservation status and type columns (review of #235, B2; below). R8 sizes from
+`BoxUsage`, so it never counts unused reservation hours (tested). C1's Multi-Attach check needed the scan to record it: the inventory scan now
 keeps `multiAttachEnabled` from DescribeVolumes (`Volume.multiAttachEnabled`, "Indicates
 whether Amazon EBS Multi-Attach is enabled"); volumes scanned before have no value, so R3c
 says nothing for them until the next scan.
@@ -458,13 +461,73 @@ says nothing for them until the next scan.
   Fargate", and R8's eligible spend includes `Lambda-Provisioned`. R8 nets open R16 savings
   as it nets R4 to R7 on servers (`NETTED_RULES`, `netted_savings`). R16's saving is the
   effective cost (discounted where a plan covered it, with the note
-  `covered_by_savings_plan`), so netting may take off a little more than the plan paid for:
-  R8 then commits less, never more.
-- **M21 defers to R16.** M21 (right-size or schedule provisioned concurrency from metrics)
-  must not recommend for a function R16 recommends on: R16's detect (whole window,
-  provisioned concurrency billed, no provisioned duration under any ID of the function) and
-  fingerprint (the bill's resource ID, qualifier kept) above are what M21 checks. Any
-  provisioned duration at all is M21's ground, and R16 says nothing.
+  `covered_by_savings_plan`). Where a plan covered it, removing it frees that commitment E
+  for other usage now billed on demand, which leaves R8's baseline (R8 sizes from usage no
+  plan covers) by E / (1 - d), d being the discount on that usage. Netting takes off only E,
+  so R8 can commit a little more than it should: about USD 35 a month on USD 83 freed at a
+  30% discount (review of #235, S2). Not corrected, because the usage that takes the freed
+  commitment is not known; the web note says the Savings Plan suggestion can be a little
+  high until the bill shows the change.
+- **M21 leaves these functions to R16.** In the cost map, M21 (right-size or schedule
+  provisioned concurrency from metrics) says nothing for a function whose bill shows
+  provisioned concurrency and no provisioned duration (`costmap/deploy/tune.py` `_m21`,
+  `test_m21_leaves_unused_provisioned_concurrency_to_r16`). That is R16's ground even where
+  R16 itself says nothing (a newer function, under USD 1.00 a month, a bill that names no
+  function's duration): removing it and scheduling it would be opposite advice for one
+  function. Any provisioned duration at all is M21's ground, and R16 says nothing.
+- **Open: check R16 on a recorded export (review of #235, N2).** The provisioned concurrency
+  page says Lambda bills initialization "even if the environment instance never processes a
+  request". If that shows as provisioned duration, R16 never fires. Until R16 is run on a
+  recorded export (founder decision 4), it is built but not counted among the ten rules the
+  PRD asks for.
+
+## Review of PR #235, round 1 (25 Dec 2026)
+
+| Item | Change | Tests |
+|---|---|---|
+| B1: R17 priced charges it did not know | The loader reads every line billed to a table's ARN (`DYNAMODB_TABLE`), not only the usage types it prices. R17 says nothing when the table has any usage type outside `DYNAMODB_KNOWN`: storage, the read and write types it prices, and nine types AWS prices the same in both classes (backups, PITR, restores, exports, imports, Streams, change data capture). Vector search, vector writes and bulk puts cost more in Standard-IA (vector search up to 1.27 times, AmazonDynamoDB Price List 20261210175451; the pricing page: "125% on requests") and are not priced, so the table is left alone; no twin is priced at a highest ratio | `test_every_line_billed_to_a_dynamodb_table_is_loaded`, `test_dynamodb_charges_that_cost_more_in_standard_ia_leave_the_table_alone` (probe P3) |
+| B2: R22 could not see cancelling, commitments or Capacity Blocks | Ingestion keeps the CUR 2.0 `capacity_reservation_capacity_reservation_status` and `_type` per resource and day (migration 0090; null unless every line has one). R22 says nothing on a missing status or type, Cancelling, Used, or a type other than ODCR. The bill has no commitment end date, so the evidence says the commitment is unknown, the fix reads `State`, `ReservationType` and `CommitmentInfo.CommitmentEndDate` before cancelling and stops while a commitment runs, and the action is marked "cannot be undone". `tools/cur-fixture` writes the three columns only on Usage, SavingsPlanCoveredUsage and DiscountedUsage lines with an ARN, as the dictionary documents | `test_unused_capacity_reservation`, `test_capacity_reservation_cancelling_a_block_or_no_status_is_left_alone` (probe P4), `test_capacity_reservation_columns_through_ingestion`, `test_from_the_stored_bill_to_the_api` |
+| B3: "attributed somewhere" failed open | R19 records which write type the bill names, per account and Region, and needs the stream's own mode's type: PUT payload units for shard-hour streams, data in for stream-hour streams. R16 needs a provisioned or on-demand duration line (`Lambda-GB-Second[-ARM]`, now loaded) naming a function in the account and Region | `test_kinesis_writes_must_be_named_for_the_streams_own_mode` (P1), `test_lambda_no_request_is_believed_only_where_the_bill_names_functions` (P2) |
+| S1: M21 did not defer to R16 | Built in `tune.py` with no schema change (see "R16" above) | `test_deploy_tune.py::test_m21_leaves_unused_provisioned_concurrency_to_r16` |
+| S2: R8 netting can commit more | The claim is corrected in `commitments/service.py`, this ADR (above) and the web note; no new machinery | (wording) |
+| S3: a gap passed as a whole window | R19 and R22 (and R16, R17, R20) use #224's `_whole_window` (the last unbroken run starts on the window's first day); the old tests now expect nothing | `test_kinesis_threshold_partial_month_and_accounts` (probe P5), `test_capacity_reservation_dedicated_threshold_partial_and_accounts`, `test_client_vpn_threshold_partial_month_and_accounts`, `test_lambda_provisioned_concurrency_needs_the_whole_window`, `test_dynamodb_already_standard_ia_reserved_or_unattributed_is_left_alone` |
+| S4, N5: mutants that survived | Tests for a scan without `MultiAttachEnabled` (kept as unknown, not false), a reservation fully used on the newest day or covered on one day, scan IOPS above the bill's, the ignore tag on a scanned volume, a gap in a DynamoDB table's storage, a table switched to Standard-IA in the window, and a 12-digit layer ARN. R17's 28-day guard is gone: `_whole_window` with `_still_billed` already means at least 28 billed days, so its mutant cannot be killed | `test_inventory.py::test_scan_stores_resources_and_access`, R3c, R17, R22 and R16 tests above |
+| N1: R3c read the newest day, often partial | Reads the newest complete bill day (the day before the newest) and says nothing if the volume was not billed that day | `test_ebs_io1_reads_the_newest_complete_bill_day` (P6) |
+| N2: R16 may never fire | Open item: check on a recorded export; not counted among the ten until then ("R16" above) | (none) |
+| N3: R16's saving was 30 days | Cost ÷ hours billed × 730, as the other rules | `test_lambda_provisioned_concurrency_never_used`, `test_lambda_threshold_and_bill_shapes_it_cannot_read` |
+| N4: 4c-1 marked done | `prd-trace.yaml` marks 4c-1 partial; `prd-status` regenerated | `scripts/prd_trace.py` |
+| Verification | `CHECKS` for R3c (`ebs_gp3_billed`: no io1 IOPS charge and the gp3 volume billed), R17 (`dynamodb_ia_billed`: no Standard storage and Standard-IA storage billed), R19, R20, R22 and R16 (their own charge not billed). Each is "implemented" only when that charge stopped on the newest complete bill day; otherwise the row expires | `test_the_bill_shows_whether_each_fix_was_made`, `test_from_the_stored_bill_to_the_api` |
+
+**Open: R22 needs the export option.** The CUR 2.0 capacity reservation columns are filled only
+in exports with the table configuration `INCLUDE_CAPACITY_RESERVATION_DATA` set to TRUE ("This
+configuration only adds data in the new columns starting November 1, 2025"). The export the
+access template creates (`infra/cloudformation/cloudoptics-access.yaml`, `billing-role.yaml`)
+sets only `INCLUDE_RESOURCES` and `TIME_GRANULARITY`, so R22 says nothing for any tenant until
+the template sets it and the tenant updates the stack. Changing the template is outside this
+change.
+
+Sources (all read 25 Dec 2026):
+
+- CUR 2.0 table, table configurations (`INCLUDE_CAPACITY_RESERVATION_DATA`):
+  https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-cur2.html
+- CUR 2.0 capacity reservation columns (status Reserved, Cancelling, Used, Unused; type ODCR
+  or EC2 CapacityBlocks for ML; filled when the ARN is and the line is Usage,
+  SavingsPlanCoveredUsage or DiscountedUsage):
+  https://docs.aws.amazon.com/cur/latest/userguide/table-dictionary-cur2-capacity-reservation.html
+- CapacityReservation (EC2 API: `state` includes `cancelling`, "Capacity has been released but
+  charges continue for the commitment wind-down period"; `reservationType` default or
+  capacity-block; `commitmentInfo`):
+  https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_CapacityReservation.html
+- Cancel a Capacity Reservation ("Cancellation is irreversible"; 50% of the remaining
+  commitment; Capacity Blocks cannot be cancelled):
+  https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/capacity-reservations-release.html
+- Amazon DynamoDB on-demand pricing (Standard-IA vector search: "40% of Standard on storage and
+  125% on requests"): https://aws.amazon.com/dynamodb/pricing/on-demand/
+- AWS Price List bulk API: AmazonDynamoDB 20261210175451 (34 usage types, every Region);
+  AWSLambda 20261210235912 (`Lambda-GB-Second[-ARM]`, `Lambda-Provisioned-Concurrency[-ARM]`,
+  `Lambda-Provisioned-GB-Second[-ARM]`).
+- PostgreSQL 16 ALTER TABLE (ADD COLUMN with no DEFAULT needs no rewrite):
+  https://www.postgresql.org/docs/16/sql-altertable.html
 
 ## Candidates for the next rules (research, 25 Dec 2026)
 
@@ -719,7 +782,13 @@ before building.
   VPN and Lambda provisioned concurrency lines, each pattern only for its own service, and
   the part of each line a Savings Plan or reservation covered.
 - The inventory scan records `multiAttachEnabled` for EBS volumes.
-- R8 nets open R16 savings.
+- R8 nets open R16 savings (which can leave R8 a little high; "R16" above). M21 says nothing
+  for a function whose bill shows provisioned concurrency and no provisioned duration.
+- Ingestion keeps the CUR 2.0 capacity reservation status and type per resource and day
+  (migration 0090, two text columns on `cost_resource_daily`; no backfill: rows loaded
+  before it have none, and R22 says nothing for them until the month is loaded again).
+- Verification checks the bill for each 4c-2 rule too (`CHECKS`): "implemented" only when
+  that rule's own charge has stopped, otherwise the row expires once the bill moves on.
 - The bill loader reads more usage types: the S3 pattern only for lines whose service is
   AmazonS3 (CloudWatch Logs and EFS also bill `TimedStorage-ByteHrs`), and the
   Intelligent-Tiering lines over 62 days instead of 30. Lines come in a fixed order (day,
@@ -727,9 +796,10 @@ before building.
 - R10 changes behaviour (whole window), so its rule version goes from 2 to 3.
 - Verification expires a bill-only row of R3b, R10, R14 or R15 that its rule no longer finds
   while the bill still shows the charge (`expired`, reopened if found again).
-- The PRD's "8 to 10" is reached with the second set: ten rules have a saving the bill alone
-  supports.
-- No migration, no new table.
+- The PRD's "8 to 10" is reached with nine rules counted: R16 is built but counted only
+  after it is checked on a recorded export ("R16" above). 4c-1 stays partial until a
+  recorded export is run.
+- One migration (0090), no new table.
 
 ## Founder decisions
 

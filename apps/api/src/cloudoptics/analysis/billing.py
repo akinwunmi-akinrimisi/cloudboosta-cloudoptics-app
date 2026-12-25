@@ -86,12 +86,15 @@ EC2_USAGE_TYPES = (
     r"^((EU|[A-Z]{3}[0-9])-)?(EBS:Volume(Usage|P-IOPS)\.piops"
     r"|(UnusedBox|UnusedDed|Reservation|DedicatedRes):[^:]+)$"
 )
-# R17: DynamoDB table storage and reads and writes, Standard and Standard-IA (``IA-``); not
-# backups, streams or data transfer (AmazonDynamoDB price list, 25 Dec 2026).
+# R17: DynamoDB table storage and reads and writes, Standard and Standard-IA (``IA-``)
+# (AmazonDynamoDB price list, 25 Dec 2026), and every other line billed to a table or its
+# index (``DYNAMODB_TABLE``): R17 fails closed on a usage type it does not price and does not
+# know to cost the same in both table classes (review of #235: B1).
 DYNAMODB_USAGE_TYPES = (
     r"^((EU|[A-Z]{3}[0-9])-)?(IA-)?(TimedStorage-ByteHrs|(Read|Write|ReplWrite)RequestUnits"
     r"|(Read|Write|ReplWrite)CapacityUnit-Hrs)$"
 )
+DYNAMODB_TABLE = r"^arn:[^:]+:dynamodb:[^:]*:[^:]*:table/"
 # R19: Kinesis Data Streams shard and stream hours, writes, long-term retention and any
 # On-demand Advantage line (AmazonKinesis price list, 25 Dec 2026).
 KINESIS_USAGE_TYPES = (
@@ -99,10 +102,14 @@ KINESIS_USAGE_TYPES = (
     r"|OnDemand-(StreamHour|BilledIncomingBytes|LongTermRetention-ByteHrs)"
     r"|LongTermRetention-ByteHrs|(OnDemand)?Advantage-[A-Za-z-]+)$"
 )
-# R16: Lambda provisioned concurrency and the requests it served, x86 and Arm (AWSLambda price
-# list usage types, groups AWS-Lambda-Provisioned-Concurrency[-ARM] and
-# AWS-Lambda-Duration-Provisioned[-ARM]); not on-demand duration or requests.
-LAMBDA_USAGE_TYPES = r"^((EU|[A-Z]{3}[0-9])-)?Lambda-Provisioned-(Concurrency|GB-Second)(-ARM)?$"
+# R16: Lambda provisioned concurrency, the requests it served and on-demand duration, x86 and
+# Arm (AWSLambda price list usage types, groups AWS-Lambda-Provisioned-Concurrency[-ARM],
+# AWS-Lambda-Duration-Provisioned[-ARM] and AWS-Lambda-Duration[-ARM]); not requests. A
+# duration line shows the bill names functions for their duration in that account and Region
+# (review of #235: B3).
+LAMBDA_USAGE_TYPES = (
+    r"^((EU|[A-Z]{3}[0-9])-)?Lambda-(Provisioned-(Concurrency|GB-Second)|GB-Second)(-ARM)?$"
+)
 # Each service's own usage types: a pattern read only for lines of that service
 # (``load_billing`` names the same five services).
 SERVICE_USAGE_TYPES = {
@@ -133,6 +140,34 @@ _RDS_ENGINES = {
 }
 
 
+# The last 30 days of per-resource lines the rules read (HISTORY_DAYS for S3
+# Intelligent-Tiering), from connections that are not disconnected.
+LOAD_BILLING = text(
+    "WITH last AS (SELECT max(usage_date) AS d FROM cost_resource_daily "
+    "WHERE provider = 'aws') "
+    "SELECT c.usage_date, c.provider_account_id, c.region_id, c.service_code, "
+    "c.usage_type, "
+    "c.resource_id, c.effective_cost_usd, c.usage_quantity, t.tags, "
+    "coalesce(c.sp_effective_usd, 0) + coalesce(c.ri_effective_usd, 0) AS covered, "
+    "c.capacity_reservation_status, c.capacity_reservation_type "
+    "FROM cost_resource_daily c CROSS JOIN last "
+    "JOIN cloud_connection k ON k.id = c.connection_id "
+    "LEFT JOIN tag_set t ON t.hash = c.tag_set_hash "
+    "WHERE c.provider = 'aws' AND k.status <> 'disconnected' "
+    "AND ((c.usage_date > last.d - :days AND (c.usage_type ~* :usage_types "
+    "OR (c.service_code = 'AmazonS3' AND c.usage_type ~* :s3_usage_types) "
+    "OR (c.service_code = 'AmazonEC2' AND c.usage_type ~* :ec2) "
+    "OR (c.service_code = 'AmazonDynamoDB' "
+    "AND (c.usage_type ~* :dynamodb OR c.resource_id ~ :dynamodb_table)) "
+    "OR (c.service_code = 'AmazonKinesis' AND c.usage_type ~* :kinesis) "
+    "OR (c.service_code = 'AWSLambda' AND c.usage_type ~* :lambda_usage_types))) "
+    "OR (c.usage_date > last.d - :history_days AND c.service_code = 'AmazonS3' "
+    "AND c.usage_type ~* :s3_int_usage_types)) "
+    "ORDER BY c.usage_date, c.provider_account_id, c.region_id, c.resource_id, "
+    "c.usage_type"
+)
+
+
 async def load_billing(session: AsyncSession) -> list[BilledUsage]:
     """The last 30 days of per-resource lines (HISTORY_DAYS for S3 Intelligent-Tiering),
     inside a tenant-scoped transaction, in a fixed order.
@@ -140,28 +175,7 @@ async def load_billing(session: AsyncSession) -> list[BilledUsage]:
     Lines from disconnected connections are left out: their recommendations expired.
     """
     rows = await session.execute(
-        text(
-            "WITH last AS (SELECT max(usage_date) AS d FROM cost_resource_daily "
-            "WHERE provider = 'aws') "
-            "SELECT c.usage_date, c.provider_account_id, c.region_id, c.service_code, "
-            "c.usage_type, "
-            "c.resource_id, c.effective_cost_usd, c.usage_quantity, t.tags, "
-            "coalesce(c.sp_effective_usd, 0) + coalesce(c.ri_effective_usd, 0) AS covered "
-            "FROM cost_resource_daily c CROSS JOIN last "
-            "JOIN cloud_connection k ON k.id = c.connection_id "
-            "LEFT JOIN tag_set t ON t.hash = c.tag_set_hash "
-            "WHERE c.provider = 'aws' AND k.status <> 'disconnected' "
-            "AND ((c.usage_date > last.d - :days AND (c.usage_type ~* :usage_types "
-            "OR (c.service_code = 'AmazonS3' AND c.usage_type ~* :s3_usage_types) "
-            "OR (c.service_code = 'AmazonEC2' AND c.usage_type ~* :ec2) "
-            "OR (c.service_code = 'AmazonDynamoDB' AND c.usage_type ~* :dynamodb) "
-            "OR (c.service_code = 'AmazonKinesis' AND c.usage_type ~* :kinesis) "
-            "OR (c.service_code = 'AWSLambda' AND c.usage_type ~* :lambda_usage_types))) "
-            "OR (c.usage_date > last.d - :history_days AND c.service_code = 'AmazonS3' "
-            "AND c.usage_type ~* :s3_int_usage_types)) "
-            "ORDER BY c.usage_date, c.provider_account_id, c.region_id, c.resource_id, "
-            "c.usage_type"
-        ),
+        LOAD_BILLING,
         {
             "days": WINDOW_DAYS,
             "history_days": HISTORY_DAYS,
@@ -170,6 +184,7 @@ async def load_billing(session: AsyncSession) -> list[BilledUsage]:
             "s3_int_usage_types": S3_INT_USAGE_TYPES,
             "ec2": EC2_USAGE_TYPES,
             "dynamodb": DYNAMODB_USAGE_TYPES,
+            "dynamodb_table": DYNAMODB_TABLE,
             "kinesis": KINESIS_USAGE_TYPES,
             "lambda_usage_types": LAMBDA_USAGE_TYPES,
         },
@@ -186,6 +201,8 @@ async def load_billing(session: AsyncSession) -> list[BilledUsage]:
             quantity=float(r.usage_quantity),
             tags=bill_tags(r.tags),
             covered_cost=float(r.covered),
+            capacity_reservation_status=r.capacity_reservation_status,
+            capacity_reservation_type=r.capacity_reservation_type,
         )
         for r in rows
     ]

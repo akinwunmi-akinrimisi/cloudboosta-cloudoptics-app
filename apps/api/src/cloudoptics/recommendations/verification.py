@@ -49,6 +49,17 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cloudoptics.analysis.billing import bare_usage_type, complete_day
+from cloudoptics.analysis.services import (
+    _CVPN_HOURS,
+    _DDB_STORAGE,
+    _EXTENDED_HOURS,
+    _IO1_IOPS,
+    _PROVISIONED,
+    _RESERVED,
+    _SHARD_HOURS,
+    _STREAM_HOURS,
+    _UNUSED,
+)
 from cloudoptics.analysis.settings import RuleSettings, load_rule_settings
 from cloudoptics.analysis.storage import _IA_CLASSES, _IA_STORAGE, _RDS_IOPS
 from cloudoptics.audit import log as audit
@@ -255,6 +266,59 @@ def _int_moved(item: Item, billed: dict[str, float], day: date) -> Check:
     return UNCHANGED
 
 
+# The second set (ADR-031, review of #235): done only when the bill shows the charge the rule
+# found has stopped; while it is billed, a row the rule no longer finds expires.
+@bill_check("R3c_ebs_io1_gp3")
+def _ebs_gp3_billed(item: Item, billed: dict[str, float], day: date) -> Check:
+    """The io1 IOPS charge stopped and gp3 storage is billed instead."""
+    if _billed_qty(billed, lambda k: k == _IO1_IOPS) > 0:
+        return UNCHANGED
+    if _billed_qty(billed, lambda k: k == "EBS:VolumeUsage.gp3") <= 0:
+        return UNCHANGED  # deleted, or changed to something else: not this fix
+    return Check("implemented", "ebs_gp3_billed")
+
+
+@bill_check("R17_dynamodb_standard_ia")
+def _dynamodb_ia_billed(item: Item, billed: dict[str, float], day: date) -> Check:
+    """Standard storage stopped and Standard-IA storage is billed instead."""
+    if _billed_qty(billed, lambda k: k == _DDB_STORAGE) > 0:
+        return UNCHANGED
+    if _billed_qty(billed, lambda k: k == f"IA-{_DDB_STORAGE}") <= 0:
+        return UNCHANGED  # deleted: not this fix
+    return Check("implemented", "dynamodb_ia_billed")
+
+
+@bill_check("R19_idle_kinesis_stream")
+def _stream_not_billed(item: Item, billed: dict[str, float], day: date) -> Check:
+    hours = (_SHARD_HOURS, _EXTENDED_HOURS, _STREAM_HOURS)
+    if _billed_qty(billed, lambda k: k in hours) > 0:
+        return UNCHANGED
+    return Check("implemented", "kinesis_stream_not_billed")
+
+
+@bill_check("R20_idle_client_vpn")
+def _client_vpn_not_billed(item: Item, billed: dict[str, float], day: date) -> Check:
+    if _billed_qty(billed, lambda k: k == _CVPN_HOURS) > 0:
+        return UNCHANGED
+    return Check("implemented", "client_vpn_not_billed")
+
+
+@bill_check("R22_unused_capacity_reservation")
+def _reservation_not_billed(item: Item, billed: dict[str, float], day: date) -> Check:
+    """Neither reserved nor unused hours: cancelled, and past any commitment's end."""
+    kinds = _RESERVED | _UNUSED
+    if _billed_qty(billed, lambda k: k.partition(":")[0] in kinds) > 0:
+        return UNCHANGED
+    return Check("implemented", "capacity_reservation_not_billed")
+
+
+@bill_check("R16_lambda_provisioned_idle")
+def _provisioned_concurrency_not_billed(item: Item, billed: dict[str, float], day: date) -> Check:
+    if _billed_qty(billed, lambda k: k in _PROVISIONED) > 0:
+        return UNCHANGED
+    return Check("implemented", "provisioned_concurrency_not_billed")
+
+
 def _deleted(code: str) -> CheckFn:
     def run(item: Item) -> Check:
         return Check("implemented", code, item.gone_at) if item.gone else UNCHANGED
@@ -343,6 +407,12 @@ SAID = {
     "vpc_endpoint_not_billed": "The bill no longer shows the endpoint's hours.",
     "rds_storage_gp3_billed": "The bill shows gp3 storage and no provisioned IOPS.",
     "s3_class_not_billed": "The bill shows the bucket's data in S3 Standard now.",
+    "ebs_gp3_billed": "The bill shows gp3 storage and no io1 IOPS for the volume.",
+    "dynamodb_ia_billed": "The bill shows the table's storage in Standard-IA now.",
+    "kinesis_stream_not_billed": "The bill no longer shows the stream's hours.",
+    "client_vpn_not_billed": "The bill no longer shows the endpoint's association hours.",
+    "capacity_reservation_not_billed": "The bill no longer shows the reservation's hours.",
+    "provisioned_concurrency_not_billed": "The bill no longer shows the provisioned concurrency.",
     "unchanged": "The latest scan shows no change yet.",
 }
 

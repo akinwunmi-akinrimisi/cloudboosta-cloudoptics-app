@@ -74,6 +74,10 @@ OPTIONAL_COLUMNS: tuple[str, ...] = (
     "split_line_item_split_cost",
     "split_line_item_unused_cost",
     "split_line_item_split_usage",
+    # Capacity reservation columns (CUR 2.0 capacity reservation dictionary, read 25 Dec 2026):
+    # only in exports with INCLUDE_CAPACITY_RESERVATION_DATA. Kept per resource row for R22.
+    "capacity_reservation_capacity_reservation_status",
+    "capacity_reservation_capacity_reservation_type",
 )
 
 CHARGE_CATEGORY: Mapping[str, str] = {
@@ -182,6 +186,9 @@ _FOCUS_FIELDS: list[Any] = [
     pa.field("x_SplitParentResourceId", pa.string()),
     pa.field("x_SplitCost", pa.float64()),
     pa.field("x_SplitUnusedCost", pa.float64()),
+    # Capacity reservation status and type (null when the export has no such data).
+    pa.field("x_CapacityReservationStatus", pa.string()),
+    pa.field("x_CapacityReservationType", pa.string()),
 ]
 FOCUS_SCHEMA = pa.schema(_FOCUS_FIELDS)
 
@@ -338,5 +345,9 @@ def normalise(batch: pa.RecordBatch) -> pa.Table:
         "x_SplitParentResourceId": _text(batch, "split_line_item_parent_resource_id"),
         "x_SplitCost": _col(batch, "split_line_item_split_cost", f64),
         "x_SplitUnusedCost": _col(batch, "split_line_item_unused_cost", f64),
+        "x_CapacityReservationStatus": _text(
+            batch, "capacity_reservation_capacity_reservation_status"
+        ),
+        "x_CapacityReservationType": _text(batch, "capacity_reservation_capacity_reservation_type"),
     }
     return pa.Table.from_pydict(columns, schema=FOCUS_SCHEMA)

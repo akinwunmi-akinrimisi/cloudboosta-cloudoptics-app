@@ -8,9 +8,9 @@ Caveat: the number after each item is how many tests the manifest cites, not a m
 
 ## All items
 
-done 57, gated 11, partial 35, todo 36, owner 11, phase7 12
+done 56, gated 11, partial 36, todo 36, owner 11, phase7 12
 
-Stages 3a to 6c: done 8, gated 5, partial 17, todo 25, owner 8, phase7 0
+Stages 3a to 6c: done 7, gated 5, partial 18, todo 25, owner 8, phase7 0
 
 Items proven only by samples: 9
 
@@ -143,9 +143,9 @@ done 0, gated 0, partial 1, todo 3, owner 0, phase7 0
 
 ## Stage 4c · Depth
 
-done 1, gated 0, partial 1, todo 3, owner 0, phase7 0
+done 0, gated 0, partial 2, todo 3, owner 0, phase7 0
 
-- `4c-1` done (70 tests): 8 to 10 more savings rules (S3, NAT and data transfer, Lambda, deeper RDS)
+- `4c-1` partial (79 tests): 8 to 10 more savings rules (S3, NAT and data transfer, Lambda, deeper RDS)
 - `4c-2` partial (2 tests): Network charges view
 - `4c-3` todo (0 tests): Card-limit warning (CLW)
 - `4c-4` todo (0 tests): SAML single sign-on
