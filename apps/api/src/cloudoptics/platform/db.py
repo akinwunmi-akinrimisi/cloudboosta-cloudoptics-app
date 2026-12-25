@@ -145,13 +145,22 @@ def _refuse_leftover_context(dbapi_connection: Any, _record: Any, _proxy: Any) -
     DisconnectionError, the current connection will be disposed and a fresh connection
     retrieved", PoolEvents.checkout). Logged at ERROR with the settings' names, never their
     values, so it can drive an alert. The pool's adapted DBAPI cursor runs the check in
-    sync style (SQLAlchemy asyncio, "Using events with the asyncio extension")."""
+    sync style (SQLAlchemy asyncio, "Using events with the asyncio extension"), with
+    autocommit on and then put back, as SQLAlchemy's own pre-ping does (``do_ping``): the
+    connection is lent with no transaction open, so its borrower can still set autocommit or
+    an isolation level, which psycopg refuses inside a transaction. Switching autocommit
+    sends nothing to the server (psycopg)."""
+    before = dbapi_connection.autocommit
+    if not before:
+        dbapi_connection.autocommit = True
     cursor = dbapi_connection.cursor()
     try:
         cursor.execute(_CONTEXT_LEFT, (list(CONTEXT_SETTINGS),))
         left = [str(row[0]) for row in cursor.fetchall()]
     finally:
         cursor.close()
+        if not before and not dbapi_connection.closed:
+            dbapi_connection.autocommit = before
     if left:
         log.error("a pooled connection still carried context settings: %s", ", ".join(left))
         raise DisconnectionError("a pooled connection still carries a context setting")

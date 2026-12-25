@@ -1036,6 +1036,29 @@ async def pollute(engine: Any, tenant: uuid.UUID) -> int:
         return int((await conn.execute(text("SELECT pg_backend_pid()"))).scalar_one())
 
 
+async def test_3a_3_the_checkout_check_lends_an_idle_connection(app) -> None:  # type: ignore[no-untyped-def]
+    """The leftover-settings check runs with autocommit on and puts it back, as SQLAlchemy's
+    own pre-ping does (``do_ping``), so the connection a pool lends has no transaction open:
+    psycopg reports it IDLE, and the caller may still choose its isolation level (AUTOCOMMIT
+    included), which psycopg refuses inside a transaction ("can't change 'autocommit' now")."""
+    import psycopg
+
+    engine = db.get_engine()
+    await engine.dispose()
+    for _ in range(2):  # a new connection, then the pooled one
+        async with engine.connect() as conn:
+            raw = await conn.get_raw_connection()
+            status = raw.driver_connection.info.transaction_status
+            assert psycopg.pq.TransactionStatus(status).name == "IDLE"
+            await conn.execution_options(isolation_level="AUTOCOMMIT")
+            one = (await conn.execute(text("SELECT 1"))).scalar_one()
+            assert one == 1
+    async with engine.connect() as conn:
+        raw = await conn.get_raw_connection()
+        assert raw.driver_connection.autocommit is False  # put back for the next borrower
+    await engine.dispose()
+
+
 async def test_3a_3_a_connection_that_carries_a_context_is_never_handed_out(
     app, one_connection, caplog
 ) -> None:  # type: ignore[no-untyped-def]
