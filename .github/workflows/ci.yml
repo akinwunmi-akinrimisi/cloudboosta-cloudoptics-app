@@ -89,8 +89,14 @@ jobs:
               --splitting-algorithm least_duration --durations-path .test_durations)
           fi
           mkdir -p coverage-data
+          status=0
           uv run pytest --cov=cloudoptics --cov=cur_fixture --cov-report= \
-            --ignore=apps/api/tests/test_judge_d.py "${select[@]}"
+            --ignore=apps/api/tests/test_judge_d.py "${select[@]}" \
+            --store-durations --clean-durations --durations-path .test_durations || status=$?
+          # TEMPORARY (CI-SPEED, reverted in this PR): this shard's test durations, for the first
+          # .test_durations (test ids and seconds only).
+          uv run python -c 'import json; [print(f"CI-SPEED-DURATION {k} {v}") for k, v in sorted(json.load(open(".test_durations")).items())]'
+          exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: backend-coverage-${{ matrix.shard }}
