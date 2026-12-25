@@ -172,10 +172,20 @@ async def test_the_mfa_lookup_runs_with_no_connection_held(
 @pytest.mark.parametrize(
     ("answer", "status", "code"),
     [
-        (True, 201, None),
-        (False, 401, "mfa_required"),
-        (ProviderError("WorkOS auth factor lookup failed (TimeoutError)"), 503, None),
-        (ProviderCredentialError("WorkOS auth factor lookup returned 401"), 503, None),
+        pytest.param(True, 201, None, id="factor"),
+        pytest.param(False, 401, "mfa_required", id="no-factor"),
+        pytest.param(
+            ProviderError("WorkOS auth factor lookup failed (TimeoutError)"),
+            503,
+            None,
+            id="lookup-failed",
+        ),
+        pytest.param(
+            ProviderCredentialError("WorkOS auth factor lookup returned 401"),
+            503,
+            None,
+            id="key-refused",
+        ),
     ],
 )
 async def test_a_staff_route_fails_closed_when_mfa_cannot_be_confirmed(

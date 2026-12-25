@@ -17,6 +17,7 @@ import pytest
 from httpx import AsyncClient
 from psycopg import sql
 from test_data_deletion import account_id, connection, seed_connection, seed_workspace, workspace
+from test_identity import create_tenant
 
 Sql = Callable[..., list[tuple[Any, ...]]]
 
@@ -238,10 +239,16 @@ async def test_a_new_account_reads_no_staff_email(
     as_app: psycopg.Connection,
 ) -> None:
     """Who entered an exchange rate stays with Cloudoptics (OWASP ASVS 4.0.3, 4.1.3 and 8.3.4):
-    a new account with no workspace finds no staff email through any GET route, and its
-    database scope no longer shows rate entrants (0089 drops 0041's clause for them). The
-    rate history says "Cloudoptics staff". The staff console keeps its own scope and still
-    works."""
+    a new account finds no staff email through any GET route, and its database scope no
+    longer shows rate entrants (0089 drops 0041's clause for them). The rate history says
+    "Cloudoptics staff". The staff console keeps its own scope and still works.
+
+    What the walk reaches: every GET route is called once, with the newcomer's own new
+    workspace as ``{tenant_id}`` and a random UUID for any other id. So it reads the routes
+    that need no id (``/v1/me``, ``/v1/fx/rates`` with a month that has the staff rate, the
+    public routes) and the workspace's own routes that need no other id (members, settings,
+    the rate the workspace paid, and so on); a route that needs another id answers 404 and
+    is not read. The test checks a sample of each kind answered."""
     from fastapi.routing import iter_route_contexts
 
     from cloudoptics.platform.settings import get_settings
@@ -264,23 +271,28 @@ async def test_a_new_account_reads_no_staff_email(
 
     newcomer = await login()
     newcomer_id = await _user_id(client, newcomer)
+    own = (await create_tenant(client, newcomer))["id"]
     history = {"currency": "QAR", "from": "2026-03-01", "to": "2026-03-31"}
-    leaks, called = [], 0
+    leaks, answered = [], set()
     for route in iter_route_contexts(app.routes):
         path = route.path or ""
         if "GET" not in (route.methods or ()):
             continue
-        url = path
+        url = path.replace("{tenant_id}", own)
         while "{" in url:
             start = url.index("{")
             url = url[:start] + str(uuid.uuid4()) + url[url.index("}", start) + 1 :]
         r = await client.get(
             url, headers=newcomer, params=history if path == "/v1/fx/rates" else None
         )
-        called += 1
+        if r.is_success:
+            answered.add(path)
         if staff_email in r.text.lower():
             leaks.append(f"GET {path}")
-    assert called > 60 and leaks == []
+    assert leaks == []
+    reached = {"/v1/me", "/v1/fx/rates", "/v1/tenants/{tenant_id}/members"}
+    assert reached <= answered
+    assert len({p for p in answered if p.startswith("/v1/tenants/{tenant_id}/")}) > 10
     r = await client.get("/v1/fx/rates", params=history, headers=newcomer)
     assert [(e["rateDate"], e["enteredBy"]) for e in r.json()] == [
         ("2026-03-02", "Cloudoptics staff")

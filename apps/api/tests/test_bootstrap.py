@@ -2,6 +2,7 @@
 """infra/aws/bootstrap.py: IAM objects are created in an order AWS accepts."""
 
 import importlib.util
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -170,18 +171,58 @@ def _broker_allows_assume(arn: str) -> bool:
     return False
 
 
+def _role_arn_builders() -> dict[str, Callable[..., str]]:
+    """Every function in ``connectors/aws.py`` that builds a role ARN, found in the module's
+    source (each function with a ``:role/`` string), so a new builder is checked without a
+    change here. A ``:role/`` string outside a function fails the test."""
+    import ast
+    import inspect
+
+    from cloudoptics.connectors import aws
+
+    builders, outside = {}, []
+    for stmt in ast.parse(inspect.getsource(aws)).body:
+        if not any(
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and ":role/" in node.value
+            for node in ast.walk(stmt)
+        ):
+            continue
+        if isinstance(stmt, ast.FunctionDef):
+            builders[stmt.name] = getattr(aws, stmt.name)
+        else:
+            outside.append(stmt.lineno)
+    assert outside == [], "a role ARN built outside a function in connectors/aws.py"
+    return builders
+
+
 def _assumed_role_arns() -> set[str]:
-    """Every customer role ARN the app builds: the billing and resource roles of each stack
-    (the single stack and the older ones) and the optional map role. The cost map's discovery,
-    scaling reads and access check assume ``map_role_arn`` (costmap/discovery.py,
-    costmap/scaling.py, connectors/service.py)."""
+    """Every customer role ARN the app builds: each builder in ``connectors/aws.py``, for each
+    stack it takes (the single stack and the older ones). Today these are the billing and
+    resource roles of each stack and the optional map role, which the cost map's discovery,
+    scaling reads and access check assume (costmap/discovery.py, costmap/scaling.py,
+    connectors/service.py)."""
+    import inspect
+
     from cloudoptics.connectors import aws
 
     stacks = (None, aws.ACCESS_STACK_NAME, *aws.LEGACY_STACK_NAMES)
-    arns = {aws.map_role_arn(ACCOUNT)}
-    for build in (aws.billing_role_arn, aws.resource_role_arn):
-        arns |= {build(ACCOUNT, stack) for stack in stacks}
+    builders = _role_arn_builders()
+    assert {"billing_role_arn", "map_role_arn", "resource_role_arn"} <= set(builders)
+    arns: set[str] = set()
+    for build in builders.values():
+        if len(inspect.signature(build).parameters) == 1:
+            arns.add(build(ACCOUNT))
+        else:
+            arns |= {build(ACCOUNT, stack) for stack in stacks}
     return arns
+
+
+#: Roles the broker must not assume: another name, and names under our prefix that a widened
+#: Resource (``role/Cloudoptics*``) would allow. The test adds each customer role's name with a
+#: suffix, which a ``role/<name>*`` Resource would allow.
+NOT_OURS = ("SomeOtherRole", "CloudopticsAdmin", "CloudopticsBroker")
 
 
 def test_broker_policy_lists_every_customer_role_the_app_assumes() -> None:
@@ -194,8 +235,10 @@ def test_broker_policy_lists_every_customer_role_the_app_assumes() -> None:
     assert {arn.rsplit("/", 1)[1] for arn in arns} == names
     assert names - set(bootstrap.CUSTOMER_ROLES) == set()
     assert [arn for arn in sorted(arns) if not _broker_allows_assume(arn)] == []
-    # The match is real: a role the app never assumes is refused.
-    assert not _broker_allows_assume(f"arn:aws:iam::{ACCOUNT}:role/SomeOtherRole")
+    # The match is exact: a role the app never assumes is refused.
+    others = [*NOT_OURS, *(f"{name}Admin" for name in sorted(names))]
+    allowed = [n for n in others if _broker_allows_assume(f"arn:aws:iam::{ACCOUNT}:role/{n}")]
+    assert allowed == []
 
 
 def test_customer_role_arns_are_built_in_one_place() -> None:
