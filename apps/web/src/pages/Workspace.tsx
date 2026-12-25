@@ -371,7 +371,7 @@ export function Overview() {
         <Alert tone="warning">
           {credits.data.status === 'used_up'
             ? `Your ${words.single ? words.credits : 'credits'} are used up. `
-            : `Your ${words.single ? words.credits : 'credits'} ${credits.data.expiresFirst ? 'expire' : 'run out'} in about ${credits.data.daysLeft} days. `}
+            : `Your ${words.single ? words.credits : 'credits'} ${credits.data.expiresFirst ? 'expire' : 'run out'} around ${new Date(`${credits.data.depletionDate}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })}, in about ${credits.data.daysLeft} days. `}
           <Link to="/costs" className="font-medium underline">
             See the credits runway
           </Link>

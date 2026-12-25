@@ -166,6 +166,7 @@ TABLES: dict[str, TenantTable] = {
     "aws_api_usage": TenantTable(None),
     "budget": TenantTable(None),
     "credit_balance": TenantTable(None),
+    "credit_alert": TenantTable(None),  # PRD v2 CRD (0083): the credits alerts' state
     "alert_setting": TenantTable(None),
     # The rates the workspace paid each month (PRD v2 FXT AC2).
     "fx_rate_paid": TenantTable(None),

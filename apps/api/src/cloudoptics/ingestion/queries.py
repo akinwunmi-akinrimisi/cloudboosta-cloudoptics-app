@@ -927,12 +927,14 @@ async def credit_days(session: AsyncSession, first: date, last: date) -> list[Cr
 @dataclass(frozen=True)
 class TrendDay:
     """One day of bills split for forecasting: ``spend`` (amortised, after credits),
-    ``monthly`` (once-a-month charges billed on the 1st) and ``tax``."""
+    ``monthly`` (once-a-month charges billed on the 1st), ``tax`` and ``credits`` (credits
+    applied, positive: ``spend + credits`` is the spend before credits, PRD v2 CRD AC3)."""
 
     usage_date: date
     spend: float
     monthly: float
     tax: float
+    credits: float = 0.0
 
 
 _TREND_DAYS = """
@@ -949,6 +951,7 @@ WITH s AS (
 )
 SELECT usage_date,
        coalesce(sum(amount) FILTER (WHERE charge_category = 'Tax'), 0) AS tax,
+       coalesce(-sum(amount) FILTER (WHERE charge_category = 'Credit'), 0) AS credits,
        coalesce(sum(amount) FILTER (
            WHERE charge_category NOT IN ('Tax', 'Credit') AND n = 1
              AND extract(day FROM usage_date) = 1 AND abs(amount) >= :min
@@ -974,6 +977,7 @@ async def trend_days(session: AsyncSession, first: date, last: date) -> list[Tre
             float(r.total) - float(r.tax) - float(r.monthly),
             float(r.monthly),
             float(r.tax),
+            float(r.credits),
         )
         for r in rows
     ]

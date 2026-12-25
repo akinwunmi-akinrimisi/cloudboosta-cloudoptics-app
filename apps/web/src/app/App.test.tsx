@@ -564,15 +564,35 @@ describe('Cloudoptics web app', () => {
     await user.click(await screen.findByRole('link', { name: /Cost Explorer/ }))
     expect(await screen.findByText(/AWS does not report the balance left/)).toBeTruthy()
     await user.click(screen.getByRole('button', { name: 'Enter the balance' }))
-    await user.type(screen.getByLabelText('Remaining balance (USD)'), '1000')
+    await user.type(screen.getByLabelText('Credit 1: amount left (USD)'), '1000')
     await user.click(screen.getByRole('button', { name: 'Save balance' }))
     expect(await screen.findByText(/in about \d+ days/)).toBeTruthy()
     const runway = await api.getCredits(tenant.id)
     expect(runway.status).toBe('ending_soon')
     expect(runway.remainingUsd).toBe(1000)
+    // PRD v2 CRD AC3, AC4: the first full month without credits, and what to cut before it.
+    expect(await screen.findByText(/The first full month without them, \w+ \d{4}, is likely to cost about \$/)).toBeTruthy()
+    expect(screen.getByText(/First full month without credits, \w+ \d{4}: about \$[\d,.]+ \(between \$/)).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Cut before the cliff' })).toBeTruthy()
+    const cliff = await api.getCreditsCliff(tenant.id)
+    expect(cliff.cuts!.length).toBeGreaterThan(0)
+    expect(cliff.cuts!.map((x) => x.savingUsdMonth)).toEqual([...cliff.cuts!.map((x) => x.savingUsdMonth)].sort((a, b) => b - a))
 
+    // Each credit with its own expiry date.
+    await user.click(screen.getByRole('button', { name: 'Update the balance' }))
+    await user.click(screen.getByRole('button', { name: 'Add another credit' }))
+    await user.clear(screen.getByLabelText('Credit 1: amount left (USD)'))
+    await user.type(screen.getByLabelText('Credit 1: amount left (USD)'), '400')
+    await user.type(screen.getByLabelText('Credit 2: amount left (USD)'), '5000')
+    await user.click(screen.getByRole('button', { name: 'Save balance' }))
+    expect(await screen.findByText(/in 2 credits/)).toBeTruthy()
+    const two = await api.getCredits(tenant.id)
+    expect(two.balance!.credits.map((p) => p.amountUsd).sort()).toEqual([400, 5000])
+    expect(two.status).toBe('ok')
+
+    await api.setCreditBalance(tenant.id, { amountUsd: 1000 })
     await user.click(screen.getByRole('link', { name: /Overview/ }))
-    expect(await screen.findByText(/Your AWS credits run out in about/)).toBeTruthy()
+    expect(await screen.findByText(/Your AWS credits run out around \d+ \w+ \d{4}, in about \d+ days/)).toBeTruthy()
   })
 
   it('lists connections with their checks', async () => {

@@ -102,6 +102,7 @@ import type {
   AnomalyStatus,
   CommitmentList,
   CreditBalanceInput,
+  CreditsCliff,
   CreditsRunway,
   GuardrailCheck,
   Guardrails,
@@ -406,6 +407,18 @@ const isoDaysAgo = (days: number): string => {
     .toISOString()
     .slice(0, 10)
 }
+
+const dayCount = (from: string, to: string): number => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS)
+const addDays = (iso: string, days: number): string => new Date(Date.parse(`${iso}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10)
+const addMonths = (first: string, n: number): string => {
+  const d = new Date(`${first}T00:00:00Z`)
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, 1)).toISOString().slice(0, 10)
+}
+const monthDays = (first: string): number => dayCount(first, addMonths(first, 1))
+const monthsBetween = (from: string, month: string): number =>
+  (Number(month.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + Number(month.slice(5, 7)) - Number(from.slice(5, 7))
+/** The last day of the month `iso` falls in (an AWS credit covers its whole expiry month). */
+const endOfMonth = (iso: string): string => addDays(addMonths(`${iso.slice(0, 8)}01`, 1), -1)
 
 const OPEN: RecommendationStatus[] = ['new', 'assigned', 'in_progress']
 
@@ -3974,14 +3987,19 @@ export class DemoApi implements Api {
     return { enabled: true, checks }
   }
 
-  /** The demo estate burns about USD 18 a day of Activate credits. */
+  /**
+   * The demo estate burns about USD 18 a day of Activate credits. As the API (credits/runout.py):
+   * the days since the balance come off the soonest-expiring credit first; an AWS credit covers
+   * its whole expiry month; the run-out date is the last day fully covered, days left count from
+   * today; a balance the bills have overtaken (by more than USD 1 or 1%) is out of date.
+   */
   async getCredits(tenantId: string): Promise<CreditsRunway> {
     await this.tick()
     this.tenant(tenantId)
     const empty: CreditsRunway = {
       status: 'no_credits', dataThrough: null, appliedMonthUsd: 0, burnUsdDay: 0, burnDays: 0,
       spendBeforeCreditsUsdMonth: 0, balance: null, usedSinceBalanceUsd: null, remainingUsd: null,
-      daysLeft: null, depletionDate: null, expiresFirst: false, daily: [],
+      daysLeft: null, depletionDate: null, expiresFirst: false, daily: [], expiringUnusedUsd: 0,
     }
     if (!this.hasData(tenantId)) return empty
     const last = isoDaysAgo(1)
@@ -4003,37 +4021,109 @@ export class DemoApi implements Api {
       spendBeforeCreditsUsdMonth: 1720.4,
       daily,
       appliedMonthShown: daysOf(monthStart),
+      burnShown: this.shownLatest(burn),
     }
     if (!latest) return { ...base, status: 'no_balance' }
-    const used = Math.round(daily.filter((d) => d.date > latest.asOf).reduce((t, d) => t + d.amount, 0) * 100) / 100
-    const remaining = Math.max(Math.round((latest.amountUsd - used) * 100) / 100, 0)
-    let daysLeft = Math.floor(remaining / burn)
-    let depletion = new Date(Date.parse(`${last}T00:00:00Z`) + daysLeft * 86_400_000).toISOString().slice(0, 10)
+    const cents = (n: number) => Math.round(n * 100) / 100
+    const parts = (latest.credits ?? [{ amountUsd: latest.amountUsd ?? 0, expiresOn: latest.expiresOn ?? null }])
+      .map((c) => ({ amountUsd: cents(c.amountUsd), expiresOn: c.expiresOn ?? null }))
+      .sort((a, b) => (a.expiresOn ?? '9999').localeCompare(b.expiresOn ?? '9999'))
+    const total = cents(parts.reduce((t, c) => t + c.amountUsd, 0))
+    const used = cents(daily.filter((d) => d.date > latest.asOf).reduce((t, d) => t + d.amount, 0))
+    let owed = used
+    const left = parts.map((c) => {
+      const take = Math.min(c.amountUsd, owed)
+      owed -= take
+      return { amount: c.amountUsd - take, until: c.expiresOn && endOfMonth(c.expiresOn) }
+    })
+    const remaining = cents(Math.max(total - used, 0))
+    const outdated = owed > Math.max(1, total / 100)
+    const from = last > latest.asOf ? last : latest.asOf
+    let t = 0
+    let unused = 0
     let expiresFirst = false
-    if (latest.expiresOn && remaining > 0 && latest.expiresOn < depletion) {
-      expiresFirst = true
-      depletion = latest.expiresOn
-      daysLeft = Math.max(Math.round((Date.parse(`${latest.expiresOn}T00:00:00Z`) - Date.parse(`${last}T00:00:00Z`)) / 86_400_000), 0)
+    for (const c of left.filter((x) => x.amount > 0.005)) {
+      const available = c.until ? dayCount(from, c.until) : Infinity
+      if (available <= t) {
+        unused += c.amount
+        continue
+      }
+      if (t + c.amount / burn > available) {
+        unused += c.amount - burn * (available - t)
+        t = available
+        expiresFirst = true
+        continue
+      }
+      t += c.amount / burn
+      expiresFirst = false
     }
+    const depletion = remaining <= 0.005 ? last : addDays(from, Math.floor(t))
+    const daysLeft = remaining <= 0.005 ? 0 : Math.max(dayCount(isoDaysAgo(0), depletion), 0)
     return {
       ...base,
-      status: remaining <= 0 ? 'used_up' : daysLeft < 90 ? 'ending_soon' : 'ok',
+      status: outdated ? 'balance_outdated' : remaining <= 0.005 ? 'used_up' : daysLeft <= 90 ? 'ending_soon' : 'ok',
       balance: {
-        amountUsd: latest.amountUsd,
+        amountUsd: total,
         asOf: latest.asOf,
-        expiresOn: latest.expiresOn ?? null,
+        expiresOn: parts[0]?.expiresOn ?? null,
         note: latest.note ?? null,
         enteredBy: this.state.me?.displayName ?? this.state.me?.email ?? null,
         enteredAt: latest.enteredAt,
+        credits: parts,
       },
       usedSinceBalanceUsd: used,
       usedSinceBalanceShown: this.shownDays(tenantId, 
         daily.filter((d) => d.date > latest.asOf).map((d) => [d.date, String(d.amount)] as [string, string]),
       ),
       remainingUsd: remaining,
-      daysLeft,
-      depletionDate: depletion,
-      expiresFirst,
+      remainingShown: this.shownLatest(remaining),
+      daysLeft: outdated ? null : daysLeft,
+      depletionDate: outdated ? null : depletion,
+      expiresFirst: !outdated && remaining > 0.005 && expiresFirst,
+      expiringUnusedUsd: outdated ? 0 : cents(unused),
+      expiringUnusedShown: this.shownLatest(outdated ? 0 : cents(unused)),
+    }
+  }
+
+  /** As the API's /costs/credits/cliff: the demo forecasts the spend before credits as a flat run rate. */
+  async getCreditsCliff(tenantId: string): Promise<CreditsCliff> {
+    const r = await this.getCredits(tenantId)
+    const known = (r.status === 'ok' || r.status === 'ending_soon' || r.status === 'used_up') && r.depletionDate && r.dataThrough
+    const after = known ? (r.depletionDate! > r.dataThrough! ? r.depletionDate! : r.dataThrough!) : null
+    const month = after ? addMonths(`${after.slice(0, 8)}01`, 1) : null
+    const ahead = month && r.dataThrough ? monthsBetween(r.dataThrough, month) : 0
+    const bill = month ? Math.round((r.spendBeforeCreditsUsdMonth / 30) * monthDays(month) * 100) / 100 : null
+    const width = bill === null ? 0 : Math.round(bill * Math.min(0.05 * ahead, 0.5) * 100) / 100
+    const cuts =
+      r.status === 'ending_soon'
+        ? this.recommendations(tenantId)
+            .filter((x) => OPEN.includes(x.status) && x.primaryOf === null && x.savingsUsdMonth > 0)
+            .sort((a, b) => b.savingsUsdMonth - a.savingsUsdMonth || b.priorityScore - a.priorityScore)
+            .slice(0, 5)
+            .map((x) => ({
+              id: x.id,
+              title: x.title,
+              savingUsdMonth: x.savingsUsdMonth,
+              savingShown: this.shownLatest(x.savingsUsdMonth),
+              riskLevel: x.riskLevel,
+              effort: x.effort,
+            }))
+        : null
+    const cut = cuts ? Math.round(cuts.reduce((t, x) => t + x.savingUsdMonth, 0) * 100) / 100 : 0
+    return {
+      status: r.status,
+      depletionDate: r.depletionDate,
+      daysLeft: r.daysLeft,
+      expiresFirst: r.expiresFirst,
+      month,
+      method: bill === null ? null : 'run_rate',
+      billUsd: bill,
+      billShown: bill === null ? null : this.shownLatest(bill),
+      billLowShown: bill === null ? null : this.shownLatest(Math.max(bill - width, 0)),
+      billHighShown: bill === null ? null : this.shownLatest(bill + width),
+      cuts,
+      cutsTotalShown: cuts ? this.shownLatest(cut) : null,
+      billAfterCutsShown: cuts?.length && bill !== null ? this.shownLatest(Math.max(bill - cut, 0)) : null,
     }
   }
 
@@ -4041,9 +4131,12 @@ export class DemoApi implements Api {
     this.tenant(tenantId)
     const today = isoDaysAgo(0)
     const asOf = body.asOf || today
-    if (!(body.amountUsd >= 0)) throw new ApiError(422, 'The balance cannot be negative.')
+    const parts = body.credits ?? (body.amountUsd === undefined ? [] : [{ amountUsd: body.amountUsd, expiresOn: body.expiresOn ?? null }])
+    if ((body.amountUsd === undefined) === (body.credits === undefined)) throw new ApiError(422, 'Give either amountUsd or credits.')
+    if (parts.length < 1 || parts.length > 20) throw new ApiError(422, 'Give 1 to 20 credits.')
+    if (parts.some((c) => !(c.amountUsd >= 0))) throw new ApiError(422, 'The balance cannot be negative.')
     if (asOf > today) throw new ApiError(422, 'The balance date cannot be in the future.')
-    if (body.expiresOn && body.expiresOn < asOf) throw new ApiError(422, 'Credits cannot expire before the balance date.')
+    if (parts.some((c) => c.expiresOn && c.expiresOn < asOf)) throw new ApiError(422, 'Credits cannot expire before the balance date.')
     ;((this.state.creditBalances ??= {})[tenantId] ??= []).push({
       ...body,
       asOf,
@@ -4052,6 +4145,12 @@ export class DemoApi implements Api {
     })
     this.save()
     return this.getCredits(tenantId)
+  }
+
+  /** A future amount as the API shows it: today's rate, rounded once. */
+  private shownLatest(usd: number): Shown {
+    const currency = this.requireMe().currency
+    return demoShow([{ usd: String(Math.round(usd * 100) / 100) }], currency, demoRateText(currency), isoDay(new Date()))[0]!
   }
 
   async listReports(tenantId: string): Promise<ReportList> {

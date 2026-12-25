@@ -1,0 +1,42 @@
+{
+  "billAfterCutsShown": null,
+  "billHighShown": {
+    "amount": "900.00",
+    "basis": null,
+    "currency": "USD",
+    "estimated": false,
+    "kind": "latest",
+    "noRate": false,
+    "rate": null,
+    "rateDate": null
+  },
+  "billLowShown": {
+    "amount": "300.00",
+    "basis": null,
+    "currency": "USD",
+    "estimated": false,
+    "kind": "latest",
+    "noRate": false,
+    "rate": null,
+    "rateDate": null
+  },
+  "billShown": {
+    "amount": "600.00",
+    "basis": null,
+    "currency": "USD",
+    "estimated": false,
+    "kind": "latest",
+    "noRate": false,
+    "rate": null,
+    "rateDate": null
+  },
+  "billUsd": 600.0,
+  "cuts": null,
+  "cutsTotalShown": null,
+  "daysLeft": 323,
+  "depletionDate": "2027-08-19",
+  "expiresFirst": false,
+  "method": "trend",
+  "month": "2027-09-01",
+  "status": "ok"
+}

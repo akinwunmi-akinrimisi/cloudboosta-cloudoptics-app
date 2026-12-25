@@ -51,6 +51,7 @@ import type {
   CommitmentList,
   SavingsPlanAdvisory,
   CreditBalanceInput,
+  CreditsCliff,
   CreditsRunway,
   Guardrails,
   DigestPreview,
@@ -261,6 +262,10 @@ export class HttpApi implements Api {
 
   getGuardrails(tenantId: string): Promise<Guardrails> {
     return this.request('GET', `/v1/tenants/${tenantId}/guardrails`)
+  }
+
+  getCreditsCliff(tenantId: string): Promise<CreditsCliff> {
+    return this.request('GET', `/v1/tenants/${tenantId}/costs/credits/cliff`)
   }
 
   setCreditBalance(tenantId: string, body: CreditBalanceInput): Promise<CreditsRunway> {

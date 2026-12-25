@@ -32,3 +32,4 @@ Format: context, decision, consequences, alternatives. Source of truth for the d
 | [ADR-026](026-aws-budget-guardrail-check.md) | Budget guardrail check on AWS (PRD v2 GRD): read-only AWS Budgets collector, fail-closed states, template 2.4.0 (unpublished), off by default | Accepted 24 Dec 2026 |
 | [ADR-028](028-load-and-soak-testing.md) | Load and soak testing: a written workload model, 13 months of seeded bills, a CI performance gate on the Overview's SQL, owner-run staging tests | Proposed 24 Dec 2026 |
 | [ADR-029](029-database-connection-budget.md) | Database connection budget: explicit pool sizes, the job queue opened once, /readyz on its own connection | Proposed 24 Dec 2026 |
+| [ADR-030](030-credits-countdown.md) | Credits countdown, sharper (PRD v2 CRD): each credit with its expiry in AWS's order, the first full month's bill without credits, a cut-before-the-cliff list, alerts at 90, 30 and 7 days | Proposed 25 Dec 2026 |
