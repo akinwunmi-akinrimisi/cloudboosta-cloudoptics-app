@@ -183,9 +183,7 @@ async def test_a_viewer_reads_the_moves_in_the_conflict_order(  # type: ignore[n
     assert not by_move(view, "M4") and not by_move(view, "M12") and not by_move(view, "M11")
     # Totals: each counted card once (M3 + M8 + M1).
     totals = view["totals"]
-    assert Decimal(totals["savesHighUsd"]) == Decimal("6.08") + Decimal("20.25") + Decimal(
-        "22.81"
-    )
+    assert Decimal(totals["savesHighUsd"]) == Decimal("6.08") + Decimal("20.25") + Decimal("22.81")
     assert Decimal(totals["savesLowUsd"]) == Decimal("6.08") + Decimal("20.25")
     assert totals["costsMoreUsd"] == "0.00" and totals["savesHighShown"]["currency"] == "USD"
     # The cards' text: pillars with reasons, sources, steps, rollback, IaC.

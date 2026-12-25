@@ -1,7 +1,7 @@
 # Move M1 (ADR-023 §6). Written from the ADR and live reads of 25 Dec 2026.
 # No money here: `saving` names the formula; amounts come from the bill at run time (S42).
 id: M1
-title: Gateway endpoint for S3 or DynamoDB instead of the NAT gateway
+title: Add a free S3 or DynamoDB gateway endpoint in place of NAT gateway data processing
 kind: architecture
 detect: arch.nat_default_route and arch.endpoint_missing
 requires: []
@@ -45,8 +45,8 @@ confidence_rules:
 - cap: low
   when: 'True'
 steps:
-- In the VPC console, create a gateway endpoint for S3 (and one for DynamoDB if the application uses it)
-  in the VPC.
+- In the VPC console, create an endpoint of type Gateway (not Interface) for S3, and one for DynamoDB if
+  the application uses it, in the VPC. Gateway endpoints have no charge.
 - Associate it with every route table of the application's private subnets; AWS adds the prefix list
   route.
 - Check bucket policies that allow only the NAT gateway's public address; traffic now arrives from the

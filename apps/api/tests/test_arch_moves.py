@@ -373,6 +373,58 @@ def test_total_is_each_counted_card_once() -> None:
     assert p.saves_high == usd("38.05")
 
 
+def _two_cards_one_rec(ctx: detect.Ctx, move: Any) -> list[detect.Candidate]:
+    """Detection bypassed: two of M2's cards carry one recommendation (the planner's own
+    guard, behind ``rec_for``'s)."""
+    if move.id != "M2":
+        return []
+    shared = rec("r-gp3", "R3_gp2_gp3", "vol-1", "4.20")
+    money = Money("saves", usd("4.20"), usd("4.20"), "recommendation")
+    return [
+        detect.Candidate((k,), frozenset({k}), {"arch.rule_open": True}, money=money, rec=shared)
+        for k in ("vol-node", "vol-node-2")
+    ]
+
+
+def test_one_recommendation_on_two_cards_adds_to_the_total_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Money twice (controller, 25 Dec 2026), the planner's own guard: whatever detection
+    returns, a recommendation counts once and only counted cards make the totals."""
+    monkeypatch.setattr(detect, "linked", _two_cards_one_rec)
+    p = make_plan(inp(two_zones_one_nat(), QUIET), CARD)
+    m2 = cards(p, "M2")
+    assert [(c.recommendation_id, c.counted) for c in m2] == [("r-gp3", True), ("r-gp3", False)]
+    assert (p.saves_low, p.saves_high) == (usd("4.20"), usd("4.20"))
+
+
+def test_a_recommendation_is_shown_by_one_move_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """If two moves ever linked one rule, the earlier move in the order keeps the
+    recommendation and the later one never shows it again. M8 schedules i-b (it stays in the
+    graph, unlike a removed NAT gateway), and M2, given R7 too, comes after it."""
+    cat = load_moves()
+    m2 = cat.moves["M2"].model_copy(update={"linked_rules": ["R3_gp2_gp3", "R7_schedule_ec2"]})
+    monkeypatch.setattr(plan, "load_moves", lambda: replace(cat, moves={**cat.moves, "M2": m2}))
+    recs = (rec("r-sched", "R7_schedule_ec2", "i-b", "40.00", now="60", after="20"),)
+    p = make_plan(inp(two_zones_one_nat(), QUIET, recs=recs), CARD)
+    assert [c.move_id for c in p.cards if c.recommendation_id == "r-sched"] == ["M8"]
+    assert p.saves_high == usd("40.00")
+
+
+def test_an_unknown_detection_never_shows_a_figure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Kleene: a detection that is UNKNOWN says "couldn't check" even if a formula returned
+    money; it never guesses."""
+
+    def unsure(ctx: detect.Ctx) -> list[detect.Candidate]:
+        money = Money("saves", usd("5.00"), usd("5.00"), "price_list")
+        facts: dict[str, object] = {"arch.x86_gb_seconds": None}
+        return [detect.Candidate(("fn",), frozenset({"fn"}), facts, money=money)]
+
+    monkeypatch.setitem(detect.FORMULAS, "M5", unsure)
+    card = one(make_plan(inp([], QUIET), CARD), "M5")
+    assert (card.status, card.money, card.counted) == ("couldnt_check", None, False)
+
+
 # --- M1: gateway endpoint ---------------------------------------------------------------------
 
 
@@ -741,6 +793,15 @@ def test_removed_nat_is_not_reconsidered() -> None:
     assert m7.facts["arch.nat_count"] == 2
     # one NAT removed: 0.05 x 730 = 36.50 minus nat-2's 730 GB x 0.02 = 14.60 -> 21.90
     assert cash(m7).high == usd("21.90")
+
+
+def test_a_move_whose_detection_is_unknown_changes_nothing_after_it() -> None:
+    """M12 can't tell whether the database is Multi-AZ, so it says "couldn't check" and sets
+    nothing: M4 then compares Single-AZ prices, (0.294 - 0.264) x 730 = 21.90, not the
+    Multi-AZ 43.07 it would after a kept M12."""
+    p = make_plan(inp([rds("db1", MultiAZ=None)], LIVE), CARD)
+    assert one(p, "M12").status == "couldnt_check"
+    assert cash(one(p, "M4")).high == usd("21.90")
 
 
 # --- determinism ---------------------------------------------------------------------------------

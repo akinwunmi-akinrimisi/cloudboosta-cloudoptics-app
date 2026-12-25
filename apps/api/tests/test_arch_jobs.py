@@ -118,15 +118,15 @@ async def test_the_job_caches_what_aws_lists_and_remembers_what_it_does_not(  # 
 async def test_a_failed_fetch_logs_its_type_only(app, owner_sql, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     reset(owner_sql)
     monkeypatch.setattr(get_settings(), "costmap_moves", True)
-    secret = "arn:aws:iam::111122223333:role/somebody said no"
+    message = "arn:aws:iam::111122223333:role/somebody said no"
 
     async def refused(ref: PriceRef, region: str) -> list[str]:
-        raise RuntimeError(secret)
+        raise RuntimeError(message)
 
     with capture_logs() as logs:
         done = await arch_jobs.arch_prices_run(arch_jobs.encode(REFS), fetch=refused, now=NOW)
     assert done == 0 and owner_sql("SELECT count(*) FROM aws_price_rate") == [(0,)]
-    assert secret not in json.dumps(logs, default=str)
+    assert message not in json.dumps(logs, default=str)
     assert {"error": "RuntimeError"}.items() <= next(
         x for x in logs if x["event"] == "costmap.arch_prices.fetch_failed"
     ).items()
