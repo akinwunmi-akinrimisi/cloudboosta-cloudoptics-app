@@ -187,9 +187,26 @@ def _window(ctx: Context) -> tuple[date, list[BilledUsage]] | None:
     return end, [line for line in ctx.billing if line.day >= start]
 
 
+def complete_day(end: date) -> date:
+    """The newest COMPLETE bill day: the day before the newest. CUR refreshes during the day,
+    so the newest day is still filling (as ``costmap/costs.py`` ``cost_period`` says), and a
+    quantity read from it can be a fraction of the real one. Every "now" quantity a rule
+    shows or acts on (GB, objects, IOPS, a rollback value) comes from this day (review of
+    #224, round 2: B1)."""
+    return end - timedelta(days=1)
+
+
 def _whole_window(b: _Billed, end: date) -> bool:
-    """Billed since the first day of the window: "no use in 30 days" needs all 30 days."""
-    return bool(b.days) and min(b.days) <= end - timedelta(days=WINDOW_DAYS - 1)
+    """Billed every day since the first day of the window: "no use in 30 days" needs all 30
+    days. The last unbroken run of billed days must start on the window's first day, so a
+    resource billed on day 1 and again from day 21 (deleted and made again under the same ID,
+    or bills missing) is not taken as 30 days old (review of #224, round 2: N6)."""
+    if not b.days:
+        return False
+    first = max(b.days)
+    while first - timedelta(days=1) in b.days:
+        first -= timedelta(days=1)
+    return first <= end - timedelta(days=WINDOW_DAYS - 1)
 
 
 def _confidence(days: int, notes: list[str]) -> Confidence:

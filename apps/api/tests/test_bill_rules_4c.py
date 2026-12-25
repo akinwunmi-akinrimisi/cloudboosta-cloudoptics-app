@@ -31,6 +31,7 @@ from cloudoptics.analysis import billing, engine, rules, storage
 from cloudoptics.analysis.pricing import HOURS_PER_MONTH, PriceBook
 from cloudoptics.analysis.settings import RULE_IDS, RuleSettings
 from cloudoptics.platform.db import get_sessionmaker, scope
+from cloudoptics.recommendations import verification
 from cur_fixture import BillingPeriod, generate
 from cur_fixture import Resource as Line
 from cur_fixture.generator import DEV, PROD
@@ -340,9 +341,15 @@ def test_the_price_list_backs_each_formula() -> None:
 # --- R14_s3_ia_reads ----------------------------------------------------------------------
 
 
+def job_step(c: rules.Candidate) -> str:
+    """The fix's S3 Batch Operations ``create-job`` step."""
+    [step] = [x for x in c.fix["steps"] if x.startswith("aws s3control create-job")]
+    return step
+
+
 def copy_filter(c: rules.Candidate) -> dict[str, Any]:
     """The storage-class filter of the fix's S3 Batch Operations copy job."""
-    job = batch_job(c.fix["steps"][-1])
+    job = batch_job(job_step(c))
     return dict(job["--manifest-generator"]["S3JobManifestGenerator"]["Filter"])
 
 
@@ -380,29 +387,68 @@ def test_s3_data_read_too_often_for_standard_ia() -> None:
         "EU-Retrieval-SIA, EU-TimedStorage-SIA-ByteHrs, EU-TimedStorage-SIA-SmObjects"
     )
     assert "Standard-IA" in c.title and BUCKET in c.title
-    assert c.fix["steps"][0] == (
-        f"aws s3api get-bucket-lifecycle-configuration --bucket {BUCKET} > {BUCKET}-lifecycle.json"
+    # Review round 2 S4: the bill does not show versioning, so the fix checks it first and
+    # stops for a versioned bucket; the evidence says it is not known.
+    assert e["bucketVersioning"] == "unknown"
+    assert c.fix["steps"][0] == f"aws s3api get-bucket-versioning --bucket {BUCKET}"
+    assert "Enabled or Suspended, stop" in c.fix["notes"]
+    assert "NoncurrentVersionExpiration" not in json.dumps(c.fix)
+    # S5: the lifecycle backup is named per rule and bucket.
+    saved = f"{BUCKET}-{IA}-lifecycle.json"
+    assert c.fix["steps"][1] == (
+        f"aws s3api get-bucket-lifecycle-configuration --bucket {BUCKET} > {saved}"
     )
+    assert f"file://{BUCKET}-{IA}-lifecycle-new.json" in c.fix["steps"][2]
     # The copy is an S3 Batch Operations job over the Standard-IA objects only.
-    job = batch_job(c.fix["steps"][-1])
+    job = batch_job(job_step(c))
     assert (job["--account-id"], job["--region"]) == (PROD[0], "eu-west-1")
     assert job["--operation"] == {
         "S3PutObjectCopy": {"TargetResource": f"arn:aws:s3:::{BUCKET}", "StorageClass": "STANDARD"}
     }
+    # S4: the object list is written out and the job waits for a person to review it.
     assert job["--manifest-generator"] == {
         "S3JobManifestGenerator": {
             "SourceBucket": f"arn:aws:s3:::{BUCKET}",
             "ExpectedBucketOwner": PROD[0],
-            "EnableManifestOutput": False,
+            "EnableManifestOutput": True,
+            "ManifestOutputLocation": {
+                "Bucket": f"arn:aws:s3:::{BUCKET}",
+                "ManifestPrefix": "cloudoptics-batch-manifest",
+                "ManifestFormat": "S3InventoryReport_CSV_20211130",
+                "ExpectedManifestBucketOwner": PROD[0],
+            },
             "Filter": {"MatchAnyStorageClass": ["STANDARD_IA"]},
         }
     }
     assert job["--report"]["ReportScope"] == "FailedTasksOnly"
-    assert job["--no-confirmation-required"] is True
+    assert job["--confirmation-required"] is True and "--no-confirmation-required" not in job
+    assert c.fix["steps"][-2] == (
+        f"aws s3control describe-job --account-id {PROD[0]} --job-id '<job-id>' --query "
+        "'Job.[Status,ProgressSummary.TotalNumberOfTasks,Manifest.Location.ObjectArn]' "
+        "--region eu-west-1"
+    )
+    assert c.fix["steps"][-1] == (
+        f"aws s3control update-job-status --account-id {PROD[0]} --job-id '<job-id>' "
+        "--requested-job-status Ready --region eu-west-1"
+    )
     assert c.fix["rollback"] == [
         f"aws s3api put-bucket-lifecycle-configuration --bucket {BUCKET} "
-        f"--lifecycle-configuration file://{BUCKET}-lifecycle.json"
+        f"--lifecycle-configuration file://{saved}"
     ]
+    # N1: the role's permissions, as AWS's Copy example, the object list and KMS.
+    for permission in (
+        "s3:GetObject",
+        "s3:GetObjectAcl",
+        "s3:GetObjectTagging",
+        "s3:ListBucket",
+        "s3:PutObject",
+        "s3:PutObjectAcl",
+        "s3:PutObjectTagging",
+        "s3:PutInventoryConfiguration",
+        "kms:Decrypt",
+        "kms:GenerateDataKey",
+    ):
+        assert permission in c.fix["notes"], permission
     assert len(c.console_steps) >= 3 and "Batch Operations" in c.console_steps[-1]
     assert rules.console_url(c.resource) == (
         "https://eu-west-1.console.aws.amazon.com/s3/buckets/media-archive"
@@ -431,14 +477,18 @@ def test_s3_reads_on_one_day_are_not_a_monthly_saving() -> None:
     assert found(run(bill(standard()) + reads({2: 10, 9: 10, 16: 10, 23: 500})), IA) == []
 
 
+SPREAD = {3: (1, 8, 15), 4: (1, 8, 15, 22), 14: tuple(range(1, 29, 2)), 28: tuple(range(1, 29))}
+
+
 @pytest.mark.parametrize(
     ("days", "confidence"), [(3, None), (4, "low"), (14, "medium"), (28, "high")]
 )
 def test_s3_reads_must_be_a_habit_and_set_the_confidence(days: int, confidence: str | None) -> None:
-    # 100 GB in Standard-IA (1.25 a month) read 200 GB (2.00) on `days` days; 2.30 in
-    # Standard. On three days the saving would be 4.95 (2.95 without the costliest day), but
-    # three days of reads are not a habit: nothing. From four, the fee days set confidence.
-    lines = bill(standard()) + reads({d: 200 for d in range(1, days + 1)})
+    # 100 GB in Standard-IA (1.25 a month) read 200 GB (2.00) on `days` days spread over the
+    # weeks; 2.30 in Standard. On three days the saving would be 4.95 (2.95 without the
+    # costliest day), but three days of reads are not a habit: nothing. From four, the fee
+    # days set confidence.
+    lines = bill(standard()) + reads({d: 200 for d in SPREAD[days]})
     candidates = found(run(lines), IA)
     if confidence is None:
         assert candidates == [] and storage.MIN_FEE_DAYS == 4
@@ -542,22 +592,30 @@ def test_s3_ia_already_handled_by_aws_or_already_moved() -> None:
 
 
 def test_s3_ia_partial_month_is_not_scaled_up() -> None:
-    # In Standard-IA since 19 Sep and read 600 GB a day: 12 days of 30 billed. The saving is
-    # what those 12 days cost (0.4 of a full month's 158.58), not scaled up to a month, at
-    # low confidence (reads on 12 days); the move pays back in 2.8 months.
-    lines = since(bill(ia_bucket(600)), date(2026, 9, 19)) + bill(standard())
+    # In Standard-IA since 9 Sep and read 600 GB a day: 22 days of 30 billed, in three of the
+    # window's four weeks. The saving is what those 22 days cost (22/30 of a full month's
+    # 158.58), not scaled up to a month, at medium confidence (reads on 22 days); the move
+    # pays back in 1.5 months.
+    lines = since(bill(ia_bucket(600)), date(2026, 9, 9)) + bill(standard())
     c = one(run(lines), IA)
-    assert c.savings == pytest.approx((25.5 + 180.0 - 2040 * 0.023) * 12 / 30, abs=0.01)
-    assert c.confidence == "low" and "short_billing_history" in c.confidence_notes
+    assert c.savings == pytest.approx((25.5 + 180.0 - 2040 * 0.023) * 22 / 30, abs=0.01)
+    assert c.confidence == "medium" and "short_billing_history" in c.confidence_notes
     e = evidence(c)
-    assert (e["billedDays"], e["feeDays"], e["paybackMonths"]) == (12, 12, 2.8)
+    assert (e["billedDays"], e["feeDays"], e["paybackMonths"]) == (22, 22, 1.5)
+    # Since 19 Sep: reads in two weeks of four only (review round 2, S2): nothing.
+    assert found(run(since(bill(ia_bucket(600)), date(2026, 9, 19)) + bill(standard())), IA) == []
+
+
+def slow_reads(gb_a_day: float) -> list[rules.BilledUsage]:
+    """In Standard-IA since 9 Sep (22 days, three weeks of four), read gb_a_day a day."""
+    return since(bill(ia_bucket(gb_a_day)), date(2026, 9, 9)) + bill(standard())
 
 
 def test_s3_ia_move_must_pay_back_within_six_months() -> None:
-    # Read 300 GB a day since 19 Sep: 27.43 saved in 12 days. Moving its 2,040 GB costs up
-    # to 179.84 once, 6.6 months of that saving: nothing.
-    lines = since(bill(ia_bucket()), date(2026, 9, 19)) + bill(standard())
-    assert found(run(lines), IA) == []
+    # Read 200 GB a day since 9 Sep: 28.29 saved in 22 days. Moving its 2,040 GB costs up to
+    # 179.84 once, 6.4 months of that saving: nothing. At 230 GB a day (34.89) it is 5.2.
+    assert found(run(slow_reads(200)), IA) == []
+    assert evidence(one(run(slow_reads(230)), IA))["paybackMonths"] == 5.2
     assert storage.MAX_PAYBACK_MONTHS == 6.0
 
 
@@ -585,7 +643,7 @@ def test_s3_ia_across_accounts_and_regions_uses_each_ones_rate() -> None:
     assert by_bucket["dev-archive"].cost_after == pytest.approx(2040 * 0.021, abs=0.01)
     assert by_bucket[BUCKET].cost_after == pytest.approx(2040 * 0.023, abs=0.01)
     assert by_bucket[BUCKET].resource.id != by_bucket["dev-archive"].resource.id
-    dev_job = batch_job(by_bucket["dev-archive"].fix["steps"][-1])
+    dev_job = batch_job(job_step(by_bucket["dev-archive"]))
     assert (dev_job["--account-id"], dev_job["--region"]) == (DEV[0], "us-east-1")
 
 
@@ -722,6 +780,13 @@ def test_two_s3_rules_on_one_bucket_count_once() -> None:
     # Each copies only its own class.
     assert copy_filter(ia)["MatchAnyStorageClass"] == ["STANDARD_IA"]
     assert copy_filter(it)["MatchAnyStorageClass"] == ["INTELLIGENT_TIERING"]
+    # Review round 2 S5 (probe P3b): each saves the lifecycle to its own file, so applying
+    # both keeps the original configuration, and each rollback puts back its own.
+    saves = {c.rule_id: c.fix["steps"][1].rsplit("> ", 1)[1] for c in (ia, it)}
+    assert saves == {IA: f"{BUCKET}-{IA}-lifecycle.json", INT: f"{BUCKET}-{INT}-lifecycle.json"}
+    assert ia.fix["rollback"] != it.fix["rollback"]
+    for c in (ia, it):
+        assert c.fix["rollback"][0].endswith(f"file://{saves[c.rule_id]}")
 
 
 # --- R3b_rds_piops_gp3 --------------------------------------------------------------------
@@ -775,18 +840,27 @@ def test_rds_iops_lowered_in_the_window_is_judged_by_its_highest() -> None:
     assert found(run(lines), PIOPS) == []
 
 
-def test_rds_volume_type_is_the_newest_days() -> None:
-    """Reviewer scenario S4: io1 until 20 Sep, then io2 with the same 2,000 IOPS. The
-    database is on io2 now, in whatever order the bill lines come."""
+def test_rds_type_or_deployment_changed_in_the_window_is_left_alone() -> None:
+    """Review round 2 S3 (probe P4b): the rates are the window's, so a database whose volume
+    type or deployment changed in it would be priced partly at rates it no longer pays.
+    io1 until 20 Sep then io2, or Multi-AZ until 20 Sep then Single-AZ: nothing, in
+    whatever order the bill lines come."""
     io2 = [
         rds("io2-gb", "RDS:PIOPS-Storage-IO2", "GB-Mo", 0.138, 200 * GB_MONTH),
         rds("io2-iops", "RDS:IO2-PIOPS", "IOPS-Mo", 0.11, 2000 * GB_MONTH),
     ]
-    lines = until(bill(io1(2000)), date(2026, 9, 20)) + since(bill(io2), date(2026, 9, 21))
-    for order in (lines, lines[::-1]):
-        c = one(run(order), PIOPS)
-        assert c.current_config["storageType"] == evidence(c)["volumeType"] == "io2"
-        assert "--storage-type io2 --iops 2000" in c.fix["rollback"][0]
+    multi = [
+        rds("m-gb", "RDS:Multi-AZ-PIOPS-Storage", "GB-Mo", 0.276, 200 * GB_MONTH),
+        rds("m-iops", "RDS:Multi-AZ-PIOPS", "IOPS-Mo", 0.22, 3000 * GB_MONTH),
+    ]
+    for before, after in ((io1(2000), io2), (multi, io1())):
+        lines = until(bill(before), date(2026, 9, 20)) + since(bill(after), date(2026, 9, 21))
+        for order in (lines, lines[::-1]):
+            assert found(run(order), PIOPS) == []
+    # io2 all month: io2 now, priced at its own rates.
+    c = one(run(bill(io2)), PIOPS)
+    assert c.current_config["storageType"] == evidence(c)["volumeType"] == "io2"
+    assert "--storage-type io2 --iops 2000" in c.fix["rollback"][0]
 
 
 def test_rds_multi_az_io2() -> None:
@@ -951,11 +1025,12 @@ def test_vpc_endpoint_billed_by_arn_and_by_id_is_one_endpoint() -> None:
     # Hours under the ARN and bytes under the bare ID: the same endpoint, and it is used.
     lines = [*endpoints(), vpce("idle-b", "VpcEndpoint-Bytes", "GB", 0.01, 1.0, VPCE)]
     assert found(run(bill(lines)), VPCE_RULE) == []
-    # Billed on the window's first day and the last 10 only: low confidence, the hourly
-    # charge for a month.
+    # Billed on the window's first day and the last 10 only (review round 2, N6): the
+    # endpoint billed now is 10 days old as far as the bill shows: nothing.
     gaps = [x for x in bill(endpoints(VPCE, azs=3)) if x.day.day == 1 or x.day.day > 20]
-    c = one(run(gaps), VPCE_RULE)
-    assert c.confidence == "low" and c.savings == pytest.approx(3 * 0.01 * HOURS_PER_MONTH)
+    assert found(run(gaps), VPCE_RULE) == []
+    c = one(run(bill(endpoints(VPCE, azs=3))), VPCE_RULE)
+    assert c.confidence == "high" and c.savings == pytest.approx(3 * 0.01 * HOURS_PER_MONTH)
 
 
 def test_vpc_endpoint_newer_than_the_window_is_left_alone() -> None:
@@ -1004,6 +1079,320 @@ def test_idle_endpoint_and_idle_nat_gateway_are_counted_apart() -> None:
     c = one(scored, VPCE_RULE)
     assert c.resource.resource_id == VPCE
     assert c.savings == pytest.approx(2 * 0.01 * HOURS_PER_MONTH, abs=0.01)
+
+
+# --- review round 2 ------------------------------------------------------------------------
+
+
+def partial_newest(
+    lines: list[rules.BilledUsage], share: float = 3 / 24
+) -> list[rules.BilledUsage]:
+    """The newest bill day billed for part of the day only (3 hours of 24): CUR refreshes
+    during the day, so the newest day is still filling (costmap/costs.py, cost_period)."""
+    end = max(x.day for x in lines)
+    return [
+        dataclasses.replace(x, quantity=x.quantity * share, cost=x.cost * share)
+        if x.day == end
+        else x
+        for x in lines
+    ]
+
+
+def test_now_quantities_come_from_the_newest_complete_day() -> None:
+    """Review round 2 B1 (probes P1e, P2d, P4): GB, objects, IOPS and the rollback value are
+    read from the day before the newest, which is complete; the newest is still filling."""
+    assert billing.complete_day(date(2026, 9, 30)) == date(2026, 9, 29)
+    # P1e: 1,000 GB since August, 9,000 GB more from 25 Sep. With a partial newest day the
+    # 10,000 GB read as 1,250 GB and passed the growth test: it must not.
+    base = aug_sep(int_bucket(objects=8_000_000, gb=1000))
+    new = s3("new", "TimedStorage-INT-FA-ByteHrs", "GB-Mo", 0.023, 9000 * GB_MONTH, "app-uploads")
+    young = base + since(bill(new), date(2026, 9, 25))
+    assert found(run(young), INT) == []
+    assert found(run(partial_newest(young)), INT) == []
+    # The monitored objects behind the one-off are the complete day's 8 million, not the
+    # partial day's 1 million; the fee is what was billed (29 days and 3 hours).
+    c = one(run(partial_newest(aug_sep(int_bucket()))), INT)
+    assert evidence(c)["monitoredObjects"] == 8_000_000
+    assert c.savings == pytest.approx(20.0 * (29 + 3 / 24) / 30, abs=0.01)
+    assert evidence(c)["paybackMonths"] == 3.3
+    # The average over the days billed (the verification compares later bills with it).
+    assert c.current_config["averageGb"] == pytest.approx((29 + 3 / 24) * 5000 / 30, abs=0.1)
+    # P2d: 6.4 months to pay back (nothing). A partial newest day read 1/8 of the GB to move
+    # and made it look like 0.8 months: it must stay nothing.
+    assert found(run(slow_reads(200)), IA) == []
+    assert found(run(partial_newest(slow_reads(200))), IA) == []
+    c = one(run(partial_newest(slow_reads(230))), IA)
+    assert evidence(c)["oneOffUsd"] == pytest.approx(
+        0.25 + 2040 * (0.01 + 0.0125 + 8192 * 0.000008), abs=0.01
+    )
+    # P4: R3b's IOPS, GiB and rollback come from the complete day: 3,000 IOPS, never the
+    # partial day's 375 (RDS io1 needs at least 1,000, CHAP_Storage).
+    c = one(run(partial_newest(bill(io1()))), PIOPS)
+    assert c.current_config["iops"] == 3000 and c.current_config["allocatedStorageGiB"] == 200
+    assert "--storage-type io1 --iops 3000 " in c.fix["rollback"][0]
+    assert c.cost_now == pytest.approx(330.0 + 27.6, abs=0.01)
+    # Nothing billed on the complete day (only on the newest): the "now" is unknown.
+    skipped = [x for x in bill(io1()) if x.day != date(2026, 9, 29)]
+    assert found(run(skipped), PIOPS) == []
+    no_fee_day = [
+        x
+        for x in aug_sep(int_bucket())
+        if not (x.day == date(2026, 9, 29) and "Monitoring" in x.usage_type)
+    ]
+    assert found(run(no_fee_day), INT) == []
+    no_class_day = [
+        x
+        for x in slow_reads(230)
+        if not (x.day == date(2026, 9, 29) and "TimedStorage-SIA" in x.usage_type)
+    ]
+    assert found(run(no_class_day), IA) == []
+
+
+def test_s3_reads_must_come_back_week_after_week() -> None:
+    """Review round 2 S2 (probes P2b, P2c): a burst of reads on 4 to 6 days in a row passed
+    the habit test. Reads must fall in at least 3 of the window's 4 weeks (days 1-7, 8-14,
+    15-21 and 22-30), and the saving must still hold without the costliest day."""
+    backfill = bill(standard()) + reads({d: 5000 for d in range(10, 16)}, stored_gb=10000)
+    assert found(run(backfill), IA) == []
+    burst = bill(standard()) + reads({d: 7500 for d in range(10, 14)}, stored_gb=10000)
+    assert found(run(burst), IA) == []
+    # 1,000 GB in Standard-IA (12.50) read 1,000 GB (10.00) on four days; 23.00 in Standard.
+
+    def read_on(*days: int) -> list[rules.BilledUsage]:
+        return bill(standard()) + reads({d: 1000 for d in days}, stored_gb=1000)
+
+    assert one(run(read_on(3, 10, 17, 24)), IA).savings == pytest.approx(29.5, abs=0.01)
+    assert one(run(read_on(3, 10, 17, 18)), IA).savings == pytest.approx(29.5, abs=0.01)
+    assert found(run(read_on(3, 4, 10, 11)), IA) == []  # two weeks of four
+    assert one(run(read_on(3, 4, 10, 30)), IA).savings == pytest.approx(29.5, abs=0.01)
+    assert found(run(read_on(1, 2, 3, 4, 5, 6, 7)), IA) == []  # one week
+    assert storage.MIN_FEE_WEEKS == 3
+
+
+def test_both_s3_rules_say_versioning_is_not_known() -> None:
+    """Review round 2 S4: the bill does not show versioning and the scan does not record it,
+    so each S3 fix starts with get-bucket-versioning and stops for a versioned bucket."""
+    for c in (one(run(aug_sep(standard(), int_bucket())), INT),
+              one(run(bill(standard(), ia_bucket())), IA)):  # fmt: skip
+        assert evidence(c)["bucketVersioning"] == "unknown"
+        assert c.fix["steps"][0].startswith("aws s3api get-bucket-versioning --bucket ")
+        assert "Enabled or Suspended, stop" in c.fix["notes"]
+        assert "Bucket Versioning" in c.console_steps[0]
+        assert batch_job(job_step(c))["--confirmation-required"] is True
+        assert c.fix["steps"][-1].startswith("aws s3control update-job-status ")
+
+
+def test_evidence_dollars_keep_fractions_of_a_cent() -> None:
+    """Review round 2 N2: values with fractions of a cent, so rounding them in the rule is
+    caught (the store rounds once, the page formats)."""
+    c = one(run(bill(standard(), ia_bucket(300.0007))), IA)
+    assert evidence(c)["retrievalUsd"] == pytest.approx(90.00021, abs=1e-7)
+    assert c.current_config["retrievalUsd"] == pytest.approx(90.00021, abs=1e-7)
+    priced = [dataclasses.replace(x, rate=0.110037) if x.scenario == "io1-iops" else x
+              for x in io1()]  # fmt: skip
+    c = one(run(bill(priced)), PIOPS)
+    assert evidence(c)["iopsUsdMonth"] == pytest.approx(330.111, abs=1e-7)
+
+
+def test_idle_resources_need_an_unbroken_window() -> None:
+    """Review round 2 N6: billed on the window's first day and again from day 21 is not 30
+    days without use (deleted and made again under the same ID, or bills missing)."""
+    nat = Line("nat", PROD, "us-east-1", "", "AmazonEC2", "USE1-NatGateway-Hours", "NatGateway",
+               "nat-0idle00000000009", "Hrs", 0.045, 24)  # fmt: skip
+    whole = bill(nat, endpoints())
+    assert {c.rule_id for c in (s.candidate for s in run(whole))} >= {"R10_idle_nat", VPCE_RULE}
+    busy = "vpce-0busy0000000000001"
+    gaps = [x for x in whole if x.day.day == 1 or x.day.day > 20 or x.resource_id == busy]
+    assert found(run(gaps), "R10_idle_nat") == [] and found(run(gaps), VPCE_RULE) == []
+    # One day missing in the middle is a gap too; a run from the first day is whole.
+    hole = [x for x in whole if x.day.day != 15]
+    assert found(run(hole), VPCE_RULE) == []
+    b = billing._Billed(PROD[0], "us-east-1", VPCE)
+    b.days = {date(2026, 9, d) for d in range(1, 31)}
+    assert billing._whole_window(b, date(2026, 9, 30))
+    b.days.discard(date(2026, 9, 1))
+    assert not billing._whole_window(b, date(2026, 9, 30))
+    b.days = {date(2026, 9, 1), *(date(2026, 9, d) for d in range(3, 31))}
+    assert not billing._whole_window(b, date(2026, 9, 30))
+    assert not billing._whole_window(billing._Billed("a", "r", "x"), date(2026, 9, 30))
+
+
+# --- verification from the bill (review round 2, S1) -----------------------------------------
+
+
+def billed_item(rule_id: str, billed: dict[str, float] | None, *, stale: bool = True,
+                current: dict[str, Any] | None = None) -> verification.Item:  # fmt: skip
+    """An open bill-only recommendation, with its resource's bill on 1 Oct (complete)."""
+    return verification.Item(
+        id=uuid.uuid4(), rule_id=rule_id, status="new", account_id=PROD[0], resource_id="x",
+        current_config=current or {}, recommended_config={}, cost_now_usd_month=10.0,
+        estimate_usd_month=10.0, fix={}, done_at=None, stale=stale, suppressed=False,
+        resource=None, bill_only=True, region_id="eu-west-1", billed=billed,
+        billed_day=date(2026, 10, 1),
+    )  # fmt: skip
+
+
+def outcome(item: verification.Item) -> tuple[str, str, str | None]:
+    result = verification.check_for(item.rule_id)(item)
+    return result.outcome, result.code, verification.decide(item, result, NOW)
+
+
+EXPIRED = ("not_implemented", "unchanged", "expired")
+
+
+def test_the_bill_shows_whether_the_charge_stopped() -> None:
+    """A rule that stops finding a resource is not proof of a fix: the resource may have
+    got busier, become newer than the window, or had its IOPS raised. Done only when the
+    bill of the newest complete day no longer shows the charge; otherwise the row expires
+    (the next run reopens it if the rule finds it again)."""
+    assert sorted(verification.BILLED_RULES) == sorted({"R10_idle_nat", VPCE_RULE, PIOPS, IA, INT})
+    nat = "R10_idle_nat"
+    assert outcome(billed_item(nat, {"NatGateway-Hours": 24, "NatGateway-Bytes": 1})) == EXPIRED
+    assert outcome(billed_item(nat, {})) == ("implemented", "nat_gateway_not_billed", "verified")
+    assert outcome(billed_item(nat, None)) == EXPIRED  # no bill for the account: unknown
+    # Still found by the rule and the charge stopped: verified, as for scanned rules.
+    assert outcome(billed_item(nat, {}, stale=False))[2] == "verified"
+    assert outcome(billed_item(nat, {"NatGateway-Hours": 24}, stale=False))[2] is None
+    assert outcome(billed_item(VPCE_RULE, {"VpcEndpoint-Hours": 48})) == EXPIRED
+    assert outcome(billed_item(VPCE_RULE, {"VpcEndpoint-Bytes": 0.5})) == (
+        "implemented", "vpc_endpoint_not_billed", "verified")  # fmt: skip
+    # R3b: no io1/io2 IOPS and gp3 storage billed, Single-AZ or Multi-AZ.
+    assert outcome(billed_item(PIOPS, {"RDS:PIOPS": 100, "RDS:PIOPS-Storage": 6.7})) == EXPIRED
+    assert outcome(billed_item(PIOPS, {"RDS:GP3-Storage": 6.7}))[:2] == (
+        "implemented", "rds_storage_gp3_billed")  # fmt: skip
+    assert outcome(billed_item(PIOPS, {"RDS:Multi-AZ-GP3-Storage": 6.7}))[0] == "implemented"
+    assert outcome(billed_item(PIOPS, {"RDS:GP3-Storage": 6.7, "RDS:IO2-PIOPS": 1})) == EXPIRED
+    assert outcome(billed_item(PIOPS, {})) == EXPIRED  # deleted, not moved to gp3
+    assert outcome(billed_item(PIOPS, {"RDS:PIOPS-Storage": 6.7})) == EXPIRED
+    # Rules without a bill check keep the default check (R6b: no longer found counts).
+    assert "R6b_extended_support" not in verification.CHECKS
+    assert outcome(billed_item("R6b_extended_support", {})) == (
+        "implemented", "rule_no_longer_applies", "verified")  # fmt: skip
+
+
+def test_the_bill_shows_whether_the_bucket_moved() -> None:
+    """R14: the data the rule saw (averageGb) is in S3 Standard now; up to a tenth of it may
+    stay in the old class (objects over 5 GB, Intelligent-Tiering objects under 128 KiB)."""
+    ia = {"storageClass": "S3 Standard-IA", "averageGb": 2040}
+    std = {"TimedStorage-ByteHrs": 1800 / 31}  # 1 Oct: a GB-month is 31 days of GB-days
+    moved = ("implemented", "s3_class_not_billed", "verified")
+    assert outcome(billed_item(IA, {"TimedStorage-SIA-ByteHrs": 2040 / 31, **std}, current=ia)
+                   ) == EXPIRED  # fmt: skip
+    assert outcome(billed_item(IA, {"TimedStorage-SIA-ByteHrs": 204 / 31, **std}, current=ia)
+                   ) == moved  # fmt: skip
+    assert outcome(billed_item(IA, {"TimedStorage-SIA-ByteHrs": 150 / 31,
+                                    "TimedStorage-SIA-SmObjects": 60 / 31, **std},
+                               current=ia)) == EXPIRED  # fmt: skip
+    # Another class the rule did not flag stays: it does not count.
+    assert outcome(billed_item(IA, {"TimedStorage-GIR-ByteHrs": 50000 / 31, **std}, current=ia)
+                   ) == moved  # fmt: skip
+    # Nothing in Standard (the bucket emptied or deleted), or the GB the rule saw unknown.
+    assert outcome(billed_item(IA, {}, current=ia)) == EXPIRED
+    assert outcome(billed_item(IA, std, current={"storageClass": "S3 Standard-IA"})) == EXPIRED
+    assert outcome(billed_item(IA, std, current={"averageGb": 2040})) == EXPIRED
+    two = {"storageClass": "S3 Glacier Instant Retrieval, S3 Standard-IA", "averageGb": 3040}
+    assert outcome(billed_item(IA, {"TimedStorage-GIR-ByteHrs": 400 / 31, **std}, current=two)
+                   ) == EXPIRED  # fmt: skip
+    it = {"storageClass": "INTELLIGENT_TIERING", "averageGb": 5000}
+    assert outcome(billed_item(INT, {"TimedStorage-INT-FA-ByteHrs": 5000 / 31, **std},
+                               current=it)) == EXPIRED  # fmt: skip
+    assert outcome(billed_item(INT, {"TimedStorage-INT-FA-ByteHrs": 300 / 31,
+                                    "TimedStorage-INT-IA-ByteHrs": 200 / 31, **std},
+                               current=it)) == moved  # fmt: skip
+    assert outcome(billed_item(INT, {"TimedStorage-INT-AA-ByteHrs": 600 / 31, **std},
+                               current=it)) == EXPIRED  # fmt: skip
+    assert verification.LEFT_BEHIND_SHARE == 0.1
+
+
+def later(
+    lines: list[rules.BilledUsage], days: Iterable[int], **change: Any
+) -> list[rules.BilledUsage]:
+    """30 Sep's lines billed again on these days of October, changed as given."""
+    return [dataclasses.replace(x, day=date(2026, 10, d), **change)
+            for x in lines if x.day == date(2026, 9, 30) for d in days]  # fmt: skip
+
+
+async def test_a_rule_that_stops_finding_it_is_not_a_fix(
+    client: AsyncClient,
+    login,  # type: ignore[no-untyped-def]
+    owner_sql,
+) -> None:
+    """Probe P6 of review round 2, and its other side. September: R10, R3b, R15 and R14
+    find seven resources. To 3 Oct: three were not fixed, they just stopped being found (the
+    NAT gateway carried traffic, the database's IOPS went up to 5,000, the endpoint carried
+    1 GB): they expire, none is verified. Four were fixed (gateway and endpoint deleted,
+    database on gp3, bucket in S3 Standard): the bill shows it, and they are verified."""
+    tenant, connection, headers = await connected(client, login, owner_sql)
+    r = await client.put(f"/v1/tenants/{tenant}/rule-settings",
+                         json={"disabledRules": ["R8_savings_plan"]}, headers=headers)  # fmt: skip
+    assert r.status_code == 200, r.text
+
+    def nat(rid: str, usage: str = "USE1-NatGateway-Hours", qty: float = 24) -> Line:
+        return Line(rid, PROD, "us-east-1", "", "AmazonEC2", usage, "NatGateway", rid, "Hrs",
+                    0.045, qty)  # fmt: skip
+
+    gone_vpce = "vpce-0gone0000000000002"
+    ledger = f"arn:aws:rds:eu-west-1:{PROD[0]}:db:ledger"
+    busy_nat, gone_nat = bill(nat("nat-0busy00000000008")), bill(nat("nat-0gone00000000009"))
+    busy_vpce, gone_vpce_hours = bill(endpoints()), bill(vpce("g", "VpcEndpoint-Hours", "Hrs",
+                                                              0.01, 48, gone_vpce))  # fmt: skip
+    orders, ledger_io1 = bill(io1()), bill(io1(arn=ledger))
+    bucket, std = bill(ia_bucket()), bill(standard())
+    sept = busy_nat + gone_nat + busy_vpce + gone_vpce_hours + orders + ledger_io1 + bucket + std
+
+    def insert(lines: list[rules.BilledUsage]) -> None:
+        for x in lines:
+            owner_sql(INSERT, tenant, connection, x.day, x.day.replace(day=1), x.account_id,
+                      x.service_code, x.region_id, x.usage_type, x.resource_id, x.cost,
+                      x.quantity)  # fmt: skip
+
+    insert(sept)
+    await engine.run_analysis(uuid.UUID(tenant), now=NOW)
+    first = owner_sql("SELECT rule_id, resource_id, status FROM recommendation "
+                      "WHERE tenant_id = %s", tenant)  # fmt: skip
+    found_in_sept = {(rid, res) for rid, res, status in first if status == "new"}
+    assert found_in_sept == {
+        ("R10_idle_nat", "nat-0busy00000000008"), ("R10_idle_nat", "nat-0gone00000000009"),
+        (VPCE_RULE, VPCE), (VPCE_RULE, gone_vpce), (PIOPS, DB), (PIOPS, "ledger"), (IA, BUCKET),
+    }  # fmt: skip
+
+    october = (1, 2, 3)
+    traffic = bill(nat("nat-0busy00000000008", "USE1-NatGateway-Bytes", 0.5))
+    more = later(busy_nat, october) + later(traffic, (1,))
+    more += later(busy_vpce, october) + later(
+        bill(vpce("b", "VpcEndpoint-Bytes", "GB", 0.01, 1.0, VPCE)), (1,))  # fmt: skip
+    more += later(bill(io1(5000)), october)  # IOPS raised: no longer within gp3's 3,000
+    gp3 = [x for x in ledger_io1 if "PIOPS-Storage" in x.usage_type]
+    more += later(gp3, october, usage_type="EU-RDS:GP3-Storage")
+    stored = [x for x in bucket if x.usage_type.endswith("SIA-ByteHrs")]
+    more += later(stored, october, usage_type="EU-TimedStorage-ByteHrs") + later(std, october)
+    insert(more)
+    await engine.run_analysis(uuid.UUID(tenant), now=NOW + timedelta(days=3))
+    rows = owner_sql(
+        "SELECT r.rule_id, r.resource_id, r.status, r.verification->>'check', e.body "
+        "FROM recommendation r JOIN recommendation_event e ON e.recommendation_id = r.id "
+        "AND e.to_status = r.status WHERE r.tenant_id = %s",
+        tenant,
+    )
+    assert {(rid, res, status, check) for rid, res, status, check, _ in rows} == {
+        ("R10_idle_nat", "nat-0busy00000000008", "expired", "unchanged"),
+        (VPCE_RULE, VPCE, "expired", "unchanged"),
+        (PIOPS, DB, "expired", "unchanged"),
+        ("R10_idle_nat", "nat-0gone00000000009", "verified", "nat_gateway_not_billed"),
+        (VPCE_RULE, gone_vpce, "verified", "vpc_endpoint_not_billed"),
+        (PIOPS, "ledger", "verified", "rds_storage_gp3_billed"),
+        (IA, BUCKET, "verified", "s3_class_not_billed"),
+    }
+    for _, _, status, _, body in rows:
+        start = "The rule no longer finds this" if status == "expired" else "Cloudoptics found"
+        assert body.startswith(start), body
+    # Expired rows are never credited as realised savings.
+    credited = owner_sql(
+        "SELECT count(*) FROM recommendation WHERE tenant_id = %s AND status = 'expired' "
+        "AND realised_savings_usd_month IS NOT NULL",
+        tenant,
+    )
+    assert credited == [(0,)]
 
 
 # --- every new rule ------------------------------------------------------------------------
