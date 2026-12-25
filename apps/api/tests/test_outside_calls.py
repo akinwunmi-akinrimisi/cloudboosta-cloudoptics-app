@@ -1216,10 +1216,12 @@ async def split_workspace(client: AsyncClient, login, owner_sql: Sql, monkeypatc
         w.connection,
     )
     monkeypatch.setattr(get_settings(), "costmap_split_offer", True)
-    recosted: list[str] = []
+    recosted: list[tuple[str, Any, dict[str, int]]] = []
 
     async def recost(tenant_id: uuid.UUID, connection_id: uuid.UUID) -> None:
-        recosted.append(str(connection_id))
+        # What costing would read when queued, and what the app holds meanwhile.
+        seen = split_stored(owner_sql, connection_id), database_now(owner_sql)
+        recosted.append((str(connection_id), *seen))
 
     monkeypatch.setattr(split_data, "_start_cost", recost)
     return w, recosted
@@ -1239,7 +1241,8 @@ async def test_3a_3_the_split_data_check_reads_aws_with_no_connection_held(
     """``POST …/map/split-data/{id}/check``: the request reads the connection, commits and
     gives its connection back; the External ID, AssumeRole and GetExport run with nothing
     held, each AWS call bounded (``CHECK_CONFIG``); the result is stored in the request's
-    second transaction and the answer is as before."""
+    second transaction, the map's recost is queued after its commit, and the answer is as
+    before."""
     from test_costmap_split_data import Billing, Factory
 
     w, recosted = await split_workspace(client, login, owner_sql, monkeypatch)
@@ -1268,7 +1271,9 @@ async def test_3a_3_the_split_data_check_reads_aws_with_no_connection_held(
     assert (r.json()["export"], r.json()["state"]) == ("on", "waiting")
     assert split_stored(owner_sql, w.connection) == ("on", True)
     assert billing.configs == [("sts", aws.CHECK_CONFIG), ("exports", aws.CHECK_CONFIG)]
-    assert recosted == [str(w.connection)]
+    # The map is costed again once the new value is committed (``jobs.start_cost``), with no
+    # row lock held while the job is queued.
+    assert recosted == [(str(w.connection), ("on", True), NOTHING_HELD)]
 
 
 async def test_3a_3_aws_that_never_answers_the_split_data_check_is_unknown_not_held(

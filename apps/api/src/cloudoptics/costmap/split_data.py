@@ -207,9 +207,11 @@ async def check_now(
     (``db.release``; it has only read, so a "busy" 503 at ``resume`` leaves nothing half
     done); the outside calls run in a thread within ``CHECK_DEADLINE_S`` with no connection
     held (past it the export is ``unknown``, as botocore's own timeouts were); the result is
-    stored in the request's second transaction with the same context (``db.resume``), and
-    the map costed again when it changed. KMS refusing the External ID still fails the
-    request, as it did."""
+    stored in the request's second transaction with the same context (``db.resume``). When
+    it changed, the map is costed again once that transaction has committed
+    (``db.after_commit``, as ``jobs.start_cost`` requires): costing then reads the new value,
+    and the row's lock is not held while the job is queued. KMS refusing the External ID
+    still fails the request, as it did."""
     conn = await get_connection(session, connection_id)
     await db.release(session)
     found: SplitExport = "unknown"
@@ -227,7 +229,11 @@ async def check_now(
     # Rewritten only while the row still holds the ciphertext that was decrypted.
     await store_external_id(session, conn, upgraded)
     if await _store(session, connection_id, found):
-        await _start_cost(tenant_id, connection_id)
+
+        async def recost(_: AsyncSession) -> None:
+            await _start_cost(tenant_id, connection_id)
+
+        db.after_commit(session, recost, ids=f"connection {connection_id}, tenant {tenant_id}")
     return found
 
 
