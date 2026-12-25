@@ -816,6 +816,7 @@ items:
       - "apps/api/tests/test_bill_rules_4c2.py::test_kinesis_writes_must_be_named_for_the_streams_own_mode"
       - "apps/api/tests/test_bill_rules_4c2.py::test_capacity_reservation_cancelling_a_block_or_no_status_is_left_alone"
       - "apps/api/tests/test_bill_rules_4c2.py::test_capacity_reservation_columns_through_ingestion"
+      - "apps/api/tests/test_bill_rules_4c2.py::test_ingestion_stores_the_capacity_reservation_columns"
       - "apps/api/tests/test_bill_rules_4c2.py::test_lambda_no_request_is_believed_only_where_the_bill_names_functions"
       - "apps/api/tests/test_bill_rules_4c2.py::test_the_bill_shows_whether_each_fix_was_made"
       - "apps/api/tests/test_deploy_tune.py::test_m21_leaves_unused_provisioned_concurrency_to_r16"

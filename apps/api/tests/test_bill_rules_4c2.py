@@ -48,6 +48,8 @@ from test_billing_rules import resource_rows
 from test_budgets import workspace
 from test_commitments import ACCOUNT, open_rec
 from test_ingestion import connected
+from test_ingestion_split import _store as store_export
+from test_ingestion_split import aggregate as aggregate_export
 from test_recommendations import LIST
 
 from cloudoptics.analysis import billing, engine, rules, services
@@ -55,6 +57,8 @@ from cloudoptics.analysis.pricing import HOURS_PER_MONTH, PriceBook
 from cloudoptics.analysis.settings import RULE_IDS, RuleSettings
 from cloudoptics.commitments import service as commitments
 from cloudoptics.ingestion.aggregate import ResourceDailyCost
+from cloudoptics.ingestion.pipeline import LoadedExport
+from cloudoptics.ingestion.source import Manifest
 from cloudoptics.platform.db import get_sessionmaker, scope
 from cloudoptics.recommendations import verification
 from cur_fixture import Resource as Line
@@ -1024,6 +1028,34 @@ def test_capacity_reservation_columns_through_ingestion() -> None:
     other = resource_rows(table(streams()))
     assert {(r.capacity_reservation_status, r.capacity_reservation_type) for r in other} == {
         (None, None)}  # fmt: skip
+
+
+async def test_ingestion_stores_the_capacity_reservation_columns(
+    client: AsyncClient,
+    login,  # type: ignore[no-untyped-def]
+    owner_sql,
+) -> None:
+    """Review of #235, B2: ingestion writes each per-resource row's capacity reservation status
+    and type to ``cost_resource_daily`` (migration 0090), where the loader reads them; rows
+    without them stay null."""
+    tenant, connection, _ = await connected(client, login, owner_sql)
+    agg = aggregate_export(table(odcr(), streams()))
+    manifest = Manifest(key="cloudoptics/metadata/2026-09/m.json", billing_period=date(2026, 9, 1),
+                        export_version="v1", data_keys=(), num_rows=None)  # fmt: skip
+    loaded = LoadedExport(manifest, files=[], checks=[], rows=agg.finish(),
+                          resource_rows=agg.resource_rows(), split_rows=agg.split_rows(),
+                          tag_sets=agg.tag_sets, accounts={})  # fmt: skip
+    await store_export(tenant, connection, loaded)
+    stored = owner_sql(
+        "SELECT DISTINCT service_code, usage_type, capacity_reservation_status, "
+        "capacity_reservation_type FROM cost_resource_daily WHERE connection_id = %s",
+        connection,
+    )
+    assert {row for row in stored if row[0] == "AmazonEC2"} == {
+        ("AmazonEC2", "Reservation:m5.large", "Reserved", "ODCR"),
+        ("AmazonEC2", "UnusedBox:m5.large", "Unused", "ODCR"),
+    }
+    assert {row[2:] for row in stored if row[0] == "AmazonKinesis"} == {(None, None)}
 
 
 def test_capacity_reservation_aws_already_discounts_is_left_alone() -> None:
