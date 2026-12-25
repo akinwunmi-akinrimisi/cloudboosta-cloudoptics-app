@@ -83,14 +83,7 @@ relative_files = true
 
 [tool.coverage.paths]
 # coverage combine: the first path of each list is where the report runs (the repository root);
-# the others match paths recorded on another machine or checkout.
-cloudoptics = [
-  "apps/api/src/cloudoptics",
-  "*/apps/api/src/cloudoptics",
-  "*\\apps\\api\\src\\cloudoptics",
-]
-cur_fixture = [
-  "tools/cur-fixture/src/cur_fixture",
-  "*/tools/cur-fixture/src/cur_fixture",
-  "*\\tools\\cur-fixture\\src\\cur_fixture",
-]
+# the pattern matches the same files recorded in any other checkout. A "/" in a pattern matches
+# either slash, so Windows paths map too (coverage.py files.py G2RX_TOKENS).
+cloudoptics = ["apps/api/src/cloudoptics", "*/apps/api/src/cloudoptics"]
+cur_fixture = ["tools/cur-fixture/src/cur_fixture", "*/tools/cur-fixture/src/cur_fixture"]
