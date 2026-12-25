@@ -710,17 +710,25 @@ items:
     text: "Pen test by an outside firm"
     status: owner
     tests: []
-    owner_action: "Commission the outside pen test (it must also cover the write role before that is turned on)."
+    owner_action: "Commission the outside pen test from the scope and RFP in docs/launch/pen-test-scope.md (decisions F1 to F5 there); it must also cover the write role before that is turned on."
+    evidence:
+      - "docs/launch/pen-test-scope.md"
+    note: "Scope, rules of engagement, methodology (WSTG v4.2, ASVS 5.0.0 Level 2, API Security Top 10 2023, CVSS v4.0) and exit criteria written 25 Dec 2026 (4d-DOCS). The test itself is the owner action."
   - id: 4d-2
     text: "SOC 2 readiness review"
     status: owner
     tests: []
-    owner_action: "Run the SOC 2 readiness review."
+    owner_action: "Act on the gap assessment in docs/launch/soc2-readiness-gap.md: decisions S1 to S6 and owner actions O1 to O3, then the path to a Type 1."
+    evidence:
+      - "docs/launch/soc2-readiness-gap.md"
+    note: "Gap assessment against the 2017 Trust Services Criteria (2022 points of focus) written 25 Dec 2026 (4d-DOCS): not ready for a Type 1 yet; the gaps are mostly governance, HR, vendor management, monitoring and recovery evidence."
   - id: 4d-3
     text: "Launch in Nigeria"
     status: owner
     tests: []
-    owner_action: "Launch in Nigeria once at least 50% of design partners convert."
+    owner_action: "Launch in Nigeria when every Gate item in docs/launch/launch-checklist.md is done (decisions L1 to L7 there); the founder makes the go or no-go call."
+    evidence:
+      - "docs/launch/launch-checklist.md"
   - id: 4d-gate
     text: "At least 50% of design partners convert to paid."
     status: owner
