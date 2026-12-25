@@ -1553,14 +1553,16 @@ items:
     note: "The catalogue is fixed and reviewed for M1 to M8 and M10 to M36. M1 to M8 and M10 to M12 show the saving, the six pillars, assumptions, confidence, steps, code and rollback, behind the costmap_moves setting, which is off (25 Dec 2026). M9 is not built yet."
   - id: MAP-AC6
     text: "Includes moves that cost more where a live application lacks resilience."
-    status: gated
+    status: partial
     tests:
       - "apps/api/tests/test_deploy_replatform.py::test_m31_shown_even_when_dearer"
       - "apps/api/tests/test_arch_moves.py::test_m11_adds_a_nat_per_zone_for_a_live_application"
+      - "apps/api/tests/test_arch_moves.py::test_m11_counts_the_zones_without_a_nat_gateway_of_their_own"
       - "apps/api/tests/test_arch_moves.py::test_m12_added_cost_is_instance_and_storage_difference"
       - "apps/api/tests/test_arch_moves.py::test_m11_and_m12_only_for_live_low_tolerance"
+      - "apps/api/tests/test_arch_moves.py::test_m11_and_m12_ask_when_live_is_not_answered"
       - "apps/api/tests/test_arch_moves.py::test_gate_function"
-    note: "M11 (a NAT gateway per zone) and M12 (RDS Multi-AZ) show the added cost for live applications only, and the gate keeps every cost-more move away from applications that are not live. Built behind the costmap_moves setting, which is off (25 Dec 2026)."
+    note: "M11 (a NAT gateway for each zone without one) and M12 (RDS Multi-AZ) show the added cost for live applications only, ask while live is unanswered, and the gate keeps every cost-more move away from applications that are not live. Built behind the costmap_moves setting, which is off (25 Dec 2026). Partial until owner test T7 checks the figures against a real account and bill (#233 review)."
   - id: MAP-AC7
     text: "Every map lists \"what we couldn't see\" and how to let us see more."
     status: done

@@ -8,7 +8,7 @@ Caveat: the number after each item is how many tests the manifest cites, not a m
 
 ## All items
 
-done 56, gated 17, partial 35, todo 31, owner 11, phase7 12
+done 56, gated 16, partial 36, todo 31, owner 11, phase7 12
 
 Stages 3a to 6c: done 7, gated 8, partial 18, todo 22, owner 8, phase7 0
 
@@ -307,14 +307,14 @@ done 0, gated 0, partial 0, todo 3, owner 0, phase7 0
 
 ## Spec MAP — Application cost map (stage 5a to 5c)
 
-done 6, gated 1, partial 1, todo 0, owner 0, phase7 0
+done 6, gated 0, partial 2, todo 0, owner 0, phase7 0
 
 - `MAP-AC1` done (4 tests): Opt-in second role that reads settings (metadata) only, never data in storage or databases. Billing-only stays the default.
 - `MAP-AC2` done (3 tests): Groups resources by tags, deployment stacks, projects and network placement. The customer confirms every group. AI does not name or merge groups (founder decision F1, 16 Dec 2026, ADR-023 §10.4).
 - `MAP-AC3` done (2 tests): Four questions per application: is it live, how long can it be down, how sensitive is its data, when is it busiest.
 - `MAP-AC4` done (4 tests): Shows cost per application in the viewer's currency and a diagram with costs on it, exportable as PNG and draw.io.
 - `MAP-AC5` partial (7 tests): Suggests only moves from a fixed, reviewed catalogue. Each shows the saving, the effect on each of the six Well-Architected pillars, assumptions, confidence and steps or code.
-- `MAP-AC6` gated (5 tests): Includes moves that cost more where a live application lacks resilience.
+- `MAP-AC6` partial (7 tests): Includes moves that cost more where a live application lacks resilience.
 - `MAP-AC7` done (3 tests): Every map lists "what we couldn't see" and how to let us see more.
 - `MAP-AC8` done (6 tests): Never applies a change.
 
