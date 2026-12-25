@@ -173,7 +173,7 @@ function RowTimes({ b }: { b: StaffBuildRequest }) {
     <dl className="mt-1 text-xs text-secondary">
       {facts.map(([term, value]) => (
         <div key={term}>
-          <dt className="inline">{term}</dt> <dd className="inline">{value}</dd>
+          <dt className="inline after:content-[':']">{term}</dt> <dd className="inline">{value}</dd>
         </div>
       ))}
     </dl>

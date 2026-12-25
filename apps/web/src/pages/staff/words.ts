@@ -84,7 +84,9 @@ export const STAFF = {
   contactedOn: 'Contacted on',
   closedOn: 'Closed on',
   closedBy: 'Closed by',
-  notRecorded: "Not recorded here. The workspace's audit log shows when, and by whom.",
+  // Read after its term: "Contacted on: Not recorded (see the workspace's audit log)", which has
+  // each status change, when and by whom.
+  notRecorded: "Not recorded (see the workspace's audit log)",
   // Acceptance
   acceptanceTitle: 'Acceptance',
   acceptanceIntro: 'Counts only: no workspace, application or resource is named here.',

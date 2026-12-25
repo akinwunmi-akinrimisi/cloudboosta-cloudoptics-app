@@ -250,13 +250,14 @@ describe('Staff: when a build request was asked for, contacted and closed, and w
     await staffAt('/staff/build-requests', true, listing([{ ...capturedOpen(), status: 'contacted' }]))
     const f = facts(await rowOf('Amazon ECS on AWS Fargate'))
     expect([...f.keys()]).toEqual([STAFF.contactedOn])
-    expect(f.get(STAFF.contactedOn)!.textContent).toBe(STAFF.notRecorded)
-    expect(STAFF.notRecorded).toMatch(/audit log/)
+    // Term and value read as one line: "Contacted on: Not recorded (see the workspace's audit log)".
+    expect(f.get(STAFF.contactedOn)!.textContent).toBe("Not recorded (see the workspace's audit log)")
+    expect(STAFF.notRecorded).toBe("Not recorded (see the workspace's audit log)")
   })
 
   it.each([
     ['closed straight from open, or contacted before 0096: nothing about contact', { contactedAt: null }, [STAFF.closedOn, STAFF.closedBy], null],
-    ['closed before 0096: "Closed on" says it was not recorded', { contactedAt: null, closedAt: null, closedByEmail: null }, [STAFF.closedOn], STAFF.notRecorded],
+    ['closed before 0096: "Closed on" says it was not recorded', { contactedAt: null, closedAt: null, closedByEmail: null }, [STAFF.closedOn], "Not recorded (see the workspace's audit log)"],
   ] as const)('the email card, %s', async (_name, nulls, terms, closedOn) => {
     const closed = { ...capturedClosed(), ...nulls }
     await staffAt(`/staff/build-requests/${closed.id}`, true, byId(closed))
