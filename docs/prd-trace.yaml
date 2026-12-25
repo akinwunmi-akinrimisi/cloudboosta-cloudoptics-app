@@ -718,7 +718,7 @@ items:
     text: "SOC 2 readiness review"
     status: owner
     tests: []
-    owner_action: "Act on the gap assessment in docs/launch/soc2-readiness-gap.md: decisions S1 to S6 and owner actions O1 to O3, then the path to a Type 1."
+    owner_action: "Act on the gap assessment in docs/launch/soc2-readiness-gap.md: decisions S1 to S6 and owner actions SO1 to SO3, then the path to a Type 1."
     evidence:
       - "docs/launch/soc2-readiness-gap.md"
     note: "Gap assessment against the 2017 Trust Services Criteria (2022 points of focus) written 25 Dec 2026 (4d-DOCS): not ready for a Type 1 yet; the gaps are mostly governance, HR, vendor management, monitoring and recovery evidence."

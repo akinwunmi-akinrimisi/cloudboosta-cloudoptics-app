@@ -23,7 +23,7 @@ We expect a report with CVSS v4.0 scores, a retest after we fix, and a short att
 | Part | What it is | Reference |
 |---|---|---|
 | Hosting | DigitalOcean App Platform, London region, one app with six components: API, worker, migrate job, web app, demo and public site. One origin, split by path: `/api` (API), `/app` (web app), `/demo` (demo build), `/` (public site) | `infra/digitalocean/app.yaml:3-4`, `infra/digitalocean/app.yaml:23-32`, [ADR-013](../adr/013-digitalocean-app-platform-staging.md), [ADR-016](../adr/016-public-site-astro-static-and-path-split-hosting.md) |
-| Edge | App Platform's own edge. DigitalOcean serves it through the Cloudflare CDN. We have no Cloudflare account, WAF rules or edge configuration of our own in the repository | [docs/legal/sources.md:101](../legal/sources.md), `docs/11g_runbooks_and_operational_readiness.md:546` |
+| Edge | App Platform's own edge. DigitalOcean serves the static components (the site, the app and the demo, `infra/digitalocean/app.yaml:137-175`) through the Cloudflare CDN. The repository does not show whether `/api` passes through it. We have no Cloudflare account, WAF rules or edge configuration of our own in the repository | [docs/legal/sources.md:101](../legal/sources.md), `docs/11g_runbooks_and_operational_readiness.md:546` |
 | API | Python, FastAPI. Bearer tokens only, no cookies | `apps/api/src/cloudoptics/main.py`, `apps/api/src/cloudoptics/identity/auth.py:341-349` |
 | Worker | Same code base, a separate process running the Procrastinate job queue in PostgreSQL | `infra/digitalocean/app.yaml:96-98`, [ADR-003](../adr/003-procrastinate-postgresql-backed-job-queue.md) |
 | Database | Managed PostgreSQL 16. Row-level security is enabled and forced on workspace tables. The app's role has `NOBYPASSRLS`. The database firewall admits only the app | `apps/api/migrations/versions/0001_tenancy_identity_connections_audit.py:22`, `:137-151`, `infra/digitalocean/provision.py:261-266` |
@@ -97,7 +97,7 @@ CSV exports run in the request up to 50,000 rows and in the worker above that. T
 
 ### 3.5 Inbound callbacks and webhooks
 
-- **The CloudFormation stack callback, `POST /v1/cfn/callback`.** It carries no user sign-in. The stack's setup function proves itself with the connection's External ID, which is compared in constant time (`apps/api/src/cloudoptics/connectors/access.py:306`, `:475`; `infra/cloudformation/cloudoptics-access.yaml:594-600`). After the first audit, a callback no longer acts on the External ID alone ([docs/handoff/staging-next-steps.md:69](../handoff/staging-next-steps.md), PR #78). One-click links expire after 7 days, stop working once their maker is no longer an admin, and are single-use. A reported delete is checked against AWS before anything is disconnected. Try replay, races, links from removed admins, and a known External ID used against another workspace.
+- **The CloudFormation stack callback, `POST /v1/cfn/callback`.** It carries no user sign-in. The stack's setup function proves itself with the connection's External ID, which is compared in constant time (`apps/api/src/cloudoptics/connectors/access.py:306`, `:475`; `infra/cloudformation/cloudoptics-access.yaml:594-600`). After the first audit, a callback no longer acts on the External ID alone ([docs/handoff/staging-next-steps.md:69](../handoff/staging-next-steps.md), PR #78). Unused one-click links expire after 7 days and stop connecting accounts once their maker is no longer an admin. A link that has connected an account keeps working for its own stack's updates and delete (`apps/api/src/cloudoptics/connectors/access.py:10-11`; [docs/handoff/staging-next-steps.md:69](../handoff/staging-next-steps.md)). A reported delete is checked against AWS before anything is disconnected. Try replay, races, links from removed admins, and a known External ID used against another workspace.
 - **Payment webhooks (Paystack, Stripe).** These are not built yet: there is no billing code on `main` ([docs/prd-trace.yaml](../prd-trace.yaml) item `4a-2`, status `todo`). If stage 4a merges before the test window, add them: signature checks, replay, idempotency, amount and currency tampering, and plan changes that skip payment. If it merges after, order a delta test before billing goes live ([launch-checklist.md](launch-checklist.md) §D).
 
 ### 3.6 Email links
@@ -146,6 +146,12 @@ The worker and some API routes call outside services. Hosts are fixed in code or
 
 AWS responses are untrusted input. Follow them into the database, the UI, CSV exports, emails and, if it is on, the report wording.
 
+### 3.10 Optional add-ons (quote separately)
+
+1. Configuration review of our AWS broker account (IAM, KMS key policy, Roles Anywhere, CloudTrail), DigitalOcean team and App Platform settings.
+2. Review of the CI/CD pipeline and GitHub settings: workflow permissions, environments, fork pull requests, image signing and deploy checks (`.github/workflows/`, [docs/11g §4.4](../11g_runbooks_and_operational_readiness.md#44-image-signing-and-the-admission-check-ops-9)).
+3. The OWASP Top 10 for LLM Applications 2025 against the report wording, if the founder turns it on for launch (§7.7).
+
 ## 4. Out of scope, and why
 
 | Excluded | Why |
@@ -159,12 +165,6 @@ AWS responses are untrusted input. Follow them into the database, the UI, CSV ex
 | A full source-code security audit | The internal second audit does this ([docs/prd-trace.yaml](../prd-trace.yaml) item `3a-1`). Use the source to guide the test; do not quote for a line-by-line review |
 | Cloudoptics' own AWS broker account, DigitalOcean team and GitHub configuration | Optional add-on, quoted separately (§3.10) |
 
-### 3.10 Optional add-ons (quote separately)
-
-1. Configuration review of our AWS broker account (IAM, KMS key policy, Roles Anywhere, CloudTrail), DigitalOcean team and App Platform settings.
-2. Review of the CI/CD pipeline and GitHub settings: workflow permissions, environments, fork pull requests, image signing and deploy checks (`.github/workflows/`, [docs/11g §4.4](../11g_runbooks_and_operational_readiness.md#44-image-signing-and-the-admission-check-ops-9)).
-3. The OWASP Top 10 for LLM Applications 2025 against the report wording, if the founder turns it on for launch (§7.7).
-
 ## 5. Environment and test accounts (owner to provide)
 
 Today there is one environment: the staging app (`infra/digitalocean/app.yaml:3`). No production app spec exists in the repository.
@@ -173,7 +173,7 @@ Today there is one environment: the staging app (`infra/digitalocean/app.yaml:3`
 
 **Settings for the test environment.** Run it as it will run at launch:
 
-- `CLOUDOPTICS_ENVIRONMENT=production`. This turns off `/docs` (`apps/api/src/cloudoptics/main.py:153`) and applies the start-up guard (`apps/api/src/cloudoptics/platform/settings.py:410-420`).
+- `CLOUDOPTICS_ENVIRONMENT=production`. This turns off `/docs` only; `/redoc` and `/openapi.json` stay on (`apps/api/src/cloudoptics/main.py:150-155`). It also applies the start-up guard (`apps/api/src/cloudoptics/platform/settings.py:410-420`).
 - `auth_mode=oidc`, `jobs_mode=queue`, `kms_required=true` and Roles Anywhere broker credentials ([RB-20](../11g_runbooks_and_operational_readiness.md#rb-20-secrets-under-kms-and-broker-credentials-from-roles-anywhere-adr-007) steps 1 to 6).
 - Rate limits on, which is the default (`apps/api/src/cloudoptics/platform/settings.py:295`).
 - Every launch feature switch at its launch value ([launch-checklist.md](launch-checklist.md) §D.2).
@@ -351,8 +351,8 @@ FIRST also says base scores "should not be used alone to assess risk" ([5]). We 
 |---|---|---|---|
 | 24 to 27 Oct 2026 | Template 2.0.2 and 2.0.3 checks against the AWS docs; API-side security review | Setup function takes trust values from its environment; reader roles drop calls that can return secrets; accounts reserved only after a verified assume-role | [docs/handoff/staging-next-steps.md:61](../handoff/staging-next-steps.md), `:67`, `:68` |
 | Nov 2026 | Security audit run 1 (code audit, Sprint 6) | No confirmed findings. Every lead was "needs validation" because no code could be run in a sandbox. Fixes merged in PRs #76, #77, #78 and #83. The report is kept outside the repository | [RB-19](../11g_runbooks_and_operational_readiness.md#rb-19-security-audit-follow-ups), [docs/handoff/staging-next-steps.md:69](../handoff/staging-next-steps.md) |
-| 24 Dec 2026 | Privacy engineering review of the legal pages | 34 decisions for the PM; retention and deletion gaps listed | [docs/legal/decisions-for-pm.md](../legal/decisions-for-pm.md), [docs/legal/sources.md](../legal/sources.md) |
-| 24 to 25 Dec 2026 | Connection budget and outside calls | Pools sized; outside calls moved out of transactions on the main routes; remaining paths listed | [ADR-029](../adr/029-database-connection-budget.md) §8 |
+| 24 Dec 2026 | Privacy engineering review of the legal pages | 34 decisions (D1 to D22, R1 to R12) and 11 draft choices (C1 to C11) for the PM; retention and deletion gaps listed | [docs/legal/decisions-for-pm.md](../legal/decisions-for-pm.md), [docs/legal/sources.md](../legal/sources.md) |
+| 24 to 25 Dec 2026 | Connection budget and outside calls | Pools sized. PR #218 gives the connection back during the outside calls of the scan, the two invites and the workspace-deletion emails, and reports each request's wait for a connection. The paths that still hold one are listed for the next package | [ADR-029](../adr/029-database-connection-budget.md) §8, §9 |
 | Planned, before beta | Second internal security audit, focused on AWS connect, sign-in and everything since the first audit | To do | [docs/prd-trace.yaml](../prd-trace.yaml) item `3a-1` |
 
 The founder shares two things with the chosen firm privately, under NDA: the run-1 audit report and the current list of open leads. Open leads are logged privately, as [RB-19](../11g_runbooks_and_operational_readiness.md#rb-19-security-audit-follow-ups) requires, never in this public repository.
