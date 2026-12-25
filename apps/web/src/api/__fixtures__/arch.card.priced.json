@@ -1,0 +1,145 @@
+{
+  "assumptions": [
+    "The standby doubles the instance hours; storage is the bill's storage times the Multi-AZ to Single-AZ storage price ratio."
+  ],
+  "confidence": "high",
+  "counted": true,
+  "formula": "Added cost, not a saving - the Multi-AZ minus the Single-AZ on-demand price of the class times the hours in a month, plus the storage on the bill times the Multi-AZ to Single-AZ storage price ratio minus one (Price List deployment option).",
+  "iac": "Database:\n  Type: AWS::RDS::DBInstance\n  Properties:\n    MultiAZ: true\n",
+  "money": {
+    "basis": "bill_and_price_list",
+    "direction": "costs_more",
+    "highShown": {
+      "amount": "226.79",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "latest",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
+    },
+    "highUsd": "226.79",
+    "lowShown": {
+      "amount": "226.79",
+      "basis": null,
+      "currency": "USD",
+      "estimated": false,
+      "kind": "latest",
+      "noRate": false,
+      "rate": null,
+      "rateDate": null
+    },
+    "lowUsd": "226.79"
+  },
+  "moveId": "M12",
+  "notes": [],
+  "pillars": [
+    {
+      "effect": "better",
+      "pillar": "Operational excellence",
+      "reason": "Failover to the standby is automatic; nobody has to rebuild the database by hand."
+    },
+    {
+      "effect": "same",
+      "pillar": "Security",
+      "reason": "No change for this pillar."
+    },
+    {
+      "effect": "better",
+      "pillar": "Reliability",
+      "reason": "A standby in another zone takes over when the primary's zone fails."
+    },
+    {
+      "effect": "same",
+      "pillar": "Performance efficiency",
+      "reason": "0 in the ADR; AWS notes write and commit latency can be higher than Single-AZ."
+    },
+    {
+      "effect": "worse",
+      "pillar": "Cost optimisation",
+      "reason": "The standby is charged like a second instance and its storage."
+    },
+    {
+      "effect": "worse",
+      "pillar": "Sustainability",
+      "reason": "A second instance runs all the time."
+    }
+  ],
+  "prices": [
+    {
+      "name": "Single-AZ hour",
+      "priceUsd": "0.2940000000",
+      "publicationDate": "2026-12-18T17:57:24+00:00",
+      "sku": "NG5U8NFEWSCB3ZSC",
+      "unit": "Hrs",
+      "version": "20261218175724"
+    },
+    {
+      "name": "Multi-AZ hour",
+      "priceUsd": "0.5880000000",
+      "publicationDate": "2026-12-18T17:57:24+00:00",
+      "sku": "747F46G54XFQ6WSR",
+      "unit": "Hrs",
+      "version": "20261218175724"
+    },
+    {
+      "name": "Single-AZ storage GB-month",
+      "priceUsd": "0.1330000000",
+      "publicationDate": "2026-12-18T17:57:24+00:00",
+      "sku": "TZ3NMVQHVWKUR3Y4",
+      "unit": "GB-Mo",
+      "version": "20261218175724"
+    },
+    {
+      "name": "Multi-AZ storage GB-month",
+      "priceUsd": "0.2660000000",
+      "publicationDate": "2026-12-18T17:57:24+00:00",
+      "sku": "VUG2HGVQQDQW5MT6",
+      "unit": "GB-Mo",
+      "version": "20261218175724"
+    }
+  ],
+  "reason": null,
+  "recommendationId": null,
+  "rollback": "Modify the DB instance back to Single-AZ; the standby is removed.",
+  "ruleId": null,
+  "sources": [
+    {
+      "readOn": "2026-12-25",
+      "title": "A Multi-AZ DB instance deployment has one standby DB instance that provides failover support, but doesn't serve read traffic.",
+      "url": "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html"
+    },
+    {
+      "readOn": "2026-12-25",
+      "title": "Your production workloads run in at least two isolated locations",
+      "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/rel10-bp01.html"
+    }
+  ],
+  "status": "recommended",
+  "steps": [
+    "Take a snapshot first.",
+    "Modify the DB instance to Multi-AZ, applied in the next maintenance window.",
+    "Test a reboot with failover in a quiet hour."
+  ],
+  "subject": [
+    {
+      "kind": "rds_instance",
+      "label": "db1",
+      "nodeId": "rds-db1"
+    }
+  ],
+  "title": "Multi-AZ for a single-AZ production database",
+  "waIds": [
+    {
+      "id": "REL10-BP01",
+      "title": "Deploy the workload to multiple locations",
+      "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/rel10-bp01.html"
+    },
+    {
+      "id": "REL09-BP01",
+      "title": "Identify and back up all data that needs to be backed up, or reproduce the data from sources",
+      "url": "https://docs.aws.amazon.com/wellarchitected/latest/framework/rel09-bp01.html"
+    }
+  ]
+}

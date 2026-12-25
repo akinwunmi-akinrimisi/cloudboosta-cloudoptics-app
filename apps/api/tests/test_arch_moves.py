@@ -29,7 +29,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from cloudoptics.costmap.arch import detect, plan, prices
-from cloudoptics.costmap.arch.model import ArchInput, LambdaUse, Rec
+from cloudoptics.costmap.arch.model import ArchInput, LambdaUse, Money, Rec
 from cloudoptics.costmap.arch.plan import make_plan, plan_bytes
 from cloudoptics.costmap.deploy.plan import CONFLICT_ORDER
 from cloudoptics.costmap.model import MapNodeRecord
@@ -66,8 +66,9 @@ EMPTY = RateCard([], [], TODAY)
 
 
 def n(node_id: str, kind: str, native: str, **kw: Any) -> MapNodeRecord:
-    return MapNodeRecord(node_id=node_id, kind=kind, native_id=native, account_id=ACCT,
-                         region=REGION, **kw)
+    return MapNodeRecord(
+        node_id=node_id, kind=kind, native_id=native, account_id=ACCT, region=REGION, **kw
+    )
 
 
 def subnet(sid: str, az: str) -> MapNodeRecord:
@@ -81,8 +82,10 @@ def table(rid: str, subnets: list[str], routes: list[dict[str, Any]]) -> MapNode
         rid,
         vpc_id="vpc-1",
         attrs={
-            "Routes": [{"DestinationCidrBlock": "10.0.0.0/16", "GatewayId": "local",
-                        "State": "active"}, *routes],
+            "Routes": [
+                {"DestinationCidrBlock": "10.0.0.0/16", "GatewayId": "local", "State": "active"},
+                *routes,
+            ],
             "Associations": [{"SubnetId": s, "Main": False} for s in subnets],
         },
     )
@@ -97,27 +100,57 @@ def to_endpoint(vpce: str) -> dict[str, Any]:
 
 
 def nat(nid: str, sid: str = "subnet-pub-a") -> MapNodeRecord:
-    return n(f"nat-node-{nid}", "nat_gateway", nid, vpc_id="vpc-1", subnet_id=sid,
-             attrs={"State": "available"})
+    return n(
+        f"nat-node-{nid}",
+        "nat_gateway",
+        nid,
+        vpc_id="vpc-1",
+        subnet_id=sid,
+        attrs={"State": "available"},
+    )
 
 
 def ec2(iid: str, sid: str) -> MapNodeRecord:
-    return n(f"ec2-{iid}", "ec2_instance", iid, vpc_id="vpc-1", subnet_id=sid,
-             arn=f"arn:aws:ec2:{REGION}:{ACCT}:instance/{iid}")
+    return n(
+        f"ec2-{iid}",
+        "ec2_instance",
+        iid,
+        vpc_id="vpc-1",
+        subnet_id=sid,
+        arn=f"arn:aws:ec2:{REGION}:{ACCT}:instance/{iid}",
+    )
 
 
-def rds(name: str, klass: str = "db.r5.large", multi_az: bool = False, **attrs: Any) -> MapNodeRecord:
+def rds(
+    name: str, klass: str = "db.r5.large", multi_az: bool = False, **attrs: Any
+) -> MapNodeRecord:
     arn = f"arn:aws:rds:{REGION}:{ACCT}:db:{name}"
-    return n(f"rds-{name}", "rds_instance", arn, arn=arn, name=name, vpc_id="vpc-1",
-             attrs={"DBInstanceClass": klass, "Engine": "postgres", "MultiAZ": multi_az,
-                    "StorageType": "gp2", **attrs})
+    return n(
+        f"rds-{name}",
+        "rds_instance",
+        arn,
+        arn=arn,
+        name=name,
+        vpc_id="vpc-1",
+        attrs={
+            "DBInstanceClass": klass,
+            "Engine": "postgres",
+            "MultiAZ": multi_az,
+            "StorageType": "gp2",
+            **attrs,
+        },
+    )
 
 
-def cache(name: str, node_type: str = "cache.r5.large", engine: str = "redis",
-          group: str | None = None) -> MapNodeRecord:
+def cache(
+    name: str, node_type: str = "cache.r5.large", engine: str = "redis", group: str | None = None
+) -> MapNodeRecord:
     arn = f"arn:aws:elasticache:{REGION}:{ACCT}:cluster:{name}"
-    attrs: dict[str, Any] = {"CacheNodeType": node_type, "Engine": engine,
-                             "PreferredAvailabilityZone": "eu-west-2a"}
+    attrs: dict[str, Any] = {
+        "CacheNodeType": node_type,
+        "Engine": engine,
+        "PreferredAvailabilityZone": "eu-west-2a",
+    }
     if group:
         attrs["ReplicationGroupId"] = group
     return n(f"ec-{name}", "elasticache", arn, arn=arn, name=name, attrs=attrs)
@@ -125,11 +158,18 @@ def cache(name: str, node_type: str = "cache.r5.large", engine: str = "redis",
 
 def rec(rid: str, rule: str, resource: str, saving: str, **kw: Any) -> Rec:
     now, after = kw.pop("now", None), kw.pop("after", None)
-    return Rec(id=rid, rule_id=rule, account_id=ACCT, region=REGION, resource_id=resource,
-               arn=kw.pop("arn", None), saving_usd=Decimal(saving),
-               cost_now_usd=None if now is None else Decimal(now),
-               cost_after_usd=None if after is None else Decimal(after),
-               confidence=kw.pop("confidence", "high"))
+    return Rec(
+        id=rid,
+        rule_id=rule,
+        account_id=ACCT,
+        region=REGION,
+        resource_id=resource,
+        arn=kw.pop("arn", None),
+        saving_usd=Decimal(saving),
+        cost_now_usd=None if now is None else Decimal(now),
+        cost_after_usd=None if after is None else Decimal(after),
+        confidence=kw.pop("confidence", "high"),
+    )
 
 
 def two_zones_one_nat() -> list[MapNodeRecord]:
@@ -146,13 +186,26 @@ def two_zones_one_nat() -> list[MapNodeRecord]:
     ]
 
 
-def inp(nodes: list[MapNodeRecord], answers: Mapping[str, str | None] = LIVE, *,
-        members: list[str] | None = None, **kw: Any) -> ArchInput:
-    ids = members if members is not None else [x.node_id for x in nodes
-                                               if x.kind not in ("subnet", "route_table")]
+def inp(
+    nodes: list[MapNodeRecord],
+    answers: Mapping[str, str | None] = LIVE,
+    *,
+    members: list[str] | None = None,
+    **kw: Any,
+) -> ArchInput:
+    ids = (
+        members
+        if members is not None
+        else [x.node_id for x in nodes if x.kind not in ("subnet", "route_table")]
+    )
     shares = kw.pop("shares", None) or {i: Decimal(1) for i in ids}
-    return ArchInput(nodes=tuple(nodes), shares=shares, answers=dict(answers),
-                     period_days=kw.pop("period_days", 30), **kw)
+    return ArchInput(
+        nodes=tuple(nodes),
+        shares=shares,
+        answers=dict(answers),
+        period_days=kw.pop("period_days", 30),
+        **kw,
+    )
 
 
 def cards(p: plan.ArchPlan, move_id: str) -> list[plan.Card]:
@@ -166,6 +219,11 @@ def one(p: plan.ArchPlan, move_id: str) -> plan.Card:
 
 def usd(value: str) -> Decimal:
     return Decimal(value)
+
+
+def cash(card: plan.Card) -> Money:
+    assert card.money is not None, card.reason
+    return card.money
 
 
 # --- price references against real rows -------------------------------------------------------
@@ -225,21 +283,33 @@ def test_linked_moves_take_the_recommendation_saving_as_is() -> None:
     nodes = [
         *two_zones_one_nat(),
         n("vol-node", "ebs_volume", "vol-1"),
-        n("alb-node", "alb", "arn:aws:elasticloadbalancing:eu-west-2:111122223333:loadbalancer/app/web/abc",
-          arn="arn:aws:elasticloadbalancing:eu-west-2:111122223333:loadbalancer/app/web/abc",
-          name="web"),
+        n(
+            "alb-node",
+            "alb",
+            "arn:aws:elasticloadbalancing:eu-west-2:111122223333:loadbalancer/app/web/abc",
+            arn="arn:aws:elasticloadbalancing:eu-west-2:111122223333:loadbalancer/app/web/abc",
+            name="web",
+        ),
     ]
     recs = (
         rec("r-gp3", "R3_gp2_gp3", "vol-1", "4.20"),
         rec("r-grav", "R6_graviton", "i-a", "11.11", confidence="medium"),
         rec("r-nat", "R10_idle_nat", "nat-1", "33.85"),
-        rec("r-lb", "R2_idle_lb", "web", "18.40",
-            arn="arn:aws:elasticloadbalancing:eu-west-2:111122223333:loadbalancer/app/web/abc"),
+        rec(
+            "r-lb",
+            "R2_idle_lb",
+            "web",
+            "18.40",
+            arn="arn:aws:elasticloadbalancing:eu-west-2:111122223333:loadbalancer/app/web/abc",
+        ),
         rec("r-sched", "R7_schedule_ec2", "i-b", "40.00", now="60", after="20"),
     )
     p = make_plan(inp(nodes, QUIET, recs=recs), CARD)
-    got = {c.move_id: (c.recommendation_id, c.rule_id, c.money.low, c.money.high, c.money.basis)
-           for c in p.cards if c.money is not None and c.recommendation_id}
+    got = {
+        c.move_id: (c.recommendation_id, c.rule_id, c.money.low, c.money.high, c.money.basis)
+        for c in p.cards
+        if c.money is not None and c.recommendation_id
+    }
     assert got == {
         "M2": ("r-gp3", "R3_gp2_gp3", usd("4.20"), usd("4.20"), "recommendation"),
         "M3": ("r-grav", "R6_graviton", usd("11.11"), usd("11.11"), "recommendation"),
@@ -293,7 +363,10 @@ def test_a_move_never_adds_a_recommendation_twice() -> None:
 
 def test_total_is_each_counted_card_once() -> None:
     nodes = [*two_zones_one_nat(), n("vol-node", "ebs_volume", "vol-1")]
-    recs = (rec("r-gp3", "R3_gp2_gp3", "vol-1", "4.20"), rec("r-nat", "R10_idle_nat", "nat-1", "33.85"))
+    recs = (
+        rec("r-gp3", "R3_gp2_gp3", "vol-1", "4.20"),
+        rec("r-nat", "R10_idle_nat", "nat-1", "33.85"),
+    )
     p = make_plan(inp(nodes, QUIET, recs=recs), CARD)
     counted = [c for c in p.cards if c.counted and c.money and c.money.direction == "saves"]
     assert p.saves_high == sum((c.money.high for c in counted if c.money), Decimal(0))
@@ -308,10 +381,22 @@ def m1_world(*, endpoint: bool = False, bucket_region: str = REGION) -> list[Map
     if endpoint:
         nodes[3] = table("rtb-a", ["subnet-a"], [to_nat("nat-1"), to_endpoint("vpce-s3")])
         nodes[4] = table("rtb-b", ["subnet-b"], [to_nat("nat-1"), to_endpoint("vpce-s3")])
-        nodes.append(n("vpce-node", "vpce_gateway", "vpce-s3", vpc_id="vpc-1",
-                       attrs={"ServiceName": f"com.amazonaws.{REGION}.s3"}))
-    bucket = MapNodeRecord(node_id="s3-node", kind="s3_bucket", native_id="arn:aws:s3:::b",
-                           account_id=ACCT, region=bucket_region)
+        nodes.append(
+            n(
+                "vpce-node",
+                "vpce_gateway",
+                "vpce-s3",
+                vpc_id="vpc-1",
+                attrs={"ServiceName": f"com.amazonaws.{REGION}.s3"},
+            )
+        )
+    bucket = MapNodeRecord(
+        node_id="s3-node",
+        kind="s3_bucket",
+        native_id="arn:aws:s3:::b",
+        account_id=ACCT,
+        region=bucket_region,
+    )
     return [*nodes, bucket]
 
 
@@ -325,8 +410,8 @@ def m1_input(nodes: list[MapNodeRecord], share: str = "0.5") -> ArchInput:
 def test_m1_range_from_zero_to_the_nat_processing_this_application_carries() -> None:
     card = one(make_plan(m1_input(m1_world()), CARD), "M1")
     # 72.00 over 30 days is 73.00 over a 730-hour month; the application carries half.
-    assert (card.money.low, card.money.high) == (usd("0.00"), usd("36.50"))
-    assert card.money.basis == "bill" and card.confidence == "low" and card.status == "recommended"
+    assert (cash(card).low, cash(card).high) == (usd("0.00"), usd("36.50"))
+    assert cash(card).basis == "bill" and card.confidence == "low" and card.status == "recommended"
 
 
 def test_m1_not_when_the_endpoint_is_there_or_no_store_in_the_region() -> None:
@@ -335,9 +420,12 @@ def test_m1_not_when_the_endpoint_is_there_or_no_store_in_the_region() -> None:
 
 
 def test_m1_dynamodb_still_missing_when_only_s3_has_an_endpoint() -> None:
-    nodes = [*m1_world(endpoint=True),
-             MapNodeRecord(node_id="ddb-node", kind="dynamodb_table", native_id="t",
-                           account_id=ACCT, region=REGION)]
+    nodes = [
+        *m1_world(endpoint=True),
+        MapNodeRecord(
+            node_id="ddb-node", kind="dynamodb_table", native_id="t", account_id=ACCT, region=REGION
+        ),
+    ]
     assert one(make_plan(m1_input(nodes), CARD), "M1").status == "recommended"
 
 
@@ -354,8 +442,8 @@ def test_m1_couldnt_check_when_the_nat_share_is_unknown() -> None:
 def test_m4_rds_picks_the_cheapest_graviton_of_the_same_size() -> None:
     card = one(make_plan(inp([rds("db1")], QUIET), CARD), "M4")
     # db.r6g.large 0.264 beats db.r7g.large 0.2805: (0.294 - 0.264) x 730 = 21.90
-    assert card.money.high == usd("21.90") and card.money.low == usd("21.90")
-    assert card.money.basis == "price_list" and card.status == "recommended"
+    assert cash(card).high == usd("21.90") and cash(card).low == usd("21.90")
+    assert cash(card).basis == "price_list" and card.status == "recommended"
     assert [p.sku for p in card.prices] == ["NG5U8NFEWSCB3ZSC", "ZE24YKEEYDU6R6TG"]
 
 
@@ -363,7 +451,7 @@ def test_m4_elasticache_counts_nodes_and_skips_a_dearer_graviton() -> None:
     nodes = [cache("c1", group="rg"), cache("c2", group="rg")]
     card = one(make_plan(inp(nodes, QUIET), CARD), "M4")
     # cache.r7g.large 0.256 is dearer than x86 0.253; r6g 0.240: 2 x (0.253 - 0.240) x 730
-    assert card.money.high == usd("18.98")
+    assert cash(card).high == usd("18.98")
     assert card.subject == ("ec-c1", "ec-c2")
 
 
@@ -405,8 +493,9 @@ def test_m4_a_price_aws_does_not_list_is_no_twin_not_a_question() -> None:
     # not cached: the move can't be checked yet and asks the price job for both
     assert one(asked, "M4").status == "couldnt_check"
     assert {r.filters["instanceType"] for r, _ in asked.missing} == set(graviton)
-    misses = {prices.key(prices.rds_instance("postgres", c, multi_az=False), REGION)
-              for c in graviton}
+    misses = {
+        prices.key(prices.rds_instance("postgres", c, multi_az=False), REGION) for c in graviton
+    }
     p = make_plan(inp([rds("db1")], QUIET), card, misses=frozenset(misses))
     assert not cards(p, "M4") and not p.missing
 
@@ -416,12 +505,13 @@ def test_m4_a_price_aws_does_not_list_is_no_twin_not_a_question() -> None:
 
 def test_m5_saving_is_the_x86_bill_times_one_minus_the_price_ratio() -> None:
     fn = n("fn-node", "lambda", f"arn:aws:lambda:{REGION}:{ACCT}:function:f")
-    use = {"fn-node": LambdaUse(x86_gb_seconds=Decimal(720_000),
-                                x86_cost_usd=Decimal("12.0000240"))}
+    use = {
+        "fn-node": LambdaUse(x86_gb_seconds=Decimal(720_000), x86_cost_usd=Decimal("12.0000240"))
+    }
     card = one(make_plan(inp([fn], QUIET, lambda_use=use), CARD), "M5")
     # Month: 730,000 GB-s costing 12.166691; arm64 9.733382 for the same: 2.433309
-    assert card.money.high == usd("2.43") and card.confidence == "medium"
-    assert card.money.basis == "bill_and_price_list"
+    assert cash(card).high == usd("2.43") and card.confidence == "medium"
+    assert cash(card).basis == "bill_and_price_list"
 
 
 def test_m5_not_without_x86_usage_or_with_a_free_bill() -> None:
@@ -466,7 +556,7 @@ def test_m7_saving_is_hours_of_removed_nats_minus_the_inter_az_transfer() -> Non
     card = one(p, "M7")
     # 2 x 0.05 x 730 = 73.00; nat-2 and nat-3 processed 36.50 each a month = 730 GB each;
     # 1460 GB x 0.01 x 2 (in and out) = 29.20; 73.00 - 29.20 = 43.80
-    assert card.money.high == usd("43.80") and card.status == "recommended"
+    assert cash(card).high == usd("43.80") and card.status == "recommended"
     assert card.confidence == "medium"
     assert card.subject == ("nat-node-nat-2", "nat-node-nat-3")  # the busiest one stays
 
@@ -480,7 +570,9 @@ def test_m7_never_for_a_live_application_with_low_tolerance() -> None:
 
 
 def test_m7_not_when_another_application_on_the_nat_is_live() -> None:
-    users = {f"nat-node-nat-{i}": (QUIET,) for i in (1, 2, 3)}
+    users: dict[str, tuple[Mapping[str, str | None], ...]] = {
+        f"nat-node-nat-{i}": (QUIET,) for i in (1, 2, 3)
+    }
     users["nat-node-nat-2"] = (QUIET, LIVE)
     assert not cards(make_plan(inp(three_nats(), QUIET, cost=m7_cost(), users=users), CARD), "M7")
 
@@ -493,11 +585,15 @@ def test_m7_needs_answers_when_unanswered() -> None:
 
 
 def test_m11_adds_a_nat_per_zone_for_a_live_application() -> None:
-    nodes = [*two_zones_one_nat(), subnet("subnet-c", "eu-west-2c"),
-             table("rtb-c", ["subnet-c"], [to_nat("nat-1")]), ec2("i-c", "subnet-c")]
+    nodes = [
+        *two_zones_one_nat(),
+        subnet("subnet-c", "eu-west-2c"),
+        table("rtb-c", ["subnet-c"], [to_nat("nat-1")]),
+        ec2("i-c", "subnet-c"),
+    ]
     card = one(make_plan(inp(nodes, LIVE), CARD), "M11")
     # (3 zones - 1) x 0.05 x 730 = 73.00 added
-    assert card.money.direction == "costs_more" and card.money.high == usd("73.00")
+    assert cash(card).direction == "costs_more" and cash(card).high == usd("73.00")
     assert card.status == "recommended"
 
 
@@ -559,7 +655,7 @@ def test_m12_added_cost_is_instance_and_storage_difference() -> None:
     cost = {"rds-db1": {"storage": Decimal("12.00"), "compute": Decimal("211")}}
     card = one(make_plan(inp([rds("db1")], LIVE, cost=cost), CARD), "M12")
     # (0.588 - 0.294) x 730 = 214.62; storage 12.00 -> 12.1666... a month x (0.266/0.133 - 1)
-    assert card.money.direction == "costs_more" and card.money.high == usd("226.79")
+    assert cash(card).direction == "costs_more" and cash(card).high == usd("226.79")
     assert card.status == "recommended"
 
 
@@ -573,25 +669,29 @@ def test_m12_not_for_multi_az_aurora_or_other_storage() -> None:
 def test_m4_after_m12_compares_multi_az_prices() -> None:
     card = one(make_plan(inp([rds("db1")], LIVE), CARD), "M4")
     # after M12 the database is Multi-AZ: (0.588 - 0.529) x 730 = 43.07
-    assert card.money.high == usd("43.07")
+    assert cash(card).high == usd("43.07")
 
 
 def test_m4_after_m8_uses_the_scheduled_hours() -> None:
     recs = (rec("s", "R7_schedule_rds", "db1", "50", now="100", after="50"),)
     p = make_plan(inp([rds("db1")], QUIET, recs=recs), CARD)
-    assert one(p, "M8").money.high == usd("50")
-    assert one(p, "M4").money.high == usd("10.95")  # 21.90 x 50/100
+    assert cash(one(p, "M8")).high == usd("50")
+    assert cash(one(p, "M4")).high == usd("10.95")  # 21.90 x 50/100
 
 
 # --- the gates and the order ---------------------------------------------------------------------
 
 
 def test_security_note_for_network_moves_with_sensitive_data() -> None:
-    users = {f"nat-node-nat-{i}": (QUIET,) for i in (1, 2, 3)}
-    for sensitivity, noted in (("personal", True), ("payment_or_health", True),
-                               ("internal", False), (None, False)):
+    nats = [f"nat-node-nat-{i}" for i in (1, 2, 3)]
+    for sensitivity, noted in (
+        ("personal", True),
+        ("payment_or_health", True),
+        ("internal", False),
+        (None, False),
+    ):
         answers = {**QUIET, "sensitivity": sensitivity}
-        users = {k: (answers,) for k in users}
+        users = {k: (answers,) for k in nats}
         p = make_plan(inp(three_nats(), answers, cost=m7_cost(), users=users), CARD)
         assert any("Security" in x for x in one(p, "M7").notes) is noted, sensitivity
     p = make_plan(inp([rds("db1")], {**QUIET, "sensitivity": "personal"}), CARD)
@@ -623,7 +723,7 @@ def test_gate_function() -> None:
 
 
 def test_order_follows_adr_023_conflict_order() -> None:
-    assert plan.ORDER == tuple(m for m in CONFLICT_ORDER if m != "M9")
+    assert tuple(m for m in CONFLICT_ORDER if m != "M9") == plan.ORDER
     nodes = [*two_zones_one_nat(), rds("db1"), n("vol-node", "ebs_volume", "vol-1")]
     recs = (rec("v", "R3_gp2_gp3", "vol-1", "1"),)
     p = make_plan(inp(nodes, LIVE, recs=recs), CARD)
@@ -640,16 +740,22 @@ def test_removed_nat_is_not_reconsidered() -> None:
     m7 = one(p, "M7")
     assert m7.facts["arch.nat_count"] == 2
     # one NAT removed: 0.05 x 730 = 36.50 minus nat-2's 730 GB x 0.02 = 14.60 -> 21.90
-    assert m7.money.high == usd("21.90")
+    assert cash(m7).high == usd("21.90")
 
 
 # --- determinism ---------------------------------------------------------------------------------
 
 
 def _world() -> ArchInput:
-    nodes = [*three_nats(), rds("db1"), cache("c1"), n("vol-node", "ebs_volume", "vol-1"),
-             MapNodeRecord(node_id="s3-node", kind="s3_bucket", native_id="b", account_id=ACCT,
-                           region=REGION)]
+    nodes = [
+        *three_nats(),
+        rds("db1"),
+        cache("c1"),
+        n("vol-node", "ebs_volume", "vol-1"),
+        MapNodeRecord(
+            node_id="s3-node", kind="s3_bucket", native_id="b", account_id=ACCT, region=REGION
+        ),
+    ]
     users = {f"nat-node-nat-{i}": (QUIET,) for i in (1, 2, 3)}
     recs = (rec("v", "R3_gp2_gp3", "vol-1", "1.10"), rec("g", "R6_graviton", "i-a", "9.99"))
     return inp(nodes, QUIET, cost=m7_cost(), users=users, recs=recs)
@@ -673,3 +779,34 @@ def test_plan_bytes_are_canonical_json() -> None:
     data = json.loads(raw)
     assert raw == json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
     assert data["order"] == list(plan.ORDER)
+
+
+# --- a priced card, for the web's type ------------------------------------------------------------
+
+WEB_FIXTURES = Path(__file__).resolve().parents[3] / "apps" / "web" / "src" / "api" / "__fixtures__"
+
+
+def test_priced_card_capture_written() -> None:
+    """The route's own card view (``arch_routes._card``) of M12 on real eu-west-2 rows, with the
+    four prices it read, for ``ArchMoveCard`` in ``types.ts``. The route's capture
+    (``test_arch_routes``) has no cached us-east-1 prices, so its cards carry none."""
+    from cloudoptics.costmap import arch_routes
+    from cloudoptics.costmap import deploy_views as dv
+    from cloudoptics.fx import shown as fx_shown
+
+    cost = {"rds-db1": {"storage": Decimal("12.00"), "compute": Decimal("211")}}
+    inp_ = inp([rds("db1")], LIVE, cost=cost)
+    card = one(make_plan(inp_, CARD), "M12")
+    view = arch_routes._card(card, {x.node_id: x for x in inp_.nodes})
+    dv.show_ranges(view, fx_shown.USD_SHOWER)
+    data = view.model_dump(mode="json", by_alias=True)
+    assert [p["sku"] for p in data["prices"]] == [
+        "NG5U8NFEWSCB3ZSC",
+        "747F46G54XFQ6WSR",
+        "TZ3NMVQHVWKUR3Y4",
+        "VUG2HGVQQDQW5MT6",
+    ]
+    assert data["money"]["highShown"]["amount"] == "226.79"
+    assert data["subject"] == [{"nodeId": "rds-db1", "kind": "rds_instance", "label": "db1"}]
+    out = WEB_FIXTURES / "arch.card.priced.json"
+    out.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", "utf-8")

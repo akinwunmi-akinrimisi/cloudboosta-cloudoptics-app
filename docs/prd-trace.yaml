@@ -837,12 +837,20 @@ items:
       - "apps/api/tests/test_moves_catalogue.py::test_pillars_six_in_order"
       - "apps/api/tests/test_moves_catalogue.py::test_iac_renders_from_declared_facts_only"
       - "apps/api/tests/test_options_catalogue.py::test_every_entry_loads_and_is_fresh"
-    note: "The catalogue schema and moves M13 to M36 (minus three left out on purpose) exist. Moves M1 to M12 are not built."
+      - "apps/api/tests/test_arch_moves.py::test_m1_range_from_zero_to_the_nat_processing_this_application_carries"
+      - "apps/api/tests/test_arch_moves.py::test_m7_saving_is_hours_of_removed_nats_minus_the_inter_az_transfer"
+      - "apps/api/tests/test_arch_moves.py::test_linked_moves_take_the_recommendation_saving_as_is"
+      - "apps/api/tests/test_arch_moves.py::test_plan_bytes_ignore_input_order"
+      - "apps/api/tests/test_arch_routes.py::test_a_viewer_reads_the_moves_in_the_conflict_order"
+      - "apps/web/src/api/archCaptures.test.ts::the route capture parses as ArchMovesView"
+    note: "The catalogue schema and moves M13 to M36 (minus three left out on purpose) exist. Moves M1 to M8 and M10 to M12 are built behind the costmap_moves setting, which is off (25 Dec 2026). M9 (CloudWatch) is not built yet; it is the next PR."
   - id: 5b-2
     text: "Deployment-model recommendations (ADR-024) are delivered earlier, in stage 3d, with the catalogue schema, planner and report page they need; the moves M1 to M12 and the report diagrams stay here"
-    status: todo
-    tests: []
-    note: "This bullet says M1 to M12 and the report diagrams stay in 5b. Neither is built."
+    status: partial
+    tests:
+      - "apps/api/tests/test_arch_moves.py::test_order_follows_adr_023_conflict_order"
+      - "apps/api/tests/test_arch_routes.py::test_a_viewer_reads_the_moves_in_the_conflict_order"
+    note: "This bullet says M1 to M12 and the report diagrams stay in 5b. M1 to M8 and M10 to M12 are built behind the costmap_moves setting, which is off (25 Dec 2026). M9 and the report diagrams are not built."
   - id: 5b-3
     text: "\"What we couldn't see\" on every map"
     status: done
@@ -1538,13 +1546,21 @@ items:
       - "apps/api/tests/test_moves_catalogue.py::test_all_moves_load"
       - "apps/api/tests/test_moves_catalogue.py::test_pillars_six_in_order"
       - "apps/api/tests/test_moves_catalogue.py::test_no_numeric_saving"
-    note: "Catalogue is fixed and reviewed for M13 to M36; M1 to M12 not built."
+      - "apps/api/tests/test_arch_moves.py::test_total_is_each_counted_card_once"
+      - "apps/api/tests/test_arch_moves.py::test_m4_couldnt_check_without_cached_prices_and_asks_for_them"
+      - "apps/api/tests/test_arch_routes.py::test_a_viewer_reads_the_moves_in_the_conflict_order"
+      - "apps/web/src/api/archCaptures.test.ts::the capture covers each status the route sent"
+    note: "The catalogue is fixed and reviewed for M1 to M8 and M10 to M36. M1 to M8 and M10 to M12 show the saving, the six pillars, assumptions, confidence, steps, code and rollback, behind the costmap_moves setting, which is off (25 Dec 2026). M9 is not built yet."
   - id: MAP-AC6
     text: "Includes moves that cost more where a live application lacks resilience."
-    status: partial
+    status: gated
     tests:
       - "apps/api/tests/test_deploy_replatform.py::test_m31_shown_even_when_dearer"
-    note: "One resilience move (M31) can cost more; the general rule across the catalogue is not tested."
+      - "apps/api/tests/test_arch_moves.py::test_m11_adds_a_nat_per_zone_for_a_live_application"
+      - "apps/api/tests/test_arch_moves.py::test_m12_added_cost_is_instance_and_storage_difference"
+      - "apps/api/tests/test_arch_moves.py::test_m11_and_m12_only_for_live_low_tolerance"
+      - "apps/api/tests/test_arch_moves.py::test_gate_function"
+    note: "M11 (a NAT gateway per zone) and M12 (RDS Multi-AZ) show the added cost for live applications only, and the gate keeps every cost-more move away from applications that are not live. Built behind the costmap_moves setting, which is off (25 Dec 2026)."
   - id: MAP-AC7
     text: "Every map lists \"what we couldn't see\" and how to let us see more."
     status: done
@@ -1560,6 +1576,8 @@ items:
       - "apps/api/tests/test_cfn_map_role.py::test_never_called_actions_are_denied"
       - "apps/api/tests/test_deploy_routes_done.py::test_mark_done_records_and_calls_nothing"
       - "apps/api/tests/test_costmap_diagram_routes.py::test_diagram_routes_make_no_aws_calls"
+      - "apps/api/tests/test_arch_routes.py::test_the_router_only_reads"
+      - "apps/api/tests/test_arch_routes.py::test_reading_the_moves_builds_no_aws_client"
   - id: ARC-AC1
     text: "Recommends only from a fixed, reviewed, versioned catalogue of deployment options and moves (ADR-024 §3, M13 to M36), with dated official sources and prices from AWS at run time."
     status: done

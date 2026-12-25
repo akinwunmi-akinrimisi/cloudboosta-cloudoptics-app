@@ -13,9 +13,9 @@ the endpoint is in us-east-1. Filters are ``TERM_MATCH`` for ``attr: value`` and
 https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_pricing_Filter.html,
 read 20 Dec 2026), plus the Region: ``regionCode``, or ``fromRegionCode`` for AWSDataTransfer,
 whose rows carry no ``regionCode`` (they name the Region the data leaves and the one it reaches;
-public bulk file for eu-west-2, version 20261216201215, read 25 Dec 2026). Placeholder filters (``$variant`` …) are left out of the
-call, so one fetch caches every variant and the rate card picks one. ``usagetype__bare`` is
-sent as ``CONTAINS`` and checked exactly by the rate card.
+public bulk file for eu-west-2, version 20261216201215, read 25 Dec 2026). Placeholder filters
+(``$variant`` …) are left out of the call, so one fetch caches every variant and the rate card
+picks one. ``usagetype__bare`` is sent as ``CONTAINS`` and checked exactly by the rate card.
 
 **Pacing.** "Some Price List Query API and Price List Bulk API operations are throttled by using a
 token bucket scheme to maintain service availability." GetProducts: bucket 10, refill 5 a second,

@@ -90,7 +90,8 @@ def _score(text: str) -> int | str:
 
 
 def _plain(cell: str) -> str:
-    """An ADR-023 table cell without its asides: "−1 (rebuild and test)" is "−1"."""
+    """An ADR-023 table cell without its asides: "-1 (rebuild and test)" is "-1" (the ADR
+    writes a minus sign there)."""
     return re.sub(r"\s*\([^)]*\)", "", cell)
 
 
@@ -169,9 +170,7 @@ def test_all_moves_load() -> None:
     assert re.fullmatch(r"m[0-9a-f]{12}", cat.moves_version)
     for move_id, move in cat.moves.items():
         number = int(move_id[1:])
-        expected_kind = (
-            "architecture" if number <= 12 else "tune" if number <= 23 else "replatform"
-        )
+        expected_kind = "architecture" if number <= 12 else "tune" if number <= 23 else "replatform"
         assert move.kind == expected_kind, move_id
 
 
@@ -432,9 +431,9 @@ def test_architecture_moves_gates_in_catalogue() -> None:
     assert list(arch) == ARCHITECTURE
     for move_id in ("M3", "M4", "M5"):
         assert arch[move_id].safe_without_answers == "no", move_id
-    costs_more = {i for i, m in arch.items() if int(m.pillars[4].score) < 0}  # type: ignore[arg-type]
+    costs_more = {i for i, m in arch.items() if int(m.pillars[4].score) < 0}
     assert costs_more == {"M11", "M12"}
-    lowers_reliability = {i for i, m in arch.items() if int(m.pillars[2].score) < 0}  # type: ignore[arg-type]
+    lowers_reliability = {i for i, m in arch.items() if int(m.pillars[2].score) < 0}
     assert lowers_reliability == {"M7"}  # M9 joins it in A2
     for move_id in costs_more | lowers_reliability:
         assert {"answers.live", "answers.downtime"} <= set(arch[move_id].requires), move_id

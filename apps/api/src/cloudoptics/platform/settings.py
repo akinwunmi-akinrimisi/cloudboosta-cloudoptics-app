@@ -260,7 +260,8 @@ class Settings(BaseSettings):
     # Cost map stage 5b, the architecture moves M1-M12 (ADR-023 §6; 5b-MOVES): advice only, no
     # AWS call. Off everywhere until the owner turns it on for the listed workspaces only
     # (comma-separated workspace ids; empty means none); elsewhere its route answers 404 and its
-    # price job does nothing. Env CLOUDOPTICS_COSTMAP_MOVES and CLOUDOPTICS_COSTMAP_MOVES_WORKSPACES.
+    # price job does nothing. Env CLOUDOPTICS_COSTMAP_MOVES and
+    # CLOUDOPTICS_COSTMAP_MOVES_WORKSPACES.
     costmap_moves: bool = False
     costmap_moves_workspaces: str = ""
     # The monthly acceptance judges (a), (b) and (c) (ADR-024 §8, plan Task 38): on for staging

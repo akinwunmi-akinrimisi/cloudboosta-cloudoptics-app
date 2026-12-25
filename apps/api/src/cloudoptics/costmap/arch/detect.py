@@ -161,7 +161,9 @@ class Ctx:
             if x.node_id not in self.inp.shares or x.kind in ("subnet", "nat_gateway"):
                 continue
             network = x.attrs.get("networkConfiguration")
-            config = (network.get("awsvpcConfiguration") if isinstance(network, dict) else None) or {}
+            config = (
+                network.get("awsvpcConfiguration") if isinstance(network, dict) else None
+            ) or {}
             for sid in [x.subnet_id, *(config.get("subnets") or [])]:
                 if sid:
                     natives.add((x.account_id, str(x.region), str(sid)))
@@ -254,7 +256,7 @@ def linked(ctx: Ctx, move: Move) -> list[Candidate]:
     return out
 
 
-# --- M1 gateway endpoint ----------------------------------------------------------------------------
+# --- M1 gateway endpoint --------------------------------------------------------------------------
 
 
 def m1(ctx: Ctx) -> list[Candidate]:
@@ -275,17 +277,19 @@ def m1(ctx: Ctx) -> list[Candidate]:
         # The processing of each NAT gateway the application's traffic passed through on the
         # bill: one M7 removed sends the same traffic, charged the same, through the kept one.
         nats = sorted({nat.node_id for _, nat in tables.values()})
-        high: Decimal | None = Decimal(0)
-        for nat_id in nats:
-            share, bill = ctx.inp.shares.get(nat_id), ctx.bill(nat_id, "data_processing")
-            high = None if high is None or share is None or bill is None else high + bill * share
+        shares = [ctx.inp.shares.get(i) for i in nats]
+        bills = [ctx.bill(i, "data_processing") for i in nats]
+        high: Decimal | None = None
+        reason = NO_SPLIT if None in shares else NO_BILL if None in bills else None
+        if reason is None:
+            high = sum((b * s for b, s in zip(bills, shares, strict=True) if b and s), Decimal(0))
         out.append(
             Candidate(
                 subject=(*sorted(tables), *nats),
                 keys=frozenset({vpc}),
                 facts={"arch.nat_default_route": True, "arch.endpoint_missing": bool(missing)},
                 money=None if high is None else Money("saves", q(Decimal(0)), q(high), "bill"),
-                reason=NO_SPLIT if high is None else None,
+                reason=reason,
                 assumptions=(
                     f"Services without a gateway endpoint: {', '.join(missing) or 'none'}.",
                     "Without flow logs, the part of the NAT gateway's data processing that goes "
@@ -296,7 +300,7 @@ def m1(ctx: Ctx) -> list[Candidate]:
     return out
 
 
-# --- M4 Graviton for RDS and ElastiCache --------------------------------------------------------------
+# --- M4 Graviton for RDS and ElastiCache ----------------------------------------------------------
 
 
 def _graviton(
@@ -377,7 +381,7 @@ def m4(ctx: Ctx) -> list[Candidate]:
     return out
 
 
-# --- M5 Lambda on arm64 ---------------------------------------------------------------------------------
+# --- M5 Lambda on arm64 ---------------------------------------------------------------------------
 
 
 def m5(ctx: Ctx) -> list[Candidate]:
@@ -415,7 +419,7 @@ def m5(ctx: Ctx) -> list[Candidate]:
     return out
 
 
-# --- M7 and M11 NAT gateways per zone -------------------------------------------------------------------
+# --- M7 and M11 NAT gateways per zone -------------------------------------------------------------
 
 
 def _tolerant(answers: Mapping[str, str | None]) -> bool | None:
@@ -531,7 +535,7 @@ def m11(ctx: Ctx) -> list[Candidate]:
     return out
 
 
-# --- M12 Multi-AZ ---------------------------------------------------------------------------------------
+# --- M12 Multi-AZ ---------------------------------------------------------------------------------
 
 
 def _multi_az(i: str) -> Callable[[World], None]:

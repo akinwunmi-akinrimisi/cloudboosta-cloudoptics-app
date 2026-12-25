@@ -38,7 +38,7 @@ RDS_ENGINES = {"postgres": "PostgreSQL", "mysql": "MySQL", "mariadb": "MariaDB"}
 #: Price List ``cacheEngine`` per ElastiCache ``Engine``.
 CACHE_ENGINES = {"redis": "Redis", "valkey": "Valkey", "memcached": "Memcached"}
 RDS_STORAGE = {"gp2": "GP2", "gp3": "GP3"}
-#: x86 family -> Graviton families, newest first (EC2 instance type names: "g – AWS Graviton
+#: x86 family -> Graviton families, newest first (EC2 instance type names: "g - AWS Graviton
 #: processors"; ElastiCache supported node types list m7g, m6g, r7g, r6g and t4g).
 GRAVITON = {"m": ("m7g", "m6g"), "r": ("r7g", "r6g"), "t": ("t4g",)}
 _CLASS = re.compile(
@@ -106,7 +106,9 @@ def rds_storage(engine: str, storage: str, *, multi_az: bool) -> PriceRef:
             "productFamily": "Database Storage",
             "databaseEngine": RDS_ENGINES[engine],
             "deploymentOption": "Multi-AZ" if multi_az else "Single-AZ",
-            "usagetype__bare": f"RDS:Multi-AZ-{kind}-Storage" if multi_az else f"RDS:{kind}-Storage",
+            "usagetype__bare": f"RDS:Multi-AZ-{kind}-Storage"
+            if multi_az
+            else f"RDS:{kind}-Storage",
         },
     )
 

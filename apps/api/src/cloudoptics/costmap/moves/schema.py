@@ -110,9 +110,9 @@ class Move(_Model):
             raise ValueError(f"{self.id}: M1-M12 and only they are architecture moves")
         if self.kind != "architecture" and (self.linked_rules or self.changes_network):
             raise ValueError(f"{self.id}: linked_rules and changes_network are architecture only")
-        if self.kind == "architecture" and self.safe_without_answers == "no":
-            if not any(r.startswith("answers.") for r in self.requires):
-                raise ValueError(f"{self.id}: a move not safe without answers names them")
+        asks = any(r.startswith("answers.") for r in self.requires)
+        if self.kind == "architecture" and self.safe_without_answers == "no" and not asks:
+            raise ValueError(f"{self.id}: a move not safe without answers names them")
         if self.kind == "replatform":
             if self.safe_without_answers != "no":
                 raise ValueError(f"{self.id}: a re-platform move is never safe without answers")

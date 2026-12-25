@@ -145,8 +145,8 @@ def make_plan(
             reason = None
             if verdict == "needs_answers":
                 status, money = "needs_answers", None
-                missing = [QUESTIONS.get(k, k) for k in _needed(move) if not inp.answers.get(k)]
-                reason = f"Needs your answers first: {', '.join(missing)}."
+                unasked = [QUESTIONS.get(k, k) for k in _needed(move) if not inp.answers.get(k)]
+                reason = f"Needs your answers first: {', '.join(unasked)}."
             elif hit is UNKNOWN or money is None:
                 status, money = "couldnt_check", None
                 reason = cand.reason or detect.NO_BILL

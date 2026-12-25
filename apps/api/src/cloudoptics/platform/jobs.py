@@ -98,6 +98,8 @@ TASK_TIMEOUTS: dict[str, int] = {
     # stored (no AWS calls). The work stops itself at 240 s (drift_jobs.DRIFT_TIMEOUT_S, S50);
     # this leaves room for the reads before it and the write after it.
     "costmap:costmap.drift": 10 * 60,
+    # 5b-MOVES: at most 40 refs from our account, paced at 5 a second (arch_jobs.MAX_REFS).
+    "costmap:costmap.arch_prices": 5 * 60,
 }
 #: A worker with no heartbeat for this long is gone (it beats every 10 s).
 STALLED_AFTER_SECONDS = 120
@@ -210,6 +212,7 @@ def get_job_app() -> procrastinate.App:
     from cloudoptics.budgets.jobs import blueprint as budget_jobs
     from cloudoptics.commitments.jobs import blueprint as commitment_jobs
     from cloudoptics.connectors.jobs import blueprint as connector_jobs
+    from cloudoptics.costmap.arch_jobs import blueprint as costmap_arch_jobs
     from cloudoptics.costmap.deploy_jobs import blueprint as costmap_deploy_jobs
     from cloudoptics.costmap.jobs import blueprint as costmap_jobs
     from cloudoptics.credits.jobs import blueprint as credit_jobs
@@ -249,6 +252,7 @@ def get_job_app() -> procrastinate.App:
     app.add_tasks_from(export_jobs, namespace="exports")
     app.add_tasks_from(costmap_jobs, namespace="costmap")
     app.add_tasks_from(costmap_deploy_jobs, namespace="costmap")
+    app.add_tasks_from(costmap_arch_jobs, namespace="costmap")
     app.add_tasks_from(location_jobs, namespace="location")
     app.add_tasks_from(blueprint, namespace="platform")
     return app

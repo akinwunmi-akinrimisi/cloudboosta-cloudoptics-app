@@ -1,8 +1,8 @@
 """Load and check the move catalogue (ADR-024 §5, §6.1; plan Task 12; S42, S45, AC8).
 
-One YAML file per move (``m1.yaml`` … ``m36.yaml``) plus ``wa_ids.yaml``, the Well-Architected best-practice
-ids the moves may cite (consolidated framework, release of 16 Nov 2026). Load-time rules, each
-raising ``CatalogueError`` naming the file:
+One YAML file per move (``m1.yaml`` … ``m36.yaml``) plus ``wa_ids.yaml``, the Well-Architected
+best-practice ids the moves may cite (consolidated framework, release of 16 Nov 2026).
+Load-time rules, each raising ``CatalogueError`` naming the file:
 
 - the schema (``moves/schema.py``) and S42 (no price keys; "up to X%" only in claims or quotes);
 - ``detect`` and every confidence rule compile against ``options/facts.yaml``, with string

@@ -24,7 +24,7 @@ import type {
   SplitInput,
   SplitSaved,
 } from './costmap'
-import type { DayRate, DeployApi } from './deploy'
+import type { DayRate, DeployApi, PillarLine, SourceLine, WaId } from './deploy'
 import type { PartnerApi } from './partners'
 
 export type Role = 'admin' | 'member' | 'viewer'
@@ -2063,6 +2063,89 @@ export class ApiError extends Error {
     this.fieldErrors = fieldErrors
     this.code = code
     this.retryAfter = retryAfter
+  }
+}
+
+// --- Cost map 5b-MOVES: the architecture moves M1-M12 (ADR-023 §6, §9) ---------------------------
+// GET /v1/tenants/{t}/map/applications/{g}/architecture-moves (viewers and up; 404 "Not available
+// for this workspace." while the setting is off). Advice only: nothing applies a move. Written by
+// apps/api/tests/test_arch_routes.py (capture __fixtures__/arch.moves.json) and
+// test_arch_moves.py (one priced card, __fixtures__/arch.card.priced.json).
+
+export type ArchMoveStatus = 'recommended' | 'needs_answers' | 'couldnt_check'
+export type ArchMoneyBasis = 'recommendation' | 'bill' | 'price_list' | 'bill_and_price_list'
+
+/** A month (730 hours) of saving, or of the cost resilience adds; low < high when a share is
+ * not known (M1). USD decimal strings and the reader's amounts, converted by the API. */
+export interface ArchMoney {
+  direction: 'saves' | 'costs_more'
+  lowUsd: string
+  lowShown: Shown | null
+  highUsd: string
+  highShown: Shown | null
+  basis: ArchMoneyBasis
+}
+
+/** One Price List rate a figure used, in USD as AWS lists it (never converted). */
+export interface ArchPrice {
+  name: string
+  sku: string
+  priceUsd: string
+  unit: string
+  version: string
+  publicationDate: string
+}
+
+export interface ArchSubject {
+  nodeId: string
+  kind: string
+  /** A name or a short id, never an ARN. */
+  label: string
+}
+
+export interface ArchMoveCard {
+  moveId: string
+  title: string
+  status: ArchMoveStatus
+  reason: string | null
+  subject: ArchSubject[]
+  money: ArchMoney | null
+  /** In the totals (a recommendation counts once). */
+  counted: boolean
+  confidence: 'low' | 'medium' | 'high'
+  notes: string[]
+  assumptions: string[]
+  formula: string
+  prices: ArchPrice[]
+  /** The analysis recommendation whose saving this is (M2, M3, M6, M8, M10). */
+  recommendationId: string | null
+  ruleId: string | null
+  pillars: PillarLine[]
+  waIds: WaId[]
+  steps: string[]
+  iac: string | null
+  rollback: string
+  sources: SourceLine[]
+}
+
+export interface ArchMovesView {
+  groupId: string
+  snapshotId: string | null
+  state: 'ready' | 'no_costs'
+  movesVersion: string
+  order: string[]
+  /** Moves not in this release (M9). */
+  deferred: string[]
+  periodDays: number | null
+  pricesPending: boolean
+  cards: ArchMoveCard[]
+  totals: {
+    savesLowUsd: string
+    savesLowShown: Shown | null
+    savesHighUsd: string
+    savesHighShown: Shown | null
+    costsMoreUsd: string
+    costsMoreShown: Shown | null
   }
 }
 

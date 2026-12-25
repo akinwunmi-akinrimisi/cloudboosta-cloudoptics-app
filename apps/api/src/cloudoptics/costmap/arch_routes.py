@@ -1,0 +1,398 @@
+"""The architecture moves M1-M12 of one application (ADR-023 §6 and §9; 5b-MOVES PR A).
+
+``GET /v1/tenants/{t}/map/applications/{g}/architecture-moves`` (viewers and up, through
+``require_role``, so a connect-invite session never gets here; a group outside the path's
+workspace is a 404, with row-level security as the second layer). While ``costmap_moves`` is off
+for the workspace it answers 404 ``{"detail": "Not available for this workspace."}`` after the
+membership check, as every S5b route does (``deploy_routes.DeployNotAvailableError``). S5b's
+``GET …/moves`` lists the tune moves of a report; this one is separate so neither changes.
+
+**Reads only** (AC8: no apply endpoint, no AWS call, no outside service, no AI): the group and its
+answers; the connection's newest costed snapshot (``cost_routes._costed``), whose period scales
+bill figures to a month; the application's memberships with a share; the network of their VPCs
+(subnets, route tables, NAT gateways, gateway endpoints); each node's bill by usage group
+(``map_cost``); the answers of every application using those NAT gateways; the open, primary
+recommendations of the linked analysis rules (M2, M3, M6, M8, M10) in the application's accounts;
+each function's x86 duration lines (``deploy_jobs.priced_lines``); and our cached Price List
+(``price_source.load_rate_card``). The planner (``arch.plan``) is pure. References the cache
+cannot answer are queued for ``costmap.arch_prices`` once the request commits (``arch_jobs``).
+
+Money is USD in ``…Usd`` and the reader's currency at today's rate in ``…Shown``, converted and
+rounded here, never on the web (CUR AC7, as ``deploy_routes._shown``). Labels are names or short
+ids, never ARNs. M9 is deferred to PR A2 (``deferred``).
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from cloudoptics.costmap import (
+    arch_jobs,
+    build,
+    cost_routes,
+    deploy_jobs,
+    group_routes,
+    price_source,
+)
+from cloudoptics.costmap import deploy_views as dv
+from cloudoptics.costmap.arch import plan as arch_plan
+from cloudoptics.costmap.arch.model import (
+    ArchInput,
+    Basis,
+    Card,
+    Confidence,
+    LambdaUse,
+    Rec,
+    Status,
+)
+from cloudoptics.costmap.deploy_routes import DeployNotAvailableError
+from cloudoptics.costmap.model import MapNodeRecord
+from cloudoptics.costmap.moves.catalogue import load_moves
+from cloudoptics.costmap.options.rates import bare_usage_type
+from cloudoptics.fx import view as fx_view
+from cloudoptics.fx.shown import ShownMoney
+from cloudoptics.identity.deps import Session, ViewerAccess
+from cloudoptics.platform.api import ApiModel
+from cloudoptics.platform.settings import get_settings
+
+
+async def require_moves(access: ViewerAccess) -> None:
+    """404 unless the architecture moves are on for this workspace (after the membership
+    check)."""
+    if not get_settings().moves_enabled(access.tenant_id):
+        raise DeployNotAvailableError
+
+
+router = APIRouter(
+    prefix="/v1/tenants/{tenant_id}", tags=["map"], dependencies=[Depends(require_moves)]
+)
+
+MAX_NODES = 5000
+#: ``analysis.engine.OPEN``: a dismissed, snoozed or done recommendation is not a move.
+OPEN = ["new", "assigned", "in_progress"]
+NETWORK_KINDS = ["subnet", "route_table", "nat_gateway", "vpce_gateway"]
+X86_DURATION = "Lambda-GB-Second"
+MEMBERS = text(
+    "SELECT m.share, n.node_id, n.kind, n.arn, n.native_id, n.account_id, n.region, n.az, "
+    "n.vpc_id, n.subnet_id, n.name, n.tags, n.cfn_stack, n.attrs "
+    "FROM map_membership m JOIN map_node n ON n.snapshot_id = m.snapshot_id "
+    "AND n.node_id = m.node_id WHERE m.snapshot_id = :s AND m.group_id = :g "
+    "AND m.share IS NOT NULL ORDER BY m.node_id LIMIT :limit"
+)
+SUBNETS = text(
+    "SELECT DISTINCT vpc_id FROM map_node WHERE snapshot_id = :s AND kind = 'subnet' "
+    "AND native_id = ANY(:natives) AND vpc_id IS NOT NULL"
+)
+NETWORK = text(
+    "SELECT node_id, kind, arn, native_id, account_id, region, az, vpc_id, subnet_id, name, "
+    "tags, cfn_stack, attrs FROM map_node WHERE snapshot_id = :s AND kind = ANY(:kinds) "
+    "AND vpc_id = ANY(:vpcs) ORDER BY node_id LIMIT :limit"
+)
+COSTS = text(
+    "SELECT node_id, usage_type_group, sum(cost_usd) AS cost FROM map_cost "
+    "WHERE snapshot_id = :s AND bucket = 'node' AND node_id = ANY(:ids) "
+    "GROUP BY node_id, usage_type_group ORDER BY node_id, usage_type_group"
+)
+# Every application (not rejected, not merged away) using one of the NAT gateways, with its
+# answers (null when unanswered).
+NAT_USERS = text(
+    "SELECT m.node_id, a.live, a.downtime FROM map_membership m "
+    "JOIN map_group g ON g.id = m.group_id LEFT JOIN map_group_answer a ON a.group_id = g.id "
+    "WHERE m.snapshot_id = :s AND m.node_id = ANY(:ids) AND g.status <> 'rejected' "
+    "AND g.merged_into IS NULL ORDER BY m.node_id, m.group_id"
+)
+RECS = text(
+    "SELECT r.id, r.rule_id, r.provider_account_id AS account_id, r.region_id, r.resource_id, "
+    "s.arn, r.savings_usd_month, r.cost_now_usd_month, r.cost_after_usd_month, r.confidence "
+    "FROM recommendation r LEFT JOIN resource s ON s.id = r.resource_ref "
+    "WHERE r.tenant_id = :t AND r.provider = 'aws' AND r.status = ANY(:open) "
+    "AND r.primary_of IS NULL AND r.rule_id = ANY(:rules) "
+    "AND r.provider_account_id = ANY(:accounts) ORDER BY r.id"
+)
+
+
+# --- the response -----------------------------------------------------------------------------
+
+
+class ArchMoney(ApiModel):
+    """A month (730 hours) of saving, or of the cost resilience adds. ``lowUsd`` and ``highUsd``
+    differ when a share is not known (M1: none to all of the NAT gateway's processing)."""
+
+    direction: Literal["saves", "costs_more"]
+    low_usd: Decimal
+    low_shown: ShownMoney | None = None
+    high_usd: Decimal
+    high_shown: ShownMoney | None = None
+    basis: Basis
+
+
+class ArchPrice(ApiModel):
+    """One Price List rate the figure used, as AWS lists it (USD, never converted)."""
+
+    name: str
+    sku: str
+    price_usd: Decimal
+    unit: str
+    version: str
+    publication_date: str
+
+
+class ArchSubject(ApiModel):
+    node_id: str
+    kind: str
+    label: str
+
+
+class ArchCard(ApiModel):
+    move_id: str
+    title: str
+    status: Status
+    reason: str | None
+    subject: list[ArchSubject]
+    money: ArchMoney | None
+    #: Whether ``money`` is in the totals (a recommendation counts once).
+    counted: bool
+    confidence: Confidence
+    notes: list[str]
+    assumptions: list[str]
+    #: How the figure is worked out (the catalogue's words).
+    formula: str
+    prices: list[ArchPrice]
+    #: The analysis recommendation whose saving this is (M2, M3, M6, M8, M10).
+    recommendation_id: str | None
+    rule_id: str | None
+    pillars: list[dv.PillarLine]
+    wa_ids: list[dv.WaId]
+    steps: list[str]
+    iac: str | None
+    rollback: str
+    sources: list[dv.SourceLine]
+
+
+class ArchTotals(ApiModel):
+    saves_low_usd: Decimal
+    saves_low_shown: ShownMoney | None = None
+    saves_high_usd: Decimal
+    saves_high_shown: ShownMoney | None = None
+    costs_more_usd: Decimal
+    costs_more_shown: ShownMoney | None = None
+
+
+class ArchMovesView(ApiModel):
+    group_id: uuid.UUID
+    snapshot_id: uuid.UUID | None
+    #: ``no_costs``: no costed snapshot yet, so no moves.
+    state: Literal["ready", "no_costs"]
+    moves_version: str
+    order: list[str]
+    deferred: list[str]
+    period_days: int | None
+    #: Prices we don't have yet are being fetched: read again later.
+    prices_pending: bool
+    cards: list[ArchCard]
+    totals: ArchTotals
+
+
+# --- the inputs ----------------------------------------------------------------------------------
+
+
+def _decimal(value: Any) -> Decimal | None:
+    return None if value is None else Decimal(str(value))
+
+
+async def _inputs(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    group: Any,
+    costed: Any,
+) -> ArchInput:
+    s = costed.id
+    rows = list(await session.execute(MEMBERS, {"s": s, "g": group.id, "limit": MAX_NODES}))
+    shares = {r.node_id: Decimal(str(r.share)) for r in rows}
+    nodes = {r.node_id: build._record(r) for r in rows}
+    natives: set[str] = set()
+    vpcs: set[str] = set()
+    for x in nodes.values():
+        vpcs.update(v for v in (x.vpc_id,) if v)
+        network = x.attrs.get("networkConfiguration")
+        config = (network.get("awsvpcConfiguration") if isinstance(network, dict) else None) or {}
+        natives.update(str(v) for v in [x.subnet_id, *(config.get("subnets") or [])] if v)
+    if natives:
+        found = await session.execute(SUBNETS, {"s": s, "natives": sorted(natives)})
+        vpcs.update(r.vpc_id for r in found)
+    if vpcs:
+        params = {"s": s, "kinds": NETWORK_KINDS, "vpcs": sorted(vpcs), "limit": MAX_NODES}
+        for r in await session.execute(NETWORK, params):
+            nodes.setdefault(r.node_id, build._record(r))
+    ids = sorted(nodes)
+    cost: dict[str, dict[str, Decimal]] = {}
+    for r in await session.execute(COSTS, {"s": s, "ids": ids}):
+        cost.setdefault(r.node_id, {})[r.usage_type_group] = Decimal(str(r.cost))
+    nats = sorted(i for i, x in nodes.items() if x.kind == "nat_gateway")
+    users: dict[str, list[dict[str, str | None]]] = {}
+    for r in await session.execute(NAT_USERS, {"s": s, "ids": nats}) if nats else []:
+        users.setdefault(r.node_id, []).append({"live": r.live, "downtime": r.downtime})
+    rules = sorted({rule for m in load_moves().moves.values() for rule in m.linked_rules})
+    accounts = sorted({x.account_id for i, x in nodes.items() if i in shares})
+    recs = tuple(
+        Rec(
+            id=str(r.id),
+            rule_id=r.rule_id,
+            account_id=str(r.account_id).strip(),
+            region=r.region_id,
+            resource_id=r.resource_id,
+            arn=r.arn,
+            saving_usd=Decimal(str(r.savings_usd_month)),
+            cost_now_usd=_decimal(r.cost_now_usd_month),
+            cost_after_usd=_decimal(r.cost_after_usd_month),
+            confidence=r.confidence,
+        )
+        for r in await session.execute(
+            RECS, {"t": tenant_id, "open": OPEN, "rules": rules, "accounts": accounts}
+        )
+    )
+    functions = sorted(i for i, x in nodes.items() if x.kind == "lambda" and i in shares)
+    lambda_use: dict[str, LambdaUse] = {}
+    lines = await deploy_jobs.priced_lines(
+        session,
+        tenant_id=tenant_id,
+        connection_id=group.connection_id,
+        snapshot_id=s,
+        nodes=functions,
+        start=costed.start,
+        through=costed.through,
+    )
+    for line in lines:
+        if bare_usage_type(line.usage_type) != X86_DURATION or line.effective_cost_usd is None:
+            continue
+        was = lambda_use.get(line.node_id, LambdaUse(Decimal(0), Decimal(0)))
+        lambda_use[line.node_id] = LambdaUse(
+            was.x86_gb_seconds + line.usage_quantity, was.x86_cost_usd + line.effective_cost_usd
+        )
+    answers = {"live": group.live, "downtime": group.downtime, "sensitivity": group.sensitivity}
+    return ArchInput(
+        nodes=tuple(nodes[i] for i in ids),
+        shares=shares,
+        answers=answers,
+        period_days=_days(costed.start, costed.through),
+        cost=cost,
+        users={k: tuple(v) for k, v in users.items()},
+        recs=recs,
+        lambda_use=lambda_use,
+    )
+
+
+def _days(start: date, through: date) -> int:
+    return (through - start).days + 1
+
+
+def _label(node: MapNodeRecord | None, node_id: str) -> str:
+    if node is None:
+        return group_routes.short_id(node_id)
+    return node.name or group_routes.short_id(node.native_id)
+
+
+def _card(card: Card, nodes: dict[str, MapNodeRecord]) -> ArchCard:
+    move = load_moves().moves[card.move_id]
+    money = card.money
+    return ArchCard(
+        move_id=card.move_id,
+        title=move.title,
+        status=card.status,
+        reason=card.reason,
+        subject=[
+            ArchSubject(
+                node_id=i,
+                kind=nodes[i].kind if i in nodes else "other",
+                label=_label(nodes.get(i), i),
+            )
+            for i in card.subject
+        ],
+        money=None
+        if money is None
+        else ArchMoney(
+            direction=money.direction, low_usd=money.low, high_usd=money.high, basis=money.basis
+        ),
+        counted=card.counted,
+        confidence=card.confidence,
+        notes=list(card.notes),
+        assumptions=list(card.assumptions),
+        formula=move.saving,
+        prices=[
+            ArchPrice(
+                name=p.name,
+                sku=p.sku,
+                price_usd=p.usd,
+                unit=p.unit,
+                version=p.version,
+                publication_date=p.publication_date,
+            )
+            for p in card.prices
+        ],
+        recommendation_id=card.recommendation_id,
+        rule_id=card.rule_id,
+        pillars=dv._pillars(move),
+        wa_ids=dv._wa(move),
+        steps=list(move.steps),
+        iac=dv._iac(move),
+        rollback=move.rollback,
+        sources=dv._sources(move.sources),
+    )
+
+
+@router.get("/map/applications/{group_id}/architecture-moves", response_model=ArchMovesView)
+async def architecture_moves(
+    group_id: uuid.UUID, access: ViewerAccess, session: Session
+) -> ArchMovesView:
+    """The architecture moves of the application, in the conflict order, with what each saves
+    or adds and why (advice only: nothing here changes AWS)."""
+    t = access.tenant_id
+    group = await group_routes._group(session, t, group_id)
+    costed = await cost_routes._costed(session, group.connection_id)
+    zero = Decimal("0.00")
+    view = ArchMovesView(
+        group_id=group_id,
+        snapshot_id=None,
+        state="no_costs",
+        moves_version=load_moves().moves_version,
+        order=list(arch_plan.ORDER),
+        deferred=list(arch_plan.DEFERRED),
+        period_days=None,
+        prices_pending=False,
+        cards=[],
+        totals=ArchTotals(saves_low_usd=zero, saves_high_usd=zero, costs_more_usd=zero),
+    )
+    if costed is not None and costed.start is not None:
+        inp = await _inputs(session, t, group, costed)
+        regions = sorted({x.region for x in inp.nodes if x.region})
+        now = datetime.now(UTC)
+        card = await price_source.load_rate_card(session, regions, now.date())
+        retry_after = now - timedelta(days=price_source.MISS_RETRY_DAYS)
+        misses = {
+            k
+            for k, m in (await price_source.load_misses(session, regions)).items()
+            if m.looked_at > retry_after
+        }
+        plan = arch_plan.make_plan(inp, card, frozenset(misses))
+        nodes = {x.node_id: x for x in inp.nodes}
+        view.snapshot_id = costed.id
+        view.state = "ready"
+        view.period_days = inp.period_days
+        view.prices_pending = bool(plan.missing)
+        view.cards = [_card(c, nodes) for c in plan.cards]
+        view.totals = ArchTotals(
+            saves_low_usd=plan.saves_low,
+            saves_high_usd=plan.saves_high,
+            costs_more_usd=plan.costs_more,
+        )
+        arch_jobs.prices_after_commit(session, t, plan.missing)
+    shower = await fx_view.reader_shower(session, t, access.user.id, [], datetime.now(UTC).date())
+    dv.show_ranges(view, shower)
+    return view
