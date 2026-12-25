@@ -706,6 +706,28 @@ async def test_a_refusal_after_another_renewal_stored_newer_tokens_uses_them(
     assert row(owner_sql, tenant)["status"] == "connected"
 
 
+async def test_a_refusal_after_another_renewal_stored_newer_tokens_marks_nothing(
+    client: AsyncClient, login, jira: FakeAtlassian, owner_sql: Sql
+) -> None:
+    """A renewal refused without invalid_grant marks only the version it renewed: newer tokens
+    another renewal stored meanwhile are not shown as refused."""
+    tenant, headers = await workspace(client, login)
+    await connect(client, tenant, headers, jira)
+    expire_access(owner_sql, tenant)
+    stale = await _source(tenant)  # read before the other renewal
+    await (await _source(tenant)).access()
+    tokens.forget_config_signals()
+    jira.scripted["/oauth/token"] = [httpx.Response(401, json={"error": "invalid_client"})]
+    with pytest.raises(tokens.client.JiraError):
+        await stale.access()
+    stored = row(owner_sql, tenant)
+    assert (stored["status"], stored["last_error"], stored["token_version"]) == (
+        "connected",
+        None,
+        2,
+    )
+
+
 # --- disconnect -----------------------------------------------------------------------------------
 
 
