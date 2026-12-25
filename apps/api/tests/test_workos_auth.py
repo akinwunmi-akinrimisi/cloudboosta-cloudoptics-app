@@ -155,3 +155,40 @@ async def test_auth_config_reports_workos(client) -> None:  # type: ignore[no-un
         "issuer": None,
         "clientId": CLIENT_ID,
     }
+
+
+async def test_the_session_start_is_read_from_auth_time() -> None:
+    """PR #200 review item 1. WorkOS access tokens carry ``auth_time`` beside ``iat`` (WorkOS
+    access-token reference, read 24 Dec 2026), and OIDC Core 1.0 §12.2 keeps ``auth_time`` at
+    the original sign-in when a token is refreshed, while ``iat`` is the refresh time. The
+    erased-account check compares the session start, so both are read."""
+    from datetime import UTC, datetime
+
+    from cloudoptics.identity.auth import claim_time
+
+    v = verifier()
+    claims = await v.verify(token(email="ada@example.com", iat=1709193557, auth_time=1709193500))
+    assert claims.issued_at == datetime.fromtimestamp(1709193557, UTC)
+    assert claims.auth_time == datetime.fromtimestamp(1709193500, UTC)
+    assert (await v.verify(token(email="ada@example.com"))).auth_time is None
+    for bad in ("1709193500", True, None, 10**20):
+        assert claim_time({"auth_time": bad}, "auth_time") is None, bad
+    # The OIDC and development verifiers read it the same way.
+    from cloudoptics.identity.auth import DEV_ISSUER, DevVerifier
+
+    secret = "s" * 32
+    dev = jwt.encode(
+        {
+            "iss": DEV_ISSUER,
+            "aud": "cloudoptics-api",
+            "sub": "dev|a@example.com",
+            "email": "a@example.com",
+            "exp": int(time.time()) + 60,
+            "auth_time": 1709193500,
+        },
+        secret,
+        algorithm="HS256",
+    )
+    assert (await DevVerifier(secret).verify(dev)).auth_time == datetime.fromtimestamp(
+        1709193500, UTC
+    )

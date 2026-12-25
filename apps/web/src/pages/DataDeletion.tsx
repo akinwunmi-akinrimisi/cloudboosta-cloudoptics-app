@@ -3,8 +3,9 @@ import { Link } from '@tanstack/react-router'
 import { useRef, useState } from 'react'
 
 import { useApi } from '../app/context'
-import type { Connection, DataDeletion, ProviderRemoval, StackSteps, Tenant } from '../api/types'
+import type { Connection, DataDeletion, DeletionExport, ProviderRemoval, StackSteps, Tenant } from '../api/types'
 import { ApiError } from '../api/types'
+import { ExportList } from '../components/exports'
 import { useEscapeToClose } from '../components/overlay'
 import { Alert, Button, Card } from '../components/ui'
 import { accountLabel, asProvider, connectionKind, connectionLabel, providerOf } from '../lib/providers'
@@ -21,6 +22,57 @@ function errorText(error: unknown): string {
 
 function formatDate(iso: string): string {
   return new Date(iso).toLocaleString('en-GB', { dateStyle: 'long', timeStyle: 'short' })
+}
+
+const DAY_MS = 86_400_000
+
+/** Whole days left until ``iso`` (a part day counts as a day; never below 0). */
+export function daysLeft(iso: string, now = Date.now()): number {
+  return Math.max(0, Math.ceil((Date.parse(iso) - now) / DAY_MS))
+}
+
+/** The last moment the export's files can be downloaded: the workspace's deletion, or the
+ * earliest file's expiry if that comes first. */
+export function downloadBy(result: DeletionExport): string {
+  return [result.deleteAt, ...result.exports.map((e) => e.expiresAt)].reduce((a, b) => (Date.parse(b) < Date.parse(a) ? b : a))
+}
+
+/** Return before deletion (the DPA; UK GDPR Art 28(3)(g)): while the workspace waits to be
+ * deleted, an admin exports all of its data in one step. */
+export function ExportBeforeDeletion({ tenantId, deleteAt }: { tenantId: string; deleteAt: string }) {
+  const api = useApi()
+  const qc = useQueryClient()
+  const run = useMutation({
+    mutationFn: () => api.exportBeforeDeletion(tenantId),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['exports', tenantId] }),
+  })
+  const days = daysLeft(deleteAt)
+  return (
+    <div className="flex flex-col gap-3 rounded-sm border border-border p-3 text-sm">
+      <h3 className="font-medium">Take your data with you</h3>
+      <p className="text-secondary">
+        Until {formatDate(deleteAt)} ({days === 1 ? '1 day' : `${days} days`} left) you can export this workspace’s
+        data as CSV files: the whole cost history by service, account and region (by day, or by month for any 400-day
+        stretch too large for daily rows), every recommendation with its alternatives, the anomalies of the last 400 days
+        and the budgets. The resource inventory, cost map, cloud connections, commitments, members and audit log are not
+        in these files: ask us and we send them. After that date the workspace and the files are deleted.
+      </p>
+      {run.data ? (
+        <Alert tone="info">
+          {run.data.exports.length} files are being prepared. Download them by {formatDate(downloadBy(run.data))}: they
+          are listed below.
+        </Alert>
+      ) : (
+        <div>
+          <Button variant="secondary" disabled={run.isPending} onClick={() => run.mutate()}>
+            {run.isPending ? 'Starting…' : 'Export all data'}
+          </Button>
+        </div>
+      )}
+      {run.error && <Alert tone="error">{errorText(run.error)}</Alert>}
+      {run.data && <ExportList tenantId={tenantId} />}
+    </div>
+  )
 }
 
 /** "2,940 records across 17 tables, each checked to be empty afterwards." */
@@ -217,6 +269,7 @@ export function DangerZone({ tenant }: { tenant: Tenant }) {
               {cancel.isPending ? 'Cancelling…' : 'Cancel deletion'}
             </Button>
           </div>
+          <ExportBeforeDeletion tenantId={tenant.id} deleteAt={scheduled.scheduledFor} />
         </div>
       ) : open ? (
         <form

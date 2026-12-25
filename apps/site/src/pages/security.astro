@@ -180,8 +180,8 @@ const sections = [
         <p class="muted small mt-s">
           This public site sets no cookies and loads nothing from other websites. It counts page visits itself (first-party, no cookies): the
           visit record holds the page, the site you came from and any campaign tag, with no IP address or identifier. The request passes our
-          rate limit, which keeps an unsalted hash of your IP address for a short time. It sends nothing if your browser asks not to be
-          tracked.
+          rate limit, which keeps a keyed hash of your IP address, with a key that changes every day, for a few minutes. It sends nothing if
+          your browser asks not to be tracked.
         </p>
       </div>
     </div>

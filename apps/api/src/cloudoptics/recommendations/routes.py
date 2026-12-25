@@ -282,9 +282,11 @@ async def _apply(
     access: Any,
     recommendation_id: uuid.UUID,
     change: RecommendationChange,
+    entries: list[dict[str, Any]],
     assigned: list[uuid.UUID] | None = None,
 ) -> bool:
-    """Apply one change with its history and audit entries; False when not found. Newly
+    """Apply one change with its history; False when not found. Its audit entries are added
+    to ``entries``, for ``_write_audit`` once every recommendation's own writes are done. Newly
     assigned recommendations are added to ``assigned``, for the email."""
     row = (
         await session.execute(
@@ -304,15 +306,16 @@ async def _apply(
         await _event(session, access, recommendation_id, "assigned", assignee=change.assignee_id)
         if change.assignee_id is not None and assigned is not None:
             assigned.append(recommendation_id)
-        await audit.record(
-            session,
-            tenant_id=access.tenant_id,
-            actor=actor,
-            action="recommendation.assigned",
-            target_type="recommendation",
-            target_id=str(recommendation_id),
-            before={"assigneeId": str(row.assignee_id) if row.assignee_id else None},
-            after={"assigneeId": str(change.assignee_id) if change.assignee_id else None},
+        entries.append(
+            {
+                "tenant_id": access.tenant_id,
+                "actor": actor,
+                "action": "recommendation.assigned",
+                "target_type": "recommendation",
+                "target_id": str(recommendation_id),
+                "before": {"assigneeId": str(row.assignee_id) if row.assignee_id else None},
+                "after": {"assigneeId": str(change.assignee_id) if change.assignee_id else None},
+            }
         )
         if new_status is None and change.assignee_id and row.status == "new":
             new_status = "assigned"  # type: ignore[assignment]
@@ -337,17 +340,30 @@ async def _apply(
             to_status=new_status,
             body=change.reason,
         )
-        await audit.record(
-            session,
-            tenant_id=access.tenant_id,
-            actor=actor,
-            action="recommendation.status_changed",
-            target_type="recommendation",
-            target_id=str(recommendation_id),
-            before={"status": row.status},
-            after={"status": new_status, "reason": change.reason},
+        entries.append(
+            {
+                "tenant_id": access.tenant_id,
+                "actor": actor,
+                "action": "recommendation.status_changed",
+                "target_type": "recommendation",
+                "target_id": str(recommendation_id),
+                "before": {"status": row.status},
+                "after": {"status": new_status, "reason": change.reason},
+            }
         )
     return True
+
+
+async def _write_audit(session: Any, entries: list[dict[str, Any]]) -> None:
+    """The audit entries, in the order collected, after every recommendation's own writes.
+
+    Those writes check foreign keys on people's rows (``assignee_id``, an event's
+    ``actor_id``), and an audit entry holds the workspace's chain lock until the commit.
+    Waiting for a person's row while holding that lock deadlocked with DELETE /v1/me, which
+    locks the person's row first and then the chain (40P01; review of PR #200 at c153fc1,
+    ADR-027). Same transaction, same entries and order: only the moment they are written moved."""
+    for entry in entries:
+        await audit.record(session, **entry)
 
 
 async def _event(
@@ -406,8 +422,10 @@ async def change_recommendation(
 ) -> Recommendation:
     await _check_assignee(session, access, body)
     assigned: list[uuid.UUID] = []
-    if not await _apply(session, request, access, recommendation_id, body, assigned):
+    entries: list[dict[str, Any]] = []
+    if not await _apply(session, request, access, recommendation_id, body, entries, assigned):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "recommendation_not_found")
+    await _write_audit(session, entries)
     await _email_assignee(session, access, body.assignee_id, assigned)
     return await get_recommendation(recommendation_id, access, session)
 
@@ -458,8 +476,10 @@ async def change_many(
     )
     updated = 0
     assigned: list[uuid.UUID] = []
+    entries: list[dict[str, Any]] = []
     for rid in dict.fromkeys(body.ids):
-        updated += await _apply(session, request, access, rid, change, assigned)
+        updated += await _apply(session, request, access, rid, change, entries, assigned)
+    await _write_audit(session, entries)
     await _email_assignee(session, access, body.assignee_id, assigned)
     return BulkResult(updated=updated)
 

@@ -684,6 +684,9 @@ def test_saved_statements_keep_their_parameter_types(tmp_path: Any) -> None:
         "ids": [1, 2],
         "n": None,
         "flag": True,
+        # The sign-in statement every request sends carries the keyed hash of the subject
+        # (0079, ``app_user_sign_in``): bytea, which must come back as bytes.
+        "h": bytes.fromhex("00ff10"),
     }
     caps = {"xl": [g.Captured("summary", "SELECT 1", params, {"t": "a", "u": "b"})]}
     g.save_capture(tmp_path / "c.json", caps)

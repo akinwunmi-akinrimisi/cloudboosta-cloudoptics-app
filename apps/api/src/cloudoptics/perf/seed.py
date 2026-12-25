@@ -64,6 +64,7 @@ from cloudoptics.ingestion.aggregate import tag_hash
 from cloudoptics.ingestion.focus import MAPPING_VERSION, SERVICE_CATEGORY
 from cloudoptics.perf import workload
 from cloudoptics.perf.workload import Tier
+from cloudoptics.platform import keys
 from cloudoptics.platform.settings import get_settings
 
 #: Fixed namespace for the seed's ids (uuid5), so a seed always names the same workspaces.
@@ -533,7 +534,11 @@ INSERT_TENANT = (
     "INSERT INTO tenant (id, name, country_code, display_currency, time_zone) "
     "VALUES (%(t)s, %(name)s, 'NG', %(currency)s, 'Africa/Lagos')"
 )
-SIGN_IN = "SELECT id FROM app_user_sign_in(%(id)s, %(sub)s, %(email)s, %(name)s, true)"
+# The sign-in path's own function (migration 0079): the sign-in ID's keyed hash, which an
+# erased account's tombstone would match, and no token times.
+SIGN_IN = (
+    "SELECT id FROM app_user_sign_in(%(id)s, %(sub)s, %(email)s, %(name)s, true, %(h)s, NULL, NULL)"
+)
 FIND_USER = "SELECT id FROM app_user WHERE email = %(email)s"
 INSERT_MEMBERSHIP = (
     "INSERT INTO membership (tenant_id, user_id, role) VALUES (%(t)s, %(u)s, %(role)s) "
@@ -727,7 +732,13 @@ def _seed_header(
                 uid = uuid.uuid5(NAMESPACE, f"{ws.seed}:user:{email}")
                 row = cur.execute(
                     SIGN_IN,
-                    {"id": uid, "sub": f"dev|{email}", "email": email, "name": "Load Test"},
+                    {
+                        "id": uid,
+                        "sub": f"dev|{email}",
+                        "email": email,
+                        "name": "Load Test",
+                        "h": keys.subject_hash(f"dev|{email}"),
+                    },
                 ).fetchone()
                 member_ids.append((str(row[0]), "admin" if k == 0 else "viewer"))
         for email in members:

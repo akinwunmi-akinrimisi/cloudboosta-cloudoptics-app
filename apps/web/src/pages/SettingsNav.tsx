@@ -6,7 +6,7 @@ import type { Role } from '../api/types'
 // The Settings sub-nav (docs/08 §1.7): Connections has its own page; the other sections
 // are parts of /settings, and a section link scrolls to its part.
 
-export type SettingsSection = 'users' | 'notifications' | 'preferences' | 'security' | 'workspace'
+export type SettingsSection = 'users' | 'notifications' | 'preferences' | 'security' | 'workspace' | 'account'
 
 export const SECTIONS: { id: SettingsSection; label: string; roles: Role[] }[] = [
   { id: 'users', label: 'Users & roles', roles: ['admin', 'member', 'viewer'] },
@@ -14,6 +14,7 @@ export const SECTIONS: { id: SettingsSection; label: string; roles: Role[] }[] =
   { id: 'preferences', label: 'Preferences', roles: ['admin', 'member', 'viewer'] },
   { id: 'security', label: 'Security', roles: ['admin'] },
   { id: 'workspace', label: 'Workspace', roles: ['admin'] },
+  { id: 'account', label: 'Your account', roles: ['admin', 'member', 'viewer'] },
 ]
 
 export function isSection(value: unknown): value is SettingsSection {

@@ -38,6 +38,16 @@ describe('HttpApi with an identity provider', () => {
     await expect(api.me()).rejects.toThrow('Invalid or expired token')
     expect(signOut).not.toHaveBeenCalled()
   })
+
+  it('ends the provider session too when the account was deleted elsewhere', async () => {
+    const problem = { title: 'This account has been deleted.', status: 401, code: 'account_deleted' }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(problem), { status: 401 })))
+    const signOut = vi.fn()
+    const api = new HttpApi('/api')
+    api.attachProvider({ signedIn: true, getToken: async () => 't', signIn: async () => {}, signOut })
+    await expect(api.me()).rejects.toThrow('This account has been deleted.')
+    expect(signOut).toHaveBeenCalledOnce()
+  })
 })
 
 describe('HttpApi when a workspace requires MFA', () => {

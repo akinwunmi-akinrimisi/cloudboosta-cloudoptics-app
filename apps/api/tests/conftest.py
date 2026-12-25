@@ -131,6 +131,31 @@ def owner_sql(database: dict[str, str]) -> Iterator[Callable[..., list[tuple[obj
     conn.close()
 
 
+POLICY_ROWS = "SELECT data_class, enabled, period_days, dry_run FROM retention_policy"
+SET_POLICY = (
+    "UPDATE retention_policy SET enabled = %s, dry_run = %s, "
+    "period_days = coalesce(%s, period_days) WHERE data_class = %s"
+)
+
+
+@pytest.fixture
+def retention_policy(
+    owner_sql: Callable[..., list[tuple[object, ...]]],
+) -> Iterator[Callable[..., None]]:
+    """Change rows of ``retention_policy`` for one test, as the owner does through a reviewed
+    migration (ADR-027 §2); the seeded rows come back afterwards."""
+    saved = owner_sql(POLICY_ROWS)
+
+    def set_policy(
+        data_class: str, *, enabled: bool = True, days: int | None = None, dry_run: bool = False
+    ) -> None:
+        owner_sql(SET_POLICY, enabled, dry_run, days, data_class)
+
+    yield set_policy
+    for data_class, enabled, days, dry_run in saved:
+        owner_sql(SET_POLICY, enabled, dry_run, days, data_class)
+
+
 @pytest.fixture
 def login(client: AsyncClient) -> Callable[..., object]:
     async def _login(email: str | None = None, *, mfa: bool = False) -> dict[str, str]:

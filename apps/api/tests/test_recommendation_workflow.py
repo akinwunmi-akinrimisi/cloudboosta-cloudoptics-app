@@ -4,11 +4,14 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from httpx import AsyncClient
+from test_digest import recommendation
 from test_inventory import setup, world  # noqa: F401 - fixture
 
 from cloudoptics.analysis import engine
 from cloudoptics.analysis.settings import DEFAULT_NONPROD_PATTERN
+from cloudoptics.audit import log as audit
 from cloudoptics.inventory import scanner
+from cloudoptics.platform.db import get_sessionmaker, scope
 
 
 async def analysed(client: AsyncClient, login, owner_sql, world):  # type: ignore[no-untyped-def]  # noqa: F811
@@ -133,6 +136,79 @@ async def test_filters_and_bulk_changes(
         "SELECT count(*) FROM recommendation_event WHERE body = 'Test kit' AND tenant_id = %s",
         tenant,
     ) == [(3,)]
+
+
+AUDIT_ENTRIES = (
+    "SELECT action, target_id, before, after, actor_type, actor_id::text, host(ip), user_agent, "
+    "occurred_at FROM audit_log WHERE tenant_id = %s AND action IN "
+    "('recommendation.assigned', 'recommendation.status_changed') ORDER BY id"
+)
+
+
+async def test_changes_keep_their_audit_entries_and_order(  # type: ignore[no-untyped-def]
+    client: AsyncClient, login, owner_sql
+) -> None:
+    """The entries are written after every recommendation's own writes (the lock order with
+    DELETE /v1/me, ADR-027): per recommendation in the order sent, the assignment before the
+    status, each with the same content as when they were written item by item, and the
+    workspace's chain still verifies."""
+    headers = await login()
+    r = await client.post(
+        "/v1/tenants", json={"name": "Audit Order Ltd", "countryCode": "NG"}, headers=headers
+    )
+    tenant = r.json()["id"]
+    base = f"/v1/tenants/{tenant}/recommendations"
+    admin = (await client.get("/v1/me", headers=headers)).json()["id"]
+    sam, _ = await teammate(client, login, owner_sql, tenant, "member")
+    now = datetime.now(UTC)
+    mine, fresh, other, single = (
+        recommendation(owner_sql, {"id": tenant}, f"Volume {i}", 10.0 + i, now) for i in range(4)
+    )
+    owner_sql(
+        "UPDATE recommendation SET assignee_id = %s, status = 'assigned' WHERE id = %s", sam, mine
+    )
+
+    r = await client.post(
+        f"{base}/bulk",
+        json={
+            "ids": [mine, fresh, mine, str(uuid.uuid4()), other],
+            "assigneeId": sam,
+            "status": "in_progress",
+        },
+        headers=headers,
+    )
+    assert r.json() == {"updated": 3}
+    r = await client.patch(
+        f"{base}/{single}",
+        json={"assigneeId": sam, "status": "dismissed", "reason": "Kept on purpose"},
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+
+    rows = owner_sql(AUDIT_ENTRIES, tenant)
+    started = {"status": "in_progress", "reason": None}
+    to_sam = ({"assigneeId": None}, {"assigneeId": sam})
+    assert [row[:4] for row in rows] == [
+        ("recommendation.status_changed", mine, {"status": "assigned"}, started),
+        ("recommendation.assigned", fresh, *to_sam),
+        ("recommendation.status_changed", fresh, {"status": "new"}, started),
+        ("recommendation.assigned", other, *to_sam),
+        ("recommendation.status_changed", other, {"status": "new"}, started),
+        ("recommendation.assigned", single, *to_sam),
+        (
+            "recommendation.status_changed",
+            single,
+            {"status": "new"},
+            {"status": "dismissed", "reason": "Kept on purpose"},
+        ),
+    ]
+    # One person, from one address and browser; the bulk change's five in one transaction.
+    assert {row[4:6] for row in rows} == {("user", admin)}
+    assert len({row[6:8] for row in rows}) == 1 and rows[0][7]
+    assert len({row[8] for row in rows[:5]}) == 1
+    async with get_sessionmaker()() as s, s.begin():
+        await scope(s, tenant_id=uuid.UUID(tenant))
+        assert await audit.verify_chain(s, uuid.UUID(tenant))
 
 
 async def test_rule_settings_rerun_the_rules(

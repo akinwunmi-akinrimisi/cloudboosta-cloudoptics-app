@@ -1,4 +1,5 @@
-"""Background jobs for data deletion (docs/09 §2.4 ``tenant.delete``).
+"""Background jobs for data deletion (docs/09 §2.4 ``tenant.delete``), retention and the
+deletion of an erased person's sign-in at the provider (ADR-027 §4).
 
 The poll finds due requests across workspaces with the read-only scheduler policy on
 ``data_deletion`` (migration 0029), as other polls do for ``cloud_connection``; each
@@ -70,3 +71,39 @@ async def poll(timestamp: int) -> int:
     for tenant_id, deletion_id in found:
         await defer_deletion(app, tenant_id, deletion_id)
     return len(found)
+
+
+# One try per job, no Procrastinate retry: the outbox row carries the backoff (1, 2, 4 ...
+# minutes, at most a day; a week for an owner step), the claim takes only a row that is due,
+# and the sweep below queues the next try once it is. A failed try raises ProviderError, so
+# the job shows as failed.
+@blueprint.task(name="account.sign_in_delete", queue="privacy")
+async def sign_in_delete(outbox_id: str) -> str:
+    """Delete one erased person's sign-in at the provider (the outbox row ``outbox_id``)."""
+    from cloudoptics.identity import account
+
+    return await account.delete_sign_in(uuid.UUID(outbox_id)) or "nothing"
+
+
+@blueprint.periodic(cron="*/10 * * * *")
+@blueprint.task(name="account.sign_in_sweep", queue="privacy", queueing_lock="sign_in_sweep")
+async def sign_in_sweep(timestamp: int) -> int:
+    """Every 10 minutes: queue a try for every outbox row that is due (after a failed try, an
+    owner step's week, or a crash between the erasure's commit and its job)."""
+    from cloudoptics.identity import account
+    from cloudoptics.platform.jobs import get_job_app
+
+    due = await account.due_sign_in_deletions()
+    for outbox_id in due:
+        await account.defer_sign_in_deletion(get_job_app(), outbox_id)
+    return len(due)
+
+
+@blueprint.periodic(cron="41 2 * * *")
+@blueprint.task(name="retention.run", queue="privacy", queueing_lock="retention.run")
+async def retention_run(timestamp: int) -> int:
+    """Daily: the retention purges (ADR-027), if switched on. Returns entries removed (or,
+    in a dry run, that would be)."""
+    from cloudoptics.privacy import retention
+
+    return sum(o.count for o in await retention.run())

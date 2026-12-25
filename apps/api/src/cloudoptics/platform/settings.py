@@ -301,11 +301,37 @@ class Settings(BaseSettings):
     rate_limit_site_per_minute: int = 120
     # "Send to my cloud admin" emails a workspace may send in 24 hours (ADR-022).
     connect_invites_per_day: int = 10
+    # The root secret for pseudonym keys (ADR-027 §1, cloudoptics.platform.keys): a client
+    # address or sign-in ID is stored only as HMAC-SHA256 under a key derived from this secret
+    # and the UTC date, so a day-old counter cannot be matched to today's; an erased person's
+    # sign-in ID is kept only as an HMAC under another key derived from it. At least 32 random
+    # bytes (base64 or hex text is fine). Production requires it (require_identity_settings).
+    # Unset elsewhere: the local data key is the root (staging warns), or without one a random
+    # key per process (staging warns). Changing it changes every derived key: see
+    # cloudoptics.platform.keys before rotating. Env CLOUDOPTICS_RATE_LIMIT_KEY; never logged.
+    rate_limit_key: SecretStr = SecretStr("")
     # The request header that carries the client's address. App Platform sets
     # "do-connecting-ip" (its X-Forwarded-For names DigitalOcean's ingress, and clients can
     # send their own), so staging and production use that unless set; elsewhere the socket
     # peer is used. No other forwarding header is ever trusted.
     client_ip_header: str | None = None
+
+    # Retention purges (ADR-027 §2). The periods, and whether each class's purge is enabled,
+    # live in the database table ``retention_policy`` (migration 0079: every class disabled and
+    # in dry run), which only a reviewed migration changes. This is the second switch: a purge
+    # runs only when it is on and the class is enabled there. The dry run (on by default) only
+    # counts and logs; the table's own dry_run does the same. Env
+    # CLOUDOPTICS_RETENTION_PURGE_ENABLED, CLOUDOPTICS_RETENTION_PURGE_DRY_RUN.
+    retention_purge_enabled: bool = False
+    retention_purge_dry_run: bool = True
+
+    # Terms acceptance at sign-up (ADR-027): off until the legal pages are approved
+    # (SITE_LEGAL_APPROVED, ADR-025). On, a person who has not accepted ``terms_version`` sees
+    # the acceptance step before the app, and the API refuses other routes with the problem
+    # ``terms_not_accepted``. Env CLOUDOPTICS_TERMS_ACCEPTANCE_REQUIRED, CLOUDOPTICS_TERMS_VERSION
+    # (for example the terms' date in force, D15).
+    terms_acceptance_required: bool = False
+    terms_version: str = Field(default="", max_length=40)
 
     # In-process cache of the costliest aggregate responses, keyed by tenant and data version.
     query_cache_entries: int = 512
@@ -417,7 +443,40 @@ class Settings(BaseSettings):
                 raise ValueError(f"the development data key is not allowed in {self.environment}")
         if self.kms_required and not self.kms_key_id:
             raise ValueError("kms_required is set but CLOUDOPTICS_KMS_KEY_ID is not")
+        if self.terms_acceptance_required and not self.terms_version.strip():
+            raise ValueError(
+                "terms_acceptance_required is set but CLOUDOPTICS_TERMS_VERSION is not"
+            )
+        key = self.rate_limit_key.get_secret_value()
+        if key and len(key.encode()) < 32:
+            # RFC 2104 §3: a key shorter than the hash output weakens HMAC.
+            raise ValueError("CLOUDOPTICS_RATE_LIMIT_KEY must be at least 32 bytes")
         return self
+
+    def require_identity_settings(self) -> None:
+        """Refuse to start the API or the worker without the secrets that account deletion
+        and the pseudonym keys need (ADR-027 §1 and §4). The migrate job, which gets neither
+        setting, does not call this.
+
+        - Production: ``CLOUDOPTICS_RATE_LIMIT_KEY``. NIST SP 800-108r1-upd1 §5: the
+          key-derivation key serves no other purpose, so production never derives from the
+          AES data key (staging may, with a warning: ``cloudoptics.platform.keys``).
+        - Staging and production with a WorkOS client: ``CLOUDOPTICS_WORKOS_API_KEY``, or the
+          deletion job could not delete a person's sign-in at WorkOS. Staging setup gives the
+          key to both the API and the worker (infra/digitalocean/provision.py).
+        """
+        if self.environment not in ("staging", "production"):
+            return
+        problems: list[str] = []
+        if self.environment == "production" and not self.rate_limit_key.get_secret_value():
+            problems.append("CLOUDOPTICS_RATE_LIMIT_KEY is not set")
+        if self.workos_client_id and not self.workos_api_key:
+            problems.append(
+                "CLOUDOPTICS_WORKOS_API_KEY is not set (CLOUDOPTICS_WORKOS_CLIENT_ID is): "
+                "account deletion could not delete the sign-in at WorkOS"
+            )
+        if problems:
+            raise RuntimeError(f"refusing to start in {self.environment}: " + "; ".join(problems))
 
     @property
     def uses_roles_anywhere(self) -> bool:

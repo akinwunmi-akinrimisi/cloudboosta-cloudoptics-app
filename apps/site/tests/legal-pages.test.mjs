@@ -11,6 +11,7 @@ import { dirname, join, relative, sep } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { JSDOM } from 'jsdom'
+import { parse as parseYaml } from 'yaml'
 import legalPages from '../scripts/legal-pages.mjs'
 import { htmlFiles } from '../scripts/strip-html-comments.mjs'
 import { DEFINE, LEGAL_PAGES, legalSwitches, unresolved } from '../src/legal/switch.mjs'
@@ -155,12 +156,20 @@ test('what the pages say the code does not do yet is still not done', () => {
   const py = files(join(REPO, 'apps', 'api', 'src'), (n) => n.endsWith('.py'))
   assert.ok(py.length > 100, 'found no API code')
   const hits = (re) => py.filter((f) => re.test(readFileSync(f, 'utf8'))).map(repoPath).sort()
-  for (const a of legal.code.absent) {
-    const re = new RegExp(a.pattern, 'i')
-    const table = a.pattern.match(/FROM\\s\+(\w+)/)[1]
-    assert.match(`DELETE FROM ${table} WHERE true`, re, `${a.pattern} cannot match a delete`)
-    assert.deepEqual(hits(re), [], `${a.claim}, but /${a.pattern}/ is now in the code: update the pages`)
+  // Every DELETE of these tables, in the app code and in the migrations' SQL (where the
+  // database functions are), schema-qualified or not: exactly where the pages say.
+  const sql = files(join(REPO, 'apps', 'api', 'migrations', 'versions'), (n) => n.endsWith('.py'))
+  assert.ok(sql.length > 50, 'found no migrations')
+  for (const d of legal.code.deletes) {
+    const re = new RegExp(`DELETE\\s+FROM\\s+(?:public\\.)?${d.table}\\b`, 'gi')
+    for (const s of [`DELETE FROM ${d.table} WHERE true`, `delete from public.${d.table} t`]) assert.match(s, new RegExp(re.source, 'i'))
+    assert.doesNotMatch(`DELETE FROM public.x_${d.table} t`, new RegExp(re.source, 'i'))
+    const places = Object.fromEntries(
+      [...py, ...sql].map((f) => [repoPath(f), [...readFileSync(f, 'utf8').matchAll(re)].length]).filter(([, n]) => n > 0),
+    )
+    assert.deepEqual(places, d.in, `${d.claim}; the code deletes ${d.table} in ${JSON.stringify(places)}: update the pages`)
   }
+  assert.ok(legal.code.deletes.some((d) => Object.keys(d.in).length > 0), 'the scan found no delete at all')
   for (const o of legal.code.onlyIn) assert.deepEqual(hits(new RegExp(o.pattern)), o.files, o.claim)
   // A workspace deletion keeps exactly these tables (privacy/deletion.py KEPT); the email log,
   // invitations, sign-up source, support requests and exports go with the workspace.
@@ -266,6 +275,65 @@ test('production builds leave the legal pages out until someone turns them on', 
   // no switch, so it builds with them off.
   assert.doesNotMatch(read('.github/workflows/pages.yml'), /@cloudoptics\/site|apps\/site|SITE_LEGAL/)
   assert.doesNotMatch(read('.github/workflows/static-images.yml'), /SITE_LEGAL/)
+})
+
+// ADR-027 (review N1): publishing the terms as in force and asking people to accept them go
+// together. The API reads CLOUDOPTICS_TERMS_ACCEPTANCE_REQUIRED as a pydantic bool (true for
+// 1, on, t, true, y, yes, any case) and CLOUDOPTICS_TERMS_VERSION as text; the version people
+// accept is the date the documents come into force (D15).
+const TRUE = new Set(['1', 'on', 't', 'true', 'y', 'yes'])
+function termsSwitchProblems(spec, decisions) {
+  const env = (component, key) => component?.envs?.find((e) => e.key === key)?.value
+  const site = spec.static_sites.find((c) => c.name === 'site')
+  const api = spec.services.find((c) => c.name === 'api')
+  const { approved } = legalSwitches({
+    SITE_LEGAL_PAGES: env(site, 'SITE_LEGAL_PAGES'),
+    SITE_LEGAL_APPROVED: env(site, 'SITE_LEGAL_APPROVED'),
+  })
+  const asks = TRUE.has(String(env(api, 'CLOUDOPTICS_TERMS_ACCEPTANCE_REQUIRED') ?? '').trim().toLowerCase())
+  const version = String(env(api, 'CLOUDOPTICS_TERMS_VERSION') ?? '').trim()
+  const inForce = String(decisions.D15.value ?? '').trim()
+  const problems = []
+  if (approved && !asks) problems.push('the site publishes the terms as in force, but the API does not ask people to accept them')
+  if (asks && !approved) problems.push('the API asks people to accept terms the site does not publish as in force')
+  if ((approved || asks) && (!version || version !== inForce)) {
+    problems.push(`CLOUDOPTICS_TERMS_VERSION "${version}" is not the date in force (D15) "${inForce}"`)
+  }
+  return problems
+}
+
+test('3a-4 the API asks for the terms exactly when the site publishes them as in force, with the same version', () => {
+  const spec = parseYaml(read('infra/digitalocean/app.yaml'))
+  assert.deepEqual(termsSwitchProblems(spec, legal.decisions), [])
+  // The same check on changed copies of the spec, so it is known to catch each way of drifting.
+  const variant = (siteEnvs, apiEnvs = {}) => {
+    const copy = structuredClone(spec)
+    const set = (component, envs) => {
+      for (const [key, value] of Object.entries(envs)) {
+        component.envs = component.envs.filter((e) => e.key !== key).concat([{ key, value }])
+      }
+    }
+    set(copy.static_sites.find((c) => c.name === 'site'), siteEnvs)
+    set(copy.services.find((c) => c.name === 'api'), apiEnvs)
+    return copy
+  }
+  const inForce = { ...legal.decisions, D15: { ...legal.decisions.D15, value: '2027-02-01' } }
+  const publish = { SITE_LEGAL_PAGES: 'on', SITE_LEGAL_APPROVED: 'on' }
+  const ask = (version) => ({ CLOUDOPTICS_TERMS_ACCEPTANCE_REQUIRED: true, CLOUDOPTICS_TERMS_VERSION: version })
+  assert.deepEqual(termsSwitchProblems(variant(publish), inForce), [
+    'the site publishes the terms as in force, but the API does not ask people to accept them',
+    'CLOUDOPTICS_TERMS_VERSION "" is not the date in force (D15) "2027-02-01"',
+  ])
+  assert.deepEqual(termsSwitchProblems(variant({}, ask('2027-02-01')), inForce), [
+    'the API asks people to accept terms the site does not publish as in force',
+  ])
+  assert.deepEqual(termsSwitchProblems(variant(publish, ask('2027-02-01')), inForce), [])
+  assert.deepEqual(termsSwitchProblems(variant(publish, { ...ask('2027-02-01'), CLOUDOPTICS_TERMS_ACCEPTANCE_REQUIRED: 'Yes' }), inForce), [])
+  assert.deepEqual(termsSwitchProblems(variant(publish, ask('2026-12-24')), inForce), [
+    'CLOUDOPTICS_TERMS_VERSION "2026-12-24" is not the date in force (D15) "2027-02-01"',
+  ])
+  // Approval without the pages switch publishes nothing, so it asks for nothing either.
+  assert.deepEqual(termsSwitchProblems(variant({ SITE_LEGAL_APPROVED: 'on' }), inForce), [])
 })
 
 function run(cmd, args, opts) {
@@ -375,13 +443,15 @@ describe('the site built three ways', { timeout: 900_000 }, () => {
   test('the pages say what the code does with IP hashes, counters, consent and deletion', () => {
     const text = (p) => builds.draft.pages.get(p).body.textContent.replace(/\s+/g, ' ')
     const privacy = text('/privacy')
-    assert.match(privacy, /The hash is plain SHA-256, not salted or keyed, so an IPv4 address can be worked out from it: we treat it as personal data/)
+    // ADR-027: a keyed hash under a daily key, and a scheduled purge whatever the traffic.
+    assert.match(privacy, /The hash is keyed \(HMAC-SHA256\) with a secret key that changes every day \(UTC\), so only someone holding our secret could work an address out from it or match one day's hashes to the next day's\. We still treat it as personal data/)
     assert.match(privacy, /the visit record holds no IP address or identifier\. The request itself passes our rate limit/)
-    assert.match(privacy, /About one request in 100 deletes the counters that are more than 10 minutes old\. There is no scheduled clean-up yet/)
+    assert.match(privacy, /A counter is used for one 60-second window\. A scheduled purge deletes ended counters every 5 minutes, whatever the traffic/)
+    assert.doesNotMatch(privacy, /SHA-256, not salted|no scheduled clean-up/)
     assert.match(privacy, /None of this relies on your consent, so there is no consent to withdraw/)
     assert.doesNotMatch(privacy, /one-way hash|no IP address, no identifier is stored|older than \d+ minutes are deleted/i)
     const security = text('/security')
-    assert.match(security, /rate limit, which keeps an unsalted hash of your IP address for a short time/)
+    assert.match(security, /rate limit, which keeps a keyed hash of your IP address, with a key that changes every day, for a few minutes/)
     assert.doesNotMatch(security, /never your IP address/)
     // UK GDPR Art 28(3)(g): the customer chooses deletion or return, and every exception is named.
     const end = builds.draft.pages.get('/dpa').getElementById('end').textContent.replace(/\s+/g, ' ')
@@ -392,6 +462,49 @@ describe('the site built three ways', { timeout: 900_000 }, () => {
     }
     for (const id of ['R1', 'R4', 'R5', 'R9', 'R10', 'R12', 'D22']) assert.ok(end.includes(`To be decided (${id})`), id)
     assert.doesNotMatch(text('/dpa'), /Everything else is deleted|meet legal duties/)
+    // Return before deletion (Art 28(3)(g), ADR-027): one button during the grace period.
+    assert.match(end, /Once a deletion is scheduled, the deletion page shows how many days are left and has one button that exports, as CSV files: the whole cost history by service, account and region \(by day, or by month for any 400-day stretch too large for daily rows\), every recommendation with its alternatives, the anomalies of the last 400 days and the budgets/)
+    // Review S7: what the export leaves out is named, and comes on request within D23.
+    assert.match(end, /\(the resource inventory, the cost map, the cloud connections, commitments, members and the audit log\) is not in these files; ask us and we send it within \[To be decided \(D23\)/)
+    assert.doesNotMatch(end, /every day of costs|exports all of it/)
+  })
+
+  test('3a-4 the retention purges are described as built, not yet switched on, while their switch is off', () => {
+    // platform/settings.py: retention_purge_enabled (and dry run) default to off until the PM
+    // decides the periods (docs/legal/decisions-for-pm.md). Turning them on means rewriting
+    // these sentences, so this test fails until the pages are updated.
+    assert.equal(legal.facts.retentionPurgeEnabled.value, 'False', 'the purges are on by default now: update the pages that say they are not')
+    assert.equal(legal.facts.retentionDryRun.value, 'True')
+    // ADR-027: the periods live in the retention_policy table, seeded with every class off and in dry run.
+    assert.equal(legal.facts.retentionPolicyEnabled.value, 'false', 'the migration seeds a class on: update the pages')
+    assert.equal(legal.facts.retentionPolicyDryRun.value, 'true')
+    assert.equal(legal.facts.auditPurgeFloorDays.value, 365, 'docs/09 §2.4: at least 12 months online')
+    const text = (p) => builds.draft.pages.get(p).body.textContent.replace(/\s+/g, ' ')
+    const retention = builds.draft.pages.get('/privacy').getElementById('retention').textContent.replace(/\s+/g, ' ')
+    const row = (label) => {
+      const tr = [...builds.draft.pages.get('/privacy').querySelectorAll('#retention tbody tr')].find((r) => r.querySelector('th').textContent.includes(label))
+      assert.ok(tr, `no retention row for ${label}`)
+      // The column that says what the code does today, not the decision's recommended text.
+      return tr.querySelector('td[data-label="How it is removed today"]').textContent.replace(/\s+/g, ' ')
+    }
+    for (const label of ['Audit log', 'Our record of emails sent', 'Invitations', 'Sign-up source', 'Your Cloudoptics account']) {
+      assert.match(row(label), /is built but not yet switched on/, label)
+    }
+    assert.match(row('Audit log'), /never any less than 365 days old, and adds an entry to the log saying how many went/)
+    assert.match(row('Your Cloudoptics account'), /You can delete it yourself in Settings, under Your account/)
+    // Review S3: new audit entries record ids, not email addresses; older ones and the email log may still hold one.
+    assert.match(row('Your Cloudoptics account'), /and so are the invitations sent to you \(to join a workspace or to connect a cloud account\) or that you accepted/)
+    // PR #200 review items 3 and 4: the hash of the sign-in ID, and what audit entries keep.
+    assert.match(row('Your Cloudoptics account'), /We keep a keyed hash of your old sign-in ID/)
+    assert.match(row('Your Cloudoptics account'), new RegExp(`deletes the hash once WorkOS has confirmed the deletion ${legal.facts.signInHashDays.value} days ago is built but not yet switched on`))
+    assert.match(row('Your Cloudoptics account'), /they keep the IP address and browser recorded when you made them\. The entries written when you delete your account record neither/)
+    assert.match(row('Your Cloudoptics account'), /Audit log entries written by earlier versions of Cloudoptics, and our record of emails sent, may still hold your email address until their own period ends/)
+    assert.doesNotMatch(retention, /ask us and we will delete it|needs a purge job|has to be built/)
+    const end = builds.draft.pages.get('/dpa').getElementById('end').textContent.replace(/\s+/g, ' ')
+    assert.match(end, /It is not deleted automatically yet: a scheduled purge is built but not yet switched on/)
+    assert.match(end, /Anyone can delete their own account in Settings/)
+    assert.match(text('/terms'), /From the date these terms come into force \(\[To be decided \(D15\)[^\]]*\]\), Cloudoptics asks each person to accept them before they first use it and records which version they accepted and when/)
+    assert.doesNotMatch(text('/terms'), /can ask each person|will be switched on/)
   })
 
   test('the sub-processor page lists every sub-processor and outside service from legal.json', () => {

@@ -188,7 +188,13 @@ const s = numbered(sections)
     <ul>
       <li>
         <strong>Return.</strong> Admins can export the workspace's data from Cloudoptics at any time; each export file is kept {f.exportDays}
-        days. If you cannot, ask us before you ask for deletion and we make the export for you before anything is deleted.
+        days. Once a deletion is scheduled, the deletion page shows how many days are left and has one button that exports, as CSV files: the
+        whole cost history by service, account and region (by day, or by month for any {f.deletionExportWindowDays}-day stretch too large for
+        daily rows), every recommendation with its alternatives, the anomalies of the last {f.deletionExportAnomalyDays} days and the budgets.
+        The files can be downloaded until they expire or the workspace is deleted, whichever comes first. If you cannot, ask us before you ask
+        for deletion and we make the export for you before anything is deleted. The rest of the workspace's data (the resource inventory, the
+        cost map, the cloud connections, commitments, members and the audit log) is not in these files; ask us and we send it within
+        <Blank id="D23" />.
       </li>
       <li>
         <strong>Deletion.</strong> When an admin asks us to delete the workspace, its data is deleted <Blank id="R1" /> (today: {f.graceDays}
@@ -205,14 +211,23 @@ const s = numbered(sections)
       <li>
         <strong>The audit log</strong>, which records who did what, with the IP address and browser of each request and the values before and
         after each change. We keep it for security and accountability, to show what happened and to investigate misuse; no law requires us to
-        keep it. Kept for <Blank id="R4" />. It is not deleted automatically yet: a scheduled purge has to be built before that period can apply.
+        keep it. Kept for <Blank id="R4" />. It is not deleted automatically yet: a scheduled purge is built but not yet switched on. When it
+        runs, it never deletes entries less than {f.auditPurgeFloorDays} days old, and it adds an entry to the log saying how many went, so the
+        log can still be checked for tampering.
       </li>
       <li><strong>The record of the deletion</strong>: what was deleted, when, at whose request, and how many rows, so we can show it happened.</li>
       <li>
         <strong>People's Cloudoptics accounts</strong> (name, email address and sign-in ID), because a person can belong to other workspaces.
-        Accounts are not deleted automatically yet; anyone can ask us to delete theirs (<Blank id="R5" />).
+        Anyone can delete their own account in Settings, or ask us to (<Blank id="R5" />). Automatic deletion of accounts that belong to no
+        workspace and are no longer used is built but not yet switched on. A deleted account keeps a keyed hash of its old sign-in ID until
+        a scheduled step, built but not yet switched on, deletes it {f.signInHashDays} days after WorkOS confirms the sign-in is deleted.
+        Audit log entries written by earlier versions of Cloudoptics, and our record of emails sent, may still hold a deleted person's email
+        address until their own period ends.
       </li>
-      <li><strong>Sign-up records</strong> that hold only a person's account ID (<Blank id="R12" />).</li>
+      <li>
+        <strong>Sign-up records</strong> that hold only a person's account ID (<Blank id="R12" />). A scheduled purge that keeps only totals
+        is built but not yet switched on.
+      </li>
       <li><strong>Copies of emails at Postmark</strong>, our email provider: <Blank id="R9" /> (Postmark's default is 45 days).</li>
       <li>
         <strong>Server logs at DigitalOcean</strong>, our host, which can show IP addresses: <Blank id="R10" />. DigitalOcean does not say how

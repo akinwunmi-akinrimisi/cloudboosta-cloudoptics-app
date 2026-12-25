@@ -7,13 +7,13 @@ The body is small JSON, sent as ``text/plain`` so a browser needs no preflight; 
 What is stored is anonymous by construction (``site_event``, migration 0038): the event
 kind, the page path, the referring host, the campaign fields, the CTA name and the hour.
 The client's address is not stored with the visit. Every request, tracked or not, passes the
-rate limit first, which keeps an unsalted SHA-256 of the address (a /64 for IPv6) in
-``rate_limit_counter`` until a later request's clean-up removes it, ten minutes at the
-earliest (platform/ratelimit.py). An unsalted hash of an IPv4 address can be reversed, so that
-row is personal data. The user agent is used only to drop crawlers and is not written
-anywhere. Requests that ask not to be tracked (``DNT: 1`` or ``Sec-GPC: 1``), crawlers and
-paths outside the public site (``/demo``, ``/app``, ``/api``) are answered the same way (204)
-and not stored.
+rate limit first, which keeps an HMAC-SHA256 of the address (a /64 for IPv6) under a key that
+changes every UTC day in ``rate_limit_counter``, until the scheduled purge removes it a few
+minutes after its one-minute window (platform/ratelimit.py, ADR-027). Whoever holds the key
+could still match an address to it, so that row is personal data. The user agent is used only
+to drop crawlers and is not written anywhere. Requests that ask not to be tracked (``DNT: 1``
+or ``Sec-GPC: 1``), crawlers and paths outside the public site (``/demo``, ``/app``, ``/api``)
+are answered the same way (204) and not stored.
 """
 
 from __future__ import annotations

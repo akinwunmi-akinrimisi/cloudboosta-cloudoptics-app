@@ -39,6 +39,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Any, Protocol
 
@@ -83,6 +84,12 @@ class Claims:
     # Whether this session used a second factor; None means the token cannot say and the
     # verifier's ``mfa_enrolled`` must be asked (WorkOS).
     mfa: bool | None = False
+    # The token's ``iat`` (RFC 7519 §4.1.6) and ``auth_time`` (OIDC Core 1.0 §2: when the
+    # person signed in; a refreshed token keeps it, §12.2; WorkOS AuthKit sessions: "token
+    # refresh does not advance it", read 25 Dec 2026), None when absent. They decide whether
+    # a token's session began before its account's sign-in was deleted (ADR-027 §4).
+    issued_at: datetime | None = None
+    auth_time: datetime | None = None
 
 
 class TokenVerifier(Protocol):
@@ -96,6 +103,18 @@ def amr_has_mfa(payload: dict[str, Any]) -> bool:
     return isinstance(amr, list) and any(isinstance(v, str) and v in MFA_AMR for v in amr)
 
 
+def claim_time(payload: dict[str, Any], name: str) -> datetime | None:
+    """A NumericDate claim (``iat``, ``auth_time``) as a time, or None when it is missing or
+    not a number (RFC 7519 §2)."""
+    value = payload.get(name)
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    try:
+        return datetime.fromtimestamp(value, UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
 def _claims(payload: dict[str, Any], *, verified: bool | None = None) -> Claims:
     email = payload.get("email")
     if not payload.get("sub") or not email:
@@ -106,6 +125,8 @@ def _claims(payload: dict[str, Any], *, verified: bool | None = None) -> Claims:
         name=payload.get("name"),
         email_verified=payload.get("email_verified") is True if verified is None else verified,
         mfa=amr_has_mfa(payload),
+        issued_at=claim_time(payload, "iat"),
+        auth_time=claim_time(payload, "auth_time"),
     )
 
 
@@ -237,6 +258,11 @@ class WorkOSVerifier:
             self._profiles[user_id] = profile
         return self._profiles[user_id]
 
+    def forget(self, user_id: str) -> None:
+        """Drop what is cached about a WorkOS user (their account was deleted)."""
+        self._profiles.pop(user_id, None)
+        self._factors.pop(user_id, None)
+
     async def mfa_enrolled(self, subject: str) -> bool:
         """Whether the WorkOS user has an enrolled authentication factor (cached briefly).
 
@@ -320,6 +346,8 @@ class WorkOSVerifier:
             email_verified=verified,
             # Honour amr if a token ever carries it; otherwise ask WorkOS when it matters.
             mfa=amr_has_mfa(payload) if "amr" in payload else None,
+            issued_at=claim_time(payload, "iat"),
+            auth_time=claim_time(payload, "auth_time"),
         )
 
 

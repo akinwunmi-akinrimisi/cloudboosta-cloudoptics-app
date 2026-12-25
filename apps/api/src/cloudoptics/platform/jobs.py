@@ -10,7 +10,9 @@ One worker serves every tenant, so no job may hold it for long:
   heavy steps also have limits of their own (bill file caps, the pattern time limit);
 - ``platform:jobs.recover_stalled`` (every 10 minutes) puts back in the queue the jobs a
   worker was running when it died (no heartbeat), at most ``STALLED_MAX_ATTEMPTS`` times;
-  after that the job is marked failed, so a job that kills its worker cannot loop.
+  after that the job is marked failed, so a job that kills its worker cannot loop;
+- ``platform:ratelimit.purge`` (every 5 minutes) deletes rate-limit counters whose window has
+  ended (ADR-027).
 
 Jobs queued through ``defer_once`` also take a Procrastinate ``lock`` (``run_lock``, by
 default the queueing lock), so with several slots the same work never runs twice at once,
@@ -41,6 +43,7 @@ from procrastinate.exceptions import (
 from procrastinate.jobs import Status
 from psycopg_pool import PoolTimeout
 
+from cloudoptics.platform import ratelimit
 from cloudoptics.platform.db import _connect_args
 from cloudoptics.platform.settings import Settings, get_settings
 
@@ -153,6 +156,13 @@ async def recover_stalled_jobs(app: procrastinate.App) -> int:
 )
 async def recover_stalled(context: procrastinate.JobContext, timestamp: int) -> int:
     return await recover_stalled_jobs(context.app)
+
+
+@blueprint.periodic(cron=f"*/{ratelimit.PURGE_EVERY_MINUTES} * * * *")
+@blueprint.task(name="ratelimit.purge", queue="privacy", queueing_lock="ratelimit.purge")
+async def purge_rate_limits(timestamp: int) -> int:
+    """Delete rate-limit counters whose window has ended, whatever the traffic (ADR-027)."""
+    return await ratelimit.purge_expired()
 
 
 def _conninfo(sqlalchemy_url: str) -> str:

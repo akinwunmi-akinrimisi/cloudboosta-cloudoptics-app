@@ -43,6 +43,10 @@ SHARED_TABLES: dict[str, str] = {
     "aws_spot_fetch": "public AWS Price List data, no workspace data (0064, last Spot fetch)",
     "catalogue_price_check": "public AWS Price List data, no workspace data (0064, weekly check)",
     "aws_price_miss": "public AWS Price List data, no workspace data (0066, refs AWS didn't list)",
+    "retention_policy": (
+        "one row per data class: period, switch, dry run (0079, ADR-027); the app role may only "
+        "SELECT it"
+    ),
     "procrastinate_jobs": "job queue: arguments carry IDs only; each job sets its tenant scope",
     "procrastinate_events": "job queue bookkeeping",
     "procrastinate_periodic_defers": "job queue bookkeeping",
@@ -84,6 +88,9 @@ CROSS_TENANT_POLICIES: dict[tuple[str, str], str] = {
     ("support_access_request", "support_console_read"): "staff console, after admin+MFA checks",
     ("audit_log", "audit_append"): "platform rows (tenant_id NULL) are appended by the app",
     ("audit_log", "audit_platform_console"): "staff console verifies the platform chain (0037)",
+    ("audit_log", "audit_no_forged_anchor"): (
+        "RESTRICTIVE: the app role may never write a purge anchor; audit_purge() does (0079)"
+    ),
     ("funnel_event", "own_signup"): (
         "a new user writes their own sign-up row, which has no workspace (tenant_id NULL, 0038)"
     ),

@@ -15,9 +15,12 @@ What is deleted:
   ``TABLES`` by ``ON DELETE CASCADE``.
 
 What is kept (``KEPT``): the audit log (append-only and hash-chained; PRD US-8.3 keeps
-legal records, docs/09 §2.4 keeps it at least 12 months, ADR-015), and the deletion
-records themselves. User accounts (``app_user``) are not workspace data: a person may be
-in other workspaces, and signs in again to an empty account otherwise.
+legal records, docs/09 §2.4 keeps it at least 12 months, ADR-015) until the retention purge
+removes its old entries behind an anchor (ADR-027, ``cloudoptics.privacy.retention``), and the
+deletion records themselves. User accounts (``app_user``) are not workspace data: a person may
+be in other workspaces. An account is erased when the person deletes it (``DELETE /v1/me``)
+or, once it belongs to no workspace, by the retention purge of idle accounts (ADR-027,
+``cloudoptics.identity.account``).
 
 Counts before and after run in the workspace's RLS scope, like the deletes. A count that
 is not zero after the delete aborts the transaction, so nothing is half-deleted and the

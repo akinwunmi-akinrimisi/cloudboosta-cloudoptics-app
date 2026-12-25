@@ -307,6 +307,10 @@ async def update_budget(
             "active": row.is_active if body.is_active is None else body.is_active,
         },
     )
+    recipients = changes.get("recipients")
+    if isinstance(recipients, dict) and "emails" in recipients:
+        # User ids stay; email addresses become a count (ADR-027 §4).
+        recipients["emailCount"] = len(recipients.pop("emails") or [])
     await audit.record(
         session,
         tenant_id=access.tenant_id,

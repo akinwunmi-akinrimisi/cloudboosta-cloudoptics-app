@@ -170,6 +170,7 @@ import type {
   Tenant,
   TenantChange,
   TenantDeletion,
+  DeletionExport,
   UsageSeries,
   ReportCurrencyView,
 } from './types'
@@ -1260,6 +1261,37 @@ export class DemoApi implements Api {
     me.currency = currency
     this.save()
     return structuredClone(me)
+  }
+
+  /** The demo asks for no terms (``termsToAccept`` stays unset); accepting changes nothing. */
+  async acceptTerms(_version: string): Promise<Me> {
+    await this.tick()
+    return structuredClone(this.requireMe())
+  }
+
+  /** As the API: the email must match, and a workspace's only admin cannot leave it without an
+   * admin unless its deletion is scheduled. Then the demo session ends. */
+  async deleteMe(confirmEmail: string): Promise<void> {
+    await this.tick()
+    const me = this.requireMe()
+    if (confirmEmail.trim().toLowerCase() !== me.email.toLowerCase()) {
+      throw new ApiError(422, 'Type your email address exactly as shown to confirm.', [], 'confirmation_mismatch')
+    }
+    const blocked = me.memberships
+      .filter((m) => m.role === 'admin')
+      .map((m) => this.tenant(m.tenantId))
+      .filter((t) => t.status !== 'deleting')
+    if (blocked.length) {
+      const names = blocked.map((t) => t.name)
+      const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+      throw new ApiError(
+        409,
+        `You are the only admin of ${list}. Make another member an admin, or delete the workspace, before you delete your account.`,
+        [],
+        'last_admin',
+      )
+    }
+    this.signOut()
   }
 
   async createTenant(body: { name: string; countryCode: string }): Promise<Tenant> {
@@ -2535,6 +2567,25 @@ export class DemoApi implements Api {
     open.cancelledAt = new Date().toISOString()
     tenant.status = 'active'
     this.save()
+  }
+
+  async exportBeforeDeletion(tenantId: string): Promise<DeletionExport> {
+    await this.tick()
+    const open = this.deletionList(tenantId).find((d) => d.kind === 'tenant' && d.status === 'scheduled')
+    if (!open) {
+      throw new ApiError(404, 'This workspace is not scheduled for deletion. Use Exports to download data.', [], 'no_deletion_scheduled')
+    }
+    const today = new Date().toISOString().slice(0, 10)
+    const start = new Date(Date.now() - 365 * 86_400_000).toISOString().slice(0, 10)
+    const requests: ExportRequest[] = [
+      { kind: 'costs', start, end: today, granularity: 'day', groupBy: ['service', 'account', 'region'] },
+      { kind: 'recommendations', status: 'all', alternatives: true },
+      { kind: 'anomalies', days: 400 },
+      { kind: 'budgets' },
+    ]
+    const exports: ExportJob[] = []
+    for (const r of requests) exports.push(await this.createExport(tenantId, r))
+    return { deleteAt: open.scheduledFor, exports }
   }
 
   async scanResources(tenantId: string, connectionId: string): Promise<ResourceScan> {

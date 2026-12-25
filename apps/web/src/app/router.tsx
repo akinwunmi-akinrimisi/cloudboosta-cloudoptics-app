@@ -16,6 +16,7 @@ import { SignIn } from '../pages/SignIn'
 import { isSection, type SettingsSection } from '../pages/SettingsNav'
 import { Connections, Overview } from '../pages/Workspace'
 import { AppShell } from './AppShell'
+import { TermsGate } from './TermsGate'
 import { invitedSignIn } from './inviteSignIn'
 import { routerBasepath } from './paths'
 
@@ -55,7 +56,16 @@ export interface RouterContext {
   queryClient: QueryClient
 }
 
-const root = createRootRouteWithContext<RouterContext>()({ component: Outlet })
+// Every page sits behind the terms step while the API asks for it (ADR-027).
+const root = createRootRouteWithContext<RouterContext>()({
+  component: function Root() {
+    return (
+      <TermsGate>
+        <Outlet />
+      </TermsGate>
+    )
+  },
+})
 
 async function loadMe({ api, queryClient }: RouterContext): Promise<Me> {
   if (!api.isSignedIn()) throw redirect({ to: '/sign-in' })

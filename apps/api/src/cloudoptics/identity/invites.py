@@ -136,7 +136,7 @@ async def create_invite(
         action="invite.created",
         target_type="invite",
         target_id=str(invite_id),
-        after={"email": email, "role": body.role, "expiresAt": expires.isoformat()},
+        after={"role": body.role, "expiresAt": expires.isoformat()},  # ids only (ADR-027 §4)
     )
     workspace = (
         await session.execute(
@@ -185,7 +185,6 @@ async def revoke_invite(
         action="invite.revoked",
         target_type="invite",
         target_id=str(invite_id),
-        before={"email": email},
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -309,7 +308,7 @@ async def accept_invites(request: Request, user: CurrentUser, session: Session) 
                 action="member.joined",
                 target_type="invite",
                 target_id=str(invite.id),
-                after={"email": user.email, "role": invite.role},
+                after={"userId": str(user.id), "role": invite.role},
             )
     if invites:
         await scope(session, user_id=user.id)
