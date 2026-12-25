@@ -705,17 +705,39 @@ items:
     owner_action: "Founder sets the final prices per spend band (design-partner question 6)."
   - id: 4a-2
     text: "Paystack (naira) and Stripe (USD, GBP)"
-    status: todo
-    tests: []
-    note: "Build against Paystack and Stripe test modes, setting off (24 Dec decision)."
+    status: gated
+    tests:
+      - "apps/api/tests/test_billing_catalogue.py::test_providers_by_currency_follow_the_prd"
+      - "apps/api/tests/test_billing_providers.py::test_stripe_checkout_sends_the_catalogue_price_and_no_email"
+      - "apps/api/tests/test_billing_providers.py::test_paystack_checkout_sends_kobo_naira_the_plan_and_our_reference"
+      - "apps/api/tests/test_billing_providers.py::test_paystack_charge_success_is_verified_with_paystack"
+      - "apps/api/tests/test_billing_signatures.py::test_stripe_a_replayed_valid_header_is_refused_after_the_tolerance"
+      - "apps/api/tests/test_billing_signatures.py::test_paystack_with_a_signing_secret_the_legacy_header_is_never_enough"
+      - "apps/api/tests/test_billing_routes.py::test_flag_off_every_route_is_404_and_nothing_is_called"
+      - "apps/api/tests/test_billing_routes.py::test_a_replayed_webhook_is_processed_once"
+      - "apps/api/tests/test_billing_routes.py::test_a_webhook_body_naming_a_bigger_plan_changes_nothing"
+    note: "Built against the Stripe and Paystack test modes with billing off (ADR-032, 24 Dec decision). Turning it on needs the owner's test accounts, keys, webhook endpoints and the founder's prices (4a-1)."
   - id: 4a-3
     text: "Plan limits, upgrade and downgrade, invoices"
-    status: todo
-    tests: []
+    status: gated
+    tests:
+      - "apps/api/tests/test_billing_routes.py::test_free_includes_one_cloud_account"
+      - "apps/api/tests/test_billing_routes.py::test_over_the_band_shows_a_notice_and_never_cuts_mid_month"
+      - "apps/api/tests/test_billing_routes.py::test_design_partners_have_every_feature_without_paying"
+      - "apps/api/tests/test_billing_routes.py::test_stripe_upgrade_now_and_downgrade_at_the_period_end"
+      - "apps/api/tests/test_billing_routes.py::test_paystack_change_starts_at_the_next_payment_date"
+      - "apps/api/tests/test_billing_routes.py::test_cancel_keeps_the_plan_to_the_period_end_and_resume_keeps_it"
+      - "apps/api/tests/test_billing_routes.py::test_naira_annual_price_is_locked_for_twelve_months"
+      - "apps/api/tests/test_billing_state.py::test_downgrade_keeps_the_higher_plan_until_the_paid_period_ends"
+      - "apps/api/tests/test_billing_state.py::test_every_order_and_duplication_of_a_lifecycle_ends_as_the_in_order_run"
+    note: "Built with billing off (ADR-032): the Free plan's one cloud account, upgrade now and downgrade at the period end, invoices read from the provider. Prices are placeholders until the founder sets them (4a-1)."
   - id: 4a-gate
     text: "Paid sign-up works end to end in both payment methods."
-    status: todo
-    tests: []
+    status: gated
+    tests:
+      - "apps/api/tests/test_billing_routes.py::test_paid_sign_up_end_to_end_with_stripe"
+      - "apps/api/tests/test_billing_routes.py::test_paid_sign_up_end_to_end_with_paystack"
+    note: "Passes in CI against fakes that answer with the vendors' documented objects. The gate itself is run on staging in each vendor's test mode once the owner has set up the test accounts, keys and webhook endpoints (ADR-032, owner actions)."
   - id: 4b-1
     text: "Early spike warning from usage metrics (ALR)"
     status: partial

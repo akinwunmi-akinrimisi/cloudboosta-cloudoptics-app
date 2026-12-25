@@ -8,9 +8,9 @@ Caveat: the number after each item is how many tests the manifest cites, not a m
 
 ## All items
 
-done 56, gated 16, partial 36, todo 31, owner 11, phase7 12
+done 56, gated 19, partial 36, todo 28, owner 11, phase7 12
 
-Stages 3a to 6c: done 7, gated 8, partial 18, todo 22, owner 8, phase7 0
+Stages 3a to 6c: done 7, gated 11, partial 18, todo 19, owner 8, phase7 0
 
 Items proven only by samples: 9
 
@@ -125,12 +125,12 @@ done 0, gated 3, partial 8, todo 0, owner 0, phase7 0
 
 ## Stage 4a · Plans and billing
 
-done 0, gated 0, partial 0, todo 3, owner 1, phase7 0
+done 0, gated 3, partial 0, todo 0, owner 1, phase7 0
 
 - `4a-1` owner (0 tests): Final prices per spend band
-- `4a-2` todo (0 tests): Paystack (naira) and Stripe (USD, GBP)
-- `4a-3` todo (0 tests): Plan limits, upgrade and downgrade, invoices
-- `4a-gate` todo (0 tests): Paid sign-up works end to end in both payment methods.
+- `4a-2` gated (9 tests): Paystack (naira) and Stripe (USD, GBP)
+- `4a-3` gated (9 tests): Plan limits, upgrade and downgrade, invoices
+- `4a-gate` gated (2 tests): Paid sign-up works end to end in both payment methods.
 
 ## Stage 4b · Faster alerts and integrations
 
