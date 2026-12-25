@@ -73,6 +73,12 @@ export const STAFF = {
     `The request from the email, for ${item} from ${workspace}, is not in this list. Its status: ${status}.`,
   emailGone: 'The request from the email no longer exists.',
   emailBadLink: 'The link from the email does not name a request. Check that the whole link was copied.',
+  // When staff contacted it and closed it, and who closed it (0096; 3d-10d). A time the API sends
+  // as null is left out, not shown as "not yet": null also means a request closed straight from
+  // open (no contact time) and one contacted or closed before 0096 (not recorded).
+  contactedOn: 'Contacted on',
+  closedOn: 'Closed on',
+  closedBy: 'Closed by',
   // Acceptance
   acceptanceTitle: 'Acceptance',
   acceptanceIntro: 'Counts only: no workspace, application or resource is named here.',

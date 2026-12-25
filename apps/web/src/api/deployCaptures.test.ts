@@ -27,9 +27,11 @@ import reviews from './__fixtures__/deploy.reviews.json'
 import { WITHDRAWN_REASON, askable } from '../pages/applications/screenWords'
 import { STAFF, emailLinkProblem } from '../pages/staff/words'
 import { mismatch } from './captureShape'
-import { adviceOff, buildRequestGone, type OptionRow, type OptionsView } from './deploy'
+import { BUILD_REQUEST_NOT_FOUND, adviceOff, buildRequestGone, type OptionRow, type OptionsView } from './deploy'
 import { API_ERROR, BREAK_EVEN, BUILD_REQUEST, DRIFT, MOVES, OPTION_DETAIL, OPTIONS, REPORT, REVIEW_DETAIL, REVIEW_SUMMARY, STAFF_BUILD_REQUEST, httpError } from './deployShapes'
+import { demoSetBuildStatus, demoStaffBuild, emptyStaffState } from './demoStaff'
 import { HttpApi } from './http'
+import { ApiError } from './types'
 
 describe("#192's captures", () => {
   it('captures parse as the declared types: moves, options, option detail, break-even, report, reviews', () => {
@@ -171,5 +173,23 @@ describe("3d-10c: the email link's request, read by id", () => {
     expect(adviceOff(off)).toBe(true)
     expect(buildRequestGone(off)).toBe(false)
     expect(emailLinkProblem(off)).toBeNull()
+  })
+
+  it("the not-found title is the API's own words: the web's BUILD_REQUEST_NOT_FOUND is the capture's title, and the demo answers both staff routes with it", () => {
+    // Should the API's words change, the capture changes with them and this says what they are now.
+    expect(staffClosed.notFound.body.title).toBe(BUILD_REQUEST_NOT_FOUND)
+    // The demo's 404 for an unknown id, on the read (GET) and on the status change (PATCH), is the
+    // API's (review_routes raises BUILD_REQUEST_NOT_FOUND on both), not words of the web's own.
+    const refusal = (run: () => unknown) => {
+      try {
+        run()
+      } catch (e) {
+        return e instanceof ApiError ? [e.status, e.message] : e
+      }
+      return null
+    }
+    const api = [staffClosed.notFound.status, staffClosed.notFound.body.title]
+    expect(refusal(() => demoStaffBuild('br-9999', emptyStaffState()))).toEqual(api)
+    expect(refusal(() => demoSetBuildStatus('br-9999', 'closed', emptyStaffState()))).toEqual(api)
   })
 })

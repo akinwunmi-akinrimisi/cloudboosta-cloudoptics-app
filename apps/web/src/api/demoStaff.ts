@@ -288,13 +288,18 @@ export function demoStaffBuild(id: string, staff: DemoStaffState): StaffBuildReq
 }
 
 export function demoSetBuildStatus(id: string, status: 'contacted' | 'closed', staff: DemoStaffState): void {
-  if (!STAFF_BUILDS.some((b) => b.id === id)) throw new ApiError(404, 'Not found')
+  // The API's own 404 for the status change too (review_routes raises it on GET and PATCH).
+  const b = STAFF_BUILDS.find((x) => x.id === id)
+  if (!b) throw new ApiError(404, BUILD_REQUEST_NOT_FOUND)
+  // As the API (0096): the change records when; a time once set, the sample's own included
+  // (br-0002 was contacted on 15 Dec), is never overwritten.
+  const was = withStatus(b, staff)
   staff.builds[id] = status
-  // As the API (0096): the change records when; a time once set is never overwritten.
   const times = ((staff.buildTimes ??= {})[id] ??= {})
   const at = new Date().toISOString()
-  if (status === 'contacted') times.contactedAt ??= at
-  else times.closedAt ??= at
+  if (status === 'contacted') {
+    if (!was.contactedAt) times.contactedAt = at
+  } else if (!was.closedAt) times.closedAt = at
 }
 
 export function demoAcceptance(): Acceptance {

@@ -276,11 +276,23 @@ test.describe('deployment advice (demo build)', () => {
       await expect(page.getByLabel('Note')).toHaveAttribute('aria-invalid', 'true')
       results.push(await audit(page, `review, note missing, ${label}`))
       await page.goto('./#/staff/build-requests/br-0002')
-      await expect(page.getByRole('table', { name: 'Build requests' })).toBeVisible()
+      const builds = page.getByRole('table', { name: 'Build requests' })
+      await expect(builds).toBeVisible()
+      // 3d-10d: when it was contacted, in the viewer's time zone (Africa/Lagos, UTC+1: 11:00Z reads 12:00).
+      await expect(builds.getByRole('row', { name: /Lagos Grocers/ }).locator('time[datetime="2026-12-15T11:00:00Z"]')).toHaveText('15 Dec 2026, 12:00')
+      // #215's nit: the empty status line stays in the accessibility tree (sr-only, not display: none).
+      const line = page.getByRole('main').locator('p[role="status"]')
+      await expect(line).toHaveText('')
+      expect(await line.evaluate((el) => getComputedStyle(el).display)).not.toBe('none')
       results.push(await audit(page, `build requests, ${label}`))
       // The email's link to a request closed since (3d-10c): read by id and shown closed.
       await page.goto('./#/staff/build-requests/br-0003')
-      await expect(page.getByRole('region', { name: 'The request from the email' })).toBeVisible()
+      const card = page.getByRole('region', { name: 'The request from the email' })
+      await expect(card).toBeVisible()
+      // 3d-10d: when it was contacted and closed (Lagos time), and who closed it.
+      await expect(card.locator('time[datetime="2026-12-03T10:00:00Z"]')).toHaveText('3 Dec 2026, 11:00')
+      await expect(card.locator('time[datetime="2026-12-05T16:20:00Z"]')).toHaveText('5 Dec 2026, 17:20')
+      await expect(card.getByRole('definition').filter({ hasText: 'reviewer@example.com' })).toBeVisible()
       results.push(await audit(page, `build requests, closed request from the email, ${label}`))
       await noPageScroll(page)
       await page.goto('./#/staff/acceptance')
@@ -307,6 +319,10 @@ test.describe('deployment advice (demo build)', () => {
     await page.goBack()
     await page.getByRole('link', { name: 'Read the full report' }).click()
     await expect(page.getByRole('heading', { level: 1, name: 'Report: shop-prod' })).toBeVisible()
+    await noPageScroll(page)
+    // 3d-10d: the staff build requests, with the email's closed request and its times.
+    await page.goto('./#/staff/build-requests/br-0003')
+    await expect(page.getByRole('region', { name: 'The request from the email' }).getByText('reviewer@example.com')).toBeVisible()
     await noPageScroll(page)
     await context.close()
   })

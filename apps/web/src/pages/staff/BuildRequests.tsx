@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 
 import type { StaffBuildRequest } from '../../api/deploy'
 import { useApi } from '../../app/context'
 import { Alert, Button, Card, cx } from '../../components/ui'
+import { dayAndTime } from '../../lib/time'
 import { shortDay } from '../applications/words'
 import { BUILD_STATUS, STAFF, emailLinkProblem } from './words'
 import { StaffLayout, staffProblem } from './StaffLayout'
@@ -14,7 +15,8 @@ import { StaffLayout, staffProblem } from './StaffLayout'
 // list (open and contacted): a request closed here leaves it, so focus goes to the page heading
 // and a status line says so (WCAG 2.4.3, 4.1.3). The email's request may have been closed since
 // (3d-10c): when it is not in the list, the page reads it by id and shows it, or says it is gone,
-// the same way.
+// the same way. Each row and the email's request say when staff contacted it and closed it, and
+// who closed it (0096, 3d-10d).
 
 const KEY = ['staff-build-requests'] as const
 
@@ -45,7 +47,7 @@ export function BuildRequests({ requestId }: { requestId?: string }) {
   return (
     <StaffLayout title={STAFF.buildsTitle} headingRef={heading}>
       <p className="text-sm text-secondary">{STAFF.buildsIntro}</p>
-      <p role="status" className="text-sm font-medium empty:hidden">
+      <p role="status" className="text-sm font-medium empty:sr-only">
         {closed?.line ?? linkLine}
       </p>
       {list.isLoading && <p className="text-sm text-secondary">{STAFF.loading}</p>}
@@ -95,14 +97,31 @@ export function BuildRequests({ requestId }: { requestId?: string }) {
   )
 }
 
+/** A time as the reader's clock shows it, with the API's own time for software (`<time datetime>`). */
+const When = ({ iso }: { iso: string }) => <time dateTime={iso}>{dayAndTime(iso)}</time>
+
+/**
+ * When staff contacted it and closed it, and who closed it (0096), as term and value, in that
+ * order. A field the API sends as null is left out: it means "not yet" on an open request, but
+ * "not recorded" on one closed straight from open or before 0096, so no words would be true of all.
+ */
+function times(b: StaffBuildRequest): [string, ReactNode][] {
+  const out: [string, ReactNode][] = []
+  if (b.contactedAt) out.push([STAFF.contactedOn, <When key="contacted" iso={b.contactedAt} />])
+  if (b.closedAt) out.push([STAFF.closedOn, <When key="closed" iso={b.closedAt} />])
+  if (b.closedByEmail) out.push([STAFF.closedBy, b.closedByEmail])
+  return out
+}
+
 /** The email's request, read by id because it is not in the working list (closed since). */
 function FromEmail({ b }: { b: StaffBuildRequest }) {
   const id = useId()
-  const facts: [string, string][] = [
+  const facts: [string, ReactNode][] = [
     [STAFF.colWorkspace, b.workspaceName],
     [STAFF.colApplication, `${b.applicationName} · ${b.workloadLabel}`],
     [STAFF.colAsked, shortDay(b.requestedAt)],
     [STAFF.colStatus, BUILD_STATUS[b.status]],
+    ...times(b),
   ]
   return (
     <Card>
@@ -118,7 +137,7 @@ function FromEmail({ b }: { b: StaffBuildRequest }) {
           {facts.map(([term, value]) => (
             <div key={term} className="contents">
               <dt className="text-secondary">{term}</dt>
-              <dd className="break-words">{value}</dd>
+              <dd className="min-w-0 wrap-anywhere">{value}</dd>
             </div>
           ))}
         </dl>
@@ -130,6 +149,21 @@ function FromEmail({ b }: { b: StaffBuildRequest }) {
         )}
       </section>
     </Card>
+  )
+}
+
+/** Under a row's status: when it was contacted (and closed), as the card says it. */
+function RowTimes({ b }: { b: StaffBuildRequest }) {
+  const facts = times(b)
+  if (facts.length === 0) return null
+  return (
+    <dl className="mt-1 text-xs text-secondary">
+      {facts.map(([term, value]) => (
+        <div key={term}>
+          <dt className="inline">{term}</dt> <dd className="inline">{value}</dd>
+        </div>
+      ))}
+    </dl>
   )
 }
 
@@ -171,7 +205,10 @@ function Row({ b, current, onClosed }: { b: StaffBuildRequest; current: boolean;
         <span className="block text-xs text-secondary">{b.workloadLabel}</span>
       </td>
       <td className="py-2 pr-3">{shortDay(b.requestedAt)}</td>
-      <td className="py-2 pr-3">{BUILD_STATUS[b.status]}</td>
+      <td className="py-2 pr-3">
+        {BUILD_STATUS[b.status]}
+        <RowTimes b={b} />
+      </td>
       <td className="py-2">
         {b.status !== 'closed' && (
           <div className="flex flex-wrap items-center gap-2">
