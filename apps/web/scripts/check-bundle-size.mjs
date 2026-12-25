@@ -4,6 +4,11 @@
 // - App: every JS chunk together except the ELK worker, ≤ 300 KB gzipped (the stricter of
 //   "all chunks" and "what the first page load fetches", which is also reported). Pages are
 //   split by route (src/app/router.tsx).
+// - First load: what index.html fetches, ≤ FIRST_LOAD_BUDGET_KB. The all-chunks total cannot see a
+//   code-splitting mistake that moves a lazy page into the first load; this does.
+// - Demo: the sample-workspace API (src/api/demo*.ts, built only with VITE_API_MODE=demo) must not be
+//   in the app build. Its storage key and sample copy are markers; `measure(dist, src, { demo: true })`
+//   (the `--demo` flag) skips the check for the demo build itself.
 // - Diagram worker (founder S4-F1): elkjs's lib/elk-worker.min.js, emitted as its own asset by a
 //   `?url` import, ≤ 480 KB gzipped. It must not be referenced by index.html (fetched only on the
 //   diagram page) and must be byte-identical to node_modules/elkjs/lib/elk-worker.min.js
@@ -17,6 +22,10 @@ import { gzipSync } from 'node:zlib'
 
 export const APP_BUDGET_KB = 300
 export const WORKER_BUDGET_KB = 480
+// The first load was 175.0 KB when this was set; the room is for features, not for a lazy area.
+export const FIRST_LOAD_BUDGET_KB = 190
+/** Strings that exist only in the demo API and its sample data (src/api/demo*.ts). */
+export const DEMO_MARKERS = ['co.demo.v1', 'Fewer servers for your team to patch.']
 export const WORKER_SOURCE = join(import.meta.dirname, '..', 'node_modules', 'elkjs', 'lib', 'elk-worker.min.js')
 
 /** worker: the ELK worker asset; app: any other JS chunk; other: anything else. */
@@ -45,9 +54,14 @@ export function bannedIn(text) {
   return BANNED.filter((b) => b.pattern.test(text))
 }
 
+/** The demo-only markers found in some text. */
+export function demoMarkersIn(text) {
+  return DEMO_MARKERS.filter((m) => text.includes(m))
+}
+
 const sha256 = (b) => createHash('sha256').update(b).digest('hex')
 
-export function measure(dist, workerSource = WORKER_SOURCE) {
+export function measure(dist, workerSource = WORKER_SOURCE, { demo = false } = {}) {
   const dir = join(dist, 'assets')
   const gz = (f) => gzipSync(readFileSync(join(dir, f))).length / 1024
   const files = readdirSync(dir)
@@ -60,8 +74,14 @@ export function measure(dist, workerSource = WORKER_SOURCE) {
   const initialKb = initial.filter((f) => classify(f) === 'app').reduce((sum, f) => sum + gz(f), 0)
   if (initial.length === 0) errors.push('No script found in dist/index.html')
   for (const f of app) {
-    const found = bannedIn(readFileSync(join(dir, f), 'utf8')).map((b) => b.name)
+    const text = readFileSync(join(dir, f), 'utf8')
+    const found = bannedIn(text).map((b) => b.name)
     if (found.length) errors.push(`Banned customer word in ${f}: ${found.join(', ')}`)
+    const sample = demo ? [] : demoMarkersIn(text)
+    if (sample.length) errors.push(`Demo-only code in ${f}: ${sample.join(', ')}`)
+  }
+  if (initialKb > FIRST_LOAD_BUDGET_KB) {
+    errors.push(`First load JS budget exceeded: ${initialKb.toFixed(1)} KB > ${FIRST_LOAD_BUDGET_KB} KB`)
   }
   if (appKb > APP_BUDGET_KB) errors.push(`App JS budget exceeded: ${appKb.toFixed(1)} KB > ${APP_BUDGET_KB} KB`)
   if (workers.length !== 1) errors.push(`expected one ELK worker, found ${workers.length}`)
@@ -78,7 +98,7 @@ export function measure(dist, workerSource = WORKER_SOURCE) {
 }
 
 if (process.argv[1] && import.meta.filename === process.argv[1]) {
-  const r = measure(join(import.meta.dirname, '..', 'dist'))
+  const r = measure(join(import.meta.dirname, '..', 'dist'), WORKER_SOURCE, { demo: process.argv.includes('--demo') })
   console.log(`First load JS: ${r.initialKb.toFixed(1)} KB gzipped (${r.initialCount} files)`)
   console.log(`App JS: ${r.appKb.toFixed(1)} KB gzipped in ${r.appCount} chunks (budget ${APP_BUDGET_KB} KB)`)
   console.log(`Diagram worker: ${r.workerKb.toFixed(1)} KB gzipped (budget ${WORKER_BUDGET_KB} KB; byte-identical, not preloaded)`)

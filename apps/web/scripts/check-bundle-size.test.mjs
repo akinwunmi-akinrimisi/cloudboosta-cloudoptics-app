@@ -5,7 +5,16 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { APP_BUDGET_KB, WORKER_BUDGET_KB, WORKER_SOURCE, classify, measure } from './check-bundle-size.mjs'
+import {
+  APP_BUDGET_KB,
+  DEMO_MARKERS,
+  FIRST_LOAD_BUDGET_KB,
+  WORKER_BUDGET_KB,
+  WORKER_SOURCE,
+  classify,
+  demoMarkersIn,
+  measure,
+} from './check-bundle-size.mjs'
 
 let dist
 beforeEach(() => {
@@ -78,5 +87,33 @@ describe('size script', () => {
     // The ELK worker says "topology" in its own documentation strings; it is not ours.
     write('Moves-abc.js', 'export const x = "a.p50 + b.p50"')
     expect(measure(dist).errors).toEqual([])
+  })
+
+  it('fails when the sample-workspace API (demo) is in the app build', () => {
+    write('index-abc.js', 'console.log(1)')
+    write('elk-worker.min-abc.js', worker)
+    writeFileSync(join(dist, 'index.html'), html(['index-abc.js']))
+    expect(measure(dist).errors).toEqual([])
+    // The demo's storage key and its sample copy are demo-only strings: one of them in any chunk
+    // means demo.ts (about 40 KB gzipped) is back in the production bundle.
+    expect(DEMO_MARKERS.length).toBeGreaterThanOrEqual(2)
+    for (const marker of DEMO_MARKERS) {
+      write('Lazy-abc.js', `export const x = ${JSON.stringify(marker)}`)
+      expect(demoMarkersIn(`x=${JSON.stringify(marker)}`)).toEqual([marker])
+      expect(measure(dist).errors.join('\n')).toMatch(/Demo-only code in Lazy-abc\.js/)
+      // The demo build itself is allowed to hold them.
+      expect(measure(dist, WORKER_SOURCE, { demo: true }).errors).toEqual([])
+    }
+  })
+
+  it('fails when the first page load is over its budget, even if all chunks are under theirs', () => {
+    write('elk-worker.min-abc.js', worker)
+    // A lazy chunk wrongly pulled into the first load (a code-splitting group that swallowed
+    // modules the entry needs) shows up here, not in the all-chunks total.
+    write('index-abc.js', randomBytes((FIRST_LOAD_BUDGET_KB + 5) * 1024))
+    writeFileSync(join(dist, 'index.html'), html(['index-abc.js']))
+    const r = measure(dist)
+    expect(r.errors.join('\n')).toMatch(/First load JS budget exceeded/)
+    expect(r.errors.join('\n')).not.toMatch(/App JS budget exceeded/)
   })
 })
