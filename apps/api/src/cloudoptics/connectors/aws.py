@@ -392,7 +392,8 @@ class SessionFactory:
         usable waits for that renewal at most ``RENEW_WAIT_S``, then fails (``TimeoutError``).
 
         A renewal that fails while the current credentials are still valid is logged (AWS's
-        code or the type) and the renewer uses them too; the next caller tries again. With
+        code or the type) and the renewer uses them too; the next caller tries again. They are
+        checked again once the renewal has failed, since a slow refusal can outlast them. With
         nothing usable, AWS refusing is raised as ``BrokerRenewalError``: about us, not about
         the customer's role the caller wanted."""
         with self._lock:
@@ -418,6 +419,8 @@ class SessionFactory:
             try:
                 creds = renew()
             except Exception as exc:
+                with self._lock:  # still valid now, after a renewal that may have been slow
+                    current = held.usable(self._clock())
                 if current is not None:
                     log.warning(
                         "broker credentials not renewed, the current ones are used until they "

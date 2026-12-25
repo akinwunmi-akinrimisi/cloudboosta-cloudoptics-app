@@ -357,6 +357,41 @@ def test_3a_3_a_refused_renewal_with_nothing_usable_is_no_answer(refusing: Any) 
         assert raised.value.response["Error"]["Code"] == "AccessDenied"
 
 
+def test_3a_3_a_refusal_that_outlasts_the_current_credentials_hands_back_nothing(
+    refusing: Any,
+) -> None:
+    """The renewer read the current broker credentials while they had one second left, and
+    STS took 10 s to refuse (``CHECK_CONFIG`` allows about 12). By then they have expired, so
+    the renewer is not handed them: the refusal is raised as ``BrokerRenewalError`` (no
+    answer, AWS's code kept), never credentials past their expiry (#221 review)."""
+    now = [NOW]
+    factory = SessionFactory(broker_role_arn=BROKER, make_session=refusing, clock=lambda: now[0])
+    factory.assume(CUSTOMER, "ext-0", "a")
+    expires = factory._broker.expires
+    assert expires is not None
+    now[0] = expires - timedelta(seconds=1)
+
+    class Slow(RefusingSession):
+        def client(self, service: str, region_name: str | None = None, config: Any = None) -> Any:
+            inner = super().client(service, region_name, config)
+            if self.key != "process":
+                return inner
+
+            class Late:
+                def assume_role(self, **kw: Any) -> Any:
+                    now[0] += timedelta(seconds=10)  # STS answers 10 s later
+                    return inner.assume_role(**kw)
+
+            return Late()
+
+    factory._base = Slow()
+    refusing.refuse.set()
+    with pytest.raises(aws.BrokerRenewalError) as raised:
+        factory.broker_session()
+    assert raised.value.response["Error"]["Code"] == "AccessDenied"
+    assert now[0] > expires
+
+
 @pytest.mark.parametrize(
     "code",
     [
