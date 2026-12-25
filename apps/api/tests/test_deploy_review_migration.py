@@ -170,8 +170,9 @@ def request_times_state(conn: psycopg.Connection) -> dict[str, object]:
             "WHERE table_name = 'map_build_request' "
             "AND column_name IN ('contacted_at', 'closed_at', 'closed_by_email')"
         ),
-        # The column-level grants themselves (pg_attribute.attacl): information_schema's
-        # column_privileges also lists 0071's table-level UPDATE for every column.
+        # Column-level grants (pg_attribute.attacl; information_schema's column_privileges also
+        # lists 0071's table-level UPDATE for every column). 0096 adds none: 0071's table-level
+        # UPDATE covers the new columns, and a column grant beside it would limit nothing.
         "column_update": one(
             "SELECT string_agg(a.attname, ', ' ORDER BY a.attname) FROM pg_attribute a, "
             "aclexplode(a.attacl) x WHERE a.attrelid = 'map_build_request'::regclass "
@@ -183,7 +184,7 @@ def request_times_state(conn: psycopg.Connection) -> dict[str, object]:
             "ORDER BY conname) FROM pg_constraint WHERE conrelid = 'map_build_request'::regclass "
             "AND contype = 'c' AND (conname LIKE '%contacted%' OR conname LIKE '%closed%')"
         ),
-        # 0071's table-level grant, which neither direction may touch.
+        # 0071's table-level grant, which covers the new columns and neither direction touches.
         "table_update": one(
             "SELECT has_table_privilege('cloudoptics_app', 'map_build_request', 'UPDATE')"
         ),
@@ -199,21 +200,26 @@ LEGACY_REQUEST = (
 
 def test_0096_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
     """When a build request was contacted and closed, and who closed it: three nullable columns
-    the app role may update, no backfill, and checks that hold for requests closed before 0096
-    (their times stay NULL) while refusing a time on a request that never reached its status."""
+    the app role may update (0071's table-level UPDATE; no column grant), no backfill, and checks
+    that hold for requests closed before 0096 (their times stay NULL) while refusing a time on a
+    request that never reached its status, or a close before the contact."""
     cfg, conn = migrated
     up = request_times_state(conn)
     assert up["columns"] == (
         "closed_at timestamp with time zone YES, closed_by_email text YES, "
         "contacted_at timestamp with time zone YES"
     )
-    assert up["column_update"] == "closed_at, closed_by_email, contacted_at"
+    assert up["column_update"] is None
     assert up["table_update"] is True
     checks = str(up["checks"])
     assert "map_build_request_closed_at_status: CHECK (((closed_at IS NULL) OR " in checks
     assert (
         "map_build_request_closed_by_email_check: CHECK ((char_length(closed_by_email) <= 320))"
         in checks
+    )
+    assert (
+        "map_build_request_closed_after_contacted: CHECK (((closed_at IS NULL) OR "
+        "(contacted_at IS NULL) OR (closed_at >= contacted_at)))" in checks
     )
     command.downgrade(cfg, "0081")
     assert request_times_state(conn) == {
@@ -249,6 +255,7 @@ def test_0096_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
             ("contacted", "closed_at = now()"),
             ("closed", "closed_by_email = 'staff@example.com'"),
             ("closed", "closed_by_email = repeat('a', 321), closed_at = now()"),
+            ("closed", "contacted_at = now(), closed_at = now() - interval '1 second'"),
         ):
             with pytest.raises(psycopg.errors.CheckViolation):
                 conn.execute(
@@ -262,6 +269,11 @@ def test_0096_round_trip(migrated: tuple[Config, psycopg.Connection]) -> None:
         conn.execute(
             "UPDATE map_build_request SET closed_at = now(), "
             "closed_by_email = 'staff@example.com' WHERE id = %s",
+            (legacy["closed"],),
+        )
+        # Closed in the same instant it was contacted, or later: fine.
+        conn.execute(
+            "UPDATE map_build_request SET contacted_at = closed_at WHERE id = %s",
             (legacy["closed"],),
         )
     finally:

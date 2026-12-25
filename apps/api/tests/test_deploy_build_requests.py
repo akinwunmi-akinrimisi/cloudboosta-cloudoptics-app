@@ -35,6 +35,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+import psycopg
 import pytest
 from httpx import AsyncClient
 from test_analytics import staff_email  # noqa: F401 - pytest fixture
@@ -1397,7 +1398,7 @@ async def test_customer_answers_carry_no_staff_times_or_email(  # type: ignore[n
         clear(owner_sql, w)
 
 
-async def test_status_changes_audited_workspace_first_without_the_staff_email(  # type: ignore[no-untyped-def]
+async def test_status_changes_audited_workspace_first_and_shown_in_the_customers_log(  # type: ignore[no-untyped-def]
     client: AsyncClient,
     login,
     owner_sql,
@@ -1406,9 +1407,11 @@ async def test_status_changes_audited_workspace_first_without_the_staff_email(  
     outbox: Outbox,
     staff_email: str,  # noqa: F811
 ) -> None:
-    """0096: each status change is written to the workspace's chain (the customer can read it),
-    then to the platform chain, as before. The workspace's row names the staff member by id
-    only: the closing email recorded on the request is not in it."""
+    """0096: each status change is written to the workspace's chain, then to the platform chain,
+    as before. The workspace's audit log (``GET /v1/tenants/{t}/audit-log``) shows the customer
+    each change with its time and the staff member who made it, name and email, as for every
+    staff action since 0041 (support-access transparency). The row's payload is the status and
+    the item only: none of 0096's columns, and no staff note."""
     w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
     try:
         wl = web_workload(plan)
@@ -1436,6 +1439,81 @@ async def test_status_changes_audited_workspace_first_without_the_staff_email(  
             if tenant_id is not None:
                 written = json.dumps([before, after, user_agent])
                 assert staff_email not in written and "closedByEmail" not in written
+        # What the workspace's admin reads: the staff actor, the status and the item, exactly.
+        log = await client.get(f"/v1/tenants/{w.tenant}/audit-log", headers=w.headers)
+        assert log.status_code == 200, log.text
+        shown = [e for e in log.json()["entries"] if e["action"] == "costmap.build_request_updated"]
+        item = {"groupId": group, "workloadId": wl, "itemId": "ecs_fargate/x86_64"}
+        assert [(e["targetId"], e["before"], e["after"]) for e in shown] == [
+            (rid, {"status": "contacted"}, {"status": "closed", **item}),
+            (rid, {"status": "open"}, {"status": "contacted", **item}),
+        ]
+        for e in shown:
+            assert e["actor"]["type"] == "staff" and e["actor"]["email"] == staff_email
+            assert e["occurredAt"]
+            payload = json.dumps([e["before"], e["after"]])
+            for absent in (
+                "closed_by_email",
+                "closedByEmail",
+                "closedAt",
+                "closed_at",
+                "contactedAt",
+                "contacted_at",
+                "note",
+                staff_email,
+            ):
+                assert absent not in payload, absent
+    finally:
+        clear(owner_sql, w)
+
+
+LOCK_WAITERS = (
+    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+    "AND usename = 'cloudoptics_app' AND wait_event_type = 'Lock'"
+)
+
+
+async def test_times_are_when_the_change_is_made_not_when_its_request_began(  # type: ignore[no-untyped-def]
+    client: AsyncClient,
+    login,
+    owner_sql,
+    monkeypatch,
+    cw,
+    outbox: Outbox,
+    staff_email: str,  # noqa: F811
+    database: dict[str, str],
+) -> None:
+    """0096 review: each time is the changing statement's (``statement_timestamp()``), not its
+    transaction's start (``now()``). A change that waited for the request's row lock records the
+    moment it was made, so a close that queued behind the contact can't predate it."""
+    w, group, _, plan = await app_with_report(client, login, owner_sql, monkeypatch)
+    try:
+        wl = web_workload(plan)
+        rid = (await ask(client, w.headers, w.tenant, group, wl, "ecs_fargate/x86_64")).json()["id"]
+        staff = await login(staff_email, mfa=True)
+        owner = database["owner"].replace("postgresql+psycopg://", "postgresql://", 1)
+        released: dict[str, Any] = {}
+        for status_ in ("contacted", "closed"):
+            # ``watch`` outside the lock's transaction: pg_stat_activity is read once per
+            # transaction.
+            with psycopg.connect(owner) as hold, psycopg.connect(owner, autocommit=True) as watch:
+                hold.execute("SELECT 1 FROM map_build_request WHERE id = %s FOR UPDATE", (rid,))
+                change = asyncio.ensure_future(
+                    client.patch(f"{STAFF}/{rid}", headers=staff, json={"status": status_})
+                )
+                for _ in range(300):  # the change reaches the row lock and waits on it
+                    await asyncio.sleep(0.1)
+                    waiting = watch.execute(LOCK_WAITERS).fetchone()
+                    if waiting is not None and waiting[0] > 0:
+                        break
+                assert not change.done()
+                [(released[status_],)] = watch.execute("SELECT clock_timestamp()").fetchall()
+                hold.commit()
+            r = await change
+            assert r.status_code == 200, r.text
+        contacted_at, closed_at, _ = times(owner_sql, rid)
+        assert contacted_at >= released["contacted"]
+        assert closed_at >= released["closed"] > contacted_at
     finally:
         clear(owner_sql, w)
 

@@ -870,15 +870,17 @@ BUILD_REQUEST_FOR_UPDATE = text(
     "SELECT status FROM map_build_request WHERE id = :id AND tenant_id = :t FOR UPDATE"
 )
 # Each status change records when, in the UPDATE that makes it (0096); closing also records
-# who, the staff member's sign-in email, as ``DECIDE`` records ``decided_by_email``. Open to
-# closed leaves ``contacted_at`` empty. A closed request stays closed (``BUILD_MOVES``), so
-# neither time is ever overwritten.
+# who, the staff member's sign-in email, as ``DECIDE`` records ``decided_by_email``. The time is
+# the statement's, not the transaction's start: a change that waited for the row lock records
+# when it was made, so a close can't predate the contact it queued behind. Open to closed leaves
+# ``contacted_at`` empty. A closed request stays closed (``BUILD_MOVES``), so neither time is
+# ever overwritten.
 SET_BUILD_CONTACTED = text(
-    "UPDATE map_build_request SET status = 'contacted', contacted_at = now() "
+    "UPDATE map_build_request SET status = 'contacted', contacted_at = statement_timestamp() "
     "WHERE id = :id AND tenant_id = :t AND status = :was"
 )
 SET_BUILD_CLOSED = text(
-    "UPDATE map_build_request SET status = 'closed', closed_at = now(), "
+    "UPDATE map_build_request SET status = 'closed', closed_at = statement_timestamp(), "
     "closed_by_email = :email WHERE id = :id AND tenant_id = :t AND status = :was"
 )
 # Read in the workspace's scope: a member, or someone with an audit row there (0041).
@@ -912,7 +914,7 @@ class BuildRequestRow(ApiModel):
     #: from open, and on one contacted before 0096 (not recorded).
     contacted_at: datetime | None
     #: When staff closed it, and who: their sign-in email (0096; None while it isn't closed and
-    #: on one closed before 0096). Staff only: the customer's ``BuildRequestOut`` has neither.
+    #: on one closed before 0096). Not in the customer's ``BuildRequestOut``.
     closed_at: datetime | None
     closed_by_email: str | None
 
@@ -1035,7 +1037,9 @@ async def update_build_request(
     request_id: uuid.UUID, body: BuildStatusBody, staff: Reviewer, session: Session
 ) -> BuildRequestRow | JSONResponse:
     """Contacted or closed, recording when (and, closing, who: 0096) in the same change.
-    Audited with before and after in both chains; the staff member's email is in neither."""
+    Audited with before and after in both chains, workspace first. Neither row's payload holds
+    the staff member's email or 0096's columns; the workspace's log shows the staff actor, as for
+    every staff action (0041)."""
     if not get_settings().costmap_deploy:
         return not_available()
     r = (await session.execute(BUILD_REQUEST, {"id": request_id})).first()
