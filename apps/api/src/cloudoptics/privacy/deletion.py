@@ -180,6 +180,10 @@ TABLES: dict[str, TenantTable] = {
     "support_access_request": TenantTable(None),
     # First-time funnel steps and the workspace's first-touch campaign (SITE-15).
     "funnel_event": TenantTable(None),
+    # PRD v2 stage 3c (migration 0087, ADR-034): the workspace's place in the design-partner
+    # programme and its answers to the six questions (free text): workspace-wide, staff only.
+    "design_partner": TenantTable(None),
+    "design_partner_answer": TenantTable(None),
 }
 
 # Tables with a tenant_id that a deletion keeps, and why.
@@ -219,6 +223,9 @@ DELETE_UNUSED_TAG_SETS = text(
     "WHERE r.tenant_id = t.tenant_id AND r.tag_set_hash = t.hash)"
 )
 COUNT_AUDIT = text("SELECT count(*) FROM audit_log WHERE tenant_id = :t")
+# The staff analytics scope, for the counts only (delete_tenant_data).
+STAFF_NOTES_ON = text("SELECT set_config('app.analytics_read', 'on', true)")
+STAFF_NOTES_OFF = text("SELECT set_config('app.analytics_read', '', true)")
 
 
 class DeletionIncompleteError(RuntimeError):
@@ -348,10 +355,19 @@ async def delete_connection_data(session: AsyncSession, connection_id: uuid.UUID
 
 
 async def delete_tenant_data(session: AsyncSession, tenant_id: uuid.UUID) -> dict[str, Any]:
-    """Inside the workspace's scope. Every table in ``TABLES`` goes by cascade from ``tenant``."""
+    """Inside the workspace's scope. Every table in ``TABLES`` goes by cascade from ``tenant``.
+
+    The counts run with the staff analytics scope on as well: staff's design-partner notes are
+    readable only with it (0087's ``staff_notes``), and a count that cannot see rows would
+    report them deleted. Every count is by ``tenant_id``, so the wider scope adds nothing from
+    another workspace; it is off again before anything else runs. If a statement fails, nothing
+    more is run on the aborted transaction (that would fail too and hide the error): the
+    setting is local to the transaction, so the rollback ends it."""
+    await session.execute(STAFF_NOTES_ON)
     before = await tenant_counts(session, tenant_id)
     await session.execute(delete(table("tenant")).where(column("id") == tenant_id))
     after = await tenant_counts(session, tenant_id)
+    await session.execute(STAFF_NOTES_OFF)
     result = _verification(before, after)
     result["kept"] = {
         "audit_log": int((await session.execute(COUNT_AUDIT, {"t": tenant_id})).scalar_one()),

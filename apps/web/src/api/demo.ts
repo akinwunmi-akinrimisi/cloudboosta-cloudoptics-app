@@ -63,6 +63,17 @@ import {
   demoStaffBuilds,
   emptyStaffState,
 } from './demoStaff'
+import {
+  type DemoPartnerState,
+  demoAddPartner,
+  demoClearAnswer,
+  demoPartner,
+  demoPartners,
+  demoRemovePartner,
+  demoSaveAnswer,
+  emptyPartnerState,
+} from './demoPartners'
+import type { PartnerAnswer, PartnerDetail, PartnerList, PartnerRow } from './partners'
 import { breakEvenFor, driftFor, reportFor, withDetailParts } from './demoDeployScreens'
 import type {
   Acceptance,
@@ -277,6 +288,8 @@ interface State {
   deploy?: DemoDeployState
   /** Cloudboosta's staff screens in the demo: review decisions and build-request statuses. */
   deployStaff?: DemoStaffState
+  /** The staff design-partner pages (stage 3c): what staff added, removed and wrote. */
+  partners?: DemoPartnerState
   /** deletionId -> the deleted connection's provider (its audit entry names it, as the API's). */
   deletionProviders?: Record<string, Provider>
   /** "Connect DigitalOcean" sign-ins in progress: state -> the workspace that started it. */
@@ -2056,6 +2069,46 @@ export class DemoApi implements Api {
   async getAcceptance(): Promise<Acceptance> {
     await this.tick()
     return demoAcceptance()
+  }
+
+  private get partnerState(): DemoPartnerState {
+    return (this.state.partners ??= emptyPartnerState())
+  }
+
+  async listPartners(): Promise<PartnerList> {
+    await this.tick()
+    return structuredClone(demoPartners(this.partnerState))
+  }
+
+  async addPartner(workspaceId: string): Promise<PartnerRow> {
+    await this.tick()
+    const row = demoAddPartner(workspaceId, this.partnerState, this.state.tenants)
+    this.save()
+    return structuredClone(row)
+  }
+
+  async getPartner(workspaceId: string): Promise<PartnerDetail> {
+    await this.tick()
+    return structuredClone(demoPartner(workspaceId, this.partnerState))
+  }
+
+  async removePartner(workspaceId: string): Promise<void> {
+    await this.tick()
+    demoRemovePartner(workspaceId, this.partnerState)
+    this.save()
+  }
+
+  async saveAnswer(workspaceId: string, question: number, answer: string): Promise<PartnerAnswer> {
+    await this.tick()
+    const saved = demoSaveAnswer(workspaceId, question, answer, this.partnerState)
+    this.save()
+    return saved
+  }
+
+  async clearAnswer(workspaceId: string, question: number): Promise<void> {
+    await this.tick()
+    demoClearAnswer(workspaceId, question, this.partnerState)
+    this.save()
   }
 
   async listMapCosts(tenantId: string): Promise<MapCosts[]> {

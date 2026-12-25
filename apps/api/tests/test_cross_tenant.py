@@ -34,6 +34,14 @@ INSERTABLE_COLUMNS_SQL = (
 # Written only by triggers as the owner; the app role has no INSERT/UPDATE/DELETE on them,
 # so they get the read checks (test_rls_lint.TENANT_EXCEPTIONS has the reasons).
 TRIGGER_ONLY = {"tenant_data_version", "data_version_pending"}
+# Readable and writable only in the workspace's scope AND the staff analytics scope (0087's
+# staff_notes): checked in that wider scope, the widest that reaches them (the workspace's scope
+# alone sees none of their rows, test_design_partners).
+STAFF_SCOPE = {"design_partner_answer"}
+# Written only in the workspace's scope AND the staff analytics scope (0087's staff_add and
+# staff_remove): the writes are checked in that wider scope. Their reads are not: the staff
+# scope lists every partner by design (analytics_read, test_rls_lint.CROSS_TENANT_POLICIES).
+STAFF_WRITES = {"design_partner"}
 
 
 def _column(table: str) -> str:
@@ -47,19 +55,28 @@ def as_app(database: dict[str, str]) -> Iterator[psycopg.Connection]:
     conn.close()
 
 
-def _in_scope(conn: psycopg.Connection, tenant: str, user: str) -> None:
+def _in_scope(conn: psycopg.Connection, tenant: str, user: str, staff: bool = False) -> None:
     conn.execute(
         "SELECT set_config('app.tenant_id', %s, true), set_config('app.user_id', %s, true)",
         (tenant, user),
     )
+    if staff:
+        conn.execute("SELECT set_config('app.analytics_read', 'on', true)")
 
 
-def _refused(conn: psycopg.Connection, tenant: str, user: str, query: sql.Composable, *args: Any):
-    """Run ``query`` in B's scope and roll back. Returns the row count, or the error text
-    when PostgreSQL refused it."""
+def _refused(
+    conn: psycopg.Connection,
+    tenant: str,
+    user: str,
+    query: sql.Composable,
+    *args: Any,
+    staff: bool = False,
+):
+    """Run ``query`` in B's scope (with the staff analytics scope too, for ``STAFF_SCOPE``
+    tables) and roll back. Returns the row count, or the error text when PostgreSQL refused it."""
     try:
         with conn.transaction(force_rollback=True):
-            _in_scope(conn, tenant, user)
+            _in_scope(conn, tenant, user, staff)
             return conn.execute(query, args or None).rowcount
     except psycopg.Error as exc:
         return str(exc)
@@ -113,6 +130,8 @@ async def test_every_tenant_table_is_isolated_for_the_app_role(
     leaks: list[str] = []
     for table in tables:
         t, col = sql.Identifier(table), sql.Identifier(_column(table))
+        reads_staff = table in STAFF_SCOPE
+        staff = reads_staff or table in STAFF_WRITES
         # Reads: nothing outside B is visible, A's rows included.
         seen = _refused(
             as_app,
@@ -120,6 +139,7 @@ async def test_every_tenant_table_is_isolated_for_the_app_role(
             b_user,
             sql.SQL("SELECT 1 FROM {} WHERE {} IS DISTINCT FROM %s::uuid").format(t, col),
             b,
+            staff=reads_staff,
         )
         if not (seen == 0 or _blocked(seen)):
             leaks.append(f"{table}: B sees {seen} rows outside B")
@@ -130,7 +150,7 @@ async def test_every_tenant_table_is_isolated_for_the_app_role(
             ("UPDATE", sql.SQL("UPDATE {} SET {} = {} WHERE {} = %s").format(t, col, col, col)),
             ("DELETE", sql.SQL("DELETE FROM {} WHERE {} = %s").format(t, col)),
         ):
-            outcome = _refused(as_app, b, b_user, query, a)
+            outcome = _refused(as_app, b, b_user, query, a, staff=staff)
             if not (outcome == 0 or _blocked(outcome)):
                 leaks.append(f"{table}: B's {verb} reached A ({outcome})")
         # Inserting a row for A (a copy of A's own row) is refused.
@@ -143,7 +163,7 @@ async def test_every_tenant_table_is_isolated_for_the_app_role(
         )[0][0]
         names = sql.SQL(", ").join(map(sql.Identifier, columns))
         insert = sql.SQL("INSERT INTO {} ({}) SELECT {} FROM json_populate_record(NULL::{}, %s)")
-        outcome = _refused(as_app, b, b_user, insert.format(t, names, names, t), row)
+        outcome = _refused(as_app, b, b_user, insert.format(t, names, names, t), row, staff=staff)
         if not _blocked(outcome):
             leaks.append(f"{table}: B inserted a row for A ({outcome})")
         # Moving one of B's own rows into A is refused.
@@ -154,6 +174,7 @@ async def test_every_tenant_table_is_isolated_for_the_app_role(
             sql.SQL("UPDATE {} SET {} = %s WHERE {} = %s").format(t, col, col),
             a,
             b,
+            staff=staff,
         )
         if not _blocked(outcome):
             leaks.append(f"{table}: B moved a row into A ({outcome})")

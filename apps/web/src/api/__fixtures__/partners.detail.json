@@ -1,0 +1,105 @@
+{
+  "actions": {
+    "alertSettingsChanged": {
+      "auditIds": [],
+      "count": 0
+    },
+    "budgetsCreated": {
+      "auditIds": [
+        3
+      ],
+      "count": 1
+    },
+    "exportsMade": {
+      "auditIds": [],
+      "count": 0
+    },
+    "recommendationsActedOn": {
+      "auditIds": [],
+      "count": 0
+    },
+    "recommendationsDismissed": {
+      "auditIds": [],
+      "count": 0
+    },
+    "reportsSent": {
+      "auditIds": [],
+      "count": 0
+    }
+  },
+  "addedAt": "2026-12-16T09:00:00Z",
+  "addedByEmail": "staff@cloudoptics.example",
+  "answered": 1,
+  "answers": [
+    {
+      "answer": "Sample answer",
+      "question": 1,
+      "recordedAt": "2026-12-16T09:00:00Z",
+      "recordedByEmail": "staff@cloudoptics.example",
+      "wording": "What rate did your bank or card charge on last month's cloud bill, and do you know it?"
+    },
+    {
+      "answer": null,
+      "question": 2,
+      "recordedAt": null,
+      "recordedByEmail": null,
+      "wording": "Are you on startup credits? When do they end, and what will the first real bill be?"
+    },
+    {
+      "answer": null,
+      "question": 3,
+      "recordedAt": null,
+      "recordedByEmail": null,
+      "wording": "Has a cloud charge ever been declined, or hit a card limit?"
+    },
+    {
+      "answer": null,
+      "question": 4,
+      "recordedAt": null,
+      "recordedByEmail": null,
+      "wording": "Would you give a second read-only role that sees settings (not data) for a cost-per-application map?"
+    },
+    {
+      "answer": null,
+      "question": 5,
+      "recordedAt": null,
+      "recordedByEmail": null,
+      "wording": "Does the CBN rule on payment data, or Kenya's transfer guidance, affect where you host?"
+    },
+    {
+      "answer": null,
+      "question": 6,
+      "recordedAt": null,
+      "recordedByEmail": null,
+      "wording": "What would you pay a month, in naira, and how would you prefer to pay?"
+    }
+  ],
+  "connect": {
+    "connectedAt": "2026-12-16T09:00:00Z",
+    "endRunId": "00000000-0000-4000-8000-000000000001",
+    "reason": null,
+    "seconds": 720,
+    "startUserId": "00000000-0000-4000-8000-000000000002",
+    "startedAt": "2026-12-16T09:00:00Z",
+    "status": "within"
+  },
+  "lastAction": {
+    "at": "2026-12-16T09:00:00Z",
+    "auditId": 3
+  },
+  "steps": {
+    "connectStarted": null,
+    "connected": {
+      "at": "2026-12-16T09:00:00Z",
+      "eventId": 2
+    },
+    "firstCosts": null,
+    "firstRecommendation": null,
+    "workspaceCreated": {
+      "at": "2026-12-16T09:00:00Z",
+      "eventId": 1
+    }
+  },
+  "workspaceId": "00000000-0000-4000-8000-000000000003",
+  "workspaceName": "Capture Ltd"
+}
