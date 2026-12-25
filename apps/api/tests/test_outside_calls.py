@@ -684,11 +684,14 @@ async def test_3a_3_a_secret_changed_during_the_check_is_kept(
 ) -> None:  # type: ignore[no-untyped-def]
     """The lazy KMS re-encryption is stored only while the row still holds the ciphertext
     that was decrypted, the first transaction's. A secret changed while AWS answered (a
-    reconnect) is kept, not overwritten with the re-encrypted old one."""
+    reconnect) is kept, not overwritten with the re-encrypted old one. (The newer secret is a
+    real ciphertext: the suite shares its database, and the re-encryption job's test counts
+    every legacy secret that does not decrypt.)"""
     tenant, connection, _, headers = await setup(client, login, owner_sql)
     gate = Gate()
     service.set_session_factory(GatedFactory(World(), gate))
     real = service.get_encryptor()
+    newer = real.encrypt("a-newer-external-id", uuid.UUID(tenant))
 
     class Legacy:
         def decrypt(self, ciphertext: bytes, tenant_id: uuid.UUID) -> str:
@@ -709,7 +712,7 @@ async def test_3a_3_a_secret_changed_during_the_check_is_kept(
             assert await asyncio.to_thread(gate.entered.wait, WAIT_S), "no AssumeRole was made"
             owner_sql(
                 "UPDATE cloud_connection SET external_id_enc = %s WHERE id = %s",
-                b"A-NEWER-SECRET",
+                newer,
                 connection,
             )
         finally:
@@ -719,7 +722,7 @@ async def test_3a_3_a_secret_changed_during_the_check_is_kept(
         service.set_session_factory(None)
     assert r.status_code == 202, r.text
     stored = owner_sql("SELECT external_id_enc FROM cloud_connection WHERE id = %s", connection)
-    assert bytes(stored[0][0]) == b"A-NEWER-SECRET"
+    assert bytes(stored[0][0]) == newer
 
 
 async def test_3a_3_the_scans_kms_calls_use_the_bounded_client(
